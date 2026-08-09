@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
-import { relative, resolve, sep } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { parseJsonWithoutDuplicateMembers } from "./frozen-run.mjs";
 const REQUIRED_ENTRY_DIGEST = "0fa2f678f71a4f716b325e7486ca803be4b49e13c36edb0a72f084df0f5906b6";
@@ -274,15 +275,88 @@ async function repositoryFile(root, path, label) {
   return canonical;
 }
 
-async function repositoryPathAbsent(root, path, label) {
-  const absolute = resolve(root, path);
-  try {
-    await lstat(absolute);
-  } catch (error) {
-    if (error?.code === "ENOENT") return;
-    throw error;
+function sameIdentity(left, right) {
+  return left.dev === right.dev && left.ino === right.ino && left.mode === right.mode;
+}
+
+function filesystemPath(value) {
+  return typeof value === "string" ? value : fileURLToPath(value);
+}
+
+async function canonicalRepositoryRoot(repositoryRoot) {
+  const root = resolve(filesystemPath(repositoryRoot));
+  const canonical = await realpath(root);
+  if (canonical !== root) {
+    throw new TypeError("coverage repository root must be canonical");
   }
-  throw new TypeError(`${label} must be absent`);
+  const initialMetadata = await lstat(canonical);
+  if (initialMetadata.isSymbolicLink() || !initialMetadata.isDirectory()) {
+    throw new TypeError("coverage repository root must be a non-symbolic directory");
+  }
+  const finalMetadata = await lstat(canonical);
+  if (!sameIdentity(initialMetadata, finalMetadata)) {
+    throw new TypeError("coverage repository root identity changed");
+  }
+  return Object.freeze({ identity: finalMetadata, path: canonical });
+}
+
+async function assertRepositoryHierarchy(chain, label) {
+  for (const item of chain) {
+    const metadata = await lstat(item.path);
+    if (
+      metadata.isSymbolicLink() ||
+      !metadata.isDirectory() ||
+      !sameIdentity(item.identity, metadata) ||
+      await realpath(item.path) !== item.path
+    ) {
+      throw new TypeError(`${label} ancestor identity changed`);
+    }
+  }
+}
+
+async function repositoryPathAbsent(root, path, label) {
+  if (
+    typeof path !== "string" ||
+    path.includes("\\") ||
+    path.startsWith("/") ||
+    path.split("/").some((component) => component === "" || component === "." || component === "..")
+  ) {
+    throw new TypeError(`${label} path is invalid`);
+  }
+  const absolute = resolve(root.path, path);
+  const location = relative(root.path, absolute);
+  if (location === "" || location === ".." || location.startsWith(`..${sep}`) || isAbsolute(location)) {
+    throw new TypeError(`${label} escaped repository`);
+  }
+
+  const components = path.split("/");
+  const chain = [{ identity: root.identity, path: root.path }];
+  let current = root.path;
+  for (const [index, component] of components.entries()) {
+    current = resolve(current, component);
+    let metadata;
+    try {
+      metadata = await lstat(current);
+    } catch (error) {
+      if (error?.code === "ENOENT") {
+        await assertRepositoryHierarchy(chain, label);
+        return;
+      }
+      throw error;
+    }
+    if (metadata.isSymbolicLink()) {
+      throw new TypeError(`${label} path contains a symbolic link`);
+    }
+    if (index < components.length - 1 && !metadata.isDirectory()) {
+      throw new TypeError(`${label} ancestor is not a directory`);
+    }
+    if (index < components.length - 1) {
+      chain.push({ identity: metadata, path: current });
+    }
+    if (index === components.length - 1) {
+      throw new TypeError(`${label} must be absent`);
+    }
+  }
 }
 
 function parseCoverageMap(value) {
@@ -313,25 +387,26 @@ function assertRequiredMappings(entries) {
 }
 
 export async function verifyCharacterizationCoverageMap(repositoryRoot, value) {
-  const root = await realpath(repositoryRoot);
+  const root = await canonicalRepositoryRoot(repositoryRoot);
   const parsed = parseCoverageMap(value);
   assertRequiredMappings(parsed.entries);
   for (const entry of parsed.entries) {
     await repositoryPathAbsent(root, entry.legacy_artifact, "coverage legacy artifact");
     for (const replacement of entry.replacement_tests) {
       if (!/^(?:apps|packages|tests)\/.+\.test\.ts$/u.test(replacement)) throw new TypeError("coverage replacement is not a TypeScript test");
-      await repositoryFile(root, replacement, "coverage replacement");
+      await repositoryFile(root.path, replacement, "coverage replacement");
     }
     for (const fixture of entry.fixtures) {
       if (!/^tests\/fixtures\/(?:compatibility|media)\/.+/u.test(fixture)) throw new TypeError("coverage fixture namespace is not approved");
-      await repositoryFile(root, fixture, "coverage fixture");
+      await repositoryFile(root.path, fixture, "coverage fixture");
     }
   }
+  await assertRepositoryHierarchy([{ identity: root.identity, path: root.path }], "coverage repository root");
   return parsed;
 }
 
 export async function readCharacterizationCoverageMap(repositoryRoot, mapPath) {
-  const root = await realpath(repositoryRoot);
-  const path = await repositoryFile(root, relative(root, resolve(mapPath)).split(sep).join("/"), "coverage map");
-  return verifyCharacterizationCoverageMap(root, parseJsonWithoutDuplicateMembers(await readFile(path), "coverage map"));
+  const root = await canonicalRepositoryRoot(repositoryRoot);
+  const path = await repositoryFile(root.path, relative(root.path, resolve(mapPath)).split(sep).join("/"), "coverage map");
+  return verifyCharacterizationCoverageMap(root.path, parseJsonWithoutDuplicateMembers(await readFile(path), "coverage map"));
 }

@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
+import { mkdirSync, renameSync } from "node:fs";
 import { lstat, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -240,6 +241,45 @@ describe("frozen compatibility fixtures", () => {
 });
 
 describe("migration characterization coverage", () => {
+  const temporaryRoots: string[] = [];
+
+  afterEach(async () => {
+    await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { force: true, recursive: true })));
+  });
+
+  async function exactCoverageRepository(): Promise<{
+    readonly map: { readonly entries: readonly {
+      readonly fixtures: readonly string[];
+      readonly legacy_artifact: string;
+      readonly replacement_tests: readonly string[];
+    }[]; readonly schema_version: number };
+    readonly root: string;
+  }> {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-coverage-map-")));
+    temporaryRoots.push(root);
+    const map = JSON.parse(await readFile(
+      join(import.meta.dirname, "../../tests/fixtures/compatibility/coverage-map.json"),
+      "utf8",
+    )) as {
+      readonly entries: readonly {
+        readonly fixtures: readonly string[];
+        readonly legacy_artifact: string;
+        readonly replacement_tests: readonly string[];
+      }[];
+      readonly schema_version: number;
+    };
+    const requiredFiles = new Set(map.entries.flatMap(({ fixtures, replacement_tests }) => [
+      ...fixtures,
+      ...replacement_tests,
+    ]));
+    for (const path of requiredFiles) {
+      const absolute = join(root, path);
+      await mkdir(dirname(absolute), { recursive: true });
+      await writeFile(absolute, "fixture\n");
+    }
+    return { map, root };
+  }
+
   it("keeps frozen coverage after every mapped legacy artifact is removed", async () => {
     const repositoryRoot = join(import.meta.dirname, "../..");
     const mapPath = join(repositoryRoot, "tests/fixtures/compatibility/coverage-map.json");
@@ -270,5 +310,62 @@ describe("migration characterization coverage", () => {
     for (const value of cases) {
       await expect(verifyCharacterizationCoverageMap(repositoryRoot, value)).rejects.toThrow();
     }
+  });
+
+  it("rejects a legacy path whose missing component is reached through an ancestor symlink", async () => {
+    const { map, root } = await exactCoverageRepository();
+    const external = await realpath(await mkdtemp(join(tmpdir(), "onepix-coverage-external-")));
+    temporaryRoots.push(external);
+    await symlink(external, join(root, "reference"), "dir");
+
+    await expect(verifyCharacterizationCoverageMap(root, map)).rejects.toThrow(/ancestor|symbolic|symlink/iu);
+  });
+
+  it("rejects a repository root supplied through a symlink", async () => {
+    const { map, root } = await exactCoverageRepository();
+    const linkRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-coverage-link-")));
+    temporaryRoots.push(linkRoot);
+    const repositoryLink = join(linkRoot, "repository");
+    await symlink(root, repositoryLink, "dir");
+
+    await expect(verifyCharacterizationCoverageMap(repositoryLink, map)).rejects.toThrow(/canonical|root|symbolic|symlink/iu);
+  });
+
+  it("rejects a final legacy path that is itself a symlink", async () => {
+    const { map, root } = await exactCoverageRepository();
+    const legacyPath = map.entries[0]!.legacy_artifact;
+    const external = join(root, "external.py");
+    await writeFile(external, "pass\n");
+    await mkdir(dirname(join(root, legacyPath)), { recursive: true });
+    await symlink(external, join(root, legacyPath));
+
+    await expect(verifyCharacterizationCoverageMap(root, map)).rejects.toThrow(/symbolic|symlink/iu);
+  });
+
+  it("rejects a non-directory legacy path ancestor", async () => {
+    const { map, root } = await exactCoverageRepository();
+    await writeFile(join(root, "reference"), "not a directory\n");
+
+    await expect(verifyCharacterizationCoverageMap(root, map)).rejects.toThrow(/ancestor.*directory/iu);
+  });
+
+  it("rejects repository root identity drift before accepting absence", async () => {
+    const { map, root } = await exactCoverageRepository();
+    const movedRoot = `${root}-moved`;
+    temporaryRoots.push(movedRoot);
+    let drifted = false;
+    const driftingMap = {
+      get entries() {
+        if (!drifted) {
+          renameSync(root, movedRoot);
+          mkdirSync(root);
+          drifted = true;
+        }
+        return map.entries;
+      },
+      schema_version: map.schema_version,
+    };
+
+    await expect(verifyCharacterizationCoverageMap(root, driftingMap)).rejects.toThrow(/identity.*changed/iu);
   });
 });

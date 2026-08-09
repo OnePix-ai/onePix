@@ -13,6 +13,8 @@ const sourceName = ["Pixelle", "Video"].join("-");
 const referenceVariable = ["PIXELLE", "REFERENCE", "ROOT"].join("_");
 const directPython = ["py", "thon"].join("");
 const directPython3 = `${directPython}3`;
+const directPythonTestRunner = ["py", "test"].join("");
+const directPythonLinter = ["ru", "ff"].join("");
 const execFileAsync = promisify(execFile);
 const repositoryRoot = join(import.meta.dirname, "../..");
 
@@ -71,6 +73,125 @@ describe("migration self-contained policy", () => {
     expect(violations.map(({ code }: { code: string }) => code)).toEqual([
       "legacy-readme-count", "constructed-legacy-name", "constructed-legacy-name", "python-execution",
     ]);
+  });
+
+  it("rejects bounded legacy-name token constructions on operational surfaces", () => {
+    const firstToken = ["Pix", "elle"].join("");
+    const secondToken = ["Vid", "eo"].join("");
+    const octalPrintf = String.raw`printf '%s\055%s' ${firstToken} ${secondToken}`;
+    const characterPrintf = `printf '%s%c%s' ${firstToken} - ${secondToken}`;
+    const execPrintf = `exec printf '%s-%s' ${firstToken} ${secondToken}`;
+    const cases: ReadonlyArray<readonly [path: string, source: string]> = [
+      ["scripts/token-hyphen.mjs", `"${firstToken}-" + "${secondToken}"`],
+      ["scripts/template.mjs", `\`${firstToken}-\${"${secondToken}"}\``],
+      ["scripts/trailing-join.mjs", `["${firstToken}", "${secondToken}",].join("-")`],
+      ["scripts/template-join.mjs", `["${firstToken}", "${secondToken}"].join(\`-\`)`],
+      ["scripts/parenthesized-join.mjs", `(["${firstToken}", "${secondToken}"]).join("-")`],
+      ["scripts/optional-member-join.mjs", `["${firstToken}", "${secondToken}"]?.join("-")`],
+      ["scripts/optional-call-join.mjs", `["${firstToken}", "${secondToken}"].join?.("-")`],
+      ["scripts/name.sh", `printf '%s-%s\\n' ${firstToken} ${secondToken}`],
+      ["scripts/backtick-name.sh", `name=\`printf '%s-%s' ${firstToken} ${secondToken}\``],
+      ["scripts/quoted-substitution.sh", `name="$(printf '%s-%s' ${firstToken} ${secondToken})"`],
+      ["scripts/quoted-backtick.sh", `name="\`printf '%s-%s' ${firstToken} ${secondToken}\`"`],
+      ["scripts/continued-printf.sh", `printf '%s-%s' ${firstToken} ` + "\\" + `\n ${secondToken}`],
+      ["scripts/fragmented-token.sh", `printf '%s-%s' ${firstToken.slice(0, 3)}"${firstToken.slice(3)}" ${secondToken}`],
+      ["scripts/octal-format.sh", octalPrintf],
+      ["scripts/character-format.sh", characterPrintf],
+      ["scripts/exec-printf.sh", execPrintf],
+      ["package.json", JSON.stringify({ scripts: { legacy: `printf '%s-%s' ${firstToken} ${secondToken}` } })],
+      ["packages/tool/package.json", JSON.stringify({ scripts: { legacy: `printf '%s-%s' ${firstToken} ${secondToken}` } })],
+      ["packages/octal/package.json", JSON.stringify({ scripts: { legacy: octalPrintf } })],
+      ["packages/character/package.json", JSON.stringify({ scripts: { legacy: characterPrintf } })],
+      ["packages/exec/package.json", JSON.stringify({ scripts: { legacy: execPrintf } })],
+      [".github/workflows/name.yml", `jobs:\n  test:\n    steps:\n      - run: printf '%s-%s' ${firstToken} ${secondToken}\n`],
+      [".github/workflows/quoted-name.yml", `jobs:\n  test:\n    steps:\n      - run: "printf %s-%s ${firstToken} ${secondToken}"\n`],
+      [".github/workflows/folded-name.yml", `jobs:\n  test:\n    steps:\n      - run: >\n          printf '%s-%s' ${firstToken}\n          ${secondToken}\n`],
+      [".github/workflows/continued-name.yml", `jobs:\n  test:\n    steps:\n      - run: |\n          printf '%s-%s' ${firstToken} \\\n          ${secondToken}\n`],
+      [".github/workflows/octal-name.yml", `jobs:\n  test:\n    steps:\n      - run: ${octalPrintf}\n`],
+      [".github/workflows/character-name.yml", `jobs:\n  test:\n    steps:\n      - run: ${characterPrintf}\n`],
+      [".github/workflows/exec-name.yml", `jobs:\n  test:\n    steps:\n      - run: ${execPrintf}\n`],
+    ];
+
+    expect(scanTrackedFiles(cases.map(([path, source]) => ({ path, bytes: Buffer.from(source) })))
+      .map(({ code, path }: { code: string; path: string }) => [code, path])).toEqual(
+      cases.map(([path]) => ["constructed-legacy-name", path]),
+    );
+  });
+
+  it("leaves prose, comments, and test fixtures outside operational construction enforcement", () => {
+    const firstToken = ["Pix", "elle"].join("");
+    const secondToken = ["Vid", "eo"].join("");
+    const expression = `"${firstToken}-" + "${secondToken}"`;
+
+    expect(scanTrackedFiles([
+      { path: "docs/history.md", bytes: Buffer.from(`${firstToken}, ${secondToken} were historical project words.\n`) },
+      { path: "scripts/history.mjs", bytes: Buffer.from(`// ${firstToken}, ${secondToken} were historical project words.\nexport {};\n`) },
+      { path: "scripts/history.sh", bytes: Buffer.from(`printf 'current\\n' # ${firstToken}, ${secondToken} were historical project words.\n`) },
+      { path: "scripts/control-comment.sh", bytes: Buffer.from(`echo current;# ${firstToken}, ${secondToken} were historical project words.\n`) },
+      { path: "scripts/quoted-prose.sh", bytes: Buffer.from(`echo "${firstToken}, ${secondToken} history"\n`) },
+      { path: "scripts/separate-quoted-prose.sh", bytes: Buffer.from(`echo "${firstToken}," "${secondToken} history"\n`) },
+      { path: "scripts/unquoted-prose.sh", bytes: Buffer.from(`echo ${firstToken}, ${secondToken} history\n`) },
+      { path: "scripts/split-quoted-prose.sh", bytes: Buffer.from(`echo "${firstToken}" "-" "${secondToken}" history\n`) },
+      { path: "scripts/backtick-comment.sh", bytes: Buffer.from(`name=\`echo current; # ${firstToken} - ${secondToken}\n\`\n`) },
+      { path: ".github/workflows/history.yml", bytes: Buffer.from(`jobs:\n  test:\n    steps:\n      - run: echo current # ${firstToken}, ${secondToken} were historical project words.\n`) },
+      { path: ".github/workflows/block-history.yml", bytes: Buffer.from(`jobs:\n  test:\n    steps:\n      - run: |\n          echo current\n        env:\n          HISTORY: ${firstToken}, ${secondToken}\n`) },
+      { path: "scripts/calls.mjs", bytes: Buffer.from(`${firstToken}(); ${secondToken}();\n`) },
+      { path: "scripts/member.mjs", bytes: Buffer.from(`${firstToken}.${secondToken};\n`) },
+      { path: "scripts/types.ts", bytes: Buffer.from(`type Historical = ${firstToken} | ${secondToken};\n`) },
+      { path: "scripts/prose.mjs", bytes: Buffer.from(`export const history = "${firstToken}, ${secondToken} history";\n`) },
+      { path: "scripts/prose-concat.mjs", bytes: Buffer.from(`export const history = "${firstToken}" + ", " + "${secondToken} history";\n`) },
+      { path: "scripts/prose-join.mjs", bytes: Buffer.from(`export const history = ["${firstToken}", "${secondToken}"].join(", ");\n`) },
+      { path: "scripts/regex.mjs", bytes: Buffer.from(`export const pattern = /"${firstToken}" + "-" + "${secondToken}"/;\n`) },
+      { path: "scripts/return-regex.mjs", bytes: Buffer.from(`export function pattern() { return /"${firstToken}" + "-" + "${secondToken}"/; }\n`) },
+      { path: "scripts/elision.mjs", bytes: Buffer.from(`["${firstToken}",, "${secondToken}"].join("-");\n`) },
+      { path: "scripts/tagged-template.mjs", bytes: Buffer.from(`const tag = () => "safe"; tag\`${firstToken}-\${"${secondToken}"}\`;\n`) },
+      { path: "package.json", bytes: Buffer.from(JSON.stringify({ description: `${firstToken}, ${secondToken} history` })) },
+      { path: "package.json", bytes: Buffer.from(JSON.stringify({ scripts: { history: `echo "${firstToken}, ${secondToken} history"` } })) },
+      { path: ".github/workflows/separate-commands.yml", bytes: Buffer.from(`jobs:\n  test:\n    steps:\n      - run: >\n          printf '%s' ${firstToken}\n\n          ${secondToken}\n`) },
+      { path: "tests/fixtures/history.ts", bytes: Buffer.from(expression) },
+      { path: "tests/contract/policy-fixture.test.ts", bytes: Buffer.from(expression) },
+    ])).toEqual([]);
+  });
+
+  it("rejects prompted, console, and tilde-fenced runnable Markdown commands", () => {
+    const cases: ReadonlyArray<readonly [path: string, source: string]> = [
+      ["docs/prompt.md", `\`\`\`bash\n$ ${directPython3} tool.py\n\`\`\`\n`],
+      ["docs/console.md", `\`\`\`console\n${directPython3} tool.py\n\`\`\`\n`],
+      ["docs/tilde.md", `~~~bash\n${directPython3} tool.py\n~~~\n`],
+      ["docs/test-runner.md", `\`\`\`console\n> ${directPythonTestRunner} -q\n\`\`\`\n`],
+      ["docs/linter.md", `~~~shell\n$ ${directPythonLinter} check .\n~~~\n`],
+      ["docs/attributes.md", `\`\`\`bash title=setup\n${directPython3} tool.py\n\`\`\`\n`],
+    ];
+
+    expect(scanTrackedFiles([
+      ...cases.map(([path, source]) => ({ path, bytes: Buffer.from(source) })),
+      { path: "docs/prose.md", bytes: Buffer.from(`Run ${directPython3} tool.py only in an archived environment.`) },
+      { path: "docs/identifiers.md", bytes: Buffer.from("`pythonRunner` and `archived_probe.py` are historical identifiers.\n") },
+    ]).map(({ code, path }: { code: string; path: string }) => [code, path])).toEqual(
+      cases.map(([path]) => ["python-execution", path]),
+    );
+  });
+
+  it("fails closed before amplifying oversized static string constructions", () => {
+    const separator = "x".repeat(32 * 1024);
+    expect(() => scanTrackedFiles([{
+      path: "scripts/amplification.mjs",
+      bytes: Buffer.from(`["a", "b", "c", "d"].join(${JSON.stringify(separator)})`),
+    }])).toThrow(/static|string|limit/iu);
+  });
+
+  it("fails closed when a Markdown fence opener exceeds the line bound", () => {
+    const oversizedOpener = `\`\`\`bash${" ".repeat((16 * 1024) + 1)}`;
+    expect(() => scanTrackedFiles([{
+      path: "docs/oversized-fence.md",
+      bytes: Buffer.from(`${oversizedOpener}\n${directPython3} tool.py\n\`\`\`\n`),
+    }])).toThrow(/Markdown|line|limit/iu);
+  });
+
+  it("fails closed on malformed operational package manifests", () => {
+    expect(() => scanTrackedFiles([
+      { path: "packages/tool/package.json", bytes: Buffer.from('{"scripts":') },
+    ])).toThrow(/JSON|package|parse|unexpected/iu);
   });
 
   it("loads nonignored untracked current-worktree paths", async () => {
@@ -192,8 +313,9 @@ describe("migration self-contained policy", () => {
       ["scripts/windowed-launcher.mjs", `spawn(\"${windowedLauncher}\", [])`],
       ["package.json", JSON.stringify({ scripts: { check: `${directPython}.exe tools/check.py` } })],
       ["package.json", JSON.stringify({ scripts: { wrapped: `pnpm exec ${directPython}3 tools/check.py` } })],
-      [".github/workflows/ci.yml", `steps:\n  - run: ${directPython}3 tools/check.py`],
-      [".github/workflows/quoted.yml", `steps:\n  - run: \"${directPython}3 tool.py\"`],
+      ["apps/desktop/package.json", JSON.stringify({ scripts: { check: `${directPython}3 tools/check.py` } })],
+      [".github/workflows/ci.yml", `jobs:\n  test:\n    steps:\n      - run: ${directPython}3 tools/check.py`],
+      [".github/workflows/quoted.yml", `jobs:\n  test:\n    steps:\n      - run: \"${directPython}3 tool.py\"`],
       ["scripts/check.sh", `#!/bin/sh\n${virtualenvPython} tools/check.py`],
       ["scripts/environment.sh", `#!/bin/sh\nFOO=1 ${directPython}3 tool.py`],
     ];
