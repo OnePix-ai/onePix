@@ -773,7 +773,7 @@ describe("Batch Quick Create", () => {
     const topics = await screen.findByRole("textbox", { name: "Topics" });
     await userEvent.type(topics, "First topic");
     const titlePrefix = screen.getByRole("textbox", { name: "Title prefix" });
-    await userEvent.type(titlePrefix, "x".repeat(201));
+    fireEvent.change(titlePrefix, { target: { value: "x".repeat(201) } });
     await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
     await screen.findByText("Check the batch values");
     expect(topics).toHaveProperty("value", "First topic");
