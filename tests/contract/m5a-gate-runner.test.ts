@@ -46,6 +46,7 @@ import {
   M5A_ADAPTER_THRESHOLDS,
   M5A_COVERAGE_EXCLUDE,
   M5A_COVERAGE_INCLUDE,
+  M5A_COVERAGE_TESTS,
 } from "../../vitest.m5a-coverage.config.js";
 import baseVitestConfig from "../../vitest.config.js";
 import m5aCoverageConfig from "../../vitest.m5a-coverage.config.js";
@@ -1988,6 +1989,12 @@ jobs:
       "apps/desktop/src/utility/standard/services.ts",
     ]);
     expect(M5A_COVERAGE_EXCLUDE).toEqual(["**/index.ts"]);
+    expect(M5A_COVERAGE_TESTS).toEqual([
+      ...M5A_TESTS,
+      "packages/provider-adapters/test/**/*.test.ts",
+    ]);
+    expect(m5aCoverageConfig.test?.include).toEqual(M5A_COVERAGE_TESTS);
+    expect(m5aCoverageConfig.test?.testTimeout).toBe(20_000);
     expect(M5A_ADAPTER_THRESHOLDS).toEqual({
       branches: 80,
       functions: 85,
@@ -1999,6 +2006,14 @@ jobs:
     expect(m5aCoverageConfig.test?.coverage?.thresholds).toEqual({
       "packages/provider-adapters/src/**/*.ts": M5A_ADAPTER_THRESHOLDS,
     });
+    expect(m5aCoverageConfig.test?.coverage?.reporter).toEqual([
+      "text",
+      "json",
+      "json-summary",
+    ]);
+    expect(m5aCoverageConfig.test?.coverage?.reportsDirectory).toBe(
+      "coverage/m5a",
+    );
   });
 
   it("collects only explicit test and spec modules from the tests tree", () => {
