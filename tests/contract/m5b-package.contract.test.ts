@@ -16,8 +16,16 @@ describe("M5B production package policy", () => {
   it.each([
     ["out/main/reference.py", "print('reference')", /Python/iu],
     ["out/main/index.js", `spawn('${directPython3}')`, /Python/iu],
-    ["out/main/index.js", `../${legacyProjectName}/data/workflow.json`, /parent-directory/iu],
-    ["out/main/index.js", "../any-parent-runtime/data/workflow.json", /parent-directory/iu],
+    [
+      "out/main/index.js",
+      `import { readFile } from 'node:fs/promises'; readFile('../${legacyProjectName}/data/workflow.json')`,
+      /parent-directory/iu,
+    ],
+    [
+      "out/main/index.js",
+      "import { readFile } from 'node:fs/promises'; readFile('../any-parent-runtime/data/workflow.json')",
+      /parent-directory/iu,
+    ],
     ["out/main/index.js", "createTestOnlyProviderHttpGrant()", /test material/iu],
     ["out/main/index.js", "const token = 'sk-proj-abcdefghijklmnopqrstuvwxyz';", /provider key/iu],
     ["out/renderer/assets/index.js", "const value = profile.credential_ref", /Renderer workflow material/iu],
@@ -123,7 +131,9 @@ describe("M5B production package policy", () => {
   it("integrates M5B parent-runtime and Renderer rejection into the package verifier", () => {
     expect(() => assertNoProviderTestMaterial(
       "out/main/index.js",
-      Buffer.from(`const source='../${legacyProjectName}/workflows/image.json'`),
+      Buffer.from(
+        `import { readFile } from 'node:fs/promises'; readFile('../${legacyProjectName}/workflows/image.json')`,
+      ),
     )).toThrow(/parent-directory/iu);
     expect(() => assertNoProviderTestMaterial(
       "out/renderer/assets/index.js",

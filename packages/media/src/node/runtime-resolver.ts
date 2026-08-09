@@ -1,5 +1,4 @@
-import { isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { isAbsolute, join } from "node:path";
 
 import {
   assertRuntimeTarget,
@@ -16,16 +15,26 @@ import {
   type VerifiedFfmpegRuntime,
 } from "./runtime-verifier.js";
 
-export interface FfmpegRuntimeResolveContext {
+interface FfmpegRuntimeResolveBase {
   readonly arch?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly isPackaged: boolean;
   readonly manifestPath?: string;
   readonly platform?: NodeJS.Platform;
-  readonly repositoryRoot?: string;
-  readonly resourcesPath?: string;
   readonly target?: string;
 }
+
+export type FfmpegRuntimeResolveContext = FfmpegRuntimeResolveBase & (
+  | {
+    readonly isPackaged: true;
+    readonly repositoryRoot?: never;
+    readonly resourcesPath?: string;
+  }
+  | {
+    readonly isPackaged: false;
+    readonly repositoryRoot: string;
+    readonly resourcesPath?: never;
+  }
+);
 
 export interface FfmpegRuntimeResolverDependencies {
   readonly loadManifestRecord?: (
@@ -38,11 +47,6 @@ export interface FfmpegRuntimeResolverDependencies {
     probes?: RuntimeVerificationProbes,
   ) => Promise<VerifiedFfmpegRuntime>;
 }
-
-const sourceRepositoryRoot = resolve(
-  fileURLToPath(new URL(".", import.meta.url)),
-  "../../../..",
-);
 
 export class FfmpegRuntimeResolver {
   readonly #loadManifestRecord: NonNullable<
@@ -120,8 +124,8 @@ function resolveCandidate(
     };
   }
 
-  const repositoryRoot = context.repositoryRoot ?? sourceRepositoryRoot;
-  if (!isAbsolute(repositoryRoot)) {
+  const repositoryRoot = context.repositoryRoot;
+  if (typeof repositoryRoot !== "string" || !isAbsolute(repositoryRoot)) {
     throw new FfmpegRuntimeError(
       "FFMPEG_RUNTIME_CONTEXT_INVALID",
       "The development media runtime root is invalid",

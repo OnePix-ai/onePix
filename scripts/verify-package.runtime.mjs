@@ -651,7 +651,11 @@ function inspectAsar(archivePath, packageRoot, failures) {
         const entryBytes = extractFile(archivePath, lookupPath);
         const contents = entryBytes.toString("utf8");
         if (entry !== "out/main/m5a-build-inputs.json") {
-          assertNoProviderTestMaterial(entry, entryBytes);
+          assertNoProviderTestMaterialWithSealedAsar(
+            entry,
+            entryBytes,
+            lookupPaths,
+          );
         }
         if (PYTHON_REFERENCE.test(contents)) {
           failures.push(`${archiveLabel}: forbidden Python invocation ${entry}`);
@@ -747,11 +751,1645 @@ export function validateM5ABuildInputManifest(
   }
 }
 
-export function assertNoProviderTestMaterial(path, bytes) {
+const PARENT_RUNTIME_REFERENCE = /(?:^|\s)[.][.][\\/][^\\/"'\x60\s]+/u;
+const PACKAGED_RUNTIME_PATH = /^(?:out|release)\//u;
+const NODE_FS_SPECIFIERS = new Set([
+  "fs",
+  "fs/promises",
+  "node:fs",
+  "node:fs/promises",
+]);
+const NODE_PATH_SPECIFIERS = new Set(["node:path", "path"]);
+const FS_PATH_ARGUMENT_INDEXES = new Map([
+  ["access", [0]],
+  ["accessSync", [0]],
+  ["appendFile", [0]],
+  ["appendFileSync", [0]],
+  ["chmod", [0]],
+  ["chmodSync", [0]],
+  ["chown", [0]],
+  ["chownSync", [0]],
+  ["copyFile", [0, 1]],
+  ["copyFileSync", [0, 1]],
+  ["cp", [0, 1]],
+  ["cpSync", [0, 1]],
+  ["createReadStream", [0]],
+  ["createWriteStream", [0]],
+  ["exists", [0]],
+  ["existsSync", [0]],
+  ["glob", [0]],
+  ["globSync", [0]],
+  ["lchmod", [0]],
+  ["lchmodSync", [0]],
+  ["lchown", [0]],
+  ["lchownSync", [0]],
+  ["link", [0, 1]],
+  ["linkSync", [0, 1]],
+  ["lstat", [0]],
+  ["lstatSync", [0]],
+  ["lutimes", [0]],
+  ["lutimesSync", [0]],
+  ["mkdir", [0]],
+  ["mkdirSync", [0]],
+  ["mkdtemp", [0]],
+  ["mkdtempDisposable", [0]],
+  ["mkdtempDisposableSync", [0]],
+  ["mkdtempSync", [0]],
+  ["open", [0]],
+  ["openAsBlob", [0]],
+  ["openSync", [0]],
+  ["opendir", [0]],
+  ["opendirSync", [0]],
+  ["readFile", [0]],
+  ["readFileSync", [0]],
+  ["readdir", [0]],
+  ["readdirSync", [0]],
+  ["readlink", [0]],
+  ["readlinkSync", [0]],
+  ["realpath", [0]],
+  ["realpathSync", [0]],
+  ["rename", [0, 1]],
+  ["renameSync", [0, 1]],
+  ["rm", [0]],
+  ["rmSync", [0]],
+  ["rmdir", [0]],
+  ["rmdirSync", [0]],
+  ["stat", [0]],
+  ["statSync", [0]],
+  ["statfs", [0]],
+  ["statfsSync", [0]],
+  ["symlink", [0, 1]],
+  ["symlinkSync", [0, 1]],
+  ["truncate", [0]],
+  ["truncateSync", [0]],
+  ["unlink", [0]],
+  ["unlinkSync", [0]],
+  ["unwatchFile", [0]],
+  ["utimes", [0]],
+  ["utimesSync", [0]],
+  ["watch", [0]],
+  ["watchFile", [0]],
+  ["writeFile", [0]],
+  ["writeFileSync", [0]],
+]);
+const PATH_BUILD_FUNCTIONS = new Set(["join", "resolve"]);
+
+function parentPathEscapes(value) {
+  if (typeof value !== "string") return false;
+  if (value.length > 4_096) return true;
+  let depth = 0;
+  for (const segment of value.trim().replaceAll("\\", "/").split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      depth -= 1;
+      if (depth < 0) return true;
+    } else {
+      depth += 1;
+    }
+  }
+  return false;
+}
+
+function hasParentPathSegment(value) {
+  return typeof value === "string" &&
+    value.trim().replaceAll("\\", "/").split("/").includes("..");
+}
+
+function skipHtmlWhitespace(source, start) {
+  let index = start;
+  while (index < source.length && /[\t\n\f\r ]/u.test(source[index])) index += 1;
+  return index;
+}
+
+const HTML_RUNTIME_URL_ATTRIBUTES = new Map([
+  ["audio", new Set(["src"])],
+  ["embed", new Set(["src"])],
+  ["iframe", new Set(["src"])],
+  ["feimage", new Set(["href", "xlink:href"])],
+  ["image", new Set(["href", "xlink:href"])],
+  ["img", new Set(["src", "srcset"])],
+  ["input", new Set(["src"])],
+  ["link", new Set(["href"])],
+  ["object", new Set(["data"])],
+  ["script", new Set(["href", "src", "xlink:href"])],
+  ["source", new Set(["src", "srcset"])],
+  ["track", new Set(["src"])],
+  ["use", new Set(["href", "xlink:href"])],
+  ["video", new Set(["poster", "src"])],
+]);
+
+const HTML_RUNTIME_URL_NAMED_ENTITIES = new Map([
+  ["&period;", "."],
+  ["&sol;", "/"],
+  ["&bsol;", "\\"],
+  ["&percnt;", "%"],
+  ["&Tab;", "\t"],
+  ["&NewLine;", "\n"],
+]);
+
+function decodeHtmlRuntimeUrl(value) {
+  return value.replaceAll(
+    /&(?:#([0-9]+);?|#[xX]([0-9a-fA-F]+);?|period;|sol;|bsol;|percnt;|Tab;|NewLine;)/gu,
+    (entity, decimal, hexadecimal) => {
+      const named = HTML_RUNTIME_URL_NAMED_ENTITIES.get(entity);
+      if (named !== undefined) return named;
+      const codePoint = Number.parseInt(decimal ?? hexadecimal, hexadecimal === undefined ? 10 : 16);
+      return Number.isSafeInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10_FFFF
+        ? String.fromCodePoint(codePoint)
+        : "\uFFFD";
+    },
+  );
+}
+
+function srcsetRuntimeUrls(value) {
+  const urls = [];
+  let index = 0;
+  while (index < value.length) {
+    while (index < value.length && /[\t\n\f\r ,]/u.test(value[index])) index += 1;
+    if (index >= value.length) break;
+    const start = index;
+    const dataUrl = value.slice(index, index + 5).toLowerCase() === "data:";
+    while (
+      index < value.length &&
+      !/[\t\n\f\r ]/u.test(value[index]) &&
+      (dataUrl || value[index] !== ",")
+    ) index += 1;
+    urls.push(value.slice(start, index));
+    if (urls.length > MAXIMUM_PACKAGE_ENTRIES) {
+      throw new Error("package HTML srcset scan exceeds candidate limit");
+    }
+    while (index < value.length && value[index] !== ",") index += 1;
+    if (index < value.length) index += 1;
+  }
+  return urls;
+}
+
+function resolveHtmlRuntimeUrl(base, value) {
+  if (
+    base === undefined ||
+    /^(?:[A-Za-z][A-Za-z0-9+.-]*:|[/#?])/u.test(value)
+  ) return value;
+  const baseDirectory = base.endsWith("/") ? base : `${posix.dirname(base)}/`;
+  return posix.join(baseDirectory, value);
+}
+
+function htmlRuntimeUrls(source) {
+  const urls = [];
+  const lowerSource = source.toLowerCase();
+  let documentBase;
+  let hasDocumentBase = false;
+  let index = 0;
+  let tokens = 0;
+  while (index < source.length) {
+    const opening = source.indexOf("<", index);
+    if (opening === -1) break;
+    if (source.startsWith("<!--", opening)) {
+      const closing = source.indexOf("-->", opening + 4);
+      index = closing === -1 ? source.length : closing + 3;
+      continue;
+    }
+    index = opening + 1;
+    if (source[index] === "/" || source[index] === "!" || source[index] === "?") {
+      const closing = source.indexOf(">", index + 1);
+      index = closing === -1 ? source.length : closing + 1;
+      continue;
+    }
+    const tagStart = index;
+    while (index < source.length && /[A-Za-z0-9:-]/u.test(source[index])) index += 1;
+    const tagName = source.slice(tagStart, index).toLowerCase();
+    while (index < source.length && source[index] !== ">") {
+      index = skipHtmlWhitespace(source, index);
+      if (source[index] === "/") {
+        index += 1;
+        continue;
+      }
+      if (source[index] === ">" || index >= source.length) break;
+      const nameStart = index;
+      while (
+        index < source.length &&
+        !/[\t\n\f\r =>/]/u.test(source[index])
+      ) index += 1;
+      if (index === nameStart) {
+        index += 1;
+        continue;
+      }
+      const name = source.slice(nameStart, index).toLowerCase();
+      tokens += 1;
+      if (tokens > MAXIMUM_PACKAGE_ENTRIES) {
+        throw new Error("package HTML URL scan exceeds token limit");
+      }
+      index = skipHtmlWhitespace(source, index);
+      if (source[index] !== "=") continue;
+      index = skipHtmlWhitespace(source, index + 1);
+      let value;
+      if (source[index] === '"' || source[index] === "'") {
+        const quote = source[index];
+        const valueStart = index + 1;
+        const closing = source.indexOf(quote, valueStart);
+        if (closing === -1) {
+          value = source.slice(valueStart);
+          index = source.length;
+        } else {
+          value = source.slice(valueStart, closing);
+          index = closing + 1;
+        }
+      } else {
+        const valueStart = index;
+        while (
+          index < source.length &&
+          !/[\t\n\f\r >]/u.test(source[index])
+        ) index += 1;
+        value = source.slice(valueStart, index);
+      }
+      const decoded = decodeHtmlRuntimeUrl(value);
+      if (tagName === "base" && name === "href") {
+        if (!hasDocumentBase) {
+          hasDocumentBase = true;
+          documentBase = decoded;
+          urls.push(decoded);
+        }
+      } else if (name === "style") {
+        for (const cssUrl of cssRuntimeUrls(decoded)) {
+          urls.push(decodeCssRuntimeUrl(cssUrl));
+        }
+      } else if (HTML_RUNTIME_URL_ATTRIBUTES.get(tagName)?.has(name)) {
+        const candidates = name === "srcset"
+          ? srcsetRuntimeUrls(decoded)
+          : [decoded];
+        for (const candidate of candidates) {
+          urls.push(resolveHtmlRuntimeUrl(documentBase, candidate));
+        }
+      }
+    }
+    if (source[index] === ">") index += 1;
+    if (tagName === "style") {
+      const closing = lowerSource.indexOf("</style", index);
+      const contentEnd = closing === -1 ? source.length : closing;
+      for (const cssUrl of cssRuntimeUrls(source.slice(index, contentEnd))) {
+        urls.push(decodeCssRuntimeUrl(cssUrl));
+      }
+      if (closing === -1) {
+        index = source.length;
+      } else {
+        const closingEnd = source.indexOf(">", closing + 7);
+        index = closingEnd === -1 ? source.length : closingEnd + 1;
+      }
+    }
+  }
+  return urls;
+}
+
+function cssRuntimeUrls(source) {
+  source = decodeCssSyntaxIdentifiers(cssWithoutComments(source));
+  const urls = [];
+  let index = 0;
+  let tokens = 0;
+  const skipString = (quote) => {
+    index += 1;
+    while (index < source.length) {
+      if (source[index] === "\\") {
+        index += 2;
+      } else if (source[index] === quote) {
+        index += 1;
+        return;
+      } else {
+        index += 1;
+      }
+    }
+  };
+  while (index < source.length) {
+    if (source.startsWith("/*", index)) {
+      const closing = source.indexOf("*/", index + 2);
+      index = closing === -1 ? source.length : closing + 2;
+      continue;
+    }
+    if (
+      source.slice(index, index + 7).toLowerCase() === "@import" &&
+      !/[A-Za-z0-9_-]/u.test(source[index + 7] ?? "")
+    ) {
+      let cursor = skipHtmlWhitespace(source, index + 7);
+      if (source[cursor] === '"' || source[cursor] === "'") {
+        const quote = source[cursor];
+        const valueStart = cursor + 1;
+        cursor = valueStart;
+        while (cursor < source.length && source[cursor] !== quote) {
+          cursor += source[cursor] === "\\" ? 2 : 1;
+        }
+        urls.push(source.slice(valueStart, cursor));
+        tokens += 1;
+        if (tokens > MAXIMUM_PACKAGE_ENTRIES) {
+          throw new Error("package CSS URL scan exceeds token limit");
+        }
+        index = cursor < source.length ? cursor + 1 : source.length;
+        continue;
+      }
+    }
+    if (source[index] === '"' || source[index] === "'") {
+      skipString(source[index]);
+      continue;
+    }
+    if (
+      source.slice(index, index + 3).toLowerCase() !== "url" ||
+      /[A-Za-z0-9_-]/u.test(source[index - 1] ?? "")
+    ) {
+      index += 1;
+      continue;
+    }
+    let cursor = skipHtmlWhitespace(source, index + 3);
+    if (source[cursor] !== "(") {
+      index += 3;
+      continue;
+    }
+    cursor = skipHtmlWhitespace(source, cursor + 1);
+    const quote = source[cursor] === '"' || source[cursor] === "'"
+      ? source[cursor]
+      : undefined;
+    const valueStart = quote === undefined ? cursor : cursor + 1;
+    cursor = valueStart;
+    while (cursor < source.length) {
+      if (source[cursor] === "\\") {
+        cursor += 2;
+        continue;
+      }
+      if (
+        (quote !== undefined && source[cursor] === quote) ||
+        (quote === undefined && source[cursor] === ")")
+      ) break;
+      cursor += 1;
+    }
+    urls.push(source.slice(valueStart, cursor).trim());
+    tokens += 1;
+    if (tokens > MAXIMUM_PACKAGE_ENTRIES) {
+      throw new Error("package CSS URL scan exceeds token limit");
+    }
+    const closing = source.indexOf(")", cursor);
+    index = closing === -1 ? source.length : closing + 1;
+  }
+  return urls;
+}
+
+function decodeCssSyntaxIdentifiers(source) {
+  const output = [];
+  let index = 0;
+  let plainStart = 0;
+  while (index < source.length) {
+    if (source[index] !== '"' && source[index] !== "'") {
+      index += 1;
+      continue;
+    }
+    output.push(decodeCssRuntimeUrl(source.slice(plainStart, index)));
+    const quote = source[index];
+    const stringStart = index;
+    index += 1;
+    while (index < source.length) {
+      if (source[index] === "\\") {
+        index += 2;
+      } else if (source[index] === quote) {
+        index += 1;
+        break;
+      } else {
+        index += 1;
+      }
+    }
+    output.push(source.slice(stringStart, index));
+    plainStart = index;
+  }
+  output.push(decodeCssRuntimeUrl(source.slice(plainStart)));
+  return output.join("");
+}
+
+function cssWithoutComments(source) {
+  const output = [];
+  let index = 0;
+  let comments = 0;
+  while (index < source.length) {
+    if (source[index] === '"' || source[index] === "'") {
+      const quote = source[index];
+      output.push(quote);
+      index += 1;
+      while (index < source.length) {
+        output.push(source[index]);
+        if (source[index] === "\\" && index + 1 < source.length) {
+          index += 1;
+          output.push(source[index]);
+        } else if (source[index] === quote) {
+          index += 1;
+          break;
+        }
+        index += 1;
+      }
+      continue;
+    }
+    if (!source.startsWith("/*", index)) {
+      output.push(source[index]);
+      index += 1;
+      continue;
+    }
+    comments += 1;
+    if (comments > MAXIMUM_PACKAGE_ENTRIES) {
+      throw new Error("package CSS comment scan exceeds token limit");
+    }
+    const closing = source.indexOf("*/", index + 2);
+    const end = closing === -1 ? source.length : closing + 2;
+    for (; index < end; index += 1) {
+      output.push(/[\n\r]/u.test(source[index]) ? source[index] : " ");
+    }
+  }
+  return output.join("");
+}
+
+function decodeCssRuntimeUrl(value) {
+  const withoutContinuations = value.replaceAll(
+    /\\(?:\r\n|[\n\r\f])/gu,
+    "",
+  );
+  return withoutContinuations.replaceAll(
+    /\\(?:([0-9a-f]{1,6})(?:\r\n|[\t\n\f\r ])?|([^\n\r\f0-9a-f]))/giu,
+    (_escape, hexadecimal, escaped) => {
+      if (hexadecimal === undefined) return escaped ?? "";
+      const codePoint = Number.parseInt(hexadecimal, 16);
+      return codePoint >= 0 && codePoint <= 0x10_FFFF
+        ? String.fromCodePoint(codePoint)
+        : "\uFFFD";
+    },
+  );
+}
+
+function staticModuleSource(node) {
+  if (
+    node.type === "ImportDeclaration" ||
+    node.type === "ExportAllDeclaration" ||
+    node.type === "ExportNamedDeclaration"
+  ) {
+    return node.source;
+  }
+  return undefined;
+}
+
+function assertSealedParentRuntimeImport(path, specifier, sealedAsarPaths) {
+  const target = posix.normalize(posix.join(posix.dirname(path), specifier));
+  if (
+    sealedAsarPaths === undefined ||
+    target.startsWith("../") ||
+    !sealedAsarPaths.has(target) ||
+    !ALLOWED_ASAR_FILE.test(target)
+  ) {
+    throw new Error(
+      `relative runtime import ${specifier} from ${path} does not resolve to a sealed file`,
+    );
+  }
+}
+
+function isImportMetaUrl(node) {
+  return isMemberLike(node) &&
+    memberPropertyName(node) === "url" &&
+    node.object?.type === "MetaProperty" &&
+    node.object.meta?.name === "import" &&
+    node.object.property?.name === "meta";
+}
+
+function collectRuntimePathBindings(nodes, scopeBindings, parents) {
+  const createRequireFactories = new Set();
+  const fsFunctions = new Map();
+  const fsNamespaces = new Set();
+  const pathFunctions = new Map();
+  const pathNamespaces = new Set();
+  const constantValues = new Map();
+  const runtimeLoaders = new Set();
+  for (const node of nodes) {
+    if (node.type !== "ImportDeclaration") continue;
+    const source = node.source.value;
+    const isFs = NODE_FS_SPECIFIERS.has(source);
+    const isNodeModule = source === "module" || source === "node:module";
+    const isPath = NODE_PATH_SPECIFIERS.has(source);
+    if (!isFs && !isNodeModule && !isPath) continue;
+    for (const specifier of node.specifiers) {
+      if (specifier.importKind === "type" || specifier.importKind === "typeof") {
+        continue;
+      }
+      const binding = resolveBinding(specifier.local, scopeBindings, parents);
+      if (
+        isNodeModule &&
+        specifier.type === "ImportSpecifier" &&
+        importedName(specifier.imported) === "createRequire"
+      ) {
+        createRequireFactories.add(binding);
+        continue;
+      }
+      if (
+        specifier.type === "ImportNamespaceSpecifier" ||
+        specifier.type === "ImportDefaultSpecifier"
+      ) {
+        (isFs ? fsNamespaces : pathNamespaces).add(binding);
+        continue;
+      }
+      if (specifier.type !== "ImportSpecifier") continue;
+      const name = importedName(specifier.imported);
+      if (isFs && name === "promises") fsNamespaces.add(binding);
+      if (isFs && FS_PATH_ARGUMENT_INDEXES.has(name)) fsFunctions.set(binding, name);
+      if (isPath && PATH_BUILD_FUNCTIONS.has(name)) pathFunctions.set(binding, name);
+    }
+  }
+  for (const node of nodes) {
+    if (node.type !== "VariableDeclarator") continue;
+    const declaration = parents.get(node);
+    if (
+      declaration?.type === "VariableDeclaration" &&
+      declaration.kind === "const" &&
+      node.id.type === "Identifier" &&
+      node.init !== null
+    ) {
+      constantValues.set(
+        resolveBinding(node.id, scopeBindings, parents),
+        node.init,
+      );
+    }
+  }
+  const moduleLoaders = {
+    createRequireFactories,
+    runtimeLoaders,
+  };
+  for (const node of nodes) {
+    if (
+      node.type !== "VariableDeclarator" ||
+      node.id.type !== "Identifier" ||
+      !isCreateRequireInvocation(
+        node.init,
+        moduleLoaders,
+        constantValues,
+        scopeBindings,
+        parents,
+      )
+    ) continue;
+    runtimeLoaders.add(resolveBinding(node.id, scopeBindings, parents));
+  }
+  for (const node of nodes) {
+    if (node.type !== "VariableDeclarator" || node.id.type !== "Identifier") {
+      continue;
+    }
+    const fsNamespace = runtimeNamespaceReference(
+      node.init,
+      fsNamespaces,
+      NODE_FS_SPECIFIERS,
+      constantValues,
+      moduleLoaders,
+      scopeBindings,
+      parents,
+    );
+    const pathNamespace = runtimeNamespaceReference(
+      node.init,
+      pathNamespaces,
+      NODE_PATH_SPECIFIERS,
+      constantValues,
+      moduleLoaders,
+      scopeBindings,
+      parents,
+    );
+    const binding = resolveBinding(node.id, scopeBindings, parents);
+    if (fsNamespace === true) fsNamespaces.add(binding);
+    if (pathNamespace === true) pathNamespaces.add(binding);
+  }
+  for (const node of nodes) {
+    if (node.type !== "VariableDeclarator" || node.id.type !== "ObjectPattern") {
+      continue;
+    }
+    const fsNamespace = runtimeNamespaceReference(
+      node.init,
+      fsNamespaces,
+      NODE_FS_SPECIFIERS,
+      constantValues,
+      moduleLoaders,
+      scopeBindings,
+      parents,
+    );
+    const pathNamespace = runtimeNamespaceReference(
+      node.init,
+      pathNamespaces,
+      NODE_PATH_SPECIFIERS,
+      constantValues,
+      moduleLoaders,
+      scopeBindings,
+      parents,
+    );
+    if (!fsNamespace && !pathNamespace) continue;
+    let properties = 0;
+    for (const property of node.id.properties) {
+      properties += 1;
+      if (properties > 64) {
+        throw new Error("runtime path destructure exceeds property limit");
+      }
+      if (
+        property.type !== "ObjectProperty"
+      ) continue;
+      const name = importedName(property.key);
+      if (
+        fsNamespace &&
+        name === "promises" &&
+        property.value.type === "Identifier"
+      ) {
+        fsNamespaces.add(
+          resolveBinding(property.value, scopeBindings, parents),
+        );
+        continue;
+      }
+      if (
+        fsNamespace &&
+        name === "promises" &&
+        property.value.type === "ObjectPattern"
+      ) {
+        for (const nested of property.value.properties) {
+          properties += 1;
+          if (properties > 64) {
+            throw new Error("runtime path destructure exceeds property limit");
+          }
+          if (
+            nested.type !== "ObjectProperty" ||
+            nested.value.type !== "Identifier"
+          ) continue;
+          const nestedName = importedName(nested.key);
+          if (FS_PATH_ARGUMENT_INDEXES.has(nestedName)) {
+            fsFunctions.set(
+              resolveBinding(nested.value, scopeBindings, parents),
+              nestedName,
+            );
+          }
+        }
+        continue;
+      }
+      if (property.value.type !== "Identifier") continue;
+      const binding = resolveBinding(property.value, scopeBindings, parents);
+      if (fsNamespace && FS_PATH_ARGUMENT_INDEXES.has(name)) {
+        fsFunctions.set(
+          binding,
+          fsNamespace === RUNTIME_PATH_ALIAS_BUDGET
+            ? RUNTIME_PATH_ALIAS_BUDGET
+            : name,
+        );
+      }
+      if (pathNamespace && PATH_BUILD_FUNCTIONS.has(name)) {
+        pathFunctions.set(
+          binding,
+          pathNamespace === RUNTIME_PATH_ALIAS_BUDGET
+            ? RUNTIME_PATH_ALIAS_BUDGET
+            : name,
+        );
+      }
+    }
+  }
+  return {
+    constantValues,
+    fsFunctions,
+    fsNamespaces,
+    pathFunctions,
+    pathNamespaces,
+    moduleLoaders,
+  };
+}
+
+const RUNTIME_PATH_ALIAS_BUDGET = Symbol("runtime-path-alias-budget");
+
+function aliasedBindingInSet(
+  identifier,
+  targets,
+  constantValues,
+  scopeBindings,
+  parents,
+) {
+  let current = identifier;
+  const visited = new Set();
+  for (let depth = 0; depth < 64; depth += 1) {
+    const binding = resolveBinding(current, scopeBindings, parents);
+    if (targets.has(binding)) return true;
+    if (visited.has(binding)) return RUNTIME_PATH_ALIAS_BUDGET;
+    visited.add(binding);
+    const initializer = constantValues.get(binding);
+    if (initializer?.type !== "Identifier") return false;
+    current = initializer;
+  }
+  return RUNTIME_PATH_ALIAS_BUDGET;
+}
+
+function isCreateRequireInvocation(
+  node,
+  moduleLoaders,
+  constantValues,
+  scopeBindings,
+  parents,
+) {
+  if (node?.type !== "CallExpression" || node.arguments.length !== 1) {
+    return false;
+  }
+  const callee = unwrapSequenceTail(node.callee);
+  const context = unwrapSequenceTail(node.arguments[0]);
+  if (
+    !isImportMetaUrl(context) &&
+    !aliasedGlobalIdentifier(
+      context,
+      "__filename",
+      constantValues,
+      scopeBindings,
+      parents,
+    )
+  ) {
+    return false;
+  }
+  if (callee?.type === "Identifier") {
+    return aliasedBindingInSet(
+      callee,
+      moduleLoaders.createRequireFactories,
+      constantValues,
+      scopeBindings,
+      parents,
+    ) === true;
+  }
+  return isMemberLike(callee) &&
+    memberPropertyName(callee) === "createRequire" &&
+    ["module", "node:module"].includes(runtimeLoadedModuleSpecifier(
+      callee.object,
+      moduleLoaders,
+      constantValues,
+      scopeBindings,
+      parents,
+    ));
+}
+
+function aliasedGlobalIdentifier(
+  node,
+  globalName,
+  constantValues,
+  scopeBindings,
+  parents,
+  state = { bindings: new Set(), remaining: 64 },
+) {
+  state.remaining -= 1;
+  if (state.remaining < 0 || node?.type !== "Identifier") return false;
+  const binding = resolveBinding(node, scopeBindings, parents);
+  if (binding === `global:${globalName}`) return true;
+  if (state.bindings.has(binding)) return false;
+  const initializer = constantValues.get(binding);
+  if (initializer === undefined) return false;
+  state.bindings.add(binding);
+  const result = aliasedGlobalIdentifier(
+    initializer,
+    globalName,
+    constantValues,
+    scopeBindings,
+    parents,
+    state,
+  );
+  state.bindings.delete(binding);
+  return result;
+}
+
+function nodeLoaderObjectReference(
+  node,
+  constantValues,
+  scopeBindings,
+  parents,
+  state = { bindings: new Set(), remaining: 64 },
+) {
+  state.remaining -= 1;
+  if (state.remaining < 0) return false;
+  const reference = unwrapSequenceTail(node);
+  if (reference?.type === "Identifier") {
+    if (aliasedGlobalIdentifier(
+      reference,
+      "module",
+      constantValues,
+      scopeBindings,
+      parents,
+    )) return true;
+    const binding = resolveBinding(reference, scopeBindings, parents);
+    if (state.bindings.has(binding)) return false;
+    const initializer = constantValues.get(binding);
+    if (initializer === undefined) return false;
+    state.bindings.add(binding);
+    const result = nodeLoaderObjectReference(
+      initializer,
+      constantValues,
+      scopeBindings,
+      parents,
+      state,
+    );
+    state.bindings.delete(binding);
+    return result;
+  }
+  return isMemberLike(reference) &&
+    memberPropertyName(reference) === "mainModule" &&
+    aliasedGlobalIdentifier(
+      reference.object,
+      "process",
+      constantValues,
+      scopeBindings,
+      parents,
+    );
+}
+
+function isTrustedNodeRequireCallee(
+  callee,
+  constantValues,
+  scopeBindings,
+  parents,
+) {
+  return isMemberLike(callee) &&
+    memberPropertyName(callee) === "require" &&
+    nodeLoaderObjectReference(
+      callee.object,
+      constantValues,
+      scopeBindings,
+      parents,
+    );
+}
+
+function runtimeLoadedModuleSpecifier(
+  node,
+  moduleLoaders,
+  constantValues,
+  scopeBindings,
+  parents,
+  state = { bindings: new Set(), remaining: 64 },
+) {
+  state.remaining -= 1;
+  if (state.remaining < 0) return undefined;
+  let reference = unwrapSequenceTail(node);
+  while (
+    reference?.type === "AwaitExpression" ||
+    reference?.type === "ParenthesizedExpression" ||
+    reference?.type === "TSAsExpression" ||
+    reference?.type === "TSNonNullExpression" ||
+    reference?.type === "TSSatisfiesExpression"
+  ) reference = reference.expression ?? reference.argument;
+  if (reference?.type === "Identifier") {
+    const binding = resolveBinding(reference, scopeBindings, parents);
+    if (state.bindings.has(binding)) return undefined;
+    const initializer = constantValues.get(binding);
+    if (initializer === undefined) return undefined;
+    state.bindings.add(binding);
+    const result = runtimeLoadedModuleSpecifier(
+      initializer,
+      moduleLoaders,
+      constantValues,
+      scopeBindings,
+      parents,
+      state,
+    );
+    state.bindings.delete(binding);
+    return result;
+  }
+  if (
+    reference?.type === "ImportExpression" &&
+    reference.source.type === "StringLiteral"
+  ) return reference.source.value;
+  if (reference?.type !== "CallExpression" || reference.arguments.length !== 1) {
+    return undefined;
+  }
+  const callee = unwrapSequenceTail(reference.callee);
+  const argument = reference.arguments[0];
+  if (argument?.type !== "StringLiteral") return undefined;
+  if (callee?.type === "Import") return argument.value;
+  if (
+    isMemberLike(callee) &&
+    memberPropertyName(callee) === "getBuiltinModule" &&
+    aliasedGlobalIdentifier(
+      callee.object,
+      "process",
+      constantValues,
+      scopeBindings,
+      parents,
+    )
+  ) return argument.value;
+  if (isTrustedNodeRequireCallee(
+    callee,
+    constantValues,
+    scopeBindings,
+    parents,
+  )) return argument.value;
+  if (isCreateRequireInvocation(
+    callee,
+    moduleLoaders,
+    constantValues,
+    scopeBindings,
+    parents,
+  )) return argument.value;
+  if (callee?.type === "Identifier") {
+    const globalRequire = aliasedGlobalIdentifier(
+      callee,
+      "require",
+      constantValues,
+      scopeBindings,
+      parents,
+    );
+    const trustedLoader = aliasedBindingInSet(
+      callee,
+      moduleLoaders.runtimeLoaders,
+      constantValues,
+      scopeBindings,
+      parents,
+    );
+    if (globalRequire || trustedLoader === true) return argument.value;
+  }
+  return undefined;
+}
+
+function runtimeNamespaceReference(
+  node,
+  namespaces,
+  specifiers,
+  constantValues,
+  moduleLoaders,
+  scopeBindings,
+  parents,
+  state = { bindings: new Set(), remaining: 64 },
+) {
+  state.remaining -= 1;
+  if (state.remaining < 0) return RUNTIME_PATH_ALIAS_BUDGET;
+  const reference = unwrapSequenceTail(node);
+  const required = runtimeLoadedModuleSpecifier(
+    reference,
+    moduleLoaders,
+    constantValues,
+    scopeBindings,
+    parents,
+  );
+  if (specifiers.has(required)) return true;
+  if (reference?.type === "Identifier") {
+    const binding = resolveBinding(reference, scopeBindings, parents);
+    if (namespaces.has(binding)) return true;
+    if (state.bindings.has(binding)) return RUNTIME_PATH_ALIAS_BUDGET;
+    const initializer = constantValues.get(binding);
+    if (initializer === undefined) return false;
+    state.bindings.add(binding);
+    const result = runtimeNamespaceReference(
+      initializer,
+      namespaces,
+      specifiers,
+      constantValues,
+      moduleLoaders,
+      scopeBindings,
+      parents,
+      state,
+    );
+    state.bindings.delete(binding);
+    return result;
+  }
+  if (
+    specifiers === NODE_FS_SPECIFIERS &&
+    isMemberLike(reference) &&
+    memberPropertyName(reference) === "promises"
+  ) {
+    return runtimeNamespaceReference(
+      reference.object,
+      namespaces,
+      specifiers,
+      constantValues,
+      moduleLoaders,
+      scopeBindings,
+      parents,
+      state,
+    );
+  }
+  return false;
+}
+
+function namespaceMethodName(
+  callee,
+  namespaces,
+  specifiers,
+  constantValues,
+  moduleLoaders,
+  scopeBindings,
+  parents,
+) {
+  if (!isMemberLike(callee)) return undefined;
+  const name = memberPropertyName(callee);
+  if (name === undefined) return undefined;
+  const namespace = runtimeNamespaceReference(
+    callee.object,
+    namespaces,
+    specifiers,
+    constantValues,
+    moduleLoaders,
+    scopeBindings,
+    parents,
+  );
+  return namespace === RUNTIME_PATH_ALIAS_BUDGET
+    ? RUNTIME_PATH_ALIAS_BUDGET
+    : namespace
+      ? name
+      : undefined;
+}
+
+function aliasedRuntimeFunctionName(
+  identifier,
+  functions,
+  namespaces,
+  specifiers,
+  allowedFunctions,
+  constantValues,
+  moduleLoaders,
+  scopeBindings,
+  parents,
+) {
+  let current = identifier;
+  const visited = new Set();
+  for (let depth = 0; depth < 64; depth += 1) {
+    const binding = resolveBinding(current, scopeBindings, parents);
+    if (functions.has(binding)) return functions.get(binding);
+    if (visited.has(binding)) return RUNTIME_PATH_ALIAS_BUDGET;
+    visited.add(binding);
+    const initializer = constantValues.get(binding);
+    if (initializer?.type === "Identifier") {
+      current = initializer;
+      continue;
+    }
+    const member = namespaceMethodName(
+      initializer,
+      namespaces,
+      specifiers,
+      constantValues,
+      moduleLoaders,
+      scopeBindings,
+      parents,
+    );
+    if (member === RUNTIME_PATH_ALIAS_BUDGET) return member;
+    return allowedFunctions.has(member) ? member : undefined;
+  }
+  return RUNTIME_PATH_ALIAS_BUDGET;
+}
+
+function pathBuilderName(node, bindings, scopeBindings, parents) {
+  if (node?.type !== "CallExpression") return undefined;
+  const callee = unwrapSequenceTail(node.callee);
+  if (callee?.type === "Identifier") {
+    return aliasedRuntimeFunctionName(
+      callee,
+      bindings.pathFunctions,
+      bindings.pathNamespaces,
+      NODE_PATH_SPECIFIERS,
+      PATH_BUILD_FUNCTIONS,
+      bindings.constantValues,
+      bindings.moduleLoaders,
+      scopeBindings,
+      parents,
+    );
+  }
+  const name = namespaceMethodName(
+    callee,
+    bindings.pathNamespaces,
+    NODE_PATH_SPECIFIERS,
+    bindings.constantValues,
+    bindings.moduleLoaders,
+    scopeBindings,
+    parents,
+  );
+  return name === RUNTIME_PATH_ALIAS_BUDGET
+    ? name
+    : PATH_BUILD_FUNCTIONS.has(name)
+      ? name
+      : undefined;
+}
+
+function runtimePathExpressionEscapes(
+  node,
+  bindings,
+  scopeBindings,
+  parents,
+  state = { bindings: new Set(), remaining: 512 },
+) {
+  const value = staticRuntimePathValue(
+    node,
+    bindings,
+    scopeBindings,
+    parents,
+    state,
+  );
+  return value.kind === "budget" ||
+    value.kind === "explicit-parent" ||
+    (value.kind === "value" && parentPathEscapes(value.value)) ||
+    (value.kind === "alternatives" && value.values.some(parentPathEscapes));
+}
+
+function runtimeStringOptions(result) {
+  if (result.kind === "value") return [result.value];
+  if (result.kind === "alternatives") return result.values;
+  return undefined;
+}
+
+function combineRuntimeStringResults(results, separator) {
+  if (results.some((result) => result.kind === "budget")) return { kind: "budget" };
+  if (results.some((result) => result.kind === "explicit-parent")) {
+    return { kind: "explicit-parent" };
+  }
+  const options = results.map(runtimeStringOptions);
+  if (options.some((value) => value === undefined)) return { kind: "unknown" };
+  let combinations = [""];
+  for (const choices of options) {
+    const next = new Set();
+    for (const prefix of combinations) {
+      for (const choice of choices) {
+        const value = prefix === "" ? choice : `${prefix}${separator}${choice}`;
+        if (value.length > 4_096 || next.size >= 64) return { kind: "budget" };
+        next.add(value);
+      }
+    }
+    combinations = [...next];
+  }
+  return combinations.length === 1
+    ? { kind: "value", value: combinations[0] }
+    : { kind: "alternatives", values: combinations };
+}
+
+function staticRuntimePathValue(
+  node,
+  bindings,
+  scopeBindings,
+  parents,
+  state,
+) {
+  state.remaining -= 1;
+  if (state.remaining < 0) return { kind: "budget" };
+  if (node === null || typeof node !== "object") return { kind: "unknown" };
+  if (node.type === "StringLiteral") {
+    return node.value.length > 4_096
+      ? { kind: "budget" }
+      : { kind: "value", value: node.value };
+  }
+  if (node.type === "TemplateLiteral") {
+    const parts = [];
+    for (let index = 0; index < node.quasis.length; index += 1) {
+      const quasi = node.quasis[index]?.value?.cooked ?? node.quasis[index]?.value?.raw;
+      if (typeof quasi !== "string") return { kind: "budget" };
+      if (parentPathEscapes(quasi)) return { kind: "explicit-parent" };
+      parts.push({ kind: "value", value: quasi });
+      if (index < node.expressions.length) {
+        parts.push(staticRuntimePathValue(
+          node.expressions[index],
+          bindings,
+          scopeBindings,
+          parents,
+          state,
+        ));
+      }
+    }
+    return combineRuntimeStringResults(parts, "");
+  }
+  if (
+    node.type === "TSAsExpression" ||
+    node.type === "TSSatisfiesExpression" ||
+    node.type === "TSNonNullExpression" ||
+    node.type === "TypeCastExpression" ||
+    node.type === "ParenthesizedExpression"
+  ) {
+    return staticRuntimePathValue(
+      node.expression,
+      bindings,
+      scopeBindings,
+      parents,
+      state,
+    );
+  }
+  if (node.type === "BinaryExpression" && node.operator === "+") {
+    const parts = [node.left, node.right].map((part) =>
+      staticRuntimePathValue(
+        part,
+        bindings,
+        scopeBindings,
+        parents,
+        state,
+      ));
+    return combineRuntimeStringResults(parts, "");
+  }
+  if (
+    node.type === "ConditionalExpression" ||
+    node.type === "LogicalExpression"
+  ) {
+    const alternatives = node.type === "ConditionalExpression"
+      ? [node.consequent, node.alternate]
+      : [node.left, node.right];
+    const results = alternatives.map((alternative) =>
+      staticRuntimePathValue(
+        alternative,
+        bindings,
+        scopeBindings,
+        parents,
+        state,
+      ));
+    if (results.some((result) => result.kind === "budget")) return { kind: "budget" };
+    if (results.some((result) => result.kind === "explicit-parent")) {
+      return { kind: "explicit-parent" };
+    }
+    const values = new Set(results.flatMap((result) =>
+      runtimeStringOptions(result) ?? []));
+    if (values.size > 64) return { kind: "budget" };
+    if (values.size === 0) return { kind: "unknown" };
+    if (values.size === 1 && results.every((result) =>
+      runtimeStringOptions(result) !== undefined)) {
+      return { kind: "value", value: [...values][0] };
+    }
+    return { kind: "alternatives", values: [...values] };
+  }
+  const pathBuilder = pathBuilderName(node, bindings, scopeBindings, parents);
+  if (pathBuilder === RUNTIME_PATH_ALIAS_BUDGET) return { kind: "budget" };
+  if (pathBuilder !== undefined) {
+    const parts = [];
+    for (const argument of node.arguments) {
+      if (argument?.type !== "SpreadElement") {
+        parts.push(staticRuntimePathValue(
+          argument,
+          bindings,
+          scopeBindings,
+          parents,
+          state,
+        ));
+        continue;
+      }
+      if (argument.argument.type !== "ArrayExpression") {
+        parts.push({ kind: "unknown" });
+        continue;
+      }
+      for (const element of argument.argument.elements) {
+        if (element === null || element.type === "SpreadElement") {
+          parts.push({ kind: "unknown" });
+        } else {
+          parts.push(staticRuntimePathValue(
+            element,
+            bindings,
+            scopeBindings,
+            parents,
+            state,
+          ));
+        }
+      }
+    }
+    if (parts.some((part) =>
+      runtimeStringOptions(part)?.some(hasParentPathSegment))) {
+      return { kind: "explicit-parent" };
+    }
+    return combineRuntimeStringResults(parts, "/");
+  }
+  if (node.type === "Identifier") {
+    const binding = resolveBinding(node, scopeBindings, parents);
+    const initializer = bindings.constantValues.get(binding);
+    if (initializer === undefined) return { kind: "unknown" };
+    if (state.bindings.has(binding)) return { kind: "budget" };
+    state.bindings.add(binding);
+    const result = staticRuntimePathValue(
+      initializer,
+      bindings,
+      scopeBindings,
+      parents,
+      state,
+    );
+    state.bindings.delete(binding);
+    return result;
+  }
+  return { kind: "unknown" };
+}
+
+function fsPathArgumentIndexes(name) {
+  return FS_PATH_ARGUMENT_INDEXES.get(name) ?? [];
+}
+
+function fsRealpathNativeName(
+  node,
+  bindings,
+  scopeBindings,
+  parents,
+) {
+  const reference = unwrapSequenceTail(node);
+  if (
+    !isMemberLike(reference) ||
+    memberPropertyName(reference) !== "native"
+  ) return undefined;
+  const realpathMember = unwrapSequenceTail(reference.object);
+  if (!isMemberLike(realpathMember)) return undefined;
+  const name = memberPropertyName(realpathMember);
+  if (name !== "realpath" && name !== "realpathSync") return undefined;
+  const namespace = runtimeNamespaceReference(
+    realpathMember.object,
+    bindings.fsNamespaces,
+    NODE_FS_SPECIFIERS,
+    bindings.constantValues,
+    bindings.moduleLoaders,
+    scopeBindings,
+    parents,
+  );
+  return namespace === RUNTIME_PATH_ALIAS_BUDGET
+    ? namespace
+    : namespace
+      ? name
+      : undefined;
+}
+
+function aliasedFsRealpathNativeName(
+  identifier,
+  bindings,
+  scopeBindings,
+  parents,
+) {
+  let current = identifier;
+  const visited = new Set();
+  for (let depth = 0; depth < 64; depth += 1) {
+    const binding = resolveBinding(current, scopeBindings, parents);
+    if (visited.has(binding)) return RUNTIME_PATH_ALIAS_BUDGET;
+    visited.add(binding);
+    const initializer = bindings.constantValues.get(binding);
+    if (initializer?.type === "Identifier") {
+      current = initializer;
+      continue;
+    }
+    return fsRealpathNativeName(
+      initializer,
+      bindings,
+      scopeBindings,
+      parents,
+    );
+  }
+  return RUNTIME_PATH_ALIAS_BUDGET;
+}
+
+function fsPathCallName(node, bindings, scopeBindings, parents) {
+  if (node.type !== "CallExpression") return undefined;
+  const callee = unwrapSequenceTail(node.callee);
+  if (callee?.type === "Identifier") {
+    const direct = aliasedRuntimeFunctionName(
+      callee,
+      bindings.fsFunctions,
+      bindings.fsNamespaces,
+      NODE_FS_SPECIFIERS,
+      FS_PATH_ARGUMENT_INDEXES,
+      bindings.constantValues,
+      bindings.moduleLoaders,
+      scopeBindings,
+      parents,
+    );
+    return direct ?? aliasedFsRealpathNativeName(
+      callee,
+      bindings,
+      scopeBindings,
+      parents,
+    );
+  }
+  const native = fsRealpathNativeName(
+    callee,
+    bindings,
+    scopeBindings,
+    parents,
+  );
+  if (native !== undefined) return native;
+  const name = namespaceMethodName(
+    callee,
+    bindings.fsNamespaces,
+    NODE_FS_SPECIFIERS,
+    bindings.constantValues,
+    bindings.moduleLoaders,
+    scopeBindings,
+    parents,
+  );
+  return name === RUNTIME_PATH_ALIAS_BUDGET
+    ? name
+    : FS_PATH_ARGUMENT_INDEXES.has(name)
+      ? name
+      : undefined;
+}
+
+function dynamicImportArgument(node) {
+  if (node.type === "ImportExpression") return node.source;
+  if (
+    node.type === "CallExpression" &&
+    unwrapSequenceTail(node.callee)?.type === "Import"
+  ) return node.arguments[0];
+  return undefined;
+}
+
+function globalRequireArgument(node, scopeBindings, parents) {
+  if (node.type !== "CallExpression") return undefined;
+  const callee = unwrapSequenceTail(node.callee);
+  return callee?.type === "Identifier" &&
+      resolveBinding(callee, scopeBindings, parents) === "global:require"
+    ? node.arguments[0]
+    : undefined;
+}
+
+function newImportMetaUrlArgument(node, scopeBindings, parents) {
+  if (node.type !== "NewExpression" || node.arguments.length !== 2) {
+    return undefined;
+  }
+  const callee = unwrapSequenceTail(node.callee);
+  const globalUrl = callee?.type === "Identifier" &&
+    resolveBinding(callee, scopeBindings, parents) === "global:URL";
+  const globalThisUrl = isMemberLike(callee) &&
+    memberPropertyName(callee) === "URL" &&
+    callee.object?.type === "Identifier" &&
+    resolveBinding(callee.object, scopeBindings, parents) === "global:globalThis";
+  return (globalUrl || globalThisUrl) &&
+      isImportMetaUrl(node.arguments[1])
+    ? node.arguments[0]
+    : undefined;
+}
+
+function decodeRuntimeUrlPath(value) {
+  if (typeof value !== "string" || value.length > 4_096) {
+    return { kind: "budget" };
+  }
+  let decoded = value.replaceAll(/[\t\n\r]/gu, "");
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    let next;
+    try {
+      next = decodeURIComponent(decoded);
+    } catch {
+      return { kind: "budget" };
+    }
+    if (next.length > 4_096) return { kind: "budget" };
+    if (next === decoded) return { kind: "value", value: decoded };
+    decoded = next;
+  }
+  return { kind: "budget" };
+}
+
+function runtimeUrlPathEscapes(value) {
+  const decoded = decodeRuntimeUrlPath(value);
+  return decoded.kind !== "value" || parentPathEscapes(decoded.value);
+}
+
+function assertNoUnsafeParentRuntimeReferences(
+  path,
+  source,
+  sealedAsarPaths,
+) {
+  if (!PACKAGED_RUNTIME_PATH.test(path)) return;
+  if (PARENT_RUNTIME_REFERENCE.test(path)) {
+    throw new Error(`${path}: forbidden parent-directory runtime reference`);
+  }
+  if (Buffer.byteLength(source, "utf8") > MAXIMUM_EXTERNAL_TEXT_BYTES) {
+    throw new Error(`${path}: package runtime path scan exceeds byte limit`);
+  }
+  if (/\.html$/iu.test(path)) {
+    if (htmlRuntimeUrls(source).some(runtimeUrlPathEscapes)) {
+      throw new Error(`${path}: forbidden parent-directory runtime reference`);
+    }
+    return;
+  }
+  if (/\.css$/iu.test(path)) {
+    if (cssRuntimeUrls(source).some((value) =>
+      runtimeUrlPathEscapes(decodeCssRuntimeUrl(value)))) {
+      throw new Error(`${path}: forbidden parent-directory runtime reference`);
+    }
+    return;
+  }
+  if (!/\.(?:c|m)?(?:j|t)sx?$/iu.test(path)) {
+    if (PARENT_RUNTIME_REFERENCE.test(source)) {
+      throw new Error(`${path}: forbidden parent-directory runtime reference`);
+    }
+    return;
+  }
+  let parsed;
+  try {
+    parsed = parseJavaScript(source, {
+      attachComment: false,
+      plugins: [
+        ...(/\.(?:c|m)?tsx?$/iu.test(path) ? ["typescript"] : []),
+        ...(/\.[jt]sx$/iu.test(path) ? ["jsx"] : []),
+      ],
+      sourceType: "unambiguous",
+    });
+  } catch (error) {
+    if (PARENT_RUNTIME_REFERENCE.test(source)) {
+      throw new Error(`${path}: forbidden parent-directory runtime reference`);
+    }
+    throw error;
+  }
+  const nodes = [];
+  const parents = new WeakMap();
+  const pending = [parsed.program];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    nodes.push(node);
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) {
+        for (const entry of child) {
+          if (entry?.type !== undefined) {
+            parents.set(entry, node);
+            pending.push(entry);
+          }
+        }
+      } else if (child?.type !== undefined) {
+        parents.set(child, node);
+        pending.push(child);
+      }
+    }
+  }
+  const scopeBindings = buildScopeBindings(nodes, parents);
+  const bindings = collectRuntimePathBindings(nodes, scopeBindings, parents);
+  for (const node of nodes) {
+    const moduleSource = staticModuleSource(node);
+    if (
+      moduleSource?.type === "StringLiteral" &&
+      parentPathEscapes(moduleSource.value)
+    ) {
+      assertSealedParentRuntimeImport(
+        path,
+        moduleSource.value,
+        sealedAsarPaths,
+      );
+    }
+    const dynamicImport = dynamicImportArgument(node);
+    if (
+      dynamicImport !== undefined &&
+      runtimePathExpressionEscapes(
+        dynamicImport,
+        bindings,
+        scopeBindings,
+        parents,
+      )
+    ) {
+      throw new Error(`${path}: forbidden parent-directory runtime reference`);
+    }
+    const requireArgument = globalRequireArgument(node, scopeBindings, parents);
+    if (
+      requireArgument !== undefined &&
+      runtimePathExpressionEscapes(
+        requireArgument,
+        bindings,
+        scopeBindings,
+        parents,
+      )
+    ) {
+      throw new Error(`${path}: forbidden parent-directory runtime reference`);
+    }
+    const urlArgument = newImportMetaUrlArgument(node, scopeBindings, parents);
+    if (urlArgument !== undefined) {
+      const rawUrlValue = staticRuntimePathValue(
+        urlArgument,
+        bindings,
+        scopeBindings,
+        parents,
+        { bindings: new Set(), remaining: 512 },
+      );
+      if (
+        rawUrlValue.kind === "budget" ||
+        rawUrlValue.kind === "explicit-parent"
+      ) {
+        throw new Error(`${path}: forbidden parent-directory runtime reference`);
+      }
+      const urlOptions = runtimeStringOptions(rawUrlValue);
+      if (urlOptions !== undefined) {
+        for (const option of urlOptions) {
+          const decoded = decodeRuntimeUrlPath(option);
+          if (decoded.kind !== "value") {
+            throw new Error(`${path}: forbidden parent-directory runtime reference`);
+          }
+          if (parentPathEscapes(decoded.value)) {
+            assertSealedParentRuntimeImport(path, decoded.value, sealedAsarPaths);
+          }
+        }
+      } else if (
+        runtimePathExpressionEscapes(
+          urlArgument,
+          bindings,
+          scopeBindings,
+          parents,
+        )
+      ) {
+        throw new Error(`${path}: forbidden parent-directory runtime reference`);
+      }
+    }
+    const fsName = fsPathCallName(node, bindings, scopeBindings, parents);
+    if (fsName === RUNTIME_PATH_ALIAS_BUDGET) {
+      throw new Error(`${path}: runtime path alias scan exceeds depth limit`);
+    }
+    if (
+      fsName !== undefined &&
+      fsPathArgumentIndexes(fsName).some((index) => {
+        const argument = node.arguments[index];
+        return argument?.type === "SpreadElement" ||
+          runtimePathExpressionEscapes(
+            argument,
+            bindings,
+            scopeBindings,
+            parents,
+          );
+      })
+    ) {
+      throw new Error(`${path}: forbidden parent-directory runtime reference`);
+    }
+  }
+}
+
+function assertNoProviderTestMaterialWithSealedAsar(
+  path,
+  bytes,
+  sealedAsarPaths,
+) {
   const normalizedPath = normalizeArchiveEntry(path);
   const source = Buffer.isBuffer(bytes)
     ? bytes.toString("utf8")
     : Buffer.from(bytes).toString("utf8");
+  assertNoUnsafeParentRuntimeReferences(
+    normalizedPath,
+    source,
+    sealedAsarPaths,
+  );
   assertNoM5BWorkflowPackageMaterial(normalizedPath, bytes);
   assertNoM5CPackageMaterial(normalizedPath, bytes);
   assertNoM5DPackageMaterial(normalizedPath, bytes);
@@ -769,6 +2407,10 @@ export function assertNoProviderTestMaterial(path, bytes) {
     throw new Error(`${normalizedPath}: forbidden packaged provider key value`);
   }
   assertNoSensitiveProviderProperties(normalizedPath, source);
+}
+
+export function assertNoProviderTestMaterial(path, bytes) {
+  return assertNoProviderTestMaterialWithSealedAsar(path, bytes, undefined);
 }
 
 function normalizedPropertyName(value) {

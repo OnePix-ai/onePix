@@ -32,7 +32,7 @@ import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-pat
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { M5D_PROVIDER_SOURCE_PATHS } from "../../scripts/m5d/provider-source-paths.mjs";
 // @ts-expect-error Executable package verifier intentionally has no declaration file.
-import { compareAgentSkillResourceTrees, runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
+import { assertNoProviderTestMaterial, compareAgentSkillResourceTrees, runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -83,6 +83,137 @@ const validAppPackageJson = JSON.stringify({
   name: "@onepix/desktop",
   version: "0.1.0-rc.1",
 });
+const reviewedFsPathArgumentIndexes = new Map<string, readonly number[]>([
+  ["access", [0]],
+  ["accessSync", [0]],
+  ["appendFile", [0]],
+  ["appendFileSync", [0]],
+  ["chmod", [0]],
+  ["chmodSync", [0]],
+  ["chown", [0]],
+  ["chownSync", [0]],
+  ["copyFile", [0, 1]],
+  ["copyFileSync", [0, 1]],
+  ["cp", [0, 1]],
+  ["cpSync", [0, 1]],
+  ["createReadStream", [0]],
+  ["createWriteStream", [0]],
+  ["exists", [0]],
+  ["existsSync", [0]],
+  ["glob", [0]],
+  ["globSync", [0]],
+  ["lchmod", [0]],
+  ["lchmodSync", [0]],
+  ["lchown", [0]],
+  ["lchownSync", [0]],
+  ["link", [0, 1]],
+  ["linkSync", [0, 1]],
+  ["lstat", [0]],
+  ["lstatSync", [0]],
+  ["lutimes", [0]],
+  ["lutimesSync", [0]],
+  ["mkdir", [0]],
+  ["mkdirSync", [0]],
+  ["mkdtemp", [0]],
+  ["mkdtempDisposable", [0]],
+  ["mkdtempDisposableSync", [0]],
+  ["mkdtempSync", [0]],
+  ["open", [0]],
+  ["openAsBlob", [0]],
+  ["openSync", [0]],
+  ["opendir", [0]],
+  ["opendirSync", [0]],
+  ["readFile", [0]],
+  ["readFileSync", [0]],
+  ["readdir", [0]],
+  ["readdirSync", [0]],
+  ["readlink", [0]],
+  ["readlinkSync", [0]],
+  ["realpath", [0]],
+  ["realpathSync", [0]],
+  ["rename", [0, 1]],
+  ["renameSync", [0, 1]],
+  ["rm", [0]],
+  ["rmSync", [0]],
+  ["rmdir", [0]],
+  ["rmdirSync", [0]],
+  ["stat", [0]],
+  ["statSync", [0]],
+  ["statfs", [0]],
+  ["statfsSync", [0]],
+  ["symlink", [0, 1]],
+  ["symlinkSync", [0, 1]],
+  ["truncate", [0]],
+  ["truncateSync", [0]],
+  ["unlink", [0]],
+  ["unlinkSync", [0]],
+  ["unwatchFile", [0]],
+  ["utimes", [0]],
+  ["utimesSync", [0]],
+  ["watch", [0]],
+  ["watchFile", [0]],
+  ["writeFile", [0]],
+  ["writeFileSync", [0]],
+]);
+const reviewedTwoPathFsApis = new Set([
+  "copyFile",
+  "copyFileSync",
+  "cp",
+  "cpSync",
+  "link",
+  "linkSync",
+  "rename",
+  "renameSync",
+  "symlink",
+  "symlinkSync",
+]);
+const reviewedNodeFsRuntimePathExports = [
+  "access", "accessSync", "appendFile", "appendFileSync", "chmod", "chmodSync",
+  "chown", "chownSync", "copyFile", "copyFileSync", "cp", "cpSync",
+  "createReadStream", "createWriteStream", "exists", "existsSync", "glob",
+  "globSync", "lchmod", "lchmodSync", "lchown", "lchownSync", "link",
+  "linkSync", "lstat", "lstatSync", "lutimes", "lutimesSync", "mkdir",
+  "mkdirSync", "mkdtemp", "mkdtempDisposableSync", "mkdtempSync", "open",
+  "openAsBlob", "openSync", "opendir", "opendirSync", "readFile", "readFileSync",
+  "readdir", "readdirSync", "readlink", "readlinkSync", "realpath", "realpathSync",
+  "rename", "renameSync", "rm", "rmSync", "rmdir", "rmdirSync", "stat",
+  "statSync", "statfs", "statfsSync", "symlink", "symlinkSync", "truncate",
+  "truncateSync", "unlink", "unlinkSync", "unwatchFile", "utimes", "utimesSync",
+  "watch", "watchFile", "writeFile", "writeFileSync",
+] as const;
+const reviewedNodeFsPromisesRuntimePathExports = [
+  "access", "appendFile", "chmod", "chown", "copyFile", "cp", "glob", "lchmod",
+  "lchown", "link", "lstat", "lutimes", "mkdir", "mkdtemp", "mkdtempDisposable",
+  "open", "opendir", "readFile", "readdir", "readlink", "realpath", "rename", "rm",
+  "rmdir", "stat", "statfs", "symlink", "truncate", "unlink", "utimes", "watch",
+  "writeFile",
+] as const;
+const reviewedFsPathCallForms = [
+  ["direct ESM", (name: string) => [
+    `import { ${name} as operation } from "${name === "mkdtempDisposable" ? "node:fs/promises" : "node:fs"}";`,
+    "operation",
+  ]],
+  ["ESM namespace", (name: string) => [
+    `import * as fs from "${name === "mkdtempDisposable" ? "node:fs/promises" : "node:fs"}";`,
+    `fs.${name}`,
+  ]],
+  ["CommonJS namespace", (name: string) => [
+    `const fs = require("${name === "mkdtempDisposable" ? "node:fs/promises" : "node:fs"}");`,
+    `fs.${name}`,
+  ]],
+] as const;
+const reviewedFsPathCases = [...reviewedFsPathArgumentIndexes].flatMap(
+  ([name, pathIndexes]) => reviewedFsPathCallForms.flatMap(([form, render]) => {
+    const [preamble, callee] = render(name);
+    return pathIndexes.map((pathIndex) => {
+      const argumentsSource = Array.from(
+        { length: Math.max(...pathIndexes) + 1 },
+        (_value, index) => index === pathIndex ? '"../outside"' : '"owned"',
+      ).join(", ");
+      return [name, form, pathIndex, `${preamble}\n${callee}(${argumentsSource});`] as const;
+    });
+  }),
+);
 const governedProviderSourcePaths = Object.freeze([
   "packages/provider-adapters/src/core/canonical-json.ts",
   "packages/provider-adapters/src/core/failure.ts",
@@ -423,6 +554,17 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
       recursive: true,
     },
   );
+}
+
+async function installArchiveMainChunk(
+  fixture: ArchiveFixture,
+  source: string,
+): Promise<void> {
+  const chunksRoot = join(fixture.archiveSource, "out", "main", "chunks");
+  await mkdir(chunksRoot, { recursive: true });
+  await writeFile(join(chunksRoot, "parent-path-fixture.js"), source, "utf8");
+  await createPackage(fixture.archiveSource, fixture.archivePath);
+  await installPackagedResources(fixture.fixtureRoot);
 }
 
 describe("desktop package configuration", () => {
@@ -1857,6 +1999,936 @@ ${cleanupScript}
       await removeArchiveFixture(fixture);
     }
   }, 60_000);
+
+  it("accepts a sealed parent-directory static import with an existing ASAR target", async () => {
+    const fixture = await createArchiveFixture();
+    try {
+      await installArchiveMainChunk(fixture, 'import "../utility.js";\n');
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).resolves.toMatchObject({
+        stdout: expect.stringContaining("Verified 1 app.asar archive"),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it("ignores parent-directory text inside JavaScript comments", async () => {
+    const fixture = await createArchiveFixture();
+    try {
+      await installArchiveMainChunk(fixture, [
+        "/**",
+        " * import('../comment-only.js')",
+        " * @link ../dispatcher/client",
+        " */",
+        "export {};",
+      ].join("\n"));
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).resolves.toMatchObject({
+        stdout: expect.stringContaining("Verified 1 app.asar archive"),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it.each([
+    ["missing target", 'import "../missing.js";', "../missing.js"],
+    ["ASAR-root escape", 'import "../../../../outside.js";', "../../../../outside.js"],
+  ])("rejects a parent-directory static import with %s", async (
+    _label,
+    source,
+    specifier,
+  ) => {
+    const fixture = await createArchiveFixture();
+    try {
+      await installArchiveMainChunk(fixture, source);
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).rejects.toMatchObject({
+        stderr: expect.stringContaining(
+          `relative runtime import ${specifier} from out/main/chunks/parent-path-fixture.js does not resolve to a sealed file`,
+        ),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it.each([
+    ["require", 'require("../../../../outside.js");'],
+    ["dynamic import", 'import("../../../../outside.js");'],
+    ["dynamic require", 'require(`../${name}.js`);'],
+    ["dynamic import template", 'import(`../${name}.js`);'],
+  ])("rejects a parent-directory runtime escape through %s", async (
+    _label,
+    source,
+  ) => {
+    const fixture = await createArchiveFixture();
+    try {
+      await installArchiveMainChunk(fixture, source);
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).rejects.toMatchObject({
+        stderr: expect.stringContaining(
+          "forbidden parent-directory runtime reference",
+        ),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it("allows non-executed parent-path strings and third-party separators", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from([
+        'const p = "../not-consumed.json";',
+        'const separator = Array(level + 1).join("../");',
+        'const prose = "Documentation may mention ../relative paths";',
+      ].join("\n")),
+    )).not.toThrow();
+  });
+
+  it("accepts a sealed parent-directory new URL target", async () => {
+    const fixture = await createArchiveFixture();
+    try {
+      await installArchiveMainChunk(
+        fixture,
+        'const target = new URL("../utility.js", import.meta.url);\n',
+      );
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).resolves.toMatchObject({
+        stdout: expect.stringContaining("Verified 1 app.asar archive"),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it("rejects an escaping parent-directory new URL target", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/chunks/runtime.js",
+      Buffer.from('const target = new URL("../../../../outside.js", import.meta.url);'),
+    )).toThrow(/does not resolve to a sealed file/iu);
+  });
+
+  it("rejects a dynamic parent-directory new URL target", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/chunks/runtime.js",
+      Buffer.from('const target = new URL(`../${name}.js`, import.meta.url);'),
+    )).toThrow(/parent-directory runtime reference/iu);
+  });
+
+  it("rejects a percent-encoded parent-directory new URL target", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/chunks/runtime.js",
+      Buffer.from('const target = new URL("%2e%2e/outside.js", import.meta.url);'),
+    )).toThrow(/does not resolve to a sealed file/iu);
+  });
+
+  it("rejects a parent-directory globalThis.URL target", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/chunks/runtime.js",
+      Buffer.from('const target = new globalThis.URL("../../../../outside.js", import.meta.url);'),
+    )).toThrow(/does not resolve to a sealed file/iu);
+  });
+
+  it("covers every reviewed runtime Node 25 fs path export", async () => {
+    expect(process.versions.node).toMatch(/^25[.]/u);
+    const modules = [
+      [await import("node:fs"), reviewedNodeFsRuntimePathExports],
+      [await import("node:fs/promises"), reviewedNodeFsPromisesRuntimePathExports],
+    ] as const;
+    for (const [runtimeModule, names] of modules) {
+      const runtimeExports = runtimeModule as unknown as Record<string, unknown>;
+      for (const name of names) {
+        expect(typeof runtimeExports[name]).toBe("function");
+        expect(reviewedFsPathArgumentIndexes.get(name)).toEqual(
+          reviewedTwoPathFsApis.has(name) ? [0, 1] : [0],
+        );
+      }
+    }
+    expect([...reviewedFsPathArgumentIndexes.keys()].sort()).toEqual(
+      [...new Set([
+        ...reviewedNodeFsRuntimePathExports,
+        ...reviewedNodeFsPromisesRuntimePathExports,
+      ])].sort(),
+    );
+  });
+
+  it.each(reviewedFsPathCases)(
+    "rejects %s %s path argument %i when it escapes the package",
+    (_name, _form, _pathIndex, source) => {
+      expect(() => assertNoProviderTestMaterial(
+        "out/main/runtime.js",
+        Buffer.from(source),
+      )).toThrow(/parent-directory runtime reference/iu);
+    },
+  );
+
+  it("allows parent text passed only to descriptor-based fs APIs", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from([
+        "import { closeSync, fstatSync, readSync, writeSync } from \"node:fs\";",
+        "closeSync(3);",
+        "fstatSync(3);",
+        "readSync(3, Buffer.from('../not-a-path'), 0, 1, 0);",
+        "writeSync(3, '../not-a-path');",
+      ].join("\n")),
+    )).not.toThrow();
+  });
+
+  it.each([
+    ["js", "dynamic parent template", "readFile(`../${name}.json`);"],
+    ["ts", "dynamic parent template", "readFile(`../${name}.json`);"],
+    ["js", "static parent concatenation", "readFile('..' + '/outside.json');"],
+    ["ts", "static parent concatenation", "readFile('..' + '/outside.json');"],
+    ["js", "normalized parent escape", "readFile('nested/../../outside');"],
+    ["ts", "normalized parent escape", "readFile('nested/../../outside');"],
+    ["ts", "as-wrapped parent path", 'readFile("../outside" as string);'],
+    ["ts", "non-null-wrapped parent path", 'readFile("../outside"!);'],
+    ["ts", "parenthesized parent path", 'readFile((("../outside")));'],
+    [
+      "js",
+      "node:path join consumed by open",
+      [
+        'import { open } from "node:fs/promises";',
+        'import { join } from "node:path";',
+        'open(join("..", "outside.json"));',
+      ].join("\n"),
+    ],
+    [
+      "ts",
+      "node:path resolve consumed by stat",
+      [
+        'import * as fs from "node:fs";',
+        'import path from "node:path";',
+        'fs.statSync(path.resolve("nested", "..", "..", "outside.json"));',
+      ].join("\n"),
+    ],
+  ])("rejects a %s package asset with %s", (extension, _label, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      `out/main/runtime.${extension}`,
+      Buffer.from([
+        'import { readFile } from "node:fs/promises";',
+        source,
+      ].join("\n")),
+    )).toThrow(/parent-directory runtime reference/iu);
+  });
+
+  it.each([
+    [
+      "an immutable ESM path binding",
+      [
+        'import { readFile } from "node:fs/promises";',
+        'const path = "../outside.json";',
+        "readFile(path);",
+      ].join("\n"),
+    ],
+    [
+      "a CommonJS fs namespace",
+      [
+        'const fs = require("node:fs");',
+        'fs.readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a one-level fs namespace destructure",
+      [
+        'import * as fs from "node:fs/promises";',
+        "const { readFile: readOwnedFile } = fs;",
+        'readOwnedFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a CommonJS fs promises namespace",
+      [
+        'const fsp = require("node:fs").promises;',
+        'fsp.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a conditional path union",
+      [
+        'import { readFile } from "node:fs/promises";',
+        'readFile(useOwned ? "owned.json" : "../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a logical path union",
+      [
+        'import { readFile } from "node:fs/promises";',
+        'readFile(candidate || "../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an ESM promises namespace binding",
+      [
+        'import { promises as fsp } from "node:fs";',
+        'fsp.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a CommonJS promises destructure",
+      [
+        'const { readFile } = require("node:fs").promises;',
+        'readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a one-hop const function alias",
+      [
+        'import { readFile } from "node:fs/promises";',
+        "const readOwnedFile = readFile;",
+        'readOwnedFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an inline CommonJS fs namespace",
+      'require("node:fs").readFileSync("../outside.json");',
+    ],
+    [
+      "an inline CommonJS fs promises namespace",
+      'require("node:fs").promises.readFile("../outside.json");',
+    ],
+    [
+      "an aliased fs namespace",
+      [
+        'import * as fs from "node:fs";',
+        "const fs2 = fs;",
+        'fs2.readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an aliased fs member",
+      [
+        'import * as fs from "node:fs";',
+        "const readOwnedFile = fs.readFileSync;",
+        'readOwnedFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an aliased fs promises namespace",
+      [
+        'import * as fs from "node:fs";',
+        "const fsp = fs.promises;",
+        'fsp.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a destructure from an aliased fs namespace",
+      [
+        'import * as fs from "node:fs";',
+        "const fs2 = fs;",
+        "const { readFileSync: readOwnedFile } = fs2;",
+        'readOwnedFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a destructured CommonJS promises namespace",
+      [
+        'const { promises } = require("node:fs");',
+        'promises.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a destructured ESM promises namespace",
+      [
+        'import * as fs from "node:fs";',
+        "const { promises: fsp } = fs;",
+        'fsp.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a nested CommonJS promises destructure",
+      [
+        'const { promises: { readFile } } = require("node:fs");',
+        'readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a one-hop destructured promises alias",
+      [
+        'const { promises } = require("node:fs");',
+        "const fsp = promises;",
+        'fsp.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a dynamic import namespace",
+      [
+        'const fs = await import("node:fs/promises");',
+        'fs.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a dynamic import destructure",
+      [
+        'const { readFile } = await import("node:fs/promises");',
+        'readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an inline createRequire loader",
+      [
+        'import { createRequire } from "node:module";',
+        "const req = createRequire(import.meta.url);",
+        'req("node:fs").readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a createRequire namespace",
+      [
+        'import { createRequire } from "node:module";',
+        "const req = createRequire(import.meta.url);",
+        'const fs = req("node:fs");',
+        'fs.readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a createRequire destructure",
+      [
+        'import { createRequire } from "node:module";',
+        "const req = createRequire(import.meta.url);",
+        'const { readFileSync } = req("node:fs");',
+        'readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an inline module.require loader",
+      'module.require("node:fs").readFileSync("../outside.json");',
+    ],
+    [
+      "an inline process.mainModule.require loader",
+      'process.mainModule.require("node:fs").readFileSync("../outside.json");',
+    ],
+    [
+      "an inline createRequire invocation",
+      [
+        'import { createRequire } from "node:module";',
+        'createRequire(import.meta.url)("node:fs").readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a module.require namespace",
+      [
+        'const fs = module.require("node:fs");',
+        'fs.readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a process.mainModule.require destructure",
+      [
+        'const { readFileSync } = process.mainModule.require("node:fs");',
+        'readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a global require alias namespace",
+      [
+        "const runtimeRequire = require;",
+        'const fs = runtimeRequire("node:fs");',
+        'fs.readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a one-hop global require alias namespace",
+      [
+        "const runtimeRequire = require;",
+        "const runtimeRequire2 = runtimeRequire;",
+        'const fs = runtimeRequire2("node:fs");',
+        'fs.readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a process.getBuiltinModule fs namespace",
+      'process.getBuiltinModule("node:fs").readFileSync("../outside.json");',
+    ],
+    [
+      "an aliased process.getBuiltinModule promises namespace",
+      [
+        "const processAlias = process;",
+        "const processAlias2 = processAlias;",
+        'const fsp = processAlias2.getBuiltinModule("node:fs/promises");',
+        'fsp.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a CommonJS node:module createRequire loader",
+      'require("node:module").createRequire(__filename)("node:fs").readFileSync("../outside.json");',
+    ],
+    [
+      "an ESM createRequire loader using __filename",
+      [
+        'import { createRequire } from "node:module";',
+        "const runtimeRequire = createRequire(__filename);",
+        'runtimeRequire("node:fs").readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a one-hop ESM createRequire factory alias",
+      [
+        'import { createRequire } from "node:module";',
+        "const factory = createRequire;",
+        "const factory2 = factory;",
+        'factory2(__filename)("node:fs").readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an ESM default realpath.native member",
+      [
+        'import fs from "node:fs";',
+        'fs.realpath.native("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an ESM namespace realpathSync.native member",
+      [
+        'import * as fs from "node:fs";',
+        'fs.realpathSync.native("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an aliased CommonJS realpath.native member",
+      [
+        'const fs = require("node:fs");',
+        "const resolveNative = fs.realpath.native;",
+        'resolveNative("../outside.json");',
+      ].join("\n"),
+    ],
+  ])("rejects a parent-directory fs consumer through %s", (_label, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from(source),
+    )).toThrow(/parent-directory runtime reference/iu);
+  });
+
+  it.each([
+    [
+      "a local readFile function",
+      'function readFile(path) { return path; } readFile("../not-a-filesystem-call");',
+    ],
+    [
+      "a local fs-shaped object",
+      'const fs = { readFileSync(path) { return path; } }; fs.readFileSync("../not-a-filesystem-call");',
+    ],
+    [
+      "a shadowed globalThis URL constructor",
+      'function inspect(globalThis) { return new globalThis.URL("../not-a-runtime-url", import.meta.url); }',
+    ],
+    [
+      "a shadowed CommonJS require",
+      'function inspect(require) { return require("node:fs").readFileSync("../not-a-filesystem-call"); }',
+    ],
+    [
+      "a local promises-shaped object",
+      [
+        "const local = { promises: { readFile(path) { return path; } } };",
+        "const { promises } = local;",
+        'promises.readFile("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "a local createRequire-shaped loader",
+      [
+        "const createRequire = () => () => ({ readFileSync(path) { return path; } });",
+        "const req = createRequire(import.meta.url);",
+        'req("node:fs").readFileSync("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "a local module-shaped loader",
+      [
+        "const module = { require: () => ({ readFileSync(path) { return path; } }) };",
+        'module.require("node:fs").readFileSync("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "a local process-shaped loader",
+      [
+        "const process = { mainModule: { require: () => ({ readFileSync(path) { return path; } }) } };",
+        'process.mainModule.require("node:fs").readFileSync("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "a local inline createRequire function",
+      [
+        "const createRequire = () => () => ({ readFileSync(path) { return path; } });",
+        'createRequire(import.meta.url)("node:fs").readFileSync("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "a shadowed require alias",
+      [
+        "function inspect(require) {",
+        "  const runtimeRequire = require;",
+        '  const fs = runtimeRequire("node:fs");',
+        '  return fs.readFileSync("../not-a-filesystem-call");',
+        "}",
+      ].join("\n"),
+    ],
+    [
+      "a local process.getBuiltinModule-shaped loader",
+      [
+        "const process = { getBuiltinModule: () => ({ readFileSync(path) { return path; } }) };",
+        'process.getBuiltinModule("node:fs").readFileSync("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "a local CommonJS node:module-shaped createRequire loader",
+      [
+        "function inspect(require) {",
+        '  return require("node:module").createRequire(__filename)("node:fs")',
+        '    .readFileSync("../not-a-filesystem-call");',
+        "}",
+      ].join("\n"),
+    ],
+    [
+      "a createRequire loader with shadowed __filename",
+      [
+        'import { createRequire } from "node:module";',
+        "function inspect(__filename) {",
+        "  const runtimeRequire = createRequire(__filename);",
+        '  return runtimeRequire("node:fs").readFileSync("../not-a-filesystem-call");',
+        "}",
+      ].join("\n"),
+    ],
+    [
+      "a dynamic process.getBuiltinModule result",
+      'process.getBuiltinModule(runtimeModule).readFileSync("../not-a-filesystem-call");',
+    ],
+    [
+      "a non-builtin process.getBuiltinModule result",
+      'process.getBuiltinModule("left-pad").readFileSync("../not-a-filesystem-call");',
+    ],
+    [
+      "a local realpath.native-shaped member",
+      [
+        "const fs = { realpath: { native(path) { return path; } } };",
+        'fs.realpath.native("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "an aliased local realpath.native-shaped member",
+      [
+        "const local = { realpath: { native(path) { return path; } } };",
+        "const resolveNative = local.realpath.native;",
+        'resolveNative("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "an unrelated native member on a trusted fs namespace",
+      [
+        'import * as fs from "node:fs";',
+        'fs.stat.native("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+  ])("allows parent text consumed by %s", (_label, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from(source),
+    )).not.toThrow();
+  });
+
+  it("allows an unknown segment spread beneath an owned runtime root", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from([
+        'import { lstat, open } from "node:fs/promises";',
+        'import { join } from "node:path";',
+        "async function inspect(root, segments) {",
+        "  const target = join(root, ...segments);",
+        "  await lstat(target);",
+        '  await open(target, "r");',
+        "}",
+      ].join("\n")),
+    )).not.toThrow();
+  });
+
+  it.each([
+    [
+      "an explicit parent before an unknown spread",
+      [
+        'import { lstat } from "node:fs/promises";',
+        'import { join } from "node:path";',
+        'lstat(join(root, "..", ...segments));',
+      ].join("\n"),
+    ],
+    [
+      "a parent escape inside a static spread",
+      [
+        'import { open } from "node:fs/promises";',
+        'import { join } from "node:path";',
+        'open(join(root, ...["owned", "..", "..", "outside.json"]));',
+      ].join("\n"),
+    ],
+    [
+      "a recursive static path binding",
+      [
+        'import { readFile } from "node:fs/promises";',
+        "const recursivePath = recursivePath;",
+        "readFile(recursivePath);",
+      ].join("\n"),
+    ],
+  ])("rejects filesystem consumption through %s", (_label, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from(source),
+    )).toThrow(/parent-directory|runtime path/iu);
+  });
+
+  it("allows an ordinary unknown value at a guarded filesystem consumer", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from([
+        'import { readFile } from "node:fs/promises";',
+        "readFile(runtimeValidatedPath);",
+      ].join("\n")),
+    )).not.toThrow();
+  });
+
+  it.each([
+    [
+      "HTML script source",
+      "out/renderer/index.html",
+      "<script src='../outside.js'></script>",
+    ],
+    [
+      "HTML stylesheet link",
+      "out/renderer/index.html",
+      "<link rel='stylesheet' href='../outside.css'>",
+    ],
+    [
+      "HTML image source",
+      "out/renderer/index.html",
+      "<img src='../outside.png'>",
+    ],
+    [
+      "HTML numeric entity script source",
+      "out/renderer/index.html",
+      "<script src='&#46;&#46;/outside.js'></script>",
+    ],
+    [
+      "HTML named entity script source",
+      "out/renderer/index.html",
+      "<script src='&period;&period;&sol;outside.js'></script>",
+    ],
+    [
+      "HTML numeric tab canonicalization",
+      "out/renderer/index.html",
+      "<script src='.&#9;./outside.js'></script>",
+    ],
+    [
+      "HTML numeric newline canonicalization",
+      "out/renderer/index.html",
+      "<script src='.&#10;./outside.js'></script>",
+    ],
+    [
+      "HTML named tab canonicalization",
+      "out/renderer/index.html",
+      "<script src='.&Tab;./outside.js'></script>",
+    ],
+    [
+      "HTML named newline canonicalization",
+      "out/renderer/index.html",
+      "<script src='.&NewLine;./outside.js'></script>",
+    ],
+    [
+      "HTML raw tab canonicalization",
+      "out/renderer/index.html",
+      "<script src='.\t./outside.js'></script>",
+    ],
+    [
+      "HTML raw newline canonicalization",
+      "out/renderer/index.html",
+      "<script src='.\n./outside.js'></script>",
+    ],
+    [
+      "HTML percent-encoded script source",
+      "out/renderer/index.html",
+      "<script src='%2e%2e/outside.js'></script>",
+    ],
+    [
+      "HTML named percent entity script source",
+      "out/renderer/index.html",
+      '<script src="&percnt;2e&percnt;2e/outside.js"></script>',
+    ],
+    [
+      "HTML double-encoded named percent entity script source",
+      "out/renderer/index.html",
+      "<script src='&percnt;252e&percnt;252e/outside.js'></script>",
+    ],
+    [
+      "HTML second srcset candidate",
+      "out/renderer/index.html",
+      "<source srcset='owned.png 1x, ../outside.png 2x'>",
+    ],
+    [
+      "HTML named percent entity second srcset candidate",
+      "out/renderer/index.html",
+      "<source srcset='owned.png 1x, &percnt;2e&percnt;2e/outside.png 2x'>",
+    ],
+    [
+      "HTML base-resolved script source",
+      "out/renderer/index.html",
+      "<base href='../'><script src='main.js'></script>",
+    ],
+    [
+      "HTML style element URL",
+      "out/renderer/index.html",
+      "<style>.preview { background:url('../outside.png') }</style>",
+    ],
+    [
+      "HTML style attribute URL",
+      "out/renderer/index.html",
+      "<div style=\"background:url('../outside.png')\"></div>",
+    ],
+    [
+      "HTML named percent entity style attribute URL",
+      "out/renderer/index.html",
+      `<div style="background:url('&percnt;2e&percnt;2e/outside.png')"></div>`,
+    ],
+    [
+      "SVG image resource",
+      "out/renderer/index.html",
+      "<svg><image href='../outside.png'></image></svg>",
+    ],
+    [
+      "SVG named percent entity image resource",
+      "out/renderer/index.html",
+      "<svg><image href='&percnt;2e&percnt;2e/outside.png'></image></svg>",
+    ],
+    [
+      "HTML named percent entity base-resolved script source",
+      "out/renderer/index.html",
+      "<base href='&percnt;2e&percnt;2e/'><script src='main.js'></script>",
+    ],
+    [
+      "CSS URL",
+      "out/renderer/render-window/host.css",
+      ".preview { background: url('../outside.png'); }",
+    ],
+    [
+      "CSS import",
+      "out/renderer/render-window/host.css",
+      "@import '../outside.css';",
+    ],
+    [
+      "CSS percent-encoded URL",
+      "out/renderer/render-window/host.css",
+      ".preview { background: url('%2e%2e/outside.png'); }",
+    ],
+    [
+      "CSS escaped URL",
+      "out/renderer/render-window/host.css",
+      '.preview { background: url("\\2e \\2e /outside.png"); }',
+    ],
+    [
+      "CSS import separated by a comment",
+      "out/renderer/render-window/host.css",
+      "@import/**/'../outside.css';",
+    ],
+    [
+      "CSS URL separated by a comment",
+      "out/renderer/render-window/host.css",
+      ".preview { background: url/**/('../outside.png'); }",
+    ],
+    [
+      "CSS escaped import identifier",
+      "out/renderer/render-window/host.css",
+      "@\\69mport '../outside.css';",
+    ],
+    [
+      "CSS escaped URL identifier",
+      "out/renderer/render-window/host.css",
+      ".preview { background: u\\72l('../outside.png'); }",
+    ],
+    [
+      "CSS newline string continuation",
+      "out/renderer/render-window/host.css",
+      [
+        '.preview { background: url(".',
+        "\\",
+        "\n",
+        './outside.png"); }',
+      ].join(""),
+    ],
+    [
+      "CSS CRLF string continuation",
+      "out/renderer/render-window/host.css",
+      [
+        '.preview { background: url(".',
+        "\\",
+        "\r\n",
+        './outside.png"); }',
+      ].join(""),
+    ],
+  ])("rejects a parent-directory runtime URL in %s", (_label, path, source) => {
+    expect(() => assertNoProviderTestMaterial(path, Buffer.from(source)))
+      .toThrow(/parent-directory runtime reference/iu);
+  });
+
+  it("allows clean HTML and CSS data URLs", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/index.html",
+      Buffer.from("<script src='data:text/javascript,export%20{}'></script>"),
+    )).not.toThrow();
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/render-window/host.css",
+      Buffer.from(".preview { background: url('data:image/png;base64,AA=='); }"),
+    )).not.toThrow();
+  });
+
+  it("uses only the first HTML base element for runtime URL resolution", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/index.html",
+      Buffer.from(
+        "<base href='owned/'><base href='../'><script src='main.js'></script>",
+      ),
+    )).not.toThrow();
+  });
+
+  it("does not treat script text or ordinary HTML prose as runtime URLs", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/index.html",
+      Buffer.from([
+        "<script>const prose = '../not-an-html-resource';</script>",
+        "<p title='../not-an-html-resource'>../ordinary prose</p>",
+      ].join("")),
+    )).not.toThrow();
+  });
+
+  it("allows URL controls that do not canonicalize into a parent segment", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/index.html",
+      Buffer.from([
+        "<img src='owned&#9;/asset.png'>",
+        "<img src='owned&Tab;/asset.png'>",
+        "<img src='owned&tab;/asset.png'>",
+        "<script src='owned&percnt;2fasset.js'></script>",
+        "<script src='owned&percnt;252fasset.js'></script>",
+      ].join("")),
+    )).not.toThrow();
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/render-window/host.css",
+      Buffer.from([
+        '.preview { background: url("owned',
+        "\\",
+        "\n",
+        '/asset.png"); }',
+      ].join("")),
+    )).not.toThrow();
+  });
 
   it("resolves aliases of the global process loader root", () => {
     expect(runtimeImportsFromSource([

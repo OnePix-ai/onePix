@@ -24,8 +24,16 @@ describe("M5C production boundaries", () => {
     ["bridge.py", "print('production')", /Python/iu],
     ["runtime.js", `spawn('${directPython3}', ['worker.py'])`, /Python/iu],
     ["runtime.js", "import OpenAI from 'openai'", /vendor SDK/iu],
-    ["out/main/runtime.js", `const root = '../${legacyProjectName}/reference'`, /parent-directory/iu],
-    ["out/main/runtime.js", "const root = '../any-parent-runtime/reference'", /parent-directory/iu],
+    [
+      "out/main/runtime.js",
+      `import { readFile } from 'node:fs/promises'; readFile('../${legacyProjectName}/reference')`,
+      /parent-directory/iu,
+    ],
+    [
+      "out/main/runtime.js",
+      "import { readFile } from 'node:fs/promises'; readFile('../any-parent-runtime/reference')",
+      /parent-directory/iu,
+    ],
     ["runtime.js", "createTestOnlyProviderHttpGrant()", /test material/iu],
     ["runtime.js", "const key = 'sk-proj-123456789012345678901234'", /key|secret/iu],
     [

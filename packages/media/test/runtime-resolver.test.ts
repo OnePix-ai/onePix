@@ -18,7 +18,7 @@ import {
   type VerifiedFfmpegRuntime,
 } from "@onepix/media/node";
 // @ts-expect-error The executable Node script intentionally has no declaration file.
-import { parseVerifyArguments } from "../../../scripts/verify-ffmpeg-runtime.mjs";
+import { createVerifyRuntimeContext, parseVerifyArguments } from "../../../scripts/verify-ffmpeg-runtime.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../../..");
 const execFileAsync = promisify(execFile);
@@ -292,6 +292,23 @@ describe("FfmpegRuntimeResolver", () => {
       }),
       undefined,
     );
+  });
+
+  it("requires an explicit repository root for development resolution", async () => {
+    const loadManifestRecord = vi.fn(async () => manifestRecord());
+    const verify = vi.fn(async () => verifiedFixture());
+    const resolver = new FfmpegRuntimeResolver({ loadManifestRecord, verify });
+    const invalidContext = {
+      env: {},
+      isPackaged: false,
+      target: "darwin-x64",
+    } as unknown as Parameters<FfmpegRuntimeResolver["resolve"]>[0];
+
+    await expect(resolver.resolve(invalidContext)).rejects.toMatchObject({
+      code: "FFMPEG_RUNTIME_CONTEXT_INVALID",
+    });
+    expect(loadManifestRecord).not.toHaveBeenCalled();
+    expect(verify).not.toHaveBeenCalled();
   });
 
   it("accepts development overrides only when both paths are absolute", async () => {
@@ -1036,6 +1053,33 @@ describe("Node entrypoint and CLI boundary", () => {
     expect(() => parseVerifyArguments(["--target", "darwin-x64", "--extra"])).toThrow(
       /usage/iu,
     );
+    expect(() => parseVerifyArguments([
+      "--target",
+      "darwin-x64",
+      "--repository-root",
+      "/tmp/untrusted",
+    ])).toThrow(/usage/iu);
+  });
+
+  it("binds only nonpackaged CLI verification to the physical repository root", () => {
+    expect(createVerifyRuntimeContext([
+      "--target",
+      "darwin-x64",
+    ])).toEqual({
+      isPackaged: false,
+      repositoryRoot,
+      target: "darwin-x64",
+    });
+    expect(createVerifyRuntimeContext([
+      "--target",
+      "darwin-x64",
+      "--packaged-root",
+      "/package/resources",
+    ])).toEqual({
+      isPackaged: true,
+      resourcesPath: "/package/resources",
+      target: "darwin-x64",
+    });
   });
 
   it("delegates CLI verification through the media Node subpath", async () => {
