@@ -39,8 +39,8 @@ Run:
 pnpm m6b:characterize
 ```
 
-The legacy source implementation semantic reference and the actual TypeScript six-stage runner each
-execute twice in isolated roots. The comparator covers:
+The current gate replays the repository-owned frozen semantic observations
+through the TypeScript six-stage runner twice. The comparator covers:
 
 - `digital-human.character`
 - `digital-human.custom`

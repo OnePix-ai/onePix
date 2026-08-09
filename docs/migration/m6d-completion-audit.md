@@ -40,8 +40,8 @@ Run:
 pnpm m6d:characterize
 ```
 
-The pinned legacy source implementation semantic reference and actual TypeScript five-stage runner
-each execute twice. The comparator covers `action-transfer.duration-limit`,
+The current gate replays the repository-owned frozen semantic observations
+through the TypeScript five-stage runner twice. The comparator covers `action-transfer.duration-limit`,
 the exact `30.9 -> 30 -> 10` duration decisions, semantic resource order, and
 six reviewed security differences.
 

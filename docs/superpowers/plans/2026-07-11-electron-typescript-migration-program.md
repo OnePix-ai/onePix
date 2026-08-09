@@ -6,7 +6,7 @@
 
 **Architecture:** React Renderer 只通过窄化、强类型 Preload IPC 调用 Electron Main；Main 管理桌面权限、凭据和 Utility Process；Utility Process 承载确定性 Pipeline、Provider、媒体和持久化；无 Node 的 RenderWindow 负责模板截图。Domain、Application、Model Ports 与 Agent Contracts 保持框架无关，具体 Electron、Provider、存储和 Agent Runtime 通过 Adapter 接入。
 
-**Tech Stack:** Electron, React, TypeScript, Vite, electron-vite, Ant Design, React Hook Form, Zod, Zustand, TanStack Query, pnpm workspace, Vitest, Playwright Electron, electron-builder, electron-updater, FFmpeg/ffprobe, legacy-source runtime.11 reference runner during migration.
+**Tech Stack:** Electron, React, TypeScript, Vite, electron-vite, Ant Design, React Hook Form, Zod, Zustand, TanStack Query, pnpm workspace, Vitest, Playwright Electron, electron-builder, electron-updater, FFmpeg/ffprobe, and a historical Python 3.11 reference runner used only during migration.
 
 ## Global Constraints
 
@@ -301,7 +301,7 @@ lifecycle repeat、Electron settings E2E、desktop build、package verification�
 smoke 与 production scan。每个 phase JSON、日志和 repeat machine report 都绑定同一
 candidate、safe snapshot、generation、SHA-256 与 24 小时新鲜度；任一缺失、额外、过期、
 软链、错序或不同 SHA 证据都失败。覆盖率不得低于 Adapter 行 85% 与分支 80%，生产扫描
-拒绝 legacy source implementation/runtime、vendor SDK、fixture/test grant、凭据、signed URL 及兄弟仓库路径。
+拒绝旧实现运行时、vendor SDK、fixture/test grant、凭据、signed URL 及兄弟仓库路径。
 `pnpm m5c:audit` 只可报告 `LOCAL_PASS / DEFERRED_NOT_RUN`，M5C gate 不执行 push、workflow
 dispatch 或 GitHub Actions；跨平台 CI 继续按本地开发全部完成后集中运行的策略延后。
 

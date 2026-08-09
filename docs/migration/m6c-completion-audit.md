@@ -38,8 +38,8 @@ Run:
 pnpm m6c:characterize
 ```
 
-The isolated legacy source implementation semantic reference and actual TypeScript five-stage runner
-each execute twice. The comparator covers `i2v.first-image-only` and its five
+The current gate replays the repository-owned frozen semantic observations
+through the TypeScript five-stage runner twice. The comparator covers `i2v.first-image-only` and its five
 reviewed differences.
 
 Expected terminal output:

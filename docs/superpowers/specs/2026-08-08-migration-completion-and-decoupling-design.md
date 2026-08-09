@@ -70,7 +70,7 @@ Use a self-contained cutover. Retain reviewed normalized results as immutable
 compatibility fixtures, replace their legacy source implementation producers and validators with
 TypeScript/Node implementations, and make every active gate consume only the
 onePix tree. Do not vendor the legacy production source and do not retain a
-legacy source implementation test environment.
+Python test environment.
 
 Two alternatives were rejected:
 
@@ -92,7 +92,7 @@ result. The audit must distinguish:
 - `FAIL`: contradicted by current evidence;
 - `NOT_AVAILABLE`: requires protected credentials, signing identities, or a
   different native target and is not locally claimable;
-- `REPLACED`: a legacy legacy source implementation check whose behavior is now covered by named
+- `REPLACED`: a legacy source implementation check whose behavior is now covered by named
   TypeScript contracts and frozen fixtures.
 
 No milestone may be marked complete solely because a source-task message or old
@@ -117,7 +117,7 @@ Separate immutable data from executable characterization code:
   verify committed bytes and never need the legacy repository.
 
 The compatibility layer remains outside production packages. Electron builder
-and package scans continue rejecting legacy source implementation files, sibling paths, test grants,
+and package scans continue rejecting Python/runtime material, sibling paths, test grants,
 and characterization material.
 
 ### 3. Self-contained gate orchestration
@@ -132,9 +132,9 @@ legacy phases with repository-owned checks:
   snapshot.
 - M5A-M5E verify provider mapping, fixture-only network behavior, repeats,
   package boundaries, media evidence, and trusted-evidence schemas without
-  running legacy source implementation provider tests.
+  running historical Python provider tests.
 - M6A-M6D compare TypeScript outputs to committed compatibility fixtures; the
-  `run-*-python.py` programs and legacy source implementation-side repeat hashes are removed.
+  `run-*-python.py` programs and Python-side repeat hashes are removed.
 - M7-M9 retain their existing TypeScript contracts, E2E coverage, release
   checks, and Agent safety scans while losing obsolete prerequisite phase names.
 

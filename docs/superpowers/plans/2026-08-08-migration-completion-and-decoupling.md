@@ -369,7 +369,7 @@ In the runner test, capture execution and require `{ executable: "pnpm", args: [
 
 Run: `pnpm vitest run tests/contract/m3-audit.test.ts tests/contract/m3-gate-runner.test.ts`
 
-Expected: FAIL because current audit and runner still expose live legacy source implementation phases.
+Expected at the pre-cutover RED checkpoint: FAIL because the audit and runner still exposed live legacy-source phases.
 
 - [ ] **Step 3: Implement the M3 phase replacement**
 
@@ -588,7 +588,7 @@ expect(JSON.stringify(result)).not.toContain("pythonRepeatSha256");
 
 Run: `pnpm vitest run tests/contract/m6a-characterization.test.ts tests/contract/m6b-characterization.test.ts tests/contract/m6c-characterization.test.ts tests/contract/m6d-characterization.test.ts`
 
-Expected: FAIL because the current runners spawn `.py` programs and expose legacy source implementation-named fields.
+Expected at the pre-cutover RED checkpoint: FAIL because the runners spawned `.py` programs and exposed source-specific fields.
 
 - [ ] **Step 3: Convert fixture schemas from `python` to `legacy`**
 
@@ -677,9 +677,10 @@ Expected: FAIL because write mode still computes a named sibling path.
 
 Delete `siblingWorkflowsRoot()`. Parse and verify `--source`, require an absolute existing directory, reject repository output paths and symlinks, and pass the verified root into `writeReviewedSources`. Check mode remains fully repository-owned.
 
-- [ ] **Step 4: Capture and validate the one-time performance baseline**
+- [ ] **Step 4: Validate the already captured performance baseline**
 
-Before deleting the remaining legacy source characterization tree, run the existing paired protocol once on the current supported host with the legacy source implementation read-only. Normalize the measured report into `tests/fixtures/m8/legacy-performance-baseline.json` with this exact type:
+The one-time external capture mechanism is removed. Validate the reviewed,
+repository-owned `tests/fixtures/m8/legacy-performance-baseline.json` with this exact type:
 
 ```ts
 type LegacyPerformanceBaseline = Readonly<{
@@ -692,7 +693,9 @@ type LegacyPerformanceBaseline = Readonly<{
 }>;
 ```
 
-The capture step writes measured positive `median_ms`/`p95_ms` values and actual lowercase 64-hex output hashes. The fixture validator rejects nonpositive measurements, extra keys, reordered/missing subjects, or a changed source commit.
+The frozen record contains reviewed positive `median_ms`/`p95_ms` values and
+lowercase 64-hex output hashes. The fixture validator rejects nonpositive
+measurements, extra keys, reordered/missing subjects, or a changed source commit.
 
 - [ ] **Step 5: Change M8 tests from live pairing to frozen-baseline comparison**
 
@@ -710,11 +713,14 @@ expect(calls.every(({ implementation }) => implementation === "typescript")).toB
 
 Run: `pnpm vitest run tests/integration/m8-paired-performance.test.ts tests/contract/m8-performance-protocol.test.ts`
 
-Expected: FAIL because the current implementation prepares a legacy source snapshot and starts a legacy source worker.
+Expected: FAIL until the runner consumes only the frozen baseline and current TypeScript samples.
 
 - [ ] **Step 7: Implement self-contained M8 performance**
 
-Delete legacy source snapshot preparation, runtime resolution, worker source, legacy environment variables, and live paired sampling. Load the frozen baseline through `readFrozenEntry()`, run current TypeScript samples, and preserve candidate binding, host identity, FFmpeg identity, network denial, zero-paid-operation checks, report atomicity, and trusted-deferred semantics.
+Remove the retired snapshot/worker implementation and live paired sampling.
+Load the frozen baseline through `readFrozenEntry()`, run current TypeScript
+samples, and preserve candidate binding, host identity, FFmpeg identity,
+network denial, zero-paid-operation checks, report atomicity, and trusted-deferred semantics.
 
 - [ ] **Step 8: Add CI workflow policy tests before editing YAML**
 

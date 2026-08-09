@@ -121,11 +121,11 @@ describe("frozen legacy template import", () => {
     const byStem = new Map(cases.map((fixture) => [fixture.path.split("/").at(-1), fixture]));
     const image = byStem.get("image_minimal_framed.html");
     const asset = byStem.get("asset_default.html");
-    const video = byStem.get("video_healing.html");
+    const video = byStem.get("video_default.html");
     expect({ asset, image, video }, "reviewed positive projection cases").toMatchObject({
       asset: { path: "templates/1080x1920/asset_default.html" },
       image: { path: "templates/1080x1080/image_minimal_framed.html" },
-      video: { path: "templates/1080x1920/video_healing.html" },
+      video: { path: "templates/1080x1920/video_default.html" },
     });
     if (asset === undefined || image === undefined || video === undefined) {
       throw new Error("Positive projection cases are incomplete");
@@ -188,10 +188,12 @@ describe("frozen legacy template import", () => {
       manifest: {
         canvas: { dpr: 1, height: 1920, width: 1080 },
         category: "video",
+        digest: "0f55fcb9d92cfc1513c24232649f964924274306ae7ff4182297ac4230b4789f",
+        files: [{ path: "index.html", sha256: video.sha256, size: 11_235 }],
         hidden: false,
-        id: "onepix.1080x1920.video-healing",
+        id: "onepix.1080x1920.video-default",
       },
-      media: { height: 1024, width: 1024 },
+      media: { height: 288, width: 512 },
     });
   });
 

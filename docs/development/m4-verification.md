@@ -103,7 +103,7 @@ Node/pnpm versions, and compatibility identity (`manifestSha256`,
 `schemaVersion`, and `scenarioCount`), plus command start/end times, exit
 statuses, and SHA-256 hashes for command logs. The canonical and repeat-attempt
 record shape changed, so they use schema version 2 and reject stale version 1
-legacy-shaped evidence. Each canonical execution stores logs in
+Python-shaped historical evidence. Each canonical execution stores logs in
 `runs/<run-id>/`, then rechecks candidate identity and clean tracked state
 immediately before atomically publishing the final JSON. A new invocation
 invalidates any prior same-candidate final record before it starts. Repeat

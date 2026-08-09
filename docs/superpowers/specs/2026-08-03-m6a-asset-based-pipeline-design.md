@@ -120,7 +120,7 @@ The TS port preserves behavior, not unsafe path handling:
 - Tail-frame continuity uses an owned artifact rather than a mutable task-local
   path.
 - Analysis and generation provider choices are pinned registry selections,
-  replacing legacy-source material-name and workflow-path strings.
+  replacing Python source-name and workflow-path strings.
 
 These differences are recorded in characterization fixtures and are required
 security properties, not parity defects.
@@ -143,7 +143,7 @@ renderer IPC, traces, checkpoints, or persisted history.
 M6A is accepted only when all of the following pass locally:
 
 - application, IPC, pipeline, media, desktop-service, and adversarial unit tests
-- legacy source implementation-to-TS characterization fixtures for setup, fallback, scene correction,
+- historical Python-to-TypeScript characterization fixtures for setup, fallback, scene correction,
   storyboard, production planning, post-production, and persistence warnings
 - deterministic checkpoint/resume and cancellation tests at every external
   boundary

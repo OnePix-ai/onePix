@@ -50,7 +50,7 @@ describe("M3 legacy template compatibility boundary", () => {
         readonly source_gzip_base64: string;
       }[];
     };
-    const reviewed = fixture.cases.find(({ path }) => path.endsWith("/image_minimal_framed.html"));
+    const reviewed = fixture.cases.find(({ path }) => path.endsWith("/video_default.html"));
     expect(reviewed).toBeDefined();
     if (reviewed === undefined) {
       throw new Error("Missing reviewed positive template case");
@@ -69,13 +69,14 @@ describe("M3 legacy template compatibility boundary", () => {
     expect(projected).toMatchObject({
       legacySource: { path: reviewed.path, sha256: reviewed.sha256 },
       manifest: {
-        canvas: { dpr: 1, height: 1080, width: 1080 },
-        files: [{ path: "index.html", sha256: reviewed.sha256, size: 2_612 }],
+        canvas: { dpr: 1, height: 1920, width: 1080 },
+        category: "video",
+        files: [{ path: "index.html", sha256: reviewed.sha256, size: 11_235 }],
         hidden: false,
-        id: "onepix.1080x1080.image-minimal-framed",
+        id: "onepix.1080x1920.video-default",
         schemaVersion: 1,
       },
-      media: { height: 1024, width: 1024 },
+      media: { height: 288, width: 512 },
     });
   });
 

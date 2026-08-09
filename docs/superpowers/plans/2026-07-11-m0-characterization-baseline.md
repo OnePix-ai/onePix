@@ -39,7 +39,7 @@
 
 **Interfaces:**
 
-- Consumes: repository root `Path`, known task IDs, and JSON-compatible legacy source implementation values.
+- Consumes: repository root `Path`, known task IDs, and JSON-compatible Python values.
 - Produces: `NormalizationContext(root: Path, task_ids: frozenset[str], float_digits: int = 6)`; `normalize_value(value: object, context: NormalizationContext) -> JsonValue`; scenario catalog schema version 1 keyed by stable scenario ID.
 
 - [ ] **Step 1: Install the existing development dependency group**
@@ -859,7 +859,10 @@ error.cancel
 
 - [ ] **Step 5: Implement the semantic comparator**
 
-`compare_reference.py REFERENCE CANDIDATE` validates schema versions before comparison, applies only named tolerance/Allowlist rules, prints a concise diff and returns exit code 1 on semantic mismatch. Unknown manifest versions or Allowlist paths fail closed.
+The removed historical comparator validated schema versions before comparison,
+applied only named tolerance/allowlist rules, printed a concise diff, and
+returned a failure on semantic mismatch. Current equivalent behavior is covered
+by `pnpm test:compatibility`.
 
 Define the comparison types once in the comparator module:
 
@@ -912,10 +915,9 @@ pnpm migration:scan -- --enforce
 
 Expected: both commands exit 0; two runs with the same seed compare equal.
 
-```bash
-git add scripts/characterization/run_reference.py scripts/characterization/compare_reference.py tests/golden/reference tests/characterization/test_reference_manifest.py tests/characterization/test_semantic_comparator.py
-git commit -m "test: add legacy source implementation reference runner"
-```
+The historical runner commit procedure is removed. Current verification and
+ownership are provided by `pnpm test:compatibility` and
+`tests/fixtures/compatibility/manifest.json`.
 
 ---
 

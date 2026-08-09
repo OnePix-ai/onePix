@@ -87,7 +87,7 @@
 - `apps/desktop/src/renderer/src/features/tasks/TaskActivity.tsx`: in-place progress/error/warning/result view.
 - `tests/support/m4-fixtures.ts`: deterministic IDs, ports, clock, and normalized manifests.
 - `tests/integration/standard-media.test.ts`: real local M3 render/FFmpeg integration.
-- `tests/contract/m4-standard-golden.contract.test.ts`: legacy source implementation/TS semantic comparison.
+- `tests/contract/m4-standard-golden.contract.test.ts`: historical Python/TypeScript semantic comparison.
 - `tests/e2e/quick-create.electron.spec.ts`: complete desktop path.
 - `scripts/run-m4-canonical.mjs`: candidate-bound Canonical gate.
 - `scripts/run-m4-tests.mjs`: cross-platform explicit M4 Vitest list.
@@ -97,7 +97,7 @@
 
 ---
 
-### Task 1: Expand The legacy source implementation M4 Behavior Referee
+### Task 1: Expand The Historical Python M4 Behavior Referee
 
 **Files:**
 - Modify: `<removed-legacy-source>/tests/fixtures/scenarios.json`
@@ -269,10 +269,10 @@ def test_batch_is_serial_and_continues_after_failure():
     assert [item["index"] for item in result["errors"]] == [2]
 ```
 
-Add `_run_batch` to `run_reference.py`. Invoke
-`SimpleBatchManager.execute_batch` through `await asyncio.to_thread(...)` so
-its internal `run_async` bridge does not nest event loops. The fake records
-start/complete calls and returns deterministic task-relative video paths.
+Historical mechanism (removed): the external runner added `_run_batch` and
+bridged `SimpleBatchManager.execute_batch` without nesting event loops. The
+repository-owned compatibility fixtures retain its deterministic start/complete
+observations and task-relative video paths.
 Normalize only ordered indices/topics/status/counts; deliberately omit legacy
 traceback strings. Dispatch `batch.continue-after-failure` to `_run_batch`
 before the Standard fallback in `_build_manifest`.
@@ -281,7 +281,7 @@ Update manifest validation/tests from `python-0.2.0` to `python-0.3.0`; regenera
 all representative manifests so one Golden index never mixes referee contract
 versions.
 
-- [ ] **Step 6: Run the complete legacy source implementation characterization gate**
+- [ ] **Step 6: Run the complete historical characterization gate**
 
 Run the current self-contained gates:
 
@@ -292,21 +292,20 @@ pnpm migration:scan -- --enforce
 
 Expected: compatibility and migration-policy gates PASS with no network access.
 
-- [ ] **Step 7: Generate every M4 manifest twice and compare byte-for-byte**
+- [ ] **Step 7: Verify every frozen M4 manifest deterministically**
 
-Use `run_reference.py --scenario <id> --seed 1` for every
-`M4_REFERENCE_SCENARIOS` entry into `/private/tmp/onepix-m4-ref-a` and
-`/private/tmp/onepix-m4-ref-b`, then run `compare_reference.py` and `cmp` for
-each pair.
+The former external runner/comparator procedure has been removed. The current
+equivalent is `pnpm test:compatibility`, which verifies the indexed
+repository-owned manifests, semantic comparisons, and deterministic hashes.
 
-Expected: every semantic comparator exits 0 and every `cmp` exits 0.
+Expected: the compatibility gate exits 0 without an external checkout or temporary reference outputs.
 
 - [ ] **Step 8: Review and publish the deterministic Golden index**
 
-Copy the reviewed `a` manifests to
-`<removed-legacy-source>/tests/golden/reference/`, retain the non-M4 resource/history
-manifests, build a sorted SHA-256 index over `REPRESENTATIVE_SCENARIOS`, and
-update `characterization.md` with the exact M4 scenario list and commands.
+Review the committed manifests under `tests/fixtures/compatibility/golden/`,
+retain the non-M4 resource/history manifests, verify the sorted SHA-256 index
+over `REPRESENTATIVE_SCENARIOS`, and update `characterization.md` with the exact
+M4 scenario list and current onePix commands.
 
 Expected: `test_reference_manifest.py` PASSes and no Golden contains a machine
 path, credential, signed URL, or non-finite number.
@@ -2100,7 +2099,7 @@ git commit -m "feat: add Standard Quick Create workflow"
 - Create: `docs/development/m4-verification.md`
 
 **Interfaces:**
-- Consumes: reviewed legacy source implementation Golden index, Standard/Batch/IPC contracts, real
+- Consumes: reviewed historical Golden index, Standard/Batch/IPC contracts, real
   local M3 integration, Quick Create E2E, and current Git candidate.
 - Produces: `test:m4`, 90/90/90/85 coverage, candidate-bound Canonical evidence,
   and exactly 20 sequential clean attempts.
@@ -2425,7 +2424,7 @@ substitute for this step.
 - [x] Full events, 0.99 ceiling, output warnings, and final playback map to Task
   11.
 - [x] Trusted import and the one-page 1280/390 Quick Create flow map to Task 12.
-- [x] legacy source implementation/TS comparison, coverage, network denial, Canonical, and 20
+- [x] historical Python/TypeScript comparison, coverage, network denial, Canonical, and 20
   sequential attempts map to Task 13.
 - [x] M2/M3 regressions, three-platform package/E2E, trusted provenance, and
   honest blocked status map to Task 14.

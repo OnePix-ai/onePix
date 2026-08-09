@@ -11,7 +11,7 @@
 ## Global Constraints
 
 - Work only in the onePix checkout; treat frozen repository-owned fixtures as compatibility evidence and keep the external legacy source implementation read-only.
-- Do not add legacy source implementation to the product, build, package, or runtime. The frozen legacy source implementation suite remains an external regression gate only.
+- Do not add the legacy source implementation to the product, build, package, or runtime. Its reviewed behavior is retained in repository-owned frozen fixtures consumed by `pnpm test:compatibility`.
 - Keep `pnpm-workspace.yaml` `allowBuilds` exactly `electron`, `electron-winstaller`, and `esbuild`.
 - No production template JavaScript, inline event handler, remote URL, `eval`, worker, popup, form, or undeclared asset.
 - No raw path, raw URL, shell string, or FFmpeg argv may cross Renderer, Agent, Tool, or Application boundaries.

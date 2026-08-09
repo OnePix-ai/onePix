@@ -59,7 +59,7 @@ SHA-256 values, and exactly 20 ordered sequential repeat attempts. The actual
 frozen identity is computed from the repository's hash-sealed top compatibility
 manifest; the canonical record, every attempt, and the repeat summary must all
 equal it. Canonical records, repeat-attempt records, and repeat summaries use
-schema version 2. They reject the previous legacy-shaped/version 1 records
+schema version 2. They reject the previous Python-shaped version 1 records
 rather than interpreting them as current evidence. The audit rejects
 dirty-development overrides and any record marked trusted or packaged.
 

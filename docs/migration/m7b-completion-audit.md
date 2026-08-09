@@ -43,7 +43,7 @@ candidate evidence before the audit commit exists. Remote CI remains deferred.
 | Inline list/detail and bounded media | `HistoryList.tsx`, `HistoryDetail.tsx`, `HistoryToolbar.tsx` | `apps/desktop/test/history-workbench.test.tsx` |
 | Compact focus and responsive geometry | `HistoryWorkbench.tsx`, `apps/desktop/src/renderer/src/app.css` | `apps/desktop/test/renderer-layout.electron.spec.ts`, `apps/desktop/test/renderer-layout-runtime.test.ts` |
 | Production import/save/export/delete flow | Renderer workbench plus strict History API | `tests/e2e/history-workbench.electron.spec.ts`, `tests/e2e/history-data.electron.spec.ts` |
-| No paths, generic download authority, raw errors, legacy source implementation history runtime, or packaged fixture authority | Main/Preload/Renderer boundaries | `pnpm m7b:scan`, `tests/contract/m7b-check-runner.test.ts` |
+| No paths, generic download authority, raw errors, Python history runtime, or packaged fixture authority | Main/Preload/Renderer boundaries | `pnpm m7b:scan`, `tests/contract/m7b-check-runner.test.ts` |
 
 ## Candidate Check
 

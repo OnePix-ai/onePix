@@ -412,12 +412,12 @@ path or secret in Renderer-visible diagnostics, and no orphan child process.
 
 ## 12. Performance And Stability
 
-### 12.1 Paired performance method
+### 12.1 Frozen-baseline performance method
 
-Performance comparisons run legacy source implementation and TypeScript on the same host, with the
-same immutable fixture input and FFmpeg runtime. The harness performs five
-warmups and thirty measured pairs. Pair order alternates to reduce thermal and
-cache bias. Network and paid Providers are prohibited.
+Performance comparisons load the reviewed repository-owned legacy baseline and
+measure only the current TypeScript implementation on the supported host with
+the same immutable fixture input and FFmpeg runtime. The harness performs
+deterministic TypeScript warmups and measured samples. Network and paid Providers are prohibited.
 
 Reports contain raw monotonic durations, p50, p95, median absolute deviation,
 runtime identity, CPU architecture, OS, candidate, and fixture digest. They do
@@ -425,10 +425,10 @@ not discard valid slow samples. A failed or missing sample fails the report.
 
 Required ratios are:
 
-- offline TypeScript Pipeline p95 / legacy source implementation Pipeline p95 `<= 1.15`;
-- TypeScript FFmpeg path p95 / legacy source implementation FFmpeg path p95 `<= 1.10`.
+- offline TypeScript Pipeline p95 / frozen legacy Pipeline p95 `<= 1.15`;
+- TypeScript FFmpeg path p95 / frozen legacy FFmpeg p95 `<= 1.10`.
 
-The legacy source implementation referee remains read-only and pinned. M8 does not optimize by
+The frozen baseline remains digest-bound and immutable. M8 does not optimize by
 changing output semantics, fixture scope, media quality, or validation work.
 
 ### 12.2 Startup

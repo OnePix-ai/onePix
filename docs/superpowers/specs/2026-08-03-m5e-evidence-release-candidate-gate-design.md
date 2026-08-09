@@ -217,7 +217,7 @@ Required phases are:
 9. package verification twice against the same candidate;
 10. native packaged application smoke;
 11. production-source, package-content, credential, secret, fixture-capability,
-    and legacy source implementation/runtime reference scans;
+    and legacy-runtime/reference scans;
 12. post-gate final local evidence audit.
 
 The first eleven entries are hashed execution phases in `gate.json`. The final

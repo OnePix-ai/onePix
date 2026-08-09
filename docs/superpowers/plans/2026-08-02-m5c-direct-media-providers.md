@@ -65,7 +65,7 @@ Existing large composition files are modified only at their established Registry
 
 ---
 
-### Task 1: Characterize All Seven legacy source implementation Direct-Media Providers
+### Task 1: Characterize All Seven Historical Python Direct-Media Providers
 
 **Files:**
 - Create: `<removed-legacy-source>/tests/characterization/providers/test_vision_provider_contract.py`
@@ -1383,7 +1383,7 @@ git commit -m "feat: configure direct media providers"
 
 - [ ] **Step 1: Write evidence rejection and production scan tests**
 
-Reject missing/wrong-SHA/expired phase files, skipped required phases, coverage below 85% lines or 80% branches, absent 20-run async repeat, failed E2E/package smoke, legacy source implementation/vendor SDK/runtime fixture references, test grants, secrets, signed URLs, sibling paths, and a non-clean candidate.
+Reject missing/wrong-SHA/expired phase files, skipped required phases, coverage below 85% lines or 80% branches, absent 20-run async repeat, failed E2E/package smoke, Python/vendor SDK/runtime fixture references, test grants, secrets, signed URLs, sibling paths, and a non-clean candidate.
 
 ```ts
 expect(() => auditM5c({ ...evidence, candidate_sha: OTHER_SHA }))
@@ -1411,7 +1411,7 @@ Add scripts:
 }
 ```
 
-The gate records check, legacy source implementation characterization, provider contracts, focused M5C, coverage, repeat, Electron E2E, desktop build, package verification, native smoke, and production scan as separate JSON phases. It never invokes `gh`, `git push`, or a workflow dispatch.
+Historically, the gate recorded check, Python characterization, provider contracts, focused M5C, coverage, repeat, Electron E2E, desktop build, package verification, native smoke, and production scan as separate JSON phases. The current gate replaces that characterization phase with provider compatibility.
 
 - [ ] **Step 4: Run the complete clean local M5C gate**
 

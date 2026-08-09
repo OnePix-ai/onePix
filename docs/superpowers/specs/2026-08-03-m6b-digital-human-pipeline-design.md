@@ -223,7 +223,7 @@ M6B is accepted only when all of the following pass locally:
 - direct image plus reference-video and workflow image plus video service tests
 - cancellation and resume tests at text, image, speech, submit, collect, probe,
   and persistence boundaries
-- legacy source implementation-to-TS characterization with reviewed intentional differences
+- historical Python-to-TypeScript characterization with reviewed intentional differences
 - two isolated offline runs with exact normalized output and trace identity and
   zero network or paid-provider calls
 - Electron E2E for product success, custom success, cancellation, Utility crash

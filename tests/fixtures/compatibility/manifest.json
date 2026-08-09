@@ -142,7 +142,7 @@
     },
     {
       "path": "templates/projection-cases.json",
-      "sha256": "3e2fd8888f7c02f9430d181415e6118536ac0b86bfff2471c2bf37034b2ad49e"
+      "sha256": "fa4c236df71d1fbbfdb958823284d8a598d52e32c455fc432744ea438afb8069"
     },
     {
       "path": "workflows/expected-inventory.json",

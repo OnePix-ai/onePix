@@ -54,7 +54,7 @@
 
 - [ ] **Step 1: Write failing domain-schema and compatibility tests**
 
-Create tests that import `@onepix/domain` and assert the exact stage tuple, current and numeric legacy task IDs, legacy source implementation defaults, strict unknown-key rejection, safe relative artifact paths, inclusive progress bounds, legacy-null optional progress fields, and sanitized errors:
+Create tests that import `@onepix/domain` and assert the exact stage tuple, current and numeric legacy task IDs, historical Python defaults, strict unknown-key rejection, safe relative artifact paths, inclusive progress bounds, legacy-null optional progress fields, and sanitized errors:
 
 ```ts
 expect(pipelineStages).toEqual([

@@ -351,10 +351,10 @@ interface UpdateAdapter {
 - Create: `tests/integration/m8-paired-performance.test.ts`
 - Modify: `package.json`
 
-- [ ] Write failing tests for five warmups, thirty measured pairs, alternating pair order, monotonic timings, immutable fixture/runtime identity, missing samples, raw-sample retention, percentile calculation, and p95 ratio gates.
+- [ ] Write failing tests for deterministic TypeScript warmups/measured samples, monotonic timings, immutable fixture/runtime identity, missing samples, raw-sample retention, percentile calculation, and p95 ratio gates against the frozen baseline.
 - [ ] Run focused tests; expect missing harness/report.
-- [ ] Reuse pinned legacy source implementation referee commit `848b054e4fae40dabc62ec58e960b573e83793ac`, `removed legacy source-root setting`, M4 canonical fixtures, M6 characterization adapters, and the exact verified FFmpeg runtime.
-- [ ] Run legacy source implementation and TypeScript on the same host/input/runtime. Prohibit network and paid Providers; do not discard slow valid samples or alter semantics/media quality.
+- [ ] Load the digest-bound frozen legacy baseline, M4 canonical fixtures, M6 characterization adapters, and the exact verified FFmpeg runtime.
+- [ ] Measure only the current TypeScript implementation. Prohibit network and paid Providers; do not discard slow valid samples or alter semantics/media quality.
 - [ ] Report raw duration, p50, p95, median absolute deviation, order, runtime identity, CPU, OS, candidate, and fixture digest.
 - [ ] Gate offline Pipeline p95 ratio at `<= 1.15` and FFmpeg path p95 ratio at `<= 1.10`.
 - [ ] Run `pnpm m8:performance`; if a threshold fails, profile the measured path and optimize without changing output contracts, then repeat the complete protocol.
