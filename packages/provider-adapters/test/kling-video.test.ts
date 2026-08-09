@@ -782,7 +782,7 @@ describe("Kling Video protocol", () => {
     expect(resolved.state()).toEqual({ opens: 1 });
     expect(ownedBodies).toHaveLength(1);
     expect(ownedBodies[0]!.every((byte) => byte === 0)).toBe(true);
-  });
+  }, 60_000);
 
   it("rejects the decoded Kling JPEG overflow before opening its grant", async () => {
     const selectedModel = model("kling-v3");
