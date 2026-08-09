@@ -702,34 +702,76 @@ function authorizeElectronArguments(
   }
 }
 
+function isExactPathDescendant(root, candidate) {
+  if (
+    !isAbsolute(root) ||
+    !isAbsolute(candidate) ||
+    resolve(root) !== root ||
+    resolve(candidate) !== candidate
+  ) {
+    return false;
+  }
+  const child = relative(root, candidate);
+  return child !== "" &&
+    child !== ".." &&
+    !child.startsWith(`..${sep}`) &&
+    !isAbsolute(child);
+}
+
+function hasOnlyNonSymlinkDirectories(root, candidate) {
+  if (!isExactPathDescendant(root, candidate)) return false;
+  const child = relative(root, candidate);
+  let current = root;
+  for (const segment of child.split(sep)) {
+    current = join(current, segment);
+    const metadata = lstatSync(current);
+    if (!metadata.isDirectory() || metadata.isSymbolicLink()) return false;
+  }
+  return true;
+}
+
 export function isM5AQuickCreateElectronInvocationAllowed(context, args, options) {
   if (
     context?.phase !== "e2e" ||
     !Array.isArray(args) ||
-    args.length !== 5 ||
+    args.length !== 6 ||
     args[0] !== "--inspect=0" ||
     args[1] !== "--remote-debugging-port=0" ||
     args[2] !== "--force-color-profile=srgb" ||
+    args[3] !== "--lang=en-US" ||
     options?.env?.ONEPIX_E2E_TEST_MODE !== "1" ||
     options?.env?.ONEPIX_M4_FIXTURE_CAPABILITIES !== "1"
   ) {
     return false;
   }
-  const profileArgument = args[4];
+  const profileArgument = args[5];
   if (typeof profileArgument !== "string" || !profileArgument.startsWith("--user-data-dir=")) {
     return false;
   }
   try {
     const repository = realpathSync(context.repositoryRoot);
-    const appRoot = realpathSync(args[3]);
+    const appsRoot = join(repository, "apps");
+    const expectedAppRoot = join(appsRoot, "desktop");
+    const appsMetadata = lstatSync(appsRoot);
+    const appMetadata = lstatSync(expectedAppRoot);
+    const appRoot = realpathSync(args[4]);
     const cwd = realpathSync(options.cwd);
     const profile = profileArgument.slice("--user-data-dir=".length);
-    const profileRoot = realpathSync(join(repository, "test-results", "playwright"));
+    const profileRootPath = join(repository, "test-results", "playwright");
+    const profileRoot = realpathSync(profileRootPath);
     const exactProfile = realpathSync(profile);
     const profileMetadata = lstatSync(profile);
     const profileChild = relative(profileRoot, exactProfile);
-    return appRoot === realpathSync(join(repository, "apps", "desktop")) &&
+    return args[4] === expectedAppRoot &&
+      options.cwd === repository &&
+      appsMetadata.isDirectory() &&
+      !appsMetadata.isSymbolicLink() &&
+      appMetadata.isDirectory() &&
+      !appMetadata.isSymbolicLink() &&
+      appRoot === realpathSync(expectedAppRoot) &&
       cwd === repository &&
+      isExactPathDescendant(profileRootPath, profile) &&
+      hasOnlyNonSymlinkDirectories(repository, profile) &&
       profileMetadata.isDirectory() &&
       !profileMetadata.isSymbolicLink() &&
       profileChild !== "" &&
