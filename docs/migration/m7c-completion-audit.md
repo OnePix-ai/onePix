@@ -50,7 +50,7 @@ created. No remote workflow is part of the check.
 | Immutable compact workbench | `apps/desktop/test/renderer-app.test.tsx` |
 | Production completion, History, failure continuation, cancellation | `tests/e2e/batch-create.electron.spec.ts` |
 | 320, 390, 1280, and 3840 CSS-pixel geometry | Electron Renderer layout gate |
-| Ownership, fixture, projection, Python, and allowBuilds boundaries | `pnpm m7c:scan` |
+| Ownership, fixture, projection, legacy source implementation, and allowBuilds boundaries | `pnpm m7c:scan` |
 
 The production E2E proves visible `succeeded / failed / succeeded` order for a
 three-item Batch, at most one running row, all three Task IDs in History, one

@@ -38,7 +38,7 @@ Run:
 pnpm m6c:characterize
 ```
 
-The isolated Python semantic reference and actual TypeScript five-stage runner
+The isolated legacy source implementation semantic reference and actual TypeScript five-stage runner
 each execute twice. The comparator covers `i2v.first-image-only` and its five
 reviewed differences.
 
@@ -97,7 +97,7 @@ M6C_GATE_LOCAL_PASS phases=12
 - [x] Cancellation and resume avoid duplicate accepted work.
 - [x] Final playback is bound to the verified task-owned video.
 - [x] Motion is compact, responsive, first-image explicit, and uses one activity surface.
-- [x] Production scanning rejects Python runtime material and packaged fixtures.
+- [x] Production scanning rejects legacy-source runtime material and packaged fixtures.
 - [ ] The final clean candidate has twelve passing local gate phases.
 - [x] No remote CI is dispatched by the gate.
 

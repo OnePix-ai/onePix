@@ -33,7 +33,7 @@ M8 must deliver:
 5. an update client that cannot expose native authority to Renderer;
 6. install, upgrade, explicit rollback, uninstall, and data-retention drills;
 7. Utility, Render, disk, network, update-interruption, and restart drills;
-8. paired Python/TypeScript and FFmpeg performance evidence;
+8. frozen legacy-baseline/current-TypeScript and FFmpeg performance evidence;
 9. startup, memory, process, handle, and package-size budgets;
 10. one local M8 gate and one deferred trusted release matrix;
 11. one distributable remote candidate build per target, reused unchanged for verification,
@@ -414,7 +414,7 @@ path or secret in Renderer-visible diagnostics, and no orphan child process.
 
 ### 12.1 Paired performance method
 
-Performance comparisons run Python and TypeScript on the same host, with the
+Performance comparisons run legacy source implementation and TypeScript on the same host, with the
 same immutable fixture input and FFmpeg runtime. The harness performs five
 warmups and thirty measured pairs. Pair order alternates to reduce thermal and
 cache bias. Network and paid Providers are prohibited.
@@ -425,10 +425,10 @@ not discard valid slow samples. A failed or missing sample fails the report.
 
 Required ratios are:
 
-- offline TypeScript Pipeline p95 / Python Pipeline p95 `<= 1.15`;
-- TypeScript FFmpeg path p95 / Python FFmpeg path p95 `<= 1.10`.
+- offline TypeScript Pipeline p95 / legacy source implementation Pipeline p95 `<= 1.15`;
+- TypeScript FFmpeg path p95 / legacy source implementation FFmpeg path p95 `<= 1.10`.
 
-The Python referee remains read-only and pinned. M8 does not optimize by
+The legacy source implementation referee remains read-only and pinned. M8 does not optimize by
 changing output semantics, fixture scope, media quality, or validation work.
 
 ### 12.2 Startup
@@ -560,7 +560,7 @@ The M8 production scan reuses M7 and package policies and additionally rejects:
 - mutable branch/latest download sources or unpinned binary inputs; generated
   electron-updater channel metadata filenames are allowed only inside the
   verified release artifact set;
-- Python in production package or release runtime;
+- legacy source implementation in production package or release runtime;
 - package publication that rebuilds after artifact verification;
 - any expansion of `allowBuilds` beyond `electron`,
   `electron-winstaller`, and `esbuild`.
@@ -611,7 +611,7 @@ Injection tests prove every rule fails independently.
 - local HTTPS update fixture success/failure matrix;
 - package verifier over generated archives;
 - disk and process failure recovery;
-- Python/TypeScript paired benchmark protocol;
+- frozen legacy-baseline/current-TypeScript benchmark protocol;
 - long-run process/resource accounting.
 
 ### Electron E2E

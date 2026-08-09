@@ -6,7 +6,7 @@
 
 ## Goal
 
-Port the Python Image-to-Video flow into the pure JS/TS desktop runtime while
+Port the legacy source implementation Image-to-Video flow into the pure JS/TS desktop runtime while
 preserving its defining compatibility behavior: the user may import multiple
 images, but only the first image is sent to generation. The port must require a
 non-empty motion prompt, expose only capabilities that are proven to implement
@@ -203,7 +203,7 @@ replayable and auditable.
 
 ## Compatibility And Intentional Differences
 
-Preserved Python behavior:
+Preserved legacy source implementation behavior:
 
 - one to sixteen images may be selected in a stable order
 - at least one image and one non-empty prompt are required
@@ -259,7 +259,7 @@ M6C is accepted only when all of the following pass locally:
   filtering and canonical ready-workflow filtering
 - pipeline tests proving one-image success, multiple-image first-only behavior,
   direct and workflow parity, strict output, and ordered warnings
-- the existing `i2v.first-image-only` Python scenario characterized against the
+- the existing `i2v.first-image-only` legacy source implementation scenario characterized against the
   TypeScript fixture with reviewed intentional differences
 - two isolated offline fixture runs with exact normalized output and trace
   identity and zero network or paid-provider calls

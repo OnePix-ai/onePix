@@ -87,7 +87,7 @@
 - `apps/desktop/src/renderer/src/features/tasks/TaskActivity.tsx`: in-place progress/error/warning/result view.
 - `tests/support/m4-fixtures.ts`: deterministic IDs, ports, clock, and normalized manifests.
 - `tests/integration/standard-media.test.ts`: real local M3 render/FFmpeg integration.
-- `tests/contract/m4-standard-golden.contract.test.ts`: Python/TS semantic comparison.
+- `tests/contract/m4-standard-golden.contract.test.ts`: legacy source implementation/TS semantic comparison.
 - `tests/e2e/quick-create.electron.spec.ts`: complete desktop path.
 - `scripts/run-m4-canonical.mjs`: candidate-bound Canonical gate.
 - `scripts/run-m4-tests.mjs`: cross-platform explicit M4 Vitest list.
@@ -97,23 +97,23 @@
 
 ---
 
-### Task 1: Expand The Python M4 Behavior Referee
+### Task 1: Expand The legacy source implementation M4 Behavior Referee
 
 **Files:**
-- Modify: `reference/python/tests/fixtures/scenarios.json`
-- Modify: `reference/python/scripts/characterization/run_reference.py`
-- Modify: `reference/python/tests/characterization/test_scenario_catalog.py`
-- Modify: `reference/python/tests/characterization/test_reference_manifest.py`
-- Modify: `reference/python/tests/characterization/test_standard_pipeline_trace.py`
-- Create: `reference/python/tests/characterization/test_batch_contract.py`
-- Create/Update: `reference/python/tests/golden/reference/*.json`
-- Modify: `reference/python/tests/golden/reference/manifest.json`
+- Modify: `<removed-legacy-source>/tests/fixtures/scenarios.json`
+- Modify: `<removed-legacy-source>/scripts/characterization/run_reference.py`
+- Modify: `<removed-legacy-source>/tests/characterization/test_scenario_catalog.py`
+- Modify: `<removed-legacy-source>/tests/characterization/test_reference_manifest.py`
+- Modify: `<removed-legacy-source>/tests/characterization/test_standard_pipeline_trace.py`
+- Create: `<removed-legacy-source>/tests/characterization/test_batch_contract.py`
+- Create/Update: `<removed-legacy-source>/tests/golden/reference/*.json`
+- Modify: `<removed-legacy-source>/tests/golden/reference/manifest.json`
 - Modify: `docs/development/characterization.md`
 
 **Interfaces:**
 - Consumes: frozen behavior captured from the legacy source implementation at commit `848b054e4fae40dabc62ec58e960b573e83793ac`.
 - Produces: `M4_REFERENCE_SCENARIOS`, `implementation: "python-0.3.0"`,
-  deterministic normalized manifests, and exact Python traces used by Task 13.
+  deterministic normalized manifests, and exact legacy source implementation traces used by Task 13.
 
 - [ ] **Step 1: Add failing catalog and manifest expectations**
 
@@ -235,7 +235,7 @@ alias for existing tests. Patch `runninghub_concurrent_limit` from the scenario
 during the run. Translate legacy BGM call values `truncate -> once` and
 `none -> loop with no path`, then normalize `once -> truncate` and absent music
 to `none` in the manifest. Normalize the Storyboard persistence failure as a
-successful result plus its existing redacted trace; Python and TypeScript still
+successful result plus its existing redacted trace; legacy source implementation and TypeScript still
 attempt metadata then Storyboard in the compared scenario.
 
 - [ ] **Step 5: Characterize Batch serial order and continue-after-failure**
@@ -281,7 +281,7 @@ Update manifest validation/tests from `python-0.2.0` to `python-0.3.0`; regenera
 all representative manifests so one Golden index never mixes referee contract
 versions.
 
-- [ ] **Step 6: Run the complete Python characterization gate**
+- [ ] **Step 6: Run the complete legacy source implementation characterization gate**
 
 Run the current self-contained gates:
 
@@ -304,7 +304,7 @@ Expected: every semantic comparator exits 0 and every `cmp` exits 0.
 - [ ] **Step 8: Review and publish the deterministic Golden index**
 
 Copy the reviewed `a` manifests to
-`reference/python/tests/golden/reference/`, retain the non-M4 resource/history
+`<removed-legacy-source>/tests/golden/reference/`, retain the non-M4 resource/history
 manifests, build a sorted SHA-256 index over `REPRESENTATIVE_SCENARIOS`, and
 update `characterization.md` with the exact M4 scenario list and commands.
 
@@ -314,8 +314,8 @@ path, credential, signed URL, or non-finite number.
 - [ ] **Step 9: Commit the referee expansion**
 
 ```bash
-git add reference/python docs/development/characterization.md
-git commit -m "test: expand M4 Python referee"
+git add tests/fixtures/compatibility docs/development/characterization.md
+git commit -m "test: expand M4 legacy source implementation referee"
 ```
 
 ---
@@ -2100,7 +2100,7 @@ git commit -m "feat: add Standard Quick Create workflow"
 - Create: `docs/development/m4-verification.md`
 
 **Interfaces:**
-- Consumes: reviewed Python Golden index, Standard/Batch/IPC contracts, real
+- Consumes: reviewed legacy source implementation Golden index, Standard/Batch/IPC contracts, real
   local M3 integration, Quick Create E2E, and current Git candidate.
 - Produces: `test:m4`, 90/90/90/85 coverage, candidate-bound Canonical evidence,
   and exactly 20 sequential clean attempts.
@@ -2109,14 +2109,14 @@ git commit -m "feat: add Standard Quick Create workflow"
 
 For every sorted `M4_REFERENCE_SCENARIOS` entry:
 
-1. load the reviewed Python manifest and verify its indexed SHA-256;
+1. load the reviewed legacy source implementation manifest and verify its indexed SHA-256;
 2. run the TypeScript deterministic fixture with the same seed;
 3. normalize through `tests/support/semantic-comparator.ts`;
 4. compare stage/service causal order, Storyboard, metadata, progress, warnings,
    Artifact inventory, probe summary, and ordered frame indices;
 5. allow only the documented blank-text `INPUT_INVALID` difference.
 
-The comparator converts Python's legacy overall progress callbacks and
+The comparator converts legacy source implementation's legacy overall progress callbacks and
 TypeScript's stage-relative events plus Main projection into one canonical
 `{stage, action, overall_progress}` sequence before comparison. It does not
 ignore arbitrary progress records or use a broad field allowlist.
@@ -2218,8 +2218,8 @@ pass; do not lower or broadly exclude difficult branches.
 - rejects a dirty tracked worktree unless `--allow-dirty` is explicitly used
   for local development;
 - records candidate `git rev-parse HEAD`, platform, architecture, Node/pnpm,
-  Python reference commit, fixture/Golden index SHA-256, and start/end times;
-- runs Python characterization/Ruff, `test:m4`, coverage, real media
+  legacy source implementation reference commit, fixture/Golden index SHA-256, and start/end times;
+- runs `pnpm test:compatibility`, `test:m4`, coverage, real media
   integration, and Quick Create Electron E2E in fixed order;
 - writes atomic JSON under `test-results/m4/<candidate>/local/`;
 - records command exit status and evidence file hashes;
@@ -2345,7 +2345,7 @@ budget/capacity failure into a test pass.
 
 - [ ] **Step 5: Run the full local verification sequence**
 
-From `/Users/wangyl/Code/onePix` on a clean candidate:
+From `<repository-root>` on a clean candidate:
 
 ```bash
 pnpm install --frozen-lockfile
@@ -2425,7 +2425,7 @@ substitute for this step.
 - [x] Full events, 0.99 ceiling, output warnings, and final playback map to Task
   11.
 - [x] Trusted import and the one-page 1280/390 Quick Create flow map to Task 12.
-- [x] Python/TS comparison, coverage, network denial, Canonical, and 20
+- [x] legacy source implementation/TS comparison, coverage, network denial, Canonical, and 20
   sequential attempts map to Task 13.
 - [x] M2/M3 regressions, three-platform package/E2E, trusted provenance, and
   honest blocked status map to Task 14.

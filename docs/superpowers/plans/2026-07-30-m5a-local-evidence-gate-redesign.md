@@ -17,7 +17,7 @@
 - Product identity remains `onePix` / `一素`; npm packages remain `@onepix/*`.
 - Node remains `>=24 <26`; pnpm remains `>=11 <12`; TypeScript remains `7.0.2`.
 - `pnpm-workspace.yaml` `allowBuilds` remains exactly `electron`, `electron-winstaller`, and `esbuild`.
-- All replacement gate implementation is pure JavaScript/TypeScript; no Python runtime, shell command string, OS sandbox, or repository-external verifier is added.
+- All replacement gate implementation is pure JavaScript/TypeScript; no legacy-source runtime, shell command string, OS sandbox, or repository-external verifier is added.
 - Public commands remain exactly `test:m5a`, `test:m5a:coverage`, `test:m5a:canonical`, `test:m5a:repeat`, and `m5a:audit`.
 - Canonical order remains exactly:
   1. `pnpm test:m5a`
@@ -34,7 +34,7 @@
 - Local evidence uses `schema_version: 2` and `trust_scope: "local-controlled-checkout-v1"`; old evidence is rejected without conversion.
 - A local record can produce `LOCAL_PASS` only. It cannot produce `TRUSTED_EVIDENCE_PASS`.
 - Trusted Actions use full 40-character commit SHAs and artifact identity includes candidate, workflow, `run_id`, `run_attempt`, job, and platform.
-- Production package verification rejects fixture capability, credentials, raw provider material, Python runtime, and unexpected test assets.
+- Production package verification rejects fixture capability, credentials, raw provider material, legacy-source runtime, and unexpected test assets.
 - Provider Settings remains one flat Settings page with one inline-expanded row and adjacent Test/Save actions; no modal or secondary window is added.
 - Follow strict TDD. Each task ends with focused tests, `pnpm typecheck`, `git diff --check`, a task report, independent review, and one intentional commit.
 - Do not start parent-plan Task 17 until all three tasks below pass review and the new Task 16 completion gate is clean.
@@ -722,7 +722,7 @@ provider headers, request bodies, response capture, and serializers:
 
 `verify-package.mjs` invokes this source policy before sealed output inspection.
 The packaged output scan retains exact inventory, credential/key/literal,
-fixture, Python, runtime-import, and raw-material checks.
+fixture, legacy source implementation, runtime-import, and raw-material checks.
 
 - [ ] **Step 9: Emit and verify the deterministic Main build-input manifest**
 

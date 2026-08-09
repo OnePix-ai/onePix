@@ -2,16 +2,27 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 
 import { describe, expect, it } from "vitest";
 
 import {
+  importLegacyTemplate,
   legacyTemplateInventory,
   legacyTemplateMapping,
   parseTemplateManifest,
+  projectLegacyManifest,
 } from "@onepix/resources";
 
+import {
+  readFrozenEntry,
+  readFrozenManifest,
+} from "../../scripts/compatibility/frozen-run.mjs";
+
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const compatibilityRoot = resolve(repositoryRoot, "tests/fixtures/compatibility");
+const compatibilityManifestPath = resolve(compatibilityRoot, "manifest.json");
+const projectionCasesPath = "templates/projection-cases.json";
 
 async function filesBelow(root: string): Promise<string[]> {
   const entries = await readdir(root, { withFileTypes: true });
@@ -25,6 +36,49 @@ async function filesBelow(root: string): Promise<string[]> {
 }
 
 describe("M3 legacy template compatibility boundary", () => {
+  it("projects reviewed repository-owned bytes through the strict manifest boundary", async () => {
+    const frozenManifest = await readFrozenManifest(compatibilityRoot, compatibilityManifestPath);
+    const entry = frozenManifest.entries.find(({ path }) => path === projectionCasesPath);
+    expect(entry, "positive template projection fixture must be frozen and indexed").toBeDefined();
+    if (entry === undefined) {
+      throw new Error("Missing positive template projection fixture");
+    }
+    const fixture = await readFrozenEntry(compatibilityRoot, entry) as {
+      readonly cases: readonly {
+        readonly path: string;
+        readonly sha256: string;
+        readonly source_gzip_base64: string;
+      }[];
+    };
+    const reviewed = fixture.cases.find(({ path }) => path.endsWith("/image_minimal_framed.html"));
+    expect(reviewed).toBeDefined();
+    if (reviewed === undefined) {
+      throw new Error("Missing reviewed positive template case");
+    }
+    const source = gunzipSync(Buffer.from(reviewed.source_gzip_base64, "base64"));
+
+    const projected = await projectLegacyManifest({
+      path: reviewed.path,
+      sha256: reviewed.sha256,
+      source,
+    });
+    const imported = await importLegacyTemplate(reviewed.path, source);
+
+    expect(parseTemplateManifest(projected.manifest)).toEqual(projected.manifest);
+    expect(imported).toEqual(projected);
+    expect(projected).toMatchObject({
+      legacySource: { path: reviewed.path, sha256: reviewed.sha256 },
+      manifest: {
+        canvas: { dpr: 1, height: 1080, width: 1080 },
+        files: [{ path: "index.html", sha256: reviewed.sha256, size: 2_612 }],
+        hidden: false,
+        id: "onepix.1080x1080.image-minimal-framed",
+        schemaVersion: 1,
+      },
+      media: { height: 1024, width: 1024 },
+    });
+  });
+
   it("keeps category fallback in the importer and production manifests strict", () => {
     expect(legacyTemplateMapping("templates/1080x1920/future_template.html").category).toBe("image");
     expect(() =>

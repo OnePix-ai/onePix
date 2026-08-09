@@ -23,7 +23,7 @@ evidence gate remains M5E work.
 M5B must deliver:
 
 - an immutable, versioned workflow catalog with stable onePix identities;
-- an auditable import of all 29 frozen Python-reference workflows;
+- an auditable import of all 29 frozen legacy source implementation-reference workflows;
 - exact Provider Registry resolution by provider, model, workflow, and adapter;
 - local ComfyUI submit, HTTP collect, WebSocket progress, output download, and
   ownership-aware cancellation;
@@ -37,7 +37,7 @@ M5B must deliver:
 - deterministic fixture coverage for protocol, security, cancellation,
   recovery, and redaction behavior.
 
-Production execution must not invoke Python, depend on the sibling
+Production execution must not invoke legacy source implementation, depend on the sibling
 legacy source implementation, or silently fall back to fixtures or another
 provider.
 
@@ -218,7 +218,7 @@ nesting depth are bounded before canonical hashing or execution.
 
 ## 6. Workflow Source And Catalog Lifecycle
 
-The sibling Python repository is used only as an import source during
+The sibling legacy source implementation is used only as an import source during
 development. An auditable importer copies the 21 RunningHub wrappers and eight
 ComfyUI API graphs into `resources/workflows/source/` and verifies every path,
 size, and SHA-256 value against the frozen 29-entry inventory already stored in
@@ -442,7 +442,7 @@ Security invariants:
 - Every artifact and external task reference is bound to one task.
 - Registry creation is deterministic and offline.
 - Cancellation fails closed when ownership or target scope is uncertain.
-- Production packages contain no Python runtime, Python invocation, test
+- Production packages contain no legacy-source runtime, legacy source implementation invocation, test
   capability grant, fixture provider, or sibling-repository dependency.
 
 ## 13. Verification Strategy
@@ -476,7 +476,7 @@ After all focused tasks pass, one consolidated local gate runs:
 - format, lint, TypeScript, dependency and boundary checks;
 - all M2-M5B unit, contract, integration, Electron E2E, and smoke suites;
 - provider-adapter coverage thresholds inherited from the M5 design;
-- production package scans for Python, fixtures, test grants, secrets, raw
+- production package scans for legacy source implementation, fixtures, test grants, secrets, raw
   workflow source leakage to Renderer, and sibling-repository paths;
 - repeated workflow protocol and cancellation scenarios;
 - renderer screenshots at 1280px and 390px to verify no overlap, nested

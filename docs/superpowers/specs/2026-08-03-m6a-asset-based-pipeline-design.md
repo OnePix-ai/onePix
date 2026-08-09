@@ -6,8 +6,8 @@
 
 ## Goal
 
-Port the Python `AssetBasedPipeline` into the pure JS/TS desktop runtime without
-shipping Python. The port must preserve the observable eight-stage lifecycle,
+Port the legacy source implementation `AssetBasedPipeline` into the pure JS/TS desktop runtime without
+shipping legacy source implementation. The port must preserve the observable eight-stage lifecycle,
 asset-analysis fallback rules, deterministic recovery, media output semantics,
 and persistence warnings while reusing the existing OnePix runner, provider,
 media, resource, template, and persistence boundaries.
@@ -108,7 +108,7 @@ Provider resolution occurs from the immutable snapshot captured when the task
 starts. Checkpoint resume must reject a different snapshot before any external
 call.
 
-## Intentional Python Differences
+## Intentional legacy source implementation Differences
 
 The TS port preserves behavior, not unsafe path handling:
 
@@ -120,7 +120,7 @@ The TS port preserves behavior, not unsafe path handling:
 - Tail-frame continuity uses an owned artifact rather than a mutable task-local
   path.
 - Analysis and generation provider choices are pinned registry selections,
-  replacing Python source-name and workflow-path strings.
+  replacing legacy-source material-name and workflow-path strings.
 
 These differences are recorded in characterization fixtures and are required
 security properties, not parity defects.
@@ -143,7 +143,7 @@ renderer IPC, traces, checkpoints, or persisted history.
 M6A is accepted only when all of the following pass locally:
 
 - application, IPC, pipeline, media, desktop-service, and adversarial unit tests
-- Python-to-TS characterization fixtures for setup, fallback, scene correction,
+- legacy source implementation-to-TS characterization fixtures for setup, fallback, scene correction,
   storyboard, production planning, post-production, and persistence warnings
 - deterministic checkpoint/resume and cancellation tests at every external
   boundary

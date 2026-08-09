@@ -6,7 +6,7 @@
 
 ## Goal
 
-Port the Python Action Transfer flow into the pure JS/TS desktop runtime while
+Port the legacy source implementation Action Transfer flow into the pure JS/TS desktop runtime while
 preserving its defining compatibility behavior: one character image and one
 reference video drive one generated video, the reference duration is rounded
 down to a whole second and capped at 30 seconds, and only a verified exact
@@ -104,7 +104,7 @@ The value must be a positive safe integer. A missing video stream, non-finite or
 non-positive duration, or a duration that floors to zero fails before provider
 resolution or submission. M6D passes the original task-owned video resource to
 the provider and supplies the bounded window as a parameter, matching the
-Python behavior rather than silently creating an undocumented local clip.
+legacy source implementation behavior rather than silently creating an undocumented local clip.
 
 Direct capabilities derive `provider_duration_seconds` from the immutable model
 parameter schema:
@@ -240,7 +240,7 @@ auditable.
 
 ## Compatibility And Intentional Differences
 
-Preserved Python behavior:
+Preserved legacy source implementation behavior:
 
 - exactly one character image and one reference video participate in generation
 - a non-empty prompt is required
@@ -298,7 +298,7 @@ M6D is accepted only when all of the following pass locally:
   and canonical ready-workflow filtering
 - pipeline tests proving duration floor and 30-second cap, provider duration
   normalization, direct and workflow parity, strict output, and ordered warnings
-- the existing `action-transfer.duration-limit` Python scenario characterized
+- the existing `action-transfer.duration-limit` legacy source implementation scenario characterized
   against the TypeScript fixture, including the exact `30.9 -> 30` result
 - two isolated offline fixture runs with exact normalized output and trace
   identity and zero network or paid-provider calls

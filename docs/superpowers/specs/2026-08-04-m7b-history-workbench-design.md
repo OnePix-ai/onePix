@@ -7,7 +7,7 @@
 ## 1. Purpose
 
 M7B turns the secure M7A history data plane into the production History
-Workbench. It restores every useful history interaction from the Python/
+Workbench. It restores every useful history interaction from the legacy source implementation/
 Streamlit application and adds the search, legacy import, deterministic export,
 and strict security behavior already delivered by M7A.
 

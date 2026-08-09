@@ -141,6 +141,10 @@
       "sha256": "9e762c7e13da39a9d9d34b431d625d8ec4eb3b2a3a767924f1f0a142ddd0094b"
     },
     {
+      "path": "templates/projection-cases.json",
+      "sha256": "3e2fd8888f7c02f9430d181415e6118536ac0b86bfff2471c2bf37034b2ad49e"
+    },
+    {
       "path": "workflows/expected-inventory.json",
       "sha256": "3ed7ff8140fe201f6337df9735db6111edeea3a4dfd94befd1489fd9338e40d8"
     }

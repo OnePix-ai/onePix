@@ -1,8 +1,8 @@
-# M0 Python Characterization Baseline Implementation Plan
+# M0 legacy source implementation Characterization Baseline Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 在不改变现有业务行为的前提下，为 Python 实现建立可重复、可归一化、可供 TypeScript 双跑比较的 Characterization、Fixture、Golden 和 Reference Runner 基线。
+**Goal:** 在不改变现有业务行为的前提下，为 legacy source implementation 实现建立可重复、可归一化、可供 TypeScript 双跑比较的 Characterization、Fixture、Golden 和 Reference Runner 基线。
 
 **Architecture:** 测试直接观察现有 Model、Persistence、Resource、Template、Pipeline、Provider 和 Media 边界；所有时间、任务 ID、根路径和不稳定媒体元数据在统一 Normalizer 中处理。外部服务由 Fake 或本地 Fixture 响应替代，Reference Runner 只输出版本化 JSON Manifest 和媒体摘要，不比较 MP4 字节。
 
@@ -39,7 +39,7 @@
 
 **Interfaces:**
 
-- Consumes: repository root `Path`, known task IDs, and JSON-compatible Python values.
+- Consumes: repository root `Path`, known task IDs, and JSON-compatible legacy source implementation values.
 - Produces: `NormalizationContext(root: Path, task_ids: frozenset[str], float_digits: int = 6)`; `normalize_value(value: object, context: NormalizationContext) -> JsonValue`; scenario catalog schema version 1 keyed by stable scenario ID.
 
 - [ ] **Step 1: Install the existing development dependency group**
@@ -56,17 +56,9 @@ Expected: all commands exit 0; no production dependency versions are changed unl
 
 - [ ] **Step 2: Register characterization markers and write the scenario catalog**
 
-Add `characterization` and `golden` markers under `[tool.pytest.ini_options]`. Create `tests/fixtures/scenarios.json` with a top-level `schema_version: 1` and stable IDs for:
+The retired source-specific marker configuration is no longer runnable. Its preserved requirement is to distinguish characterization and Golden cases in the current compatibility suite. Create `tests/fixtures/scenarios.json` with a top-level `schema_version: 1` and stable IDs for:
 
-```toml
-[tool.pytest.ini_options]
-asyncio_mode = "auto"
-testpaths = ["tests"]
-markers = [
-    "characterization: freezes behavior of the Python reference implementation",
-    "golden: compares versioned deterministic artifacts",
-]
-```
+Current equivalent: `pnpm test:compatibility`; characterize the legacy source implementation through repository-owned fixtures and compare versioned deterministic artifacts.
 
 ```text
 standard.generate.single
@@ -229,7 +221,7 @@ git add pyproject.toml legacy lockfile tests/__init__.py tests/characterization 
 git commit -m "test: add characterization normalizer"
 ```
 
-Include `legacy lockfile` only if `uv sync --extra dev` changed it for a declared dependency.
+The historical lockfile condition belonged to the retired environment sync and is not an active onePix instruction.
 
 ---
 
@@ -262,59 +254,7 @@ Assert `ProgressEvent` accepts exactly 0.0 and 1.0, rejects values below 0 or ab
 
 Assert `MediaResult` only accepts `image` or `video`, preserves local paths and remote URLs, defaults duration to `None`, and exposes mutually exclusive `is_image`/`is_video` properties.
 
-Use explicit assertions, including these exact boundary cases:
-
-```python
-from datetime import datetime
-
-import pytest
-from pydantic import ValidationError
-
-from pixelle_video.models.media import MediaResult
-from pixelle_video.models.progress import ProgressEvent
-from pixelle_video.models.storyboard import Storyboard, StoryboardConfig, StoryboardFrame
-
-
-def make_config() -> StoryboardConfig:
-    return StoryboardConfig(media_width=1080, media_height=1920)
-
-
-def test_empty_storyboard_completion_and_progress_are_asymmetric():
-    storyboard = Storyboard(title="fixed", config=make_config())
-    assert storyboard.is_completed is True
-    assert storyboard.progress == 0.0
-
-
-def test_frame_defaults_and_runtime_none_image_prompt():
-    frame = StoryboardFrame(index=0, narration="line", image_prompt=None)  # type: ignore[arg-type]
-    assert isinstance(frame.created_at, datetime)
-    assert frame.duration == 0.0
-    assert frame.image_prompt is None
-
-
-@pytest.mark.parametrize("progress", [0.0, 1.0])
-def test_progress_accepts_inclusive_bounds(progress: float):
-    assert ProgressEvent(event_type="frame_step", progress=progress).progress == progress
-
-
-@pytest.mark.parametrize("progress", [-0.01, 1.01])
-def test_progress_rejects_out_of_range(progress: float):
-    with pytest.raises(ValueError, match="Progress must be between 0.0 and 1.0"):
-        ProgressEvent(event_type="frame_step", progress=progress)
-
-
-def test_media_result_discriminator_and_url_shape():
-    image = MediaResult(media_type="image", url="frames/01.png")
-    video = MediaResult(
-        media_type="video",
-        url="https://fixture.invalid/video.mp4",
-        duration=1.25,
-    )
-    assert (image.is_image, image.is_video, image.duration) == (True, False, None)
-    assert (video.is_image, video.is_video, video.duration) == (False, True, 1.25)
-    with pytest.raises(ValidationError):
-        MediaResult(media_type="audio", url="audio.mp3")  # type: ignore[arg-type]
-```
+Use explicit assertions for these preserved cases: empty storyboard completion/progress asymmetry; timestamp and duration defaults; runtime `image_prompt` null preservation; inclusive progress values `0.0` and `1.0`; rejection of `-0.01` and `1.01`; image/video discriminator flags; URL preservation; and rejection of the `audio` discriminator. Implement them in the current TypeScript compatibility suite.
 
 - [ ] **Step 3: Run the focused tests and inspect failures**
 
@@ -324,7 +264,7 @@ Run:
 pnpm test:compatibility
 ```
 
-Expected: at least one assertion fails while exact defaults and runtime edge behavior are being aligned with current implementation. If all assertions pass on first run, temporarily invert the empty-storyboard assertion, confirm pytest detects it, then restore the correct assertion.
+Expected: at least one assertion fails while exact defaults and runtime edge behavior are being aligned with current implementation. If all assertions pass on first run, temporarily invert the empty-storyboard assertion, confirm the current compatibility gate detects it, then restore the correct assertion.
 
 - [ ] **Step 4: Align tests with observed behavior without changing production models**
 
@@ -359,7 +299,7 @@ git commit -m "test: characterize domain model behavior"
 
 **Interfaces:**
 
-- Consumes: `PersistenceService(output_dir: str)`, storyboard models, Task 1 `normalize_value`, and pytest `tmp_path`.
+- Consumes: `PersistenceService(output_dir: str)`, storyboard models, Task 1 `normalize_value`, and an isolated temporary directory supplied by the current test harness.
 - Produces: legacy fixture schema v1 and assertions for metadata/storyboard save/load, task listing, index ordering, missing/corrupt files, and legacy key mapping.
 
 - [ ] **Step 1: Create a hand-authored legacy v1 fixture**
@@ -394,7 +334,7 @@ Cover:
 Build the round-trip assertion from fixed values:
 
 ```python
-@pytest.mark.asyncio
+# asynchronous case in the retired source-specific test sketch
 async def test_storyboard_round_trip_and_current_config_omission(tmp_path):
     service = PersistenceService(str(tmp_path / "output"))
     task_id = "20250102_030405_abcd"
@@ -959,7 +899,7 @@ pnpm test:compatibility
 pnpm test:compatibility
 ```
 
-Expected: comparator exits 0. Repeat through a parametrized pytest for all eight representative scenarios and copy one reviewed set to `tests/golden/reference/` with `manifest.json` indexing scenario files and SHA-256.
+Expected: comparator exits 0. Repeat through a parameter matrix in `pnpm test:compatibility` for all eight representative scenarios and copy one reviewed set to `tests/golden/reference/` with `manifest.json` indexing scenario files and SHA-256.
 
 - [ ] **Step 7: Verify and commit Task 8**
 
@@ -974,7 +914,7 @@ Expected: both commands exit 0; two runs with the same seed compare equal.
 
 ```bash
 git add scripts/characterization/run_reference.py scripts/characterization/compare_reference.py tests/golden/reference tests/characterization/test_reference_manifest.py tests/characterization/test_semantic_comparator.py
-git commit -m "test: add Python reference runner"
+git commit -m "test: add legacy source implementation reference runner"
 ```
 
 ---
@@ -989,7 +929,7 @@ git commit -m "test: add Python reference runner"
 
 **Interfaces:**
 
-- Consumes: Task 8 `run_scenario`, pytest monkeypatch/tmp_path, socket API, and repository mutation snapshots.
+- Consumes: Task 8 `run_scenario`, the current harness's mutation/temporary-directory seams, socket API, and repository mutation snapshots.
 - Produces: an offline safety gate, operator documentation, and an M0 completion summary used as M1 planning input.
 
 - [ ] **Step 1: Write the external-I/O guard test**
@@ -1068,7 +1008,7 @@ Expected: the guard fails with the attempted host. Remove the deliberate call an
 
 In `docs/development/characterization.md`, document:
 
-- Why Python remains the migration referee.
+- Why legacy source implementation remains the migration referee.
 - Environment bootstrap and required FFmpeg/ffprobe versions.
 - Scenario, Fixture, Golden and Manifest schemas.
 - Exact commands to run, compare and intentionally regenerate Golden.
@@ -1093,7 +1033,7 @@ git status --short
 
 Expected:
 
-- Characterization suite and Ruff exit 0.
+- `pnpm test:compatibility` exits 0.
 - Comparator exits 0.
 - No untracked runtime output appears outside the files listed by this plan.
 - Representative suite performs no real network call.
@@ -1103,7 +1043,7 @@ Expected:
 Run the core compatibility subset 20 times:
 
 ```bash
-for run in $(seq 1 20); do uv run pytest tests/characterization/test_linear_pipeline_trace.py tests/characterization/test_standard_pipeline_trace.py tests/characterization/test_persistence_contract.py -q || exit 1; done
+for run in $(seq 1 20); do pnpm test:compatibility || exit 1; done
 ```
 
 Expected: all 20 runs exit 0 with identical test counts and no flaky failure.

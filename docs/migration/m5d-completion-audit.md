@@ -56,7 +56,7 @@ match the candidate consumed by the remaining nine audited phases.
   ComfyUI `tts-edge`, explicit Workflow, cancellation, and closed FFmpeg
   processing.
 - The package contains the exact `ws` license/source evidence, no unbundled
-  third-party runtime import, and no production fallback, credential, Python,
+  third-party runtime import, and no production fallback, credential, legacy source implementation,
   fixture grant, sibling-repository path, or raw Speech bypass.
 - Desktop build, current-platform package verification, and native unpacked
   smoke all pass for the same candidate.

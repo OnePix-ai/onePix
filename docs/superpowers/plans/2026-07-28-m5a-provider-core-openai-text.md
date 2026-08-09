@@ -2507,7 +2507,7 @@ pnpm m5a:audit
 ```
 
 Expected: package contains production provider code and no fixture package,
-credential, raw response, Python runtime, or unexpected process. Audit reports
+credential, raw response, legacy-source runtime, or unexpected process. Audit reports
 `LOCAL_PASS`; trusted/RC state remains blocked unless genuine candidate-bound
 evidence exists.
 

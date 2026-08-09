@@ -39,7 +39,7 @@ Run:
 pnpm m6b:characterize
 ```
 
-The Python semantic reference and the actual TypeScript six-stage runner each
+The legacy source implementation semantic reference and the actual TypeScript six-stage runner each
 execute twice in isolated roots. The comparator covers:
 
 - `digital-human.character`
@@ -98,7 +98,7 @@ M6B_GATE_LOCAL_PASS phases=12
 - [x] Cancellation and resume are covered by unit and Electron tests.
 - [x] Final playback is bound to the verified task-owned video.
 - [x] The Avatar UI is compact, responsive, and uses one activity surface.
-- [x] Production scanning rejects Python runtime material and packaged fixtures.
+- [x] Production scanning rejects legacy-source runtime material and packaged fixtures.
 - [ ] The final clean candidate has twelve passing local gate phases.
 - [x] No remote CI is dispatched by the gate.
 

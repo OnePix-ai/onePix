@@ -7,7 +7,7 @@
 - 首发平台：macOS Intel、macOS Apple Silicon、Windows x64
 - 后续平台：Linux
 - 目标形态：无自建服务器的 Electron 桌面客户端
-- 最终技术栈：React + TypeScript + Electron，不随正式安装包分发 Python
+- 最终技术栈：React + TypeScript + Electron，不随正式安装包分发 legacy source implementation
 
 ## 0. 仓库与技术标识解释
 
@@ -43,7 +43,7 @@ onePix 迁移不是逐文件翻译，而是以现有运行时行为为契约，�
 3. 将业务逻辑从 UI 和具体厂商实现中抽离，形成可测试、可组合、可扩展的 TypeScript 核心。
 4. 模型层按能力定义稳定端口，厂商通过 Adapter 注册，UI 由模型能力元数据驱动。
 5. 保留固定确定性 Pipeline，同时为未来 Agent 自动规划、Memory、RAG、Tools 和 Skills 预留正式架构边界。
-6. 以 Python 旧实现为迁移期行为裁判，通过双跑、Golden、视觉和媒体测试证明等价性。
+6. 以 legacy source implementation 旧实现为迁移期行为裁判，通过双跑、Golden、视觉和媒体测试证明等价性。
 7. 首发支持 macOS Intel、macOS Apple Silicon 和 Windows x64，并具备签名、公证、安装和自动更新能力。
 
 ### 2.2 非目标
@@ -602,13 +602,13 @@ type ErrorCode =
 
 ### 14.1 原则
 
-旧 Python 实现是迁移期行为裁判。正式安装包不包含 Python，但 Python Reference Runner 至少保留到两个 Electron 发布周期结束。
+旧 legacy source implementation 实现是迁移期行为裁判。正式安装包不包含 legacy source implementation，但 legacy source implementation Reference Runner 至少保留到两个 Electron 发布周期结束。
 
 ### 14.2 测试分层
 
 | 层级 | 验证内容 |
 |---|---|
-| Characterization | Python 默认值、步骤、调用序列、异常和副作用 |
+| Characterization | legacy source implementation 默认值、步骤、调用序列、异常和副作用 |
 | Unit | Domain、Step、模板 DSL、参数、路由和错误映射 |
 | Contract | IPC、持久化、Provider、Workflow、Tool 和 Skill Schema |
 | Integration | 文件系统、模板渲染、FFmpeg 和资源解析 |
@@ -621,7 +621,7 @@ type ErrorCode =
 
 ```text
 Canonical Scenario
-  -> Python Reference Runner -> normalized golden/trace
+  -> legacy source implementation Reference Runner -> normalized golden/trace
   -> TypeScript Runner       -> normalized result/trace
   -> Semantic Comparator
 ```
@@ -675,7 +675,7 @@ PR 不调用收费服务。使用本地 Fixture Server 模拟 LLM、ComfyUI、Ru
 | Domain/Pipeline 覆盖率 | 行 >= 90%，分支 >= 85% |
 | Provider Adapter 覆盖率 | 行 >= 85%，分支 >= 80% |
 | UI 覆盖率 | 行 >= 70%，分支 >= 60% |
-| 性能 | 离线 Pipeline p95 不慢于 Python 15%，FFmpeg 不慢于 10% |
+| 性能 | 离线 Pipeline p95 不慢于 legacy source implementation 15%，FFmpeg 不慢于 10% |
 | 稳定性 | Worker 崩溃不导致 UI 崩溃，可识别并恢复 interrupted 任务 |
 
 ### 14.7 Pipeline 迁移门禁
@@ -756,7 +756,7 @@ tests/
 
 | 阶段 | 交付 | 门槛 |
 |---|---|---|
-| M0 | Python characterization、Fixture、Golden、能力矩阵 | Canonical 场景可重复生成 |
+| M0 | legacy source implementation characterization、Fixture、Golden、能力矩阵 | Canonical 场景可重复生成 |
 | M1 | Monorepo、Electron 四进程、IPC、日志、安全存储、CI | 三种目标架构可启动与打包 |
 | M2 | Domain、PipelineRunner、事件、检查点、ArtifactStore、AgentRuntimePort、Tool/Skill Contract | Unit/Contract 通过 |
 | M3 | 模板、TTS、FFmpeg、资源解析 | Visual/Media Golden 通过 |
@@ -775,7 +775,7 @@ M0-M3 是共同基础，不按 Pipeline 拆散。M4 完成后，M5、M6 和部�
 2. Closed Beta：全部 Provider、历史导入和高级 Pipeline。
 3. Release Candidate：签名安装包、更新、性能和真实 Provider 冒烟。
 4. GA：全部功能等价门禁通过，默认 Electron。
-5. GA+1/GA+2：观察数据兼容和 Provider 稳定性，之后移除 Python。
+5. GA+1/GA+2：观察数据兼容和 Provider 稳定性，之后移除 legacy source implementation。
 
 旧数据采用非破坏导入，不原地改写。用户可以回退旧版本读取原数据。
 
@@ -794,7 +794,7 @@ Edge TTS、ComfyUI 协议和跨平台签名是主要工期变量。
 | 风险 | 缓解 |
 |---|---|
 | Edge TTS 缺少稳定 TS 等价实现 | 先行 Spike；保持 SpeechSynthesisPort；提供 ComfyUI TTS 备选 Adapter |
-| ComfyKit 为 Python 库 | 按实际 HTTP/WebSocket Contract 重写，不在 Domain 模拟 ComfyKit 类型 |
+| ComfyKit 为 legacy source implementation 库 | 按实际 HTTP/WebSocket Contract 重写，不在 Domain 模拟 ComfyKit 类型 |
 | 模板跨平台字体差异 | 打包字体、固定 DPR/Chromium、按平台保存 Visual Baseline |
 | FFmpeg 许可证与编码器差异 | 固定受审计构建、记录配置、按平台验证 codec manifest |
 | 厂商 API 漂移 | Adapter Contract、模型元数据版本和 Nightly Smoke |
@@ -809,7 +809,7 @@ Edge TTS、ComfyUI 协议和跨平台签名是主要工期变量。
 
 1. 当前全部用户能力已覆盖。
 2. 核心语义、兼容测试和 Golden 全部通过。
-3. 正式 Electron 安装包不依赖 Python。
+3. 正式 Electron 安装包不依赖 legacy source implementation。
 4. 旧历史、配置和自定义资源可读取。
 5. macOS Intel、macOS ARM 和 Windows x64 可签名发布。
 6. 安全、性能、恢复和 Provider Smoke 门禁通过。
@@ -823,6 +823,6 @@ Edge TTS、ComfyUI 协议和跨平台签名是主要工期变量。
 - 按 M0-M8 拆分首个 GA 的可验证任务，并为 GA 后的 M9 单独编写后续路线。
 - 每个任务明确文件、测试、命令和完成证据。
 - 先测试后实现。
-- 在每个 Pipeline 门禁通过前保留 Python Reference Runner。
+- 在每个 Pipeline 门禁通过前保留 legacy source implementation Reference Runner。
 - 不将 Agent Framework、Provider SDK 或 Electron 类型泄漏进 Domain Contract。
 - 不以 UI 完成为核心迁移完成的替代证据。

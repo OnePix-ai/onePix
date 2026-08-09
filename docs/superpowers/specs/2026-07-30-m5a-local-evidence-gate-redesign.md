@@ -351,7 +351,7 @@ The sealed package scan separately verifies:
 - absence of fixture package and fixture capability names;
 - absence of credential values and known key formats;
 - absence of raw provider response fields or captured payloads;
-- absence of unexpected provider test assets and Python runtime paths;
+- absence of unexpected provider test assets and legacy-source runtime paths;
 - production provider code and required runtime dependencies are present.
 
 This is an accidental-sealing and build-integrity check for a controlled build,

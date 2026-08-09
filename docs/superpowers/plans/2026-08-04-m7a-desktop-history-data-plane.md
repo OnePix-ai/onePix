@@ -56,7 +56,7 @@ expect(query).toEqual({
 
 expect(() => historyTaskSummarySchema.parse({
   ...SUMMARY,
-  title: "/Users/example/task",
+  title: "<selected-task-root>",
 })).toThrow();
 ```
 
@@ -230,7 +230,7 @@ git commit -m "feat: define history utility protocol"
 - [ ] **Step 1: Write failing repository and M0 compatibility tests**
 
 Build temporary roots covering a valid current task, the pinned
-`reference/python/tests/fixtures/legacy-history/v1` metadata/storyboard, a
+`<removed-legacy-source>/tests/fixtures/legacy-history/v1` metadata/storyboard, a
 missing index, a corrupt index, an invalid task directory, a symlink, duplicate
 task IDs, mixed timestamps, and 100,001 child entries through a fake directory
 port. Assert exact reconciliation counts, sorted runs, no source mutation, and
@@ -854,8 +854,8 @@ roots, runs the real repository/import/projector path twice, and requires exact
 normalized metadata/storyboard/detail equality plus source immutability.
 
 Production scan composes `scanM6DProductionSources()` and rejects in packaged
-sources: `reference/python`, M7A fixture paths, arbitrary path IPC, raw dialog
-or filesystem methods in Preload, Python execution, export of events/checkpoints,
+sources: `<removed-legacy-source>`, M7A fixture paths, arbitrary path IPC, raw dialog
+or filesystem methods in Preload, legacy source implementation execution, export of events/checkpoints,
 and fixture approval bypass. It dynamically proves E2E picker/approval hooks
 are false in packaged mode.
 
@@ -921,7 +921,7 @@ Before claiming M7A complete, verify:
 - [ ] Export is byte-repeatable and excludes runtime-only or sensitive files.
 - [ ] Delete requires native approval, rejects active tasks, and recovers private trash cleanup.
 - [ ] Utility restart settles pending history requests without duplicate mutation.
-- [ ] Production execution contains no Python or E2E fixture authority.
+- [ ] Production execution contains no legacy source implementation or E2E fixture authority.
 - [ ] `pnpm-workspace.yaml` still allows only Electron, electron-winstaller, and esbuild.
 - [ ] Candidate-bound evidence contains all ten passing phases.
 - [ ] The candidate is clean and no remote CI was dispatched.

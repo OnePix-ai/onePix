@@ -799,7 +799,7 @@ git commit -m "feat: add inline workflow provider settings"
 
 - [ ] **Step 1: Write failing boundary, package, and audit tests**
 
-Assert no Electron/React/provider SDK dependency in stable contracts; no Node/credential/graph/remote ID in Renderer; no Python, fixture grants, sibling paths, or raw secrets in production packages; exact 29-workflow inventory; honest cancellation metadata; and required local evidence files bound to `git rev-parse HEAD`.
+Assert no Electron/React/provider SDK dependency in stable contracts; no Node/credential/graph/remote ID in Renderer; no legacy source implementation, fixture grants, sibling paths, or raw secrets in production packages; exact 29-workflow inventory; honest cancellation metadata; and required local evidence files bound to `git rev-parse HEAD`.
 
 - [ ] **Step 2: Run the new contract tests and verify RED**
 

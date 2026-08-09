@@ -852,7 +852,7 @@ mode `0600`, bind evidence to exact HEAD, and emit only
 Require the production scan to reject Renderer Batch orchestration loops,
 non-Utility `createBatchUseCase` production ownership, more or fewer than three
 Preload Batch methods, missing packaged fixture guards, path/output fields in
-activity contracts, Python production dependencies, and any `allowBuilds`
+activity contracts, legacy source implementation production dependencies, and any `allowBuilds`
 entry outside `electron`, `electron-winstaller`, and `esbuild`.
 
 - [ ] **Step 2: Run runner tests and record the red state**

@@ -275,7 +275,7 @@ The production scan proves:
 - language preference values and settings keys remain bounded;
 - Templates is rendered exactly once in the declared document order;
 - no generic IPC, Renderer filesystem authority, second Renderer window,
-  Python production runtime, or unapproved `allowBuilds` entry was added;
+  legacy source implementation production runtime, or unapproved `allowBuilds` entry was added;
 - M7A history, M7B workbench, and M7C Batch security boundaries remain intact.
 
 The gate writes mode-`0600` evidence to

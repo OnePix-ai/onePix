@@ -1060,7 +1060,7 @@ Assert production source/package inputs:
 
 - contain the exact Edge adapter/runtime and reviewed Comfy bundle;
 - contain no `ONEPIX_SPEECH_ADAPTER`, deterministic production registration,
-  raw ComfyUI `/api/prompt` Speech path, Python, sibling-repository path,
+  raw ComfyUI `/api/prompt` Speech path, legacy source implementation, sibling-repository path,
   fixture runtime, arbitrary Edge origin, or credential literal;
 - include pinned `ws@8.21.0`, `@types/ws@8.18.1`, and exact MIT evidence;
 - package the exact `resources/third-party/ws/` license evidence on

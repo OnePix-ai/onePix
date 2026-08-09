@@ -24,7 +24,7 @@ The milestone covers:
   and ComfyUI Speech spikes;
 - packaged runtime evidence on macOS x64, macOS arm64, and Windows x64.
 
-The frozen Python repository remains a migration referee. It is not shipped and
+The frozen legacy source implementation remains a migration referee. It is not shipped and
 does not define the visual identity of the onePix production templates.
 
 ## 2. Approved Decisions
@@ -66,7 +66,7 @@ produces stable Tool surfaces for future Agent planning.
 
 ### 3.2 Legacy-first equivalent port (rejected)
 
-Porting Python templates and `VideoService` directly would show early parity,
+Porting legacy source implementation templates and `VideoService` directly would show early parity,
 but it would carry remote resources, comment-based DSL parsing, distributed
 encoding defaults, and unsafe assumptions into the new runtime. The system
 would then require a second migration.
@@ -112,8 +112,8 @@ M3 uses these sources in descending order:
 1. This approved M3 design.
 2. The migration program and its explicit M3 exit gate.
 3. The approved overall Electron/TypeScript migration design.
-4. Frozen Python characterization tests and fixture manifests.
-5. Legacy Python implementation, only where the tests do not freeze behavior.
+4. Frozen legacy source implementation characterization tests and fixture manifests.
+5. Legacy source implementation, only where the tests do not freeze behavior.
 
 Production onePix visual baselines are a new reviewed source of truth. Legacy
 pixel output is not a production baseline because the approved templates are
@@ -468,8 +468,8 @@ legacy file paths. Fonts are vendored with license records. Images are
 project-owned, generated for onePix, or explicitly redistribution-cleared.
 Every asset has a digest, byte limit, media type, and license reference.
 
-The frozen legacy template files remain unchanged under `reference/python` or
-the read-only Python repository. They are not copied into the packaged app.
+The frozen legacy template files remain unchanged under `<removed-legacy-source>` or
+the read-only legacy source implementation. They are not copied into the packaged app.
 
 ### 11.3 Visual direction
 
@@ -732,14 +732,14 @@ target, package verification proves:
 - required codec/filter manifest;
 - no packaged system fallback;
 - license, notice, configuration, and source-offer files;
-- no Python runtime or source in the application package;
+- no legacy-source runtime or source in the application package;
 - existing app startup smoke remains green.
 
 ### 16.7 Regression command
 
 M3 introduces one aggregate `pnpm test:m3` gate. Completion also requires fresh
 success from `pnpm check`, build, Renderer layout, real Electron E2E, package
-verification/smoke, all 182 frozen Python characterization tests, and Ruff.
+verification/smoke and the current `pnpm test:compatibility` gate.
 
 ## 17. Implementation Slices
 
@@ -789,7 +789,7 @@ worktree:
    ffprobe and pass codec/provenance verification.
 8. `allowBuilds` remains exactly `electron`, `electron-winstaller`, and
    `esbuild`.
-9. M1/M2, Electron, packaging, Python characterization, and Ruff regressions
+9. M1/M2, Electron, packaging, and current compatibility-gate regressions
    remain green.
 10. The completion audit maps every M3 deliverable and exit criterion to fresh,
     authoritative evidence and reports any release-only legal blocker without

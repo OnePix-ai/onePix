@@ -1008,7 +1008,7 @@ export const M7B_CHECK_PHASES = Object.freeze([
 
 The production scan rejects Renderer imports from Main/Utility/persistence,
 generic `invoke`/dialog/path/file APIs, direct `file://`, raw error rendering,
-unconditional fixture authority, browser download controls, and any Python
+unconditional fixture authority, browser download controls, and any legacy source implementation
 history runtime in production entries. It confirms `saveVideo` is the only new
 history method and `pnpm-workspace.yaml` retains the exact allowlist.
 

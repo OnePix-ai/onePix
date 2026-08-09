@@ -38,7 +38,7 @@ The repository already contains:
 - M4 Standard content, visual, speech, workflow, and batch call paths;
 - encrypted credential storage, atomic ordinary settings, typed IPC, and a
   minimal single-page Settings surface;
-- Python characterization for LLM, image, video, and provider error mappings.
+- legacy source implementation characterization for LLM, image, video, and provider error mappings.
 
 Candidate `09bdb182657abbc05678a8ec3bf9a2f4d856b8a2` passed the complete local M4
 sequence, including the 20-run canonical repeat and package smoke. M3/M4 trusted
@@ -78,7 +78,7 @@ independently testable sub-milestones.
 - DashScope Vision, Image, and Video.
 - OpenAI Image and Seedream Image.
 - Seedance and Kling Video.
-- Versioned model parameter schemas and characterized Python mappings.
+- Versioned model parameter schemas and characterized legacy source implementation mappings.
 
 ### 3.4 M5D Speech + Runtime Integration
 

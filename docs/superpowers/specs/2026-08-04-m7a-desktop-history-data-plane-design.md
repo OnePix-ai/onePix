@@ -327,7 +327,7 @@ M7A follows TDD and adds:
   Renderer;
 - offline Electron E2E for import, list/detail data, export, cancellation, and
   approved delete through a temporary profile;
-- production scan proving fixture roots, Python runners, and arbitrary path
+- production scan proving fixture roots, legacy source implementation runners, and arbitrary path
   APIs are absent from packaged execution.
 
 The candidate-bound `pnpm m7a:gate` runs one clean committed candidate through:

@@ -51,7 +51,7 @@ The latest focused Task 7 run passed 119 Renderer tests with 86.4% line and
 77% branch coverage, eight bilingual layout cases, and all three production
 Electron workflows with one worker. The M7 gate contract has 16 passing tests,
 including injected violations for catalogs, JSX copy, locale bounds, document
-order, Renderer authority, BrowserWindow count, Python runtime, `allowBuilds`,
+order, Renderer authority, BrowserWindow count, legacy-source runtime, `allowBuilds`,
 and History/Batch Preload method counts.
 
 ## Candidate Gate
@@ -97,7 +97,7 @@ M7_GATE_LOCAL_PASS phases=10
 - Template entry contains only catalog-visible bundle identity.
 - Context isolation, sandboxing, sender/frame validation, bounded schemas,
   capability grants, and one visible production window remain enforced.
-- No Python or legacy reference runtime is reachable from production sources.
+- No legacy source implementation or legacy reference runtime is reachable from production sources.
 - `pnpm-workspace.yaml` `allowBuilds` remains exactly `electron`,
   `electron-winstaller`, and `esbuild`.
 - The M7 gate performs no remote request, push, PR mutation, or workflow

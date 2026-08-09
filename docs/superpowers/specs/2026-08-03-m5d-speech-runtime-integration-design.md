@@ -474,7 +474,7 @@ complete, per the standing user direction.
   `resources/third-party/msedge-tts/`.
 - `pnpm-workspace.yaml` `allowBuilds` remains exactly `electron`, `esbuild`, and
   `electron-winstaller`.
-- Production package scans reject Python, test/fixture transports, sibling
+- Production package scans reject legacy source implementation, test/fixture transports, sibling
   repository paths, raw Workflow graphs outside reviewed resources, unsafe
   provider URLs, credential literals, and the legacy adapter selector.
 - The unpacked packaged Electron smoke verifies Utility initialization and an

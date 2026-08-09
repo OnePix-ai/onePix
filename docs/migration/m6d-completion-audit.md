@@ -40,7 +40,7 @@ Run:
 pnpm m6d:characterize
 ```
 
-The pinned Python semantic reference and actual TypeScript five-stage runner
+The pinned legacy source implementation semantic reference and actual TypeScript five-stage runner
 each execute twice. The comparator covers `action-transfer.duration-limit`,
 the exact `30.9 -> 30 -> 10` duration decisions, semantic resource order, and
 six reviewed security differences.
@@ -102,7 +102,7 @@ M6D_GATE_LOCAL_PASS phases=12
 - [x] Cancellation and resume avoid duplicate accepted generation work.
 - [x] Final playback is bound to the verified task-owned video.
 - [x] Transfer is compact, responsive, path-free, and uses one activity surface.
-- [x] Production scanning rejects Python runtime material and packaged fixtures.
+- [x] Production scanning rejects legacy-source runtime material and packaged fixtures.
 - [x] Workspace build scripts remain limited to Electron, electron-winstaller, and esbuild.
 - [ ] The final clean candidate has twelve passing local gate phases.
 - [x] No remote CI is dispatched by the gate.

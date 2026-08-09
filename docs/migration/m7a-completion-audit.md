@@ -101,7 +101,7 @@ M7A_GATE_LOCAL_PASS phases=10
 - [x] Export is byte-repeatable and excludes runtime-only or sensitive files.
 - [x] Delete requires native approval, rejects active work, and cleans private trash.
 - [x] Utility restart settles pending reads and serves fresh requests.
-- [x] Production execution contains no Python history runtime or packaged fixture authority.
+- [x] Production execution contains no legacy source implementation history runtime or packaged fixture authority.
 - [x] Workspace builds allow only Electron, electron-winstaller, and esbuild.
 - [ ] The final clean candidate has ten passing local gate phases.
 - [x] The gate dispatches no remote CI.

@@ -55,7 +55,7 @@ apps/desktop/src/utility/provider/direct-media-resources.ts
 apps/desktop/src/utility/provider/direct-media-recovery.ts
   exact retired-snapshot reconstruction for accepted tasks
 
-reference/python/tests/characterization/providers/
+<removed-legacy-source>/tests/characterization/providers/
   seven legacy provider mappings and unified-client routing
 scripts/run-m5c-*.mjs
   focused milestone suites, repeat checks, gate, and candidate audit
@@ -65,18 +65,18 @@ Existing large composition files are modified only at their established Registry
 
 ---
 
-### Task 1: Characterize All Seven Python Direct-Media Providers
+### Task 1: Characterize All Seven legacy source implementation Direct-Media Providers
 
 **Files:**
-- Create: `reference/python/tests/characterization/providers/test_vision_provider_contract.py`
-- Modify: `reference/python/tests/characterization/providers/test_image_provider_contract.py`
-- Modify: `reference/python/tests/characterization/providers/test_video_provider_contract.py`
-- Modify: `reference/python/tests/characterization/support/provider_trace.py`
-- Create: `reference/python/tests/fixtures/providers/vision-success.json`
-- Create: `reference/python/tests/fixtures/providers/openai-image-success.json`
-- Create: `reference/python/tests/fixtures/providers/seedream-image-success.json`
-- Create: `reference/python/tests/fixtures/providers/dashscope-video-success.json`
-- Create: `reference/python/tests/fixtures/providers/kling-video-success.json`
+- Create: `<removed-legacy-source>/tests/characterization/providers/test_vision_provider_contract.py`
+- Modify: `<removed-legacy-source>/tests/characterization/providers/test_image_provider_contract.py`
+- Modify: `<removed-legacy-source>/tests/characterization/providers/test_video_provider_contract.py`
+- Modify: `<removed-legacy-source>/tests/characterization/support/provider_trace.py`
+- Create: `<removed-legacy-source>/tests/fixtures/providers/vision-success.json`
+- Create: `<removed-legacy-source>/tests/fixtures/providers/openai-image-success.json`
+- Create: `<removed-legacy-source>/tests/fixtures/providers/seedream-image-success.json`
+- Create: `<removed-legacy-source>/tests/fixtures/providers/dashscope-video-success.json`
+- Create: `<removed-legacy-source>/tests/fixtures/providers/kling-video-success.json`
 
 **Interfaces:**
 - Consumes: immutable sibling modules `vlm_dashscope.py`, `image_dashscope.py`, `image_gpt.py`, `image_seedream.py`, `video_dashscope.py`, `video_seedance.py`, `video_kling.py`, `image_client.py`, and `video_client.py`.
@@ -137,7 +137,7 @@ Expected: both commands PASS and all seven providers plus unified routing appear
 - [ ] **Step 5: Commit the characterization baseline**
 
 ```bash
-git add reference/python/tests/characterization reference/python/tests/fixtures/providers
+git add packages/provider-adapters/test tests/fixtures/compatibility/providers
 git commit -m "test: characterize direct media providers"
 ```
 
@@ -1257,7 +1257,7 @@ Run the Step 2 command.
 
 Run: `pnpm typecheck`
 
-Expected: PASS with no production Python, fixture grant, local path, remote URL, or
+Expected: PASS with no production legacy source implementation, fixture grant, local path, remote URL, or
 provider-specific branch in Standard services, and zero generative request paths
 reachable from connection validation.
 
@@ -1383,7 +1383,7 @@ git commit -m "feat: configure direct media providers"
 
 - [ ] **Step 1: Write evidence rejection and production scan tests**
 
-Reject missing/wrong-SHA/expired phase files, skipped required phases, coverage below 85% lines or 80% branches, absent 20-run async repeat, failed E2E/package smoke, Python/vendor SDK/runtime fixture references, test grants, secrets, signed URLs, sibling paths, and a non-clean candidate.
+Reject missing/wrong-SHA/expired phase files, skipped required phases, coverage below 85% lines or 80% branches, absent 20-run async repeat, failed E2E/package smoke, legacy source implementation/vendor SDK/runtime fixture references, test grants, secrets, signed URLs, sibling paths, and a non-clean candidate.
 
 ```ts
 expect(() => auditM5c({ ...evidence, candidate_sha: OTHER_SHA }))
@@ -1411,7 +1411,7 @@ Add scripts:
 }
 ```
 
-The gate records check, Python characterization, provider contracts, focused M5C, coverage, repeat, Electron E2E, desktop build, package verification, native smoke, and production scan as separate JSON phases. It never invokes `gh`, `git push`, or a workflow dispatch.
+The gate records check, legacy source implementation characterization, provider contracts, focused M5C, coverage, repeat, Electron E2E, desktop build, package verification, native smoke, and production scan as separate JSON phases. It never invokes `gh`, `git push`, or a workflow dispatch.
 
 - [ ] **Step 4: Run the complete clean local M5C gate**
 

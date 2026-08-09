@@ -4,14 +4,14 @@
 
 **Goal:** Deliver the M3 deterministic media, Template Bundle, RenderWindow, speech, Tool, visual-regression, and three-target package gates defined in the approved M3 design without weakening M1 or M2.
 
-**Architecture:** Keep typed contracts and pure planning in workspace packages, keep Electron-only rendering and protocols in Main, and keep filesystem, download, speech, FFmpeg, verification, and artifact ownership in Utility. Renderer and future Agents receive opaque refs and typed use cases only. Production templates are scriptless, content-addressed bundles; frozen Python templates remain a compatibility referee.
+**Architecture:** Keep typed contracts and pure planning in workspace packages, keep Electron-only rendering and protocols in Main, and keep filesystem, download, speech, FFmpeg, verification, and artifact ownership in Utility. Renderer and future Agents receive opaque refs and typed use cases only. Production templates are scriptless, content-addressed bundles; frozen legacy source implementation templates remain a compatibility referee.
 
 **Tech Stack:** Node.js 24, pnpm 11, TypeScript 7 strict mode, Zod 4, Vitest 4, Electron 43, Electron Vite 5, React 19, Playwright 1.61, FFmpeg/ffprobe 8.0.1, parse5 8, PostCSS 8, pngjs 7, ssim.js 3, and pure JavaScript provisioning utilities.
 
 ## Global Constraints
 
 - Work only in the onePix checkout; treat frozen repository-owned fixtures as compatibility evidence and keep the external legacy source implementation read-only.
-- Do not add Python to the product, build, package, or runtime. The frozen Python suite remains an external regression gate only.
+- Do not add legacy source implementation to the product, build, package, or runtime. The frozen legacy source implementation suite remains an external regression gate only.
 - Keep `pnpm-workspace.yaml` `allowBuilds` exactly `electron`, `electron-winstaller`, and `esbuild`.
 - No production template JavaScript, inline event handler, remote URL, `eval`, worker, popup, form, or undeclared asset.
 - No raw path, raw URL, shell string, or FFmpeg argv may cross Renderer, Agent, Tool, or Application boundaries.
@@ -453,7 +453,7 @@ Keep this function async and browser-safe; Node hashing of actual blob bytes sta
 
 **Interfaces:** `importLegacyTemplate`, `legacyTemplateInventory`, `legacyTemplateMapping`, and `projectLegacyManifest`.
 
-- [ ] Add failing tests by reading only `reference/python/tests/fixtures/templates/expected-inventory.json` and the 31 frozen HTML files. Assert exact inventory, SHA-256, three canvases, category rules, hidden `asset_default`, `default.html -> image_default`, parameter types/defaults/preset exclusion, media meta, and characterized square fallback.
+- [ ] Add failing tests by reading only repository-owned frozen compatibility JSON and controlled in-repository bytes. Assert exact inventory, SHA-256, three canvases, category rules, hidden `asset_default`, `default.html -> image_default`, parameter types/defaults/preset exclusion, media meta, and characterized square fallback.
 - [ ] Add the exact stable ID rule to the test:
 
 ```ts
@@ -575,7 +575,7 @@ Expect both commands to pass without an external checkout.
 
 **Interfaces:** discriminated `MediaJob` (`probe|segment|concat|mixBgm|download`), `normalizeProbe`, `planSegment`, `planConcat`, and `planBgm`.
 
-- [ ] Add failing tests porting stable semantics from `reference/python/tests/characterization/test_video_service_contract.py`: duration rounded to milliseconds, stable stream fields, codec/index ordering, single canonical copy, multi-segment normalization, exact BGM modes, mono speech, stereo mix, and no machine metadata.
+- [ ] Add failing tests porting stable semantics from `<removed-legacy-source>/tests/characterization/test_video_service_contract.py`: duration rounded to milliseconds, stable stream fields, codec/index ordering, single canonical copy, multi-segment normalization, exact BGM modes, mono speech, stereo mix, and no machine metadata.
 - [ ] Assert no job schema contains keys matching `/path|url|argv|command|shell/iu`; only `ResourceRef`, `ArtifactRef`, intended output descriptors, and policy values are accepted.
 - [ ] Run `pnpm vitest run packages/media/test/planning.test.ts tests/contract/m3-media-golden.contract.test.ts`; expect missing exports.
 - [ ] Implement probe normalization with strict numeric parsing and sorted streams. Reject missing duration/format, non-finite values, duplicate primary streams, negative duration, and dimensions above policy.
@@ -613,7 +613,7 @@ export const canonicalVideo = Object.freeze({
 **Interfaces:** `FfmpegMediaExecutor.execute(job, context)`, `TaskMediaWorkspace`, and deterministic fixture generator.
 
 - [ ] Add failing integration tests using only the manifest-provisioned runtime: probe, one canonical byte-copy, two-segment concat, replacement of existing candidate, missing/invalid input, segment generation from PNG+audio, speech-only mono, mixed stereo, all BGM modes, timing tolerances, and cancellation cleanup.
-- [ ] Port the four small media fixtures from the Python characterization generator semantically, not byte-for-byte. The JS generator must record command plans with `$OUTPUT`, file size/SHA, normalized probes, runtime target, and version.
+- [ ] Port the four small media fixtures from the legacy source implementation characterization generator semantically, not byte-for-byte. The JS generator must record command plans with `$OUTPUT`, file size/SHA, normalized probes, runtime target, and version.
 - [ ] Run `pnpm vitest run packages/media/test/media-executor.test.ts`; expect missing executor.
 - [ ] Implement task workspace creation under Utility-owned data with an ownership marker, no symlinks, `0700` directory mode, candidate/output separation, and idempotent cleanup.
 - [ ] Resolve refs through injected ports, materialize only into the task workspace, execute the closed plan through `MediaProcessSupervisor`, probe every candidate, verify canonical stream/container/timing semantics, then call the injected ArtifactStore. Never let FFmpeg write directly to an ArtifactStore final path.
@@ -933,7 +933,7 @@ Capture own data properties, clone/freeze refs and inputs, translate Tool cancel
 
 **Interfaces:** packaged resources at `process.resourcesPath/{ffmpeg,templates,third-party}` and aggregate `pnpm test:m3`.
 
-- [ ] Add failing package contract tests requiring target-specific `extraResources`, exact FFmpeg pair, manifest subset, templates/blobs, license/notice/source/build evidence, executable launch from packaged location, no PATH fallback, no Python, and package-upload legal gate.
+- [ ] Add failing package contract tests requiring target-specific `extraResources`, exact FFmpeg binary pair, manifest subset, templates/blobs, license/notice/source/build evidence, executable launch from packaged location, no PATH fallback, no embedded legacy runtime, and package-upload legal gate.
 - [ ] Update `electron-builder.yml` with platform-specific resources:
 
 ```yaml
@@ -955,7 +955,7 @@ win:
       to: third-party/ffmpeg
 ```
 
-- [ ] Extend package verifier allowlists outside `app.asar`. Require exactly one target pair, regular files, expected digest/version/architecture, executable launch, codec/filter probe, manifest subset, GPL/NOTICE/SOURCE/build evidence, 31 valid manifests and all referenced blobs, and no Python/runtime/path fallback.
+- [ ] Extend package verifier allowlists outside `app.asar`. Require exactly one target binary pair, regular files, expected digest/version/architecture, executable launch, codec/filter probe, manifest subset, GPL/NOTICE/SOURCE/build evidence, 31 valid manifests and all referenced blobs, and no legacy-runtime/path fallback.
 - [ ] Treat the exact ASAR inventory and reviewed `main` build as the package authority boundary. AST import scanning detects accidental dependency externalization in trusted build output; it is not a JavaScript sandbox or a formal proof over adversarial computed programs.
 - [ ] Update package matrix order: install, Electron install, FFmpeg provision for matrix target, template check, `pnpm check`, build, package, package verify, package smoke. Keep macOS x64 `macos-15-intel`, macOS arm64 `macos-15`, and Windows x64 `windows-2025`.
 - [ ] Replace `release/` package artifact upload with log-only evidence:
@@ -1021,4 +1021,4 @@ Expect all JS/TS/Electron/package and compatibility tests green, exactly 31 prod
 - [ ] Search public schemas for forbidden raw authority: `rg -n '\b(path|url|argv|command|shell|root)\b' packages/{application,resources,media,model-ports,tools}/src` and review every match as internal-only or remove it.
 - [ ] Run `pnpm typecheck` after every contract/export change and verify exact optional properties remain consistent.
 - [ ] Run `git diff --check`, inspect `git status --short`, and confirm each task commit contains only its declared scope.
-- [ ] Do not mark M3 complete until the three target jobs, current-OS visual gate, Windows visual gate, 182 Python tests, Ruff, package smoke, and completion audit all have fresh evidence.
+- [ ] Do not mark M3 complete until the three target jobs, current-OS visual gate, Windows visual gate, `pnpm test:compatibility`, package smoke, and completion audit all have fresh evidence.

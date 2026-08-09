@@ -89,3 +89,16 @@ The before and after identity and working-tree state are identical.
 - TypeScript typecheck passed.
 
 The enforced migration scan and final whitespace checks are rerun immediately before the Task 7 commit; Task 8 owns the final whole-branch completion decision and the deferred FFmpeg-cache cleanup.
+
+## Specification-review remediation
+
+Task 7 review found that the positive template projection contract had been removed with its live source input and that retained historical plans still contained obsolete operational instructions. The remediation remains self-contained:
+
+- `tests/fixtures/compatibility/templates/projection-cases.json` now stores three reviewed template inputs as manifest-bound compressed bytes: a square image, the hidden portrait asset, and a portrait video template.
+- `packages/resources/test/legacy-template-import.test.ts` exercises the real importer and projector, including reviewed source identity, exact source/file digests and size, exact deterministic manifest digest, canvas/media content, hidden ID handling, strict manifest output, and repeat determinism.
+- `tests/contract/m3-legacy-template.contract.test.ts` sends the same repository-owned reviewed input through the real projector, strict manifest parser, and importer.
+- The focused tests first failed twice because the positive fixture was not frozen or indexed; after adding the fixture and manifest SHA, both files pass all 13 tests. No production API change was required.
+- A comprehensive audit examined all 62 tracked files under retained superpowers specifications/plans, development/architecture guides, and migration audits. The initial requested-pattern scan found 111 stale lines. The final scan finds zero references to the removed source root, obsolete phase names, retired environment/test/lint commands, legacy-source pairing/snapshot/worker instructions, sibling/root environment instructions, or absolute user paths.
+- Historical decisions remain recorded with neutral `legacy source implementation` wording and repository-relative placeholders. The active Task 7/Task 8 plan still says the completion audit is in progress.
+
+Fresh remediation verification: focused positive template tests 13/13; frozen coverage contract 15/15; Task 7 boundary suite 101/101; enforced scanner `[]`; typecheck and diff checks exit 0. The external legacy source implementation remains at `671ea9f1484ea5f07faacdd48a0a7a203aa488dd` with its prior branch status and empty diff.
