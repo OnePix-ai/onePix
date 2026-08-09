@@ -112,6 +112,7 @@ interface BuilderConfig {
   asar: boolean;
   asarUnpack: string[];
   electronDist: string;
+  electronVersion: string;
   extraResources: Array<{
     filter?: string[];
     from: string;
@@ -614,9 +615,10 @@ describe("desktop package configuration", () => {
     expect(
       existsSync(resolve(repositoryRoot, "apps", "desktop", config.electronDist)),
     ).toBe(true);
-    expect((await readFile(installedElectronVersionPath, "utf8")).trim()).toBe(
-      "43.1.0",
-    );
+    const installedElectronVersion = (
+      await readFile(installedElectronVersionPath, "utf8")
+    ).trim();
+    expect(installedElectronVersion).toBe("43.1.0");
     expect(config.mac.target).toEqual([{ target: "dmg" }]);
     expect(config.win.target).toEqual([{ target: "nsis" }]);
     expect(config.extraResources).toEqual([
@@ -667,6 +669,11 @@ describe("desktop package configuration", () => {
     const desktopPackage = JSON.parse(
       await readFile(desktopPackagePath, "utf8"),
     ) as RootPackage;
+    expect(config.electronVersion).toMatch(
+      /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u,
+    );
+    expect(config.electronVersion).toBe(rootPackage.devDependencies.electron);
+    expect(config.electronVersion).toBe(installedElectronVersion);
     expect(rootPackage.devDependencies["@electron/asar"]).toBe("3.4.1");
     expect(desktopPackage.scripts.package).toBe(
       "electron-builder --config ../../electron-builder.yml --publish never",

@@ -4,6 +4,7 @@ asar: true
 asarUnpack:
   - out/renderer/**
 electronDist: ../../node_modules/electron/dist
+electronVersion: 43.1.0
 
 directories:
   output: ../../release
