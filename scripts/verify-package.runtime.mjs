@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { createReadStream, readFileSync, statSync } from "node:fs";
+import { constants, createReadStream, readFileSync, statSync } from "node:fs";
 import {
   lstat,
   mkdtemp,
+  open,
   opendir,
   readFile,
   readlink,
@@ -118,6 +119,7 @@ const MAXIMUM_EXTERNAL_TEXT_BYTES = 4 * 1024 * 1024;
 const MAXIMUM_PACKAGE_ENTRIES = 32_768;
 const MAXIMUM_PACKAGE_BYTES = 8 * 1_024 * 1_024 * 1_024;
 const MAXIMUM_PACKAGE_DEPTH = 64;
+const MAXIMUM_AGENT_SKILL_BYTES = 262_144;
 const MAC_FRAMEWORK_LINKS = new Map([
   ["Electron Framework.framework/Electron Framework",
     "Versions/Current/Electron Framework"],
@@ -314,6 +316,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures) {
     "elevate.exe",
     "ffmpeg",
     "licenses",
+    "skills",
     "templates",
     "third-party",
     "workflows",
@@ -322,6 +325,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures) {
     "app.asar",
     "ffmpeg",
     "licenses",
+    "skills",
     "templates",
     "third-party",
     "workflows",
@@ -2467,6 +2471,10 @@ async function verifyPackagedM3Resources(packagedResourcesRoot, target) {
   if (!["darwin-arm64", "darwin-x64", "win32-x64"].includes(target)) {
     throw new Error(`Unsupported packaged FFmpeg target: ${String(target)}`);
   }
+  await compareAgentSkillResourceTrees(
+    repositoryRoot,
+    packagedResourcesRoot,
+  );
   await verifyPackagedFfmpegFiles(packagedResourcesRoot, target);
   await verifyPackagedTask16Resources(packagedResourcesRoot);
   await verifyPackagedTemplateCatalog(join(packagedResourcesRoot, "templates"));
@@ -2892,6 +2900,395 @@ async function compareResourceTrees(sourceRoot, packagedRoot, label) {
     if (!source.equals(packaged)) {
       throw new Error(`Packaged ${label} file differs from source: ${path}`);
     }
+  }
+}
+
+function isCanonicalAgentSkillSegment(segment) {
+  return typeof segment === "string" &&
+    segment.length > 0 &&
+    segment !== "." &&
+    segment !== ".." &&
+    !segment.includes("/") &&
+    !segment.includes("\\") &&
+    !segment.includes("\u0000");
+}
+
+function sameAgentSkillFileIdentity(left, right) {
+  return left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.nlink === right.nlink &&
+    left.size === right.size &&
+    left.mtimeMs === right.mtimeMs &&
+    left.ctimeMs === right.ctimeMs;
+}
+
+function assertAgentSkillFileMetadata(metadata) {
+  if (
+    !metadata.isFile() ||
+    metadata.isSymbolicLink() ||
+    metadata.nlink !== 1 ||
+    !Number.isSafeInteger(metadata.size) ||
+    metadata.size < 0
+  ) {
+    throw new Error("agent skill tree must contain only real single-link files");
+  }
+  if (metadata.size > MAXIMUM_AGENT_SKILL_BYTES) {
+    throw new Error("agent skill file exceeds byte limit");
+  }
+}
+
+async function assertPhysicalAgentSkillDirectory(path, label) {
+  const metadata = await lstat(path);
+  if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
+    throw new Error(`${label} path must contain only physical directories`);
+  }
+  return metadata;
+}
+
+async function assertPhysicalAgentSkillRoot(anchor, segments, label) {
+  if (
+    typeof anchor !== "string" ||
+    !isAbsolute(anchor) ||
+    anchor.includes("\u0000") ||
+    resolve(anchor) !== anchor ||
+    segments.some((segment) => !isCanonicalAgentSkillSegment(segment))
+  ) {
+    throw new Error(`${label} path must contain only physical directories`);
+  }
+  const identities = [];
+  let current = anchor;
+  identities.push({
+    metadata: await assertPhysicalAgentSkillDirectory(current, label),
+    path: current,
+  });
+  for (const segment of segments) {
+    current = join(current, segment);
+    identities.push({
+      metadata: await assertPhysicalAgentSkillDirectory(current, label),
+      path: current,
+    });
+  }
+  return { identities, root: current };
+}
+
+function sameAgentSkillDirectoryIdentity(left, right) {
+  return left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.nlink === right.nlink &&
+    left.size === right.size &&
+    left.mtimeMs === right.mtimeMs &&
+    left.ctimeMs === right.ctimeMs;
+}
+
+async function recheckPhysicalAgentSkillDirectories(identities, label) {
+  for (const identity of identities) {
+    const current = await assertPhysicalAgentSkillDirectory(identity.path, label);
+    if (!sameAgentSkillDirectoryIdentity(identity.metadata, current)) {
+      throw new Error(`${label} path identity changed`);
+    }
+  }
+}
+
+async function collectAgentSkillTree(root, label, dependencies = {}) {
+  const records = [];
+  const directoryIdentities = [];
+  const state = { entries: 0 };
+  async function visit(directory, segments, depth) {
+    if (depth > MAXIMUM_PACKAGE_DEPTH) {
+      throw new Error("agent skill tree exceeds depth limit");
+    }
+    const before = await assertPhysicalAgentSkillDirectory(directory, label);
+    directoryIdentities.push({ metadata: before, path: directory });
+    const entries = await readM5ABoundedPackageDirectory(
+      directory,
+      state,
+      { openDirectory: dependencies.openDirectory },
+    );
+    for (const entry of entries) {
+      if (!isCanonicalAgentSkillSegment(entry.name)) {
+        throw new Error("agent skill path segment is not canonical POSIX");
+      }
+      const childSegments = [...segments, entry.name];
+      const relativePath = childSegments.join("/");
+      if (
+        posix.normalize(relativePath) !== relativePath ||
+        relativePath.split("/").some((segment) =>
+          !isCanonicalAgentSkillSegment(segment))
+      ) {
+        throw new Error("agent skill path segment is not canonical POSIX");
+      }
+      const path = join(root, ...childSegments);
+      const metadata = await lstat(path);
+      if (metadata.isSymbolicLink()) {
+        throw new Error("agent skill tree must contain only real files and directories");
+      }
+      if (metadata.isDirectory()) {
+        records.push({ path: relativePath, type: "directory" });
+        await visit(path, childSegments, depth + 1);
+      } else if (metadata.isFile()) {
+        records.push({ path: relativePath, type: "file" });
+      } else {
+        throw new Error("agent skill tree must contain only real files and directories");
+      }
+    }
+  }
+  await visit(root, [], 0);
+  await recheckPhysicalAgentSkillDirectories(directoryIdentities, label);
+  records.sort((left, right) =>
+    compareUtf8(`${left.type}\0${left.path}`, `${right.type}\0${right.path}`)
+  );
+  return { directoryIdentities, entries: records };
+}
+
+async function hashAgentSkillFile(path, dependencies = {}, keepOpen = false) {
+  const before = await lstat(path);
+  assertAgentSkillFileMetadata(before);
+  const noFollow = typeof constants.O_NOFOLLOW === "number"
+    ? constants.O_NOFOLLOW
+    : 0;
+  const handle = await (dependencies.openFile ?? open)(
+    path,
+    constants.O_RDONLY | noFollow,
+  );
+  let retained = false;
+  try {
+    const opened = await handle.stat();
+    assertAgentSkillFileMetadata(opened);
+    if (!sameAgentSkillFileIdentity(before, opened)) {
+      throw new Error("agent skill file identity changed");
+    }
+    const hash = createHash("sha256");
+    const buffer = Buffer.allocUnsafe(64 * 1024);
+    let observedSize = 0;
+    while (true) {
+      const maximumRead = Math.min(
+        buffer.byteLength,
+        MAXIMUM_AGENT_SKILL_BYTES - observedSize + 1,
+      );
+      const { bytesRead } = await handle.read(
+        buffer,
+        0,
+        maximumRead,
+        observedSize,
+      );
+      if (bytesRead === 0) break;
+      observedSize += bytesRead;
+      if (observedSize > MAXIMUM_AGENT_SKILL_BYTES) {
+        throw new Error("agent skill file exceeds byte limit");
+      }
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+    const [afterOpen, afterPath] = await Promise.all([
+      handle.stat(),
+      lstat(path),
+    ]);
+    assertAgentSkillFileMetadata(afterOpen);
+    assertAgentSkillFileMetadata(afterPath);
+    if (
+      observedSize !== before.size ||
+      !sameAgentSkillFileIdentity(before, afterOpen) ||
+      !sameAgentSkillFileIdentity(before, afterPath)
+    ) {
+      throw new Error("agent skill file identity changed");
+    }
+    retained = keepOpen;
+    return {
+      digest: hash.digest("hex"),
+      handle: keepOpen ? handle : undefined,
+      identity: afterPath,
+      path,
+      size: observedSize,
+    };
+  } finally {
+    if (!retained) await handle.close().catch(() => undefined);
+  }
+}
+
+function agentSkillInventory(tree) {
+  return tree.entries.map(({ path, type }) => `${type}:${path}`);
+}
+
+function assertSameAgentSkillInventory(...trees) {
+  const expected = JSON.stringify(agentSkillInventory(trees[0]));
+  if (trees.some((tree) => JSON.stringify(agentSkillInventory(tree)) !== expected)) {
+    throw new Error("agent skill resource snapshot changed");
+  }
+}
+
+function assertSameAgentSkillDirectorySnapshots(first, second) {
+  const firstByPath = new Map(first.map((identity) => [identity.path, identity.metadata]));
+  const secondByPath = new Map(second.map((identity) => [identity.path, identity.metadata]));
+  if (
+    firstByPath.size !== secondByPath.size ||
+    [...firstByPath].some(([path, metadata]) => {
+      const current = secondByPath.get(path);
+      return current === undefined ||
+        !sameAgentSkillDirectoryIdentity(metadata, current);
+    })
+  ) {
+    throw new Error("agent skill resource snapshot changed");
+  }
+}
+
+async function assertOpenAgentSkillFileUnchanged(snapshot) {
+  const [opened, current] = await Promise.all([
+    snapshot.handle.stat(),
+    lstat(snapshot.path),
+  ]);
+  assertAgentSkillFileMetadata(opened);
+  assertAgentSkillFileMetadata(current);
+  if (
+    !sameAgentSkillFileIdentity(snapshot.identity, opened) ||
+    !sameAgentSkillFileIdentity(snapshot.identity, current)
+  ) {
+    throw new Error("agent skill resource snapshot changed");
+  }
+}
+
+export async function compareAgentSkillResourceTrees(
+  sourceRepositoryRoot,
+  packagedResourcesRoot,
+  dependencies = {},
+) {
+  const [sourcePath, packagedPath] = await Promise.all([
+    assertPhysicalAgentSkillRoot(
+      sourceRepositoryRoot,
+      ["resources", "skills"],
+      "source agent skills",
+    ),
+    assertPhysicalAgentSkillRoot(
+      packagedResourcesRoot,
+      ["skills"],
+      "packaged agent skills",
+    ),
+  ]);
+  const [sourceTree, packagedTree] = await Promise.all([
+    collectAgentSkillTree(sourcePath.root, "source agent skills", dependencies),
+    collectAgentSkillTree(packagedPath.root, "packaged agent skills", dependencies),
+  ]);
+  if (JSON.stringify(agentSkillInventory(sourceTree)) !==
+    JSON.stringify(agentSkillInventory(packagedTree))) {
+    throw new Error("Packaged agent skills file set differs from source");
+  }
+  await Promise.all([
+    recheckPhysicalAgentSkillDirectories(sourcePath.identities, "source agent skills"),
+    recheckPhysicalAgentSkillDirectories(packagedPath.identities, "packaged agent skills"),
+  ]);
+  const firstFiles = new Map();
+  for (const entry of sourceTree.entries) {
+    if (entry.type !== "file") continue;
+    const source = await hashAgentSkillFile(
+      join(sourcePath.root, ...entry.path.split("/")),
+      dependencies,
+    );
+    const packaged = await hashAgentSkillFile(
+      join(packagedPath.root, ...entry.path.split("/")),
+      dependencies,
+    );
+    if (source.size !== packaged.size || source.digest !== packaged.digest) {
+      throw new Error(`Packaged agent skills file differs from source: ${entry.path}`);
+    }
+    firstFiles.set(entry.path, { packaged, source });
+  }
+  const [finalSourcePath, finalPackagedPath] = await Promise.all([
+    assertPhysicalAgentSkillRoot(
+      sourceRepositoryRoot,
+      ["resources", "skills"],
+      "source agent skills",
+    ),
+    assertPhysicalAgentSkillRoot(
+      packagedResourcesRoot,
+      ["skills"],
+      "packaged agent skills",
+    ),
+  ]);
+  assertSameAgentSkillDirectorySnapshots(
+    sourcePath.identities,
+    finalSourcePath.identities,
+  );
+  assertSameAgentSkillDirectorySnapshots(
+    packagedPath.identities,
+    finalPackagedPath.identities,
+  );
+  const [finalSourceTree, finalPackagedTree] = await Promise.all([
+    collectAgentSkillTree(
+      finalSourcePath.root,
+      "source agent skills",
+      dependencies,
+    ),
+    collectAgentSkillTree(
+      finalPackagedPath.root,
+      "packaged agent skills",
+      dependencies,
+    ),
+  ]);
+  assertSameAgentSkillInventory(
+    sourceTree,
+    packagedTree,
+    finalSourceTree,
+    finalPackagedTree,
+  );
+  assertSameAgentSkillDirectorySnapshots(
+    sourceTree.directoryIdentities,
+    finalSourceTree.directoryIdentities,
+  );
+  assertSameAgentSkillDirectorySnapshots(
+    packagedTree.directoryIdentities,
+    finalPackagedTree.directoryIdentities,
+  );
+  const retainedFiles = [];
+  try {
+    for (const entry of finalSourceTree.entries) {
+      if (entry.type !== "file") continue;
+      const source = await hashAgentSkillFile(
+        join(finalSourcePath.root, ...entry.path.split("/")),
+        dependencies,
+        true,
+      );
+      retainedFiles.push(source);
+      const packaged = await hashAgentSkillFile(
+        join(finalPackagedPath.root, ...entry.path.split("/")),
+        dependencies,
+        true,
+      );
+      retainedFiles.push(packaged);
+      const first = firstFiles.get(entry.path);
+      if (
+        first === undefined ||
+        source.size !== packaged.size ||
+        source.digest !== packaged.digest ||
+        source.size !== first.source.size ||
+        source.digest !== first.source.digest ||
+        packaged.size !== first.packaged.size ||
+        packaged.digest !== first.packaged.digest
+      ) {
+        throw new Error("agent skill resource snapshot changed");
+      }
+    }
+    for (const snapshot of retainedFiles) {
+      await assertOpenAgentSkillFileUnchanged(snapshot);
+    }
+    await Promise.all([
+      recheckPhysicalAgentSkillDirectories(
+        finalSourcePath.identities,
+        "source agent skills",
+      ),
+      recheckPhysicalAgentSkillDirectories(
+        finalPackagedPath.identities,
+        "packaged agent skills",
+      ),
+      recheckPhysicalAgentSkillDirectories(
+        finalSourceTree.directoryIdentities,
+        "source agent skills",
+      ),
+      recheckPhysicalAgentSkillDirectories(
+        finalPackagedTree.directoryIdentities,
+        "packaged agent skills",
+      ),
+    ]);
+  } finally {
+    await Promise.all(retainedFiles.map(({ handle }) =>
+      handle.close().catch(() => undefined)));
   }
 }
 

@@ -5,7 +5,9 @@ import {
   cp,
   mkdtemp,
   mkdir,
+  open,
   readFile,
+  realpath,
   rm,
   stat,
   symlink,
@@ -30,7 +32,7 @@ import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-pat
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { M5D_PROVIDER_SOURCE_PATHS } from "../../scripts/m5d/provider-source-paths.mjs";
 // @ts-expect-error Executable package verifier intentionally has no declaration file.
-import { runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
+import { compareAgentSkillResourceTrees, runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -249,6 +251,14 @@ interface ArchiveFixture {
   fixtureRoot: string;
 }
 
+interface AgentSkillTreeFixture {
+  packagedResourcesRoot: string;
+  packagedSkillPath: string;
+  roots: readonly string[];
+  sourceRepositoryRoot: string;
+  sourceSkillPath: string;
+}
+
 function packagedResourcesRoot(packageRoot: string): string {
   return process.platform === "win32"
     ? join(packageRoot, "resources")
@@ -317,12 +327,54 @@ async function removeArchiveFixture(fixture: ArchiveFixture): Promise<void> {
   ]);
 }
 
+async function createAgentSkillTreeFixture(): Promise<AgentSkillTreeFixture> {
+  const sourceRepositoryRoot = await realpath(
+    await mkdtemp(join(tmpdir(), "onepix-source-skills-contract-")),
+  );
+  const packagedResourcesRoot = await realpath(
+    await mkdtemp(join(tmpdir(), "onepix-packaged-skills-contract-")),
+  );
+  const sourceSkillsRoot = join(sourceRepositoryRoot, "resources", "skills");
+  const packagedSkillsRoot = join(packagedResourcesRoot, "skills");
+  const sourceSkillPath = join(sourceSkillsRoot, "reviewed.v1.json");
+  const packagedSkillPath = join(packagedSkillsRoot, "reviewed.v1.json");
+  await Promise.all([
+    mkdir(sourceSkillsRoot, { recursive: true }),
+    mkdir(packagedSkillsRoot, { recursive: true }),
+  ]);
+  await Promise.all([
+    writeFile(sourceSkillPath, "{}\n", "utf8"),
+    writeFile(packagedSkillPath, "{}\n", "utf8"),
+  ]);
+  return {
+    packagedResourcesRoot,
+    packagedSkillPath,
+    roots: [sourceRepositoryRoot, packagedResourcesRoot],
+    sourceRepositoryRoot,
+    sourceSkillPath,
+  };
+}
+
+async function removeAgentSkillTreeFixture(
+  fixture: AgentSkillTreeFixture,
+): Promise<void> {
+  await Promise.all(fixture.roots.map((root) => rm(root, {
+    force: true,
+    recursive: true,
+  })));
+}
+
 async function installPackagedResources(packageRoot: string): Promise<void> {
   const target = `${process.platform}-${process.arch}`;
   if (!["darwin-arm64", "darwin-x64", "win32-x64"].includes(target)) {
     throw new Error(`Unsupported package fixture target: ${target}`);
   }
   const packagedRoot = packagedResourcesRoot(packageRoot);
+  await cp(
+    join(repositoryRoot, "resources", "skills"),
+    join(packagedRoot, "skills"),
+    { recursive: true },
+  );
   await cp(join(repositoryRoot, ".cache", "ffmpeg", target), join(packagedRoot, "ffmpeg"), {
     recursive: true,
   });
@@ -374,6 +426,348 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
 }
 
 describe("desktop package configuration", () => {
+  describe("packaged agent skills", () => {
+    it("requires the exact repository-owned skill tree", async () => {
+      const fixture = await createArchiveFixture();
+      try {
+        await installPackagedResources(fixture.fixtureRoot);
+
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        })).resolves.toMatchObject({
+          stdout: expect.stringContaining("Verified 1 app.asar archive"),
+        });
+      } finally {
+        await removeArchiveFixture(fixture);
+      }
+    }, 60_000);
+
+    it("rejects a missing skills resource root", async () => {
+      const fixture = await createArchiveFixture();
+      try {
+        await installPackagedResources(fixture.fixtureRoot);
+        await rm(join(packagedResourcesRoot(fixture.fixtureRoot), "skills"), {
+          force: true,
+          recursive: true,
+        });
+
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        })).rejects.toMatchObject({
+          stderr: expect.stringContaining("skills: missing package resource root"),
+        });
+      } finally {
+        await removeArchiveFixture(fixture);
+      }
+    }, 60_000);
+
+    it("rejects an extra packaged skill", async () => {
+      const fixture = await createArchiveFixture();
+      try {
+        await installPackagedResources(fixture.fixtureRoot);
+        await writeFile(
+          join(
+            packagedResourcesRoot(fixture.fixtureRoot),
+            "skills",
+            "unreviewed.v1.json",
+          ),
+          "{}\n",
+          "utf8",
+        );
+
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        })).rejects.toMatchObject({
+          stderr: expect.stringContaining(
+            "Packaged agent skills file set differs from source",
+          ),
+        });
+      } finally {
+        await removeArchiveFixture(fixture);
+      }
+    }, 60_000);
+
+    it("rejects a missing packaged skill", async () => {
+      const fixture = await createArchiveFixture();
+      try {
+        await installPackagedResources(fixture.fixtureRoot);
+        await rm(join(
+          packagedResourcesRoot(fixture.fixtureRoot),
+          "skills",
+          "action-transfer.v1.json",
+        ));
+
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        })).rejects.toMatchObject({
+          stderr: expect.stringContaining(
+            "Packaged agent skills file set differs from source",
+          ),
+        });
+      } finally {
+        await removeArchiveFixture(fixture);
+      }
+    }, 60_000);
+
+    it("rejects packaged skill byte drift", async () => {
+      const fixture = await createArchiveFixture();
+      try {
+        await installPackagedResources(fixture.fixtureRoot);
+        await appendFile(
+          join(
+            packagedResourcesRoot(fixture.fixtureRoot),
+            "skills",
+            "action-transfer.v1.json",
+          ),
+          "\n",
+          "utf8",
+        );
+
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        })).rejects.toMatchObject({
+          stderr: expect.stringContaining(
+            "Packaged agent skills file differs from source: action-transfer.v1.json",
+          ),
+        });
+      } finally {
+        await removeArchiveFixture(fixture);
+      }
+    }, 60_000);
+
+    it.each([
+      ["skills root", "skills"],
+      ["resources ancestor", "resources"],
+    ] as const)("rejects a repository source %s symlink substitution", async (
+      _label,
+      substitution,
+    ) => {
+      const fixture = await createAgentSkillTreeFixture();
+      const externalRoot = await realpath(
+        await mkdtemp(join(tmpdir(), "onepix-external-skills-contract-")),
+      );
+      try {
+        const externalSkillsRoot = join(externalRoot, "resources", "skills");
+        await mkdir(externalSkillsRoot, { recursive: true });
+        await writeFile(
+          join(externalSkillsRoot, "reviewed.v1.json"),
+          "{}\n",
+          "utf8",
+        );
+        await rm(join(fixture.sourceRepositoryRoot, "resources"), {
+          force: true,
+          recursive: true,
+        });
+        if (substitution === "skills") {
+          await mkdir(join(fixture.sourceRepositoryRoot, "resources"));
+          await symlink(
+            externalSkillsRoot,
+            join(fixture.sourceRepositoryRoot, "resources", "skills"),
+            process.platform === "win32" ? "junction" : "dir",
+          );
+        } else {
+          await symlink(
+            join(externalRoot, "resources"),
+            join(fixture.sourceRepositoryRoot, "resources"),
+            process.platform === "win32" ? "junction" : "dir",
+          );
+        }
+
+        await expect(compareAgentSkillResourceTrees(
+          fixture.sourceRepositoryRoot,
+          fixture.packagedResourcesRoot,
+        )).rejects.toThrow(/source agent skills path must contain only physical directories/iu);
+      } finally {
+        await Promise.all([
+          removeAgentSkillTreeFixture(fixture),
+          rm(externalRoot, { force: true, recursive: true }),
+        ]);
+      }
+    });
+
+    it("rejects an extra empty directory in packaged skills", async () => {
+      const fixture = await createAgentSkillTreeFixture();
+      try {
+        await mkdir(join(fixture.packagedResourcesRoot, "skills", "empty"));
+
+        await expect(compareAgentSkillResourceTrees(
+          fixture.sourceRepositoryRoot,
+          fixture.packagedResourcesRoot,
+        )).rejects.toThrow(/Packaged agent skills file set differs from source/u);
+      } finally {
+        await removeAgentSkillTreeFixture(fixture);
+      }
+    });
+
+    it.each(["source", "package"] as const)(
+      "rejects an oversized %s skill before opening the file",
+      async (side) => {
+        const fixture = await createAgentSkillTreeFixture();
+        const oversizedPath = side === "source"
+          ? fixture.sourceSkillPath
+          : fixture.packagedSkillPath;
+        const openCalls = new Map<string, number>();
+        const readCalls = new Map<string, number>();
+        try {
+          await truncate(oversizedPath, 262_145);
+
+          await expect(compareAgentSkillResourceTrees(
+            fixture.sourceRepositoryRoot,
+            fixture.packagedResourcesRoot,
+            {
+              openFile: async (path: string, flags: number) => {
+                openCalls.set(path, (openCalls.get(path) ?? 0) + 1);
+                const handle = await open(path, flags);
+                return new Proxy(handle, {
+                  get(target, property, receiver) {
+                    if (property === "read") {
+                      readCalls.set(path, (readCalls.get(path) ?? 0) + 1);
+                    }
+                    const value = Reflect.get(target, property, receiver);
+                    return typeof value === "function" ? value.bind(target) : value;
+                  },
+                });
+              },
+            },
+          )).rejects.toThrow(/agent skill file exceeds byte limit/iu);
+          expect(openCalls.get(oversizedPath) ?? 0).toBe(0);
+          expect(readCalls.get(oversizedPath) ?? 0).toBe(0);
+        } finally {
+          await removeAgentSkillTreeFixture(fixture);
+        }
+      },
+    );
+
+    it.each(["source", "package"] as const)(
+      "rejects an oversized %s skill after the file is opened without reading it",
+      async (side) => {
+        const fixture = await createAgentSkillTreeFixture();
+        const growingPath = side === "source"
+          ? fixture.sourceSkillPath
+          : fixture.packagedSkillPath;
+        const openCalls = new Map<string, number>();
+        const readCalls = new Map<string, number>();
+        try {
+          await expect(compareAgentSkillResourceTrees(
+            fixture.sourceRepositoryRoot,
+            fixture.packagedResourcesRoot,
+            {
+              openFile: async (path: string, flags: number) => {
+                if (path === growingPath) await truncate(path, 262_145);
+                openCalls.set(path, (openCalls.get(path) ?? 0) + 1);
+                const handle = await open(path, flags);
+                return new Proxy(handle, {
+                  get(target, property, receiver) {
+                    if (property === "read") {
+                      readCalls.set(path, (readCalls.get(path) ?? 0) + 1);
+                    }
+                    const value = Reflect.get(target, property, receiver);
+                    return typeof value === "function" ? value.bind(target) : value;
+                  },
+                });
+              },
+            },
+          )).rejects.toThrow(/agent skill file exceeds byte limit/iu);
+          expect(openCalls.get(growingPath) ?? 0).toBe(1);
+          expect(readCalls.get(growingPath) ?? 0).toBe(0);
+        } finally {
+          await removeAgentSkillTreeFixture(fixture);
+        }
+      },
+    );
+
+    it("rejects a packaged skill added when the first file is opened", async () => {
+      const fixture = await createAgentSkillTreeFixture();
+      const latePath = join(
+        fixture.packagedResourcesRoot,
+        "skills",
+        "late.v1.json",
+      );
+      let firstOpen = true;
+      try {
+        await expect(compareAgentSkillResourceTrees(
+          fixture.sourceRepositoryRoot,
+          fixture.packagedResourcesRoot,
+          {
+            openFile: async (path: string, flags: number) => {
+              if (firstOpen) {
+                firstOpen = false;
+                await writeFile(latePath, "{}\n", "utf8");
+              }
+              return open(path, flags);
+            },
+          },
+        )).rejects.toThrow(/agent skill resource snapshot changed/iu);
+      } finally {
+        await removeAgentSkillTreeFixture(fixture);
+      }
+    });
+
+    it("rejects an already-hashed packaged skill changed while a later source opens", async () => {
+      const fixture = await createAgentSkillTreeFixture();
+      const sourceSkillsRoot = join(
+        fixture.sourceRepositoryRoot,
+        "resources",
+        "skills",
+      );
+      const packagedSkillsRoot = join(fixture.packagedResourcesRoot, "skills");
+      const sourceA = join(sourceSkillsRoot, "a.v1.json");
+      const sourceB = join(sourceSkillsRoot, "b.v1.json");
+      const packagedA = join(packagedSkillsRoot, "a.v1.json");
+      const packagedB = join(packagedSkillsRoot, "b.v1.json");
+      let changed = false;
+      try {
+        await Promise.all([
+          writeFile(sourceA, "{}\n", "utf8"),
+          writeFile(sourceB, "{}\n", "utf8"),
+          writeFile(packagedA, "{}\n", "utf8"),
+          writeFile(packagedB, "{}\n", "utf8"),
+        ]);
+
+        await expect(compareAgentSkillResourceTrees(
+          fixture.sourceRepositoryRoot,
+          fixture.packagedResourcesRoot,
+          {
+            openFile: async (path: string, flags: number) => {
+              if (!changed && path === sourceB) {
+                changed = true;
+                await writeFile(packagedA, "[]\n", "utf8");
+              }
+              return open(path, flags);
+            },
+          },
+        )).rejects.toThrow(/agent skill resource snapshot changed/iu);
+      } finally {
+        await removeAgentSkillTreeFixture(fixture);
+      }
+    });
+
+    it.each([".", "..", "nested\\escape.v1.json", "nested/escape.v1.json"])(
+      "rejects a non-canonical skill directory entry %s",
+      async (alias) => {
+        const fixture = await createAgentSkillTreeFixture();
+        const visited = new Set<string>();
+        try {
+          await expect(compareAgentSkillResourceTrees(
+            fixture.sourceRepositoryRoot,
+            fixture.packagedResourcesRoot,
+            {
+              openDirectory: async (root: string) => ({
+                async *[Symbol.asyncIterator]() {
+                  if (visited.has(root)) return;
+                  visited.add(root);
+                  yield { name: alias };
+                },
+              }),
+            },
+          )).rejects.toThrow(/agent skill path segment is not canonical POSIX/iu);
+        } finally {
+          await removeAgentSkillTreeFixture(fixture);
+        }
+      },
+    );
+  });
+
   it("requires every governed provider source in the sealed Main build-input manifest", async () => {
     const fixture = await createArchiveFixture();
     const omitted = governedProviderSourcePaths.at(-1)!;
