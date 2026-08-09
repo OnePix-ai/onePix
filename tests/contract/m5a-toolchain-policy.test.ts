@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -57,6 +58,63 @@ function policyFiles(workflow: string) {
   })));
 }
 
+type RepositoryPolicyManifest = {
+  workflows: Array<{
+    actions: Array<{ count: number; uses: string }>;
+    path: string;
+    setupCount: number;
+    sha256: string;
+  }>;
+};
+
+async function repositoryPolicySource(
+  mutateManifest?: (manifest: RepositoryPolicyManifest) => void,
+) {
+  const root = new URL("../../", import.meta.url);
+  const workflowNames = (await readdir(new URL(".github/workflows/", root)))
+    .filter((name) => /\.(?:yaml|yml)$/u.test(name))
+    .sort();
+  const paths = [
+    "package.json",
+    "pnpm-lock.yaml",
+    "scripts/m5a-toolchain-policy.json",
+    ...workflowNames.map((name) => `.github/workflows/${name}`),
+  ];
+  const files = await Promise.all(paths.map(async (path) => {
+    let bytes = await readFile(new URL(path, root));
+    if (path === "scripts/m5a-toolchain-policy.json" && mutateManifest !== undefined) {
+      const manifest = JSON.parse(bytes.toString("utf8")) as RepositoryPolicyManifest;
+      mutateManifest(manifest);
+      bytes = Buffer.from(`${JSON.stringify(manifest)}\n`);
+    }
+    return Object.freeze({
+      blobId: blobId(bytes),
+      contentBase64: bytes.toString("base64"),
+      path,
+    });
+  }));
+  return Object.freeze({
+    candidate,
+    files: Object.freeze(files),
+    kind: "m5a-candidate-policy-source",
+    schemaVersion: 2,
+  });
+}
+
+function desktopBuildPolicy(manifest: RepositoryPolicyManifest) {
+  const workflow = manifest.workflows.find(
+    ({ path }) => path === ".github/workflows/desktop-build.yml",
+  );
+  if (workflow === undefined) throw new Error("desktop-build policy is missing");
+  return workflow;
+}
+
+function firstDesktopBuildAction(manifest: RepositoryPolicyManifest) {
+  const action = desktopBuildPolicy(manifest).actions[0];
+  if (action === undefined) throw new Error("desktop-build Action policy is missing");
+  return action;
+}
+
 function treeWithEntries(count: number): Buffer {
   return Buffer.from(Array.from({ length: count }, (_value, index) => {
     const path = index === 0
@@ -82,6 +140,32 @@ function recordingGit(
 }
 
 describe("M5A semantic toolchain policy", () => {
+  it("derives the exact current repository workflow policy", async () => {
+    await expect(deriveM5AToolchainPolicy(await repositoryPolicySource()))
+      .resolves.toMatchObject({ candidate });
+  });
+
+  it.each([
+    ["Action identity", (manifest: RepositoryPolicyManifest) => {
+      const action = firstDesktopBuildAction(manifest);
+      action.uses = `${action.uses.slice(0, -1)}${action.uses.endsWith("0") ? "1" : "0"}`;
+    }],
+    ["Action count", (manifest: RepositoryPolicyManifest) => {
+      firstDesktopBuildAction(manifest).count += 1;
+    }],
+    ["workflow SHA", (manifest: RepositoryPolicyManifest) => {
+      const workflow = desktopBuildPolicy(manifest);
+      workflow.sha256 = `${workflow.sha256.slice(0, -1)}${workflow.sha256.endsWith("0") ? "1" : "0"}`;
+    }],
+    ["setup count", (manifest: RepositoryPolicyManifest) => {
+      desktopBuildPolicy(manifest).setupCount += 1;
+    }],
+  ] as const)("rejects repository policy drift in %s", async (_name, mutateManifest) => {
+    await expect(deriveM5AToolchainPolicy(
+      await repositoryPolicySource(mutateManifest),
+    )).rejects.toThrow("M5A candidate policy source is invalid");
+  });
+
   it.each([
     ["a missing terminal NUL", "100644 blob " + "a".repeat(40) + " 1\tpackage.json"],
     ["an empty internal record", "100644 blob " + "a".repeat(40) + " 1\tpackage.json\0\0"],
