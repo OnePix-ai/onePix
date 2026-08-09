@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable gate runner intentionally has no declaration file.
 import { M7A_GATE_PHASES, runM7AGate } from "../../scripts/m7a/gate.mjs";
+// @ts-expect-error Executable compatibility runner intentionally has no declaration file.
+import { runM7ALegacyCompatibility } from "../../scripts/run-m7a-legacy-compatibility.mjs";
 
 const roots: string[] = [];
 
@@ -16,6 +19,39 @@ afterEach(async () => {
 });
 
 describe("M7A local gate runner", () => {
+  it("runs legacy compatibility only from the repository-owned fixture", async () => {
+    const repositoryRoot = join(import.meta.dirname, "../..");
+    const runnerSource = await readFile(
+      join(repositoryRoot, "scripts", "run-m7a-legacy-compatibility.mjs"),
+      "utf8",
+    );
+    expect(runnerSource).not.toMatch(/"reference",\s*"python"/u);
+
+    const fixtureRoot = join(
+      repositoryRoot,
+      "tests",
+      "fixtures",
+      "compatibility",
+      "history",
+      "v1",
+    );
+    const fixtureDigests = Object.fromEntries(await Promise.all(
+      ["index.json", "metadata.json", "storyboard.json"].map(async (name) => [
+        name,
+        createHash("sha256").update(await readFile(join(fixtureRoot, name))).digest("hex"),
+      ]),
+    ));
+    expect(fixtureDigests).toEqual({
+      "index.json": "fbb75118d56a982a4cabecfc93a68622e8e9a455a09e009e969921f704f10bb8",
+      "metadata.json": "87ee2db5664cdcc9ff7e30d1bd7fa194a681d1f09ff946f68c779f3cda08382a",
+      "storyboard.json": "5de01fd383f4b0e33e6688d2df039607bd48aee041fbf0c558f4019f2b033a31",
+    });
+    await expect(runM7ALegacyCompatibility()).resolves.toEqual({
+      repeats: 2,
+      task_id: "20250102_030405_abcd",
+    });
+  });
+
   it("runs the fixed local-only phases and writes candidate-bound evidence", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m7a-gate-"));
     roots.push(root);

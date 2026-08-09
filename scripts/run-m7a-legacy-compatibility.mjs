@@ -19,11 +19,10 @@ import { fileURLToPath } from "node:url";
 const repositoryRoot = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const fixtureRoot = join(
   repositoryRoot,
-  "reference",
-  "python",
   "tests",
   "fixtures",
-  "legacy-history",
+  "compatibility",
+  "history",
   "v1",
 );
 const taskId = "20250102_030405_abcd";
