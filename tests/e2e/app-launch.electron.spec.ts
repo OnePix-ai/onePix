@@ -12,6 +12,7 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
+import { productIdentity } from "@onepix/contracts";
 import { computeTemplateBundleDigest } from "@onepix/resources";
 
 import { trustedAppUrl } from "../../apps/desktop/src/main/security-policy.js";
@@ -25,6 +26,34 @@ const previewBundle = {
   id: "onepix.320x180.static-e2e",
   version: "1.0.0",
 } as const;
+
+async function expectedDesktopIdentity(): Promise<{
+  readonly name: "onePix";
+  readonly version: string;
+}> {
+  const manifest: unknown = JSON.parse(
+    await readFile(join(desktopRoot, "package.json"), "utf8"),
+  );
+  if (
+    manifest === null ||
+    typeof manifest !== "object" ||
+    !("name" in manifest) ||
+    manifest.name !== `${productIdentity.npmScope}/desktop` ||
+    !("version" in manifest) ||
+    typeof manifest.version !== "string" ||
+    manifest.version.length === 0
+  ) {
+    throw new TypeError("Desktop package identity is invalid");
+  }
+  return { name: productIdentity.name, version: manifest.version };
+}
+
+async function useEnglish(page: Page): Promise<void> {
+  await page.locator(".language-preference__control").waitFor();
+  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+    .toBe("en-US");
+}
 
 interface ElectronFixtures {
   electronApp: ElectronApplication;
@@ -129,6 +158,7 @@ const test = base.extend<ElectronFixtures>({
     const electronApp = await electron.launch({
       args: [
         "--force-color-profile=srgb",
+        "--lang=en-US",
         desktopRoot,
         `--user-data-dir=${profilePath}`,
       ],
@@ -169,6 +199,11 @@ const previewTest = test.extend({
       join(resourcesPath, "workflows"),
       { recursive: true },
     );
+    await cp(
+      join(repositoryRoot, "resources", "skills"),
+      join(resourcesPath, "skills"),
+      { recursive: true },
+    );
     await writePreviewBundle(resourcesPath);
     await use(resourcesPath);
   },
@@ -183,10 +218,11 @@ async function expectSecureLaunch(
     version: app.getVersion(),
   }));
 
-  expect(identity).toEqual({ name: "onePix", version: "0.1.0" });
+  expect(identity).toEqual(await expectedDesktopIdentity());
   await expect(page).toHaveTitle("onePix / 一素");
   expect(page.url()).toBe(trustedAppUrl);
   await expect(page.locator('main[data-onepix-workbench="ready"]')).toBeVisible();
+  await useEnglish(page);
 
   const sandbox = await page.evaluate(() => {
     const candidate = window as typeof window & Record<string, unknown>;
@@ -200,6 +236,7 @@ async function expectSecureLaunch(
   });
   expect(sandbox).toEqual({
     apiKeys: [
+      "agent",
       "batch",
       "health",
       "history",
@@ -223,10 +260,15 @@ async function expectSecureLaunch(
   );
   expect(effectiveMetaPolicy).not.toContain("'unsafe-inline'");
   const frameIdentity = await electronApp.evaluate(
-    ({ BrowserWindow, webFrameMain }) => {
-      const frame = BrowserWindow.getAllWindows()[0]?.webContents.mainFrame;
+    ({ BrowserWindow, webFrameMain }, expectedUrl) => {
+      const matchingWindows = BrowserWindow.getAllWindows().filter(
+        (window) => window.webContents.getURL() === expectedUrl,
+      );
+      const frame = matchingWindows.length === 1
+        ? matchingWindows[0]?.webContents.mainFrame
+        : undefined;
       if (frame === undefined) {
-        return { missing: true } as const;
+        return { matchingWindows: matchingWindows.length, missing: true } as const;
       }
       const current = webFrameMain.fromFrameToken(frame.processId, frame.frameToken);
       return {
@@ -234,17 +276,20 @@ async function expectSecureLaunch(
         constructorName: current?.constructor.name,
         currentPrototypeMatches:
           current !== null && Object.getPrototypeOf(current) === Object.getPrototypeOf(frame),
+        matchingWindows: matchingWindows.length,
         origin: frame.origin,
         topMatches: frame.top === frame,
         webFrameMainType: typeof webFrameMain,
         url: frame.url,
       } as const;
     },
+    trustedAppUrl,
   );
   expect(frameIdentity).toEqual({
     constructorName: "WebFrameMain",
     currentMatches: true,
     currentPrototypeMatches: true,
+    matchingWindows: 1,
     origin: "onepix://app",
     topMatches: true,
     url: trustedAppUrl,
@@ -382,34 +427,23 @@ previewTest("renders a production template through Main, Utility, and the previe
   page,
 }) => {
   await expectSecureLaunch(electronApp, page);
-  const template = page.getByRole("combobox", { name: "Template" });
+  const template = page.locator("#tasks").getByRole("combobox", {
+    exact: true,
+    name: "Template",
+  });
   await expect(template).toBeVisible();
   await expect(
     template.getByRole("option", { name: previewBundle.displayName }),
   ).toBeAttached();
 
-  await page.evaluate(async (displayName) => {
-    const selected = (await window.onePix.templates.list()).find(
-      (candidate) => candidate.displayName === displayName,
-    );
-    if (selected === undefined) {
-      throw new Error("Preview fixture template is unavailable");
-    }
-    const preview = await window.onePix.templates.preview({
-      bundle: {
-        digest: selected.digest,
-        id: selected.id,
-        version: selected.version,
-      },
-      parameters: { title: "Production preview" },
-      resources: {},
-    });
-    const image = document.createElement("img");
-    image.alt = displayName;
-    image.src = `onepix-media://${preview.id}/${preview.digest}.png`;
-    document.body.append(image);
-  }, previewBundle.displayName);
-  const image = page.getByRole("img", { name: previewBundle.displayName });
+  const previewRegion = page.getByRole("region", {
+    exact: true,
+    name: "Template preview",
+  });
+  const image = previewRegion.getByAltText(previewBundle.displayName, {
+    exact: true,
+  });
+  await expect(image).toHaveCount(1);
   await expect(image).toBeVisible();
   await expect
     .poll(() =>
@@ -431,7 +465,10 @@ previewTest("renders a production template through Main, Utility, and the previe
       ),
       width: 320,
     });
-  await expect(page.getByText("Rendering preview")).toHaveCount(0);
+  await expect(previewRegion.getByText("Rendering preview", { exact: true }))
+    .toHaveCount(0);
+  await expect(previewRegion.locator(".preview-stage"))
+    .not.toHaveAttribute("aria-busy", "true");
 });
 
 test("blocks hostile navigation and restores a later trusted document", async ({
@@ -577,6 +614,7 @@ test("persists provider settings and encrypted credentials without echo", async 
   const relaunched = await electron.launch({
     args: [
       "--force-color-profile=srgb",
+      "--lang=en-US",
       desktopRoot,
       `--user-data-dir=${profilePath}`,
     ],
@@ -628,7 +666,7 @@ previewTest("survives a Utility crash after a task failure", async ({
 
   await page.getByRole("textbox", { name: "Script" }).fill("Utility crash recovery");
   await page.getByRole("button", { name: "Create video" }).click();
-  await expect(page.locator(".task-status")).toHaveText("failed");
+  await expect(page.locator(".task-status")).toHaveText("Failed");
   await expect(page.getByRole("heading", { name: "Pipeline failed" })).toBeVisible();
 
   const windowId = await currentWindowId(electronApp);
@@ -644,7 +682,7 @@ previewTest("survives a Utility crash after a task failure", async ({
     crash();
   });
 
-  await expect(page.locator(".task-status")).toHaveText("failed");
+  await expect(page.locator(".task-status")).toHaveText("Failed");
   await expect(page.getByRole("heading", { name: "Pipeline failed" })).toBeVisible();
   expect(page.isClosed()).toBe(false);
   expect(

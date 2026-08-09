@@ -17,6 +17,13 @@ const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
 
+async function useEnglish(page: Page): Promise<void> {
+  await page.locator(".language-preference__control").waitFor();
+  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+    .toBe("en-US");
+}
+
 interface MainDiagnostics {
   readonly fixtureCapabilities: boolean;
   readonly fixtureDialogSelections: number;
@@ -106,7 +113,7 @@ async function terminalStatus(page: Page, timeout = 75_000): Promise<string> {
   await expect.poll(
     () => page.locator(".task-status").textContent(),
     { timeout },
-  ).toMatch(/^(?:cancelled|completed|failed|interrupted)$/u);
+  ).toMatch(/^(?:Cancelled|Completed|Failed|Interrupted)$/u);
   return await page.locator(".task-status").textContent() ?? "";
 }
 
@@ -283,6 +290,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     const app = await _electron.launch({
       args: [
         "--force-color-profile=srgb",
+        "--lang=en-US",
         desktopRoot,
         `--user-data-dir=${profilePath}`,
       ],
@@ -299,6 +307,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     electronApp = app;
     const page = await app.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
+    await useEnglish(page);
     await page.setViewportSize({ height: 800, width: 1280 });
     const initialWindow = await app.evaluate(
       ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
@@ -309,7 +318,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     await selectTwoImages(page);
     await replacePrompt(page, "A slow camera push-in.");
     await page.getByRole("button", { name: "Create video" }).click();
-    expect(await terminalStatus(page)).toBe("completed");
+    expect(await terminalStatus(page)).toBe("Completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
     const firstTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
     const firstManifest = await resourceManifest(profilePath, firstTaskId);
@@ -326,7 +335,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     const cancelledManifest = await resourceManifest(profilePath, cancelledTaskId);
     await waitForStage(profilePath, cancelledTaskId, "generate_video");
     await page.getByRole("button", { name: "Cancel task" }).click();
-    await expect(page.locator(".task-status")).toHaveText("cancelled", {
+    await expect(page.locator(".task-status")).toHaveText("Cancelled", {
       timeout: 20_000,
     });
 
@@ -339,14 +348,14 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     const resumedManifest = await resourceManifest(profilePath, resumedTaskId);
     await waitForStage(profilePath, resumedTaskId, "generate_video");
     await crashUtility(app);
-    await expect(page.locator(".task-status")).toHaveText("interrupted", {
+    await expect(page.locator(".task-status")).toHaveText("Interrupted", {
       timeout: 20_000,
     });
     await expect.poll(async () => (await diagnostics(app)).utilityReady, {
       timeout: 20_000,
     }).toBe(true);
     await page.getByRole("button", { name: "Resume task" }).click();
-    expect(await terminalStatus(page)).toBe("completed");
+    expect(await terminalStatus(page)).toBe("Completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
     expect(await layoutSnapshot(page)).toEqual({
