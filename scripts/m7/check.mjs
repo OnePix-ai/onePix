@@ -21,8 +21,8 @@ export const M7_GATE_PHASES = Object.freeze([
     "--workers=1",
   ]),
   phase("responsive-layout", "pnpm", ["test:renderer-layout"]),
-  phase("production-scan", "pnpm", ["m7:scan"]),
   phase("package-smoke", "pnpm", ["package:current"]),
+  phase("production-scan", "pnpm", ["m7:scan"]),
 ]);
 
 const defaultRepositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");

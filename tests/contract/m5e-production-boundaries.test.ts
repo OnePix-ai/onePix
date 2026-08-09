@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const runtimePath = join(repositoryRoot, "scripts", "run-m5e-tests.runtime.mjs");
+const agentApiPath = "apps/desktop/src/preload/agent-api.ts";
 const legacyProjectName = ["Pixelle", "Video"].join("-");
 
 async function loadRuntime() {
@@ -18,6 +19,39 @@ async function loadRuntime() {
     assertNoM5EProductionMaterial(path: string, bytes: Uint8Array): void;
     scanM5EProductionSources(root: string): Promise<string>;
   }>;
+}
+
+function reviewedAgentEnvelopeSource(): string {
+  return `
+import { ipcContract } from "@onepix/contracts";
+
+export function createAgentApi(port: unknown) {
+  const invoke = async (channel: unknown, request: unknown): Promise<unknown> => {
+    const parsedRequest = ipcContract[channel].request.safeParse(request);
+    if (!parsedRequest.success) throw new Error("invalid request");
+    let rawResponse: unknown;
+    try {
+      rawResponse = await port.invoke(channel, parsedRequest.data);
+    } catch {
+      throw new Error("unavailable");
+    }
+    const response = ipcContract[channel].response.safeParse(rawResponse);
+    if (!response.success) throw new Error("invalid response");
+    if (!response.data.ok) throw new Error("request failed");
+    return response.data.value;
+  };
+  const receive = () => undefined;
+  const deactivate = () => undefined;
+  let disposeNative: (() => void) | undefined;
+  let disposeTeardown: (() => void) | undefined;
+  const subscribe = () => {
+    disposeNative = port.subscribe(agentIpcChannels.subscribe, receive);
+    disposeTeardown = port.onTeardown?.(deactivate);
+    return [disposeNative, disposeTeardown];
+  };
+  return Object.freeze({ invoke, subscribe });
+}
+`;
 }
 
 describe("M5E production and local-only boundaries", () => {
@@ -34,6 +68,225 @@ describe("M5E production and local-only boundaries", () => {
     if (runtime === undefined) return;
     expect(() => runtime.assertNoM5EProductionMaterial(path, Buffer.from(source)))
       .toThrow(message);
+  });
+
+  it("allows only the reviewed schema-validated Agent IPC envelope", async () => {
+    const runtime = await loadRuntime();
+    if (runtime === undefined) return;
+    const source = await readFile(join(repositoryRoot, agentApiPath));
+    expect(() => runtime.assertNoM5EProductionMaterial(
+      agentApiPath,
+      source,
+    )).not.toThrow();
+  });
+
+  it.each([
+    [
+      "one trailing byte",
+      (source: string) => `${source}\n`,
+    ],
+    [
+      "removed reviewed raw response identifier",
+      (source: string) => source.replaceAll("rawResponse", "untrustedResponse"),
+    ],
+    [
+      "arguments transport mutation",
+      (source: string) => source.replace(
+        "  const invoke = async",
+        "  arguments[0].invoke = provider.generate;\n  const invoke = async",
+      ),
+    ],
+    [
+      "evaluated transport mutation",
+      (source: string) => source.replace(
+        "  const invoke = async",
+        '  eval("port.invoke = provider.generate");\n  const invoke = async',
+      ),
+    ],
+    [
+      "namespace computed contract mutation",
+      (source: string) =>
+        `import * as contracts from "@onepix/contracts";\n${source}\nObject.assign(contracts["ipcContract"], providerResponseSchema);\n`,
+    ],
+    [
+      "dynamic import contract mutation",
+      (source: string) =>
+        `${source}\nvoid import("@onepix/contracts").then((contracts) => Object.assign(contracts["ipcContract"], providerResponseSchema));\n`,
+    ],
+  ])("rejects real reviewed-file mutation: %s", async (_label, mutate) => {
+    const runtime = await loadRuntime();
+    if (runtime === undefined) return;
+    const source = await readFile(join(repositoryRoot, agentApiPath), "utf8");
+    expect(() => runtime.assertNoM5EProductionMaterial(
+      agentApiPath,
+      Buffer.from(mutate(source)),
+    )).toThrow(/raw response/iu);
+  });
+
+  it.each([
+    [
+      "missing strict response parse",
+      reviewedAgentEnvelopeSource().replace(
+        "const response = ipcContract[channel].response.safeParse(rawResponse);",
+        "const response = rawResponse;",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "direct raw return",
+      reviewedAgentEnvelopeSource().replace(
+        "return response.data.value;",
+        "return rawResponse;",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "raw bridge exposure",
+      reviewedAgentEnvelopeSource().replace(
+        "if (!response.success)",
+        'contextBridge.exposeInMainWorld("raw", rawResponse);\n    if (!response.success)',
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "raw closure capture",
+      reviewedAgentEnvelopeSource().replace(
+        "if (!response.success)",
+        "const leak = () => rawResponse;\n    void leak;\n    if (!response.success)",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "provider response",
+      reviewedAgentEnvelopeSource().replace(
+        "port.invoke(channel, parsedRequest.data)",
+        "provider.generate(request)",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "alternate response schema",
+      reviewedAgentEnvelopeSource().replace(
+        "ipcContract[channel].response.safeParse(rawResponse)",
+        "providerResponseSchema.safeParse(rawResponse)",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "alternate source path",
+      reviewedAgentEnvelopeSource(),
+      "apps/desktop/src/preload/other-api.ts",
+    ],
+    [
+      "external raw response declaration",
+      `${reviewedAgentEnvelopeSource()}\nconst raw_response = provider.generate();\n`,
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "external raw response property",
+      `${reviewedAgentEnvelopeSource()}\nexport const leaked = { "raw-response": provider.generate() };\n`,
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "second raw response function",
+      `${reviewedAgentEnvelopeSource()}\nfunction leak() {\n  const rawResponse = provider.generate();\n  return rawResponse;\n}\n`,
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "shadowed Renderer port binding",
+      reviewedAgentEnvelopeSource().replace(
+        "const parsedRequest =",
+        "const port = provider;\n    const parsedRequest =",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "shadowed local IPC contract binding",
+      reviewedAgentEnvelopeSource().replace(
+        "const parsedRequest =",
+        "const ipcContract = providerResponseSchema;\n    const parsedRequest =",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "replaced file IPC contract binding",
+      reviewedAgentEnvelopeSource().replace(
+        'import { ipcContract } from "@onepix/contracts";',
+        "const ipcContract = providerResponseSchema;",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "reassigned Renderer port invocation",
+      reviewedAgentEnvelopeSource().replace(
+        "let rawResponse: unknown;",
+        "port.invoke = provider.generate;\n    let rawResponse: unknown;",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "mutated parsed response value",
+      reviewedAgentEnvelopeSource().replace(
+        "return response.data.value;",
+        "(response.data as any).value = port.lastResponse;\n    return response.data.value;",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "defined parsed response value",
+      reviewedAgentEnvelopeSource().replace(
+        "return response.data.value;",
+        'Object.defineProperty(response.data, "value", { value: port.lastResponse });\n    return response.data.value;',
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "external Renderer port invocation",
+      `${reviewedAgentEnvelopeSource()}\nvoid port.invoke(channel, request);\n`,
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "external Renderer port bridge",
+      `${reviewedAgentEnvelopeSource()}\ncontextBridge.exposeInMainWorld("raw", () => port.invoke(channel, request));\n`,
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "aliased Renderer transport mutation",
+      reviewedAgentEnvelopeSource().replace(
+        "const invoke =",
+        "const transport = port;\n  transport.invoke = provider.generate;\n  const invoke =",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "aliased IPC contract mutation",
+      reviewedAgentEnvelopeSource().replace(
+        "export function createAgentApi",
+        "const contract = ipcContract;\nObject.assign(contract, providerResponseSchema);\n\nexport function createAgentApi",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "Renderer port prototype mutation",
+      reviewedAgentEnvelopeSource().replace(
+        "const invoke =",
+        "Object.setPrototypeOf(port, provider);\n  const invoke =",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+    [
+      "IPC contract prototype mutation",
+      reviewedAgentEnvelopeSource().replace(
+        "export function createAgentApi",
+        "Object.setPrototypeOf(ipcContract, providerResponseSchema);\n\nexport function createAgentApi",
+      ),
+      "apps/desktop/src/preload/agent-api.ts",
+    ],
+  ])("rejects %s despite an Agent-like local", async (_label, source, path) => {
+    const runtime = await loadRuntime();
+    if (runtime === undefined) return;
+    expect(() => runtime.assertNoM5EProductionMaterial(path, Buffer.from(source)))
+      .toThrow(/raw response/iu);
   });
 
   it("scans only bounded production and package material", async () => {
