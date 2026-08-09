@@ -98,6 +98,8 @@ switch (mode) {
     );
     await waitForDescendantReady(descendant);
     if (pidFile !== undefined) {
+      await writeFile(pidFile, "", "utf8");
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 50));
       await writeFile(pidFile, String(descendant.pid), "utf8");
     }
     setInterval(() => {}, 1_000);

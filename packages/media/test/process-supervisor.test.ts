@@ -947,7 +947,7 @@ describe("MediaProcessSupervisor", () => {
         signal: controller.signal,
         timeoutMs: 10_000,
       });
-      const descendantPid = Number(await waitForFile(pidFile));
+      const descendantPid = await waitForPositivePidFile(pidFile);
 
       controller.abort();
       const result = await run;
@@ -1729,7 +1729,7 @@ describe("MediaProcessSupervisor", () => {
         signal: controller.signal,
         timeoutMs: 10_000,
       });
-      const descendantPid = Number(await waitForFile(pidFile));
+      const descendantPid = await waitForPositivePidFile(pidFile);
 
       controller.abort();
       await run;
@@ -2076,6 +2076,22 @@ async function waitForFile(path: string): Promise<string> {
     }
   }
   throw new Error(`Timed out waiting for fixture file ${path}`);
+}
+
+async function waitForPositivePidFile(path: string): Promise<number> {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    try {
+      const value = (await readFile(path, "utf8")).trim();
+      if (/^[1-9]\d*$/u.test(value)) {
+        return Number(value);
+      }
+    } catch {
+      // The fixture has not created the PID file yet.
+    }
+    await delay(20);
+  }
+  throw new Error(`Timed out waiting for positive fixture PID ${path}`);
 }
 
 async function waitForPathMissing(path: string): Promise<void> {
