@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 
 import { parseJsonWithoutDuplicateMembers } from "./frozen-run.mjs";
+const REQUIRED_ENTRY_DIGEST = "0fa2f678f71a4f716b325e7486ca803be4b49e13c36edb0a72f084df0f5906b6";
 
 export const requiredCharacterizationMappings = Object.freeze([
   [
@@ -302,6 +304,7 @@ function parseCoverageMap(value) {
 }
 
 function assertRequiredMappings(entries) {
+  if (createHash("sha256").update(JSON.stringify(entries)).digest("hex") !== REQUIRED_ENTRY_DIGEST) throw new TypeError("coverage map exact tests/fixtures mapping differs");
   const actual = new Map(entries.map((entry) => [entry.legacy_artifact, entry.replacement_tests]));
   if (actual.size !== requiredCharacterizationMappings.length) throw new TypeError("coverage map required mapping count differs");
   for (const [legacy, replacements] of requiredCharacterizationMappings) {

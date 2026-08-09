@@ -853,7 +853,7 @@ git commit -m "feat: add image to video motion workflow"
 **Files:**
 - Create: `scripts/m6c/image-to-video-characterization.mjs`
 - Create: `scripts/m6c/run-image-to-video-typescript.mjs`
-- Create: `scripts/m6c/run-image-to-video-python.py`
+- Use: current Node/TypeScript M6C characterization runner
 - Create: `scripts/run-m6c-characterization.mjs`
 - Create: `tests/fixtures/m6c/i2v.first-image-only.input.json`
 - Create: `tests/fixtures/m6c/i2v.first-image-only.output.json`
@@ -863,7 +863,7 @@ git commit -m "feat: add image to video motion workflow"
 - Modify: `package.json`
 
 **Interfaces:**
-- Consumes: pinned `<removed-legacy-source>`, M0 scenario `i2v.first-image-only`, Task 6 definition, and Task 8 offline services.
+- Consumes: repository-owned frozen `legacy` records, M0 scenario `i2v.first-image-only`, Task 6 definition, and Task 8 offline services.
 - Produces: `pnpm m6c:characterize`, reviewed normalized fixtures, exact first-only request audit, output/trace comparison, and zero-network/zero-paid evidence.
 
 - [ ] **Step 1: Write failing characterization contract tests**
@@ -892,7 +892,7 @@ Expected: FAIL because scripts and fixtures are missing.
 
 - [ ] **Step 3: Implement isolated legacy source implementation baseline and TypeScript runners**
 
-The legacy source implementation runner captures existing semantic decisions: one or more images,
+The current TypeScript runner replays frozen legacy semantic decisions: one or more images,
 non-empty prompt, source selection, capability `first_frame_i2v`, and only index
 zero passed to generation. The TS runner executes the real definition with
 deterministic services. Normalize IDs, times, digests, and task roots through

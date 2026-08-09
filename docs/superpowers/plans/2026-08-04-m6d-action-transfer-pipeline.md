@@ -1020,7 +1020,7 @@ git commit -m "feat: add action transfer task workflow"
 **Files:**
 - Create: `scripts/m6d/action-transfer-characterization.mjs`
 - Create: `scripts/m6d/run-action-transfer-typescript.mjs`
-- Create: `scripts/m6d/run-action-transfer-python.py`
+- Use: current Node/TypeScript M6D characterization runner
 - Create: `scripts/run-m6d-characterization.mjs`
 - Create: `tests/fixtures/m6d/action-transfer.duration-limit.input.json`
 - Create: `tests/fixtures/m6d/action-transfer.duration-limit.output.json`
@@ -1030,7 +1030,7 @@ git commit -m "feat: add action transfer task workflow"
 - Modify: `package.json`
 
 **Interfaces:**
-- Consumes: pinned `<removed-legacy-source>`, M0 scenario `action-transfer.duration-limit`, Task 6 definition, and Task 8 offline services.
+- Consumes: repository-owned frozen `legacy` records, M0 scenario `action-transfer.duration-limit`, Task 6 definition, and Task 8 offline services.
 - Produces: `pnpm m6d:characterize`, reviewed normalized fixtures, exact dual-duration/resource audit, output/trace comparison, and zero-network/zero-paid evidence.
 
 - [ ] **Step 1: Write failing characterization contract tests**
@@ -1067,7 +1067,7 @@ Expected: FAIL because scripts and fixtures are missing.
 
 - [ ] **Step 3: Implement isolated legacy source implementation baseline and TypeScript runners**
 
-The legacy source implementation runner loads the pinned M0 scenario and captures existing semantic
+The current TypeScript runner loads the frozen M0 scenario and replays reviewed semantic
 decisions: one character image, one reference video, non-empty prompt, floor and
 30-second cap, verified `action_transfer` ability, API duration normalization,
 and exact image/video roles. The TypeScript runner executes the real definition

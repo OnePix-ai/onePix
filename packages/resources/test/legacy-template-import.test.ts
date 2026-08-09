@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
+import { decodeReviewedTemplateSource } from "../../../tests/support/reviewed-template-source.js";
 
 import { describe, expect, it } from "vitest";
 
@@ -29,6 +29,7 @@ interface ProjectionCase {
   readonly path: string;
   readonly sha256: string;
   readonly source_gzip_base64: string;
+  readonly source_size: number;
 }
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -131,7 +132,7 @@ describe("frozen legacy template import", () => {
       throw new Error("Positive projection cases are incomplete");
     }
 
-    const imageBytes = gunzipSync(Buffer.from(image.source_gzip_base64, "base64"));
+    const imageBytes = decodeReviewedTemplateSource(image);
     const projected = await projectLegacyManifest({
       path: image.path,
       sha256: image.sha256,
@@ -167,7 +168,7 @@ describe("frozen legacy template import", () => {
 
     const hiddenImport = await importLegacyTemplate(
       asset.path,
-      gunzipSync(Buffer.from(asset.source_gzip_base64, "base64")),
+      decodeReviewedTemplateSource(asset),
     );
     expect(hiddenImport).toMatchObject({
       legacySource: { path: asset.path, sha256: asset.sha256 },
@@ -181,7 +182,7 @@ describe("frozen legacy template import", () => {
 
     const videoImport = await importLegacyTemplate(
       video.path,
-      gunzipSync(Buffer.from(video.source_gzip_base64, "base64")),
+      decodeReviewedTemplateSource(video),
     );
     expect(videoImport).toMatchObject({
       legacySource: { path: video.path, sha256: video.sha256 },

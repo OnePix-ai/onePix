@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
+import { decodeReviewedTemplateSource } from "../support/reviewed-template-source.js";
 
 import { describe, expect, it } from "vitest";
 
@@ -48,6 +48,7 @@ describe("M3 legacy template compatibility boundary", () => {
         readonly path: string;
         readonly sha256: string;
         readonly source_gzip_base64: string;
+        readonly source_size: number;
       }[];
     };
     const reviewed = fixture.cases.find(({ path }) => path.endsWith("/video_default.html"));
@@ -55,7 +56,7 @@ describe("M3 legacy template compatibility boundary", () => {
     if (reviewed === undefined) {
       throw new Error("Missing reviewed positive template case");
     }
-    const source = gunzipSync(Buffer.from(reviewed.source_gzip_base64, "base64"));
+    const source = decodeReviewedTemplateSource(reviewed);
 
     const projected = await projectLegacyManifest({
       path: reviewed.path,

@@ -103,3 +103,9 @@ Task 7 review found that the positive template projection contract had been remo
 - The active Task 7/Task 8 plan still says the completion audit is in progress.
 
 Fresh remediation verification: focused positive template tests 13/13; frozen coverage contract 15/15; Task 7 boundary suite 101/101; enforced scanner `[]`; typecheck and diff checks exit 0. The external legacy source implementation remains at `671ea9f1484ea5f07faacdd48a0a7a203aa488dd` with its prior branch status and empty diff.
+
+## Quality hardening
+
+The coverage verifier now exact-binds the complete ordered legacy-artifact/test/fixture table. The current-tree scanner includes cached and nonignored untracked files, enforces one README occurrence, rejects operational name construction and runnable fenced Markdown commands, while preserving the reviewed tracked-only loader API. Template test bytes use one bounded, strict base64/gzip decoder with exact size and SHA checks. M6B/C/D plans now require frozen `legacy` records and current TypeScript runners.
+
+Current read-only snapshot: `main` is `fff64f77969f960ebb13d1b99afa770e19bed71e`; registered worktrees are only `main` and the active migration worktree. The sibling remains `671ea9f1484ea5f07faacdd48a0a7a203aa488dd`. The pre-deletion cherry results and remote-ref statements above are historical captured evidence: deleted local refs prevent independent recomputation, and no contemporaneous before/after remote-ref inventory was recorded. Task 8 remains final authority.

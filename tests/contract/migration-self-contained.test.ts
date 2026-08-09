@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Added by this task.
-import { loadTrackedFiles, scanTrackedFiles } from "../../scripts/migration/self-contained-policy.mjs";
+import { loadCurrentWorktreeFiles, loadTrackedFiles, scanTrackedFiles } from "../../scripts/migration/self-contained-policy.mjs";
 
 const sourceName = ["Pixelle", "Video"].join("-");
 const referenceVariable = ["PIXELLE", "REFERENCE", "ROOT"].join("_");
@@ -41,7 +41,7 @@ function addRawTrackedPath(repositoryRoot: string, objectId: string, path: Buffe
 
 describe("migration self-contained policy", () => {
   it("keeps the tracked repository self contained", async () => {
-    const files = await loadTrackedFiles(repositoryRoot);
+    const files = await loadCurrentWorktreeFiles(repositoryRoot);
     expect(scanTrackedFiles(files)).toEqual([]);
   });
 
@@ -57,6 +57,32 @@ describe("migration self-contained policy", () => {
         ["sibling-path", "scripts/gate.mjs"],
         ["legacy-environment", ".github/workflows/build.yml"],
       ]);
+  });
+
+  it("rejects duplicate README history, constructed names, and runnable Markdown commands", () => {
+    const constructed = `["Pixelle", "Video"].join("-")`;
+    const concatenated = `"Pixelle" + "-" + "Video"`;
+    const violations = scanTrackedFiles([
+      { path: "README.md", bytes: Buffer.from(`${sourceName} ${sourceName}`) },
+      { path: "scripts/join.mjs", bytes: Buffer.from(constructed) },
+      { path: "scripts/concat.mjs", bytes: Buffer.from(concatenated) },
+      { path: "docs/runbook.md", bytes: Buffer.from("```sh\npython3 tool.py\n```\n") },
+    ]);
+    expect(violations.map(({ code }: { code: string }) => code)).toEqual([
+      "legacy-readme-count", "constructed-legacy-name", "constructed-legacy-name", "python-execution",
+    ]);
+  });
+
+  it("loads nonignored untracked current-worktree paths", async () => {
+    const files = await loadCurrentWorktreeFiles(process.cwd(), {
+      listCurrentPaths: async () => Buffer.from("untracked.py\0"),
+      openFile: async () => ({
+        close: async () => undefined,
+        read: async (buffer: Buffer) => { buffer.write("pass\n"); return { bytesRead: 5 }; },
+        stat: async () => ({ isFile: () => true, size: 5 }),
+      }),
+    });
+    expect(scanTrackedFiles(files)).toEqual([{ code: "python-source", path: "untracked.py" }]);
   });
 
   it("rejects executable Python and committed process artifacts", () => {

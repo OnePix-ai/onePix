@@ -265,6 +265,7 @@ describe("migration characterization coverage", () => {
       { ...valid, entries: [{ ...valid.entries[0]!, fixtures: ["../../../../etc/passwd"] }, ...valid.entries.slice(1)] },
       { ...valid, entries: [{ ...valid.entries[0]!, replacement_tests: ["package.json"] }, ...valid.entries.slice(1)] },
       { ...valid, entries: [{ ...valid.entries[0]!, replacement_tests: ["tests/unit/not-required.test.ts"] }, ...valid.entries.slice(1)] },
+      { ...valid, entries: [{ ...valid.entries[0]!, fixtures: ["tests/fixtures/compatibility/scenarios.json"] }, ...valid.entries.slice(1)] },
     ];
     for (const value of cases) {
       await expect(verifyCharacterizationCoverageMap(repositoryRoot, value)).rejects.toThrow();

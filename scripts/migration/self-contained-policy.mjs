@@ -9,6 +9,7 @@ const execFileAsync = promisify(execFile);
 const MAX_TRACKED_FILE_BYTES = 8 * 1024 * 1024;
 const EXECUTABLE_SOURCE = /\.(?:[cm]?js|jsx|tsx?|[cm]?ts)$/iu;
 const SHELL_SOURCE = /\.(?:sh|bash|zsh)$/iu;
+const MARKDOWN_SOURCE = /\.md$/iu;
 const WORKFLOW_SOURCE = /^\.github\/workflows\/[^/]+\.ya?ml$/iu;
 // Literal child-process invocations are statically enforceable; dynamic command expressions are not.
 const PYTHON_BINARY = String.raw`(?:pythonw?(?:3(?:\.\d+)?)?(?:\.exe)?|py(?:\.exe)?|uv|pytest|ruff)`;
@@ -40,9 +41,12 @@ export function scanTrackedFiles(files) {
     if (normalized.endsWith(".py")) {
       violations.push({ code: "python-source", path: normalized });
     }
-    if (normalized !== "README.md" && source.includes(legacyName)) {
+    if (normalized === "README.md" && source.split(legacyName).length - 1 !== 1) {
+      violations.push({ code: "legacy-readme-count", path: normalized });
+    } else if (normalized !== "README.md" && source.includes(legacyName)) {
       violations.push({ code: "legacy-name", path: normalized });
     }
+    if (EXECUTABLE_SOURCE.test(normalized) && !normalized.startsWith("tests/") && normalized !== "scripts/migration/self-contained-policy.mjs" && /(?:\[\s*["']Pixelle["']\s*,\s*["']Video["']\s*\]\s*\.join|["']Pixelle["']\s*\+\s*["']-["']\s*\+\s*["']Video["'])/u.test(source)) violations.push({ code: "constructed-legacy-name", path: normalized });
     if (source.includes(legacyEnvironment)) {
       violations.push({ code: "legacy-environment", path: normalized });
     }
@@ -84,6 +88,9 @@ export async function loadTrackedFiles(repositoryRoot, operations = {}) {
   }
   return Object.freeze(files);
 }
+export async function loadCurrentWorktreeFiles(repositoryRoot, operations = {}) {
+  return loadTrackedFiles(repositoryRoot, { ...operations, listTrackedPaths: operations.listCurrentPaths ?? listGitCurrentPaths });
+}
 
 async function listGitTrackedPaths(repositoryRoot) {
   const { stdout } = await execFileAsync("git", ["ls-files", "-z"], {
@@ -92,6 +99,9 @@ async function listGitTrackedPaths(repositoryRoot) {
     maxBuffer: 16 * 1024 * 1024,
   });
   return Buffer.from(stdout);
+}
+async function listGitCurrentPaths(repositoryRoot) {
+  const { stdout } = await execFileAsync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { cwd: repositoryRoot, encoding: "buffer", maxBuffer: 16 * 1024 * 1024 }); return Buffer.from(stdout);
 }
 
 function parseTrackedPaths(output) {
@@ -139,6 +149,14 @@ function hasPythonExecution(path, source) {
   }
   if (SHELL_SOURCE.test(path)) {
     return source.split(/\r?\n/u).some((line) => !line.trimStart().startsWith("#") && COMMAND_PYTHON_EXECUTION.test(line));
+  }
+  if (MARKDOWN_SOURCE.test(path)) {
+    let runnable = false;
+    return source.split(/\r?\n/u).some((line) => {
+      if (/^```(?:sh|bash|shell|zsh)\s*$/iu.test(line.trim())) { runnable = true; return false; }
+      if (/^```/u.test(line.trim())) { runnable = false; return false; }
+      return runnable && COMMAND_PYTHON_EXECUTION.test(line.trim());
+    });
   }
   return false;
 }
@@ -211,7 +229,7 @@ async function readTrackedFile(path, absolutePath, openFile, openFlags) {
 }
 
 async function main() {
-  const violations = scanTrackedFiles(await loadTrackedFiles(process.cwd()));
+  const violations = scanTrackedFiles(await loadCurrentWorktreeFiles(process.cwd()));
   process.stdout.write(`${JSON.stringify(violations)}\n`);
   if (process.argv.includes("--enforce") && violations.length > 0) {
     process.exitCode = 1;

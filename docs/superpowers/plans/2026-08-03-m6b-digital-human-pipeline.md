@@ -786,7 +786,7 @@ git commit -m "feat: add digital human avatar workflow"
 **Files:**
 - Create: `scripts/m6b/digital-human-characterization.mjs`
 - Create: `scripts/m6b/run-digital-human-typescript.mjs`
-- Create: `scripts/m6b/run-digital-human-python.py`
+- Use: current Node/TypeScript M6B characterization runner
 - Create: `scripts/run-m6b-characterization.mjs`
 - Create: `tests/fixtures/m6b/digital-human-character.input.json`
 - Create: `tests/fixtures/m6b/digital-human-character.output.json`
@@ -800,7 +800,7 @@ git commit -m "feat: add digital human avatar workflow"
 - Modify: `package.json`
 
 **Interfaces:**
-- Consumes: the pinned `<removed-legacy-source>` tree, M0 scenario identities, Task 6 definition, and Task 8 offline services.
+- Consumes: repository-owned frozen `legacy` records, M0 scenario identities, Task 6 definition, and Task 8 offline services.
 - Produces: `pnpm m6b:characterize`, reviewed normalized fixtures, exact output/trace comparison, and zero-network/zero-paid audit.
 
 - [ ] **Step 1: Write failing characterization contract tests**
@@ -829,7 +829,7 @@ Expected: FAIL because scripts and fixtures are missing.
 
 - [ ] **Step 3: Implement isolated baseline and TS runners**
 
-The legacy source implementation runner captures current semantic decisions only: role requirements,
+The current TypeScript runner replays frozen legacy semantic decisions: role requirements,
 script priority, product-name generation branch, presenter composition branch,
 speech-before-video ordering, and final output identity. The TS runner executes
 the real definition with deterministic services. Normalize IDs, times, digests,
