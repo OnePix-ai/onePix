@@ -1624,6 +1624,7 @@ describe("desktop package configuration", () => {
     }));
     const healthyProbe: RendererProbe = {
       apiKeys: [
+        "agent",
         "batch",
         "health",
         "history",
@@ -1662,6 +1663,10 @@ describe("desktop package configuration", () => {
       { ...healthyProbe, electron: "object" },
       { ...healthyProbe, ipcRenderer: "object" },
       { ...healthyProbe, apiKeys: ["health"] },
+      {
+        ...healthyProbe,
+        apiKeys: [...healthyProbe.apiKeys, "unexpected"].sort(),
+      },
       { ...healthyProbe, templates: [] },
       {
         ...healthyProbe,
