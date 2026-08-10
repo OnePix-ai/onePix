@@ -47,7 +47,14 @@ describe("M5D production boundaries", () => {
     ["apps/desktop/src/utility/speech/edge-runtime.ts", "const EDGE_ORIGIN = 'https://speech.invalid'", /Edge Speech origin/iu],
     ["apps/desktop/src/utility/speech/edge-runtime.ts", "const credential = 'sk-proj-123456789012345678901234'", /key|secret/iu],
     ["apps/desktop/src/utility/speech/bridge.py", "print('production')", /Python/iu],
-    ["out/main/runtime.js", `const root = '../${legacyProjectName}/reference'`, /parent-directory/iu],
+    [
+      "out/main/runtime.js",
+      [
+        'import { readFile } from "node:fs/promises";',
+        `readFile("../${legacyProjectName}/reference");`,
+      ].join("\n"),
+      /parent-directory/iu,
+    ],
     ["apps/desktop/src/utility/speech/runtime.ts", "createTestOnlyProviderHttpGrant()", /test material/iu],
   ])("rejects forbidden Speech production material in %s", async (path, source, message) => {
     const policy = await loadPackagePolicy();

@@ -3295,15 +3295,6 @@ function assertNoProviderTestMaterialWithSealedAsar(
   const source = Buffer.isBuffer(bytes)
     ? bytes.toString("utf8")
     : Buffer.from(bytes).toString("utf8");
-  assertNoUnsafeParentRuntimeReferences(
-    normalizedPath,
-    source,
-    sealedAsarPaths,
-  );
-  assertNoPythonProcessInvocation(normalizedPath, source);
-  assertNoM5BWorkflowPackageMaterial(normalizedPath, bytes);
-  assertNoM5CPackageMaterial(normalizedPath, bytes);
-  assertNoM5DPackageMaterial(normalizedPath, bytes);
   if (
     PROVIDER_TEST_CAPABILITY.test(normalizedPath) ||
     PROVIDER_TEST_CAPABILITY.test(source) ||
@@ -3318,6 +3309,15 @@ function assertNoProviderTestMaterialWithSealedAsar(
     throw new Error(`${normalizedPath}: forbidden packaged provider key value`);
   }
   assertNoSensitiveProviderProperties(normalizedPath, source);
+  assertNoUnsafeParentRuntimeReferences(
+    normalizedPath,
+    source,
+    sealedAsarPaths,
+  );
+  assertNoPythonProcessInvocation(normalizedPath, source);
+  assertNoM5BWorkflowPackageMaterial(normalizedPath, bytes);
+  assertNoM5CPackageMaterial(normalizedPath, bytes);
+  assertNoM5DPackageMaterial(normalizedPath, bytes);
 }
 
 export function assertNoProviderTestMaterial(path, bytes) {
