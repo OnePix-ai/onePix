@@ -354,15 +354,7 @@ describe("onePix production templates", () => {
       logicalFileCount += bundle.files.length;
       for (const file of bundle.files) {
         referencedBlobs.add(file.sha256);
-        const blobPath = join(
-          resourcesRoot,
-          "templates",
-          "blobs",
-          "sha256",
-          file.sha256.slice(0, 2),
-          file.sha256,
-        );
-        const bytes = await readFile(blobPath);
+        const bytes = Buffer.from(file.readBytes());
         expect(bytes.byteLength).toBe(file.size);
         expect(sha256(bytes)).toBe(file.sha256);
         if (file.mediaType === "text/css" || file.mediaType === "text/html") {
