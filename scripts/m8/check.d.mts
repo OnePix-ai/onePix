@@ -19,6 +19,11 @@ export interface M8GateResult {
 
 export const M8_GATE_PHASES: readonly M8GatePhaseDefinition[];
 
+export function isM8OwnedProcessLine(
+  line: string,
+  repositoryRoot: string,
+): boolean;
+
 export function resolveM8ReleaseContractPaths(
   repositoryRoot: string,
 ): Promise<readonly string[]>;

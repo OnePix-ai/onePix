@@ -195,11 +195,15 @@ async function inspectProcesses(repositoryRoot) {
     maxBuffer: 4 * 1024 * 1024,
   });
   return stdout.split(/\r?\n/u).filter((line) =>
-    line.includes(repositoryRoot) &&
-    /onePix(?:\.app| Helper)?|electron-vite|ffmpeg|ffprobe|playwright|vite(?:\s|$)|fixture-server|hdiutil/iu
-      .test(line) &&
-    !line.includes("scripts/m8/check.mjs")
+    isM8OwnedProcessLine(line, repositoryRoot)
   );
+}
+
+export function isM8OwnedProcessLine(line, repositoryRoot) {
+  return line.includes(repositoryRoot) &&
+    /(?:onePix|Electron)(?:\.app| Helper)|electron-vite|ffmpeg|ffprobe|playwright|vite(?:\s|$)|fixture-server|hdiutil/iu
+      .test(line) &&
+    !line.includes("scripts/m8/check.mjs");
 }
 
 async function waitForProcessExit(repositoryRoot, inspect, delay) {

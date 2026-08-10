@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  isM8OwnedProcessLine,
   M8_GATE_PHASES,
   resolveM8ReleaseContractPaths,
   runM8Gate,
@@ -41,6 +42,34 @@ async function harness(overrides: Record<string, unknown> = {}) {
 }
 
 describe("M8 local candidate gate", () => {
+  it("distinguishes production process identities from repository path text", () => {
+    const repositoryRoot = "/Users/reviewer/Code/onePix/.worktrees/candidate";
+    const owned = [
+      `101 ${repositoryRoot}/release/mac/onePix.app/Contents/MacOS/onePix`,
+      `102 ${repositoryRoot}/bin/onePix Helper --type=utility`,
+      `1021 ${repositoryRoot}/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron ${repositoryRoot}/apps/desktop`,
+      `1022 ${repositoryRoot}/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Helper (Renderer).app/Contents/MacOS/Electron Helper --type=renderer`,
+      `103 ${repositoryRoot}/node_modules/.bin/electron-vite preview`,
+      `104 ${repositoryRoot}/.cache/ffmpeg/darwin-x64/ffmpeg -version`,
+      `1041 ${repositoryRoot}/.cache/ffmpeg/darwin-x64/ffprobe -version`,
+      `105 ${repositoryRoot}/node_modules/.bin/playwright test`,
+      `1051 ${repositoryRoot}/node_modules/.bin/vite preview`,
+      `106 node ${repositoryRoot}/tests/e2e/fixture-server.mjs`,
+      `107 /usr/bin/hdiutil attach ${repositoryRoot}/release/onePix.dmg`,
+    ];
+    const unrelated = [
+      `201 node /private/tmp/m8-process-probe.mjs ${repositoryRoot}`,
+      `202 /bin/zsh -c cd ${repositoryRoot}`,
+      `203 node ${repositoryRoot}/scripts/m8/check.mjs production-scan`,
+      "204 /Applications/onePix.app/Contents/MacOS/onePix",
+    ];
+
+    expect(owned.map((line) => isM8OwnedProcessLine(line, repositoryRoot)))
+      .toEqual(Array.from({ length: owned.length }, () => true));
+    expect(unrelated.map((line) => isM8OwnedProcessLine(line, repositoryRoot)))
+      .toEqual(Array.from({ length: unrelated.length }, () => false));
+  });
+
   it("writes update evidence only after both isolated fixture phases pass", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m8-update-gate-"));
     roots.push(root);
