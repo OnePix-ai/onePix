@@ -405,6 +405,42 @@ describe("onePix production templates", () => {
     }
   }, 20_000);
 
+  it("deduplicates an identical immutable blob reference without copying it", async () => {
+    const compilerPath = join(repositoryRoot, "scripts", "compile-templates.mjs");
+    const compiler = (await import(
+      `${pathToFileURL(compilerPath).href}?blob-identity=${Date.now()}`
+    )) as {
+      assertMatchingTemplateBlob(
+        existing: Uint8Array,
+        candidate: Uint8Array,
+        digest: string,
+      ): void;
+    };
+    const shared = new Proxy(Buffer.from("shared immutable template blob"), {
+      get() {
+        throw new TypeError("Identical blob reference was inspected or copied");
+      },
+    });
+    expect(() =>
+      compiler.assertMatchingTemplateBlob(shared, shared, "shared-digest")
+    ).not.toThrow();
+
+    expect(() =>
+      compiler.assertMatchingTemplateBlob(
+        Buffer.from("same bytes"),
+        Buffer.from("same bytes"),
+        "same-digest",
+      )
+    ).not.toThrow();
+    expect(() =>
+      compiler.assertMatchingTemplateBlob(
+        Buffer.from("first bytes"),
+        Buffer.from("different bytes"),
+        "collision-digest",
+      )
+    ).toThrow("SHA-256 collision while compiling blob collision-digest");
+  });
+
   it("recovers interrupted template replacements without losing the committed tree", async () => {
     const compilerPath = join(repositoryRoot, "scripts", "compile-templates.mjs");
     const compiler = (await import(
