@@ -1,10 +1,10 @@
-import {
-  type AgentAvailabilityV1,
-  type AgentDocumentViewV1,
-  type AgentPlanRequestIpcV1,
-  type AgentSessionViewV1,
-  type AgentStatusEventV1,
-} from "@onepix/contracts";
+import type {
+  AgentAvailabilityV1,
+  AgentDocumentViewV1,
+  AgentPlanRequestIpcV1,
+  AgentSessionViewV1,
+  AgentStatusEventV1,
+} from "@onepix/contracts/agent";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { AgentApi } from "../../../preload/agent-api.js";

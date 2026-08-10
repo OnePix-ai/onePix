@@ -40,13 +40,16 @@ export {
   type ProviderFailurePhase,
 } from "./failure.js";
 export {
+  providerProfileIdSchema,
+  type ProviderProfileId,
+} from "./profile-id.js";
+export {
   providerCapabilityDefaultsSchema,
   providerConfigSnapshotBodySchema,
   providerConfigSnapshotSchema,
   providerEndpointSchema,
   providerExecutionLimitsSchema,
   providerProfileDraftSchema,
-  providerProfileIdSchema,
   providerSnapshotIdSchema,
   safeProviderProfileSchema,
   safeProviderProxySchema,
@@ -57,7 +60,6 @@ export {
   type ProviderEndpoint,
   type ProviderExecutionLimits,
   type ProviderProfileDraft,
-  type ProviderProfileId,
   type ProviderSnapshotId,
   type SafeProviderProfile,
   type SafeProviderProxy,

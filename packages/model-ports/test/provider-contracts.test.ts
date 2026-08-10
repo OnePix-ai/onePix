@@ -29,6 +29,17 @@ const textModel = {
 };
 
 describe("provider contracts", () => {
+  it("keeps the narrow provider profile identity export compatible with the root", async () => {
+    const [root, identity] = await Promise.all([
+      import("@onepix/model-ports"),
+      import("@onepix/model-ports/provider-profile-id"),
+    ]);
+    expect(identity.providerProfileIdSchema).toBe(root.providerProfileIdSchema);
+    expect(identity.providerProfileIdSchema.parse(
+      "provider_profile_01j00000000000000000000000",
+    )).toBe("provider_profile_01j00000000000000000000000");
+  });
+
   it("migrates v1 through the endpoint shape to canonical v3 HTTPS policy", () => {
     const v1Body = {
       defaults: {},
