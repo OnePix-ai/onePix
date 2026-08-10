@@ -182,10 +182,36 @@ describe("M8 local candidate gate", () => {
     });
     await expect(runM8Gate(stale.options)).rejects.toThrow(/stale evidence/iu);
 
+    let leakDelays = 0;
+    let leakInspections = 0;
     const leaked = await harness({
-      inspectProcesses: async () => ["onePix Helper --type=utility"],
+      delay: async (milliseconds: number) => {
+        expect(milliseconds).toBe(100);
+        leakDelays += 1;
+      },
+      inspectProcesses: async () => {
+        leakInspections += 1;
+        return ["onePix Helper --type=utility"];
+      },
     });
     await expect(runM8Gate(leaked.options)).rejects.toThrow(/process.*leak/iu);
+    expect(leakInspections).toBe(101);
+    expect(leakDelays).toBe(100);
+
+    let malformedDelays = 0;
+    let malformedInspections = 0;
+    const invalidInspection = await harness({
+      delay: async () => {
+        malformedDelays += 1;
+      },
+      inspectProcesses: async () => {
+        malformedInspections += 1;
+        return undefined;
+      },
+    });
+    await expect(runM8Gate(invalidInspection.options)).rejects.toThrow(/inspection.*invalid/iu);
+    expect(malformedInspections).toBe(1);
+    expect(malformedDelays).toBe(0);
 
     const falseSuccess = await harness({
       run: async () => ({ exitCode: 0, stdout: "M8_GATE_LOCAL_PASS phases=12" }),
@@ -193,6 +219,63 @@ describe("M8 local candidate gate", () => {
     const result = await runM8Gate(falseSuccess.options);
     expect(result.local_status).toBe("LOCAL_FAIL");
     expect(result.phases).toHaveLength(1);
+  });
+
+  it("waits for closing owned processes while persistent leaks still fail closed", async () => {
+    let inspections = 0;
+    const closing = await harness({
+      delay: async () => undefined,
+      inspectProcesses: async () => ++inspections === 1
+        ? ["onePix Helper --type=utility"]
+        : [],
+    });
+
+    await expect(runM8Gate(closing.options)).resolves.toMatchObject({
+      local_status: "LOCAL_PASS",
+    });
+    expect(inspections).toBe(2);
+
+    let finalPollDelays = 0;
+    let finalPollInspections = 0;
+    const finalPoll = await harness({
+      delay: async () => {
+        finalPollDelays += 1;
+      },
+      inspectProcesses: async () => ++finalPollInspections <= 100
+        ? ["onePix Helper --type=utility"]
+        : [],
+    });
+    await expect(runM8Gate(finalPoll.options)).resolves.toMatchObject({
+      local_status: "LOCAL_PASS",
+    });
+    expect(finalPollInspections).toBe(101);
+    expect(finalPollDelays).toBe(100);
+  });
+
+  it("rechecks candidate identity and cleanliness after the process-exit grace", async () => {
+    for (const kind of ["dirty", "changed"] as const) {
+      let candidateInspections = 0;
+      let processInspections = 0;
+      const moved = await harness({
+        delay: async () => undefined,
+        inspectCandidate: async () => {
+          candidateInspections += 1;
+          return {
+            candidate: kind === "changed" && candidateInspections === 3
+              ? "b".repeat(40)
+              : candidate,
+            clean: !(kind === "dirty" && candidateInspections === 3),
+          };
+        },
+        inspectProcesses: async () => ++processInspections === 1
+          ? ["onePix Helper --type=utility"]
+          : [],
+      });
+
+      await expect(runM8Gate(moved.options)).rejects.toThrow(/changed|candidate/iu);
+      expect(candidateInspections).toBe(3);
+      expect(processInspections).toBe(2);
+    }
   });
 
   it("stops on the first command failure and cannot leave partial final evidence", async () => {
