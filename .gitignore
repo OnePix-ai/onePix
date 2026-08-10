@@ -19,6 +19,10 @@ test-results/
 # Provisioned audited media runtimes
 .cache/ffmpeg/
 
+# Template compiler transaction workspaces
+/resources/.templates-build-*/
+/resources/.templates-backup/
+
 # Desktop build output and signing material
 /release/
 *.dmg

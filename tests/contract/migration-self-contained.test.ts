@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
@@ -45,6 +45,23 @@ describe("migration self-contained policy", () => {
   it("keeps the tracked repository self contained", async () => {
     const files = await loadCurrentWorktreeFiles(repositoryRoot);
     expect(scanTrackedFiles(files)).toEqual([]);
+  }, 10_000);
+
+  it("excludes compiler-owned template transaction roots from worktree scanning", async () => {
+    const temporaryRoot = await mkdtemp(
+      join(repositoryRoot, "resources", ".templates-build-policy-"),
+    );
+    try {
+      const marker = join(temporaryRoot, "templates", "marker.txt");
+      await mkdir(join(temporaryRoot, "templates"), { recursive: true });
+      await writeFile(marker, "temporary compiler output", "utf8");
+      const files = await loadCurrentWorktreeFiles(repositoryRoot);
+      expect(files.some(({ path }: { readonly path: string }) =>
+        path.startsWith("resources/.templates-build-")
+      )).toBe(false);
+    } finally {
+      await rm(temporaryRoot, { force: true, recursive: true });
+    }
   }, 10_000);
 
   it("allows one README history statement and rejects operational references", () => {
