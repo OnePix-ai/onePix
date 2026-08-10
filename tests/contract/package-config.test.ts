@@ -21,6 +21,7 @@ import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { createPackage } from "@electron/asar";
+import { build as buildBundle } from "esbuild";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 
@@ -1946,7 +1947,10 @@ ${cleanupScript}
       writeFile(join(archiveSource, "package.json"), validAppPackageJson, "utf8"),
       writeFile(
         join(archiveSource, "out", "main", "index.js"),
-        `exec('${directLauncher} -3 worker.py');`,
+        [
+          'import { exec } from "node:child_process";',
+          `exec('${directLauncher} -3 worker.py');`,
+        ].join("\n"),
         "utf8",
       ),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
@@ -1973,6 +1977,307 @@ ${cleanupScript}
       ]);
     }
   });
+
+  it.each([
+    [
+      "an ESM named spawn",
+      [
+        'import { spawn } from "node:child_process";',
+        'spawn("python3", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "an ESM namespace execFile",
+      [
+        'import * as childProcess from "child_process";',
+        'childProcess.execFile("/usr/bin/python3.12", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "an ESM default spawnSync",
+      [
+        'import childProcess from "node:child_process";',
+        'childProcess.spawnSync("python.exe", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "a CommonJS destructured exec",
+      [
+        'const { exec: run } = require("child_process");',
+        'run("/usr/bin/env python worker.py");',
+      ].join("\n"),
+    ],
+    [
+      "a statically aliased py launcher",
+      [
+        'const childProcess = require("node:child_process");',
+        "const launch = childProcess.execFile;",
+        'launch("py", ["-3", "worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "a spawn call adapter",
+      [
+        'import { spawn } from "node:child_process";',
+        'spawn.call(null, "python3", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "an execFile apply adapter through env",
+      [
+        'import { execFile } from "node:child_process";',
+        'execFile.apply(null, ["/usr/bin/env", ["python3", "worker.py"]]);',
+      ].join("\n"),
+    ],
+    [
+      "a command wrapper",
+      [
+        'import { execSync } from "node:child_process";',
+        'execSync("command python3 worker.py");',
+      ].join("\n"),
+    ],
+    [
+      "a dynamic Python candidate",
+      [
+        'import { execFileSync } from "node:child_process";',
+        'execFileSync(`python${majorVersion}`, ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "a dynamically assigned Python candidate",
+      [
+        'import { spawn } from "node:child_process";',
+        'let executable = "node";',
+        'executable = `python${majorVersion}`;',
+        'spawn(executable, ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "a dynamically assigned Python argument array",
+      [
+        'import { spawn } from "node:child_process";',
+        'let commandArguments = ["node", "worker.js"];',
+        'commandArguments = [`python${majorVersion}`, "worker.py"];',
+        'spawn("/usr/bin/env", commandArguments);',
+      ].join("\n"),
+    ],
+    [
+      "an assigned child-process alias",
+      [
+        'import { spawn } from "node:child_process";',
+        "const local = (executable) => executable;",
+        "let run = local;",
+        "run = spawn;",
+        'run("python3", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "an assigned destructured child-process alias",
+      [
+        'import { spawn } from "node:child_process";',
+        "const local = { run: (executable) => executable };",
+        "let { run } = local;",
+        "run = spawn;",
+        'run("python3", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    ...[
+      ["sh", 'sh -c "python3 worker.py"'],
+      ["absolute sh", '/bin/sh -c "python3 worker.py"'],
+      ["bash", 'bash -lc "python3 worker.py"'],
+      ["cmd", 'cmd /c "python3 worker.py"'],
+      ["PowerShell", 'powershell -Command "python3 worker.py"'],
+    ].map(([label, command]) => [
+      `a ${label} shell command`,
+      [
+        'import { exec } from "node:child_process";',
+        `exec(${JSON.stringify(command)});`,
+      ].join("\n"),
+    ]),
+    ...[
+      ["absolute sh argv", "execFile", "/bin/sh", "-c"],
+      ["bash argv", "spawn", "bash", "-lc"],
+      ["cmd argv", "execFile", "cmd.exe", "/c"],
+      ["PowerShell argv", "spawn", "powershell.exe", "-Command"],
+    ].map(([label, method, executable, option]) => [
+      `a ${label} shell command`,
+      [
+        `import { ${method} } from "node:child_process";`,
+        `${method}(${JSON.stringify(executable)}, [` +
+          `${JSON.stringify(option)}, "python3 worker.py"]);`,
+      ].join("\n"),
+    ]),
+    [
+      "a budgeted process namespace",
+      [
+        'import * as childProcess from "node:child_process";',
+        "let namespace = localNamespace;",
+        ...Array.from(
+          { length: 33 },
+          () => "namespace = namespace.ownerDocument || namespace;",
+        ),
+        "namespace = childProcess;",
+        'namespace.spawn("python3", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    ...["call", "apply"].map((adapter) => [
+      `a budgeted spawn ${adapter} adapter`,
+      [
+        'import { spawn } from "node:child_process";',
+        "let run = local;",
+        ...Array.from({ length: 33 }, () => "run = local;"),
+        "run = spawn;",
+        adapter === "call"
+          ? 'run.call(null, "python3", ["worker.py"]);'
+          : 'run.apply(null, ["python3", ["worker.py"]]);',
+      ].join("\n"),
+    ]),
+  ])("rejects Python invocation through %s", (_label, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from(source),
+    )).toThrow(/forbidden Python invocation|Python process alias scan exceeds/iu);
+  });
+
+  it.each([
+    [
+      "inert prompt and comment prose",
+      [
+        "// Prefer Python for exploratory scripts.",
+        'const prompt = "Avoid using Python scripts to print large chunks.";',
+      ].join("\n"),
+    ],
+    [
+      "a Node executable",
+      [
+        'import { spawn } from "node:child_process";',
+        'spawn("node", ["worker.js"]);',
+      ].join("\n"),
+    ],
+    [
+      "an FFmpeg executable",
+      [
+        'const { execFile } = require("child_process");',
+        'execFile("ffmpeg", ["-version"]);',
+      ].join("\n"),
+    ],
+    [
+      "ordinary echo arguments",
+      [
+        'import { spawn } from "node:child_process";',
+        'spawn("echo", ["python3 is a language"]);',
+      ].join("\n"),
+    ],
+    [
+      "ordinary Node arguments",
+      [
+        'import { execFile } from "node:child_process";',
+        'execFile("node", ["worker.js", "python3"]);',
+      ].join("\n"),
+    ],
+    [
+      "safe shell prose",
+      [
+        'import { exec, execFile } from "node:child_process";',
+        'exec(\'sh -c "echo python3 is a language"\');',
+        'execFile("/bin/sh", ["-c", "echo python3 is a language"]);',
+      ].join("\n"),
+    ],
+    [
+      "a locally shadowed spawn",
+      [
+        'function spawn(executable) { return executable; }',
+        'spawn("python3");',
+      ].join("\n"),
+    ],
+    [
+      "a locally assigned process alias",
+      [
+        "const local = (executable) => executable;",
+        "let run = local;",
+        "run = local;",
+        'run("python3");',
+      ].join("\n"),
+    ],
+    [
+      "a budgeted local DOM alias",
+      [
+        "var hoistableRoot = currentHoistableRoot;",
+        ...Array.from(
+          { length: 33 },
+          () =>
+            "hoistableRoot = hoistableRoot.ownerDocument || hoistableRoot;",
+        ),
+        "hoistableRoot.head.appendChild(currentResource);",
+      ].join("\n"),
+    ],
+  ])("allows Python prose and safe process use through %s", (_label, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from(source),
+    )).not.toThrow();
+  });
+
+  it("accepts inert Python prose in the real Agent runtime bundle surface", async () => {
+    const fixture = await createArchiveFixture();
+    try {
+      const [planningBundle, modelBundle] = await Promise.all([
+        buildBundle({
+          absWorkingDir: repositoryRoot,
+          bundle: true,
+          entryPoints: ["packages/agent-runtime/src/openai-agents-planning-adapter.ts"],
+          external: ["node:*"],
+          format: "esm",
+          logLevel: "silent",
+          platform: "browser",
+          treeShaking: true,
+          write: false,
+        }),
+        buildBundle({
+          absWorkingDir: repositoryRoot,
+          bundle: true,
+          entryPoints: ["packages/agent-runtime/src/model-bridge.ts"],
+          external: ["node:*"],
+          format: "esm",
+          logLevel: "silent",
+          platform: "browser",
+          treeShaking: true,
+          write: false,
+        }),
+      ]);
+      expect(planningBundle.outputFiles).toHaveLength(1);
+      expect(modelBundle.outputFiles).toHaveLength(1);
+      expect(planningBundle.outputFiles[0]!.text).toContain(
+        "Avoid using Python scripts",
+      );
+      expect(planningBundle.outputFiles[0]!.text).toContain(
+        "Prefer Python (stdlib only)",
+      );
+      expect(modelBundle.outputFiles[0]!.text).toContain("the Python SDK");
+      const chunksRoot = join(fixture.archiveSource, "out", "main", "chunks");
+      await mkdir(chunksRoot, { recursive: true });
+      await Promise.all([
+        writeFile(
+          join(chunksRoot, "agent-runtime.js"),
+          planningBundle.outputFiles[0]!.contents,
+        ),
+        writeFile(
+          join(fixture.archiveSource, "out", "main", "utility.js"),
+          modelBundle.outputFiles[0]!.contents,
+        ),
+      ]);
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+      await installPackagedResources(fixture.fixtureRoot);
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).resolves.toMatchObject({
+        stdout: expect.stringContaining("Verified 1 app.asar archive"),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 90_000);
 
   it("rejects third-party runtime imports omitted from the sealed archive", async () => {
     const fixture = await createArchiveFixture();
@@ -3315,7 +3620,7 @@ ${cleanupScript}
     }
   }, 60_000);
 
-  it("does not treat third-party license prose as a Python invocation", async () => {
+  it("does not treat inert text or third-party license prose as a Python invocation", async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
     const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
     const archivePath = join(packagedResourcesRoot(fixtureRoot), "app.asar");
@@ -3335,6 +3640,11 @@ ${cleanupScript}
       writeFile(
         join(fixtureRoot, "LICENSES.chromium.html"),
         "Includes software maintained by the Python Software Foundation.",
+        "utf8",
+      ),
+      writeFile(
+        join(fixtureRoot, "README.txt"),
+        "Python may be mentioned in ordinary packaged documentation.",
         "utf8",
       ),
     ]);
@@ -3556,7 +3866,8 @@ ${cleanupScript}
       } finally {
         await removeArchiveFixture(fixture);
       }
-    }
+    },
+    60_000,
   );
 
   it("rejects sidecar files not declared unpacked in the ASAR header", async () => {

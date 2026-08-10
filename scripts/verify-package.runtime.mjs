@@ -74,7 +74,20 @@ const ALLOWED_UNPACKED_FILE = /^out\/renderer\/(?:index\.html|assets\/[A-Za-z0-9
 const PYTHON_SOURCE_NAME = /\.(?:py|pyc|pyd|pyo|pyw)$/iu;
 const PYTHON_RUNTIME_NAME = /^(?:(?:lib)?python(?:w)?(?:\d+(?:[._]?\d+)*)?(?:\.exe|\.dll|\.dylib|\.so(?:\.\d+)*|\.zip)?|py(?:\.exe)?|pyvenv\.cfg)$/iu;
 const PYTHON_RUNTIME_DIRECTORY = /^(?:__pycache__|dist-packages|site-packages)$/iu;
-const PYTHON_REFERENCE = /(?:\bpythonw?(?:\d+(?:\.\d+)*)?(?:\.exe)?\b|\bpy\.exe\b|(["'`])py(?=\1|\s)|\bpy(?=\s+-[A-Za-z0-9]))/iu;
+const PYTHON_PROCESS_MODULES = new Set(["child_process", "node:child_process"]);
+const PYTHON_PROCESS_METHODS = new Set([
+  "exec",
+  "execFile",
+  "execFileSync",
+  "execSync",
+  "spawn",
+  "spawnSync",
+]);
+const PYTHON_PROCESS_COMMAND_METHODS = new Set(["exec", "execSync"]);
+const MAXIMUM_PYTHON_PROCESS_AST_NODES = 1_048_576;
+const MAXIMUM_PYTHON_PROCESS_ALIAS_DEPTH = 16;
+const MAXIMUM_PYTHON_PROCESS_STATIC_OPTIONS = 32;
+const MAXIMUM_PYTHON_PROCESS_STATIC_LENGTH = 8_192;
 const PROVIDER_TEST_CAPABILITY =
   /(?:@onepix\/testing|provider[-_]fixture|ONEPIX_M5A_FIXTURE|fixture-secret|tests?\/fixtures?\/providers?\/|test-only-provider-http-grant|createTestOnlyProviderHttpGrant|provider-http-transport-test-seam|setProviderHttpRequestExecutorForTests|observeProviderHttpAgentSelectionForTests)/u;
 const RAW_PROVIDER_MATERIAL =
@@ -656,9 +669,6 @@ function inspectAsar(archivePath, packageRoot, failures) {
             entryBytes,
             lookupPaths,
           );
-        }
-        if (PYTHON_REFERENCE.test(contents)) {
-          failures.push(`${archiveLabel}: forbidden Python invocation ${entry}`);
         }
         if (/\.(?:c|m)?js$/u.test(entry)) {
           for (const specifier of runtimeImportsFromSource(contents)) {
@@ -2376,6 +2386,905 @@ function assertNoUnsafeParentRuntimeReferences(
   }
 }
 
+function pythonProcessAstChildren(node) {
+  const children = [];
+  for (const value of Object.values(node)) {
+    if (Array.isArray(value)) {
+      for (const child of value) {
+        if (child !== null && typeof child === "object" &&
+            typeof child.type === "string") {
+          children.push(child);
+        }
+      }
+    } else if (value !== null && typeof value === "object" &&
+        typeof value.type === "string") {
+      children.push(value);
+    }
+  }
+  return children;
+}
+
+function createPythonProcessScope(parent, functionScope = false) {
+  const scope = {
+    bindings: new Map(),
+    functionScope,
+    parent,
+  };
+  return scope;
+}
+
+function pythonProcessVarScope(scope) {
+  let current = scope;
+  while (current.parent !== null && !current.functionScope) {
+    current = current.parent;
+  }
+  return current;
+}
+
+function registerPythonProcessBinding(scope, name, binding) {
+  const existing = scope.bindings.get(name);
+  if (existing === undefined) {
+    scope.bindings.set(name, {
+      ...binding,
+      ambiguous: false,
+      written: false,
+      writeOverflow: false,
+      writes: [],
+    });
+  } else {
+    existing.ambiguous = true;
+  }
+}
+
+function pythonProcessPropertyName(node, computed) {
+  if (node?.type === "Identifier" && computed !== true) return node.name;
+  if (node?.type === "StringLiteral") return node.value;
+  return undefined;
+}
+
+function registerPythonProcessPattern(
+  pattern,
+  source,
+  sourceScope,
+  targetScope,
+  declarationKind,
+  projection = [],
+) {
+  if (pattern?.type === "Identifier") {
+    registerPythonProcessBinding(targetScope, pattern.name, {
+      declarationKind,
+      direct: undefined,
+      projection,
+      source,
+      sourceScope,
+    });
+    return;
+  }
+  if (pattern?.type === "AssignmentPattern") {
+    registerPythonProcessPattern(
+      pattern.left,
+      source,
+      sourceScope,
+      targetScope,
+      declarationKind,
+      projection,
+    );
+    return;
+  }
+  if (pattern?.type !== "ObjectPattern") {
+    for (const identifier of pythonProcessPatternIdentifiers(pattern)) {
+      registerPythonProcessBinding(targetScope, identifier.name, {
+        declarationKind,
+        direct: undefined,
+        projection: [],
+        source: undefined,
+        sourceScope,
+      });
+    }
+    return;
+  }
+  for (const property of pattern.properties) {
+    if (property.type !== "ObjectProperty") {
+      for (const identifier of pythonProcessPatternIdentifiers(property.argument)) {
+        registerPythonProcessBinding(targetScope, identifier.name, {
+          declarationKind,
+          direct: undefined,
+          projection: [],
+          source: undefined,
+          sourceScope,
+        });
+      }
+      continue;
+    }
+    const key = pythonProcessPropertyName(property.key, property.computed);
+    registerPythonProcessPattern(
+      property.value,
+      key === undefined ? undefined : source,
+      sourceScope,
+      targetScope,
+      declarationKind,
+      key === undefined ? [] : [...projection, key],
+    );
+  }
+}
+
+function pythonProcessPatternIdentifiers(pattern) {
+  const identifiers = [];
+  const pending = pattern === undefined ? [] : [pattern];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (current?.type === "Identifier") {
+      identifiers.push(current);
+    } else if (current?.type === "RestElement") {
+      pending.push(current.argument);
+    } else if (current?.type === "AssignmentPattern") {
+      pending.push(current.left);
+    } else if (current?.type === "ObjectPattern") {
+      for (const property of current.properties) {
+        pending.push(property.type === "RestElement" ? property.argument : property.value);
+      }
+    } else if (current?.type === "ArrayPattern") {
+      for (const element of current.elements) {
+        if (element !== null) pending.push(element);
+      }
+    }
+  }
+  return identifiers;
+}
+
+function buildPythonProcessScanGraph(program) {
+  const rootScope = createPythonProcessScope(null, true);
+  const scopeByNode = new WeakMap();
+  const nodes = [];
+  const pending = [{ node: program, scope: rootScope }];
+  while (pending.length > 0) {
+    const { node, scope } = pending.pop();
+    nodes.push(node);
+    if (nodes.length > MAXIMUM_PYTHON_PROCESS_AST_NODES) {
+      throw new Error("package Python process scan exceeds AST node limit");
+    }
+    scopeByNode.set(node, scope);
+
+    let childScope = scope;
+    if ([
+      "ArrowFunctionExpression",
+      "FunctionDeclaration",
+      "FunctionExpression",
+      "ObjectMethod",
+      "ClassMethod",
+      "ClassPrivateMethod",
+    ].includes(node.type)) {
+      if (node.type === "FunctionDeclaration" && node.id !== null) {
+        registerPythonProcessBinding(scope, node.id.name, {
+          declarationKind: "function",
+          direct: undefined,
+          projection: [],
+          source: undefined,
+          sourceScope: scope,
+        });
+      }
+      childScope = createPythonProcessScope(scope, true);
+      if (node.type === "FunctionExpression" && node.id !== null) {
+        registerPythonProcessBinding(childScope, node.id.name, {
+          declarationKind: "function",
+          direct: undefined,
+          projection: [],
+          source: undefined,
+          sourceScope: childScope,
+        });
+      }
+      for (const parameter of node.params) {
+        registerPythonProcessPattern(
+          parameter,
+          undefined,
+          childScope,
+          childScope,
+          "parameter",
+        );
+      }
+    } else if (node.type === "BlockStatement" ||
+        node.type === "CatchClause" ||
+        node.type === "ForStatement" ||
+        node.type === "ForInStatement" ||
+        node.type === "ForOfStatement" ||
+        node.type === "SwitchStatement") {
+      childScope = createPythonProcessScope(scope, false);
+      if (node.type === "CatchClause" && node.param !== null) {
+        registerPythonProcessPattern(
+          node.param,
+          undefined,
+          childScope,
+          childScope,
+          "parameter",
+        );
+      }
+    }
+
+    if (node.type === "ImportDeclaration") {
+      const childProcessModule = PYTHON_PROCESS_MODULES.has(node.source.value);
+      for (const specifier of node.specifiers) {
+        let direct;
+        if (childProcessModule) {
+          if (specifier.type === "ImportDefaultSpecifier" ||
+              specifier.type === "ImportNamespaceSpecifier") {
+            direct = { kind: "namespace" };
+          } else {
+            const imported = specifier.imported.type === "Identifier"
+              ? specifier.imported.name
+              : specifier.imported.value;
+            if (PYTHON_PROCESS_METHODS.has(imported)) {
+              direct = { kind: "method", name: imported };
+            }
+          }
+        }
+        registerPythonProcessBinding(scope, specifier.local.name, {
+          declarationKind: "import",
+          direct,
+          projection: [],
+          source: undefined,
+          sourceScope: scope,
+        });
+      }
+    } else if (node.type === "VariableDeclaration") {
+      const targetScope = node.kind === "var" ? pythonProcessVarScope(scope) : scope;
+      for (const declaration of node.declarations) {
+        registerPythonProcessPattern(
+          declaration.id,
+          declaration.init ?? undefined,
+          scope,
+          targetScope,
+          node.kind,
+        );
+      }
+    } else if (node.type === "ClassDeclaration" && node.id !== null) {
+      registerPythonProcessBinding(scope, node.id.name, {
+        declarationKind: "class",
+        direct: undefined,
+        projection: [],
+        source: undefined,
+        sourceScope: scope,
+      });
+    }
+
+    for (const child of pythonProcessAstChildren(node)) {
+      pending.push({ node: child, scope: childScope });
+    }
+  }
+
+  for (const node of nodes) {
+    if (node.type === "AssignmentExpression") {
+      markPythonProcessPatternWritten(
+        node.left,
+        scopeByNode.get(node),
+        node.right,
+      );
+    } else if (node.type === "UpdateExpression") {
+      markPythonProcessPatternWritten(node.argument, scopeByNode.get(node));
+    }
+  }
+  return { nodes, scopeByNode };
+}
+
+function resolvePythonProcessBinding(scope, name) {
+  let current = scope;
+  while (current !== null) {
+    const binding = current.bindings.get(name);
+    if (binding !== undefined) return binding;
+    current = current.parent;
+  }
+  return undefined;
+}
+
+function markPythonProcessPatternWritten(pattern, scope, source) {
+  for (const identifier of pythonProcessPatternIdentifiers(pattern)) {
+    const binding = resolvePythonProcessBinding(scope, identifier.name);
+    if (binding === undefined) continue;
+    binding.written = true;
+    if (source === undefined) continue;
+    if (binding.writes.length >= MAXIMUM_PYTHON_PROCESS_STATIC_OPTIONS) {
+      binding.writeOverflow = true;
+    } else {
+      binding.writes.push({ source, sourceScope: scope });
+    }
+  }
+}
+
+function unwrapPythonProcessExpression(node) {
+  let current = node;
+  for (let depth = 0; depth < MAXIMUM_PYTHON_PROCESS_ALIAS_DEPTH; depth += 1) {
+    if ([
+      "ParenthesizedExpression",
+      "TSAsExpression",
+      "TSInstantiationExpression",
+      "TSNonNullExpression",
+      "TSSatisfiesExpression",
+      "TSTypeAssertion",
+    ].includes(current?.type)) {
+      current = current.expression;
+    } else {
+      return current;
+    }
+  }
+  return undefined;
+}
+
+function pythonProcessIdentityOptions(identity) {
+  if (identity?.kind === "union") return identity.identities;
+  return identity === undefined ? [] : [identity];
+}
+
+function mergePythonProcessIdentities(identities) {
+  const merged = new Map();
+  for (const identity of identities) {
+    if (identity?.kind === "budget") return identity;
+    for (const option of pythonProcessIdentityOptions(identity)) {
+      const key = option.kind === "namespace"
+        ? "namespace"
+        : `${option.kind}:${option.name}:${option.adapter ?? ""}`;
+      merged.set(key, option);
+      if (merged.size > MAXIMUM_PYTHON_PROCESS_STATIC_OPTIONS) {
+        return { kind: "budget" };
+      }
+    }
+  }
+  const options = [...merged.values()];
+  return options.length === 0
+    ? undefined
+    : options.length === 1
+      ? options[0]
+      : { identities: options, kind: "union" };
+}
+
+function projectPythonProcessIdentity(identity, property) {
+  return mergePythonProcessIdentities(
+    pythonProcessIdentityOptions(identity).map((option) => {
+      if (option.kind === "namespace" && PYTHON_PROCESS_METHODS.has(property)) {
+        return { kind: "method", name: property };
+      }
+      if (option.kind === "method" && (property === "call" || property === "apply")) {
+        return { adapter: property, kind: "adapter", name: option.name };
+      }
+      return undefined;
+    }),
+  );
+}
+
+function projectPythonProcessIdentityPath(identity, projection) {
+  let projected = identity;
+  for (const property of projection) {
+    if (projected?.kind === "budget") return projected;
+    projected = projectPythonProcessIdentity(projected, property);
+  }
+  return projected;
+}
+
+function pythonProcessBindingIdentity(binding, state) {
+  if (binding === undefined || binding.ambiguous) return undefined;
+  if (binding.writeOverflow || state.remaining <= 0) return { kind: "budget" };
+  if (binding.source === undefined && binding.writes.length === 0) {
+    return binding.direct;
+  }
+  if (state.bindings.has(binding)) return binding.direct;
+  state.remaining -= 1;
+  state.bindings.add(binding);
+  const identity = mergePythonProcessIdentities([
+    binding.direct,
+    ...(binding.source === undefined
+      ? []
+      : [projectPythonProcessIdentityPath(
+        pythonProcessIdentity(binding.source, binding.sourceScope, state),
+        binding.projection,
+      )]),
+    ...binding.writes.map((entry) =>
+      pythonProcessIdentity(entry.source, entry.sourceScope, state)),
+  ]);
+  state.bindings.delete(binding);
+  return identity;
+}
+
+function pythonProcessIdentity(rawNode, scope, state) {
+  const node = unwrapPythonProcessExpression(rawNode);
+  if (node === undefined || state.remaining <= 0) return { kind: "budget" };
+  state.remaining -= 1;
+  if (node.type === "Identifier") {
+    return pythonProcessBindingIdentity(
+      resolvePythonProcessBinding(scope, node.name),
+      state,
+    );
+  }
+  if (node.type === "SequenceExpression") {
+    return pythonProcessIdentity(node.expressions.at(-1), scope, state);
+  }
+  if (node.type === "ConditionalExpression" || node.type === "LogicalExpression") {
+    const branches = node.type === "ConditionalExpression"
+      ? [node.consequent, node.alternate]
+      : [node.left, node.right];
+    return mergePythonProcessIdentities(branches.map((branch) =>
+      pythonProcessIdentity(branch, scope, state)));
+  }
+  if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
+    const callee = unwrapPythonProcessExpression(node.callee);
+    if (callee?.type === "Identifier" && callee.name === "require" &&
+        resolvePythonProcessBinding(scope, "require") === undefined &&
+        node.arguments.length === 1 &&
+        node.arguments[0]?.type === "StringLiteral" &&
+        PYTHON_PROCESS_MODULES.has(node.arguments[0].value)) {
+      return { kind: "namespace" };
+    }
+    return undefined;
+  }
+  if (node.type !== "MemberExpression" && node.type !== "OptionalMemberExpression") {
+    return undefined;
+  }
+  const property = pythonProcessPropertyName(node.property, node.computed);
+  if (property === undefined ||
+      (!PYTHON_PROCESS_METHODS.has(property) &&
+        property !== "call" && property !== "apply")) {
+    return undefined;
+  }
+  const objectIdentity = pythonProcessIdentity(node.object, scope, state);
+  return objectIdentity?.kind === "budget"
+    ? objectIdentity
+    : projectPythonProcessIdentity(objectIdentity, property);
+}
+
+function pythonProcessUnknownStaticResult(sample = "") {
+  return {
+    budget: false,
+    complete: false,
+    samples: new Set([sample]),
+  };
+}
+
+function combinePythonProcessStaticResults(left, right) {
+  if (left.budget || right.budget) {
+    return { budget: true, complete: false, samples: new Set() };
+  }
+  const samples = new Set();
+  for (const leftValue of left.samples) {
+    for (const rightValue of right.samples) {
+      const combined = leftValue + rightValue;
+      if (combined.length > MAXIMUM_PYTHON_PROCESS_STATIC_LENGTH ||
+          samples.size >= MAXIMUM_PYTHON_PROCESS_STATIC_OPTIONS) {
+        return { budget: true, complete: false, samples: new Set() };
+      }
+      samples.add(combined);
+    }
+  }
+  return {
+    budget: false,
+    complete: left.complete && right.complete,
+    samples,
+  };
+}
+
+function unionPythonProcessStaticResults(results) {
+  const samples = new Set();
+  let complete = true;
+  for (const result of results) {
+    if (result.budget) {
+      return { budget: true, complete: false, samples: new Set() };
+    }
+    complete &&= result.complete;
+    for (const sample of result.samples) {
+      if (samples.size >= MAXIMUM_PYTHON_PROCESS_STATIC_OPTIONS) {
+        return { budget: true, complete: false, samples: new Set() };
+      }
+      samples.add(sample);
+    }
+  }
+  return { budget: false, complete, samples };
+}
+
+function pythonProcessStaticStrings(rawNode, scope, state) {
+  const node = unwrapPythonProcessExpression(rawNode);
+  if (node === undefined || state.remaining <= 0) {
+    return { budget: true, complete: false, samples: new Set() };
+  }
+  state.remaining -= 1;
+  if (node.type === "StringLiteral") {
+    return {
+      budget: node.value.length > MAXIMUM_PYTHON_PROCESS_STATIC_LENGTH,
+      complete: true,
+      samples: new Set([node.value]),
+    };
+  }
+  if (node.type === "NumericLiteral" || node.type === "BooleanLiteral") {
+    return { budget: false, complete: true, samples: new Set([String(node.value)]) };
+  }
+  if (node.type === "Identifier") {
+    const binding = resolvePythonProcessBinding(scope, node.name);
+    if (binding === undefined || binding.ambiguous || state.bindings.has(binding)) {
+      return pythonProcessUnknownStaticResult();
+    }
+    if (binding.writeOverflow) {
+      return { budget: true, complete: false, samples: new Set() };
+    }
+    const sources = [
+      ...(binding.source === undefined
+        ? []
+        : [{ source: binding.source, sourceScope: binding.sourceScope }]),
+      ...binding.writes,
+    ];
+    if (sources.length === 0) return pythonProcessUnknownStaticResult();
+    state.bindings.add(binding);
+    const result = unionPythonProcessStaticResults([
+      ...sources.map((entry) =>
+        pythonProcessStaticStrings(entry.source, entry.sourceScope, state)),
+      ...(binding.written ? [pythonProcessUnknownStaticResult()] : []),
+    ]);
+    state.bindings.delete(binding);
+    return result;
+  }
+  if (node.type === "TemplateLiteral") {
+    let result = { budget: false, complete: true, samples: new Set([""]) };
+    for (let index = 0; index < node.quasis.length; index += 1) {
+      const cooked = node.quasis[index]?.value?.cooked;
+      if (typeof cooked !== "string") return pythonProcessUnknownStaticResult();
+      result = combinePythonProcessStaticResults(result, {
+        budget: false,
+        complete: true,
+        samples: new Set([cooked]),
+      });
+      if (index < node.expressions.length) {
+        result = combinePythonProcessStaticResults(
+          result,
+          pythonProcessStaticStrings(node.expressions[index], scope, state),
+        );
+      }
+    }
+    return result;
+  }
+  if (node.type === "BinaryExpression" && node.operator === "+") {
+    return combinePythonProcessStaticResults(
+      pythonProcessStaticStrings(node.left, scope, state),
+      pythonProcessStaticStrings(node.right, scope, state),
+    );
+  }
+  if (node.type === "ConditionalExpression") {
+    return unionPythonProcessStaticResults([
+      pythonProcessStaticStrings(node.consequent, scope, state),
+      pythonProcessStaticStrings(node.alternate, scope, state),
+    ]);
+  }
+  if (node.type === "LogicalExpression") {
+    return unionPythonProcessStaticResults([
+      pythonProcessStaticStrings(node.left, scope, state),
+      pythonProcessStaticStrings(node.right, scope, state),
+    ]);
+  }
+  if (node.type === "SequenceExpression") {
+    return pythonProcessStaticStrings(node.expressions.at(-1), scope, state);
+  }
+  return pythonProcessUnknownStaticResult();
+}
+
+function pythonProcessStaticArrays(rawNode, scope, state) {
+  const node = unwrapPythonProcessExpression(rawNode);
+  if (node === undefined || state.remaining <= 0) {
+    return { arrays: [], budget: true, complete: false };
+  }
+  state.remaining -= 1;
+  if (node.type === "Identifier") {
+    const binding = resolvePythonProcessBinding(scope, node.name);
+    if (binding === undefined || binding.ambiguous || state.bindings.has(binding)) {
+      return { arrays: [], budget: false, complete: false };
+    }
+    if (binding.writeOverflow) {
+      return { arrays: [], budget: true, complete: false };
+    }
+    const sources = [
+      ...(binding.source === undefined
+        ? []
+        : [{ source: binding.source, sourceScope: binding.sourceScope }]),
+      ...binding.writes,
+    ];
+    if (sources.length === 0) {
+      return { arrays: [], budget: false, complete: false };
+    }
+    state.bindings.add(binding);
+    const results = sources.map((entry) =>
+      pythonProcessStaticArrays(entry.source, entry.sourceScope, state));
+    state.bindings.delete(binding);
+    const arrays = results.flatMap((result) => result.arrays);
+    return {
+      arrays,
+      budget: results.some((result) => result.budget) ||
+        arrays.length > MAXIMUM_PYTHON_PROCESS_STATIC_OPTIONS,
+      complete: !binding.written && results.every((result) => result.complete),
+    };
+  }
+  if (node.type === "ConditionalExpression" || node.type === "LogicalExpression") {
+    const branches = node.type === "ConditionalExpression"
+      ? [node.consequent, node.alternate]
+      : [node.left, node.right];
+    const results = branches.map((branch) =>
+      pythonProcessStaticArrays(branch, scope, state));
+    const arrays = results.flatMap((result) => result.arrays);
+    return {
+      arrays,
+      budget: results.some((result) => result.budget) ||
+        arrays.length > MAXIMUM_PYTHON_PROCESS_STATIC_OPTIONS,
+      complete: results.every((result) => result.complete),
+    };
+  }
+  if (node.type !== "ArrayExpression") {
+    return { arrays: [], budget: false, complete: false };
+  }
+  let arrays = [[]];
+  let complete = true;
+  for (const element of node.elements) {
+    if (element === null) {
+      complete = false;
+      continue;
+    }
+    if (element.type !== "SpreadElement") {
+      if (arrays.some((array) =>
+        array.length >= MAXIMUM_PYTHON_PROCESS_STATIC_OPTIONS)) {
+        return { arrays: [], budget: true, complete: false };
+      }
+      for (const array of arrays) array.push({ expression: element, scope });
+      continue;
+    }
+    const spread = pythonProcessStaticArrays(element.argument, scope, state);
+    if (spread.budget) return { arrays: [], budget: true, complete: false };
+    if (spread.arrays.length === 0) {
+      complete = false;
+      continue;
+    }
+    const expanded = [];
+    for (const array of arrays) {
+      for (const spreadArray of spread.arrays) {
+        if (expanded.length >= MAXIMUM_PYTHON_PROCESS_STATIC_OPTIONS) {
+          return { arrays: [], budget: true, complete: false };
+        }
+        expanded.push([...array, ...spreadArray]);
+      }
+    }
+    arrays = expanded;
+    complete &&= spread.complete;
+  }
+  return { arrays, budget: false, complete };
+}
+
+function normalizedPythonExecutable(value) {
+  const trimmed = value.trim().replace(/^["']|["']$/gu, "");
+  const leaf = trimmed.split(/[\\/]/u).at(-1)?.toLowerCase() ?? "";
+  return /^(?:pythonw?(?:\d+(?:\.\d+)*)?(?:\.exe)?|py(?:\.exe)?)$/iu.test(leaf);
+}
+
+function pythonCommandTokens(command) {
+  const tokens = [];
+  const pattern = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|([^\s]+)/gu;
+  for (const match of command.matchAll(pattern)) {
+    tokens.push(match[1] ?? match[2] ?? match[3]);
+    if (tokens.length > MAXIMUM_PYTHON_PROCESS_STATIC_OPTIONS) return undefined;
+  }
+  return tokens;
+}
+
+function pythonShellCommandArgumentIndex(tokens, executableIndex) {
+  const leaf = tokens[executableIndex]
+    ?.split(/[\\/]/u)
+    .at(-1)
+    ?.toLowerCase()
+    .replace(/\.exe$/u, "");
+  if (["sh", "bash", "dash", "ksh", "zsh"].includes(leaf)) {
+    const optionIndex = tokens.findIndex((token, index) =>
+      index > executableIndex && /^-[A-Za-z]*c[A-Za-z]*$/u.test(token));
+    return optionIndex === -1 ? undefined : optionIndex + 1;
+  }
+  if (leaf === "cmd") {
+    const optionIndex = tokens.findIndex((token, index) =>
+      index > executableIndex && /^\/[ck]$/iu.test(token));
+    return optionIndex === -1 ? undefined : optionIndex + 1;
+  }
+  if (leaf === "powershell" || leaf === "pwsh") {
+    const optionIndex = tokens.findIndex((token, index) =>
+      index > executableIndex && /^-(?:c|command)$/iu.test(token));
+    return optionIndex === -1 ? undefined : optionIndex + 1;
+  }
+  return undefined;
+}
+
+function pythonProcessWrapperExecutable(value) {
+  const leaf = value
+    .trim()
+    .replace(/^["']|["']$/gu, "")
+    .split(/[\\/]/u)
+    .at(-1)
+    ?.toLowerCase()
+    .replace(/\.exe$/u, "");
+  return [
+    "bash",
+    "cmd",
+    "command",
+    "dash",
+    "env",
+    "ksh",
+    "powershell",
+    "pwsh",
+    "sh",
+    "zsh",
+  ].includes(leaf);
+}
+
+function pythonCommandSegmentInvokesPython(segment, depth = 0) {
+  if (depth > MAXIMUM_PYTHON_PROCESS_ALIAS_DEPTH) return true;
+  const tokens = pythonCommandTokens(segment.trim());
+  if (tokens === undefined) return true;
+  let index = 0;
+  while (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[index] ?? "")) index += 1;
+  while (index < tokens.length) {
+    const executable = tokens[index];
+    const leaf = executable.split(/[\\/]/u).at(-1)?.toLowerCase();
+    if (leaf === "env" || leaf === "command") {
+      index += 1;
+      while (tokens[index]?.startsWith("-") ||
+          /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[index] ?? "")) {
+        index += 1;
+      }
+      continue;
+    }
+    if (normalizedPythonExecutable(executable)) return true;
+    const shellCommandIndex = pythonShellCommandArgumentIndex(tokens, index);
+    return shellCommandIndex === undefined || shellCommandIndex >= tokens.length
+      ? false
+      : pythonCommandInvokesPython(
+        tokens.slice(shellCommandIndex).join(" "),
+        depth + 1,
+      );
+  }
+  return false;
+}
+
+function pythonCommandInvokesPython(command, depth = 0) {
+  if (command.length > MAXIMUM_PYTHON_PROCESS_STATIC_LENGTH) return true;
+  const segments = command.split(/[;&|\n]+/u);
+  if (segments.length > MAXIMUM_PYTHON_PROCESS_STATIC_OPTIONS) return true;
+  return segments.some((segment) =>
+    pythonCommandSegmentInvokesPython(segment, depth));
+}
+
+function pythonStaticResultInvokes(result, commandMode) {
+  if (result.budget) return true;
+  return [...result.samples].some((sample) =>
+    commandMode
+      ? pythonCommandInvokesPython(sample)
+      : normalizedPythonExecutable(sample));
+}
+
+function pythonProcessArgumentContext(argument, fallbackScope) {
+  return argument?.expression?.type !== undefined && argument.scope !== undefined
+    ? argument
+    : { expression: argument, scope: fallbackScope };
+}
+
+function pythonProcessStaticCommandLines(executable, array, fallbackScope) {
+  let commandLines = [executable];
+  for (const argument of array) {
+    const context = pythonProcessArgumentContext(argument, fallbackScope);
+    if (context.expression.type === "SpreadElement") continue;
+    const result = pythonProcessStaticStrings(
+      context.expression,
+      context.scope,
+      { bindings: new Set(), remaining: 512 },
+    );
+    if (result.budget) return { budget: true, commandLines: [] };
+    const next = [];
+    for (const commandLine of commandLines) {
+      for (const sample of result.samples) {
+        if (next.length >= MAXIMUM_PYTHON_PROCESS_STATIC_OPTIONS) {
+          return { budget: true, commandLines: [] };
+        }
+        next.push(`${commandLine} ${sample}`);
+      }
+    }
+    commandLines = next;
+  }
+  return { budget: false, commandLines };
+}
+
+function pythonProcessArgumentsInvokePython(method, arguments_, scope) {
+  const executableContext = pythonProcessArgumentContext(arguments_[0], scope);
+  const executable = executableContext.expression;
+  if (executable === undefined || executable.type === "SpreadElement") return false;
+  const executableResult = pythonProcessStaticStrings(executable, executableContext.scope, {
+    bindings: new Set(),
+    remaining: 512,
+  });
+  if (pythonStaticResultInvokes(
+    executableResult,
+    PYTHON_PROCESS_COMMAND_METHODS.has(method),
+  )) return true;
+  if (PYTHON_PROCESS_COMMAND_METHODS.has(method)) return false;
+
+  const wrappers = [...executableResult.samples].filter(
+    pythonProcessWrapperExecutable,
+  );
+  if (wrappers.length === 0) return false;
+
+  const processArgumentsContext = pythonProcessArgumentContext(arguments_[1], scope);
+  const processArguments = processArgumentsContext.expression;
+  if (processArguments === undefined || processArguments.type === "SpreadElement") {
+    return false;
+  }
+  const arrays = pythonProcessStaticArrays(processArguments, processArgumentsContext.scope, {
+    bindings: new Set(),
+    remaining: 512,
+  });
+  if (arrays.budget) return true;
+  for (const array of arrays.arrays) {
+    for (const wrapper of wrappers) {
+      const commands = pythonProcessStaticCommandLines(wrapper, array, scope);
+      if (commands.budget ||
+          commands.commandLines.some((command) =>
+            pythonCommandSegmentInvokesPython(command))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function assertNoPythonProcessInvocation(path, source) {
+  if (!/\.(?:c|m)?js$/iu.test(path)) return;
+  if (Buffer.byteLength(source, "utf8") > MAXIMUM_EXTERNAL_TEXT_BYTES) {
+    throw new Error(`${path}: package Python process scan exceeds byte limit`);
+  }
+  const parsed = parseJavaScript(source, {
+    attachComment: false,
+    sourceType: "unambiguous",
+  });
+  const { nodes, scopeByNode } = buildPythonProcessScanGraph(parsed.program);
+  for (const node of nodes) {
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") {
+      continue;
+    }
+    const scope = scopeByNode.get(node);
+    const identity = pythonProcessIdentity(node.callee, scope, {
+      bindings: new Set(),
+      remaining: 512,
+    });
+    if (identity?.kind === "budget") {
+      throw new Error(`${path}: Python process alias scan exceeds depth limit`);
+    }
+    for (const candidate of pythonProcessIdentityOptions(identity)) {
+      let method;
+      let invocationArguments;
+      if (candidate.kind === "method") {
+        method = candidate.name;
+        invocationArguments = node.arguments;
+      } else if (candidate.kind === "adapter" && candidate.adapter === "call") {
+        method = candidate.name;
+        invocationArguments = node.arguments.slice(1);
+      } else if (candidate.kind === "adapter" && candidate.adapter === "apply") {
+        method = candidate.name;
+        const applied = node.arguments[1];
+        if (applied === undefined || applied.type === "SpreadElement") continue;
+        const arrays = pythonProcessStaticArrays(applied, scope, {
+          bindings: new Set(),
+          remaining: 512,
+        });
+        if (arrays.budget) {
+          throw new Error(`${path}: Python process argument scan exceeds limit`);
+        }
+        for (const arguments_ of arrays.arrays) {
+          if (pythonProcessArgumentsInvokePython(method, arguments_, scope)) {
+            throw new Error(`forbidden Python invocation ${path}`);
+          }
+        }
+        continue;
+      } else {
+        continue;
+      }
+      if (pythonProcessArgumentsInvokePython(method, invocationArguments, scope)) {
+        throw new Error(`forbidden Python invocation ${path}`);
+      }
+    }
+  }
+}
+
 function assertNoProviderTestMaterialWithSealedAsar(
   path,
   bytes,
@@ -2390,6 +3299,7 @@ function assertNoProviderTestMaterialWithSealedAsar(
     source,
     sealedAsarPaths,
   );
+  assertNoPythonProcessInvocation(normalizedPath, source);
   assertNoM5BWorkflowPackageMaterial(normalizedPath, bytes);
   assertNoM5CPackageMaterial(normalizedPath, bytes);
   assertNoM5DPackageMaterial(normalizedPath, bytes);
@@ -3822,9 +4732,6 @@ async function inspectAsarUnpacked(
       failures.push(`${label}: forbidden Python artifact`);
       continue;
     }
-    if (isTextPath(unpackedPath) && await fileContainsPython(entry.path)) {
-      failures.push(`${label}: forbidden Python invocation`);
-    }
   }
   for (const expectedFile of expectedFiles) {
     if (!actualFiles.has(expectedFile)) {
@@ -3870,12 +4777,6 @@ async function inspectFilesystem(root, packageRoot, failures, inspectText) {
         if (bytes === undefined) continue;
         if (!isReleaseInventoryDocument(label)) {
           assertNoProviderTestMaterial(label, bytes);
-        }
-        if (
-          !isLicenseDocument(label) &&
-          PYTHON_REFERENCE.test(bytes.toString("utf8"))
-        ) {
-          failures.push(`${label}: forbidden Python invocation`);
         }
       } catch (error) {
         failures.push(`${label}: ${errorMessage(error)}`);
@@ -4080,29 +4981,10 @@ function isTextPath(path) {
   return TEXT_EXTENSIONS.has(extension);
 }
 
-function isLicenseDocument(path) {
-  const normalized = normalizeArchiveEntry(path).toLowerCase();
-  const name = basename(normalized);
-  return name === "licenses.chromium.html" ||
-    name === "license.electron.txt" ||
-    normalized.endsWith("/licenses/third_party_notices.md") ||
-    normalized.endsWith("/licenses/third-party.cdx.json") ||
-    normalized.endsWith("/licenses/fonts/license.json") ||
-    normalized.endsWith("/licenses/fonts/ofl.txt");
-}
-
 function isReleaseInventoryDocument(path) {
   const normalized = normalizeArchiveEntry(path).toLowerCase();
   return normalized.endsWith("/licenses/third_party_notices.md") ||
     normalized.endsWith("/licenses/third-party.cdx.json");
-}
-
-async function fileContainsPython(path) {
-  const contents = await readRegularFileBounded(
-    path,
-    MAXIMUM_EXTERNAL_TEXT_BYTES,
-  );
-  return PYTHON_REFERENCE.test(contents.toString("utf8"));
 }
 
 function errorMessage(error) {
