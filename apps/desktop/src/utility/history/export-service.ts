@@ -376,6 +376,11 @@ async function writeArchive(
   let handle: FileHandle | undefined = temporary.handle;
   try {
     const zip = new ZipFile();
+    const outputStream = zip.outputStream as Readable;
+    const forwardError = (error: Error): void => {
+      outputStream.destroy(error);
+    };
+    zip.on("error", forwardError);
     const options = {
       compress: false,
       forceDosTimestamp: true,
@@ -387,7 +392,9 @@ async function writeArchive(
       if (entry.bytes !== undefined) {
         zip.addBuffer(entry.bytes, entry.name, options);
       } else {
-        zip.addReadStream(verifiedReadable(entry.source, signal), entry.name, {
+        const source = verifiedReadable(entry.source, signal);
+        source.on("error", forwardError);
+        zip.addReadStream(source, entry.name, {
           ...options,
           size: entry.size,
         });
@@ -403,7 +410,7 @@ async function writeArchive(
         }, callback);
       },
     });
-    const writing = pipeline(zip.outputStream, output, { signal });
+    const writing = pipeline(outputStream, output, { signal });
     zip.end({ comment: "", forceZip64Format: false });
     await writing;
     await handle.sync();

@@ -11,6 +11,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -369,28 +370,63 @@ describe("HistoryExportService", () => {
     const taskId = "task_export_cancel" as TaskId;
     const taskRoot = await createLegacyTask(tasksRoot, taskId);
     const media = await open(join(taskRoot, "final.mp4"), "w", 0o600);
+    const handlePrototype = Object.getPrototypeOf(media) as {
+      read: (...args: readonly unknown[]) => Promise<unknown>;
+    };
+    const originalRead = handlePrototype.read;
     await media.truncate(Math.min(64 * 1_024 * 1_024, MAX_HISTORY_EXPORT_BYTES));
     await media.close();
     const repository = new FsHistoryRepository(tasksRoot);
     const service = new HistoryExportService(tasksRoot, repository);
     const destination = join(exportsRoot, "cancelled.zip");
     const controller = new AbortController();
-    const exporting = service.export(
-      grant(destination, false, taskId),
-      controller.signal,
-    );
-    let temporarySeen = false;
-    for (let attempt = 0; attempt < 10_000; attempt += 1) {
-      if ((await readdir(exportsRoot)).some((name) => name.includes(".onepix-"))) {
-        temporarySeen = true;
-        break;
+    let blockNextRead = false;
+    let blockedRead = false;
+    let releaseRead!: () => void;
+    const readReleased = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    Object.defineProperty(handlePrototype, "read", {
+      configurable: true,
+      value: async function (this: FileHandle, ...args: readonly unknown[]) {
+        if (blockNextRead && !blockedRead) {
+          blockedRead = true;
+          await readReleased;
+        }
+        return Reflect.apply(originalRead, this, args);
+      },
+    });
+    try {
+      const exporting = service.export(
+        grant(destination, false, taskId),
+        controller.signal,
+      );
+      const rejected = expect(exporting).rejects.toMatchObject({ name: "AbortError" });
+      let temporarySeen = false;
+      for (let attempt = 0; attempt < 10_000; attempt += 1) {
+        if ((await readdir(exportsRoot)).some((name) => name.includes(".onepix-"))) {
+          temporarySeen = true;
+          break;
+        }
+        await new Promise<void>((resolve) => setImmediate(resolve));
       }
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    expect(temporarySeen).toBe(true);
-    controller.abort();
+      expect(temporarySeen).toBe(true);
+      blockNextRead = true;
+      for (let attempt = 0; attempt < 10_000 && !blockedRead; attempt += 1) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      expect(blockedRead).toBe(true);
+      controller.abort();
+      releaseRead();
 
-    await expect(exporting).rejects.toMatchObject({ name: "AbortError" });
-    expect(await readdir(exportsRoot)).toEqual([]);
+      await rejected;
+      expect(await readdir(exportsRoot)).toEqual([]);
+    } finally {
+      releaseRead();
+      Object.defineProperty(handlePrototype, "read", {
+        configurable: true,
+        value: originalRead,
+      });
+    }
   });
 });
