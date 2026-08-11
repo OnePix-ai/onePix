@@ -1,10 +1,13 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { scanM9ProductionSources } from "../../scripts/m9/production-scan.mjs";
+import {
+  runM9ProductionScan,
+  scanM9ProductionSources,
+} from "../../scripts/m9/production-scan.mjs";
 
 const roots: string[] = [];
 
@@ -50,9 +53,49 @@ async function fixtureTree(): Promise<string> {
 }
 
 describe("M9 production scan", () => {
+  it("accepts the real reviewed production tree", async () => {
+    expect(await scanM9ProductionSources(resolve(import.meta.dirname, "../.."))).toEqual([]);
+  });
+
   it("reports no violations for a clean fixture tree", async () => {
     const root = await fixtureTree();
     expect(await scanM9ProductionSources(root)).toEqual([]);
+  });
+
+  it("writes candidate-bound canonical scan evidence only for a clean tree", async () => {
+    const root = await fixtureTree();
+    const outputPath = join(root, "test-results", "m9", "scan-report.json");
+    const candidate = "a".repeat(40);
+
+    await expect(runM9ProductionScan({
+      candidate,
+      outputPath,
+      repositoryRoot: root,
+    })).resolves.toEqual({
+      candidate_sha: candidate,
+      local_status: "LOCAL_PASS",
+      schema_version: 1,
+      violations: [],
+    });
+    expect(await readFile(outputPath, "utf8")).toBe(
+      `${JSON.stringify({
+        candidate_sha: candidate,
+        local_status: "LOCAL_PASS",
+        schema_version: 1,
+        violations: [],
+      })}\n`,
+    );
+    if (process.platform !== "win32") {
+      expect((await stat(outputPath)).mode & 0o777).toBe(0o600);
+    }
+
+    await writeFile(join(root, "apps", "desktop", "src", "main", "index.ts"),
+      `new PipelineRunner();\n`);
+    await expect(runM9ProductionScan({
+      candidate,
+      outputPath,
+      repositoryRoot: root,
+    })).rejects.toThrow(/production scan|violation/iu);
   });
 
   it("rejects Agent framework imports outside packages/agent-runtime", async () => {
@@ -86,5 +129,46 @@ describe("M9 production scan", () => {
       }),
     );
     expect(await scanM9ProductionSources(root)).toContain("executable_skill_manifest");
+  });
+
+  it("fails closed when required roots or source reads fail", async () => {
+    const root = await fixtureTree();
+    await rm(join(root, "packages"), { force: true, recursive: true });
+    await expect(scanM9ProductionSources(root)).rejects.toThrow(/packages|scan|source/iu);
+
+    const readable = await fixtureTree();
+    await expect(scanM9ProductionSources(readable, {
+      readText: async () => {
+        const error = new Error("injected EIO") as NodeJS.ErrnoException;
+        error.code = "EIO";
+        throw error;
+      },
+    })).rejects.toThrow(/EIO|read/iu);
+
+    const malformed = await fixtureTree();
+    await writeFile(
+      join(malformed, "resources", "skills", "script-to-video.v1.json"),
+      "{malformed",
+    );
+    await expect(scanM9ProductionSources(malformed)).rejects.toThrow(/JSON|position/iu);
+  });
+
+  it("rechecks the clean candidate before writing scan evidence", async () => {
+    const root = await fixtureTree();
+    const candidate = "a".repeat(40);
+    let inspections = 0;
+    let writes = 0;
+    await expect(runM9ProductionScan({
+      inspectCandidate: async () => ({
+        candidate,
+        clean: inspections++ === 0,
+      }),
+      repositoryRoot: root,
+      writeEvidence: async () => {
+        writes += 1;
+      },
+    })).rejects.toThrow(/candidate|clean/iu);
+    expect(inspections).toBe(2);
+    expect(writes).toBe(0);
   });
 });

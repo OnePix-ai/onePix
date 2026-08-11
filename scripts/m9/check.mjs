@@ -12,8 +12,8 @@ export const M9_GATE_COMMANDS = Object.freeze([
   "pnpm m9:evaluate",
   "pnpm m9:scan",
   "pnpm test:e2e -- agent-planning.electron.spec.ts",
-  "pnpm package:current",
-  "pnpm supply-chain:check",
+  "pnpm package:current && node scripts/m9/package-evidence.mjs",
+  "pnpm supply-chain:check && node scripts/m9/supply-chain-evidence.mjs",
   "node scripts/m9/audit.mjs",
 ]);
 

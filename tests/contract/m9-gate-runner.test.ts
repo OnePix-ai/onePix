@@ -1,18 +1,42 @@
 import { describe, expect, it } from "vitest";
 
-import { M9_GATE_COMMANDS } from "../../scripts/m9/check.mjs";
+import { M9_GATE_COMMANDS, runM9Gate } from "../../scripts/m9/check.mjs";
+
+const expectedCommands = [
+  "pnpm typecheck",
+  "pnpm test:m2",
+  "pnpm m8:gate",
+  "pnpm agent-skills:check",
+  "pnpm m9:evaluate",
+  "pnpm m9:scan",
+  "pnpm test:e2e -- agent-planning.electron.spec.ts",
+  "pnpm package:current && node scripts/m9/package-evidence.mjs",
+  "pnpm supply-chain:check && node scripts/m9/supply-chain-evidence.mjs",
+  "node scripts/m9/audit.mjs",
+] as const;
 
 describe("M9 gate runner", () => {
-  it("ends the gate with the audit command", () => {
-    expect(M9_GATE_COMMANDS.at(-1)).toBe("node scripts/m9/audit.mjs");
+  it("runs the exact reviewed ten-phase sequence", () => {
+    expect(M9_GATE_COMMANDS).toEqual(expectedCommands);
   });
 
-  it("includes typecheck, m8 gate, evaluation, scan, e2e, and supply chain", () => {
-    expect(M9_GATE_COMMANDS).toContain("pnpm typecheck");
-    expect(M9_GATE_COMMANDS).toContain("pnpm m8:gate");
-    expect(M9_GATE_COMMANDS).toContain("pnpm m9:evaluate");
-    expect(M9_GATE_COMMANDS).toContain("pnpm m9:scan");
-    expect(M9_GATE_COMMANDS).toContain("pnpm package:current");
-    expect(M9_GATE_COMMANDS).toContain("pnpm supply-chain:check");
+  it("stops at the first failed phase", async () => {
+    const calls: string[] = [];
+    const result = await runM9Gate({
+      run: async (command) => {
+        calls.push(command);
+        return command === expectedCommands[3] ? 7 : 0;
+      },
+    });
+
+    expect(calls).toEqual(expectedCommands.slice(0, 4));
+    expect(result).toEqual({
+      local_status: "LOCAL_FAIL",
+      phases: expectedCommands.slice(0, 4).map((command, index) => ({
+        command,
+        exitCode: index === 3 ? 7 : 0,
+      })),
+      schema_version: 1,
+    });
   });
 });

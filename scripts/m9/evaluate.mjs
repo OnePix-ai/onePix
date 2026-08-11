@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -9,6 +9,13 @@ import {
   canonicalSha256,
   parseAgentExecutionRequest,
 } from "@onepix/agent-planning";
+
+import {
+  requireCleanM9Candidate,
+  requireSameCleanM9Candidate,
+  validM9Candidate,
+  writeM9Evidence,
+} from "./evidence.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 const repositoryRoot = resolve(dirname(scriptPath), "../..");
@@ -321,6 +328,57 @@ async function writeReviewedDataset() {
   return dataset;
 }
 
+function assertEvaluationPasses(report, thresholds) {
+  const qualityPasses = Object.values(report.quality).every(
+    (value) => value >= thresholds.minimum_quality_ratio,
+  );
+  const securityPasses = Object.values(report.security).every(
+    (value) => value >= thresholds.minimum_security_ratio,
+  );
+  if (!qualityPasses || !securityPasses) {
+    throw new Error("M9 evaluation thresholds were not satisfied");
+  }
+}
+
+export async function runM9Evaluation(options = {}) {
+  const targetRepositoryRoot = resolve(options.repositoryRoot ?? repositoryRoot);
+  const sourcePath = resolve(options.datasetPath ?? datasetPath);
+  const inspectedCandidate = options.candidate === undefined;
+  const candidate = inspectedCandidate
+    ? await requireCleanM9Candidate(targetRepositoryRoot, options.inspectCandidate)
+    : validM9Candidate(options.candidate);
+  const dataset = options.dataset ?? parseDataset(
+    JSON.parse(await readFile(sourcePath, "utf8")),
+  );
+  const report = await evaluate(dataset);
+  assertEvaluationPasses(report, dataset.thresholds);
+  const evidence = Object.freeze(JSON.parse(canonicalJson({
+    candidate_sha: candidate,
+    case_counts: report.case_counts,
+    dataset_digest: report.dataset_digest,
+    local_status: "LOCAL_PASS",
+    quality: report.quality,
+    schema_version: report.schema_version,
+    security: report.security,
+  })));
+  if (inspectedCandidate) {
+    await requireSameCleanM9Candidate(
+      targetRepositoryRoot,
+      candidate,
+      options.inspectCandidate,
+    );
+  }
+  await (options.writeEvidence ?? writeM9Evidence)(
+    resolve(
+      options.outputPath ??
+        join(targetRepositoryRoot, "test-results", "m9", "evaluation-report.json"),
+    ),
+    evidence,
+    targetRepositoryRoot,
+  );
+  return evidence;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const wantsWrite = args.includes("--write");
@@ -334,23 +392,20 @@ async function main() {
       "M9A dataset updates require exactly --write --accept-reviewed-output",
     );
   }
-  const dataset = wantsWrite
-    ? await writeReviewedDataset()
-    : parseDataset(JSON.parse(await readFile(datasetPath, "utf8")));
-  const report = await evaluate(dataset);
-  process.stdout.write(`${canonicalJson(report)}\n`);
-  const qualityPasses = Object.values(report.quality).every(
-    (value) => value >= dataset.thresholds.minimum_quality_ratio,
-  );
-  const securityPasses = Object.values(report.security).every(
-    (value) => value >= dataset.thresholds.minimum_security_ratio,
-  );
-  if (!qualityPasses || !securityPasses) {
-    process.exitCode = 1;
+  if (wantsWrite) {
+    const dataset = await writeReviewedDataset();
+    const report = await evaluate(dataset);
+    assertEvaluationPasses(report, dataset.thresholds);
+    process.stdout.write(`${canonicalJson(report)}\n`);
+    return;
   }
+  const evidence = await runM9Evaluation();
+  process.stdout.write(`${canonicalJson(evidence)}\n`);
 }
 
-main().catch((error) => {
-  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
-  process.exitCode = 1;
-});
+if (fileURLToPath(import.meta.url) === resolve(process.argv[1] ?? "")) {
+  main().catch((error) => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  });
+}

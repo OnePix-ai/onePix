@@ -1,5 +1,13 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  requireCleanM9Candidate,
+  requireSameCleanM9Candidate,
+  validM9Candidate,
+  writeM9Evidence,
+} from "./evidence.mjs";
 
 const AGENT_FRAMEWORK_PATTERNS = [
   /\bimport\s+["']@openai\/agents["']/u,
@@ -19,21 +27,14 @@ const EXECUTABLE_SKILL_KEYS = ["code", "function", "handler", "execute", "script
 const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]);
 
 async function readSourceFiles(dir, readText, acc = []) {
-  let entries;
-  try {
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    return acc;
-  }
+  const entries = await readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
       if (entry.name === "node_modules" || entry.name === "out" || entry.name === "dist") continue;
       await readSourceFiles(path, readText, acc);
     } else if (SOURCE_EXTENSIONS.has(entry.name.match(/\.[^.]+$/u)?.[0] ?? "")) {
-      try {
-        acc.push({ path, source: await readText(path) });
-      } catch {}
+      acc.push({ path, source: await readText(path) });
     }
   }
   return acc;
@@ -71,26 +72,79 @@ export async function scanM9ProductionSources(repositoryRoot, options = {}) {
         violations.push("agent_framework_outside_adapter");
       }
     }
+  }
+  for (const { path, source } of desktopSources) {
     if (!inUtility(root, path) && AGENT_AUTHORITY_PATTERNS.some((re) => re.test(source))) {
       violations.push("agent_authority_outside_utility");
     }
   }
 
-  let skillEntries = [];
-  try {
-    skillEntries = await readdir(join(root, "resources", "skills"), { withFileTypes: true });
-  } catch {}
+  const skillEntries = await readdir(join(root, "resources", "skills"), {
+    withFileTypes: true,
+  });
   for (const entry of skillEntries) {
     if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
     const skillPath = join(root, "resources", "skills", entry.name);
-    try {
-      const raw = await readText(skillPath);
-      const parsed = JSON.parse(raw);
-      if (EXECUTABLE_SKILL_KEYS.some((key) => key in parsed)) {
-        violations.push("executable_skill_manifest");
-      }
-    } catch {}
+    const raw = await readText(skillPath);
+    const parsed = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new TypeError("M9 skill manifest must be a JSON object");
+    }
+    if (EXECUTABLE_SKILL_KEYS.some((key) => key in parsed)) {
+      violations.push("executable_skill_manifest");
+    }
   }
 
   return Object.freeze([...new Set(violations)].sort());
+}
+
+export async function runM9ProductionScan(options = {}) {
+  const repositoryRoot = resolve(options.repositoryRoot ?? process.cwd());
+  const inspectedCandidate = options.candidate === undefined;
+  const candidate = inspectedCandidate
+    ? await requireCleanM9Candidate(repositoryRoot, options.inspectCandidate)
+    : validM9Candidate(options.candidate);
+  const violations = await scanM9ProductionSources(
+    repositoryRoot,
+    options.scanOptions,
+  );
+  if (violations.length > 0) {
+    throw new Error(`M9 production scan found violations: ${violations.join(", ")}`);
+  }
+  const record = Object.freeze({
+    candidate_sha: candidate,
+    local_status: "LOCAL_PASS",
+    schema_version: 1,
+    violations,
+  });
+  if (inspectedCandidate) {
+    await requireSameCleanM9Candidate(
+      repositoryRoot,
+      candidate,
+      options.inspectCandidate,
+    );
+  }
+  await (options.writeEvidence ?? writeM9Evidence)(
+    resolve(
+      options.outputPath ??
+        join(repositoryRoot, "test-results", "m9", "scan-report.json"),
+    ),
+    record,
+    repositoryRoot,
+  );
+  return record;
+}
+
+if (
+  process.argv[1] !== undefined &&
+  fileURLToPath(import.meta.url) === resolve(process.argv[1])
+) {
+  runM9ProductionScan().then((record) => {
+    process.stdout.write(
+      `M9_PRODUCTION_SCAN_PASS violations=${record.violations.length}\n`,
+    );
+  }).catch((error) => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  });
 }

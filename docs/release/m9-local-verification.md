@@ -27,8 +27,8 @@ dispatch GitHub Actions from this command.
 5. `pnpm m9:evaluate`
 6. `pnpm m9:scan`
 7. `pnpm test:e2e -- agent-planning.electron.spec.ts`
-8. `pnpm package:current`
-9. `pnpm supply-chain:check`
+8. `pnpm package:current && node scripts/m9/package-evidence.mjs`
+9. `pnpm supply-chain:check && node scripts/m9/supply-chain-evidence.mjs`
 10. `node scripts/m9/audit.mjs`
 
 Each phase must exit 0 before the next runs. The audit binds the git
