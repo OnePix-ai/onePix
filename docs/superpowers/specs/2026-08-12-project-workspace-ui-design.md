@@ -2,7 +2,7 @@
 
 **Date:** 2026-08-12
 
-**Status:** Approved through visual iterations A and V2-V4
+**Status:** Approved through visual iterations A and V2-V5
 
 **Scope:** UI and supporting project-workspace capabilities; no implementation in this design stage
 
@@ -46,7 +46,9 @@ The current Renderer does not provide:
 - a safe project directory index or project file tree;
 - project-aware output destinations;
 - project and task rename controls;
-- project removal.
+- project removal;
+- configuration UI for local Memory, Knowledge, and Skill libraries;
+- a light, dark, and system theme preference.
 
 The approved UI includes these missing project capabilities. They are explicit
 implementation scope rather than visual placeholders.
@@ -83,14 +85,20 @@ The wide-screen sidebar is approximately 220 px and uses this vertical layout:
     动作迁移测试        ···
                               scroll region ends
 
-知识库                        fixed bottom configuration navigation
-Skills
+记忆                          fixed bottom configuration navigation
+知识库
+技能库
 设置
 ```
 
 The project region receives all remaining height and scrolls independently.
 The bottom configuration navigation is a vertical list, remains pinned to the
 bottom, and has no `配置` region title.
+
+The bottom item order is exactly `记忆`, `知识库`, `技能库`, `设置`. `技能库`
+is the Simplified Chinese product label for Skills. Selecting any item keeps
+the shell in place, opens the collection or settings list in the central
+workspace, and uses the right panel for detail editing or current status.
 
 `项目` has a compact add button. Choosing it starts folder-based project
 creation. Each real project and each task has a `MoreHorizontal` button on its
@@ -220,23 +228,109 @@ Task rename changes the display title without changing the task ID or artifact
 links. Task deletion reuses the History deletion behavior. A running task must
 be cancelled and reach a deletable state before `Trash2` is enabled.
 
-## 7. Visual System
+## 7. Configuration Libraries
 
-The approved visual direction is a quiet, light desktop tool:
+### 7.1 Memory (`记忆`)
 
-- page background near `#eef1ee` and white working surfaces;
+Memory is the local, inspectable store for durable Agent-assisted creation
+facts. It includes user preferences, project decisions, approved creative
+constraints, and bounded summaries of useful creation experience. It never
+stores raw Provider responses, complete prompts, credentials, signed URLs, or
+unreviewed diagnostic payloads.
+
+The Memory page provides:
+
+- search, scope, origin, and update-time filters;
+- global and project-scoped records;
+- name, content, scope, origin, created time, and updated time;
+- compact Pencil and Trash2 actions;
+- one right-side detail editor;
+- explicit `人工添加`, `Agent 添加`, and `Agent 更新` origin labels.
+
+Humans can create, read, update, and delete records. An Agent can perform the
+same operations only through typed Memory management tools above the
+deterministic kernel. Agent writes are bounded and audited; destructive Agent
+operations require an approval point. All changes retain actor, timestamp,
+previous digest, and resulting digest metadata.
+
+### 7.2 Knowledge (`知识库`)
+
+Knowledge contains versioned document collections used by retrieval during
+creation. onePix ships a small set of default Knowledge collections and allows
+global or project-local collections. Retrieval returns bounded cited chunks;
+the existence of a collection does not automatically inject all content into
+an Agent request.
+
+Humans and Agents can create, read, update, and delete local collections and
+documents through typed, audited operations. Packaged defaults remain
+immutable. Editing a default creates a local versioned override; deleting one
+disables the local projection without modifying the packaged source. A user can
+restore the packaged default at any time.
+
+### 7.3 Skill library (`技能库`)
+
+`技能库` is the UI for general, declarative, versioned Skills. It lists built-in
+and local Skills, compatible Pipelines, permitted Tools, retrieval scopes,
+status, version, and validation results.
+
+Humans and Agents can create, read, update, and delete Skill drafts through
+typed, audited operations. Built-in Skills are immutable and use the same local
+fork/override behavior as default Knowledge. A draft cannot become active until
+its schema, Tool allowlist, Pipeline compatibility, approval policy, and
+security boundaries validate. Agent-authored activation and all destructive
+Agent changes require explicit human approval. A Skill remains declarative data
+and cannot contain executable Node.js, filesystem authority, credentials, or a
+second Pipeline execution path.
+
+### 7.4 General settings (`设置`)
+
+Settings contains software-wide preferences only:
+
+- UI language;
+- theme: System, Light, or Dark;
+- model and media Provider profiles;
+- update status and update actions;
+- other ordinary application preferences that are not project data.
+
+Provider credentials continue through the existing credential bridge and are
+never rendered back to the UI. Theme changes apply immediately, persist as an
+ordinary setting, follow the operating system when set to System, and do not
+change generated media or template rendering.
+
+### 7.5 Configuration page layout
+
+All three libraries use the same dense management layout: compact heading and
+New action, search and filters, list or table in the central workspace, and a
+right-side detail editor. Icon-only row actions use accessible labels and
+tooltips. Empty, loading, validation, approval, and conflict states remain
+inside the active collection surface.
+
+Across all three libraries, an Agent delete or replacement of an active local
+version creates an explicit human approval point. Agent reads and bounded draft
+upserts remain available without bypassing scope, revision, or audit checks.
+
+## 8. Visual System
+
+The approved visual direction is a quiet, neutral desktop tool with paired
+Light and Dark themes:
+
+- Light uses a page background near `#eef1ee` and white working surfaces;
+- Dark uses a near-black neutral shell, dark-gray working surfaces, and
+  accessible light text without changing accent meaning;
 - restrained teal accent near `#1f756b`;
-- dark neutral text and low-contrast borders;
+- theme-appropriate neutral text and low-contrast borders;
 - no gradients, decorative hero content, or oversized cards;
 - 6-10 px radii depending on control size;
 - 30-36 px ordinary controls and 44-48 px top-level bars;
 - icon-only actions only where the icon is conventional and a tooltip exists;
 - one visible primary action per active surface.
 
-Project, central, and File regions use borders rather than heavy shadows. Menus
-and transient drawers may use a small shadow to indicate elevation.
+Project, central, and File regions use theme tokens and borders rather than
+heavy shadows. Menus and transient drawers may use a small shadow to indicate
+elevation. System theme follows the operating-system color-scheme change at
+runtime; Light and Dark remain fixed until the user changes the preference.
 
-## 8. Responsive Behavior
+## 9. Responsive Behavior
 
 The layout has three explicit states:
 
@@ -251,7 +345,7 @@ Each drawer traps focus, closes with Escape, restores focus to its trigger, and
 does not cause horizontal document overflow. This keeps any primary operation
 within two visible screens or one drawer transition.
 
-## 9. Component Boundaries
+## 10. Component Boundaries
 
 The implementation should introduce focused Renderer units rather than adding
 all state to `App.tsx`:
@@ -265,14 +359,20 @@ all state to `App.tsx`:
   surface;
 - `WorkspaceContextPanel`: switches between project/global files, template
   preview, history preview, and settings status;
-- `ProjectFileTree`: lazy file nodes, selection, preview, and reference actions.
+- `ProjectFileTree`: lazy file nodes, selection, preview, and reference actions;
+- `ConfigurationNav`: pinned Memory, Knowledge, Skill library, and Settings
+  destinations;
+- `LibraryWorkbench`: shared list, filters, selection, and right-side editor
+  frame without owning domain persistence;
+- focused Memory, Knowledge, and Skill adapters that expose typed Renderer
+  projections and management commands.
 
 Existing task forms, Agent planning, Template preview, History detail, and
 Settings editors remain focused feature components and are mounted into the new
 shell. Domain, Pipeline, Agent, and model-port packages remain independent of
 React and Electron.
 
-## 10. Data and Security Architecture
+## 11. Data and Security Architecture
 
 Add a versioned project contract and repository-owned JSON persistence. The
 trusted Main or Utility side retains canonical roots; Renderer projections do
@@ -319,7 +419,14 @@ Agent context still enters through the existing planning coordinator. Selecting
 a project supplies a project scope and available resource metadata; it does not
 allow the Agent to read arbitrary files or bypass explicit plan approval.
 
-## 11. State and Data Flow
+Memory, Knowledge, and Skill mutations also stay above the deterministic
+Pipeline kernel. They use versioned Zod contracts, canonical local JSON or the
+existing bounded stores, atomic persistence, actor identity, revision checks,
+and audit records. Agent callers receive narrow management Tools, never storage
+adapters or unrestricted filesystem access. Built-in Knowledge and Skills are
+addressed by immutable package identity plus local override identity.
+
+## 12. State and Data Flow
 
 ```text
 New Task
@@ -338,7 +445,19 @@ Project mutations use generation guards so stale scans, renames, or deletions
 cannot replace newer state. File tree expansion and preview requests are
 cancellable and keyed by project revision plus opaque resource ID.
 
-## 12. Error and Empty States
+Configuration library flow is:
+
+```text
+Human UI or approved Agent management Tool
+  -> strict CRUD request + expected revision
+  -> Memory, Knowledge, or Skill application service
+  -> schema, scope, policy, and approval validation
+  -> atomic local persistence + immutable audit event
+  -> updated bounded Renderer projection
+  -> later Agent context assembly retrieves only selected scopes and citations
+```
+
+## 13. Error and Empty States
 
 - No projects: show one short explanation and the Project add button; New Task
   still works in global space.
@@ -359,8 +478,18 @@ cancellable and keyed by project revision plus opaque resource ID.
   media is also removed under existing History policy.
 - Utility unavailable: browsing remains available; creation actions are
   disabled with a top-bar retry.
+- Library revision conflict: keep the user's draft, load the newer revision,
+  and require an explicit retry or merge instead of silently overwriting.
+- Invalid Skill: keep it as a draft, show validation issues, and prevent
+  activation without disabling other Skills.
+- Default Knowledge or Skill removal: create a reversible local disabled state;
+  never modify packaged resources.
+- Agent library mutation denied or unapproved: preserve current data and record
+  a bounded audit outcome without exposing prompts or private content.
+- Theme load or save failure: keep the last persisted theme and show one inline
+  Settings notice.
 
-## 13. Testing Strategy
+## 14. Testing Strategy
 
 Implementation follows test-first development.
 
@@ -372,7 +501,12 @@ Unit and contract tests cover:
 - root confinement, traversal and symlink rejection, paging, and scan bounds;
 - global versus project output policy resolution;
 - project removal without filesystem deletion;
-- grouping unresolved and absent project IDs under Other.
+- grouping unresolved and absent project IDs under Other;
+- Memory, Knowledge, and Skill CRUD with revision, actor, scope, and audit data;
+- default Knowledge and Skill copy-on-write, disable, and restore behavior;
+- Agent mutation approval, denial, schema rejection, and destructive safeguards;
+- deterministic cited retrieval from enabled default and local Knowledge;
+- System, Light, and Dark theme resolution and persistence.
 
 Renderer component and layout tests cover:
 
@@ -385,7 +519,10 @@ Renderer component and layout tests cover:
 - project/task rename and removal states;
 - existing Agent, six direct modes, template, history, and settings components
   mounted without behavioral regression;
-- wide, medium, and compact drawer behavior with no horizontal overflow.
+- wide, medium, and compact drawer behavior with no horizontal overflow;
+- pinned vertical `记忆`, `知识库`, `技能库`, `设置` order with no region title;
+- library list/detail CRUD, origin labels, validation, conflicts, and approvals;
+- immediate theme switching and compact controls in both Light and Dark themes.
 
 Electron E2E covers:
 
@@ -398,16 +535,29 @@ Electron E2E covers:
 7. rename and delete a completed task through icon-only menus;
 8. handle moved, missing, unreadable, large, and symlinked roots safely;
 9. preserve current task, template, history, localization, Provider, update, and
-   window-security flows.
+   window-security flows;
+10. create and edit Memory as both a human and an approved Agent caller;
+11. retrieve cited default and local Knowledge during Agent planning;
+12. draft, validate, approve, activate, and disable a local Skill;
+13. switch System, Light, and Dark themes and restore the preference after
+    restart.
 
-## 14. Acceptance Criteria
+## 15. Acceptance Criteria
 
 The design is implemented successfully when:
 
 - the main wide layout exposes Projects, one task surface, and Files at once;
 - the project area receives remaining sidebar height and scrolls independently;
-- Knowledge Base, Skills, and Settings remain pinned as a vertical bottom list
-  without a region heading;
+- Memory, Knowledge, Skill library, and Settings appear exactly as `记忆`,
+  `知识库`, `技能库`, `设置`, pinned as a vertical bottom list without a region
+  heading;
+- humans and approved Agent management Tools can perform audited CRUD on local
+  Memory, Knowledge, and Skill records;
+- default Knowledge participates in cited retrieval and uses reversible local
+  overrides rather than package mutation;
+- Skill drafts cannot activate until validation and required approval pass;
+- Settings owns language, System/Light/Dark theme, Providers, updates, and other
+  software-wide preferences;
 - New Task works with a selected project or in global space;
 - project selection controls context and offers project/global output choices;
 - unassigned tasks appear under Other;
