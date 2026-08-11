@@ -37,7 +37,7 @@ import * as providerCoreRepeatRunner from "../../scripts/run-provider-core-repea
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import { acquireProviderCoreRepeatClaim, PROVIDER_CORE_REPEAT_CLAIM_STALE_MS } from "../../scripts/quality/provider-core/repeat-claim.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { auditPROVIDER_CORE, validateProviderCoreEvidence } from "../../scripts/quality/provider-core/audit.runtime.mjs";
+import { auditProviderCore, validateProviderCoreEvidence } from "../../scripts/quality/provider-core/audit.runtime.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import { writeProviderCoreTrustedRecord } from "../../scripts/write-provider-core-trusted-record.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
@@ -1781,7 +1781,7 @@ jobs:
       safeSnapshotId: canonical.safe_snapshot_id,
     });
     expect(local).toBe("pass");
-    expect(auditPROVIDER_CORE({ local, packageScan: "pass", trusted: "missing" })).toEqual({
+    expect(auditProviderCore({ local, packageScan: "pass", trusted: "missing" })).toEqual({
       blockers: ["PROVIDER_CORE_TRUSTED_EVIDENCE_MISSING"],
       local_status: "LOCAL_PASS",
       trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",

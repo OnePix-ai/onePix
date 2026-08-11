@@ -39,7 +39,7 @@ import { M5D_PROVIDER_SOURCE_PATHS } from "../../scripts/m5d/provider-source-pat
 import { PROVIDER_CORE_CANONICAL_COMMANDS, canonicalCommandSetSha256 } from "../../scripts/run-provider-core-canonical.runtime.mjs";
 
 const {
-  auditPROVIDER_CORE,
+  auditProviderCore,
   collectProviderCoreEvidenceTree,
   markGenerationAudited,
   runProviderCoreAudit,
@@ -627,7 +627,7 @@ afterEach(async () => {
 
 describe("PROVIDER_CORE evidence audit", () => {
   it("reports independent local and trusted evidence dimensions", () => {
-    expect(auditPROVIDER_CORE({
+    expect(auditProviderCore({
       local: "pass",
       packageScan: "pass",
       trusted: "missing",
@@ -639,7 +639,7 @@ describe("PROVIDER_CORE evidence audit", () => {
   });
 
   it("never reports trusted PASS when the local dimension failed", () => {
-    expect(auditPROVIDER_CORE({
+    expect(auditProviderCore({
       local: "invalid",
       packageScan: "pass",
       trusted: "pass",
@@ -999,7 +999,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       now,
       safeSnapshotId,
     })).resolves.toBe("pass");
-    expect(auditPROVIDER_CORE({
+    expect(auditProviderCore({
       local: "pass",
       packageScan: "pass",
       trusted: "missing",
@@ -1429,7 +1429,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       now: new Date("2026-08-01T02:00:00.000Z"),
       safeSnapshotId,
     })).resolves.toBe("invalid");
-    expect(auditPROVIDER_CORE({
+    expect(auditProviderCore({
       local: "invalid",
       packageScan: "pass",
       trusted: "missing",
@@ -1441,7 +1441,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       local_status: "LOCAL_FAILED",
       trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
-    expect(auditPROVIDER_CORE({
+    expect(auditProviderCore({
       candidateClean: false,
       local: "pass",
       packageScan: "pass",
@@ -1729,7 +1729,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       "utf8",
     );
     expect(await validateProviderCorePackageOutput(outputRoot)).toBe("invalid");
-    expect(auditPROVIDER_CORE({
+    expect(auditProviderCore({
       local: "pass",
       packageScan: "invalid",
       trusted: "missing",
@@ -1741,7 +1741,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       local_status: "LOCAL_FAILED",
       trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
-    expect(auditPROVIDER_CORE({ local: "pass", trusted: "missing" })).toEqual({
+    expect(auditProviderCore({ local: "pass", trusted: "missing" })).toEqual({
       blockers: [
         "PROVIDER_CORE_PACKAGE_SCAN_MISSING",
         "PROVIDER_CORE_TRUSTED_EVIDENCE_MISSING",

@@ -794,7 +794,7 @@ export async function validateProviderCoreTrustedEvidence(options) {
   }
 }
 
-export function auditPROVIDER_CORE(options = {}) {
+export function auditProviderCore(options = {}) {
   const blockers = [];
   if (options.candidateClean === false) {
     blockers.push("PROVIDER_CORE_CANDIDATE_DIRTY_OR_CHANGED");
@@ -952,7 +952,7 @@ export async function runProviderCoreAudit(options = {}) {
       workflowSha: options.workflowSha ??
         executionContext.environment.GITHUB_WORKFLOW_SHA,
     });
-  const result = auditPROVIDER_CORE({
+  const result = auditProviderCore({
     candidateClean: isProviderCoreCandidate(candidate) && !snapshot.dirty,
     local,
     packageScan,

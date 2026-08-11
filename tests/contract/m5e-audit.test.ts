@@ -498,7 +498,7 @@ describe("M5E local evidence audit", () => {
 
   it("audits downloaded trusted evidence through the public runtime path", async () => {
     const evidence = await validTrustedRoot();
-    const validatePROVIDER_CORE = vi.fn(async () => "pass");
+    const validateProviderCore = vi.fn(async () => "pass");
     const verifyAttestation = vi.fn(async () => true);
     const previousExitCode = process.exitCode;
     const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -527,7 +527,7 @@ describe("M5E local evidence audit", () => {
         runAttempt: "1",
         runId: "123",
         trustedRoot: evidence.root,
-        validateProviderCoreTrustedEvidence: validatePROVIDER_CORE,
+        validateProviderCoreTrustedEvidence: validateProviderCore,
         verifyAttestation,
         workflowRef: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
         workflowSha: candidate,
@@ -540,7 +540,7 @@ describe("M5E local evidence audit", () => {
       process.exitCode = previousExitCode;
       consoleSpy.mockRestore();
     }
-    expect(validatePROVIDER_CORE).toHaveBeenCalledOnce();
+    expect(validateProviderCore).toHaveBeenCalledOnce();
     expect(verifyAttestation).toHaveBeenCalledTimes(4);
   });
 

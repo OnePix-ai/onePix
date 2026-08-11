@@ -377,9 +377,9 @@ export async function validateM5ETrustedEvidence(options) {
       options.producerResults?.mediaRc !== "success"
     ) throw new Error("M5E trusted producer result is invalid");
 
-    const validatePROVIDER_CORE = options.validateProviderCoreTrustedEvidence ??
+    const validateProviderCore = options.validateProviderCoreTrustedEvidence ??
       validateProviderCoreTrustedEvidenceDefault;
-    const providerCoreStatus = await validatePROVIDER_CORE({
+    const providerCoreStatus = await validateProviderCore({
       attestationDependencies: options.attestationDependencies,
       candidate: options.candidate,
       producerResults: {
