@@ -53,7 +53,7 @@ const windowsVisualWorkflowPath = join(
   repositoryRoot,
   ".github",
   "workflows",
-  "m3-visual-windows.yml",
+  "media-resources-visual-windows.yml",
 );
 const rootPackagePath = join(repositoryRoot, "package.json");
 const gitAttributesPath = join(repositoryRoot, ".gitattributes");
@@ -1288,22 +1288,34 @@ describe("desktop package configuration", () => {
     );
     expect(rootPackage.scripts).toMatchObject({
       "electron:install": "install-electron --no",
-      "m3:gate": "node scripts/run-m3-gate.mjs",
+      "media-resources:gate": "node scripts/run-media-resources-gate.mjs",
       "package:current": "pnpm --filter @onepix/desktop package --dir && node scripts/verify-package.mjs release && node scripts/verify-package.mjs --smoke release",
       "package:mac:arm64": "pnpm --filter @onepix/desktop package --mac --arm64",
       "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",
       "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",
-      "m3:audit": "node scripts/m3-audit.mjs",
+      "media-resources:audit": "node scripts/quality/media-resources/audit.mjs",
       "m5a:audit": "node scripts/m5a-audit.mjs",
       "m5d:audit": "node scripts/m5d-audit.mjs",
       "m5d:gate": "node scripts/run-m5d-gate.mjs",
       "quality:inventory": "node scripts/quality/repository/capability-inventory.mjs docs/quality/capability-inventory.json",
       "quality:self-contained": "node scripts/quality/repository/self-contained-policy.mjs",
-      "test:m3":
-        "pnpm test:m3:unit && pnpm test:m3:coverage && pnpm media:fixtures:check && pnpm templates:check",
-      "test:m3:coverage": "vitest run --config vitest.m3-coverage.config.ts",
-      "test:m3:unit":
-        "vitest run packages/resources/test packages/media/test packages/model-ports/test packages/tools/test tests/contract/m3-legacy-template.contract.test.ts tests/contract/m3-media-golden.contract.test.ts tests/contract/production-templates.test.ts tests/contract/ffmpeg-supply-chain.test.ts",
+      "standard-pipeline:audit": "node scripts/quality/standard-pipeline/audit.mjs",
+      "test:deterministic-core": expect.any(String),
+      "test:deterministic-core:coverage":
+        "vitest run --config vitest.deterministic-core.coverage.config.ts",
+      "test:media-resources":
+        "pnpm test:media-resources:unit && pnpm test:media-resources:coverage && pnpm media:fixtures:check && pnpm templates:check",
+      "test:media-resources:coverage":
+        "vitest run --config vitest.media-resources.coverage.config.ts",
+      "test:media-resources:unit":
+        "vitest run packages/resources/test packages/media/test packages/model-ports/test packages/tools/test tests/contract/media-resources-legacy-template.contract.test.ts tests/contract/media-resources-golden.contract.test.ts tests/contract/production-templates.test.ts tests/contract/ffmpeg-supply-chain.test.ts",
+      "test:standard-pipeline": "node scripts/run-standard-pipeline-tests.mjs",
+      "test:standard-pipeline:canonical":
+        "node scripts/run-standard-pipeline-canonical.mjs",
+      "test:standard-pipeline:coverage":
+        "node scripts/run-standard-pipeline-coverage.mjs",
+      "test:standard-pipeline:repeat":
+        "node scripts/run-standard-pipeline-repeat.mjs",
       "test:m5a": "node scripts/run-m5a-tests.mjs",
       "test:m5a:canonical": "node scripts/run-m5a-canonical.mjs",
       "test:m5a:coverage": "node scripts/run-m5a-coverage.mjs",
@@ -1312,7 +1324,7 @@ describe("desktop package configuration", () => {
       "test:m5d:coverage": "node scripts/run-m5d-coverage.mjs",
       "test:m5d:repeat": "node scripts/run-m5d-repeat.mjs",
       "test:e2e": "playwright test tests/e2e",
-      "test:m3:visual":
+      "test:media-resources:visual":
         "playwright test tests/visual/templates.electron.spec.ts",
       "test:visual":
         "playwright test tests/visual/templates.electron.spec.ts",
@@ -1320,6 +1332,9 @@ describe("desktop package configuration", () => {
         "node scripts/compile-templates.mjs --write --accept-reviewed-output",
       "visual:update": "node scripts/update-visual-baselines.mjs",
     });
+    for (const oldName of ["test:m2", "test:m3", "test:m4"]) {
+      expect(rootPackage.scripts).not.toHaveProperty(oldName);
+    }
     expect(rootPackage.scripts).not.toHaveProperty("migration:inventory");
     expect(rootPackage.scripts).not.toHaveProperty("migration:scan");
     expect(rootPackage.scripts["templates:write"]).not.toMatch(
@@ -1539,7 +1554,7 @@ describe("desktop package configuration", () => {
     expect(selectCandidate?.run).toContain('"sha=$candidate"');
     expect(selectCandidate?.run).toContain("git rev-parse HEAD");
     const gate = visual.steps.find(
-      (step) => step.name === "M3 gate: visual-windows",
+      (step) => step.name === "Media resources gate: visual-windows",
     );
     expect(gate).toMatchObject({
       env: {
@@ -1547,7 +1562,7 @@ describe("desktop package configuration", () => {
         ONEPIX_EVIDENCE_JOB_NAME: "Windows visual comparison",
       },
       if: "steps.reviewed_baseline.outputs.present == 'true'",
-      run: "pnpm m3:gate -- visual-windows",
+      run: "pnpm media-resources:gate -- visual-windows",
     });
     const collect = visual.steps.find(
       (step) => step.name === "Collect Windows visual evidence",
@@ -1564,13 +1579,13 @@ describe("desktop package configuration", () => {
     expect(collect?.run).toContain('"collected=true"');
     expect(collect?.run?.trimEnd()).toMatch(/exit 0$/u);
     expect(
-      visual.steps.find((step) => step.name === "Attest M3 evidence"),
+      visual.steps.find((step) => step.name === "Attest Media resources evidence"),
     ).toEqual({
-      if: "always() && hashFiles('test-results/m3/*.json') != ''",
-      name: "Attest M3 evidence",
+      if: "always() && hashFiles('test-results/media-resources/*.json') != ''",
+      name: "Attest Media resources evidence",
       uses: "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35",
       with: {
-        "subject-path": "test-results/m3/*.json",
+        "subject-path": "test-results/media-resources/*.json",
       },
     });
     const evidenceUpload = visual.steps.find(
@@ -1588,7 +1603,9 @@ describe("desktop package configuration", () => {
     expect(String(evidenceUpload?.with?.path)).toContain(
       "test-results/playwright",
     );
-    expect(String(evidenceUpload?.with?.path)).toContain("test-results/m3/*.json");
+    expect(String(evidenceUpload?.with?.path)).toContain(
+      "test-results/media-resources/*.json",
+    );
     expect(String(evidenceUpload?.with?.path)).not.toContain(
       "resources/visual-baselines/windows",
     );

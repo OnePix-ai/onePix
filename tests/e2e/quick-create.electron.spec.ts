@@ -230,7 +230,7 @@ async function capabilityOperationCount(
 ): Promise<number> {
   try {
     const text = await readFile(
-      join(profilePath, "onepix", "m4-fixture-capability-audit.jsonl"),
+      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter((line) =>
@@ -261,7 +261,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       env: {
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
-        ONEPIX_M4_FIXTURE_CAPABILITIES: "1",
+        ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
       },
       timeout: 20_000,
     });
@@ -474,7 +474,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     expect(manifest.resources[0]?.task_id).toBe(snapshot.taskStarts[0]?.taskId);
 
     const auditText = await readFile(
-      join(profilePath, "onepix", "m4-fixture-capability-audit.jsonl"),
+      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     const audit = auditText.trim().split("\n").map(
@@ -503,7 +503,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       .toEqual(new Set(["audio", "image", "video"]));
 
     const utilityAuditText = await readFile(
-      join(profilePath, "onepix", "m4-fixture-utility-events.jsonl"),
+      join(profilePath, "onepix", "standard-pipeline-fixture-utility-events.jsonl"),
       "utf8",
     );
     expect(utilityAuditText).not.toMatch(

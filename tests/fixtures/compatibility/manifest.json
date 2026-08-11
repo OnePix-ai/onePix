@@ -2,7 +2,7 @@
   "entries": [
     {
       "path": "coverage-map.json",
-      "sha256": "aaddcc1a4897ebd86b722c4e6ca39249ff8825230c9fc2b10476bc7679bd6af8"
+      "sha256": "bb93f996b22abe9cc0d2047e9a24735545769197704bfe83beb057950a5fb3d0"
     },
     {
       "path": "golden/batch.continue-after-failure.json",

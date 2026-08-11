@@ -162,7 +162,7 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
       env: {
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
-        ONEPIX_M4_FIXTURE_CAPABILITIES: "1",
+        ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
         ONEPIX_M7C_FIXTURE_BATCH_FAILURE_INDEX: "1",
         ONEPIX_M7C_FIXTURE_BATCH_SLOW_SECOND: "1",
         ONEPIX_M7C_FIXTURE_SECRET: "fixture-secret-never-render",

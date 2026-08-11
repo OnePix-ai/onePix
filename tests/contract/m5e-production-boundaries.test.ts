@@ -59,7 +59,7 @@ describe("M5E production and local-only boundaries", () => {
     ["apps/desktop/src/utility/index.ts", "process.env.DASHSCOPE_API_KEY", /secret|key/iu],
     ["apps/desktop/src/utility/index.ts", "A white square moves slowly", /prompt/iu],
     ["apps/desktop/src/utility/index.ts", "createTestOnlyProviderHttpGrant()", /test|grant/iu],
-    ["apps/desktop/src/utility/index.ts", "process.env.ONEPIX_M4_FIXTURE_CAPABILITIES", /fixture/iu],
+    ["apps/desktop/src/utility/index.ts", "process.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES", /fixture/iu],
     ["apps/desktop/src/utility/index.ts", "const raw_response = body", /raw|response/iu],
     ["apps/desktop/src/utility/index.ts", "reference/python/runtime.py", /Python|reference/iu],
     ["apps/desktop/out/main.js", "scripts/run-m5e-gate.mjs", /M5E|gate|script/iu],

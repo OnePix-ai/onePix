@@ -6,7 +6,7 @@ const execFileAsync = promisify(execFile);
 
 export const M9_GATE_COMMANDS = Object.freeze([
   "pnpm typecheck",
-  "pnpm test:m2",
+  "pnpm test:deterministic-core",
   "pnpm m8:gate",
   "pnpm agent-skills:check",
   "pnpm m9:evaluate",

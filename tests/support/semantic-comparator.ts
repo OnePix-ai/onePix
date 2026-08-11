@@ -18,7 +18,7 @@ export interface SemanticDifference {
   readonly reference: JsonValue;
 }
 
-export interface CanonicalM4Progress {
+export interface CanonicalStandardPipelineProgress {
   readonly action: string;
   readonly overall_progress: number;
   readonly stage:
@@ -51,7 +51,7 @@ interface TypeScriptProgressRecord {
     | "stage.completed"
     | "stage.progress"
     | "stage.started";
-  readonly stage: CanonicalM4Progress["stage"];
+  readonly stage: CanonicalStandardPipelineProgress["stage"];
 }
 
 function escapePointer(value: string): string {
@@ -222,7 +222,7 @@ function exactProgressKeys(
   }
 }
 
-function pythonProgress(value: unknown): CanonicalM4Progress {
+function pythonProgress(value: unknown): CanonicalStandardPipelineProgress {
   const record = progressObject(value, "Python progress event");
   exactProgressKeys(
     record,
@@ -304,7 +304,7 @@ function pythonProgress(value: unknown): CanonicalM4Progress {
   }
 }
 
-const m4Stages = new Set<CanonicalM4Progress["stage"]>([
+const standardPipelineStages = new Set<CanonicalStandardPipelineProgress["stage"]>([
   "determine_title",
   "finalize",
   "generate_content",
@@ -373,7 +373,7 @@ function typeScriptProgress(value: unknown): ParsedTypeScriptProgress {
   );
   const event = record as unknown as TypeScriptProgressRecord;
   if (
-    !m4Stages.has(event.stage) ||
+    !standardPipelineStages.has(event.stage) ||
     typeof event.action !== "string" ||
     event.action.length === 0 ||
     ![
@@ -437,7 +437,7 @@ function typeScriptProgress(value: unknown): ParsedTypeScriptProgress {
 
 function canonicalTypeScriptProgress(
   parsed: readonly ParsedTypeScriptProgress[],
-): CanonicalM4Progress[] {
+): CanonicalStandardPipelineProgress[] {
   const frameCompletions = parsed.filter(({ event }) =>
     /^frame\.\d+\.complete$/u.test(event.action)
   ).length;
@@ -524,12 +524,12 @@ function canonicalTypeScriptProgress(
   });
 }
 
-export function normalizeM4Progress(
+export function normalizeStandardPipelineProgress(
   source: "python" | "typescript",
   value: unknown,
-): CanonicalM4Progress[] {
+): CanonicalStandardPipelineProgress[] {
   if (!Array.isArray(value)) {
-    throw new TypeError("M4 progress must be an array");
+    throw new TypeError("Standard pipeline progress must be an array");
   }
   if (source === "python") return value.map(pythonProgress);
   const parsed = value.map(typeScriptProgress);

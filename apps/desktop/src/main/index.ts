@@ -269,10 +269,10 @@ async function bootstrap(): Promise<void> {
   const appRoot = normalize(app.getAppPath());
   const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
     app.isPackaged ? "packaged" : "development",
-    process.env.ONEPIX_M4_FIXTURE_CAPABILITIES,
+    process.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES,
   );
-  const m4E2eFixtures = e2eMode && fixtureCapabilities;
-  e2eNavigationState.fixtureCapabilities = m4E2eFixtures;
+  const standardPipelineE2eFixtures = e2eMode && fixtureCapabilities;
+  e2eNavigationState.fixtureCapabilities = standardPipelineE2eFixtures;
   const historyFixtureCapabilities = e2eMode && readUtilityFixtureCapabilitySetting(
     app.isPackaged ? "packaged" : "development",
     process.env.ONEPIX_M7A_HISTORY_FIXTURES,
@@ -321,7 +321,7 @@ async function bootstrap(): Promise<void> {
   const resourceImport = new ResourceImportService({
     dialog: {
       showOpenDialog: async (options) => {
-        if (m4E2eFixtures) {
+        if (standardPipelineE2eFixtures) {
           e2eNavigationState.fixtureDialogSelections += 1;
           const assets = options.properties.includes("multiSelections");
           const images = options.filters.some(({ name }) => name === "Images");
@@ -726,9 +726,9 @@ async function bootstrap(): Promise<void> {
   });
   ownership.renderBridge = renderBridge;
   ownership.renderSubscription = supervisor.subscribe((event) => {
-    if (m4E2eFixtures) {
+    if (standardPipelineE2eFixtures) {
       appendFileSync(
-        join(userDataRoot, "onepix", "m4-fixture-utility-events.jsonl"),
+        join(userDataRoot, "onepix", "standard-pipeline-fixture-utility-events.jsonl"),
         `${JSON.stringify(event)}\n`,
         "utf8",
       );
@@ -885,7 +885,7 @@ async function bootstrap(): Promise<void> {
       clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
       setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
     },
-    utility: m4E2eFixtures
+    utility: standardPipelineE2eFixtures
       ? {
           request(command) {
             if (command.type === "task.start") {

@@ -27,9 +27,9 @@ pnpm quality:inventory
 Run the deterministic pipeline and media gates with:
 
 ```bash
-pnpm test:m2
-pnpm test:m3
-pnpm test:m4
+pnpm test:deterministic-core
+pnpm test:media-resources
+pnpm test:standard-pipeline
 ```
 
 Provider and specialized-pipeline gates use their current onePix commands:

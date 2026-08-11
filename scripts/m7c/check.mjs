@@ -27,7 +27,7 @@ export const M7C_CHECK_PHASES = Object.freeze([
     "apps/desktop/test/history-workbench.test.tsx",
     "apps/desktop/test/utility-execution-mode.test.ts",
     "tests/contract/ipc.contract.test.ts",
-    "tests/contract/m4-boundaries.contract.test.ts",
+    "tests/contract/standard-pipeline-boundaries.contract.test.ts",
     "tests/contract/m7c-check-runner.test.ts",
   ]),
   phase("build", "pnpm", ["build"]),

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 // @ts-expect-error The executable Node script intentionally has no declaration file.
-import { runM3Gate } from "../../scripts/run-m3-gate.mjs";
+import { runMediaResourcesGate } from "../../scripts/run-media-resources-gate.mjs";
 
 const candidate = "a".repeat(40);
 const sourceSha = candidate;
@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 async function fixtureRoot(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "onepix-m3-runner-"));
+  const root = await mkdtemp(join(tmpdir(), "onepix-media-resources-runner-"));
   roots.push(root);
   return root;
 }
@@ -37,12 +37,12 @@ function git(outputByCommand: Readonly<Record<string, string>> = {}): (args: rea
   };
 }
 
-describe("M3 gate evidence runner", () => {
+describe("Media resources gate evidence runner", () => {
   it("records a local gate from the fixed command and current clean candidate", async () => {
     const repositoryRoot = await fixtureRoot();
     const calls: Array<{ args: readonly string[]; executable: string }> = [];
 
-    const exitCode = await runM3Gate("check", {
+    const exitCode = await runMediaResourcesGate("check", {
       arch: "x64",
       clock: sequenceClock([
         "2026-07-22T06:00:00.000Z",
@@ -60,7 +60,7 @@ describe("M3 gate evidence runner", () => {
 
     expect(exitCode).toBe(0);
     expect(calls).toEqual([{ args: ["check"], executable: "pnpm" }]);
-    const logPath = join(repositoryRoot, "test-results", "m3", "check.json");
+    const logPath = join(repositoryRoot, "test-results", "media-resources", "check.json");
     const log = JSON.parse(await readFile(logPath, "utf8")) as Record<string, unknown>;
     expect(log).toMatchObject({
       candidate,
@@ -78,7 +78,7 @@ describe("M3 gate evidence runner", () => {
       createHash("sha256").update(String(log.outputText)).digest("hex"),
     );
     await expect(
-      stat(join(repositoryRoot, "test-results", "m3", "evidence.json")),
+      stat(join(repositoryRoot, "test-results", "media-resources", "evidence.json")),
     ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
@@ -86,7 +86,7 @@ describe("M3 gate evidence runner", () => {
     const repositoryRoot = await fixtureRoot();
     const calls: Array<{ args: readonly string[]; executable: string }> = [];
 
-    await expect(runM3Gate("compatibility-contracts", {
+    await expect(runMediaResourcesGate("compatibility-contracts", {
       arch: "x64",
       clock: sequenceClock([
         "2026-07-22T06:00:00.000Z",
@@ -107,7 +107,7 @@ describe("M3 gate evidence runner", () => {
 
   it("retains a failed gate record and returns the command exit code", async () => {
     const repositoryRoot = await fixtureRoot();
-    const exitCode = await runM3Gate("build", {
+    const exitCode = await runMediaResourcesGate("build", {
       arch: "x64",
       clock: sequenceClock([
         "2026-07-22T06:00:00.000Z",
@@ -123,7 +123,7 @@ describe("M3 gate evidence runner", () => {
     expect(exitCode).toBe(9);
     expect(
       JSON.parse(
-        await readFile(join(repositoryRoot, "test-results", "m3", "build.json"), "utf8"),
+        await readFile(join(repositoryRoot, "test-results", "media-resources", "build.json"), "utf8"),
       ),
     ).toMatchObject({ exitCode: 9, outputText: "$ pnpm build\nbuild failed\n" });
   });
@@ -135,7 +135,7 @@ describe("M3 gate evidence runner", () => {
       output: "not called\n",
     });
     await expect(
-      runM3Gate("check", {
+      runMediaResourcesGate("check", {
         arch: "x64",
         clock: sequenceClock([]),
         env: {},
@@ -148,7 +148,7 @@ describe("M3 gate evidence runner", () => {
 
     let statusReads = 0;
     await expect(
-      runM3Gate("check", {
+      runMediaResourcesGate("check", {
         arch: "x64",
         clock: sequenceClock([
           "2026-07-22T06:00:00.000Z",
@@ -166,7 +166,7 @@ describe("M3 gate evidence runner", () => {
         platform: "darwin",
         repositoryRoot,
       }),
-    ).rejects.toThrow(/changed while M3 gate was running/iu);
+    ).rejects.toThrow(/changed while Media resources gate was running/iu);
   });
 
   it("uses cmd.exe for the fixed pnpm plan on Windows", async () => {
@@ -183,14 +183,14 @@ describe("M3 gate evidence runner", () => {
       GITHUB_RUN_ID: "42",
       GITHUB_SHA: sourceSha,
       GITHUB_WORKFLOW_REF:
-        `OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@${workflowRevisionRef}`,
+        `OnePix-ai/onePix/.github/workflows/media-resources-visual-windows.yml@${workflowRevisionRef}`,
       GITHUB_WORKFLOW_SHA: workflowSha,
       ONEPIX_EVIDENCE_CANDIDATE: candidate,
       ONEPIX_EVIDENCE_JOB_NAME: "Windows visual comparison",
       RUNNER_ENVIRONMENT: "github-hosted",
     };
     await expect(
-      runM3Gate("visual-windows", {
+      runMediaResourcesGate("visual-windows", {
         arch: "x64",
         clock: sequenceClock([
           "2026-07-22T06:00:00.000Z",
@@ -208,13 +208,13 @@ describe("M3 gate evidence runner", () => {
     ).resolves.toBe(0);
     expect(calls).toEqual([
       {
-        args: ["/d", "/s", "/c", "pnpm.cmd", "test:m3:visual"],
+        args: ["/d", "/s", "/c", "pnpm.cmd", "test:media-resources:visual"],
         executable: env.ComSpec,
       },
     ]);
     const log = JSON.parse(
       await readFile(
-        join(repositoryRoot, "test-results/m3/visual-windows.json"),
+        join(repositoryRoot, "test-results/media-resources/visual-windows.json"),
         "utf8",
       ),
     );
@@ -230,7 +230,7 @@ describe("M3 gate evidence runner", () => {
       sourceRef,
       sourceSha,
       workflowRef:
-        `OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@${workflowRevisionRef}`,
+        `OnePix-ai/onePix/.github/workflows/media-resources-visual-windows.yml@${workflowRevisionRef}`,
       workflowSha,
     });
   });
@@ -241,7 +241,7 @@ describe("M3 gate evidence runner", () => {
       ComSpec: "C:\\Windows\\System32\\cmd.exe",
       GITHUB_ACTIONS: "true",
       GITHUB_EVENT_NAME: "pull_request",
-      GITHUB_JOB: "m3-visual-windows",
+      GITHUB_JOB: "media-resources-visual-windows",
       GITHUB_REF: sourceRef,
       GITHUB_REPOSITORY: "OnePix-ai/onePix",
       GITHUB_RUN_ATTEMPT: "1",
@@ -254,7 +254,7 @@ describe("M3 gate evidence runner", () => {
       ONEPIX_EVIDENCE_JOB_NAME: "Windows visual comparison",
       RUNNER_ENVIRONMENT: "github-hosted",
     };
-    await expect(runM3Gate("visual-windows", {
+    await expect(runMediaResourcesGate("visual-windows", {
       arch: "x64",
       clock: sequenceClock([
         "2026-07-22T06:00:00.000Z",
@@ -270,7 +270,7 @@ describe("M3 gate evidence runner", () => {
 
   it("rejects a GitHub source SHA that differs from the checked-out candidate", async () => {
     const repositoryRoot = await fixtureRoot();
-    await expect(runM3Gate("visual-windows", {
+    await expect(runMediaResourcesGate("visual-windows", {
       arch: "x64",
       clock: sequenceClock([
         "2026-07-22T06:00:00.000Z",
@@ -287,7 +287,7 @@ describe("M3 gate evidence runner", () => {
         GITHUB_RUN_ID: "42",
         GITHUB_SHA: mismatchedSourceSha,
         GITHUB_WORKFLOW_REF:
-          `OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@${workflowRevisionRef}`,
+          `OnePix-ai/onePix/.github/workflows/media-resources-visual-windows.yml@${workflowRevisionRef}`,
         GITHUB_WORKFLOW_SHA: workflowSha,
         ONEPIX_EVIDENCE_CANDIDATE: candidate,
         ONEPIX_EVIDENCE_JOB_NAME: "Windows visual comparison",
@@ -309,7 +309,7 @@ describe("M3 gate evidence runner", () => {
       output: "not called\n",
     });
     await expect(
-      runM3Gate("package-win32-x64", {
+      runMediaResourcesGate("package-win32-x64", {
         arch: "x64",
         clock: sequenceClock([]),
         env: {},

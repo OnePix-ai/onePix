@@ -21,7 +21,7 @@ dispatch GitHub Actions from this command.
 ## Gate sequence
 
 1. `pnpm typecheck`
-2. `pnpm test:m2`
+2. `pnpm test:deterministic-core`
 3. `pnpm m8:gate`
 4. `pnpm agent-skills:check`
 5. `pnpm m9:evaluate`

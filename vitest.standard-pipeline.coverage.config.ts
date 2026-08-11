@@ -1,7 +1,7 @@
 import { defineConfig } from "vitest/config";
 
 // @ts-expect-error The executable runner intentionally has no declaration file.
-import { M4_TESTS } from "./scripts/run-m4-tests.mjs";
+import { STANDARD_PIPELINE_TESTS } from "./scripts/run-standard-pipeline-tests.mjs";
 
 export default defineConfig({
   test: {
@@ -34,7 +34,7 @@ export default defineConfig({
       },
     },
     include: [
-      ...M4_TESTS,
+      ...STANDARD_PIPELINE_TESTS,
       "apps/desktop/test/standard-services-adversarial.test.ts",
     ],
     passWithNoTests: false,

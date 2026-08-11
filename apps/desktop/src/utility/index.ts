@@ -492,7 +492,7 @@ const previewService = new PreviewService({
 });
 const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
   executionMode,
-  process.env.ONEPIX_M4_FIXTURE_CAPABILITIES,
+  process.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES,
 );
 const batchFixtureSetting = readUtilityBatchFixtureSetting(
   executionMode,
@@ -507,7 +507,7 @@ const batchFixturePolicy = batchFixtureSetting === undefined
 const fixtureCapabilityAuditPath = join(
   userDataRoot,
   "onepix",
-  "m4-fixture-capability-audit.jsonl",
+  "standard-pipeline-fixture-capability-audit.jsonl",
 );
 const fixtureCapabilityAudit = fixtureCapabilities
   ? (operation: string) => appendFileSync(

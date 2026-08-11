@@ -15,30 +15,30 @@ import { fileURLToPath } from "node:url";
 
 import {
   resolvePnpmInvocation,
-  runWithM4NetworkAudit,
-} from "./m4-process.mjs";
+  runWithStandardPipelineNetworkAudit,
+} from "./quality/standard-pipeline/process.mjs";
 import {
-  assertM4CompatibilityIdentity,
-  readM4CompatibilityIdentity,
-} from "./m4-compatibility.mjs";
+  assertStandardPipelineCompatibilityIdentity,
+  readStandardPipelineCompatibilityIdentity,
+} from "./quality/standard-pipeline/compatibility.mjs";
 
 const defaultRepositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 
-export const M4_CANONICAL_COMMANDS = Object.freeze([
+export const STANDARD_PIPELINE_CANONICAL_COMMANDS = Object.freeze([
   Object.freeze({
     args: Object.freeze(["test:compatibility"]),
     executable: "pnpm",
     id: "compatibility-contracts",
   }),
   Object.freeze({
-    args: Object.freeze(["test:m4"]),
+    args: Object.freeze(["test:standard-pipeline"]),
     executable: "pnpm",
-    id: "m4-tests",
+    id: "standard-pipeline-tests",
   }),
   Object.freeze({
-    args: Object.freeze(["test:m4:coverage"]),
+    args: Object.freeze(["test:standard-pipeline:coverage"]),
     executable: "pnpm",
-    id: "m4-coverage",
+    id: "standard-pipeline-coverage",
   }),
   Object.freeze({
     args: Object.freeze([
@@ -158,7 +158,7 @@ async function writeTextAtomic(path, value) {
 async function requireCandidate(git, expected) {
   const current = await git(["rev-parse", "HEAD"]);
   if (current !== expected) {
-    throw new Error(`M4 candidate changed from ${expected} to ${current}`);
+    throw new Error(`Standard pipeline candidate changed from ${expected} to ${current}`);
   }
 }
 
@@ -170,12 +170,12 @@ async function requireCleanWorktree(git) {
   ]);
   if (dirty !== "") {
     throw new Error(
-      "M4 tracked worktree became dirty while canonical gate was running",
+      "Standard pipeline tracked worktree became dirty while canonical gate was running",
     );
   }
 }
 
-export async function runM4Canonical(options = {}, dependencies = {}) {
+export async function runStandardPipelineCanonical(options = {}, dependencies = {}) {
   const repositoryRoot =
     dependencies.repositoryRoot ?? defaultRepositoryRoot;
   const platform = dependencies.platform ?? hostPlatform();
@@ -185,7 +185,7 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
   const clock = dependencies.clock ?? { now: () => new Date() };
   const runId = options.runId ?? dependencies.runId?.() ?? randomUUID();
   if (!/^[a-zA-Z0-9._-]{8,128}$/u.test(runId)) {
-    throw new TypeError("M4 canonical run ID is invalid");
+    throw new TypeError("Standard pipeline canonical run ID is invalid");
   }
   const execute = dependencies.execute ??
     ((executable, args, runOptions) =>
@@ -195,12 +195,12 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
       }));
   const candidate = await git(["rev-parse", "HEAD"]);
   if (!/^[a-f0-9]{40}$/u.test(candidate)) {
-    throw new Error("M4 candidate is not a full Git commit");
+    throw new Error("Standard pipeline candidate is not a full Git commit");
   }
   const evidenceDirectory = join(
     repositoryRoot,
     "test-results",
-    "m4",
+    "standard-pipeline",
     candidate,
     "local",
   );
@@ -212,15 +212,15 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
   await rm(resultPath, { force: true });
   const dirty = await git(["status", "--porcelain", "--untracked-files=no"]);
   if (dirty !== "" && options.allowDirty !== true) {
-    throw new Error("M4 canonical gate rejects a dirty tracked worktree");
+    throw new Error("Standard pipeline canonical gate rejects a dirty tracked worktree");
   }
   const startedAt = clock.now().toISOString();
   const [versions, compatibility] = await Promise.all([
     dependencies.versions?.() ?? defaultVersions(platform),
     dependencies.compatibilityIdentity?.() ??
-      readM4CompatibilityIdentity(repositoryRoot),
+      readStandardPipelineCompatibilityIdentity(repositoryRoot),
   ]);
-  assertM4CompatibilityIdentity(compatibility);
+  assertStandardPipelineCompatibilityIdentity(compatibility);
 
   const runDirectory = join(evidenceDirectory, "runs", runId);
   await mkdir(dirname(runDirectory), { recursive: true });
@@ -229,7 +229,7 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
   const evidence = [];
   let status = "PASS";
 
-  for (const [index, command] of M4_CANONICAL_COMMANDS.entries()) {
+  for (const [index, command] of STANDARD_PIPELINE_CANONICAL_COMMANDS.entries()) {
     await requireCandidate(git, candidate);
     const commandStartedAt = clock.now().toISOString();
     const invocation = dependencies.pnpmInvocation?.(command.args) ??
@@ -237,13 +237,13 @@ export async function runM4Canonical(options = {}, dependencies = {}) {
     const env = {
       ...process.env,
       ...(command.id === "quick-create-e2e"
-        ? { ONEPIX_M4_FIXTURE_CAPABILITIES: "1" }
+        ? { ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1" }
         : {}),
     };
     let result;
     let networkAudit;
     try {
-      const audited = await runWithM4NetworkAudit(
+      const audited = await runWithStandardPipelineNetworkAudit(
         (auditedEnv) => execute(
           invocation.executable,
           invocation.args,
@@ -348,7 +348,7 @@ export function parseCanonicalArgs(args) {
       const raw = args[index + 1];
       const parsed = Number(raw);
       if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 20) {
-        throw new TypeError("M4 repeat attempt must be between 1 and 20");
+        throw new TypeError("Standard pipeline repeat attempt must be between 1 and 20");
       }
       repeatAttempt = parsed;
       index += 1;
@@ -357,12 +357,12 @@ export function parseCanonicalArgs(args) {
     if (value === "--run-id") {
       runId = args[index + 1];
       if (runId === undefined || !/^[a-zA-Z0-9._-]{8,128}$/u.test(runId)) {
-        throw new TypeError("M4 canonical run ID is invalid");
+        throw new TypeError("Standard pipeline canonical run ID is invalid");
       }
       index += 1;
       continue;
     }
-    throw new TypeError(`Unknown M4 canonical argument: ${value}`);
+    throw new TypeError(`Unknown Standard pipeline canonical argument: ${value}`);
   }
   return {
     allowDirty,
@@ -373,7 +373,7 @@ export function parseCanonicalArgs(args) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const result = await runM4Canonical(parseCanonicalArgs(process.argv.slice(2)));
+    const result = await runStandardPipelineCanonical(parseCanonicalArgs(process.argv.slice(2)));
     process.exitCode = result.status === "PASS" ? 0 : 1;
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);

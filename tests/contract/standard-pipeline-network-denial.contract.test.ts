@@ -9,13 +9,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { isM4LoopbackHttpRequest, isM4LoopbackTarget } from "../../scripts/m4-network-denial.mjs";
+import { isStandardPipelineLoopbackHttpRequest, isStandardPipelineLoopbackTarget } from "../../scripts/quality/standard-pipeline/network-denial.mjs";
 import {
-  M4_REFERENCE_SCENARIOS,
-  createM4ExternalIoAudit,
-  installM4NetworkDenial,
-  runM4Fixture,
-} from "../support/m4-fixtures.js";
+  STANDARD_PIPELINE_REFERENCE_SCENARIOS,
+  createStandardPipelineExternalIoAudit,
+  installStandardPipelineNetworkDenial,
+  runStandardPipelineFixture,
+} from "../support/standard-pipeline-fixtures.js";
 
 const require = createRequire(import.meta.url);
 const execFileAsync = promisify(execFile);
@@ -24,34 +24,34 @@ const http = require("node:http") as typeof import("node:http");
 const https = require("node:https") as typeof import("node:https");
 const net = require("node:net") as typeof import("node:net");
 
-describe("M4 external I/O denial", () => {
+describe("Standard pipeline external I/O denial", () => {
   it("allows only explicit loopback targets needed by the Electron test control plane", () => {
-    expect(isM4LoopbackTarget("localhost")).toBe(true);
-    expect(isM4LoopbackTarget("127.0.0.1")).toBe(true);
-    expect(isM4LoopbackTarget("::1")).toBe(true);
-    expect(isM4LoopbackTarget("[::1]")).toBe(true);
-    expect(isM4LoopbackTarget("example.invalid")).toBe(false);
-    expect(isM4LoopbackTarget("127.0.0.2")).toBe(false);
-    expect(isM4LoopbackHttpRequest(
+    expect(isStandardPipelineLoopbackTarget("localhost")).toBe(true);
+    expect(isStandardPipelineLoopbackTarget("127.0.0.1")).toBe(true);
+    expect(isStandardPipelineLoopbackTarget("::1")).toBe(true);
+    expect(isStandardPipelineLoopbackTarget("[::1]")).toBe(true);
+    expect(isStandardPipelineLoopbackTarget("example.invalid")).toBe(false);
+    expect(isStandardPipelineLoopbackTarget("127.0.0.2")).toBe(false);
+    expect(isStandardPipelineLoopbackHttpRequest(
       new URL("http://127.0.0.1:57149/devtools"),
     )).toBe(true);
-    expect(isM4LoopbackHttpRequest({
+    expect(isStandardPipelineLoopbackHttpRequest({
       hostname: "::1",
       port: 57149,
     })).toBe(true);
-    expect(isM4LoopbackHttpRequest(
+    expect(isStandardPipelineLoopbackHttpRequest(
       new URL("https://example.invalid"),
     )).toBe(false);
   });
 
   it("patches every promised boundary in a real preloaded child process", async () => {
-    const auditPath = join(tmpdir(), `onepix-m4-probe-${process.pid}.jsonl`);
+    const auditPath = join(tmpdir(), `onepix-standard-pipeline-probe-${process.pid}.jsonl`);
     const preload = fileURLToPath(new URL(
-      "../../scripts/m4-network-denial.mjs",
+      "../../scripts/quality/standard-pipeline/network-denial.mjs",
       import.meta.url,
     ));
     const probe = fileURLToPath(new URL(
-      "../support/m4-network-probe.mjs",
+      "../support/standard-pipeline-network-probe.mjs",
       import.meta.url,
     ));
     await rm(auditPath, { force: true });
@@ -60,7 +60,7 @@ describe("M4 external I/O denial", () => {
         env: {
           ...process.env,
           NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
-          ONEPIX_M4_NETWORK_AUDIT_FILE: auditPath,
+          ONEPIX_STANDARD_PIPELINE_NETWORK_AUDIT_FILE: auditPath,
         },
       });
       const records = (await readFile(auditPath, "utf8"))
@@ -92,13 +92,13 @@ describe("M4 external I/O denial", () => {
   });
 
   it(
-    "runs every M4 semantic fixture with a zero external-I/O audit count",
+    "runs every Standard pipeline semantic fixture with a zero external-I/O audit count",
     async () => {
-      const audit = createM4ExternalIoAudit();
-      const restore = installM4NetworkDenial(audit);
+      const audit = createStandardPipelineExternalIoAudit();
+      const restore = installStandardPipelineNetworkDenial(audit);
       try {
-        for (const scenarioId of M4_REFERENCE_SCENARIOS) {
-          await runM4Fixture(scenarioId, {
+        for (const scenarioId of STANDARD_PIPELINE_REFERENCE_SCENARIOS) {
+          await runStandardPipelineFixture(scenarioId, {
             externalIoAudit: audit,
             seed: 1,
           });
@@ -113,9 +113,9 @@ describe("M4 external I/O denial", () => {
   );
 
   it("patches fetch, HTTP, HTTPS, net, DNS, and provider transports with the exact denial", async () => {
-    const audit = createM4ExternalIoAudit();
-    const restore = installM4NetworkDenial(audit);
-    const message = "External I/O forbidden by M4 gate";
+    const audit = createStandardPipelineExternalIoAudit();
+    const restore = installStandardPipelineNetworkDenial(audit);
+    const message = "External I/O forbidden by Standard pipeline gate";
     try {
       expect(() => globalThis.fetch("https://example.invalid")).toThrow(message);
       expect(() => http.request("http://example.invalid")).toThrow(message);

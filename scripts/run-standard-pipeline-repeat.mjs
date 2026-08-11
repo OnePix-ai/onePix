@@ -8,18 +8,18 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { resolvePnpmInvocation } from "./m4-process.mjs";
+import { resolvePnpmInvocation } from "./quality/standard-pipeline/process.mjs";
 import {
-  assertM4CompatibilityIdentity,
-  readM4CompatibilityIdentity,
-} from "./m4-compatibility.mjs";
-import { writeJsonAtomic } from "./run-m4-canonical.mjs";
+  assertStandardPipelineCompatibilityIdentity,
+  readStandardPipelineCompatibilityIdentity,
+} from "./quality/standard-pipeline/compatibility.mjs";
+import { writeJsonAtomic } from "./run-standard-pipeline-canonical.mjs";
 
 const defaultRepositoryRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const commandIds = Object.freeze([
   "compatibility-contracts",
-  "m4-tests",
-  "m4-coverage",
+  "standard-pipeline-tests",
+  "standard-pipeline-coverage",
   "real-media",
   "quick-create-e2e",
 ]);
@@ -39,7 +39,7 @@ function spawnInherited(executable, args, cwd, env) {
     child.once("error", reject);
     child.once("exit", (code, signal) => {
       if (signal !== null) {
-        reject(new Error(`M4 repeat attempt terminated by ${signal}`));
+        reject(new Error(`Standard pipeline repeat attempt terminated by ${signal}`));
         return;
       }
       resolve(code ?? 1);
@@ -85,7 +85,7 @@ function validTimestamp(value) {
   return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
 
-export async function validateM4AttemptEvidence(
+export async function validateStandardPipelineAttemptEvidence(
   path,
   expected,
   dependencies = {},
@@ -112,7 +112,7 @@ export async function validateM4AttemptEvidence(
     "startedAt",
     "status",
     "trusted",
-  ], "M4 canonical attempt");
+  ], "Standard pipeline canonical attempt");
   if (
     record.candidate !== expected.candidate ||
     record.repeatAttempt !== expected.attempt ||
@@ -124,7 +124,7 @@ export async function validateM4AttemptEvidence(
     record.packaged !== false ||
     record.dirtyDevelopmentOverride !== false
   ) {
-    throw new Error("M4 canonical attempt identity is invalid");
+    throw new Error("Standard pipeline canonical attempt identity is invalid");
   }
   if (
     typeof record.architecture !== "string" ||
@@ -132,21 +132,21 @@ export async function validateM4AttemptEvidence(
     typeof record.nodeVersion !== "string" ||
     typeof record.pnpmVersion !== "string"
   ) {
-    throw new Error("M4 canonical attempt environment identity is invalid");
+    throw new Error("Standard pipeline canonical attempt environment identity is invalid");
   }
   exactKeys(record.compatibility, [
     "manifestSha256",
     "scenarioCount",
     "schemaVersion",
-  ], "M4 compatibility identity");
-  assertM4CompatibilityIdentity(record.compatibility, expected.compatibility);
+  ], "Standard pipeline compatibility identity");
+  assertStandardPipelineCompatibilityIdentity(record.compatibility, expected.compatibility);
   if (
     !validTimestamp(record.startedAt) ||
     !validTimestamp(record.completedAt) ||
     Date.parse(record.startedAt) < Date.parse(expected.launchedAt) ||
     Date.parse(record.completedAt) < Date.parse(record.startedAt)
   ) {
-    throw new Error("M4 canonical attempt timestamps are stale or invalid");
+    throw new Error("Standard pipeline canonical attempt timestamps are stale or invalid");
   }
   if (
     !Array.isArray(record.commands) ||
@@ -154,7 +154,7 @@ export async function validateM4AttemptEvidence(
     record.commands.length !== commandIds.length ||
     record.evidence.length !== commandIds.length
   ) {
-    throw new Error("M4 canonical attempt must contain five command records");
+    throw new Error("Standard pipeline canonical attempt must contain five command records");
   }
   const evidenceHashes = [];
   for (const [index, id] of commandIds.entries()) {
@@ -169,7 +169,7 @@ export async function validateM4AttemptEvidence(
         : []),
       "outputSha256",
       "startedAt",
-    ], `M4 canonical command ${index + 1}`);
+    ], `Standard pipeline canonical command ${index + 1}`);
     if (
       command.id !== id ||
       command.exitCode !== 0 ||
@@ -181,13 +181,13 @@ export async function validateM4AttemptEvidence(
           !Number.isSafeInteger(command.networkDenialReadyProcesses) ||
           command.networkDenialReadyProcesses < 1))
     ) {
-      throw new Error(`M4 canonical command ${index + 1} is invalid`);
+      throw new Error(`Standard pipeline canonical command ${index + 1} is invalid`);
     }
     const evidence = record.evidence[index];
-    exactKeys(evidence, ["path", "sha256"], `M4 evidence ${index + 1}`);
+    exactKeys(evidence, ["path", "sha256"], `Standard pipeline evidence ${index + 1}`);
     const expectedPath = [
       "test-results",
-      "m4",
+      "standard-pipeline",
       expected.candidate,
       "local",
       "runs",
@@ -198,12 +198,12 @@ export async function validateM4AttemptEvidence(
       evidence.path !== expectedPath ||
       evidence.sha256 !== command.outputSha256
     ) {
-      throw new Error(`M4 evidence ${index + 1} identity is invalid`);
+      throw new Error(`Standard pipeline evidence ${index + 1} identity is invalid`);
     }
     const evidenceBytes = await read(join(expected.repositoryRoot, evidence.path));
     const actualHash = sha256(evidenceBytes);
     if (actualHash !== evidence.sha256) {
-      throw new Error(`M4 evidence ${index + 1} hash mismatch`);
+      throw new Error(`Standard pipeline evidence ${index + 1} hash mismatch`);
     }
     evidenceHashes.push(actualHash);
   }
@@ -224,7 +224,7 @@ async function defaultRunCanonical(attempt, context) {
   );
   await rm(attemptPath, { force: true });
   const commandArgs = [
-    "test:m4:canonical",
+    "test:standard-pipeline:canonical",
     "--",
     "--repeat-attempt",
     String(attempt),
@@ -247,9 +247,9 @@ async function defaultRunCanonical(attempt, context) {
     )
   );
   if (exitCode !== 0) {
-    throw new Error(`M4 canonical attempt ${attempt} failed with exit ${exitCode}`);
+    throw new Error(`Standard pipeline canonical attempt ${attempt} failed with exit ${exitCode}`);
   }
-  return validateM4AttemptEvidence(attemptPath, {
+  return validateStandardPipelineAttemptEvidence(attemptPath, {
     attempt,
     candidate: context.candidate,
     compatibility: context.compatibility,
@@ -262,18 +262,18 @@ async function defaultRunCanonical(attempt, context) {
 async function requireCandidate(git, candidate) {
   const current = await git(["rev-parse", "HEAD"]);
   if (current !== candidate) {
-    throw new Error(`M4 repeat candidate changed from ${candidate} to ${current}`);
+    throw new Error(`Standard pipeline repeat candidate changed from ${candidate} to ${current}`);
   }
 }
 
 async function requireCleanWorktree(git) {
   const dirty = await git(["status", "--porcelain", "--untracked-files=no"]);
   if (dirty !== "") {
-    throw new Error("M4 repeat gate requires a clean tracked worktree");
+    throw new Error("Standard pipeline repeat gate requires a clean tracked worktree");
   }
 }
 
-export async function runM4Repeat(dependencies = {}) {
+export async function runStandardPipelineRepeat(dependencies = {}) {
   const repositoryRoot =
     dependencies.repositoryRoot ?? defaultRepositoryRoot;
   const git = dependencies.git ??
@@ -282,18 +282,18 @@ export async function runM4Repeat(dependencies = {}) {
   const createRunId = dependencies.runId ?? randomUUID;
   const candidate = await git(["rev-parse", "HEAD"]);
   if (!/^[a-f0-9]{40}$/u.test(candidate)) {
-    throw new Error("M4 repeat candidate is not a full Git commit");
+    throw new Error("Standard pipeline repeat candidate is not a full Git commit");
   }
   await requireCleanWorktree(git);
   const compatibility = await (
     dependencies.compatibilityIdentity?.(repositoryRoot) ??
-      readM4CompatibilityIdentity(repositoryRoot)
+      readStandardPipelineCompatibilityIdentity(repositoryRoot)
   );
-  assertM4CompatibilityIdentity(compatibility);
+  assertStandardPipelineCompatibilityIdentity(compatibility);
   const evidenceDirectory = join(
     repositoryRoot,
     "test-results",
-    "m4",
+    "standard-pipeline",
     candidate,
     "local",
   );
@@ -323,13 +323,13 @@ export async function runM4Repeat(dependencies = {}) {
     );
     await requireCandidate(git, candidate);
     await requireCleanWorktree(git);
-    assertM4CompatibilityIdentity(result.compatibility, compatibility);
+    assertStandardPipelineCompatibilityIdentity(result.compatibility, compatibility);
     if (
       result.candidate !== candidate ||
       result.status !== "PASS" ||
       result.runId !== runId
     ) {
-      throw new Error(`M4 canonical attempt ${attempt} is not bound to ${candidate}`);
+      throw new Error(`Standard pipeline canonical attempt ${attempt} is not bound to ${candidate}`);
     }
     attempts.push({
       attempt,
@@ -346,7 +346,7 @@ export async function runM4Repeat(dependencies = {}) {
   }
 
   if (attempts.length !== 20) {
-    throw new Error("M4 repeat summary requires exactly 20 PASS attempts");
+    throw new Error("Standard pipeline repeat summary requires exactly 20 PASS attempts");
   }
   const summary = {
     attempts,
@@ -371,7 +371,7 @@ export async function runM4Repeat(dependencies = {}) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    await runM4Repeat();
+    await runStandardPipelineRepeat();
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

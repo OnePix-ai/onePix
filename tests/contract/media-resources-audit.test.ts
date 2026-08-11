@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 // @ts-expect-error The executable Node script intentionally has no declaration file.
-import { generateM3Audit, M3_AUDIT_GATES, verifyGitHubAttestation as verifyM3GitHubAttestation, verifyGitHubRunData } from "../../scripts/m3-audit.mjs";
+import { generateMediaResourcesAudit, MEDIA_RESOURCES_AUDIT_GATES, verifyGitHubAttestation as verifyMediaResourcesGitHubAttestation, verifyGitHubRunData } from "../../scripts/quality/media-resources/audit.mjs";
 
 const candidate = "f".repeat(40);
 const sourceSha = "a".repeat(40);
@@ -17,7 +17,7 @@ const completedAt = "2026-07-22T06:00:01.000Z";
 const startedAt = "2026-07-22T06:00:00.000Z";
 const auditNow = new Date("2026-07-22T07:00:00.000Z");
 const roots: string[] = [];
-const auditGates = M3_AUDIT_GATES as readonly {
+const auditGates = MEDIA_RESOURCES_AUDIT_GATES as readonly {
   readonly command: string;
   readonly dod: string;
   readonly id: string;
@@ -29,7 +29,7 @@ afterEach(async () => {
 });
 
 async function repositoryFixture(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "onepix-m3-audit-"));
+  const root = await mkdtemp(join(tmpdir(), "onepix-media-resources-audit-"));
   roots.push(root);
   await writeFile(
     join(root, "pnpm-workspace.yaml"),
@@ -69,7 +69,7 @@ function evidenceLog(
       sourceRef,
       sourceSha,
       workflowRef: visual
-        ? `OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@${workflowRevisionRef}`
+        ? `OnePix-ai/onePix/.github/workflows/media-resources-visual-windows.yml@${workflowRevisionRef}`
         : `OnePix-ai/onePix/.github/workflows/desktop-build.yml@${workflowRevisionRef}`,
       workflowSha,
     },
@@ -84,7 +84,7 @@ async function writeCompleteEvidence(
   root: string,
   overrides: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {},
 ): Promise<string> {
-  const evidenceDirectory = join(root, "test-results", "m3");
+  const evidenceDirectory = join(root, "test-results", "media-resources");
   await mkdir(evidenceDirectory, { recursive: true });
   for (const gate of auditGates) {
     await writeFile(
@@ -165,7 +165,7 @@ function attestationJson(
   );
 }
 
-describe("M3 completion audit", () => {
+describe("Media resources completion audit", () => {
   it("requires one self-contained compatibility contract gate", () => {
     expect(auditGates).toContainEqual({
       command: "pnpm test:compatibility",
@@ -179,9 +179,9 @@ describe("M3 completion audit", () => {
 
   it("reports missing evidence without manufacturing technical completion", async () => {
     const root = await repositoryFixture();
-    const report = await generateM3Audit(auditOptions(
+    const report = await generateMediaResourcesAudit(auditOptions(
       root,
-      join(root, "test-results", "m3-missing"),
+      join(root, "test-results", "media-resources-missing"),
     ));
 
     expect(report).toContain("TECHNICAL_INCOMPLETE");
@@ -192,7 +192,7 @@ describe("M3 completion audit", () => {
   it("refuses self-reported success without a trusted attestation", async () => {
     const root = await repositoryFixture();
     const evidencePath = await writeCompleteEvidence(root);
-    const report = await generateM3Audit({
+    const report = await generateMediaResourcesAudit({
       ...auditOptions(root, evidencePath),
       verifyEvidence: undefined,
     });
@@ -210,9 +210,9 @@ describe("M3 completion audit", () => {
       return true;
     });
 
-    const first = await generateM3Audit(options);
+    const first = await generateMediaResourcesAudit(options);
     verifiedIds.splice(0);
-    const second = await generateM3Audit(options);
+    const second = await generateMediaResourcesAudit(options);
 
     expect(first).toBe(second);
     expect(first).not.toMatch(/\n\n$/u);
@@ -226,16 +226,16 @@ describe("M3 completion audit", () => {
   it("fails closed for forged output, candidate drift, stale, and future evidence", async () => {
     const root = await repositoryFixture();
     const forged = await writeCompleteEvidence(root, {
-      "test-m3": { outputText: "forged\n" },
+      "test-media-resources": { outputText: "forged\n" },
     });
-    expect(await generateM3Audit(auditOptions(root, forged))).toMatch(
-      /test-m3[^\n]+\| INVALID \|/u,
+    expect(await generateMediaResourcesAudit(auditOptions(root, forged))).toMatch(
+      /test-media-resources[^\n]+\| INVALID \|/u,
     );
 
     const drifted = await writeCompleteEvidence(root, {
       "package-win32-x64": { candidate: "0".repeat(40) },
     });
-    expect(await generateM3Audit(auditOptions(root, drifted))).toMatch(
+    expect(await generateMediaResourcesAudit(auditOptions(root, drifted))).toMatch(
       /package-win32-x64[^\n]+\| INVALID \|/u,
     );
 
@@ -245,7 +245,7 @@ describe("M3 completion audit", () => {
         startedAt: "2026-07-20T06:00:00.000Z",
       }]),
     ));
-    expect(await generateM3Audit(auditOptions(root, stale))).toContain(
+    expect(await generateMediaResourcesAudit(auditOptions(root, stale))).toContain(
       "TECHNICAL_INCOMPLETE",
     );
 
@@ -255,7 +255,7 @@ describe("M3 completion audit", () => {
         startedAt: "2026-07-23T06:00:00.000Z",
       },
     });
-    expect(await generateM3Audit(auditOptions(root, future))).toMatch(
+    expect(await generateMediaResourcesAudit(auditOptions(root, future))).toMatch(
       /check[^\n]+\| INVALID \|/u,
     );
   });
@@ -267,15 +267,15 @@ describe("M3 completion audit", () => {
         provenance: { kind: "local", repository: "OnePix-ai/onePix" },
       },
     });
-    const localReport = await generateM3Audit(auditOptions(root, evidencePath));
+    const localReport = await generateMediaResourcesAudit(auditOptions(root, evidencePath));
     expect(localReport).toMatch(/package-win32-x64[^\n]+\| UNVERIFIED \|/u);
 
-    const unattestedReport = await generateM3Audit(auditOptions(
+    const unattestedReport = await generateMediaResourcesAudit(auditOptions(
       root,
       await writeCompleteEvidence(root),
-      async ({ gate }: any) => gate.id !== "test-m3",
+      async ({ gate }: any) => gate.id !== "test-media-resources",
     ));
-    expect(unattestedReport).toMatch(/test-m3[^\n]+\| UNVERIFIED \|/u);
+    expect(unattestedReport).toMatch(/test-media-resources[^\n]+\| UNVERIFIED \|/u);
     expect(unattestedReport).toContain("TECHNICAL_INCOMPLETE");
   });
 
@@ -302,7 +302,7 @@ describe("M3 completion audit", () => {
       const evidencePath = await writeCompleteEvidence(root, {
         check: { provenance },
       });
-      expect(await generateM3Audit(auditOptions(root, evidencePath))).toMatch(
+      expect(await generateMediaResourcesAudit(auditOptions(root, evidencePath))).toMatch(
         /check[^\n]+\| INVALID \|/u,
       );
     }
@@ -314,7 +314,7 @@ describe("M3 completion audit", () => {
     const run = {
       conclusion: "success",
       event: "pull_request",
-      head_branch: "codex/m2-deterministic-core",
+      head_branch: "codex/deterministic-core-deterministic-core",
       head_repository: { full_name: "OnePix-ai/onePix" },
       head_sha: candidate,
       id: 4242,
@@ -332,7 +332,7 @@ describe("M3 completion audit", () => {
         steps: [{
           completed_at: "2026-07-22T06:00:30.000Z",
           conclusion: "success",
-          name: "M3 gate: check",
+          name: "Media resources gate: check",
           started_at: "2026-07-22T05:59:30.000Z",
           status: "completed",
         }],
@@ -449,7 +449,7 @@ describe("M3 completion audit", () => {
     })).toBe(false);
   });
 
-  it("cross-binds one immutable M3 certificate to every provenance identity", async () => {
+  it("cross-binds one immutable Media resources certificate to every provenance identity", async () => {
     const gate = auditGates.find((value) => value.id === "check")!;
     const record = evidenceLog(gate) as any;
     const certificate = attestationCertificate();
@@ -466,7 +466,7 @@ describe("M3 completion audit", () => {
       }
       return { stdout: attestationJson([certificate]) };
     };
-    expect(await verifyM3GitHubAttestation({
+    expect(await verifyMediaResourcesGitHubAttestation({
       execute,
       filePath: "/trusted/check.json",
       gate,
@@ -488,8 +488,8 @@ describe("M3 completion audit", () => {
     )!;
     const visualRecord = evidenceLog(visualGate) as any;
     const visualBuildSignerURI =
-      "https://github.com/OnePix-ai/onePix/.github/workflows/m3-visual-windows.yml@refs/heads/main";
-    expect(await verifyM3GitHubAttestation({
+      "https://github.com/OnePix-ai/onePix/.github/workflows/media-resources-visual-windows.yml@refs/heads/main";
+    expect(await verifyMediaResourcesGitHubAttestation({
       execute: async () => ({
         stdout: attestationJson([attestationCertificate({
           buildSignerURI: visualBuildSignerURI,
@@ -507,7 +507,7 @@ describe("M3 completion audit", () => {
       { ...record.provenance, workflowSha: sourceSha },
       { ...record.provenance, sourceRef: workflowRevisionRef },
     ]) {
-      expect(await verifyM3GitHubAttestation({
+      expect(await verifyMediaResourcesGitHubAttestation({
         execute,
         filePath: "/trusted/check.json",
         gate,
@@ -516,7 +516,7 @@ describe("M3 completion audit", () => {
     }
   });
 
-  it("rejects M3 attestation identities not cross-bound in one certificate", async () => {
+  it("rejects Media resources attestation identities not cross-bound in one certificate", async () => {
     const gate = auditGates.find((value) => value.id === "check")!;
     const record = evidenceLog(gate) as any;
     const certificate = attestationCertificate();
@@ -524,7 +524,7 @@ describe("M3 completion audit", () => {
       currentRecord: Record<string, unknown>,
       certificates: readonly unknown[] = [certificate],
     ) =>
-      verifyM3GitHubAttestation({
+      verifyMediaResourcesGitHubAttestation({
         execute: async () => ({ stdout: attestationJson(certificates) }),
         filePath: "/trusted/check.json",
         gate,
@@ -580,7 +580,7 @@ describe("M3 completion audit", () => {
     ])).toBe(false);
   });
 
-  it("rejects malformed or missing M3 verification certificates", async () => {
+  it("rejects malformed or missing Media resources verification certificates", async () => {
     const gate = auditGates.find((value) => value.id === "check")!;
     const record = evidenceLog(gate) as any;
     for (const stdout of [
@@ -599,7 +599,7 @@ describe("M3 completion audit", () => {
         },
       }]),
     ]) {
-      expect(await verifyM3GitHubAttestation({
+      expect(await verifyMediaResourcesGitHubAttestation({
         execute: async () => ({ stdout }),
         filePath: "/trusted/check.json",
         gate,
@@ -611,7 +611,7 @@ describe("M3 completion audit", () => {
   it("cannot convert the release blocker with a caller option or environment variable", async () => {
     const root = await repositoryFixture();
     const evidencePath = await writeCompleteEvidence(root);
-    const report = await generateM3Audit({
+    const report = await generateMediaResourcesAudit({
       ...auditOptions(root, evidencePath),
       releaseApproved: true,
     });

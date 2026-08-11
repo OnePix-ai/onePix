@@ -221,7 +221,7 @@ test("runs the offline history data plane through the trusted Preload API", asyn
       env: {
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
-        ONEPIX_M4_FIXTURE_CAPABILITIES: "1",
+        ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
         ONEPIX_M7A_HISTORY_EXPORT_ROOT: exportRoot,
         ONEPIX_M7A_HISTORY_FIXTURES: "1",
         ONEPIX_M7A_HISTORY_IMPORT_ROOT: sourceRoot,

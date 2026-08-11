@@ -414,7 +414,7 @@ function cleanFixtureEnvironment(environment) {
   result.NO_PROXY = "127.0.0.1,localhost,::1";
   result.no_proxy = result.NO_PROXY;
   result.ONEPIX_E2E_TEST_MODE = "1";
-  result.ONEPIX_M4_FIXTURE_CAPABILITIES = "1";
+  result.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES = "1";
   return result;
 }
 
@@ -781,7 +781,7 @@ function createDesktopTaskRunner(options) {
 }
 
 async function inspectFixtureSafety(profilePath) {
-  const path = join(profilePath, "onepix", "m4-fixture-capability-audit.jsonl");
+  const path = join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl");
   const source = await readFile(path, "utf8");
   const entries = source.trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
   if (entries.length === 0) fail("fixture capability audit is empty");

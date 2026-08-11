@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 
-import { createM4ProviderTransport } from "../../scripts/m4-network-denial.mjs";
+import { createStandardPipelineProviderTransport } from "../../scripts/quality/standard-pipeline/network-denial.mjs";
 
 const require = createRequire(import.meta.url);
 const dns = require("node:dns");
@@ -22,14 +22,14 @@ const calls = [
   () => dns.resolve6("example.invalid", () => undefined),
   () => dns.promises.lookup("example.invalid"),
   () => dns.promises.resolve("example.invalid"),
-  () => createM4ProviderTransport().request({}),
+  () => createStandardPipelineProviderTransport().request({}),
 ];
 
 for (const call of calls) {
   try {
     await call();
   } catch (error) {
-    if (!(error instanceof TypeError) || error.message !== "External I/O forbidden by M4 gate") {
+    if (!(error instanceof TypeError) || error.message !== "External I/O forbidden by Standard pipeline gate") {
       throw error;
     }
   }

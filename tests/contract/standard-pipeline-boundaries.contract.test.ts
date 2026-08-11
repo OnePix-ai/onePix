@@ -29,17 +29,17 @@ import {
 } from "@onepix/contracts";
 
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { M4_TESTS, runM4Tests } from "../../scripts/run-m4-tests.mjs";
+import { STANDARD_PIPELINE_TESTS, runStandardPipelineTests } from "../../scripts/run-standard-pipeline-tests.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { M4_COVERAGE_ARGS, runM4Coverage } from "../../scripts/run-m4-coverage.mjs";
+import { STANDARD_PIPELINE_COVERAGE_ARGS, runStandardPipelineCoverage } from "../../scripts/run-standard-pipeline-coverage.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { M4_CANONICAL_COMMANDS, parseCanonicalArgs, runM4Canonical, writeJsonAtomic } from "../../scripts/run-m4-canonical.mjs";
+import { STANDARD_PIPELINE_CANONICAL_COMMANDS, parseCanonicalArgs, runStandardPipelineCanonical, writeJsonAtomic } from "../../scripts/run-standard-pipeline-canonical.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { runM4Repeat, validateM4AttemptEvidence } from "../../scripts/run-m4-repeat.mjs";
+import { runStandardPipelineRepeat, validateStandardPipelineAttemptEvidence } from "../../scripts/run-standard-pipeline-repeat.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { resolvePnpmInvocation } from "../../scripts/m4-process.mjs";
+import { resolvePnpmInvocation } from "../../scripts/quality/standard-pipeline/process.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { readM4CompatibilityIdentity } from "../../scripts/m4-compatibility.mjs";
+import { readStandardPipelineCompatibilityIdentity } from "../../scripts/quality/standard-pipeline/compatibility.mjs";
 
 const candidate = "a".repeat(40);
 interface CompatibilityIdentity {
@@ -68,7 +68,7 @@ afterEach(async () => {
 
 async function temporaryRepository(): Promise<string> {
   const root = await realpath(
-    await mkdtemp(join(tmpdir(), "onepix-m4-boundary-")),
+    await mkdtemp(join(tmpdir(), "onepix-standard-pipeline-boundary-")),
   );
   roots.push(root);
   return root;
@@ -176,7 +176,7 @@ function canonicalDependencies(repositoryRoot: string, overrides: {
   };
 }
 
-describe("M4 version, ownership, and architecture boundaries", () => {
+describe("Standard pipeline version, ownership, and architecture boundaries", () => {
   it("locks Standard, Batch, Model, and IPC schemas to version 1", () => {
     expect(
       standardDraftInputSchema.parse({
@@ -352,7 +352,7 @@ describe("M4 version, ownership, and architecture boundaries", () => {
   });
 });
 
-describe("M4 focused runner", () => {
+describe("Standard pipeline focused runner", () => {
   it("uses Node plus the resolved pnpm CLI on Windows without a shell", () => {
     expect(resolvePnpmInvocation(["exec", "vitest"], {
       execPath: "C:\\Program Files\\nodejs\\node.exe",
@@ -364,19 +364,19 @@ describe("M4 focused runner", () => {
     });
   });
 
-  it("keeps every M4 runner free of Windows command shims", async () => {
+  it("keeps every Standard pipeline runner free of Windows command shims", async () => {
     for (const path of [
-      "scripts/run-m4-tests.mjs",
-      "scripts/run-m4-coverage.mjs",
-      "scripts/run-m4-canonical.mjs",
-      "scripts/run-m4-repeat.mjs",
+      "scripts/run-standard-pipeline-tests.mjs",
+      "scripts/run-standard-pipeline-coverage.mjs",
+      "scripts/run-standard-pipeline-canonical.mjs",
+      "scripts/run-standard-pipeline-repeat.mjs",
     ]) {
       expect(await readFile(path, "utf8")).not.toContain("pnpm.cmd");
     }
   });
 
   it("freezes the exact reviewed test path list and spawns pnpm without a shell", async () => {
-    expect(M4_TESTS).toEqual([
+    expect(STANDARD_PIPELINE_TESTS).toEqual([
       "packages/application/test/capability.test.ts",
       "packages/application/test/standard-contracts.test.ts",
       "packages/application/test/batch-create.test.ts",
@@ -400,15 +400,15 @@ describe("M4 focused runner", () => {
       "apps/desktop/test/ipc-handlers.test.ts",
       "apps/desktop/test/preload-api.test.ts",
       "apps/desktop/test/renderer-app.test.tsx",
-      "tests/contract/m4-standard-golden.contract.test.ts",
-      "tests/contract/m4-boundaries.contract.test.ts",
-      "tests/contract/m4-network-denial.contract.test.ts",
+      "tests/contract/standard-pipeline-golden.contract.test.ts",
+      "tests/contract/standard-pipeline-boundaries.contract.test.ts",
+      "tests/contract/standard-pipeline-network-denial.contract.test.ts",
       "tests/integration/standard-media.test.ts",
     ]);
-    expect(Object.isFrozen(M4_TESTS)).toBe(true);
+    expect(Object.isFrozen(STANDARD_PIPELINE_TESTS)).toBe(true);
     const calls: unknown[] = [];
     await expect(
-      runM4Tests({
+      runStandardPipelineTests({
         execute: async (
           executable: string,
           args: readonly string[],
@@ -431,12 +431,12 @@ describe("M4 focused runner", () => {
           "exec",
           "vitest",
           "run",
-          ...M4_TESTS,
+          ...STANDARD_PIPELINE_TESTS,
         ],
         executable: "C:\\node.exe",
         options: expect.objectContaining({
           env: expect.objectContaining({
-            ONEPIX_M4_NETWORK_AUDIT_FILE: expect.any(String),
+            ONEPIX_STANDARD_PIPELINE_NETWORK_AUDIT_FILE: expect.any(String),
           }),
           shell: false,
           stdio: "inherit",
@@ -447,7 +447,7 @@ describe("M4 focused runner", () => {
 
   it("fails the complete-suite process audit when any patched boundary is reached", async () => {
     await expect(
-      runM4Tests({
+      runStandardPipelineTests({
         execute: async () => 0,
         prepareAudit: async () => undefined,
         readAudit: async () => [
@@ -461,7 +461,7 @@ describe("M4 focused runner", () => {
 
   it("fails closed when the process preload does not report readiness", async () => {
     await expect(
-      runM4Tests({
+      runStandardPipelineTests({
         execute: async () => 0,
         prepareAudit: async () => undefined,
         readAudit: async () => [],
@@ -472,7 +472,7 @@ describe("M4 focused runner", () => {
 
   it("runs ownership coverage through the same audited native invocation", async () => {
     const calls: unknown[] = [];
-    await expect(runM4Coverage({
+    await expect(runStandardPipelineCoverage({
       execute: async (executable: string, args: readonly string[], options: unknown) => {
         calls.push({ args, executable, options });
         return 0;
@@ -483,23 +483,23 @@ describe("M4 focused runner", () => {
       }),
       readAudit: async () => [{ kind: "ready", pid: 1 }],
     })).resolves.toBe(0);
-    expect(M4_COVERAGE_ARGS).toEqual([
+    expect(STANDARD_PIPELINE_COVERAGE_ARGS).toEqual([
       "exec",
       "vitest",
       "run",
       "--config",
-      "vitest.m4-coverage.config.ts",
+      "vitest.standard-pipeline.coverage.config.ts",
     ]);
     expect(calls).toEqual([expect.objectContaining({
-      args: ["C:\\pnpm\\bin\\pnpm.cjs", ...M4_COVERAGE_ARGS],
+      args: ["C:\\pnpm\\bin\\pnpm.cjs", ...STANDARD_PIPELINE_COVERAGE_ARGS],
       executable: "C:\\node.exe",
     })]);
   });
 });
 
-describe("M4 candidate-bound canonical evidence", () => {
+describe("Standard pipeline candidate-bound canonical evidence", () => {
   it("reads the actual frozen Golden identity through the sealed top manifest", async () => {
-    await expect(readM4CompatibilityIdentity(
+    await expect(readStandardPipelineCompatibilityIdentity(
       resolve(dirname(fileURLToPath(import.meta.url)), "../.."),
     )).resolves.toEqual({
       manifestSha256: "5d028b65928afa7e1b5e930dc27ca067d59d9788db971e64f3a8821ed0c632df",
@@ -512,7 +512,7 @@ describe("M4 candidate-bound canonical evidence", () => {
     const repositoryRoot = await temporaryRepository();
     const pnpmArgs: Array<readonly string[]> = [];
     const dependencies = canonicalDependencies(repositoryRoot);
-    await runM4Canonical({ allowDirty: false }, {
+    await runStandardPipelineCanonical({ allowDirty: false }, {
       ...dependencies,
       platform: "win32",
       pnpmInvocation: (args: readonly string[]) => {
@@ -528,7 +528,7 @@ describe("M4 candidate-bound canonical evidence", () => {
 
   it("binds canonical evidence to the frozen compatibility manifest identity", async () => {
     const root = await temporaryRepository();
-    const result = await runM4Canonical(
+    const result = await runStandardPipelineCanonical(
       { allowDirty: false },
       canonicalDependencies(root),
     );
@@ -549,7 +549,7 @@ describe("M4 candidate-bound canonical evidence", () => {
       compatibilityIdentity: undefined,
     };
 
-    await expect(runM4Canonical(
+    await expect(runStandardPipelineCanonical(
       { allowDirty: false },
       dependencies,
     )).rejects.toThrow(/golden compatibility scenario/iu);
@@ -565,7 +565,7 @@ describe("M4 candidate-bound canonical evidence", () => {
       compatibilityIdentity: undefined,
     };
 
-    await expect(runM4Canonical(
+    await expect(runStandardPipelineCanonical(
       { allowDirty: false },
       dependencies,
     )).rejects.toThrow(/scenario set differs/iu);
@@ -574,14 +574,14 @@ describe("M4 candidate-bound canonical evidence", () => {
   it("rejects stale Python-shaped canonical attempt evidence", async () => {
     const repositoryRoot = await temporaryRepository();
     const runId = "stale-python-0001";
-    await runM4Canonical(
+    await runStandardPipelineCanonical(
       { allowDirty: false, repeatAttempt: 1, runId },
       canonicalDependencies(repositoryRoot),
     );
     const attemptPath = join(
       repositoryRoot,
       "test-results",
-      "m4",
+      "standard-pipeline",
       candidate,
       "local",
       "attempt-01.json",
@@ -598,7 +598,7 @@ describe("M4 candidate-bound canonical evidence", () => {
     record.schemaVersion = 1;
     await writeFile(attemptPath, JSON.stringify(record), "utf8");
 
-    await expect(validateM4AttemptEvidence(attemptPath, {
+    await expect(validateStandardPipelineAttemptEvidence(attemptPath, {
       attempt: 1,
       candidate,
       compatibility,
@@ -613,25 +613,25 @@ describe("M4 candidate-bound canonical evidence", () => {
       parseCanonicalArgs(["--", "--allow-dirty", "--repeat-attempt", "3"]),
     ).toEqual({ allowDirty: true, repeatAttempt: 3 });
     expect(() => parseCanonicalArgs(["--", "--trusted"])).toThrow(
-      /Unknown M4 canonical argument/iu,
+      /Unknown Standard pipeline canonical argument/iu,
     );
   });
 
   it("uses the fixed self-contained local plan and writes candidate-bound evidence", async () => {
     const repositoryRoot = await temporaryRepository();
-    const result = await runM4Canonical(
+    const result = await runStandardPipelineCanonical(
       { allowDirty: false, repeatAttempt: 1 },
       canonicalDependencies(repositoryRoot),
     );
 
     expect(
-      M4_CANONICAL_COMMANDS.map(
+      STANDARD_PIPELINE_CANONICAL_COMMANDS.map(
         ({ id }: { readonly id: string }) => id,
       ),
     ).toEqual([
       "compatibility-contracts",
-      "m4-tests",
-      "m4-coverage",
+      "standard-pipeline-tests",
+      "standard-pipeline-coverage",
       "real-media",
       "quick-create-e2e",
     ]);
@@ -661,7 +661,7 @@ describe("M4 candidate-bound canonical evidence", () => {
     const evidenceDirectory = join(
       repositoryRoot,
       "test-results",
-      "m4",
+      "standard-pipeline",
       candidate,
       "local",
     );
@@ -676,13 +676,13 @@ describe("M4 candidate-bound canonical evidence", () => {
   it("rejects dirty tracked state by default and permits only explicit development override", async () => {
     const repositoryRoot = await temporaryRepository();
     await expect(
-      runM4Canonical(
+      runStandardPipelineCanonical(
         { allowDirty: false },
         canonicalDependencies(repositoryRoot, { dirty: " M package.json" }),
       ),
     ).rejects.toThrow(/dirty tracked worktree/iu);
     await expect(
-      runM4Canonical(
+      runStandardPipelineCanonical(
         { allowDirty: true },
         canonicalDependencies(repositoryRoot, { dirty: " M package.json" }),
       ),
@@ -692,7 +692,7 @@ describe("M4 candidate-bound canonical evidence", () => {
   it("fails if the candidate changes and does not publish partial canonical JSON", async () => {
     const repositoryRoot = await temporaryRepository();
     await expect(
-      runM4Canonical(
+      runStandardPipelineCanonical(
         { allowDirty: false },
         canonicalDependencies(repositoryRoot, {
           candidateAfter: "b".repeat(40),
@@ -704,7 +704,7 @@ describe("M4 candidate-bound canonical evidence", () => {
         join(
           repositoryRoot,
           "test-results",
-          "m4",
+          "standard-pipeline",
           candidate,
           "local",
           "canonical.json",
@@ -718,14 +718,14 @@ describe("M4 candidate-bound canonical evidence", () => {
     const finalPath = join(
       repositoryRoot,
       "test-results",
-      "m4",
+      "standard-pipeline",
       candidate,
       "local",
       "canonical.json",
     );
     await mkdir(dirname(finalPath), { recursive: true });
     await writeFile(finalPath, JSON.stringify({ status: "PASS" }), "utf8");
-    const result = await runM4Canonical(
+    const result = await runStandardPipelineCanonical(
       { allowDirty: false },
       canonicalDependencies(repositoryRoot, { exitCode: 1 }),
     );
@@ -736,7 +736,7 @@ describe("M4 candidate-bound canonical evidence", () => {
 
   it("rechecks candidate identity at the atomic publication boundary", async () => {
     const repositoryRoot = await temporaryRepository();
-    await expect(runM4Canonical(
+    await expect(runStandardPipelineCanonical(
       { allowDirty: false },
       canonicalDependencies(repositoryRoot, {
         candidateAfter: "b".repeat(40),
@@ -746,7 +746,7 @@ describe("M4 candidate-bound canonical evidence", () => {
     await expect(stat(join(
       repositoryRoot,
       "test-results",
-      "m4",
+      "standard-pipeline",
       candidate,
       "local",
       "canonical.json",
@@ -756,7 +756,7 @@ describe("M4 candidate-bound canonical evidence", () => {
   it("fails if a command dirties the tracked worktree", async () => {
     const repositoryRoot = await temporaryRepository();
     await expect(
-      runM4Canonical(
+      runStandardPipelineCanonical(
         { allowDirty: false },
         canonicalDependencies(repositoryRoot, {
           dirtyAfter: " M package.json",
@@ -782,13 +782,13 @@ describe("M4 candidate-bound canonical evidence", () => {
   });
 });
 
-describe("M4 strict repeat gate", () => {
+describe("Standard pipeline strict repeat gate", () => {
   it("runs exactly 20 attempts sequentially against one candidate", async () => {
     const repositoryRoot = await temporaryRepository();
     const calls: number[] = [];
     let active = 0;
     let peak = 0;
-    const summary = await runM4Repeat({
+    const summary = await runStandardPipelineRepeat({
       compatibilityIdentity: async () => compatibility,
       git: git(),
       repositoryRoot,
@@ -831,7 +831,7 @@ describe("M4 strict repeat gate", () => {
     const repositoryRoot = await temporaryRepository();
     const calls: number[] = [];
     await expect(
-      runM4Repeat({
+      runStandardPipelineRepeat({
         compatibilityIdentity: async () => compatibility,
         git: git(),
         repositoryRoot,
@@ -856,7 +856,7 @@ describe("M4 strict repeat gate", () => {
         join(
           repositoryRoot,
           "test-results",
-          "m4",
+          "standard-pipeline",
           candidate,
           "local",
           "repeat-summary.json",
@@ -869,7 +869,7 @@ describe("M4 strict repeat gate", () => {
     const repositoryRoot = await temporaryRepository();
     const calls: number[] = [];
     await expect(
-      runM4Repeat({
+      runStandardPipelineRepeat({
         compatibilityIdentity: async () => compatibility,
         git: git({ candidateAfter: "b".repeat(40) }),
         repositoryRoot,
@@ -895,7 +895,7 @@ describe("M4 strict repeat gate", () => {
     const attemptPath = join(
       repositoryRoot,
       "test-results",
-      "m4",
+      "standard-pipeline",
       candidate,
       "local",
       "attempt-01.json",
@@ -907,7 +907,7 @@ describe("M4 strict repeat gate", () => {
       status: "PASS",
     }), "utf8");
 
-    await expect(runM4Repeat({
+    await expect(runStandardPipelineRepeat({
       compatibilityIdentity: async () => compatibility,
       executeCanonical: async () => 0,
       git: git(),
@@ -924,19 +924,19 @@ describe("M4 strict repeat gate", () => {
   it("validates strict attempt schema and every command evidence hash", async () => {
     const repositoryRoot = await temporaryRepository();
     const runId = "strict-run-0001";
-    await runM4Canonical(
+    await runStandardPipelineCanonical(
       { allowDirty: false, repeatAttempt: 1, runId },
       canonicalDependencies(repositoryRoot),
     );
     const attemptPath = join(
       repositoryRoot,
       "test-results",
-      "m4",
+      "standard-pipeline",
       candidate,
       "local",
       "attempt-01.json",
     );
-    await expect(validateM4AttemptEvidence(attemptPath, {
+    await expect(validateStandardPipelineAttemptEvidence(attemptPath, {
       attempt: 1,
       candidate,
       compatibility,
@@ -953,7 +953,7 @@ describe("M4 strict repeat gate", () => {
       "mutated evidence\n",
       "utf8",
     );
-    await expect(validateM4AttemptEvidence(attemptPath, {
+    await expect(validateStandardPipelineAttemptEvidence(attemptPath, {
       attempt: 1,
       candidate,
       compatibility,
@@ -970,14 +970,14 @@ describe("M4 strict repeat gate", () => {
   ])("rejects an attempt with the wrong compatibility %s", async (_label, actual) => {
     const repositoryRoot = await temporaryRepository();
     const runId = "identity-run-0001";
-    await runM4Canonical(
+    await runStandardPipelineCanonical(
       { allowDirty: false, repeatAttempt: 1, runId },
       canonicalDependencies(repositoryRoot),
     );
     const attemptPath = join(
       repositoryRoot,
       "test-results",
-      "m4",
+      "standard-pipeline",
       candidate,
       "local",
       "attempt-01.json",
@@ -988,7 +988,7 @@ describe("M4 strict repeat gate", () => {
     record.compatibility = actual;
     await writeFile(attemptPath, JSON.stringify(record), "utf8");
 
-    await expect(validateM4AttemptEvidence(attemptPath, {
+    await expect(validateStandardPipelineAttemptEvidence(attemptPath, {
       attempt: 1,
       candidate,
       compatibility,
@@ -1000,7 +1000,7 @@ describe("M4 strict repeat gate", () => {
 
   it("rejects a compatibility identity mismatch across repeat attempts", async () => {
     const repositoryRoot = await temporaryRepository();
-    await expect(runM4Repeat({
+    await expect(runStandardPipelineRepeat({
       compatibilityIdentity: async () => compatibility,
       git: git(),
       repositoryRoot,

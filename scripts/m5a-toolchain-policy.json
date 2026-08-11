@@ -55,9 +55,9 @@
           "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
         }
       ],
-      "path": ".github/workflows/m3-visual-windows.yml",
+      "path": ".github/workflows/media-resources-visual-windows.yml",
       "setupCount": 0,
-      "sha256": "bb7b829ee07130e0e9fad40d438b1c3054e10604cd80bae1ce108fbe1ccc9750"
+      "sha256": "48bdbdb0d5f4a29c9db421cb7e920ddf066c6ccad2b45e0de3d90c0b61b7f935"
     }
   ]
 }

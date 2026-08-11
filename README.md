@@ -45,16 +45,17 @@ pnpm install --frozen-lockfile
 pnpm electron:install
 pnpm ffmpeg:provision -- --target darwin-x64
 pnpm check
-pnpm test:m2
-pnpm test:m2:coverage
-pnpm test:m3
+pnpm test:deterministic-core
+pnpm test:deterministic-core:coverage
+pnpm test:media-resources
 pnpm build
 ```
 
 Use `darwin-arm64` on Apple Silicon and `win32-x64` on 64-bit Windows. Start the
 current desktop workbench in development mode with `pnpm dev`.
 
-The M2 gate verifies all eight frozen M0 Golden fixtures by indexed SHA-256 before
+The deterministic-core gate verifies all eight frozen compatibility-baseline
+Golden fixtures by indexed SHA-256 before
 parsing, enforces package import boundaries with the TypeScript compiler API, and
 requires at least 90% Domain/Pipeline lines, statements, and functions with 85%
 branches.
@@ -245,7 +246,7 @@ Run the consolidated M8/M9 local candidate gate from a clean commit:
 pnpm m9:gate
 ```
 
-The gate runs typecheck, M2 boundaries, the M8 gate, agent-skill checks,
+The gate runs typecheck, deterministic-core boundaries, the M8 gate, agent-skill checks,
 six-mode evaluation, the M9 production scan, the Agent Electron E2E, local
 packaging, supply-chain checks, and the candidate-bound audit. Do not
 dispatch GitHub Actions from this command. See

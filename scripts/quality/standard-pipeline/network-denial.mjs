@@ -1,12 +1,12 @@
 import { appendFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
-export const M4_NETWORK_AUDIT_ENV = "ONEPIX_M4_NETWORK_AUDIT_FILE";
-export const M4_NETWORK_DENIAL_MESSAGE = "External I/O forbidden by M4 gate";
+export const STANDARD_PIPELINE_NETWORK_AUDIT_ENV = "ONEPIX_STANDARD_PIPELINE_NETWORK_AUDIT_FILE";
+export const STANDARD_PIPELINE_NETWORK_DENIAL_MESSAGE = "External I/O forbidden by Standard pipeline gate";
 
 const require = createRequire(import.meta.url);
 
-export function isM4LoopbackTarget(value) {
+export function isStandardPipelineLoopbackTarget(value) {
   return value === "localhost" ||
     value === "127.0.0.1" ||
     value === "::1" ||
@@ -15,7 +15,7 @@ export function isM4LoopbackTarget(value) {
 
 function normalizedRequestHost(value) {
   if (typeof value !== "string") return undefined;
-  if (isM4LoopbackTarget(value)) return value;
+  if (isStandardPipelineLoopbackTarget(value)) return value;
   try {
     return new URL(`http://${value}`).hostname;
   } catch {
@@ -23,7 +23,7 @@ function normalizedRequestHost(value) {
   }
 }
 
-export function isM4LoopbackHttpRequest(input, requestOptions) {
+export function isStandardPipelineLoopbackHttpRequest(input, requestOptions) {
   let host;
   if (input instanceof URL) {
     host = input.hostname;
@@ -43,20 +43,20 @@ export function isM4LoopbackHttpRequest(input, requestOptions) {
   ) {
     host = requestOptions.hostname ?? requestOptions.host ?? host;
   }
-  return isM4LoopbackTarget(normalizedRequestHost(host));
+  return isStandardPipelineLoopbackTarget(normalizedRequestHost(host));
 }
 
 function localNetConnection(args) {
   const target = args[0];
   if (typeof target === "string") return true;
   if (typeof target === "number") {
-    return isM4LoopbackTarget(
+    return isStandardPipelineLoopbackTarget(
       typeof args[1] === "string" ? args[1] : "localhost",
     );
   }
   if (target !== null && typeof target === "object") {
     if (typeof target.path === "string") return true;
-    return isM4LoopbackTarget(target.host ?? "localhost");
+    return isStandardPipelineLoopbackTarget(target.host ?? "localhost");
   }
   return false;
 }
@@ -69,12 +69,12 @@ function processAudit(path) {
         `${JSON.stringify({ boundary, kind: "attempt", pid: process.pid })}\n`,
         "utf8",
       );
-      throw new TypeError(M4_NETWORK_DENIAL_MESSAGE);
+      throw new TypeError(STANDARD_PIPELINE_NETWORK_DENIAL_MESSAGE);
     },
   };
 }
 
-export function createM4MemoryAudit() {
+export function createStandardPipelineMemoryAudit() {
   const attempts = [];
   const audit = {
     attempts,
@@ -83,26 +83,26 @@ export function createM4MemoryAudit() {
     },
     deny(boundary) {
       attempts.push(boundary);
-      throw new TypeError(M4_NETWORK_DENIAL_MESSAGE);
+      throw new TypeError(STANDARD_PIPELINE_NETWORK_DENIAL_MESSAGE);
     },
     providerTransport: undefined,
   };
-  audit.providerTransport = createM4ProviderTransport(audit);
+  audit.providerTransport = createStandardPipelineProviderTransport(audit);
   return audit;
 }
 
-export function createM4ProviderTransport(audit = activeProcessAudit) {
+export function createStandardPipelineProviderTransport(audit = activeProcessAudit) {
   return {
     async request() {
       if (audit === undefined) {
-        throw new TypeError("M4 provider transport requires an active audit");
+        throw new TypeError("Standard pipeline provider transport requires an active audit");
       }
       return audit.deny("provider.transport");
     },
   };
 }
 
-export function installM4NetworkDenial(audit, options = {}) {
+export function installStandardPipelineNetworkDenial(audit, options = {}) {
   const dns = require("node:dns");
   const http = require("node:http");
   const https = require("node:https");
@@ -137,7 +137,7 @@ export function installM4NetworkDenial(audit, options = {}) {
     };
   const deniedExternalHttp = (boundary, original) =>
     function guardedRequest(...args) {
-      if (isM4LoopbackHttpRequest(args[0], args[1])) {
+      if (isStandardPipelineLoopbackHttpRequest(args[0], args[1])) {
         return Reflect.apply(original, this, args);
       }
       return audit.deny(boundary);
@@ -187,7 +187,7 @@ export function installM4NetworkDenial(audit, options = {}) {
   };
 }
 
-const auditPath = process.env[M4_NETWORK_AUDIT_ENV];
+const auditPath = process.env[STANDARD_PIPELINE_NETWORK_AUDIT_ENV];
 const activeProcessAudit = typeof auditPath === "string" && auditPath !== ""
   ? processAudit(auditPath)
   : undefined;
@@ -198,5 +198,5 @@ if (activeProcessAudit !== undefined) {
     `${JSON.stringify({ kind: "ready", pid: process.pid })}\n`,
     "utf8",
   );
-  installM4NetworkDenial(activeProcessAudit, { allowLocalhostDns: true });
+  installStandardPipelineNetworkDenial(activeProcessAudit, { allowLocalhostDns: true });
 }

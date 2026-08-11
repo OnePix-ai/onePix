@@ -309,7 +309,7 @@ describe.each(boundaries)("$path dependency boundaries", (boundary) => {
   });
 });
 
-describe("M2 import scanner", () => {
+describe("Deterministic core import scanner", () => {
   it("discovers static, dynamic, type-only, and re-export module specifiers", () => {
     expect(
       importsFromSource(`
@@ -451,7 +451,7 @@ describe("M2 import scanner", () => {
     }
   });
 
-  it("exposes only the approved M3 package entries and dependencies", async () => {
+  it("exposes only the approved Media resources package entries and dependencies", async () => {
     const media = await loadManifest("packages/media");
     const resources = await loadManifest("packages/resources");
     const modelPorts = await loadManifest("packages/model-ports");

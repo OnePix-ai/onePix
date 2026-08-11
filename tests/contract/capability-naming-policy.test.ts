@@ -26,6 +26,6 @@ describe("active capability naming policy", () => {
     expect(isHistoricalNamingPath("docs/superpowers/plans/2026-07-13-m2-plan.md")).toBe(true);
     expect(isHistoricalNamingPath("docs/superpowers/specs/2026-08-12-capability-semantic-naming-design.md")).toBe(true);
     expect(isHistoricalNamingPath("docs/migration/m7-completion-audit.md")).toBe(true);
-    expect(isHistoricalNamingPath("docs/development/m4-verification.md")).toBe(false);
+    expect(isHistoricalNamingPath("docs/development/standard-pipeline-verification.md")).toBe(false);
   });
 });

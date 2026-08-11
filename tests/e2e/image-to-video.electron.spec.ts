@@ -170,7 +170,7 @@ function resourceId(manifest: ResourceManifest, displayName: string): string {
 async function capabilityAudit(profilePath: string): Promise<CapabilityAudit[]> {
   try {
     const text = await readFile(
-      join(profilePath, "onepix", "m4-fixture-capability-audit.jsonl"),
+      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter(Boolean).map(
@@ -300,7 +300,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
       env: {
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
-        ONEPIX_M4_FIXTURE_CAPABILITIES: "1",
+        ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
       },
       timeout: 20_000,
     });

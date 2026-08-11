@@ -3,7 +3,7 @@ import { join } from "node:path";
 import {
   readFrozenEntry,
   readFrozenManifest,
-} from "./compatibility/frozen-run.mjs";
+} from "../../compatibility/frozen-run.mjs";
 
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const scenarioNamePattern = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/u;
@@ -21,12 +21,12 @@ function exactKeys(value, expected, label) {
   return value;
 }
 
-export function assertM4CompatibilityIdentity(actual, expected) {
+export function assertStandardPipelineCompatibilityIdentity(actual, expected) {
   exactKeys(actual, [
     "manifestSha256",
     "scenarioCount",
     "schemaVersion",
-  ], "M4 compatibility identity");
+  ], "Standard pipeline compatibility identity");
   if (
     !sha256Pattern.test(actual.manifestSha256) ||
     !Number.isSafeInteger(actual.scenarioCount) ||
@@ -38,12 +38,12 @@ export function assertM4CompatibilityIdentity(actual, expected) {
       actual.schemaVersion !== expected.schemaVersion
     )
   ) {
-    throw new Error("M4 compatibility identity is invalid");
+    throw new Error("Standard pipeline compatibility identity is invalid");
   }
   return actual;
 }
 
-export async function readM4CompatibilityIdentity(repositoryRoot) {
+export async function readStandardPipelineCompatibilityIdentity(repositoryRoot) {
   const compatibilityRoot = join(
     repositoryRoot,
     "tests",

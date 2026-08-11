@@ -80,7 +80,7 @@ async function capabilityOperationCount(
 ): Promise<number> {
   try {
     const text = await readFile(
-      join(profilePath, "onepix", "m4-fixture-capability-audit.jsonl"),
+      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter((line) =>
@@ -212,7 +212,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
       env: {
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
-        ONEPIX_M4_FIXTURE_CAPABILITIES: "1",
+        ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
       },
       timeout: 20_000,
     });
@@ -303,7 +303,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     )).toBe(1);
 
     const auditText = await readFile(
-      join(profilePath, "onepix", "m4-fixture-capability-audit.jsonl"),
+      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     const audit = auditText.trim().split("\n").map(

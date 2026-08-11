@@ -169,7 +169,7 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
       env: {
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
-        ONEPIX_M4_FIXTURE_CAPABILITIES: "1",
+        ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
         ONEPIX_M9_AGENT_FIXTURE: "1",
       },
       timeout: 20_000,

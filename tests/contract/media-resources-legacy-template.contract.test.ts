@@ -35,7 +35,7 @@ async function filesBelow(root: string): Promise<string[]> {
   return files.flat();
 }
 
-describe("M3 legacy template compatibility boundary", () => {
+describe("Media resources legacy template compatibility boundary", () => {
   it("projects reviewed repository-owned bytes through the strict manifest boundary", async () => {
     const frozenManifest = await readFrozenManifest(compatibilityRoot, compatibilityManifestPath);
     const entry = frozenManifest.entries.find(({ path }) => path === projectionCasesPath);

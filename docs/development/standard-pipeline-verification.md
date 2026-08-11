@@ -1,13 +1,13 @@
-# M4 Local Verification
+# Standard pipeline Local Verification
 
 ## Scope
 
-M4 local verification covers the frozen TypeScript compatibility Golden,
+Standard pipeline local verification covers the frozen TypeScript compatibility Golden,
 Standard and Batch boundaries, generation and IPC contracts, the production
 Standard pipeline and Utility services, real media, task activity projection,
 playback and resource import, and the production Quick Create Electron path.
 
-The released onePix application and its M4 gate do not invoke legacy source implementation or a
+The released onePix application and its Standard pipeline gate do not invoke legacy source implementation or a
 sibling checkout. Compatibility is bound to
 `tests/fixtures/compatibility/golden/manifest.json`: its exact SHA-256,
 `schema_version`, and scenario count are recorded with each canonical run. The
@@ -19,10 +19,10 @@ and every indexed scenario before the identity is accepted.
 Run the focused deterministic suite:
 
 ```bash
-pnpm test:m4
+pnpm test:standard-pipeline
 ```
 
-This command uses the frozen path array in `scripts/run-m4-tests.mjs`, invokes
+This command uses the frozen path array in `scripts/run-standard-pipeline-tests.mjs`, invokes
 the resolved pnpm JavaScript CLI through the native Node executable with
 `shell: false`, and installs process-local denials for Node
 HTTP/HTTPS, fetch, net, and DNS. Exact `localhost` lookup is resolved to the
@@ -35,32 +35,32 @@ reported readiness.
 Run ownership-scoped coverage:
 
 ```bash
-pnpm test:m4:coverage
+pnpm test:standard-pipeline:coverage
 ```
 
 The thresholds are lines 90%, statements 90%, functions 90%, and branches 85%.
 Coverage runs through the same fail-closed process denial and readiness audit.
-Coverage owns the M4 Standard/Batch application code, generation contracts,
+Coverage owns the Standard pipeline Standard/Batch application code, generation contracts,
 Standard pipeline and runner extension, Utility Standard and frame render
 services, task event projection, playback/resource import, and Quick Create.
-Generated output, type-only indexes/interfaces, and pre-M4 modules are not part
+Generated output, type-only indexes/interfaces, and pre-Standard pipeline modules are not part
 of this metric.
 
 Run one canonical local candidate:
 
 ```bash
-pnpm test:m4:canonical
+pnpm test:standard-pipeline:canonical
 ```
 
 Canonical execution requires a clean tracked worktree and binds every command
 to the full commit returned by `git rev-parse HEAD`. It runs, in order:
 
 1. `pnpm test:compatibility`;
-2. the focused M4 suite;
-3. M4 coverage;
+2. the focused Standard pipeline suite;
+3. Standard pipeline coverage;
 4. real Standard media integration;
 5. `tests/e2e/quick-create.electron.spec.ts` with
-   `ONEPIX_M4_FIXTURE_CAPABILITIES=1`.
+   `ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES=1`.
 
 Every Node/Electron command has an independent denial audit. A missing preload,
 an invalid audit record, or any external-I/O attempt fails the command.
@@ -68,7 +68,7 @@ an invalid audit record, or any external-I/O attempt fails the command.
 During development only, an explicit dirty override is available:
 
 ```bash
-pnpm test:m4:canonical -- --allow-dirty
+pnpm test:standard-pipeline:canonical -- --allow-dirty
 ```
 
 The override does not change the candidate or evidence lane and is not valid
@@ -77,7 +77,7 @@ for release evidence.
 Run the strict repeat gate:
 
 ```bash
-pnpm test:m4:repeat
+pnpm test:standard-pipeline:repeat
 ```
 
 The repeat gate computes the actual frozen compatibility identity once,
@@ -95,7 +95,7 @@ and frozen manifest.
 Local evidence is written atomically under:
 
 ```text
-test-results/m4/<candidate>/local/
+test-results/standard-pipeline/<candidate>/local/
 ```
 
 Canonical JSON records the exact candidate, platform and architecture,
@@ -115,4 +115,4 @@ attempts use `attempt-01.json` through
 Local evidence is never trusted and never packaged. The current protected M8
 workflow independently verifies candidate, provenance, platform, workflow, and
 target evidence before publishing release artifacts; it does not contain an
-`m4-audit` job.
+`standard-pipeline-audit` job.

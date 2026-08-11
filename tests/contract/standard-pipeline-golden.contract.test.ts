@@ -2,19 +2,19 @@ import { describe, expect, it } from "vitest";
 
 import {
   compareValue,
-  normalizeM4Progress,
+  normalizeStandardPipelineProgress,
 } from "../support/semantic-comparator.js";
 import {
-  M4_REFERENCE_SCENARIOS,
-  loadM4Golden,
-  projectM4PythonSemantics,
-  projectM4TypeScriptSemantics,
-  runM4Fixture,
-} from "../support/m4-fixtures.js";
+  STANDARD_PIPELINE_REFERENCE_SCENARIOS,
+  loadStandardPipelineGolden,
+  projectStandardPipelinePythonSemantics,
+  projectStandardPipelineTypeScriptSemantics,
+  runStandardPipelineFixture,
+} from "../support/standard-pipeline-fixtures.js";
 
-describe("M4 Python/TypeScript semantic Golden", () => {
-  it("keeps the reviewed M4 scenario catalog sorted and candidate-independent", () => {
-    expect(M4_REFERENCE_SCENARIOS).toEqual([
+describe("Standard pipeline Python/TypeScript semantic Golden", () => {
+  it("keeps the reviewed Standard pipeline scenario catalog sorted and candidate-independent", () => {
+    expect(STANDARD_PIPELINE_REFERENCE_SCENARIOS).toEqual([
       "batch.continue-after-failure",
       "error.cancel",
       "standard.bgm.loop",
@@ -31,21 +31,21 @@ describe("M4 Python/TypeScript semantic Golden", () => {
       "template.static.portrait",
       "template.video.square",
     ]);
-    expect(Object.isFrozen(M4_REFERENCE_SCENARIOS)).toBe(true);
+    expect(Object.isFrozen(STANDARD_PIPELINE_REFERENCE_SCENARIOS)).toBe(true);
   });
 
-  for (const scenarioId of M4_REFERENCE_SCENARIOS) {
+  for (const scenarioId of STANDARD_PIPELINE_REFERENCE_SCENARIOS) {
     it(`matches the reviewed Python semantic surface for ${scenarioId}`, async () => {
-      const reviewed = await loadM4Golden(scenarioId);
-      const candidate = await runM4Fixture(scenarioId, { seed: 1 });
+      const reviewed = await loadStandardPipelineGolden(scenarioId);
+      const candidate = await runStandardPipelineFixture(scenarioId, { seed: 1 });
 
       expect(reviewed.index.schema_version).toBe(1);
       expect(reviewed.entry.sha256).toBe(reviewed.goldenSha256);
       expect(reviewed.golden.scenario_id).toBe(scenarioId);
       expect(reviewed.golden.implementation).toBe("python-0.3.0");
 
-      const reference = projectM4PythonSemantics(reviewed.golden);
-      const actual = projectM4TypeScriptSemantics(candidate);
+      const reference = projectStandardPipelinePythonSemantics(reviewed.golden);
+      const actual = projectStandardPipelineTypeScriptSemantics(candidate);
       const differences = compareValue("", reference, actual);
 
       if (scenarioId === "standard.fixed.empty") {
@@ -69,17 +69,17 @@ describe("M4 Python/TypeScript semantic Golden", () => {
   }
 
   it("is deterministic for the same scenario and seed", async () => {
-    const first = await runM4Fixture("standard.runninghub.concurrent", { seed: 1 });
-    const second = await runM4Fixture("standard.runninghub.concurrent", { seed: 1 });
+    const first = await runStandardPipelineFixture("standard.runninghub.concurrent", { seed: 1 });
+    const second = await runStandardPipelineFixture("standard.runninghub.concurrent", { seed: 1 });
 
-    expect(projectM4TypeScriptSemantics(first)).toEqual(
-      projectM4TypeScriptSemantics(second),
+    expect(projectStandardPipelineTypeScriptSemantics(first)).toEqual(
+      projectStandardPipelineTypeScriptSemantics(second),
     );
   });
 
   it("binds service order to observed TypeScript calls", async () => {
-    const reviewed = await loadM4Golden("standard.fixed.line");
-    const fixture = await runM4Fixture("standard.fixed.line", { seed: 1 });
+    const reviewed = await loadStandardPipelineGolden("standard.fixed.line");
+    const fixture = await runStandardPipelineFixture("standard.fixed.line", { seed: 1 });
 
     expect(fixture.serviceCalls).toContain("generate_title");
     const withoutTitleCall = {
@@ -89,55 +89,55 @@ describe("M4 Python/TypeScript semantic Golden", () => {
     expect(
       compareValue(
         "",
-        projectM4PythonSemantics(reviewed.golden),
-        projectM4TypeScriptSemantics(withoutTitleCall),
+        projectStandardPipelinePythonSemantics(reviewed.golden),
+        projectStandardPipelineTypeScriptSemantics(withoutTitleCall),
       ),
     ).not.toEqual([]);
   });
 
   it("binds generated Storyboard text and prompts to exact observed values", async () => {
-    const reviewed = await loadM4Golden("standard.generate.single");
-    const original = projectM4PythonSemantics(reviewed.golden);
+    const reviewed = await loadStandardPipelineGolden("standard.generate.single");
+    const original = projectStandardPipelinePythonSemantics(reviewed.golden);
 
     for (const field of ["narration", "image_prompt"] as const) {
       const mutation = structuredClone(reviewed.golden);
       const storyboard = mutation.storyboard as Record<string, unknown>;
       const frames = storyboard.frames as Array<Record<string, unknown>>;
       frames[0]![field] = `mutated-${field}`;
-      expect(projectM4PythonSemantics(mutation).storyboard).not.toEqual(
+      expect(projectStandardPipelinePythonSemantics(mutation).storyboard).not.toEqual(
         original.storyboard,
       );
     }
 
-    const fixture = await runM4Fixture("standard.generate.single", { seed: 1 });
-    const actual = projectM4TypeScriptSemantics(fixture);
+    const fixture = await runStandardPipelineFixture("standard.generate.single", { seed: 1 });
+    const actual = projectStandardPipelineTypeScriptSemantics(fixture);
     for (const field of ["narration", "image_prompt"] as const) {
       const mutation = structuredClone(fixture);
       const output = mutation.output as Record<string, unknown>;
       const storyboard = output.storyboard as Record<string, unknown>;
       const frames = storyboard.frames as Array<Record<string, unknown>>;
       frames[0]![field] = `mutated-${field}`;
-      expect(projectM4TypeScriptSemantics(mutation).storyboard).not.toEqual(
+      expect(projectStandardPipelineTypeScriptSemantics(mutation).storyboard).not.toEqual(
         actual.storyboard,
       );
     }
   });
 
   it("derives the Python seed from the reviewed Golden input", async () => {
-    const reviewed = await loadM4Golden("standard.generate.single");
-    const original = projectM4PythonSemantics(reviewed.golden);
+    const reviewed = await loadStandardPipelineGolden("standard.generate.single");
+    const original = projectStandardPipelinePythonSemantics(reviewed.golden);
     const mutation = structuredClone(reviewed.golden);
     const input = mutation.input as Record<string, unknown>;
     const params = input.params as Record<string, unknown>;
     params.seed = 2;
 
-    expect(projectM4PythonSemantics(mutation).metadata).not.toEqual(
+    expect(projectStandardPipelinePythonSemantics(mutation).metadata).not.toEqual(
       original.metadata,
     );
   });
 
   it("binds RunningHub actions to cumulative source progress and Main projection", async () => {
-    const fixture = await runM4Fixture("standard.runninghub.concurrent", { seed: 1 });
+    const fixture = await runStandardPipelineFixture("standard.runninghub.concurrent", { seed: 1 });
     const progress = Object.fromEntries(
       fixture.progress.map((record) => [record.action, record]),
     );
@@ -175,18 +175,18 @@ describe("M4 Python/TypeScript semantic Golden", () => {
   });
 
   it("projects actual Golden artifact records", async () => {
-    const reviewed = await loadM4Golden("standard.fixed.line");
+    const reviewed = await loadStandardPipelineGolden("standard.fixed.line");
     const artifactMutation = structuredClone(reviewed.golden);
     const artifact = artifactMutation.artifacts[0] as Record<string, unknown>;
     artifact.kind = "mutated-output";
-    expect(() => projectM4PythonSemantics(artifactMutation)).toThrow(
+    expect(() => projectStandardPipelinePythonSemantics(artifactMutation)).toThrow(
       /Python artifact/iu,
     );
   });
 
   it("derives Python stage order from causal sequence evidence", async () => {
-    const reviewed = await loadM4Golden("standard.fixed.line");
-    const original = projectM4PythonSemantics(reviewed.golden);
+    const reviewed = await loadStandardPipelineGolden("standard.fixed.line");
+    const original = projectStandardPipelinePythonSemantics(reviewed.golden);
     const orderMutation = structuredClone(reviewed.golden);
     const progress = orderMutation.progress_events as Array<Record<string, unknown>>;
     const split = progress.find((record) => record.event_type === "splitting_script");
@@ -194,14 +194,14 @@ describe("M4 Python/TypeScript semantic Golden", () => {
     expect(split).toBeDefined();
     expect(title).toBeDefined();
     [split!.sequence, title!.sequence] = [title!.sequence, split!.sequence];
-    expect(projectM4PythonSemantics(orderMutation).stage_order).not.toEqual(
+    expect(projectStandardPipelinePythonSemantics(orderMutation).stage_order).not.toEqual(
       original.stage_order,
     );
   });
 
   it("fails closed on arbitrary legacy or stage-relative progress records", () => {
     expect(() =>
-      normalizeM4Progress("python", [
+      normalizeStandardPipelineProgress("python", [
         {
           action: null,
           event_type: "splitting_script",
@@ -226,7 +226,7 @@ describe("M4 Python/TypeScript semantic Golden", () => {
     ).toThrow(/Unsupported Python progress event/iu);
 
     expect(() =>
-      normalizeM4Progress("typescript", [
+      normalizeStandardPipelineProgress("typescript", [
         {
           action: "invented progress",
           event_type: "progress",
@@ -237,7 +237,7 @@ describe("M4 Python/TypeScript semantic Golden", () => {
     ).toThrow(/TypeScript progress event/iu);
 
     expect(() =>
-      normalizeM4Progress("typescript", [
+      normalizeStandardPipelineProgress("typescript", [
         {
           action: "frame.0.start",
           consumed_stage_progress: [0.5],
@@ -249,7 +249,7 @@ describe("M4 Python/TypeScript semantic Golden", () => {
     ).toThrow(/TypeScript Main projection/iu);
 
     expect(() =>
-      normalizeM4Progress("typescript", [
+      normalizeStandardPipelineProgress("typescript", [
         {
           action: "frame.0.complete",
           consumed_stage_progress: [0.2, 0.4, 0.6, 0.7],
@@ -261,7 +261,7 @@ describe("M4 Python/TypeScript semantic Golden", () => {
     ).toThrow(/TypeScript frame completion source/iu);
 
     expect(() =>
-      normalizeM4Progress("python", [
+      normalizeStandardPipelineProgress("python", [
         {
           action: "invented",
           event_type: "generating_title",

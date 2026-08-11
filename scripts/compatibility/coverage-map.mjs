@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseJsonWithoutDuplicateMembers } from "./frozen-run.mjs";
-const REQUIRED_ENTRY_DIGEST = "157d2bfd5434e5c3d8da425974ae4bb3513b7cd5f03538b9e1d9a58910e361b2";
+const REQUIRED_ENTRY_DIGEST = "a34f038dd5a640d8ed3ab4e445c3549b372ac9e6e0402249792a8695b893e98c";
 
 export const requiredCharacterizationMappings = Object.freeze([
   [
@@ -29,29 +29,29 @@ export const requiredCharacterizationMappings = Object.freeze([
     "reference/python/scripts/characterization/generate_media_fixtures.py",
     [
       "tests/unit/media-fixture-generator.test.ts",
-      "tests/contract/m3-media-golden.contract.test.ts"
+      "tests/contract/media-resources-golden.contract.test.ts"
     ]
   ],
   [
     "reference/python/scripts/characterization/probe_media.py",
     [
       "tests/unit/media-fixture-generator.test.ts",
-      "tests/contract/m3-media-golden.contract.test.ts"
+      "tests/contract/media-resources-golden.contract.test.ts"
     ]
   ],
   [
     "reference/python/scripts/characterization/run_asset_reference.py",
     [
-      "tests/contract/m2-golden.contract.test.ts",
-      "tests/contract/m4-standard-golden.contract.test.ts",
+      "tests/contract/deterministic-core-golden.contract.test.ts",
+      "tests/contract/standard-pipeline-golden.contract.test.ts",
       "tests/contract/m6a-characterization.test.ts"
     ]
   ],
   [
     "reference/python/scripts/characterization/run_reference.py",
     [
-      "tests/contract/m2-golden.contract.test.ts",
-      "tests/contract/m4-standard-golden.contract.test.ts",
+      "tests/contract/deterministic-core-golden.contract.test.ts",
+      "tests/contract/standard-pipeline-golden.contract.test.ts",
       "tests/contract/m6a-characterization.test.ts"
     ]
   ],
@@ -123,8 +123,8 @@ export const requiredCharacterizationMappings = Object.freeze([
   [
     "reference/python/tests/characterization/support/fakes.py",
     [
-      "tests/contract/m2-golden.contract.test.ts",
-      "tests/contract/m4-standard-golden.contract.test.ts",
+      "tests/contract/deterministic-core-golden.contract.test.ts",
+      "tests/contract/standard-pipeline-golden.contract.test.ts",
       "tests/contract/m6a-characterization.test.ts"
     ]
   ],
@@ -176,7 +176,7 @@ export const requiredCharacterizationMappings = Object.freeze([
   [
     "reference/python/tests/characterization/test_no_external_io.py",
     [
-      "tests/contract/m4-network-denial.contract.test.ts",
+      "tests/contract/standard-pipeline-network-denial.contract.test.ts",
       "tests/contract/m5e-production-boundaries.test.ts"
     ]
   ],
@@ -203,7 +203,7 @@ export const requiredCharacterizationMappings = Object.freeze([
   [
     "reference/python/tests/characterization/test_reference_manifest.py",
     [
-      "tests/contract/m2-golden.contract.test.ts"
+      "tests/contract/deterministic-core-golden.contract.test.ts"
     ]
   ],
   [
@@ -230,7 +230,7 @@ export const requiredCharacterizationMappings = Object.freeze([
     "reference/python/tests/characterization/test_standard_pipeline_trace.py",
     [
       "apps/desktop/test/standard-services.test.ts",
-      "tests/contract/m4-standard-golden.contract.test.ts"
+      "tests/contract/standard-pipeline-golden.contract.test.ts"
     ]
   ],
   [

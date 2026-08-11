@@ -29,7 +29,7 @@ async function fixtureRoot(utilitySource = guardedUtilitySource): Promise<string
 const guardedUtilitySource = `
 const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
   executionMode,
-  process.env.ONEPIX_M4_FIXTURE_CAPABILITIES,
+  process.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES,
 );
 const fixtureVideoBytes = fixtureCapabilities
   ? new Uint8Array(readFileSync("input.mp4"))

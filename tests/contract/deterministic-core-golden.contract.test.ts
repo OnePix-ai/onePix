@@ -250,8 +250,8 @@ function verifyDigest(bytes: Uint8Array, expected: string): void {
   }
 }
 
-describe("M2 frozen Golden contract", () => {
-  it("verifies all eight indexed raw fixtures before parsing and round-trips each M2 projection", async () => {
+describe("Deterministic core frozen Golden contract", () => {
+  it("verifies all eight indexed raw fixtures before parsing and round-trips each Deterministic core projection", async () => {
     await readFrozenManifest(compatibilityDirectory, new URL("manifest.json", compatibilityDirectory));
     const manifestBytes = await readFile(new URL("manifest.json", referenceDirectory));
     const manifest = parseManifest(JSON.parse(manifestBytes.toString("utf8")));

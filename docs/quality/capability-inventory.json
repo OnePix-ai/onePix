@@ -5,8 +5,8 @@
       "id": "compatibility-baseline",
       "capabilities": ["compatibility-baseline"],
       "owners": ["tests/fixtures"],
-      "tests": ["tests/contract/m2-golden.contract.test.ts", "tests/unit/semantic-comparator.test.ts"],
-      "gates": ["pnpm test:m2"],
+      "tests": ["tests/contract/deterministic-core-golden.contract.test.ts", "tests/unit/semantic-comparator.test.ts"],
+      "gates": ["pnpm test:deterministic-core"],
       "verification": {
         "local_status": "PASS"
       }
@@ -25,8 +25,8 @@
       "id": "deterministic-core",
       "capabilities": ["deterministic-kernel"],
       "owners": ["packages/domain", "packages/application", "packages/pipelines", "packages/persistence"],
-      "tests": ["tests/contract/m2-golden.contract.test.ts"],
-      "gates": ["pnpm test:m2"],
+      "tests": ["tests/contract/deterministic-core-golden.contract.test.ts"],
+      "gates": ["pnpm test:deterministic-core"],
       "verification": {
         "local_status": "PASS"
       }
@@ -35,8 +35,8 @@
       "id": "media-resources",
       "capabilities": ["media-template-rendering"],
       "owners": ["packages/media", "packages/resources"],
-      "tests": ["tests/contract/m3-media-golden.contract.test.ts"],
-      "gates": ["pnpm test:m3"],
+      "tests": ["tests/contract/media-resources-golden.contract.test.ts"],
+      "gates": ["pnpm test:media-resources"],
       "verification": {
         "local_status": "PASS"
       }
@@ -45,8 +45,8 @@
       "id": "standard-pipeline",
       "capabilities": ["standard-pipeline"],
       "owners": ["apps/desktop/src/utility/standard"],
-      "tests": ["tests/contract/m4-standard-golden.contract.test.ts"],
-      "gates": ["pnpm test:m4"],
+      "tests": ["tests/contract/standard-pipeline-golden.contract.test.ts"],
+      "gates": ["pnpm test:standard-pipeline"],
       "verification": {
         "local_status": "PASS"
       }

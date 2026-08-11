@@ -4,7 +4,7 @@ import { platform as hostPlatform, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { M4_NETWORK_AUDIT_ENV } from "./m4-network-denial.mjs";
+import { STANDARD_PIPELINE_NETWORK_AUDIT_ENV } from "./network-denial.mjs";
 
 export function resolvePnpmInvocation(args, options = {}) {
   const platform = options.platform ?? hostPlatform();
@@ -17,12 +17,12 @@ export function resolvePnpmInvocation(args, options = {}) {
     return { args: [npmExecPath, ...args], executable: execPath };
   }
   if (platform === "win32") {
-    throw new Error("M4 requires npm_execpath to resolve the native pnpm CLI on Windows");
+    throw new Error("Standard pipeline requires npm_execpath to resolve the native pnpm CLI on Windows");
   }
   return { args: [...args], executable: "pnpm" };
 }
 
-export async function readM4Audit(path) {
+export async function readStandardPipelineAudit(path) {
   try {
     return (await readFile(path, "utf8"))
       .split("\n")
@@ -36,7 +36,7 @@ export async function readM4Audit(path) {
   }
 }
 
-export function assertM4Audit(records) {
+export function assertStandardPipelineAudit(records) {
   for (const record of records) {
     if (
       record === null ||
@@ -45,17 +45,17 @@ export function assertM4Audit(records) {
       (record.kind !== "ready" &&
         !(record.kind === "attempt" && typeof record.boundary === "string"))
     ) {
-      throw new Error("M4 external I/O audit record is invalid");
+      throw new Error("Standard pipeline external I/O audit record is invalid");
     }
   }
   const readyProcesses = records.filter(({ kind }) => kind === "ready").length;
   if (readyProcesses === 0) {
-    throw new Error("M4 network denial preload did not report readiness");
+    throw new Error("Standard pipeline network denial preload did not report readiness");
   }
   const attempts = records.filter(({ kind }) => kind === "attempt");
   if (attempts.length !== 0) {
     throw new Error(
-      `M4 external I/O audit recorded ${attempts.length} attempt${
+      `Standard pipeline external I/O audit recorded ${attempts.length} attempt${
         attempts.length === 1 ? "" : "s"
       }`,
     );
@@ -63,15 +63,15 @@ export function assertM4Audit(records) {
   return { attempts: 0, readyProcesses };
 }
 
-export async function runWithM4NetworkAudit(run, options = {}) {
+export async function runWithStandardPipelineNetworkAudit(run, options = {}) {
   const auditPath = options.auditPath ??
-    join(tmpdir(), `onepix-m4-network-${process.pid}-${randomUUID()}.jsonl`);
+    join(tmpdir(), `onepix-standard-pipeline-network-${process.pid}-${randomUUID()}.jsonl`);
   const prepareAudit = options.prepareAudit ?? (() => rm(auditPath, { force: true }));
-  const readAudit = options.readAudit ?? (() => readM4Audit(auditPath));
+  const readAudit = options.readAudit ?? (() => readStandardPipelineAudit(auditPath));
   const removeAudit = options.removeAudit ?? (() => rm(auditPath, { force: true }));
   await prepareAudit();
   const preload = `--import=${pathToFileURL(
-    fileURLToPath(new URL("./m4-network-denial.mjs", import.meta.url)),
+    fileURLToPath(new URL("./network-denial.mjs", import.meta.url)),
   ).href}`;
   const baseEnv = options.env ?? process.env;
   const nodeOptions = baseEnv.NODE_OPTIONS?.trim();
@@ -80,11 +80,11 @@ export async function runWithM4NetworkAudit(run, options = {}) {
     NODE_OPTIONS: nodeOptions === undefined || nodeOptions === ""
       ? preload
       : `${nodeOptions} ${preload}`,
-    [M4_NETWORK_AUDIT_ENV]: auditPath,
+    [STANDARD_PIPELINE_NETWORK_AUDIT_ENV]: auditPath,
   };
   try {
     const value = await run(env);
-    const audit = assertM4Audit(await readAudit());
+    const audit = assertStandardPipelineAudit(await readAudit());
     return { audit, value };
   } finally {
     await removeAudit();

@@ -740,7 +740,7 @@ export function isM5AQuickCreateElectronInvocationAllowed(context, args, options
     args[2] !== "--force-color-profile=srgb" ||
     args[3] !== "--lang=en-US" ||
     options?.env?.ONEPIX_E2E_TEST_MODE !== "1" ||
-    options?.env?.ONEPIX_M4_FIXTURE_CAPABILITIES !== "1"
+    options?.env?.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES !== "1"
   ) {
     return false;
   }

@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
-import { M3_AUDIT_GATES } from "./m3-audit.mjs";
+import { MEDIA_RESOURCES_AUDIT_GATES } from "./quality/media-resources/audit.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 const defaultRepositoryRoot = resolve(dirname(scriptPath), "..");
@@ -27,11 +27,11 @@ function isSourceRefForEvent(eventName, sourceRef) {
     /^refs\/(?:heads|tags)\/.+/u.test(sourceRef);
 }
 
-export async function runM3Gate(id, options = {}) {
+export async function runMediaResourcesGate(id, options = {}) {
   const repositoryRoot = resolve(options.repositoryRoot ?? defaultRepositoryRoot);
-  const gate = M3_AUDIT_GATES.find((candidate) => candidate.id === id);
+  const gate = MEDIA_RESOURCES_AUDIT_GATES.find((candidate) => candidate.id === id);
   if (gate === undefined) {
-    throw new Error(`Unknown M3 evidence gate: ${id}`);
+    throw new Error(`Unknown Media resources evidence gate: ${id}`);
   }
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
@@ -39,10 +39,10 @@ export async function runM3Gate(id, options = {}) {
   const git = options.git ?? ((args) => runGit(repositoryRoot, args));
   const candidate = (await git(["rev-parse", "HEAD"])).trim();
   if (!candidatePattern.test(candidate)) {
-    throw new Error("Unable to resolve the M3 candidate commit");
+    throw new Error("Unable to resolve the Media resources candidate commit");
   }
   if ((await git(["status", "--porcelain", "--untracked-files=all"])).trim() !== "") {
-    throw new Error("M3 evidence requires a clean candidate worktree");
+    throw new Error("Media resources evidence requires a clean candidate worktree");
   }
   const env = options.env ?? process.env;
   const provenance = await createProvenance(
@@ -68,7 +68,7 @@ export async function runM3Gate(id, options = {}) {
     outputText += result.output;
     if (!result.output.endsWith("\n")) outputText += "\n";
     if (Buffer.byteLength(outputText, "utf8") > maxOutputBytes) {
-      throw new Error("M3 evidence output exceeds the bounded log size");
+      throw new Error("Media resources evidence output exceeds the bounded log size");
     }
     if (result.exitCode !== 0) {
       exitCode = result.exitCode;
@@ -83,7 +83,7 @@ export async function runM3Gate(id, options = {}) {
     completedCandidate.trim() !== candidate ||
     completedStatus.trim() !== ""
   ) {
-    throw new Error("Candidate changed while M3 gate was running");
+    throw new Error("Candidate changed while Media resources gate was running");
   }
   const completedAt = clock.now().toISOString();
   const log = {
@@ -99,7 +99,7 @@ export async function runM3Gate(id, options = {}) {
     startedAt,
     target: gate.target,
   };
-  const evidenceDirectory = resolve(repositoryRoot, "test-results", "m3");
+  const evidenceDirectory = resolve(repositoryRoot, "test-results", "media-resources");
   const logPath = resolve(evidenceDirectory, `${gate.id}.json`);
   const logBytes = Buffer.from(`${JSON.stringify(log, null, 2)}\n`, "utf8");
   await mkdir(evidenceDirectory, { recursive: true });
@@ -128,14 +128,14 @@ function executionsForGate(id, platform, env) {
     "compatibility-contracts": ["pnpm", ["test:compatibility"]],
     "electron-e2e": ["pnpm", ["test:e2e"]],
     "renderer-layout": ["pnpm", ["test:renderer-layout"]],
-    "test-m2": ["pnpm", ["test:m2"]],
-    "test-m2-coverage": ["pnpm", ["test:m2:coverage"]],
-    "test-m3": ["pnpm", ["test:m3"]],
-    "visual-macos": ["pnpm", ["test:m3:visual"]],
-    "visual-windows": ["pnpm", ["test:m3:visual"]],
+    "test-deterministic-core": ["pnpm", ["test:deterministic-core"]],
+    "test-deterministic-core-coverage": ["pnpm", ["test:deterministic-core:coverage"]],
+    "test-media-resources": ["pnpm", ["test:media-resources"]],
+    "visual-macos": ["pnpm", ["test:media-resources:visual"]],
+    "visual-windows": ["pnpm", ["test:media-resources:visual"]],
   }[id];
   if (executions === undefined) {
-    throw new Error(`M3 evidence gate has no execution plan: ${id}`);
+    throw new Error(`Media resources evidence gate has no execution plan: ${id}`);
   }
   const [executable, args] = executions;
   if (executable === "pnpm" && platform === "win32") {
@@ -152,7 +152,7 @@ function assertNativeTarget(gate, platform, arch) {
   if (gate.target === "local") return;
   const current = `${platform}-${arch}`;
   if (current !== gate.target) {
-    throw new Error(`M3 evidence gate ${gate.id} requires native target ${gate.target}`);
+    throw new Error(`Media resources evidence gate ${gate.id} requires native target ${gate.target}`);
   }
 }
 
@@ -161,7 +161,7 @@ async function createProvenance(env, candidate, gate, requiresGitHub, git) {
     const workflowPaths = gate.id === "visual-windows"
       ? [
         ".github/workflows/desktop-build.yml",
-        ".github/workflows/m3-visual-windows.yml",
+        ".github/workflows/media-resources-visual-windows.yml",
       ]
       : [".github/workflows/desktop-build.yml"];
     const provenance = {
@@ -199,27 +199,27 @@ async function createProvenance(env, candidate, gate, requiresGitHub, git) {
           `${env.GITHUB_REPOSITORY}/${workflowPath}@refs/`,
         ) &&
         provenance.job === (
-          workflowPath === ".github/workflows/m3-visual-windows.yml"
+          workflowPath === ".github/workflows/media-resources-visual-windows.yml"
             ? "visual"
             : gate.id === "visual-windows"
-              ? "m3-visual-windows"
+              ? "media-resources-visual-windows"
               : "package"
         )
       ) ||
       !candidatePattern.test(provenance.workflowSha ?? "")
     ) {
       throw new Error(
-        "M3 GitHub Actions OIDC provenance is incomplete or mismatched",
+        "Media resources GitHub Actions OIDC provenance is incomplete or mismatched",
       );
     }
     return Object.freeze(provenance);
   }
   if (requiresGitHub) {
-    throw new Error("M3 gate requires GitHub Actions provenance");
+    throw new Error("Media resources gate requires GitHub Actions provenance");
   }
   const remote = (await git(["remote", "get-url", "origin"])).trim();
   if (!/^(?:git@github\.com:|https:\/\/github\.com\/)OnePix-ai\/onePix(?:\.git)?$/u.test(remote)) {
-    throw new Error("M3 local evidence requires the reviewed OnePix-ai/onePix remote");
+    throw new Error("Media resources local evidence requires the reviewed OnePix-ai/onePix remote");
   }
   return Object.freeze({ kind: "local", repository: "OnePix-ai/onePix" });
 }
@@ -249,7 +249,7 @@ async function executeCommand(executable, args, cwd) {
     child.once("error", reject);
     child.once("close", (code) => {
       if (outputBytes > maxOutputBytes) {
-        reject(new Error("M3 evidence output exceeds the bounded log size"));
+        reject(new Error("Media resources evidence output exceeds the bounded log size"));
         return;
       }
       resolvePromise({
@@ -282,9 +282,9 @@ async function main() {
   const values = process.argv.slice(2);
   if (values[0] === "--") values.shift();
   if (values.length !== 1) {
-    throw new Error("Usage: node scripts/run-m3-gate.mjs <gate-id>");
+    throw new Error("Usage: node scripts/run-media-resources-gate.mjs <gate-id>");
   }
-  process.exitCode = await runM3Gate(values[0]);
+  process.exitCode = await runMediaResourcesGate(values[0]);
 }
 
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === scriptPath) {

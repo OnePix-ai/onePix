@@ -87,7 +87,7 @@ function allVariants(): readonly MediaJob[] {
   ];
 }
 
-describe("M3 media public-plan boundary", () => {
+describe("Media resources media public-plan boundary", () => {
   test("accepts all five closed MediaJob variants without executable details", () => {
     const variants = allVariants();
 

@@ -3,10 +3,10 @@ import { fileURLToPath } from "node:url";
 
 import {
   resolvePnpmInvocation,
-  runWithM4NetworkAudit,
-} from "./m4-process.mjs";
+  runWithStandardPipelineNetworkAudit,
+} from "./quality/standard-pipeline/process.mjs";
 
-export const M4_TESTS = Object.freeze([
+export const STANDARD_PIPELINE_TESTS = Object.freeze([
   "packages/application/test/capability.test.ts",
   "packages/application/test/standard-contracts.test.ts",
   "packages/application/test/batch-create.test.ts",
@@ -30,9 +30,9 @@ export const M4_TESTS = Object.freeze([
   "apps/desktop/test/ipc-handlers.test.ts",
   "apps/desktop/test/preload-api.test.ts",
   "apps/desktop/test/renderer-app.test.tsx",
-  "tests/contract/m4-standard-golden.contract.test.ts",
-  "tests/contract/m4-boundaries.contract.test.ts",
-  "tests/contract/m4-network-denial.contract.test.ts",
+  "tests/contract/standard-pipeline-golden.contract.test.ts",
+  "tests/contract/standard-pipeline-boundaries.contract.test.ts",
+  "tests/contract/standard-pipeline-network-denial.contract.test.ts",
   "tests/integration/standard-media.test.ts",
 ]);
 
@@ -42,7 +42,7 @@ function execute(executable, args, options) {
     child.once("error", reject);
     child.once("exit", (code, signal) => {
       if (signal !== null) {
-        reject(new Error(`M4 test runner terminated by ${signal}`));
+        reject(new Error(`Standard pipeline test runner terminated by ${signal}`));
         return;
       }
       resolve(code ?? 1);
@@ -50,11 +50,11 @@ function execute(executable, args, options) {
   });
 }
 
-export async function runM4Tests(dependencies = {}) {
-  const commandArgs = ["exec", "vitest", "run", ...M4_TESTS];
+export async function runStandardPipelineTests(dependencies = {}) {
+  const commandArgs = ["exec", "vitest", "run", ...STANDARD_PIPELINE_TESTS];
   const invocation = dependencies.pnpmInvocation?.(commandArgs) ??
     resolvePnpmInvocation(commandArgs, dependencies);
-  const { audit, value: exitCode } = await runWithM4NetworkAudit(
+  const { audit, value: exitCode } = await runWithStandardPipelineNetworkAudit(
     (env) =>
       dependencies.execute?.(
         invocation.executable,
@@ -67,11 +67,11 @@ export async function runM4Tests(dependencies = {}) {
       ),
     dependencies,
   );
-  console.log("M4 external I/O audit: 0");
-  console.log(`M4 network denial ready processes: ${audit.readyProcesses}`);
+  console.log("Standard pipeline external I/O audit: 0");
+  console.log(`Standard pipeline network denial ready processes: ${audit.readyProcesses}`);
   return exitCode;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  process.exitCode = await runM4Tests();
+  process.exitCode = await runStandardPipelineTests();
 }

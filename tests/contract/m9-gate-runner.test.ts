@@ -4,7 +4,7 @@ import { M9_GATE_COMMANDS, runM9Gate } from "../../scripts/m9/check.mjs";
 
 const expectedCommands = [
   "pnpm typecheck",
-  "pnpm test:m2",
+  "pnpm test:deterministic-core",
   "pnpm m8:gate",
   "pnpm agent-skills:check",
   "pnpm m9:evaluate",

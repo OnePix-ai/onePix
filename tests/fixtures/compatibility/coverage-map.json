@@ -34,7 +34,7 @@
       "legacy_artifact": "reference/python/scripts/characterization/generate_media_fixtures.py",
       "replacement_tests": [
         "tests/unit/media-fixture-generator.test.ts",
-        "tests/contract/m3-media-golden.contract.test.ts"
+        "tests/contract/media-resources-golden.contract.test.ts"
       ]
     },
     {
@@ -44,7 +44,7 @@
       "legacy_artifact": "reference/python/scripts/characterization/probe_media.py",
       "replacement_tests": [
         "tests/unit/media-fixture-generator.test.ts",
-        "tests/contract/m3-media-golden.contract.test.ts"
+        "tests/contract/media-resources-golden.contract.test.ts"
       ]
     },
     {
@@ -53,8 +53,8 @@
       ],
       "legacy_artifact": "reference/python/scripts/characterization/run_asset_reference.py",
       "replacement_tests": [
-        "tests/contract/m2-golden.contract.test.ts",
-        "tests/contract/m4-standard-golden.contract.test.ts",
+        "tests/contract/deterministic-core-golden.contract.test.ts",
+        "tests/contract/standard-pipeline-golden.contract.test.ts",
         "tests/contract/m6a-characterization.test.ts"
       ]
     },
@@ -64,8 +64,8 @@
       ],
       "legacy_artifact": "reference/python/scripts/characterization/run_reference.py",
       "replacement_tests": [
-        "tests/contract/m2-golden.contract.test.ts",
-        "tests/contract/m4-standard-golden.contract.test.ts",
+        "tests/contract/deterministic-core-golden.contract.test.ts",
+        "tests/contract/standard-pipeline-golden.contract.test.ts",
         "tests/contract/m6a-characterization.test.ts"
       ]
     },
@@ -171,8 +171,8 @@
       ],
       "legacy_artifact": "reference/python/tests/characterization/support/fakes.py",
       "replacement_tests": [
-        "tests/contract/m2-golden.contract.test.ts",
-        "tests/contract/m4-standard-golden.contract.test.ts",
+        "tests/contract/deterministic-core-golden.contract.test.ts",
+        "tests/contract/standard-pipeline-golden.contract.test.ts",
         "tests/contract/m6a-characterization.test.ts"
       ]
     },
@@ -245,7 +245,7 @@
       ],
       "legacy_artifact": "reference/python/tests/characterization/test_no_external_io.py",
       "replacement_tests": [
-        "tests/contract/m4-network-denial.contract.test.ts",
+        "tests/contract/standard-pipeline-network-denial.contract.test.ts",
         "tests/contract/m5e-production-boundaries.test.ts"
       ]
     },
@@ -284,7 +284,7 @@
       ],
       "legacy_artifact": "reference/python/tests/characterization/test_reference_manifest.py",
       "replacement_tests": [
-        "tests/contract/m2-golden.contract.test.ts"
+        "tests/contract/deterministic-core-golden.contract.test.ts"
       ]
     },
     {
@@ -323,7 +323,7 @@
       "legacy_artifact": "reference/python/tests/characterization/test_standard_pipeline_trace.py",
       "replacement_tests": [
         "apps/desktop/test/standard-services.test.ts",
-        "tests/contract/m4-standard-golden.contract.test.ts"
+        "tests/contract/standard-pipeline-golden.contract.test.ts"
       ]
     },
     {

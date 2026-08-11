@@ -34,7 +34,7 @@ export async function scanM6BProductionSources(repositoryRoot, options = {}) {
 
 function assertDigitalHumanFixtureGuard(source) {
   if (
-    !/const\s+fixtureCapabilities\s*=\s*readUtilityFixtureCapabilitySetting\(\s*executionMode\s*,\s*process\.env\.ONEPIX_M4_FIXTURE_CAPABILITIES\s*,?\s*\)/u
+    !/const\s+fixtureCapabilities\s*=\s*readUtilityFixtureCapabilitySetting\(\s*executionMode\s*,\s*process\.env\.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES\s*,?\s*\)/u
       .test(source)
   ) {
     throw new Error("M6B fixture execution-mode guard is missing");

@@ -29,16 +29,16 @@ import {
 import { projectTaskActivity } from "@onepix/contracts";
 
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { createM4MemoryAudit, installM4NetworkDenial as installSharedM4NetworkDenial } from "../../scripts/m4-network-denial.mjs";
+import { createStandardPipelineMemoryAudit, installStandardPipelineNetworkDenial as installSharedStandardPipelineNetworkDenial } from "../../scripts/quality/standard-pipeline/network-denial.mjs";
 
 import {
-  normalizeM4Progress,
-  type CanonicalM4Progress,
+  normalizeStandardPipelineProgress,
+  type CanonicalStandardPipelineProgress,
   type JsonObject,
   type JsonValue,
 } from "./semantic-comparator.js";
 
-export const M4_REFERENCE_SCENARIOS = Object.freeze([
+export const STANDARD_PIPELINE_REFERENCE_SCENARIOS = Object.freeze([
   "batch.continue-after-failure",
   "error.cancel",
   "standard.bgm.loop",
@@ -56,7 +56,7 @@ export const M4_REFERENCE_SCENARIOS = Object.freeze([
   "template.video.square",
 ] as const);
 
-export type M4ScenarioId = (typeof M4_REFERENCE_SCENARIOS)[number];
+export type StandardPipelineScenarioId = (typeof STANDARD_PIPELINE_REFERENCE_SCENARIOS)[number];
 
 interface GoldenIndexEntry {
   readonly path: string;
@@ -80,7 +80,7 @@ interface GoldenManifest extends JsonObject {
   readonly trace: JsonValue[];
 }
 
-export interface M4Golden {
+export interface StandardPipelineGolden {
   readonly entry: GoldenIndexEntry;
   readonly golden: GoldenManifest;
   readonly goldenSha256: string;
@@ -88,7 +88,7 @@ export interface M4Golden {
   readonly indexSha256: string;
 }
 
-interface M4ExternalIoAudit {
+interface StandardPipelineExternalIoAudit {
   readonly attempts: string[];
   readonly count: number;
   readonly providerTransport: {
@@ -107,7 +107,7 @@ interface TypeScriptProgressEvidence {
     | "stage.completed"
     | "stage.progress"
     | "stage.started";
-  readonly stage: CanonicalM4Progress["stage"];
+  readonly stage: CanonicalStandardPipelineProgress["stage"];
 }
 
 interface ServiceProgressEvidence {
@@ -116,7 +116,7 @@ interface ServiceProgressEvidence {
   readonly stage: "post_production" | "produce_assets";
 }
 
-export interface M4FixtureResult {
+export interface StandardPipelineFixtureResult {
   readonly activities: readonly NonNullable<ReturnType<typeof projectTaskActivity>>[];
   readonly events: readonly PipelineEventV1[];
   readonly fixtureProbe: JsonObject | null;
@@ -125,7 +125,7 @@ export interface M4FixtureResult {
   readonly outcome: JsonValue;
   readonly output: JsonObject | null;
   readonly progress: readonly TypeScriptProgressEvidence[];
-  readonly scenarioId: M4ScenarioId;
+  readonly scenarioId: StandardPipelineScenarioId;
   readonly seed: 1;
   readonly serviceCalls: readonly string[];
   readonly serviceProgress: readonly ServiceProgressEvidence[];
@@ -154,14 +154,14 @@ function parseObject(value: string, label: string): JsonObject {
   return parsed as JsonObject;
 }
 
-function scenarioId(value: string): M4ScenarioId {
-  if (!M4_REFERENCE_SCENARIOS.includes(value as M4ScenarioId)) {
-    throw new TypeError(`Unsupported M4 scenario: ${value}`);
+function scenarioId(value: string): StandardPipelineScenarioId {
+  if (!STANDARD_PIPELINE_REFERENCE_SCENARIOS.includes(value as StandardPipelineScenarioId)) {
+    throw new TypeError(`Unsupported Standard pipeline scenario: ${value}`);
   }
-  return value as M4ScenarioId;
+  return value as StandardPipelineScenarioId;
 }
 
-export async function loadM4Golden(value: string): Promise<M4Golden> {
+export async function loadStandardPipelineGolden(value: string): Promise<StandardPipelineGolden> {
   const id = scenarioId(value);
   const indexBytes = await readFile(join(goldenRoot, "manifest.json"));
   const index = parseObject(indexBytes.toString("utf8"), "Golden index") as unknown as GoldenIndex;
@@ -169,9 +169,9 @@ export async function loadM4Golden(value: string): Promise<M4Golden> {
   const indexedIds = Object.keys(index.scenarios);
   if (
     indexedIds.some((item, position) => position > 0 && item <= indexedIds[position - 1]!) ||
-    !M4_REFERENCE_SCENARIOS.every((item) => Object.hasOwn(index.scenarios, item))
+    !STANDARD_PIPELINE_REFERENCE_SCENARIOS.every((item) => Object.hasOwn(index.scenarios, item))
   ) {
-    throw new TypeError("Golden index must be sorted and contain every M4 scenario");
+    throw new TypeError("Golden index must be sorted and contain every Standard pipeline scenario");
   }
   const entry = index.scenarios[id];
   if (
@@ -199,27 +199,27 @@ export async function loadM4Golden(value: string): Promise<M4Golden> {
   };
 }
 
-export function createM4ExternalIoAudit(): M4ExternalIoAudit {
-  return createM4MemoryAudit() as M4ExternalIoAudit;
+export function createStandardPipelineExternalIoAudit(): StandardPipelineExternalIoAudit {
+  return createStandardPipelineMemoryAudit() as StandardPipelineExternalIoAudit;
 }
 
-export function installM4NetworkDenial(audit: M4ExternalIoAudit): () => void {
-  return installSharedM4NetworkDenial(audit);
+export function installStandardPipelineNetworkDenial(audit: StandardPipelineExternalIoAudit): () => void {
+  return installSharedStandardPipelineNetworkDenial(audit);
 }
 
-function scenarioCategory(id: M4ScenarioId): "image" | "static" | "video" {
+function scenarioCategory(id: StandardPipelineScenarioId): "image" | "static" | "video" {
   if (id === "template.static.portrait") return "static";
   if (id === "template.video.square") return "video";
   return "image";
 }
 
-function scenarioCanvas(id: M4ScenarioId): { readonly height: number; readonly width: number } {
+function scenarioCanvas(id: StandardPipelineScenarioId): { readonly height: number; readonly width: number } {
   if (id === "template.image.landscape") return { height: 1080, width: 1920 };
   if (id === "template.video.square") return { height: 1080, width: 1080 };
   return { height: 1920, width: 1080 };
 }
 
-function templateFor(id: M4ScenarioId) {
+function templateFor(id: StandardPipelineScenarioId) {
   const identity = id === "template.image.landscape"
     ? "onepix.1920x1080.image-landscape"
     : id === "template.video.square"
@@ -243,8 +243,8 @@ function bgmResource() {
   });
 }
 
-function draftFor(id: M4ScenarioId): StandardDraftInputV1 {
-  const reviewed: Partial<Record<M4ScenarioId, unknown>> = {
+function draftFor(id: StandardPipelineScenarioId): StandardDraftInputV1 {
+  const reviewed: Partial<Record<StandardPipelineScenarioId, unknown>> = {
     "error.cancel": {
       mode: "generate",
       n_scenes: 1,
@@ -411,7 +411,7 @@ function frameIndex(value: unknown): number {
 
 function descriptor(
   request: Parameters<StandardServices["capabilities"]["resolve"]>[0],
-  id: M4ScenarioId,
+  id: StandardPipelineScenarioId,
 ): StandardCapabilityDescriptor {
   if (request.registry_identity === null) {
     return {
@@ -443,7 +443,7 @@ function descriptor(
 }
 
 function compatibilityProgress(
-  id: M4ScenarioId,
+  id: StandardPipelineScenarioId,
   events: readonly PipelineEventV1[],
   serviceCalls: readonly string[],
   serviceProgress: readonly ServiceProgressEvidence[],
@@ -614,8 +614,8 @@ function compatibilityProgress(
 }
 
 async function runBatch(
-  id: M4ScenarioId,
-): Promise<M4FixtureResult> {
+  id: StandardPipelineScenarioId,
+): Promise<StandardPipelineFixtureResult> {
   const serviceCalls: string[] = [];
   let sequence = 0;
   const useCase = createBatchUseCase({
@@ -678,8 +678,8 @@ async function runBatch(
 }
 
 async function runStandard(
-  id: M4ScenarioId,
-): Promise<M4FixtureResult> {
+  id: StandardPipelineScenarioId,
+): Promise<StandardPipelineFixtureResult> {
   const draft = draftFor(id);
   const template = templateFor(id);
   let input;
@@ -957,7 +957,7 @@ async function runStandard(
           event.type === "stage.started" &&
           event.stage === "produce_assets"
         ) {
-          controller.abort(new DOMException("M4 cancellation fixture", "AbortError"));
+          controller.abort(new DOMException("Standard pipeline cancellation fixture", "AbortError"));
         }
       },
     },
@@ -1025,17 +1025,17 @@ async function runStandard(
   };
 }
 
-export async function runM4Fixture(
+export async function runStandardPipelineFixture(
   value: string,
   options: {
-    readonly externalIoAudit?: M4ExternalIoAudit;
+    readonly externalIoAudit?: StandardPipelineExternalIoAudit;
     readonly seed: number;
   },
-): Promise<M4FixtureResult> {
+): Promise<StandardPipelineFixtureResult> {
   const id = scenarioId(value);
-  if (options.seed !== 1) throw new TypeError("M4 fixture seed must be 1");
+  if (options.seed !== 1) throw new TypeError("Standard pipeline fixture seed must be 1");
   if (options.externalIoAudit !== undefined && options.externalIoAudit.count !== 0) {
-    throw new TypeError("M4 fixture requires a fresh external-I/O audit");
+    throw new TypeError("Standard pipeline fixture requires a fresh external-I/O audit");
   }
   return id === "batch.continue-after-failure"
     ? runBatch(id)
@@ -1062,7 +1062,7 @@ function requiredJson(
   return value;
 }
 
-function pythonCategory(id: M4ScenarioId): "image" | "static" | "video" {
+function pythonCategory(id: StandardPipelineScenarioId): "image" | "static" | "video" {
   return scenarioCategory(id);
 }
 
@@ -1074,7 +1074,7 @@ function probeSummary(value: JsonObject): JsonObject {
   const audio = streams.find((stream) => stream.codec_type === "audio");
   const video = streams.find((stream) => stream.codec_type === "video");
   if (audio === undefined || video === undefined) {
-    throw new TypeError("M4 probe requires audio and video streams");
+    throw new TypeError("Standard pipeline probe requires audio and video streams");
   }
   const formatName = requiredJson(format.format_name, "probe format name");
   return {
@@ -1104,7 +1104,7 @@ function orderedPythonTraces(golden: GoldenManifest): JsonObject[] {
     );
 }
 
-function pythonServiceOrder(golden: GoldenManifest, id: M4ScenarioId): JsonValue[] {
+function pythonServiceOrder(golden: GoldenManifest, id: StandardPipelineScenarioId): JsonValue[] {
   const traces = orderedPythonTraces(golden);
   if (id === "batch.continue-after-failure") {
     return traces.map((trace) => ({
@@ -1170,7 +1170,7 @@ function pythonServiceOrder(golden: GoldenManifest, id: M4ScenarioId): JsonValue
   return actions;
 }
 
-function typeScriptServiceOrder(result: M4FixtureResult): JsonValue[] {
+function typeScriptServiceOrder(result: StandardPipelineFixtureResult): JsonValue[] {
   if (result.scenarioId === "batch.continue-after-failure") {
     return result.serviceCalls.map((call) => {
       const [phase, topic] = call.split(":", 2);
@@ -1274,7 +1274,7 @@ function insertStageAfter(
 
 function pythonStageOrder(
   golden: GoldenManifest,
-  id: M4ScenarioId,
+  id: StandardPipelineScenarioId,
   metadata: JsonObject,
 ): JsonValue[] {
   if (id === "batch.continue-after-failure" || metadata.status === "failed") return [];
@@ -1285,7 +1285,7 @@ function pythonStageOrder(
     })),
     ...array(golden.progress_events, "Python progress events").map((item) => {
       const progress = object(item, "Python progress event");
-      const [normalized] = normalizeM4Progress("python", [progress]);
+      const [normalized] = normalizeStandardPipelineProgress("python", [progress]);
       if (normalized === undefined) {
         throw new TypeError("Python progress normalization is empty");
       }
@@ -1309,7 +1309,7 @@ function pythonStageOrder(
   return stages;
 }
 
-function typeScriptStageOrder(result: M4FixtureResult): JsonValue[] {
+function typeScriptStageOrder(result: StandardPipelineFixtureResult): JsonValue[] {
   return result.events
     .filter(
       (event): event is Extract<PipelineEventV1, { type: "stage.started" }> =>
@@ -1320,7 +1320,7 @@ function typeScriptStageOrder(result: M4FixtureResult): JsonValue[] {
 
 function canonicalStoryboard(
   storyboard: JsonObject | null,
-  id: M4ScenarioId,
+  id: StandardPipelineScenarioId,
 ): JsonValue {
   if (storyboard === null || Object.keys(storyboard).length === 0) return null;
   const frames = array(storyboard.frames, "Storyboard frames").map((item) =>
@@ -1354,7 +1354,7 @@ function canonicalStoryboard(
   };
 }
 
-function typeScriptStoryboard(result: M4FixtureResult): JsonValue {
+function typeScriptStoryboard(result: StandardPipelineFixtureResult): JsonValue {
   if (
     result.output === null ||
     result.scenarioId === "batch.continue-after-failure"
@@ -1408,7 +1408,7 @@ function pythonWarnings(golden: GoldenManifest): JsonValue[] {
   });
 }
 
-function typeScriptWarnings(result: M4FixtureResult): JsonValue[] {
+function typeScriptWarnings(result: StandardPipelineFixtureResult): JsonValue[] {
   if (
     result.output === null ||
     result.scenarioId === "batch.continue-after-failure"
@@ -1458,7 +1458,7 @@ function pythonSeed(golden: GoldenManifest): number {
   return seed;
 }
 
-function typeScriptMetadata(result: M4FixtureResult): JsonObject {
+function typeScriptMetadata(result: StandardPipelineFixtureResult): JsonObject {
   if (result.scenarioId === "batch.continue-after-failure") {
     return canonicalMetadata(result.metadata, result.seed);
   }
@@ -1496,7 +1496,7 @@ function typeScriptMetadata(result: M4FixtureResult): JsonObject {
 
 function pythonInventory(
   golden: GoldenManifest,
-  id: M4ScenarioId,
+  id: StandardPipelineScenarioId,
 ): JsonValue[] {
   const artifacts = array(golden.artifacts, "Python artifacts").map((item) =>
     object(item, "Python artifact")
@@ -1524,7 +1524,7 @@ function pythonInventory(
   return [{ frame_index: null, kind: "video", operation: "final" }];
 }
 
-function typeScriptInventory(result: M4FixtureResult): JsonValue[] {
+function typeScriptInventory(result: StandardPipelineFixtureResult): JsonValue[] {
   if (
     result.output === null ||
     result.scenarioId === "batch.continue-after-failure"
@@ -1566,7 +1566,7 @@ function pythonProbe(golden: GoldenManifest): JsonValue {
   );
 }
 
-function typeScriptProbe(result: M4FixtureResult): JsonValue {
+function typeScriptProbe(result: StandardPipelineFixtureResult): JsonValue {
   if (result.scenarioId === "batch.continue-after-failure") return null;
   if (result.output === null) {
     return result.fixtureProbe === null
@@ -1576,7 +1576,7 @@ function typeScriptProbe(result: M4FixtureResult): JsonValue {
   return probeSummary(object(result.output.media_summary, "TypeScript media summary"));
 }
 
-export function projectM4PythonSemantics(value: GoldenManifest): JsonObject {
+export function projectStandardPipelinePythonSemantics(value: GoldenManifest): JsonObject {
   const id = scenarioId(value.scenario_id);
   const metadata = value.metadata;
   if (id === "standard.fixed.empty") {
@@ -1613,7 +1613,7 @@ export function projectM4PythonSemantics(value: GoldenManifest): JsonObject {
           status: requiredJson(metadata.status, "Standard outcome status"),
         },
     probe_summary: pythonProbe(value),
-    progress: normalizeM4Progress("python", value.progress_events).map(
+    progress: normalizeStandardPipelineProgress("python", value.progress_events).map(
       ({ action, overall_progress, stage }) => ({
         action,
         overall_progress,
@@ -1628,8 +1628,8 @@ export function projectM4PythonSemantics(value: GoldenManifest): JsonObject {
   };
 }
 
-export function projectM4TypeScriptSemantics(
-  result: M4FixtureResult,
+export function projectStandardPipelineTypeScriptSemantics(
+  result: StandardPipelineFixtureResult,
 ): JsonObject {
   if (result.scenarioId === "standard.fixed.empty") {
     return {
@@ -1642,7 +1642,7 @@ export function projectM4TypeScriptSemantics(
     metadata: typeScriptMetadata(result),
     outcome: result.outcome,
     probe_summary: typeScriptProbe(result),
-    progress: normalizeM4Progress("typescript", result.progress).map(
+    progress: normalizeStandardPipelineProgress("typescript", result.progress).map(
       ({ action, overall_progress, stage }) => ({
         action,
         overall_progress,

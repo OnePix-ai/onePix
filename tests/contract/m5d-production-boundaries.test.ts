@@ -272,7 +272,7 @@ describe("M5D production boundaries", () => {
         cwd: repositoryRoot,
         env: {
           ONEPIX_E2E_TEST_MODE: "1",
-          ONEPIX_M4_FIXTURE_CAPABILITIES: "1",
+          ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
         },
       };
 

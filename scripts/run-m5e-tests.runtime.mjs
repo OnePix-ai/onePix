@@ -798,7 +798,7 @@ function assertNoM5EMaterial(path, bytes, baseline) {
     "apps/desktop/src/utility/index.ts",
   ].includes(normalizedPath) &&
     text.includes("readUtilityFixtureCapabilitySetting(");
-  if (/ONEPIX_M4_FIXTURE_CAPABILITIES/iu.test(text) && !reviewedFixtureEntry) {
+  if (/ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES/iu.test(text) && !reviewedFixtureEntry) {
     forbiddenProductionMessage(normalizedPath, "fixture capability");
   }
   const rawResponseMaterial =

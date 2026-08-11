@@ -7,10 +7,10 @@ import { fileURLToPath } from "node:url";
 
 import { parse as parseYaml } from "yaml";
 
-import { hasMatchingGitHubCertificate } from "./github-attestation-policy.mjs";
+import { hasMatchingGitHubCertificate } from "../../github-attestation-policy.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
-const defaultRepositoryRoot = resolve(dirname(scriptPath), "..");
+const defaultRepositoryRoot = resolve(dirname(scriptPath), "../../..");
 const execFileAsync = promisify(execFile);
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const candidatePattern = /^[a-f0-9]{40}$/u;
@@ -42,16 +42,16 @@ function isSourceRefForEvent(eventName, sourceRef) {
     /^refs\/(?:heads|tags)\/.+/u.test(sourceRef);
 }
 
-export const M3_AUDIT_GATES = Object.freeze([
+export const MEDIA_RESOURCES_AUDIT_GATES = Object.freeze([
   Object.freeze({ command: "pnpm check", dod: "1,9", id: "check", target: "local" }),
   Object.freeze({ command: "pnpm build", dod: "9", id: "build", target: "local" }),
-  Object.freeze({ command: "pnpm test:m2", dod: "9", id: "test-m2", target: "local" }),
-  Object.freeze({ command: "pnpm test:m2:coverage", dod: "9", id: "test-m2-coverage", target: "local" }),
-  Object.freeze({ command: "pnpm test:m3", dod: "1,3,4,5,6", id: "test-m3", target: "local" }),
+  Object.freeze({ command: "pnpm test:deterministic-core", dod: "9", id: "test-deterministic-core", target: "local" }),
+  Object.freeze({ command: "pnpm test:deterministic-core:coverage", dod: "9", id: "test-deterministic-core-coverage", target: "local" }),
+  Object.freeze({ command: "pnpm test:media-resources", dod: "1,3,4,5,6", id: "test-media-resources", target: "local" }),
   Object.freeze({ command: "pnpm test:renderer-layout", dod: "2,6,9", id: "renderer-layout", target: "local" }),
   Object.freeze({ command: "pnpm test:e2e", dod: "6,9", id: "electron-e2e", target: "local" }),
-  Object.freeze({ command: "pnpm test:m3:visual", dod: "2", id: "visual-macos", target: "darwin-x64" }),
-  Object.freeze({ command: "pnpm test:m3:visual", dod: "2", id: "visual-windows", target: "win32-x64" }),
+  Object.freeze({ command: "pnpm test:media-resources:visual", dod: "2", id: "visual-macos", target: "darwin-x64" }),
+  Object.freeze({ command: "pnpm test:media-resources:visual", dod: "2", id: "visual-windows", target: "win32-x64" }),
   Object.freeze({
     command: "node scripts/verify-package.mjs release && node scripts/verify-package.mjs --smoke release",
     dod: "7,9",
@@ -78,15 +78,15 @@ export const M3_AUDIT_GATES = Object.freeze([
   }),
 ]);
 
-export async function generateM3Audit(options = {}) {
+export async function generateMediaResourcesAudit(options = {}) {
   const repositoryRoot = resolve(options.repositoryRoot ?? defaultRepositoryRoot);
   const evidenceDirectory = resolve(
-    options.evidencePath ?? resolve(repositoryRoot, "test-results", "m3"),
+    options.evidencePath ?? resolve(repositoryRoot, "test-results", "media-resources"),
   );
   const expectedCandidate = options.expectedCandidate;
   const now = options.now instanceof Date ? options.now : new Date();
   const loadedRecords = await Promise.all(
-    M3_AUDIT_GATES.map((gate) =>
+    MEDIA_RESOURCES_AUDIT_GATES.map((gate) =>
       loadEvidenceLog({
         evidenceDirectory,
         expectedCandidate,
@@ -97,7 +97,7 @@ export async function generateM3Audit(options = {}) {
     ),
   );
   const evidenceWindowValid = isEvidenceWindowValid(loadedRecords, now);
-  const results = M3_AUDIT_GATES.map((gate, index) =>
+  const results = MEDIA_RESOURCES_AUDIT_GATES.map((gate, index) =>
     evaluateGate(gate, loadedRecords[index], evidenceWindowValid)
   );
   const evidenceTimestamp = loadedRecords
@@ -115,7 +115,7 @@ export async function generateM3Audit(options = {}) {
       ? expectedCandidate
       : "NOT_AVAILABLE";
   const lines = [
-    "# M3 Completion Audit",
+    "# Media resources Completion Audit",
     "",
     `- Candidate: \`${escapeInline(candidate)}\``,
     `- Technical status: **${technicalStatus}**`,
@@ -224,12 +224,12 @@ function parseEvidenceLog(value) {
     typeof value.target !== "string" ||
     !isValidProvenance(value.provenance)
   ) {
-    throw new Error("M3 evidence log is invalid");
+    throw new Error("Media resources evidence log is invalid");
   }
   const started = Date.parse(value.startedAt);
   const completed = Date.parse(value.completedAt);
   if (completed < started || completed - started > maxGateDurationMs) {
-    throw new Error("M3 evidence duration is invalid");
+    throw new Error("Media resources evidence duration is invalid");
   }
   return Object.freeze({ ...value, provenance: Object.freeze({ ...value.provenance }) });
 }
@@ -346,7 +346,7 @@ async function evaluateAllowBuilds(repositoryRoot, timestamp) {
 
 function requireExactKeys(value, expectedKeys) {
   if (!hasExactKeys(value, expectedKeys)) {
-    throw new Error("M3 evidence value has unexpected fields");
+    throw new Error("Media resources evidence value has unexpected fields");
   }
 }
 
@@ -389,7 +389,7 @@ function parseArguments(argv) {
     const flag = values[index];
     const value = values[index + 1];
     if (value === undefined || (flag !== "--evidence" && flag !== "--output")) {
-      throw new Error("Usage: node scripts/m3-audit.mjs [--evidence <directory>] [--output <path>]");
+      throw new Error("Usage: node scripts/quality/media-resources/audit.mjs [--evidence <directory>] [--output <path>]");
     }
     if (flag === "--evidence") evidencePath = value;
     if (flag === "--output") outputPath = value;
@@ -413,7 +413,7 @@ function workflowPathForGate(gate, record) {
   const paths = gate.id === "visual-windows"
     ? [
       ".github/workflows/desktop-build.yml",
-      ".github/workflows/m3-visual-windows.yml",
+      ".github/workflows/media-resources-visual-windows.yml",
     ]
     : [".github/workflows/desktop-build.yml"];
   return paths.find((path) =>
@@ -425,9 +425,9 @@ function workflowPathForGate(gate, record) {
 
 function expectedJob(gate, workflowPath) {
   if (gate.id === "visual-windows") {
-    return workflowPath === ".github/workflows/m3-visual-windows.yml"
+    return workflowPath === ".github/workflows/media-resources-visual-windows.yml"
       ? "visual"
-      : "m3-visual-windows";
+      : "media-resources-visual-windows";
   }
   return "package";
 }
@@ -549,7 +549,7 @@ export function verifyGitHubRunData({ gate, jobs, record, run }) {
     candidate?.conclusion === "success"
   );
   const step = job?.steps?.find((candidate) =>
-    candidate?.name === `M3 gate: ${gate.id}` &&
+    candidate?.name === `Media resources gate: ${gate.id}` &&
     candidate?.status === "completed" &&
     candidate?.conclusion === "success"
   );
@@ -576,9 +576,9 @@ async function main() {
   const argumentsValue = parseArguments(process.argv.slice(2));
   const repositoryRoot = defaultRepositoryRoot;
   const outputPath = resolve(
-    argumentsValue.outputPath ?? resolve(repositoryRoot, "docs", "migration", "m3-completion-audit.md"),
+    argumentsValue.outputPath ?? resolve(repositoryRoot, "docs", "migration", "media-resources-completion-audit.md"),
   );
-  const report = await generateM3Audit({
+  const report = await generateMediaResourcesAudit({
     evidencePath: argumentsValue.evidencePath,
     expectedCandidate: await currentCandidate(repositoryRoot),
     repositoryRoot,

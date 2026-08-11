@@ -20,7 +20,7 @@ function workflowNameForRef(workflowRef) {
   if (
     typeof workflowRef === "string" &&
     workflowRef.startsWith(
-      `${repository}/.github/workflows/m3-visual-windows.yml@refs/`,
+      `${repository}/.github/workflows/media-resources-visual-windows.yml@refs/`,
     )
   ) {
     return "Windows template visual evidence";

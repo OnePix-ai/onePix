@@ -15,19 +15,19 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import {
-  M3_AUDIT_GATES,
-  verifyGitHubAttestation as verifyM3GitHubAttestation,
-  verifyGitHubRunData as verifyM3GitHubRunData,
-} from "./m3-audit.mjs";
-import { hasMatchingGitHubCertificate } from "./github-attestation-policy.mjs";
+  MEDIA_RESOURCES_AUDIT_GATES,
+  verifyGitHubAttestation as verifyMediaResourcesGitHubAttestation,
+  verifyGitHubRunData as verifyMediaResourcesGitHubRunData,
+} from "../media-resources/audit.mjs";
+import { hasMatchingGitHubCertificate } from "../../github-attestation-policy.mjs";
 import {
   resolvePnpmInvocation,
-  runWithM4NetworkAudit,
-} from "./m4-process.mjs";
+  runWithStandardPipelineNetworkAudit,
+} from "./process.mjs";
 import {
-  assertM4CompatibilityIdentity,
-  readM4CompatibilityIdentity,
-} from "./m4-compatibility.mjs";
+  assertStandardPipelineCompatibilityIdentity,
+  readStandardPipelineCompatibilityIdentity,
+} from "./compatibility.mjs";
 
 const candidatePattern = /^[a-f0-9]{40}$/u;
 const sha256Pattern = /^[a-f0-9]{64}$/u;
@@ -39,7 +39,7 @@ const maxClockSkewMs = 5 * 60 * 1_000;
 const workflowPath = ".github/workflows/desktop-build.yml";
 const workflowIdentity = `OnePix-ai/onePix/${workflowPath}`;
 const scriptPath = fileURLToPath(import.meta.url);
-const defaultRepositoryRoot = resolve(dirname(scriptPath), "..");
+const defaultRepositoryRoot = resolve(dirname(scriptPath), "../../..");
 const execFileAsync = promisify(execFile);
 const maxEvidenceFileBytes = 32 * 1_024 * 1_024;
 const trustedStatuses = Object.freeze([
@@ -50,8 +50,8 @@ const trustedStatuses = Object.freeze([
 ]);
 const canonicalCommandIds = Object.freeze([
   "compatibility-contracts",
-  "m4-tests",
-  "m4-coverage",
+  "standard-pipeline-tests",
+  "standard-pipeline-coverage",
   "real-media",
   "quick-create-e2e",
 ]);
@@ -66,74 +66,74 @@ function isSourceRefForEvent(eventName, sourceRef) {
 }
 
 const laneDefinitions = Object.freeze({
-  "m4-contract": Object.freeze({
+  "standard-pipeline-contract": Object.freeze({
     checks: Object.freeze([
       "Check",
-      "M2",
-      "M2 coverage",
-      "M3",
-      "M3 visual",
-      "M4",
-      "M4 coverage",
-      "M4 canonical",
+      "Deterministic core",
+      "Deterministic core coverage",
+      "Media resources",
+      "Media resources visual",
+      "Standard pipeline",
+      "Standard pipeline coverage",
+      "Standard pipeline canonical",
     ]),
-    job: "m4-contract",
-    jobName: "M4 contract",
+    job: "standard-pipeline-contract",
+    jobName: "Standard pipeline contract",
   }),
-  "m4-repeat": Object.freeze({
-    checks: Object.freeze(["M4 repeat"]),
-    job: "m4-repeat",
-    jobName: "M4 repeat",
+  "standard-pipeline-repeat": Object.freeze({
+    checks: Object.freeze(["Standard pipeline repeat"]),
+    job: "standard-pipeline-repeat",
+    jobName: "Standard pipeline repeat",
   }),
-  "m4-quick-create-darwin-x64": Object.freeze({
-    checks: Object.freeze(["M4 Quick Create"]),
-    job: "m4-quick-create",
-    jobName: "M4 Quick Create (macOS x64)",
+  "standard-pipeline-quick-create-darwin-x64": Object.freeze({
+    checks: Object.freeze(["Standard pipeline Quick Create"]),
+    job: "standard-pipeline-quick-create",
+    jobName: "Standard pipeline Quick Create (macOS x64)",
   }),
-  "m4-quick-create-darwin-arm64": Object.freeze({
-    checks: Object.freeze(["M4 Quick Create"]),
-    job: "m4-quick-create",
-    jobName: "M4 Quick Create (macOS arm64)",
+  "standard-pipeline-quick-create-darwin-arm64": Object.freeze({
+    checks: Object.freeze(["Standard pipeline Quick Create"]),
+    job: "standard-pipeline-quick-create",
+    jobName: "Standard pipeline Quick Create (macOS arm64)",
   }),
-  "m4-quick-create-win32-x64": Object.freeze({
-    checks: Object.freeze(["M4 Quick Create"]),
-    job: "m4-quick-create",
-    jobName: "M4 Quick Create (Windows x64)",
+  "standard-pipeline-quick-create-win32-x64": Object.freeze({
+    checks: Object.freeze(["Standard pipeline Quick Create"]),
+    job: "standard-pipeline-quick-create",
+    jobName: "Standard pipeline Quick Create (Windows x64)",
   }),
-  "m4-package-smoke-darwin-x64": Object.freeze({
-    checks: Object.freeze(["Package", "M4 package smoke"]),
-    job: "m4-package-smoke",
-    jobName: "M4 package smoke (macOS x64)",
+  "standard-pipeline-package-smoke-darwin-x64": Object.freeze({
+    checks: Object.freeze(["Package", "Standard pipeline package smoke"]),
+    job: "standard-pipeline-package-smoke",
+    jobName: "Standard pipeline package smoke (macOS x64)",
   }),
-  "m4-package-smoke-darwin-arm64": Object.freeze({
-    checks: Object.freeze(["Package", "M4 package smoke"]),
-    job: "m4-package-smoke",
-    jobName: "M4 package smoke (macOS arm64)",
+  "standard-pipeline-package-smoke-darwin-arm64": Object.freeze({
+    checks: Object.freeze(["Package", "Standard pipeline package smoke"]),
+    job: "standard-pipeline-package-smoke",
+    jobName: "Standard pipeline package smoke (macOS arm64)",
   }),
-  "m4-package-smoke-win32-x64": Object.freeze({
-    checks: Object.freeze(["Package", "M4 package smoke"]),
-    job: "m4-package-smoke",
-    jobName: "M4 package smoke (Windows x64)",
+  "standard-pipeline-package-smoke-win32-x64": Object.freeze({
+    checks: Object.freeze(["Package", "Standard pipeline package smoke"]),
+    job: "standard-pipeline-package-smoke",
+    jobName: "Standard pipeline package smoke (Windows x64)",
   }),
 });
 
-export const M4_TRUSTED_LANES = Object.freeze([
-  "m4-contract",
-  "m4-repeat",
-  "m4-quick-create-darwin-x64",
-  "m4-quick-create-darwin-arm64",
-  "m4-quick-create-win32-x64",
-  "m4-package-smoke-darwin-x64",
-  "m4-package-smoke-darwin-arm64",
-  "m4-package-smoke-win32-x64",
+export const STANDARD_PIPELINE_TRUSTED_LANES = Object.freeze([
+  "standard-pipeline-contract",
+  "standard-pipeline-repeat",
+  "standard-pipeline-quick-create-darwin-x64",
+  "standard-pipeline-quick-create-darwin-arm64",
+  "standard-pipeline-quick-create-win32-x64",
+  "standard-pipeline-package-smoke-darwin-x64",
+  "standard-pipeline-package-smoke-darwin-arm64",
+  "standard-pipeline-package-smoke-win32-x64",
 ]);
 
 function recordEvidencePaths(lane, candidate) {
-  const prefix = `test-results/m4/${candidate}`;
-  if (lane === "m4-contract") {
+  const prefix = `test-results/standard-pipeline/${candidate}`;
+  if (lane === "standard-pipeline-contract") {
     return [`${prefix}/local/canonical.json`];
   }
-  if (lane === "m4-repeat") {
+  if (lane === "standard-pipeline-repeat") {
     return [`${prefix}/local/repeat-summary.json`];
   }
   return [`${prefix}/ci/${lane}.json`];
@@ -299,7 +299,7 @@ function validateRecordShape(record) {
     trustedStatuses.includes(payload.status) &&
     isTrustedProvenance(payload.provenance, definition) &&
     (
-      payload.lane === "m4-repeat"
+      payload.lane === "standard-pipeline-repeat"
         ? (
           payload.status === "PASS"
             ? isRepeatSummary(payload.repeat, payload.candidate)
@@ -322,10 +322,10 @@ function recordTimeBlocker(record, now) {
     completed - started > maxLaneDurationMs ||
     completed > nowMs + maxClockSkewMs
   ) {
-    return "M4_TRUSTED_EVIDENCE_STALE";
+    return "STANDARD_PIPELINE_TRUSTED_EVIDENCE_STALE";
   }
   if (nowMs - completed > maxEvidenceAgeMs) {
-    return "M4_TRUSTED_EVIDENCE_EXPIRED";
+    return "STANDARD_PIPELINE_TRUSTED_EVIDENCE_EXPIRED";
   }
   return undefined;
 }
@@ -337,7 +337,7 @@ function inferredCandidate(options) {
   ) {
     return options.candidate;
   }
-  for (const value of options.m4Trusted ?? []) {
+  for (const value of options.standardPipelineTrusted ?? []) {
     const candidate = value?.record?.payload?.candidate;
     if (typeof candidate === "string" && candidatePattern.test(candidate)) {
       return candidate;
@@ -349,7 +349,7 @@ function inferredCandidate(options) {
 export function createTrustedLaneRecord(options) {
   const definition = laneDefinitions[options?.lane];
   if (definition === undefined) {
-    throw new TypeError("M4 trusted evidence lane is invalid");
+    throw new TypeError("Standard pipeline trusted evidence lane is invalid");
   }
   const payload = {
     candidate: options.candidate,
@@ -358,7 +358,7 @@ export function createTrustedLaneRecord(options) {
     evidence: options.evidence ?? [],
     lane: options.lane,
     provenance: options.provenance,
-    repeat: options.lane === "m4-repeat" ? options.repeat : null,
+    repeat: options.lane === "standard-pipeline-repeat" ? options.repeat : null,
     schemaVersion: 1,
     startedAt: options.startedAt,
     status: options.status,
@@ -368,7 +368,7 @@ export function createTrustedLaneRecord(options) {
     payloadSha256: sha256(JSON.stringify(payload)),
   };
   if (!validateRecordShape(record)) {
-    throw new TypeError("M4 trusted evidence record is invalid");
+    throw new TypeError("Standard pipeline trusted evidence record is invalid");
   }
   return record;
 }
@@ -399,7 +399,7 @@ async function readRegularFile(path, maximumBytes = maxEvidenceFileBytes) {
     metadata.size > maximumBytes ||
     resolvedPath !== path
   ) {
-    throw new Error(`M4 evidence file is invalid: ${path}`);
+    throw new Error(`Standard pipeline evidence file is invalid: ${path}`);
   }
   return readFile(path);
 }
@@ -411,11 +411,11 @@ async function collectFiles(root, options = {}) {
   const visit = async (directory) => {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       if (files.length >= maximumFiles) {
-        throw new Error("M4 evidence contains too many files");
+        throw new Error("Standard pipeline evidence contains too many files");
       }
       const path = join(directory, entry.name);
       if (entry.isSymbolicLink()) {
-        throw new Error("M4 evidence cannot contain symbolic links");
+        throw new Error("Standard pipeline evidence cannot contain symbolic links");
       }
       if (entry.isDirectory()) {
         await visit(path);
@@ -425,7 +425,7 @@ async function collectFiles(root, options = {}) {
           relativePath: relative(rootPath, path).replaceAll("\\", "/"),
         });
       } else {
-        throw new Error("M4 evidence contains an unsupported file type");
+        throw new Error("Standard pipeline evidence contains an unsupported file type");
       }
     }
   };
@@ -436,7 +436,7 @@ async function collectFiles(root, options = {}) {
 function pathSuffixes(path) {
   const normalized = path.replaceAll("\\", "/");
   const suffixes = [normalized];
-  for (const marker of ["test-results/", "test-results/m4/"]) {
+  for (const marker of ["test-results/", "test-results/standard-pipeline/"]) {
     const markerIndex = normalized.indexOf(marker);
     if (markerIndex !== -1) {
       suffixes.push(normalized.slice(markerIndex + marker.length));
@@ -457,7 +457,7 @@ function matchingFiles(files, expectedPath) {
 function uniqueFile(files, expectedPath) {
   const matches = matchingFiles(files, expectedPath);
   if (matches.length !== 1) {
-    throw new Error(`Expected one M4 evidence file for ${expectedPath}`);
+    throw new Error(`Expected one Standard pipeline evidence file for ${expectedPath}`);
   }
   return matches[0].path;
 }
@@ -530,9 +530,9 @@ async function validateLocalCanonicalRecord({
     record.commands.length !== canonicalCommandIds.length ||
     record.evidence.length !== canonicalCommandIds.length
   ) {
-    throw new Error("M4 local canonical record is invalid");
+    throw new Error("Standard pipeline local canonical record is invalid");
   }
-  assertM4CompatibilityIdentity(record.compatibility, compatibility);
+  assertStandardPipelineCompatibilityIdentity(record.compatibility, compatibility);
 
   const evidenceHashes = [];
   for (const [index, id] of canonicalCommandIds.entries()) {
@@ -562,12 +562,12 @@ async function validateLocalCanonicalRecord({
           command.networkDenialReadyProcesses < 1
         ))
     ) {
-      throw new Error(`M4 local command ${index + 1} is invalid`);
+      throw new Error(`Standard pipeline local command ${index + 1} is invalid`);
     }
     const evidence = record.evidence[index];
     const expectedPath = [
       "test-results",
-      "m4",
+      "standard-pipeline",
       candidate,
       "local",
       "runs",
@@ -579,12 +579,12 @@ async function validateLocalCanonicalRecord({
       evidence.path !== expectedPath ||
       evidence.sha256 !== command.outputSha256
     ) {
-      throw new Error(`M4 local evidence ${index + 1} is invalid`);
+      throw new Error(`Standard pipeline local evidence ${index + 1} is invalid`);
     }
     const evidenceBytes = await readRegularFile(uniqueFile(files, expectedPath));
     const actualHash = sha256(evidenceBytes);
     if (actualHash !== evidence.sha256) {
-      throw new Error(`M4 local evidence ${index + 1} hash is invalid`);
+      throw new Error(`Standard pipeline local evidence ${index + 1} hash is invalid`);
     }
     evidenceHashes.push(actualHash);
   }
@@ -622,9 +622,9 @@ function parseRepeatSummary(value, candidate, compatibility) {
     !Array.isArray(value.attempts) ||
     value.attempts.length !== 20
   ) {
-    throw new Error("M4 local repeat summary is invalid");
+    throw new Error("Standard pipeline local repeat summary is invalid");
   }
-  assertM4CompatibilityIdentity(value.compatibility, compatibility);
+  assertStandardPipelineCompatibilityIdentity(value.compatibility, compatibility);
   return value;
 }
 
@@ -639,7 +639,7 @@ async function validateLocalRepeatEvidence({
     candidate,
     compatibility,
   );
-  const localPrefix = `test-results/m4/${candidate}/local`;
+  const localPrefix = `test-results/standard-pipeline/${candidate}/local`;
   const runIds = new Set();
   for (let index = 0; index < 20; index += 1) {
     const attemptNumber = index + 1;
@@ -667,7 +667,7 @@ async function validateLocalRepeatEvidence({
       !/^[A-Za-z0-9._-]{8,128}$/u.test(summaryAttempt.runId) ||
       runIds.has(summaryAttempt.runId)
     ) {
-      throw new Error("M4 local repeat attempt summary is invalid");
+      throw new Error("Standard pipeline local repeat attempt summary is invalid");
     }
     runIds.add(summaryAttempt.runId);
     const attemptPath = uniqueFile(
@@ -688,25 +688,25 @@ async function validateLocalRepeatEvidence({
       JSON.stringify(attempt.evidenceHashes) !==
         JSON.stringify(summaryAttempt.evidenceHashes)
     ) {
-      throw new Error("M4 local repeat attempt binding is invalid");
+      throw new Error("Standard pipeline local repeat attempt binding is invalid");
     }
   }
   return summary;
 }
 
-export async function validateLocalM4Evidence(options) {
+export async function validateLocalStandardPipelineEvidence(options) {
   try {
     const candidate = options.candidate;
     const repositoryRoot = options.repositoryRoot ?? defaultRepositoryRoot;
     const compatibility = await (
       options.compatibilityIdentity?.(repositoryRoot) ??
-        readM4CompatibilityIdentity(repositoryRoot)
+        readStandardPipelineCompatibilityIdentity(repositoryRoot)
     );
-    assertM4CompatibilityIdentity(compatibility);
+    assertStandardPipelineCompatibilityIdentity(compatibility);
     const { files } = options.files === undefined
       ? await collectFiles(options.evidenceRoot)
       : { files: options.files };
-    const localPrefix = `test-results/m4/${candidate}/local`;
+    const localPrefix = `test-results/standard-pipeline/${candidate}/local`;
     const canonicalPath = uniqueFile(files, `${localPrefix}/canonical.json`);
     const summaryPath = uniqueFile(files, `${localPrefix}/repeat-summary.json`);
     const canonicalBytes = await readRegularFile(canonicalPath);
@@ -739,7 +739,7 @@ export async function validateLocalM4Evidence(options) {
     if (
       error instanceof Error &&
       (
-        error.message.startsWith("Expected one M4 evidence file for") ||
+        error.message.startsWith("Expected one Standard pipeline evidence file for") ||
         error.code === "ENOENT"
       )
     ) {
@@ -754,75 +754,75 @@ export function audit(options = {}) {
   const candidate = inferredCandidate(options);
   const now = options.now instanceof Date ? options.now : new Date();
   const local = options.local ?? "pass";
-  const m3Trusted = options.m3Trusted ?? "missing";
+  const mediaResourcesTrusted = options.mediaResourcesTrusted ?? "missing";
   if (local !== "pass") {
     blockers.add(
       local === "missing"
-        ? "M4_LOCAL_EVIDENCE_MISSING"
-        : "M4_LOCAL_EVIDENCE_INVALID",
+        ? "STANDARD_PIPELINE_LOCAL_EVIDENCE_MISSING"
+        : "STANDARD_PIPELINE_LOCAL_EVIDENCE_INVALID",
     );
   }
-  if (m3Trusted !== "pass") {
+  if (mediaResourcesTrusted !== "pass") {
     blockers.add(
-      m3Trusted === "missing"
-        ? "M3_TRUSTED_EVIDENCE_MISSING"
-        : "M3_TRUSTED_EVIDENCE_INVALID",
+      mediaResourcesTrusted === "missing"
+        ? "MEDIA_RESOURCES_TRUSTED_EVIDENCE_MISSING"
+        : "MEDIA_RESOURCES_TRUSTED_EVIDENCE_INVALID",
     );
   }
 
   const seen = new Set();
-  for (const value of options.m4Trusted ?? []) {
+  for (const value of options.standardPipelineTrusted ?? []) {
     const record = value?.record;
     const lane = record?.payload?.lane;
     if (typeof lane === "string") {
-      if (seen.has(lane)) blockers.add("M4_TRUSTED_LANE_DUPLICATE");
+      if (seen.has(lane)) blockers.add("STANDARD_PIPELINE_TRUSTED_LANE_DUPLICATE");
       seen.add(lane);
     }
     if (!hasExactRecordEvidence(record?.payload)) {
-      blockers.add("M4_TRUSTED_EVIDENCE_INVALID");
+      blockers.add("STANDARD_PIPELINE_TRUSTED_EVIDENCE_INVALID");
     }
     if (!validateRecordShape(record)) {
-      if (lane === "m4-repeat") blockers.add("M4_REPEAT_SUMMARY_INVALID");
-      blockers.add("M4_TRUSTED_PROVENANCE_INVALID");
+      if (lane === "standard-pipeline-repeat") blockers.add("STANDARD_PIPELINE_REPEAT_SUMMARY_INVALID");
+      blockers.add("STANDARD_PIPELINE_TRUSTED_PROVENANCE_INVALID");
       continue;
     }
     if (record.payloadSha256 !== sha256(JSON.stringify(record.payload))) {
-      blockers.add("M4_TRUSTED_HASH_INVALID");
+      blockers.add("STANDARD_PIPELINE_TRUSTED_HASH_INVALID");
     }
     if (record.payload.candidate !== candidate) {
-      blockers.add("M4_TRUSTED_CANDIDATE_MISMATCH");
+      blockers.add("STANDARD_PIPELINE_TRUSTED_CANDIDATE_MISMATCH");
     }
     if (record.payload.status !== "PASS") {
-      blockers.add("M4_TRUSTED_LANE_FAILED");
+      blockers.add("STANDARD_PIPELINE_TRUSTED_LANE_FAILED");
     }
     const timeBlocker = recordTimeBlocker(record, now);
     if (timeBlocker !== undefined) blockers.add(timeBlocker);
     if (value.evidenceVerified !== true) {
       blockers.add(
-        value.evidenceBlocker === "M4_TRUSTED_HASH_INVALID"
-          ? "M4_TRUSTED_HASH_INVALID"
-          : "M4_TRUSTED_EVIDENCE_INVALID",
+        value.evidenceBlocker === "STANDARD_PIPELINE_TRUSTED_HASH_INVALID"
+          ? "STANDARD_PIPELINE_TRUSTED_HASH_INVALID"
+          : "STANDARD_PIPELINE_TRUSTED_EVIDENCE_INVALID",
       );
     }
     if (
       value.attestationVerified !== true ||
       value.runVerified !== true
     ) {
-      blockers.add("M4_TRUSTED_PROVENANCE_INVALID");
+      blockers.add("STANDARD_PIPELINE_TRUSTED_PROVENANCE_INVALID");
     }
   }
   if (
-    M4_TRUSTED_LANES.some((lane) => !seen.has(lane)) ||
-    seen.size !== M4_TRUSTED_LANES.length
+    STANDARD_PIPELINE_TRUSTED_LANES.some((lane) => !seen.has(lane)) ||
+    seen.size !== STANDARD_PIPELINE_TRUSTED_LANES.length
   ) {
-    blockers.add("M4_TRUSTED_EVIDENCE_MISSING");
+    blockers.add("STANDARD_PIPELINE_TRUSTED_EVIDENCE_MISSING");
   }
 
   const blockerList = [...blockers];
   const trusted = blockerList.some((blocker) =>
-    blocker.startsWith("M3_TRUSTED_") ||
-    blocker.startsWith("M4_TRUSTED_") ||
-    blocker === "M4_REPEAT_SUMMARY_INVALID"
+    blocker.startsWith("MEDIA_RESOURCES_TRUSTED_") ||
+    blocker.startsWith("STANDARD_PIPELINE_TRUSTED_") ||
+    blocker === "STANDARD_PIPELINE_REPEAT_SUMMARY_INVALID"
   )
     ? "blocked"
     : "pass";
@@ -951,9 +951,9 @@ export async function verifyGitHubAttestation(path, record, options = {}) {
 }
 
 function validateCiLaneSummary(value, lane, candidate) {
-  const expectedCommandIds = lane.startsWith("m4-quick-create-")
+  const expectedCommandIds = lane.startsWith("standard-pipeline-quick-create-")
     ? ["quick-create-e2e"]
-    : lane.startsWith("m4-package-smoke-")
+    : lane.startsWith("standard-pipeline-package-smoke-")
       ? ["verify-package", "package-smoke"]
       : undefined;
   if (
@@ -984,7 +984,7 @@ function validateCiLaneSummary(value, lane, candidate) {
     !Array.isArray(value.commands) ||
     value.commands.length !== expectedCommandIds.length
   ) {
-    throw new Error("M4 CI lane summary is invalid");
+    throw new Error("Standard pipeline CI lane summary is invalid");
   }
   for (const [index, command] of value.commands.entries()) {
     if (
@@ -1002,7 +1002,7 @@ function validateCiLaneSummary(value, lane, candidate) {
       Date.parse(command.startedAt) < Date.parse(value.startedAt) ||
       Date.parse(command.completedAt) > Date.parse(value.completedAt)
     ) {
-      throw new Error(`M4 CI lane command ${index + 1} is invalid`);
+      throw new Error(`Standard pipeline CI lane command ${index + 1} is invalid`);
     }
   }
 }
@@ -1014,7 +1014,7 @@ async function verifyReferencedEvidence(record, files, compatibility) {
       !hasExactRecordEvidence(record.payload)
     ) {
       return {
-        blocker: "M4_TRUSTED_EVIDENCE_INVALID",
+        blocker: "STANDARD_PIPELINE_TRUSTED_EVIDENCE_INVALID",
         verified: false,
       };
     }
@@ -1023,18 +1023,18 @@ async function verifyReferencedEvidence(record, files, compatibility) {
       const bytes = await readRegularFile(path);
       if (sha256(bytes) !== evidence.sha256) {
         return {
-          blocker: "M4_TRUSTED_HASH_INVALID",
+          blocker: "STANDARD_PIPELINE_TRUSTED_HASH_INVALID",
           verified: false,
         };
       }
-      if (record.payload.lane === "m4-contract") {
+      if (record.payload.lane === "standard-pipeline-contract") {
         await validateLocalCanonicalRecord({
           bytes,
           candidate: record.payload.candidate,
           compatibility,
           files,
         });
-      } else if (record.payload.lane === "m4-repeat") {
+      } else if (record.payload.lane === "standard-pipeline-repeat") {
         const summary = await validateLocalRepeatEvidence({
           bytes,
           candidate: record.payload.candidate,
@@ -1045,7 +1045,7 @@ async function verifyReferencedEvidence(record, files, compatibility) {
           JSON.stringify(record.payload.repeat) !==
             JSON.stringify(projectRepeatSummaryValue(summary))
         ) {
-          throw new Error("M4 trusted repeat projection differs from its evidence");
+          throw new Error("Standard pipeline trusted repeat projection differs from its evidence");
         }
       } else {
         validateCiLaneSummary(
@@ -1058,18 +1058,18 @@ async function verifyReferencedEvidence(record, files, compatibility) {
     return { blocker: undefined, verified: true };
   } catch {
     return {
-      blocker: "M4_TRUSTED_EVIDENCE_INVALID",
+      blocker: "STANDARD_PIPELINE_TRUSTED_EVIDENCE_INVALID",
       verified: false,
     };
   }
 }
 
-export async function loadTrustedM4Evidence(options) {
+export async function loadTrustedStandardPipelineEvidence(options) {
   const repositoryRoot = options.repositoryRoot ?? defaultRepositoryRoot;
   const compatibilityIdentity = options.compatibilityIdentity ??
-    readM4CompatibilityIdentity;
+    readStandardPipelineCompatibilityIdentity;
   const compatibility = await compatibilityIdentity(repositoryRoot);
-  assertM4CompatibilityIdentity(compatibility);
+  assertStandardPipelineCompatibilityIdentity(compatibility);
   const { files } = options.files === undefined
     ? await collectFiles(options.evidenceRoot)
     : { files: options.files };
@@ -1077,7 +1077,7 @@ export async function loadTrustedM4Evidence(options) {
   const verifyAttestation =
     options.verifyAttestation ?? verifyGitHubAttestation;
   const recordFiles = files.filter(({ path }) =>
-    /^m4-trusted-.+\.json$/u.test(basename(path))
+    /^standard-pipeline-trusted-.+\.json$/u.test(basename(path))
   );
   const results = [];
   for (const recordFile of recordFiles) {
@@ -1100,7 +1100,7 @@ export async function loadTrustedM4Evidence(options) {
     } catch {
       results.push({
         attestationVerified: false,
-        evidenceBlocker: "M4_TRUSTED_EVIDENCE_INVALID",
+        evidenceBlocker: "STANDARD_PIPELINE_TRUSTED_EVIDENCE_INVALID",
         evidenceVerified: false,
         record: undefined,
         runVerified: false,
@@ -1110,20 +1110,20 @@ export async function loadTrustedM4Evidence(options) {
   return results;
 }
 
-function isM3Provenance(value, gate) {
+function isMediaResourcesProvenance(value, gate) {
   const workflowPaths = gate.id === "visual-windows"
     ? [
       ".github/workflows/desktop-build.yml",
-      ".github/workflows/m3-visual-windows.yml",
+      ".github/workflows/media-resources-visual-windows.yml",
     ]
     : [".github/workflows/desktop-build.yml"];
   const workflowPath = workflowPaths.find((path) =>
     value?.workflowRef?.startsWith(`OnePix-ai/onePix/${path}@refs/`)
   );
   const expectedJob = gate.id === "visual-windows"
-    ? workflowPath === ".github/workflows/m3-visual-windows.yml"
+    ? workflowPath === ".github/workflows/media-resources-visual-windows.yml"
       ? "visual"
-      : "m3-visual-windows"
+      : "media-resources-visual-windows"
     : "package";
   const expectedJobName = gate.id === "visual-windows"
     ? "Windows visual comparison"
@@ -1165,7 +1165,7 @@ function isM3Provenance(value, gate) {
     candidatePattern.test(value.workflowSha);
 }
 
-function parseM3Record(value, gate, candidate, now) {
+function parseMediaResourcesRecord(value, gate, candidate, now) {
   if (
     !hasExactKeys(value, [
       "candidate",
@@ -1198,27 +1198,27 @@ function parseM3Record(value, gate, candidate, now) {
       maxLaneDurationMs ||
     Date.parse(value.completedAt) > now.getTime() + maxClockSkewMs ||
     now.getTime() - Date.parse(value.completedAt) > maxEvidenceAgeMs ||
-    !isM3Provenance(value.provenance, gate)
+    !isMediaResourcesProvenance(value.provenance, gate)
   ) {
-    throw new Error("M3 trusted evidence is invalid");
+    throw new Error("Media resources trusted evidence is invalid");
   }
   return value;
 }
 
-export async function validateM3TrustedEvidence(options) {
+export async function validateMediaResourcesTrustedEvidence(options) {
   const now = options.now instanceof Date ? options.now : new Date();
   const { files } = options.files === undefined
     ? await collectFiles(options.evidenceRoot)
     : { files: options.files };
   const records = [];
   try {
-    for (const gate of M3_AUDIT_GATES) {
-      const path = uniqueFile(files, `m3/${gate.id}.json`);
+    for (const gate of MEDIA_RESOURCES_AUDIT_GATES) {
+      const path = uniqueFile(files, `media-resources/${gate.id}.json`);
       const bytes = await readRegularFile(path);
       records.push({
         filePath: path,
         gate,
-        record: parseM3Record(
+        record: parseMediaResourcesRecord(
           JSON.parse(bytes.toString("utf8")),
           gate,
           options.candidate,
@@ -1228,21 +1228,21 @@ export async function validateM3TrustedEvidence(options) {
     }
   } catch (error) {
     return error instanceof Error &&
-        error.message.startsWith("Expected one M4 evidence file for")
+        error.message.startsWith("Expected one Standard pipeline evidence file for")
       ? "missing"
       : "invalid";
   }
 
   const verifyRun = options.verifyRun ?? createGitHubRunVerifier();
   const verifyAttestation =
-    options.verifyAttestation ?? verifyM3GitHubAttestation;
+    options.verifyAttestation ?? verifyMediaResourcesGitHubAttestation;
   for (const { filePath, gate, record } of records) {
     const [attestationVerified, runVerified] = await Promise.all([
       verifyAttestation({ filePath, gate, record }),
       verifyRun({
         record,
         verify: ({ jobs, record: currentRecord, run }) =>
-          verifyM3GitHubRunData({
+          verifyMediaResourcesGitHubRunData({
             gate,
             jobs,
             record: currentRecord,
@@ -1266,7 +1266,7 @@ function spawnInherited(executable, args, options) {
     child.once("error", reject);
     child.once("exit", (code, signal) => {
       if (signal !== null) {
-        reject(new Error(`M4 CI command terminated by ${signal}`));
+        reject(new Error(`Standard pipeline CI command terminated by ${signal}`));
         return;
       }
       resolvePromise(code ?? 1);
@@ -1281,7 +1281,7 @@ async function currentCandidate(repositoryRoot) {
   });
   const candidate = stdout.trim();
   if (!candidatePattern.test(candidate)) {
-    throw new Error("Unable to resolve the M4 candidate commit");
+    throw new Error("Unable to resolve the Standard pipeline candidate commit");
   }
   return candidate;
 }
@@ -1320,37 +1320,37 @@ function ciInvocations(preset) {
       },
     ];
   }
-  throw new TypeError("Unknown M4 CI command preset");
+  throw new TypeError("Unknown Standard pipeline CI command preset");
 }
 
-export async function runM4CiCommand(options = {}) {
+export async function runStandardPipelineCiCommand(options = {}) {
   const repositoryRoot = options.repositoryRoot ?? defaultRepositoryRoot;
   const definition = laneDefinitions[options.lane];
   if (
     definition === undefined ||
     (
       options.preset === "quick-create" &&
-      !options.lane.startsWith("m4-quick-create-")
+      !options.lane.startsWith("standard-pipeline-quick-create-")
     ) ||
     (
       options.preset === "package-smoke" &&
-      !options.lane.startsWith("m4-package-smoke-")
+      !options.lane.startsWith("standard-pipeline-package-smoke-")
     )
   ) {
-    throw new TypeError("M4 CI command lane does not match its preset");
+    throw new TypeError("Standard pipeline CI command lane does not match its preset");
   }
   const candidate = await currentCandidate(repositoryRoot);
-  const expectedCandidate = process.env.ONEPIX_M4_CANDIDATE;
+  const expectedCandidate = process.env.ONEPIX_STANDARD_PIPELINE_CANDIDATE;
   if (
     expectedCandidate !== undefined &&
     expectedCandidate !== candidate
   ) {
-    throw new Error("M4 CI command candidate does not match the checkout");
+    throw new Error("Standard pipeline CI command candidate does not match the checkout");
   }
   const directory = join(
     repositoryRoot,
     "test-results",
-    "m4",
+    "standard-pipeline",
     candidate,
     "ci",
   );
@@ -1362,7 +1362,7 @@ export async function runM4CiCommand(options = {}) {
   let auditResult;
   let failure;
   try {
-    const audited = await runWithM4NetworkAudit(async (env) => {
+    const audited = await runWithStandardPipelineNetworkAudit(async (env) => {
       for (const invocation of ciInvocations(options.preset)) {
         const commandStartedAt = new Date().toISOString();
         const exitCode = await spawnInherited(
@@ -1373,7 +1373,7 @@ export async function runM4CiCommand(options = {}) {
             env: {
               ...env,
               ...(options.preset === "quick-create"
-                ? { ONEPIX_M4_FIXTURE_CAPABILITIES: "1" }
+                ? { ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1" }
                 : {}),
             },
           },
@@ -1392,7 +1392,7 @@ export async function runM4CiCommand(options = {}) {
     }, { auditPath, env: process.env });
     auditResult = audited.audit;
     if (audited.value !== 0) {
-      failure = new Error(`M4 CI command failed with exit ${audited.value}`);
+      failure = new Error(`Standard pipeline CI command failed with exit ${audited.value}`);
     }
   } catch (error) {
     failure = error;
@@ -1426,7 +1426,7 @@ function provenanceFromEnvironment(lane) {
   const provenance = {
     eventName: process.env.GITHUB_EVENT_NAME,
     job: process.env.GITHUB_JOB,
-    jobName: process.env.ONEPIX_M4_JOB_NAME,
+    jobName: process.env.ONEPIX_STANDARD_PIPELINE_JOB_NAME,
     kind: "github-actions-oidc",
     repository: process.env.GITHUB_REPOSITORY,
     runAttempt: process.env.GITHUB_RUN_ATTEMPT,
@@ -1443,7 +1443,7 @@ function provenanceFromEnvironment(lane) {
     provenance.job !== definition.job ||
     provenance.jobName !== definition.jobName
   ) {
-    throw new Error("M4 trusted records require the fixed GitHub Actions job");
+    throw new Error("Standard pipeline trusted records require the fixed GitHub Actions job");
   }
   return provenance;
 }
@@ -1469,17 +1469,17 @@ function projectRepeatSummaryValue(summary) {
   };
 }
 
-export async function recordTrustedM4Evidence(options = {}) {
+export async function recordTrustedStandardPipelineEvidence(options = {}) {
   const repositoryRoot = options.repositoryRoot ?? defaultRepositoryRoot;
   const lane = options.lane;
-  const candidate = process.env.ONEPIX_M4_CANDIDATE;
+  const candidate = process.env.ONEPIX_STANDARD_PIPELINE_CANDIDATE;
   if (typeof candidate !== "string" || !candidatePattern.test(candidate)) {
-    throw new Error("M4 trusted record candidate is invalid");
+    throw new Error("Standard pipeline trusted record candidate is invalid");
   }
   if (await currentCandidate(repositoryRoot) !== candidate) {
-    throw new Error("M4 trusted record candidate does not match the checkout");
+    throw new Error("Standard pipeline trusted record candidate does not match the checkout");
   }
-  const status = trustedStatus(process.env.ONEPIX_M4_LANE_STATUS);
+  const status = trustedStatus(process.env.ONEPIX_STANDARD_PIPELINE_LANE_STATUS);
   const evidence = [];
   let repeat = null;
   for (const path of recordEvidencePaths(lane, candidate)) {
@@ -1487,7 +1487,7 @@ export async function recordTrustedM4Evidence(options = {}) {
     try {
       const bytes = await readRegularFile(absolutePath);
       evidence.push({ path, sha256: sha256(bytes) });
-      if (lane === "m4-repeat") {
+      if (lane === "standard-pipeline-repeat") {
         repeat = await projectRepeatSummary(absolutePath, candidate);
       }
     } catch (error) {
@@ -1508,10 +1508,10 @@ export async function recordTrustedM4Evidence(options = {}) {
   const outputPath = join(
     repositoryRoot,
     "test-results",
-    "m4",
+    "standard-pipeline",
     candidate,
     "trusted",
-    `m4-trusted-${lane}.json`,
+    `standard-pipeline-trusted-${lane}.json`,
   );
   await writeJsonAtomic(outputPath, record);
   return { outputPath, record };
@@ -1549,13 +1549,13 @@ function parseArguments(argv) {
       index += 1;
       continue;
     }
-    throw new TypeError(`Unknown M4 audit argument: ${flag}`);
+    throw new TypeError(`Unknown Standard pipeline audit argument: ${flag}`);
   }
   if (
     (result.mode === "record" || result.mode === "ci-run") &&
     result.lane === undefined
   ) {
-    throw new TypeError("M4 CI mode requires --lane");
+    throw new TypeError("Standard pipeline CI mode requires --lane");
   }
   return result;
 }
@@ -1572,11 +1572,11 @@ async function evidenceFilesAt(path) {
 async function main() {
   const args = parseArguments(process.argv.slice(2));
   if (args.mode === "ci-run") {
-    await runM4CiCommand({ lane: args.lane, preset: args.preset });
+    await runStandardPipelineCiCommand({ lane: args.lane, preset: args.preset });
     return;
   }
   if (args.mode === "record") {
-    const result = await recordTrustedM4Evidence({ lane: args.lane });
+    const result = await recordTrustedStandardPipelineEvidence({ lane: args.lane });
     process.stdout.write(`${result.outputPath}\n`);
     return;
   }
@@ -1590,27 +1590,27 @@ async function main() {
     : await evidenceFilesAt(trustedRoot);
   const local = localFiles.length === 0
     ? "missing"
-    : await validateLocalM4Evidence({
+    : await validateLocalStandardPipelineEvidence({
       candidate,
       files: localFiles,
     });
-  let m3Trusted = "missing";
-  let m4Trusted = [];
+  let mediaResourcesTrusted = "missing";
+  let standardPipelineTrusted = [];
   if (trustedRoot !== undefined) {
     const trustedFiles = localFiles;
-    [m3Trusted, m4Trusted] = await Promise.all([
-      validateM3TrustedEvidence({
+    [mediaResourcesTrusted, standardPipelineTrusted] = await Promise.all([
+      validateMediaResourcesTrustedEvidence({
         candidate,
         files: trustedFiles,
       }),
-      loadTrustedM4Evidence({ files: trustedFiles }),
+      loadTrustedStandardPipelineEvidence({ files: trustedFiles }),
     ]);
   }
   const report = audit({
     candidate,
     local,
-    m3Trusted,
-    m4Trusted,
+    mediaResourcesTrusted,
+    standardPipelineTrusted,
   });
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   if (args.requireComplete && !report.complete) {
