@@ -2,23 +2,23 @@ import {
   PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   isProviderCoreCandidate,
   isProviderCoreTimestamp,
-} from "../quality/provider-core/evidence-schema.mjs";
+} from "../provider-core/evidence-schema.mjs";
 
-export const M5B_EVIDENCE_SCHEMA_VERSION = 2;
-export const M5B_REPEAT_ATTEMPTS = 20;
-export const M5B_REPEAT_SCENARIOS = Object.freeze([
+export const WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION = 2;
+export const WORKFLOW_PROVIDERS_REPEAT_ATTEMPTS = 20;
+export const WORKFLOW_PROVIDERS_REPEAT_SCENARIOS = Object.freeze([
   "submit",
   "collect",
   "cancel",
   "ambiguous-submission",
 ]);
-export const M5B_REPEAT_TEST_NAMES = Object.freeze([
+export const WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES = Object.freeze([
   "ComfyUI workflow adapter clones the pinned graph, binds exact parameters and upload results, and submits once",
   "ComfyUI workflow adapter collects a matching HTTP history and materializes only validated bound outputs",
   "ComfyUI workflow adapter deletes only the exact owned pending prompt",
   "RunningHub workflow execution submits exactly once and maps transmitted failures or malformed success to non-retryable SUBMISSION_UNKNOWN",
 ]);
-export const M5B_GATE_PHASES = Object.freeze([
+export const WORKFLOW_PROVIDERS_GATE_PHASES = Object.freeze([
   "check",
   "workflow-checks",
   "focused-tests",
@@ -70,50 +70,50 @@ function identity(input) {
   };
 }
 
-export function sameM5BIdentity(left, right) {
+export function sameWorkflowProvidersIdentity(left, right) {
   return left.candidate === right.candidate &&
     left.generation_id === right.generation_id &&
     left.safe_snapshot_id === right.safe_snapshot_id &&
     left.safe_snapshot_sha256 === right.safe_snapshot_sha256;
 }
 
-export function parseM5BRepeatReport(bytes) {
+export function parseWorkflowProvidersRepeatReport(bytes) {
   if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > 16 * 1024 * 1024) {
-    throw new Error("M5B repeat JSON result is invalid");
+    throw new Error("Workflow providers repeat JSON result is invalid");
   }
   let report;
   try {
     report = JSON.parse(bytes.toString("utf8"));
   } catch {
-    throw new Error("M5B repeat JSON result is invalid");
+    throw new Error("Workflow providers repeat JSON result is invalid");
   }
   if (report?.success !== true || !Array.isArray(report.testResults)) {
-    throw new Error("M5B repeat JSON result is invalid");
+    throw new Error("Workflow providers repeat JSON result is invalid");
   }
-  const selected = new Set(M5B_REPEAT_TEST_NAMES);
+  const selected = new Set(WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES);
   const tests = report.testResults.flatMap((file) =>
     Array.isArray(file?.assertionResults)
       ? file.assertionResults
         .filter(({ fullName }) => selected.has(fullName))
         .map(({ fullName, status }) => ({ name: fullName, status }))
       : []);
-  if (tests.length !== M5B_REPEAT_TEST_NAMES.length) {
-    throw new Error("M5B repeat must pass all four exact scenarios once");
+  if (tests.length !== WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES.length) {
+    throw new Error("Workflow providers repeat must pass all four exact scenarios once");
   }
-  for (const expected of M5B_REPEAT_TEST_NAMES) {
+  for (const expected of WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES) {
     const matches = tests.filter(({ name, status }) =>
       name === expected && status === "passed");
     if (matches.length !== 1) {
-      throw new Error("M5B repeat must pass all four exact scenarios once");
+      throw new Error("Workflow providers repeat must pass all four exact scenarios once");
     }
   }
-  return Object.freeze(M5B_REPEAT_TEST_NAMES.map((name) => Object.freeze({
+  return Object.freeze(WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES.map((name) => Object.freeze({
     name,
     status: "passed",
   })));
 }
 
-export function parseM5BCoverageRecord(value) {
+export function parseWorkflowProvidersCoverageRecord(value) {
   if (
     !exactKeys(value, [
       "branches",
@@ -137,10 +137,10 @@ export function parseM5BCoverageRecord(value) {
     !percentage(value.branches) ||
     value.lines < 85 ||
     value.branches < 80 ||
-    value.schema_version !== M5B_EVIDENCE_SCHEMA_VERSION ||
+    value.schema_version !== WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION ||
     value.status !== "PASS" ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
-  ) throw new TypeError("M5B coverage evidence is invalid");
+  ) throw new TypeError("Workflow providers coverage evidence is invalid");
   return Object.freeze({ ...value });
 }
 
@@ -155,15 +155,15 @@ function parseAttempt(value, index) {
     value.attempt !== index + 1 ||
     value.external_connections !== 0 ||
     !Array.isArray(value.scenarios) ||
-    value.scenarios.length !== M5B_REPEAT_SCENARIOS.length ||
+    value.scenarios.length !== WORKFLOW_PROVIDERS_REPEAT_SCENARIOS.length ||
     value.scenarios.some((scenario, scenarioIndex) =>
-      scenario !== M5B_REPEAT_SCENARIOS[scenarioIndex]) ||
+      scenario !== WORKFLOW_PROVIDERS_REPEAT_SCENARIOS[scenarioIndex]) ||
     value.status !== "PASS"
-  ) throw new TypeError("M5B repeat requires exactly 20 valid attempts");
-  return Object.freeze({ ...value, scenarios: M5B_REPEAT_SCENARIOS });
+  ) throw new TypeError("Workflow providers repeat requires exactly 20 valid attempts");
+  return Object.freeze({ ...value, scenarios: WORKFLOW_PROVIDERS_REPEAT_SCENARIOS });
 }
 
-export function parseM5BRepeatRecord(value) {
+export function parseWorkflowProvidersRepeatRecord(value) {
   if (
     !exactKeys(value, [
       "attempts",
@@ -183,18 +183,18 @@ export function parseM5BRepeatRecord(value) {
     value.external_connections !== 0 ||
     value.kind !== "repeat" ||
     !Array.isArray(value.attempts) ||
-    value.attempts.length !== M5B_REPEAT_ATTEMPTS ||
-    value.schema_version !== M5B_EVIDENCE_SCHEMA_VERSION ||
+    value.attempts.length !== WORKFLOW_PROVIDERS_REPEAT_ATTEMPTS ||
+    value.schema_version !== WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION ||
     value.status !== "PASS" ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
-  ) throw new TypeError("M5B repeat requires exactly 20 valid attempts");
+  ) throw new TypeError("Workflow providers repeat requires exactly 20 valid attempts");
   return Object.freeze({
     ...value,
     attempts: Object.freeze(value.attempts.map(parseAttempt)),
   });
 }
 
-export function parseM5BGenerationRecord(value) {
+export function parseWorkflowProvidersGenerationRecord(value) {
   if (
     !exactKeys(value, [
       "candidate",
@@ -209,15 +209,15 @@ export function parseM5BGenerationRecord(value) {
     ]) ||
     !validIdentity(value) ||
     value.kind !== "generation" ||
-    value.schema_version !== M5B_EVIDENCE_SCHEMA_VERSION ||
+    value.schema_version !== WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION ||
     !generationStatuses.has(value.status) ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE ||
     !isProviderCoreTimestamp(value.updated_at)
-  ) throw new TypeError("M5B generation evidence is invalid");
+  ) throw new TypeError("Workflow providers generation evidence is invalid");
   return Object.freeze({ ...value });
 }
 
-export function parseM5BGateRecord(value) {
+export function parseWorkflowProvidersGateRecord(value) {
   if (
     !exactKeys(value, [
       "candidate",
@@ -237,25 +237,25 @@ export function parseM5BGateRecord(value) {
     !generationIdPattern.test(value.generation_id) ||
     value.kind !== "gate" ||
     !Array.isArray(value.phases) ||
-    value.phases.length !== M5B_GATE_PHASES.length ||
+    value.phases.length !== WORKFLOW_PROVIDERS_GATE_PHASES.length ||
     value.phases.some((phase, index) =>
       !exactKeys(phase, ["path", "sha256"]) ||
       phase.path !== `phase-${String(index + 1).padStart(2, "0")}.json` ||
       !sha256Pattern.test(phase.sha256)) ||
     !validIdentity(value) ||
-    value.schema_version !== M5B_EVIDENCE_SCHEMA_VERSION ||
+    value.schema_version !== WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION ||
     !isProviderCoreTimestamp(value.started_at) ||
     Date.parse(value.started_at) > Date.parse(value.completed_at) ||
     value.status !== "PASS" ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
-  ) throw new TypeError("M5B full gate evidence is invalid");
+  ) throw new TypeError("Workflow providers full gate evidence is invalid");
   return Object.freeze({
     ...value,
     phases: Object.freeze(value.phases.map((phase) => Object.freeze({ ...phase }))),
   });
 }
 
-export function parseM5BPhaseRecord(value) {
+export function parseWorkflowProvidersPhaseRecord(value) {
   if (
     !exactKeys(value, [
       "candidate",
@@ -278,8 +278,8 @@ export function parseM5BPhaseRecord(value) {
     !validIdentity(value) ||
     !Number.isSafeInteger(value.index) ||
     value.index < 1 ||
-    value.index > M5B_GATE_PHASES.length ||
-    value.name !== M5B_GATE_PHASES[value.index - 1] ||
+    value.index > WORKFLOW_PROVIDERS_GATE_PHASES.length ||
+    value.name !== WORKFLOW_PROVIDERS_GATE_PHASES[value.index - 1] ||
     value.kind !== "phase" ||
     value.external_connections !== (value.name === "check" ? null : 0) ||
     value.output_path !== `phase-${String(value.index).padStart(2, "0")}.log` ||
@@ -287,17 +287,17 @@ export function parseM5BPhaseRecord(value) {
     value.details === null ||
     typeof value.details !== "object" ||
     Array.isArray(value.details) ||
-    value.schema_version !== M5B_EVIDENCE_SCHEMA_VERSION ||
+    value.schema_version !== WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION ||
     !isProviderCoreTimestamp(value.started_at) ||
     !isProviderCoreTimestamp(value.completed_at) ||
     Date.parse(value.started_at) > Date.parse(value.completed_at) ||
     value.status !== "PASS" ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
-  ) throw new TypeError("M5B phase evidence is invalid");
+  ) throw new TypeError("Workflow providers phase evidence is invalid");
   return Object.freeze({ ...value, details: Object.freeze({ ...value.details }) });
 }
 
-export function parseM5BAttemptRecord(value) {
+export function parseWorkflowProvidersAttemptRecord(value) {
   if (
     !exactKeys(value, [
       "attempt",
@@ -315,29 +315,29 @@ export function parseM5BAttemptRecord(value) {
     !validIdentity(value) ||
     !Number.isSafeInteger(value.attempt) ||
     value.attempt < 1 ||
-    value.attempt > M5B_REPEAT_ATTEMPTS ||
+    value.attempt > WORKFLOW_PROVIDERS_REPEAT_ATTEMPTS ||
     value.external_connections !== 0 ||
     value.output_path !== `attempt-${String(value.attempt).padStart(2, "0")}-result.json` ||
     !sha256Pattern.test(value.output_sha256) ||
     !Array.isArray(value.scenarios) ||
-    value.scenarios.length !== M5B_REPEAT_SCENARIOS.length ||
-    value.scenarios.some((scenario, index) => scenario !== M5B_REPEAT_SCENARIOS[index]) ||
+    value.scenarios.length !== WORKFLOW_PROVIDERS_REPEAT_SCENARIOS.length ||
+    value.scenarios.some((scenario, index) => scenario !== WORKFLOW_PROVIDERS_REPEAT_SCENARIOS[index]) ||
     value.status !== "PASS" ||
     !Array.isArray(value.tests) ||
-    value.tests.length !== M5B_REPEAT_TEST_NAMES.length ||
+    value.tests.length !== WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES.length ||
     value.tests.some((test, index) =>
       !exactKeys(test, ["name", "status"]) ||
-      test.name !== M5B_REPEAT_TEST_NAMES[index] ||
+      test.name !== WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES[index] ||
       test.status !== "passed")
-  ) throw new TypeError("M5B attempt evidence is invalid");
+  ) throw new TypeError("Workflow providers attempt evidence is invalid");
   return Object.freeze({
     ...value,
-    scenarios: M5B_REPEAT_SCENARIOS,
+    scenarios: WORKFLOW_PROVIDERS_REPEAT_SCENARIOS,
     tests: Object.freeze(value.tests.map((test) => Object.freeze({ ...test }))),
   });
 }
 
-export function parseM5BAuditRecord(value) {
+export function parseWorkflowProvidersAuditRecord(value) {
   if (
     !exactKeys(value, [
       "candidate",
@@ -355,45 +355,45 @@ export function parseM5BAuditRecord(value) {
     !isProviderCoreTimestamp(value.completed_at) ||
     value.kind !== "audit" ||
     value.local_status !== "LOCAL_PASS" ||
-    value.schema_version !== M5B_EVIDENCE_SCHEMA_VERSION ||
+    value.schema_version !== WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION ||
     value.status !== "PASS" ||
     value.trusted_ci_status !== "DEFERRED_NOT_RUN"
-  ) throw new TypeError("M5B audit evidence is invalid");
+  ) throw new TypeError("Workflow providers audit evidence is invalid");
   return Object.freeze({ ...value });
 }
 
-export function createM5BCoverageRecord(input) {
-  return parseM5BCoverageRecord({
+export function createWorkflowProvidersCoverageRecord(input) {
+  return parseWorkflowProvidersCoverageRecord({
     branches: input.branches,
     ...identity(input),
     completed_at: input.completedAt,
     external_connections: input.externalConnections,
     kind: "coverage",
     lines: input.lines,
-    schema_version: M5B_EVIDENCE_SCHEMA_VERSION,
+    schema_version: WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION,
     status: "PASS",
     trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
-export function createM5BRepeatRecord(input) {
-  return parseM5BRepeatRecord({
+export function createWorkflowProvidersRepeatRecord(input) {
+  return parseWorkflowProvidersRepeatRecord({
     attempts: input.attempts,
     ...identity(input),
     completed_at: input.completedAt,
     external_connections: 0,
     kind: "repeat",
-    schema_version: M5B_EVIDENCE_SCHEMA_VERSION,
+    schema_version: WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION,
     status: "PASS",
     trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
-export function createM5BGenerationRecord(input) {
-  return parseM5BGenerationRecord({
+export function createWorkflowProvidersGenerationRecord(input) {
+  return parseWorkflowProvidersGenerationRecord({
     ...identity(input),
     kind: "generation",
-    schema_version: M5B_EVIDENCE_SCHEMA_VERSION,
+    schema_version: WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION,
     status: input.status,
     trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
     updated_at: input.updatedAt,

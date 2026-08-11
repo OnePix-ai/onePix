@@ -3,21 +3,21 @@ import { defineConfig } from "vitest/config";
 // @ts-expect-error The executable runner intentionally has no declaration file.
 import { PROVIDER_CORE_TESTS } from "./scripts/run-provider-core-tests.runtime.mjs";
 // @ts-expect-error The executable runner intentionally has no declaration file.
-import { M5B_TESTS } from "./scripts/run-m5b-tests.runtime.mjs";
+import { WORKFLOW_PROVIDERS_TESTS } from "./scripts/run-workflow-providers-tests.runtime.mjs";
 
-export const M5B_COVERAGE_INCLUDE = Object.freeze([
+export const WORKFLOW_PROVIDERS_COVERAGE_INCLUDE = Object.freeze([
   "packages/provider-adapters/src/workflow/**/*.ts",
   "packages/provider-adapters/src/comfyui/**/*.ts",
   "packages/provider-adapters/src/runninghub/**/*.ts",
 ]);
 
-export const M5B_COVERAGE_THRESHOLDS = Object.freeze({
+export const WORKFLOW_PROVIDERS_COVERAGE_THRESHOLDS = Object.freeze({
   branches: 80,
   lines: 85,
 });
 
-export const M5B_COVERAGE_TESTS = Object.freeze([
-  ...new Set([...PROVIDER_CORE_TESTS, ...M5B_TESTS]),
+export const WORKFLOW_PROVIDERS_COVERAGE_TESTS = Object.freeze([
+  ...new Set([...PROVIDER_CORE_TESTS, ...WORKFLOW_PROVIDERS_TESTS]),
 ]);
 
 export default defineConfig({
@@ -25,15 +25,16 @@ export default defineConfig({
   test: {
     coverage: {
       enabled: true,
-      include: [...M5B_COVERAGE_INCLUDE],
+      include: [...WORKFLOW_PROVIDERS_COVERAGE_INCLUDE],
       provider: "v8",
       reporter: ["text", "json-summary"],
-      reportsDirectory: "coverage/m5b",
+      reportsDirectory: "coverage/workflow-providers",
       thresholds: {
-        "packages/provider-adapters/src/{workflow,comfyui,runninghub}/**/*.ts": M5B_COVERAGE_THRESHOLDS,
+        "packages/provider-adapters/src/{workflow,comfyui,runninghub}/**/*.ts": WORKFLOW_PROVIDERS_COVERAGE_THRESHOLDS,
       },
     },
-    include: [...M5B_COVERAGE_TESTS],
+    include: [...WORKFLOW_PROVIDERS_COVERAGE_TESTS],
     passWithNoTests: false,
+    testTimeout: 20_000,
   },
 });

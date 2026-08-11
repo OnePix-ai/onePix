@@ -7,9 +7,9 @@ import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
 // @ts-expect-error Executable package policy intentionally has no declaration file.
-import { assertNoM5BProductionMaterial, assertNoM5BSourceMaterial } from "../../scripts/m5b/package-policy.mjs";
+import { assertNoWorkflowProviderProductionMaterial, assertNoWorkflowProviderSourceMaterial } from "../../scripts/quality/workflow-providers/package-policy.mjs";
 // @ts-expect-error Executable package material scanner intentionally has no declaration file.
-import { assertNoM5BWorkflowPackageMaterial } from "../../scripts/m5b/package-material.mjs";
+import { assertNoWorkflowProviderPackageMaterial } from "../../scripts/quality/workflow-providers/package-material.mjs";
 // @ts-expect-error Executable package verifier intentionally has no declaration file.
 import { assertNoProviderTestMaterial, runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
 
@@ -18,7 +18,7 @@ const directPython3 = ["py", "thon3"].join("");
 const directLauncher = ["py", ".exe"].join("");
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
-describe("M5B production package policy", () => {
+describe("Workflow providers production package policy", () => {
   it("keeps the executable Renderer agent bundle outside workflow material", async () => {
     const result = await buildBundle({
       absWorkingDir: repositoryRoot,
@@ -50,7 +50,7 @@ describe("M5B production package policy", () => {
       "packages/model-ports/src/provider/workflow-descriptor.ts",
     ]);
     expect(inputs.filter((path) => forbiddenInputs.has(path))).toEqual([]);
-    expect(() => assertNoM5BProductionMaterial(
+    expect(() => assertNoWorkflowProviderProductionMaterial(
       "out/renderer/assets/agent.js",
       bundle,
     )).not.toThrow();
@@ -75,44 +75,44 @@ describe("M5B production package policy", () => {
     ["out/renderer/assets/index.js", "const value = bundle.remote_workflow_ref", /Renderer workflow material/iu],
     ["out/renderer/assets/index.js", "const value = graph.nodeInfoList", /Renderer workflow material/iu],
   ])("rejects %s production material", (path, source, message) => {
-    expect(() => assertNoM5BProductionMaterial(path, Buffer.from(source))).toThrow(message);
+    expect(() => assertNoWorkflowProviderProductionMaterial(path, Buffer.from(source))).toThrow(message);
   });
 
   it("accepts safe Renderer workflow descriptors", () => {
-    expect(() => assertNoM5BProductionMaterial(
+    expect(() => assertNoWorkflowProviderProductionMaterial(
       "out/renderer/assets/index.js",
       Buffer.from("const descriptor={workflow_id:'image-flux',supports_cancel:true}"),
     )).not.toThrow();
   });
 
   it("allows SPDX Python license metadata without allowing a Python runtime", () => {
-    expect(() => assertNoM5BProductionMaterial(
+    expect(() => assertNoWorkflowProviderProductionMaterial(
       "licenses/third-party.cdx.json",
       Buffer.from('{"licenses":[{"expression":"Python-2.0"}]}'),
     )).not.toThrow();
-    expect(() => assertNoM5BProductionMaterial(
+    expect(() => assertNoWorkflowProviderProductionMaterial(
       "out/main/index.js",
       Buffer.from(`execFile('${directLauncher}', ['worker.py'])`),
     )).toThrow(/Python/iu);
   });
 
   it("allows user-visible API key settings text without allowing credential material", () => {
-    expect(() => assertNoM5BProductionMaterial(
+    expect(() => assertNoWorkflowProviderProductionMaterial(
       "out/renderer/assets/index.js",
       Buffer.from("const field={label:'API key',name:'api_key',type:'password'}"),
     )).not.toThrow();
-    expect(() => assertNoM5BProductionMaterial(
+    expect(() => assertNoWorkflowProviderProductionMaterial(
       "out/renderer/index.html",
       Buffer.from("<label>API key<input name='api_key' type='password'></label>"),
     )).not.toThrow();
   });
 
   it("allows credential redaction dictionaries but rejects sensitive Renderer properties", () => {
-    expect(() => assertNoM5BProductionMaterial(
+    expect(() => assertNoWorkflowProviderProductionMaterial(
       "out/renderer/assets/index.js",
       Buffer.from("const redacted=['authorization','credential','password']"),
     )).not.toThrow();
-    expect(() => assertNoM5BProductionMaterial(
+    expect(() => assertNoWorkflowProviderProductionMaterial(
       "out/renderer/assets/index.js",
       Buffer.from("const value=profile['credential_ref']"),
     )).toThrow(/Renderer workflow material/iu);
@@ -380,7 +380,7 @@ describe("M5B production package policy", () => {
       "const key='credential_ref'; Object.prototype.hasOwnProperty.call(profile,key)",
     ],
   ])("rejects sensitive Renderer material through %s", (_label, source) => {
-    expect(() => assertNoM5BWorkflowPackageMaterial(
+    expect(() => assertNoWorkflowProviderPackageMaterial(
       "out/renderer/assets/index.js",
       Buffer.from(source),
     )).toThrow(/Renderer workflow material/iu);
@@ -563,7 +563,7 @@ describe("M5B production package policy", () => {
       "const a=b; const b=c; const c=d; const d=e; const e=f; const f=g; const g=h; const h=i; const i=local; a._zod.run(value)",
     ],
   ])("allows a non-sensitive Renderer binding: %s", (_label, source) => {
-    expect(() => assertNoM5BWorkflowPackageMaterial(
+    expect(() => assertNoWorkflowProviderPackageMaterial(
       "out/renderer/assets/index.js",
       Buffer.from(source),
     )).not.toThrow();
@@ -574,11 +574,11 @@ describe("M5B production package policy", () => {
       { length: 257 },
       (_value, index) => `key='display_name_${index}';`,
     ).join("");
-    expect(() => assertNoM5BWorkflowPackageMaterial(
+    expect(() => assertNoWorkflowProviderPackageMaterial(
       "out/renderer/assets/index.js",
       Buffer.from(`let key;${writes}`),
     )).not.toThrow();
-    expect(() => assertNoM5BWorkflowPackageMaterial(
+    expect(() => assertNoWorkflowProviderPackageMaterial(
       "out/renderer/assets/index.js",
       Buffer.from(`let key;${writes}profile[key]`),
     )).toThrow(/Renderer workflow material/iu);
@@ -589,7 +589,7 @@ describe("M5B production package policy", () => {
       { length: 257 },
       (_value, index) => `errors=local_${index};`,
     ).join("");
-    expect(() => assertNoM5BWorkflowPackageMaterial(
+    expect(() => assertNoWorkflowProviderPackageMaterial(
       "out/renderer/assets/index.js",
       Buffer.from(`let errors;${writes}errors.push.apply(errors,values)`),
     )).not.toThrow();
@@ -598,19 +598,19 @@ describe("M5B production package policy", () => {
   it("fails closed on adapter limits only when the bound function is invoked", () => {
     const deepBind = ".bind(null)".repeat(9);
     const manyArguments = Array.from({ length: 17 }, () => "safeValue").join(",");
-    expect(() => assertNoM5BWorkflowPackageMaterial(
+    expect(() => assertNoWorkflowProviderPackageMaterial(
       "out/renderer/assets/index.js",
       Buffer.from(`const get=Reflect.get.bind(Reflect)${deepBind}; void get`),
     )).not.toThrow();
-    expect(() => assertNoM5BWorkflowPackageMaterial(
+    expect(() => assertNoWorkflowProviderPackageMaterial(
       "out/renderer/assets/index.js",
       Buffer.from(`const get=Reflect.get.bind(Reflect)${deepBind}; get(profile,getKey())`),
     )).toThrow(/Renderer workflow material/iu);
-    expect(() => assertNoM5BWorkflowPackageMaterial(
+    expect(() => assertNoWorkflowProviderPackageMaterial(
       "out/renderer/assets/index.js",
       Buffer.from(`const get=Reflect.get.bind(Reflect,${manyArguments}); void get`),
     )).not.toThrow();
-    expect(() => assertNoM5BWorkflowPackageMaterial(
+    expect(() => assertNoWorkflowProviderPackageMaterial(
       "out/renderer/assets/index.js",
       Buffer.from(`const get=Reflect.get.bind(Reflect,${manyArguments}); get()`),
     )).toThrow(/Renderer workflow material/iu);
@@ -633,7 +633,7 @@ describe("M5B production package policy", () => {
       "const value=bundle.remote_workflow_ref",
     ],
   ])("rejects the verified Renderer bypass: %s", (_label, path, source) => {
-    expect(() => assertNoM5BProductionMaterial(path, Buffer.from(source)))
+    expect(() => assertNoWorkflowProviderProductionMaterial(path, Buffer.from(source)))
       .toThrow(/Renderer workflow material/iu);
   });
 
@@ -669,7 +669,7 @@ describe("M5B production package policy", () => {
     )).toEqual([]);
   });
 
-  it("integrates M5B parent-runtime and Renderer rejection into the package verifier", () => {
+  it("integrates Workflow providers parent-runtime and Renderer rejection into the package verifier", () => {
     expect(() => assertNoProviderTestMaterial(
       "out/main/index.js",
       Buffer.from(
@@ -684,11 +684,11 @@ describe("M5B production package policy", () => {
 
   it("allows controlled test seams only in source while rejecting them from output", () => {
     const source = Buffer.from("import { createTestOnlyProviderHttpGrant } from './internal/test-seam.js'");
-    expect(() => assertNoM5BSourceMaterial(
+    expect(() => assertNoWorkflowProviderSourceMaterial(
       "packages/provider-adapters/src/http/endpoint-policy.ts",
       source,
     )).not.toThrow();
-    expect(() => assertNoM5BProductionMaterial(
+    expect(() => assertNoWorkflowProviderProductionMaterial(
       "out/main/index.js",
       source,
     )).toThrow(/test material/iu);
@@ -701,11 +701,11 @@ describe("M5B production package policy", () => {
     expect(manifest.scripts["package:current"]).toContain("scripts/verify-package.mjs release");
     expect(manifest.scripts["package:current"]).toContain("scripts/verify-package.mjs --smoke release");
     expect(manifest.scripts).toMatchObject({
-      "m5b:gate": "node scripts/run-m5b-gate.mjs",
-      "m5b:audit": "node scripts/m5b-audit.mjs",
-      "test:m5b": "node scripts/run-m5b-tests.mjs",
-      "test:m5b:coverage": "node scripts/run-m5b-coverage.mjs",
-      "test:m5b:repeat": "node scripts/run-m5b-repeat.mjs",
+      "workflow-providers:gate": "node scripts/run-workflow-providers-gate.mjs",
+      "workflow-providers:audit": "node scripts/quality/workflow-providers/audit.mjs",
+      "test:workflow-providers": "node scripts/run-workflow-providers-tests.mjs",
+      "test:workflow-providers:coverage": "node scripts/run-workflow-providers-coverage.mjs",
+      "test:workflow-providers:repeat": "node scripts/run-workflow-providers-repeat.mjs",
     });
   });
 

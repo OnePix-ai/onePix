@@ -1,9 +1,9 @@
 import {
-  captureM5BRunnerSnapshot,
-  createM5BRunnerContext,
-  requireCleanM5BSnapshot,
-  runM5BBoundedNodeCli,
-} from "./m5b/runner.mjs";
+  captureWorkflowProvidersRunnerSnapshot,
+  createWorkflowProvidersRunnerContext,
+  requireCleanWorkflowProvidersSnapshot,
+  runWorkflowProvidersBoundedNodeCli,
+} from "./quality/workflow-providers/runner.mjs";
 import { isProviderCoreCandidate, isProviderCoreTimestamp } from "./quality/provider-core/evidence-schema.mjs";
 import { snapshotEnvironment } from "./quality/provider-core/execution-context.mjs";
 
@@ -61,21 +61,21 @@ export function validateM5DCheckPreflight(value, snapshot) {
 }
 
 export async function runM5DCheckPreflight(dependencies = {}) {
-  const context = await createM5BRunnerContext(dependencies);
+  const context = await createWorkflowProvidersRunnerContext(dependencies);
   if (
     Object.hasOwn(context.environment, "NODE_OPTIONS") ||
     Object.keys(context.environment).some((name) => name.startsWith("ONEPIX_PROVIDER_CORE_"))
   ) {
     throw new Error("M5D full check must run before the PROVIDER_CORE root guard is installed");
   }
-  const initial = requireCleanM5BSnapshot(
-    await captureM5BRunnerSnapshot(context, dependencies),
+  const initial = requireCleanWorkflowProvidersSnapshot(
+    await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
   const checkContext = Object.freeze({
     ...context,
     environment: createM5DCheckEnvironment(context.environment),
   });
-  const runLocalNodeCli = dependencies.runLocalNodeCli ?? runM5BBoundedNodeCli;
+  const runLocalNodeCli = dependencies.runLocalNodeCli ?? runWorkflowProvidersBoundedNodeCli;
   const phaseClock = dependencies.phaseClock ?? Date.now;
   const now = dependencies.now ?? (() => new Date());
   const deadlineAt = phaseClock() + checkDeadlineMs;
@@ -95,8 +95,8 @@ export async function runM5DCheckPreflight(dependencies = {}) {
   ], { ...dependencies, phase: "check-tests", timeoutMs: remaining() });
   const completedAt = now().toISOString();
   remaining();
-  requireCleanM5BSnapshot(
-    await captureM5BRunnerSnapshot(context, dependencies),
+  requireCleanWorkflowProvidersSnapshot(
+    await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
     initial,
   );
   return validateM5DCheckPreflight({

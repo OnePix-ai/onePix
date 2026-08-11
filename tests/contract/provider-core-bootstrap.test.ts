@@ -535,11 +535,11 @@ describe("PROVIDER_CORE bootstrap", () => {
     }
   });
 
-  it("admits the exact installed Node CLIs required by the consolidated M5B gate", () => {
+  it("admits the exact installed Node CLIs required by the consolidated Workflow providers gate", () => {
     const environment = networkPolicy.createProviderCoreNetworkEnvironment({
-      auditPath: join(tmpdir(), "onepix-m5b-cli-policy.jsonl"),
+      auditPath: join(tmpdir(), "onepix-workflow-providers-cli-policy.jsonl"),
       baseEnv: process.env,
-      session: "m5b-cli-policy-session",
+      session: "workflow-providers-cli-policy-session",
     });
     const allowed = JSON.parse(
       environment.ONEPIX_PROVIDER_CORE_ALLOWED_NODE_ENTRYPOINTS,

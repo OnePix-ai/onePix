@@ -1,10 +1,10 @@
 import { canonicalJson, sha256 } from "../quality/provider-core/evidence-schema.mjs";
-import { M5B_REPEAT_TEST_NAMES } from "../m5b/evidence.mjs";
+import { WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES } from "../quality/workflow-providers/evidence.mjs";
 import { M5C_REPEAT_TEST_NAMES } from "../m5c/evidence.mjs";
 import { M5D_REPEAT_TEST_NAMES } from "../m5d/evidence.mjs";
 
 export const M5E_REPEAT_TEST_NAMES = Object.freeze([
-  ...M5B_REPEAT_TEST_NAMES,
+  ...WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES,
   ...M5C_REPEAT_TEST_NAMES,
   ...M5D_REPEAT_TEST_NAMES,
 ]);

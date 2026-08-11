@@ -41,8 +41,8 @@ import {
   createProviderCoreWindowsCleanupScript,
   terminateProviderCoreProcessTree,
 } from "./quality/provider-core/process-tree.mjs";
-import { assertNoM5BWorkflowPackageMaterial } from "./m5b/package-material.mjs";
-import { M5B_PROVIDER_SOURCE_PATHS } from "./m5b/provider-source-paths.mjs";
+import { assertNoWorkflowProviderPackageMaterial } from "./quality/workflow-providers/package-material.mjs";
+import { WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS } from "./quality/workflow-providers/provider-source-paths.mjs";
 import { assertNoM5CPackageMaterial } from "./m5c/package-material.mjs";
 import { M5C_PROVIDER_SOURCE_PATHS } from "./m5c/provider-source-paths.mjs";
 import { assertNoM5DPackageMaterial } from "./m5d/package-material.mjs";
@@ -98,7 +98,7 @@ const KNOWN_PROVIDER_KEY =
   /(?:sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AIzaSy[A-Za-z0-9_-]{24,}|(?:AKIA|ASIA)[A-Z0-9]{16})/u;
 const GOVERNED_PROVIDER_SOURCE_PATHS = new Set([
   ...PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST,
-  ...M5B_PROVIDER_SOURCE_PATHS,
+  ...WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS,
   ...M5C_PROVIDER_SOURCE_PATHS,
   ...M5D_PROVIDER_SOURCE_PATHS,
 ]);
@@ -3344,7 +3344,7 @@ function assertNoProviderTestMaterialWithSealedAsar(
     sealedAsarPaths,
   );
   assertNoPythonProcessInvocation(normalizedPath, source);
-  assertNoM5BWorkflowPackageMaterial(normalizedPath, bytes);
+  assertNoWorkflowProviderPackageMaterial(normalizedPath, bytes);
   assertNoM5CPackageMaterial(normalizedPath, bytes);
   assertNoM5DPackageMaterial(normalizedPath, bytes);
 }
@@ -5032,7 +5032,7 @@ async function verifyPackagedM3Resources(packagedResourcesRoot, target) {
   await verifyPackagedFfmpegFiles(packagedResourcesRoot, target);
   await verifyPackagedTask16Resources(packagedResourcesRoot);
   await verifyPackagedTemplateCatalog(join(packagedResourcesRoot, "templates"));
-  await verifyPackagedM5BWorkflows(packagedResourcesRoot);
+  await verifyPackagedWorkflowProvidersWorkflows(packagedResourcesRoot);
   const packagedEvidenceRoot = join(packagedResourcesRoot, "third-party", "ffmpeg");
   await compareResourceTrees(
     join(sourceResourcesRoot, "third-party", "ffmpeg"),
@@ -5058,7 +5058,7 @@ async function verifyPackagedM3Resources(packagedResourcesRoot, target) {
   await executePackagedFfmpegVerification(packagedResourcesRoot, target);
 }
 
-async function verifyPackagedM5BWorkflows(packagedResourcesRoot) {
+async function verifyPackagedWorkflowProvidersWorkflows(packagedResourcesRoot) {
   const sourceRoot = join(sourceResourcesRoot, "workflows");
   const packagedRoot = join(packagedResourcesRoot, "workflows");
   const sourceCompiledRoot = join(sourceRoot, "compiled");

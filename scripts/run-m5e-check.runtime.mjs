@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { isProviderCoreCandidate, isProviderCoreTimestamp } from "./quality/provider-core/evidence-schema.mjs";
 import { snapshotEnvironment } from "./quality/provider-core/execution-context.mjs";
 import {
-  captureM5BRunnerSnapshot,
-  createM5BRunnerContext,
-  requireCleanM5BSnapshot,
-  runM5BBoundedNodeCli,
-} from "./m5b/runner.mjs";
+  captureWorkflowProvidersRunnerSnapshot,
+  createWorkflowProvidersRunnerContext,
+  requireCleanWorkflowProvidersSnapshot,
+  runWorkflowProvidersBoundedNodeCli,
+} from "./quality/workflow-providers/runner.mjs";
 
 const maximumCheckOutputBytes = 64 * 1_024 * 1_024;
 const maximumCheckReportBytes = 128 * 1_024 * 1_024;
@@ -73,21 +73,21 @@ export function validateM5ECheckPreflight(value, snapshot) {
 }
 
 export async function runM5ECheckPreflight(dependencies = {}) {
-  const context = await createM5BRunnerContext(dependencies);
+  const context = await createWorkflowProvidersRunnerContext(dependencies);
   if (
     Object.hasOwn(context.environment, "NODE_OPTIONS") ||
     Object.keys(context.environment).some((name) => name.startsWith("ONEPIX_PROVIDER_CORE_"))
   ) {
     throw new Error("M5E full check must run before the PROVIDER_CORE root guard is installed");
   }
-  const initial = requireCleanM5BSnapshot(
-    await captureM5BRunnerSnapshot(context, dependencies),
+  const initial = requireCleanWorkflowProvidersSnapshot(
+    await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
   const checkContext = Object.freeze({
     ...context,
     environment: createM5ECheckEnvironment(context.environment),
   });
-  const runLocalNodeCli = dependencies.runLocalNodeCli ?? runM5BBoundedNodeCli;
+  const runLocalNodeCli = dependencies.runLocalNodeCli ?? runWorkflowProvidersBoundedNodeCli;
   const phaseClock = dependencies.phaseClock ?? Date.now;
   const now = dependencies.now ?? (() => new Date());
   const deadlineAt = phaseClock() + checkDeadlineMs;
@@ -114,8 +114,8 @@ export async function runM5ECheckPreflight(dependencies = {}) {
     const report = await readFile(reportPath);
     const completedAt = now().toISOString();
     remaining();
-    requireCleanM5BSnapshot(
-      await captureM5BRunnerSnapshot(context, dependencies),
+    requireCleanWorkflowProvidersSnapshot(
+      await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
       initial,
     );
     return validateM5ECheckPreflight({

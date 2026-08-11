@@ -27,7 +27,7 @@ import { describe, expect, it } from "vitest";
 
 import { productionTemplateCatalog } from "../../resources/template-sources/catalog.js";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
-import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-paths.mjs";
+import { WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/workflow-providers/provider-source-paths.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-paths.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
@@ -236,7 +236,7 @@ const governedProviderSourcePaths = Object.freeze([
   "packages/provider-adapters/src/openai-compatible/registration.ts",
   "packages/provider-adapters/src/openai-compatible/schemas.ts",
   "packages/provider-adapters/src/openai-compatible/text-adapter.ts",
-  ...M5B_PROVIDER_SOURCE_PATHS,
+  ...WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS,
   ...M5C_PROVIDER_SOURCE_PATHS,
   ...M5D_PROVIDER_SOURCE_PATHS,
 ]);

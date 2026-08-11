@@ -64,7 +64,7 @@ function attempts() {
 }
 
 describe("M5E consolidated cross-slice repeats", () => {
-  it("reuses the exact eleven M5B, M5C, and M5D assertions", () => {
+  it("reuses the exact eleven WorkflowProviders, M5C, and M5D assertions", () => {
     expect(M5E_REPEAT_TEST_NAMES).toEqual(exactNames);
     expect(M5E_REPEAT_SCENARIOS).toEqual([
       "workflow-submit",

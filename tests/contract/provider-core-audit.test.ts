@@ -30,7 +30,7 @@ import * as sensitiveSourcePolicyModule from "../../scripts/quality/provider-cor
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import * as packageVerifierModule from "../../scripts/verify-package.runtime.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
-import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-paths.mjs";
+import { WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/workflow-providers/provider-source-paths.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-paths.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
@@ -434,7 +434,7 @@ async function validBuildInputManifest(): Promise<Buffer> {
   const inputs: Array<{ path: string; sha256: string }> = await Promise.all(
     [
       ...PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST,
-      ...M5B_PROVIDER_SOURCE_PATHS,
+      ...WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS,
       ...M5C_PROVIDER_SOURCE_PATHS,
       ...M5D_PROVIDER_SOURCE_PATHS,
     ].map(

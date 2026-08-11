@@ -1011,7 +1011,7 @@ function rendererContainsWorkflowMaterial(source) {
   return false;
 }
 
-export function assertNoM5BWorkflowPackageMaterial(path, bytes) {
+export function assertNoWorkflowProviderPackageMaterial(path, bytes) {
   const normalizedPath = String(path).replaceAll("\\", "/").replace(/^\/+/, "");
   const source = Buffer.from(bytes).toString("utf8");
   if (/^out\/renderer\/.*\.(?:c|m)?js$/iu.test(normalizedPath)) {

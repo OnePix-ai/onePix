@@ -11,12 +11,12 @@ import {
 import { acquireProviderCoreRepeatClaim } from "./quality/provider-core/repeat-claim.mjs";
 import { PROVIDER_CORE_LOCAL_TRUST_SCOPE, canonicalJson, sha256 } from "./quality/provider-core/evidence-schema.mjs";
 import {
-  captureM5BRunnerSnapshot,
-  createM5BRunnerContext,
-  requireCleanM5BSnapshot,
-  runM5BBoundedNodeCli,
-  runM5BNodeCli,
-} from "./m5b/runner.mjs";
+  captureWorkflowProvidersRunnerSnapshot,
+  createWorkflowProvidersRunnerContext,
+  requireCleanWorkflowProvidersSnapshot,
+  runWorkflowProvidersBoundedNodeCli,
+  runWorkflowProvidersNodeCli,
+} from "./quality/workflow-providers/runner.mjs";
 import {
   M5C_EVIDENCE_SCHEMA_VERSION,
   M5C_GATE_PHASES,
@@ -144,7 +144,7 @@ function combineRuns(runs) {
 }
 
 async function runNodeScript(context, script, args, options = {}) {
-  return runM5BNodeCli(context, "node", "node", args, {
+  return runWorkflowProvidersNodeCli(context, "node", "node", args, {
     ...options,
     nodeCliInvocation: () => ({
       args: [resolve(context.repositoryRoot, script), ...args],
@@ -192,7 +192,7 @@ export async function runM5CRepeatAttempt(attempt, context, dependencies = {}) {
   const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-m5c-repeat-result-"));
   const outputPath = join(temporaryRoot, "result.json");
   try {
-    const audit = await runM5BNodeCli(context, "vitest", "vitest", [
+    const audit = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
       "run",
       "packages/provider-adapters/test/direct-media-async-runtime.test.ts",
       "--testNamePattern",
@@ -215,16 +215,16 @@ export async function runM5CRepeatAttempt(attempt, context, dependencies = {}) {
 }
 
 export async function runM5CCoverage(dependencies = {}) {
-  const context = await createM5BRunnerContext(dependencies);
-  const initial = requireCleanM5BSnapshot(
-    await captureM5BRunnerSnapshot(context, dependencies),
+  const context = await createWorkflowProvidersRunnerContext(dependencies);
+  const initial = requireCleanWorkflowProvidersSnapshot(
+    await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
-  const run = await runM5BNodeCli(context, "vitest", "vitest", [
+  const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
     "run",
     "--config",
     "vitest.m5c-coverage.config.ts",
   ], { ...dependencies, phase: "coverage" });
-  requireCleanM5BSnapshot(await captureM5BRunnerSnapshot(context, dependencies), initial);
+  requireCleanWorkflowProvidersSnapshot(await captureWorkflowProvidersRunnerSnapshot(context, dependencies), initial);
   const summary = JSON.parse(await readFile(
     join(context.repositoryRoot, "coverage", "m5c", "coverage-summary.json"),
     "utf8",
@@ -237,9 +237,9 @@ export async function runM5CCoverage(dependencies = {}) {
 }
 
 export async function runM5CRepeat(dependencies = {}) {
-  const context = await createM5BRunnerContext(dependencies);
-  const initial = requireCleanM5BSnapshot(
-    await captureM5BRunnerSnapshot(context, dependencies),
+  const context = await createWorkflowProvidersRunnerContext(dependencies);
+  const initial = requireCleanWorkflowProvidersSnapshot(
+    await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
   const attempts = [];
   for (let attempt = 1; attempt <= M5C_REPEAT_ATTEMPTS; attempt += 1) {
@@ -260,7 +260,7 @@ export async function runM5CRepeat(dependencies = {}) {
       throw new Error("M5C repeat machine report and declared tests disagree");
     }
     attempts.push(Object.freeze({ ...outcome, tests }));
-    requireCleanM5BSnapshot(await captureM5BRunnerSnapshot(context, dependencies), initial);
+    requireCleanWorkflowProvidersSnapshot(await captureWorkflowProvidersRunnerSnapshot(context, dependencies), initial);
   }
   return Object.freeze(attempts);
 }
@@ -274,7 +274,7 @@ function phaseDetails(phase, details) {
 async function defaultRunM5CPhase(phase, session, dependencies, budget) {
   const { context } = session;
   if (phase === "check") {
-    const runLocalNodeCli = dependencies.runLocalNodeCli ?? runM5BBoundedNodeCli;
+    const runLocalNodeCli = dependencies.runLocalNodeCli ?? runWorkflowProvidersBoundedNodeCli;
     const typecheck = await runLocalNodeCli(context, "typescript", "tsc", [
       "-p", "tsconfig.json", "--noEmit", "--pretty", "false",
     ], { ...dependencies, phase: "check-typecheck", timeoutMs: budget.remaining() });
@@ -292,7 +292,7 @@ async function defaultRunM5CPhase(phase, session, dependencies, budget) {
     };
   }
   if (phase === "provider-compatibility") {
-    const run = await runM5BNodeCli(context, "vitest", "vitest", [
+    const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
       "run", ...M5C_PROVIDER_COMPATIBILITY_TESTS,
     ], {
       ...dependencies,
@@ -303,7 +303,7 @@ async function defaultRunM5CPhase(phase, session, dependencies, budget) {
   }
   if (phase === "provider-contracts" || phase === "focused-tests") {
     const selected = phase === "provider-contracts" ? M5C_PROVIDER_CONTRACT_TESTS : M5C_TESTS;
-    const run = await runM5BNodeCli(context, "vitest", "vitest", [
+    const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
       "run", "--testTimeout=20000", ...selected,
     ], {
       ...dependencies,
@@ -313,7 +313,7 @@ async function defaultRunM5CPhase(phase, session, dependencies, budget) {
     return { ...combineRuns([run]), details: {} };
   }
   if (phase === "coverage") {
-    const run = await runM5BNodeCli(context, "vitest", "vitest", [
+    const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
       "run", "--config", "vitest.m5c-coverage.config.ts",
     ], { ...dependencies, phase, timeoutMs: budget.remaining() });
     const summary = JSON.parse(await readFile(
@@ -347,13 +347,13 @@ async function defaultRunM5CPhase(phase, session, dependencies, budget) {
     };
   }
   if (phase === "e2e") {
-    const run = await runM5BNodeCli(context, "@playwright/test", "playwright", [
+    const run = await runWorkflowProvidersNodeCli(context, "@playwright/test", "playwright", [
       "test", "tests/e2e/provider-settings.electron.spec.ts",
     ], { ...dependencies, phase, timeoutMs: budget.remaining() });
     return { ...combineRuns([run]), details: {} };
   }
   if (phase === "desktop-build") {
-    const run = await runM5BNodeCli(context, "electron-vite", "electron-vite", ["build"], {
+    const run = await runWorkflowProvidersNodeCli(context, "electron-vite", "electron-vite", ["build"], {
       ...dependencies,
       cwd: join(context.repositoryRoot, "apps", "desktop"),
       phase,
@@ -362,7 +362,7 @@ async function defaultRunM5CPhase(phase, session, dependencies, budget) {
     return { ...combineRuns([run]), details: {} };
   }
   if (phase === "package-verification") {
-    const packaged = await runM5BNodeCli(context, "electron-builder", "electron-builder", [
+    const packaged = await runWorkflowProvidersNodeCli(context, "electron-builder", "electron-builder", [
       "--config", "../../electron-builder.yml", "--publish", "never", "--dir",
     ], {
       ...dependencies,
@@ -432,9 +432,9 @@ function constructorIdentity(identity) {
 }
 
 export async function runM5CGate(dependencies = {}) {
-  const context = await createM5BRunnerContext(dependencies);
-  const initial = requireCleanM5BSnapshot(
-    await captureM5BRunnerSnapshot(context, dependencies),
+  const context = await createWorkflowProvidersRunnerContext(dependencies);
+  const initial = requireCleanWorkflowProvidersSnapshot(
+    await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
   const generationId = dependencies.generationId ?? `provider-core-generation-${randomUUID()}`;
   const identity = gateIdentity(initial, generationId);
@@ -462,7 +462,7 @@ export async function runM5CGate(dependencies = {}) {
     let coverageRecord;
     let repeatRecord;
     for (const [index, phase] of M5C_GATE_PHASES.entries()) {
-      requireCleanM5BSnapshot(await captureM5BRunnerSnapshot(context, dependencies), initial);
+      requireCleanWorkflowProvidersSnapshot(await captureWorkflowProvidersRunnerSnapshot(context, dependencies), initial);
       const phaseStartedAt = now().toISOString();
       const outcome = await (dependencies.runPhase ?? runM5CPhase)(phase, {
         context,
@@ -547,7 +547,7 @@ export async function runM5CGate(dependencies = {}) {
         });
         await writeProviderCoreEvidenceAtomic(store, "repeat-summary.json", repeatRecord);
       }
-      requireCleanM5BSnapshot(await captureM5BRunnerSnapshot(context, dependencies), initial);
+      requireCleanWorkflowProvidersSnapshot(await captureWorkflowProvidersRunnerSnapshot(context, dependencies), initial);
     }
     if (coverageRecord === undefined || repeatRecord === undefined) {
       throw new Error("M5C full gate evidence is incomplete");
@@ -576,7 +576,7 @@ export async function runM5CGate(dependencies = {}) {
       evidenceRoot,
       now: now(),
     });
-    requireCleanM5BSnapshot(await captureM5BRunnerSnapshot(context, dependencies), initial);
+    requireCleanWorkflowProvidersSnapshot(await captureWorkflowProvidersRunnerSnapshot(context, dependencies), initial);
     const audit = auditM5C({
       candidate: initial.candidate,
       candidateClean: true,
@@ -617,18 +617,18 @@ export async function runM5CGate(dependencies = {}) {
 }
 
 export async function runM5CTests(dependencies = {}) {
-  const context = await createM5BRunnerContext(dependencies);
-  const initial = requireCleanM5BSnapshot(
-    await captureM5BRunnerSnapshot(context, dependencies),
+  const context = await createWorkflowProvidersRunnerContext(dependencies);
+  const initial = requireCleanWorkflowProvidersSnapshot(
+    await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
-  await runM5BNodeCli(context, "vitest", "vitest", [
+  await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
     "run", "--testTimeout=20000", ...M5C_PROVIDER_CONTRACT_TESTS, ...M5C_TESTS,
   ], { ...dependencies, phase: "test" });
   await runM5CCoverage({ ...dependencies, executionContext: context });
   await runM5CRepeat({ ...dependencies, executionContext: context });
-  await runM5BNodeCli(context, "@playwright/test", "playwright", [
+  await runWorkflowProvidersNodeCli(context, "@playwright/test", "playwright", [
     "test", "tests/e2e/provider-settings.electron.spec.ts",
   ], { ...dependencies, phase: "e2e" });
-  requireCleanM5BSnapshot(await captureM5BRunnerSnapshot(context, dependencies), initial);
+  requireCleanWorkflowProvidersSnapshot(await captureWorkflowProvidersRunnerSnapshot(context, dependencies), initial);
   return 0;
 }

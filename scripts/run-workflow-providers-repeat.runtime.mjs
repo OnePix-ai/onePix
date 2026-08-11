@@ -10,21 +10,21 @@ import {
 import { acquireProviderCoreRepeatClaim } from "./quality/provider-core/repeat-claim.mjs";
 import { sha256 } from "./quality/provider-core/evidence-schema.mjs";
 import {
-  M5B_REPEAT_ATTEMPTS,
-  M5B_REPEAT_SCENARIOS,
-  M5B_REPEAT_TEST_NAMES,
-  createM5BGenerationRecord,
-  createM5BRepeatRecord,
-  parseM5BRepeatReport,
-  parseM5BGenerationRecord,
-  parseM5BCoverageRecord,
-} from "./m5b/evidence.mjs";
+  WORKFLOW_PROVIDERS_REPEAT_ATTEMPTS,
+  WORKFLOW_PROVIDERS_REPEAT_SCENARIOS,
+  WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES,
+  createWorkflowProvidersGenerationRecord,
+  createWorkflowProvidersRepeatRecord,
+  parseWorkflowProvidersRepeatReport,
+  parseWorkflowProvidersGenerationRecord,
+  parseWorkflowProvidersCoverageRecord,
+} from "./quality/workflow-providers/evidence.mjs";
 import {
-  captureM5BRunnerSnapshot,
-  createM5BRunnerContext,
-  requireCleanM5BSnapshot,
-  runM5BNodeCli,
-} from "./m5b/runner.mjs";
+  captureWorkflowProvidersRunnerSnapshot,
+  createWorkflowProvidersRunnerContext,
+  requireCleanWorkflowProvidersSnapshot,
+  runWorkflowProvidersNodeCli,
+} from "./quality/workflow-providers/runner.mjs";
 
 const repeatNamePattern = [
   "clones the pinned graph, binds exact parameters and upload results, and submits once",
@@ -33,27 +33,27 @@ const repeatNamePattern = [
   "submits exactly once and maps transmitted failures or malformed success to non-retryable SUBMISSION_UNKNOWN",
 ].join("|");
 
-export { M5B_REPEAT_TEST_NAMES };
+export { WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES };
 
-export function validateM5BRepeatTests(tests) {
-  if (!Array.isArray(tests) || tests.length !== M5B_REPEAT_TEST_NAMES.length) {
-    throw new Error("M5B repeat must pass all four exact scenarios once");
+export function validateWorkflowProvidersRepeatTests(tests) {
+  if (!Array.isArray(tests) || tests.length !== WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES.length) {
+    throw new Error("Workflow providers repeat must pass all four exact scenarios once");
   }
-  for (const expected of M5B_REPEAT_TEST_NAMES) {
+  for (const expected of WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES) {
     const matches = tests.filter(({ name, status }) =>
       name === expected && status === "passed");
     if (matches.length !== 1) {
-      throw new Error("M5B repeat must pass all four exact scenarios once");
+      throw new Error("Workflow providers repeat must pass all four exact scenarios once");
     }
   }
   return Object.freeze(tests.map((test) => Object.freeze({ ...test })));
 }
 
-export async function runM5BRepeatAttempt(attempt, context, dependencies = {}) {
-  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-m5b-repeat-result-"));
+export async function runWorkflowProvidersRepeatAttempt(attempt, context, dependencies = {}) {
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-workflow-providers-repeat-result-"));
   const outputPath = join(temporaryRoot, "result.json");
   try {
-    const audit = await runM5BNodeCli(
+    const audit = await runWorkflowProvidersNodeCli(
       context,
       "vitest",
       "vitest",
@@ -72,29 +72,29 @@ export async function runM5BRepeatAttempt(attempt, context, dependencies = {}) {
     return {
       externalConnections: audit.externalConnections,
       report,
-      tests: parseM5BRepeatReport(report),
+      tests: parseWorkflowProvidersRepeatReport(report),
     };
   } finally {
     await rm(temporaryRoot, { force: true, recursive: true });
   }
 }
 
-export async function runM5BRepeat(dependencies = {}) {
-  const context = await createM5BRunnerContext(dependencies);
-  const initial = requireCleanM5BSnapshot(
-    await captureM5BRunnerSnapshot(context, dependencies),
+export async function runWorkflowProvidersRepeat(dependencies = {}) {
+  const context = await createWorkflowProvidersRunnerContext(dependencies);
+  const initial = requireCleanWorkflowProvidersSnapshot(
+    await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
   const evidenceRoot = resolve(dependencies.evidenceRoot ?? context.repositoryRoot);
-  const localRoot = join(evidenceRoot, "test-results", "m5b", initial.candidate, "local");
+  const localRoot = join(evidenceRoot, "test-results", "workflow-providers", initial.candidate, "local");
   const store = await createProviderCoreEvidenceStore(localRoot, { trustedRoot: evidenceRoot });
-  const coverage = await readProviderCoreEvidenceRecord(store, "coverage.json", parseM5BCoverageRecord);
+  const coverage = await readProviderCoreEvidenceRecord(store, "coverage.json", parseWorkflowProvidersCoverageRecord);
   const generation = await readProviderCoreEvidenceRecord(
     store,
     "generation.json",
-    parseM5BGenerationRecord,
+    parseWorkflowProvidersGenerationRecord,
   );
   if (coverage.candidate !== initial.candidate) {
-    throw new Error("M5B repeat coverage candidate binding is invalid");
+    throw new Error("Workflow providers repeat coverage candidate binding is invalid");
   }
   if (
     generation.candidate !== initial.candidate ||
@@ -102,7 +102,7 @@ export async function runM5BRepeat(dependencies = {}) {
     generation.generation_id !== coverage.generation_id ||
     generation.safe_snapshot_id !== initial.safeSnapshotId ||
     generation.safe_snapshot_sha256 !== initial.safeSnapshotSha256
-  ) throw new Error("M5B repeat generation is not coverage-passed");
+  ) throw new Error("Workflow providers repeat generation is not coverage-passed");
   const identity = {
     candidate: initial.candidate,
     generationId: generation.generation_id,
@@ -116,34 +116,34 @@ export async function runM5BRepeat(dependencies = {}) {
   }, { assertPath: store.assertTrustedPath });
   let failure;
   try {
-    await writeProviderCoreEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
+    await writeProviderCoreEvidenceAtomic(store, "generation.json", createWorkflowProvidersGenerationRecord({
       ...identity,
       status: "repeat-running",
       updatedAt: now().toISOString(),
     }));
     const attempts = [];
-    for (let attempt = 1; attempt <= M5B_REPEAT_ATTEMPTS; attempt += 1) {
-      requireCleanM5BSnapshot(
-        await captureM5BRunnerSnapshot(context, dependencies),
+    for (let attempt = 1; attempt <= WORKFLOW_PROVIDERS_REPEAT_ATTEMPTS; attempt += 1) {
+      requireCleanWorkflowProvidersSnapshot(
+        await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
         initial,
       );
       const outcome = await (
         dependencies.runAttempt?.(attempt, context) ??
-        runM5BRepeatAttempt(attempt, context, dependencies)
+        runWorkflowProvidersRepeatAttempt(attempt, context, dependencies)
       );
       if (outcome.externalConnections !== 0) {
-        throw new Error("M5B repeat recorded an external provider connection");
+        throw new Error("Workflow providers repeat recorded an external provider connection");
       }
       if (!Buffer.isBuffer(outcome.report)) {
-        throw new Error("M5B repeat JSON result is invalid");
+        throw new Error("Workflow providers repeat JSON result is invalid");
       }
-      const tests = validateM5BRepeatTests(outcome.tests);
-      const reportTests = parseM5BRepeatReport(outcome.report);
+      const tests = validateWorkflowProvidersRepeatTests(outcome.tests);
+      const reportTests = parseWorkflowProvidersRepeatReport(outcome.report);
       if (JSON.stringify(tests) !== JSON.stringify(reportTests)) {
-        throw new Error("M5B repeat machine report and declared tests disagree");
+        throw new Error("Workflow providers repeat machine report and declared tests disagree");
       }
-      requireCleanM5BSnapshot(
-        await captureM5BRunnerSnapshot(context, dependencies),
+      requireCleanWorkflowProvidersSnapshot(
+        await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
         initial,
       );
       const record = Object.freeze({
@@ -151,7 +151,7 @@ export async function runM5BRepeat(dependencies = {}) {
         external_connections: 0,
         output_path: `attempt-${String(attempt).padStart(2, "0")}-result.json`,
         output_sha256: sha256(outcome.report),
-        scenarios: M5B_REPEAT_SCENARIOS,
+        scenarios: WORKFLOW_PROVIDERS_REPEAT_SCENARIOS,
         status: "PASS",
         tests,
       });
@@ -169,7 +169,7 @@ export async function runM5BRepeat(dependencies = {}) {
         },
       );
     }
-    const summary = createM5BRepeatRecord({
+    const summary = createWorkflowProvidersRepeatRecord({
       ...identity,
       attempts: attempts.map(({ attempt, external_connections, scenarios, status }) => ({
         attempt,
@@ -180,7 +180,7 @@ export async function runM5BRepeat(dependencies = {}) {
       completedAt: now().toISOString(),
     });
     await writeProviderCoreEvidenceAtomic(store, "repeat-summary.json", summary);
-    await writeProviderCoreEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
+    await writeProviderCoreEvidenceAtomic(store, "generation.json", createWorkflowProvidersGenerationRecord({
       ...identity,
       status: "repeat-passed",
       updatedAt: now().toISOString(),
@@ -188,7 +188,7 @@ export async function runM5BRepeat(dependencies = {}) {
     return summary;
   } catch (error) {
     failure = error;
-    await writeProviderCoreEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
+    await writeProviderCoreEvidenceAtomic(store, "generation.json", createWorkflowProvidersGenerationRecord({
       ...identity,
       status: "failed",
       updatedAt: now().toISOString(),
@@ -199,7 +199,7 @@ export async function runM5BRepeat(dependencies = {}) {
       await claim.release();
     } catch (cleanupError) {
       if (failure === undefined) throw cleanupError;
-      throw new AggregateError([failure, cleanupError], "M5B repeat and claim cleanup failed");
+      throw new AggregateError([failure, cleanupError], "Workflow providers repeat and claim cleanup failed");
     }
   }
 }

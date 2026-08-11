@@ -1,4 +1,4 @@
-export const M5B_PROVIDER_SOURCE_PATHS = Object.freeze([
+export const WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS = Object.freeze([
   "packages/provider-adapters/src/comfyui/adapter.ts",
   "packages/provider-adapters/src/comfyui/index.ts",
   "packages/provider-adapters/src/comfyui/registration.ts",

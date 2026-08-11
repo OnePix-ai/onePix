@@ -3,14 +3,14 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import {
-  captureM5BRunnerSnapshot,
-  createM5BRunnerContext,
-  requireCleanM5BSnapshot,
-  runM5BBoundedNodeCli,
-  runM5BNodeCli,
-} from "./m5b/runner.mjs";
-import { runM5BCoverage } from "./run-m5b-coverage.runtime.mjs";
-import { runM5BRepeat, runM5BRepeatAttempt } from "./run-m5b-repeat.runtime.mjs";
+  captureWorkflowProvidersRunnerSnapshot,
+  createWorkflowProvidersRunnerContext,
+  requireCleanWorkflowProvidersSnapshot,
+  runWorkflowProvidersBoundedNodeCli,
+  runWorkflowProvidersNodeCli,
+} from "./quality/workflow-providers/runner.mjs";
+import { runWorkflowProvidersCoverage } from "./run-workflow-providers-coverage.runtime.mjs";
+import { runWorkflowProvidersRepeat, runWorkflowProvidersRepeatAttempt } from "./run-workflow-providers-repeat.runtime.mjs";
 import {
   createProviderCoreEvidenceStore,
   resetProviderCoreEvidenceRoot,
@@ -19,23 +19,23 @@ import {
 import { acquireProviderCoreRepeatClaim } from "./quality/provider-core/repeat-claim.mjs";
 import { PROVIDER_CORE_LOCAL_TRUST_SCOPE, canonicalJson, sha256 } from "./quality/provider-core/evidence-schema.mjs";
 import {
-  M5B_EVIDENCE_SCHEMA_VERSION,
-  M5B_GATE_PHASES,
-  M5B_REPEAT_SCENARIOS,
-  createM5BCoverageRecord,
-  createM5BGenerationRecord,
-  createM5BRepeatRecord,
-  parseM5BRepeatReport,
-} from "./m5b/evidence.mjs";
-import { validateM5BRepeatTests } from "./run-m5b-repeat.runtime.mjs";
+  WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION,
+  WORKFLOW_PROVIDERS_GATE_PHASES,
+  WORKFLOW_PROVIDERS_REPEAT_SCENARIOS,
+  createWorkflowProvidersCoverageRecord,
+  createWorkflowProvidersGenerationRecord,
+  createWorkflowProvidersRepeatRecord,
+  parseWorkflowProvidersRepeatReport,
+} from "./quality/workflow-providers/evidence.mjs";
+import { validateWorkflowProvidersRepeatTests } from "./run-workflow-providers-repeat.runtime.mjs";
 import { resolveProviderCorePackageBootstrapPolicy } from "./verify-package.mjs";
 import {
-  auditM5B,
-  scanM5BProductionSources,
-  validateM5BLocalEvidence,
-} from "./m5b-audit.runtime.mjs";
+  auditWorkflowProviders,
+  scanWorkflowProvidersProductionSources,
+  validateWorkflowProvidersLocalEvidence,
+} from "./quality/workflow-providers/audit.runtime.mjs";
 
-export const M5B_TESTS = Object.freeze([
+export const WORKFLOW_PROVIDERS_TESTS = Object.freeze([
   "packages/model-ports/test/provider-contracts.test.ts",
   "packages/provider-adapters/test/workflow-bundle.test.ts",
   "packages/provider-adapters/test/workflow-runtime.test.ts",
@@ -53,13 +53,13 @@ export const M5B_TESTS = Object.freeze([
   "apps/desktop/test/ipc-handlers.test.ts",
   "apps/desktop/test/preload-api.test.ts",
   "apps/desktop/test/renderer-app.test.tsx",
-  "tests/contract/m5b-boundaries.contract.test.ts",
-  "tests/contract/m5b-package.contract.test.ts",
-  "tests/contract/m5b-audit.test.ts",
+  "tests/contract/workflow-providers-boundaries.contract.test.ts",
+  "tests/contract/workflow-providers-package.contract.test.ts",
+  "tests/contract/workflow-providers-audit.test.ts",
   "tests/smoke/workflow-providers.smoke.spec.ts",
 ]);
 
-export const M5B_PHASE_DEADLINE_MS = Object.freeze({
+export const WORKFLOW_PROVIDERS_PHASE_DEADLINE_MS = Object.freeze({
   "check": 900_000,
   "coverage": 300_000,
   "desktop-build": 300_000,
@@ -70,18 +70,18 @@ export const M5B_PHASE_DEADLINE_MS = Object.freeze({
   "workflow-checks": 60_000,
 });
 
-function createM5BPhaseBudget(phase, dependencies) {
+function createWorkflowProvidersPhaseBudget(phase, dependencies) {
   const clock = dependencies.phaseClock ?? Date.now;
-  const durationMs = M5B_PHASE_DEADLINE_MS[phase];
+  const durationMs = WORKFLOW_PROVIDERS_PHASE_DEADLINE_MS[phase];
   const startedAt = clock();
   if (
     !Number.isSafeInteger(durationMs) ||
     durationMs < 1 ||
     !Number.isFinite(startedAt)
-  ) throw new TypeError(`M5B ${phase} phase deadline is invalid`);
+  ) throw new TypeError(`Workflow providers ${phase} phase deadline is invalid`);
   const deadlineAt = startedAt + durationMs;
   const deadlineError = () =>
-    new Error(`M5B ${phase} phase deadline exceeded`);
+    new Error(`Workflow providers ${phase} phase deadline exceeded`);
   const remaining = () => {
     const value = Math.ceil(deadlineAt - clock());
     if (!Number.isSafeInteger(value) || value < 1) throw deadlineError();
@@ -114,7 +114,7 @@ function createM5BPhaseBudget(phase, dependencies) {
   return Object.freeze({ remaining, run });
 }
 
-export async function verifyM5BWorkflowArtifacts(repositoryRoot) {
+export async function verifyWorkflowProviderArtifacts(repositoryRoot) {
   await import("./register-typescript-relative-loader.mjs");
   const [{ verifyCommittedImport }, { verifyCompiledWorkflows }] = await Promise.all([
     import("./import-workflows.mjs"),
@@ -165,18 +165,18 @@ function attemptResult(attempt, outcome, identity) {
     attempt.attempt > 20 ||
     attempt.externalConnections !== 0 ||
     !Buffer.isBuffer(attempt.report)
-  ) throw new Error("M5B repeat attempt result is invalid");
-  const tests = validateM5BRepeatTests(attempt.tests);
-  const reportTests = parseM5BRepeatReport(attempt.report);
+  ) throw new Error("Workflow providers repeat attempt result is invalid");
+  const tests = validateWorkflowProvidersRepeatTests(attempt.tests);
+  const reportTests = parseWorkflowProvidersRepeatReport(attempt.report);
   if (JSON.stringify(tests) !== JSON.stringify(reportTests)) {
-    throw new Error("M5B repeat machine report and declared tests disagree");
+    throw new Error("Workflow providers repeat machine report and declared tests disagree");
   }
   return Object.freeze({
     ...identity,
     attempt: attempt.attempt,
     external_connections: 0,
     output_sha256: sha256(attempt.report),
-    scenarios: M5B_REPEAT_SCENARIOS,
+    scenarios: WORKFLOW_PROVIDERS_REPEAT_SCENARIOS,
     status: "PASS",
     tests,
     ...outcome,
@@ -218,7 +218,7 @@ function combineRuns(runs) {
 }
 
 async function runNodeScript(context, script, args, options = {}) {
-  return runM5BNodeCli(context, "node", "node", args, {
+  return runWorkflowProvidersNodeCli(context, "node", "node", args, {
     ...options,
     nodeCliInvocation: () => ({
       args: [resolve(context.repositoryRoot, script), ...args],
@@ -254,10 +254,10 @@ function packageBootstrapPolicy(context, args) {
   );
 }
 
-async function defaultRunM5BPhase(phase, session, dependencies, budget) {
+async function defaultRunWorkflowProvidersPhase(phase, session, dependencies, budget) {
   const { context } = session;
   if (phase === "check") {
-    const runLocalNodeCli = dependencies.runLocalNodeCli ?? runM5BBoundedNodeCli;
+    const runLocalNodeCli = dependencies.runLocalNodeCli ?? runWorkflowProvidersBoundedNodeCli;
     const typecheck = await runLocalNodeCli(context, "typescript", "tsc", [
       "-p",
       "tsconfig.json",
@@ -274,7 +274,7 @@ async function defaultRunM5BPhase(phase, session, dependencies, budget) {
   }
   if (phase === "workflow-checks") {
     const details = await (
-      dependencies.verifyWorkflowArtifacts ?? verifyM5BWorkflowArtifacts
+      dependencies.verifyWorkflowArtifacts ?? verifyWorkflowProviderArtifacts
     )(context.repositoryRoot);
     return {
       details,
@@ -283,20 +283,20 @@ async function defaultRunM5BPhase(phase, session, dependencies, budget) {
     };
   }
   if (phase === "focused-tests") {
-    const run = await runM5BNodeCli(context, "vitest", "vitest", [
+    const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
       "run",
-      ...M5B_TESTS,
+      ...WORKFLOW_PROVIDERS_TESTS,
     ], { ...dependencies, phase, timeoutMs: budget.remaining() });
     return { ...combineRuns([run]), details: {} };
   }
   if (phase === "coverage") {
-    const run = await runM5BNodeCli(context, "vitest", "vitest", [
+    const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
       "run",
       "--config",
-      "vitest.m5b-coverage.config.ts",
+      "vitest.workflow-providers.coverage.config.ts",
     ], { ...dependencies, phase, timeoutMs: budget.remaining() });
     const summary = JSON.parse(await readFile(
-      join(context.repositoryRoot, "coverage", "m5b", "coverage-summary.json"),
+      join(context.repositoryRoot, "coverage", "workflow-providers", "coverage-summary.json"),
       "utf8",
     ));
     return {
@@ -311,7 +311,7 @@ async function defaultRunM5BPhase(phase, session, dependencies, budget) {
     const attempts = [];
     for (let attempt = 1; attempt <= 20; attempt += 1) {
       attempts.push(await (
-        dependencies.runRepeatAttempt ?? runM5BRepeatAttempt
+        dependencies.runRepeatAttempt ?? runWorkflowProvidersRepeatAttempt
       )(attempt, context, {
         ...dependencies,
         timeoutMs: budget.remaining(),
@@ -333,7 +333,7 @@ async function defaultRunM5BPhase(phase, session, dependencies, budget) {
     };
   }
   if (phase === "e2e") {
-    const run = await runM5BNodeCli(
+    const run = await runWorkflowProvidersNodeCli(
       context,
       "@playwright/test",
       "playwright",
@@ -343,7 +343,7 @@ async function defaultRunM5BPhase(phase, session, dependencies, budget) {
     return { ...combineRuns([run]), details: {} };
   }
   if (phase === "desktop-build") {
-    const run = await runM5BNodeCli(context, "electron-vite", "electron-vite", [
+    const run = await runWorkflowProvidersNodeCli(context, "electron-vite", "electron-vite", [
       "build",
     ], {
       ...dependencies,
@@ -354,7 +354,7 @@ async function defaultRunM5BPhase(phase, session, dependencies, budget) {
     return { ...combineRuns([run]), details: {} };
   }
   if (phase === "package-native-smoke") {
-    const packaged = await runM5BNodeCli(
+    const packaged = await runWorkflowProvidersNodeCli(
       context,
       "electron-builder",
       "electron-builder",
@@ -378,7 +378,7 @@ async function defaultRunM5BPhase(phase, session, dependencies, budget) {
     const smokePolicy = packageBootstrapPolicy(context, ["--smoke", "release"]);
     const expectedSmokeExecutable = packageSmokeExecutable(context);
     if (smokePolicy.packageSmokeExecutable !== expectedSmokeExecutable) {
-      throw new Error("M5B package smoke executable policy is invalid");
+      throw new Error("Workflow providers package smoke executable policy is invalid");
     }
     const smoked = await runNodeScript(context, "scripts/verify-package.mjs", [
       "--smoke",
@@ -392,16 +392,16 @@ async function defaultRunM5BPhase(phase, session, dependencies, budget) {
     });
     return { ...combineRuns([packaged, verified, smoked]), details: {} };
   }
-  throw new TypeError(`Unknown M5B gate phase: ${phase}`);
+  throw new TypeError(`Unknown Workflow providers gate phase: ${phase}`);
 }
 
-export async function runM5BPhase(phase, session, dependencies = {}) {
-  const budget = createM5BPhaseBudget(phase, dependencies);
+export async function runWorkflowProvidersPhase(phase, session, dependencies = {}) {
+  const budget = createWorkflowProvidersPhaseBudget(phase, dependencies);
   if (phase === "workflow-checks") {
     return budget.run(() =>
-      defaultRunM5BPhase(phase, session, dependencies, budget));
+      defaultRunWorkflowProvidersPhase(phase, session, dependencies, budget));
   }
-  const outcome = await defaultRunM5BPhase(
+  const outcome = await defaultRunWorkflowProvidersPhase(
     phase,
     session,
     dependencies,
@@ -411,10 +411,10 @@ export async function runM5BPhase(phase, session, dependencies = {}) {
   return outcome;
 }
 
-export async function runM5BGate(dependencies = {}) {
-  const context = await createM5BRunnerContext(dependencies);
-  const initial = requireCleanM5BSnapshot(
-    await captureM5BRunnerSnapshot(context, dependencies),
+export async function runWorkflowProvidersGate(dependencies = {}) {
+  const context = await createWorkflowProvidersRunnerContext(dependencies);
+  const initial = requireCleanWorkflowProvidersSnapshot(
+    await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
   const generationId = dependencies.generationId ??
     `provider-core-generation-${randomUUID()}`;
@@ -423,7 +423,7 @@ export async function runM5BGate(dependencies = {}) {
   const candidateRoot = join(
     evidenceRoot,
     "test-results",
-    "m5b",
+    "workflow-providers",
     initial.candidate,
   );
   const localRoot = join(candidateRoot, "local");
@@ -442,7 +442,7 @@ export async function runM5BGate(dependencies = {}) {
   try {
     const store = await resetProviderCoreEvidenceRoot(localRoot, evidenceRoot);
     const startedAt = now().toISOString();
-    await writeProviderCoreEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
+    await writeProviderCoreEvidenceAtomic(store, "generation.json", createWorkflowProvidersGenerationRecord({
       ...constructorIdentity(identity),
       status: "gate-running",
       updatedAt: startedAt,
@@ -450,13 +450,13 @@ export async function runM5BGate(dependencies = {}) {
     const phaseRecords = [];
     let coverageRecord;
     let repeatRecord;
-    for (const [index, phase] of M5B_GATE_PHASES.entries()) {
-      requireCleanM5BSnapshot(
-        await captureM5BRunnerSnapshot(context, dependencies),
+    for (const [index, phase] of WORKFLOW_PROVIDERS_GATE_PHASES.entries()) {
+      requireCleanWorkflowProvidersSnapshot(
+        await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
         initial,
       );
       const phaseStartedAt = now().toISOString();
-      const outcome = await (dependencies.runPhase ?? runM5BPhase)(phase, {
+      const outcome = await (dependencies.runPhase ?? runWorkflowProvidersPhase)(phase, {
         context,
         identity,
         localRoot,
@@ -466,7 +466,7 @@ export async function runM5BGate(dependencies = {}) {
       if (
         outcome?.externalConnections !== expectedExternalConnections ||
         !Buffer.isBuffer(outcome?.output)
-      ) throw new Error(`M5B gate phase is invalid: ${phase}`);
+      ) throw new Error(`Workflow providers gate phase is invalid: ${phase}`);
       const phaseCompletedAt = now().toISOString();
       const number = String(index + 1).padStart(2, "0");
       const logName = `phase-${number}.log`;
@@ -481,7 +481,7 @@ export async function runM5BGate(dependencies = {}) {
         name: phase,
         output_path: logName,
         output_sha256: sha256(outcome.output),
-        schema_version: M5B_EVIDENCE_SCHEMA_VERSION,
+        schema_version: WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION,
         started_at: phaseStartedAt,
         status: "PASS",
         trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
@@ -489,7 +489,7 @@ export async function runM5BGate(dependencies = {}) {
       await writeProviderCoreEvidenceAtomic(store, `phase-${number}.json`, record);
       phaseRecords.push(record);
       if (phase === "coverage") {
-        coverageRecord = createM5BCoverageRecord({
+        coverageRecord = createWorkflowProvidersCoverageRecord({
           ...constructorIdentity(identity),
           branches: outcome.details?.branches,
           completedAt: phaseCompletedAt,
@@ -500,13 +500,13 @@ export async function runM5BGate(dependencies = {}) {
       }
       if (phase === "repeat") {
         if (!Array.isArray(outcome.details?.attempts) || outcome.details.attempts.length !== 20) {
-          throw new Error("M5B repeat requires exactly 20 machine results");
+          throw new Error("Workflow providers repeat requires exactly 20 machine results");
         }
         const attempts = [];
         for (const [attemptIndex, rawAttempt] of outcome.details.attempts.entries()) {
           const result = attemptResult(rawAttempt, {}, identity);
           if (result.attempt !== attemptIndex + 1) {
-            throw new Error("M5B repeat attempt order is invalid");
+            throw new Error("Workflow providers repeat attempt order is invalid");
           }
           const attemptNumber = String(result.attempt).padStart(2, "0");
           const resultName = `attempt-${attemptNumber}-result.json`;
@@ -518,24 +518,24 @@ export async function runM5BGate(dependencies = {}) {
           attempts.push({
             attempt: result.attempt,
             external_connections: 0,
-            scenarios: M5B_REPEAT_SCENARIOS,
+            scenarios: WORKFLOW_PROVIDERS_REPEAT_SCENARIOS,
             status: "PASS",
           });
         }
-        repeatRecord = createM5BRepeatRecord({
+        repeatRecord = createWorkflowProvidersRepeatRecord({
           ...constructorIdentity(identity),
           attempts,
           completedAt: phaseCompletedAt,
         });
         await writeProviderCoreEvidenceAtomic(store, "repeat-summary.json", repeatRecord);
       }
-      requireCleanM5BSnapshot(
-        await captureM5BRunnerSnapshot(context, dependencies),
+      requireCleanWorkflowProvidersSnapshot(
+        await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
         initial,
       );
     }
     if (coverageRecord === undefined || repeatRecord === undefined) {
-      throw new Error("M5B full gate evidence is incomplete");
+      throw new Error("Workflow providers full gate evidence is incomplete");
     }
     const completedAt = now().toISOString();
     await writeProviderCoreEvidenceAtomic(store, "gate.json", {
@@ -546,45 +546,45 @@ export async function runM5BGate(dependencies = {}) {
         path: `phase-${String(index + 1).padStart(2, "0")}.json`,
         sha256: sha256(Buffer.from(`${canonicalJson(record)}\n`)),
       })),
-      schema_version: M5B_EVIDENCE_SCHEMA_VERSION,
+      schema_version: WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION,
       started_at: startedAt,
       status: "PASS",
       trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
     });
-    await writeProviderCoreEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
+    await writeProviderCoreEvidenceAtomic(store, "generation.json", createWorkflowProvidersGenerationRecord({
       ...constructorIdentity(identity),
       status: "gate-passed",
       updatedAt: completedAt,
     }));
-    const evidence = await validateM5BLocalEvidence({
+    const evidence = await validateWorkflowProvidersLocalEvidence({
       candidate: initial.candidate,
       evidenceRoot,
     });
     const packageScan = await (
-      dependencies.scanProduction ?? scanM5BProductionSources
+      dependencies.scanProduction ?? scanWorkflowProvidersProductionSources
     )(context.repositoryRoot);
-    requireCleanM5BSnapshot(
-      await captureM5BRunnerSnapshot(context, dependencies),
+    requireCleanWorkflowProvidersSnapshot(
+      await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
       initial,
     );
-    const audit = auditM5B({
+    const audit = auditWorkflowProviders({
       candidateClean: true,
       evidence,
       packageScan,
     });
     if (audit.local_status !== "LOCAL_PASS") {
-      throw new Error("M5B full local gate audit failed");
+      throw new Error("Workflow providers full local gate audit failed");
     }
     await writeProviderCoreEvidenceAtomic(store, "audit.json", {
       ...identity,
       completed_at: now().toISOString(),
       kind: "audit",
       local_status: audit.local_status,
-      schema_version: M5B_EVIDENCE_SCHEMA_VERSION,
+      schema_version: WORKFLOW_PROVIDERS_EVIDENCE_SCHEMA_VERSION,
       status: "PASS",
       trusted_ci_status: audit.trusted_ci_status,
     });
-    await writeProviderCoreEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
+    await writeProviderCoreEvidenceAtomic(store, "generation.json", createWorkflowProvidersGenerationRecord({
       ...constructorIdentity(identity),
       status: "audited",
       updatedAt: now().toISOString(),
@@ -598,40 +598,40 @@ export async function runM5BGate(dependencies = {}) {
       await claim.release();
     } catch (cleanupError) {
       if (failure === undefined) throw cleanupError;
-      throw new AggregateError([failure, cleanupError], "M5B gate and claim cleanup failed");
+      throw new AggregateError([failure, cleanupError], "Workflow providers gate and claim cleanup failed");
     }
   }
 }
 
-export async function runM5BTests(dependencies = {}) {
-  const context = await createM5BRunnerContext(dependencies);
-  const initial = requireCleanM5BSnapshot(
-    await captureM5BRunnerSnapshot(context, dependencies),
+export async function runWorkflowProvidersTests(dependencies = {}) {
+  const context = await createWorkflowProvidersRunnerContext(dependencies);
+  const initial = requireCleanWorkflowProvidersSnapshot(
+    await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
-  await (dependencies.verifyWorkflows ?? verifyM5BWorkflowArtifacts)(
+  await (dependencies.verifyWorkflows ?? verifyWorkflowProviderArtifacts)(
     context.repositoryRoot,
   );
-  await runM5BNodeCli(context, "vitest", "vitest", ["run", ...M5B_TESTS], {
+  await runWorkflowProvidersNodeCli(context, "vitest", "vitest", ["run", ...WORKFLOW_PROVIDERS_TESTS], {
     ...dependencies,
     phase: "test",
   });
-  await (dependencies.runCoverage ?? runM5BCoverage)({
+  await (dependencies.runCoverage ?? runWorkflowProvidersCoverage)({
     ...dependencies,
     executionContext: context,
   });
-  await (dependencies.runRepeat ?? runM5BRepeat)({
+  await (dependencies.runRepeat ?? runWorkflowProvidersRepeat)({
     ...dependencies,
     executionContext: context,
   });
-  await runM5BNodeCli(
+  await runWorkflowProvidersNodeCli(
     context,
     "@playwright/test",
     "playwright",
     ["test", "tests/e2e/provider-settings.electron.spec.ts"],
     { ...dependencies, phase: "e2e" },
   );
-  requireCleanM5BSnapshot(
-    await captureM5BRunnerSnapshot(context, dependencies),
+  requireCleanWorkflowProvidersSnapshot(
+    await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
     initial,
   );
   return 0;

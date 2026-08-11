@@ -7,29 +7,29 @@ import {
   writeProviderCoreEvidenceAtomic,
 } from "./quality/provider-core/evidence-store.mjs";
 import {
-  createM5BCoverageRecord,
-  createM5BGenerationRecord,
-} from "./m5b/evidence.mjs";
+  createWorkflowProvidersCoverageRecord,
+  createWorkflowProvidersGenerationRecord,
+} from "./quality/workflow-providers/evidence.mjs";
 import {
-  captureM5BRunnerSnapshot,
-  createM5BRunnerContext,
-  requireCleanM5BSnapshot,
-  runM5BNodeCli,
-} from "./m5b/runner.mjs";
+  captureWorkflowProvidersRunnerSnapshot,
+  createWorkflowProvidersRunnerContext,
+  requireCleanWorkflowProvidersSnapshot,
+  runWorkflowProvidersNodeCli,
+} from "./quality/workflow-providers/runner.mjs";
 
-export const M5B_COVERAGE_ARGS = Object.freeze([
+export const WORKFLOW_PROVIDERS_COVERAGE_ARGS = Object.freeze([
   "run",
   "--config",
-  "vitest.m5b-coverage.config.ts",
+  "vitest.workflow-providers.coverage.config.ts",
 ]);
 
-export async function runM5BCoverage(dependencies = {}) {
-  const context = await createM5BRunnerContext(dependencies);
-  const initial = requireCleanM5BSnapshot(
-    await captureM5BRunnerSnapshot(context, dependencies),
+export async function runWorkflowProvidersCoverage(dependencies = {}) {
+  const context = await createWorkflowProvidersRunnerContext(dependencies);
+  const initial = requireCleanWorkflowProvidersSnapshot(
+    await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
   const evidenceRoot = resolve(dependencies.evidenceRoot ?? context.repositoryRoot);
-  const localRoot = join(evidenceRoot, "test-results", "m5b", initial.candidate, "local");
+  const localRoot = join(evidenceRoot, "test-results", "workflow-providers", initial.candidate, "local");
   const store = await resetProviderCoreEvidenceRoot(localRoot, evidenceRoot);
   const generationId = dependencies.generationId ?? `provider-core-generation-${randomUUID()}`;
   const identity = {
@@ -38,22 +38,22 @@ export async function runM5BCoverage(dependencies = {}) {
     safeSnapshotId: initial.safeSnapshotId,
     safeSnapshotSha256: initial.safeSnapshotSha256,
   };
-  const audit = await runM5BNodeCli(
+  const audit = await runWorkflowProvidersNodeCli(
     context,
     "vitest",
     "vitest",
-    M5B_COVERAGE_ARGS,
+    WORKFLOW_PROVIDERS_COVERAGE_ARGS,
     { ...dependencies, phase: "coverage" },
   );
-  requireCleanM5BSnapshot(
-    await captureM5BRunnerSnapshot(context, dependencies),
+  requireCleanWorkflowProvidersSnapshot(
+    await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
     initial,
   );
   const summary = JSON.parse(await readFile(
-    join(context.repositoryRoot, "coverage", "m5b", "coverage-summary.json"),
+    join(context.repositoryRoot, "coverage", "workflow-providers", "coverage-summary.json"),
     "utf8",
   ));
-  const record = createM5BCoverageRecord({
+  const record = createWorkflowProvidersCoverageRecord({
     ...identity,
     branches: summary.total?.branches?.pct,
     completedAt: (dependencies.now ?? (() => new Date()))().toISOString(),
@@ -61,7 +61,7 @@ export async function runM5BCoverage(dependencies = {}) {
     lines: summary.total?.lines?.pct,
   });
   await writeProviderCoreEvidenceAtomic(store, "coverage.json", record);
-  await writeProviderCoreEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
+  await writeProviderCoreEvidenceAtomic(store, "generation.json", createWorkflowProvidersGenerationRecord({
     ...identity,
     status: "coverage-passed",
     updatedAt: record.completed_at,

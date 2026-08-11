@@ -9,22 +9,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { canonicalJson } from "../../scripts/quality/provider-core/evidence-schema.mjs";
 
 // @ts-ignore Executable evidence policy intentionally has no declaration file.
-import { createM5BCoverageRecord, createM5BGenerationRecord, createM5BRepeatRecord, parseM5BAttemptRecord, parseM5BCoverageRecord, parseM5BPhaseRecord, parseM5BRepeatRecord } from "../../scripts/m5b/evidence.mjs";
+import { createWorkflowProvidersCoverageRecord, createWorkflowProvidersGenerationRecord, createWorkflowProvidersRepeatRecord, parseWorkflowProvidersAttemptRecord, parseWorkflowProvidersCoverageRecord, parseWorkflowProvidersPhaseRecord, parseWorkflowProvidersRepeatRecord } from "../../scripts/quality/workflow-providers/evidence.mjs";
 // @ts-ignore Executable audit runtime intentionally has no declaration file.
-import { auditM5B, scanM5BProductionSources, validateM5BLocalEvidence } from "../../scripts/m5b-audit.runtime.mjs";
+import { auditWorkflowProviders, scanWorkflowProvidersProductionSources, validateWorkflowProvidersLocalEvidence } from "../../scripts/quality/workflow-providers/audit.runtime.mjs";
 // @ts-ignore Executable runner intentionally has no declaration file.
-import { M5B_TESTS, verifyM5BWorkflowArtifacts } from "../../scripts/run-m5b-tests.runtime.mjs";
+import { WORKFLOW_PROVIDERS_TESTS, verifyWorkflowProviderArtifacts } from "../../scripts/run-workflow-providers-tests.runtime.mjs";
 // @ts-ignore Executable runner intentionally has no declaration file.
-import * as m5bTestsModule from "../../scripts/run-m5b-tests.runtime.mjs";
+import * as workflowProvidersTestsModule from "../../scripts/run-workflow-providers-tests.runtime.mjs";
 // @ts-expect-error Executable runner intentionally has no declaration file.
-import { M5B_REPEAT_TEST_NAMES, runM5BRepeat } from "../../scripts/run-m5b-repeat.runtime.mjs";
+import { WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES, runWorkflowProvidersRepeat } from "../../scripts/run-workflow-providers-repeat.runtime.mjs";
 // @ts-ignore Executable runner intentionally has no declaration file.
-import { runM5BBoundedNodeCli, runM5BNodeCli } from "../../scripts/m5b/runner.mjs";
+import { runWorkflowProvidersBoundedNodeCli, runWorkflowProvidersNodeCli } from "../../scripts/quality/workflow-providers/runner.mjs";
 import {
-  M5B_COVERAGE_INCLUDE,
-  M5B_COVERAGE_TESTS,
-  M5B_COVERAGE_THRESHOLDS,
-} from "../../vitest.m5b-coverage.config.js";
+  WORKFLOW_PROVIDERS_COVERAGE_INCLUDE,
+  WORKFLOW_PROVIDERS_COVERAGE_TESTS,
+  WORKFLOW_PROVIDERS_COVERAGE_THRESHOLDS,
+} from "../../vitest.workflow-providers.coverage.config.js";
 
 const candidate = "a".repeat(40);
 const roots: string[] = [];
@@ -41,7 +41,7 @@ afterEach(async () => {
 });
 
 function coverage(overrides: Record<string, unknown> = {}) {
-  return createM5BCoverageRecord({
+  return createWorkflowProvidersCoverageRecord({
     generationId: evidenceGenerationId,
     branches: 84.5,
     candidate,
@@ -55,7 +55,7 @@ function coverage(overrides: Record<string, unknown> = {}) {
 }
 
 function repeat(overrides: Record<string, unknown> = {}) {
-  return createM5BRepeatRecord({
+  return createWorkflowProvidersRepeatRecord({
     attempts: Array.from({ length: 20 }, (_value, index) => ({
       attempt: index + 1,
       external_connections: 0,
@@ -72,7 +72,7 @@ function repeat(overrides: Record<string, unknown> = {}) {
 }
 
 function generation(status: "audited" | "coverage-passed" | "failed" | "repeat-passed" | "repeat-running") {
-  return createM5BGenerationRecord({
+  return createWorkflowProvidersGenerationRecord({
     candidate,
     generationId: evidenceGenerationId,
     safeSnapshotId: snapshot.safeSnapshotId,
@@ -106,7 +106,7 @@ function repeatReport() {
   return Buffer.from(JSON.stringify({
     success: true,
     testResults: [{
-      assertionResults: M5B_REPEAT_TEST_NAMES.map((fullName: string) => ({
+      assertionResults: WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES.map((fullName: string) => ({
         fullName,
         status: "passed",
       })),
@@ -124,7 +124,7 @@ function gatePhaseOutcome(phase: string) {
               attempt: index + 1,
               externalConnections: 0,
               report: repeatReport(),
-              tests: M5B_REPEAT_TEST_NAMES.map((name: string) => ({
+              tests: WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES.map((name: string) => ({
                 name,
                 status: "passed",
               })),
@@ -139,12 +139,12 @@ function gatePhaseOutcome(phase: string) {
 }
 
 async function writeEvidence(root: string, name: string, value: unknown) {
-  const path = join(root, "test-results", "m5b", candidate, "local", name);
+  const path = join(root, "test-results", "workflow-providers", candidate, "local", name);
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, `${canonicalJson(value)}\n`, "utf8");
 }
 
-describe("M5B local evidence", () => {
+describe("Workflow providers local evidence", () => {
   it("records the full regression honestly without claiming network evidence", () => {
     const phase = {
       candidate,
@@ -164,11 +164,11 @@ describe("M5B local evidence", () => {
       status: "PASS",
       trust_scope: "local-controlled-checkout-v1",
     };
-    expect(parseM5BPhaseRecord(phase)).toMatchObject({
+    expect(parseWorkflowProvidersPhaseRecord(phase)).toMatchObject({
       external_connections: null,
       name: "check",
     });
-    expect(() => parseM5BPhaseRecord({
+    expect(() => parseWorkflowProvidersPhaseRecord({
       ...phase,
       index: 3,
       name: "focused-tests",
@@ -177,11 +177,11 @@ describe("M5B local evidence", () => {
   });
 
   it("exact-parses candidate-bound coverage and exactly 20 repeat attempts", () => {
-    expect(parseM5BCoverageRecord(coverage())).toMatchObject({ candidate, status: "PASS" });
-    expect(parseM5BRepeatRecord(repeat()).attempts).toHaveLength(20);
-    expect(() => parseM5BCoverageRecord(coverage({ candidate: "b".repeat(40) }))).not.toThrow();
-    expect(() => parseM5BRepeatRecord(repeat({ attempts: repeat().attempts.slice(0, 19) }))).toThrow(/20/iu);
-    expect(() => parseM5BAttemptRecord({
+    expect(parseWorkflowProvidersCoverageRecord(coverage())).toMatchObject({ candidate, status: "PASS" });
+    expect(parseWorkflowProvidersRepeatRecord(repeat()).attempts).toHaveLength(20);
+    expect(() => parseWorkflowProvidersCoverageRecord(coverage({ candidate: "b".repeat(40) }))).not.toThrow();
+    expect(() => parseWorkflowProvidersRepeatRecord(repeat({ attempts: repeat().attempts.slice(0, 19) }))).toThrow(/20/iu);
+    expect(() => parseWorkflowProvidersAttemptRecord({
       attempt: 1,
       candidate,
       external_connections: 0,
@@ -192,22 +192,22 @@ describe("M5B local evidence", () => {
       safe_snapshot_sha256: snapshot.safeSnapshotSha256,
       scenarios: ["submit", "collect", "cancel"],
       status: "PASS",
-      tests: M5B_REPEAT_TEST_NAMES.map((name: string) => ({ name, status: "passed" })),
+      tests: WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES.map((name: string) => ({ name, status: "passed" })),
     })).toThrow(/attempt/iu);
   });
 
   it("rejects evidence not bound to the exact clean candidate", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5b-audit-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-workflow-providers-audit-"));
     roots.push(root);
     await writeEvidence(root, "coverage.json", coverage());
     await writeEvidence(root, "gate.json", gate());
     await writeEvidence(root, "generation.json", generation("repeat-passed"));
     await writeEvidence(root, "repeat-summary.json", repeat({ candidate: "b".repeat(40) }));
-    await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root })).rejects.toThrow(/candidate/iu);
+    await expect(validateWorkflowProvidersLocalEvidence({ candidate, evidenceRoot: root })).rejects.toThrow(/candidate/iu);
   });
 
   it("maps validated complete local evidence while explicitly deferring trusted CI", () => {
-    expect(auditM5B({ candidateClean: true, evidence: "pass", packageScan: "pass" })).toEqual({
+    expect(auditWorkflowProviders({ candidateClean: true, evidence: "pass", packageScan: "pass" })).toEqual({
       blockers: [],
       local_status: "LOCAL_PASS",
       trusted_ci_status: "DEFERRED_NOT_RUN",
@@ -215,32 +215,32 @@ describe("M5B local evidence", () => {
   });
 
   it("rejects stale repeat summaries after a failed generation", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5b-audit-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-workflow-providers-audit-"));
     roots.push(root);
     await writeEvidence(root, "coverage.json", coverage());
     await writeEvidence(root, "gate.json", gate());
     await writeEvidence(root, "generation.json", generation("failed"));
     await writeEvidence(root, "repeat-summary.json", repeat());
-    await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root })).rejects.toThrow(/generation/iu);
+    await expect(validateWorkflowProvidersLocalEvidence({ candidate, evidenceRoot: root })).rejects.toThrow(/generation/iu);
   });
 
   it("rejects same-candidate prepackage evidence without a completed full gate", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5b-prepackage-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-workflow-providers-prepackage-"));
     roots.push(root);
     await writeEvidence(root, "coverage.json", coverage());
     await writeEvidence(root, "generation.json", generation("repeat-passed"));
     await writeEvidence(root, "repeat-summary.json", repeat());
 
-    await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root }))
+    await expect(validateWorkflowProvidersLocalEvidence({ candidate, evidenceRoot: root }))
       .rejects.toThrow(/gate|package|phase/iu);
   });
 
   it("fails closed for dirty candidates, missing evidence, or package failures", () => {
-    expect(auditM5B({ candidateClean: false, evidence: "missing", packageScan: "invalid" })).toEqual({
+    expect(auditWorkflowProviders({ candidateClean: false, evidence: "missing", packageScan: "invalid" })).toEqual({
       blockers: [
-        "M5B_CANDIDATE_DIRTY_OR_CHANGED",
-        "M5B_LOCAL_EVIDENCE_MISSING",
-        "M5B_PACKAGE_SCAN_INVALID",
+        "WORKFLOW_PROVIDERS_CANDIDATE_DIRTY_OR_CHANGED",
+        "WORKFLOW_PROVIDERS_LOCAL_EVIDENCE_MISSING",
+        "WORKFLOW_PROVIDERS_PACKAGE_SCAN_INVALID",
       ],
       local_status: "LOCAL_FAILED",
       trusted_ci_status: "DEFERRED_NOT_RUN",
@@ -248,21 +248,21 @@ describe("M5B local evidence", () => {
   });
 });
 
-describe("M5B local gate runners", () => {
+describe("Workflow providers local gate runners", () => {
   it("owns one exact claimed lifecycle through package and native smoke", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5b-full-gate-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-workflow-providers-full-gate-"));
     roots.push(root);
     await writeEvidence(root, "stale-same-head.json", { candidate });
     const phases: string[] = [];
     const validationBeforePackage: string[] = [];
     let productionScans = 0;
     const generationId = "provider-core-generation-22222222-2222-4222-8222-222222222222";
-    const runM5BGate = (m5bTestsModule as {
-      runM5BGate?: (dependencies: Record<string, unknown>) => Promise<unknown>;
-    }).runM5BGate;
+    const runWorkflowProvidersGate = (workflowProvidersTestsModule as {
+      runWorkflowProvidersGate?: (dependencies: Record<string, unknown>) => Promise<unknown>;
+    }).runWorkflowProvidersGate;
 
-    expect(typeof runM5BGate).toBe("function");
-    const result = await runM5BGate!({
+    expect(typeof runWorkflowProvidersGate).toBe("function");
+    const result = await runWorkflowProvidersGate!({
       evidenceRoot: root,
       executionContext: { repositoryRoot: root },
       generationId,
@@ -274,7 +274,7 @@ describe("M5B local gate runners", () => {
         phases.push(phase);
         if (phase === "package-native-smoke") {
           try {
-            await validateM5BLocalEvidence({ candidate, evidenceRoot: root });
+            await validateWorkflowProvidersLocalEvidence({ candidate, evidenceRoot: root });
           } catch (error) {
             validationBeforePackage.push(String(error));
           }
@@ -301,9 +301,9 @@ describe("M5B local gate runners", () => {
     expect(validationBeforePackage).toHaveLength(1);
     expect(productionScans).toBe(1);
     expect(result).toMatchObject({ local_status: "LOCAL_PASS" });
-    await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root }))
+    await expect(validateWorkflowProvidersLocalEvidence({ candidate, evidenceRoot: root }))
       .resolves.toBe("pass");
-    const localRoot = join(root, "test-results", "m5b", candidate, "local");
+    const localRoot = join(root, "test-results", "workflow-providers", candidate, "local");
     const names = await readdir(localRoot);
     expect(names).not.toContain("stale-same-head.json");
     expect(names).toEqual(expect.arrayContaining([
@@ -338,7 +338,7 @@ describe("M5B local gate runners", () => {
       .digest("hex"));
     const firstAttempt = await parse("attempt-01.json");
     expect(firstAttempt).toMatchObject(expectedIdentity);
-    expect(firstAttempt.tests).toEqual(M5B_REPEAT_TEST_NAMES.map((name: string) => ({
+    expect(firstAttempt.tests).toEqual(WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES.map((name: string) => ({
       name,
       status: "passed",
     })));
@@ -357,7 +357,7 @@ describe("M5B local gate runners", () => {
       ...originalCoverageRecord,
       lines: 90,
     });
-    await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root }))
+    await expect(validateWorkflowProvidersLocalEvidence({ candidate, evidenceRoot: root }))
       .rejects.toThrow(/coverage|phase|binding/iu);
     await writeFile(join(localRoot, "coverage.json"), originalCoverage);
 
@@ -365,7 +365,7 @@ describe("M5B local gate runners", () => {
       ...originalCoverageRecord,
       completed_at: "2026-08-01T00:02:30.000Z",
     });
-    await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root }))
+    await expect(validateWorkflowProvidersLocalEvidence({ candidate, evidenceRoot: root }))
       .rejects.toThrow(/coverage|phase|time|binding/iu);
     await writeFile(join(localRoot, "coverage.json"), originalCoverage);
 
@@ -375,12 +375,12 @@ describe("M5B local gate runners", () => {
       ...originalRepeatRecord,
       completed_at: "2026-08-01T00:02:30.000Z",
     });
-    await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root }))
+    await expect(validateWorkflowProvidersLocalEvidence({ candidate, evidenceRoot: root }))
       .rejects.toThrow(/repeat|phase|time|binding/iu);
     await writeFile(join(localRoot, "repeat-summary.json"), originalRepeat);
 
     await writeFile(join(localRoot, "unexpected.json"), "{}\n", "utf8");
-    await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root }))
+    await expect(validateWorkflowProvidersLocalEvidence({ candidate, evidenceRoot: root }))
       .rejects.toThrow(/extra|unexpected|evidence set/iu);
     await rm(join(localRoot, "unexpected.json"));
 
@@ -392,18 +392,18 @@ describe("M5B local gate runners", () => {
       ...firstAttempt,
       output_sha256: createHash("sha256").update(fabricatedReport).digest("hex"),
     })}\n`);
-    await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root }))
+    await expect(validateWorkflowProvidersLocalEvidence({ candidate, evidenceRoot: root }))
       .rejects.toThrow(/repeat|four exact|JSON result/iu);
     await writeFile(join(localRoot, "attempt-01-result.json"), originalAttemptResult);
     await writeFile(join(localRoot, "attempt-01.json"), originalAttemptRecord);
 
     await symlink(join(localRoot, "gate.json"), join(localRoot, "alias.json"));
-    await expect(validateM5BLocalEvidence({ candidate, evidenceRoot: root }))
+    await expect(validateWorkflowProvidersLocalEvidence({ candidate, evidenceRoot: root }))
       .rejects.toThrow(/symbolic|symlink|evidence set/iu);
   });
 
   it("allows only one full-gate generation claim for a candidate", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5b-gate-claim-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-workflow-providers-gate-claim-"));
     roots.push(root);
     let unblockFirst: (() => void) | undefined;
     let firstPhaseStarted: (() => void) | undefined;
@@ -413,10 +413,10 @@ describe("M5B local gate runners", () => {
     const phaseUnblocked = new Promise<void>((resolve) => {
       unblockFirst = resolve;
     });
-    const runM5BGate = (m5bTestsModule as {
-      runM5BGate: (dependencies: Record<string, unknown>) => Promise<unknown>;
-    }).runM5BGate;
-    const first = runM5BGate({
+    const runWorkflowProvidersGate = (workflowProvidersTestsModule as {
+      runWorkflowProvidersGate: (dependencies: Record<string, unknown>) => Promise<unknown>;
+    }).runWorkflowProvidersGate;
+    const first = runWorkflowProvidersGate({
       evidenceRoot: root,
       executionContext: { repositoryRoot: root },
       generationId: "provider-core-generation-33333333-3333-4333-8333-333333333333",
@@ -432,7 +432,7 @@ describe("M5B local gate runners", () => {
     });
     await phaseStarted;
 
-    await expect(runM5BGate({
+    await expect(runWorkflowProvidersGate({
       evidenceRoot: root,
       executionContext: { repositoryRoot: root },
       generationId: "provider-core-generation-44444444-4444-4444-8444-444444444444",
@@ -446,13 +446,13 @@ describe("M5B local gate runners", () => {
   });
 
   it("bounded-scans the current production source trees without applying output-only rules", async () => {
-    await expect(scanM5BProductionSources(process.cwd())).resolves.toBe("pass");
+    await expect(scanWorkflowProvidersProductionSources(process.cwd())).resolves.toBe("pass");
   });
 
   it("passes the frozen candidate environment into nested network sessions", async () => {
     const environment = Object.freeze({ PATH: "/captured/toolchain" });
     let observedEnvironment: unknown;
-    await runM5BNodeCli({
+    await runWorkflowProvidersNodeCli({
       environment,
       nodeExecutable: process.execPath,
       repositoryRoot: process.cwd(),
@@ -473,7 +473,7 @@ describe("M5B local gate runners", () => {
   it("runs the full regression with a bounded child and no network claim", async () => {
     const environment = Object.freeze({ PATH: "/captured/toolchain" });
     let observedOptions: Record<string, unknown> | undefined;
-    const result = await runM5BBoundedNodeCli({
+    const result = await runWorkflowProvidersBoundedNodeCli({
       environment,
       nodeExecutable: process.execPath,
       repositoryRoot: process.cwd(),
@@ -505,13 +505,13 @@ describe("M5B local gate runners", () => {
   });
 
   it("covers only the workflow provider implementation at the required thresholds", () => {
-    expect(M5B_COVERAGE_INCLUDE).toEqual([
+    expect(WORKFLOW_PROVIDERS_COVERAGE_INCLUDE).toEqual([
       "packages/provider-adapters/src/workflow/**/*.ts",
       "packages/provider-adapters/src/comfyui/**/*.ts",
       "packages/provider-adapters/src/runninghub/**/*.ts",
     ]);
-    expect(M5B_COVERAGE_THRESHOLDS).toEqual({ branches: 80, lines: 85 });
-    expect(M5B_COVERAGE_TESTS).toEqual(expect.arrayContaining([
+    expect(WORKFLOW_PROVIDERS_COVERAGE_THRESHOLDS).toEqual({ branches: 80, lines: 85 });
+    expect(WORKFLOW_PROVIDERS_COVERAGE_TESTS).toEqual(expect.arrayContaining([
       "packages/provider-adapters/test/openai-compatible-text.test.ts",
       "packages/provider-adapters/test/comfyui-workflow.test.ts",
       "packages/provider-adapters/test/runninghub-workflow.test.ts",
@@ -520,7 +520,7 @@ describe("M5B local gate runners", () => {
   });
 
   it("assigns explicit bounded deadlines to every full-gate phase", () => {
-    expect((m5bTestsModule as { M5B_PHASE_DEADLINE_MS?: unknown }).M5B_PHASE_DEADLINE_MS)
+    expect((workflowProvidersTestsModule as { WORKFLOW_PROVIDERS_PHASE_DEADLINE_MS?: unknown }).WORKFLOW_PROVIDERS_PHASE_DEADLINE_MS)
       .toEqual({
         "check": 900_000,
         "coverage": 300_000,
@@ -534,17 +534,17 @@ describe("M5B local gate runners", () => {
   });
 
   it("spends one shared repeat-phase deadline across all 20 attempts", async () => {
-    const runM5BPhase = (m5bTestsModule as {
-      runM5BPhase?: (
+    const runWorkflowProvidersPhase = (workflowProvidersTestsModule as {
+      runWorkflowProvidersPhase?: (
         phase: string,
         session: Record<string, unknown>,
         dependencies: Record<string, unknown>,
       ) => Promise<Record<string, unknown>>;
-    }).runM5BPhase;
-    expect(typeof runM5BPhase).toBe("function");
+    }).runWorkflowProvidersPhase;
+    expect(typeof runWorkflowProvidersPhase).toBe("function");
     let elapsedMs = 0;
     const observedTimeouts: number[] = [];
-    const result = await runM5BPhase!("repeat", {
+    const result = await runWorkflowProvidersPhase!("repeat", {
       context: { repositoryRoot: process.cwd() },
     }, {
       phaseClock: () => elapsedMs,
@@ -558,7 +558,7 @@ describe("M5B local gate runners", () => {
         return {
           externalConnections: 0,
           report: repeatReport(),
-          tests: M5B_REPEAT_TEST_NAMES.map((name: string) => ({
+          tests: WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES.map((name: string) => ({
             name,
             status: "passed",
           })),
@@ -574,15 +574,15 @@ describe("M5B local gate runners", () => {
   it("rejects an in-process workflow phase at its shared deadline", async () => {
     vi.useFakeTimers();
     try {
-      const runM5BPhase = (m5bTestsModule as {
-        runM5BPhase?: (
+      const runWorkflowProvidersPhase = (workflowProvidersTestsModule as {
+        runWorkflowProvidersPhase?: (
           phase: string,
           session: Record<string, unknown>,
           dependencies: Record<string, unknown>,
         ) => Promise<Record<string, unknown>>;
-      }).runM5BPhase;
-      expect(typeof runM5BPhase).toBe("function");
-      const pending = runM5BPhase!("workflow-checks", {
+      }).runWorkflowProvidersPhase;
+      expect(typeof runWorkflowProvidersPhase).toBe("function");
+      const pending = runWorkflowProvidersPhase!("workflow-checks", {
         context: { repositoryRoot: process.cwd() },
       }, {
         verifyWorkflowArtifacts: () => new Promise(() => {}),
@@ -595,16 +595,16 @@ describe("M5B local gate runners", () => {
     }
   });
 
-  it("includes the focused workflow suites and M5B contracts", () => {
-    expect(M5B_TESTS).toEqual(expect.arrayContaining([
+  it("includes the focused workflow suites and Workflow providers contracts", () => {
+    expect(WORKFLOW_PROVIDERS_TESTS).toEqual(expect.arrayContaining([
       "packages/provider-adapters/test/workflow-bundle.test.ts",
       "packages/provider-adapters/test/workflow-runtime.test.ts",
       "packages/provider-adapters/test/comfyui-workflow.test.ts",
       "packages/provider-adapters/test/runninghub-workflow.test.ts",
       "packages/provider-adapters/test/runninghub-policy.test.ts",
-      "tests/contract/m5b-boundaries.contract.test.ts",
-      "tests/contract/m5b-package.contract.test.ts",
-      "tests/contract/m5b-audit.test.ts",
+      "tests/contract/workflow-providers-boundaries.contract.test.ts",
+      "tests/contract/workflow-providers-package.contract.test.ts",
+      "tests/contract/workflow-providers-audit.test.ts",
       "tests/smoke/workflow-providers.smoke.spec.ts",
     ]));
   });
@@ -619,19 +619,19 @@ describe("M5B local gate runners", () => {
       process.cwd(),
       "reference/python/tests/fixtures/workflows/expected-inventory.json",
     ))).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(verifyM5BWorkflowArtifacts(process.cwd())).resolves.toEqual({
+    await expect(verifyWorkflowProviderArtifacts(process.cwd())).resolves.toEqual({
       catalogEntries: 29,
       sourceEntries: 29,
     });
   });
 
   it("executes exactly 20 candidate-bound offline four-scenario attempts", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5b-repeat-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-workflow-providers-repeat-"));
     roots.push(root);
     await writeEvidence(root, "coverage.json", coverage());
     await writeEvidence(root, "generation.json", generation("coverage-passed"));
     const attempts: number[] = [];
-    const summary = await runM5BRepeat({
+    const summary = await runWorkflowProvidersRepeat({
       evidenceRoot: root,
       executionContext: { repositoryRoot: root },
       now: () => new Date("2026-08-01T00:02:00.000Z"),
@@ -640,7 +640,7 @@ describe("M5B local gate runners", () => {
         return {
           externalConnections: 0,
           report: repeatReport(),
-          tests: M5B_REPEAT_TEST_NAMES.map((name: string) => ({ name, status: "passed" })),
+          tests: WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES.map((name: string) => ({ name, status: "passed" })),
         };
       },
       snapshot: async () => ({
@@ -658,7 +658,7 @@ describe("M5B local gate runners", () => {
 
   it("rejects dirty tracked state before the first repeat attempt", async () => {
     const calls: number[] = [];
-    await expect(runM5BRepeat({
+    await expect(runWorkflowProvidersRepeat({
       executionContext: { repositoryRoot: process.cwd() },
       runAttempt: async (attempt: number) => {
         calls.push(attempt);
@@ -675,12 +675,12 @@ describe("M5B local gate runners", () => {
   });
 
   it("rejects a repeat attempt unless all four exact scenarios pass once", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5b-repeat-result-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-workflow-providers-repeat-result-"));
     roots.push(root);
     await writeEvidence(root, "coverage.json", coverage());
     await writeEvidence(root, "generation.json", generation("coverage-passed"));
 
-    await expect(runM5BRepeat({
+    await expect(runWorkflowProvidersRepeat({
       evidenceRoot: root,
       executionContext: { repositoryRoot: root },
       runAttempt: async () => ({
@@ -702,18 +702,18 @@ describe("M5B local gate runners", () => {
   });
 
   it("rejects repeat claims whose machine report disagrees with declared tests", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5b-repeat-mismatch-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-workflow-providers-repeat-mismatch-"));
     roots.push(root);
     await writeEvidence(root, "coverage.json", coverage());
     await writeEvidence(root, "generation.json", generation("coverage-passed"));
 
-    await expect(runM5BRepeat({
+    await expect(runWorkflowProvidersRepeat({
       evidenceRoot: root,
       executionContext: { repositoryRoot: root },
       runAttempt: async () => ({
         externalConnections: 0,
         report: Buffer.from(JSON.stringify({ success: true, testResults: [] })),
-        tests: M5B_REPEAT_TEST_NAMES.map((name: string) => ({ name, status: "passed" })),
+        tests: WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES.map((name: string) => ({ name, status: "passed" })),
       }),
       snapshot: async () => snapshot,
     })).rejects.toThrow(/four exact|JSON result|disagree/iu);

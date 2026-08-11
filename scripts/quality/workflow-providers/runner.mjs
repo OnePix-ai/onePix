@@ -4,34 +4,34 @@ import { fileURLToPath } from "node:url";
 import {
   resolveNodeCliInvocation,
   runWithProviderCoreNetworkAudit,
-} from "../quality/provider-core/network-guard.mjs";
-import { runProviderCoreBoundedProcess } from "../quality/provider-core/bounded-process.mjs";
+} from "../provider-core/network-guard.mjs";
+import { runProviderCoreBoundedProcess } from "../provider-core/bounded-process.mjs";
 import {
   captureProviderCoreBootstrapSnapshot,
   createProviderCoreExecutionContext,
-} from "../quality/provider-core/execution-context.mjs";
-import { captureProviderCoreGitSnapshot } from "../quality/provider-core/git-snapshot.mjs";
+} from "../provider-core/execution-context.mjs";
+import { captureProviderCoreGitSnapshot } from "../provider-core/git-snapshot.mjs";
 
-export const M5B_REPOSITORY_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+export const WORKFLOW_PROVIDERS_REPOSITORY_ROOT = dirname(dirname(dirname(dirname(fileURLToPath(import.meta.url)))));
 const defaultPhaseDeadlineMs = 300_000;
 
-export async function createM5BRunnerContext(dependencies = {}) {
+export async function createWorkflowProvidersRunnerContext(dependencies = {}) {
   return dependencies.executionContext ?? createProviderCoreExecutionContext({
-    repositoryRoot: resolve(dependencies.repositoryRoot ?? M5B_REPOSITORY_ROOT),
+    repositoryRoot: resolve(dependencies.repositoryRoot ?? WORKFLOW_PROVIDERS_REPOSITORY_ROOT),
     snapshot: captureProviderCoreBootstrapSnapshot(dependencies.runtime ?? process),
   }, dependencies);
 }
 
-export async function captureM5BRunnerSnapshot(context, dependencies = {}) {
+export async function captureWorkflowProvidersRunnerSnapshot(context, dependencies = {}) {
   return dependencies.snapshot?.(context) ?? captureProviderCoreGitSnapshot(context, {
     untrackedFiles: "all",
   });
 }
 
-export function requireCleanM5BSnapshot(snapshot, expected) {
-  if (snapshot.dirty) throw new Error("M5B gate rejects a dirty tracked worktree");
+export function requireCleanWorkflowProvidersSnapshot(snapshot, expected) {
+  if (snapshot.dirty) throw new Error("Workflow providers gate rejects a dirty tracked worktree");
   if (!/^[a-f0-9]{40}$/u.test(snapshot.candidate)) {
-    throw new Error("M5B candidate is not a full Git commit");
+    throw new Error("Workflow providers candidate is not a full Git commit");
   }
   if (
     expected !== undefined &&
@@ -40,11 +40,11 @@ export function requireCleanM5BSnapshot(snapshot, expected) {
       snapshot.safeSnapshotId !== expected.safeSnapshotId ||
       snapshot.safeSnapshotSha256 !== expected.safeSnapshotSha256
     )
-  ) throw new Error("M5B candidate or snapshot changed during guarded execution");
+  ) throw new Error("Workflow providers candidate or snapshot changed during guarded execution");
   return snapshot;
 }
 
-function resolveM5BNodeCli(context, packageName, binName, args, options) {
+function resolveWorkflowProvidersNodeCli(context, packageName, binName, args, options) {
   return options.nodeCliInvocation?.(packageName, binName, args, context) ??
     resolveNodeCliInvocation(packageName, binName, args, {
       ...options,
@@ -53,7 +53,7 @@ function resolveM5BNodeCli(context, packageName, binName, args, options) {
     });
 }
 
-function boundedM5BOptions(context, options, environment) {
+function boundedWorkflowProvidersOptions(context, options, environment) {
   return {
     cwd: options.cwd ?? context.repositoryRoot,
     env: environment,
@@ -67,34 +67,34 @@ function boundedM5BOptions(context, options, environment) {
   };
 }
 
-export async function runM5BBoundedNodeCli(
+export async function runWorkflowProvidersBoundedNodeCli(
   context,
   packageName,
   binName,
   args,
   options = {},
 ) {
-  const invocation = resolveM5BNodeCli(context, packageName, binName, args, options);
+  const invocation = resolveWorkflowProvidersNodeCli(context, packageName, binName, args, options);
   const result = await (options.runBoundedProcess ?? runProviderCoreBoundedProcess)(
     invocation.executable,
     invocation.args,
-    boundedM5BOptions(context, options, context.environment),
+    boundedWorkflowProvidersOptions(context, options, context.environment),
   );
   if (result.code !== 0 || result.signal !== null) {
-    throw new Error(`M5B ${options.phase ?? "child"} failed with exit ${result.code ?? result.signal}`);
+    throw new Error(`Workflow providers ${options.phase ?? "child"} failed with exit ${result.code ?? result.signal}`);
   }
   return Object.freeze({ networkEvidence: "NOT_MEASURED", result });
 }
 
-export async function runM5BNodeCli(context, packageName, binName, args, options = {}) {
-  const invocation = resolveM5BNodeCli(context, packageName, binName, args, options);
+export async function runWorkflowProvidersNodeCli(context, packageName, binName, args, options = {}) {
+  const invocation = resolveWorkflowProvidersNodeCli(context, packageName, binName, args, options);
   const { audit, value: result } = await (
     options.runWithNetworkAudit ?? runWithProviderCoreNetworkAudit
   )(
     (environment) => (options.runBoundedProcess ?? runProviderCoreBoundedProcess)(
       invocation.executable,
       invocation.args,
-      boundedM5BOptions(context, options, environment),
+      boundedWorkflowProvidersOptions(context, options, environment),
     ),
     {
       allowedNodeEntrypoints: [invocation.args[0]],
@@ -106,7 +106,7 @@ export async function runM5BNodeCli(context, packageName, binName, args, options
     },
   );
   if (result.code !== 0 || result.signal !== null) {
-    throw new Error(`M5B ${options.phase ?? "child"} failed with exit ${result.code ?? result.signal}`);
+    throw new Error(`Workflow providers ${options.phase ?? "child"} failed with exit ${result.code ?? result.signal}`);
   }
   return Object.freeze({ ...audit, result });
 }

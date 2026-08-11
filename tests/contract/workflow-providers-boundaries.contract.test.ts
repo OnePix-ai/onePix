@@ -88,15 +88,15 @@ async function syntaxNames(root: string): Promise<string[]> {
   return names;
 }
 
-describe("M5B workflow provider boundaries", () => {
+describe("Workflow providers workflow provider boundaries", () => {
   it("keeps the full-gate orchestrator outside the preload guard", async () => {
-    const source = await readFile(join(repositoryRoot, "scripts", "run-m5b-gate.mjs"), "utf8");
+    const source = await readFile(join(repositoryRoot, "scripts", "run-workflow-providers-gate.mjs"), "utf8");
     expect(source).not.toContain("provider-core/public-entrypoint.mjs");
-    expect(source).toContain("runM5BGate");
+    expect(source).toContain("runWorkflowProvidersGate");
   });
 
   it("detects dynamic Node and package loader capabilities in boundary sources", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5b-boundary-loaders-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-workflow-providers-boundary-loaders-"));
     try {
       await writeFile(join(root, "probe.ts"), [
         'void import("node:fs")',

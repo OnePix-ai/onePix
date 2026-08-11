@@ -1,10 +1,10 @@
 import { assertNoProviderTestMaterial } from "../verify-package.runtime.mjs";
-import { assertNoM5BSourceMaterial } from "../m5b/package-policy.mjs";
+import { assertNoWorkflowProviderSourceMaterial } from "../quality/workflow-providers/package-policy.mjs";
 import { assertNoM5CPackageMaterial } from "./package-material.mjs";
 
 export function assertNoM5CSourceMaterial(path, bytes) {
   const normalizedPath = String(path).replaceAll("\\", "/").replace(/^\/+/, "");
-  assertNoM5BSourceMaterial(normalizedPath, bytes);
+  assertNoWorkflowProviderSourceMaterial(normalizedPath, bytes);
   assertNoM5CPackageMaterial(normalizedPath, bytes);
 }
 

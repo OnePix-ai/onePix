@@ -4,9 +4,9 @@ import { runProviderCorePublicEntrypoint } from "./quality/provider-core/public-
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    await runProviderCorePublicEntrypoint({
-      run: (runtime, context) => runtime.runM5BRepeat({ executionContext: context }),
-      runtimeUrl: new URL("./run-m5b-repeat.runtime.mjs", import.meta.url),
+    process.exitCode = await runProviderCorePublicEntrypoint({
+      run: (runtime, context) => runtime.runWorkflowProvidersTests({ executionContext: context }),
+      runtimeUrl: new URL("./run-workflow-providers-tests.runtime.mjs", import.meta.url),
     });
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);

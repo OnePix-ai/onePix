@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error Executable source inventories intentionally have no declarations.
 import { PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/quality/provider-core/sensitive-source-policy.mjs";
 // @ts-expect-error Executable source inventories intentionally have no declarations.
-import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-paths.mjs";
+import { WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/workflow-providers/provider-source-paths.mjs";
 // @ts-expect-error Executable source inventories intentionally have no declarations.
 import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-paths.mjs";
 // @ts-expect-error Executable process policy intentionally has no declaration file.
@@ -83,7 +83,7 @@ describe("M5D production boundaries", () => {
       .sort();
     const governed = new Set([
       ...PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST,
-      ...M5B_PROVIDER_SOURCE_PATHS,
+      ...WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS,
       ...M5C_PROVIDER_SOURCE_PATHS,
       ...await loadM5DSourcePaths(),
     ]);
