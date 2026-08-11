@@ -40,7 +40,7 @@ import {
   canonicalCommandSetSha256,
   commandSha256,
 } from "../../run-provider-core-canonical.runtime.mjs";
-import { readProviderCoreCandidateToolchainPolicy } from "./toolchain-policy-runtime.mjs";
+import { readProviderCoreCandidateToolchainPolicy } from "./candidate-toolchain.mjs";
 
 const repositoryRootDefault = dirname(dirname(dirname(dirname(fileURLToPath(import.meta.url)))));
 const execFileAsync = promisify(execFile);

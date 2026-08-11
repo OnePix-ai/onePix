@@ -528,8 +528,11 @@ describe("PROVIDER_CORE bootstrap", () => {
       expect(source, path).toContain("runProviderCorePublicEntrypoint");
       expect(
         [...source.matchAll(/from\s+["']([^"']+)["']/gu)]
-          .map((match) => match[1])
-          .every((module) => module.startsWith("node:") || module === entrypointImport),
+          .every((match) => {
+            const moduleSpecifier = match[1];
+            return moduleSpecifier !== undefined &&
+              (moduleSpecifier.startsWith("node:") || moduleSpecifier === entrypointImport);
+          }),
         path,
       ).toBe(true);
     }
