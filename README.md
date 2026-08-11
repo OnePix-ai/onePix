@@ -60,7 +60,7 @@ parsing, enforces package import boundaries with the TypeScript compiler API, an
 requires at least 90% Domain/Pipeline lines, statements, and functions with 85%
 branches.
 
-### Provider-core verification
+### Provider core verification
 
 The provider-core gate is offline and permits only exact `127.0.0.1` fixture
 connections:
@@ -73,7 +73,7 @@ pnpm test:provider-core:repeat
 pnpm provider-core:audit
 ```
 
-Provider-core reports two separate evidence dimensions. `LOCAL_PASS` means the schema-2
+Provider core reports two separate evidence dimensions. `LOCAL_PASS` means the schema-2
 canonical run, 20 fresh sequential attempts, package scan, candidate snapshot,
 and repository toolchain policy all passed in the controlled local checkout.
 It never implies trusted CI status. `TRUSTED_EVIDENCE_PASS` requires a distinct,

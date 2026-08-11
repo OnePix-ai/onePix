@@ -2,16 +2,16 @@ import { lstat, readdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createPROVIDER_COREEvidenceStore } from "./quality/provider-core/evidence-store.mjs";
+import { createProviderCoreEvidenceStore } from "./quality/provider-core/evidence-store.mjs";
 import {
-  capturePROVIDER_COREBootstrapSnapshot,
-  createPROVIDER_COREExecutionContext,
+  captureProviderCoreBootstrapSnapshot,
+  createProviderCoreExecutionContext,
 } from "./quality/provider-core/execution-context.mjs";
-import { capturePROVIDER_COREGitSnapshot } from "./quality/provider-core/git-snapshot.mjs";
+import { captureProviderCoreGitSnapshot } from "./quality/provider-core/git-snapshot.mjs";
 import { canonicalJson, parseJsonExact, sha256 } from "./quality/provider-core/evidence-schema.mjs";
 import {
-  validatePROVIDER_CORETrustedEvidence as validatePROVIDER_CORETrustedEvidenceDefault,
-  verifyPROVIDER_COREAttestation,
+  validateProviderCoreTrustedEvidence as validateProviderCoreTrustedEvidenceDefault,
+  verifyProviderCoreAttestation,
 } from "./quality/provider-core/audit.runtime.mjs";
 import {
   M5E_GATE_PHASES,
@@ -217,7 +217,7 @@ export async function validateM5ELocalEvidence(options) {
     throw error;
   }
 
-  const store = await createPROVIDER_COREEvidenceStore(localRoot, {
+  const store = await createProviderCoreEvidenceStore(localRoot, {
     trustedRoot: resolve(options.evidenceRoot),
   });
   await assertExactTree(localRoot, store, !gateOnly);
@@ -309,7 +309,7 @@ async function readM5ETrustedFiles(root) {
   if (canonicalJson(names) !== canonicalJson([...trustedM5EFiles].sort())) {
     throw new Error("M5E trusted evidence set is incomplete or unexpected");
   }
-  const store = await createPROVIDER_COREEvidenceStore(trustedRoot, {
+  const store = await createProviderCoreEvidenceStore(trustedRoot, {
     trustedRoot: root,
   });
   const files = new Map();
@@ -377,8 +377,8 @@ export async function validateM5ETrustedEvidence(options) {
       options.producerResults?.mediaRc !== "success"
     ) throw new Error("M5E trusted producer result is invalid");
 
-    const validatePROVIDER_CORE = options.validatePROVIDER_CORETrustedEvidence ??
-      validatePROVIDER_CORETrustedEvidenceDefault;
+    const validatePROVIDER_CORE = options.validateProviderCoreTrustedEvidence ??
+      validateProviderCoreTrustedEvidenceDefault;
     const providerCoreStatus = await validatePROVIDER_CORE({
       attestationDependencies: options.attestationDependencies,
       candidate: options.candidate,
@@ -448,7 +448,7 @@ export async function validateM5ETrustedEvidence(options) {
       localSubject.completed_at,
       mediaSubject.completed_at,
     ], options.now ?? new Date());
-    const verify = options.verifyAttestation ?? verifyPROVIDER_COREAttestation;
+    const verify = options.verifyAttestation ?? verifyProviderCoreAttestation;
     for (const evidence of [
       {
         digest: sha256(localWrapperFile.bytes),
@@ -550,12 +550,12 @@ export async function runM5EAudit(options = {}) {
   const requestedRepositoryRoot = resolve(
     options.repositoryRoot ?? repositoryRootDefault,
   );
-  const context = options.executionContext ?? await createPROVIDER_COREExecutionContext({
+  const context = options.executionContext ?? await createProviderCoreExecutionContext({
     repositoryRoot: requestedRepositoryRoot,
     requireGitHubCli:
       options.trustedRoot !== undefined &&
       options.verifyAttestation === undefined,
-    snapshot: capturePROVIDER_COREBootstrapSnapshot(options.runtime ?? process),
+    snapshot: captureProviderCoreBootstrapSnapshot(options.runtime ?? process),
   }, options);
   const repositoryRoot = context.repositoryRoot;
   const trustedRoot = options.trustedRoot === undefined
@@ -567,7 +567,7 @@ export async function runM5EAudit(options = {}) {
   const runGit = options.git === undefined
     ? options.runGit
     : async ({ args }) => Buffer.from(await options.git(args.slice(2)));
-  const snapshot = await capturePROVIDER_COREGitSnapshot(context, {
+  const snapshot = await captureProviderCoreGitSnapshot(context, {
     ...(runGit === undefined ? {} : { runGit }),
     untrackedFiles: "all",
   });
@@ -599,12 +599,12 @@ export async function runM5EAudit(options = {}) {
         runAttempt: options.runAttempt ?? context.environment.GITHUB_RUN_ATTEMPT,
         runId: options.runId ?? context.environment.GITHUB_RUN_ID,
         trustedRoot,
-        validatePROVIDER_CORETrustedEvidence: options.validatePROVIDER_CORETrustedEvidence,
+        validateProviderCoreTrustedEvidence: options.validateProviderCoreTrustedEvidence,
         verifyAttestation: options.verifyAttestation,
         workflowRef: options.workflowRef ?? context.environment.GITHUB_WORKFLOW_REF,
         workflowSha: options.workflowSha ?? context.environment.GITHUB_WORKFLOW_SHA,
       });
-  const completed = await capturePROVIDER_COREGitSnapshot(context, {
+  const completed = await captureProviderCoreGitSnapshot(context, {
     ...(runGit === undefined ? {} : { runGit }),
     untrackedFiles: "all",
   });

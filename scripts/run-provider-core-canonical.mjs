@@ -1,11 +1,11 @@
 import { fileURLToPath } from "node:url";
 
-import { runPROVIDER_COREPublicEntrypoint } from "./quality/provider-core/public-entrypoint.mjs";
+import { runProviderCorePublicEntrypoint } from "./quality/provider-core/public-entrypoint.mjs";
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    await runPROVIDER_COREPublicEntrypoint({
-      run: (runtime, context, args) => runtime.runPROVIDER_CORECanonical(
+    await runProviderCorePublicEntrypoint({
+      run: (runtime, context, args) => runtime.runProviderCoreCanonical(
         runtime.parseCanonicalArgs(args),
         { executionContext: context },
       ),

@@ -1,22 +1,22 @@
 import { fileURLToPath } from "node:url";
 
-import { runPROVIDER_COREToolchainPolicyCli } from "./candidate-toolchain.mjs";
+import { runProviderCoreToolchainPolicyCli } from "./candidate-toolchain.mjs";
 
 export {
-  readPROVIDER_CORECandidatePolicySource,
-  readPROVIDER_CORECandidateToolchainPolicy,
-  readPROVIDER_COREToolchainPolicy,
+  readProviderCoreCandidatePolicySource,
+  readProviderCoreCandidateToolchainPolicy,
+  readProviderCoreToolchainPolicy,
 } from "./candidate-toolchain.mjs";
 export {
-  derivePROVIDER_COREToolchainPolicy,
-  derivePROVIDER_COREToolchainPolicy as derivePROVIDER_COREToolchainPolicyFromSource,
+  deriveProviderCoreToolchainPolicy,
+  deriveProviderCoreToolchainPolicy as deriveProviderCoreToolchainPolicyFromSource,
   POLICY_ROOTS,
 } from "./toolchain-policy-runtime.mjs";
 export { resolveInstalledToolingIdentity } from "./installed-tooling.mjs";
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    await runPROVIDER_COREToolchainPolicyCli();
+    await runProviderCoreToolchainPolicyCli();
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

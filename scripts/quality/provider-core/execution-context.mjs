@@ -109,7 +109,7 @@ export function deepFreeze(value) {
   return value;
 }
 
-export function capturePROVIDER_COREBootstrapSnapshot(runtime = process, dependencies = {}) {
+export function captureProviderCoreBootstrapSnapshot(runtime = process, dependencies = {}) {
   const resolveRealpath = dependencies.realpathSync ?? realpathSync;
   const architectureValue = runtime.arch;
   const nodeExecutableValue = runtime.execPath;
@@ -138,7 +138,7 @@ export function capturePROVIDER_COREBootstrapSnapshot(runtime = process, depende
   });
 }
 
-export function createPROVIDER_COREGitEnvironment(environment, platform = process.platform) {
+export function createProviderCoreGitEnvironment(environment, platform = process.platform) {
   const nullDevice = platform === "win32" ? "NUL" : "/dev/null";
   return deepFreeze({
     ...snapshotEnvironment(environment),
@@ -191,7 +191,7 @@ async function defaultResolveGitHubExecutable(platform, environment) {
   throw new TypeError("PROVIDER_CORE GitHub CLI executable is unavailable");
 }
 
-export async function createPROVIDER_COREExecutionContext(input, dependencies = {}) {
+export async function createProviderCoreExecutionContext(input, dependencies = {}) {
   const resolveRealpath = dependencies.realpathSync ?? realpathSync;
   const resolveGit = dependencies.resolveGitExecutable ?? defaultResolveGitExecutable;
   const resolveGitHub = dependencies.resolveGitHubExecutable ??
@@ -243,7 +243,7 @@ export async function createPROVIDER_COREExecutionContext(input, dependencies = 
   return deepFreeze({
     ...snapshot,
     ...(ghExecutable === undefined ? {} : { ghExecutable }),
-    gitEnvironment: createPROVIDER_COREGitEnvironment(environment, platform),
+    gitEnvironment: createProviderCoreGitEnvironment(environment, platform),
     gitExecutable,
     repositoryRoot,
   });

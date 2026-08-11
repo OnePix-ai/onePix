@@ -4,18 +4,18 @@ import { fileURLToPath } from "node:url";
 
 import {
   PROVIDER_CORE_RUNTIME_TARGETS,
-  parsePROVIDER_CORETrustedRecord,
+  parseProviderCoreTrustedRecord,
   sha256,
 } from "./quality/provider-core/evidence-schema.mjs";
 import {
-  createPROVIDER_COREEvidenceStore,
-  writePROVIDER_COREEvidenceAtomic,
+  createProviderCoreEvidenceStore,
+  writeProviderCoreEvidenceAtomic,
 } from "./quality/provider-core/evidence-store.mjs";
 import {
-  capturePROVIDER_COREBootstrapSnapshot,
-  createPROVIDER_COREExecutionContext,
+  captureProviderCoreBootstrapSnapshot,
+  createProviderCoreExecutionContext,
 } from "./quality/provider-core/execution-context.mjs";
-import { capturePROVIDER_COREGitSnapshot } from "./quality/provider-core/git-snapshot.mjs";
+import { captureProviderCoreGitSnapshot } from "./quality/provider-core/git-snapshot.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 const repositoryRootDefault = dirname(dirname(scriptPath));
@@ -56,15 +56,15 @@ function runtimeTarget(platform, architecture) {
 }
 
 async function defaultGitSnapshot(repositoryRoot) {
-  const snapshot = capturePROVIDER_COREBootstrapSnapshot();
-  const context = await createPROVIDER_COREExecutionContext({
+  const snapshot = captureProviderCoreBootstrapSnapshot();
+  const context = await createProviderCoreExecutionContext({
     repositoryRoot,
     snapshot,
   });
-  return capturePROVIDER_COREGitSnapshot(context);
+  return captureProviderCoreGitSnapshot(context);
 }
 
-export async function writePROVIDER_CORETrustedRecord(options, dependencies = {}) {
+export async function writeProviderCoreTrustedRecord(options, dependencies = {}) {
   const repositoryRoot = resolve(
     dependencies.repositoryRoot ?? repositoryRootDefault,
   );
@@ -107,7 +107,7 @@ export async function writePROVIDER_CORETrustedRecord(options, dependencies = {}
   }
   const output = containedPath(repositoryRoot, options.output);
   const subject = containedPath(repositoryRoot, options.subject);
-  const store = await createPROVIDER_COREEvidenceStore(repositoryRoot);
+  const store = await createProviderCoreEvidenceStore(repositoryRoot);
   const subjectBytes = await store.readRegularBounded(
     subject.relativePath,
     64 * 1_024 * 1_024,
@@ -122,7 +122,7 @@ export async function writePROVIDER_CORETrustedRecord(options, dependencies = {}
     /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/\.github\/workflows\/desktop-build\.yml@/u
       .exec(workflowRef)?.[1];
   if (repository === undefined) invalidTrustedEvidence();
-  const record = parsePROVIDER_CORETrustedRecord({
+  const record = parseProviderCoreTrustedRecord({
     candidate,
     created_at: (dependencies.now?.() ?? new Date()).toISOString(),
     invocation_id:
@@ -144,11 +144,11 @@ export async function writePROVIDER_CORETrustedRecord(options, dependencies = {}
     workflow_ref: workflowRef,
     workflow_sha: workflowSha,
   });
-  await writePROVIDER_COREEvidenceAtomic(store, output.relativePath, record);
+  await writeProviderCoreEvidenceAtomic(store, output.relativePath, record);
   return record;
 }
 
-export function parsePROVIDER_CORETrustedRecordArgs(args) {
+export function parseProviderCoreTrustedRecordArgs(args) {
   const options = {};
   const seen = new Set();
   for (let index = 0; index < args.length; index += 2) {
@@ -182,8 +182,8 @@ export function parsePROVIDER_CORETrustedRecordArgs(args) {
 
 if (process.argv[1] === scriptPath) {
   try {
-    await writePROVIDER_CORETrustedRecord(
-      parsePROVIDER_CORETrustedRecordArgs(process.argv.slice(2)),
+    await writeProviderCoreTrustedRecord(
+      parseProviderCoreTrustedRecordArgs(process.argv.slice(2)),
     );
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);

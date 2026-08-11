@@ -28,18 +28,18 @@ import {
 import {
   PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   PROVIDER_CORE_RUNTIME_TARGETS,
-  isPROVIDER_CORECandidate,
-  isPROVIDER_CORERelativePath,
-  isPROVIDER_CORESha256,
-  isPROVIDER_CORETimestamp,
+  isProviderCoreCandidate,
+  isProviderCoreRelativePath,
+  isProviderCoreSha256,
+  isProviderCoreTimestamp,
 } from "./quality/provider-core/evidence-schema.mjs";
 import {
-  createPROVIDER_COREEvidenceStore,
-  writePROVIDER_COREEvidenceAtomic,
+  createProviderCoreEvidenceStore,
+  writeProviderCoreEvidenceAtomic,
 } from "./quality/provider-core/evidence-store.mjs";
 import {
-  createPROVIDER_COREWindowsCleanupScript,
-  terminatePROVIDER_COREProcessTree,
+  createProviderCoreWindowsCleanupScript,
+  terminateProviderCoreProcessTree,
 } from "./quality/provider-core/process-tree.mjs";
 import { assertNoM5BWorkflowPackageMaterial } from "./m5b/package-material.mjs";
 import { M5B_PROVIDER_SOURCE_PATHS } from "./m5b/provider-source-paths.mjs";
@@ -297,7 +297,7 @@ export async function verifyPackage(packageRoot, expectedArchive, options = {}) 
     throw new Error(`Package verification failed:\n${failures.map((failure) => `- ${failure}`).join("\n")}`);
   }
   if (options.evidencePath !== undefined) {
-    const record = await createPROVIDER_COREPackageEvidenceRecord({
+    const record = await createProviderCorePackageEvidenceRecord({
       candidate: options.candidate,
       completedAt: options.completedAt ?? new Date(),
       packageRoot,
@@ -314,10 +314,10 @@ export async function verifyPackage(packageRoot, expectedArchive, options = {}) 
     ) {
       throw new TypeError("PROVIDER_CORE package evidence path is invalid");
     }
-    const store = await createPROVIDER_COREEvidenceStore(
+    const store = await createProviderCoreEvidenceStore(
       await realpath(options.repositoryRoot ?? repositoryRoot),
     );
-    await writePROVIDER_COREEvidenceAtomic(
+    await writeProviderCoreEvidenceAtomic(
       store,
       child.split(sep).join("/"),
       record,
@@ -354,7 +354,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
     allowed.add("icon.icns");
     required.push("icon.icns");
   }
-  const entries = await readPROVIDER_COREBoundedPackageDirectory(resourcesRoot);
+  const entries = await readProviderCoreBoundedPackageDirectory(resourcesRoot);
   const names = new Set(entries.map(({ name }) => name));
   for (const entry of entries) {
     if (!allowed.has(entry.name)) {
@@ -395,7 +395,7 @@ function exactKeys(value, keys) {
     keys.every((key) => Object.hasOwn(value, key));
 }
 
-export function parsePROVIDER_COREPackageEvidenceRecord(value) {
+export function parseProviderCorePackageEvidenceRecord(value) {
   if (
     !exactKeys(value, [
       "candidate",
@@ -408,11 +408,11 @@ export function parsePROVIDER_COREPackageEvidenceRecord(value) {
       "status",
       "trust_scope",
     ]) ||
-    !isPROVIDER_CORECandidate(value.candidate) ||
-    !isPROVIDER_CORETimestamp(value.completed_at) ||
-    !isPROVIDER_CORESha256(value.inventory_sha256) ||
-    !isPROVIDER_CORERelativePath(value.package_path) ||
-    !isPROVIDER_CORESha256(value.package_sha256) ||
+    !isProviderCoreCandidate(value.candidate) ||
+    !isProviderCoreTimestamp(value.completed_at) ||
+    !isProviderCoreSha256(value.inventory_sha256) ||
+    !isProviderCoreRelativePath(value.package_path) ||
+    !isProviderCoreSha256(value.package_sha256) ||
     !PROVIDER_CORE_RUNTIME_TARGETS.includes(value.runtime_target) ||
     value.schema_version !== 2 ||
     value.status !== "PASS" ||
@@ -490,7 +490,7 @@ async function validateMacFrameworkLink(packageRoot, path) {
   return { relativePath, target };
 }
 
-async function collectPROVIDER_COREPackageInventory(packageRoot, runtimeTarget) {
+async function collectProviderCorePackageInventory(packageRoot, runtimeTarget) {
   const entries = [];
   const symlinks = new Set();
   let totalBytes = 0;
@@ -558,12 +558,12 @@ async function collectPROVIDER_COREPackageInventory(packageRoot, runtimeTarget) 
   return entries;
 }
 
-export async function createPROVIDER_COREPackageEvidenceRecord(options) {
+export async function createProviderCorePackageEvidenceRecord(options) {
   const packageRoot = await realpath(resolve(options.packageRoot));
   const repository = await realpath(resolve(options.repositoryRoot));
   const child = relative(repository, packageRoot);
   if (
-    !isPROVIDER_CORECandidate(options.candidate) ||
+    !isProviderCoreCandidate(options.candidate) ||
     !PROVIDER_CORE_RUNTIME_TARGETS.includes(options.runtimeTarget) ||
     (
       child !== "" &&
@@ -579,10 +579,10 @@ export async function createPROVIDER_COREPackageEvidenceRecord(options) {
   const completedAt = options.completedAt instanceof Date
     ? options.completedAt.toISOString()
     : undefined;
-  if (!isPROVIDER_CORETimestamp(completedAt)) {
+  if (!isProviderCoreTimestamp(completedAt)) {
     throw new TypeError("PROVIDER_CORE package evidence record is invalid");
   }
-  const inventory = await collectPROVIDER_COREPackageInventory(
+  const inventory = await collectProviderCorePackageInventory(
     packageRoot,
     options.runtimeTarget,
   );
@@ -595,7 +595,7 @@ export async function createPROVIDER_COREPackageEvidenceRecord(options) {
     repository,
     join(packageRoot, ...archive.path.split("/")),
   ).split(sep).join("/");
-  return parsePROVIDER_COREPackageEvidenceRecord({
+  return parseProviderCorePackageEvidenceRecord({
     candidate: options.candidate,
     completed_at: completedAt,
     inventory_sha256: createHash("sha256")
@@ -672,7 +672,7 @@ function inspectAsar(archivePath, packageRoot, failures) {
         validatePackagedMetadata(contents, archiveLabel);
       }
       if (requiredEntry === "out/main/provider-core-build-inputs.json") {
-        validatePROVIDER_COREBuildInputManifest(contents, archiveLabel);
+        validateProviderCoreBuildInputManifest(contents, archiveLabel);
       }
     } catch (error) {
       failures.push(
@@ -730,7 +730,7 @@ function inspectAsar(archivePath, packageRoot, failures) {
   return unpackedFiles;
 }
 
-export function validatePROVIDER_COREBuildInputManifest(
+export function validateProviderCoreBuildInputManifest(
   contents,
   archiveLabel,
   options = {},
@@ -4815,7 +4815,7 @@ async function inspectFilesystem(root, packageRoot, failures, inspectText) {
   }
 }
 
-export async function readPROVIDER_COREBoundedPackageDirectory(
+export async function readProviderCoreBoundedPackageDirectory(
   root,
   state = { entries: 0 },
   dependencies = {},
@@ -4857,7 +4857,7 @@ async function* walkFilesystemEntries(
   if (depth > MAXIMUM_PACKAGE_DEPTH) {
     throw new Error("PROVIDER_CORE package traversal exceeds depth limit");
   }
-  const entries = await readPROVIDER_COREBoundedPackageDirectory(
+  const entries = await readProviderCoreBoundedPackageDirectory(
     root,
     state,
     dependencies,
@@ -4974,7 +4974,7 @@ async function readOrdinaryTextBounded(path, maximumBytes) {
   return Buffer.concat(chunks, size);
 }
 
-export async function validatePROVIDER_COREExternalPackageFiles(packageRoot) {
+export async function validateProviderCoreExternalPackageFiles(packageRoot) {
   const failures = [];
   await inspectFilesystem(packageRoot, packageRoot, failures, true);
   if (failures.length > 0) {
@@ -5553,7 +5553,7 @@ async function collectAgentSkillTree(root, label, dependencies = {}) {
     }
     const before = await assertPhysicalAgentSkillDirectory(directory, label);
     directoryIdentities.push({ metadata: before, path: directory });
-    const entries = await readPROVIDER_COREBoundedPackageDirectory(
+    const entries = await readProviderCoreBoundedPackageDirectory(
       directory,
       state,
       { openDirectory: dependencies.openDirectory },
@@ -6124,7 +6124,7 @@ export function validateRendererProbe(probe, expectedTemplates) {
 }
 
 async function terminateProcessTree(child, platform) {
-  await terminatePROVIDER_COREProcessTree(child, {
+  await terminateProviderCoreProcessTree(child, {
     forceTerminationMs: PROCESS_EXIT_TIMEOUT_MS,
     gracefulTerminationMs: PROCESS_EXIT_TIMEOUT_MS,
     ownedProcessGroup: false,
@@ -6132,7 +6132,7 @@ async function terminateProcessTree(child, platform) {
   });
 }
 
-export const createWindowsCleanupScript = createPROVIDER_COREWindowsCleanupScript;
+export const createWindowsCleanupScript = createProviderCoreWindowsCleanupScript;
 
 async function waitForChildClose(child, timeoutMs) {
   if (child.exitCode !== null) {

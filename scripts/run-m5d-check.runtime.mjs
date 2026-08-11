@@ -4,7 +4,7 @@ import {
   requireCleanM5BSnapshot,
   runM5BBoundedNodeCli,
 } from "./m5b/runner.mjs";
-import { isPROVIDER_CORECandidate, isPROVIDER_CORETimestamp } from "./quality/provider-core/evidence-schema.mjs";
+import { isProviderCoreCandidate, isProviderCoreTimestamp } from "./quality/provider-core/evidence-schema.mjs";
 import { snapshotEnvironment } from "./quality/provider-core/execution-context.mjs";
 
 const maximumCheckOutputBytes = 64 * 1024 * 1024;
@@ -40,12 +40,12 @@ export function validateM5DCheckPreflight(value, snapshot) {
     typeof value !== "object" ||
     Object.keys(value).length !== keys.length ||
     keys.some((key) => !Object.hasOwn(value, key)) ||
-    !isPROVIDER_CORECandidate(value.candidate) ||
+    !isProviderCoreCandidate(value.candidate) ||
     value.candidate !== snapshot?.candidate ||
     value.safeSnapshotId !== snapshot?.safeSnapshotId ||
     value.safeSnapshotSha256 !== snapshot?.safeSnapshotSha256 ||
-    !isPROVIDER_CORETimestamp(value.startedAt) ||
-    !isPROVIDER_CORETimestamp(value.completedAt) ||
+    !isProviderCoreTimestamp(value.startedAt) ||
+    !isProviderCoreTimestamp(value.completedAt) ||
     Date.parse(value.startedAt) > Date.parse(value.completedAt) ||
     value.externalConnections !== null ||
     !Buffer.isBuffer(value.output) ||

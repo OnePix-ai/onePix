@@ -61,7 +61,7 @@ function waitForClose(child, timeoutMs) {
   });
 }
 
-export function createPROVIDER_COREWindowsCleanupScript(rootPid) {
+export function createProviderCoreWindowsCleanupScript(rootPid) {
   if (!Number.isSafeInteger(rootPid) || rootPid <= 0) {
     throw new TypeError("PROVIDER_CORE Windows process-tree root PID is invalid");
   }
@@ -99,7 +99,7 @@ exit 0
 `.trim();
 }
 
-export function resolvePROVIDER_COREWindowsCleanupExecutable(
+export function resolveProviderCoreWindowsCleanupExecutable(
   _environment = process.env,
   dependencies = {},
 ) {
@@ -120,7 +120,7 @@ export function resolvePROVIDER_COREWindowsCleanupExecutable(
   return executable;
 }
 
-export function isPROVIDER_COREWindowsCleanupInvocation(args, options) {
+export function isProviderCoreWindowsCleanupInvocation(args, options) {
   if (
     !Array.isArray(args) ||
     args.length !== 5 ||
@@ -141,12 +141,12 @@ export function isPROVIDER_COREWindowsCleanupInvocation(args, options) {
   if (match === null) return false;
   const rootPid = Number(match[1]);
   return Number.isSafeInteger(rootPid) &&
-    args[4] === createPROVIDER_COREWindowsCleanupScript(rootPid);
+    args[4] === createProviderCoreWindowsCleanupScript(rootPid);
 }
 
 async function forceWindowsTree(pid, options) {
   const executable = options.windowsCleanupExecutable ??
-    resolvePROVIDER_COREWindowsCleanupExecutable(options.environment);
+    resolveProviderCoreWindowsCleanupExecutable(options.environment);
   if (typeof executable !== "string" || !isAbsolute(executable)) {
     throw new TypeError("PROVIDER_CORE Windows cleanup executable is invalid");
   }
@@ -157,7 +157,7 @@ async function forceWindowsTree(pid, options) {
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      createPROVIDER_COREWindowsCleanupScript(pid),
+      createProviderCoreWindowsCleanupScript(pid),
     ],
     { shell: false, stdio: "ignore", windowsHide: true },
   );
@@ -181,7 +181,7 @@ function signalPosixGroup(child, pid, signal, killProcess) {
   }
 }
 
-export async function terminatePROVIDER_COREProcessTree(child, options = {}) {
+export async function terminateProviderCoreProcessTree(child, options = {}) {
   const platform = options.platform ?? process.platform;
   const gracefulTerminationMs = options.gracefulTerminationMs ?? 1_500;
   const forceTerminationMs = options.forceTerminationMs ?? 5_000;

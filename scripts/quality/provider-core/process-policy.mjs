@@ -2,7 +2,7 @@ import { isAbsolute } from "node:path";
 
 export const PROVIDER_CORE_CHILD_DENIAL_MESSAGE = "PROVIDER_CORE child process denied";
 
-export function isPROVIDER_COREElectronInspectionPhase(phase) {
+export function isProviderCoreElectronInspectionPhase(phase) {
   return phase === "renderer-layout" || phase === "e2e";
 }
 
@@ -103,7 +103,7 @@ function authorizeExecutable(context, executable, options) {
 
 function authorizeElectron(context, args, options) {
   if (
-    !isPROVIDER_COREElectronInspectionPhase(context.phase) ||
+    !isProviderCoreElectronInspectionPhase(context.phase) ||
     args.length !== 7 ||
     args[0] !== "--inspect=0" ||
     args[1] !== "--remote-debugging-port=0" ||
@@ -154,7 +154,7 @@ function prepareProcessDispatch(context, command, args = [], options) {
   return Object.freeze({ args: argsSnapshot, command: commandSnapshot, options: optionsSnapshot });
 }
 
-export function createPROVIDER_COREGuardedChildProcessApi(context, nativeApi) {
+export function createProviderCoreGuardedChildProcessApi(context, nativeApi) {
   const api = {};
   if (typeof nativeApi.fork === "function") {
     api.fork = (modulePath, args = [], options) => {

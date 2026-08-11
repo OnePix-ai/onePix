@@ -18,17 +18,17 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
-import { bootstrapPROVIDER_COREGuard, capturePROVIDER_COREBootstrapSnapshot } from "../../scripts/quality/provider-core/bootstrap.mjs";
+import { bootstrapProviderCoreGuard, captureProviderCoreBootstrapSnapshot } from "../../scripts/quality/provider-core/bootstrap.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
-import { createPROVIDER_COREExecutionContext } from "../../scripts/quality/provider-core/execution-context.mjs";
+import { createProviderCoreExecutionContext } from "../../scripts/quality/provider-core/execution-context.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
-import { capturePROVIDER_COREGitSnapshot } from "../../scripts/quality/provider-core/git-snapshot.mjs";
+import { captureProviderCoreGitSnapshot } from "../../scripts/quality/provider-core/git-snapshot.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
-import { runPROVIDER_COREBoundedProcess } from "../../scripts/quality/provider-core/bounded-process.mjs";
+import { runProviderCoreBoundedProcess } from "../../scripts/quality/provider-core/bounded-process.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
-import { createPROVIDER_COREWindowsCleanupScript, resolvePROVIDER_COREWindowsCleanupExecutable, terminatePROVIDER_COREProcessTree } from "../../scripts/quality/provider-core/process-tree.mjs";
+import { createProviderCoreWindowsCleanupScript, resolveProviderCoreWindowsCleanupExecutable, terminateProviderCoreProcessTree } from "../../scripts/quality/provider-core/process-tree.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
-import { createPROVIDER_COREGuardedChildProcessApi } from "../../scripts/quality/provider-core/process-policy.mjs";
+import { createProviderCoreGuardedChildProcessApi } from "../../scripts/quality/provider-core/process-policy.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
 import * as providerCoreNetworkGuard from "../../scripts/quality/provider-core/network-guard.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declarations.
@@ -60,7 +60,7 @@ describe("PROVIDER_CORE bootstrap", () => {
       platform: process.platform,
     };
 
-    const snapshot = capturePROVIDER_COREBootstrapSnapshot(runtime);
+    const snapshot = captureProviderCoreBootstrapSnapshot(runtime);
 
     expect(reads).toBe(1);
     expect(snapshot.architecture).toBe("arm64");
@@ -70,7 +70,7 @@ describe("PROVIDER_CORE bootstrap", () => {
 
   it("installs the guard before loading guarded runtime code", async () => {
     const order: string[] = [];
-    await bootstrapPROVIDER_COREGuard(
+    await bootstrapProviderCoreGuard(
       { mode: "test", repositoryRoot: process.cwd() },
       {
         capture: () => Object.freeze({ nodeExecutable: process.execPath }),
@@ -156,11 +156,11 @@ describe("PROVIDER_CORE bootstrap", () => {
       syncBuiltinESMExports();
       const policy = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "scripts", "quality", "provider-core", "network-policy.mjs")).href)});
       const execution = await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "scripts", "quality", "provider-core", "execution-context.mjs")).href)});
-      const context = await execution.createPROVIDER_COREExecutionContext({
+      const context = await execution.createProviderCoreExecutionContext({
         repositoryRoot: realpathSync(process.cwd()),
-        snapshot: execution.capturePROVIDER_COREBootstrapSnapshot(),
+        snapshot: execution.captureProviderCoreBootstrapSnapshot(),
       });
-      const stop = policy.installPROVIDER_CORENetworkGuard({ external() {}, loopback() {} }, {
+      const stop = policy.installProviderCoreNetworkGuard({ external() {}, loopback() {} }, {
         allowedExecutablesJson: JSON.stringify([process.execPath]),
         allowedNodeEntrypointsJson: JSON.stringify([realpathSync(process.argv[1])]),
         auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
@@ -174,7 +174,7 @@ describe("PROVIDER_CORE bootstrap", () => {
       const vitestRoot = dirname(repositoryRequire.resolve("vitest"));
       const worker = realpathSync(join(vitestRoot, "dist", "workers", "forks.js"));
       const preload = realpathSync(join(vitestRoot, "suppress-warnings.cjs"));
-      policy.assertPROVIDER_COREForkToolingOwnership(worker, preload);
+      policy.assertProviderCoreForkToolingOwnership(worker, preload);
       stop();
       if (resolvedBeforeControls || !yamlResolved) process.exitCode = 1;
     `, "utf8");
@@ -201,7 +201,7 @@ describe("PROVIDER_CORE bootstrap", () => {
       "remote-rebuild.js",
     );
 
-    expect(() => networkPolicy.assertPROVIDER_COREForkToolingOwnership(
+    expect(() => networkPolicy.assertProviderCoreForkToolingOwnership(
       remoteRebuild,
       remoteRebuild,
     )).not.toThrow();
@@ -225,9 +225,9 @@ describe("PROVIDER_CORE bootstrap", () => {
       const execution = await import(${JSON.stringify(
         pathToFileURL(join(process.cwd(), "scripts", "quality", "provider-core", "execution-context.mjs")).href,
       )});
-      const captured = execution.capturePROVIDER_COREBootstrapSnapshot();
+      const captured = execution.captureProviderCoreBootstrapSnapshot();
       const environment = Object.freeze({ ...captured.environment, PATH: ${JSON.stringify(root)} });
-      const context = await execution.createPROVIDER_COREExecutionContext({
+      const context = await execution.createProviderCoreExecutionContext({
         repositoryRoot: realpathSync(process.cwd()),
         snapshot: Object.freeze({ ...captured, environment }),
       });
@@ -237,7 +237,7 @@ describe("PROVIDER_CORE bootstrap", () => {
         nativeCalls.push({ args, command, options });
         return Object.freeze({ pid: 1234 });
       };
-      const stop = policy.installPROVIDER_CORENetworkGuard({
+      const stop = policy.installProviderCoreNetworkGuard({
         bind() {},
         external(boundary, host, port) {
           externalRecords.push({ boundary, host, port });
@@ -331,9 +331,9 @@ describe("PROVIDER_CORE bootstrap", () => {
       const execution = await import(${JSON.stringify(
         pathToFileURL(join(process.cwd(), "scripts", "quality", "provider-core", "execution-context.mjs")).href,
       )});
-      const captured = execution.capturePROVIDER_COREBootstrapSnapshot();
+      const captured = execution.captureProviderCoreBootstrapSnapshot();
       const environment = Object.freeze({ ...captured.environment, PATH: ${JSON.stringify(root)} });
-      const context = await execution.createPROVIDER_COREExecutionContext({
+      const context = await execution.createProviderCoreExecutionContext({
         repositoryRoot: realpathSync(process.cwd()),
         snapshot: Object.freeze({ ...captured, environment }),
       });
@@ -343,7 +343,7 @@ describe("PROVIDER_CORE bootstrap", () => {
         nativeCalls.push({ args, command, options });
         return Object.freeze({ pid: 1234 });
       };
-      const install = (phase) => policy.installPROVIDER_CORENetworkGuard({
+      const install = (phase) => policy.installProviderCoreNetworkGuard({
         bind() {},
         external(boundary, host, port) {
           externalRecords.push({ boundary, host, port });
@@ -507,8 +507,8 @@ describe("PROVIDER_CORE bootstrap", () => {
   });
 
   it("keeps the preload facade bound to the single network policy implementation", () => {
-    expect(providerCoreNetworkGuard.installPROVIDER_CORENetworkGuard)
-      .toBe(networkPolicy.installPROVIDER_CORENetworkGuard);
+    expect(providerCoreNetworkGuard.installProviderCoreNetworkGuard)
+      .toBe(networkPolicy.installProviderCoreNetworkGuard);
   });
 
   it("routes every public PROVIDER_CORE CLI through the built-in-only bootstrap launcher", async () => {
@@ -525,7 +525,7 @@ describe("PROVIDER_CORE bootstrap", () => {
         ? "./public-entrypoint.mjs"
         : "./quality/provider-core/public-entrypoint.mjs";
       expect(source, path).toContain(entrypointImport);
-      expect(source, path).toContain("runPROVIDER_COREPublicEntrypoint");
+      expect(source, path).toContain("runProviderCorePublicEntrypoint");
       expect(
         [...source.matchAll(/from\s+["']([^"']+)["']/gu)]
           .map((match) => match[1])
@@ -536,7 +536,7 @@ describe("PROVIDER_CORE bootstrap", () => {
   });
 
   it("admits the exact installed Node CLIs required by the consolidated M5B gate", () => {
-    const environment = networkPolicy.createPROVIDER_CORENetworkEnvironment({
+    const environment = networkPolicy.createProviderCoreNetworkEnvironment({
       auditPath: join(tmpdir(), "onepix-m5b-cli-policy.jsonl"),
       baseEnv: process.env,
       session: "m5b-cli-policy-session",
@@ -642,12 +642,12 @@ describe("PROVIDER_CORE bootstrap", () => {
     `, "utf8");
     await writeFile(entryPath, `
       import { fork } from "node:child_process";
-      import { runPROVIDER_COREPublicEntrypoint } from ${JSON.stringify(
+      import { runProviderCorePublicEntrypoint } from ${JSON.stringify(
         pathToFileURL(join(process.cwd(), "scripts", "quality", "provider-core", "public-entrypoint.mjs")).href,
       )};
 
       try {
-        await runPROVIDER_COREPublicEntrypoint({
+        await runProviderCorePublicEntrypoint({
           runtimeUrl: new URL(${JSON.stringify(pathToFileURL(runtimePath).href)}),
           run: async () => {
             process.execArgv = ["--inspect=127.0.0.1:9229"];
@@ -686,12 +686,12 @@ describe("PROVIDER_CORE bootstrap", () => {
     await writeFile(runtimePath, "export {};\n", "utf8");
     await writeFile(entryPath, `
       import { spawnSync } from "node:child_process";
-      import { runPROVIDER_COREPublicEntrypoint } from ${JSON.stringify(
+      import { runProviderCorePublicEntrypoint } from ${JSON.stringify(
         pathToFileURL(join(process.cwd(), "scripts", "quality", "provider-core", "public-entrypoint.mjs")).href,
       )};
 
       try {
-        await runPROVIDER_COREPublicEntrypoint({
+        await runProviderCorePublicEntrypoint({
           runtimeUrl: new URL(${JSON.stringify(pathToFileURL(runtimePath).href)}),
           run: (_runtime, context, args) => {
             const mode = args[0];
@@ -762,12 +762,12 @@ describe("PROVIDER_CORE bootstrap", () => {
     const entryPath = join(exactRoot, "entry.mjs");
     const session = "provider-core-nested-wrapper-session";
     await writeFile(entryPath, `
-      import { runPROVIDER_COREPublicEntrypoint } from ${JSON.stringify(
+      import { runProviderCorePublicEntrypoint } from ${JSON.stringify(
         pathToFileURL(join(process.cwd(), "scripts", "quality", "provider-core", "public-entrypoint.mjs")).href,
       )};
 
       try {
-        await runPROVIDER_COREPublicEntrypoint({
+        await runProviderCorePublicEntrypoint({
           runtimeUrl: new URL(${JSON.stringify(pathToFileURL(runtimePath).href)}),
           run: (_runtime, context) => {
             process.stdout.write(context.environment.ONEPIX_PROVIDER_CORE_NETWORK_SESSION);
@@ -778,7 +778,7 @@ describe("PROVIDER_CORE bootstrap", () => {
         process.exitCode = 1;
       }
     `, "utf8");
-    const environment = networkPolicy.createPROVIDER_CORENetworkEnvironment({
+    const environment = networkPolicy.createProviderCoreNetworkEnvironment({
       allowedNodeEntrypoints: [entryPath],
       auditPath,
       baseEnv: process.env,
@@ -887,9 +887,9 @@ describe("PROVIDER_CORE bootstrap", () => {
         ONEPIX_PROVIDER_CORE_NETWORK_SESSION: session,
       });
       const makeContext = async (argv, environment) =>
-        execution.createPROVIDER_COREExecutionContext({
+        execution.createProviderCoreExecutionContext({
           repositoryRoot,
-          snapshot: execution.capturePROVIDER_COREBootstrapSnapshot({
+          snapshot: execution.captureProviderCoreBootstrapSnapshot({
             arch: process.arch,
             argv,
             env: environment,
@@ -900,7 +900,7 @@ describe("PROVIDER_CORE bootstrap", () => {
           }),
         });
       const install = (audit, context, auditPath, session) =>
-        policy.installPROVIDER_CORENetworkGuard(audit, {
+        policy.installProviderCoreNetworkGuard(audit, {
           allowedExecutablesJson,
           allowedNodeEntrypointsJson,
           auditPath,
@@ -1067,7 +1067,7 @@ describe("PROVIDER_CORE bootstrap", () => {
           JSON.stringify({ kind: "ready", pid: process.pid, session }) + "\\n",
         );
         const stop = install(
-          policy.createPROVIDER_COREProcessAudit(auditPath, session),
+          policy.createProviderCoreProcessAudit(auditPath, session),
           context,
           auditPath,
           session,
@@ -1075,7 +1075,7 @@ describe("PROVIDER_CORE bootstrap", () => {
         let error;
         let value;
         try {
-          value = await publicEntrypoint.runPROVIDER_COREPublicEntrypoint({
+          value = await publicEntrypoint.runProviderCorePublicEntrypoint({
             runtimeUrl: pathToFileURL(runtimePath),
             run: (_runtime, activeContext) =>
               activeContext.environment.ONEPIX_PROVIDER_CORE_NETWORK_SESSION,
@@ -1085,7 +1085,7 @@ describe("PROVIDER_CORE bootstrap", () => {
         } finally {
           stop();
         }
-        const records = await policy.readPROVIDER_CORENetworkAudit(auditPath);
+        const records = await policy.readProviderCoreNetworkAudit(auditPath);
         return {
           error,
           external:
@@ -1171,7 +1171,7 @@ describe("PROVIDER_CORE immutable execution context", () => {
       },
     });
 
-    expect(() => capturePROVIDER_COREBootstrapSnapshot({
+    expect(() => captureProviderCoreBootstrapSnapshot({
       arch: process.arch,
       argv: ["node", "gate"],
       execArgv: [],
@@ -1186,21 +1186,21 @@ describe("PROVIDER_CORE immutable execution context", () => {
   it("rejects accessor-bearing context options without invoking them", async () => {
     let reads = 0;
     const input = {
-      snapshot: capturePROVIDER_COREBootstrapSnapshot(),
+      snapshot: captureProviderCoreBootstrapSnapshot(),
       get repositoryRoot() {
         reads += 1;
         return process.cwd();
       },
     };
 
-    await expect(createPROVIDER_COREExecutionContext(input, {
+    await expect(createProviderCoreExecutionContext(input, {
       resolveGitExecutable: async () => "/trusted/bin/git",
     })).rejects.toThrow("PROVIDER_CORE execution context is invalid");
     expect(reads).toBe(0);
   });
 
   it("resolves one absolute GitHub CLI only for trusted audit contexts", async () => {
-    const snapshot = capturePROVIDER_COREBootstrapSnapshot();
+    const snapshot = captureProviderCoreBootstrapSnapshot();
     const resolveGitHubExecutable = vi.fn(async () => "/trusted/bin/gh");
     const dependencies = {
       realpathSync: (path: string) => path,
@@ -1208,14 +1208,14 @@ describe("PROVIDER_CORE immutable execution context", () => {
       resolveGitHubExecutable,
     };
 
-    const local = await createPROVIDER_COREExecutionContext({
+    const local = await createProviderCoreExecutionContext({
       repositoryRoot: process.cwd(),
       snapshot,
     }, dependencies);
     expect(local).not.toHaveProperty("ghExecutable");
     expect(resolveGitHubExecutable).not.toHaveBeenCalled();
 
-    const trusted = await createPROVIDER_COREExecutionContext({
+    const trusted = await createProviderCoreExecutionContext({
       repositoryRoot: process.cwd(),
       requireGitHubCli: true,
       snapshot,
@@ -1223,7 +1223,7 @@ describe("PROVIDER_CORE immutable execution context", () => {
     expect(trusted.ghExecutable).toBe("/trusted/bin/gh");
     expect(resolveGitHubExecutable).toHaveBeenCalledOnce();
 
-    await expect(createPROVIDER_COREExecutionContext({
+    await expect(createProviderCoreExecutionContext({
       repositoryRoot: process.cwd(),
       requireGitHubCli: true,
       snapshot,
@@ -1249,7 +1249,7 @@ describe("PROVIDER_CORE immutable execution context", () => {
       },
     });
 
-    const snapshot = capturePROVIDER_COREBootstrapSnapshot({
+    const snapshot = captureProviderCoreBootstrapSnapshot({
       arch: process.arch,
       argv,
       execArgv,
@@ -1276,7 +1276,7 @@ describe("PROVIDER_CORE immutable execution context", () => {
     });
     class PrototypeArray extends Array<string> {}
 
-    expect(() => capturePROVIDER_COREBootstrapSnapshot({
+    expect(() => captureProviderCoreBootstrapSnapshot({
       arch: process.arch,
       argv,
       execArgv: [],
@@ -1286,7 +1286,7 @@ describe("PROVIDER_CORE immutable execution context", () => {
       platform: process.platform,
     })).toThrow("PROVIDER_CORE execution context is invalid");
     expect(iteratorReads).toBe(0);
-    expect(() => capturePROVIDER_COREBootstrapSnapshot({
+    expect(() => captureProviderCoreBootstrapSnapshot({
       arch: process.arch,
       argv: new PrototypeArray("node", "gate"),
       execArgv: [],
@@ -1310,7 +1310,7 @@ describe("PROVIDER_CORE immutable execution context", () => {
     const inheritedEnvironment = Object.create({ PATH: "/attacker/bin" });
     inheritedEnvironment.SAFE = "1";
 
-    expect(capturePROVIDER_COREBootstrapSnapshot({
+    expect(captureProviderCoreBootstrapSnapshot({
       arch: process.arch,
       argv: ["node", "gate"],
       execArgv: [],
@@ -1320,7 +1320,7 @@ describe("PROVIDER_CORE immutable execution context", () => {
       platform: process.platform,
     }).environment).toEqual({ PATH: process.env.PATH ?? "" });
     expect(toJsonReads).toBe(0);
-    expect(() => capturePROVIDER_COREBootstrapSnapshot({
+    expect(() => captureProviderCoreBootstrapSnapshot({
       arch: process.arch,
       argv: ["node", "gate"],
       execArgv: [],
@@ -1354,7 +1354,7 @@ describe("PROVIDER_CORE immutable execution context", () => {
       },
     };
 
-    const snapshot = capturePROVIDER_COREBootstrapSnapshot(runtime);
+    const snapshot = captureProviderCoreBootstrapSnapshot(runtime);
 
     expect(pidReads).toBe(1);
     expect(platformReads).toBe(1);
@@ -1379,7 +1379,7 @@ describe("PROVIDER_CORE immutable execution context", () => {
       name: "symbol",
     },
   ])("rejects hostile $name environment descriptors without observing values", ({ environment }) => {
-    expect(() => capturePROVIDER_COREBootstrapSnapshot({
+    expect(() => captureProviderCoreBootstrapSnapshot({
       arch: process.arch,
       argv: ["node", "gate"],
       execArgv: [],
@@ -1408,7 +1408,7 @@ describe("PROVIDER_CORE guarded child dispatch", () => {
       nodeExecutable: process.execPath,
       repositoryRoot: "/allowed",
     });
-    const api = createPROVIDER_COREGuardedChildProcessApi(
+    const api = createProviderCoreGuardedChildProcessApi(
       context,
       { fork: nativeFork },
     );
@@ -1526,14 +1526,14 @@ describe("PROVIDER_CORE guarded child dispatch", () => {
     `, "utf8");
 
     await execFileAsync(process.execPath, [parentPath], {
-      env: providerCoreNetworkGuard.createPROVIDER_CORENetworkEnvironment({
+      env: providerCoreNetworkGuard.createProviderCoreNetworkEnvironment({
         allowedNodeEntrypoints: [childPath, forkWorkerPath],
         auditPath,
         baseEnv: process.env,
         session: "session-child-snapshot",
       }),
     });
-    const records = await providerCoreNetworkGuard.readPROVIDER_CORENetworkAudit(auditPath);
+    const records = await providerCoreNetworkGuard.readProviderCoreNetworkAudit(auditPath);
     expect(records.filter((record: any) =>
       record.kind === "external" &&
       record.boundary.startsWith("child_process."))).toHaveLength(0);
@@ -1598,14 +1598,14 @@ describe("PROVIDER_CORE guarded child dispatch", () => {
     `, "utf8");
 
     await execFileAsync(process.execPath, [scriptPath], {
-      env: providerCoreNetworkGuard.createPROVIDER_CORENetworkEnvironment({
+      env: providerCoreNetworkGuard.createProviderCoreNetworkEnvironment({
         allowedNodeEntrypoints: [workerPath],
         auditPath,
         baseEnv: process.env,
         session,
       }),
     });
-    const records = await providerCoreNetworkGuard.readPROVIDER_CORENetworkAudit(auditPath);
+    const records = await providerCoreNetworkGuard.readProviderCoreNetworkAudit(auditPath);
     expect(records.filter((record: any) =>
       record.kind === "external" &&
       record.boundary === "child_process.fork")).toHaveLength(0);
@@ -1744,7 +1744,7 @@ describe("PROVIDER_CORE guarded child dispatch", () => {
       phase,
       repositoryRoot: "/allowed",
     });
-    const api = createPROVIDER_COREGuardedChildProcessApi(context, { spawn: nativeSpawn });
+    const api = createProviderCoreGuardedChildProcessApi(context, { spawn: nativeSpawn });
     const invoke = () => api.spawn("/allowed/electron", args, { cwd, shell });
 
     if (valid) {
@@ -1789,9 +1789,9 @@ describe("PROVIDER_CORE guarded child dispatch", () => {
           return reads === 1 ? nodeExecutable : "/usr/bin/true";
         },
       });
-      const context = await execution.createPROVIDER_COREExecutionContext({
+      const context = await execution.createProviderCoreExecutionContext({
         repositoryRoot: realpathSync(process.cwd()),
-        snapshot: execution.capturePROVIDER_COREBootstrapSnapshot(),
+        snapshot: execution.captureProviderCoreBootstrapSnapshot(),
       });
       const audit = {
         bind() {},
@@ -1800,7 +1800,7 @@ describe("PROVIDER_CORE guarded child dispatch", () => {
         },
         loopback() {},
       };
-      policy.installPROVIDER_CORENetworkGuard(audit, {
+      policy.installProviderCoreNetworkGuard(audit, {
         allowedExecutablesJson: JSON.stringify([nodeExecutable]),
         allowedNodeEntrypointsJson: JSON.stringify([workerPath]),
         auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
@@ -1886,9 +1886,9 @@ describe("PROVIDER_CORE guarded child dispatch", () => {
       const execution = await import(${JSON.stringify(
         pathToFileURL(join(process.cwd(), "scripts", "quality", "provider-core", "execution-context.mjs")).href,
       )});
-      const context = await execution.createPROVIDER_COREExecutionContext({
+      const context = await execution.createProviderCoreExecutionContext({
         repositoryRoot: realpathSync(process.cwd()),
-        snapshot: execution.capturePROVIDER_COREBootstrapSnapshot(),
+        snapshot: execution.captureProviderCoreBootstrapSnapshot(),
       });
       const nativeCalls = [];
       const externalRecords = [];
@@ -1927,7 +1927,7 @@ describe("PROVIDER_CORE guarded child dispatch", () => {
         }
         const externalBefore = externalRecords.length;
         const nativeBefore = nativeCalls.length;
-        const stop = policy.installPROVIDER_CORENetworkGuard(audit, {
+        const stop = policy.installProviderCoreNetworkGuard(audit, {
           allowedExecutablesJson: JSON.stringify([nodeExecutable, electronExecutable]),
           allowedNodeEntrypointsJson: JSON.stringify([fixturePath, otherEntrypoint]),
           auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
@@ -2139,7 +2139,7 @@ snapshots:
         pathToFileURL(join(process.cwd(), "scripts", "quality", "provider-core", "execution-context.mjs")).href,
       )});
       const nodeExecutable = realpathSync(process.execPath);
-      const snapshot = execution.capturePROVIDER_COREBootstrapSnapshot({
+      const snapshot = execution.captureProviderCoreBootstrapSnapshot({
         arch: "x64",
         argv: [nodeExecutable, realpathSync(${JSON.stringify(probePath)})],
         execArgv: [],
@@ -2148,7 +2148,7 @@ snapshots:
         pid: process.pid,
         platform: "win32",
       });
-      const context = await execution.createPROVIDER_COREExecutionContext({
+      const context = await execution.createProviderCoreExecutionContext({
         repositoryRoot: realpathSync(${JSON.stringify(repositoryRoot)}),
         snapshot,
       }, {
@@ -2160,7 +2160,7 @@ snapshots:
         return Object.freeze({ pid: 1234, status: 0 });
       };
       const externalRecords = [];
-      const stop = policy.installPROVIDER_CORENetworkGuard({
+      const stop = policy.installProviderCoreNetworkGuard({
         bind() {},
         external(boundary, host, port) {
           externalRecords.push({ boundary, host, port });
@@ -2261,11 +2261,11 @@ snapshots:
         },
       };
       const nodeExecutable = realpathSync(process.execPath);
-      const context = await execution.createPROVIDER_COREExecutionContext({
+      const context = await execution.createProviderCoreExecutionContext({
         repositoryRoot: realpathSync(process.cwd()),
-        snapshot: execution.capturePROVIDER_COREBootstrapSnapshot(),
+        snapshot: execution.captureProviderCoreBootstrapSnapshot(),
       });
-      policy.installPROVIDER_CORENetworkGuard(audit, {
+      policy.installProviderCoreNetworkGuard(audit, {
         allowedExecutablesJson: JSON.stringify([nodeExecutable]),
         allowedNodeEntrypointsJson: JSON.stringify([
           realpathSync(${JSON.stringify(join(process.cwd(), "scripts", "run-provider-core-tests.mjs"))}),
@@ -2298,7 +2298,7 @@ snapshots:
 
 describe("PROVIDER_CORE frozen Git snapshot", () => {
   it("builds Windows cleanup from the owned parent-child closure", () => {
-    const source = createPROVIDER_COREWindowsCleanupScript(4242);
+    const source = createProviderCoreWindowsCleanupScript(4242);
     expect(source).toMatch(/Get-CimInstance Win32_Process/u);
     expect(source).toMatch(/ParentProcessId/u);
     expect(source).toMatch(/Stop-Process/u);
@@ -2307,7 +2307,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
 
   it("resolves Windows cleanup from a fixed OS path, not ambient SystemRoot", () => {
     const inspected: string[] = [];
-    const executable = resolvePROVIDER_COREWindowsCleanupExecutable({
+    const executable = resolveProviderCoreWindowsCleanupExecutable({
       SystemRoot: "/attacker-controlled-root",
     }, {
       lstatSync: (path: string) => {
@@ -2354,7 +2354,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
       return cleanup;
     });
 
-    await terminatePROVIDER_COREProcessTree(child, {
+    await terminateProviderCoreProcessTree(child, {
       forceTerminationMs: 25,
       gracefulTerminationMs: 10,
       platform: "win32",
@@ -2370,7 +2370,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        createPROVIDER_COREWindowsCleanupScript(4242),
+        createProviderCoreWindowsCleanupScript(4242),
       ],
       { shell: false, stdio: "ignore", windowsHide: true },
     );
@@ -2398,7 +2398,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
     cleanup.kill = vi.fn(() => true);
     const spawnProcess = vi.fn(() => cleanup);
 
-    await terminatePROVIDER_COREProcessTree(child, {
+    await terminateProviderCoreProcessTree(child, {
       forceTerminationMs: 25,
       gracefulTerminationMs: 10,
       platform: "win32",
@@ -2430,7 +2430,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
       throw error;
     });
 
-    await terminatePROVIDER_COREProcessTree(child, {
+    await terminateProviderCoreProcessTree(child, {
       forceTerminationMs: 25,
       gracefulTerminationMs: 10,
       killProcess,
@@ -2461,7 +2461,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
     child.kill = vi.fn(() => true);
     const terminateProcessTree = vi.fn(async () => {});
 
-    const pending = runPROVIDER_COREBoundedProcess("/captured/node", ["fixture.mjs"], {
+    const pending = runProviderCoreBoundedProcess("/captured/node", ["fixture.mjs"], {
       spawnProcess: () => child,
       terminateProcessTree,
       timeoutMs: 100,
@@ -2495,7 +2495,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
     child.kill = vi.fn(() => true);
     const terminateProcessTree = vi.fn(async () => {});
 
-    const pending = runPROVIDER_COREBoundedProcess("C:\\trusted\\node.exe", ["fixture.mjs"], {
+    const pending = runProviderCoreBoundedProcess("C:\\trusted\\node.exe", ["fixture.mjs"], {
       platform: "win32",
       spawnProcess: () => child,
       terminateProcessTree,
@@ -2523,7 +2523,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
         "process-tree-child.mjs",
       );
 
-      await expect(runPROVIDER_COREBoundedProcess(process.execPath, [
+      await expect(runProviderCoreBoundedProcess(process.execPath, [
         fixture,
         "tree",
         pidFile,
@@ -2559,7 +2559,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
     });
     setTimeout(() => child.emit("close", 0, null), 50);
 
-    await expect(runPROVIDER_COREBoundedProcess("/captured/git", ["status"], {
+    await expect(runProviderCoreBoundedProcess("/captured/git", ["status"], {
       forceTerminationMs: 25,
       gracefulTerminationMs: 10,
       spawnProcess: (_executable: string, _args: readonly string[], options: Record<string, unknown>) => {
@@ -2591,7 +2591,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
       return true;
     });
 
-    const pending = runPROVIDER_COREBoundedProcess("/captured/git", ["status"], {
+    const pending = runProviderCoreBoundedProcess("/captured/git", ["status"], {
       maxStderrBytes: 4,
       maxStdoutBytes: 4,
       maxTotalBytes: 4,
@@ -2613,7 +2613,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
       },
     };
 
-    expect(() => runPROVIDER_COREBoundedProcess("/captured/git", ["cat-file"], {
+    expect(() => runProviderCoreBoundedProcess("/captured/git", ["cat-file"], {
       input,
       maxInputBytes: 4,
       spawnProcess,
@@ -2623,7 +2623,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
   });
 
   it("removes inherited Git overrides before the runner receives the frozen environment", async () => {
-    const snapshot = capturePROVIDER_COREBootstrapSnapshot({
+    const snapshot = captureProviderCoreBootstrapSnapshot({
       arch: process.arch,
       argv: ["node", "gate"],
       execArgv: [],
@@ -2639,7 +2639,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
       pid: 123,
       platform: process.platform,
     }, { realpathSync: (path: string) => path });
-    const context = await createPROVIDER_COREExecutionContext({
+    const context = await createProviderCoreExecutionContext({
       repositoryRoot: "/repo",
       snapshot,
     }, {
@@ -2651,7 +2651,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
     });
     const calls: Array<Record<string, unknown>> = [];
 
-    await capturePROVIDER_COREGitSnapshot(context, {
+    await captureProviderCoreGitSnapshot(context, {
       runGit: async (call: Record<string, unknown>) => {
         calls.push(call);
         const args = call.args as readonly string[];
@@ -2678,7 +2678,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
       repositoryRoot: "/repo",
     });
 
-    await capturePROVIDER_COREGitSnapshot(context, {
+    await captureProviderCoreGitSnapshot(context, {
       runGit: async (call: Record<string, unknown>) => {
         calls.push(call);
         const args = call.args as readonly string[];
@@ -2700,7 +2700,7 @@ describe("PROVIDER_CORE frozen Git snapshot", () => {
 
   it("fails when the candidate changes during snapshot capture", async () => {
     let candidateReads = 0;
-    await expect(capturePROVIDER_COREGitSnapshot({
+    await expect(captureProviderCoreGitSnapshot({
       gitExecutable: "/trusted/bin/git",
       gitEnvironment: Object.freeze({ LANG: "C", LC_ALL: "C" }),
       repositoryRoot: "/repo",

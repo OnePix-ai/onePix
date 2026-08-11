@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { bootstrapPROVIDER_COREGuard } from "./bootstrap.mjs";
+import { bootstrapProviderCoreGuard } from "./bootstrap.mjs";
 import {
   PROVIDER_CORE_NETWORK_AUDIT_ENV,
   PROVIDER_CORE_NETWORK_SESSION_ENV,
-  assertPROVIDER_CORENetworkAudit,
-  createPROVIDER_COREProcessAudit,
-  getActivePROVIDER_COREGuard,
-  readPROVIDER_CORENetworkAudit,
+  assertProviderCoreNetworkAudit,
+  createProviderCoreProcessAudit,
+  getActiveProviderCoreGuard,
+  readProviderCoreNetworkAudit,
 } from "./network-policy.mjs";
 
 const repositoryRoot = dirname(dirname(dirname(dirname(fileURLToPath(import.meta.url)))));
@@ -30,8 +30,8 @@ function capturePublicRuntime(environment) {
   });
 }
 
-export async function runPROVIDER_COREPublicEntrypoint(options) {
-  const active = getActivePROVIDER_COREGuard(options.runtimeUrl);
+export async function runProviderCorePublicEntrypoint(options) {
+  const active = getActiveProviderCoreGuard(options.runtimeUrl);
   if (active !== undefined) {
     const implementation = await import(options.runtimeUrl);
     const value = await options.run(
@@ -39,8 +39,8 @@ export async function runPROVIDER_COREPublicEntrypoint(options) {
       active.context,
       active.context.argv.slice(2),
     );
-    const records = await readPROVIDER_CORENetworkAudit(active.auditPath);
-    assertPROVIDER_CORENetworkAudit(records, active.session, {
+    const records = await readProviderCoreNetworkAudit(active.auditPath);
+    assertProviderCoreNetworkAudit(records, active.session, {
       auditPath: active.auditPath,
       authKey: active.authKey,
     });
@@ -65,8 +65,8 @@ export async function runPROVIDER_COREPublicEntrypoint(options) {
     `${JSON.stringify({ kind: "ready", pid: runtime.pid, session })}\n`,
     { encoding: "utf8", mode: 0o600 },
   );
-  const audit = createPROVIDER_COREProcessAudit(auditPath, session);
-  return bootstrapPROVIDER_COREGuard({
+  const audit = createProviderCoreProcessAudit(auditPath, session);
+  return bootstrapProviderCoreGuard({
     allowedNodeEntrypointsJson: JSON.stringify([
       fileURLToPath(options.runtimeUrl),
     ]),
@@ -90,8 +90,8 @@ export async function runPROVIDER_COREPublicEntrypoint(options) {
             context,
             context.argv.slice(2),
           );
-          const records = await readPROVIDER_CORENetworkAudit(auditPath);
-          assertPROVIDER_CORENetworkAudit(records, session, { auditPath, authKey });
+          const records = await readProviderCoreNetworkAudit(auditPath);
+          assertProviderCoreNetworkAudit(records, session, { auditPath, authKey });
           return value;
         },
       };

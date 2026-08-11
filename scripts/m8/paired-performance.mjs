@@ -17,13 +17,13 @@ import { pathToFileURL } from "node:url";
 import {
   canonicalJson,
 } from "../release/canonical-json.mjs";
-import { runPROVIDER_COREBoundedProcess } from "../quality/provider-core/bounded-process.mjs";
+import { runProviderCoreBoundedProcess } from "../quality/provider-core/bounded-process.mjs";
 import {
-  assertPROVIDER_CORENetworkAudit,
-  createPROVIDER_CORENetworkEnvironment,
-  readPROVIDER_CORENetworkAudit,
+  assertProviderCoreNetworkAudit,
+  createProviderCoreNetworkEnvironment,
+  readProviderCoreNetworkAudit,
 } from "../quality/provider-core/network-policy.mjs";
-import { terminatePROVIDER_COREProcessTree } from "../quality/provider-core/process-tree.mjs";
+import { terminateProviderCoreProcessTree } from "../quality/provider-core/process-tree.mjs";
 import {
   createPerformanceReport,
   legacyPerformanceBaseline,
@@ -196,7 +196,7 @@ function checkedTarget() {
 }
 
 async function gitOutput(repository, args, options = {}) {
-  const result = await runPROVIDER_COREBoundedProcess("git", ["-C", repository, ...args], {
+  const result = await runProviderCoreBoundedProcess("git", ["-C", repository, ...args], {
     maxStderrBytes: 1024 * 1024,
     maxStdoutBytes: options.maxStdoutBytes ?? 16 * 1024 * 1024,
     maxTotalBytes: options.maxTotalBytes ?? 17 * 1024 * 1024,
@@ -214,7 +214,7 @@ async function resolveFfmpegRuntime(target) {
   const probeExecutable = target === "win32-x64" ? "ffprobe.exe" : "ffprobe";
   const ffmpegPath = await realpath(join(runtimeRoot, executable));
   const ffprobePath = await realpath(join(runtimeRoot, probeExecutable));
-  const verification = await runPROVIDER_COREBoundedProcess(
+  const verification = await runProviderCoreBoundedProcess(
     process.execPath,
     [
       join(repositoryRoot, "scripts", "verify-ffmpeg-runtime.mjs"),
@@ -263,7 +263,7 @@ async function createFfmpegInputFixture(ffmpegPath, sessionRoot) {
   const audio = join(sessionRoot, "ffmpeg-audio.wav");
   const image = join(sessionRoot, "ffmpeg-input.png");
   await copyFile(sourceAudio, audio);
-  const result = await runPROVIDER_COREBoundedProcess(ffmpegPath, [
+  const result = await runProviderCoreBoundedProcess(ffmpegPath, [
     "-hide_banner",
     "-loglevel",
     "error",
@@ -448,7 +448,7 @@ class JsonLineWorker {
           );
         }),
       ]);
-      await terminatePROVIDER_COREProcessTree(this.#child, {
+      await terminateProviderCoreProcessTree(this.#child, {
         forceTerminationMs: 5_000,
         gracefulTerminationMs: 0,
         platform: platform(),
@@ -463,7 +463,7 @@ class JsonLineWorker {
   }
 
   async terminate() {
-    await terminatePROVIDER_COREProcessTree(this.#child, {
+    await terminateProviderCoreProcessTree(this.#child, {
       forceTerminationMs: 5_000,
       gracefulTerminationMs: 500,
       immediate: true,
@@ -654,7 +654,7 @@ async function startPerformanceWorkers(context) {
     ...common,
     ONEPIX_M8_WORK_ROOT: typescriptWorkRoot,
   };
-  const typescriptEnv = createPROVIDER_CORENetworkEnvironment({
+  const typescriptEnv = createProviderCoreNetworkEnvironment({
     allowedExecutables: [
       context.ffmpeg.ffmpegPath,
       context.ffmpeg.ffprobePath,
@@ -689,8 +689,8 @@ async function startPerformanceWorkers(context) {
         );
       }
       try {
-        const records = await readPROVIDER_CORENetworkAudit(auditPath);
-        assertPROVIDER_CORENetworkAudit(records, networkSession);
+        const records = await readProviderCoreNetworkAudit(auditPath);
+        assertProviderCoreNetworkAudit(records, networkSession);
       } catch (error) {
         failure = failure === undefined
           ? error

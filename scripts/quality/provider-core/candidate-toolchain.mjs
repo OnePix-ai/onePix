@@ -1,8 +1,8 @@
 import {
-  derivePROVIDER_COREToolchainPolicy,
-  readPROVIDER_CORECandidatePolicySource as readPolicySource,
+  deriveProviderCoreToolchainPolicy,
+  readProviderCoreCandidatePolicySource as readPolicySource,
 } from "./toolchain-policy-runtime.mjs";
-import { runPROVIDER_COREBoundedProcess } from "./bounded-process.mjs";
+import { runProviderCoreBoundedProcess } from "./bounded-process.mjs";
 
 const candidatePattern = /^[a-f0-9]{40}$/u;
 const maximumPolicyInputBytes = 12 * 1024 * 1024;
@@ -15,7 +15,7 @@ async function runGitBytes(
   { args, cwd, env, executable },
   dependencies = {},
 ) {
-  const result = await runPROVIDER_COREBoundedProcess(executable, args, {
+  const result = await runProviderCoreBoundedProcess(executable, args, {
     cwd,
     env,
     maxStderrBytes: 64 * 1024,
@@ -52,7 +52,7 @@ function contextFor(options) {
   });
 }
 
-export async function readPROVIDER_CORECandidatePolicySource(
+export async function readProviderCoreCandidatePolicySource(
   options = {},
   dependencies = {},
 ) {
@@ -65,17 +65,17 @@ export async function readPROVIDER_CORECandidatePolicySource(
   return readPolicySource(context, { ...dependencies, runGit });
 }
 
-export async function readPROVIDER_CORECandidateToolchainPolicy(options = {}) {
+export async function readProviderCoreCandidateToolchainPolicy(options = {}) {
   const source = options.source ??
-    await readPROVIDER_CORECandidatePolicySource(options);
+    await readProviderCoreCandidatePolicySource(options);
   return Object.freeze({
-    policy: await derivePROVIDER_COREToolchainPolicy(source),
+    policy: await deriveProviderCoreToolchainPolicy(source),
     source,
   });
 }
 
-export async function readPROVIDER_COREToolchainPolicy(options = {}) {
-  return (await readPROVIDER_CORECandidateToolchainPolicy(options)).policy;
+export async function readProviderCoreToolchainPolicy(options = {}) {
+  return (await readProviderCoreCandidateToolchainPolicy(options)).policy;
 }
 
 async function readStdin(input) {
@@ -100,7 +100,7 @@ async function readStdin(input) {
   }
 }
 
-export async function runPROVIDER_COREToolchainPolicyCli(
+export async function runProviderCoreToolchainPolicyCli(
   args = process.argv.slice(2),
   streams = {},
 ) {
@@ -110,7 +110,7 @@ export async function runPROVIDER_COREToolchainPolicyCli(
   const input = streams.input ?? process.stdin;
   const output = streams.output ?? process.stdout;
   output.write(
-    `${JSON.stringify(await derivePROVIDER_COREToolchainPolicy(
+    `${JSON.stringify(await deriveProviderCoreToolchainPolicy(
       await readStdin(input),
     ))}\n`,
   );

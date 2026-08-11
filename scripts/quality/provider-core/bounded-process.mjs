@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 
-import { terminatePROVIDER_COREProcessTree } from "./process-tree.mjs";
+import { terminateProviderCoreProcessTree } from "./process-tree.mjs";
 
 const defaultMaximumBytes = 16 * 1024 * 1024;
 
@@ -8,7 +8,7 @@ function validBound(value) {
   return Number.isSafeInteger(value) && value >= 0;
 }
 
-export function runPROVIDER_COREBoundedProcess(executable, args, options = {}) {
+export function runProviderCoreBoundedProcess(executable, args, options = {}) {
   const maxStdoutBytes =
     options.maxStdoutBytes ?? defaultMaximumBytes;
   const maxStderrBytes =
@@ -79,7 +79,7 @@ export function runPROVIDER_COREBoundedProcess(executable, args, options = {}) {
       terminating = true;
       clearTimeout(deadline);
       try {
-        await (options.terminateProcessTree ?? terminatePROVIDER_COREProcessTree)(child, {
+        await (options.terminateProcessTree ?? terminateProviderCoreProcessTree)(child, {
           forceTerminationMs,
           gracefulTerminationMs,
           immediate,
@@ -153,7 +153,7 @@ export function runPROVIDER_COREBoundedProcess(executable, args, options = {}) {
       terminating = true;
       void (async () => {
         try {
-          await (options.terminateProcessTree ?? terminatePROVIDER_COREProcessTree)(child, {
+          await (options.terminateProcessTree ?? terminateProviderCoreProcessTree)(child, {
             forceTerminationMs,
             gracefulTerminationMs,
             platform: options.platform ?? process.platform,

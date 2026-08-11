@@ -23,19 +23,19 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 import {
-  capturePROVIDER_COREBootstrapSnapshot,
-  createPROVIDER_COREExecutionContext,
+  captureProviderCoreBootstrapSnapshot,
+  createProviderCoreExecutionContext,
 } from "./execution-context.mjs";
 import { resolveInstalledToolingIdentity } from "./installed-tooling.mjs";
-import { isPROVIDER_COREElectronInspectionPhase } from "./process-policy.mjs";
+import { isProviderCoreElectronInspectionPhase } from "./process-policy.mjs";
 import {
-  isPROVIDER_COREWindowsCleanupInvocation,
-  resolvePROVIDER_COREWindowsCleanupExecutable,
+  isProviderCoreWindowsCleanupInvocation,
+  resolveProviderCoreWindowsCleanupExecutable,
 } from "./process-tree.mjs";
 import { POLICY_ROOTS } from "./toolchain-policy.mjs";
 
 export {
-  createPROVIDER_COREGuardedChildProcessApi,
+  createProviderCoreGuardedChildProcessApi,
   prepareForkDispatch,
 } from "./process-policy.mjs";
 
@@ -206,7 +206,7 @@ function appendRecord(path, record) {
   appendFileSync(path, `${JSON.stringify(record)}\n`, "utf8");
 }
 
-export function createPROVIDER_COREProcessAudit(path, session) {
+export function createProviderCoreProcessAudit(path, session) {
   return {
     externalAttempts: 0,
     loopbackAttempts: 0,
@@ -672,7 +672,7 @@ function authorizeElectronArguments(
   args,
   options,
 ) {
-  if (isPROVIDER_COREQuickCreateElectronInvocationAllowed(context, args, options)) {
+  if (isProviderCoreQuickCreateElectronInvocationAllowed(context, args, options)) {
     return;
   }
   let entrypoint;
@@ -686,7 +686,7 @@ function authorizeElectronArguments(
     denyChild(context, boundary, "<electron arguments>");
   }
   if (
-    !isPROVIDER_COREElectronInspectionPhase(context.phase) ||
+    !isProviderCoreElectronInspectionPhase(context.phase) ||
     args.length !== 7 ||
     args[0] !== "--inspect=0" ||
     args[1] !== "--remote-debugging-port=0" ||
@@ -730,7 +730,7 @@ function hasOnlyNonSymlinkDirectories(root, candidate) {
   return true;
 }
 
-export function isPROVIDER_COREQuickCreateElectronInvocationAllowed(context, args, options) {
+export function isProviderCoreQuickCreateElectronInvocationAllowed(context, args, options) {
   if (
     context?.phase !== "e2e" ||
     !Array.isArray(args) ||
@@ -1184,7 +1184,7 @@ function authorizedFfmpegArguments(args, context) {
     authorizedFfmpegBgm(args, context);
 }
 
-export function isPROVIDER_COREMediaRuntimeInvocationAllowed(role, args, context) {
+export function isProviderCoreMediaRuntimeInvocationAllowed(role, args, context) {
   return role === "ffmpeg"
     ? authorizedFfmpegArguments(args, context)
     : role === "ffprobe" && authorizedFfprobeArguments(args, context);
@@ -1197,7 +1197,7 @@ function authorizeMediaRuntimeArguments(
   args,
 ) {
   const role = context.mediaRuntimeExecutables.get(executable);
-  const authorized = isPROVIDER_COREMediaRuntimeInvocationAllowed(role, args, context);
+  const authorized = isProviderCoreMediaRuntimeInvocationAllowed(role, args, context);
   if (!authorized) {
     denyChild(context, boundary, "<media runtime arguments>");
   }
@@ -1692,7 +1692,7 @@ function authorizeChildExecutable(
     return resolved;
   }
   if (resolved === context.processTreeCleanupExecutable) {
-    if (!isPROVIDER_COREWindowsCleanupInvocation(nodeArgs, options)) {
+    if (!isProviderCoreWindowsCleanupInvocation(nodeArgs, options)) {
       denyChild(context, boundary, "<Windows cleanup arguments>");
     }
     return resolved;
@@ -2242,7 +2242,7 @@ function installedForkPackageIdentities(options = {}) {
   return identities;
 }
 
-export function assertPROVIDER_COREForkToolingOwnership(
+export function assertProviderCoreForkToolingOwnership(
   modulePath,
   preloadPath,
   options = {},
@@ -2297,7 +2297,7 @@ function authorizeForkPreload(context, boundary, modulePath, value) {
     denyChild(context, boundary, value);
   }
   try {
-    assertPROVIDER_COREForkToolingOwnership(modulePath, preloadPath);
+    assertProviderCoreForkToolingOwnership(modulePath, preloadPath);
   } catch {
     denyChild(context, boundary, value);
   }
@@ -2759,7 +2759,7 @@ function patchChildProcesses(childProcess, context, originals) {
   };
 }
 
-export function installPROVIDER_CORENetworkGuard(audit, options = {}) {
+export function installProviderCoreNetworkGuard(audit, options = {}) {
   if (activeGuardState !== undefined) {
     throw new TypeError("PROVIDER_CORE network guard is already installed");
   }
@@ -2857,7 +2857,7 @@ export function installPROVIDER_CORENetworkGuard(audit, options = {}) {
   if (
     electronFixtureLauncher === undefined ||
     (
-      isPROVIDER_COREElectronInspectionPhase(options.phase) &&
+      isProviderCoreElectronInspectionPhase(options.phase) &&
       !allowedNodeEntrypoints.has(electronFixtureLauncher)
     )
   ) {
@@ -2905,7 +2905,7 @@ export function installPROVIDER_CORENetworkGuard(audit, options = {}) {
   }
   if (context.platform === "win32" && process.platform === "win32") {
     context.processTreeCleanupExecutable =
-      resolvePROVIDER_COREWindowsCleanupExecutable(context.environment);
+      resolveProviderCoreWindowsCleanupExecutable(context.environment);
     context.allowedExecutables.add(context.processTreeCleanupExecutable);
     context.allowedExecutablesJson = JSON.stringify(
       [...context.allowedExecutables].sort(),
@@ -3193,7 +3193,7 @@ function withoutGuardNodeOptions(value) {
   throw new TypeError("PROVIDER_CORE rejects pre-existing Node options");
 }
 
-export function createPROVIDER_CORENetworkEnvironment({
+export function createProviderCoreNetworkEnvironment({
   allowedExecutables = [],
   allowedNodeEntrypoints = [],
   auditPath,
@@ -3306,7 +3306,7 @@ export function createPROVIDER_CORENetworkEnvironment({
   return environment;
 }
 
-export async function readPROVIDER_CORENetworkAudit(path) {
+export async function readProviderCoreNetworkAudit(path) {
   try {
     const source = await readFile(path, "utf8");
     return source.split("\n").filter(Boolean).map((line) => JSON.parse(line));
@@ -3343,7 +3343,7 @@ function validPort(value, allowZero) {
   );
 }
 
-export function assertPROVIDER_CORENetworkAudit(records, session, options = {}) {
+export function assertProviderCoreNetworkAudit(records, session, options = {}) {
   if (!Array.isArray(records) || records.length === 0) {
     throw new TypeError("PROVIDER_CORE network guard audit evidence is absent");
   }
@@ -3587,14 +3587,14 @@ export function resolveNodeCliInvocation(
   return { args: [cliPath, ...args], executable };
 }
 
-export async function runWithPROVIDER_CORENetworkAudit(run, options = {}) {
+export async function runWithProviderCoreNetworkAudit(run, options = {}) {
   const session = options.session ?? `provider-core-${process.pid}-${randomUUID()}`;
   const auditPath = options.auditPath ??
     join(tmpdir(), `onepix-provider-core-network-${process.pid}-${randomUUID()}.jsonl`);
   if (options.auditRecords === undefined) {
     await (options.prepareAudit?.() ?? rm(auditPath, { force: true }));
   }
-  const env = createPROVIDER_CORENetworkEnvironment({
+  const env = createProviderCoreNetworkEnvironment({
     allowedExecutables: options.allowedExecutables,
     allowedNodeEntrypoints: options.allowedNodeEntrypoints,
     auditPath,
@@ -3612,8 +3612,8 @@ export async function runWithPROVIDER_CORENetworkAudit(run, options = {}) {
   try {
     const value = await run(env);
     const records = options.auditRecords ??
-      await (options.readAudit?.() ?? readPROVIDER_CORENetworkAudit(auditPath));
-    const audit = assertPROVIDER_CORENetworkAudit(records, session, {
+      await (options.readAudit?.() ?? readProviderCoreNetworkAudit(auditPath));
+    const audit = assertProviderCoreNetworkAudit(records, session, {
       auditPath,
       authKey,
     });
@@ -3647,7 +3647,7 @@ export async function runWithPROVIDER_CORENetworkAudit(run, options = {}) {
   }
 }
 
-export function getActivePROVIDER_COREGuard(runtimeUrl) {
+export function getActiveProviderCoreGuard(runtimeUrl) {
   if (activeGuardState === undefined) return undefined;
   let entrypoint;
   try {
@@ -3680,9 +3680,9 @@ export function getActivePROVIDER_COREGuard(runtimeUrl) {
   });
 }
 
-export async function activatePROVIDER_COREPreload() {
+export async function activateProviderCorePreload() {
   if (activeGuardState !== undefined) return;
-  const snapshot = capturePROVIDER_COREBootstrapSnapshot(process);
+  const snapshot = captureProviderCoreBootstrapSnapshot(process);
   const activeAuditPath = snapshot.environment[PROVIDER_CORE_NETWORK_AUDIT_ENV];
   const activeSession = snapshot.environment[PROVIDER_CORE_NETWORK_SESSION_ENV];
   if (
@@ -3693,7 +3693,7 @@ export async function activatePROVIDER_COREPreload() {
   ) {
     return;
   }
-  const context = await createPROVIDER_COREExecutionContext({
+  const context = await createProviderCoreExecutionContext({
     repositoryRoot,
     snapshot,
   });
@@ -3728,8 +3728,8 @@ export async function activatePROVIDER_COREPreload() {
     pid: context.pid,
     session: activeSession,
   });
-  installPROVIDER_CORENetworkGuard(
-    createPROVIDER_COREProcessAudit(activeAuditPath, activeSession),
+  installProviderCoreNetworkGuard(
+    createProviderCoreProcessAudit(activeAuditPath, activeSession),
     {
       allowedExecutablesJson,
       allowedNodeEntrypointsJson:

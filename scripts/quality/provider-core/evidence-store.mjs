@@ -21,11 +21,11 @@ import {
 } from "node:path";
 
 import {
-  assertPROVIDER_COREExpectedGeneration,
-  assertPROVIDER_COREGenerationTransition,
+  assertProviderCoreExpectedGeneration,
+  assertProviderCoreGenerationTransition,
   canonicalJson,
   parseJsonExact,
-  parsePROVIDER_COREGenerationRecord,
+  parseProviderCoreGenerationRecord,
   sha256,
 } from "./evidence-schema.mjs";
 
@@ -290,7 +290,7 @@ function exactTransitionLock(value) {
   return Object.freeze(value);
 }
 
-export async function createPROVIDER_COREEvidenceStore(root, dependencies = {}) {
+export async function createProviderCoreEvidenceStore(root, dependencies = {}) {
   if (typeof root !== "string" || !isAbsolute(root)) invalidPath();
   const absoluteRoot = resolve(root);
   const api = {
@@ -411,7 +411,7 @@ export async function createPROVIDER_COREEvidenceStore(root, dependencies = {}) 
     );
     let generation;
     try {
-      generation = parsePROVIDER_COREGenerationRecord(
+      generation = parseProviderCoreGenerationRecord(
         parseJsonExact(firstGeneration.bytes),
       );
     } catch {
@@ -906,13 +906,13 @@ export async function createPROVIDER_COREEvidenceStore(root, dependencies = {}) 
   });
 }
 
-export async function writePROVIDER_COREEvidenceAtomic(store, relativePath, value) {
+export async function writeProviderCoreEvidenceAtomic(store, relativePath, value) {
   const bytes = Buffer.from(`${canonicalJson(value)}\n`, "utf8");
   await store.writeAtomic(relativePath, bytes);
   return sha256(bytes);
 }
 
-export async function readPROVIDER_COREEvidenceRecord(
+export async function readProviderCoreEvidenceRecord(
   store,
   relativePath,
   parser,
@@ -921,21 +921,21 @@ export async function readPROVIDER_COREEvidenceRecord(
   return parser(parseJsonExact(bytes));
 }
 
-export async function transitionPROVIDER_COREGeneration(store, expected, next) {
-  const validated = assertPROVIDER_COREGenerationTransition(expected, next);
+export async function transitionProviderCoreGeneration(store, expected, next) {
+  const validated = assertProviderCoreGenerationTransition(expected, next);
   return store.withGenerationTransitionLock(expected, validated, async () => {
-    const current = await readPROVIDER_COREEvidenceRecord(
+    const current = await readProviderCoreEvidenceRecord(
       store,
       "generation.json",
-      parsePROVIDER_COREGenerationRecord,
+      parseProviderCoreGenerationRecord,
     );
-    assertPROVIDER_COREExpectedGeneration(current, expected);
-    await writePROVIDER_COREEvidenceAtomic(store, "generation.json", validated);
+    assertProviderCoreExpectedGeneration(current, expected);
+    await writeProviderCoreEvidenceAtomic(store, "generation.json", validated);
     return validated;
   });
 }
 
-export async function resetPROVIDER_COREEvidenceRoot(root, trustedRoot) {
+export async function resetProviderCoreEvidenceRoot(root, trustedRoot) {
   const absoluteRoot = resolve(root);
   if (typeof trustedRoot !== "string" || !isAbsolute(trustedRoot)) {
     invalidPath();
@@ -982,7 +982,7 @@ export async function resetPROVIDER_COREEvidenceRoot(root, trustedRoot) {
     await rm(absoluteRoot, { force: true, recursive: true });
   }
   await mkdir(absoluteRoot, { mode: 0o700, recursive: true });
-  return createPROVIDER_COREEvidenceStore(absoluteRoot, {
+  return createProviderCoreEvidenceStore(absoluteRoot, {
     trustedRoot: absoluteTrustedRoot,
   });
 }

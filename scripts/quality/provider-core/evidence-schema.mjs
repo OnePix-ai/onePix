@@ -198,7 +198,7 @@ function extractIdentity(value) {
   return Object.fromEntries(identityKeys.map((key) => [key, value[key]]));
 }
 
-export function parsePROVIDER_COREIdentity(value) {
+export function parseProviderCoreIdentity(value) {
   if (
     !hasExactKeys(value, identityKeys) ||
     !exactCandidate(value.candidate) ||
@@ -220,10 +220,10 @@ export function parsePROVIDER_COREIdentity(value) {
 
 function parseIdentityFromRecord(value) {
   if (!isPlainRecord(value)) invalid("evidence record");
-  return parsePROVIDER_COREIdentity(extractIdentity(value));
+  return parseProviderCoreIdentity(extractIdentity(value));
 }
 
-export function samePROVIDER_COREIdentity(left, right) {
+export function sameProviderCoreIdentity(left, right) {
   try {
     return canonicalJson(parseIdentityFromRecord(left)) ===
       canonicalJson(parseIdentityFromRecord(right));
@@ -428,11 +428,11 @@ function parseRunRecord(value, attempt) {
   return recursivelyFreeze(value);
 }
 
-export function parsePROVIDER_CORECanonicalRecord(value) {
+export function parseProviderCoreCanonicalRecord(value) {
   return parseRunRecord(value, false);
 }
 
-export function parsePROVIDER_COREAttemptRecord(value) {
+export function parseProviderCoreAttemptRecord(value) {
   return parseRunRecord(value, true);
 }
 
@@ -463,7 +463,7 @@ function parseAttemptSummary(value) {
   return value;
 }
 
-export function parsePROVIDER_CORERepeatSummaryRecord(value) {
+export function parseProviderCoreRepeatSummaryRecord(value) {
   const keys = [
     ...identityKeys,
     "attemptSetSha256",
@@ -501,7 +501,7 @@ export function parsePROVIDER_CORERepeatSummaryRecord(value) {
   return recursivelyFreeze(value);
 }
 
-export function parsePROVIDER_COREGenerationRecord(value) {
+export function parseProviderCoreGenerationRecord(value) {
   const keys = [
     ...identityKeys,
     "claimed_at",
@@ -525,13 +525,13 @@ export function parsePROVIDER_COREGenerationRecord(value) {
   return recursivelyFreeze(value);
 }
 
-export function assertPROVIDER_COREGenerationTransition(previous, next) {
-  const current = parsePROVIDER_COREGenerationRecord(previous);
-  const candidate = parsePROVIDER_COREGenerationRecord(next);
+export function assertProviderCoreGenerationTransition(previous, next) {
+  const current = parseProviderCoreGenerationRecord(previous);
+  const candidate = parseProviderCoreGenerationRecord(next);
   const allowed = PROVIDER_CORE_GENERATION_TRANSITIONS[current.status];
   if (
     !allowed?.includes(candidate.status) ||
-    !samePROVIDER_COREIdentity(current, candidate) ||
+    !sameProviderCoreIdentity(current, candidate) ||
     current.claimed_at !== candidate.claimed_at ||
     Date.parse(candidate.updated_at) < Date.parse(current.updated_at)
   ) {
@@ -540,16 +540,16 @@ export function assertPROVIDER_COREGenerationTransition(previous, next) {
   return candidate;
 }
 
-export function assertPROVIDER_COREExpectedGeneration(current, expected) {
-  const parsedCurrent = parsePROVIDER_COREGenerationRecord(current);
-  const parsedExpected = parsePROVIDER_COREGenerationRecord(expected);
+export function assertProviderCoreExpectedGeneration(current, expected) {
+  const parsedCurrent = parseProviderCoreGenerationRecord(current);
+  const parsedExpected = parseProviderCoreGenerationRecord(expected);
   if (canonicalJson(parsedCurrent) !== canonicalJson(parsedExpected)) {
     throw new Error("PROVIDER_CORE evidence generation does not match the active run");
   }
   return parsedCurrent;
 }
 
-export function parsePROVIDER_CORETrustedRecord(value) {
+export function parseProviderCoreTrustedRecord(value) {
   const keys = [
     "candidate",
     "created_at",
@@ -618,18 +618,18 @@ export function parsePROVIDER_CORETrustedRecord(value) {
   return recursivelyFreeze(value);
 }
 
-export function isPROVIDER_CORECandidate(value) {
+export function isProviderCoreCandidate(value) {
   return exactCandidate(value);
 }
 
-export function isPROVIDER_CORESha256(value) {
+export function isProviderCoreSha256(value) {
   return exactSha256(value);
 }
 
-export function isPROVIDER_CORETimestamp(value) {
+export function isProviderCoreTimestamp(value) {
   return exactIsoTimestamp(value);
 }
 
-export function isPROVIDER_CORERelativePath(value) {
+export function isProviderCoreRelativePath(value) {
   return relativeEvidencePath(value);
 }

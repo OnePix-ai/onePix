@@ -5,7 +5,7 @@ import { arch, platform, tmpdir } from "node:os";
 import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
-import { terminatePROVIDER_COREProcessTree } from "../quality/provider-core/process-tree.mjs";
+import { terminateProviderCoreProcessTree } from "../quality/provider-core/process-tree.mjs";
 import { writeCanonicalJsonAtomic } from "../release/canonical-json.mjs";
 import { waitForRendererHealth } from "../verify-package.runtime.mjs";
 import { listOwnedProcessIds } from "./process-metrics.mjs";
@@ -356,7 +356,7 @@ export async function runM8StartupCli() {
               platform: platform(),
             }).catch(() => [])];
           }
-          await terminatePROVIDER_COREProcessTree(state.child, {
+          await terminateProviderCoreProcessTree(state.child, {
             forceTerminationMs: 5_000,
             gracefulTerminationMs: 5_000,
             ownedProcessGroup: false,
@@ -387,7 +387,7 @@ export async function runM8StartupCli() {
     return report;
   } finally {
     if (currentState?.child !== undefined) {
-      await terminatePROVIDER_COREProcessTree(currentState.child, {
+      await terminateProviderCoreProcessTree(currentState.child, {
         forceTerminationMs: 5_000,
         gracefulTerminationMs: 5_000,
         ownedProcessGroup: false,

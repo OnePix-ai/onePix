@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { runPROVIDER_COREBoundedProcess } from "./bounded-process.mjs";
+import { runProviderCoreBoundedProcess } from "./bounded-process.mjs";
 
 const candidatePattern = /^[a-f0-9]{40}$/u;
 
@@ -22,11 +22,11 @@ function safeSnapshotIdentity(indexBytes) {
   };
 }
 
-export async function runPROVIDER_COREGitCommand(
+export async function runProviderCoreGitCommand(
   { args, cwd, env, executable },
   dependencies = {},
 ) {
-  const result = await runPROVIDER_COREBoundedProcess(executable, args, {
+  const result = await runProviderCoreBoundedProcess(executable, args, {
     cwd,
     env,
     maxStderrBytes: 64 * 1024,
@@ -42,9 +42,9 @@ export async function runPROVIDER_COREGitCommand(
   return result.stdout;
 }
 
-export async function capturePROVIDER_COREGitSnapshot(context, dependencies = {}) {
+export async function captureProviderCoreGitSnapshot(context, dependencies = {}) {
   const runGit = dependencies.runGit ??
-    ((call) => runPROVIDER_COREGitCommand(call, dependencies));
+    ((call) => runProviderCoreGitCommand(call, dependencies));
   const untrackedFiles = dependencies.untrackedFiles ?? "all";
   if (!["all", "no"].includes(untrackedFiles)) {
     throw new TypeError("PROVIDER_CORE Git snapshot untracked policy is invalid");

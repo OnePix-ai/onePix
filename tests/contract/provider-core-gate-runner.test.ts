@@ -25,23 +25,23 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import * as providerCoreNetworkGuard from "../../scripts/quality/provider-core/network-guard.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { PROVIDER_CORE_NETWORK_AUDIT_ENV, PROVIDER_CORE_NETWORK_SESSION_ENV, assertPROVIDER_CORENetworkAudit, authorizeTestTarget, createPROVIDER_CORENetworkEnvironment, readPROVIDER_CORENetworkAudit, resolveNodeCliInvocation, runWithPROVIDER_CORENetworkAudit } from "../../scripts/quality/provider-core/network-guard.mjs";
+import { PROVIDER_CORE_NETWORK_AUDIT_ENV, PROVIDER_CORE_NETWORK_SESSION_ENV, assertProviderCoreNetworkAudit, authorizeTestTarget, createProviderCoreNetworkEnvironment, readProviderCoreNetworkAudit, resolveNodeCliInvocation, runWithProviderCoreNetworkAudit } from "../../scripts/quality/provider-core/network-guard.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { PROVIDER_CORE_TESTS, runPROVIDER_CORETests } from "../../scripts/run-provider-core-tests.runtime.mjs";
+import { PROVIDER_CORE_TESTS, runProviderCoreTests } from "../../scripts/run-provider-core-tests.runtime.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { PROVIDER_CORE_COVERAGE_ARGS, runPROVIDER_CORECoverage } from "../../scripts/run-provider-core-coverage.runtime.mjs";
+import { PROVIDER_CORE_COVERAGE_ARGS, runProviderCoreCoverage } from "../../scripts/run-provider-core-coverage.runtime.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { PROVIDER_CORE_CANONICAL_COMMANDS, canonicalCommandSetSha256, normalizeColorEnvironment, resolvePROVIDER_CORECanonicalInvocation, runPROVIDER_CORECanonical } from "../../scripts/run-provider-core-canonical.runtime.mjs";
+import { PROVIDER_CORE_CANONICAL_COMMANDS, canonicalCommandSetSha256, normalizeColorEnvironment, resolveProviderCoreCanonicalInvocation, runProviderCoreCanonical } from "../../scripts/run-provider-core-canonical.runtime.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import * as providerCoreRepeatRunner from "../../scripts/run-provider-core-repeat.runtime.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { acquirePROVIDER_CORERepeatClaim, PROVIDER_CORE_REPEAT_CLAIM_STALE_MS } from "../../scripts/quality/provider-core/repeat-claim.mjs";
+import { acquireProviderCoreRepeatClaim, PROVIDER_CORE_REPEAT_CLAIM_STALE_MS } from "../../scripts/quality/provider-core/repeat-claim.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { auditPROVIDER_CORE, validatePROVIDER_COREEvidence } from "../../scripts/quality/provider-core/audit.runtime.mjs";
+import { auditPROVIDER_CORE, validateProviderCoreEvidence } from "../../scripts/quality/provider-core/audit.runtime.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { writePROVIDER_CORETrustedRecord } from "../../scripts/write-provider-core-trusted-record.mjs";
+import { writeProviderCoreTrustedRecord } from "../../scripts/write-provider-core-trusted-record.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { createPROVIDER_COREGitEnvironment } from "../../scripts/quality/provider-core/execution-context.mjs";
+import { createProviderCoreGitEnvironment } from "../../scripts/quality/provider-core/execution-context.mjs";
 import {
   PROVIDER_CORE_ADAPTER_THRESHOLDS,
   PROVIDER_CORE_COVERAGE_EXCLUDE,
@@ -56,7 +56,7 @@ const repositoryRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 const temporaryRoots: string[] = [];
 const {
   PROVIDER_CORE_REPEAT_ATTEMPTS,
-  runPROVIDER_CORERepeat,
+  runProviderCoreRepeat,
 } = providerCoreRepeatRunner;
 
 const expectedTests = [
@@ -179,7 +179,7 @@ describe("PROVIDER_CORE gate contract", () => {
       repositoryRoot: "/validated/repository",
     });
     let contexts = 0;
-    const exitCode = await runPROVIDER_CORETests({
+    const exitCode = await runProviderCoreTests({
       auditRecords: [{ kind: "ready", pid: 1, session: "session-12345678" }],
       createContext: async () => {
         contexts += 1;
@@ -221,7 +221,7 @@ describe("PROVIDER_CORE gate contract", () => {
       repositoryRoot: "/validated/repository",
     });
     let contexts = 0;
-    const exitCode = await runPROVIDER_CORECoverage({
+    const exitCode = await runProviderCoreCoverage({
       auditRecords: [{ kind: "ready", pid: 1, session: "session-12345678" }],
       createContext: async () => {
         contexts += 1;
@@ -321,7 +321,7 @@ describe("PROVIDER_CORE gate contract", () => {
     const subject = join(root, "repeat-summary.json");
     const output = join(root, "trusted", "contract.json");
     await writeFile(subject, "trusted summary\n", "utf8");
-    const record = await writePROVIDER_CORETrustedRecord({
+    const record = await writeProviderCoreTrustedRecord({
       lane: "contract",
       output,
       subject,
@@ -400,7 +400,7 @@ describe("PROVIDER_CORE gate contract", () => {
       ...environmentOverride,
     };
 
-    await expect(writePROVIDER_CORETrustedRecord({
+    await expect(writeProviderCoreTrustedRecord({
       lane: "contract",
       output: join(root, "contract.json"),
       subject,
@@ -426,7 +426,7 @@ describe("PROVIDER_CORE gate contract", () => {
     const subject = join(root, "scan.json");
     await writeFile(subject, "scan\n", "utf8");
 
-    await expect(writePROVIDER_CORETrustedRecord({
+    await expect(writeProviderCoreTrustedRecord({
       ...options,
       output: join(root, "record.json"),
       subject,
@@ -459,7 +459,7 @@ describe("PROVIDER_CORE gate contract", () => {
       executable: process.execPath,
     });
     expect(PROVIDER_CORE_CANONICAL_COMMANDS.map((_command: unknown, index: number) =>
-      resolvePROVIDER_CORECanonicalInvocation(index, repositoryRoot, {
+      resolveProviderCoreCanonicalInvocation(index, repositoryRoot, {
         nodeCliInvocation,
       }))).toEqual([
       {
@@ -518,7 +518,7 @@ describe("PROVIDER_CORE gate contract", () => {
   });
 
   it("refuses to derive policy from mutable live repository files", async () => {
-    const { readPROVIDER_COREToolchainPolicy } = await import(
+    const { readProviderCoreToolchainPolicy } = await import(
       // @ts-expect-error Executable Node scripts intentionally have no declaration files.
       "../../scripts/quality/provider-core/toolchain-policy.mjs"
     );
@@ -552,7 +552,7 @@ jobs:
       "utf8",
     );
 
-    await expect(readPROVIDER_COREToolchainPolicy({
+    await expect(readProviderCoreToolchainPolicy({
       environment: {
         npm_config_user_agent: "pnpm/99.0.0",
         npm_execpath: "/tmp/fake-pnpm.cjs",
@@ -566,7 +566,7 @@ jobs:
       workflow("pnpm/action-setup@v4", "11.7.0"),
       "utf8",
     );
-    await expect(readPROVIDER_COREToolchainPolicy({
+    await expect(readProviderCoreToolchainPolicy({
       repositoryRoot: root,
     })).rejects.toThrow();
 
@@ -580,13 +580,13 @@ jobs:
       workflow(`pnpm/action-setup@${actionSha}`, "11.9.0"),
       "utf8",
     );
-    await expect(readPROVIDER_COREToolchainPolicy({
+    await expect(readProviderCoreToolchainPolicy({
       repositoryRoot: root,
     })).rejects.toThrow();
   });
 
   it("derives schema 2 policy only from verified candidate blobs", async () => {
-    const { derivePROVIDER_COREToolchainPolicyFromSource } = await import(
+    const { deriveProviderCoreToolchainPolicyFromSource } = await import(
       // @ts-expect-error Executable Node scripts intentionally have no declaration files.
       "../../scripts/quality/provider-core/toolchain-policy.mjs"
     );
@@ -653,7 +653,7 @@ jobs:
       "utf8",
     );
 
-    const policy = await derivePROVIDER_COREToolchainPolicyFromSource(source, {
+    const policy = await deriveProviderCoreToolchainPolicyFromSource(source, {
       repositoryRoot: root,
     });
     expect(policy).toEqual({
@@ -674,9 +674,9 @@ jobs:
     mutated.files[3]!.contentBase64 = Buffer.from(
       workflow.replace("11.7.0", "11.9.0"),
     ).toString("base64");
-    await expect(derivePROVIDER_COREToolchainPolicyFromSource(mutated))
+    await expect(deriveProviderCoreToolchainPolicyFromSource(mutated))
       .rejects.toThrow("PROVIDER_CORE candidate policy source is invalid");
-    await expect(derivePROVIDER_COREToolchainPolicyFromSource({
+    await expect(deriveProviderCoreToolchainPolicyFromSource({
       ...source,
       schemaVersion: 0,
     })).rejects.toThrow("PROVIDER_CORE candidate policy source is invalid");
@@ -712,7 +712,7 @@ jobs:
       file.blobId = gitBlobId(content);
       file.contentBase64 = Buffer.from(content).toString("base64");
     }
-    await expect(derivePROVIDER_COREToolchainPolicyFromSource(nestedWithSource))
+    await expect(deriveProviderCoreToolchainPolicyFromSource(nestedWithSource))
       .rejects.toThrow("PROVIDER_CORE candidate policy source is invalid");
 
     const nullPackageSource = structuredClone(source);
@@ -721,12 +721,12 @@ jobs:
     )!;
     nullPackage.blobId = gitBlobId("null\n");
     nullPackage.contentBase64 = Buffer.from("null\n").toString("base64");
-    await expect(derivePROVIDER_COREToolchainPolicyFromSource(nullPackageSource))
+    await expect(deriveProviderCoreToolchainPolicyFromSource(nullPackageSource))
       .rejects.toThrow("PROVIDER_CORE candidate policy source is invalid");
   });
 
   it("rejects candidate policy blobs whose cumulative source exceeds the bound", async () => {
-    const { readPROVIDER_CORECandidatePolicySource } = await import(
+    const { readProviderCoreCandidatePolicySource } = await import(
       // @ts-expect-error Executable Node scripts intentionally have no declaration files.
       "../../scripts/quality/provider-core/toolchain-policy.mjs"
     );
@@ -743,7 +743,7 @@ jobs:
     const tree = Buffer.from(entries.map(({ blobId, path }) =>
       `100644 blob ${blobId} ${blobId === largeBlob ? large.length : small.length}\t${path}\0`).join(""));
 
-    await expect(readPROVIDER_CORECandidatePolicySource({
+    await expect(readProviderCoreCandidatePolicySource({
       candidate: "a".repeat(40),
       gitEnvironment: Object.freeze({ LANG: "C" }),
       gitExecutable: "/usr/bin/git",
@@ -756,7 +756,7 @@ jobs:
   });
 
   it("ignores local Git replacement refs when reading candidate policy blobs", async () => {
-    const { readPROVIDER_CORECandidatePolicySource } = await import(
+    const { readProviderCoreCandidatePolicySource } = await import(
       // @ts-expect-error Executable Node scripts intentionally have no declaration files.
       "../../scripts/quality/provider-core/toolchain-policy.mjs"
     );
@@ -798,9 +798,9 @@ jobs:
       cwd: root,
     });
 
-    const source = await readPROVIDER_CORECandidatePolicySource({
+    const source = await readProviderCoreCandidatePolicySource({
       candidate,
-      gitEnvironment: createPROVIDER_COREGitEnvironment(process.env),
+      gitEnvironment: createProviderCoreGitEnvironment(process.env),
       gitExecutable: (await realpath("/usr/bin/git")),
       repositoryRoot: root,
     });
@@ -820,7 +820,7 @@ jobs:
       readonly env: NodeJS.ProcessEnv;
       readonly input?: string;
     }> = [];
-    const record = await runPROVIDER_CORECanonical({
+    const record = await runProviderCoreCanonical({
       evidenceRoot: root,
       runId: "canonical-version-probe",
     }, {
@@ -901,7 +901,7 @@ jobs:
     const executables: string[] = [];
     const environments: NodeJS.ProcessEnv[] = [];
     const phases: string[] = [];
-    const record = await runPROVIDER_CORECanonical({
+    const record = await runProviderCoreCanonical({
       evidenceRoot: root,
       runId: "canonical-frozen-context",
     }, {
@@ -974,7 +974,7 @@ jobs:
     const execute = vi.fn();
     const readCandidateToolchainPolicy = vi.fn();
 
-    await expect(runPROVIDER_CORECanonical({
+    await expect(runProviderCoreCanonical({
       evidenceRoot: root,
       runId: "canonical-untracked-gate",
     }, {
@@ -995,7 +995,7 @@ jobs:
   it("requires nested audit evidence from canonical test and coverage commands", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-provider-core-nested-contract-"));
     temporaryRoots.push(root);
-    await expect(runPROVIDER_CORECanonical({
+    await expect(runProviderCoreCanonical({
       evidenceRoot: root,
       runId: "canonical-nested-contract",
     }, {
@@ -1020,7 +1020,7 @@ jobs:
     temporaryRoots.push(root);
     let executions = 0;
 
-    await expect(runPROVIDER_CORECanonical({
+    await expect(runProviderCoreCanonical({
       evidenceRoot: root,
       runId: "canonical-failed-generation",
     }, {
@@ -1072,7 +1072,7 @@ jobs:
     temporaryRoots.push(root);
     const sentinel = join(root, "outside");
     await writeFile(sentinel, "keep\n", "utf8");
-    await expect(runPROVIDER_CORECanonical({
+    await expect(runProviderCoreCanonical({
       evidenceRoot: root,
       runId,
     }, {
@@ -1093,7 +1093,7 @@ jobs:
     await mkdir(localRoot, { recursive: true });
     await symlink(target, join(localRoot, "runs"));
 
-    await expect(runPROVIDER_CORECanonical({
+    await expect(runProviderCoreCanonical({
       evidenceRoot: root,
       runId: "canonical-safe-run",
     }, {
@@ -1129,7 +1129,7 @@ jobs:
       const sentinel = join(attackedLocalRoot, "keep.txt");
       await writeFile(sentinel, "keep\n", "utf8");
 
-      await expect(runPROVIDER_CORECanonical({
+      await expect(runProviderCoreCanonical({
         evidenceRoot: root,
         runId: "canonical-reset-ancestor",
       }, {
@@ -1166,7 +1166,7 @@ jobs:
       temporaryRoots.push(root);
       const candidate = "a".repeat(40);
       const localRoot = join(root, "test-results", "provider-core", candidate, "local");
-      await runPROVIDER_CORECanonical({
+      await runProviderCoreCanonical({
         evidenceRoot: root,
         runId: "canonical-repeat-link",
       }, {
@@ -1197,7 +1197,7 @@ jobs:
       await symlink(target, replacedPath, "dir");
       let callbacks = 0;
 
-      await expect(runPROVIDER_CORERepeat({
+      await expect(runProviderCoreRepeat({
         evidenceRoot: root,
         git: async (args: readonly string[]) => cleanCandidateGit(args),
         nonce: "staticsymlink",
@@ -1223,7 +1223,7 @@ jobs:
       const root = await mkdtemp(join(tmpdir(), "onepix-provider-core-repeat-ancestor-"));
       temporaryRoots.push(root);
       const candidate = "a".repeat(40);
-      await runPROVIDER_CORECanonical({
+      await runProviderCoreCanonical({
         evidenceRoot: root,
         runId: "canonical-repeat-ancestor",
       }, {
@@ -1257,7 +1257,7 @@ jobs:
       await writeFile(sentinel, "keep\n");
       let callbacks = 0;
 
-      await expect(runPROVIDER_CORERepeat({
+      await expect(runProviderCoreRepeat({
         evidenceRoot: root,
         git: async (args: readonly string[]) => cleanCandidateGit(args),
         nonce: "ancestorlink",
@@ -1281,7 +1281,7 @@ jobs:
     const root = await mkdtemp(join(tmpdir(), "onepix-provider-core-repeat-stale-entry-"));
     temporaryRoots.push(root);
     const candidate = "a".repeat(40);
-    await runPROVIDER_CORECanonical({
+    await runProviderCoreCanonical({
       evidenceRoot: root,
       runId: "canonical-stale-entry",
     }, {
@@ -1317,7 +1317,7 @@ jobs:
       pid: 44,
     }));
 
-    await expect(runPROVIDER_CORERepeat({
+    await expect(runProviderCoreRepeat({
       claimDependencies: {
         isProcessActive: () => false,
         now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
@@ -1345,7 +1345,7 @@ jobs:
     await mkdir(join(localRoot, "runs", "stale-run"), { recursive: true });
     await writeFile(stale, "stale\n", "utf8");
 
-    await expect(runPROVIDER_CORERepeat({
+    await expect(runProviderCoreRepeat({
       evidenceRoot: root,
       git: async (args: readonly string[]) => cleanCandidateGit(args),
       nonce: "freshgeneration",
@@ -1359,7 +1359,7 @@ jobs:
     temporaryRoots.push(root);
     const calls: string[][] = [];
 
-    await expect(runPROVIDER_CORERepeat({
+    await expect(runProviderCoreRepeat({
       evidenceRoot: root,
       git: async (args: readonly string[]) => {
         calls.push([...args]);
@@ -1381,7 +1381,7 @@ jobs:
     temporaryRoots.push(root);
     let tick = Date.parse("2026-07-30T01:00:00.000Z");
     const clock = { now: () => new Date(tick += 1_000) };
-    await runPROVIDER_CORECanonical({
+    await runProviderCoreCanonical({
       evidenceRoot: root,
       runId: "canonical-public-repeat",
     }, {
@@ -1474,9 +1474,9 @@ jobs:
         ONEPIX_PROVIDER_CORE_NETWORK_AUTH: ${JSON.stringify(authKey)},
         ONEPIX_PROVIDER_CORE_NETWORK_SESSION: ${JSON.stringify(session)},
       };
-      const context = await execution.createPROVIDER_COREExecutionContext({
+      const context = await execution.createProviderCoreExecutionContext({
         repositoryRoot: realpathSync(${JSON.stringify(repositoryRoot)}),
-        snapshot: execution.capturePROVIDER_COREBootstrapSnapshot({
+        snapshot: execution.captureProviderCoreBootstrapSnapshot({
           arch: process.arch,
           argv: [nodeExecutable, repeatWrapper],
           env: environment,
@@ -1494,8 +1494,8 @@ jobs:
           session: ${JSON.stringify(session)},
         }) + "\\n",
       );
-      const stop = policy.installPROVIDER_CORENetworkGuard(
-        policy.createPROVIDER_COREProcessAudit(
+      const stop = policy.installProviderCoreNetworkGuard(
+        policy.createProviderCoreProcessAudit(
           ${JSON.stringify(auditPath)},
           ${JSON.stringify(session)},
         ),
@@ -1512,9 +1512,9 @@ jobs:
       );
       let message;
       try {
-        await publicEntrypoint.runPROVIDER_COREPublicEntrypoint({
+        await publicEntrypoint.runProviderCorePublicEntrypoint({
           runtimeUrl: pathToFileURL(repeatRuntime),
-          run: (runtime, activeContext) => runtime.runPROVIDER_CORERepeatCli({
+          run: (runtime, activeContext) => runtime.runProviderCoreRepeatCli({
             repeatDependencies: {
               evidenceRoot: ${JSON.stringify(root)},
               executionContext: activeContext,
@@ -1536,7 +1536,7 @@ jobs:
       } finally {
         stop();
       }
-      const records = await policy.readPROVIDER_CORENetworkAudit(
+      const records = await policy.readProviderCoreNetworkAudit(
         ${JSON.stringify(auditPath)},
       );
       process.stdout.write(JSON.stringify({
@@ -1578,7 +1578,7 @@ jobs:
     const candidate = "a".repeat(40);
     let tick = Date.parse("2026-07-29T01:00:00.000Z");
     const clock = { now: () => new Date(tick += 1_000) };
-    await runPROVIDER_CORECanonical({
+    await runProviderCoreCanonical({
       evidenceRoot: root,
       runId: "canonical-repeat-signal",
     }, {
@@ -1598,13 +1598,13 @@ jobs:
         value: await run({}),
       }),
     });
-    expect(typeof providerCoreRepeatRunner.runPROVIDER_CORERepeatCli).toBe("function");
+    expect(typeof providerCoreRepeatRunner.runProviderCoreRepeatCli).toBe("function");
     const signalSource = new EventEmitter();
     let attemptStarted!: () => void;
     const started = new Promise<void>((resolvePromise) => {
       attemptStarted = resolvePromise;
     });
-    const repeat = providerCoreRepeatRunner.runPROVIDER_CORERepeatCli({
+    const repeat = providerCoreRepeatRunner.runProviderCoreRepeatCli({
       repeatDependencies: {
         evidenceRoot: root,
         git: async (args: readonly string[]) => cleanCandidateGit(args),
@@ -1635,7 +1635,7 @@ jobs:
       await readFile(join(localRoot, "generation.json"), "utf8"),
     );
     expect(generation.status).toBe("failed");
-    const probe = await acquirePROVIDER_CORERepeatClaim(localRoot, {
+    const probe = await acquireProviderCoreRepeatClaim(localRoot, {
       candidate,
       generationId: generation.generation_id,
     });
@@ -1679,7 +1679,7 @@ jobs:
         value: await run({ ONEPIX_PROVIDER_CORE_NETWORK_SESSION: "authenticated" }),
       }),
     };
-    const canonical = await runPROVIDER_CORECanonical({
+    const canonical = await runProviderCoreCanonical({
       evidenceRoot: root,
       runId: "canonical-production-generation",
     }, canonicalDependencies);
@@ -1691,7 +1691,7 @@ jobs:
     let claims = 0;
     let releases = 0;
 
-    await runPROVIDER_CORERepeat({
+    await runProviderCoreRepeat({
       acquireRepeatClaim: async () => {
         claims += 1;
         return {
@@ -1706,7 +1706,7 @@ jobs:
       nonce: "productiongeneration",
       now: clock.now,
       runCanonical: async (attempt: number, context: any) => {
-        const record = await runPROVIDER_CORECanonical({
+        const record = await runProviderCoreCanonical({
           evidenceRoot: root,
           expectedCandidate: candidate,
           generationId: context.generationId,
@@ -1772,7 +1772,7 @@ jobs:
         trust_scope: record.trust_scope,
       }) === JSON.stringify(sharedIdentity))).toBe(true);
     await expect(readFile(stale, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-    const local = await validatePROVIDER_COREEvidence({
+    const local = await validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now: new Date(tick + 60_000),
@@ -1793,7 +1793,7 @@ jobs:
     temporaryRoots.push(root);
     let tick = Date.parse("2026-07-29T01:00:00.000Z");
     const clock = { now: () => new Date(tick += 1_000) };
-    await runPROVIDER_CORECanonical({
+    await runProviderCoreCanonical({
       evidenceRoot: root,
       runId: "canonical-partial-generation",
     }, {
@@ -1822,7 +1822,7 @@ jobs:
       "canonical.json",
     ));
 
-    await expect(runPROVIDER_CORERepeat({
+    await expect(runProviderCoreRepeat({
       evidenceRoot: root,
       git: async (args: readonly string[]) => cleanCandidateGit(args),
       nonce: "partialgeneration",
@@ -1837,7 +1837,7 @@ jobs:
       temporaryRoots.push(root);
       let tick = Date.parse("2026-07-29T01:00:00.000Z");
       const clock = { now: () => new Date(tick += 1_000) };
-      const record = await runPROVIDER_CORECanonical({
+      const record = await runProviderCoreCanonical({
         evidenceRoot: root,
         runId: `canonical-${mismatch}-mismatch`,
       }, {
@@ -1883,7 +1883,7 @@ jobs:
         return cleanCandidateGit(args);
       };
 
-      await expect(runPROVIDER_CORERepeat({
+      await expect(runProviderCoreRepeat({
         evidenceRoot: root,
         git,
         nonce: `${mismatch}mismatch`,
@@ -1902,7 +1902,7 @@ jobs:
     temporaryRoots.push(root);
     let tick = Date.parse("2026-07-29T01:00:00.000Z");
     const clock = { now: () => new Date(tick += 1_000) };
-    await runPROVIDER_CORECanonical({
+    await runProviderCoreCanonical({
       evidenceRoot: root,
       runId: "canonical-injected-evidence",
     }, {
@@ -1932,7 +1932,7 @@ jobs:
     );
     await writeFile(injected, "do-not-delete\n", "utf8");
 
-    await expect(runPROVIDER_CORERepeat({
+    await expect(runProviderCoreRepeat({
       evidenceRoot: root,
       git: async (args: readonly string[]) => cleanCandidateGit(args),
       nonce: "injectedevidence",
@@ -1947,7 +1947,7 @@ jobs:
   it("rejects a repeat nonce that could escape the runs directory", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-provider-core-repeat-nonce-"));
     temporaryRoots.push(root);
-    await expect(runPROVIDER_CORERepeat({
+    await expect(runProviderCoreRepeat({
       evidenceRoot: root,
       git: async (args: readonly string[]) => cleanCandidateGit(args),
       nonce: "../../outside",
@@ -2051,14 +2051,14 @@ jobs:
   });
 
   it("rejects every ambient Node option and preserves only the exact nested guard", () => {
-    const clean = createPROVIDER_CORENetworkEnvironment({
+    const clean = createProviderCoreNetworkEnvironment({
       auditPath: "/tmp/audit.jsonl",
       baseEnv: {},
       session: "session-12345678",
     });
     expect(clean.NODE_OPTIONS).toMatch(/^--import=.*provider-core\/network-guard\.mjs$/u);
 
-    const nested = createPROVIDER_CORENetworkEnvironment({
+    const nested = createProviderCoreNetworkEnvironment({
       auditPath: "/tmp/nested-audit.jsonl",
       baseEnv: clean,
       session: "session-nested-12345678",
@@ -2081,7 +2081,7 @@ jobs:
       "--trace-warnings 'unterminated",
       `${clean.NODE_OPTIONS} --trace-warnings`,
     ]) {
-      expect(() => createPROVIDER_CORENetworkEnvironment({
+      expect(() => createProviderCoreNetworkEnvironment({
         auditPath: "/tmp/audit.jsonl",
         baseEnv: { NODE_OPTIONS: nodeOptions },
         session: "session-12345678",
@@ -2112,7 +2112,7 @@ jobs:
       import { spawnSync } from "node:child_process";
       import { existsSync } from "node:fs";
       import net from "node:net";
-      import { createPROVIDER_CORENetworkEnvironment } from ${JSON.stringify(
+      import { createProviderCoreNetworkEnvironment } from ${JSON.stringify(
         pathToFileURL(
           new URL("../../scripts/quality/provider-core/network-guard.mjs", import.meta.url).pathname,
         ).href,
@@ -2127,7 +2127,7 @@ jobs:
         "--inspect=127.0.0.1:" + port,
       ]) {
         try {
-          const env = createPROVIDER_CORENetworkEnvironment({
+          const env = createProviderCoreNetworkEnvironment({
             allowedNodeEntrypoints: [${JSON.stringify(noopPath)}],
             auditPath: ${JSON.stringify(join(root, "audit.jsonl"))},
             baseEnv: { ...process.env, NODE_OPTIONS: value },
@@ -2190,7 +2190,7 @@ jobs:
       "0.28.1",
       "0.25.12",
     ]);
-    const environment = createPROVIDER_CORENetworkEnvironment({
+    const environment = createProviderCoreNetworkEnvironment({
       auditPath: "/tmp/audit.jsonl",
       baseEnv: {},
       session: "session-esbuild-contexts",
@@ -2235,9 +2235,9 @@ jobs:
         // @ts-expect-error Executable Node scripts intentionally have no declaration files.
         "../../scripts/quality/provider-core/network-policy.mjs?declared-esbuild"
       ) as {
-        createPROVIDER_CORENetworkEnvironment: typeof createPROVIDER_CORENetworkEnvironment;
+        createProviderCoreNetworkEnvironment: typeof createProviderCoreNetworkEnvironment;
       };
-      expect(() => policy.createPROVIDER_CORENetworkEnvironment({
+      expect(() => policy.createProviderCoreNetworkEnvironment({
         auditPath: "/tmp/audit.jsonl",
         baseEnv: {},
         session: "session-declared-esbuild",
@@ -2250,7 +2250,7 @@ jobs:
 
   it("authenticates fork workers and preloads against exact installed package roots", async () => {
     const assertOwnership = (providerCoreNetworkGuard as any)
-      .assertPROVIDER_COREForkToolingOwnership;
+      .assertProviderCoreForkToolingOwnership;
     expect(assertOwnership).toBeTypeOf("function");
 
     const root = await mkdtemp(join(tmpdir(), "onepix-provider-core-fork-owner-"));
@@ -2313,7 +2313,7 @@ jobs:
 
   it("anchors fork tooling resolution at the repository package root and lockfile", async () => {
     const assertOwnership = (providerCoreNetworkGuard as any)
-      .assertPROVIDER_COREForkToolingOwnership;
+      .assertProviderCoreForkToolingOwnership;
     const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-provider-core-fork-root-"));
     temporaryRoots.push(temporaryRoot);
     const root = await realpath(temporaryRoot);
@@ -2767,7 +2767,7 @@ snapshots:
 
   it("requires exact schemas for every network audit record kind", () => {
     const session = "session-exact-schemas";
-    expect(assertPROVIDER_CORENetworkAudit([
+    expect(assertProviderCoreNetworkAudit([
       { kind: "ready", pid: 42, session },
       {
         boundary: "net.Server.listen",
@@ -2801,12 +2801,12 @@ snapshots:
       { boundary: "connect", host: "127.0.0.1", kind: "external", pid: 42, port: 443, session },
       { boundary: "connect", host: "example.invalid", kind: "external", pid: 42, session },
     ]) {
-      expect(() => assertPROVIDER_CORENetworkAudit([
+      expect(() => assertProviderCoreNetworkAudit([
         { kind: "ready", pid: 42, session },
         malformed,
       ], session)).toThrow("PROVIDER_CORE network guard audit evidence is invalid");
     }
-    expect(() => assertPROVIDER_CORENetworkAudit([
+    expect(() => assertProviderCoreNetworkAudit([
       { kind: "ready", pid: 42, session },
       {
         boundary: "connect",
@@ -2877,7 +2877,7 @@ snapshots:
       ...first,
       ...second,
     ];
-    expect(assertPROVIDER_CORENetworkAudit(valid, session, {
+    expect(assertProviderCoreNetworkAudit(valid, session, {
       auditPath,
       authKey,
     })).toEqual({
@@ -2892,13 +2892,13 @@ snapshots:
       (record) => record.kind === "handoff",
     ) as { handoff: string };
     arbitraryHandoff.handoff = "f".repeat(64);
-    expect(() => assertPROVIDER_CORENetworkAudit(arbitrary, session, {
+    expect(() => assertProviderCoreNetworkAudit(arbitrary, session, {
       auditPath,
       authKey,
     })).toThrow("PROVIDER_CORE nested network audit evidence is invalid");
 
     const replayed = [...valid, structuredClone(first[0]), structuredClone(first[1])];
-    expect(() => assertPROVIDER_CORENetworkAudit(replayed, session, {
+    expect(() => assertProviderCoreNetworkAudit(replayed, session, {
       auditPath,
       authKey,
     })).toThrow("PROVIDER_CORE nested network audit evidence is invalid");
@@ -2908,7 +2908,7 @@ snapshots:
       ...first,
       ...pair("session-child-first", "/tmp/child-other.jsonl", 44),
     ];
-    expect(() => assertPROVIDER_CORENetworkAudit(duplicateChild, session, {
+    expect(() => assertProviderCoreNetworkAudit(duplicateChild, session, {
       auditPath,
       authKey,
     })).toThrow("PROVIDER_CORE nested network audit evidence is invalid");
@@ -2921,7 +2921,7 @@ snapshots:
       swappedNested[1]!.handoff,
       swappedNested[0]!.handoff,
     ];
-    expect(() => assertPROVIDER_CORENetworkAudit(swapped, session, {
+    expect(() => assertProviderCoreNetworkAudit(swapped, session, {
       auditPath,
       authKey,
     })).toThrow("PROVIDER_CORE nested network audit evidence is invalid");
@@ -2970,13 +2970,13 @@ snapshots:
     `, "utf8");
 
     await execFileAsync(process.execPath, [scriptPath], {
-      env: createPROVIDER_CORENetworkEnvironment({
+      env: createProviderCoreNetworkEnvironment({
         auditPath,
         baseEnv: process.env,
         session,
       }),
     });
-    const records = await readPROVIDER_CORENetworkAudit(auditPath);
+    const records = await readProviderCoreNetworkAudit(auditPath);
     const boundaries = records
       .filter((record: any) => record.kind === "external")
       .map((record: any) => record.boundary);
@@ -3061,13 +3061,13 @@ snapshots:
       }
     `, "utf8");
     await execFileAsync(process.execPath, [scriptPath], {
-      env: createPROVIDER_CORENetworkEnvironment({
+      env: createProviderCoreNetworkEnvironment({
         auditPath,
         baseEnv: process.env,
         session,
       }),
     });
-    const records = await readPROVIDER_CORENetworkAudit(auditPath);
+    const records = await readProviderCoreNetworkAudit(auditPath);
     expect(records.filter((record: any) =>
       record.kind === "external" &&
       record.boundary.startsWith("child_process."))).toHaveLength(14);
@@ -3159,13 +3159,13 @@ snapshots:
       `, "utf8");
 
       await execFileAsync(process.execPath, [scriptPath], {
-        env: createPROVIDER_CORENetworkEnvironment({
+        env: createProviderCoreNetworkEnvironment({
           auditPath,
           baseEnv: process.env,
           session: "session-xattr-policy",
         }),
       });
-      const records = await readPROVIDER_CORENetworkAudit(auditPath);
+      const records = await readProviderCoreNetworkAudit(auditPath);
       expect(records.filter((record: any) =>
         record.kind === "external" &&
         record.boundary === "child_process.execFileSync"
@@ -3237,7 +3237,7 @@ snapshots:
       `, "utf8");
 
       await execFileAsync(process.execPath, [scriptPath], {
-        env: createPROVIDER_CORENetworkEnvironment({
+        env: createProviderCoreNetworkEnvironment({
           allowedNodeEntrypoints: [scriptPath],
           auditPath,
           baseEnv: process.env,
@@ -3247,7 +3247,7 @@ snapshots:
           session: "session-package-handoff",
         }),
       });
-      const records = await readPROVIDER_CORENetworkAudit(auditPath);
+      const records = await readProviderCoreNetworkAudit(auditPath);
       expect(records.filter((record: any) => record.kind === "external"))
         .toEqual([
           expect.objectContaining({
@@ -3367,7 +3367,7 @@ snapshots:
 
     try {
       await execFileAsync(process.execPath, [parentPath], {
-        env: createPROVIDER_CORENetworkEnvironment({
+        env: createProviderCoreNetworkEnvironment({
           allowedNodeEntrypoints: [workerPath],
           auditPath,
           baseEnv: process.env,
@@ -3389,7 +3389,7 @@ snapshots:
     await expect(readFile(markerPath, "utf8")).rejects.toMatchObject({
       code: "ENOENT",
     });
-    const records = await readPROVIDER_CORENetworkAudit(auditPath);
+    const records = await readProviderCoreNetworkAudit(auditPath);
     expect(records.filter((record: any) =>
       record.kind === "external" &&
       record.boundary.startsWith("child_process."))).toHaveLength(11);
@@ -3422,12 +3422,12 @@ snapshots:
     await writeFile(parentPath, `
       import { spawn } from "node:child_process";
       import { join } from "node:path";
-      import { runWithPROVIDER_CORENetworkAudit } from ${JSON.stringify(
+      import { runWithProviderCoreNetworkAudit } from ${JSON.stringify(
         pathToFileURL(
           new URL("../../scripts/quality/provider-core/network-guard.mjs", import.meta.url).pathname,
         ).href,
       )};
-      const nested = await runWithPROVIDER_CORENetworkAudit((env) => new Promise((resolve, reject) => {
+      const nested = await runWithProviderCoreNetworkAudit((env) => new Promise((resolve, reject) => {
         const child = spawn(process.execPath, [${JSON.stringify(childPath)}], {
           env,
           shell: false,
@@ -3446,7 +3446,7 @@ snapshots:
       }
     `, "utf8");
 
-    const result = await runWithPROVIDER_CORENetworkAudit(
+    const result = await runWithProviderCoreNetworkAudit(
       (env: NodeJS.ProcessEnv) => execFileAsync(process.execPath, [parentPath], { env }),
       {
         allowedNodeEntrypoints: [childPath],
@@ -3458,7 +3458,7 @@ snapshots:
     expect(result.audit.loopbackConnections).toBeGreaterThan(0);
     expect(result.audit.nestedSessions).toBe(1);
 
-    const outerRecords = await readPROVIDER_CORENetworkAudit(outerAuditPath);
+    const outerRecords = await readProviderCoreNetworkAudit(outerAuditPath);
     expect(outerRecords).toEqual([]);
   }, 30_000);
 
@@ -3473,13 +3473,13 @@ snapshots:
       import { spawnSync } from "node:child_process";
       import {
         PROVIDER_CORE_NETWORK_SESSION_ENV,
-        createPROVIDER_CORENetworkEnvironment,
+        createProviderCoreNetworkEnvironment,
       } from ${JSON.stringify(
         pathToFileURL(
           new URL("../../scripts/quality/provider-core/network-guard.mjs", import.meta.url).pathname,
         ).href,
       )};
-      const valid = createPROVIDER_CORENetworkEnvironment({
+      const valid = createProviderCoreNetworkEnvironment({
         allowedNodeEntrypoints: [${JSON.stringify(childPath)}],
         auditPath: ${JSON.stringify(join(root, "inner.jsonl"))},
         session: "session-inner-original",
@@ -3503,7 +3503,7 @@ snapshots:
       }
     `, "utf8");
     await execFileAsync(process.execPath, [parentPath], {
-      env: createPROVIDER_CORENetworkEnvironment({
+      env: createProviderCoreNetworkEnvironment({
         allowedNodeEntrypoints: [childPath],
         auditPath,
         baseEnv: process.env,
@@ -3573,7 +3573,7 @@ snapshots:
     `, "utf8");
 
     await execFileAsync(process.execPath, [parentPath], {
-      env: createPROVIDER_CORENetworkEnvironment({
+      env: createProviderCoreNetworkEnvironment({
         allowedNodeEntrypoints: [childPath],
         auditPath,
         baseEnv: process.env,
@@ -3581,7 +3581,7 @@ snapshots:
       }),
     });
 
-    const records = await readPROVIDER_CORENetworkAudit(auditPath);
+    const records = await readProviderCoreNetworkAudit(auditPath);
     expect(new Set(records.filter((record: any) => record.kind === "ready")
       .map((record: any) => record.pid)).size).toBe(2);
     expect(records.filter((record: any) => record.kind === "external")

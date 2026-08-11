@@ -7,10 +7,10 @@ import { fileURLToPath } from "node:url";
 import {
   PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   PROVIDER_CORE_RUNTIME_TARGETS,
-  isPROVIDER_CORECandidate,
-  isPROVIDER_CORERelativePath,
-  isPROVIDER_CORESha256,
-  isPROVIDER_CORETimestamp,
+  isProviderCoreCandidate,
+  isProviderCoreRelativePath,
+  isProviderCoreSha256,
+  isProviderCoreTimestamp,
 } from "../quality/provider-core/evidence-schema.mjs";
 import { canonicalJson } from "../release/canonical-json.mjs";
 import {
@@ -276,9 +276,9 @@ function parsePackage(value, candidate) {
   if (!exactKeys(value, [
     "candidate", "completed_at", "inventory_sha256", "package_path",
     "package_sha256", "runtime_target", "schema_version", "status", "trust_scope",
-  ]) || !isPROVIDER_CORECandidate(value.candidate) || value.candidate !== candidate ||
-    !isPROVIDER_CORETimestamp(value.completed_at) || !isPROVIDER_CORESha256(value.inventory_sha256) ||
-    !isPROVIDER_CORERelativePath(value.package_path) || !isPROVIDER_CORESha256(value.package_sha256) ||
+  ]) || !isProviderCoreCandidate(value.candidate) || value.candidate !== candidate ||
+    !isProviderCoreTimestamp(value.completed_at) || !isProviderCoreSha256(value.inventory_sha256) ||
+    !isProviderCoreRelativePath(value.package_path) || !isProviderCoreSha256(value.package_sha256) ||
     !PROVIDER_CORE_RUNTIME_TARGETS.includes(value.runtime_target) || value.schema_version !== 2 ||
     value.status !== "PASS" || value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE) {
     fail("M9 audit package candidate or status is invalid");

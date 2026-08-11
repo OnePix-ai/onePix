@@ -3,27 +3,27 @@ import { fileURLToPath } from "node:url";
 
 import {
   resolveNodeCliInvocation,
-  runWithPROVIDER_CORENetworkAudit,
+  runWithProviderCoreNetworkAudit,
 } from "../quality/provider-core/network-guard.mjs";
-import { runPROVIDER_COREBoundedProcess } from "../quality/provider-core/bounded-process.mjs";
+import { runProviderCoreBoundedProcess } from "../quality/provider-core/bounded-process.mjs";
 import {
-  capturePROVIDER_COREBootstrapSnapshot,
-  createPROVIDER_COREExecutionContext,
+  captureProviderCoreBootstrapSnapshot,
+  createProviderCoreExecutionContext,
 } from "../quality/provider-core/execution-context.mjs";
-import { capturePROVIDER_COREGitSnapshot } from "../quality/provider-core/git-snapshot.mjs";
+import { captureProviderCoreGitSnapshot } from "../quality/provider-core/git-snapshot.mjs";
 
 export const M5B_REPOSITORY_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const defaultPhaseDeadlineMs = 300_000;
 
 export async function createM5BRunnerContext(dependencies = {}) {
-  return dependencies.executionContext ?? createPROVIDER_COREExecutionContext({
+  return dependencies.executionContext ?? createProviderCoreExecutionContext({
     repositoryRoot: resolve(dependencies.repositoryRoot ?? M5B_REPOSITORY_ROOT),
-    snapshot: capturePROVIDER_COREBootstrapSnapshot(dependencies.runtime ?? process),
+    snapshot: captureProviderCoreBootstrapSnapshot(dependencies.runtime ?? process),
   }, dependencies);
 }
 
 export async function captureM5BRunnerSnapshot(context, dependencies = {}) {
-  return dependencies.snapshot?.(context) ?? capturePROVIDER_COREGitSnapshot(context, {
+  return dependencies.snapshot?.(context) ?? captureProviderCoreGitSnapshot(context, {
     untrackedFiles: "all",
   });
 }
@@ -75,7 +75,7 @@ export async function runM5BBoundedNodeCli(
   options = {},
 ) {
   const invocation = resolveM5BNodeCli(context, packageName, binName, args, options);
-  const result = await (options.runBoundedProcess ?? runPROVIDER_COREBoundedProcess)(
+  const result = await (options.runBoundedProcess ?? runProviderCoreBoundedProcess)(
     invocation.executable,
     invocation.args,
     boundedM5BOptions(context, options, context.environment),
@@ -89,9 +89,9 @@ export async function runM5BBoundedNodeCli(
 export async function runM5BNodeCli(context, packageName, binName, args, options = {}) {
   const invocation = resolveM5BNodeCli(context, packageName, binName, args, options);
   const { audit, value: result } = await (
-    options.runWithNetworkAudit ?? runWithPROVIDER_CORENetworkAudit
+    options.runWithNetworkAudit ?? runWithProviderCoreNetworkAudit
   )(
-    (environment) => (options.runBoundedProcess ?? runPROVIDER_COREBoundedProcess)(
+    (environment) => (options.runBoundedProcess ?? runProviderCoreBoundedProcess)(
       invocation.executable,
       invocation.args,
       boundedM5BOptions(context, options, environment),

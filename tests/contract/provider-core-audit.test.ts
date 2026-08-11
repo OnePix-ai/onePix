@@ -40,21 +40,21 @@ import { PROVIDER_CORE_CANONICAL_COMMANDS, canonicalCommandSetSha256 } from "../
 
 const {
   auditPROVIDER_CORE,
-  collectPROVIDER_COREEvidenceTree,
+  collectProviderCoreEvidenceTree,
   markGenerationAudited,
-  runPROVIDER_COREAudit,
-  validatePROVIDER_COREEvidence: validatePROVIDER_COREEvidenceRaw,
-  validatePROVIDER_COREPackageOutput,
-  validatePROVIDER_CORETrustedEvidence,
-  verifyPROVIDER_COREAttestation,
+  runProviderCoreAudit,
+  validateProviderCoreEvidence: validateProviderCoreEvidenceRaw,
+  validateProviderCorePackageOutput,
+  validateProviderCoreTrustedEvidence,
+  verifyProviderCoreAttestation,
 } = providerCoreAuditModule;
 const {
   canonicalJson,
-  parsePROVIDER_COREAttemptRecord,
-  parsePROVIDER_CORECanonicalRecord,
-  parsePROVIDER_COREGenerationRecord,
-  parsePROVIDER_CORERepeatSummaryRecord,
-  parsePROVIDER_CORETrustedRecord,
+  parseProviderCoreAttemptRecord,
+  parseProviderCoreCanonicalRecord,
+  parseProviderCoreGenerationRecord,
+  parseProviderCoreRepeatSummaryRecord,
+  parseProviderCoreTrustedRecord,
 } = evidenceSchemaModule;
 const { PROVIDER_CORE_GENERATION_TRANSITION_LOCK_STALE_MS } = evidenceStoreModule;
 const { PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST } = sensitiveSourcePolicyModule;
@@ -99,8 +99,8 @@ const versionOutput = [
   "",
 ].join("\n");
 
-function validatePROVIDER_COREEvidence(options: Record<string, unknown>) {
-  return validatePROVIDER_COREEvidenceRaw({
+function validateProviderCoreEvidence(options: Record<string, unknown>) {
+  return validateProviderCoreEvidenceRaw({
     ...options,
     readCandidateToolchainPolicy:
       options.readCandidateToolchainPolicy ??
@@ -246,8 +246,8 @@ async function writeAttempt(
     ...(attempt === undefined ? {} : { repeatAttempt: attempt }),
   };
   const validatedBase = attempt === undefined
-    ? parsePROVIDER_CORECanonicalRecord(baseRecord)
-    : parsePROVIDER_COREAttemptRecord(baseRecord);
+    ? parseProviderCoreCanonicalRecord(baseRecord)
+    : parseProviderCoreAttemptRecord(baseRecord);
   const record = {
     ...validatedBase,
     ...overrides,
@@ -303,12 +303,12 @@ async function writeCompleteEvidence(root: string) {
   );
   await writeFile(
     path,
-    `${canonicalJson(parsePROVIDER_CORERepeatSummaryRecord(summary))}\n`,
+    `${canonicalJson(parseProviderCoreRepeatSummaryRecord(summary))}\n`,
     "utf8",
   );
   const generationPath = join(dirname(path), "generation.json");
   await writeFile(generationPath, `${canonicalJson(
-    parsePROVIDER_COREGenerationRecord({
+    parseProviderCoreGenerationRecord({
       ...evidenceIdentity,
       claimed_at: new Date(canonicalBaseMs - 1_000).toISOString(),
       status: "repeat-passed",
@@ -323,7 +323,7 @@ async function writeCompleteEvidence(root: string) {
 function auditedGeneration(
   current: Readonly<Record<string, unknown>>,
 ) {
-  return parsePROVIDER_COREGenerationRecord({
+  return parseProviderCoreGenerationRecord({
     ...current,
     status: "audited",
     updated_at: new Date(
@@ -369,7 +369,7 @@ async function auditGeneration(root: string) {
     candidate,
     "local",
   );
-  const current = parsePROVIDER_COREGenerationRecord(JSON.parse(await readFile(
+  const current = parseProviderCoreGenerationRecord(JSON.parse(await readFile(
     join(localRoot, "generation.json"),
     "utf8",
   )));
@@ -402,13 +402,13 @@ async function leaveAuditOwnerTemporaryByProcessDeath(root: string) {
         "evidence-schema.mjs",
       )).href,
     )});
-    const current = schemaModule.parsePROVIDER_COREGenerationRecord(
+    const current = schemaModule.parseProviderCoreGenerationRecord(
       ${JSON.stringify(current)}
     );
-    const next = schemaModule.parsePROVIDER_COREGenerationRecord(
+    const next = schemaModule.parseProviderCoreGenerationRecord(
       ${JSON.stringify(next)}
     );
-    const store = await storeModule.createPROVIDER_COREEvidenceStore(
+    const store = await storeModule.createProviderCoreEvidenceStore(
       ${JSON.stringify(localRoot)},
       {
         link: async () => process.exit(86),
@@ -417,7 +417,7 @@ async function leaveAuditOwnerTemporaryByProcessDeath(root: string) {
         pid: process.pid,
       },
     );
-    await storeModule.transitionPROVIDER_COREGeneration(store, current, next);
+    await storeModule.transitionProviderCoreGeneration(store, current, next);
     process.exit(87);
   `, "utf8");
 
@@ -540,7 +540,7 @@ async function writeTrustedEvidence(root: string) {
   );
   const summaryBytes = await readFile(join(root, summaryPath));
   const records = [];
-  const contract = parsePROVIDER_CORETrustedRecord({
+  const contract = parseProviderCoreTrustedRecord({
     candidate,
     created_at: "2026-07-30T01:00:00.000Z",
     job: "provider-core-contract",
@@ -586,7 +586,7 @@ async function writeTrustedEvidence(root: string) {
     const scanBytes = Buffer.from(`${canonicalJson(scan)}\n`);
     await mkdir(dirname(join(root, scanPath)), { recursive: true });
     await writeFile(join(root, scanPath), scanBytes);
-    records.push(parsePROVIDER_CORETrustedRecord({
+    records.push(parseProviderCoreTrustedRecord({
       candidate,
       created_at: "2026-07-30T01:00:00.000Z",
       job: "package",
@@ -651,7 +651,7 @@ describe("PROVIDER_CORE evidence audit", () => {
   });
 
   it("verifies an exact subject digest and signer repository from structured attestation output", async () => {
-    const record = parsePROVIDER_CORETrustedRecord({
+    const record = parseProviderCoreTrustedRecord({
       candidate,
       created_at: "2026-07-30T01:00:00.000Z",
       job: "provider-core-contract",
@@ -675,7 +675,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       workflow_sha: candidate,
     });
     const calls: unknown[] = [];
-    const verified = await verifyPROVIDER_COREAttestation(
+    const verified = await verifyProviderCoreAttestation(
       "/tmp/repeat-summary.json",
       record.subject_sha256,
       record,
@@ -737,7 +737,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       ],
     }]);
 
-    await expect(verifyPROVIDER_COREAttestation(
+    await expect(verifyProviderCoreAttestation(
       "/tmp/repeat-summary.json",
       "0".repeat(64),
       record,
@@ -780,11 +780,11 @@ describe("PROVIDER_CORE evidence audit", () => {
       },
     };
 
-    await expect(validatePROVIDER_CORETrustedEvidence(options)).resolves.toBe("pass");
+    await expect(validateProviderCoreTrustedEvidence(options)).resolves.toBe("pass");
     expect(verifiedPaths).toHaveLength(11);
 
     await rm(join(wrapperRoot, "package-win32-x64.json"));
-    await expect(validatePROVIDER_CORETrustedEvidence(options)).resolves.toBe("invalid");
+    await expect(validateProviderCoreTrustedEvidence(options)).resolves.toBe("invalid");
   }, 15_000);
 
   it("blocks a complete trusted set when one subject attestation fails", async () => {
@@ -793,7 +793,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     const { trustedRoot } = await writeTrustedEvidence(root);
     let calls = 0;
 
-    await expect(validatePROVIDER_CORETrustedEvidence({
+    await expect(validateProviderCoreTrustedEvidence({
       candidate,
       repository: "OnePix-ai/onePix",
       runAttempt: "2",
@@ -816,7 +816,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       roots.push(root);
       const { trustedRoot } = await writeTrustedEvidence(root);
 
-      await expect(validatePROVIDER_CORETrustedEvidence({
+      await expect(validateProviderCoreTrustedEvidence({
         candidate,
         repository: "OnePix-ai/onePix",
         runAttempt: "2",
@@ -842,7 +842,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     const previousExitCode = process.exitCode;
     const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
-      await runPROVIDER_COREAudit({
+      await runProviderCoreAudit({
         evidenceRoot,
         git: async (args: readonly string[]) => {
           if (args[0] === "rev-parse") return candidate;
@@ -879,7 +879,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     const previousExitCode = process.exitCode;
     const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
-      await runPROVIDER_COREAudit({
+      await runProviderCoreAudit({
         evidenceRoot,
         executionContext,
         packageOutputRoot: join(repositoryRoot, "missing-output"),
@@ -921,7 +921,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     const previousExitCode = process.exitCode;
     const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
-      await expect(runPROVIDER_COREAudit({
+      await expect(runProviderCoreAudit({
         attestationDependencies: {},
         git: async (args: readonly string[]) => {
           if (args[0] === "rev-parse") return candidate;
@@ -993,7 +993,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     roots.push(root);
     await writeCompleteEvidence(root);
 
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1016,7 +1016,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     await writeCompleteEvidence(root);
     const temporary = await leaveAuditOwnerTemporaryByProcessDeath(root);
 
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       evidenceStoreDependencies: {
@@ -1115,7 +1115,7 @@ describe("PROVIDER_CORE evidence audit", () => {
         ));
       }
 
-      await expect(validatePROVIDER_COREEvidence({
+      await expect(validateProviderCoreEvidence({
         candidate,
         evidenceRoot: root,
         evidenceStoreDependencies,
@@ -1151,7 +1151,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       }
     }
 
-    await expect(collectPROVIDER_COREEvidenceTree(root))
+    await expect(collectProviderCoreEvidenceTree(root))
       .rejects.toThrow("PROVIDER_CORE evidence set exceeds bounds");
   });
 
@@ -1187,7 +1187,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       }
       let derivations = 0;
 
-      await expect(validatePROVIDER_COREEvidence({
+      await expect(validateProviderCoreEvidence({
         candidate,
         evidenceRoot: root,
         now,
@@ -1224,7 +1224,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     };
     await writeFile(path, `${canonicalJson(record)}\n`, "utf8");
 
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1265,7 +1265,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       }
       await writeFile(path, `${canonicalJson(record)}\n`, "utf8");
 
-      await expect(validatePROVIDER_COREEvidence({
+      await expect(validateProviderCoreEvidence({
         candidate,
         evidenceRoot: root,
         now,
@@ -1293,7 +1293,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     await writeFile(attemptPath, bytes, "utf8");
     await rewriteSummaryEvidenceHash(root, 8, sha256(bytes));
 
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1312,7 +1312,7 @@ describe("PROVIDER_CORE evidence audit", () => {
         writeFile(join(decoyRoot, `decoy-${index}.txt`), "not evidence\n", "utf8")),
     );
 
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1340,7 +1340,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     await writeCompleteEvidence(root);
     await writeAttempt(root, undefined, overrides);
 
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1363,7 +1363,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       "command-01.log",
     );
     await rm(missing);
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1371,7 +1371,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     })).resolves.toBe("invalid");
 
     await writeFile(missing, "tampered\n", "utf8");
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1393,7 +1393,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       ...reused,
       attemptSetSha256: sha256(JSON.stringify(reused.attempts)),
     })}\n`, "utf8");
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1404,7 +1404,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       ...summary,
       attemptSetSha256: "f".repeat(64),
     })}\n`, "utf8");
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1415,7 +1415,7 @@ describe("PROVIDER_CORE evidence audit", () => {
   it("fails closed for missing or stale evidence and a changed candidate/worktree", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-provider-core-audit-"));
     roots.push(root);
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1423,7 +1423,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     })).resolves.toBe("missing");
 
     await writeCompleteEvidence(root);
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now: new Date("2026-08-01T02:00:00.000Z"),
@@ -1491,7 +1491,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     });
     await replaceSummaryAttempt(root, 7, replacement);
 
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1514,7 +1514,7 @@ describe("PROVIDER_CORE evidence audit", () => {
           : {}),
       }));
       await writeAttempt(root, undefined, { commands });
-      await expect(validatePROVIDER_COREEvidence({
+      await expect(validateProviderCoreEvidence({
         candidate,
         evidenceRoot: root,
         now,
@@ -1537,7 +1537,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     );
     await writeAttempt(root, undefined, { commands });
 
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1560,7 +1560,7 @@ describe("PROVIDER_CORE evidence audit", () => {
         startedAt: summaryStartedAt,
       })}\n`, "utf8");
 
-      await expect(validatePROVIDER_COREEvidence({
+      await expect(validateProviderCoreEvidence({
         candidate,
         evidenceRoot: root,
         now,
@@ -1605,7 +1605,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     });
     await replaceSummaryAttempt(root, 2, replacement);
 
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1618,7 +1618,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       startedAt: at(recordRunId, 18),
     });
     await replaceSummaryAttempt(root, 2, reversed);
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1641,7 +1641,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     ), { recursive: true });
     await writeAttempt(root, undefined, { runId: "repeat-01" });
 
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1671,7 +1671,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     } else {
       await mkdir(join(localRoot, "runs", "stale-run"));
     }
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1686,7 +1686,7 @@ describe("PROVIDER_CORE evidence audit", () => {
     await writeCompleteEvidence(target);
     const linkedRoot = join(root, "linked-evidence");
     await symlink(target, linkedRoot);
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: linkedRoot,
       now,
@@ -1704,7 +1704,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       join(target, "test-results", "provider-core", candidate, "local"),
       join(candidateRoot, "local"),
     );
-    await expect(validatePROVIDER_COREEvidence({
+    await expect(validateProviderCoreEvidence({
       candidate,
       evidenceRoot: root,
       now,
@@ -1715,20 +1715,20 @@ describe("PROVIDER_CORE evidence audit", () => {
   it("fails closed when package output is absent or contains provider test capability", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-provider-core-package-audit-"));
     roots.push(root);
-    expect(await validatePROVIDER_COREPackageOutput(join(root, "missing"))).toBe("missing");
+    expect(await validateProviderCorePackageOutput(join(root, "missing"))).toBe("missing");
 
     const outputRoot = join(root, "out");
     const bundle = join(outputRoot, "main", "index.js");
     await mkdir(dirname(bundle), { recursive: true });
     await writeFile(bundle, "export const production = true;\n", "utf8");
-    expect(await validatePROVIDER_COREPackageOutput(outputRoot)).toBe("pass");
+    expect(await validateProviderCorePackageOutput(outputRoot)).toBe("pass");
 
     await writeFile(
       bundle,
       "export const createTestOnlyProviderHttpGrant = () => undefined;\n",
       "utf8",
     );
-    expect(await validatePROVIDER_COREPackageOutput(outputRoot)).toBe("invalid");
+    expect(await validateProviderCorePackageOutput(outputRoot)).toBe("invalid");
     expect(auditPROVIDER_CORE({
       local: "pass",
       packageScan: "invalid",
@@ -1771,7 +1771,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       },
     };
 
-    await expect(validatePROVIDER_COREPackageOutput("/virtual/package-output", {
+    await expect(validateProviderCorePackageOutput("/virtual/package-output", {
       openDirectory: async () => directory,
     })).resolves.toBe("invalid");
     expect(yielded).toBe(513);
@@ -1798,7 +1798,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       await writeFile(join(current, "index.js"), "export {};\n", "utf8");
     }
 
-    await expect(validatePROVIDER_COREPackageOutput(outputRoot)).resolves.toBe("invalid");
+    await expect(validateProviderCorePackageOutput(outputRoot)).resolves.toBe("invalid");
   });
 
   it("validates the exact build-input manifest before excluding it from the generic source scan", async () => {
@@ -1818,7 +1818,7 @@ describe("PROVIDER_CORE evidence audit", () => {
       validManifest,
     )).toThrow(/forbidden provider test material/u);
     await writeFile(manifestPath, validManifest);
-    await expect(validatePROVIDER_COREPackageOutput(outputRoot)).resolves.toBe("pass");
+    await expect(validateProviderCorePackageOutput(outputRoot)).resolves.toBe("pass");
 
     const valid = JSON.parse(validManifest.toString("utf8")) as {
       inputs: Array<{ path: string; sha256: string }>;
@@ -1863,13 +1863,13 @@ describe("PROVIDER_CORE evidence audit", () => {
     ];
     for (const invalidManifest of invalidManifests) {
       await writeFile(manifestPath, JSON.stringify(invalidManifest), "utf8");
-      await expect(validatePROVIDER_COREPackageOutput(outputRoot)).resolves.toBe("invalid");
+      await expect(validateProviderCorePackageOutput(outputRoot)).resolves.toBe("invalid");
     }
 
     await writeFile(manifestPath, validManifest);
     const wrongPath = join(outputRoot, "metadata", "provider-core-build-inputs.json");
     await mkdir(dirname(wrongPath), { recursive: true });
     await writeFile(wrongPath, validManifest);
-    await expect(validatePROVIDER_COREPackageOutput(outputRoot)).resolves.toBe("invalid");
+    await expect(validateProviderCorePackageOutput(outputRoot)).resolves.toBe("invalid");
   });
 });

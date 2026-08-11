@@ -3,15 +3,15 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  createPROVIDER_COREEvidenceStore,
-  readPROVIDER_COREEvidenceRecord,
-  writePROVIDER_COREEvidenceAtomic,
+  createProviderCoreEvidenceStore,
+  readProviderCoreEvidenceRecord,
+  writeProviderCoreEvidenceAtomic,
 } from "./quality/provider-core/evidence-store.mjs";
 import {
-  capturePROVIDER_COREBootstrapSnapshot,
-  createPROVIDER_COREExecutionContext,
+  captureProviderCoreBootstrapSnapshot,
+  createProviderCoreExecutionContext,
 } from "./quality/provider-core/execution-context.mjs";
-import { capturePROVIDER_COREGitSnapshot } from "./quality/provider-core/git-snapshot.mjs";
+import { captureProviderCoreGitSnapshot } from "./quality/provider-core/git-snapshot.mjs";
 import { parseJsonExact, sha256 } from "./quality/provider-core/evidence-schema.mjs";
 import {
   M5C_EVIDENCE_SCHEMA_VERSION,
@@ -91,7 +91,7 @@ export async function validateM5CLocalEvidence(options) {
   if (!["gate-passed", "audited"].includes(generation.record.status)) {
     throw new Error("M5C local evidence generation is not gate-passed");
   }
-  const store = await createPROVIDER_COREEvidenceStore(localRoot, {
+  const store = await createProviderCoreEvidenceStore(localRoot, {
     trustedRoot: resolve(options.evidenceRoot),
   });
   const files = await store.listRegularFilesBounded({
@@ -213,7 +213,7 @@ export async function scanM5CProductionSources(repositoryRoot) {
   let files = 0;
   let bytes = 0;
   for (const root of roots) {
-    const store = await createPROVIDER_COREEvidenceStore(root);
+    const store = await createProviderCoreEvidenceStore(root);
     const entries = await store.listRegularFilesBounded({
       maximumFiles: 4_096,
       maximumTotalBytes: 64 * 1024 * 1024,
@@ -234,11 +234,11 @@ export async function scanM5CProductionSources(repositoryRoot) {
 
 export async function runM5CAudit(options = {}) {
   const repositoryRoot = resolve(options.repositoryRoot ?? repositoryRootDefault);
-  const context = options.executionContext ?? await createPROVIDER_COREExecutionContext({
+  const context = options.executionContext ?? await createProviderCoreExecutionContext({
     repositoryRoot,
-    snapshot: capturePROVIDER_COREBootstrapSnapshot(options.runtime ?? process),
+    snapshot: captureProviderCoreBootstrapSnapshot(options.runtime ?? process),
   }, options);
-  const snapshot = await capturePROVIDER_COREGitSnapshot(context, { untrackedFiles: "all" });
+  const snapshot = await captureProviderCoreGitSnapshot(context, { untrackedFiles: "all" });
   let evidence = "invalid";
   let packageScan = "invalid";
   if (!snapshot.dirty) {
@@ -249,7 +249,7 @@ export async function runM5CAudit(options = {}) {
     });
     packageScan = await scanM5CProductionSources(repositoryRoot);
   }
-  const completed = await capturePROVIDER_COREGitSnapshot(context, { untrackedFiles: "all" });
+  const completed = await captureProviderCoreGitSnapshot(context, { untrackedFiles: "all" });
   const candidateClean = !snapshot.dirty &&
     !completed.dirty &&
     completed.candidate === snapshot.candidate &&
@@ -269,15 +269,15 @@ export async function runM5CAudit(options = {}) {
       snapshot.candidate,
       "local",
     );
-    const store = await createPROVIDER_COREEvidenceStore(localRoot, {
+    const store = await createProviderCoreEvidenceStore(localRoot, {
       trustedRoot: resolve(options.evidenceRoot ?? repositoryRoot),
     });
-    const gate = await readPROVIDER_COREEvidenceRecord(store, "gate.json", parseM5CGateRecord);
+    const gate = await readProviderCoreEvidenceRecord(store, "gate.json", parseM5CGateRecord);
     const completedAt = (options.now ?? (() => new Date()))();
     const timestamp = completedAt instanceof Date
       ? completedAt.toISOString()
       : new Date(completedAt).toISOString();
-    await writePROVIDER_COREEvidenceAtomic(store, "audit.json", {
+    await writeProviderCoreEvidenceAtomic(store, "audit.json", {
       candidate: gate.candidate,
       completed_at: timestamp,
       generation_id: gate.generation_id,
@@ -289,7 +289,7 @@ export async function runM5CAudit(options = {}) {
       status: "PASS",
       trusted_ci_status: "DEFERRED_NOT_RUN",
     });
-    await writePROVIDER_COREEvidenceAtomic(store, "generation.json", createM5CGenerationRecord({
+    await writeProviderCoreEvidenceAtomic(store, "generation.json", createM5CGenerationRecord({
       candidate: gate.candidate,
       generationId: gate.generation_id,
       safeSnapshotId: gate.safe_snapshot_id,

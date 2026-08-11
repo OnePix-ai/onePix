@@ -19,17 +19,17 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import * as packageVerifierModule from "../../scripts/verify-package.runtime.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { resolvePROVIDER_COREPackageBootstrapPolicy } from "../../scripts/verify-package.mjs";
+import { resolveProviderCorePackageBootstrapPolicy } from "../../scripts/verify-package.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import { assertNoSensitiveProviderSource, PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/quality/provider-core/sensitive-source-policy.mjs";
 
 const {
   assertNoProviderTestMaterial,
-  createPROVIDER_COREPackageEvidenceRecord,
-  parsePROVIDER_COREPackageEvidenceRecord,
-  readPROVIDER_COREBoundedPackageDirectory,
+  createProviderCorePackageEvidenceRecord,
+  parseProviderCorePackageEvidenceRecord,
+  readProviderCoreBoundedPackageDirectory,
   runtimeTargetForContext,
-  validatePROVIDER_COREExternalPackageFiles,
+  validateProviderCoreExternalPackageFiles,
 } = packageVerifierModule;
 
 interface DesktopConfig {
@@ -138,7 +138,7 @@ describe("PROVIDER_CORE production package contract", () => {
         writeFile(archivePath, "sealed archive\n", "utf8"),
         writeFile(companionPath, "package context\n", "utf8"),
       ]);
-      const record = await createPROVIDER_COREPackageEvidenceRecord({
+      const record = await createProviderCorePackageEvidenceRecord({
         candidate: "a".repeat(40),
         completedAt: new Date("2026-07-30T01:00:00.000Z"),
         packageRoot,
@@ -176,8 +176,8 @@ describe("PROVIDER_CORE production package contract", () => {
         status: "PASS",
         trust_scope: "local-controlled-checkout-v1",
       });
-      expect(parsePROVIDER_COREPackageEvidenceRecord(record)).toEqual(record);
-      expect(() => parsePROVIDER_COREPackageEvidenceRecord({
+      expect(parseProviderCorePackageEvidenceRecord(record)).toEqual(record);
+      expect(() => parseProviderCorePackageEvidenceRecord({
         ...record,
         runtime_target: "linux-x64",
       })).toThrow("PROVIDER_CORE package evidence record is invalid");
@@ -190,7 +190,7 @@ describe("PROVIDER_CORE production package contract", () => {
     const packageRoot = await mkdtemp(join(tmpdir(), "onepix-provider-core-mac-links-"));
     try {
       await createMacFrameworkLinks(packageRoot);
-      await expect(createPROVIDER_COREPackageEvidenceRecord({
+      await expect(createProviderCorePackageEvidenceRecord({
         candidate: "a".repeat(40),
         completedAt: new Date("2026-07-30T01:00:00.000Z"),
         packageRoot,
@@ -204,7 +204,7 @@ describe("PROVIDER_CORE production package contract", () => {
         "/tmp",
         join(packageRoot, "mac", "onePix.app", "Contents", "escape"),
       );
-      await expect(createPROVIDER_COREPackageEvidenceRecord({
+      await expect(createProviderCorePackageEvidenceRecord({
         candidate: "a".repeat(40),
         completedAt: new Date("2026-07-30T01:00:00.000Z"),
         packageRoot,
@@ -240,7 +240,7 @@ describe("PROVIDER_CORE production package contract", () => {
       const ffprobe = await realpath(join(mediaRoot, "ffprobe"));
       const exactApplication = await realpath(application);
 
-      expect(resolvePROVIDER_COREPackageBootstrapPolicy(
+      expect(resolveProviderCorePackageBootstrapPolicy(
         ["node", "scripts/verify-package.mjs", packageRoot],
         "darwin",
         "x64",
@@ -251,7 +251,7 @@ describe("PROVIDER_CORE production package contract", () => {
         },
         packageSmokeExecutable: undefined,
       });
-      expect(resolvePROVIDER_COREPackageBootstrapPolicy(
+      expect(resolveProviderCorePackageBootstrapPolicy(
         ["node", "scripts/verify-package.mjs", "--smoke", packageRoot],
         "darwin",
         "x64",
@@ -289,7 +289,7 @@ describe("PROVIDER_CORE production package contract", () => {
     const packageRoot = await mkdtemp(join(tmpdir(), "onepix-provider-core-external-text-"));
     try {
       await writeFile(join(packageRoot, "injected"), source);
-      await expect(validatePROVIDER_COREExternalPackageFiles(packageRoot))
+      await expect(validateProviderCoreExternalPackageFiles(packageRoot))
         .rejects.toThrow(/provider|credential|authorization|fixture|test material/iu);
     } finally {
       await rm(packageRoot, { force: true, recursive: true });
@@ -306,7 +306,7 @@ describe("PROVIDER_CORE production package contract", () => {
           `exec("${directPython3} worker.py");`,
         ].join("\n"),
       );
-      await expect(validatePROVIDER_COREExternalPackageFiles(packageRoot))
+      await expect(validateProviderCoreExternalPackageFiles(packageRoot))
         .rejects.toThrow(/forbidden Python invocation/iu);
     } finally {
       await rm(packageRoot, { force: true, recursive: true });
@@ -323,7 +323,7 @@ describe("PROVIDER_CORE production package contract", () => {
           Buffer.from("Authorization: Bearer packaged-secret-value"),
         ]),
       );
-      await expect(validatePROVIDER_COREExternalPackageFiles(packageRoot))
+      await expect(validateProviderCoreExternalPackageFiles(packageRoot))
         .resolves.toBeUndefined();
     } finally {
       await rm(packageRoot, { force: true, recursive: true });
@@ -336,7 +336,7 @@ describe("PROVIDER_CORE production package contract", () => {
       const oversizedPath = join(packageRoot, "oversized.txt");
       await writeFile(oversizedPath, "");
       await truncate(oversizedPath, (4 * 1024 * 1024) + 1);
-      await expect(validatePROVIDER_COREExternalPackageFiles(packageRoot))
+      await expect(validateProviderCoreExternalPackageFiles(packageRoot))
         .rejects.toThrow("ordinary text file exceeds package scan bound");
     } finally {
       await rm(packageRoot, { force: true, recursive: true });
@@ -363,7 +363,7 @@ describe("PROVIDER_CORE production package contract", () => {
       },
     };
 
-    await expect(readPROVIDER_COREBoundedPackageDirectory(
+    await expect(readProviderCoreBoundedPackageDirectory(
       "/package",
       { entries: 0 },
       { openDirectory: async () => directory },

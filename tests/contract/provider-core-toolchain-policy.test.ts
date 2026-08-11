@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { derivePROVIDER_COREToolchainPolicy, parseBoundedTree, POLICY_ROOTS } from "../../scripts/quality/provider-core/toolchain-policy-runtime.mjs";
+import { deriveProviderCoreToolchainPolicy, parseBoundedTree, POLICY_ROOTS } from "../../scripts/quality/provider-core/toolchain-policy-runtime.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { readPROVIDER_CORECandidatePolicySource } from "../../scripts/quality/provider-core/toolchain-policy.mjs";
+import { readProviderCoreCandidatePolicySource } from "../../scripts/quality/provider-core/toolchain-policy.mjs";
 // @ts-expect-error Task 2 provides repository-scoped installed tooling identity.
 import { resolveInstalledToolingIdentity } from "../../scripts/quality/provider-core/installed-tooling.mjs";
 
@@ -143,7 +143,7 @@ function recordingGit(
 
 describe("PROVIDER_CORE semantic toolchain policy", () => {
   it("derives the exact current repository workflow policy", async () => {
-    await expect(derivePROVIDER_COREToolchainPolicy(await repositoryPolicySource()))
+    await expect(deriveProviderCoreToolchainPolicy(await repositoryPolicySource()))
       .resolves.toMatchObject({ candidate });
   });
 
@@ -163,7 +163,7 @@ describe("PROVIDER_CORE semantic toolchain policy", () => {
       desktopBuildPolicy(manifest).setupCount += 1;
     }],
   ] as const)("rejects repository policy drift in %s", async (_name, mutateManifest) => {
-    await expect(derivePROVIDER_COREToolchainPolicy(
+    await expect(deriveProviderCoreToolchainPolicy(
       await repositoryPolicySource(mutateManifest),
     )).rejects.toThrow("PROVIDER_CORE candidate policy source is invalid");
   });
@@ -183,7 +183,7 @@ describe("PROVIDER_CORE semantic toolchain policy", () => {
       readonly executable: string;
     }> = [];
 
-    await expect(readPROVIDER_CORECandidatePolicySource(context, {
+    await expect(readProviderCoreCandidatePolicySource(context, {
       runGit: recordingGit(calls, treeWithEntries(65)),
     })).rejects.toThrow("PROVIDER_CORE candidate policy source exceeds file limit");
 
@@ -203,7 +203,7 @@ describe("PROVIDER_CORE semantic toolchain policy", () => {
     ].join("\n");
     const files = policyFiles(workflow);
     const calls: string[][] = [];
-    const source = await readPROVIDER_CORECandidatePolicySource(context, {
+    const source = await readProviderCoreCandidatePolicySource(context, {
       async readBatch({ entries }: { readonly entries: readonly { readonly blobId: string; readonly path: string }[] }) {
         calls.push(entries.map((entry) => entry.path));
         return files;
@@ -217,7 +217,7 @@ describe("PROVIDER_CORE semantic toolchain policy", () => {
     });
 
     expect(calls).toEqual([files.map((file) => file.path).sort()]);
-    await expect(derivePROVIDER_COREToolchainPolicy(source)).resolves.toMatchObject({
+    await expect(deriveProviderCoreToolchainPolicy(source)).resolves.toMatchObject({
       candidate,
       workflowSetupCount: 1,
     });
@@ -241,7 +241,7 @@ describe("PROVIDER_CORE semantic toolchain policy", () => {
       "        with: { version: \"11.7.0\" }",
       extraStep,
     ].join("\n");
-    await expect(derivePROVIDER_COREToolchainPolicy(Object.freeze({
+    await expect(deriveProviderCoreToolchainPolicy(Object.freeze({
       candidate,
       files: policyFiles(workflow),
       kind: "provider-core-candidate-policy-source",
@@ -251,7 +251,7 @@ describe("PROVIDER_CORE semantic toolchain policy", () => {
 
   it("rejects a missing Action from the exact manifest multiset", async () => {
     const workflow = "jobs:\n  verify:\n    steps: []\n";
-    await expect(derivePROVIDER_COREToolchainPolicy(Object.freeze({
+    await expect(deriveProviderCoreToolchainPolicy(Object.freeze({
       candidate,
       files: policyFiles(workflow),
       kind: "provider-core-candidate-policy-source",
@@ -267,7 +267,7 @@ describe("PROVIDER_CORE semantic toolchain policy", () => {
     ["non-string uses", "steps:\n  - uses: 42\n"],
     ["unpinned action", "steps:\n  - uses: pnpm/action-setup@v4\n"],
   ])("rejects %s workflow syntax or semantic policy", async (_name, workflow) => {
-    await expect(derivePROVIDER_COREToolchainPolicy(Object.freeze({
+    await expect(deriveProviderCoreToolchainPolicy(Object.freeze({
       candidate,
       files: policyFiles(workflow),
       kind: "provider-core-candidate-policy-source",
@@ -283,7 +283,7 @@ describe("PROVIDER_CORE semantic toolchain policy", () => {
       "  - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa",
       "    with: { version: 11.7.0 }",
     ].join("\n");
-    await expect(derivePROVIDER_COREToolchainPolicy(Object.freeze({
+    await expect(deriveProviderCoreToolchainPolicy(Object.freeze({
       candidate,
       files: policyFiles(workflow),
       kind: "provider-core-candidate-policy-source",

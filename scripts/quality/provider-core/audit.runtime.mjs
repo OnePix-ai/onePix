@@ -14,33 +14,33 @@ import { fileURLToPath } from "node:url";
 import {
   PROVIDER_CORE_RUNTIME_TARGETS,
   canonicalJson,
-  isPROVIDER_CORECandidate,
+  isProviderCoreCandidate,
   parseJsonExact,
-  parsePROVIDER_COREAttemptRecord,
-  parsePROVIDER_CORECanonicalRecord,
-  parsePROVIDER_COREGenerationRecord,
-  parsePROVIDER_CORERepeatSummaryRecord,
-  parsePROVIDER_CORETrustedRecord,
-  samePROVIDER_COREIdentity,
+  parseProviderCoreAttemptRecord,
+  parseProviderCoreCanonicalRecord,
+  parseProviderCoreGenerationRecord,
+  parseProviderCoreRepeatSummaryRecord,
+  parseProviderCoreTrustedRecord,
+  sameProviderCoreIdentity,
   sha256,
 } from "./evidence-schema.mjs";
 import {
   PROVIDER_CORE_EVIDENCE_MAXIMUM_DEPTH,
-  createPROVIDER_COREEvidenceStore,
-  readPROVIDER_COREEvidenceRecord,
-  transitionPROVIDER_COREGeneration,
+  createProviderCoreEvidenceStore,
+  readProviderCoreEvidenceRecord,
+  transitionProviderCoreGeneration,
 } from "./evidence-store.mjs";
 import {
-  capturePROVIDER_COREBootstrapSnapshot,
-  createPROVIDER_COREExecutionContext,
+  captureProviderCoreBootstrapSnapshot,
+  createProviderCoreExecutionContext,
 } from "./execution-context.mjs";
-import { capturePROVIDER_COREGitSnapshot } from "./git-snapshot.mjs";
+import { captureProviderCoreGitSnapshot } from "./git-snapshot.mjs";
 import {
   PROVIDER_CORE_CANONICAL_COMMANDS,
   canonicalCommandSetSha256,
   commandSha256,
 } from "../../run-provider-core-canonical.runtime.mjs";
-import { readPROVIDER_CORECandidateToolchainPolicy } from "./toolchain-policy-runtime.mjs";
+import { readProviderCoreCandidateToolchainPolicy } from "./toolchain-policy-runtime.mjs";
 
 const repositoryRootDefault = dirname(dirname(dirname(dirname(fileURLToPath(import.meta.url)))));
 const execFileAsync = promisify(execFile);
@@ -84,7 +84,7 @@ function candidateLockfileSha256(source, policy) {
     : sha256(policy.pnpmLockBlob);
 }
 
-export async function collectPROVIDER_COREEvidenceTree(root) {
+export async function collectProviderCoreEvidenceTree(root) {
   const rootBefore = await lstat(root);
   if (rootBefore.isSymbolicLink() || !rootBefore.isDirectory()) {
     throw new Error("PROVIDER_CORE evidence root is invalid");
@@ -198,10 +198,10 @@ async function validateRunRecord({
   policy,
 }) {
   const record = expectedAttempt === undefined
-    ? parsePROVIDER_CORECanonicalRecord(parseJsonExact(bytes))
-    : parsePROVIDER_COREAttemptRecord(parseJsonExact(bytes));
+    ? parseProviderCoreCanonicalRecord(parseJsonExact(bytes))
+    : parseProviderCoreAttemptRecord(parseJsonExact(bytes));
   if (
-    !samePROVIDER_COREIdentity(record, identity) ||
+    !sameProviderCoreIdentity(record, identity) ||
     record.candidate !== candidate ||
     record.command_set_sha256 !== canonicalCommandSetSha256() ||
     canonicalJson(record.toolchainPolicy) !== canonicalJson(policy)
@@ -295,14 +295,14 @@ async function validateRunRecord({
   };
 }
 
-export async function validatePROVIDER_COREEvidence(options) {
+export async function validateProviderCoreEvidence(options) {
   let rootPresent = false;
   try {
     const candidate = options.candidate;
-    if (!isPROVIDER_CORECandidate(candidate)) return "invalid";
+    if (!isProviderCoreCandidate(candidate)) return "invalid";
     const candidateToolchain = await (
       options.readCandidateToolchainPolicy ??
-      readPROVIDER_CORECandidateToolchainPolicy
+      readProviderCoreCandidateToolchainPolicy
     )({
       ...options.executionContext,
       candidate,
@@ -337,12 +337,12 @@ export async function validatePROVIDER_COREEvidence(options) {
     if (localMetadata.isSymbolicLink() || !localMetadata.isDirectory()) {
       throw new Error("PROVIDER_CORE evidence root is invalid");
     }
-    const store = await createPROVIDER_COREEvidenceStore(
+    const store = await createProviderCoreEvidenceStore(
       localRoot,
       options.evidenceStoreDependencies,
     );
     await store.recoverOrphanedTransitionTemporaries();
-    const tree = await collectPROVIDER_COREEvidenceTree(localRoot);
+    const tree = await collectProviderCoreEvidenceTree(localRoot);
     const files = tree.files.map((file) => ({
       ...file,
       relativePath: [
@@ -353,10 +353,10 @@ export async function validatePROVIDER_COREEvidence(options) {
         file.relativePath,
       ].join("/"),
     }));
-    const generation = await readPROVIDER_COREEvidenceRecord(
+    const generation = await readProviderCoreEvidenceRecord(
       store,
       "generation.json",
-      parsePROVIDER_COREGenerationRecord,
+      parseProviderCoreGenerationRecord,
     );
     const now = options.now instanceof Date ? options.now : new Date();
     const generationTime = freshInterval(
@@ -381,7 +381,7 @@ export async function validatePROVIDER_COREEvidence(options) {
     };
     if (
       !["repeat-passed", "audited"].includes(generation.status) ||
-      !samePROVIDER_COREIdentity(generation, expectedIdentity)
+      !sameProviderCoreIdentity(generation, expectedIdentity)
     ) {
       throw new Error("PROVIDER_CORE evidence generation is invalid");
     }
@@ -397,14 +397,14 @@ export async function validatePROVIDER_COREEvidence(options) {
     const summaryBytes = await store.readRegularBounded(
       "repeat-summary.json",
     );
-    const summary = parsePROVIDER_CORERepeatSummaryRecord(parseJsonExact(summaryBytes));
+    const summary = parseProviderCoreRepeatSummaryRecord(parseJsonExact(summaryBytes));
     const summaryTime = freshInterval(
       summary.startedAt,
       summary.completedAt,
       now,
     );
     if (
-      !samePROVIDER_COREIdentity(summary, generation) ||
+      !sameProviderCoreIdentity(summary, generation) ||
       Date.parse(canonical.startedAt) < generationTime.started ||
       Date.parse(canonical.completedAt) > summaryTime.started ||
       summaryTime.completed > generationTime.completed
@@ -535,7 +535,7 @@ async function collectPackageFiles(
   return files;
 }
 
-export async function validatePROVIDER_COREPackageOutput(outputRoot, options = {}) {
+export async function validateProviderCorePackageOutput(outputRoot, options = {}) {
   try {
     const files = await collectPackageFiles(
       outputRoot,
@@ -548,13 +548,13 @@ export async function validatePROVIDER_COREPackageOutput(outputRoot, options = {
     if (files.length === 0) return "missing";
     const {
       assertNoProviderTestMaterial,
-      validatePROVIDER_COREBuildInputManifest,
+      validateProviderCoreBuildInputManifest,
     } =
       await import("../../verify-package.runtime.mjs");
     for (const file of files) {
       const bytes = await exactRegularBytes(file.path);
       if (file.relativePath === "main/provider-core-build-inputs.json") {
-        validatePROVIDER_COREBuildInputManifest(bytes, file.relativePath, {
+        validateProviderCoreBuildInputManifest(bytes, file.relativePath, {
           repositoryRoot: options.repositoryRoot,
         });
       } else {
@@ -567,7 +567,7 @@ export async function validatePROVIDER_COREPackageOutput(outputRoot, options = {
   }
 }
 
-export async function verifyPROVIDER_COREAttestation(
+export async function verifyProviderCoreAttestation(
   subjectPath,
   expectedSha256,
   record,
@@ -648,7 +648,7 @@ async function trustedFile(root, relativePath) {
   return { bytes: await exactRegularBytes(path), path };
 }
 
-export async function validatePROVIDER_CORETrustedEvidence(options) {
+export async function validateProviderCoreTrustedEvidence(options) {
   const root = resolve(options.trustedRoot);
   const wrapperRoot = join(root, "test-results", "provider-core", "trusted");
   let wrapperRootPresent = false;
@@ -685,7 +685,7 @@ export async function validatePROVIDER_CORETrustedEvidence(options) {
     for (const name of wrapperNames) {
       const path = join(wrapperRoot, name);
       const bytes = await exactRegularBytes(path);
-      const record = parsePROVIDER_CORETrustedRecord(parseJsonExact(bytes));
+      const record = parseProviderCoreTrustedRecord(parseJsonExact(bytes));
       if (
         record.candidate !== options.candidate ||
         record.repository !== options.repository ||
@@ -720,7 +720,7 @@ export async function validatePROVIDER_CORETrustedEvidence(options) {
     if (sha256(summarySubject.bytes) !== contract.subject_sha256) {
       throw new Error("PROVIDER_CORE trusted contract subject digest is invalid");
     }
-    const summary = parsePROVIDER_CORERepeatSummaryRecord(
+    const summary = parseProviderCoreRepeatSummaryRecord(
       parseJsonExact(summarySubject.bytes),
     );
     if (summary.candidate !== options.candidate) {
@@ -746,9 +746,9 @@ export async function validatePROVIDER_CORETrustedEvidence(options) {
       if (sha256(scanSubject.bytes) !== record.subject_sha256) {
         throw new Error("PROVIDER_CORE trusted package scan digest is invalid");
       }
-      const { parsePROVIDER_COREPackageEvidenceRecord } =
+      const { parseProviderCorePackageEvidenceRecord } =
         await import("../../verify-package.runtime.mjs");
-      const scan = parsePROVIDER_COREPackageEvidenceRecord(
+      const scan = parseProviderCorePackageEvidenceRecord(
         parseJsonExact(scanSubject.bytes),
       );
       if (
@@ -774,7 +774,7 @@ export async function validatePROVIDER_CORETrustedEvidence(options) {
         },
       );
     }
-    const verify = options.verifyAttestation ?? verifyPROVIDER_COREAttestation;
+    const verify = options.verifyAttestation ?? verifyProviderCoreAttestation;
     for (const subject of [...wrapperSubjects, ...trustedSubjects]) {
       if (
         !await verify(
@@ -836,7 +836,7 @@ export function auditPROVIDER_CORE(options = {}) {
   });
 }
 
-export function parsePROVIDER_COREAuditArgs(args) {
+export function parseProviderCoreAuditArgs(args) {
   const options = { requireTrusted: false };
   for (let index = 0; index < args.length; index += 1) {
     const value = args[index];
@@ -863,14 +863,14 @@ export async function markGenerationAudited(evidenceRoot, candidate) {
     candidate,
     "local",
   );
-  const store = await createPROVIDER_COREEvidenceStore(localRoot);
-  const generation = await readPROVIDER_COREEvidenceRecord(
+  const store = await createProviderCoreEvidenceStore(localRoot);
+  const generation = await readProviderCoreEvidenceRecord(
     store,
     "generation.json",
-    parsePROVIDER_COREGenerationRecord,
+    parseProviderCoreGenerationRecord,
   );
   if (generation.status === "repeat-passed") {
-    await transitionPROVIDER_COREGeneration(store, generation, {
+    await transitionProviderCoreGeneration(store, generation, {
       ...generation,
       status: "audited",
       updated_at: new Date().toISOString(),
@@ -878,17 +878,17 @@ export async function markGenerationAudited(evidenceRoot, candidate) {
   }
 }
 
-export async function runPROVIDER_COREAudit(options = {}) {
+export async function runProviderCoreAudit(options = {}) {
   const requestedRepositoryRoot = resolve(
     options.repositoryRoot ?? repositoryRootDefault,
   );
   const executionContext = options.executionContext ??
-    await createPROVIDER_COREExecutionContext({
+    await createProviderCoreExecutionContext({
       repositoryRoot: requestedRepositoryRoot,
       requireGitHubCli:
         options.trustedRoot !== undefined &&
         options.verifyAttestation === undefined,
-      snapshot: capturePROVIDER_COREBootstrapSnapshot(
+      snapshot: captureProviderCoreBootstrapSnapshot(
         options.runtime ?? process,
       ),
     }, options);
@@ -902,12 +902,12 @@ export async function runPROVIDER_COREAudit(options = {}) {
   const runGit = options.git === undefined
     ? options.runGit
     : async ({ args }) => Buffer.from(await options.git(args.slice(2)));
-  const snapshot = await capturePROVIDER_COREGitSnapshot(executionContext, {
+  const snapshot = await captureProviderCoreGitSnapshot(executionContext, {
     ...(runGit === undefined ? {} : { runGit }),
     untrackedFiles: "all",
   });
   const candidate = snapshot.candidate;
-  const local = await validatePROVIDER_COREEvidence({
+  const local = await validateProviderCoreEvidence({
     candidate,
     evidenceRoot: artifactRoot,
     now: options.now,
@@ -916,14 +916,14 @@ export async function runPROVIDER_COREAudit(options = {}) {
     safeSnapshotId: snapshot.safeSnapshotId,
     executionContext,
   });
-  const packageScan = await validatePROVIDER_COREPackageOutput(
+  const packageScan = await validateProviderCorePackageOutput(
     options.packageOutputRoot ??
       join(artifactRoot, "apps", "desktop", "out"),
     { repositoryRoot },
   );
   const trusted = trustedRoot === undefined
     ? "missing"
-    : await validatePROVIDER_CORETrustedEvidence({
+    : await validateProviderCoreTrustedEvidence({
       attestationDependencies: {
         ...options.attestationDependencies,
         cwd: repositoryRoot,
@@ -953,7 +953,7 @@ export async function runPROVIDER_COREAudit(options = {}) {
         executionContext.environment.GITHUB_WORKFLOW_SHA,
     });
   const result = auditPROVIDER_CORE({
-    candidateClean: isPROVIDER_CORECandidate(candidate) && !snapshot.dirty,
+    candidateClean: isProviderCoreCandidate(candidate) && !snapshot.dirty,
     local,
     packageScan,
     trusted,

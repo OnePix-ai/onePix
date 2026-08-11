@@ -1,11 +1,11 @@
 import { fileURLToPath } from "node:url";
 
-import { runPROVIDER_COREPublicEntrypoint } from "./quality/provider-core/public-entrypoint.mjs";
+import { runProviderCorePublicEntrypoint } from "./quality/provider-core/public-entrypoint.mjs";
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    await runPROVIDER_COREPublicEntrypoint({
-      run: (runtime, context) => runtime.runPROVIDER_CORERepeatCli({
+    await runProviderCorePublicEntrypoint({
+      run: (runtime, context) => runtime.runProviderCoreRepeatCli({
         repeatDependencies: { executionContext: context },
       }),
       runtimeUrl: new URL("./run-provider-core-repeat.runtime.mjs", import.meta.url),

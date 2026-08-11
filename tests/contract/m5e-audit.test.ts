@@ -274,7 +274,7 @@ function trustedOptions(
     runAttempt: "1",
     runId: "123",
     trustedRoot: root,
-    validatePROVIDER_CORETrustedEvidence: vi.fn(async () => "pass"),
+    validateProviderCoreTrustedEvidence: vi.fn(async () => "pass"),
     verifyAttestation: vi.fn(async () => true),
     workflowRef: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
     workflowSha: candidate,
@@ -488,7 +488,7 @@ describe("M5E local evidence audit", () => {
     const options = trustedOptions(evidence.root);
 
     await expect(validateM5ETrustedEvidence(options)).resolves.toBe("pass");
-    expect(options.validatePROVIDER_CORETrustedEvidence).toHaveBeenCalledWith(expect.objectContaining({
+    expect(options.validateProviderCoreTrustedEvidence).toHaveBeenCalledWith(expect.objectContaining({
       candidate,
       producerResults: { contract: "success", package: "success" },
       trustedRoot: evidence.root,
@@ -527,7 +527,7 @@ describe("M5E local evidence audit", () => {
         runAttempt: "1",
         runId: "123",
         trustedRoot: evidence.root,
-        validatePROVIDER_CORETrustedEvidence: validatePROVIDER_CORE,
+        validateProviderCoreTrustedEvidence: validatePROVIDER_CORE,
         verifyAttestation,
         workflowRef: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
         workflowSha: candidate,
@@ -642,7 +642,7 @@ describe("M5E local evidence audit", () => {
   ] as const)("propagates PROVIDER_CORE trusted status %s", async (providerCoreStatus, expected) => {
     const evidence = await validTrustedRoot();
     await expect(validateM5ETrustedEvidence(trustedOptions(evidence.root, {
-      validatePROVIDER_CORETrustedEvidence: vi.fn(async () => providerCoreStatus),
+      validateProviderCoreTrustedEvidence: vi.fn(async () => providerCoreStatus),
     }))).resolves.toBe(expected);
   });
 });

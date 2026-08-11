@@ -305,7 +305,7 @@ async function acquireRecoveryLock(path, identity, ownerToken, api) {
   }
 }
 
-export async function releasePROVIDER_CORERepeatClaim(localRoot, ownerToken, dependencies = {}) {
+export async function releaseProviderCoreRepeatClaim(localRoot, ownerToken, dependencies = {}) {
   if (typeof localRoot !== "string" || !isAbsolute(localRoot) || typeof ownerToken !== "string") {
     invalidClaim();
   }
@@ -349,7 +349,7 @@ export async function releasePROVIDER_CORERepeatClaim(localRoot, ownerToken, dep
   await api.unlink(path);
 }
 
-export async function acquirePROVIDER_CORERepeatClaim(localRoot, identity, dependencies = {}) {
+export async function acquireProviderCoreRepeatClaim(localRoot, identity, dependencies = {}) {
   if (typeof localRoot !== "string" || !isAbsolute(localRoot)) invalidClaim();
   assertIdentity(identity);
   const assertPath = dependencies.assertPath ?? (async () => {});
@@ -407,7 +407,7 @@ export async function acquirePROVIDER_CORERepeatClaim(localRoot, identity, depen
   };
   const release = async () => {
     if (releasePromise === undefined) {
-      releasePromise = releasePROVIDER_CORERepeatClaim(localRoot, ownerToken, { ...api, identity });
+      releasePromise = releaseProviderCoreRepeatClaim(localRoot, ownerToken, { ...api, identity });
     }
     await releasePromise;
   };

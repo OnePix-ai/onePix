@@ -5,26 +5,26 @@ import { fileURLToPath } from "node:url";
 
 import {
   parseJsonExact,
-  parsePROVIDER_COREAttemptRecord,
-  parsePROVIDER_CORECanonicalRecord,
-  parsePROVIDER_COREGenerationRecord,
-  parsePROVIDER_CORERepeatSummaryRecord,
-  samePROVIDER_COREIdentity,
+  parseProviderCoreAttemptRecord,
+  parseProviderCoreCanonicalRecord,
+  parseProviderCoreGenerationRecord,
+  parseProviderCoreRepeatSummaryRecord,
+  sameProviderCoreIdentity,
   sha256,
 } from "./quality/provider-core/evidence-schema.mjs";
 import {
-  createPROVIDER_COREEvidenceStore,
-  readPROVIDER_COREEvidenceRecord,
-  transitionPROVIDER_COREGeneration,
-  writePROVIDER_COREEvidenceAtomic,
+  createProviderCoreEvidenceStore,
+  readProviderCoreEvidenceRecord,
+  transitionProviderCoreGeneration,
+  writeProviderCoreEvidenceAtomic,
 } from "./quality/provider-core/evidence-store.mjs";
 import {
-  capturePROVIDER_COREBootstrapSnapshot,
-  createPROVIDER_COREExecutionContext,
+  captureProviderCoreBootstrapSnapshot,
+  createProviderCoreExecutionContext,
 } from "./quality/provider-core/execution-context.mjs";
-import { capturePROVIDER_COREGitSnapshot } from "./quality/provider-core/git-snapshot.mjs";
-import { acquirePROVIDER_CORERepeatClaim } from "./quality/provider-core/repeat-claim.mjs";
-import { validatePROVIDER_CORERunId } from "./run-provider-core-canonical.runtime.mjs";
+import { captureProviderCoreGitSnapshot } from "./quality/provider-core/git-snapshot.mjs";
+import { acquireProviderCoreRepeatClaim } from "./quality/provider-core/repeat-claim.mjs";
+import { validateProviderCoreRunId } from "./run-provider-core-canonical.runtime.mjs";
 
 const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
 const candidatePattern = /^[a-f0-9]{40}$/u;
@@ -57,7 +57,7 @@ async function repeatSnapshot(executionContext, dependencies) {
     : async ({ args }) => Buffer.from(
       await dependencies.git(args.slice(2)),
     );
-  return capturePROVIDER_COREGitSnapshot(executionContext, {
+  return captureProviderCoreGitSnapshot(executionContext, {
     ...(runGit === undefined ? {} : { runGit }),
     untrackedFiles: "all",
   });
@@ -164,18 +164,18 @@ async function defaultRunCanonical(attempt, context) {
 
 async function transitionFailed(store, identity, now) {
   try {
-    const current = await readPROVIDER_COREEvidenceRecord(
+    const current = await readProviderCoreEvidenceRecord(
       store,
       "generation.json",
-      parsePROVIDER_COREGenerationRecord,
+      parseProviderCoreGenerationRecord,
     );
     if (
-      !samePROVIDER_COREIdentity(current, identity) ||
+      !sameProviderCoreIdentity(current, identity) ||
       ["audited", "failed"].includes(current.status)
     ) {
       return;
     }
-    await transitionPROVIDER_COREGeneration(store, current, {
+    await transitionProviderCoreGeneration(store, current, {
       ...current,
       status: "failed",
       updated_at: now().toISOString(),
@@ -185,14 +185,14 @@ async function transitionFailed(store, identity, now) {
   }
 }
 
-export async function runPROVIDER_CORERepeat(dependencies = {}) {
+export async function runProviderCoreRepeat(dependencies = {}) {
   const requestedRepositoryRoot = resolve(
     dependencies.repositoryRoot ?? repositoryRootDefault,
   );
   const executionContext = dependencies.executionContext ??
-    await createPROVIDER_COREExecutionContext({
+    await createProviderCoreExecutionContext({
       repositoryRoot: requestedRepositoryRoot,
-      snapshot: capturePROVIDER_COREBootstrapSnapshot(
+      snapshot: captureProviderCoreBootstrapSnapshot(
         dependencies.runtime ?? process,
       ),
     }, dependencies);
@@ -221,15 +221,15 @@ export async function runPROVIDER_CORERepeat(dependencies = {}) {
   const now = dependencies.now ?? (() => new Date());
   const signal =
     dependencies.signal ?? dependencies.claimDependencies?.signal;
-  const store = await createPROVIDER_COREEvidenceStore(localRoot, {
+  const store = await createProviderCoreEvidenceStore(localRoot, {
     trustedRoot: evidenceRoot,
   });
   let generation;
   try {
-    generation = await readPROVIDER_COREEvidenceRecord(
+    generation = await readProviderCoreEvidenceRecord(
       store,
       "generation.json",
-      parsePROVIDER_COREGenerationRecord,
+      parseProviderCoreGenerationRecord,
     );
   } catch (error) {
     if (error?.code === "ENOENT") {
@@ -251,10 +251,10 @@ export async function runPROVIDER_CORERepeat(dependencies = {}) {
   }
   let canonical;
   try {
-    canonical = await readPROVIDER_COREEvidenceRecord(
+    canonical = await readProviderCoreEvidenceRecord(
       store,
       "canonical.json",
-      parsePROVIDER_CORECanonicalRecord,
+      parseProviderCoreCanonicalRecord,
     );
   } catch (error) {
     throw new Error(
@@ -262,11 +262,11 @@ export async function runPROVIDER_CORERepeat(dependencies = {}) {
       { cause: error },
     );
   }
-  if (!samePROVIDER_COREIdentity(canonical, generation)) {
+  if (!sameProviderCoreIdentity(canonical, generation)) {
     throw new Error("PROVIDER_CORE repeat requires matching canonical PASS evidence");
   }
   await store.assertTrustedPath();
-  const acquire = dependencies.acquireRepeatClaim ?? acquirePROVIDER_CORERepeatClaim;
+  const acquire = dependencies.acquireRepeatClaim ?? acquireProviderCoreRepeatClaim;
   const claim = await acquire(localRoot, {
     candidate: generation.candidate,
     generationId: generation.generation_id,
@@ -282,7 +282,7 @@ export async function runPROVIDER_CORERepeat(dependencies = {}) {
       canonical.runId,
       store.assertTrustedPath,
     );
-    generation = await transitionPROVIDER_COREGeneration(store, generation, {
+    generation = await transitionProviderCoreGeneration(store, generation, {
       ...generation,
       status: "repeat-running",
       updated_at: now().toISOString(),
@@ -293,7 +293,7 @@ export async function runPROVIDER_CORERepeat(dependencies = {}) {
       await requireIdentity(executionContext, dependencies, generation);
       const runId =
         `repeat-${String(attempt).padStart(2, "0")}-${nonce}`;
-      validatePROVIDER_CORERunId(runId);
+      validateProviderCoreRunId(runId);
       const context = Object.freeze({
         candidate: generation.candidate,
         environment:
@@ -314,11 +314,11 @@ export async function runPROVIDER_CORERepeat(dependencies = {}) {
       const path =
         `attempt-${String(attempt).padStart(2, "0")}.json`;
       const bytes = await store.readRegularBounded(path);
-      const record = parsePROVIDER_COREAttemptRecord(
+      const record = parseProviderCoreAttemptRecord(
         parseJsonExact(bytes),
       );
       if (
-        !samePROVIDER_COREIdentity(record, generation) ||
+        !sameProviderCoreIdentity(record, generation) ||
         record.repeatAttempt !== attempt ||
         record.runId !== runId
       ) {
@@ -348,7 +348,7 @@ export async function runPROVIDER_CORERepeat(dependencies = {}) {
         "PROVIDER_CORE repeat requires exactly 20 unique PASS attempts",
       );
     }
-    const summary = parsePROVIDER_CORERepeatSummaryRecord({
+    const summary = parseProviderCoreRepeatSummaryRecord({
       attemptSetSha256: sha256(JSON.stringify(attempts)),
       attempts,
       completedAt: now().toISOString(),
@@ -367,8 +367,8 @@ export async function runPROVIDER_CORERepeat(dependencies = {}) {
       status: "PASS",
     });
     await requireIdentity(executionContext, dependencies, generation);
-    await writePROVIDER_COREEvidenceAtomic(store, "repeat-summary.json", summary);
-    await transitionPROVIDER_COREGeneration(store, generation, {
+    await writeProviderCoreEvidenceAtomic(store, "repeat-summary.json", summary);
+    await transitionProviderCoreGeneration(store, generation, {
       ...generation,
       status: "repeat-passed",
       updated_at: summary.completedAt,
@@ -392,14 +392,14 @@ export async function runPROVIDER_CORERepeat(dependencies = {}) {
   }
 }
 
-export async function runPROVIDER_CORERepeatCli(dependencies = {}) {
+export async function runProviderCoreRepeatCli(dependencies = {}) {
   const signalSource = dependencies.signalSource ?? process;
   const controller = new AbortController();
   const abort = () => controller.abort();
   signalSource.on("SIGINT", abort);
   signalSource.on("SIGTERM", abort);
   try {
-    return await (dependencies.runRepeat ?? runPROVIDER_CORERepeat)({
+    return await (dependencies.runRepeat ?? runProviderCoreRepeat)({
       ...dependencies.repeatDependencies,
       signal: controller.signal,
     });

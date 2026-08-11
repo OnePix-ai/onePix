@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { runPROVIDER_COREBoundedProcess } from "./bounded-process.mjs";
+import { runProviderCoreBoundedProcess } from "./bounded-process.mjs";
 
 export const POLICY_ROOTS = Object.freeze([
   "package.json",
@@ -73,7 +73,7 @@ export function parseBoundedTree(listing, options = {}) {
 }
 
 async function spawnBatch(context, entries, spawnProcess) {
-  const result = await runPROVIDER_COREBoundedProcess(
+  const result = await runProviderCoreBoundedProcess(
     context.gitExecutable,
     [
       "-C",
@@ -128,7 +128,7 @@ export async function readBatch({ context, entries, spawnProcess }) {
   return Object.freeze(files);
 }
 
-export async function readPROVIDER_CORECandidatePolicySource(context, dependencies = {}) {
+export async function readProviderCoreCandidatePolicySource(context, dependencies = {}) {
   if (
     context === null ||
     typeof context !== "object" ||
@@ -283,7 +283,7 @@ function collectSteps(value, results = []) {
   return results;
 }
 
-export async function derivePROVIDER_COREToolchainPolicy(source) {
+export async function deriveProviderCoreToolchainPolicy(source) {
   const files = decodeFiles(source);
   const manifest = validateManifest(parseJson(files.get(policyManifestPath).bytes));
   const packageJson = parseJson(files.get("package.json").bytes);

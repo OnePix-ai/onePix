@@ -4,11 +4,11 @@ import { fileURLToPath } from "node:url";
 
 import {
   resolveNodeCliInvocation,
-  runWithPROVIDER_CORENetworkAudit,
+  runWithProviderCoreNetworkAudit,
 } from "./quality/provider-core/network-guard.mjs";
 import {
-  capturePROVIDER_COREBootstrapSnapshot,
-  createPROVIDER_COREExecutionContext,
+  captureProviderCoreBootstrapSnapshot,
+  createProviderCoreExecutionContext,
 } from "./quality/provider-core/execution-context.mjs";
 
 const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -51,15 +51,15 @@ export const PROVIDER_CORE_TESTS = Object.freeze([
   "tests/contract/ipc.contract.test.ts",
 ]);
 
-export async function runPROVIDER_CORETests(dependencies = {}) {
+export async function runProviderCoreTests(dependencies = {}) {
   const context = dependencies.context ??
     await (
       dependencies.createContext?.() ??
-      createPROVIDER_COREExecutionContext({
+      createProviderCoreExecutionContext({
         repositoryRoot: resolve(
           dependencies.repositoryRoot ?? repositoryRootDefault,
         ),
-        snapshot: capturePROVIDER_COREBootstrapSnapshot(
+        snapshot: captureProviderCoreBootstrapSnapshot(
           dependencies.runtime ?? process,
         ),
       })
@@ -79,7 +79,7 @@ export async function runPROVIDER_CORETests(dependencies = {}) {
       repositoryRoot: context.repositoryRoot,
     },
   );
-  const { audit, value: exitCode } = await runWithPROVIDER_CORENetworkAudit(
+  const { audit, value: exitCode } = await runWithProviderCoreNetworkAudit(
     (env) =>
       dependencies.execute?.(
         invocation.executable,

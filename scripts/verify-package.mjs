@@ -2,7 +2,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { runPROVIDER_COREPublicEntrypoint } from "./quality/provider-core/public-entrypoint.mjs";
+import { runProviderCorePublicEntrypoint } from "./quality/provider-core/public-entrypoint.mjs";
 
 function exactContainedFile(root, path) {
   try {
@@ -26,7 +26,7 @@ function exactContainedFile(root, path) {
   }
 }
 
-export function resolvePROVIDER_COREPackageBootstrapPolicy(
+export function resolveProviderCorePackageBootstrapPolicy(
   argv = process.argv,
   platform = process.platform,
   architecture = process.arch,
@@ -109,8 +109,8 @@ if (
   process.argv[1] !== undefined &&
   fileURLToPath(import.meta.url) === process.argv[1]
 ) {
-  const policy = resolvePROVIDER_COREPackageBootstrapPolicy();
-  void runPROVIDER_COREPublicEntrypoint({
+  const policy = resolveProviderCorePackageBootstrapPolicy();
+  void runProviderCorePublicEntrypoint({
     mediaRuntimeExecutables: policy.mediaRuntimeExecutables,
     packageSmokeExecutable: policy.packageSmokeExecutable,
     run: (runtime, context) => runtime.runVerifyPackageCli(context),

@@ -2,10 +2,10 @@ import { isProxy } from "node:util/types";
 
 import {
   PROVIDER_CORE_TRUSTED_TRUST_SCOPE,
-  isPROVIDER_CORECandidate,
-  isPROVIDER_CORERelativePath,
-  isPROVIDER_CORESha256,
-  isPROVIDER_CORETimestamp,
+  isProviderCoreCandidate,
+  isProviderCoreRelativePath,
+  isProviderCoreSha256,
+  isProviderCoreTimestamp,
 } from "../quality/provider-core/evidence-schema.mjs";
 
 export const M5E_MEDIA_SCHEMA_VERSION = 1;
@@ -149,7 +149,7 @@ function parseOutput(value) {
     !safeInteger(value.duration_ms, 500, 10_000) ||
     value.height !== 720 ||
     value.mime_type !== "video/mp4" ||
-    !isPROVIDER_CORESha256(value.sha256) ||
+    !isProviderCoreSha256(value.sha256) ||
     value.video_codec !== "h264" ||
     value.width !== 1_280
   ) throw new TypeError("M5E media output evidence is invalid");
@@ -246,10 +246,10 @@ export function parseM5EMediaSubject(value) {
       "trust_scope",
     ]) ||
     !sameFixedIdentity(value) ||
-    !isPROVIDER_CORECandidate(value.candidate) ||
+    !isProviderCoreCandidate(value.candidate) ||
     value.source_digest !== value.candidate ||
-    !isPROVIDER_CORETimestamp(value.started_at) ||
-    !isPROVIDER_CORETimestamp(value.completed_at) ||
+    !isProviderCoreTimestamp(value.started_at) ||
+    !isProviderCoreTimestamp(value.completed_at) ||
     Date.parse(value.started_at) > Date.parse(value.completed_at) ||
     !safeInteger(value.external_connections, 0, maximumExternalConnections) ||
     !safeInteger(value.paid_operations, 0, 1) ||
@@ -317,8 +317,8 @@ export function parseM5ETrustedWrapper(value) {
       "workflow_ref",
       "workflow_sha",
     ]) ||
-    !isPROVIDER_CORECandidate(value.candidate) ||
-    !isPROVIDER_CORETimestamp(value.created_at) ||
+    !isProviderCoreCandidate(value.candidate) ||
+    !isProviderCoreTimestamp(value.created_at) ||
     value.invocation_id !== invocation ||
     value.job !== expectedJob ||
     !["local-gate", "media-rc"].includes(value.lane) ||
@@ -332,8 +332,8 @@ export function parseM5ETrustedWrapper(value) {
     value.source_digest !== value.candidate ||
     value.status !== "PASS" ||
     value.subject_path !== expectedSubject ||
-    !isPROVIDER_CORERelativePath(value.subject_path) ||
-    !isPROVIDER_CORESha256(value.subject_sha256) ||
+    !isProviderCoreRelativePath(value.subject_path) ||
+    !isProviderCoreSha256(value.subject_sha256) ||
     value.trust_scope !== PROVIDER_CORE_TRUSTED_TRUST_SCOPE ||
     typeof value.workflow_ref !== "string" ||
     value.workflow_ref.length <= workflowPrefix.length ||

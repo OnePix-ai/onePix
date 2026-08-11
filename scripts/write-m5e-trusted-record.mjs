@@ -10,11 +10,11 @@ import {
 } from "./m5e/media-evidence.mjs";
 import { assertM5ESafeEvidenceBytes } from "./m5e/redaction.mjs";
 import {
-  createPROVIDER_COREEvidenceStore,
-  writePROVIDER_COREEvidenceAtomic,
+  createProviderCoreEvidenceStore,
+  writeProviderCoreEvidenceAtomic,
 } from "./quality/provider-core/evidence-store.mjs";
 import {
-  isPROVIDER_CORECandidate,
+  isProviderCoreCandidate,
   parseJsonExact,
   sha256,
 } from "./quality/provider-core/evidence-schema.mjs";
@@ -82,7 +82,7 @@ export async function writeM5ETrustedRecord(options, dependencies = {}) {
     environment,
     "ONEPIX_M5E_PRODUCER_RESULT",
   );
-  if (!isPROVIDER_CORECandidate(candidate)) invalid();
+  if (!isProviderCoreCandidate(candidate)) invalid();
   const policy = lanePolicy(options?.lane, candidate);
   if (
     workflowSha !== candidate ||
@@ -98,7 +98,7 @@ export async function writeM5ETrustedRecord(options, dependencies = {}) {
 
   const output = containedPath(root, options.output);
   const subject = containedPath(root, options.subject);
-  const store = await createPROVIDER_COREEvidenceStore(root);
+  const store = await createProviderCoreEvidenceStore(root);
   const subjectBytes = await store.readRegularBounded(
     subject.relativePath,
     1 * 1_024 * 1_024,
@@ -144,7 +144,7 @@ export async function writeM5ETrustedRecord(options, dependencies = {}) {
     workflow_ref: workflowRef,
     workflow_sha: workflowSha,
   });
-  await writePROVIDER_COREEvidenceAtomic(store, output.relativePath, record);
+  await writeProviderCoreEvidenceAtomic(store, output.relativePath, record);
   return record;
 }
 

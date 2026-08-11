@@ -22,7 +22,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
-import { acquirePROVIDER_CORERepeatClaim, PROVIDER_CORE_REPEAT_CLAIM_STALE_MS, releasePROVIDER_CORERepeatClaim } from "../../scripts/quality/provider-core/repeat-claim.mjs";
+import { acquireProviderCoreRepeatClaim, PROVIDER_CORE_REPEAT_CLAIM_STALE_MS, releaseProviderCoreRepeatClaim } from "../../scripts/quality/provider-core/repeat-claim.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import * as evidenceSchemaModule from "../../scripts/quality/provider-core/evidence-schema.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
@@ -32,20 +32,20 @@ const {
   PROVIDER_CORE_EVIDENCE_SCHEMA_VERSION,
   PROVIDER_CORE_GENERATION_TRANSITIONS,
   PROVIDER_CORE_LOCAL_TRUST_SCOPE,
-  assertPROVIDER_COREGenerationTransition,
+  assertProviderCoreGenerationTransition,
   canonicalJson,
-  parsePROVIDER_CORECanonicalRecord,
-  parsePROVIDER_COREGenerationRecord,
-  parsePROVIDER_CORERepeatSummaryRecord,
-  parsePROVIDER_CORETrustedRecord,
+  parseProviderCoreCanonicalRecord,
+  parseProviderCoreGenerationRecord,
+  parseProviderCoreRepeatSummaryRecord,
+  parseProviderCoreTrustedRecord,
   sha256,
 } = evidenceSchemaModule;
 const {
-  createPROVIDER_COREEvidenceStore,
+  createProviderCoreEvidenceStore,
   PROVIDER_CORE_GENERATION_TRANSITION_LOCK_STALE_MS,
-  readPROVIDER_COREEvidenceRecord,
-  transitionPROVIDER_COREGeneration,
-  writePROVIDER_COREEvidenceAtomic,
+  readProviderCoreEvidenceRecord,
+  transitionProviderCoreGeneration,
+  writeProviderCoreEvidenceAtomic,
 } = evidenceStoreModule;
 
 const identity = Object.freeze({
@@ -84,10 +84,10 @@ describe("PROVIDER_CORE repeat claims", () => {
 
   it("lets only the owner token release a repeat claim", async () => {
     const directory = await root();
-    const owner = await acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies());
-    await expect(acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies()))
+    const owner = await acquireProviderCoreRepeatClaim(directory, identity, dependencies());
+    await expect(acquireProviderCoreRepeatClaim(directory, identity, dependencies()))
       .rejects.toThrow("PROVIDER_CORE repeat generation is already claimed");
-    await expect(releasePROVIDER_CORERepeatClaim(directory, "wrong-token", dependencies()))
+    await expect(releaseProviderCoreRepeatClaim(directory, "wrong-token", dependencies()))
       .rejects.toThrow("PROVIDER_CORE repeat claim owner mismatch");
     await owner.release();
   });
@@ -102,10 +102,10 @@ describe("PROVIDER_CORE repeat claims", () => {
       pid: 44,
     }), "utf8");
 
-    await expect(acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    await expect(acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 1 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
     }))).rejects.toThrow("PROVIDER_CORE repeat generation is already claimed");
-    await expect(acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    await expect(acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "replacement-owner",
     }))).resolves.toMatchObject({ ownerToken: "replacement-owner" });
@@ -120,7 +120,7 @@ describe("PROVIDER_CORE repeat claims", () => {
       ownerToken: "active-owner",
       pid: 44,
     }), "utf8");
-    await expect(acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    await expect(acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       isProcessActive: () => true,
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
     }))).rejects.toThrow("PROVIDER_CORE repeat generation is already claimed");
@@ -131,7 +131,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     const controller = new AbortController();
     let complete!: (error?: unknown) => void;
     const cleaned = new Promise<unknown>((resolvePromise) => { complete = resolvePromise; });
-    await acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    await acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       onAbortCleanup: complete,
       signal: controller.signal,
     }));
@@ -144,12 +144,12 @@ describe("PROVIDER_CORE repeat claims", () => {
 
   it("cannot unlink a valid replacement claim after losing contention", async () => {
     const directory = await root();
-    const first = await acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies());
+    const first = await acquireProviderCoreRepeatClaim(directory, identity, dependencies());
     await first.release();
-    const replacement = await acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const replacement = await acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       ownerToken: () => "replacement-owner",
     }));
-    await expect(releasePROVIDER_CORERepeatClaim(directory, "owner-token", dependencies()))
+    await expect(releaseProviderCoreRepeatClaim(directory, "owner-token", dependencies()))
       .rejects.toThrow("PROVIDER_CORE repeat claim owner mismatch");
     await expect(readFile(join(directory, "repeat-claim.json"), "utf8"))
       .resolves.toContain("replacement-owner");
@@ -167,7 +167,7 @@ describe("PROVIDER_CORE repeat claims", () => {
       pid: 44,
     }), "utf8");
 
-    await expect(acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    await expect(acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       beforeStaleRecovery: async () => {
         await writeFile(path, JSON.stringify({
           candidate: identity.candidate,
@@ -199,7 +199,7 @@ describe("PROVIDER_CORE repeat claims", () => {
       pid: 55,
     }), "utf8");
 
-    const owner = await acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const owner = await acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "replacement-owner",
     }));
@@ -220,7 +220,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     }), "utf8");
     await writeFile(recoveryPath, "not-json", "utf8");
 
-    await expect(acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    await expect(acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
     }))).rejects.toThrow("PROVIDER_CORE repeat claim is invalid");
     await expect(readFile(recoveryPath, "utf8")).resolves.toBe("not-json");
@@ -238,7 +238,7 @@ describe("PROVIDER_CORE repeat claims", () => {
       pid: 44,
     }), "utf8");
 
-    await expect(acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    await expect(acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       writeFile: async (...args: Parameters<typeof writeFile>) => {
         const target = args[0];
@@ -254,7 +254,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     }))).rejects.toThrow("recovery publication interrupted");
     await expect(access(recoveryPath)).rejects.toMatchObject({ code: "ENOENT" });
 
-    const owner = await acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const owner = await acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "recovered-owner",
     }));
@@ -273,7 +273,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     }), "utf8");
     await writeFile(join(directory, ".repeat-claim-recovery.lock.pending-interrupted"), "{", "utf8");
 
-    const owner = await acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const owner = await acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "recovered-owner",
     }));
@@ -300,7 +300,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     const firstObserved = new Promise<void>((resolvePromise) => { firstObservedEmpty = resolvePromise; });
     let firstInventoryPaused = false;
     const firstRecoveryPublications: string[] = [];
-    const first = acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const first = acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       link: async (source: string, target: string) => {
         await linkFile(source, target);
         if (target === recoveryPath) firstRecoveryPublications.push(target);
@@ -327,7 +327,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     const secondMayPublish = new Promise<void>((resolvePromise) => { allowSecondPublication = resolvePromise; });
     const secondRemoved = new Promise<void>((resolvePromise) => { secondRemovedRecovery = resolvePromise; });
     let secondRemovalPaused = false;
-    const second = acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const second = acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "second-owner",
       unlinkRecoveryState: async (path: string) => {
@@ -383,7 +383,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     const firstMayContinue = new Promise<void>((resolvePromise) => { allowFirstLink = resolvePromise; });
     const firstLinkedState = new Promise<string>((resolvePromise) => { firstLinked = resolvePromise; });
     let firstLinkPaused = false;
-    const first = acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const first = acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       link: async (source: string, target: string) => {
         await linkFile(source, target);
         if (!firstLinkPaused) {
@@ -397,7 +397,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     }));
 
     const firstTarget = await firstLinkedState;
-    const second = acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const second = acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "second-owner",
     }));
@@ -441,7 +441,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     }), "utf8");
     let crashTarget = "";
 
-    await expect(acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    await expect(acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       link: async (source: string, target: string) => {
         await linkFile(source, target);
         crashTarget = target;
@@ -466,7 +466,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     }));
 
     const checkedPids: number[] = [];
-    const owner = await acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const owner = await acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       isProcessActive: (pid: number) => {
         checkedPids.push(pid);
         return false;
@@ -507,7 +507,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     });
     await writeFile(markerPath, activeMarker, "utf8");
 
-    await expect(acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    await expect(acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       isProcessActive: (pid: number) => pid === 55,
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "losing-owner",
@@ -533,7 +533,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     const markerPath = join(directory, `repeat-claim-recovery.lock.handoff-${handoffDigest}`);
     await writeFile(markerPath, "not-json", "utf8");
 
-    await expect(acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    await expect(acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "losing-owner",
     }))).rejects.toThrow("PROVIDER_CORE repeat claim is invalid");
@@ -563,7 +563,7 @@ describe("PROVIDER_CORE repeat claims", () => {
       pid: 55,
     }), "utf8");
 
-    const owner = await acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const owner = await acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "recovered-owner",
     }));
@@ -594,7 +594,7 @@ describe("PROVIDER_CORE repeat claims", () => {
       pid: 55,
     }), "utf8");
 
-    const owner = await acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const owner = await acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "recovered-owner",
     }));
@@ -620,7 +620,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     const firstMayContinue = new Promise<void>((resolvePromise) => { allowFirst = resolvePromise; });
     const firstReached = new Promise<void>((resolvePromise) => { firstReachedFinalRecheck = resolvePromise; });
     let recoveryReads = 0;
-    const first = acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const first = acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "first-owner",
       readFile: async (...args: Parameters<typeof readFile>) => {
@@ -638,7 +638,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     let secondReachedRecovery!: () => void;
     const secondMayRecover = new Promise<void>((resolvePromise) => { allowSecond = resolvePromise; });
     const secondReached = new Promise<void>((resolvePromise) => { secondReachedRecovery = resolvePromise; });
-    const second = acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const second = acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "second-owner",
       beforeStaleRecovery: async () => {
@@ -676,7 +676,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     let now = initialNow;
     const firstMayRecover = new Promise<void>((resolvePromise) => { allowFirstRecovery = resolvePromise; });
     const firstReached = new Promise<void>((resolvePromise) => { firstReachedRecovery = resolvePromise; });
-    const first = acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const first = acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => now,
       ownerToken: () => "first-recovery-owner",
       pid: 1234,
@@ -697,7 +697,7 @@ describe("PROVIDER_CORE repeat claims", () => {
       }));
       now += PROVIDER_CORE_REPEAT_CLAIM_STALE_MS + 1;
       const checkedPids: number[] = [];
-      await expect(acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+      await expect(acquireProviderCoreRepeatClaim(directory, identity, dependencies({
         isProcessActive: (pid: number) => {
           checkedPids.push(pid);
           return pid === 1234;
@@ -730,7 +730,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     const firstMayUnlink = new Promise<void>((resolvePromise) => { allowFirstUnlink = resolvePromise; });
     const firstReached = new Promise<void>((resolvePromise) => { firstReachedUnlink = resolvePromise; });
     let unlinks = 0;
-    const first = acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const first = acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
       ownerToken: () => "first-owner",
       unlink: async (claimPath: string) => {
@@ -744,7 +744,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     }));
     await firstReached;
     try {
-      await expect(acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+      await expect(acquireProviderCoreRepeatClaim(directory, identity, dependencies({
         now: () => 2 + PROVIDER_CORE_REPEAT_CLAIM_STALE_MS,
         ownerToken: () => "second-owner",
       }))).rejects.toThrow("PROVIDER_CORE repeat generation is already claimed");
@@ -764,7 +764,7 @@ describe("PROVIDER_CORE repeat claims", () => {
     let writeStarted!: () => void;
     const writeMayFinish = new Promise<void>((resolvePromise) => { allowWrite = resolvePromise; });
     const writeStartedPromise = new Promise<void>((resolvePromise) => { writeStarted = resolvePromise; });
-    const acquisition = acquirePROVIDER_CORERepeatClaim(directory, identity, dependencies({
+    const acquisition = acquireProviderCoreRepeatClaim(directory, identity, dependencies({
       signal: controller.signal,
       writeFile: async (...args: Parameters<typeof writeFile>) => {
         writeStarted();
@@ -967,17 +967,17 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
   it("accepts only the exact shared identity and generation keys", () => {
     expect(PROVIDER_CORE_EVIDENCE_SCHEMA_VERSION).toBe(2);
     expect(PROVIDER_CORE_LOCAL_TRUST_SCOPE).toBe("local-controlled-checkout-v1");
-    expect(parsePROVIDER_COREGenerationRecord(generation())).toEqual(generation());
+    expect(parseProviderCoreGenerationRecord(generation())).toEqual(generation());
 
-    expect(() => parsePROVIDER_COREGenerationRecord({
+    expect(() => parseProviderCoreGenerationRecord({
       ...generation(),
       schema_version: 1,
     })).toThrow("PROVIDER_CORE evidence generation is invalid");
     expect(() => {
       const { lockfile_sha256: _missing, ...missing } = generation();
-      return parsePROVIDER_COREGenerationRecord(missing);
+      return parseProviderCoreGenerationRecord(missing);
     }).toThrow("PROVIDER_CORE evidence generation is invalid");
-    expect(() => parsePROVIDER_COREGenerationRecord({
+    expect(() => parseProviderCoreGenerationRecord({
       ...generation(),
       trusted_run_id: "424242",
     })).toThrow("PROVIDER_CORE evidence generation is invalid");
@@ -997,14 +997,14 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const running = generation("canonical-running", {
       updated_at: "2026-07-30T01:00:01.000Z",
     });
-    expect(assertPROVIDER_COREGenerationTransition(generation(), running)).toEqual(running);
-    expect(() => assertPROVIDER_COREGenerationTransition(
+    expect(assertProviderCoreGenerationTransition(generation(), running)).toEqual(running);
+    expect(() => assertProviderCoreGenerationTransition(
       generation(),
       generation("repeat-running", {
         updated_at: "2026-07-30T01:00:01.000Z",
       }),
     )).toThrow("PROVIDER_CORE evidence generation transition is invalid");
-    expect(() => assertPROVIDER_COREGenerationTransition(
+    expect(() => assertProviderCoreGenerationTransition(
       generation("failed"),
       generation("audited", {
         updated_at: "2026-07-30T01:00:01.000Z",
@@ -1013,39 +1013,39 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
   });
 
   it("does not accept a local generation as a trusted wrapper", () => {
-    expect(() => parsePROVIDER_CORETrustedRecord(generation("repeat-passed")))
+    expect(() => parseProviderCoreTrustedRecord(generation("repeat-passed")))
       .toThrow("PROVIDER_CORE trusted evidence record is invalid");
   });
 
   it("bounds policy and run versions at 64 bytes", () => {
-    expect(parsePROVIDER_CORECanonicalRecord(canonicalRecord({
+    expect(parseProviderCoreCanonicalRecord(canonicalRecord({
       nodeVersion: versionOfLength(64),
       policyPnpmVersion: versionOfLength(64),
       pnpmVersion: versionOfLength(64),
     }))).toBeDefined();
-    expect(() => parsePROVIDER_CORECanonicalRecord(canonicalRecord({
+    expect(() => parseProviderCoreCanonicalRecord(canonicalRecord({
       policyPnpmVersion: versionOfLength(65),
     }))).toThrow("PROVIDER_CORE toolchain policy evidence is invalid");
-    expect(() => parsePROVIDER_CORECanonicalRecord(canonicalRecord({
+    expect(() => parseProviderCoreCanonicalRecord(canonicalRecord({
       nodeVersion: versionOfLength(65),
     }))).toThrow("PROVIDER_CORE canonical evidence record is invalid");
   });
 
   it("bounds repeat-summary run ids at 96 bytes", () => {
-    expect(parsePROVIDER_CORERepeatSummaryRecord(
+    expect(parseProviderCoreRepeatSummaryRecord(
       repeatSummary(`r-${"a".repeat(94)}`),
     )).toBeDefined();
-    expect(() => parsePROVIDER_CORERepeatSummaryRecord(
+    expect(() => parseProviderCoreRepeatSummaryRecord(
       repeatSummary(`r-${"a".repeat(95)}`),
     )).toThrow("PROVIDER_CORE repeat attempt summary is invalid");
   });
 
   it("bounds trusted repositories at 256 bytes and workflow refs at 512 bytes", () => {
     const maximumRepository = `${"a".repeat(127)}/${"b".repeat(128)}`;
-    expect(parsePROVIDER_CORETrustedRecord(
+    expect(parseProviderCoreTrustedRecord(
       trustedRecord(maximumRepository),
     )).toBeDefined();
-    expect(() => parsePROVIDER_CORETrustedRecord(
+    expect(() => parseProviderCoreTrustedRecord(
       trustedRecord(`${"a".repeat(128)}/${"b".repeat(128)}`),
     )).toThrow("PROVIDER_CORE trusted evidence record is invalid");
 
@@ -1055,14 +1055,14 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const maximumWorkflowRef =
       `${workflowPrefix}${"r".repeat(512 - workflowPrefix.length)}`;
     expect(maximumWorkflowRef).toHaveLength(512);
-    expect(parsePROVIDER_CORETrustedRecord(trustedRecord(
+    expect(parseProviderCoreTrustedRecord(trustedRecord(
       repository,
       maximumWorkflowRef,
     ))).toBeDefined();
     const oversizedWorkflowRef =
       `${workflowPrefix}${"r".repeat(513 - workflowPrefix.length)}`;
     expect(oversizedWorkflowRef).toHaveLength(513);
-    expect(() => parsePROVIDER_CORETrustedRecord(trustedRecord(
+    expect(() => parseProviderCoreTrustedRecord(trustedRecord(
       repository,
       oversizedWorkflowRef,
     ))).toThrow("PROVIDER_CORE trusted evidence record is invalid");
@@ -1072,26 +1072,26 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const directory = await root();
     const evidenceRoot = join(directory, "local");
     await mkdir(evidenceRoot);
-    const store = await createPROVIDER_COREEvidenceStore(evidenceRoot);
-    const claimed = parsePROVIDER_COREGenerationRecord(generation());
+    const store = await createProviderCoreEvidenceStore(evidenceRoot);
+    const claimed = parseProviderCoreGenerationRecord(generation());
 
-    await expect(writePROVIDER_COREEvidenceAtomic(
+    await expect(writeProviderCoreEvidenceAtomic(
       store,
       "generation.json",
       claimed,
     )).resolves.toMatch(/^[a-f0-9]{64}$/u);
-    await expect(readPROVIDER_COREEvidenceRecord(
+    await expect(readProviderCoreEvidenceRecord(
       store,
       "generation.json",
-      parsePROVIDER_COREGenerationRecord,
+      parseProviderCoreGenerationRecord,
     )).resolves.toEqual(claimed);
 
     const next = generation("canonical-running", {
       updated_at: "2026-07-30T01:00:01.000Z",
     });
-    await expect(transitionPROVIDER_COREGeneration(store, claimed, next))
+    await expect(transitionProviderCoreGeneration(store, claimed, next))
       .resolves.toEqual(next);
-    await expect(transitionPROVIDER_COREGeneration(
+    await expect(transitionProviderCoreGeneration(
       store,
       claimed,
       generation("failed", {
@@ -1107,9 +1107,9 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const directory = await root();
     const evidenceRoot = join(directory, "local");
     await mkdir(evidenceRoot);
-    const initialStore = await createPROVIDER_COREEvidenceStore(evidenceRoot);
-    const repeatPassed = parsePROVIDER_COREGenerationRecord(generation("repeat-passed"));
-    await writePROVIDER_COREEvidenceAtomic(
+    const initialStore = await createProviderCoreEvidenceStore(evidenceRoot);
+    const repeatPassed = parseProviderCoreGenerationRecord(generation("repeat-passed"));
+    await writeProviderCoreEvidenceAtomic(
       initialStore,
       "generation.json",
       repeatPassed,
@@ -1123,7 +1123,7 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const firstMayTransition = new Promise<void>((resolve) => {
       allowFirstTransition = resolve;
     });
-    const firstBaseStore = await createPROVIDER_COREEvidenceStore(evidenceRoot);
+    const firstBaseStore = await createProviderCoreEvidenceStore(evidenceRoot);
     const firstStore = {
       ...firstBaseStore,
       readRegularBounded: async (path: string, maximumBytes?: number) => {
@@ -1136,7 +1136,7 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
         return bytes;
       },
     };
-    const secondStore = await createPROVIDER_COREEvidenceStore(evidenceRoot);
+    const secondStore = await createProviderCoreEvidenceStore(evidenceRoot);
     const audited = generation("audited", {
       updated_at: "2026-07-30T01:00:01.000Z",
     });
@@ -1144,13 +1144,13 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
       updated_at: "2026-07-30T01:00:02.000Z",
     });
 
-    const first = transitionPROVIDER_COREGeneration(
+    const first = transitionProviderCoreGeneration(
       firstStore,
       repeatPassed,
       audited,
     );
     await readObserved;
-    const secondResult = await transitionPROVIDER_COREGeneration(
+    const secondResult = await transitionProviderCoreGeneration(
       secondStore,
       repeatPassed,
       failed,
@@ -1177,10 +1177,10 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     expect(String(
       secondResult.status === "rejected" ? secondResult.error : "",
     )).toContain("generation transition is locked");
-    await expect(readPROVIDER_COREEvidenceRecord(
+    await expect(readProviderCoreEvidenceRecord(
       secondStore,
       "generation.json",
-      parsePROVIDER_COREGenerationRecord,
+      parseProviderCoreGenerationRecord,
     )).resolves.toEqual(audited);
     await expect(access(join(
       evidenceRoot,
@@ -1194,22 +1194,22 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
       const directory = await root();
       const evidenceRoot = join(directory, "local");
       await mkdir(evidenceRoot);
-      const canonicalRunning = parsePROVIDER_COREGenerationRecord(generation(
+      const canonicalRunning = parseProviderCoreGenerationRecord(generation(
         "canonical-running",
       ));
-      const canonicalPassed = parsePROVIDER_COREGenerationRecord(generation(
+      const canonicalPassed = parseProviderCoreGenerationRecord(generation(
         "canonical-passed",
         { updated_at: "2026-07-30T01:00:01.000Z" },
       ));
-      const repeatRunning = parsePROVIDER_COREGenerationRecord(generation(
+      const repeatRunning = parseProviderCoreGenerationRecord(generation(
         "repeat-running",
         { updated_at: "2026-07-30T01:00:02.000Z" },
       ));
       const initial = crashPoint === "before"
         ? canonicalRunning
         : canonicalPassed;
-      const initialStore = await createPROVIDER_COREEvidenceStore(evidenceRoot);
-      await writePROVIDER_COREEvidenceAtomic(initialStore, "generation.json", initial);
+      const initialStore = await createProviderCoreEvidenceStore(evidenceRoot);
+      await writeProviderCoreEvidenceAtomic(initialStore, "generation.json", initial);
       await writeFile(
         join(evidenceRoot, ".generation-transition.lock"),
         JSON.stringify({
@@ -1226,7 +1226,7 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
           pid: 44,
         }),
       );
-      const store = await createPROVIDER_COREEvidenceStore(evidenceRoot, {
+      const store = await createProviderCoreEvidenceStore(evidenceRoot, {
         isProcessActive: () => false,
         now: () => 2 + PROVIDER_CORE_GENERATION_TRANSITION_LOCK_STALE_MS,
         ownerToken: () => "replacement-owner",
@@ -1239,7 +1239,7 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
         ? canonicalPassed
         : repeatRunning;
 
-      await expect(transitionPROVIDER_COREGeneration(store, expected, next))
+      await expect(transitionProviderCoreGeneration(store, expected, next))
         .resolves.toEqual(next);
       await expect(access(join(
         evidenceRoot,
@@ -1252,15 +1252,15 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const directory = await root();
     const evidenceRoot = join(directory, "local");
     await mkdir(evidenceRoot);
-    const current = parsePROVIDER_COREGenerationRecord(generation("canonical-running"));
-    const next = parsePROVIDER_COREGenerationRecord(generation("canonical-passed", {
+    const current = parseProviderCoreGenerationRecord(generation("canonical-running"));
+    const next = parseProviderCoreGenerationRecord(generation("canonical-passed", {
       updated_at: "2026-07-30T01:00:01.000Z",
     }));
-    const initialStore = await createPROVIDER_COREEvidenceStore(evidenceRoot);
-    await writePROVIDER_COREEvidenceAtomic(initialStore, "generation.json", current);
+    const initialStore = await createProviderCoreEvidenceStore(evidenceRoot);
+    await writeProviderCoreEvidenceAtomic(initialStore, "generation.json", current);
     const lockPath = join(evidenceRoot, ".generation-transition.lock");
     let publicationAttempts = 0;
-    const crashingStore = await createPROVIDER_COREEvidenceStore(evidenceRoot, {
+    const crashingStore = await createProviderCoreEvidenceStore(evidenceRoot, {
       link: async (source: string, target: string) => {
         publicationAttempts += 1;
         expect(target).toBe(lockPath);
@@ -1276,13 +1276,13 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
       },
     });
 
-    await expect(transitionPROVIDER_COREGeneration(crashingStore, current, next))
+    await expect(transitionProviderCoreGeneration(crashingStore, current, next))
       .rejects.toThrow(/owner crashed/iu);
     expect(publicationAttempts).toBe(1);
     await expect(access(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
 
-    const contender = await createPROVIDER_COREEvidenceStore(evidenceRoot);
-    await expect(transitionPROVIDER_COREGeneration(contender, current, next))
+    const contender = await createProviderCoreEvidenceStore(evidenceRoot);
+    await expect(transitionProviderCoreGeneration(contender, current, next))
       .resolves.toEqual(next);
   });
 
@@ -1291,12 +1291,12 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const evidenceRoot = join(directory, "local");
     const crashPath = join(directory, "crash-before-publication.mjs");
     await mkdir(evidenceRoot);
-    const current = parsePROVIDER_COREGenerationRecord(generation("canonical-running"));
-    const next = parsePROVIDER_COREGenerationRecord(generation("canonical-passed", {
+    const current = parseProviderCoreGenerationRecord(generation("canonical-running"));
+    const next = parseProviderCoreGenerationRecord(generation("canonical-passed", {
       updated_at: "2026-07-30T01:00:01.000Z",
     }));
-    const initialStore = await createPROVIDER_COREEvidenceStore(evidenceRoot);
-    await writePROVIDER_COREEvidenceAtomic(initialStore, "generation.json", current);
+    const initialStore = await createProviderCoreEvidenceStore(evidenceRoot);
+    await writeProviderCoreEvidenceAtomic(initialStore, "generation.json", current);
     await writeFile(crashPath, `
       const storeModule = await import(${JSON.stringify(
         pathToFileURL(join(process.cwd(), "scripts", "quality", "provider-core", "evidence-store.mjs")).href,
@@ -1304,15 +1304,15 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
       const schemaModule = await import(${JSON.stringify(
         pathToFileURL(join(process.cwd(), "scripts", "quality", "provider-core", "evidence-schema.mjs")).href,
       )});
-      const current = schemaModule.parsePROVIDER_COREGenerationRecord(${JSON.stringify(current)});
-      const next = schemaModule.parsePROVIDER_COREGenerationRecord(${JSON.stringify(next)});
-      const store = await storeModule.createPROVIDER_COREEvidenceStore(${JSON.stringify(evidenceRoot)}, {
+      const current = schemaModule.parseProviderCoreGenerationRecord(${JSON.stringify(current)});
+      const next = schemaModule.parseProviderCoreGenerationRecord(${JSON.stringify(next)});
+      const store = await storeModule.createProviderCoreEvidenceStore(${JSON.stringify(evidenceRoot)}, {
         link: async () => process.exit(86),
         now: () => 1,
         ownerToken: () => "subprocess-owner",
         pid: process.pid,
       });
-      await storeModule.transitionPROVIDER_COREGeneration(store, current, next);
+      await storeModule.transitionProviderCoreGeneration(store, current, next);
       process.exit(87);
     `, "utf8");
     const crash = async () => {
@@ -1325,7 +1325,7 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     };
 
     await crash();
-    const auditStore = await createPROVIDER_COREEvidenceStore(evidenceRoot, {
+    const auditStore = await createProviderCoreEvidenceStore(evidenceRoot, {
       now: () => 2 + PROVIDER_CORE_GENERATION_TRANSITION_LOCK_STALE_MS,
     });
     await expect(auditStore.listRegularFilesBounded()).resolves.toEqual([
@@ -1336,10 +1336,10 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     )).toEqual([]);
 
     await crash();
-    const transitionStore = await createPROVIDER_COREEvidenceStore(evidenceRoot, {
+    const transitionStore = await createProviderCoreEvidenceStore(evidenceRoot, {
       now: () => 2 + PROVIDER_CORE_GENERATION_TRANSITION_LOCK_STALE_MS,
     });
-    await expect(transitionPROVIDER_COREGeneration(transitionStore, current, next))
+    await expect(transitionProviderCoreGeneration(transitionStore, current, next))
       .resolves.toEqual(next);
     expect((await readdir(evidenceRoot)).filter((name) =>
       name.startsWith("..generation-transition.lock.")
@@ -1356,12 +1356,12 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const directory = await root();
     const evidenceRoot = join(directory, "local");
     await mkdir(evidenceRoot);
-    const current = parsePROVIDER_COREGenerationRecord(generation("canonical-running"));
-    const next = parsePROVIDER_COREGenerationRecord(generation("canonical-passed", {
+    const current = parseProviderCoreGenerationRecord(generation("canonical-running"));
+    const next = parseProviderCoreGenerationRecord(generation("canonical-passed", {
       updated_at: "2026-07-30T01:00:01.000Z",
     }));
-    const initialStore = await createPROVIDER_COREEvidenceStore(evidenceRoot);
-    await writePROVIDER_COREEvidenceAtomic(initialStore, "generation.json", current);
+    const initialStore = await createProviderCoreEvidenceStore(evidenceRoot);
+    await writeProviderCoreEvidenceAtomic(initialStore, "generation.json", current);
     const record = transitionOwnerRecord(current, next, {
       ...(kind === "young" ? { createdAtMs: 2 } : {}),
       ...(kind === "foreign" ? { candidate: "f".repeat(40) } : {}),
@@ -1374,20 +1374,20 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
       : canonicalJson(record);
     const temporary = join(evidenceRoot, name);
     await writeFile(temporary, source, "utf8");
-    const store = await createPROVIDER_COREEvidenceStore(evidenceRoot, {
+    const store = await createProviderCoreEvidenceStore(evidenceRoot, {
       isProcessActive: () => kind === "live",
       now: () => 2 + PROVIDER_CORE_GENERATION_TRANSITION_LOCK_STALE_MS,
       ownerToken: () => "replacement-owner",
       pid: 1234,
     });
 
-    await expect(transitionPROVIDER_COREGeneration(store, current, next))
+    await expect(transitionProviderCoreGeneration(store, current, next))
       .rejects.toThrow(/generation transition/iu);
     await expect(readFile(temporary, "utf8")).resolves.toBe(source);
-    await expect(readPROVIDER_COREEvidenceRecord(
+    await expect(readProviderCoreEvidenceRecord(
       store,
       "generation.json",
-      parsePROVIDER_COREGenerationRecord,
+      parseProviderCoreGenerationRecord,
     )).resolves.toEqual(current);
   });
 
@@ -1395,24 +1395,24 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const directory = await root();
     const evidenceRoot = join(directory, "local");
     await mkdir(evidenceRoot);
-    const current = parsePROVIDER_COREGenerationRecord(generation("canonical-running"));
-    const next = parsePROVIDER_COREGenerationRecord(generation("canonical-passed", {
+    const current = parseProviderCoreGenerationRecord(generation("canonical-running"));
+    const next = parseProviderCoreGenerationRecord(generation("canonical-passed", {
       updated_at: "2026-07-30T01:00:01.000Z",
     }));
-    const initialStore = await createPROVIDER_COREEvidenceStore(evidenceRoot);
-    await writePROVIDER_COREEvidenceAtomic(initialStore, "generation.json", current);
+    const initialStore = await createProviderCoreEvidenceStore(evidenceRoot);
+    await writeProviderCoreEvidenceAtomic(initialStore, "generation.json", current);
     const record = transitionOwnerRecord(current, next);
     const temporary = join(
       evidenceRoot,
       transitionOwnerTemporaryName(record),
     );
     await mkdir(temporary);
-    const store = await createPROVIDER_COREEvidenceStore(evidenceRoot, {
+    const store = await createProviderCoreEvidenceStore(evidenceRoot, {
       isProcessActive: () => false,
       now: () => 2 + PROVIDER_CORE_GENERATION_TRANSITION_LOCK_STALE_MS,
     });
 
-    await expect(transitionPROVIDER_COREGeneration(store, current, next))
+    await expect(transitionProviderCoreGeneration(store, current, next))
       .rejects.toThrow(/generation transition/iu);
     expect((await lstat(temporary)).isDirectory()).toBe(true);
   });
@@ -1422,12 +1422,12 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const evidenceRoot = join(directory, "local");
     const displaced = join(directory, "displaced-owner.tmp");
     await mkdir(evidenceRoot);
-    const current = parsePROVIDER_COREGenerationRecord(generation("canonical-running"));
-    const next = parsePROVIDER_COREGenerationRecord(generation("canonical-passed", {
+    const current = parseProviderCoreGenerationRecord(generation("canonical-running"));
+    const next = parseProviderCoreGenerationRecord(generation("canonical-passed", {
       updated_at: "2026-07-30T01:00:01.000Z",
     }));
-    const initialStore = await createPROVIDER_COREEvidenceStore(evidenceRoot);
-    await writePROVIDER_COREEvidenceAtomic(initialStore, "generation.json", current);
+    const initialStore = await createProviderCoreEvidenceStore(evidenceRoot);
+    await writeProviderCoreEvidenceAtomic(initialStore, "generation.json", current);
     const record = transitionOwnerRecord(current, next);
     const source = canonicalJson(record);
     const temporary = join(
@@ -1436,7 +1436,7 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     );
     await writeFile(temporary, source, "utf8");
     let replacementPublished = false;
-    const store = await createPROVIDER_COREEvidenceStore(evidenceRoot, {
+    const store = await createProviderCoreEvidenceStore(evidenceRoot, {
       beforeOrphanedTransitionRecovery: async () => {
         await rename(temporary, displaced);
         await writeFile(temporary, source, "utf8");
@@ -1446,7 +1446,7 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
       now: () => 2 + PROVIDER_CORE_GENERATION_TRANSITION_LOCK_STALE_MS,
     });
 
-    await expect(transitionPROVIDER_COREGeneration(store, current, next))
+    await expect(transitionProviderCoreGeneration(store, current, next))
       .rejects.toThrow(/generation transition/iu);
     expect(replacementPublished).toBe(true);
     await expect(readFile(temporary, "utf8")).resolves.toBe(source);
@@ -1456,12 +1456,12 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const directory = await root();
     const evidenceRoot = join(directory, "local");
     await mkdir(evidenceRoot);
-    const current = parsePROVIDER_COREGenerationRecord(generation("canonical-running"));
-    const next = parsePROVIDER_COREGenerationRecord(generation("canonical-passed", {
+    const current = parseProviderCoreGenerationRecord(generation("canonical-running"));
+    const next = parseProviderCoreGenerationRecord(generation("canonical-passed", {
       updated_at: "2026-07-30T01:00:01.000Z",
     }));
-    const initialStore = await createPROVIDER_COREEvidenceStore(evidenceRoot);
-    await writePROVIDER_COREEvidenceAtomic(initialStore, "generation.json", current);
+    const initialStore = await createProviderCoreEvidenceStore(evidenceRoot);
+    await writeProviderCoreEvidenceAtomic(initialStore, "generation.json", current);
     const record = transitionOwnerRecord(current, next);
     const source = canonicalJson(record);
     const temporary = join(
@@ -1470,7 +1470,7 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     );
     await writeFile(temporary, source, "utf8");
     let identityChanged = false;
-    const store = await createPROVIDER_COREEvidenceStore(evidenceRoot, {
+    const store = await createProviderCoreEvidenceStore(evidenceRoot, {
       beforeOrphanedTransitionRecovery: async () => {
         identityChanged = true;
       },
@@ -1491,7 +1491,7 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
       now: () => 2 + PROVIDER_CORE_GENERATION_TRANSITION_LOCK_STALE_MS,
     });
 
-    await expect(transitionPROVIDER_COREGeneration(store, current, next))
+    await expect(transitionProviderCoreGeneration(store, current, next))
       .rejects.toThrow(/generation transition|path identity/iu);
     await expect(readFile(temporary, "utf8")).resolves.toBe(source);
   });
@@ -1500,12 +1500,12 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const directory = await root();
     const evidenceRoot = join(directory, "local");
     await mkdir(evidenceRoot);
-    const current = parsePROVIDER_COREGenerationRecord(generation("canonical-running"));
-    const next = parsePROVIDER_COREGenerationRecord(generation("canonical-passed", {
+    const current = parseProviderCoreGenerationRecord(generation("canonical-running"));
+    const next = parseProviderCoreGenerationRecord(generation("canonical-passed", {
       updated_at: "2026-07-30T01:00:01.000Z",
     }));
-    const initialStore = await createPROVIDER_COREEvidenceStore(evidenceRoot);
-    await writePROVIDER_COREEvidenceAtomic(initialStore, "generation.json", current);
+    const initialStore = await createProviderCoreEvidenceStore(evidenceRoot);
+    await writeProviderCoreEvidenceAtomic(initialStore, "generation.json", current);
     const record = transitionOwnerRecord(current, next);
     const temporary = join(
       evidenceRoot,
@@ -1516,12 +1516,12 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     await Promise.all(Array.from({ length: 511 }, (_value, index) =>
       writeFile(join(evidenceRoot, `bounded-${String(index)}`), "x", "utf8")
     ));
-    const store = await createPROVIDER_COREEvidenceStore(evidenceRoot, {
+    const store = await createProviderCoreEvidenceStore(evidenceRoot, {
       isProcessActive: () => false,
       now: () => 2 + PROVIDER_CORE_GENERATION_TRANSITION_LOCK_STALE_MS,
     });
 
-    await expect(transitionPROVIDER_COREGeneration(store, current, next))
+    await expect(transitionProviderCoreGeneration(store, current, next))
       .rejects.toThrow("PROVIDER_CORE evidence set exceeds bounds");
     await expect(readFile(temporary, "utf8")).resolves.toBe(source);
   });
@@ -1530,12 +1530,12 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const directory = await root();
     const evidenceRoot = join(directory, "local");
     await mkdir(evidenceRoot);
-    const current = parsePROVIDER_COREGenerationRecord(generation("canonical-running"));
-    const next = parsePROVIDER_COREGenerationRecord(generation("canonical-passed", {
+    const current = parseProviderCoreGenerationRecord(generation("canonical-running"));
+    const next = parseProviderCoreGenerationRecord(generation("canonical-passed", {
       updated_at: "2026-07-30T01:00:01.000Z",
     }));
-    const initialStore = await createPROVIDER_COREEvidenceStore(evidenceRoot);
-    await writePROVIDER_COREEvidenceAtomic(initialStore, "generation.json", current);
+    const initialStore = await createProviderCoreEvidenceStore(evidenceRoot);
+    await writeProviderCoreEvidenceAtomic(initialStore, "generation.json", current);
     const lockPath = join(evidenceRoot, ".generation-transition.lock");
     const lock = (ownerToken: string, pid: number) => JSON.stringify({
       candidate: schemaIdentity.candidate,
@@ -1548,7 +1548,7 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     });
     await writeFile(lockPath, lock("stale-owner", 44));
     const replacement = lock("replacement-owner", 45);
-    const store = await createPROVIDER_COREEvidenceStore(evidenceRoot, {
+    const store = await createProviderCoreEvidenceStore(evidenceRoot, {
       beforeStaleTransitionRecovery: async () => {
         await unlinkFile(lockPath);
         await writeFile(lockPath, replacement);
@@ -1557,13 +1557,13 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
       now: () => 2 + PROVIDER_CORE_GENERATION_TRANSITION_LOCK_STALE_MS,
     });
 
-    await expect(transitionPROVIDER_COREGeneration(store, current, next))
+    await expect(transitionProviderCoreGeneration(store, current, next))
       .rejects.toThrow("PROVIDER_CORE evidence generation transition is locked");
     await expect(readFile(lockPath, "utf8")).resolves.toBe(replacement);
-    await expect(readPROVIDER_COREEvidenceRecord(
+    await expect(readProviderCoreEvidenceRecord(
       store,
       "generation.json",
-      parsePROVIDER_COREGenerationRecord,
+      parseProviderCoreGenerationRecord,
     )).resolves.toEqual(current);
   });
 
@@ -1571,15 +1571,15 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const directory = await root();
     const evidenceRoot = join(directory, "local");
     await mkdir(evidenceRoot);
-    const current = parsePROVIDER_COREGenerationRecord(generation("canonical-running"));
-    const next = parsePROVIDER_COREGenerationRecord(generation("canonical-passed", {
+    const current = parseProviderCoreGenerationRecord(generation("canonical-running"));
+    const next = parseProviderCoreGenerationRecord(generation("canonical-passed", {
       updated_at: "2026-07-30T01:00:01.000Z",
     }));
-    const store = await createPROVIDER_COREEvidenceStore(evidenceRoot, {
+    const store = await createProviderCoreEvidenceStore(evidenceRoot, {
       isProcessActive: () => true,
       now: () => 2 + PROVIDER_CORE_GENERATION_TRANSITION_LOCK_STALE_MS,
     });
-    await writePROVIDER_COREEvidenceAtomic(store, "generation.json", current);
+    await writeProviderCoreEvidenceAtomic(store, "generation.json", current);
     const lock = JSON.stringify({
       candidate: schemaIdentity.candidate,
       createdAtMs: 1,
@@ -1594,7 +1594,7 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const lockPath = join(evidenceRoot, ".generation-transition.lock");
     await writeFile(lockPath, lock);
 
-    await expect(transitionPROVIDER_COREGeneration(store, current, next))
+    await expect(transitionProviderCoreGeneration(store, current, next))
       .rejects.toThrow("PROVIDER_CORE evidence generation transition is locked");
     await expect(readFile(lockPath, "utf8")).resolves.toBe(lock);
   });
@@ -1603,15 +1603,15 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const directory = await root();
     const evidenceRoot = join(directory, "local");
     await mkdir(evidenceRoot);
-    const current = parsePROVIDER_COREGenerationRecord(generation("canonical-passed"));
-    const next = parsePROVIDER_COREGenerationRecord(generation("repeat-running", {
+    const current = parseProviderCoreGenerationRecord(generation("canonical-passed"));
+    const next = parseProviderCoreGenerationRecord(generation("repeat-running", {
       updated_at: "2026-07-30T01:00:01.000Z",
     }));
-    const store = await createPROVIDER_COREEvidenceStore(evidenceRoot, {
+    const store = await createProviderCoreEvidenceStore(evidenceRoot, {
       isProcessActive: () => false,
       now: () => 2 + PROVIDER_CORE_GENERATION_TRANSITION_LOCK_STALE_MS,
     });
-    await writePROVIDER_COREEvidenceAtomic(store, "generation.json", current);
+    await writeProviderCoreEvidenceAtomic(store, "generation.json", current);
     const lockPath = join(evidenceRoot, ".generation-transition.lock");
     const lock = JSON.stringify({
       candidate: schemaIdentity.candidate,
@@ -1624,7 +1624,7 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     });
     await writeFile(lockPath, lock);
 
-    await expect(transitionPROVIDER_COREGeneration(store, current, next))
+    await expect(transitionProviderCoreGeneration(store, current, next))
       .rejects.toThrow("PROVIDER_CORE evidence generation transition is locked");
     await expect(readFile(lockPath, "utf8")).resolves.toBe(lock);
   });
@@ -1634,7 +1634,7 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
     const evidenceRoot = join(directory, "local");
     await mkdir(evidenceRoot);
     let parentChecks = 0;
-    const store = await createPROVIDER_COREEvidenceStore(evidenceRoot, {
+    const store = await createProviderCoreEvidenceStore(evidenceRoot, {
       identifyPath: async (path: string, identify: (path: string) => Promise<unknown>) => {
         const identified = await identify(path) as Record<string, unknown>;
         if (path === evidenceRoot && ++parentChecks === 2) {
@@ -1644,10 +1644,10 @@ describe("PROVIDER_CORE schema-2 evidence lifecycle", () => {
       },
     });
 
-    await expect(writePROVIDER_COREEvidenceAtomic(
+    await expect(writeProviderCoreEvidenceAtomic(
       store,
       "generation.json",
-      parsePROVIDER_COREGenerationRecord(generation()),
+      parseProviderCoreGenerationRecord(generation()),
     )).rejects.toThrow("PROVIDER_CORE evidence path identity changed");
     await expect(access(join(evidenceRoot, "generation.json")))
       .rejects.toMatchObject({ code: "ENOENT" });
@@ -1672,7 +1672,7 @@ describe("PROVIDER_CORE bounded evidence traversal", () => {
       join(evidenceRoot, "entry-512", "nested-link"),
       "dir",
     );
-    const store = await createPROVIDER_COREEvidenceStore(evidenceRoot);
+    const store = await createProviderCoreEvidenceStore(evidenceRoot);
 
     await expect(store.listRegularFilesBounded())
       .rejects.toThrow("PROVIDER_CORE evidence set exceeds bounds");
@@ -1687,7 +1687,7 @@ describe("PROVIDER_CORE bounded evidence traversal", () => {
       current = join(current, `d${depth}`);
       await mkdir(current);
     }
-    const store = await createPROVIDER_COREEvidenceStore(evidenceRoot);
+    const store = await createProviderCoreEvidenceStore(evidenceRoot);
 
     await expect(store.listRegularFilesBounded())
       .rejects.toThrow("PROVIDER_CORE evidence set exceeds bounds");

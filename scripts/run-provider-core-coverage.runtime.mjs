@@ -4,11 +4,11 @@ import { fileURLToPath } from "node:url";
 
 import {
   resolveNodeCliInvocation,
-  runWithPROVIDER_CORENetworkAudit,
+  runWithProviderCoreNetworkAudit,
 } from "./quality/provider-core/network-guard.mjs";
 import {
-  capturePROVIDER_COREBootstrapSnapshot,
-  createPROVIDER_COREExecutionContext,
+  captureProviderCoreBootstrapSnapshot,
+  createProviderCoreExecutionContext,
 } from "./quality/provider-core/execution-context.mjs";
 
 const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -21,15 +21,15 @@ export const PROVIDER_CORE_COVERAGE_ARGS = Object.freeze([
   "vitest.provider-core.coverage.config.ts",
 ]);
 
-export async function runPROVIDER_CORECoverage(dependencies = {}) {
+export async function runProviderCoreCoverage(dependencies = {}) {
   const context = dependencies.context ??
     await (
       dependencies.createContext?.() ??
-      createPROVIDER_COREExecutionContext({
+      createProviderCoreExecutionContext({
         repositoryRoot: resolve(
           dependencies.repositoryRoot ?? repositoryRootDefault,
         ),
-        snapshot: capturePROVIDER_COREBootstrapSnapshot(
+        snapshot: captureProviderCoreBootstrapSnapshot(
           dependencies.runtime ?? process,
         ),
       })
@@ -45,7 +45,7 @@ export async function runPROVIDER_CORECoverage(dependencies = {}) {
     execPath: context.nodeExecutable,
     repositoryRoot: context.repositoryRoot,
   });
-  const { audit, value: exitCode } = await runWithPROVIDER_CORENetworkAudit(
+  const { audit, value: exitCode } = await runWithProviderCoreNetworkAudit(
     (env) =>
       dependencies.execute?.(
         invocation.executable,

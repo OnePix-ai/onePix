@@ -1,15 +1,15 @@
 import {
-  capturePROVIDER_COREBootstrapSnapshot,
-  createPROVIDER_COREExecutionContext,
+  captureProviderCoreBootstrapSnapshot,
+  createProviderCoreExecutionContext,
 } from "./execution-context.mjs";
-import { installPROVIDER_CORENetworkGuard } from "./network-policy.mjs";
+import { installProviderCoreNetworkGuard } from "./network-policy.mjs";
 
-export { capturePROVIDER_COREBootstrapSnapshot } from "./execution-context.mjs";
+export { captureProviderCoreBootstrapSnapshot } from "./execution-context.mjs";
 
-export async function bootstrapPROVIDER_COREGuard(options, dependencies = {}) {
-  const capture = dependencies.capture ?? capturePROVIDER_COREBootstrapSnapshot;
-  const createContext = dependencies.createContext ?? createPROVIDER_COREExecutionContext;
-  const install = dependencies.install ?? installPROVIDER_CORENetworkGuard;
+export async function bootstrapProviderCoreGuard(options, dependencies = {}) {
+  const capture = dependencies.capture ?? captureProviderCoreBootstrapSnapshot;
+  const createContext = dependencies.createContext ?? createProviderCoreExecutionContext;
+  const install = dependencies.install ?? installProviderCoreNetworkGuard;
   const snapshot = capture(dependencies.runtime ?? process);
   const context = await createContext({
     repositoryRoot: options.repositoryRoot,

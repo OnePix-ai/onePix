@@ -13,31 +13,31 @@ import { fileURLToPath } from "node:url";
 
 import {
   resolveNodeCliInvocation,
-  runWithPROVIDER_CORENetworkAudit,
+  runWithProviderCoreNetworkAudit,
 } from "./quality/provider-core/network-guard.mjs";
-import { readPROVIDER_CORECandidateToolchainPolicy } from "./quality/provider-core/toolchain-policy.mjs";
+import { readProviderCoreCandidateToolchainPolicy } from "./quality/provider-core/toolchain-policy.mjs";
 import {
   canonicalJson,
-  parsePROVIDER_CORECanonicalRecord,
-  parsePROVIDER_COREGenerationRecord,
-  parsePROVIDER_COREAttemptRecord,
-  samePROVIDER_COREIdentity,
+  parseProviderCoreCanonicalRecord,
+  parseProviderCoreGenerationRecord,
+  parseProviderCoreAttemptRecord,
+  sameProviderCoreIdentity,
   sha256,
 } from "./quality/provider-core/evidence-schema.mjs";
 import {
-  createPROVIDER_COREEvidenceStore,
-  readPROVIDER_COREEvidenceRecord,
-  resetPROVIDER_COREEvidenceRoot,
-  transitionPROVIDER_COREGeneration,
-  writePROVIDER_COREEvidenceAtomic,
+  createProviderCoreEvidenceStore,
+  readProviderCoreEvidenceRecord,
+  resetProviderCoreEvidenceRoot,
+  transitionProviderCoreGeneration,
+  writeProviderCoreEvidenceAtomic,
 } from "./quality/provider-core/evidence-store.mjs";
 import {
-  capturePROVIDER_COREBootstrapSnapshot,
-  createPROVIDER_COREExecutionContext,
+  captureProviderCoreBootstrapSnapshot,
+  createProviderCoreExecutionContext,
   deepFreeze,
 } from "./quality/provider-core/execution-context.mjs";
-import { capturePROVIDER_COREGitSnapshot } from "./quality/provider-core/git-snapshot.mjs";
-import { runPROVIDER_COREBoundedProcess } from "./quality/provider-core/bounded-process.mjs";
+import { captureProviderCoreGitSnapshot } from "./quality/provider-core/git-snapshot.mjs";
+import { runProviderCoreBoundedProcess } from "./quality/provider-core/bounded-process.mjs";
 
 const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
 const toolchainPolicyScript = "scripts/quality/provider-core/toolchain-policy.mjs";
@@ -93,7 +93,7 @@ export function safeSnapshotIdentity(indexBytes) {
   });
 }
 
-export function validatePROVIDER_CORERunId(runId) {
+export function validateProviderCoreRunId(runId) {
   if (
     typeof runId !== "string" ||
     runId.length < 8 ||
@@ -160,7 +160,7 @@ function toolchainPolicyOutput(output) {
 
 async function spawnCapture(executable, args, options = {}) {
   let output = "";
-  const result = await runPROVIDER_COREBoundedProcess(executable, args, {
+  const result = await runProviderCoreBoundedProcess(executable, args, {
     cwd: options.cwd,
     env: options.env,
     input: typeof options.input === "string" ? options.input : undefined,
@@ -189,7 +189,7 @@ async function gitSnapshot(executionContext, dependencies) {
     : async ({ args }) => Buffer.from(
       await dependencies.git(args.slice(2)),
     );
-  return capturePROVIDER_COREGitSnapshot(executionContext, {
+  return captureProviderCoreGitSnapshot(executionContext, {
     ...(runGit === undefined ? {} : { runGit }),
     untrackedFiles: "all",
   });
@@ -215,9 +215,9 @@ async function createCanonicalContext(options, dependencies) {
       repositoryRootDefault,
   );
   const executionContext = dependencies.executionContext ??
-    await createPROVIDER_COREExecutionContext({
+    await createProviderCoreExecutionContext({
       repositoryRoot,
-      snapshot: capturePROVIDER_COREBootstrapSnapshot(
+      snapshot: captureProviderCoreBootstrapSnapshot(
         dependencies.runtime ?? process,
       ),
     }, dependencies);
@@ -239,7 +239,7 @@ async function createCanonicalContext(options, dependencies) {
   }
   const candidateToolchain = await (
     dependencies.readCandidateToolchainPolicy ??
-    readPROVIDER_CORECandidateToolchainPolicy
+    readProviderCoreCandidateToolchainPolicy
   )({
     ...executionContext,
     candidate: snapshot.candidate,
@@ -302,7 +302,7 @@ async function recheckContext(context, dependencies) {
   }
 }
 
-export function resolvePROVIDER_CORECanonicalInvocation(
+export function resolveProviderCoreCanonicalInvocation(
   commandIndex,
   repositoryRoot,
   dependencies = {},
@@ -350,7 +350,7 @@ export function resolvePROVIDER_CORECanonicalInvocation(
   return { ...invocation, cwd: repositoryRoot };
 }
 
-export function resolvePROVIDER_COREToolchainPolicyInvocation(
+export function resolveProviderCoreToolchainPolicyInvocation(
   repositoryRoot,
   dependencies = {},
 ) {
@@ -369,18 +369,18 @@ function commandText(executable, args) {
 
 async function transitionFailed(store, identity, clock) {
   try {
-    const current = await readPROVIDER_COREEvidenceRecord(
+    const current = await readProviderCoreEvidenceRecord(
       store,
       "generation.json",
-      parsePROVIDER_COREGenerationRecord,
+      parseProviderCoreGenerationRecord,
     );
     if (
-      !samePROVIDER_COREIdentity(current, identity) ||
+      !sameProviderCoreIdentity(current, identity) ||
       ["audited", "failed"].includes(current.status)
     ) {
       return;
     }
-    await transitionPROVIDER_COREGeneration(store, current, {
+    await transitionProviderCoreGeneration(store, current, {
       ...current,
       status: "failed",
       updated_at: clock.now().toISOString(),
@@ -390,8 +390,8 @@ async function transitionFailed(store, identity, clock) {
   }
 }
 
-export async function runPROVIDER_CORECanonical(options = {}, dependencies = {}) {
-  const runId = validatePROVIDER_CORERunId(options.runId ?? `provider-core-${randomUUID()}`);
+export async function runProviderCoreCanonical(options = {}, dependencies = {}) {
+  const runId = validateProviderCoreRunId(options.runId ?? `provider-core-${randomUUID()}`);
   const repeatAttempt = options.repeatAttempt;
   if (
     repeatAttempt !== undefined &&
@@ -418,34 +418,34 @@ export async function runPROVIDER_CORECanonical(options = {}, dependencies = {})
   ].join("/");
   const localRoot = containedPath(evidenceRoot, ...prefix.split("/"));
   const store = repeatAttempt === undefined
-    ? await resetPROVIDER_COREEvidenceRoot(localRoot, evidenceRoot)
-    : await createPROVIDER_COREEvidenceStore(localRoot, {
+    ? await resetProviderCoreEvidenceRoot(localRoot, evidenceRoot)
+    : await createProviderCoreEvidenceStore(localRoot, {
       trustedRoot: evidenceRoot,
     });
   let generation;
   if (repeatAttempt === undefined) {
     const claimedAt = clock.now().toISOString();
-    generation = parsePROVIDER_COREGenerationRecord({
+    generation = parseProviderCoreGenerationRecord({
       ...context.identity,
       claimed_at: claimedAt,
       status: "claimed",
       updated_at: claimedAt,
     });
-    await writePROVIDER_COREEvidenceAtomic(store, "generation.json", generation);
-    generation = await transitionPROVIDER_COREGeneration(store, generation, {
+    await writeProviderCoreEvidenceAtomic(store, "generation.json", generation);
+    generation = await transitionProviderCoreGeneration(store, generation, {
       ...generation,
       status: "canonical-running",
       updated_at: clock.now().toISOString(),
     });
   } else {
-    generation = await readPROVIDER_COREEvidenceRecord(
+    generation = await readProviderCoreEvidenceRecord(
       store,
       "generation.json",
-      parsePROVIDER_COREGenerationRecord,
+      parseProviderCoreGenerationRecord,
     );
     if (
       generation.status !== "repeat-running" ||
-      !samePROVIDER_COREIdentity(generation, context.identity)
+      !sameProviderCoreIdentity(generation, context.identity)
     ) {
       throw new Error(
         "PROVIDER_CORE evidence generation does not match the active run",
@@ -461,7 +461,7 @@ export async function runPROVIDER_CORECanonical(options = {}, dependencies = {})
     await recheckContext(context, dependencies);
     const execute = dependencies.execute ?? spawnCapture;
     const runNetworkAudit = dependencies.runNetworkAudit ??
-      ((run, auditContext) => runWithPROVIDER_CORENetworkAudit(run, {
+      ((run, auditContext) => runWithProviderCoreNetworkAudit(run, {
         allowedNodeEntrypoints: auditContext.allowedNodeEntrypoints,
         auditPath: auditContext.auditPath,
         env: auditContext.env,
@@ -473,7 +473,7 @@ export async function runPROVIDER_CORECanonical(options = {}, dependencies = {})
     const versionStartedAt = clock.now().toISOString();
     const versionInvocation =
       dependencies.toolchainPolicyInvocation?.(context.repositoryRoot) ??
-      resolvePROVIDER_COREToolchainPolicyInvocation(context.repositoryRoot, {
+      resolveProviderCoreToolchainPolicyInvocation(context.repositoryRoot, {
         ...dependencies,
         execPath: context.executionContext.nodeExecutable,
       });
@@ -550,7 +550,7 @@ export async function runPROVIDER_CORECanonical(options = {}, dependencies = {})
       const invocation = dependencies.canonicalInvocation?.(
         index,
         context.repositoryRoot,
-      ) ?? resolvePROVIDER_CORECanonicalInvocation(index, context.repositoryRoot, {
+      ) ?? resolveProviderCoreCanonicalInvocation(index, context.repositoryRoot, {
         ...dependencies,
         execPath: context.executionContext.nodeExecutable,
       });
@@ -632,10 +632,10 @@ export async function runPROVIDER_CORECanonical(options = {}, dependencies = {})
         : { repeatAttempt }),
     };
     const validated = repeatAttempt === undefined
-      ? parsePROVIDER_CORECanonicalRecord(record)
-      : parsePROVIDER_COREAttemptRecord(record);
+      ? parseProviderCoreCanonicalRecord(record)
+      : parseProviderCoreAttemptRecord(record);
     await recheckContext(context, dependencies);
-    await writePROVIDER_COREEvidenceAtomic(
+    await writeProviderCoreEvidenceAtomic(
       store,
       repeatAttempt === undefined
         ? "canonical.json"
@@ -643,7 +643,7 @@ export async function runPROVIDER_CORECanonical(options = {}, dependencies = {})
       validated,
     );
     if (repeatAttempt === undefined) {
-      await transitionPROVIDER_COREGeneration(store, generation, {
+      await transitionProviderCoreGeneration(store, generation, {
         ...generation,
         status: "canonical-passed",
         updated_at: validated.completedAt,
@@ -657,13 +657,13 @@ export async function runPROVIDER_CORECanonical(options = {}, dependencies = {})
   }
 }
 
-export async function readPROVIDER_COREEvidenceGeneration(localRoot) {
-  const store = await createPROVIDER_COREEvidenceStore(resolve(localRoot));
+export async function readProviderCoreEvidenceGeneration(localRoot) {
+  const store = await createProviderCoreEvidenceStore(resolve(localRoot));
   try {
-    return await readPROVIDER_COREEvidenceRecord(
+    return await readProviderCoreEvidenceRecord(
       store,
       "generation.json",
-      parsePROVIDER_COREGenerationRecord,
+      parseProviderCoreGenerationRecord,
     );
   } catch (error) {
     if (error?.code === "ENOENT") {
@@ -675,8 +675,8 @@ export async function readPROVIDER_COREEvidenceGeneration(localRoot) {
   }
 }
 
-export function assertPROVIDER_COREEvidenceGeneration(generation, expected) {
-  const parsed = parsePROVIDER_COREGenerationRecord(generation);
+export function assertProviderCoreEvidenceGeneration(generation, expected) {
+  const parsed = parseProviderCoreGenerationRecord(generation);
   if (
     (expected.candidate !== undefined &&
       parsed.candidate !== expected.candidate) ||
@@ -695,30 +695,30 @@ export function assertPROVIDER_COREEvidenceGeneration(generation, expected) {
   return parsed;
 }
 
-export async function writePROVIDER_COREEvidenceGeneration(localRoot, generation) {
-  const store = await createPROVIDER_COREEvidenceStore(resolve(localRoot));
-  await writePROVIDER_COREEvidenceAtomic(
+export async function writeProviderCoreEvidenceGeneration(localRoot, generation) {
+  const store = await createProviderCoreEvidenceStore(resolve(localRoot));
+  await writeProviderCoreEvidenceAtomic(
     store,
     "generation.json",
-    parsePROVIDER_COREGenerationRecord(generation),
+    parseProviderCoreGenerationRecord(generation),
   );
   return generation;
 }
 
-export async function assertPROVIDER_COREEvidencePaths(evidenceRoot, localRoot) {
+export async function assertProviderCoreEvidencePaths(evidenceRoot, localRoot) {
   containedPath(evidenceRoot, relative(evidenceRoot, localRoot));
-  await createPROVIDER_COREEvidenceStore(resolve(localRoot));
+  await createProviderCoreEvidenceStore(resolve(localRoot));
 }
 
 export async function resetEvidenceGeneration(evidenceRoot, localRoot) {
   const trustedRoot = await realpath(resolve(evidenceRoot));
   containedPath(trustedRoot, relative(trustedRoot, resolve(localRoot)));
-  await resetPROVIDER_COREEvidenceRoot(resolve(localRoot), trustedRoot);
+  await resetProviderCoreEvidenceRoot(resolve(localRoot), trustedRoot);
 }
 
 export async function writeJsonAtomic(path, value) {
-  const store = await createPROVIDER_COREEvidenceStore(dirname(resolve(path)));
-  return writePROVIDER_COREEvidenceAtomic(store, basename(resolve(path)), value);
+  const store = await createProviderCoreEvidenceStore(dirname(resolve(path)));
+  return writeProviderCoreEvidenceAtomic(store, basename(resolve(path)), value);
 }
 
 export function parseCanonicalArgs(args) {
