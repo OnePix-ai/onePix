@@ -11,7 +11,7 @@
 ## Global Constraints
 
 - Product-facing spelling remains exactly `onePix`; do not introduce `OnePix`, `onePIX`, or `One Pixel`.
-- Do not modify or delete `../Pixelle-Video`; the packaged application must not bundle or invoke Python.
+- Do not modify or delete the sibling reference repository; the packaged application must not bundle or invoke Python.
 - Preserve every current test selection, coverage include/exclude set, threshold, timeout, reporter, report directory, phase order, candidate check, isolation rule, evidence predicate, and fail-closed behavior.
 - Do not merge coverage configurations or replace specialized runners with a generic engine.
 - Remove old commands and executable entrypoints immediately; do not add aliases, wrappers, symlinks, fallbacks, or deprecation shims.
