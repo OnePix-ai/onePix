@@ -16,11 +16,12 @@ Fixtures replace every paid or external boundary. Provider fixtures cover succes
 
 ## Current Commands
 
-Run the self-contained compatibility contract and migration policy from the onePix repository:
+Run the compatibility baseline and self-contained repository quality checks from the onePix repository:
 
 ```bash
 pnpm test:compatibility
-pnpm migration:scan -- --enforce
+pnpm quality:self-contained -- --enforce
+pnpm quality:inventory
 ```
 
 Run the deterministic pipeline and media gates with:

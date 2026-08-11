@@ -1297,6 +1297,8 @@ describe("desktop package configuration", () => {
       "m5a:audit": "node scripts/m5a-audit.mjs",
       "m5d:audit": "node scripts/m5d-audit.mjs",
       "m5d:gate": "node scripts/run-m5d-gate.mjs",
+      "quality:inventory": "node scripts/quality/repository/capability-inventory.mjs docs/quality/capability-inventory.json",
+      "quality:self-contained": "node scripts/quality/repository/self-contained-policy.mjs",
       "test:m3":
         "pnpm test:m3:unit && pnpm test:m3:coverage && pnpm media:fixtures:check && pnpm templates:check",
       "test:m3:coverage": "vitest run --config vitest.m3-coverage.config.ts",
@@ -1318,6 +1320,8 @@ describe("desktop package configuration", () => {
         "node scripts/compile-templates.mjs --write --accept-reviewed-output",
       "visual:update": "node scripts/update-visual-baselines.mjs",
     });
+    expect(rootPackage.scripts).not.toHaveProperty("migration:inventory");
+    expect(rootPackage.scripts).not.toHaveProperty("migration:scan");
     expect(rootPackage.scripts["templates:write"]).not.toMatch(
       /^[A-Za-z_][A-Za-z0-9_]*=/u,
     );

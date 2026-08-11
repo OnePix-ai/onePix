@@ -1,115 +1,104 @@
 {
-  "schema_version": 1,
-  "source_task_id": "019fe078-4053-7d01-9f44-0aa8e091a512",
-  "milestones": [
+  "schema_version": 2,
+  "capability_groups": [
     {
-      "id": "M0",
+      "id": "compatibility-baseline",
       "capabilities": ["compatibility-baseline"],
       "owners": ["tests/fixtures"],
       "tests": ["tests/contract/m2-golden.contract.test.ts", "tests/unit/semantic-comparator.test.ts"],
       "gates": ["pnpm test:m2"],
-      "evidence": {
-        "local_status": "PASS",
-        "audit_anchor": "docs/migration/final-completion-audit.md#m0-compatibility-baseline"
+      "verification": {
+        "local_status": "PASS"
       }
     },
     {
-      "id": "M1",
+      "id": "desktop-foundation",
       "capabilities": ["electron-foundation"],
       "owners": ["apps/desktop/src/main", "apps/desktop/src/preload"],
       "tests": ["apps/desktop/test/security-policy.test.ts"],
       "gates": ["pnpm build"],
-      "evidence": {
-        "local_status": "PASS",
-        "audit_anchor": "docs/migration/final-completion-audit.md#m1-electron-foundation"
+      "verification": {
+        "local_status": "PASS"
       }
     },
     {
-      "id": "M2",
+      "id": "deterministic-core",
       "capabilities": ["deterministic-kernel"],
       "owners": ["packages/domain", "packages/application", "packages/pipelines", "packages/persistence"],
       "tests": ["tests/contract/m2-golden.contract.test.ts"],
       "gates": ["pnpm test:m2"],
-      "evidence": {
-        "local_status": "PASS",
-        "audit_anchor": "docs/migration/final-completion-audit.md#m2-deterministic-kernel"
+      "verification": {
+        "local_status": "PASS"
       }
     },
     {
-      "id": "M3",
+      "id": "media-resources",
       "capabilities": ["media-template-rendering"],
       "owners": ["packages/media", "packages/resources"],
       "tests": ["tests/contract/m3-media-golden.contract.test.ts"],
       "gates": ["pnpm test:m3"],
-      "evidence": {
-        "local_status": "PASS",
-        "audit_anchor": "docs/migration/final-completion-audit.md#m3-media-template-rendering"
+      "verification": {
+        "local_status": "PASS"
       }
     },
     {
-      "id": "M4",
+      "id": "standard-pipeline",
       "capabilities": ["standard-pipeline"],
       "owners": ["apps/desktop/src/utility/standard"],
       "tests": ["tests/contract/m4-standard-golden.contract.test.ts"],
       "gates": ["pnpm test:m4"],
-      "evidence": {
-        "local_status": "PASS",
-        "audit_anchor": "docs/migration/final-completion-audit.md#m4-standard-pipeline"
+      "verification": {
+        "local_status": "PASS"
       }
     },
     {
-      "id": "M5",
+      "id": "provider-platform",
       "capabilities": ["provider-adapters", "speech-runtime"],
       "owners": ["packages/provider-adapters", "apps/desktop/src/utility/provider", "apps/desktop/src/utility/speech"],
       "tests": ["packages/provider-adapters/test/dashscope-image.test.ts", "packages/provider-adapters/test/openai-compatible-text.test.ts", "packages/provider-adapters/test/edge-speech-registration.test.ts"],
       "gates": ["pnpm m5e:gate"],
-      "evidence": {
-        "local_status": "PASS",
-        "audit_anchor": "docs/migration/final-completion-audit.md#m5-provider-adapters-and-speech-runtime"
+      "verification": {
+        "local_status": "PASS"
       }
     },
     {
-      "id": "M6",
+      "id": "specialized-pipelines",
       "capabilities": ["specialized-pipelines"],
       "owners": ["apps/desktop/src/utility/asset-based", "apps/desktop/src/utility/digital-human", "apps/desktop/src/utility/image-to-video", "apps/desktop/src/utility/action-transfer"],
       "tests": ["tests/contract/m6a-characterization.test.ts", "tests/contract/m6b-characterization.test.ts", "tests/contract/m6c-characterization.test.ts", "tests/contract/m6d-characterization.test.ts"],
       "gates": ["pnpm m6a:gate", "pnpm m6b:gate", "pnpm m6c:gate", "pnpm m6d:gate"],
-      "evidence": {
-        "local_status": "PASS",
-        "audit_anchor": "docs/migration/final-completion-audit.md#m6-specialized-pipelines"
+      "verification": {
+        "local_status": "PASS"
       }
     },
     {
-      "id": "M7",
+      "id": "desktop-workflows",
       "capabilities": ["history-batch-localization"],
       "owners": ["apps/desktop/src/renderer/src/features/history", "apps/desktop/src/utility/batch", "apps/desktop/src/renderer/src/localization"],
       "tests": ["tests/e2e/history-workbench.electron.spec.ts", "tests/e2e/batch-create.electron.spec.ts", "tests/e2e/localization-template.electron.spec.ts"],
       "gates": ["pnpm m7:gate"],
-      "evidence": {
-        "local_status": "PASS",
-        "audit_anchor": "docs/migration/final-completion-audit.md#m7-history-batch-and-localization"
+      "verification": {
+        "local_status": "PASS"
       }
     },
     {
-      "id": "M8",
+      "id": "release-hardening",
       "capabilities": ["release-hardening"],
       "owners": ["packages/release", "scripts/release", "scripts/m8"],
       "tests": ["tests/contract/m8-workflow.test.ts"],
       "gates": ["pnpm m8:gate"],
-      "evidence": {
-        "local_status": "PASS",
-        "audit_anchor": "docs/migration/final-completion-audit.md#m8-release-hardening"
+      "verification": {
+        "local_status": "PASS"
       }
     },
     {
-      "id": "M9",
+      "id": "agent-creation",
       "capabilities": ["agent-assisted-creation"],
       "owners": ["packages/agent-contracts", "packages/agent-planning", "packages/agent-runtime"],
       "tests": ["tests/e2e/agent-planning.electron.spec.ts"],
       "gates": ["pnpm m9:gate"],
-      "evidence": {
-        "local_status": "PASS",
-        "audit_anchor": "docs/migration/final-completion-audit.md#m9-agent-assisted-creation"
+      "verification": {
+        "local_status": "PASS"
       }
     }
   ]

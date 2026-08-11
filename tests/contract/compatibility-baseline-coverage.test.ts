@@ -240,7 +240,7 @@ describe("frozen compatibility fixtures", () => {
 
 });
 
-describe("migration characterization coverage", () => {
+describe("compatibility baseline coverage", () => {
   const temporaryRoots: string[] = [];
 
   afterEach(async () => {

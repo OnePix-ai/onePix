@@ -6,7 +6,7 @@
       ],
       "legacy_artifact": "reference/python/scripts/__init__.py",
       "replacement_tests": [
-        "tests/contract/migration-characterization-coverage.test.ts"
+        "tests/contract/compatibility-baseline-coverage.test.ts"
       ]
     },
     {
@@ -15,7 +15,7 @@
       ],
       "legacy_artifact": "reference/python/scripts/characterization/__init__.py",
       "replacement_tests": [
-        "tests/contract/migration-characterization-coverage.test.ts"
+        "tests/contract/compatibility-baseline-coverage.test.ts"
       ]
     },
     {
@@ -75,7 +75,7 @@
       ],
       "legacy_artifact": "reference/python/tests/__init__.py",
       "replacement_tests": [
-        "tests/contract/migration-characterization-coverage.test.ts"
+        "tests/contract/compatibility-baseline-coverage.test.ts"
       ]
     },
     {
@@ -84,7 +84,7 @@
       ],
       "legacy_artifact": "reference/python/tests/characterization/__init__.py",
       "replacement_tests": [
-        "tests/contract/migration-characterization-coverage.test.ts"
+        "tests/contract/compatibility-baseline-coverage.test.ts"
       ]
     },
     {
@@ -93,7 +93,7 @@
       ],
       "legacy_artifact": "reference/python/tests/characterization/providers/__init__.py",
       "replacement_tests": [
-        "tests/contract/migration-characterization-coverage.test.ts"
+        "tests/contract/compatibility-baseline-coverage.test.ts"
       ]
     },
     {
@@ -162,7 +162,7 @@
       ],
       "legacy_artifact": "reference/python/tests/characterization/support/__init__.py",
       "replacement_tests": [
-        "tests/contract/migration-characterization-coverage.test.ts"
+        "tests/contract/compatibility-baseline-coverage.test.ts"
       ]
     },
     {
@@ -304,7 +304,7 @@
       ],
       "legacy_artifact": "reference/python/tests/characterization/test_scenario_catalog.py",
       "replacement_tests": [
-        "tests/contract/migration-characterization-coverage.test.ts"
+        "tests/contract/compatibility-baseline-coverage.test.ts"
       ]
     },
     {

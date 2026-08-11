@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Added by this task.
-import { loadCurrentWorktreeFiles, loadTrackedFiles, scanTrackedFiles } from "../../scripts/migration/self-contained-policy.mjs";
+import { loadCurrentWorktreeFiles, loadTrackedFiles, scanTrackedFiles } from "../../scripts/quality/repository/self-contained-policy.mjs";
 
 const sourceName = ["Pixelle", "Video"].join("-");
 const referenceVariable = ["PIXELLE", "REFERENCE", "ROOT"].join("_");
@@ -41,7 +41,7 @@ function addRawTrackedPath(repositoryRoot: string, objectId: string, path: Buffe
   });
 }
 
-describe("migration self-contained policy", () => {
+describe("repository self-contained policy", () => {
   it("keeps the tracked repository self contained", async () => {
     const files = await loadCurrentWorktreeFiles(repositoryRoot);
     expect(scanTrackedFiles(files)).toEqual([]);

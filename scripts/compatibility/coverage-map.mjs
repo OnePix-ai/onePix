@@ -4,19 +4,19 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseJsonWithoutDuplicateMembers } from "./frozen-run.mjs";
-const REQUIRED_ENTRY_DIGEST = "0fa2f678f71a4f716b325e7486ca803be4b49e13c36edb0a72f084df0f5906b6";
+const REQUIRED_ENTRY_DIGEST = "157d2bfd5434e5c3d8da425974ae4bb3513b7cd5f03538b9e1d9a58910e361b2";
 
 export const requiredCharacterizationMappings = Object.freeze([
   [
     "reference/python/scripts/__init__.py",
     [
-      "tests/contract/migration-characterization-coverage.test.ts"
+      "tests/contract/compatibility-baseline-coverage.test.ts"
     ]
   ],
   [
     "reference/python/scripts/characterization/__init__.py",
     [
-      "tests/contract/migration-characterization-coverage.test.ts"
+      "tests/contract/compatibility-baseline-coverage.test.ts"
     ]
   ],
   [
@@ -58,19 +58,19 @@ export const requiredCharacterizationMappings = Object.freeze([
   [
     "reference/python/tests/__init__.py",
     [
-      "tests/contract/migration-characterization-coverage.test.ts"
+      "tests/contract/compatibility-baseline-coverage.test.ts"
     ]
   ],
   [
     "reference/python/tests/characterization/__init__.py",
     [
-      "tests/contract/migration-characterization-coverage.test.ts"
+      "tests/contract/compatibility-baseline-coverage.test.ts"
     ]
   ],
   [
     "reference/python/tests/characterization/providers/__init__.py",
     [
-      "tests/contract/migration-characterization-coverage.test.ts"
+      "tests/contract/compatibility-baseline-coverage.test.ts"
     ]
   ],
   [
@@ -117,7 +117,7 @@ export const requiredCharacterizationMappings = Object.freeze([
   [
     "reference/python/tests/characterization/support/__init__.py",
     [
-      "tests/contract/migration-characterization-coverage.test.ts"
+      "tests/contract/compatibility-baseline-coverage.test.ts"
     ]
   ],
   [
@@ -217,7 +217,7 @@ export const requiredCharacterizationMappings = Object.freeze([
   [
     "reference/python/tests/characterization/test_scenario_catalog.py",
     [
-      "tests/contract/migration-characterization-coverage.test.ts"
+      "tests/contract/compatibility-baseline-coverage.test.ts"
     ]
   ],
   [
