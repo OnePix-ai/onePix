@@ -60,6 +60,21 @@ parsing, enforces package import boundaries with the TypeScript compiler API, an
 requires at least 90% Domain/Pipeline lines, statements, and functions with 85%
 branches.
 
+### Specialized pipeline gates
+
+The four specialized pipelines retain frozen characterization evidence and
+candidate-bound local gates under their capability names:
+
+```bash
+pnpm asset-pipeline:gate
+pnpm digital-human-pipeline:gate
+pnpm image-to-video-pipeline:gate
+pnpm action-transfer-pipeline:gate
+```
+
+Each gate runs its semantic characterization and production-scan entrypoints;
+the legacy source implementation is never loaded.
+
 ### Provider core verification
 
 The provider-core gate is offline and permits only exact `127.0.0.1` fixture

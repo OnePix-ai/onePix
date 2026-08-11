@@ -27,7 +27,7 @@ const fixtureRoot = join(
 );
 const taskId = "20250102_030405_abcd";
 
-register("./m6a/asset-typescript-loader.mjs", import.meta.url);
+register("./quality/asset-pipeline/asset-typescript-loader.mjs", import.meta.url);
 
 export async function runM7ALegacyCompatibility() {
   const [

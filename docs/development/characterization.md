@@ -37,10 +37,14 @@ Provider and specialized-pipeline gates use their current onePix commands:
 ```bash
 pnpm test:direct-media-providers
 pnpm test:speech-providers
-pnpm m6a:characterize
-pnpm m6b:characterize
-pnpm m6c:characterize
-pnpm m6d:characterize
+pnpm asset-pipeline:characterize
+pnpm digital-human-pipeline:characterize
+pnpm image-to-video-pipeline:characterize
+pnpm action-transfer-pipeline:characterize
+pnpm asset-pipeline:gate
+pnpm digital-human-pipeline:gate
+pnpm image-to-video-pipeline:gate
+pnpm action-transfer-pipeline:gate
 ```
 
 The characterization commands execute the TypeScript implementation twice under isolated temporary roots, compare normalized output to frozen baselines, and verify repeat hashes. They do not execute the legacy source implementation.

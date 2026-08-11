@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseJsonWithoutDuplicateMembers } from "./frozen-run.mjs";
-const REQUIRED_ENTRY_DIGEST = "fdc4f7ba0d95f70efa63dcc82df55b29322836d9f26b054367937e2d854674fe";
+const REQUIRED_ENTRY_DIGEST = "e9952f9e02e9b96a2b440433609ad14411162ad939eab3f068bfd12ed4b14862";
 
 export const requiredCharacterizationMappings = Object.freeze([
   [
@@ -44,7 +44,7 @@ export const requiredCharacterizationMappings = Object.freeze([
     [
       "tests/contract/deterministic-core-golden.contract.test.ts",
       "tests/contract/standard-pipeline-golden.contract.test.ts",
-      "tests/contract/m6a-characterization.test.ts"
+      "tests/contract/asset-pipeline-characterization.test.ts"
     ]
   ],
   [
@@ -52,7 +52,7 @@ export const requiredCharacterizationMappings = Object.freeze([
     [
       "tests/contract/deterministic-core-golden.contract.test.ts",
       "tests/contract/standard-pipeline-golden.contract.test.ts",
-      "tests/contract/m6a-characterization.test.ts"
+      "tests/contract/asset-pipeline-characterization.test.ts"
     ]
   ],
   [
@@ -125,7 +125,7 @@ export const requiredCharacterizationMappings = Object.freeze([
     [
       "tests/contract/deterministic-core-golden.contract.test.ts",
       "tests/contract/standard-pipeline-golden.contract.test.ts",
-      "tests/contract/m6a-characterization.test.ts"
+      "tests/contract/asset-pipeline-characterization.test.ts"
     ]
   ],
   [
@@ -156,7 +156,7 @@ export const requiredCharacterizationMappings = Object.freeze([
   [
     "reference/python/tests/characterization/test_asset_based_reference.py",
     [
-      "tests/contract/m6a-characterization.test.ts"
+      "tests/contract/asset-pipeline-characterization.test.ts"
     ]
   ],
   [

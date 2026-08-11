@@ -65,8 +65,8 @@
       "id": "specialized-pipelines",
       "capabilities": ["specialized-pipelines"],
       "owners": ["apps/desktop/src/utility/asset-based", "apps/desktop/src/utility/digital-human", "apps/desktop/src/utility/image-to-video", "apps/desktop/src/utility/action-transfer"],
-      "tests": ["tests/contract/m6a-characterization.test.ts", "tests/contract/m6b-characterization.test.ts", "tests/contract/m6c-characterization.test.ts", "tests/contract/m6d-characterization.test.ts"],
-      "gates": ["pnpm m6a:gate", "pnpm m6b:gate", "pnpm m6c:gate", "pnpm m6d:gate"],
+      "tests": ["tests/contract/asset-pipeline-characterization.test.ts", "tests/contract/digital-human-pipeline-characterization.test.ts", "tests/contract/image-to-video-pipeline-characterization.test.ts", "tests/contract/action-transfer-pipeline-characterization.test.ts"],
+      "gates": ["pnpm asset-pipeline:gate", "pnpm digital-human-pipeline:gate", "pnpm image-to-video-pipeline:gate", "pnpm action-transfer-pipeline:gate"],
       "verification": {
         "local_status": "PASS"
       }

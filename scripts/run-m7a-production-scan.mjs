@@ -2,11 +2,11 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { scanM6DProductionSources } from "./run-m6d-production-scan.mjs";
+import { scanActionTransferPipelineProductionSources } from "./run-action-transfer-pipeline-production-scan.mjs";
 
 export async function scanM7AProductionSources(repositoryRoot, options = {}) {
   const root = resolve(repositoryRoot);
-  const scanBaseline = options.scanBaseline ?? scanM6DProductionSources;
+  const scanBaseline = options.scanBaseline ?? scanActionTransferPipelineProductionSources;
   await scanBaseline(root);
 
   const [mainSource, preloadSource, exportSource, workspace] = await Promise.all([

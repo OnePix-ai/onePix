@@ -309,7 +309,7 @@ async function prepareTypescriptPerformanceModules(sessionRoot) {
   await Promise.all([
     build({
       ...common,
-      entryPoints: [join(repositoryRoot, "scripts", "m6a", "run-asset-typescript.mjs")],
+      entryPoints: [join(repositoryRoot, "scripts", "quality", "asset-pipeline", "run-asset-typescript.mjs")],
       format: "esm",
       outfile: pipelinePath,
     }),
@@ -845,7 +845,7 @@ export async function runM8PerformanceCli() {
         repositoryRoot,
         "tests",
         "fixtures",
-        "m6a",
+        "asset-pipeline",
         "asset-mixed.input.json",
       ),
       sessionRoot: resources.sessionRoot,
