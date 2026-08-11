@@ -43,7 +43,7 @@ function mainBuildInputs(): Plugin {
           candidatePath === ".." ||
           candidatePath.startsWith(`..${sep}`)
         ) {
-          this.error(`M5A Main build input is outside the candidate root: ${moduleId}`);
+          this.error(`PROVIDER_CORE Main build input is outside the candidate root: ${moduleId}`);
         }
         if (candidatePath.split(sep).includes("node_modules")) continue;
         records.push({
@@ -53,7 +53,7 @@ function mainBuildInputs(): Plugin {
       }
       const seen = new Set<string>();
       for (const record of records) {
-        if (seen.has(record.path)) this.error(`M5A Main build input is duplicated: ${record.path}`);
+        if (seen.has(record.path)) this.error(`PROVIDER_CORE Main build input is duplicated: ${record.path}`);
         seen.add(record.path);
       }
       const manifest = {
@@ -66,12 +66,12 @@ function mainBuildInputs(): Plugin {
         schemaVersion: 1,
       };
       this.emitFile({
-        fileName: "m5a-build-inputs.json",
+        fileName: "provider-core-build-inputs.json",
         source: JSON.stringify(manifest),
         type: "asset",
       });
     },
-    name: "onepix-m5a-build-inputs",
+    name: "onepix-provider-core-build-inputs",
   };
 }
 

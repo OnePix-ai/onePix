@@ -18,7 +18,7 @@ import { M5E_MAX_EVIDENCE_AGE_MS, assertFreshM5EEvidence, auditM5E, parseM5EAudi
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
 import { M5E_GATE_PHASES, M5E_REPEAT_ATTEMPTS, createM5EAttemptRecord, createM5EAuditRecord, createM5ECoverageRecord, createM5EFixtureMatrixRecord, createM5EGateRecord, createM5EGenerationRecord, createM5EPhaseRecord, createM5ERepeatRecord } from "../../scripts/m5e/local-evidence.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
-import { canonicalJson, sha256 } from "../../scripts/m5a/evidence-schema.mjs";
+import { canonicalJson, sha256 } from "../../scripts/quality/provider-core/evidence-schema.mjs";
 // @ts-expect-error Executable repeat policy intentionally has no declaration file.
 import { M5E_REPEAT_SAFE_RESULT_SHA256, M5E_REPEAT_SCENARIOS, M5E_REPEAT_TEST_NAMES } from "../../scripts/m5e/repeat.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
@@ -27,8 +27,8 @@ import { M5E_MEDIA_PHASES, createM5EMediaSubject } from "../../scripts/m5e/media
 const candidate = "a".repeat(40);
 const identity = Object.freeze({
   candidate,
-  generationId: "m5a-generation-22222222-2222-4222-8222-222222222222",
-  safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+  generationId: "provider-core-generation-22222222-2222-4222-8222-222222222222",
+  safeSnapshotId: `provider-core_safe_snapshot_${"c".repeat(64)}`,
   safeSnapshotSha256: "c".repeat(64),
 });
 const requirements = Object.freeze(["async.poll.running", "transport.auth.401"]);
@@ -274,7 +274,7 @@ function trustedOptions(
     runAttempt: "1",
     runId: "123",
     trustedRoot: root,
-    validateM5ATrustedEvidence: vi.fn(async () => "pass"),
+    validatePROVIDER_CORETrustedEvidence: vi.fn(async () => "pass"),
     verifyAttestation: vi.fn(async () => true),
     workflowRef: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
     workflowSha: candidate,
@@ -483,12 +483,12 @@ describe("M5E local evidence audit", () => {
     ]) expect(() => parseM5EAuditArgs(args)).toThrow(/arguments/iu);
   });
 
-  it("validates the complete M5A and M5E trusted evidence set", async () => {
+  it("validates the complete PROVIDER_CORE and M5E trusted evidence set", async () => {
     const evidence = await validTrustedRoot();
     const options = trustedOptions(evidence.root);
 
     await expect(validateM5ETrustedEvidence(options)).resolves.toBe("pass");
-    expect(options.validateM5ATrustedEvidence).toHaveBeenCalledWith(expect.objectContaining({
+    expect(options.validatePROVIDER_CORETrustedEvidence).toHaveBeenCalledWith(expect.objectContaining({
       candidate,
       producerResults: { contract: "success", package: "success" },
       trustedRoot: evidence.root,
@@ -498,7 +498,7 @@ describe("M5E local evidence audit", () => {
 
   it("audits downloaded trusted evidence through the public runtime path", async () => {
     const evidence = await validTrustedRoot();
-    const validateM5A = vi.fn(async () => "pass");
+    const validatePROVIDER_CORE = vi.fn(async () => "pass");
     const verifyAttestation = vi.fn(async () => true);
     const previousExitCode = process.exitCode;
     const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -527,7 +527,7 @@ describe("M5E local evidence audit", () => {
         runAttempt: "1",
         runId: "123",
         trustedRoot: evidence.root,
-        validateM5ATrustedEvidence: validateM5A,
+        validatePROVIDER_CORETrustedEvidence: validatePROVIDER_CORE,
         verifyAttestation,
         workflowRef: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
         workflowSha: candidate,
@@ -540,7 +540,7 @@ describe("M5E local evidence audit", () => {
       process.exitCode = previousExitCode;
       consoleSpy.mockRestore();
     }
-    expect(validateM5A).toHaveBeenCalledOnce();
+    expect(validatePROVIDER_CORE).toHaveBeenCalledOnce();
     expect(verifyAttestation).toHaveBeenCalledTimes(4);
   });
 
@@ -639,10 +639,10 @@ describe("M5E local evidence audit", () => {
     ["missing", "missing"],
     ["invalid", "invalid"],
     ["attestation-invalid", "attestation-invalid"],
-  ] as const)("propagates M5A trusted status %s", async (m5aStatus, expected) => {
+  ] as const)("propagates PROVIDER_CORE trusted status %s", async (providerCoreStatus, expected) => {
     const evidence = await validTrustedRoot();
     await expect(validateM5ETrustedEvidence(trustedOptions(evidence.root, {
-      validateM5ATrustedEvidence: vi.fn(async () => m5aStatus),
+      validatePROVIDER_CORETrustedEvidence: vi.fn(async () => providerCoreStatus),
     }))).resolves.toBe(expected);
   });
 });

@@ -428,7 +428,7 @@ async function createArchiveFixture(
     writeFile(join(archiveSource, "package.json"), packageJson, "utf8"),
     writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
     writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
-    writeFile(join(archiveSource, "out", "main", "m5a-build-inputs.json"), await buildInputManifest(), "utf8"),
+    writeFile(join(archiveSource, "out", "main", "provider-core-build-inputs.json"), await buildInputManifest(), "utf8"),
     writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
     writeRendererEntries(archiveSource),
   ]);
@@ -987,7 +987,7 @@ describe("desktop package configuration", () => {
     const omitted = governedProviderSourcePaths.at(-1)!;
     try {
       await writeFile(
-        join(fixture.archiveSource, "out", "main", "m5a-build-inputs.json"),
+        join(fixture.archiveSource, "out", "main", "provider-core-build-inputs.json"),
         await buildInputManifest([omitted]),
         "utf8",
       );
@@ -1009,7 +1009,7 @@ describe("desktop package configuration", () => {
     const ungoverned = "packages/provider-adapters/src/json-dup-key-validator.d.ts";
     try {
       await writeFile(
-        join(fixture.archiveSource, "out", "main", "m5a-build-inputs.json"),
+        join(fixture.archiveSource, "out", "main", "provider-core-build-inputs.json"),
         await buildInputManifest([], [ungoverned]),
         "utf8",
       );
@@ -1027,12 +1027,12 @@ describe("desktop package configuration", () => {
   }, 60_000);
 
   it("emits one sorted candidate-owned Main build-input manifest", async () => {
-    const imported = await import(`${pathToFileURL(electronViteConfigPath).href}?m5a-manifest=${Date.now()}`) as {
+    const imported = await import(`${pathToFileURL(electronViteConfigPath).href}?provider-core-manifest=${Date.now()}`) as {
       default: ElectronViteConfig;
     };
     const plugin = imported.default.main.build.rollupOptions.plugins?.find((candidate) => {
       return typeof candidate === "object" && candidate !== null && "name" in candidate &&
-        candidate.name === "onepix-m5a-build-inputs";
+        candidate.name === "onepix-provider-core-build-inputs";
     }) as {
       generateBundle?: (this: {
         error(message: string): never;
@@ -1041,7 +1041,7 @@ describe("desktop package configuration", () => {
       }) => void;
     } | undefined;
     if (plugin?.generateBundle === undefined) {
-      throw new TypeError("M5A Main build-input manifest plugin is unavailable");
+      throw new TypeError("PROVIDER_CORE Main build-input manifest plugin is unavailable");
     }
     const emitted: Array<{ fileName: string; source: string; type: "asset" }> = [];
     const first = join(repositoryRoot, "apps", "desktop", "src", "main", "index.ts");
@@ -1060,7 +1060,7 @@ describe("desktop package configuration", () => {
     });
 
     expect(emitted).toEqual([{
-      fileName: "m5a-build-inputs.json",
+      fileName: "provider-core-build-inputs.json",
       source: JSON.stringify({
         inputs: inputs.sort((left, right) => Buffer.compare(
           Buffer.from(left.path),
@@ -1294,7 +1294,7 @@ describe("desktop package configuration", () => {
       "package:mac:x64": "pnpm --filter @onepix/desktop package --mac --x64",
       "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",
       "media-resources:audit": "node scripts/quality/media-resources/audit.mjs",
-      "m5a:audit": "node scripts/m5a-audit.mjs",
+      "provider-core:audit": "node scripts/quality/provider-core/audit.mjs",
       "m5d:audit": "node scripts/m5d-audit.mjs",
       "m5d:gate": "node scripts/run-m5d-gate.mjs",
       "quality:inventory": "node scripts/quality/repository/capability-inventory.mjs docs/quality/capability-inventory.json",
@@ -1316,10 +1316,10 @@ describe("desktop package configuration", () => {
         "node scripts/run-standard-pipeline-coverage.mjs",
       "test:standard-pipeline:repeat":
         "node scripts/run-standard-pipeline-repeat.mjs",
-      "test:m5a": "node scripts/run-m5a-tests.mjs",
-      "test:m5a:canonical": "node scripts/run-m5a-canonical.mjs",
-      "test:m5a:coverage": "node scripts/run-m5a-coverage.mjs",
-      "test:m5a:repeat": "node scripts/run-m5a-repeat.mjs",
+      "test:provider-core": "node scripts/run-provider-core-tests.mjs",
+      "test:provider-core:canonical": "node scripts/run-provider-core-canonical.mjs",
+      "test:provider-core:coverage": "node scripts/run-provider-core-coverage.mjs",
+      "test:provider-core:repeat": "node scripts/run-provider-core-repeat.mjs",
       "test:m5d": "node scripts/run-m5d-tests.mjs",
       "test:m5d:coverage": "node scripts/run-m5d-coverage.mjs",
       "test:m5d:repeat": "node scripts/run-m5d-repeat.mjs",
@@ -1332,9 +1332,10 @@ describe("desktop package configuration", () => {
         "node scripts/compile-templates.mjs --write --accept-reviewed-output",
       "visual:update": "node scripts/update-visual-baselines.mjs",
     });
-    for (const oldName of ["test:m2", "test:m3", "test:m4"]) {
+    for (const oldName of ["test:m2", "test:m3", "test:m4", "test:m5a"]) {
       expect(rootPackage.scripts).not.toHaveProperty(oldName);
     }
+    expect(rootPackage.scripts).not.toHaveProperty("m5a:audit");
     expect(rootPackage.scripts).not.toHaveProperty("migration:inventory");
     expect(rootPackage.scripts).not.toHaveProperty("migration:scan");
     expect(rootPackage.scripts["templates:write"]).not.toMatch(
@@ -1384,7 +1385,7 @@ describe("desktop package configuration", () => {
     const entries = [
       ["out", "main", "index.js", "export {};"],
       ["out", "main", "utility.js", "export {};"],
-      ["out", "main", "m5a-build-inputs.json", await buildInputManifest()],
+      ["out", "main", "provider-core-build-inputs.json", await buildInputManifest()],
       ["out", "preload", "index.mjs", "export {};"],
       ["out", "renderer", "index.html", "<main />"],
       ["out", "renderer", join("render-window", "index.html"), "<main />"],
@@ -2051,7 +2052,7 @@ ${cleanupScript}
         "utf8",
       ),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
-      writeFile(join(archiveSource, "out", "main", "m5a-build-inputs.json"), await buildInputManifest(), "utf8"),
+      writeFile(join(archiveSource, "out", "main", "provider-core-build-inputs.json"), await buildInputManifest(), "utf8"),
       writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
       writeRendererEntries(archiveSource),
     ]);
@@ -3731,7 +3732,7 @@ ${cleanupScript}
       writeFile(join(archiveSource, "package.json"), validAppPackageJson, "utf8"),
       writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
-      writeFile(join(archiveSource, "out", "main", "m5a-build-inputs.json"), await buildInputManifest(), "utf8"),
+      writeFile(join(archiveSource, "out", "main", "provider-core-build-inputs.json"), await buildInputManifest(), "utf8"),
       writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
       writeRendererEntries(archiveSource),
       writeFile(
@@ -3897,7 +3898,7 @@ ${cleanupScript}
       writeFile(join(archiveSource, "package.json"), validAppPackageJson, "utf8"),
       writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
-      writeFile(join(archiveSource, "out", "main", "m5a-build-inputs.json"), await buildInputManifest(), "utf8"),
+      writeFile(join(archiveSource, "out", "main", "provider-core-build-inputs.json"), await buildInputManifest(), "utf8"),
       writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
       writeRendererEntries(archiveSource),
       writeFile(

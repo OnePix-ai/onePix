@@ -21,8 +21,8 @@ import { createM5DCheckEnvironment, runM5DGate, runM5DPhase, runM5DRepeat, valid
 const candidate = "a".repeat(40);
 const identity = Object.freeze({
   candidate,
-  generationId: "m5a-generation-11111111-1111-4111-8111-111111111111",
-  safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+  generationId: "provider-core-generation-11111111-1111-4111-8111-111111111111",
+  safeSnapshotId: `provider-core_safe_snapshot_${"c".repeat(64)}`,
   safeSnapshotSha256: "c".repeat(64),
 });
 const snapshot = Object.freeze({
@@ -89,7 +89,7 @@ async function validGateRoot(): Promise<string> {
   await runM5DGate({
     evidenceRoot: root,
     executionContext: { repositoryRoot: root },
-    generationId: "m5a-generation-22222222-2222-4222-8222-222222222222",
+    generationId: "provider-core-generation-22222222-2222-4222-8222-222222222222",
     now: () => new Date(Date.parse("2026-08-03T00:00:00.000Z") + tick++ * 1_000),
     runPhase: async (phase: string) => ({
       details: phase === "coverage"
@@ -116,13 +116,13 @@ async function validGateRoot(): Promise<string> {
 }
 
 describe("M5D candidate-bound local evidence", () => {
-  it("removes only the inherited M5A preload controls from the full check", () => {
+  it("removes only the inherited PROVIDER_CORE preload controls from the full check", () => {
     const source = Object.freeze({
-      NODE_OPTIONS: "--import=file:///locked/m5a-network-guard.mjs",
+      NODE_OPTIONS: "--import=file:///locked/provider-core/network-guard.mjs",
       ONEPIX_E2E_TEST_MODE: "1",
-      ONEPIX_M5A_NETWORK_AUDIT_FILE: "/private/tmp/audit.jsonl",
-      ONEPIX_M5A_NETWORK_AUTH: "a".repeat(64),
-      ONEPIX_M5A_NETWORK_SESSION: "m5a-session",
+      ONEPIX_PROVIDER_CORE_NETWORK_AUDIT_FILE: "/private/tmp/audit.jsonl",
+      ONEPIX_PROVIDER_CORE_NETWORK_AUTH: "a".repeat(64),
+      ONEPIX_PROVIDER_CORE_NETWORK_SESSION: "provider-core-session",
       PATH: "/captured/toolchain",
     });
 
@@ -133,7 +133,7 @@ describe("M5D candidate-bound local evidence", () => {
       PATH: "/captured/toolchain",
     });
     expect(Object.isFrozen(clean)).toBe(true);
-    expect(source.NODE_OPTIONS).toContain("m5a-network-guard.mjs");
+    expect(source.NODE_OPTIONS).toContain("provider-core/network-guard.mjs");
   });
 
   it("consumes only a same-candidate bounded pre-guard check result", async () => {

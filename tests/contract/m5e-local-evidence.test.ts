@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
 import { M5E_GATE_PHASES, M5E_LOCAL_SCHEMA_VERSION, M5E_REPEAT_ATTEMPTS, createM5EAttemptRecord, createM5EAuditRecord, createM5ECoverageRecord, createM5EFixtureMatrixRecord, createM5EGateRecord, createM5EGenerationRecord, createM5EPhaseRecord, createM5ERepeatRecord, parseM5EAttemptRecord, parseM5EAuditRecord, parseM5ECoverageRecord, parseM5EFixtureMatrixRecord, parseM5EGateRecord, parseM5EGenerationRecord, parseM5EPhaseRecord, parseM5ERepeatRecord, sameM5EIdentity } from "../../scripts/m5e/local-evidence.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
-import { canonicalJson, parseJsonExact, sha256 } from "../../scripts/m5a/evidence-schema.mjs";
+import { canonicalJson, parseJsonExact, sha256 } from "../../scripts/quality/provider-core/evidence-schema.mjs";
 // @ts-expect-error Executable repeat policy intentionally has no declaration file.
 import { M5E_REPEAT_SAFE_RESULT_SHA256, M5E_REPEAT_SCENARIOS, M5E_REPEAT_TEST_NAMES } from "../../scripts/m5e/repeat.mjs";
 import { M5E_COVERAGE_EXCLUDE, M5E_COVERAGE_INCLUDE, M5E_COVERAGE_TESTS, M5E_COVERAGE_THRESHOLDS } from "../../vitest.m5e-coverage.config";
@@ -11,8 +11,8 @@ import { M5E_COVERAGE_EXCLUDE, M5E_COVERAGE_INCLUDE, M5E_COVERAGE_TESTS, M5E_COV
 const candidate = "a".repeat(40);
 const identity = Object.freeze({
   candidate,
-  generationId: "m5a-generation-11111111-1111-4111-8111-111111111111",
-  safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+  generationId: "provider-core-generation-11111111-1111-4111-8111-111111111111",
+  safeSnapshotId: `provider-core_safe_snapshot_${"c".repeat(64)}`,
   safeSnapshotSha256: "c".repeat(64),
 });
 

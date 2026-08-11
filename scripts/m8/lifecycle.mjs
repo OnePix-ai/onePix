@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { runM5ABoundedProcess } from "../m5a/bounded-process.mjs";
+import { runPROVIDER_COREBoundedProcess } from "../quality/provider-core/bounded-process.mjs";
 import {
   canonicalJson,
   writeCanonicalJsonAtomic,
@@ -270,7 +270,7 @@ async function findApplications(root, platform) {
 
 async function copyCurrentApplication(source, target, platform) {
   if (platform === "darwin") {
-    const result = await runM5ABoundedProcess("/usr/bin/ditto", [source, target], {
+    const result = await runPROVIDER_COREBoundedProcess("/usr/bin/ditto", [source, target], {
       maxStderrBytes: 1024 * 1024,
       maxStdoutBytes: 1024 * 1024,
       maxTotalBytes: 2 * 1024 * 1024,
@@ -319,7 +319,7 @@ function localEnvironment(environment) {
 }
 
 async function smokeCurrentInstall(installRoot, platform) {
-  const result = await runM5ABoundedProcess(
+  const result = await runPROVIDER_COREBoundedProcess(
     process.execPath,
     [join(repositoryRoot, "scripts", "verify-package.mjs"), "--smoke", installRoot],
     {
@@ -495,7 +495,7 @@ export async function runCurrentLifecycle(options) {
 }
 
 async function currentCandidateSha() {
-  const result = await runM5ABoundedProcess("git", [
+  const result = await runPROVIDER_COREBoundedProcess("git", [
     "rev-parse",
     "--verify",
     "HEAD^{commit}",

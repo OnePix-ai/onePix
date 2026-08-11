@@ -1,12 +1,12 @@
 import { isProxy } from "node:util/types";
 
 import {
-  M5A_LOCAL_TRUST_SCOPE,
+  PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   canonicalJson,
-  isM5ACandidate,
-  isM5ATimestamp,
+  isPROVIDER_CORECandidate,
+  isPROVIDER_CORETimestamp,
   sha256,
-} from "../m5a/evidence-schema.mjs";
+} from "../quality/provider-core/evidence-schema.mjs";
 import {
   M5E_REPEAT_SAFE_RESULT_SHA256,
   M5E_REPEAT_SCENARIOS,
@@ -30,8 +30,8 @@ export const M5E_GATE_PHASES = Object.freeze([
 ]);
 
 const generationIdPattern =
-  /^m5a-generation-[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
-const safeSnapshotIdPattern = /^m5a_safe_snapshot_[a-f0-9]{64}$/u;
+  /^provider-core-generation-[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+const safeSnapshotIdPattern = /^provider-core_safe_snapshot_[a-f0-9]{64}$/u;
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const requirementPattern = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+){1,7}$/u;
 const generationStatuses = new Set([
@@ -99,7 +99,7 @@ function zeroCost(value) {
 }
 
 function validIdentity(value) {
-  return isM5ACandidate(value.candidate) &&
+  return isPROVIDER_CORECandidate(value.candidate) &&
     generationIdPattern.test(value.generation_id) &&
     safeSnapshotIdPattern.test(value.safe_snapshot_id) &&
     sha256Pattern.test(value.safe_snapshot_sha256);
@@ -226,7 +226,7 @@ export function parseM5ECoverageRecord(value) {
       "trust_scope",
     ]) ||
     !validIdentity(value) ||
-    !isM5ATimestamp(value.completed_at) ||
+    !isPROVIDER_CORETimestamp(value.completed_at) ||
     !zeroCost(value) ||
     value.kind !== "coverage" ||
     !percentage(value.lines) ||
@@ -237,7 +237,7 @@ export function parseM5ECoverageRecord(value) {
     value.branches < 80 ||
     value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
     value.status !== "PASS" ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
   ) throw new TypeError("M5E coverage evidence is invalid");
   return freezeRecord(value);
 }
@@ -261,7 +261,7 @@ export function parseM5EFixtureMatrixRecord(value) {
       "trust_scope",
     ]) ||
     !validIdentity(value) ||
-    !isM5ATimestamp(value.completed_at) ||
+    !isPROVIDER_CORETimestamp(value.completed_at) ||
     !zeroCost(value) ||
     value.kind !== "fixture-matrix" ||
     value.report_path !== "fixture-matrix-result.json" ||
@@ -269,7 +269,7 @@ export function parseM5EFixtureMatrixRecord(value) {
     !sortedUniqueStrings(value.requirements, requirementPattern, 1, 256) ||
     value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
     value.status !== "PASS" ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
   ) throw new TypeError("M5E fixture matrix evidence is invalid");
   return freezeRecord(value);
 }
@@ -310,13 +310,13 @@ export function parseM5ERepeatRecord(value) {
       "trust_scope",
     ]) ||
     !validIdentity(value) ||
-    !isM5ATimestamp(value.completed_at) ||
+    !isPROVIDER_CORETimestamp(value.completed_at) ||
     !zeroCost(value) ||
     value.kind !== "repeat" ||
     arrayDataValues(value.attempts, M5E_REPEAT_ATTEMPTS)?.length !== M5E_REPEAT_ATTEMPTS ||
     value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
     value.status !== "PASS" ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
   ) throw new TypeError("M5E repeat requires exactly 20 valid attempts");
   const attemptValues = arrayDataValues(value.attempts, M5E_REPEAT_ATTEMPTS);
   const attempts = attemptValues.map((attempt, index) =>
@@ -342,8 +342,8 @@ export function parseM5EGenerationRecord(value) {
     value.kind !== "generation" ||
     value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
     !generationStatuses.has(value.status) ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE ||
-    !isM5ATimestamp(value.updated_at)
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE ||
+    !isPROVIDER_CORETimestamp(value.updated_at)
   ) throw new TypeError("M5E generation evidence is invalid");
   return freezeRecord(value);
 }
@@ -380,11 +380,11 @@ export function parseM5EPhaseRecord(value) {
     !sha256Pattern.test(value.output_sha256) ||
     dataDescriptors(value.details) === null ||
     value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
-    !isM5ATimestamp(value.started_at) ||
-    !isM5ATimestamp(value.completed_at) ||
+    !isPROVIDER_CORETimestamp(value.started_at) ||
+    !isPROVIDER_CORETimestamp(value.completed_at) ||
     Date.parse(value.started_at) > Date.parse(value.completed_at) ||
     value.status !== "PASS" ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
   ) throw new TypeError("M5E phase evidence is invalid");
   return freezeRecord(value);
 }
@@ -405,7 +405,7 @@ export function parseM5EGateRecord(value) {
       "trust_scope",
     ]) ||
     !validIdentity(value) ||
-    !isM5ATimestamp(value.completed_at) ||
+    !isPROVIDER_CORETimestamp(value.completed_at) ||
     value.kind !== "gate" ||
     arrayDataValues(value.phases, M5E_GATE_PHASES.length)?.length !== M5E_GATE_PHASES.length ||
     arrayDataValues(value.phases, M5E_GATE_PHASES.length).some((phase, index) =>
@@ -413,10 +413,10 @@ export function parseM5EGateRecord(value) {
       phase.path !== `phase-${String(index + 1).padStart(2, "0")}.json` ||
       !sha256Pattern.test(phase.sha256)) ||
     value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
-    !isM5ATimestamp(value.started_at) ||
+    !isPROVIDER_CORETimestamp(value.started_at) ||
     Date.parse(value.started_at) > Date.parse(value.completed_at) ||
     value.status !== "PASS" ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
   ) throw new TypeError("M5E full gate phase evidence is invalid");
   return freezeRecord(value);
 }
@@ -439,14 +439,14 @@ export function parseM5EAuditRecord(value) {
       "trusted_evidence_status",
     ]) ||
     !validIdentity(value) ||
-    !isM5ATimestamp(value.completed_at) ||
+    !isPROVIDER_CORETimestamp(value.completed_at) ||
     value.gate_path !== "gate.json" ||
     !sha256Pattern.test(value.gate_sha256) ||
     value.kind !== "audit" ||
     value.local_status !== "LOCAL_PASS" ||
     value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
     value.status !== "PASS" ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE ||
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE ||
     value.trusted_evidence_status !== "TRUSTED_EVIDENCE_BLOCKED"
   ) throw new TypeError("M5E audit evidence is invalid");
   return freezeRecord(value);
@@ -491,7 +491,7 @@ export function parseM5EAttemptRecord(value) {
       !exactKeys(test, ["name", "status"]) ||
       test.name !== M5E_REPEAT_TEST_NAMES[index] ||
       test.status !== "passed") ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
   ) throw new TypeError("M5E repeat attempt evidence is invalid");
   return freezeRecord(value);
 }
@@ -509,7 +509,7 @@ export function createM5ECoverageRecord(input) {
     schema_version: M5E_LOCAL_SCHEMA_VERSION,
     statements: input.statements,
     status: "PASS",
-    trust_scope: M5A_LOCAL_TRUST_SCOPE,
+    trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
@@ -525,7 +525,7 @@ export function createM5EFixtureMatrixRecord(input) {
     requirements: input.requirements,
     schema_version: M5E_LOCAL_SCHEMA_VERSION,
     status: "PASS",
-    trust_scope: M5A_LOCAL_TRUST_SCOPE,
+    trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
@@ -539,7 +539,7 @@ export function createM5ERepeatRecord(input) {
     paid_operations: input.paidOperations,
     schema_version: M5E_LOCAL_SCHEMA_VERSION,
     status: "PASS",
-    trust_scope: M5A_LOCAL_TRUST_SCOPE,
+    trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
@@ -549,7 +549,7 @@ export function createM5EGenerationRecord(input) {
     kind: "generation",
     schema_version: M5E_LOCAL_SCHEMA_VERSION,
     status: input.status,
-    trust_scope: M5A_LOCAL_TRUST_SCOPE,
+    trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
     updated_at: input.updatedAt,
   });
 }
@@ -569,7 +569,7 @@ export function createM5EPhaseRecord(input) {
     schema_version: M5E_LOCAL_SCHEMA_VERSION,
     started_at: input.startedAt,
     status: "PASS",
-    trust_scope: M5A_LOCAL_TRUST_SCOPE,
+    trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
@@ -582,7 +582,7 @@ export function createM5EGateRecord(input) {
     schema_version: M5E_LOCAL_SCHEMA_VERSION,
     started_at: input.startedAt,
     status: "PASS",
-    trust_scope: M5A_LOCAL_TRUST_SCOPE,
+    trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
@@ -596,7 +596,7 @@ export function createM5EAuditRecord(input) {
     local_status: "LOCAL_PASS",
     schema_version: M5E_LOCAL_SCHEMA_VERSION,
     status: "PASS",
-    trust_scope: M5A_LOCAL_TRUST_SCOPE,
+    trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
     trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
   });
 }
@@ -615,6 +615,6 @@ export function createM5EAttemptRecord(input) {
     schema_version: M5E_LOCAL_SCHEMA_VERSION,
     status: "PASS",
     tests: input.tests,
-    trust_scope: M5A_LOCAL_TRUST_SCOPE,
+    trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }

@@ -1,4 +1,4 @@
-import { canonicalJson, sha256 } from "../m5a/evidence-schema.mjs";
+import { canonicalJson, sha256 } from "../quality/provider-core/evidence-schema.mjs";
 import { M5B_REPEAT_TEST_NAMES } from "../m5b/evidence.mjs";
 import { M5C_REPEAT_TEST_NAMES } from "../m5c/evidence.mjs";
 import { M5D_REPEAT_TEST_NAMES } from "../m5d/evidence.mjs";

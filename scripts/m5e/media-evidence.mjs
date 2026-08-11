@@ -1,12 +1,12 @@
 import { isProxy } from "node:util/types";
 
 import {
-  M5A_TRUSTED_TRUST_SCOPE,
-  isM5ACandidate,
-  isM5ARelativePath,
-  isM5ASha256,
-  isM5ATimestamp,
-} from "../m5a/evidence-schema.mjs";
+  PROVIDER_CORE_TRUSTED_TRUST_SCOPE,
+  isPROVIDER_CORECandidate,
+  isPROVIDER_CORERelativePath,
+  isPROVIDER_CORESha256,
+  isPROVIDER_CORETimestamp,
+} from "../quality/provider-core/evidence-schema.mjs";
 
 export const M5E_MEDIA_SCHEMA_VERSION = 1;
 export const M5E_MEDIA_PHASES = Object.freeze([
@@ -149,7 +149,7 @@ function parseOutput(value) {
     !safeInteger(value.duration_ms, 500, 10_000) ||
     value.height !== 720 ||
     value.mime_type !== "video/mp4" ||
-    !isM5ASha256(value.sha256) ||
+    !isPROVIDER_CORESha256(value.sha256) ||
     value.video_codec !== "h264" ||
     value.width !== 1_280
   ) throw new TypeError("M5E media output evidence is invalid");
@@ -246,10 +246,10 @@ export function parseM5EMediaSubject(value) {
       "trust_scope",
     ]) ||
     !sameFixedIdentity(value) ||
-    !isM5ACandidate(value.candidate) ||
+    !isPROVIDER_CORECandidate(value.candidate) ||
     value.source_digest !== value.candidate ||
-    !isM5ATimestamp(value.started_at) ||
-    !isM5ATimestamp(value.completed_at) ||
+    !isPROVIDER_CORETimestamp(value.started_at) ||
+    !isPROVIDER_CORETimestamp(value.completed_at) ||
     Date.parse(value.started_at) > Date.parse(value.completed_at) ||
     !safeInteger(value.external_connections, 0, maximumExternalConnections) ||
     !safeInteger(value.paid_operations, 0, 1) ||
@@ -257,7 +257,7 @@ export function parseM5EMediaSubject(value) {
     value.lane !== "media-rc" ||
     value.schema_version !== M5E_MEDIA_SCHEMA_VERSION ||
     !M5E_MEDIA_TERMINAL_STATUSES.includes(value.terminal_status) ||
-    value.trust_scope !== M5A_TRUSTED_TRUST_SCOPE
+    value.trust_scope !== PROVIDER_CORE_TRUSTED_TRUST_SCOPE
   ) throw new TypeError("M5E media subject evidence is invalid");
 
   const phases = parsePhases(value.phases);
@@ -284,7 +284,7 @@ export function createM5EMediaSubject(input) {
     source_digest: input.candidate,
     started_at: input.startedAt,
     terminal_status: input.terminalStatus,
-    trust_scope: M5A_TRUSTED_TRUST_SCOPE,
+    trust_scope: PROVIDER_CORE_TRUSTED_TRUST_SCOPE,
   });
 }
 
@@ -317,8 +317,8 @@ export function parseM5ETrustedWrapper(value) {
       "workflow_ref",
       "workflow_sha",
     ]) ||
-    !isM5ACandidate(value.candidate) ||
-    !isM5ATimestamp(value.created_at) ||
+    !isPROVIDER_CORECandidate(value.candidate) ||
+    !isPROVIDER_CORETimestamp(value.created_at) ||
     value.invocation_id !== invocation ||
     value.job !== expectedJob ||
     !["local-gate", "media-rc"].includes(value.lane) ||
@@ -332,9 +332,9 @@ export function parseM5ETrustedWrapper(value) {
     value.source_digest !== value.candidate ||
     value.status !== "PASS" ||
     value.subject_path !== expectedSubject ||
-    !isM5ARelativePath(value.subject_path) ||
-    !isM5ASha256(value.subject_sha256) ||
-    value.trust_scope !== M5A_TRUSTED_TRUST_SCOPE ||
+    !isPROVIDER_CORERelativePath(value.subject_path) ||
+    !isPROVIDER_CORESha256(value.subject_sha256) ||
+    value.trust_scope !== PROVIDER_CORE_TRUSTED_TRUST_SCOPE ||
     typeof value.workflow_ref !== "string" ||
     value.workflow_ref.length <= workflowPrefix.length ||
     value.workflow_ref.length > 512 ||

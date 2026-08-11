@@ -3,8 +3,8 @@ import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { runM5ABoundedProcess } from "../m5a/bounded-process.mjs";
-import { runWithM5ANetworkAudit } from "../m5a/network-policy.mjs";
+import { runPROVIDER_COREBoundedProcess } from "../quality/provider-core/bounded-process.mjs";
+import { runWithPROVIDER_CORENetworkAudit } from "../quality/provider-core/network-policy.mjs";
 import {
   createRecoveryObservation,
   createRecoveryReport,
@@ -125,9 +125,9 @@ function vitestCliPath() {
 }
 
 async function executeFocusedScenario(definition, options = {}) {
-  const runProcess = options.runProcess ?? runM5ABoundedProcess;
+  const runProcess = options.runProcess ?? runPROVIDER_COREBoundedProcess;
   const cliPath = vitestCliPath();
-  const { audit, value: result } = await runWithM5ANetworkAudit(
+  const { audit, value: result } = await runWithPROVIDER_CORENetworkAudit(
     (env) => runProcess(
       process.execPath,
       [
@@ -237,7 +237,7 @@ export async function runM8RecoveryDrills(options) {
 }
 
 async function currentCandidateSha() {
-  const result = await runM5ABoundedProcess("git", [
+  const result = await runPROVIDER_COREBoundedProcess("git", [
     "rev-parse",
     "--verify",
     "HEAD^{commit}",

@@ -3,12 +3,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import {
-  createM5AEvidenceStore,
-  readM5AEvidenceRecord,
-  writeM5AEvidenceAtomic,
-} from "./m5a/evidence-store.mjs";
-import { acquireM5ARepeatClaim } from "./m5a/repeat-claim.mjs";
-import { sha256 } from "./m5a/evidence-schema.mjs";
+  createPROVIDER_COREEvidenceStore,
+  readPROVIDER_COREEvidenceRecord,
+  writePROVIDER_COREEvidenceAtomic,
+} from "./quality/provider-core/evidence-store.mjs";
+import { acquirePROVIDER_CORERepeatClaim } from "./quality/provider-core/repeat-claim.mjs";
+import { sha256 } from "./quality/provider-core/evidence-schema.mjs";
 import {
   M5B_REPEAT_ATTEMPTS,
   M5B_REPEAT_SCENARIOS,
@@ -86,9 +86,9 @@ export async function runM5BRepeat(dependencies = {}) {
   );
   const evidenceRoot = resolve(dependencies.evidenceRoot ?? context.repositoryRoot);
   const localRoot = join(evidenceRoot, "test-results", "m5b", initial.candidate, "local");
-  const store = await createM5AEvidenceStore(localRoot, { trustedRoot: evidenceRoot });
-  const coverage = await readM5AEvidenceRecord(store, "coverage.json", parseM5BCoverageRecord);
-  const generation = await readM5AEvidenceRecord(
+  const store = await createPROVIDER_COREEvidenceStore(localRoot, { trustedRoot: evidenceRoot });
+  const coverage = await readPROVIDER_COREEvidenceRecord(store, "coverage.json", parseM5BCoverageRecord);
+  const generation = await readPROVIDER_COREEvidenceRecord(
     store,
     "generation.json",
     parseM5BGenerationRecord,
@@ -110,13 +110,13 @@ export async function runM5BRepeat(dependencies = {}) {
     safeSnapshotSha256: initial.safeSnapshotSha256,
   };
   const now = dependencies.now ?? (() => new Date());
-  const claim = await (dependencies.acquireClaim ?? acquireM5ARepeatClaim)(localRoot, {
+  const claim = await (dependencies.acquireClaim ?? acquirePROVIDER_CORERepeatClaim)(localRoot, {
     candidate: initial.candidate,
     generationId: generation.generation_id,
   }, { assertPath: store.assertTrustedPath });
   let failure;
   try {
-    await writeM5AEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
+    await writePROVIDER_COREEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
       ...identity,
       status: "repeat-running",
       updatedAt: now().toISOString(),
@@ -157,7 +157,7 @@ export async function runM5BRepeat(dependencies = {}) {
       });
       attempts.push(record);
       await store.writeAtomic(record.output_path, outcome.report);
-      await writeM5AEvidenceAtomic(
+      await writePROVIDER_COREEvidenceAtomic(
         store,
         `attempt-${String(attempt).padStart(2, "0")}.json`,
         {
@@ -179,8 +179,8 @@ export async function runM5BRepeat(dependencies = {}) {
       })),
       completedAt: now().toISOString(),
     });
-    await writeM5AEvidenceAtomic(store, "repeat-summary.json", summary);
-    await writeM5AEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
+    await writePROVIDER_COREEvidenceAtomic(store, "repeat-summary.json", summary);
+    await writePROVIDER_COREEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
       ...identity,
       status: "repeat-passed",
       updatedAt: now().toISOString(),
@@ -188,7 +188,7 @@ export async function runM5BRepeat(dependencies = {}) {
     return summary;
   } catch (error) {
     failure = error;
-    await writeM5AEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
+    await writePROVIDER_COREEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
       ...identity,
       status: "failed",
       updatedAt: now().toISOString(),

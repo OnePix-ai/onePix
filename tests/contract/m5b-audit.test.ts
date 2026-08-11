@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // @ts-ignore Executable evidence policy intentionally has no declaration file.
-import { canonicalJson } from "../../scripts/m5a/evidence-schema.mjs";
+import { canonicalJson } from "../../scripts/quality/provider-core/evidence-schema.mjs";
 
 // @ts-ignore Executable evidence policy intentionally has no declaration file.
 import { createM5BCoverageRecord, createM5BGenerationRecord, createM5BRepeatRecord, parseM5BAttemptRecord, parseM5BCoverageRecord, parseM5BPhaseRecord, parseM5BRepeatRecord } from "../../scripts/m5b/evidence.mjs";
@@ -28,11 +28,11 @@ import {
 
 const candidate = "a".repeat(40);
 const roots: string[] = [];
-const evidenceGenerationId = "m5a-generation-11111111-1111-4111-8111-111111111111";
+const evidenceGenerationId = "provider-core-generation-11111111-1111-4111-8111-111111111111";
 const snapshot = Object.freeze({
   candidate,
   dirty: false,
-  safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+  safeSnapshotId: `provider-core_safe_snapshot_${"c".repeat(64)}`,
   safeSnapshotSha256: "c".repeat(64),
 });
 
@@ -92,7 +92,7 @@ function gate(overrides: Record<string, unknown> = {}) {
       path: `phase-${String(index + 1).padStart(2, "0")}.json`,
       sha256: "d".repeat(64),
     })),
-    safe_snapshot_id: `m5a_safe_snapshot_${"c".repeat(64)}`,
+    safe_snapshot_id: `provider-core_safe_snapshot_${"c".repeat(64)}`,
     safe_snapshot_sha256: "c".repeat(64),
     schema_version: 2,
     started_at: "2026-08-01T00:00:00.000Z",
@@ -256,7 +256,7 @@ describe("M5B local gate runners", () => {
     const phases: string[] = [];
     const validationBeforePackage: string[] = [];
     let productionScans = 0;
-    const generationId = "m5a-generation-22222222-2222-4222-8222-222222222222";
+    const generationId = "provider-core-generation-22222222-2222-4222-8222-222222222222";
     const runM5BGate = (m5bTestsModule as {
       runM5BGate?: (dependencies: Record<string, unknown>) => Promise<unknown>;
     }).runM5BGate;
@@ -419,7 +419,7 @@ describe("M5B local gate runners", () => {
     const first = runM5BGate({
       evidenceRoot: root,
       executionContext: { repositoryRoot: root },
-      generationId: "m5a-generation-33333333-3333-4333-8333-333333333333",
+      generationId: "provider-core-generation-33333333-3333-4333-8333-333333333333",
       runPhase: async (phase: string) => {
         if (phase === "check") {
           firstPhaseStarted?.();
@@ -435,7 +435,7 @@ describe("M5B local gate runners", () => {
     await expect(runM5BGate({
       evidenceRoot: root,
       executionContext: { repositoryRoot: root },
-      generationId: "m5a-generation-44444444-4444-4444-8444-444444444444",
+      generationId: "provider-core-generation-44444444-4444-4444-8444-444444444444",
       runPhase: async (phase: string) => gatePhaseOutcome(phase),
       scanProduction: async () => "pass",
       snapshot: async () => snapshot,
@@ -646,7 +646,7 @@ describe("M5B local gate runners", () => {
       snapshot: async () => ({
         candidate,
         dirty: false,
-        safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+        safeSnapshotId: `provider-core_safe_snapshot_${"c".repeat(64)}`,
         safeSnapshotSha256: "c".repeat(64),
       }),
     });
@@ -667,7 +667,7 @@ describe("M5B local gate runners", () => {
       snapshot: async () => ({
         candidate,
         dirty: true,
-        safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+        safeSnapshotId: `provider-core_safe_snapshot_${"c".repeat(64)}`,
         safeSnapshotSha256: "c".repeat(64),
       }),
     })).rejects.toThrow(/dirty tracked/iu);
@@ -695,7 +695,7 @@ describe("M5B local gate runners", () => {
       snapshot: async () => ({
         candidate,
         dirty: false,
-        safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+        safeSnapshotId: `provider-core_safe_snapshot_${"c".repeat(64)}`,
         safeSnapshotSha256: "c".repeat(64),
       }),
     })).rejects.toThrow(/four exact|scenario/iu);

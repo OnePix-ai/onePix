@@ -6,12 +6,12 @@ import { extname, join, relative, resolve } from "node:path";
 import { parse } from "@babel/parser";
 
 import {
-  createM5AEvidenceStore,
-  resetM5AEvidenceRoot,
-  writeM5AEvidenceAtomic,
-} from "./m5a/evidence-store.mjs";
-import { acquireM5ARepeatClaim } from "./m5a/repeat-claim.mjs";
-import { canonicalJson, sha256 } from "./m5a/evidence-schema.mjs";
+  createPROVIDER_COREEvidenceStore,
+  resetPROVIDER_COREEvidenceRoot,
+  writePROVIDER_COREEvidenceAtomic,
+} from "./quality/provider-core/evidence-store.mjs";
+import { acquirePROVIDER_CORERepeatClaim } from "./quality/provider-core/repeat-claim.mjs";
+import { canonicalJson, sha256 } from "./quality/provider-core/evidence-schema.mjs";
 import {
   captureM5BRunnerSnapshot,
   createM5BRunnerContext,
@@ -55,7 +55,7 @@ import {
   createM5ECheckEnvironment,
   validateM5ECheckPreflight,
 } from "./run-m5e-check.runtime.mjs";
-import { resolveM5APackageBootstrapPolicy } from "./verify-package.mjs";
+import { resolvePROVIDER_COREPackageBootstrapPolicy } from "./verify-package.mjs";
 
 export const M5E_PHASE_DEADLINE_MS = Object.freeze({
   check: 1_800_000,
@@ -207,7 +207,7 @@ function packageSmokeExecutable(context) {
 }
 
 function packageBootstrapPolicy(context, args) {
-  return resolveM5APackageBootstrapPolicy(
+  return resolvePROVIDER_COREPackageBootstrapPolicy(
     [
       context.nodeExecutable,
       resolve(context.repositoryRoot, "scripts", "verify-package.mjs"),
@@ -834,7 +834,7 @@ export async function scanM5EProductionSources(repositoryRoot) {
     [join(root, "apps", "desktop", "src"), assertNoM5ESourceMaterial],
     [join(root, "packages", "provider-adapters", "src"), assertNoM5ESourceMaterial],
   ]) {
-    const store = await createM5AEvidenceStore(directory, { trustedRoot: root });
+    const store = await createPROVIDER_COREEvidenceStore(directory, { trustedRoot: root });
     const files = await store.listRegularFilesBounded({
       maximumFiles: 16_384,
       maximumTotalBytes: 2 * 1_024 * 1_024 * 1_024,
@@ -1287,7 +1287,7 @@ function constructorIdentity(identity) {
 }
 
 async function writeGeneration(store, identity, status, updatedAt) {
-  await writeM5AEvidenceAtomic(store, "generation.json", createM5EGenerationRecord({
+  await writePROVIDER_COREEvidenceAtomic(store, "generation.json", createM5EGenerationRecord({
     ...constructorIdentity(identity),
     status,
     updatedAt,
@@ -1301,17 +1301,17 @@ export async function runM5EGate(dependencies = {}) {
   );
   const checkPreflight = validateM5ECheckPreflight(dependencies.checkPreflight, initial);
   const phaseDependencies = { ...dependencies, checkPreflight };
-  const generationId = dependencies.generationId ?? `m5a-generation-${randomUUID()}`;
+  const generationId = dependencies.generationId ?? `provider-core-generation-${randomUUID()}`;
   const identity = gateIdentity(initial, generationId);
   const evidenceRoot = resolve(dependencies.evidenceRoot ?? context.repositoryRoot);
   const candidateRoot = join(evidenceRoot, "test-results", "m5e", initial.candidate);
   const localRoot = join(candidateRoot, "local");
   const claimRoot = join(candidateRoot, "claim");
   await mkdir(claimRoot, { mode: 0o700, recursive: true });
-  const claimStore = await createM5AEvidenceStore(claimRoot, {
+  const claimStore = await createPROVIDER_COREEvidenceStore(claimRoot, {
     trustedRoot: evidenceRoot,
   });
-  const claim = await (dependencies.acquireClaim ?? acquireM5ARepeatClaim)(
+  const claim = await (dependencies.acquireClaim ?? acquirePROVIDER_CORERepeatClaim)(
     claimRoot,
     { candidate: initial.candidate, generationId },
     { assertPath: claimStore.assertTrustedPath },
@@ -1319,7 +1319,7 @@ export async function runM5EGate(dependencies = {}) {
   const now = dependencies.now ?? (() => new Date());
   let failure;
   try {
-    const store = await resetM5AEvidenceRoot(localRoot, evidenceRoot);
+    const store = await resetPROVIDER_COREEvidenceRoot(localRoot, evidenceRoot);
     const startedAt = checkPreflight.startedAt;
     await writeGeneration(store, identity, "gate-running", startedAt);
     const phaseRecords = [];
@@ -1375,7 +1375,7 @@ export async function runM5EGate(dependencies = {}) {
         if (parsed.requirements.length !== fixtureRecord.requirements.length) {
           throw new Error("M5E Fixture matrix requirement count is invalid");
         }
-        await writeM5AEvidenceAtomic(store, "fixture-matrix.json", fixtureRecord);
+        await writePROVIDER_COREEvidenceAtomic(store, "fixture-matrix.json", fixtureRecord);
         await writeGeneration(
           store,
           identity,
@@ -1394,7 +1394,7 @@ export async function runM5EGate(dependencies = {}) {
           paidOperations: 0,
           statements: outcome.details?.statements,
         });
-        await writeM5AEvidenceAtomic(store, "coverage.json", coverageRecord);
+        await writePROVIDER_COREEvidenceAtomic(store, "coverage.json", coverageRecord);
         await writeGeneration(store, identity, "coverage-passed", phaseCompletedAt);
       }
       if (phase === "repeat") {
@@ -1421,7 +1421,7 @@ export async function runM5EGate(dependencies = {}) {
           const number = String(rawAttempt.attempt).padStart(2, "0");
           const resultName = `attempt-${number}-result.json`;
           await store.writeAtomic(resultName, report);
-          await writeM5AEvidenceAtomic(store, `attempt-${number}.json`,
+          await writePROVIDER_COREEvidenceAtomic(store, `attempt-${number}.json`,
             createM5EAttemptRecord({
               ...constructorIdentity(identity),
               attempt: rawAttempt.attempt,
@@ -1448,7 +1448,7 @@ export async function runM5EGate(dependencies = {}) {
           externalConnections: 0,
           paidOperations: 0,
         });
-        await writeM5AEvidenceAtomic(store, "repeat-summary.json", repeatRecord);
+        await writePROVIDER_COREEvidenceAtomic(store, "repeat-summary.json", repeatRecord);
         await writeGeneration(store, identity, "repeat-passed", phaseCompletedAt);
       }
       const number = String(index + 1).padStart(2, "0");
@@ -1463,7 +1463,7 @@ export async function runM5EGate(dependencies = {}) {
         paidOperations: 0,
         startedAt: phaseStartedAt,
       });
-      await writeM5AEvidenceAtomic(store, `phase-${number}.json`, record);
+      await writePROVIDER_COREEvidenceAtomic(store, `phase-${number}.json`, record);
       phaseRecords.push(record);
       requireCleanM5BSnapshot(
         await captureM5BRunnerSnapshot(context, dependencies),
@@ -1485,7 +1485,7 @@ export async function runM5EGate(dependencies = {}) {
       })),
       startedAt,
     });
-    await writeM5AEvidenceAtomic(store, "gate.json", gate);
+    await writePROVIDER_COREEvidenceAtomic(store, "gate.json", gate);
     await writeGeneration(store, identity, "gate-passed", completedAt);
     requireCleanM5BSnapshot(
       await captureM5BRunnerSnapshot(context, dependencies),
@@ -1508,7 +1508,7 @@ export async function runM5EGate(dependencies = {}) {
       throw new Error("M5E full local gate audit failed");
     }
     const auditAt = now().toISOString();
-    await writeM5AEvidenceAtomic(store, "audit.json", createM5EAuditRecord({
+    await writePROVIDER_COREEvidenceAtomic(store, "audit.json", createM5EAuditRecord({
       ...constructorIdentity(identity),
       completedAt: auditAt,
       gateSha256: sha256(Buffer.from(`${canonicalJson(gate)}\n`)),
@@ -1551,7 +1551,7 @@ export async function runM5ETests(dependencies = {}) {
   const checkPreflight = validateM5ECheckPreflight(dependencies.checkPreflight, initial);
   const session = {
     context,
-    identity: gateIdentity(initial, `m5a-generation-${randomUUID()}`),
+    identity: gateIdentity(initial, `provider-core-generation-${randomUUID()}`),
   };
   for (const phase of [
     "provider-contracts",

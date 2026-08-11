@@ -1,10 +1,10 @@
 import { fileURLToPath } from "node:url";
 
-import { runM5APublicEntrypoint } from "./m5a/public-entrypoint.mjs";
+import { runPROVIDER_COREPublicEntrypoint } from "./quality/provider-core/public-entrypoint.mjs";
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    await runM5APublicEntrypoint({
+    await runPROVIDER_COREPublicEntrypoint({
       run: (runtime, context) => runtime.runM5DCoverage({ executionContext: context }),
       runtimeUrl: new URL("./run-m5d-tests.runtime.mjs", import.meta.url),
     });

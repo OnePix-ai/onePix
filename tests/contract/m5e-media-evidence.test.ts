@@ -11,7 +11,7 @@ import { createM5EAuditRecord } from "../../scripts/m5e/local-evidence.mjs";
 // @ts-expect-error Executable redaction policy intentionally has no declaration file.
 import { assertM5ESafeEvidenceBytes } from "../../scripts/m5e/redaction.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
-import { canonicalJson, sha256 } from "../../scripts/m5a/evidence-schema.mjs";
+import { canonicalJson, sha256 } from "../../scripts/quality/provider-core/evidence-schema.mjs";
 // @ts-expect-error Executable writer intentionally has no declaration file.
 import { parseM5ETrustedRecordArgs, writeM5ETrustedRecord } from "../../scripts/write-m5e-trusted-record.mjs";
 
@@ -367,8 +367,8 @@ describe("M5E safe media and trusted wrapper evidence", () => {
       candidate,
       completedAt: "2026-08-03T01:00:02.000Z",
       gateSha256: "d".repeat(64),
-      generationId: "m5a-generation-22222222-2222-4222-8222-222222222222",
-      safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+      generationId: "provider-core-generation-22222222-2222-4222-8222-222222222222",
+      safeSnapshotId: `provider-core_safe_snapshot_${"c".repeat(64)}`,
       safeSnapshotSha256: "c".repeat(64),
     }));
     await writeFile(join(localRoot, "audit.json"), audit);

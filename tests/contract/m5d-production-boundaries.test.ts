@@ -7,13 +7,13 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable source inventories intentionally have no declarations.
-import { M5A_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/m5a/sensitive-source-policy.mjs";
+import { PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/quality/provider-core/sensitive-source-policy.mjs";
 // @ts-expect-error Executable source inventories intentionally have no declarations.
 import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-paths.mjs";
 // @ts-expect-error Executable source inventories intentionally have no declarations.
 import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-paths.mjs";
 // @ts-expect-error Executable process policy intentionally has no declaration file.
-import { isM5AMediaRuntimeInvocationAllowed, isM5AQuickCreateElectronInvocationAllowed } from "../../scripts/m5a/network-policy.mjs";
+import { isPROVIDER_COREMediaRuntimeInvocationAllowed, isPROVIDER_COREQuickCreateElectronInvocationAllowed } from "../../scripts/quality/provider-core/network-policy.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const packagePolicyPath = join(repositoryRoot, "scripts", "m5d", "package-policy.mjs");
@@ -82,7 +82,7 @@ describe("M5D production boundaries", () => {
       })
       .sort();
     const governed = new Set([
-      ...M5A_PROVIDER_SOURCE_ALLOWLIST,
+      ...PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST,
       ...M5B_PROVIDER_SOURCE_PATHS,
       ...M5C_PROVIDER_SOURCE_PATHS,
       ...await loadM5DSourcePaths(),
@@ -130,17 +130,17 @@ describe("M5D production boundaries", () => {
         "-of", "json", "pipe:0",
       ];
 
-      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", conversion)).toBe(true);
-      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", duration)).toBe(true);
-      expect(isM5AMediaRuntimeInvocationAllowed("ffprobe", probe)).toBe(true);
-      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffmpeg", conversion)).toBe(true);
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffmpeg", duration)).toBe(true);
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffprobe", probe)).toBe(true);
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffmpeg", [
         ...conversion.slice(0, 5),
         "https://speech.invalid/audio.wav",
         ...conversion.slice(6),
       ])).toBe(false);
-      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [...conversion, "-y"]))
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffmpeg", [...conversion, "-y"]))
         .toBe(false);
-      expect(isM5AMediaRuntimeInvocationAllowed("ffprobe", [
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffprobe", [
         ...probe.slice(0, -1),
         "https://speech.invalid/audio.wav",
       ])).toBe(false);
@@ -184,14 +184,14 @@ describe("M5D production boundaries", () => {
       ];
       const context = { phase: "e2e", repositoryRoot };
 
-      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", segment, context)).toBe(true);
-      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffmpeg", segment, context)).toBe(true);
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffmpeg", [
         ...segment.slice(0, 11), "7200.001", ...segment.slice(12),
       ], context)).toBe(false);
-      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffmpeg", [
         ...segment.slice(0, 11), "1e3", ...segment.slice(12),
       ], context)).toBe(false);
-      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffmpeg", [
         ...segment.slice(0, -1), join(workspace, "output.mp4"),
       ], context)).toBe(false);
 
@@ -208,11 +208,11 @@ describe("M5D production boundaries", () => {
         "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2",
         "-movflags", "+faststart", output,
       ];
-      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", bgm, context)).toBe(true);
-      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffmpeg", bgm, context)).toBe(true);
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffmpeg", [
         ...bgm.slice(0, 11), mixFilter.replace("volume=0.2", "volume=1"), ...bgm.slice(12),
       ], context)).toBe(false);
-      expect(isM5AMediaRuntimeInvocationAllowed("ffmpeg", [
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffmpeg", [
         ...bgm.slice(0, 17), "1.084", ...bgm.slice(18),
       ], context)).toBe(false);
 
@@ -222,9 +222,9 @@ describe("M5D production boundaries", () => {
         "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels,duration",
         "-of", "json", output,
       ];
-      expect(isM5AMediaRuntimeInvocationAllowed("ffprobe", candidateProbe, context))
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffprobe", candidateProbe, context))
         .toBe(true);
-      expect(isM5AMediaRuntimeInvocationAllowed("ffprobe", [
+      expect(isPROVIDER_COREMediaRuntimeInvocationAllowed("ffprobe", [
         ...candidateProbe.slice(0, -1), join(candidate, "other.mp4"),
       ], context)).toBe(false);
     } finally {
@@ -276,53 +276,53 @@ describe("M5D production boundaries", () => {
         },
       };
 
-      expect(isM5AQuickCreateElectronInvocationAllowed(context, args, options)).toBe(true);
-      expect(isM5AQuickCreateElectronInvocationAllowed(
+      expect(isPROVIDER_COREQuickCreateElectronInvocationAllowed(context, args, options)).toBe(true);
+      expect(isPROVIDER_COREQuickCreateElectronInvocationAllowed(
         context,
         [...args.slice(0, 3), ...args.slice(4)],
         options,
       )).toBe(false);
-      expect(isM5AQuickCreateElectronInvocationAllowed(
+      expect(isPROVIDER_COREQuickCreateElectronInvocationAllowed(
         context,
         [...args.slice(0, 3), "--lang=zh-CN", ...args.slice(4)],
         options,
       )).toBe(false);
-      expect(isM5AQuickCreateElectronInvocationAllowed(
+      expect(isPROVIDER_COREQuickCreateElectronInvocationAllowed(
         context,
         [...args.slice(0, 2), args[3], args[2], ...args.slice(4)],
         options,
       )).toBe(false);
-      expect(isM5AQuickCreateElectronInvocationAllowed(
+      expect(isPROVIDER_COREQuickCreateElectronInvocationAllowed(
         context,
         [...args.slice(0, 5), "--disable-gpu", args[5]],
         options,
       )).toBe(false);
-      expect(isM5AQuickCreateElectronInvocationAllowed(
+      expect(isPROVIDER_COREQuickCreateElectronInvocationAllowed(
         context,
         [...args.slice(0, 4), join(repositoryRoot, "apps"), ...args.slice(5)],
         options,
       )).toBe(false);
-      expect(isM5AQuickCreateElectronInvocationAllowed(
+      expect(isPROVIDER_COREQuickCreateElectronInvocationAllowed(
         context,
         [...args.slice(0, 5), `--user-data-dir=${tmpdir()}`],
         options,
       )).toBe(false);
-      expect(isM5AQuickCreateElectronInvocationAllowed(
+      expect(isPROVIDER_COREQuickCreateElectronInvocationAllowed(
         context,
         [...args.slice(0, 5), `--user-data-dir=${join(profileParentAlias, "profile")}`],
         options,
       )).toBe(false);
-      expect.soft(isM5AQuickCreateElectronInvocationAllowed(
+      expect.soft(isPROVIDER_COREQuickCreateElectronInvocationAllowed(
         context,
         [...args.slice(0, 4), appAlias, ...args.slice(5)],
         options,
       )).toBe(false);
-      expect.soft(isM5AQuickCreateElectronInvocationAllowed(
+      expect.soft(isPROVIDER_COREQuickCreateElectronInvocationAllowed(
         context,
         args,
         { ...options, cwd: cwdAlias },
       )).toBe(false);
-      expect(isM5AQuickCreateElectronInvocationAllowed(
+      expect(isPROVIDER_COREQuickCreateElectronInvocationAllowed(
         { ...context, phase: "desktop-build" },
         args,
         options,

@@ -1,8 +1,8 @@
 import {
-  M5A_LOCAL_TRUST_SCOPE,
-  isM5ACandidate,
-  isM5ATimestamp,
-} from "../m5a/evidence-schema.mjs";
+  PROVIDER_CORE_LOCAL_TRUST_SCOPE,
+  isPROVIDER_CORECandidate,
+  isPROVIDER_CORETimestamp,
+} from "../quality/provider-core/evidence-schema.mjs";
 
 export const M5B_EVIDENCE_SCHEMA_VERSION = 2;
 export const M5B_REPEAT_ATTEMPTS = 20;
@@ -29,8 +29,8 @@ export const M5B_GATE_PHASES = Object.freeze([
   "package-native-smoke",
 ]);
 const generationIdPattern =
-  /^m5a-generation-[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
-const safeSnapshotIdPattern = /^m5a_safe_snapshot_[a-f0-9]{64}$/u;
+  /^provider-core-generation-[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+const safeSnapshotIdPattern = /^provider-core_safe_snapshot_[a-f0-9]{64}$/u;
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const generationStatuses = new Set([
   "audited",
@@ -55,7 +55,7 @@ function percentage(value) {
 }
 
 function validIdentity(value) {
-  return isM5ACandidate(value.candidate) &&
+  return isPROVIDER_CORECandidate(value.candidate) &&
     generationIdPattern.test(value.generation_id) &&
     safeSnapshotIdPattern.test(value.safe_snapshot_id) &&
     sha256Pattern.test(value.safe_snapshot_sha256);
@@ -130,7 +130,7 @@ export function parseM5BCoverageRecord(value) {
       "trust_scope",
     ]) ||
     !validIdentity(value) ||
-    !isM5ATimestamp(value.completed_at) ||
+    !isPROVIDER_CORETimestamp(value.completed_at) ||
     value.external_connections !== 0 ||
     value.kind !== "coverage" ||
     !percentage(value.lines) ||
@@ -139,7 +139,7 @@ export function parseM5BCoverageRecord(value) {
     value.branches < 80 ||
     value.schema_version !== M5B_EVIDENCE_SCHEMA_VERSION ||
     value.status !== "PASS" ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
   ) throw new TypeError("M5B coverage evidence is invalid");
   return Object.freeze({ ...value });
 }
@@ -179,14 +179,14 @@ export function parseM5BRepeatRecord(value) {
       "trust_scope",
     ]) ||
     !validIdentity(value) ||
-    !isM5ATimestamp(value.completed_at) ||
+    !isPROVIDER_CORETimestamp(value.completed_at) ||
     value.external_connections !== 0 ||
     value.kind !== "repeat" ||
     !Array.isArray(value.attempts) ||
     value.attempts.length !== M5B_REPEAT_ATTEMPTS ||
     value.schema_version !== M5B_EVIDENCE_SCHEMA_VERSION ||
     value.status !== "PASS" ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
   ) throw new TypeError("M5B repeat requires exactly 20 valid attempts");
   return Object.freeze({
     ...value,
@@ -211,8 +211,8 @@ export function parseM5BGenerationRecord(value) {
     value.kind !== "generation" ||
     value.schema_version !== M5B_EVIDENCE_SCHEMA_VERSION ||
     !generationStatuses.has(value.status) ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE ||
-    !isM5ATimestamp(value.updated_at)
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE ||
+    !isPROVIDER_CORETimestamp(value.updated_at)
   ) throw new TypeError("M5B generation evidence is invalid");
   return Object.freeze({ ...value });
 }
@@ -232,8 +232,8 @@ export function parseM5BGateRecord(value) {
       "status",
       "trust_scope",
     ]) ||
-    !isM5ACandidate(value.candidate) ||
-    !isM5ATimestamp(value.completed_at) ||
+    !isPROVIDER_CORECandidate(value.candidate) ||
+    !isPROVIDER_CORETimestamp(value.completed_at) ||
     !generationIdPattern.test(value.generation_id) ||
     value.kind !== "gate" ||
     !Array.isArray(value.phases) ||
@@ -244,10 +244,10 @@ export function parseM5BGateRecord(value) {
       !sha256Pattern.test(phase.sha256)) ||
     !validIdentity(value) ||
     value.schema_version !== M5B_EVIDENCE_SCHEMA_VERSION ||
-    !isM5ATimestamp(value.started_at) ||
+    !isPROVIDER_CORETimestamp(value.started_at) ||
     Date.parse(value.started_at) > Date.parse(value.completed_at) ||
     value.status !== "PASS" ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
   ) throw new TypeError("M5B full gate evidence is invalid");
   return Object.freeze({
     ...value,
@@ -288,11 +288,11 @@ export function parseM5BPhaseRecord(value) {
     typeof value.details !== "object" ||
     Array.isArray(value.details) ||
     value.schema_version !== M5B_EVIDENCE_SCHEMA_VERSION ||
-    !isM5ATimestamp(value.started_at) ||
-    !isM5ATimestamp(value.completed_at) ||
+    !isPROVIDER_CORETimestamp(value.started_at) ||
+    !isPROVIDER_CORETimestamp(value.completed_at) ||
     Date.parse(value.started_at) > Date.parse(value.completed_at) ||
     value.status !== "PASS" ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
   ) throw new TypeError("M5B phase evidence is invalid");
   return Object.freeze({ ...value, details: Object.freeze({ ...value.details }) });
 }
@@ -352,7 +352,7 @@ export function parseM5BAuditRecord(value) {
       "trusted_ci_status",
     ]) ||
     !validIdentity(value) ||
-    !isM5ATimestamp(value.completed_at) ||
+    !isPROVIDER_CORETimestamp(value.completed_at) ||
     value.kind !== "audit" ||
     value.local_status !== "LOCAL_PASS" ||
     value.schema_version !== M5B_EVIDENCE_SCHEMA_VERSION ||
@@ -372,7 +372,7 @@ export function createM5BCoverageRecord(input) {
     lines: input.lines,
     schema_version: M5B_EVIDENCE_SCHEMA_VERSION,
     status: "PASS",
-    trust_scope: M5A_LOCAL_TRUST_SCOPE,
+    trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
@@ -385,7 +385,7 @@ export function createM5BRepeatRecord(input) {
     kind: "repeat",
     schema_version: M5B_EVIDENCE_SCHEMA_VERSION,
     status: "PASS",
-    trust_scope: M5A_LOCAL_TRUST_SCOPE,
+    trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
@@ -395,7 +395,7 @@ export function createM5BGenerationRecord(input) {
     kind: "generation",
     schema_version: M5B_EVIDENCE_SCHEMA_VERSION,
     status: input.status,
-    trust_scope: M5A_LOCAL_TRUST_SCOPE,
+    trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
     updated_at: input.updatedAt,
   });
 }

@@ -60,20 +60,20 @@ parsing, enforces package import boundaries with the TypeScript compiler API, an
 requires at least 90% Domain/Pipeline lines, statements, and functions with 85%
 branches.
 
-### M5A provider verification
+### Provider-core verification
 
-The M5A provider gate is offline and permits only exact `127.0.0.1` fixture
+The provider-core gate is offline and permits only exact `127.0.0.1` fixture
 connections:
 
 ```bash
-pnpm test:m5a
-pnpm test:m5a:coverage
-pnpm test:m5a:canonical
-pnpm test:m5a:repeat
-pnpm m5a:audit
+pnpm test:provider-core
+pnpm test:provider-core:coverage
+pnpm test:provider-core:canonical
+pnpm test:provider-core:repeat
+pnpm provider-core:audit
 ```
 
-M5A reports two separate evidence dimensions. `LOCAL_PASS` means the schema-2
+Provider-core reports two separate evidence dimensions. `LOCAL_PASS` means the schema-2
 canonical run, 20 fresh sequential attempts, package scan, candidate snapshot,
 and repository toolchain policy all passed in the controlled local checkout.
 It never implies trusted CI status. `TRUSTED_EVIDENCE_PASS` requires a distinct,

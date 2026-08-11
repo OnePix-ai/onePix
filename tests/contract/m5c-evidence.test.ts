@@ -16,8 +16,8 @@ import * as m5cTestsModule from "../../scripts/run-m5c-tests.runtime.mjs";
 const candidate = "a".repeat(40);
 const identity = Object.freeze({
   candidate,
-  generationId: "m5a-generation-11111111-1111-4111-8111-111111111111",
-  safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+  generationId: "provider-core-generation-11111111-1111-4111-8111-111111111111",
+  safeSnapshotId: `provider-core_safe_snapshot_${"c".repeat(64)}`,
   safeSnapshotSha256: "c".repeat(64),
 });
 const roots: string[] = [];
@@ -278,7 +278,7 @@ describe("M5C candidate-bound local evidence", () => {
     const result = await runM5CGate!({
       evidenceRoot: root,
       executionContext: { repositoryRoot: root },
-      generationId: "m5a-generation-22222222-2222-4222-8222-222222222222",
+      generationId: "provider-core-generation-22222222-2222-4222-8222-222222222222",
       now: () => new Date(Date.parse("2026-08-03T00:00:00.000Z") + tick++ * 1_000),
       runPhase: async (phase: string) => {
         phases.push(phase);

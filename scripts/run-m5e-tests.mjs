@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 
-import { runM5APublicEntrypoint } from "./m5a/public-entrypoint.mjs";
+import { runPROVIDER_COREPublicEntrypoint } from "./quality/provider-core/public-entrypoint.mjs";
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
@@ -9,7 +9,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       new URL("./run-m5e-check.runtime.mjs", import.meta.url)
     );
     const checkPreflight = await checkRuntime.runM5ECheckPreflight();
-    process.exitCode = await runM5APublicEntrypoint({
+    process.exitCode = await runPROVIDER_COREPublicEntrypoint({
       run: (runtime, context) => runtime.runM5ETests({
         checkPreflight,
         executionContext: context,

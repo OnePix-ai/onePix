@@ -23,24 +23,24 @@ import { build as buildWithEsbuild } from "esbuild";
 
 import {
   assertNoSensitiveProviderSource,
-  M5A_PROVIDER_SOURCE_ALLOWLIST,
-} from "./m5a/sensitive-source-policy.mjs";
+  PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST,
+} from "./quality/provider-core/sensitive-source-policy.mjs";
 import {
-  M5A_LOCAL_TRUST_SCOPE,
-  M5A_RUNTIME_TARGETS,
-  isM5ACandidate,
-  isM5ARelativePath,
-  isM5ASha256,
-  isM5ATimestamp,
-} from "./m5a/evidence-schema.mjs";
+  PROVIDER_CORE_LOCAL_TRUST_SCOPE,
+  PROVIDER_CORE_RUNTIME_TARGETS,
+  isPROVIDER_CORECandidate,
+  isPROVIDER_CORERelativePath,
+  isPROVIDER_CORESha256,
+  isPROVIDER_CORETimestamp,
+} from "./quality/provider-core/evidence-schema.mjs";
 import {
-  createM5AEvidenceStore,
-  writeM5AEvidenceAtomic,
-} from "./m5a/evidence-store.mjs";
+  createPROVIDER_COREEvidenceStore,
+  writePROVIDER_COREEvidenceAtomic,
+} from "./quality/provider-core/evidence-store.mjs";
 import {
-  createM5AWindowsCleanupScript,
-  terminateM5AProcessTree,
-} from "./m5a/process-tree.mjs";
+  createPROVIDER_COREWindowsCleanupScript,
+  terminatePROVIDER_COREProcessTree,
+} from "./quality/provider-core/process-tree.mjs";
 import { assertNoM5BWorkflowPackageMaterial } from "./m5b/package-material.mjs";
 import { M5B_PROVIDER_SOURCE_PATHS } from "./m5b/provider-source-paths.mjs";
 import { assertNoM5CPackageMaterial } from "./m5c/package-material.mjs";
@@ -53,7 +53,7 @@ const REQUIRED_ASAR_ENTRIES = [
   "package.json",
   "out/main/index.js",
   "out/main/utility.js",
-  "out/main/m5a-build-inputs.json",
+  "out/main/provider-core-build-inputs.json",
   "out/preload/index.mjs",
   "out/renderer/index.html",
   "out/renderer/render-window/host.css",
@@ -69,7 +69,7 @@ const ALLOWED_ASAR_DIRECTORIES = new Set([
   "out/renderer/assets",
   "out/renderer/render-window",
 ]);
-const ALLOWED_ASAR_FILE = /^(?:package\.json|out\/main\/(?:index|utility)\.js|out\/main\/m5a-build-inputs\.json|out\/main\/chunks\/[A-Za-z0-9_-]+\.js|out\/preload\/index\.mjs|out\/renderer\/index\.html|out\/renderer\/assets\/[A-Za-z0-9_.-]+\.(?:css|js)|out\/renderer\/render-window\/(?:host\.(?:css|js)|index\.html))$/u;
+const ALLOWED_ASAR_FILE = /^(?:package\.json|out\/main\/(?:index|utility)\.js|out\/main\/provider-core-build-inputs\.json|out\/main\/chunks\/[A-Za-z0-9_-]+\.js|out\/preload\/index\.mjs|out\/renderer\/index\.html|out\/renderer\/assets\/[A-Za-z0-9_.-]+\.(?:css|js)|out\/renderer\/render-window\/(?:host\.(?:css|js)|index\.html))$/u;
 const ALLOWED_UNPACKED_FILE = /^out\/renderer\/(?:index\.html|assets\/[A-Za-z0-9_.-]+\.(?:css|js)|render-window\/(?:host\.(?:css|js)|index\.html))$/u;
 const PYTHON_SOURCE_NAME = /\.(?:py|pyc|pyd|pyo|pyw)$/iu;
 const PYTHON_RUNTIME_NAME = /^(?:(?:lib)?python(?:w)?(?:\d+(?:[._]?\d+)*)?(?:\.exe|\.dll|\.dylib|\.so(?:\.\d+)*|\.zip)?|py(?:\.exe)?|pyvenv\.cfg)$/iu;
@@ -89,7 +89,7 @@ const MAXIMUM_PYTHON_PROCESS_ALIAS_DEPTH = 16;
 const MAXIMUM_PYTHON_PROCESS_STATIC_OPTIONS = 32;
 const MAXIMUM_PYTHON_PROCESS_STATIC_LENGTH = 8_192;
 const PROVIDER_TEST_CAPABILITY =
-  /(?:@onepix\/testing|provider[-_]fixture|ONEPIX_M5A_FIXTURE|fixture-secret|tests?\/fixtures?\/providers?\/|test-only-provider-http-grant|createTestOnlyProviderHttpGrant|provider-http-transport-test-seam|setProviderHttpRequestExecutorForTests|observeProviderHttpAgentSelectionForTests)/u;
+  /(?:@onepix\/testing|provider[-_]fixture|ONEPIX_PROVIDER_CORE_FIXTURE|fixture-secret|tests?\/fixtures?\/providers?\/|test-only-provider-http-grant|createTestOnlyProviderHttpGrant|provider-http-transport-test-seam|setProviderHttpRequestExecutorForTests|observeProviderHttpAgentSelectionForTests)/u;
 const RAW_PROVIDER_MATERIAL =
   /\b(?:raw_provider_response|rawProviderResponse|raw_body|rawBody)\b\s*=/u;
 const AUTHORIZATION_VALUE =
@@ -97,7 +97,7 @@ const AUTHORIZATION_VALUE =
 const KNOWN_PROVIDER_KEY =
   /(?:sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AIzaSy[A-Za-z0-9_-]{24,}|(?:AKIA|ASIA)[A-Z0-9]{16})/u;
 const GOVERNED_PROVIDER_SOURCE_PATHS = new Set([
-  ...M5A_PROVIDER_SOURCE_ALLOWLIST,
+  ...PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST,
   ...M5B_PROVIDER_SOURCE_PATHS,
   ...M5C_PROVIDER_SOURCE_PATHS,
   ...M5D_PROVIDER_SOURCE_PATHS,
@@ -297,7 +297,7 @@ export async function verifyPackage(packageRoot, expectedArchive, options = {}) 
     throw new Error(`Package verification failed:\n${failures.map((failure) => `- ${failure}`).join("\n")}`);
   }
   if (options.evidencePath !== undefined) {
-    const record = await createM5APackageEvidenceRecord({
+    const record = await createPROVIDER_COREPackageEvidenceRecord({
       candidate: options.candidate,
       completedAt: options.completedAt ?? new Date(),
       packageRoot,
@@ -312,12 +312,12 @@ export async function verifyPackage(packageRoot, expectedArchive, options = {}) 
       child.startsWith(`..${sep}`) ||
       isAbsolute(child)
     ) {
-      throw new TypeError("M5A package evidence path is invalid");
+      throw new TypeError("PROVIDER_CORE package evidence path is invalid");
     }
-    const store = await createM5AEvidenceStore(
+    const store = await createPROVIDER_COREEvidenceStore(
       await realpath(options.repositoryRoot ?? repositoryRoot),
     );
-    await writeM5AEvidenceAtomic(
+    await writePROVIDER_COREEvidenceAtomic(
       store,
       child.split(sep).join("/"),
       record,
@@ -354,7 +354,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
     allowed.add("icon.icns");
     required.push("icon.icns");
   }
-  const entries = await readM5ABoundedPackageDirectory(resourcesRoot);
+  const entries = await readPROVIDER_COREBoundedPackageDirectory(resourcesRoot);
   const names = new Set(entries.map(({ name }) => name));
   for (const entry of entries) {
     if (!allowed.has(entry.name)) {
@@ -395,7 +395,7 @@ function exactKeys(value, keys) {
     keys.every((key) => Object.hasOwn(value, key));
 }
 
-export function parseM5APackageEvidenceRecord(value) {
+export function parsePROVIDER_COREPackageEvidenceRecord(value) {
   if (
     !exactKeys(value, [
       "candidate",
@@ -408,17 +408,17 @@ export function parseM5APackageEvidenceRecord(value) {
       "status",
       "trust_scope",
     ]) ||
-    !isM5ACandidate(value.candidate) ||
-    !isM5ATimestamp(value.completed_at) ||
-    !isM5ASha256(value.inventory_sha256) ||
-    !isM5ARelativePath(value.package_path) ||
-    !isM5ASha256(value.package_sha256) ||
-    !M5A_RUNTIME_TARGETS.includes(value.runtime_target) ||
+    !isPROVIDER_CORECandidate(value.candidate) ||
+    !isPROVIDER_CORETimestamp(value.completed_at) ||
+    !isPROVIDER_CORESha256(value.inventory_sha256) ||
+    !isPROVIDER_CORERelativePath(value.package_path) ||
+    !isPROVIDER_CORESha256(value.package_sha256) ||
+    !PROVIDER_CORE_RUNTIME_TARGETS.includes(value.runtime_target) ||
     value.schema_version !== 2 ||
     value.status !== "PASS" ||
-    value.trust_scope !== M5A_LOCAL_TRUST_SCOPE
+    value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
   ) {
-    throw new TypeError("M5A package evidence record is invalid");
+    throw new TypeError("PROVIDER_CORE package evidence record is invalid");
   }
   return Object.freeze({ ...value });
 }
@@ -429,12 +429,12 @@ async function hashRegularFile(path, expectedSize) {
   for await (const chunk of createReadStream(path)) {
     observedSize += chunk.length;
     if (observedSize > expectedSize) {
-      throw new TypeError("M5A package evidence inventory is invalid");
+      throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
     }
     hash.update(chunk);
   }
   if (observedSize !== expectedSize) {
-    throw new TypeError("M5A package evidence inventory is invalid");
+    throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
   }
   return hash.digest("hex");
 }
@@ -463,7 +463,7 @@ async function validateMacFrameworkLink(packageRoot, path) {
   const relativePath = relativePackagePath(packageRoot, path);
   const expected = macFrameworkLink(relativePath);
   if (expected === undefined) {
-    throw new TypeError("M5A package evidence inventory is invalid");
+    throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
   }
   const target = await readlink(path);
   const destination = resolve(dirname(path), target);
@@ -475,7 +475,7 @@ async function validateMacFrameworkLink(packageRoot, path) {
     child.startsWith(`..${sep}`) ||
     isAbsolute(child)
   ) {
-    throw new TypeError("M5A package evidence inventory is invalid");
+    throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
   }
   const resolvedDestination = await realpath(destination);
   const resolvedChild = relative(packageRoot, resolvedDestination);
@@ -485,12 +485,12 @@ async function validateMacFrameworkLink(packageRoot, path) {
     resolvedChild.startsWith(`..${sep}`) ||
     isAbsolute(resolvedChild)
   ) {
-    throw new TypeError("M5A package evidence inventory is invalid");
+    throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
   }
   return { relativePath, target };
 }
 
-async function collectM5APackageInventory(packageRoot, runtimeTarget) {
+async function collectPROVIDER_COREPackageInventory(packageRoot, runtimeTarget) {
   const entries = [];
   const symlinks = new Set();
   let totalBytes = 0;
@@ -498,7 +498,7 @@ async function collectM5APackageInventory(packageRoot, runtimeTarget) {
     const path = entry.path;
     if (entry.type === "symlink") {
       if (!runtimeTarget.startsWith("darwin-")) {
-        throw new TypeError("M5A package evidence inventory is invalid");
+        throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
       }
       const link = await validateMacFrameworkLink(packageRoot, path);
       const linkBytes = Buffer.from(`symlink\0${link.target}`, "utf8");
@@ -506,7 +506,7 @@ async function collectM5APackageInventory(packageRoot, runtimeTarget) {
         entries.length + 1 > MAXIMUM_PACKAGE_ENTRIES ||
         totalBytes + linkBytes.length > MAXIMUM_PACKAGE_BYTES
       ) {
-        throw new TypeError("M5A package evidence inventory is invalid");
+        throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
       }
       totalBytes += linkBytes.length;
       symlinks.add(link.relativePath);
@@ -520,7 +520,7 @@ async function collectM5APackageInventory(packageRoot, runtimeTarget) {
       continue;
     }
     if (entry.type !== "file") {
-      throw new TypeError("M5A package evidence inventory is invalid");
+      throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
     }
     const metadata = await lstat(path);
     if (
@@ -531,7 +531,7 @@ async function collectM5APackageInventory(packageRoot, runtimeTarget) {
       totalBytes + metadata.size > MAXIMUM_PACKAGE_BYTES ||
       entries.length + 1 > MAXIMUM_PACKAGE_ENTRIES
     ) {
-      throw new TypeError("M5A package evidence inventory is invalid");
+      throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
     }
     totalBytes += metadata.size;
     entries.push({
@@ -552,19 +552,19 @@ async function collectM5APackageInventory(packageRoot, runtimeTarget) {
     const expectedLinks = [...MAC_FRAMEWORK_LINKS.keys()].map((suffix) =>
       `${bundlePrefix}/Contents/Frameworks/${suffix}`);
     if (expectedLinks.some((path) => !symlinks.has(path))) {
-      throw new TypeError("M5A package evidence inventory is invalid");
+      throw new TypeError("PROVIDER_CORE package evidence inventory is invalid");
     }
   }
   return entries;
 }
 
-export async function createM5APackageEvidenceRecord(options) {
+export async function createPROVIDER_COREPackageEvidenceRecord(options) {
   const packageRoot = await realpath(resolve(options.packageRoot));
   const repository = await realpath(resolve(options.repositoryRoot));
   const child = relative(repository, packageRoot);
   if (
-    !isM5ACandidate(options.candidate) ||
-    !M5A_RUNTIME_TARGETS.includes(options.runtimeTarget) ||
+    !isPROVIDER_CORECandidate(options.candidate) ||
+    !PROVIDER_CORE_RUNTIME_TARGETS.includes(options.runtimeTarget) ||
     (
       child !== "" &&
       (
@@ -574,28 +574,28 @@ export async function createM5APackageEvidenceRecord(options) {
       )
     )
   ) {
-    throw new TypeError("M5A package evidence record is invalid");
+    throw new TypeError("PROVIDER_CORE package evidence record is invalid");
   }
   const completedAt = options.completedAt instanceof Date
     ? options.completedAt.toISOString()
     : undefined;
-  if (!isM5ATimestamp(completedAt)) {
-    throw new TypeError("M5A package evidence record is invalid");
+  if (!isPROVIDER_CORETimestamp(completedAt)) {
+    throw new TypeError("PROVIDER_CORE package evidence record is invalid");
   }
-  const inventory = await collectM5APackageInventory(
+  const inventory = await collectPROVIDER_COREPackageInventory(
     packageRoot,
     options.runtimeTarget,
   );
   const archives = inventory.filter(({ path }) => basename(path) === "app.asar");
   if (archives.length !== 1) {
-    throw new TypeError("M5A package evidence record is invalid");
+    throw new TypeError("PROVIDER_CORE package evidence record is invalid");
   }
   const archive = archives[0];
   const packagePath = relative(
     repository,
     join(packageRoot, ...archive.path.split("/")),
   ).split(sep).join("/");
-  return parseM5APackageEvidenceRecord({
+  return parsePROVIDER_COREPackageEvidenceRecord({
     candidate: options.candidate,
     completed_at: completedAt,
     inventory_sha256: createHash("sha256")
@@ -606,12 +606,12 @@ export async function createM5APackageEvidenceRecord(options) {
     runtime_target: options.runtimeTarget,
     schema_version: 2,
     status: "PASS",
-    trust_scope: M5A_LOCAL_TRUST_SCOPE,
+    trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
 async function verifyCandidateSensitiveSources(failures) {
-  for (const candidatePath of M5A_PROVIDER_SOURCE_ALLOWLIST) {
+  for (const candidatePath of PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST) {
     const path = resolve(repositoryRoot, candidatePath);
     try {
       assertNoSensitiveProviderSource(
@@ -671,8 +671,8 @@ function inspectAsar(archivePath, packageRoot, failures) {
       if (requiredEntry === "package.json") {
         validatePackagedMetadata(contents, archiveLabel);
       }
-      if (requiredEntry === "out/main/m5a-build-inputs.json") {
-        validateM5ABuildInputManifest(contents, archiveLabel);
+      if (requiredEntry === "out/main/provider-core-build-inputs.json") {
+        validatePROVIDER_COREBuildInputManifest(contents, archiveLabel);
       }
     } catch (error) {
       failures.push(
@@ -693,7 +693,7 @@ function inspectAsar(archivePath, packageRoot, failures) {
       try {
         const entryBytes = extractFile(archivePath, lookupPath);
         const contents = entryBytes.toString("utf8");
-        if (entry !== "out/main/m5a-build-inputs.json") {
+        if (entry !== "out/main/provider-core-build-inputs.json") {
           assertNoProviderTestMaterialWithSealedAsar(
             entry,
             entryBytes,
@@ -730,7 +730,7 @@ function inspectAsar(archivePath, packageRoot, failures) {
   return unpackedFiles;
 }
 
-export function validateM5ABuildInputManifest(
+export function validatePROVIDER_COREBuildInputManifest(
   contents,
   archiveLabel,
   options = {},
@@ -740,7 +740,7 @@ export function validateM5ABuildInputManifest(
   try {
     manifest = JSON.parse(contents.toString("utf8"));
   } catch {
-    throw new Error(`${archiveLabel}: M5A build-input manifest is invalid`);
+    throw new Error(`${archiveLabel}: PROVIDER_CORE build-input manifest is invalid`);
   }
   if (
     manifest === null ||
@@ -749,7 +749,7 @@ export function validateM5ABuildInputManifest(
     manifest.schemaVersion !== 1 ||
     !Array.isArray(manifest.inputs)
   ) {
-    throw new Error(`${archiveLabel}: M5A build-input manifest is invalid`);
+    throw new Error(`${archiveLabel}: PROVIDER_CORE build-input manifest is invalid`);
   }
   let previous = "";
   const paths = new Set();
@@ -765,7 +765,7 @@ export function validateM5ABuildInputManifest(
       typeof input.sha256 !== "string" ||
       !/^[a-f0-9]{64}$/u.test(input.sha256)
     ) {
-      throw new Error(`${archiveLabel}: M5A build-input manifest is invalid`);
+      throw new Error(`${archiveLabel}: PROVIDER_CORE build-input manifest is invalid`);
     }
     if (
       input.path.startsWith("packages/provider-adapters/src/") &&
@@ -777,11 +777,11 @@ export function validateM5ABuildInputManifest(
     paths.add(input.path);
     const candidatePath = resolve(candidateRoot, input.path);
     if (!candidatePath.startsWith(`${candidateRoot}${sep}`)) {
-      throw new Error(`${archiveLabel}: M5A build-input manifest path escapes candidate root`);
+      throw new Error(`${archiveLabel}: PROVIDER_CORE build-input manifest path escapes candidate root`);
     }
     const bytes = readFileSync(candidatePath);
     if (createHash("sha256").update(bytes).digest("hex") !== input.sha256) {
-      throw new Error(`${archiveLabel}: M5A build-input manifest digest is invalid: ${input.path}`);
+      throw new Error(`${archiveLabel}: PROVIDER_CORE build-input manifest digest is invalid: ${input.path}`);
     }
   }
   for (const expectedPath of GOVERNED_PROVIDER_SOURCE_PATHS) {
@@ -4815,7 +4815,7 @@ async function inspectFilesystem(root, packageRoot, failures, inspectText) {
   }
 }
 
-export async function readM5ABoundedPackageDirectory(
+export async function readPROVIDER_COREBoundedPackageDirectory(
   root,
   state = { entries: 0 },
   dependencies = {},
@@ -4827,7 +4827,7 @@ export async function readM5ABoundedPackageDirectory(
     state.entries < 0 ||
     state.entries > MAXIMUM_PACKAGE_ENTRIES
   ) {
-    throw new TypeError("M5A package traversal state is invalid");
+    throw new TypeError("PROVIDER_CORE package traversal state is invalid");
   }
   let directory;
   try {
@@ -4839,7 +4839,7 @@ export async function readM5ABoundedPackageDirectory(
   for await (const entry of directory) {
     state.entries += 1;
     if (state.entries > MAXIMUM_PACKAGE_ENTRIES) {
-      throw new Error("M5A package traversal exceeds entry limit");
+      throw new Error("PROVIDER_CORE package traversal exceeds entry limit");
     }
     entries.push(entry);
   }
@@ -4855,9 +4855,9 @@ async function* walkFilesystemEntries(
   depth = 0,
 ) {
   if (depth > MAXIMUM_PACKAGE_DEPTH) {
-    throw new Error("M5A package traversal exceeds depth limit");
+    throw new Error("PROVIDER_CORE package traversal exceeds depth limit");
   }
-  const entries = await readM5ABoundedPackageDirectory(
+  const entries = await readPROVIDER_COREBoundedPackageDirectory(
     root,
     state,
     dependencies,
@@ -4896,7 +4896,7 @@ async function findFiles(root, predicate) {
     if (entry.type === "file" && predicate(entry.path)) {
       files.push(entry.path);
       if (files.length > 128) {
-        throw new Error("M5A package file match exceeds limit");
+        throw new Error("PROVIDER_CORE package file match exceeds limit");
       }
     }
   }
@@ -4974,7 +4974,7 @@ async function readOrdinaryTextBounded(path, maximumBytes) {
   return Buffer.concat(chunks, size);
 }
 
-export async function validateM5AExternalPackageFiles(packageRoot) {
+export async function validatePROVIDER_COREExternalPackageFiles(packageRoot) {
   const failures = [];
   await inspectFilesystem(packageRoot, packageRoot, failures, true);
   if (failures.length > 0) {
@@ -5553,7 +5553,7 @@ async function collectAgentSkillTree(root, label, dependencies = {}) {
     }
     const before = await assertPhysicalAgentSkillDirectory(directory, label);
     directoryIdentities.push({ metadata: before, path: directory });
-    const entries = await readM5ABoundedPackageDirectory(
+    const entries = await readPROVIDER_COREBoundedPackageDirectory(
       directory,
       state,
       { openDirectory: dependencies.openDirectory },
@@ -6124,7 +6124,7 @@ export function validateRendererProbe(probe, expectedTemplates) {
 }
 
 async function terminateProcessTree(child, platform) {
-  await terminateM5AProcessTree(child, {
+  await terminatePROVIDER_COREProcessTree(child, {
     forceTerminationMs: PROCESS_EXIT_TIMEOUT_MS,
     gracefulTerminationMs: PROCESS_EXIT_TIMEOUT_MS,
     ownedProcessGroup: false,
@@ -6132,7 +6132,7 @@ async function terminateProcessTree(child, platform) {
   });
 }
 
-export const createWindowsCleanupScript = createM5AWindowsCleanupScript;
+export const createWindowsCleanupScript = createPROVIDER_COREWindowsCleanupScript;
 
 async function waitForChildClose(child, timeoutMs) {
   if (child.exitCode !== null) {

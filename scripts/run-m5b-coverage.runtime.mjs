@@ -3,9 +3,9 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import {
-  resetM5AEvidenceRoot,
-  writeM5AEvidenceAtomic,
-} from "./m5a/evidence-store.mjs";
+  resetPROVIDER_COREEvidenceRoot,
+  writePROVIDER_COREEvidenceAtomic,
+} from "./quality/provider-core/evidence-store.mjs";
 import {
   createM5BCoverageRecord,
   createM5BGenerationRecord,
@@ -30,8 +30,8 @@ export async function runM5BCoverage(dependencies = {}) {
   );
   const evidenceRoot = resolve(dependencies.evidenceRoot ?? context.repositoryRoot);
   const localRoot = join(evidenceRoot, "test-results", "m5b", initial.candidate, "local");
-  const store = await resetM5AEvidenceRoot(localRoot, evidenceRoot);
-  const generationId = dependencies.generationId ?? `m5a-generation-${randomUUID()}`;
+  const store = await resetPROVIDER_COREEvidenceRoot(localRoot, evidenceRoot);
+  const generationId = dependencies.generationId ?? `provider-core-generation-${randomUUID()}`;
   const identity = {
     candidate: initial.candidate,
     generationId,
@@ -60,8 +60,8 @@ export async function runM5BCoverage(dependencies = {}) {
     externalConnections: audit.externalConnections,
     lines: summary.total?.lines?.pct,
   });
-  await writeM5AEvidenceAtomic(store, "coverage.json", record);
-  await writeM5AEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
+  await writePROVIDER_COREEvidenceAtomic(store, "coverage.json", record);
+  await writePROVIDER_COREEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
     ...identity,
     status: "coverage-passed",
     updatedAt: record.completed_at,

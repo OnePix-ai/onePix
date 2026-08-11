@@ -1,7 +1,7 @@
 import { defineConfig } from "vitest/config";
 
 // @ts-expect-error The executable runner intentionally has no declaration file.
-import { M5A_TESTS } from "./scripts/run-m5a-tests.runtime.mjs";
+import { PROVIDER_CORE_TESTS } from "./scripts/run-provider-core-tests.runtime.mjs";
 // @ts-expect-error The executable runner intentionally has no declaration file.
 import { M5B_TESTS } from "./scripts/run-m5b-tests.runtime.mjs";
 
@@ -17,7 +17,7 @@ export const M5B_COVERAGE_THRESHOLDS = Object.freeze({
 });
 
 export const M5B_COVERAGE_TESTS = Object.freeze([
-  ...new Set([...M5A_TESTS, ...M5B_TESTS]),
+  ...new Set([...PROVIDER_CORE_TESTS, ...M5B_TESTS]),
 ]);
 
 export default defineConfig({

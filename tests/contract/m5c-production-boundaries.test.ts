@@ -10,7 +10,7 @@ import { scanM5CProductionSources } from "../../scripts/m5c-audit.runtime.mjs";
 // @ts-ignore Executable source inventory intentionally has no declaration file.
 import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-paths.mjs";
 // @ts-ignore Executable source inventory intentionally has no declaration file.
-import { M5A_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/m5a/sensitive-source-policy.mjs";
+import { PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/quality/provider-core/sensitive-source-policy.mjs";
 // @ts-ignore Executable source inventory intentionally has no declaration file.
 import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-paths.mjs";
 // @ts-ignore Executable source inventory intentionally has no declaration file.
@@ -85,7 +85,7 @@ describe("M5C production boundaries", () => {
       })
       .sort();
     const governed = new Set([
-      ...M5A_PROVIDER_SOURCE_ALLOWLIST,
+      ...PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST,
       ...M5B_PROVIDER_SOURCE_PATHS,
       ...M5C_PROVIDER_SOURCE_PATHS,
       ...M5D_PROVIDER_SOURCE_PATHS,

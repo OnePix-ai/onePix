@@ -17,13 +17,13 @@ import { pathToFileURL } from "node:url";
 import {
   canonicalJson,
 } from "../release/canonical-json.mjs";
-import { runM5ABoundedProcess } from "../m5a/bounded-process.mjs";
+import { runPROVIDER_COREBoundedProcess } from "../quality/provider-core/bounded-process.mjs";
 import {
-  assertM5ANetworkAudit,
-  createM5ANetworkEnvironment,
-  readM5ANetworkAudit,
-} from "../m5a/network-policy.mjs";
-import { terminateM5AProcessTree } from "../m5a/process-tree.mjs";
+  assertPROVIDER_CORENetworkAudit,
+  createPROVIDER_CORENetworkEnvironment,
+  readPROVIDER_CORENetworkAudit,
+} from "../quality/provider-core/network-policy.mjs";
+import { terminatePROVIDER_COREProcessTree } from "../quality/provider-core/process-tree.mjs";
 import {
   createPerformanceReport,
   legacyPerformanceBaseline,
@@ -196,7 +196,7 @@ function checkedTarget() {
 }
 
 async function gitOutput(repository, args, options = {}) {
-  const result = await runM5ABoundedProcess("git", ["-C", repository, ...args], {
+  const result = await runPROVIDER_COREBoundedProcess("git", ["-C", repository, ...args], {
     maxStderrBytes: 1024 * 1024,
     maxStdoutBytes: options.maxStdoutBytes ?? 16 * 1024 * 1024,
     maxTotalBytes: options.maxTotalBytes ?? 17 * 1024 * 1024,
@@ -214,7 +214,7 @@ async function resolveFfmpegRuntime(target) {
   const probeExecutable = target === "win32-x64" ? "ffprobe.exe" : "ffprobe";
   const ffmpegPath = await realpath(join(runtimeRoot, executable));
   const ffprobePath = await realpath(join(runtimeRoot, probeExecutable));
-  const verification = await runM5ABoundedProcess(
+  const verification = await runPROVIDER_COREBoundedProcess(
     process.execPath,
     [
       join(repositoryRoot, "scripts", "verify-ffmpeg-runtime.mjs"),
@@ -263,7 +263,7 @@ async function createFfmpegInputFixture(ffmpegPath, sessionRoot) {
   const audio = join(sessionRoot, "ffmpeg-audio.wav");
   const image = join(sessionRoot, "ffmpeg-input.png");
   await copyFile(sourceAudio, audio);
-  const result = await runM5ABoundedProcess(ffmpegPath, [
+  const result = await runPROVIDER_COREBoundedProcess(ffmpegPath, [
     "-hide_banner",
     "-loglevel",
     "error",
@@ -448,7 +448,7 @@ class JsonLineWorker {
           );
         }),
       ]);
-      await terminateM5AProcessTree(this.#child, {
+      await terminatePROVIDER_COREProcessTree(this.#child, {
         forceTerminationMs: 5_000,
         gracefulTerminationMs: 0,
         platform: platform(),
@@ -463,7 +463,7 @@ class JsonLineWorker {
   }
 
   async terminate() {
-    await terminateM5AProcessTree(this.#child, {
+    await terminatePROVIDER_COREProcessTree(this.#child, {
       forceTerminationMs: 5_000,
       gracefulTerminationMs: 500,
       immediate: true,
@@ -654,7 +654,7 @@ async function startPerformanceWorkers(context) {
     ...common,
     ONEPIX_M8_WORK_ROOT: typescriptWorkRoot,
   };
-  const typescriptEnv = createM5ANetworkEnvironment({
+  const typescriptEnv = createPROVIDER_CORENetworkEnvironment({
     allowedExecutables: [
       context.ffmpeg.ffmpegPath,
       context.ffmpeg.ffprobePath,
@@ -689,8 +689,8 @@ async function startPerformanceWorkers(context) {
         );
       }
       try {
-        const records = await readM5ANetworkAudit(auditPath);
-        assertM5ANetworkAudit(records, networkSession);
+        const records = await readPROVIDER_CORENetworkAudit(auditPath);
+        assertPROVIDER_CORENetworkAudit(records, networkSession);
       } catch (error) {
         failure = failure === undefined
           ? error

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 // @ts-expect-error Executable Fixture matrix policy intentionally has no declaration file.
 import { M5E_FIXTURE_REQUIREMENTS, M5E_FIXTURE_TEST_FILES, createM5EFixtureMatrixRecord, parseM5EFixtureVitestReport } from "../../scripts/m5e/fixture-matrix.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
-import { sha256 } from "../../scripts/m5a/evidence-schema.mjs";
+import { sha256 } from "../../scripts/quality/provider-core/evidence-schema.mjs";
 
 const requiredIds = [
   "transport.auth.401", "transport.auth.403", "transport.rate.429",
@@ -150,11 +150,11 @@ describe("M5E machine-complete Fixture matrix", () => {
       candidate: "a".repeat(40),
       completedAt: "2026-08-03T00:04:00.000Z",
       externalConnections: 0,
-      generationId: "m5a-generation-11111111-1111-4111-8111-111111111111",
+      generationId: "provider-core-generation-11111111-1111-4111-8111-111111111111",
       paidOperations: 0,
       reportPath: "fixture-matrix-result.json",
       reportSha256: sha256(bytes),
-      safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+      safeSnapshotId: `provider-core_safe_snapshot_${"c".repeat(64)}`,
       safeSnapshotSha256: "c".repeat(64),
     });
     expect(record.requirements).toEqual([...requiredIds].sort());

@@ -5,13 +5,13 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  M5A_LOCAL_TRUST_SCOPE,
-  M5A_RUNTIME_TARGETS,
-  isM5ACandidate,
-  isM5ARelativePath,
-  isM5ASha256,
-  isM5ATimestamp,
-} from "../m5a/evidence-schema.mjs";
+  PROVIDER_CORE_LOCAL_TRUST_SCOPE,
+  PROVIDER_CORE_RUNTIME_TARGETS,
+  isPROVIDER_CORECandidate,
+  isPROVIDER_CORERelativePath,
+  isPROVIDER_CORESha256,
+  isPROVIDER_CORETimestamp,
+} from "../quality/provider-core/evidence-schema.mjs";
 import { canonicalJson } from "../release/canonical-json.mjs";
 import {
   requireCleanM9Candidate,
@@ -276,11 +276,11 @@ function parsePackage(value, candidate) {
   if (!exactKeys(value, [
     "candidate", "completed_at", "inventory_sha256", "package_path",
     "package_sha256", "runtime_target", "schema_version", "status", "trust_scope",
-  ]) || !isM5ACandidate(value.candidate) || value.candidate !== candidate ||
-    !isM5ATimestamp(value.completed_at) || !isM5ASha256(value.inventory_sha256) ||
-    !isM5ARelativePath(value.package_path) || !isM5ASha256(value.package_sha256) ||
-    !M5A_RUNTIME_TARGETS.includes(value.runtime_target) || value.schema_version !== 2 ||
-    value.status !== "PASS" || value.trust_scope !== M5A_LOCAL_TRUST_SCOPE) {
+  ]) || !isPROVIDER_CORECandidate(value.candidate) || value.candidate !== candidate ||
+    !isPROVIDER_CORETimestamp(value.completed_at) || !isPROVIDER_CORESha256(value.inventory_sha256) ||
+    !isPROVIDER_CORERelativePath(value.package_path) || !isPROVIDER_CORESha256(value.package_sha256) ||
+    !PROVIDER_CORE_RUNTIME_TARGETS.includes(value.runtime_target) || value.schema_version !== 2 ||
+    value.status !== "PASS" || value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE) {
     fail("M9 audit package candidate or status is invalid");
   }
 }

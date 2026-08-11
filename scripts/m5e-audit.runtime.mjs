@@ -2,17 +2,17 @@ import { lstat, readdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createM5AEvidenceStore } from "./m5a/evidence-store.mjs";
+import { createPROVIDER_COREEvidenceStore } from "./quality/provider-core/evidence-store.mjs";
 import {
-  captureM5ABootstrapSnapshot,
-  createM5AExecutionContext,
-} from "./m5a/execution-context.mjs";
-import { captureM5AGitSnapshot } from "./m5a/git-snapshot.mjs";
-import { canonicalJson, parseJsonExact, sha256 } from "./m5a/evidence-schema.mjs";
+  capturePROVIDER_COREBootstrapSnapshot,
+  createPROVIDER_COREExecutionContext,
+} from "./quality/provider-core/execution-context.mjs";
+import { capturePROVIDER_COREGitSnapshot } from "./quality/provider-core/git-snapshot.mjs";
+import { canonicalJson, parseJsonExact, sha256 } from "./quality/provider-core/evidence-schema.mjs";
 import {
-  validateM5ATrustedEvidence as validateM5ATrustedEvidenceDefault,
-  verifyM5AAttestation,
-} from "./m5a-audit.runtime.mjs";
+  validatePROVIDER_CORETrustedEvidence as validatePROVIDER_CORETrustedEvidenceDefault,
+  verifyPROVIDER_COREAttestation,
+} from "./quality/provider-core/audit.runtime.mjs";
 import {
   M5E_GATE_PHASES,
   M5E_REPEAT_ATTEMPTS,
@@ -217,7 +217,7 @@ export async function validateM5ELocalEvidence(options) {
     throw error;
   }
 
-  const store = await createM5AEvidenceStore(localRoot, {
+  const store = await createPROVIDER_COREEvidenceStore(localRoot, {
     trustedRoot: resolve(options.evidenceRoot),
   });
   await assertExactTree(localRoot, store, !gateOnly);
@@ -309,7 +309,7 @@ async function readM5ETrustedFiles(root) {
   if (canonicalJson(names) !== canonicalJson([...trustedM5EFiles].sort())) {
     throw new Error("M5E trusted evidence set is incomplete or unexpected");
   }
-  const store = await createM5AEvidenceStore(trustedRoot, {
+  const store = await createPROVIDER_COREEvidenceStore(trustedRoot, {
     trustedRoot: root,
   });
   const files = new Map();
@@ -377,9 +377,9 @@ export async function validateM5ETrustedEvidence(options) {
       options.producerResults?.mediaRc !== "success"
     ) throw new Error("M5E trusted producer result is invalid");
 
-    const validateM5A = options.validateM5ATrustedEvidence ??
-      validateM5ATrustedEvidenceDefault;
-    const m5aStatus = await validateM5A({
+    const validatePROVIDER_CORE = options.validatePROVIDER_CORETrustedEvidence ??
+      validatePROVIDER_CORETrustedEvidenceDefault;
+    const providerCoreStatus = await validatePROVIDER_CORE({
       attestationDependencies: options.attestationDependencies,
       candidate: options.candidate,
       producerResults: {
@@ -394,9 +394,9 @@ export async function validateM5ETrustedEvidence(options) {
       workflowRef: options.workflowRef,
       workflowSha: options.workflowSha,
     });
-    if (m5aStatus !== "pass") {
-      return ["missing", "invalid", "attestation-invalid"].includes(m5aStatus)
-        ? m5aStatus
+    if (providerCoreStatus !== "pass") {
+      return ["missing", "invalid", "attestation-invalid"].includes(providerCoreStatus)
+        ? providerCoreStatus
         : "invalid";
     }
 
@@ -448,7 +448,7 @@ export async function validateM5ETrustedEvidence(options) {
       localSubject.completed_at,
       mediaSubject.completed_at,
     ], options.now ?? new Date());
-    const verify = options.verifyAttestation ?? verifyM5AAttestation;
+    const verify = options.verifyAttestation ?? verifyPROVIDER_COREAttestation;
     for (const evidence of [
       {
         digest: sha256(localWrapperFile.bytes),
@@ -550,12 +550,12 @@ export async function runM5EAudit(options = {}) {
   const requestedRepositoryRoot = resolve(
     options.repositoryRoot ?? repositoryRootDefault,
   );
-  const context = options.executionContext ?? await createM5AExecutionContext({
+  const context = options.executionContext ?? await createPROVIDER_COREExecutionContext({
     repositoryRoot: requestedRepositoryRoot,
     requireGitHubCli:
       options.trustedRoot !== undefined &&
       options.verifyAttestation === undefined,
-    snapshot: captureM5ABootstrapSnapshot(options.runtime ?? process),
+    snapshot: capturePROVIDER_COREBootstrapSnapshot(options.runtime ?? process),
   }, options);
   const repositoryRoot = context.repositoryRoot;
   const trustedRoot = options.trustedRoot === undefined
@@ -567,7 +567,7 @@ export async function runM5EAudit(options = {}) {
   const runGit = options.git === undefined
     ? options.runGit
     : async ({ args }) => Buffer.from(await options.git(args.slice(2)));
-  const snapshot = await captureM5AGitSnapshot(context, {
+  const snapshot = await capturePROVIDER_COREGitSnapshot(context, {
     ...(runGit === undefined ? {} : { runGit }),
     untrackedFiles: "all",
   });
@@ -590,21 +590,21 @@ export async function runM5EAudit(options = {}) {
         candidate: snapshot.candidate,
         now: options.now,
         producerResults: options.producerResults ?? {
-          contract: context.environment.ONEPIX_M5A_CONTRACT_RESULT,
+          contract: context.environment.ONEPIX_PROVIDER_CORE_CONTRACT_RESULT,
           localGate: context.environment.ONEPIX_M5E_LOCAL_GATE_RESULT,
           mediaRc: context.environment.ONEPIX_M5E_MEDIA_RC_RESULT,
-          package: context.environment.ONEPIX_M5A_PACKAGE_RESULT,
+          package: context.environment.ONEPIX_PROVIDER_CORE_PACKAGE_RESULT,
         },
         repository: options.repository ?? context.environment.GITHUB_REPOSITORY,
         runAttempt: options.runAttempt ?? context.environment.GITHUB_RUN_ATTEMPT,
         runId: options.runId ?? context.environment.GITHUB_RUN_ID,
         trustedRoot,
-        validateM5ATrustedEvidence: options.validateM5ATrustedEvidence,
+        validatePROVIDER_CORETrustedEvidence: options.validatePROVIDER_CORETrustedEvidence,
         verifyAttestation: options.verifyAttestation,
         workflowRef: options.workflowRef ?? context.environment.GITHUB_WORKFLOW_REF,
         workflowSha: options.workflowSha ?? context.environment.GITHUB_WORKFLOW_SHA,
       });
-  const completed = await captureM5AGitSnapshot(context, {
+  const completed = await capturePROVIDER_COREGitSnapshot(context, {
     ...(runGit === undefined ? {} : { runGit }),
     untrackedFiles: "all",
   });

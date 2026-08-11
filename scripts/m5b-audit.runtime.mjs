@@ -3,19 +3,19 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  createM5AEvidenceStore,
-  readM5AEvidenceRecord,
-  writeM5AEvidenceAtomic,
-} from "./m5a/evidence-store.mjs";
+  createPROVIDER_COREEvidenceStore,
+  readPROVIDER_COREEvidenceRecord,
+  writePROVIDER_COREEvidenceAtomic,
+} from "./quality/provider-core/evidence-store.mjs";
 import {
-  captureM5ABootstrapSnapshot,
-  createM5AExecutionContext,
-} from "./m5a/execution-context.mjs";
-import { captureM5AGitSnapshot } from "./m5a/git-snapshot.mjs";
+  capturePROVIDER_COREBootstrapSnapshot,
+  createPROVIDER_COREExecutionContext,
+} from "./quality/provider-core/execution-context.mjs";
+import { capturePROVIDER_COREGitSnapshot } from "./quality/provider-core/git-snapshot.mjs";
 import {
   parseJsonExact,
   sha256,
-} from "./m5a/evidence-schema.mjs";
+} from "./quality/provider-core/evidence-schema.mjs";
 import {
   M5B_EVIDENCE_SCHEMA_VERSION,
   M5B_GATE_PHASES,
@@ -82,7 +82,7 @@ export async function validateM5BLocalEvidence(options) {
   if (!["gate-passed", "audited"].includes(generation.record.status)) {
     throw new Error("M5B local evidence generation is not gate-passed");
   }
-  const store = await createM5AEvidenceStore(localRoot, {
+  const store = await createPROVIDER_COREEvidenceStore(localRoot, {
     trustedRoot: resolve(options.evidenceRoot),
   });
   const files = await store.listRegularFilesBounded({
@@ -203,7 +203,7 @@ export async function scanM5BProductionSources(repositoryRoot) {
   const pending = [...roots];
   while (pending.length > 0) {
     const directory = pending.pop();
-    const store = await createM5AEvidenceStore(directory);
+    const store = await createPROVIDER_COREEvidenceStore(directory);
     const entries = await store.listRegularFilesBounded({
       maximumFiles: 4_096,
       maximumTotalBytes: 64 * 1024 * 1024,
@@ -227,11 +227,11 @@ export async function scanM5BProductionSources(repositoryRoot) {
 
 export async function runM5BAudit(options = {}) {
   const repositoryRoot = resolve(options.repositoryRoot ?? repositoryRootDefault);
-  const context = options.executionContext ?? await createM5AExecutionContext({
+  const context = options.executionContext ?? await createPROVIDER_COREExecutionContext({
     repositoryRoot,
-    snapshot: captureM5ABootstrapSnapshot(options.runtime ?? process),
+    snapshot: capturePROVIDER_COREBootstrapSnapshot(options.runtime ?? process),
   }, options);
-  const snapshot = await captureM5AGitSnapshot(context, { untrackedFiles: "all" });
+  const snapshot = await capturePROVIDER_COREGitSnapshot(context, { untrackedFiles: "all" });
   let evidence = "invalid";
   let packageScan = "invalid";
   if (!snapshot.dirty) {
@@ -241,7 +241,7 @@ export async function runM5BAudit(options = {}) {
     });
     packageScan = await scanM5BProductionSources(repositoryRoot);
   }
-  const completed = await captureM5AGitSnapshot(context, { untrackedFiles: "all" });
+  const completed = await capturePROVIDER_COREGitSnapshot(context, { untrackedFiles: "all" });
   const candidateClean = !snapshot.dirty &&
     !completed.dirty &&
     completed.candidate === snapshot.candidate &&
@@ -255,15 +255,15 @@ export async function runM5BAudit(options = {}) {
       snapshot.candidate,
       "local",
     );
-    const store = await createM5AEvidenceStore(localRoot, {
+    const store = await createPROVIDER_COREEvidenceStore(localRoot, {
       trustedRoot: resolve(options.evidenceRoot ?? repositoryRoot),
     });
-    const gate = await readM5AEvidenceRecord(
+    const gate = await readPROVIDER_COREEvidenceRecord(
       store,
       "gate.json",
       parseM5BGateRecord,
     );
-    await writeM5AEvidenceAtomic(store, "audit.json", {
+    await writePROVIDER_COREEvidenceAtomic(store, "audit.json", {
       candidate: gate.candidate,
       completed_at: new Date().toISOString(),
       generation_id: gate.generation_id,
@@ -275,7 +275,7 @@ export async function runM5BAudit(options = {}) {
       status: "PASS",
       trusted_ci_status: "DEFERRED_NOT_RUN",
     });
-    await writeM5AEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
+    await writePROVIDER_COREEvidenceAtomic(store, "generation.json", createM5BGenerationRecord({
       candidate: gate.candidate,
       generationId: gate.generation_id,
       safeSnapshotId: gate.safe_snapshot_id,

@@ -5,13 +5,13 @@ import { M5E_REPEAT_SAFE_RESULT_SHA256, M5E_REPEAT_SCENARIOS, M5E_REPEAT_TEST_FI
 // @ts-expect-error Executable local evidence policy intentionally has no declaration file.
 import { M5E_REPEAT_ATTEMPTS, createM5EAttemptRecord, createM5ERepeatRecord, parseM5EAttemptRecord, parseM5ERepeatRecord } from "../../scripts/m5e/local-evidence.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
-import { canonicalJson, sha256 } from "../../scripts/m5a/evidence-schema.mjs";
+import { canonicalJson, sha256 } from "../../scripts/quality/provider-core/evidence-schema.mjs";
 
 const candidate = "a".repeat(40);
 const identity = Object.freeze({
   candidate,
-  generationId: "m5a-generation-11111111-1111-4111-8111-111111111111",
-  safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+  generationId: "provider-core-generation-11111111-1111-4111-8111-111111111111",
+  safeSnapshotId: `provider-core_safe_snapshot_${"c".repeat(64)}`,
   safeSnapshotSha256: "c".repeat(64),
 });
 const exactNames = [

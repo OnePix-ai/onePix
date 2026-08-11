@@ -18,11 +18,11 @@ import { createM5ECheckEnvironment, runM5ECheckPreflight, validateM5ECheckPrefli
 import { M5E_PHASE_DEADLINE_MS, runM5EGate, runM5EPhase, runM5ERepeat, validateM5EProviderContractReport } from "../../scripts/run-m5e-tests.runtime.mjs";
 
 const candidate = "a".repeat(40);
-const generationId = "m5a-generation-22222222-2222-4222-8222-222222222222";
+const generationId = "provider-core-generation-22222222-2222-4222-8222-222222222222";
 const snapshot = Object.freeze({
   candidate,
   dirty: false,
-  safeSnapshotId: `m5a_safe_snapshot_${"c".repeat(64)}`,
+  safeSnapshotId: `provider-core_safe_snapshot_${"c".repeat(64)}`,
   safeSnapshotSha256: "c".repeat(64),
 });
 const roots: string[] = [];
@@ -128,9 +128,9 @@ function phaseOutcome(phase: string) {
 describe("M5E consolidated local gate", () => {
   it("keeps the pre-guard check candidate-bound and machine-readable", () => {
     const source = Object.freeze({
-      NODE_OPTIONS: "--import=file:///locked/m5a-network-guard.mjs",
-      ONEPIX_M5A_NETWORK_AUTH: "a".repeat(64),
-      ONEPIX_M5A_NETWORK_SESSION: "m5a-session",
+      NODE_OPTIONS: "--import=file:///locked/provider-core/network-guard.mjs",
+      ONEPIX_PROVIDER_CORE_NETWORK_AUTH: "a".repeat(64),
+      ONEPIX_PROVIDER_CORE_NETWORK_SESSION: "provider-core-session",
       PATH: "/captured/toolchain",
     });
     expect(createM5ECheckEnvironment(source)).toEqual({

@@ -1,6 +1,6 @@
 import { isProxy } from "node:util/types";
 
-import { parseJsonExact } from "../m5a/evidence-schema.mjs";
+import { parseJsonExact } from "../quality/provider-core/evidence-schema.mjs";
 
 const MAX_FILE_BYTES = 1 * 1_024 * 1_024;
 const MAX_TOTAL_BYTES = 16 * 1_024 * 1_024;

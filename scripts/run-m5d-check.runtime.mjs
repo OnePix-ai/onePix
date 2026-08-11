@@ -4,8 +4,8 @@ import {
   requireCleanM5BSnapshot,
   runM5BBoundedNodeCli,
 } from "./m5b/runner.mjs";
-import { isM5ACandidate, isM5ATimestamp } from "./m5a/evidence-schema.mjs";
-import { snapshotEnvironment } from "./m5a/execution-context.mjs";
+import { isPROVIDER_CORECandidate, isPROVIDER_CORETimestamp } from "./quality/provider-core/evidence-schema.mjs";
+import { snapshotEnvironment } from "./quality/provider-core/execution-context.mjs";
 
 const maximumCheckOutputBytes = 64 * 1024 * 1024;
 const checkDeadlineMs = 900_000;
@@ -21,7 +21,7 @@ export function createM5DCheckEnvironment(environment) {
   const captured = snapshotEnvironment(environment);
   return Object.freeze(Object.fromEntries(
     Object.entries(captured).filter(([name]) =>
-      name !== "NODE_OPTIONS" && !name.startsWith("ONEPIX_M5A_")),
+      name !== "NODE_OPTIONS" && !name.startsWith("ONEPIX_PROVIDER_CORE_")),
   ));
 }
 
@@ -40,12 +40,12 @@ export function validateM5DCheckPreflight(value, snapshot) {
     typeof value !== "object" ||
     Object.keys(value).length !== keys.length ||
     keys.some((key) => !Object.hasOwn(value, key)) ||
-    !isM5ACandidate(value.candidate) ||
+    !isPROVIDER_CORECandidate(value.candidate) ||
     value.candidate !== snapshot?.candidate ||
     value.safeSnapshotId !== snapshot?.safeSnapshotId ||
     value.safeSnapshotSha256 !== snapshot?.safeSnapshotSha256 ||
-    !isM5ATimestamp(value.startedAt) ||
-    !isM5ATimestamp(value.completedAt) ||
+    !isPROVIDER_CORETimestamp(value.startedAt) ||
+    !isPROVIDER_CORETimestamp(value.completedAt) ||
     Date.parse(value.startedAt) > Date.parse(value.completedAt) ||
     value.externalConnections !== null ||
     !Buffer.isBuffer(value.output) ||
@@ -64,9 +64,9 @@ export async function runM5DCheckPreflight(dependencies = {}) {
   const context = await createM5BRunnerContext(dependencies);
   if (
     Object.hasOwn(context.environment, "NODE_OPTIONS") ||
-    Object.keys(context.environment).some((name) => name.startsWith("ONEPIX_M5A_"))
+    Object.keys(context.environment).some((name) => name.startsWith("ONEPIX_PROVIDER_CORE_"))
   ) {
-    throw new Error("M5D full check must run before the M5A root guard is installed");
+    throw new Error("M5D full check must run before the PROVIDER_CORE root guard is installed");
   }
   const initial = requireCleanM5BSnapshot(
     await captureM5BRunnerSnapshot(context, dependencies),
