@@ -83,10 +83,12 @@ it moves to the quality documentation namespace and adopts capability IDs.
 | M5C | `direct-media-providers` |
 | M5D | `speech-providers` |
 | M5E | `provider-verification` |
+| consolidated M5 | `provider-platform` |
 | M6A | `asset-pipeline` |
 | M6B | `digital-human-pipeline` |
 | M6C | `image-to-video-pipeline` |
 | M6D | `action-transfer-pipeline` |
+| consolidated M6 | `specialized-pipelines` |
 | M7A | `history-storage` |
 | M7B | `history-workbench` |
 | M7C | `batch-creation` |
@@ -149,6 +151,15 @@ not introduce a profile-driven mega-config or a generic gate engine.
 Active evidence schema and type identifiers adopt the capability names. Their
 field structure, canonical serialization, digest inputs, trust checks, and
 validation strictness do not change.
+
+The capability inventory is the only schema exception. Its migration-specific
+v1 shape becomes a durable v2 shape with ten `capability_groups`: the first five
+individual capabilities, followed by `provider-platform`,
+`specialized-pipelines`, `desktop-workflows`, `release-hardening`, and
+`agent-creation`. It removes the migration task ID and historical audit anchors;
+the owners, tests, gates, capability lists, and PASS status remain associated
+with the same ten groups. No active inventory field may point back into
+`docs/migration/**`.
 
 Generated ignored evidence is recreated under the new directories. Any current
 checked-in trusted record affected by an identifier or path rename must be
