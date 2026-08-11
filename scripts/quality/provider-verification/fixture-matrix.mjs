@@ -1,5 +1,5 @@
 import {
-  createM5EFixtureMatrixRecord as createLocalFixtureMatrixRecord,
+  createProviderVerificationFixtureMatrixRecord as createLocalFixtureMatrixRecord,
 } from "./local-evidence.mjs";
 
 const file = Object.freeze({
@@ -25,7 +25,7 @@ const file = Object.freeze({
   workflowSpeech: "packages/provider-adapters/test/workflow-speech-adapter.test.ts",
 });
 
-export const M5E_FIXTURE_TEST_FILES = Object.freeze([
+export const PROVIDER_VERIFICATION_FIXTURE_TEST_FILES = Object.freeze([
   file.fixture,
   file.providerHttp,
   file.http,
@@ -58,7 +58,7 @@ function requirement(capability, id, phase, testFile, testName) {
   });
 }
 
-export const M5E_FIXTURE_REQUIREMENTS = Object.freeze([
+export const PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS = Object.freeze([
   requirement("provider-transport", "transport.auth.401", "authentication", file.providerHttp,
     "OpenAI-compatible HTTP contract maps HTTP 401 to AUTHENTICATION_FAILED"),
   requirement("provider-transport", "transport.auth.403", "authentication", file.providerHttp,
@@ -173,17 +173,17 @@ export const M5E_FIXTURE_REQUIREMENTS = Object.freeze([
 ]);
 
 if (
-  new Set(M5E_FIXTURE_REQUIREMENTS.map(({ id }) => id)).size !==
-    M5E_FIXTURE_REQUIREMENTS.length ||
-  new Set(M5E_FIXTURE_TEST_FILES).size !== M5E_FIXTURE_TEST_FILES.length ||
-  M5E_FIXTURE_REQUIREMENTS.some(({ test_file: testFile }) =>
-    !M5E_FIXTURE_TEST_FILES.includes(testFile))
-) throw new Error("M5E Fixture matrix declaration is invalid");
+  new Set(PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS.map(({ id }) => id)).size !==
+    PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS.length ||
+  new Set(PROVIDER_VERIFICATION_FIXTURE_TEST_FILES).size !== PROVIDER_VERIFICATION_FIXTURE_TEST_FILES.length ||
+  PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS.some(({ test_file: testFile }) =>
+    !PROVIDER_VERIFICATION_FIXTURE_TEST_FILES.includes(testFile))
+) throw new Error("ProviderVerification Fixture matrix declaration is invalid");
 
 function selectedTestFile(value) {
   if (typeof value !== "string" || value.length < 1 || value.length > 4_096) return null;
   const normalized = value.replaceAll("\\", "/");
-  const matches = M5E_FIXTURE_TEST_FILES.filter((testFile) =>
+  const matches = PROVIDER_VERIFICATION_FIXTURE_TEST_FILES.filter((testFile) =>
     normalized === testFile || normalized.endsWith(`/${testFile}`)
   );
   return matches.length === 1 ? matches[0] : null;
@@ -202,25 +202,25 @@ function boundedAssertion(value) {
 function parseVitestJson(bytes) {
   const source = bytes.toString("utf8");
   if (!Buffer.from(source, "utf8").equals(bytes)) {
-    throw new TypeError("M5E Fixture Vitest report is invalid");
+    throw new TypeError("ProviderVerification Fixture Vitest report is invalid");
   }
   try {
     return JSON.parse(source);
   } catch {
-    throw new TypeError("M5E Fixture Vitest report is invalid");
+    throw new TypeError("ProviderVerification Fixture Vitest report is invalid");
   }
 }
 
-export function parseM5EFixtureVitestReport(bytes) {
+export function parseProviderVerificationFixtureVitestReport(bytes) {
   if (!Buffer.isBuffer(bytes) || bytes.length < 2 || bytes.length > 128 * 1_024 * 1_024) {
-    throw new TypeError("M5E Fixture Vitest report is invalid");
+    throw new TypeError("ProviderVerification Fixture Vitest report is invalid");
   }
   const report = parseVitestJson(bytes);
   if (
     report?.success !== true ||
     !Array.isArray(report.testResults) ||
-    report.testResults.length !== M5E_FIXTURE_TEST_FILES.length
-  ) throw new TypeError("M5E Fixture Vitest report is invalid");
+    report.testResults.length !== PROVIDER_VERIFICATION_FIXTURE_TEST_FILES.length
+  ) throw new TypeError("ProviderVerification Fixture Vitest report is invalid");
 
   const assertions = [];
   const observedFiles = [];
@@ -233,9 +233,9 @@ export function parseM5EFixtureVitestReport(bytes) {
       result.assertionResults.length < 1 ||
       result.assertionResults.length > 10_000 ||
       result.assertionResults.some((assertion) => !boundedAssertion(assertion))
-    ) throw new TypeError("M5E Fixture Vitest report file is invalid");
+    ) throw new TypeError("ProviderVerification Fixture Vitest report file is invalid");
     if (observedFiles.includes(testFile)) {
-      throw new TypeError("M5E Fixture Vitest report file is duplicated");
+      throw new TypeError("ProviderVerification Fixture Vitest report file is duplicated");
     }
     observedFiles.push(testFile);
     for (const assertion of result.assertionResults) {
@@ -247,16 +247,16 @@ export function parseM5EFixtureVitestReport(bytes) {
     }
   }
   if (
-    observedFiles.length !== M5E_FIXTURE_TEST_FILES.length ||
-    M5E_FIXTURE_TEST_FILES.some((testFile) => !observedFiles.includes(testFile))
-  ) throw new TypeError("M5E Fixture Vitest report file set is invalid");
+    observedFiles.length !== PROVIDER_VERIFICATION_FIXTURE_TEST_FILES.length ||
+    PROVIDER_VERIFICATION_FIXTURE_TEST_FILES.some((testFile) => !observedFiles.includes(testFile))
+  ) throw new TypeError("ProviderVerification Fixture Vitest report file set is invalid");
 
-  const tests = M5E_FIXTURE_REQUIREMENTS.map((required) => {
+  const tests = PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS.map((required) => {
     const matches = assertions.filter(({ fullName, testFile }) =>
       testFile === required.test_file && fullName === required.test_name
     );
     if (matches.length < 1 || matches.some(({ status }) => status !== "passed")) {
-      throw new TypeError(`M5E Fixture requirement ${required.id} is not satisfied`);
+      throw new TypeError(`ProviderVerification Fixture requirement ${required.id} is not satisfied`);
     }
     return Object.freeze({
       id: required.id,
@@ -267,15 +267,15 @@ export function parseM5EFixtureVitestReport(bytes) {
   });
 
   return Object.freeze({
-    requirements: Object.freeze(M5E_FIXTURE_REQUIREMENTS.map(({ id }) => id)),
-    test_files: M5E_FIXTURE_TEST_FILES,
+    requirements: Object.freeze(PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS.map(({ id }) => id)),
+    test_files: PROVIDER_VERIFICATION_FIXTURE_TEST_FILES,
     tests: Object.freeze(tests),
   });
 }
 
-export function createM5EFixtureMatrixRecord(input) {
+export function createProviderVerificationFixtureMatrixRecord(input) {
   return createLocalFixtureMatrixRecord({
     ...input,
-    requirements: M5E_FIXTURE_REQUIREMENTS.map(({ id }) => id).sort(),
+    requirements: PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS.map(({ id }) => id).sort(),
   });
 }

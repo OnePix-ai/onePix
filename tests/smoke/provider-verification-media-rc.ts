@@ -1,7 +1,7 @@
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
-import { createM5EMediaSubject } from "../../scripts/m5e/media-evidence.mjs";
+import { createProviderVerificationMediaSubject } from "../../scripts/quality/provider-verification/media-evidence.mjs";
 
-export type M5EMediaRcWorkPhase =
+export type ProviderVerificationMediaRcWorkPhase =
   | "authentication"
   | "submission"
   | "polling"
@@ -12,7 +12,7 @@ export type M5EMediaRcWorkPhase =
 type RuntimePhase = "polling" | "download" | "decode";
 type PhaseStatus = "FAILED" | "NOT_RUN" | "PASSED";
 
-export interface M5EMediaRcOutput {
+export interface ProviderVerificationMediaRcOutput {
   readonly bytes: number;
   readonly container: string;
   readonly duration_ms: number;
@@ -23,38 +23,38 @@ export interface M5EMediaRcOutput {
   readonly width: number;
 }
 
-export interface M5EMediaRcInput {
+export interface ProviderVerificationMediaRcInput {
   readonly apiKey: string | undefined;
   readonly budgetApproved: boolean;
   readonly candidate: string;
 }
 
-export interface M5EMediaRcExecutionContext {
+export interface ProviderVerificationMediaRcExecutionContext {
   readonly credential: Uint8Array;
   readonly recordExternalConnection: () => void;
   readonly runAcceptedSubmission: (operation: () => Promise<void>) => Promise<void>;
   readonly runPhase: <T>(phase: RuntimePhase, operation: () => Promise<T>) => Promise<T>;
 }
 
-export interface M5EMediaRcDependencies {
+export interface ProviderVerificationMediaRcDependencies {
   readonly cleanup: () => Promise<void>;
   readonly executeDashScope: (
-    context: M5EMediaRcExecutionContext,
-  ) => Promise<M5EMediaRcOutput>;
+    context: ProviderVerificationMediaRcExecutionContext,
+  ) => Promise<ProviderVerificationMediaRcOutput>;
   readonly now?: () => Date;
 }
 
-export interface M5EMediaRcPhase {
+export interface ProviderVerificationMediaRcPhase {
   readonly elapsed_ms: number;
-  readonly name: "preflight" | M5EMediaRcWorkPhase;
+  readonly name: "preflight" | ProviderVerificationMediaRcWorkPhase;
   readonly status: PhaseStatus;
 }
 
-export interface M5EMediaRcSubject {
+export interface ProviderVerificationMediaRcSubject {
   readonly external_connections: number;
-  readonly output: M5EMediaRcOutput | null;
+  readonly output: ProviderVerificationMediaRcOutput | null;
   readonly paid_operations: number;
-  readonly phases: readonly M5EMediaRcPhase[];
+  readonly phases: readonly ProviderVerificationMediaRcPhase[];
   readonly safe_reason: "budget-not-approved" | "credential-unavailable" | "phase-failed" | null;
   readonly terminal_status: "BUDGET_BLOCKED" | "FAILED" | "PASSED" | "SKIPPED";
   readonly [key: string]: unknown;
@@ -62,7 +62,7 @@ export interface M5EMediaRcSubject {
 
 interface MutablePhase {
   elapsed_ms: number;
-  readonly name: "preflight" | M5EMediaRcWorkPhase;
+  readonly name: "preflight" | ProviderVerificationMediaRcWorkPhase;
   status: PhaseStatus;
 }
 
@@ -80,12 +80,12 @@ const phaseIndex = Object.freeze(Object.fromEntries(
   phaseNames.map((name, index) => [name, index]),
 ) as Record<(typeof phaseNames)[number], number>);
 
-export class M5EMediaRcPhaseError extends Error {
-  readonly phase: M5EMediaRcWorkPhase;
+export class ProviderVerificationMediaRcPhaseError extends Error {
+  readonly phase: ProviderVerificationMediaRcWorkPhase;
 
-  constructor(phase: M5EMediaRcWorkPhase) {
-    super("M5E media RC phase failed");
-    this.name = "M5EMediaRcPhaseError";
+  constructor(phase: ProviderVerificationMediaRcWorkPhase) {
+    super("ProviderVerification media RC phase failed");
+    this.name = "ProviderVerificationMediaRcPhaseError";
     this.phase = phase;
   }
 }
@@ -93,7 +93,7 @@ export class M5EMediaRcPhaseError extends Error {
 function timestamp(now: () => Date): Date {
   const value = now();
   if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
-    throw new TypeError("M5E media RC clock is invalid");
+    throw new TypeError("ProviderVerification media RC clock is invalid");
   }
   return new Date(value.getTime());
 }
@@ -107,16 +107,16 @@ function freshPhases(): MutablePhase[] {
   return phaseNames.map((name) => ({ elapsed_ms: 0, name, status: "NOT_RUN" }));
 }
 
-export async function runM5EMediaRc(
-  input: M5EMediaRcInput,
-  dependencies: M5EMediaRcDependencies,
-): Promise<M5EMediaRcSubject> {
+export async function runProviderVerificationMediaRc(
+  input: ProviderVerificationMediaRcInput,
+  dependencies: ProviderVerificationMediaRcDependencies,
+): Promise<ProviderVerificationMediaRcSubject> {
   const now = dependencies.now ?? (() => new Date());
   const started = timestamp(now);
   const phases = freshPhases();
   let externalConnections = 0;
   let paidOperations = 0;
-  let output: M5EMediaRcOutput | null = null;
+  let output: ProviderVerificationMediaRcOutput | null = null;
   let failed = false;
 
   const mark = (
@@ -125,7 +125,7 @@ export async function runM5EMediaRc(
     startedAt: Date,
   ) => {
     const target = phases[phaseIndex[phase]]!;
-    if (target.status !== "NOT_RUN") throw new M5EMediaRcPhaseError(phase as M5EMediaRcWorkPhase);
+    if (target.status !== "NOT_RUN") throw new ProviderVerificationMediaRcPhaseError(phase as ProviderVerificationMediaRcWorkPhase);
     target.elapsed_ms = elapsed(startedAt, timestamp(now));
     target.status = status;
   };
@@ -133,7 +133,7 @@ export async function runM5EMediaRc(
   const build = (
     terminalStatus: "BUDGET_BLOCKED" | "FAILED" | "PASSED" | "SKIPPED",
     safeReason: "budget-not-approved" | "credential-unavailable" | "phase-failed" | null,
-  ): M5EMediaRcSubject => createM5EMediaSubject({
+  ): ProviderVerificationMediaRcSubject => createProviderVerificationMediaSubject({
     candidate: input.candidate,
     completedAt: timestamp(now).toISOString(),
     externalConnections,
@@ -143,7 +143,7 @@ export async function runM5EMediaRc(
     safeReason,
     startedAt: started.toISOString(),
     terminalStatus,
-  }) as M5EMediaRcSubject;
+  }) as ProviderVerificationMediaRcSubject;
 
   const preflightStarted = timestamp(now);
   mark("preflight", "PASSED", preflightStarted);
@@ -154,14 +154,14 @@ export async function runM5EMediaRc(
 
   const credential = new TextEncoder().encode(input.apiKey);
   const recordExternalConnection = () => {
-    if (externalConnections >= 1_000_000) throw new M5EMediaRcPhaseError("submission");
+    if (externalConnections >= 1_000_000) throw new ProviderVerificationMediaRcPhaseError("submission");
     externalConnections += 1;
   };
   const runAcceptedSubmission = async (operation: () => Promise<void>) => {
     if (
       phases[phaseIndex.authentication]!.status !== "NOT_RUN" ||
       phases[phaseIndex.submission]!.status !== "NOT_RUN"
-    ) throw new M5EMediaRcPhaseError("submission");
+    ) throw new ProviderVerificationMediaRcPhaseError("submission");
     const startedAt = timestamp(now);
     try {
       await operation();
@@ -169,22 +169,22 @@ export async function runM5EMediaRc(
       mark("submission", "PASSED", startedAt);
       paidOperations = 1;
     } catch (error) {
-      const phase = error instanceof M5EMediaRcPhaseError && error.phase === "authentication"
+      const phase = error instanceof ProviderVerificationMediaRcPhaseError && error.phase === "authentication"
         ? "authentication"
         : "submission";
       mark(phase, "FAILED", startedAt);
-      throw new M5EMediaRcPhaseError(phase);
+      throw new ProviderVerificationMediaRcPhaseError(phase);
     }
   };
   const runPhase = async <T>(phase: RuntimePhase, operation: () => Promise<T>) => {
     const expectedPrevious = phase === "polling" ? "submission" : phase === "download" ? "polling" : "download";
     const startedAt = timestamp(now);
     const target = phases[phaseIndex[phase]]!;
-    if (target.status === "FAILED") throw new M5EMediaRcPhaseError(phase);
+    if (target.status === "FAILED") throw new ProviderVerificationMediaRcPhaseError(phase);
     if (phases[phaseIndex[expectedPrevious]]!.status !== "PASSED") {
       if (target.status === "NOT_RUN") mark(phase, "FAILED", startedAt);
       else target.status = "FAILED";
-      throw new M5EMediaRcPhaseError(phase);
+      throw new ProviderVerificationMediaRcPhaseError(phase);
     }
     try {
       const result = await operation();
@@ -201,7 +201,7 @@ export async function runM5EMediaRc(
         target.elapsed_ms += elapsed(startedAt, timestamp(now));
         target.status = "FAILED";
       }
-      throw new M5EMediaRcPhaseError(phase);
+      throw new ProviderVerificationMediaRcPhaseError(phase);
     }
   };
 
@@ -214,7 +214,7 @@ export async function runM5EMediaRc(
         runPhase,
       }));
       if (["authentication", "submission", "polling", "download", "decode"].some((phase) =>
-        phases[phaseIndex[phase as M5EMediaRcWorkPhase]]!.status !== "PASSED"
+        phases[phaseIndex[phase as ProviderVerificationMediaRcWorkPhase]]!.status !== "PASSED"
       )) {
         const firstMissing = (["authentication", "submission", "polling", "download", "decode"] as const)
           .find((phase) => phases[phaseIndex[phase]]!.status === "NOT_RUN");

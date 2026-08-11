@@ -101,7 +101,7 @@ describe("M6B production scan", () => {
       readFixtureSetting: (mode: string, value: unknown) =>
         mode === "development" && value === "1",
       scanBaseline: async () => {
-        throw new Error("forbidden M5E Python reference material");
+        throw new Error("forbidden ProviderVerification Python reference material");
       },
     })).rejects.toThrow("Python reference");
   });

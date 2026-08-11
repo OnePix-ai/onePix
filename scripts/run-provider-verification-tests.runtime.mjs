@@ -24,40 +24,40 @@ import {
 } from "./quality/speech-providers/package-policy.mjs";
 import { scanSpeechProvidersProductionSources } from "./quality/speech-providers/audit.runtime.mjs";
 import {
-  M5E_FIXTURE_REQUIREMENTS,
-  M5E_FIXTURE_TEST_FILES,
-  createM5EFixtureMatrixRecord,
-  parseM5EFixtureVitestReport,
-} from "./m5e/fixture-matrix.mjs";
+  PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS,
+  PROVIDER_VERIFICATION_FIXTURE_TEST_FILES,
+  createProviderVerificationFixtureMatrixRecord,
+  parseProviderVerificationFixtureVitestReport,
+} from "./quality/provider-verification/fixture-matrix.mjs";
 import {
-  M5E_GATE_PHASES,
-  M5E_REPEAT_ATTEMPTS,
-  createM5EAttemptRecord,
-  createM5EAuditRecord,
-  createM5ECoverageRecord,
-  createM5EGateRecord,
-  createM5EGenerationRecord,
-  createM5EPhaseRecord,
-  createM5ERepeatRecord,
-} from "./m5e/local-evidence.mjs";
+  PROVIDER_VERIFICATION_GATE_PHASES,
+  PROVIDER_VERIFICATION_REPEAT_ATTEMPTS,
+  createProviderVerificationAttemptRecord,
+  createProviderVerificationAuditRecord,
+  createProviderVerificationCoverageRecord,
+  createProviderVerificationGateRecord,
+  createProviderVerificationGenerationRecord,
+  createProviderVerificationPhaseRecord,
+  createProviderVerificationRepeatRecord,
+} from "./quality/provider-verification/local-evidence.mjs";
 import {
-  M5E_REPEAT_SAFE_RESULT_SHA256,
-  M5E_REPEAT_SCENARIOS,
-  M5E_REPEAT_TEST_FILES,
-  M5E_REPEAT_TEST_NAMES,
-  parseM5ERepeatReport,
-} from "./m5e/repeat.mjs";
+  PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
+  PROVIDER_VERIFICATION_REPEAT_SCENARIOS,
+  PROVIDER_VERIFICATION_REPEAT_TEST_FILES,
+  PROVIDER_VERIFICATION_REPEAT_TEST_NAMES,
+  parseProviderVerificationRepeatReport,
+} from "./quality/provider-verification/repeat.mjs";
 import {
-  auditM5E,
-  validateM5ELocalEvidence,
-} from "./m5e-audit.runtime.mjs";
+  auditProviderVerification,
+  validateProviderVerificationLocalEvidence,
+} from "./quality/provider-verification/audit.runtime.mjs";
 import {
-  createM5ECheckEnvironment,
-  validateM5ECheckPreflight,
-} from "./run-m5e-check.runtime.mjs";
+  createProviderVerificationCheckEnvironment,
+  validateProviderVerificationCheckPreflight,
+} from "./run-provider-verification-check.runtime.mjs";
 import { resolveProviderCorePackageBootstrapPolicy } from "./verify-package.mjs";
 
-export const M5E_PHASE_DEADLINE_MS = Object.freeze({
+export const PROVIDER_VERIFICATION_PHASE_DEADLINE_MS = Object.freeze({
   check: 1_800_000,
   "provider-compatibility": 600_000,
   "provider-contracts": 60_000,
@@ -77,11 +77,11 @@ const reviewedAgentApiPath = "apps/desktop/src/preload/agent-api.ts";
 const reviewedAgentApiSha256 =
   "cedd3fd40bb4b6e7bf3462dfcceefa4b9c60bcf94511b7574746bd15a9e3a18c";
 const textExtensions = new Set([".cjs", ".js", ".json", ".mjs", ".py", ".ts"]);
-const repeatNamePattern = M5E_REPEAT_TEST_NAMES
+const repeatNamePattern = PROVIDER_VERIFICATION_REPEAT_TEST_NAMES
   .map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
   .join("|");
 
-export const M5E_PROVIDER_COMPATIBILITY_TESTS = Object.freeze([
+export const PROVIDER_VERIFICATION_PROVIDER_COMPATIBILITY_TESTS = Object.freeze([
   "tests/contract/provider-legacy-compatibility.contract.test.ts",
   "packages/provider-adapters/test/dashscope-image.test.ts",
   "packages/provider-adapters/test/dashscope-video.test.ts",
@@ -95,16 +95,16 @@ export const M5E_PROVIDER_COMPATIBILITY_TESTS = Object.freeze([
 
 function phaseBudget(phase, dependencies) {
   const clock = dependencies.phaseClock ?? Date.now;
-  const durationMs = M5E_PHASE_DEADLINE_MS[phase];
+  const durationMs = PROVIDER_VERIFICATION_PHASE_DEADLINE_MS[phase];
   const startedAt = clock();
   if (!Number.isSafeInteger(durationMs) || durationMs < 1 || !Number.isFinite(startedAt)) {
-    throw new TypeError(`M5E ${phase} phase deadline is invalid`);
+    throw new TypeError(`ProviderVerification ${phase} phase deadline is invalid`);
   }
   const deadlineAt = startedAt + durationMs;
   const remaining = () => {
     const value = Math.ceil(deadlineAt - clock());
     if (!Number.isSafeInteger(value) || value < 1) {
-      throw new Error(`M5E ${phase} phase deadline exceeded`);
+      throw new Error(`ProviderVerification ${phase} phase deadline exceeded`);
     }
     return value;
   };
@@ -131,23 +131,23 @@ function combineRuns(runs) {
 
 function parseMachineReport(bytes) {
   if (!Buffer.isBuffer(bytes) || bytes.length < 2 || bytes.length > maximumMachineReportBytes) {
-    throw new TypeError("M5E Vitest machine report is invalid");
+    throw new TypeError("ProviderVerification Vitest machine report is invalid");
   }
   try {
     const source = bytes.toString("utf8");
     if (!Buffer.from(source, "utf8").equals(bytes)) {
-      throw new TypeError("M5E Vitest machine report is invalid");
+      throw new TypeError("ProviderVerification Vitest machine report is invalid");
     }
     const report = JSON.parse(source);
     if (
       report?.success !== true ||
       !Array.isArray(report.testResults) ||
-      report.testResults.length < M5E_FIXTURE_TEST_FILES.length ||
+      report.testResults.length < PROVIDER_VERIFICATION_FIXTURE_TEST_FILES.length ||
       report.testResults.length > 4_096
-    ) throw new TypeError("M5E Vitest machine report is invalid");
+    ) throw new TypeError("ProviderVerification Vitest machine report is invalid");
     return report;
   } catch {
-    throw new TypeError("M5E Vitest machine report is invalid");
+    throw new TypeError("ProviderVerification Vitest machine report is invalid");
   }
 }
 
@@ -156,21 +156,21 @@ function selectedReportFile(value) {
     return null;
   }
   const normalized = value.replaceAll("\\", "/");
-  const matches = M5E_FIXTURE_TEST_FILES.filter((testFile) =>
+  const matches = PROVIDER_VERIFICATION_FIXTURE_TEST_FILES.filter((testFile) =>
     normalized === testFile || normalized.endsWith(`/${testFile}`)
   );
   return matches.length === 1 ? matches[0] : null;
 }
 
-export function validateM5EProviderContractReport(bytes) {
+export function validateProviderVerificationProviderContractReport(bytes) {
   const report = parseMachineReport(bytes);
   const selected = report.testResults.filter((result) =>
     selectedReportFile(result?.name) !== null
   );
-  if (selected.length !== M5E_FIXTURE_TEST_FILES.length) {
-    throw new TypeError("M5E provider contract report is incomplete");
+  if (selected.length !== PROVIDER_VERIFICATION_FIXTURE_TEST_FILES.length) {
+    throw new TypeError("ProviderVerification provider contract report is incomplete");
   }
-  const parsed = parseM5EFixtureVitestReport(Buffer.from(JSON.stringify({
+  const parsed = parseProviderVerificationFixtureVitestReport(Buffer.from(JSON.stringify({
     success: true,
     testResults: selected,
   })));
@@ -233,7 +233,7 @@ function developmentMediaRuntimeExecutables(context) {
 }
 
 function forbiddenProductionMessage(path, message) {
-  throw new Error(`${path}: forbidden M5E ${message} material`);
+  throw new Error(`${path}: forbidden ProviderVerification ${message} material`);
 }
 
 function isReviewedAgentIpcEnvelope(path, bytes) {
@@ -770,7 +770,7 @@ function walkFunctionScope(root, visit) {
   walk(root);
 }
 
-function assertNoM5EMaterial(path, bytes, baseline) {
+function assertNoProviderVerificationMaterial(path, bytes, baseline) {
   const normalizedPath = String(path).replaceAll("\\", "/").replace(/^\/+/, "");
   const source = Buffer.from(bytes);
   if (source.length > maximumProductionFileBytes) {
@@ -814,25 +814,28 @@ function assertNoM5EMaterial(path, bytes, baseline) {
   if (/reference\/python|\.py(?:["'`]|$)/iu.test(text)) {
     forbiddenProductionMessage(normalizedPath, "Python reference");
   }
-  if (/scripts\/(?:run|write)-m5e|m5e-audit\.mjs/iu.test(text)) {
+  if (
+    /scripts\/(?:run|write)-provider-verification|scripts\/quality\/provider-verification/iu
+      .test(text)
+  ) {
     forbiddenProductionMessage(normalizedPath, "gate script");
   }
 }
 
-export function assertNoM5EProductionMaterial(path, bytes) {
-  assertNoM5EMaterial(path, bytes, assertNoSpeechProvidersProductionMaterial);
+export function assertNoProviderVerificationProductionMaterial(path, bytes) {
+  assertNoProviderVerificationMaterial(path, bytes, assertNoSpeechProvidersProductionMaterial);
 }
 
-export function assertNoM5ESourceMaterial(path, bytes) {
-  assertNoM5EMaterial(path, bytes, assertNoSpeechProvidersSourceMaterial);
+export function assertNoProviderVerificationSourceMaterial(path, bytes) {
+  assertNoProviderVerificationMaterial(path, bytes, assertNoSpeechProvidersSourceMaterial);
 }
 
-export async function scanM5EProductionSources(repositoryRoot) {
+export async function scanProviderVerificationProductionSources(repositoryRoot) {
   const root = resolve(repositoryRoot);
   await scanSpeechProvidersProductionSources(root);
   for (const [directory, assertMaterial] of [
-    [join(root, "apps", "desktop", "src"), assertNoM5ESourceMaterial],
-    [join(root, "packages", "provider-adapters", "src"), assertNoM5ESourceMaterial],
+    [join(root, "apps", "desktop", "src"), assertNoProviderVerificationSourceMaterial],
+    [join(root, "packages", "provider-adapters", "src"), assertNoProviderVerificationSourceMaterial],
   ]) {
     const store = await createProviderCoreEvidenceStore(directory, { trustedRoot: root });
     const files = await store.listRegularFilesBounded({
@@ -857,7 +860,7 @@ export async function scanM5EProductionSources(repositoryRoot) {
     withFileTypes: true,
   });
   if (entries.length > 16_384) {
-    throw new Error("M5E release scan exceeds its file budget");
+    throw new Error("ProviderVerification release scan exceeds its file budget");
   }
   let totalBytes = 0;
   for (const entry of entries) {
@@ -867,14 +870,14 @@ export async function scanM5EProductionSources(repositoryRoot) {
     const path = join(entry.parentPath, entry.name);
     const metadata = await lstat(path);
     if (!metadata.isFile() || metadata.nlink !== 1) {
-      throw new Error("M5E release text material is not an exact regular file");
+      throw new Error("ProviderVerification release text material is not an exact regular file");
     }
     totalBytes += metadata.size;
     if (
       metadata.size > maximumProductionFileBytes ||
       totalBytes > 256 * 1_024 * 1_024
-    ) throw new Error("M5E release scan exceeds its byte budget");
-    assertNoM5EProductionMaterial(
+    ) throw new Error("ProviderVerification release scan exceeds its byte budget");
+    assertNoProviderVerificationProductionMaterial(
       relative(root, path).replaceAll("\\", "/"),
       await readFile(path),
     );
@@ -882,26 +885,26 @@ export async function scanM5EProductionSources(repositoryRoot) {
   return "pass";
 }
 
-export function validateM5ERepeatTests(tests) {
-  if (!Array.isArray(tests) || tests.length !== M5E_REPEAT_TEST_NAMES.length) {
-    throw new Error("M5E repeat must pass all eleven exact scenarios once");
+export function validateProviderVerificationRepeatTests(tests) {
+  if (!Array.isArray(tests) || tests.length !== PROVIDER_VERIFICATION_REPEAT_TEST_NAMES.length) {
+    throw new Error("ProviderVerification repeat must pass all eleven exact scenarios once");
   }
-  for (const [index, expected] of M5E_REPEAT_TEST_NAMES.entries()) {
+  for (const [index, expected] of PROVIDER_VERIFICATION_REPEAT_TEST_NAMES.entries()) {
     if (
       tests[index]?.name !== expected ||
       tests[index]?.status !== "passed"
-    ) throw new Error("M5E repeat must pass all eleven exact scenarios once");
+    ) throw new Error("ProviderVerification repeat must pass all eleven exact scenarios once");
   }
   return Object.freeze(tests.map((test) => Object.freeze({ ...test })));
 }
 
-export async function runM5ERepeatAttempt(attempt, context, dependencies = {}) {
-  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-m5e-repeat-"));
+export async function runProviderVerificationRepeatAttempt(attempt, context, dependencies = {}) {
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-provider-verification-repeat-"));
   const outputPath = join(temporaryRoot, "result.json");
   try {
     const audit = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
       "run",
-      ...M5E_REPEAT_TEST_FILES,
+      ...PROVIDER_VERIFICATION_REPEAT_TEST_FILES,
       "--testNamePattern",
       repeatNamePattern,
       "--reporter=json",
@@ -916,21 +919,21 @@ export async function runM5ERepeatAttempt(attempt, context, dependencies = {}) {
       externalConnections: audit.externalConnections,
       paidOperations: 0,
       report,
-      safeResultSha256: M5E_REPEAT_SAFE_RESULT_SHA256,
-      tests: parseM5ERepeatReport(report),
+      safeResultSha256: PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
+      tests: parseProviderVerificationRepeatReport(report),
     });
   } finally {
     await rm(temporaryRoot, { force: true, recursive: true });
   }
 }
 
-export async function runM5ECoverage(dependencies = {}) {
+export async function runProviderVerificationCoverage(dependencies = {}) {
   const context = await createWorkflowProvidersRunnerContext(dependencies);
   const initial = requireCleanWorkflowProvidersSnapshot(
     await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
   const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
-    "run", "--config", "vitest.m5e-coverage.config.ts",
+    "run", "--config", "vitest.provider-verification.coverage.config.ts",
   ], {
     ...dependencies,
     mediaRuntimeExecutables: developmentMediaRuntimeExecutables(context),
@@ -941,7 +944,7 @@ export async function runM5ECoverage(dependencies = {}) {
     initial,
   );
   const summary = JSON.parse(await readFile(
-    join(context.repositoryRoot, "coverage", "m5e", "coverage-summary.json"),
+    join(context.repositoryRoot, "coverage", "provider-verification", "coverage-summary.json"),
     "utf8",
   ));
   return Object.freeze({
@@ -954,34 +957,34 @@ export async function runM5ECoverage(dependencies = {}) {
   });
 }
 
-export async function runM5ERepeat(dependencies = {}) {
+export async function runProviderVerificationRepeat(dependencies = {}) {
   const context = await createWorkflowProvidersRunnerContext(dependencies);
   const initial = requireCleanWorkflowProvidersSnapshot(
     await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
   const attempts = [];
-  for (let attempt = 1; attempt <= M5E_REPEAT_ATTEMPTS; attempt += 1) {
-    const outcome = await (dependencies.runAttempt ?? runM5ERepeatAttempt)(
+  for (let attempt = 1; attempt <= PROVIDER_VERIFICATION_REPEAT_ATTEMPTS; attempt += 1) {
+    const outcome = await (dependencies.runAttempt ?? runProviderVerificationRepeatAttempt)(
       attempt,
       context,
       dependencies,
     );
     if (outcome?.externalConnections !== 0) {
-      throw new Error("M5E repeat recorded an external provider connection");
+      throw new Error("ProviderVerification repeat recorded an external provider connection");
     }
     if (outcome?.paidOperations !== 0) {
-      throw new Error("M5E repeat recorded a paid provider operation");
+      throw new Error("ProviderVerification repeat recorded a paid provider operation");
     }
-    if (outcome?.safeResultSha256 !== M5E_REPEAT_SAFE_RESULT_SHA256) {
-      throw new Error("M5E repeat safe result digest is invalid");
+    if (outcome?.safeResultSha256 !== PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256) {
+      throw new Error("ProviderVerification repeat safe result digest is invalid");
     }
     if (!Buffer.isBuffer(outcome.report)) {
-      throw new Error("M5E repeat JSON result is invalid");
+      throw new Error("ProviderVerification repeat JSON result is invalid");
     }
-    const tests = validateM5ERepeatTests(outcome.tests);
-    const reportTests = parseM5ERepeatReport(outcome.report);
+    const tests = validateProviderVerificationRepeatTests(outcome.tests);
+    const reportTests = parseProviderVerificationRepeatReport(outcome.report);
     if (canonicalJson(tests) !== canonicalJson(reportTests)) {
-      throw new Error("M5E repeat machine report and declared tests disagree");
+      throw new Error("ProviderVerification repeat machine report and declared tests disagree");
     }
     attempts.push(Object.freeze({ ...outcome, tests }));
     requireCleanWorkflowProvidersSnapshot(
@@ -1004,11 +1007,11 @@ export async function runM5ERepeat(dependencies = {}) {
     status: "PASS",
   });
   if (
-    summary.attempts !== M5E_REPEAT_ATTEMPTS ||
-    summary.assertions !== M5E_REPEAT_ATTEMPTS * M5E_REPEAT_TEST_NAMES.length ||
+    summary.attempts !== PROVIDER_VERIFICATION_REPEAT_ATTEMPTS ||
+    summary.assertions !== PROVIDER_VERIFICATION_REPEAT_ATTEMPTS * PROVIDER_VERIFICATION_REPEAT_TEST_NAMES.length ||
     summary.external_connections !== 0 ||
     summary.paid_operations !== 0
-  ) throw new Error("M5E repeat aggregate is invalid");
+  ) throw new Error("ProviderVerification repeat aggregate is invalid");
   (dependencies.log ?? console.log)(canonicalJson(summary));
   return frozen;
 }
@@ -1018,7 +1021,7 @@ function phaseDetails(phase, details) {
     return {
       report_path: "fixture-matrix-result.json",
       report_sha256: sha256(details.report),
-      requirement_count: M5E_FIXTURE_REQUIREMENTS.length,
+      requirement_count: PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS.length,
     };
   }
   if (phase === "coverage") {
@@ -1036,20 +1039,20 @@ function phaseDetails(phase, details) {
         (total, attempt) => total + attempt.paidOperations,
         0,
       ),
-      safe_result_sha256: M5E_REPEAT_SAFE_RESULT_SHA256,
-      scenarios: M5E_REPEAT_SCENARIOS,
+      safe_result_sha256: PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
+      scenarios: PROVIDER_VERIFICATION_REPEAT_SCENARIOS,
     };
   }
   return {};
 }
 
 async function runFixtureMatrix(context, dependencies, budget) {
-  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-m5e-fixture-"));
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-provider-verification-fixture-"));
   const outputPath = join(temporaryRoot, "result.json");
   try {
     const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
       "run",
-      ...M5E_FIXTURE_TEST_FILES,
+      ...PROVIDER_VERIFICATION_FIXTURE_TEST_FILES,
       "--reporter=json",
       `--outputFile=${outputPath}`,
     ], {
@@ -1059,7 +1062,7 @@ async function runFixtureMatrix(context, dependencies, budget) {
       timeoutMs: budget.remaining(),
     });
     const report = await readFile(outputPath);
-    parseM5EFixtureVitestReport(report);
+    parseProviderVerificationFixtureVitestReport(report);
     return {
       ...combineRuns([run]),
       details: { report },
@@ -1069,10 +1072,10 @@ async function runFixtureMatrix(context, dependencies, budget) {
   }
 }
 
-async function defaultRunM5EPhase(phase, session, dependencies, budget) {
+async function defaultRunProviderVerificationPhase(phase, session, dependencies, budget) {
   const { context } = session;
   if (phase === "check") {
-    const preflight = validateM5ECheckPreflight(dependencies.checkPreflight, {
+    const preflight = validateProviderVerificationCheckPreflight(dependencies.checkPreflight, {
       candidate: session.identity.candidate,
       safeSnapshotId: session.identity.safe_snapshot_id,
       safeSnapshotSha256: session.identity.safe_snapshot_sha256,
@@ -1087,7 +1090,7 @@ async function defaultRunM5EPhase(phase, session, dependencies, budget) {
   if (phase === "provider-compatibility") {
     const runNodeCli = dependencies.runNodeCli ?? runWorkflowProvidersNodeCli;
     const run = await runNodeCli(context, "vitest", "vitest", [
-      "run", ...M5E_PROVIDER_COMPATIBILITY_TESTS,
+      "run", ...PROVIDER_VERIFICATION_PROVIDER_COMPATIBILITY_TESTS,
     ], {
       ...dependencies,
       phase,
@@ -1100,12 +1103,12 @@ async function defaultRunM5EPhase(phase, session, dependencies, budget) {
     };
   }
   if (phase === "provider-contracts") {
-    const preflight = validateM5ECheckPreflight(dependencies.checkPreflight, {
+    const preflight = validateProviderVerificationCheckPreflight(dependencies.checkPreflight, {
       candidate: session.identity.candidate,
       safeSnapshotId: session.identity.safe_snapshot_id,
       safeSnapshotSha256: session.identity.safe_snapshot_sha256,
     });
-    const validated = validateM5EProviderContractReport(preflight.report);
+    const validated = validateProviderVerificationProviderContractReport(preflight.report);
     return {
       details: {},
       externalConnections: 0,
@@ -1118,7 +1121,7 @@ async function defaultRunM5EPhase(phase, session, dependencies, budget) {
   }
   if (phase === "coverage") {
     const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
-      "run", "--config", "vitest.m5e-coverage.config.ts",
+      "run", "--config", "vitest.provider-verification.coverage.config.ts",
     ], {
       ...dependencies,
       mediaRuntimeExecutables: developmentMediaRuntimeExecutables(context),
@@ -1126,7 +1129,7 @@ async function defaultRunM5EPhase(phase, session, dependencies, budget) {
       timeoutMs: budget.remaining(),
     });
     const summary = JSON.parse(await readFile(
-      join(context.repositoryRoot, "coverage", "m5e", "coverage-summary.json"),
+      join(context.repositoryRoot, "coverage", "provider-verification", "coverage-summary.json"),
       "utf8",
     ));
     return {
@@ -1141,8 +1144,8 @@ async function defaultRunM5EPhase(phase, session, dependencies, budget) {
   }
   if (phase === "repeat") {
     const attempts = [];
-    for (let attempt = 1; attempt <= M5E_REPEAT_ATTEMPTS; attempt += 1) {
-      attempts.push(await (dependencies.runRepeatAttempt ?? runM5ERepeatAttempt)(
+    for (let attempt = 1; attempt <= PROVIDER_VERIFICATION_REPEAT_ATTEMPTS; attempt += 1) {
+      attempts.push(await (dependencies.runRepeatAttempt ?? runProviderVerificationRepeatAttempt)(
         attempt,
         context,
         { ...dependencies, timeoutMs: budget.remaining() },
@@ -1230,7 +1233,7 @@ async function defaultRunM5EPhase(phase, session, dependencies, budget) {
     const policy = packageBootstrapPolicy(context, ["--smoke", "release"]);
     const executable = packageSmokeExecutable(context);
     if (policy.packageSmokeExecutable !== executable) {
-      throw new Error("M5E package smoke executable policy is invalid");
+      throw new Error("ProviderVerification package smoke executable policy is invalid");
     }
     const smoke = await runNodeScript(
       context,
@@ -1247,10 +1250,10 @@ async function defaultRunM5EPhase(phase, session, dependencies, budget) {
     return { ...combineRuns([smoke]), details: {} };
   }
   if (phase === "production-scan") {
-    const status = await (dependencies.scanProduction ?? scanM5EProductionSources)(
+    const status = await (dependencies.scanProduction ?? scanProviderVerificationProductionSources)(
       context.repositoryRoot,
     );
-    if (status !== "pass") throw new Error("M5E production scan failed");
+    if (status !== "pass") throw new Error("ProviderVerification production scan failed");
     return {
       details: {},
       externalConnections: 0,
@@ -1258,12 +1261,12 @@ async function defaultRunM5EPhase(phase, session, dependencies, budget) {
       paidOperations: 0,
     };
   }
-  throw new TypeError(`Unknown M5E gate phase: ${phase}`);
+  throw new TypeError(`Unknown ProviderVerification gate phase: ${phase}`);
 }
 
-export async function runM5EPhase(phase, session, dependencies = {}) {
+export async function runProviderVerificationPhase(phase, session, dependencies = {}) {
   const budget = phaseBudget(phase, dependencies);
-  const outcome = await defaultRunM5EPhase(phase, session, dependencies, budget);
+  const outcome = await defaultRunProviderVerificationPhase(phase, session, dependencies, budget);
   budget.remaining();
   return outcome;
 }
@@ -1287,24 +1290,24 @@ function constructorIdentity(identity) {
 }
 
 async function writeGeneration(store, identity, status, updatedAt) {
-  await writeProviderCoreEvidenceAtomic(store, "generation.json", createM5EGenerationRecord({
+  await writeProviderCoreEvidenceAtomic(store, "generation.json", createProviderVerificationGenerationRecord({
     ...constructorIdentity(identity),
     status,
     updatedAt,
   }));
 }
 
-export async function runM5EGate(dependencies = {}) {
+export async function runProviderVerificationGate(dependencies = {}) {
   const context = await createWorkflowProvidersRunnerContext(dependencies);
   const initial = requireCleanWorkflowProvidersSnapshot(
     await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
-  const checkPreflight = validateM5ECheckPreflight(dependencies.checkPreflight, initial);
+  const checkPreflight = validateProviderVerificationCheckPreflight(dependencies.checkPreflight, initial);
   const phaseDependencies = { ...dependencies, checkPreflight };
   const generationId = dependencies.generationId ?? `provider-core-generation-${randomUUID()}`;
   const identity = gateIdentity(initial, generationId);
   const evidenceRoot = resolve(dependencies.evidenceRoot ?? context.repositoryRoot);
-  const candidateRoot = join(evidenceRoot, "test-results", "m5e", initial.candidate);
+  const candidateRoot = join(evidenceRoot, "test-results", "provider-verification", initial.candidate);
   const localRoot = join(candidateRoot, "local");
   const claimRoot = join(candidateRoot, "claim");
   await mkdir(claimRoot, { mode: 0o700, recursive: true });
@@ -1326,7 +1329,7 @@ export async function runM5EGate(dependencies = {}) {
     let coverageRecord;
     let fixtureRecord;
     let repeatRecord;
-    for (const [index, phase] of M5E_GATE_PHASES.entries()) {
+    for (const [index, phase] of PROVIDER_VERIFICATION_GATE_PHASES.entries()) {
       requireCleanWorkflowProvidersSnapshot(
         await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
         initial,
@@ -1335,7 +1338,7 @@ export async function runM5EGate(dependencies = {}) {
         await writeGeneration(store, identity, "repeat-running", now().toISOString());
       }
       const observedStartedAt = now().toISOString();
-      const outcome = await (dependencies.runPhase ?? runM5EPhase)(phase, {
+      const outcome = await (dependencies.runPhase ?? runProviderVerificationPhase)(phase, {
         context,
         identity,
         localRoot,
@@ -1345,7 +1348,7 @@ export async function runM5EGate(dependencies = {}) {
         outcome?.externalConnections !== 0 ||
         outcome?.paidOperations !== 0 ||
         !Buffer.isBuffer(outcome?.output)
-      ) throw new Error(`M5E gate phase is invalid: ${phase}`);
+      ) throw new Error(`ProviderVerification gate phase is invalid: ${phase}`);
       let normalizedDetails = outcome.details ?? {};
       const observedCompletedAt = now().toISOString();
       const phaseStartedAt = phase === "check"
@@ -1356,15 +1359,15 @@ export async function runM5EGate(dependencies = {}) {
         : observedCompletedAt;
       if (phase === "fixture-matrix") {
         if (!Buffer.isBuffer(outcome.details?.report)) {
-          throw new Error("M5E Fixture matrix report is missing");
+          throw new Error("ProviderVerification Fixture matrix report is missing");
         }
-        const parsed = parseM5EFixtureVitestReport(outcome.details.report);
+        const parsed = parseProviderVerificationFixtureVitestReport(outcome.details.report);
         const report = Buffer.from(
           `${canonicalJson(JSON.parse(outcome.details.report.toString("utf8")))}\n`,
         );
         normalizedDetails = { ...outcome.details, report };
         await store.writeAtomic("fixture-matrix-result.json", report);
-        fixtureRecord = createM5EFixtureMatrixRecord({
+        fixtureRecord = createProviderVerificationFixtureMatrixRecord({
           ...constructorIdentity(identity),
           completedAt: phaseCompletedAt,
           externalConnections: 0,
@@ -1373,7 +1376,7 @@ export async function runM5EGate(dependencies = {}) {
           reportSha256: sha256(report),
         });
         if (parsed.requirements.length !== fixtureRecord.requirements.length) {
-          throw new Error("M5E Fixture matrix requirement count is invalid");
+          throw new Error("ProviderVerification Fixture matrix requirement count is invalid");
         }
         await writeProviderCoreEvidenceAtomic(store, "fixture-matrix.json", fixtureRecord);
         await writeGeneration(
@@ -1384,7 +1387,7 @@ export async function runM5EGate(dependencies = {}) {
         );
       }
       if (phase === "coverage") {
-        coverageRecord = createM5ECoverageRecord({
+        coverageRecord = createProviderVerificationCoverageRecord({
           ...constructorIdentity(identity),
           branches: outcome.details?.branches,
           completedAt: phaseCompletedAt,
@@ -1400,48 +1403,48 @@ export async function runM5EGate(dependencies = {}) {
       if (phase === "repeat") {
         if (
           !Array.isArray(outcome.details?.attempts) ||
-          outcome.details.attempts.length !== M5E_REPEAT_ATTEMPTS
-        ) throw new Error("M5E repeat requires exactly 20 machine results");
+          outcome.details.attempts.length !== PROVIDER_VERIFICATION_REPEAT_ATTEMPTS
+        ) throw new Error("ProviderVerification repeat requires exactly 20 machine results");
         const attempts = [];
         for (const [attemptIndex, rawAttempt] of outcome.details.attempts.entries()) {
-          const tests = validateM5ERepeatTests(rawAttempt.tests);
-          const reportTests = parseM5ERepeatReport(rawAttempt.report);
+          const tests = validateProviderVerificationRepeatTests(rawAttempt.tests);
+          const reportTests = parseProviderVerificationRepeatReport(rawAttempt.report);
           const report = Buffer.from(
             `${canonicalJson(JSON.parse(rawAttempt.report.toString("utf8")))}\n`,
           );
           if (canonicalJson(tests) !== canonicalJson(reportTests)) {
-            throw new Error("M5E repeat machine report and declared tests disagree");
+            throw new Error("ProviderVerification repeat machine report and declared tests disagree");
           }
           if (
             rawAttempt.attempt !== attemptIndex + 1 ||
             rawAttempt.externalConnections !== 0 ||
             rawAttempt.paidOperations !== 0 ||
-            rawAttempt.safeResultSha256 !== M5E_REPEAT_SAFE_RESULT_SHA256
-          ) throw new Error("M5E repeat attempt order, cost, or digest is invalid");
+            rawAttempt.safeResultSha256 !== PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256
+          ) throw new Error("ProviderVerification repeat attempt order, cost, or digest is invalid");
           const number = String(rawAttempt.attempt).padStart(2, "0");
           const resultName = `attempt-${number}-result.json`;
           await store.writeAtomic(resultName, report);
           await writeProviderCoreEvidenceAtomic(store, `attempt-${number}.json`,
-            createM5EAttemptRecord({
+            createProviderVerificationAttemptRecord({
               ...constructorIdentity(identity),
               attempt: rawAttempt.attempt,
               externalConnections: 0,
               outputSha256: sha256(report),
               paidOperations: 0,
-              safeResultSha256: M5E_REPEAT_SAFE_RESULT_SHA256,
-              scenarios: M5E_REPEAT_SCENARIOS,
+              safeResultSha256: PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
+              scenarios: PROVIDER_VERIFICATION_REPEAT_SCENARIOS,
               tests,
             }));
           attempts.push({
             attempt: rawAttempt.attempt,
             external_connections: 0,
             paid_operations: 0,
-            safe_result_sha256: M5E_REPEAT_SAFE_RESULT_SHA256,
-            scenarios: M5E_REPEAT_SCENARIOS,
+            safe_result_sha256: PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
+            scenarios: PROVIDER_VERIFICATION_REPEAT_SCENARIOS,
             status: "PASS",
           });
         }
-        repeatRecord = createM5ERepeatRecord({
+        repeatRecord = createProviderVerificationRepeatRecord({
           ...constructorIdentity(identity),
           attempts,
           completedAt: phaseCompletedAt,
@@ -1453,7 +1456,7 @@ export async function runM5EGate(dependencies = {}) {
       }
       const number = String(index + 1).padStart(2, "0");
       await store.writeAtomic(`phase-${number}.log`, outcome.output);
-      const record = createM5EPhaseRecord({
+      const record = createProviderVerificationPhaseRecord({
         ...constructorIdentity(identity),
         completedAt: phaseCompletedAt,
         details: phaseDetails(phase, normalizedDetails),
@@ -1474,9 +1477,9 @@ export async function runM5EGate(dependencies = {}) {
       coverageRecord === undefined ||
       fixtureRecord === undefined ||
       repeatRecord === undefined
-    ) throw new Error("M5E full gate evidence is incomplete");
+    ) throw new Error("ProviderVerification full gate evidence is incomplete");
     const completedAt = phaseRecords.at(-1).completed_at;
-    const gate = createM5EGateRecord({
+    const gate = createProviderVerificationGateRecord({
       ...constructorIdentity(identity),
       completedAt,
       phases: phaseRecords.map((record, index) => ({
@@ -1491,13 +1494,13 @@ export async function runM5EGate(dependencies = {}) {
       await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
       initial,
     );
-    const gateEvidence = await validateM5ELocalEvidence({
+    const gateEvidence = await validateProviderVerificationLocalEvidence({
       candidate: initial.candidate,
       evidenceRoot,
       now: now(),
       stage: "gate",
     });
-    const audit = auditM5E({
+    const audit = auditProviderVerification({
       candidate: initial.candidate,
       candidateClean: true,
       evidence: gateEvidence,
@@ -1505,22 +1508,22 @@ export async function runM5EGate(dependencies = {}) {
       trusted: "missing",
     });
     if (audit.local_status !== "LOCAL_PASS") {
-      throw new Error("M5E full local gate audit failed");
+      throw new Error("ProviderVerification full local gate audit failed");
     }
     const auditAt = now().toISOString();
-    await writeProviderCoreEvidenceAtomic(store, "audit.json", createM5EAuditRecord({
+    await writeProviderCoreEvidenceAtomic(store, "audit.json", createProviderVerificationAuditRecord({
       ...constructorIdentity(identity),
       completedAt: auditAt,
       gateSha256: sha256(Buffer.from(`${canonicalJson(gate)}\n`)),
     }));
     await writeGeneration(store, identity, "audited", auditAt);
-    const finalEvidence = await validateM5ELocalEvidence({
+    const finalEvidence = await validateProviderVerificationLocalEvidence({
       candidate: initial.candidate,
       evidenceRoot,
       now: now(),
     });
     if (finalEvidence !== "pass") {
-      throw new Error("M5E final local evidence validation failed");
+      throw new Error("ProviderVerification final local evidence validation failed");
     }
     requireCleanWorkflowProvidersSnapshot(
       await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
@@ -1537,18 +1540,18 @@ export async function runM5EGate(dependencies = {}) {
       if (failure === undefined) throw cleanupError;
       throw new AggregateError(
         [failure, cleanupError],
-        "M5E gate and claim cleanup failed",
+        "ProviderVerification gate and claim cleanup failed",
       );
     }
   }
 }
 
-export async function runM5ETests(dependencies = {}) {
+export async function runProviderVerificationTests(dependencies = {}) {
   const context = await createWorkflowProvidersRunnerContext(dependencies);
   const initial = requireCleanWorkflowProvidersSnapshot(
     await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
-  const checkPreflight = validateM5ECheckPreflight(dependencies.checkPreflight, initial);
+  const checkPreflight = validateProviderVerificationCheckPreflight(dependencies.checkPreflight, initial);
   const session = {
     context,
     identity: gateIdentity(initial, `provider-core-generation-${randomUUID()}`),
@@ -1560,12 +1563,12 @@ export async function runM5ETests(dependencies = {}) {
     "repeat",
     "e2e",
   ]) {
-    const outcome = await runM5EPhase(phase, session, {
+    const outcome = await runProviderVerificationPhase(phase, session, {
       ...dependencies,
       checkPreflight,
     });
     if (outcome.externalConnections !== 0 || outcome.paidOperations !== 0) {
-      throw new Error(`M5E test phase is not offline: ${phase}`);
+      throw new Error(`ProviderVerification test phase is not offline: ${phase}`);
     }
   }
   requireCleanWorkflowProvidersSnapshot(
@@ -1575,4 +1578,4 @@ export async function runM5ETests(dependencies = {}) {
   return 0;
 }
 
-export { createM5ECheckEnvironment, validateM5ECheckPreflight };
+export { createProviderVerificationCheckEnvironment, validateProviderVerificationCheckPreflight };

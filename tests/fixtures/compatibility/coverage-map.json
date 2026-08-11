@@ -246,7 +246,7 @@
       "legacy_artifact": "reference/python/tests/characterization/test_no_external_io.py",
       "replacement_tests": [
         "tests/contract/standard-pipeline-network-denial.contract.test.ts",
-        "tests/contract/m5e-production-boundaries.test.ts"
+        "tests/contract/provider-verification-production-boundaries.test.ts"
       ]
     },
     {

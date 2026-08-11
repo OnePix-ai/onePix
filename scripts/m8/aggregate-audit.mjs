@@ -420,7 +420,7 @@ const protectedWorkflowSteps = Object.freeze({
     ),
     reviewedRunStep(
       "Paid DashScope media smoke",
-      "pnpm vitest run tests/smoke/m5e-media-rc.smoke.spec.ts",
+      "pnpm vitest run tests/smoke/provider-verification-media-rc.smoke.spec.ts",
       { ONEPIX_RC_DASHSCOPE_API_KEY: "${{ secrets.DASHSCOPE_API_KEY }}" },
     ),
   ]),

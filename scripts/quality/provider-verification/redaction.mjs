@@ -1,12 +1,12 @@
 import { isProxy } from "node:util/types";
 
-import { parseJsonExact } from "../quality/provider-core/evidence-schema.mjs";
+import { parseJsonExact } from "../provider-core/evidence-schema.mjs";
 
 const MAX_FILE_BYTES = 1 * 1_024 * 1_024;
 const MAX_TOTAL_BYTES = 16 * 1_024 * 1_024;
 const SUBJECT_NAMES = Object.freeze([
-  "m5e-local-gate.json",
-  "m5e-media-subject.json",
+  "provider-verification-local-gate.json",
+  "provider-verification-media-subject.json",
 ]);
 const subjectNames = new Set(SUBJECT_NAMES);
 const textPatterns = Object.freeze([
@@ -18,11 +18,11 @@ const textPatterns = Object.freeze([
   /(?:task|request)(?:_id|[-_][a-z0-9][a-z0-9._-]{5,})/iu,
   /\/(?:home|private|tmp|users|var)\//iu,
   /[a-z]:\\(?:programdata|users|windows)\\/iu,
-  /onepix-m5e-(?:audit|media|writer)-/iu,
+  /onepix-provider-verification-(?:audit|media|writer)-/iu,
 ]);
 
 function invalid() {
-  throw new TypeError("M5E safe evidence contains private or invalid material");
+  throw new TypeError("ProviderVerification safe evidence contains private or invalid material");
 }
 
 function exactEntry(value) {
@@ -88,7 +88,7 @@ function scanDecodedStrings(value, variants, depth = 0) {
   }
 }
 
-export function assertM5ESafeEvidenceBytes(entries, options = {}) {
+export function assertProviderVerificationSafeEvidenceBytes(entries, options = {}) {
   if (
     !Array.isArray(entries) ||
     isProxy(entries) ||
@@ -116,4 +116,4 @@ export function assertM5ESafeEvidenceBytes(entries, options = {}) {
   return true;
 }
 
-export const M5E_SAFE_SUBJECT_NAMES = SUBJECT_NAMES;
+export const PROVIDER_VERIFICATION_SAFE_SUBJECT_NAMES = SUBJECT_NAMES;

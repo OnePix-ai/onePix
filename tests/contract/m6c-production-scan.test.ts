@@ -106,9 +106,9 @@ describe("M6C production scan", () => {
   it("propagates Python, fixture, secret, and URL failures from the baseline", async () => {
     const root = await fixtureRoot();
     for (const message of [
-      "forbidden M5E Python reference material",
+      "forbidden ProviderVerification Python reference material",
       "forbidden M6B deterministic fixture material",
-      "forbidden M5E secret key material",
+      "forbidden ProviderVerification secret key material",
       "forbidden Speech providers URL material",
     ]) {
       await expect(scanM6CProductionSources(root, {

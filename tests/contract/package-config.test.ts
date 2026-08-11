@@ -1195,7 +1195,7 @@ describe("desktop package configuration", () => {
         ONEPIX_RC_DASHSCOPE_API_KEY: "${{ secrets.DASHSCOPE_API_KEY }}",
       },
       name: "Paid DashScope media smoke",
-      run: "pnpm vitest run tests/smoke/m5e-media-rc.smoke.spec.ts",
+      run: "pnpm vitest run tests/smoke/provider-verification-media-rc.smoke.spec.ts",
     });
     expect(JSON.stringify(workflow.jobs["local-audit"])).not.toContain("secrets.");
     expect(JSON.stringify(workflow.jobs["aggregate-audit"])).not.toContain("secrets.");

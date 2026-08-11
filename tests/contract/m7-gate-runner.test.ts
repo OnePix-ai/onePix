@@ -16,7 +16,7 @@ import { M7_GATE_PHASES, runM7Gate } from "../../scripts/m7/check.mjs";
 // @ts-expect-error Executable production scan intentionally has no declaration file.
 import { scanM7ProductionSources } from "../../scripts/run-m7-production-scan.mjs";
 // @ts-expect-error Executable inherited production policy intentionally has no declaration file.
-import { assertNoM5ESourceMaterial } from "../../scripts/run-m5e-tests.runtime.mjs";
+import { assertNoProviderVerificationSourceMaterial } from "../../scripts/run-provider-verification-tests.runtime.mjs";
 
 const roots: string[] = [];
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -215,11 +215,11 @@ describe("M7 local candidate gate", () => {
 });
 
 describe("M7 consolidated production scan", () => {
-  it("accepts the schema-validated Agent envelope through the inherited M5E boundary", async () => {
+  it("accepts the schema-validated Agent envelope through the inherited ProviderVerification boundary", async () => {
     await expect(scanM7ProductionSources(repositoryRoot, {
       scanBaseline: async () => {
         const path = "apps/desktop/src/preload/agent-api.ts";
-        assertNoM5ESourceMaterial(
+        assertNoProviderVerificationSourceMaterial(
           path,
           await readFile(join(repositoryRoot, path)),
         );

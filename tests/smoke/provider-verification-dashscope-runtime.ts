@@ -50,16 +50,16 @@ import {
   createVerifiedDirectMediaOutputRetriever,
 } from "../../apps/desktop/src/utility/provider/index.js";
 import {
-  M5EMediaRcPhaseError,
-  runM5EMediaRc,
-  type M5EMediaRcExecutionContext,
-  type M5EMediaRcInput,
-  type M5EMediaRcOutput,
-  type M5EMediaRcSubject,
-} from "./m5e-media-rc.js";
+  ProviderVerificationMediaRcPhaseError,
+  runProviderVerificationMediaRc,
+  type ProviderVerificationMediaRcExecutionContext,
+  type ProviderVerificationMediaRcInput,
+  type ProviderVerificationMediaRcOutput,
+  type ProviderVerificationMediaRcSubject,
+} from "./provider-verification-media-rc.js";
 
 export const RC_PROMPT = "A white square moves slowly across a black background.";
-export const M5E_DASHSCOPE_RC = Object.freeze({
+export const PROVIDER_VERIFICATION_DASHSCOPE_RC = Object.freeze({
   adapter: Object.freeze({ id: "dashscope-media", version: "1.0.0" }),
   model_id: "wan2.7-t2v-2026-06-12",
   model_version: "2026-06-12",
@@ -77,23 +77,23 @@ const ARTIFACT_ID = "art_01j00000000000000000000000" as const;
 const repositoryRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
-export interface M5EDashScopeVideoInput extends M5EMediaRcInput {
+export interface ProviderVerificationDashScopeVideoInput extends ProviderVerificationMediaRcInput {
   readonly outputRoot: string;
   readonly signal: AbortSignal;
 }
 
-export interface M5EDashScopeFixtureEvidence {
+export interface ProviderVerificationDashScopeFixtureEvidence {
   readonly artifactBytes: number;
   readonly artifactDigest: string;
   readonly bindingDocument: unknown;
 }
 
-export interface M5EDashScopeFixtureOptions {
+export interface ProviderVerificationDashScopeFixtureOptions {
   readonly endpointOrigin: string;
   readonly endpointPolicy: ProviderEndpointPolicy;
   readonly forwardDownloadOrigin: string;
   readonly inspectBeforeCleanup?: (
-    evidence: M5EDashScopeFixtureEvidence,
+    evidence: ProviderVerificationDashScopeFixtureEvidence,
   ) => Promise<void> | void;
 }
 
@@ -103,7 +103,7 @@ interface RuntimeAuthority {
     resolve(hostname: string, signal: AbortSignal): Promise<readonly string[]>;
   };
   readonly endpointPolicy: ProviderEndpointPolicy;
-  readonly inspectBeforeCleanup?: M5EDashScopeFixtureOptions["inspectBeforeCleanup"];
+  readonly inspectBeforeCleanup?: ProviderVerificationDashScopeFixtureOptions["inspectBeforeCleanup"];
   readonly pollIntervalMs: number;
   readonly providerRequestOrigin?: string;
 }
@@ -117,8 +117,8 @@ interface CapturedProbe {
 }
 
 export async function executeLiveDashScopeVideo(
-  input: M5EDashScopeVideoInput,
-): Promise<M5EMediaRcSubject> {
+  input: ProviderVerificationDashScopeVideoInput,
+): Promise<ProviderVerificationMediaRcSubject> {
   const endpointPolicy = new ProviderEndpointPolicy({
     lookup: async (hostname) => {
       const answers = await resolveHostname(hostname, { all: true, verbatim: true });
@@ -136,9 +136,9 @@ export async function executeLiveDashScopeVideo(
 }
 
 export async function executeDashScopeVideoForFixture(
-  input: M5EDashScopeVideoInput,
-  options: M5EDashScopeFixtureOptions,
-): Promise<M5EMediaRcSubject> {
+  input: ProviderVerificationDashScopeVideoInput,
+  options: ProviderVerificationDashScopeFixtureOptions,
+): Promise<ProviderVerificationMediaRcSubject> {
   return executeDashScopeVideo(input, {
     downloadHttp: createForwardingDownloadPort(options.forwardDownloadOrigin),
     downloadResolver: {
@@ -155,14 +155,14 @@ export async function executeDashScopeVideoForFixture(
 }
 
 async function executeDashScopeVideo(
-  input: M5EDashScopeVideoInput,
+  input: ProviderVerificationDashScopeVideoInput,
   authority: RuntimeAuthority,
-): Promise<M5EMediaRcSubject> {
+): Promise<ProviderVerificationMediaRcSubject> {
   if (!(input.signal instanceof AbortSignal) || !isAbsolute(input.outputRoot)) {
-    throw new TypeError("M5E DashScope runtime input is invalid");
+    throw new TypeError("ProviderVerification DashScope runtime input is invalid");
   }
   let runRoot: string | undefined;
-  return runM5EMediaRc(input, {
+  return runProviderVerificationMediaRc(input, {
     async cleanup() {
       if (runRoot !== undefined) {
         const owned = runRoot;
@@ -172,7 +172,7 @@ async function executeDashScopeVideo(
     },
     async executeDashScope(context) {
       await mkdir(input.outputRoot, { mode: 0o700, recursive: true });
-      runRoot = await mkdtemp(join(input.outputRoot, "onepix-m5e-media-"));
+      runRoot = await mkdtemp(join(input.outputRoot, "onepix-provider-verification-media-"));
       const output = await executeProductionComposition(
         context,
         input.signal,
@@ -185,11 +185,11 @@ async function executeDashScopeVideo(
 }
 
 async function executeProductionComposition(
-  context: M5EMediaRcExecutionContext,
+  context: ProviderVerificationMediaRcExecutionContext,
   signal: AbortSignal,
   runRoot: string,
   authority: RuntimeAuthority,
-): Promise<M5EMediaRcOutput> {
+): Promise<ProviderVerificationMediaRcOutput> {
   const tasksRoot = join(runRoot, "tasks");
   const mediaRoot = join(runRoot, "media");
   await mkdir(mediaRoot, { mode: 0o700, recursive: true });
@@ -274,7 +274,7 @@ async function executeProductionComposition(
     recovery,
     resources: {
       async resolve() {
-        throw new TypeError("M5E text-to-video has no input resource authority");
+        throw new TypeError("ProviderVerification text-to-video has no input resource authority");
       },
     },
     sleeper: {
@@ -302,8 +302,8 @@ async function executeProductionComposition(
   let artifactBytes: Uint8Array | undefined;
   try {
     const video = registry.resolveVideo({
-      model_id: M5E_DASHSCOPE_RC.model_id,
-      provider_id: M5E_DASHSCOPE_RC.provider_id,
+      model_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.model_id,
+      provider_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.provider_id,
     });
     const result = await video.generate(videoGenerationRequestSchema.parse({
       correlation_id: CORRELATION_ID,
@@ -312,24 +312,24 @@ async function executeProductionComposition(
       parameters: {},
       prompt: RC_PROMPT,
       selection: {
-        model_id: M5E_DASHSCOPE_RC.model_id,
-        provider_id: M5E_DASHSCOPE_RC.provider_id,
+        model_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.model_id,
+        provider_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.provider_id,
       },
       task_id: TASK_ID,
       width: 1_280,
     }), signal);
     if (probe === undefined) {
-      throw new M5EMediaRcPhaseError("decode");
+      throw new ProviderVerificationMediaRcPhaseError("decode");
     }
     const records = await artifactStore.list(TASK_ID);
     const record = records.find(({ sha256 }) => sha256 === result.artifact.digest);
-    if (record === undefined) throw new M5EMediaRcPhaseError("decode");
+    if (record === undefined) throw new ProviderVerificationMediaRcPhaseError("decode");
     artifactBytes = await artifactStore.get(TASK_ID, record.path);
     if (
       artifactBytes === undefined ||
       artifactBytes.byteLength !== record.size ||
       digest(artifactBytes) !== result.artifact.digest
-    ) throw new M5EMediaRcPhaseError("decode");
+    ) throw new ProviderVerificationMediaRcPhaseError("decode");
     const bindingDocument = JSON.parse(utf8.decode(await readFile(
       join(tasksRoot, "direct-media-bindings.json"),
     ))) as unknown;
@@ -356,16 +356,16 @@ async function executeProductionComposition(
 
 function createSnapshot() {
   const parameters = dashScopeVideoParameterValidator(
-    M5E_DASHSCOPE_RC.model_id,
+    PROVIDER_VERIFICATION_DASHSCOPE_RC.model_id,
   );
-  if (parameters === undefined) throw new TypeError("M5E DashScope model is unavailable");
+  if (parameters === undefined) throw new TypeError("ProviderVerification DashScope model is unavailable");
   const profile: SafeProviderProfile = {
-    adapter: M5E_DASHSCOPE_RC.adapter,
+    adapter: PROVIDER_VERIFICATION_DASHSCOPE_RC.adapter,
     credential_kind: "bearer",
     credential_ref: CREDENTIAL_REF,
-    display_name: "DashScope M5E RC",
+    display_name: "DashScope ProviderVerification RC",
     enabled: true,
-    endpoint: { kind: "https", origin: M5E_DASHSCOPE_RC.origin, proxy: null },
+    endpoint: { kind: "https", origin: PROVIDER_VERIFICATION_DASHSCOPE_RC.origin, proxy: null },
     limits: {
       concurrency: 1,
       connect_timeout_ms: 30_000,
@@ -377,25 +377,25 @@ function createSnapshot() {
       total_timeout_ms: 900_000,
     },
     models: [{
-      adapter: M5E_DASHSCOPE_RC.adapter,
+      adapter: PROVIDER_VERIFICATION_DASHSCOPE_RC.adapter,
       capabilities: ["video"],
       input_modalities: ["text", "audio"],
-      model_id: M5E_DASHSCOPE_RC.model_id,
+      model_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.model_id,
       output_modalities: ["video"],
       parameter_schema: parameters.parameter_schema,
-      provider_id: M5E_DASHSCOPE_RC.provider_id,
+      provider_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.provider_id,
       verified: true,
-      version: M5E_DASHSCOPE_RC.model_version,
+      version: PROVIDER_VERIFICATION_DASHSCOPE_RC.model_version,
     }],
     profile_id: PROFILE_ID,
-    provider_id: M5E_DASHSCOPE_RC.provider_id,
-    result_origins: [M5E_DASHSCOPE_RC.result_origin],
+    provider_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.provider_id,
+    result_origins: [PROVIDER_VERIFICATION_DASHSCOPE_RC.result_origin],
   };
   return createProviderConfigSnapshot({
     defaults: {
       video: {
-        model_id: M5E_DASHSCOPE_RC.model_id,
-        provider_id: M5E_DASHSCOPE_RC.provider_id,
+        model_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.model_id,
+        provider_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.provider_id,
       },
     },
     profiles: [profile],
@@ -436,7 +436,7 @@ function createProviderClock(): ProviderSemaphoreClock {
 
 function createCountedMediaTransport(
   source: ProviderMediaHttpTransport,
-  context: M5EMediaRcExecutionContext,
+  context: ProviderVerificationMediaRcExecutionContext,
   requestOrigin?: string,
 ): ProviderMediaHttpTransport {
   return Object.freeze({
@@ -450,16 +450,16 @@ function createCountedMediaTransport(
         await context.runAcceptedSubmission(async () => {
           response = await source.request(forwarded, signal);
           if (response.status === 401 || response.status === 403) {
-            throw new M5EMediaRcPhaseError("authentication");
+            throw new ProviderVerificationMediaRcPhaseError("authentication");
           }
           if (response.status < 200 || response.status >= 300) {
-            throw new M5EMediaRcPhaseError("submission");
+            throw new ProviderVerificationMediaRcPhaseError("submission");
           }
           dashScopeVideoAsyncAcceptedResponseSchema.parse(
             JSON.parse(utf8.decode(response.body)),
           );
         });
-        if (response === undefined) throw new M5EMediaRcPhaseError("submission");
+        if (response === undefined) throw new ProviderVerificationMediaRcPhaseError("submission");
         return response;
       }
       if (input.method === "GET" && input.path.startsWith("/api/v1/tasks/")) {
@@ -472,7 +472,7 @@ function createCountedMediaTransport(
 
 function createCountedDownloadPort(
   source: DownloadHttpPort,
-  context: M5EMediaRcExecutionContext,
+  context: ProviderVerificationMediaRcExecutionContext,
 ): DownloadHttpPort {
   return Object.freeze({
     request(input: DownloadRequest) {
@@ -510,7 +510,7 @@ function createForwardingDownloadPort(originValue: string): DownloadHttpPort {
 
 function createDecodeRunner(
   source: MediaProcessRunner,
-  context: M5EMediaRcExecutionContext,
+  context: ProviderVerificationMediaRcExecutionContext,
   capture: (probe: CapturedProbe) => void,
 ): MediaProcessRunner {
   return Object.freeze({
@@ -552,7 +552,7 @@ function captureProbeResult(
     !Number.isSafeInteger(height) ||
     !Number.isFinite(duration) ||
     duration <= 0
-  ) throw new TypeError("M5E FFprobe output is invalid");
+  ) throw new TypeError("ProviderVerification FFprobe output is invalid");
   capture(Object.freeze({
     codec: video.codec_name,
     container: value.format.format_name,

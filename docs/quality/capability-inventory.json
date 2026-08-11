@@ -56,7 +56,7 @@
       "capabilities": ["provider-adapters", "direct-media-providers", "speech-providers"],
       "owners": ["packages/provider-adapters", "apps/desktop/src/utility/provider", "apps/desktop/src/utility/speech"],
       "tests": ["tests/contract/direct-media-providers-evidence.test.ts", "tests/contract/speech-providers-evidence.test.ts", "tests/integration/speech-providers-runtime.test.ts"],
-      "gates": ["pnpm test:direct-media-providers", "pnpm test:speech-providers", "pnpm m5e:gate"],
+      "gates": ["pnpm test:direct-media-providers", "pnpm test:speech-providers", "pnpm provider-verification:gate"],
       "verification": {
         "local_status": "PASS"
       }

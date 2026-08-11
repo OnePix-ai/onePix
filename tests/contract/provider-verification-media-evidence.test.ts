@@ -5,15 +5,15 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
-import { M5E_MEDIA_PHASES, M5E_MEDIA_TERMINAL_STATUSES, createM5EMediaSubject, parseM5EMediaSubject, parseM5ETrustedWrapper } from "../../scripts/m5e/media-evidence.mjs";
+import { PROVIDER_VERIFICATION_MEDIA_PHASES, PROVIDER_VERIFICATION_MEDIA_TERMINAL_STATUSES, createProviderVerificationMediaSubject, parseProviderVerificationMediaSubject, parseProviderVerificationTrustedWrapper } from "../../scripts/quality/provider-verification/media-evidence.mjs";
 // @ts-expect-error Executable local evidence policy intentionally has no declaration file.
-import { createM5EAuditRecord } from "../../scripts/m5e/local-evidence.mjs";
+import { createProviderVerificationAuditRecord } from "../../scripts/quality/provider-verification/local-evidence.mjs";
 // @ts-expect-error Executable redaction policy intentionally has no declaration file.
-import { assertM5ESafeEvidenceBytes } from "../../scripts/m5e/redaction.mjs";
+import { assertProviderVerificationSafeEvidenceBytes } from "../../scripts/quality/provider-verification/redaction.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
 import { canonicalJson, sha256 } from "../../scripts/quality/provider-core/evidence-schema.mjs";
 // @ts-expect-error Executable writer intentionally has no declaration file.
-import { parseM5ETrustedRecordArgs, writeM5ETrustedRecord } from "../../scripts/write-m5e-trusted-record.mjs";
+import { parseProviderVerificationTrustedRecordArgs, writeProviderVerificationTrustedRecord } from "../../scripts/write-provider-verification-trusted-record.mjs";
 
 const candidate = "a".repeat(40);
 
@@ -22,7 +22,7 @@ function canonicalBytes(value: unknown) {
 }
 
 function phases(statuses: readonly string[]) {
-  return M5E_MEDIA_PHASES.map((name: string, index: number) => ({
+  return PROVIDER_VERIFICATION_MEDIA_PHASES.map((name: string, index: number) => ({
     elapsed_ms: statuses[index] === "NOT_RUN" ? 0 : index + 1,
     name,
     status: statuses[index],
@@ -30,7 +30,7 @@ function phases(statuses: readonly string[]) {
 }
 
 function subject(overrides: Record<string, unknown> = {}) {
-  return createM5EMediaSubject({
+  return createProviderVerificationMediaSubject({
     candidate,
     completedAt: "2026-08-03T01:00:02.000Z",
     externalConnections: 7,
@@ -54,7 +54,7 @@ function subject(overrides: Record<string, unknown> = {}) {
 }
 
 function blocked(terminalStatus: "BUDGET_BLOCKED" | "SKIPPED") {
-  return createM5EMediaSubject({
+  return createProviderVerificationMediaSubject({
     candidate,
     completedAt: "2026-08-03T01:00:00.001Z",
     externalConnections: 0,
@@ -69,9 +69,9 @@ function blocked(terminalStatus: "BUDGET_BLOCKED" | "SKIPPED") {
   });
 }
 
-describe("M5E safe media and trusted wrapper evidence", () => {
+describe("ProviderVerification safe media and trusted wrapper evidence", () => {
   it("fixes the media phase and terminal contracts", () => {
-    expect(M5E_MEDIA_PHASES).toEqual([
+    expect(PROVIDER_VERIFICATION_MEDIA_PHASES).toEqual([
       "preflight",
       "authentication",
       "submission",
@@ -80,19 +80,19 @@ describe("M5E safe media and trusted wrapper evidence", () => {
       "decode",
       "cleanup",
     ]);
-    expect(M5E_MEDIA_TERMINAL_STATUSES).toEqual([
+    expect(PROVIDER_VERIFICATION_MEDIA_TERMINAL_STATUSES).toEqual([
       "PASSED",
       "FAILED",
       "SKIPPED",
       "BUDGET_BLOCKED",
     ]);
-    expect(Object.isFrozen(M5E_MEDIA_PHASES)).toBe(true);
-    expect(Object.isFrozen(M5E_MEDIA_TERMINAL_STATUSES)).toBe(true);
+    expect(Object.isFrozen(PROVIDER_VERIFICATION_MEDIA_PHASES)).toBe(true);
+    expect(Object.isFrozen(PROVIDER_VERIFICATION_MEDIA_TERMINAL_STATUSES)).toBe(true);
   });
 
   it("accepts only the fixed DashScope media release-candidate identity", () => {
     const passed = subject();
-    expect(parseM5EMediaSubject(passed)).toMatchObject({
+    expect(parseProviderVerificationMediaSubject(passed)).toMatchObject({
       adapter_id: "dashscope-media",
       adapter_version: "1.0.0",
       capability: "video",
@@ -114,7 +114,7 @@ describe("M5E safe media and trusted wrapper evidence", () => {
       { model_id: "wan2.7-t2v-latest" },
       { protocol: "openai-video" },
       { repository: "fork/onePix" },
-    ]) expect(() => parseM5EMediaSubject({ ...passed, ...mutation })).toThrow(/media/iu);
+    ]) expect(() => parseProviderVerificationMediaSubject({ ...passed, ...mutation })).toThrow(/media/iu);
   });
 
   it("keeps budget and credential terminal evidence zero-cost and incomplete", () => {
@@ -134,7 +134,7 @@ describe("M5E safe media and trusted wrapper evidence", () => {
     });
     for (const terminal_status of ["FAILED", "SKIPPED", "BUDGET_BLOCKED"] as const) {
       const evidence = terminal_status === "FAILED"
-        ? createM5EMediaSubject({
+        ? createProviderVerificationMediaSubject({
             candidate,
             completedAt: "2026-08-03T01:00:00.003Z",
             externalConnections: 1,
@@ -146,7 +146,7 @@ describe("M5E safe media and trusted wrapper evidence", () => {
             terminalStatus: terminal_status,
           })
         : blocked(terminal_status);
-      expect(parseM5EMediaSubject(evidence).terminal_status).toBe(terminal_status);
+      expect(parseProviderVerificationMediaSubject(evidence).terminal_status).toBe(terminal_status);
     }
   });
 
@@ -162,19 +162,19 @@ describe("M5E safe media and trusted wrapper evidence", () => {
       video_codec: "h264",
       width: 1_280,
     });
-    expect(() => parseM5EMediaSubject({ ...passed, paid_operations: 0 }))
+    expect(() => parseProviderVerificationMediaSubject({ ...passed, paid_operations: 0 }))
       .toThrow(/media/iu);
-    expect(() => parseM5EMediaSubject({ ...passed, external_connections: 0 }))
+    expect(() => parseProviderVerificationMediaSubject({ ...passed, external_connections: 0 }))
       .toThrow(/media/iu);
-    expect(() => parseM5EMediaSubject({ ...passed, phases: passed.phases.slice(1) }))
+    expect(() => parseProviderVerificationMediaSubject({ ...passed, phases: passed.phases.slice(1) }))
       .toThrow(/phase|media/iu);
-    expect(() => parseM5EMediaSubject({
+    expect(() => parseProviderVerificationMediaSubject({
       ...passed,
       phases: passed.phases.map((phase: Record<string, unknown>, index: number) =>
         index === 1 ? { ...phase, status: "NOT_RUN", elapsed_ms: 0 } : phase
       ),
     })).toThrow(/media/iu);
-    expect(() => parseM5EMediaSubject({
+    expect(() => parseProviderVerificationMediaSubject({
       ...passed,
       output: { ...passed.output, width: 1_920 },
     })).toThrow(/output|media/iu);
@@ -189,8 +189,8 @@ describe("M5E safe media and trusted wrapper evidence", () => {
       { url: "https://example.invalid/video.mp4" },
       { path: "/private/tmp/video.mp4" },
       { diagnostics: "provider response" },
-    ]) expect(() => parseM5EMediaSubject({ ...passed, ...forbidden })).toThrow(/media/iu);
-    expect(() => parseM5EMediaSubject({
+    ]) expect(() => parseProviderVerificationMediaSubject({ ...passed, ...forbidden })).toThrow(/media/iu);
+    expect(() => parseProviderVerificationMediaSubject({
       ...passed,
       output: { ...passed.output, url: "https://example.invalid/video.mp4" },
     })).toThrow(/output|media/iu);
@@ -201,7 +201,7 @@ describe("M5E safe media and trusted wrapper evidence", () => {
       candidate,
       created_at: "2026-08-03T01:01:00.000Z",
       invocation_id: "https://github.com/OnePix-ai/onePix/actions/runs/123/attempts/1",
-      job: "m5e-media-rc",
+      job: "provider-verification-media-rc",
       lane: "media-rc",
       producer_result: "success",
       repository: "OnePix-ai/onePix",
@@ -210,22 +210,22 @@ describe("M5E safe media and trusted wrapper evidence", () => {
       schema_version: 1,
       source_digest: candidate,
       status: "PASS",
-      subject_path: "m5e-media-subject.json",
+      subject_path: "provider-verification-media-subject.json",
       subject_sha256: "c".repeat(64),
       trust_scope: "github-actions-attested-v1",
       workflow_ref: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
       workflow_sha: candidate,
     };
-    expect(parseM5ETrustedWrapper(wrapper)).toEqual(wrapper);
-    expect(Object.isFrozen(parseM5ETrustedWrapper(wrapper))).toBe(true);
+    expect(parseProviderVerificationTrustedWrapper(wrapper)).toEqual(wrapper);
+    expect(Object.isFrozen(parseProviderVerificationTrustedWrapper(wrapper))).toBe(true);
 
     const local = {
       ...wrapper,
-      job: "m5e-local",
+      job: "provider-verification-local",
       lane: "local-gate",
-      subject_path: "m5e-local-gate.json",
+      subject_path: "provider-verification-local-gate.json",
     };
-    expect(parseM5ETrustedWrapper(local).lane).toBe("local-gate");
+    expect(parseProviderVerificationTrustedWrapper(local).lane).toBe("local-gate");
     for (const mutation of [
       { workflow_sha: "b".repeat(40) },
       { workflow_ref: "OnePix-ai/onePix/.github/workflows/other.yml@main" },
@@ -233,7 +233,7 @@ describe("M5E safe media and trusted wrapper evidence", () => {
       { run_attempt: 1 },
       { lane: "package" },
       { subject_path: "../subject.json" },
-    ]) expect(() => parseM5ETrustedWrapper({ ...wrapper, ...mutation }))
+    ]) expect(() => parseProviderVerificationTrustedWrapper({ ...wrapper, ...mutation }))
       .toThrow(/wrapper/iu);
   });
 
@@ -241,23 +241,23 @@ describe("M5E safe media and trusted wrapper evidence", () => {
     const entries = [
       {
         bytes: canonicalBytes({ candidate, status: "PASS" }),
-        name: "m5e-local-gate.json",
+        name: "provider-verification-local-gate.json",
       },
       {
         bytes: canonicalBytes(subject()),
-        name: "m5e-media-subject.json",
+        name: "provider-verification-media-subject.json",
       },
     ];
-    expect(() => assertM5ESafeEvidenceBytes(entries, {
+    expect(() => assertProviderVerificationSafeEvidenceBytes(entries, {
       forbiddenValues: ["dashscope-private-key"],
     })).not.toThrow();
-    expect(() => assertM5ESafeEvidenceBytes([
+    expect(() => assertProviderVerificationSafeEvidenceBytes([
       ...entries,
       { bytes: canonicalBytes({ status: "PASS" }), name: "unknown.json" },
     ])).toThrow(/file|evidence/iu);
-    expect(() => assertM5ESafeEvidenceBytes([{
+    expect(() => assertProviderVerificationSafeEvidenceBytes([{
       bytes: Buffer.from(`{"status":"PASS","candidate":"${candidate}"}\n`),
-      name: "m5e-local-gate.json",
+      name: "provider-verification-local-gate.json",
     }])).toThrow(/canonical|evidence/iu);
   });
 
@@ -274,39 +274,39 @@ describe("M5E safe media and trusted wrapper evidence", () => {
     ["Provider request id", "request_id=private-1"],
     ["POSIX absolute path", "/private/tmp/onepix/video.mp4"],
     ["Windows absolute path", "C:\\Users\\runner\\video.mp4"],
-    ["temporary root", "onepix-m5e-media-private"],
+    ["temporary root", "onepix-provider-verification-media-private"],
   ])("rejects %s from decoded and raw evidence strings", (_name, privateValue) => {
     const entry = {
       bytes: canonicalBytes({ note: privateValue, status: "PASS" }),
-      name: "m5e-local-gate.json",
+      name: "provider-verification-local-gate.json",
     };
-    expect(() => assertM5ESafeEvidenceBytes([entry], {
+    expect(() => assertProviderVerificationSafeEvidenceBytes([entry], {
       forbiddenValues: ["dashscope-private-key"],
     })).toThrow(/private|safe|evidence/iu);
   });
 
   it("writes only deterministic candidate-bound media wrappers", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5e-writer-"));
-    const subjectPath = join(root, "test-results", "m5e", "trusted", "media-subject.json");
-    const outputPath = join(root, "test-results", "m5e", "trusted", "media-rc.json");
-    await mkdir(join(root, "test-results", "m5e", "trusted"), { recursive: true });
+    const root = await mkdtemp(join(tmpdir(), "onepix-provider-verification-writer-"));
+    const subjectPath = join(root, "test-results", "provider-verification", "trusted", "media-subject.json");
+    const outputPath = join(root, "test-results", "provider-verification", "trusted", "media-rc.json");
+    await mkdir(join(root, "test-results", "provider-verification", "trusted"), { recursive: true });
     const media = canonicalBytes(subject());
     await writeFile(subjectPath, media);
     const environment = {
-      GITHUB_JOB: "m5e-media-rc",
+      GITHUB_JOB: "provider-verification-media-rc",
       GITHUB_RUN_ATTEMPT: "1",
       GITHUB_RUN_ID: "123",
       GITHUB_WORKFLOW_REF: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
       GITHUB_WORKFLOW_SHA: candidate,
-      ONEPIX_M5E_CANDIDATE: candidate,
-      ONEPIX_M5E_PRODUCER_RESULT: "success",
+      ONEPIX_PROVIDER_VERIFICATION_CANDIDATE: candidate,
+      ONEPIX_PROVIDER_VERIFICATION_PRODUCER_RESULT: "success",
       ONEPIX_RC_DASHSCOPE_API_KEY: "dashscope-private-key",
     };
     try {
-      const record = await writeM5ETrustedRecord({
+      const record = await writeProviderVerificationTrustedRecord({
         lane: "media-rc",
-        output: "test-results/m5e/trusted/media-rc.json",
-        subject: "test-results/m5e/trusted/media-subject.json",
+        output: "test-results/provider-verification/trusted/media-rc.json",
+        subject: "test-results/provider-verification/trusted/media-subject.json",
       }, {
         environment,
         now: () => new Date("2026-08-03T01:01:00.000Z"),
@@ -315,9 +315,9 @@ describe("M5E safe media and trusted wrapper evidence", () => {
 
       expect(record).toMatchObject({
         candidate,
-        job: "m5e-media-rc",
+        job: "provider-verification-media-rc",
         lane: "media-rc",
-        subject_path: "m5e-media-subject.json",
+        subject_path: "provider-verification-media-subject.json",
         subject_sha256: sha256(media),
       });
       expect(JSON.parse(await readFile(outputPath, "utf8"))).toEqual(record);
@@ -328,27 +328,27 @@ describe("M5E safe media and trusted wrapper evidence", () => {
   });
 
   it("wraps a budget-blocked media subject without Provider authority", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5e-budget-wrapper-"));
-    const trustedRoot = join(root, "test-results", "m5e", "trusted");
+    const root = await mkdtemp(join(tmpdir(), "onepix-provider-verification-budget-wrapper-"));
+    const trustedRoot = join(root, "test-results", "provider-verification", "trusted");
     await mkdir(trustedRoot, { recursive: true });
     await writeFile(
       join(trustedRoot, "media-subject.json"),
       canonicalBytes(blocked("BUDGET_BLOCKED")),
     );
     try {
-      await expect(writeM5ETrustedRecord({
+      await expect(writeProviderVerificationTrustedRecord({
         lane: "media-rc",
-        output: "test-results/m5e/trusted/media-rc.json",
-        subject: "test-results/m5e/trusted/media-subject.json",
+        output: "test-results/provider-verification/trusted/media-rc.json",
+        subject: "test-results/provider-verification/trusted/media-subject.json",
       }, {
         environment: {
-          GITHUB_JOB: "m5e-media-rc",
+          GITHUB_JOB: "provider-verification-media-rc",
           GITHUB_RUN_ATTEMPT: "1",
           GITHUB_RUN_ID: "123",
           GITHUB_WORKFLOW_REF: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
           GITHUB_WORKFLOW_SHA: candidate,
-          ONEPIX_M5E_CANDIDATE: candidate,
-          ONEPIX_M5E_PRODUCER_RESULT: "success",
+          ONEPIX_PROVIDER_VERIFICATION_CANDIDATE: candidate,
+          ONEPIX_PROVIDER_VERIFICATION_PRODUCER_RESULT: "success",
         },
         repositoryRoot: root,
       })).resolves.toMatchObject({ lane: "media-rc", status: "PASS" });
@@ -358,12 +358,12 @@ describe("M5E safe media and trusted wrapper evidence", () => {
   });
 
   it("writes only the fixed local-gate subject and wrapper paths", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5e-local-writer-"));
-    const localRoot = join(root, "test-results", "m5e", candidate, "local");
-    const trustedRoot = join(root, "test-results", "m5e", "trusted");
+    const root = await mkdtemp(join(tmpdir(), "onepix-provider-verification-local-writer-"));
+    const localRoot = join(root, "test-results", "provider-verification", candidate, "local");
+    const trustedRoot = join(root, "test-results", "provider-verification", "trusted");
     await mkdir(localRoot, { recursive: true });
     await mkdir(trustedRoot, { recursive: true });
-    const audit = canonicalBytes(createM5EAuditRecord({
+    const audit = canonicalBytes(createProviderVerificationAuditRecord({
       candidate,
       completedAt: "2026-08-03T01:00:02.000Z",
       gateSha256: "d".repeat(64),
@@ -373,19 +373,19 @@ describe("M5E safe media and trusted wrapper evidence", () => {
     }));
     await writeFile(join(localRoot, "audit.json"), audit);
     const environment = {
-      GITHUB_JOB: "m5e-local",
+      GITHUB_JOB: "provider-verification-local",
       GITHUB_RUN_ATTEMPT: "1",
       GITHUB_RUN_ID: "123",
       GITHUB_WORKFLOW_REF: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
       GITHUB_WORKFLOW_SHA: candidate,
-      ONEPIX_M5E_CANDIDATE: candidate,
-      ONEPIX_M5E_PRODUCER_RESULT: "success",
+      ONEPIX_PROVIDER_VERIFICATION_CANDIDATE: candidate,
+      ONEPIX_PROVIDER_VERIFICATION_PRODUCER_RESULT: "success",
     };
     try {
-      const record = await writeM5ETrustedRecord({
+      const record = await writeProviderVerificationTrustedRecord({
         lane: "local-gate",
-        output: "test-results/m5e/trusted/local-gate.json",
-        subject: `test-results/m5e/${candidate}/local/audit.json`,
+        output: "test-results/provider-verification/trusted/local-gate.json",
+        subject: `test-results/provider-verification/${candidate}/local/audit.json`,
       }, {
         environment,
         now: () => new Date("2026-08-03T01:01:00.000Z"),
@@ -394,9 +394,9 @@ describe("M5E safe media and trusted wrapper evidence", () => {
 
       expect(record).toMatchObject({
         candidate,
-        job: "m5e-local",
+        job: "provider-verification-local",
         lane: "local-gate",
-        subject_path: "m5e-local-gate.json",
+        subject_path: "provider-verification-local-gate.json",
         subject_sha256: sha256(audit),
       });
       expect(JSON.parse(await readFile(join(trustedRoot, "local-gate.json"), "utf8")))
@@ -407,45 +407,45 @@ describe("M5E safe media and trusted wrapper evidence", () => {
   });
 
   it("rejects ambiguous trusted-writer arguments and untrusted workflow authority", async () => {
-    expect(parseM5ETrustedRecordArgs([
+    expect(parseProviderVerificationTrustedRecordArgs([
       "--lane", "media-rc",
-      "--subject", "test-results/m5e/trusted/media-subject.json",
-      "--output", "test-results/m5e/trusted/media-rc.json",
+      "--subject", "test-results/provider-verification/trusted/media-subject.json",
+      "--output", "test-results/provider-verification/trusted/media-rc.json",
     ])).toEqual({
       lane: "media-rc",
-      output: "test-results/m5e/trusted/media-rc.json",
-      subject: "test-results/m5e/trusted/media-subject.json",
+      output: "test-results/provider-verification/trusted/media-rc.json",
+      subject: "test-results/provider-verification/trusted/media-subject.json",
     });
     for (const args of [
       [],
       ["--lane", "media-rc", "--lane", "local-gate"],
       ["--subject", "subject.json"],
       ["--unknown", "value"],
-    ]) expect(() => parseM5ETrustedRecordArgs(args)).toThrow(/options|arguments|evidence/iu);
+    ]) expect(() => parseProviderVerificationTrustedRecordArgs(args)).toThrow(/options|arguments|evidence/iu);
 
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5e-writer-invalid-"));
-    const trustedRoot = join(root, "test-results", "m5e", "trusted");
+    const root = await mkdtemp(join(tmpdir(), "onepix-provider-verification-writer-invalid-"));
+    const trustedRoot = join(root, "test-results", "provider-verification", "trusted");
     await mkdir(trustedRoot, { recursive: true });
     await writeFile(join(trustedRoot, "media-subject.json"), canonicalBytes(subject()));
     const baseEnvironment = {
-      GITHUB_JOB: "m5e-media-rc",
+      GITHUB_JOB: "provider-verification-media-rc",
       GITHUB_RUN_ATTEMPT: "1",
       GITHUB_RUN_ID: "123",
       GITHUB_WORKFLOW_REF: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@main",
       GITHUB_WORKFLOW_SHA: candidate,
-      ONEPIX_M5E_CANDIDATE: candidate,
-      ONEPIX_M5E_PRODUCER_RESULT: "success",
+      ONEPIX_PROVIDER_VERIFICATION_CANDIDATE: candidate,
+      ONEPIX_PROVIDER_VERIFICATION_PRODUCER_RESULT: "success",
     };
     try {
       for (const mutation of [
         { GITHUB_JOB: "package" },
         { GITHUB_WORKFLOW_REF: "fork/onePix/.github/workflows/desktop-build.yml@main" },
         { GITHUB_WORKFLOW_SHA: "b".repeat(40) },
-        { ONEPIX_M5E_PRODUCER_RESULT: "failure" },
-      ]) await expect(writeM5ETrustedRecord({
+        { ONEPIX_PROVIDER_VERIFICATION_PRODUCER_RESULT: "failure" },
+      ]) await expect(writeProviderVerificationTrustedRecord({
         lane: "media-rc",
-        output: "test-results/m5e/trusted/media-rc.json",
-        subject: "test-results/m5e/trusted/media-subject.json",
+        output: "test-results/provider-verification/trusted/media-rc.json",
+        subject: "test-results/provider-verification/trusted/media-subject.json",
       }, {
         environment: { ...baseEnvironment, ...mutation },
         repositoryRoot: root,

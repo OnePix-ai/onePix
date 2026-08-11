@@ -6,10 +6,10 @@ import {
   isProviderCoreRelativePath,
   isProviderCoreSha256,
   isProviderCoreTimestamp,
-} from "../quality/provider-core/evidence-schema.mjs";
+} from "../provider-core/evidence-schema.mjs";
 
-export const M5E_MEDIA_SCHEMA_VERSION = 1;
-export const M5E_MEDIA_PHASES = Object.freeze([
+export const PROVIDER_VERIFICATION_MEDIA_SCHEMA_VERSION = 1;
+export const PROVIDER_VERIFICATION_MEDIA_PHASES = Object.freeze([
   "preflight",
   "authentication",
   "submission",
@@ -18,14 +18,14 @@ export const M5E_MEDIA_PHASES = Object.freeze([
   "decode",
   "cleanup",
 ]);
-export const M5E_MEDIA_TERMINAL_STATUSES = Object.freeze([
+export const PROVIDER_VERIFICATION_MEDIA_TERMINAL_STATUSES = Object.freeze([
   "PASSED",
   "FAILED",
   "SKIPPED",
   "BUDGET_BLOCKED",
 ]);
 
-export const M5E_MEDIA_IDENTITY = Object.freeze({
+export const PROVIDER_VERIFICATION_MEDIA_IDENTITY = Object.freeze({
   adapter_id: "dashscope-media",
   adapter_version: "1.0.0",
   capability: "video",
@@ -88,35 +88,35 @@ function arrayDataValues(value, expectedLength) {
 }
 
 function clonePlainData(value, seen = new WeakSet(), depth = 0) {
-  if (depth > 8) throw new TypeError("M5E media evidence exceeds the data depth limit");
+  if (depth > 8) throw new TypeError("ProviderVerification media evidence exceeds the data depth limit");
   if (value === null || typeof value === "boolean") return value;
   if (typeof value === "string") {
     if (value.length > 1_024 || value.includes("\0")) {
-      throw new TypeError("M5E media evidence string is invalid");
+      throw new TypeError("ProviderVerification media evidence string is invalid");
     }
     return value;
   }
   if (typeof value === "number") {
     if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))) {
-      throw new TypeError("M5E media evidence number is invalid");
+      throw new TypeError("ProviderVerification media evidence number is invalid");
     }
     return value;
   }
   if (typeof value !== "object" || isProxy(value) || seen.has(value)) {
-    throw new TypeError("M5E media evidence must contain only acyclic plain data");
+    throw new TypeError("ProviderVerification media evidence must contain only acyclic plain data");
   }
   seen.add(value);
   try {
     if (Array.isArray(value)) {
       const values = arrayDataValues(value, value.length);
       if (values === null || values.length > 32) {
-        throw new TypeError("M5E media evidence array is invalid");
+        throw new TypeError("ProviderVerification media evidence array is invalid");
       }
       return Object.freeze(values.map((item) => clonePlainData(item, seen, depth + 1)));
     }
     const descriptors = dataDescriptors(value);
     if (descriptors === null || Object.keys(descriptors).length > 64) {
-      throw new TypeError("M5E media evidence object is invalid");
+      throw new TypeError("ProviderVerification media evidence object is invalid");
     }
     const result = {};
     for (const [key, descriptor] of Object.entries(descriptors)) {
@@ -152,28 +152,28 @@ function parseOutput(value) {
     !isProviderCoreSha256(value.sha256) ||
     value.video_codec !== "h264" ||
     value.width !== 1_280
-  ) throw new TypeError("M5E media output evidence is invalid");
+  ) throw new TypeError("ProviderVerification media output evidence is invalid");
   return clonePlainData(value);
 }
 
 function parsePhases(value) {
-  const phases = arrayDataValues(value, M5E_MEDIA_PHASES.length);
-  if (phases === null) throw new TypeError("M5E media phase evidence is invalid");
+  const phases = arrayDataValues(value, PROVIDER_VERIFICATION_MEDIA_PHASES.length);
+  if (phases === null) throw new TypeError("ProviderVerification media phase evidence is invalid");
   const parsed = phases.map((phase, index) => {
     if (
       !exactKeys(phase, ["elapsed_ms", "name", "status"]) ||
-      phase.name !== M5E_MEDIA_PHASES[index] ||
+      phase.name !== PROVIDER_VERIFICATION_MEDIA_PHASES[index] ||
       !phaseStatuses.has(phase.status) ||
       !safeInteger(phase.elapsed_ms, 0, maximumElapsedMilliseconds) ||
       (phase.status === "NOT_RUN" && phase.elapsed_ms !== 0)
-    ) throw new TypeError("M5E media phase evidence is invalid");
+    ) throw new TypeError("ProviderVerification media phase evidence is invalid");
     return clonePlainData(phase);
   });
   return Object.freeze(parsed);
 }
 
 function sameFixedIdentity(value) {
-  return Object.entries(M5E_MEDIA_IDENTITY).every(([key, expected]) => value[key] === expected);
+  return Object.entries(PROVIDER_VERIFICATION_MEDIA_IDENTITY).every(([key, expected]) => value[key] === expected);
 }
 
 function validFailedSequence(phases) {
@@ -219,7 +219,7 @@ function validTerminalSemantics(value, phases, output) {
     validFailedSequence(phases);
 }
 
-export function parseM5EMediaSubject(value) {
+export function parseProviderVerificationMediaSubject(value) {
   if (
     !exactKeys(value, [
       "adapter_id",
@@ -255,22 +255,22 @@ export function parseM5EMediaSubject(value) {
     !safeInteger(value.paid_operations, 0, 1) ||
     value.kind !== "media-subject" ||
     value.lane !== "media-rc" ||
-    value.schema_version !== M5E_MEDIA_SCHEMA_VERSION ||
-    !M5E_MEDIA_TERMINAL_STATUSES.includes(value.terminal_status) ||
+    value.schema_version !== PROVIDER_VERIFICATION_MEDIA_SCHEMA_VERSION ||
+    !PROVIDER_VERIFICATION_MEDIA_TERMINAL_STATUSES.includes(value.terminal_status) ||
     value.trust_scope !== PROVIDER_CORE_TRUSTED_TRUST_SCOPE
-  ) throw new TypeError("M5E media subject evidence is invalid");
+  ) throw new TypeError("ProviderVerification media subject evidence is invalid");
 
   const phases = parsePhases(value.phases);
   const output = value.output === null ? null : parseOutput(value.output);
   if (!validTerminalSemantics(value, phases, output)) {
-    throw new TypeError("M5E media subject evidence is invalid");
+    throw new TypeError("ProviderVerification media subject evidence is invalid");
   }
   return Object.freeze({ ...clonePlainData(value), output, phases });
 }
 
-export function createM5EMediaSubject(input) {
-  return parseM5EMediaSubject({
-    ...M5E_MEDIA_IDENTITY,
+export function createProviderVerificationMediaSubject(input) {
+  return parseProviderVerificationMediaSubject({
+    ...PROVIDER_VERIFICATION_MEDIA_IDENTITY,
     candidate: input.candidate,
     completed_at: input.completedAt,
     external_connections: input.externalConnections,
@@ -280,7 +280,7 @@ export function createM5EMediaSubject(input) {
     paid_operations: input.paidOperations,
     phases: input.phases,
     safe_reason: input.safeReason,
-    schema_version: M5E_MEDIA_SCHEMA_VERSION,
+    schema_version: PROVIDER_VERIFICATION_MEDIA_SCHEMA_VERSION,
     source_digest: input.candidate,
     started_at: input.startedAt,
     terminal_status: input.terminalStatus,
@@ -288,15 +288,15 @@ export function createM5EMediaSubject(input) {
   });
 }
 
-export function parseM5ETrustedWrapper(value) {
-  const workflowPrefix = `${M5E_MEDIA_IDENTITY.repository}/.github/workflows/desktop-build.yml@`;
+export function parseProviderVerificationTrustedWrapper(value) {
+  const workflowPrefix = `${PROVIDER_VERIFICATION_MEDIA_IDENTITY.repository}/.github/workflows/desktop-build.yml@`;
   const expectedJob = value?.lane === "local-gate"
-    ? "m5e-local"
-    : value?.lane === "media-rc" ? "m5e-media-rc" : undefined;
+    ? "provider-verification-local"
+    : value?.lane === "media-rc" ? "provider-verification-media-rc" : undefined;
   const expectedSubject = value?.lane === "local-gate"
-    ? "m5e-local-gate.json"
-    : value?.lane === "media-rc" ? "m5e-media-subject.json" : undefined;
-  const invocation = `https://github.com/${M5E_MEDIA_IDENTITY.repository}/actions/runs/${value?.run_id}/attempts/${value?.run_attempt}`;
+    ? "provider-verification-local-gate.json"
+    : value?.lane === "media-rc" ? "provider-verification-media-subject.json" : undefined;
+  const invocation = `https://github.com/${PROVIDER_VERIFICATION_MEDIA_IDENTITY.repository}/actions/runs/${value?.run_id}/attempts/${value?.run_attempt}`;
   if (
     !exactKeys(value, [
       "candidate",
@@ -323,12 +323,12 @@ export function parseM5ETrustedWrapper(value) {
     value.job !== expectedJob ||
     !["local-gate", "media-rc"].includes(value.lane) ||
     value.producer_result !== "success" ||
-    value.repository !== M5E_MEDIA_IDENTITY.repository ||
+    value.repository !== PROVIDER_VERIFICATION_MEDIA_IDENTITY.repository ||
     typeof value.run_attempt !== "string" ||
     !decimalPattern.test(value.run_attempt) ||
     typeof value.run_id !== "string" ||
     !decimalPattern.test(value.run_id) ||
-    value.schema_version !== M5E_MEDIA_SCHEMA_VERSION ||
+    value.schema_version !== PROVIDER_VERIFICATION_MEDIA_SCHEMA_VERSION ||
     value.source_digest !== value.candidate ||
     value.status !== "PASS" ||
     value.subject_path !== expectedSubject ||
@@ -341,6 +341,6 @@ export function parseM5ETrustedWrapper(value) {
     !value.workflow_ref.startsWith(workflowPrefix) ||
     /[\0\s]/u.test(value.workflow_ref) ||
     value.workflow_sha !== value.candidate
-  ) throw new TypeError("M5E trusted wrapper evidence is invalid");
+  ) throw new TypeError("ProviderVerification trusted wrapper evidence is invalid");
   return clonePlainData(value);
 }

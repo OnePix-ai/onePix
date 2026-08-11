@@ -21,7 +21,7 @@ function childOutput(run) {
   ]);
 }
 
-export function createM5ECheckEnvironment(environment) {
+export function createProviderVerificationCheckEnvironment(environment) {
   const captured = snapshotEnvironment(environment);
   return Object.freeze(Object.fromEntries(
     Object.entries(captured).filter(([name]) =>
@@ -30,7 +30,7 @@ export function createM5ECheckEnvironment(environment) {
   ));
 }
 
-export function validateM5ECheckPreflight(value, snapshot) {
+export function validateProviderVerificationCheckPreflight(value, snapshot) {
   const keys = [
     "candidate",
     "completedAt",
@@ -62,7 +62,7 @@ export function validateM5ECheckPreflight(value, snapshot) {
     value.report.length > maximumCheckReportBytes
   ) {
     throw new TypeError(
-      "M5E check preflight evidence is invalid or candidate-mismatched",
+      "ProviderVerification check preflight evidence is invalid or candidate-mismatched",
     );
   }
   return Object.freeze({
@@ -72,20 +72,20 @@ export function validateM5ECheckPreflight(value, snapshot) {
   });
 }
 
-export async function runM5ECheckPreflight(dependencies = {}) {
+export async function runProviderVerificationCheckPreflight(dependencies = {}) {
   const context = await createWorkflowProvidersRunnerContext(dependencies);
   if (
     Object.hasOwn(context.environment, "NODE_OPTIONS") ||
     Object.keys(context.environment).some((name) => name.startsWith("ONEPIX_PROVIDER_CORE_"))
   ) {
-    throw new Error("M5E full check must run before the PROVIDER_CORE root guard is installed");
+    throw new Error("ProviderVerification full check must run before the PROVIDER_CORE root guard is installed");
   }
   const initial = requireCleanWorkflowProvidersSnapshot(
     await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
   const checkContext = Object.freeze({
     ...context,
-    environment: createM5ECheckEnvironment(context.environment),
+    environment: createProviderVerificationCheckEnvironment(context.environment),
   });
   const runLocalNodeCli = dependencies.runLocalNodeCli ?? runWorkflowProvidersBoundedNodeCli;
   const phaseClock = dependencies.phaseClock ?? Date.now;
@@ -94,11 +94,11 @@ export async function runM5ECheckPreflight(dependencies = {}) {
   const remaining = () => {
     const value = Math.ceil(deadlineAt - phaseClock());
     if (!Number.isSafeInteger(value) || value < 1) {
-      throw new Error("M5E check preflight deadline exceeded");
+      throw new Error("ProviderVerification check preflight deadline exceeded");
     }
     return value;
   };
-  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-m5e-check-"));
+  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-provider-verification-check-"));
   const reportPath = join(temporaryRoot, "vitest-result.json");
   try {
     const startedAt = now().toISOString();
@@ -118,7 +118,7 @@ export async function runM5ECheckPreflight(dependencies = {}) {
       await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
       initial,
     );
-    return validateM5ECheckPreflight({
+    return validateProviderVerificationCheckPreflight({
       candidate: initial.candidate,
       completedAt,
       externalConnections: 0,

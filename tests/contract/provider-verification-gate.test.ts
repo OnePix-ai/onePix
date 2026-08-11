@@ -5,17 +5,17 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // @ts-expect-error Executable Fixture matrix policy intentionally has no declaration file.
-import { M5E_FIXTURE_REQUIREMENTS, M5E_FIXTURE_TEST_FILES } from "../../scripts/m5e/fixture-matrix.mjs";
+import { PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS, PROVIDER_VERIFICATION_FIXTURE_TEST_FILES } from "../../scripts/quality/provider-verification/fixture-matrix.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
-import { M5E_GATE_PHASES, M5E_REPEAT_ATTEMPTS } from "../../scripts/m5e/local-evidence.mjs";
+import { PROVIDER_VERIFICATION_GATE_PHASES, PROVIDER_VERIFICATION_REPEAT_ATTEMPTS } from "../../scripts/quality/provider-verification/local-evidence.mjs";
 // @ts-expect-error Executable repeat policy intentionally has no declaration file.
-import { M5E_REPEAT_SAFE_RESULT_SHA256, M5E_REPEAT_TEST_FILES, M5E_REPEAT_TEST_NAMES } from "../../scripts/m5e/repeat.mjs";
+import { PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256, PROVIDER_VERIFICATION_REPEAT_TEST_FILES, PROVIDER_VERIFICATION_REPEAT_TEST_NAMES } from "../../scripts/quality/provider-verification/repeat.mjs";
 // @ts-expect-error Executable audit runtime intentionally has no declaration file.
-import { validateM5ELocalEvidence } from "../../scripts/m5e-audit.runtime.mjs";
+import { validateProviderVerificationLocalEvidence } from "../../scripts/quality/provider-verification/audit.runtime.mjs";
 // @ts-expect-error Executable check runtime intentionally has no declaration file.
-import { createM5ECheckEnvironment, runM5ECheckPreflight, validateM5ECheckPreflight } from "../../scripts/run-m5e-check.runtime.mjs";
+import { createProviderVerificationCheckEnvironment, runProviderVerificationCheckPreflight, validateProviderVerificationCheckPreflight } from "../../scripts/run-provider-verification-check.runtime.mjs";
 // @ts-expect-error Executable gate runtime intentionally has no declaration file.
-import { M5E_PHASE_DEADLINE_MS, runM5EGate, runM5EPhase, runM5ERepeat, validateM5EProviderContractReport } from "../../scripts/run-m5e-tests.runtime.mjs";
+import { PROVIDER_VERIFICATION_PHASE_DEADLINE_MS, runProviderVerificationGate, runProviderVerificationPhase, runProviderVerificationRepeat, validateProviderVerificationProviderContractReport } from "../../scripts/run-provider-verification-tests.runtime.mjs";
 
 const candidate = "a".repeat(40);
 const generationId = "provider-core-generation-22222222-2222-4222-8222-222222222222";
@@ -53,20 +53,20 @@ function reportFor(
 
 function fixtureReport() {
   const byFile = new Map<string, string[]>();
-  for (const file of M5E_FIXTURE_TEST_FILES) byFile.set(file, []);
-  for (const requirement of M5E_FIXTURE_REQUIREMENTS) {
+  for (const file of PROVIDER_VERIFICATION_FIXTURE_TEST_FILES) byFile.set(file, []);
+  for (const requirement of PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS) {
     byFile.get(requirement.test_file)?.push(requirement.test_name);
   }
   for (const [file, names] of byFile) {
     if (names.length === 0) names.push(`fixture selection sentinel: ${file}`);
   }
-  return reportFor(M5E_FIXTURE_TEST_FILES, [], byFile);
+  return reportFor(PROVIDER_VERIFICATION_FIXTURE_TEST_FILES, [], byFile);
 }
 
 function repeatReport() {
   const byFile = new Map<string, string[]>();
-  for (const file of M5E_REPEAT_TEST_FILES) {
-    byFile.set(file, M5E_REPEAT_TEST_NAMES.filter((name: string) =>
+  for (const file of PROVIDER_VERIFICATION_REPEAT_TEST_FILES) {
+    byFile.set(file, PROVIDER_VERIFICATION_REPEAT_TEST_NAMES.filter((name: string) =>
       file.includes("comfyui")
         ? name.startsWith("ComfyUI")
         : file.includes("runninghub")
@@ -76,7 +76,7 @@ function repeatReport() {
             : name.startsWith("Speech providers offline runtime")
     ));
   }
-  return reportFor(M5E_REPEAT_TEST_FILES, [], byFile);
+  return reportFor(PROVIDER_VERIFICATION_REPEAT_TEST_FILES, [], byFile);
 }
 
 function providerReport() {
@@ -98,7 +98,7 @@ function checkPreflight(report = providerReport()) {
 
 function phaseOutcome(phase: string) {
   const repeat = repeatReport();
-  const tests = M5E_REPEAT_TEST_NAMES.map((name: string) => ({
+  const tests = PROVIDER_VERIFICATION_REPEAT_TEST_NAMES.map((name: string) => ({
     name,
     status: "passed",
   }));
@@ -109,12 +109,12 @@ function phaseOutcome(phase: string) {
         ? { branches: 80, functions: 90, lines: 85, statements: 90 }
         : phase === "repeat"
           ? {
-              attempts: Array.from({ length: M5E_REPEAT_ATTEMPTS }, (_value, index) => ({
+              attempts: Array.from({ length: PROVIDER_VERIFICATION_REPEAT_ATTEMPTS }, (_value, index) => ({
                 attempt: index + 1,
                 externalConnections: 0,
                 paidOperations: 0,
                 report: repeat,
-                safeResultSha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+                safeResultSha256: PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
                 tests,
               })),
             }
@@ -125,7 +125,7 @@ function phaseOutcome(phase: string) {
   };
 }
 
-describe("M5E consolidated local gate", () => {
+describe("ProviderVerification consolidated local gate", () => {
   it("keeps the pre-guard check candidate-bound and machine-readable", () => {
     const source = Object.freeze({
       NODE_OPTIONS: "--import=file:///locked/provider-core/network-guard.mjs",
@@ -133,18 +133,18 @@ describe("M5E consolidated local gate", () => {
       ONEPIX_PROVIDER_CORE_NETWORK_SESSION: "provider-core-session",
       PATH: "/captured/toolchain",
     });
-    expect(createM5ECheckEnvironment(source)).toEqual({
+    expect(createProviderVerificationCheckEnvironment(source)).toEqual({
       PATH: "/captured/toolchain",
     });
-    expect(validateM5ECheckPreflight(checkPreflight(), snapshot)).toMatchObject({
+    expect(validateProviderVerificationCheckPreflight(checkPreflight(), snapshot)).toMatchObject({
       candidate,
       externalConnections: 0,
     });
-    expect(() => validateM5ECheckPreflight({
+    expect(() => validateProviderVerificationCheckPreflight({
       ...checkPreflight(),
       candidate: "b".repeat(40),
     }, snapshot)).toThrow(/preflight|candidate/iu);
-    expect(() => validateM5ECheckPreflight({
+    expect(() => validateProviderVerificationCheckPreflight({
       ...checkPreflight(),
       report: Buffer.alloc(128 * 1024 * 1024 + 1),
     }, snapshot)).toThrow(/preflight|report/iu);
@@ -154,7 +154,7 @@ describe("M5E consolidated local gate", () => {
     const calls: Array<{ args: readonly string[]; bin: string }> = [];
     let snapshots = 0;
     let tick = 0;
-    const preflight = await runM5ECheckPreflight({
+    const preflight = await runProviderVerificationCheckPreflight({
       executionContext: {
         environment: Object.freeze({ PATH: "/captured/toolchain" }),
         repositoryRoot: process.cwd(),
@@ -194,13 +194,13 @@ describe("M5E consolidated local gate", () => {
       "--reporter=json",
     ]));
     expect(snapshots).toBe(2);
-    expect(validateM5EProviderContractReport(preflight.report).tests)
-      .toHaveLength(M5E_FIXTURE_REQUIREMENTS.length);
+    expect(validateProviderVerificationProviderContractReport(preflight.report).tests)
+      .toHaveLength(PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS.length);
   });
 
   it("validates provider contracts from the full-suite report without rerunning Vitest", async () => {
     const report = providerReport();
-    expect(validateM5EProviderContractReport(report)).toMatchObject({
+    expect(validateProviderVerificationProviderContractReport(report)).toMatchObject({
       test_files: expect.arrayContaining([
         "packages/provider-adapters/test/comfyui-workflow.test.ts",
         "packages/provider-adapters/test/direct-media-async-runtime.test.ts",
@@ -208,7 +208,7 @@ describe("M5E consolidated local gate", () => {
       ]),
     });
     const runNode = vi.fn();
-    const result = await runM5EPhase("provider-contracts", {
+    const result = await runProviderVerificationPhase("provider-contracts", {
       context: { environment: Object.freeze({}) },
       identity: {
         candidate,
@@ -225,7 +225,7 @@ describe("M5E consolidated local gate", () => {
   });
 
   it("fixes exact phase order and bounded deadlines", () => {
-    expect(M5E_GATE_PHASES).toEqual([
+    expect(PROVIDER_VERIFICATION_GATE_PHASES).toEqual([
       "check",
       "provider-compatibility",
       "provider-contracts",
@@ -238,12 +238,12 @@ describe("M5E consolidated local gate", () => {
       "native-smoke",
       "production-scan",
     ]);
-    expect(Object.keys(M5E_PHASE_DEADLINE_MS).sort())
-      .toEqual([...M5E_GATE_PHASES].sort());
-    expect(M5E_GATE_PHASES).toContain("provider-compatibility");
-    expect(M5E_GATE_PHASES).not.toContain("python-characterization");
-    expect(M5E_PHASE_DEADLINE_MS["provider-compatibility"]).toBe(600_000);
-    expect((Object.values(M5E_PHASE_DEADLINE_MS) as number[]).every((value) =>
+    expect(Object.keys(PROVIDER_VERIFICATION_PHASE_DEADLINE_MS).sort())
+      .toEqual([...PROVIDER_VERIFICATION_GATE_PHASES].sort());
+    expect(PROVIDER_VERIFICATION_GATE_PHASES).toContain("provider-compatibility");
+    expect(PROVIDER_VERIFICATION_GATE_PHASES).not.toContain("python-characterization");
+    expect(PROVIDER_VERIFICATION_PHASE_DEADLINE_MS["provider-compatibility"]).toBe(600_000);
+    expect((Object.values(PROVIDER_VERIFICATION_PHASE_DEADLINE_MS) as number[]).every((value) =>
       Number.isSafeInteger(value) && value >= 60_000 && value <= 1_800_000
     )).toBe(true);
   });
@@ -253,7 +253,7 @@ describe("M5E consolidated local gate", () => {
       externalConnections: 0,
       result: { stderr: Buffer.alloc(0), stdout: Buffer.from("provider-compatibility:PASS\n") },
     }));
-    const result = await runM5EPhase("provider-compatibility", {
+    const result = await runProviderVerificationPhase("provider-compatibility", {
       context: { environment: Object.freeze({}), repositoryRoot: process.cwd() },
       identity: {
         candidate,
@@ -286,13 +286,13 @@ describe("M5E consolidated local gate", () => {
   });
 
   it("writes the exact digest-bound tree, audits it, and releases the claim", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5e-gate-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-provider-verification-gate-"));
     roots.push(root);
     const observedPhases: string[] = [];
     let snapshots = 0;
     let tick = 0;
     const release = vi.fn(async () => undefined);
-    const result = await runM5EGate({
+    const result = await runProviderVerificationGate({
       acquireClaim: async () => ({ release }),
       checkPreflight: checkPreflight(),
       evidenceRoot: root,
@@ -309,21 +309,21 @@ describe("M5E consolidated local gate", () => {
       },
     });
 
-    expect(observedPhases).toEqual(M5E_GATE_PHASES);
-    expect(snapshots).toBeGreaterThanOrEqual(2 * M5E_GATE_PHASES.length + 3);
+    expect(observedPhases).toEqual(PROVIDER_VERIFICATION_GATE_PHASES);
+    expect(snapshots).toBeGreaterThanOrEqual(2 * PROVIDER_VERIFICATION_GATE_PHASES.length + 3);
     expect(release).toHaveBeenCalledOnce();
     expect(result).toEqual({
-      blockers: ["M5E_TRUSTED_EVIDENCE_MISSING"],
+      blockers: ["PROVIDER_VERIFICATION_TRUSTED_EVIDENCE_MISSING"],
       local_status: "LOCAL_PASS",
       trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
-    await expect(validateM5ELocalEvidence({
+    await expect(validateProviderVerificationLocalEvidence({
       candidate,
       evidenceRoot: root,
       now: new Date("2026-08-03T01:00:00.000Z"),
     })).resolves.toBe("pass");
 
-    const localRoot = join(root, "test-results", "m5e", candidate, "local");
+    const localRoot = join(root, "test-results", "provider-verification", candidate, "local");
     const names = (await readdir(localRoot)).sort();
     expect(names).toHaveLength(69);
     expect(names).toContain("audit.json");
@@ -342,15 +342,15 @@ describe("M5E consolidated local gate", () => {
       { externalConnections: 0, paidOperations: 1 },
     ]) {
       let attempts = 0;
-      await expect(runM5ERepeat({
+      await expect(runProviderVerificationRepeat({
         executionContext: { repositoryRoot: process.cwd() },
         runAttempt: async () => {
           attempts += 1;
           return {
             ...outcome,
             report: repeatReport(),
-            safeResultSha256: M5E_REPEAT_SAFE_RESULT_SHA256,
-            tests: M5E_REPEAT_TEST_NAMES.map((name: string) => ({
+            safeResultSha256: PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
+            tests: PROVIDER_VERIFICATION_REPEAT_TEST_NAMES.map((name: string) => ({
               name,
               status: "passed",
             })),
@@ -366,11 +366,11 @@ describe("M5E consolidated local gate", () => {
     let calls = 0;
     const log = vi.fn();
     const report = repeatReport();
-    const tests = M5E_REPEAT_TEST_NAMES.map((name: string) => ({
+    const tests = PROVIDER_VERIFICATION_REPEAT_TEST_NAMES.map((name: string) => ({
       name,
       status: "passed",
     }));
-    const attempts = await runM5ERepeat({
+    const attempts = await runProviderVerificationRepeat({
       executionContext: { repositoryRoot: process.cwd() },
       log,
       runAttempt: async () => {
@@ -379,15 +379,15 @@ describe("M5E consolidated local gate", () => {
           externalConnections: 0,
           paidOperations: 0,
           report,
-          safeResultSha256: M5E_REPEAT_SAFE_RESULT_SHA256,
+          safeResultSha256: PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
           tests,
         };
       },
       snapshot: async () => snapshot,
     });
 
-    expect(calls).toBe(M5E_REPEAT_ATTEMPTS);
-    expect(attempts).toHaveLength(M5E_REPEAT_ATTEMPTS);
+    expect(calls).toBe(PROVIDER_VERIFICATION_REPEAT_ATTEMPTS);
+    expect(attempts).toHaveLength(PROVIDER_VERIFICATION_REPEAT_ATTEMPTS);
     expect(attempts.reduce(
       (total: number, attempt: { tests: readonly unknown[] }) =>
         total + attempt.tests.length,

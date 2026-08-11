@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable repeat policy intentionally has no declaration file.
-import { M5E_REPEAT_SAFE_RESULT_SHA256, M5E_REPEAT_SCENARIOS, M5E_REPEAT_TEST_FILES, M5E_REPEAT_TEST_NAMES, parseM5ERepeatReport } from "../../scripts/m5e/repeat.mjs";
+import { PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256, PROVIDER_VERIFICATION_REPEAT_SCENARIOS, PROVIDER_VERIFICATION_REPEAT_TEST_FILES, PROVIDER_VERIFICATION_REPEAT_TEST_NAMES, parseProviderVerificationRepeatReport } from "../../scripts/quality/provider-verification/repeat.mjs";
 // @ts-expect-error Executable local evidence policy intentionally has no declaration file.
-import { M5E_REPEAT_ATTEMPTS, createM5EAttemptRecord, createM5ERepeatRecord, parseM5EAttemptRecord, parseM5ERepeatRecord } from "../../scripts/m5e/local-evidence.mjs";
+import { PROVIDER_VERIFICATION_REPEAT_ATTEMPTS, createProviderVerificationAttemptRecord, createProviderVerificationRepeatRecord, parseProviderVerificationAttemptRecord, parseProviderVerificationRepeatRecord } from "../../scripts/quality/provider-verification/local-evidence.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
 import { canonicalJson, sha256 } from "../../scripts/quality/provider-core/evidence-schema.mjs";
 
@@ -35,7 +35,7 @@ function tests() {
 function report() {
   return Buffer.from(JSON.stringify({
     success: true,
-    testResults: M5E_REPEAT_TEST_FILES.map((file: string) => ({
+    testResults: PROVIDER_VERIFICATION_REPEAT_TEST_FILES.map((file: string) => ({
       assertionResults: exactNames
         .filter((name) =>
           file.includes("comfyui")
@@ -53,20 +53,20 @@ function report() {
 }
 
 function attempts() {
-  return Array.from({ length: M5E_REPEAT_ATTEMPTS }, (_value, index) => ({
+  return Array.from({ length: PROVIDER_VERIFICATION_REPEAT_ATTEMPTS }, (_value, index) => ({
     attempt: index + 1,
     external_connections: 0,
     paid_operations: 0,
-    safe_result_sha256: M5E_REPEAT_SAFE_RESULT_SHA256,
-    scenarios: M5E_REPEAT_SCENARIOS,
+    safe_result_sha256: PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
+    scenarios: PROVIDER_VERIFICATION_REPEAT_SCENARIOS,
     status: "PASS",
   }));
 }
 
-describe("M5E consolidated cross-slice repeats", () => {
+describe("ProviderVerification consolidated cross-slice repeats", () => {
   it("reuses the exact eleven WorkflowProviders, Direct media providers, and Speech providers assertions", () => {
-    expect(M5E_REPEAT_TEST_NAMES).toEqual(exactNames);
-    expect(M5E_REPEAT_SCENARIOS).toEqual([
+    expect(PROVIDER_VERIFICATION_REPEAT_TEST_NAMES).toEqual(exactNames);
+    expect(PROVIDER_VERIFICATION_REPEAT_SCENARIOS).toEqual([
       "workflow-submit",
       "workflow-collect",
       "workflow-cancel",
@@ -79,9 +79,9 @@ describe("M5E consolidated cross-slice repeats", () => {
       "speech-comfyui-workflow",
       "speech-edge-cancel",
     ]);
-    expect(new Set(M5E_REPEAT_TEST_NAMES).size).toBe(11);
-    expect(new Set(M5E_REPEAT_SCENARIOS).size).toBe(11);
-    expect(M5E_REPEAT_TEST_FILES).toEqual([
+    expect(new Set(PROVIDER_VERIFICATION_REPEAT_TEST_NAMES).size).toBe(11);
+    expect(new Set(PROVIDER_VERIFICATION_REPEAT_SCENARIOS).size).toBe(11);
+    expect(PROVIDER_VERIFICATION_REPEAT_TEST_FILES).toEqual([
       "packages/provider-adapters/test/comfyui-workflow.test.ts",
       "packages/provider-adapters/test/runninghub-workflow.test.ts",
       "packages/provider-adapters/test/direct-media-async-runtime.test.ts",
@@ -90,11 +90,11 @@ describe("M5E consolidated cross-slice repeats", () => {
   });
 
   it("derives one canonical safe-result digest and parses a machine report", () => {
-    expect(M5E_REPEAT_SAFE_RESULT_SHA256).toBe(sha256(Buffer.from(
+    expect(PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256).toBe(sha256(Buffer.from(
       `${canonicalJson(tests())}\n`,
     )));
-    expect(parseM5ERepeatReport(report())).toEqual(tests());
-    expect(Object.isFrozen(parseM5ERepeatReport(report()))).toBe(true);
+    expect(parseProviderVerificationRepeatReport(report())).toEqual(tests());
+    expect(Object.isFrozen(parseProviderVerificationRepeatReport(report()))).toBe(true);
   });
 
   it("rejects omitted, duplicate, skipped, failed, and malformed report assertions", () => {
@@ -109,22 +109,22 @@ describe("M5E consolidated cross-slice repeats", () => {
     ]) {
       const changed = structuredClone(valid);
       mutate(changed);
-      expect(() => parseM5ERepeatReport(Buffer.from(JSON.stringify(changed))))
+      expect(() => parseProviderVerificationRepeatReport(Buffer.from(JSON.stringify(changed))))
         .toThrow(/repeat/iu);
     }
-    expect(() => parseM5ERepeatReport(Buffer.from("not-json"))).toThrow(/repeat/iu);
+    expect(() => parseProviderVerificationRepeatReport(Buffer.from("not-json"))).toThrow(/repeat/iu);
   });
 
   it("requires twenty exact zero-network and zero-cost attempt summaries", () => {
-    const repeated = createM5ERepeatRecord({
+    const repeated = createProviderVerificationRepeatRecord({
       ...identity,
       attempts: attempts(),
       completedAt: "2026-08-03T00:06:00.000Z",
       externalConnections: 0,
       paidOperations: 0,
     });
-    expect(parseM5ERepeatRecord(repeated).attempts).toHaveLength(20);
-    expect(() => parseM5ERepeatRecord({
+    expect(parseProviderVerificationRepeatRecord(repeated).attempts).toHaveLength(20);
+    expect(() => parseProviderVerificationRepeatRecord({
       ...repeated,
       attempts: repeated.attempts.slice(0, 19),
     })).toThrow(/20/iu);
@@ -133,7 +133,7 @@ describe("M5E consolidated cross-slice repeats", () => {
       { paid_operations: 1 },
       { safe_result_sha256: "f".repeat(64) },
       { scenarios: repeated.attempts[0].scenarios.slice().reverse() },
-    ]) expect(() => parseM5ERepeatRecord({
+    ]) expect(() => parseProviderVerificationRepeatRecord({
       ...repeated,
       attempts: repeated.attempts.map((attempt: Record<string, unknown>, index: number) =>
         index === 0 ? { ...attempt, ...mutation } : attempt
@@ -142,22 +142,22 @@ describe("M5E consolidated cross-slice repeats", () => {
   });
 
   it("binds every persisted attempt to all eleven exact passed assertions", () => {
-    const attempt = createM5EAttemptRecord({
+    const attempt = createProviderVerificationAttemptRecord({
       ...identity,
       attempt: 1,
       externalConnections: 0,
       outputSha256: "b".repeat(64),
       paidOperations: 0,
-      safeResultSha256: M5E_REPEAT_SAFE_RESULT_SHA256,
-      scenarios: M5E_REPEAT_SCENARIOS,
+      safeResultSha256: PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
+      scenarios: PROVIDER_VERIFICATION_REPEAT_SCENARIOS,
       tests: tests(),
     });
-    expect(parseM5EAttemptRecord(attempt).tests).toEqual(tests());
-    expect(() => parseM5EAttemptRecord({
+    expect(parseProviderVerificationAttemptRecord(attempt).tests).toEqual(tests());
+    expect(() => parseProviderVerificationAttemptRecord({
       ...attempt,
       tests: attempt.tests.slice(1),
     })).toThrow(/attempt/iu);
-    expect(() => parseM5EAttemptRecord({
+    expect(() => parseProviderVerificationAttemptRecord({
       ...attempt,
       tests: attempt.tests.map((test: Record<string, unknown>, index: number) =>
         index === 0 ? { ...test, name: "different" } : test

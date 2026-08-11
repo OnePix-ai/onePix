@@ -123,7 +123,7 @@ exercise child-process and network-guard behavior; the guarded workflow-provider
 phases carry the zero-external-connection evidence. `LOCAL_PASS` is local
 evidence only and is written only after package verification and native smoke.
 Cross-platform GitHub Actions and trusted CI evidence remain deferred, and M5
-remains incomplete until M5E and deferred trusted evidence pass.
+remains incomplete until provider verification and deferred trusted evidence pass.
 
 ### Direct-media provider candidate gate
 
@@ -171,17 +171,17 @@ Evidence is bound to one committed `HEAD`, safe snapshot, generation, phase
 order, output SHA-256, and 24-hour freshness. The package gate also verifies
 the reviewed `ws@8.21.0` source/license material and rejects an unbundled `ws`
 runtime import. `LOCAL_PASS / DEFERRED_NOT_RUN` remains local-only: the speech-provider gate never
-pushes or dispatches GitHub Actions, and M5 remains incomplete until M5E and
+pushes or dispatches GitHub Actions, and M5 remains incomplete until provider verification and
 deferred trusted evidence pass.
 
-### M5E release-candidate evidence gate
+### Provider verification release-candidate evidence gate
 
-M5E consolidates the offline Provider matrix and release boundary into one
+Provider verification consolidates the offline Provider matrix and release boundary into one
 clean-candidate local gate:
 
 ```bash
-pnpm m5e:gate
-pnpm m5e:audit
+pnpm provider-verification:gate
+pnpm provider-verification:audit
 ```
 
 A successful final local run reports `LOCAL_PASS` while trusted artifacts are
@@ -195,8 +195,8 @@ source, command arguments, logs, or chat.
 The media lane retains only redacted, attested JSON evidence. The policy marker
 `NO_GENERATED_MEDIA_RETAINED` means generated video, decoded output, prompt,
 Provider response, signed URL, request identifiers, and credentials are removed
-before artifact upload. Full operating and attestation instructions are in
-[the M5E completion audit](docs/migration/m5e-completion-audit.md).
+before artifact upload. The protected `desktop-build.yml` workflow remains the
+authoritative current operating and attestation contract.
 
 ## Packaging
 

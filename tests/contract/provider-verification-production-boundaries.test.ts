@@ -8,7 +8,7 @@ import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
-const runtimePath = join(repositoryRoot, "scripts", "run-m5e-tests.runtime.mjs");
+const runtimePath = join(repositoryRoot, "scripts", "run-provider-verification-tests.runtime.mjs");
 const agentApiPath = "apps/desktop/src/preload/agent-api.ts";
 const legacyProjectName = ["Pixelle", "Video"].join("-");
 
@@ -16,8 +16,8 @@ async function loadRuntime() {
   expect(existsSync(runtimePath)).toBe(true);
   if (!existsSync(runtimePath)) return undefined;
   return import(pathToFileURL(runtimePath).href) as Promise<{
-    assertNoM5EProductionMaterial(path: string, bytes: Uint8Array): void;
-    scanM5EProductionSources(root: string): Promise<string>;
+    assertNoProviderVerificationProductionMaterial(path: string, bytes: Uint8Array): void;
+    scanProviderVerificationProductionSources(root: string): Promise<string>;
   }>;
 }
 
@@ -54,7 +54,7 @@ export function createAgentApi(port: unknown) {
 `;
 }
 
-describe("M5E production and local-only boundaries", () => {
+describe("Provider verification production and local-only boundaries", () => {
   it.each([
     ["apps/desktop/src/utility/index.ts", "process.env.DASHSCOPE_API_KEY", /secret|key/iu],
     ["apps/desktop/src/utility/index.ts", "A white square moves slowly", /prompt/iu],
@@ -62,11 +62,11 @@ describe("M5E production and local-only boundaries", () => {
     ["apps/desktop/src/utility/index.ts", "process.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES", /fixture/iu],
     ["apps/desktop/src/utility/index.ts", "const raw_response = body", /raw|response/iu],
     ["apps/desktop/src/utility/index.ts", "reference/python/runtime.py", /Python|reference/iu],
-    ["apps/desktop/out/main.js", "scripts/run-m5e-gate.mjs", /M5E|gate|script/iu],
+    ["apps/desktop/out/main.js", "scripts/run-provider-verification-gate.mjs", /provider.verification|gate|script/iu],
   ])("rejects forbidden release material in %s", async (path, source, message) => {
     const runtime = await loadRuntime();
     if (runtime === undefined) return;
-    expect(() => runtime.assertNoM5EProductionMaterial(path, Buffer.from(source)))
+    expect(() => runtime.assertNoProviderVerificationProductionMaterial(path, Buffer.from(source)))
       .toThrow(message);
   });
 
@@ -74,7 +74,7 @@ describe("M5E production and local-only boundaries", () => {
     const runtime = await loadRuntime();
     if (runtime === undefined) return;
     const source = await readFile(join(repositoryRoot, agentApiPath));
-    expect(() => runtime.assertNoM5EProductionMaterial(
+    expect(() => runtime.assertNoProviderVerificationProductionMaterial(
       agentApiPath,
       source,
     )).not.toThrow();
@@ -117,7 +117,7 @@ describe("M5E production and local-only boundaries", () => {
     const runtime = await loadRuntime();
     if (runtime === undefined) return;
     const source = await readFile(join(repositoryRoot, agentApiPath), "utf8");
-    expect(() => runtime.assertNoM5EProductionMaterial(
+    expect(() => runtime.assertNoProviderVerificationProductionMaterial(
       agentApiPath,
       Buffer.from(mutate(source)),
     )).toThrow(/raw response/iu);
@@ -285,14 +285,14 @@ describe("M5E production and local-only boundaries", () => {
   ])("rejects %s despite an Agent-like local", async (_label, source, path) => {
     const runtime = await loadRuntime();
     if (runtime === undefined) return;
-    expect(() => runtime.assertNoM5EProductionMaterial(path, Buffer.from(source)))
+    expect(() => runtime.assertNoProviderVerificationProductionMaterial(path, Buffer.from(source)))
       .toThrow(/raw response/iu);
   });
 
   it("scans only bounded production and package material", async () => {
     const runtime = await loadRuntime();
     if (runtime === undefined) return;
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5e-production-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-provider-verification-production-"));
     try {
       await mkdir(join(root, "apps", "desktop", "src"), { recursive: true });
       await mkdir(join(root, "packages", "provider-adapters", "src"), { recursive: true });
@@ -303,26 +303,26 @@ describe("M5E production and local-only boundaries", () => {
         "export const adapter = true;\n");
       await writeFile(join(root, "release", "main.js"),
         "exports.production = true;\n");
-      await expect(runtime.scanM5EProductionSources(root)).resolves.toBe("pass");
+      await expect(runtime.scanProviderVerificationProductionSources(root)).resolves.toBe("pass");
 
       await writeFile(join(root, "release", "main.js"),
         "exports.prompt = 'A white square moves slowly';\n");
-      await expect(runtime.scanM5EProductionSources(root)).rejects.toThrow(/prompt/iu);
+      await expect(runtime.scanProviderVerificationProductionSources(root)).rejects.toThrow(/prompt/iu);
     } finally {
       await rm(root, { force: true, recursive: true });
     }
   });
 
-  it("keeps all M5E runner entrypoints local-only", async () => {
+  it("keeps all provider verification runner entrypoints local-only", async () => {
     const paths = [
-      "scripts/m5e-audit.mjs",
-      "scripts/m5e-audit.runtime.mjs",
-      "scripts/run-m5e-check.runtime.mjs",
-      "scripts/run-m5e-tests.runtime.mjs",
-      "scripts/run-m5e-tests.mjs",
-      "scripts/run-m5e-coverage.mjs",
-      "scripts/run-m5e-repeat.mjs",
-      "scripts/run-m5e-gate.mjs",
+      "scripts/quality/provider-verification/audit.mjs",
+      "scripts/quality/provider-verification/audit.runtime.mjs",
+      "scripts/run-provider-verification-check.runtime.mjs",
+      "scripts/run-provider-verification-tests.runtime.mjs",
+      "scripts/run-provider-verification-tests.mjs",
+      "scripts/run-provider-verification-coverage.mjs",
+      "scripts/run-provider-verification-repeat.mjs",
+      "scripts/run-provider-verification-gate.mjs",
     ];
     for (const path of paths) expect(existsSync(join(repositoryRoot, path))).toBe(true);
     if (paths.some((path) => !existsSync(join(repositoryRoot, path)))) return;
@@ -342,25 +342,22 @@ describe("M5E production and local-only boundaries", () => {
   it("publishes the five exact local package commands", async () => {
     const manifest = JSON.parse(await readFile(join(repositoryRoot, "package.json"), "utf8"));
     expect(manifest.scripts).toMatchObject({
-      "m5e:audit": "node scripts/m5e-audit.mjs",
-      "m5e:gate": "node scripts/run-m5e-gate.mjs",
-      "test:m5e": "node scripts/run-m5e-tests.mjs",
-      "test:m5e:coverage": "node scripts/run-m5e-coverage.mjs",
-      "test:m5e:repeat": "node scripts/run-m5e-repeat.mjs",
+      "provider-verification:audit": "node scripts/quality/provider-verification/audit.mjs",
+      "provider-verification:gate": "node scripts/run-provider-verification-gate.mjs",
+      "test:provider-verification": "node scripts/run-provider-verification-tests.mjs",
+      "test:provider-verification:coverage": "node scripts/run-provider-verification-coverage.mjs",
+      "test:provider-verification:repeat": "node scripts/run-provider-verification-repeat.mjs",
     });
   });
 
-  it("documents the honest local and trusted M5E release contract", async () => {
-    const documentation = await Promise.all([
-      "README.md",
-      "docs/migration/m5e-completion-audit.md",
-    ].map(async (path) => ({
+  it("documents the honest local and trusted provider verification release contract", async () => {
+    const documentation = await Promise.all(["README.md"].map(async (path) => ({
       path,
       source: await readFile(join(repositoryRoot, path), "utf8"),
     })));
     const requiredTerms = [
-      "pnpm m5e:gate",
-      "pnpm m5e:audit",
+      "pnpm provider-verification:gate",
+      "pnpm provider-verification:audit",
       "LOCAL_PASS",
       "TRUSTED_EVIDENCE_BLOCKED",
       "DASHSCOPE_API_KEY",
@@ -376,11 +373,12 @@ describe("M5E production and local-only boundaries", () => {
       }
     }
 
-    const audit = documentation[1]?.source ?? "";
-    expect(audit).toContain("approve_paid_media_smoke");
-    expect(audit).toContain("gh secret set DASHSCOPE_API_KEY");
-    expect(audit).toContain("gh workflow run desktop-build.yml");
-    expect(audit).toContain("gh attestation verify");
+    const workflow = await readFile(
+      join(repositoryRoot, ".github", "workflows", "desktop-build.yml"),
+      "utf8",
+    );
+    expect(workflow).toContain("approve_paid_media_smoke");
+    expect(workflow).toContain("DASHSCOPE_API_KEY");
   });
 
   it("runs the protected paid smoke without uploading generated media", async () => {
@@ -411,7 +409,7 @@ describe("M5E production and local-only boundaries", () => {
     const smoke = media?.steps?.find(({ name }) => name === "Paid DashScope media smoke");
     expect(smoke).toMatchObject({
       env: { ONEPIX_RC_DASHSCOPE_API_KEY: "${{ secrets.DASHSCOPE_API_KEY }}" },
-      run: "pnpm vitest run tests/smoke/m5e-media-rc.smoke.spec.ts",
+      run: "pnpm vitest run tests/smoke/provider-verification-media-rc.smoke.spec.ts",
     });
     expect(media?.steps?.some(({ uses }) => /actions\/upload-artifact/iu.test(uses ?? "")))
       .toBe(false);

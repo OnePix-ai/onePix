@@ -2,13 +2,13 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  parseM5EAuditRecord,
-} from "./m5e/local-evidence.mjs";
+  parseProviderVerificationAuditRecord,
+} from "./quality/provider-verification/local-evidence.mjs";
 import {
-  parseM5EMediaSubject,
-  parseM5ETrustedWrapper,
-} from "./m5e/media-evidence.mjs";
-import { assertM5ESafeEvidenceBytes } from "./m5e/redaction.mjs";
+  parseProviderVerificationMediaSubject,
+  parseProviderVerificationTrustedWrapper,
+} from "./quality/provider-verification/media-evidence.mjs";
+import { assertProviderVerificationSafeEvidenceBytes } from "./quality/provider-verification/redaction.mjs";
 import {
   createProviderCoreEvidenceStore,
   writeProviderCoreEvidenceAtomic,
@@ -23,7 +23,7 @@ const scriptPath = fileURLToPath(import.meta.url);
 const repositoryRootDefault = dirname(dirname(scriptPath));
 
 function invalid() {
-  throw new TypeError("M5E trusted evidence options are invalid");
+  throw new TypeError("ProviderVerification trusted evidence options are invalid");
 }
 
 function requiredEnvironment(environment, name) {
@@ -52,27 +52,27 @@ function containedPath(root, value) {
 function lanePolicy(lane, candidate) {
   if (lane === "local-gate") {
     return Object.freeze({
-      job: "m5e-local",
-      output: "test-results/m5e/trusted/local-gate.json",
-      subject: `test-results/m5e/${candidate}/local/audit.json`,
-      subjectName: "m5e-local-gate.json",
+      job: "provider-verification-local",
+      output: "test-results/provider-verification/trusted/local-gate.json",
+      subject: `test-results/provider-verification/${candidate}/local/audit.json`,
+      subjectName: "provider-verification-local-gate.json",
     });
   }
   if (lane === "media-rc") {
     return Object.freeze({
-      job: "m5e-media-rc",
-      output: "test-results/m5e/trusted/media-rc.json",
-      subject: "test-results/m5e/trusted/media-subject.json",
-      subjectName: "m5e-media-subject.json",
+      job: "provider-verification-media-rc",
+      output: "test-results/provider-verification/trusted/media-rc.json",
+      subject: "test-results/provider-verification/trusted/media-subject.json",
+      subjectName: "provider-verification-media-subject.json",
     });
   }
   invalid();
 }
 
-export async function writeM5ETrustedRecord(options, dependencies = {}) {
+export async function writeProviderVerificationTrustedRecord(options, dependencies = {}) {
   const root = resolve(dependencies.repositoryRoot ?? repositoryRootDefault);
   const environment = dependencies.environment ?? process.env;
-  const candidate = requiredEnvironment(environment, "ONEPIX_M5E_CANDIDATE");
+  const candidate = requiredEnvironment(environment, "ONEPIX_PROVIDER_VERIFICATION_CANDIDATE");
   const workflowRef = requiredEnvironment(environment, "GITHUB_WORKFLOW_REF");
   const workflowSha = requiredEnvironment(environment, "GITHUB_WORKFLOW_SHA");
   const runId = requiredEnvironment(environment, "GITHUB_RUN_ID");
@@ -80,7 +80,7 @@ export async function writeM5ETrustedRecord(options, dependencies = {}) {
   const job = requiredEnvironment(environment, "GITHUB_JOB");
   const producerResult = requiredEnvironment(
     environment,
-    "ONEPIX_M5E_PRODUCER_RESULT",
+    "ONEPIX_PROVIDER_VERIFICATION_PRODUCER_RESULT",
   );
   if (!isProviderCoreCandidate(candidate)) invalid();
   const policy = lanePolicy(options?.lane, candidate);
@@ -105,10 +105,10 @@ export async function writeM5ETrustedRecord(options, dependencies = {}) {
   );
   const value = parseJsonExact(subjectBytes, 1 * 1_024 * 1_024);
   if (options.lane === "local-gate") {
-    const parsed = parseM5EAuditRecord(value);
+    const parsed = parseProviderVerificationAuditRecord(value);
     if (parsed.candidate !== candidate || parsed.status !== "PASS") invalid();
   } else {
-    const parsed = parseM5EMediaSubject(value);
+    const parsed = parseProviderVerificationMediaSubject(value);
     if (
       parsed.candidate !== candidate ||
       !["PASSED", "BUDGET_BLOCKED"].includes(parsed.terminal_status)
@@ -117,14 +117,14 @@ export async function writeM5ETrustedRecord(options, dependencies = {}) {
     }
   }
   const secret = environment.ONEPIX_RC_DASHSCOPE_API_KEY;
-  assertM5ESafeEvidenceBytes([{
+  assertProviderVerificationSafeEvidenceBytes([{
     bytes: subjectBytes,
     name: policy.subjectName,
   }], {
     forbiddenValues:
       typeof secret === "string" && secret.length >= 4 ? [secret] : [],
   });
-  const record = parseM5ETrustedWrapper({
+  const record = parseProviderVerificationTrustedWrapper({
     candidate,
     created_at: (dependencies.now?.() ?? new Date()).toISOString(),
     invocation_id:
@@ -148,7 +148,7 @@ export async function writeM5ETrustedRecord(options, dependencies = {}) {
   return record;
 }
 
-export function parseM5ETrustedRecordArgs(args) {
+export function parseProviderVerificationTrustedRecordArgs(args) {
   const options = {};
   const seen = new Set();
   for (let index = 0; index < args.length; index += 2) {
@@ -176,8 +176,8 @@ export function parseM5ETrustedRecordArgs(args) {
 
 if (process.argv[1] === scriptPath) {
   try {
-    await writeM5ETrustedRecord(
-      parseM5ETrustedRecordArgs(process.argv.slice(2)),
+    await writeProviderVerificationTrustedRecord(
+      parseProviderVerificationTrustedRecordArgs(process.argv.slice(2)),
     );
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);

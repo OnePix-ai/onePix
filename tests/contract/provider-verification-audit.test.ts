@@ -14,15 +14,15 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // @ts-expect-error Executable audit runtime intentionally has no declaration file.
-import { M5E_MAX_EVIDENCE_AGE_MS, assertFreshM5EEvidence, auditM5E, parseM5EAuditArgs, runM5EAudit, validateM5ELocalEvidence, validateM5ETrustedEvidence } from "../../scripts/m5e-audit.runtime.mjs";
+import { PROVIDER_VERIFICATION_MAX_EVIDENCE_AGE_MS, assertFreshProviderVerificationEvidence, auditProviderVerification, parseProviderVerificationAuditArgs, runProviderVerificationAudit, validateProviderVerificationLocalEvidence, validateProviderVerificationTrustedEvidence } from "../../scripts/quality/provider-verification/audit.runtime.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
-import { M5E_GATE_PHASES, M5E_REPEAT_ATTEMPTS, createM5EAttemptRecord, createM5EAuditRecord, createM5ECoverageRecord, createM5EFixtureMatrixRecord, createM5EGateRecord, createM5EGenerationRecord, createM5EPhaseRecord, createM5ERepeatRecord } from "../../scripts/m5e/local-evidence.mjs";
+import { PROVIDER_VERIFICATION_GATE_PHASES, PROVIDER_VERIFICATION_REPEAT_ATTEMPTS, createProviderVerificationAttemptRecord, createProviderVerificationAuditRecord, createProviderVerificationCoverageRecord, createProviderVerificationFixtureMatrixRecord, createProviderVerificationGateRecord, createProviderVerificationGenerationRecord, createProviderVerificationPhaseRecord, createProviderVerificationRepeatRecord } from "../../scripts/quality/provider-verification/local-evidence.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
 import { canonicalJson, sha256 } from "../../scripts/quality/provider-core/evidence-schema.mjs";
 // @ts-expect-error Executable repeat policy intentionally has no declaration file.
-import { M5E_REPEAT_SAFE_RESULT_SHA256, M5E_REPEAT_SCENARIOS, M5E_REPEAT_TEST_NAMES } from "../../scripts/m5e/repeat.mjs";
+import { PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256, PROVIDER_VERIFICATION_REPEAT_SCENARIOS, PROVIDER_VERIFICATION_REPEAT_TEST_NAMES } from "../../scripts/quality/provider-verification/repeat.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
-import { M5E_MEDIA_PHASES, createM5EMediaSubject } from "../../scripts/m5e/media-evidence.mjs";
+import { PROVIDER_VERIFICATION_MEDIA_PHASES, createProviderVerificationMediaSubject } from "../../scripts/quality/provider-verification/media-evidence.mjs";
 
 const candidate = "a".repeat(40);
 const identity = Object.freeze({
@@ -53,14 +53,14 @@ function timestamp(minute: number, second = 0) {
 }
 
 async function validEvidenceRoot() {
-  const root = await mkdtemp(join(tmpdir(), "onepix-m5e-audit-"));
+  const root = await mkdtemp(join(tmpdir(), "onepix-provider-verification-audit-"));
   roots.push(root);
-  const localRoot = join(root, "test-results", "m5e", candidate, "local");
+  const localRoot = join(root, "test-results", "provider-verification", candidate, "local");
   await mkdir(localRoot, { recursive: true });
 
   const fixtureReport = Buffer.from('{"requirements":2,"success":true}\n');
   await writeFile(join(localRoot, "fixture-matrix-result.json"), fixtureReport);
-  const matrix = createM5EFixtureMatrixRecord({
+  const matrix = createProviderVerificationFixtureMatrixRecord({
     ...identity,
     completedAt: timestamp(4, 1),
     externalConnections: 0,
@@ -71,7 +71,7 @@ async function validEvidenceRoot() {
   });
   await writeRecord(join(localRoot, "fixture-matrix.json"), matrix);
 
-  const coverage = createM5ECoverageRecord({
+  const coverage = createProviderVerificationCoverageRecord({
     ...identity,
     branches: 80,
     completedAt: timestamp(5, 1),
@@ -84,18 +84,18 @@ async function validEvidenceRoot() {
   await writeRecord(join(localRoot, "coverage.json"), coverage);
 
   const repeatAttempts = [];
-  for (let index = 0; index < M5E_REPEAT_ATTEMPTS; index += 1) {
+  for (let index = 0; index < PROVIDER_VERIFICATION_REPEAT_ATTEMPTS; index += 1) {
     const attempt = index + 1;
-    const tests = M5E_REPEAT_TEST_NAMES.map((name: string) => ({ name, status: "passed" }));
+    const tests = PROVIDER_VERIFICATION_REPEAT_TEST_NAMES.map((name: string) => ({ name, status: "passed" }));
     const report = Buffer.from(`${JSON.stringify({ success: true, tests })}\n`);
-    const attemptRecord = createM5EAttemptRecord({
+    const attemptRecord = createProviderVerificationAttemptRecord({
       ...identity,
       attempt,
       externalConnections: 0,
       outputSha256: sha256(report),
       paidOperations: 0,
-      safeResultSha256: M5E_REPEAT_SAFE_RESULT_SHA256,
-      scenarios: M5E_REPEAT_SCENARIOS,
+      safeResultSha256: PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
+      scenarios: PROVIDER_VERIFICATION_REPEAT_SCENARIOS,
       tests,
     });
     const number = String(attempt).padStart(2, "0");
@@ -105,12 +105,12 @@ async function validEvidenceRoot() {
       attempt,
       external_connections: 0,
       paid_operations: 0,
-      safe_result_sha256: M5E_REPEAT_SAFE_RESULT_SHA256,
-      scenarios: M5E_REPEAT_SCENARIOS,
+      safe_result_sha256: PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
+      scenarios: PROVIDER_VERIFICATION_REPEAT_SCENARIOS,
       status: "PASS",
     });
   }
-  const repeat = createM5ERepeatRecord({
+  const repeat = createProviderVerificationRepeatRecord({
     ...identity,
     attempts: repeatAttempts,
     completedAt: timestamp(6, 1),
@@ -120,33 +120,33 @@ async function validEvidenceRoot() {
   await writeRecord(join(localRoot, "repeat-summary.json"), repeat);
 
   const phaseReferences = [];
-  for (let index = 0; index < M5E_GATE_PHASES.length; index += 1) {
+  for (let index = 0; index < PROVIDER_VERIFICATION_GATE_PHASES.length; index += 1) {
     const phaseNumber = index + 1;
     const number = String(phaseNumber).padStart(2, "0");
-    const output = Buffer.from(`${M5E_GATE_PHASES[index]}:PASS\n`);
+    const output = Buffer.from(`${PROVIDER_VERIFICATION_GATE_PHASES[index]}:PASS\n`);
     await writeFile(join(localRoot, `phase-${number}.log`), output);
-    const details = M5E_GATE_PHASES[index] === "fixture-matrix"
+    const details = PROVIDER_VERIFICATION_GATE_PHASES[index] === "fixture-matrix"
       ? {
           report_path: matrix.report_path,
           report_sha256: matrix.report_sha256,
           requirement_count: matrix.requirements.length,
         }
-      : M5E_GATE_PHASES[index] === "coverage"
+      : PROVIDER_VERIFICATION_GATE_PHASES[index] === "coverage"
         ? {
             branches: coverage.branches,
             functions: coverage.functions,
             lines: coverage.lines,
             statements: coverage.statements,
           }
-        : M5E_GATE_PHASES[index] === "repeat"
+        : PROVIDER_VERIFICATION_GATE_PHASES[index] === "repeat"
           ? {
-              attempts: M5E_REPEAT_ATTEMPTS,
+              attempts: PROVIDER_VERIFICATION_REPEAT_ATTEMPTS,
               paid_operations: 0,
-              safe_result_sha256: M5E_REPEAT_SAFE_RESULT_SHA256,
-              scenarios: M5E_REPEAT_SCENARIOS,
+              safe_result_sha256: PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
+              scenarios: PROVIDER_VERIFICATION_REPEAT_SCENARIOS,
             }
           : {};
-    const phase = createM5EPhaseRecord({
+    const phase = createProviderVerificationPhaseRecord({
       ...identity,
       completedAt: timestamp(phaseNumber, 1),
       details,
@@ -160,20 +160,20 @@ async function validEvidenceRoot() {
     phaseReferences.push({ path: `phase-${number}.json`, sha256: sha256(phaseBytes) });
   }
 
-  const gate = createM5EGateRecord({
+  const gate = createProviderVerificationGateRecord({
     ...identity,
     completedAt: timestamp(11, 1),
     phases: phaseReferences,
     startedAt: timestamp(1),
   });
   const gateBytes = await writeRecord(join(localRoot, "gate.json"), gate);
-  const audit = createM5EAuditRecord({
+  const audit = createProviderVerificationAuditRecord({
     ...identity,
     completedAt: timestamp(12),
     gateSha256: sha256(gateBytes),
   });
   await writeRecord(join(localRoot, "audit.json"), audit);
-  const generation = createM5EGenerationRecord({
+  const generation = createProviderVerificationGenerationRecord({
     ...identity,
     status: "audited",
     updatedAt: timestamp(12),
@@ -183,7 +183,7 @@ async function validEvidenceRoot() {
 }
 
 function mediaPhases(statuses: readonly string[]) {
-  return M5E_MEDIA_PHASES.map((name: string, index: number) => ({
+  return PROVIDER_VERIFICATION_MEDIA_PHASES.map((name: string, index: number) => ({
     elapsed_ms: statuses[index] === "NOT_RUN" ? 0 : index + 1,
     name,
     status: statuses[index],
@@ -191,7 +191,7 @@ function mediaPhases(statuses: readonly string[]) {
 }
 
 function passedMediaSubject(overrides: Record<string, unknown> = {}) {
-  return createM5EMediaSubject({
+  return createProviderVerificationMediaSubject({
     candidate,
     completedAt: "2026-08-03T00:14:02.000Z",
     externalConnections: 5,
@@ -219,7 +219,7 @@ function trustedWrapper(lane: "local-gate" | "media-rc", subjectSha256: string) 
     candidate,
     created_at: "2026-08-03T00:15:00.000Z",
     invocation_id: "https://github.com/OnePix-ai/onePix/actions/runs/123/attempts/1",
-    job: lane === "local-gate" ? "m5e-local" : "m5e-media-rc",
+    job: lane === "local-gate" ? "provider-verification-local" : "provider-verification-media-rc",
     lane,
     producer_result: "success",
     repository: "OnePix-ai/onePix",
@@ -229,8 +229,8 @@ function trustedWrapper(lane: "local-gate" | "media-rc", subjectSha256: string) 
     source_digest: candidate,
     status: "PASS",
     subject_path: lane === "local-gate"
-      ? "m5e-local-gate.json"
-      : "m5e-media-subject.json",
+      ? "provider-verification-local-gate.json"
+      : "provider-verification-media-subject.json",
     subject_sha256: subjectSha256,
     trust_scope: "github-actions-attested-v1",
     workflow_ref: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
@@ -240,12 +240,12 @@ function trustedWrapper(lane: "local-gate" | "media-rc", subjectSha256: string) 
 
 async function validTrustedRoot() {
   const local = await validEvidenceRoot();
-  const trustedRoot = join(local.root, "test-results", "m5e", "trusted");
+  const trustedRoot = join(local.root, "test-results", "provider-verification", "trusted");
   await mkdir(trustedRoot, { recursive: true });
   const localSubject = await readFile(join(local.localRoot, "audit.json"));
   const mediaSubject = recordBytes(passedMediaSubject());
-  await writeFile(join(trustedRoot, "m5e-local-gate.json"), localSubject);
-  await writeFile(join(trustedRoot, "m5e-media-subject.json"), mediaSubject);
+  await writeFile(join(trustedRoot, "provider-verification-local-gate.json"), localSubject);
+  await writeFile(join(trustedRoot, "provider-verification-media-subject.json"), mediaSubject);
   await writeRecord(
     join(trustedRoot, "local-gate.json"),
     trustedWrapper("local-gate", sha256(localSubject)),
@@ -283,9 +283,9 @@ function trustedOptions(
 }
 
 async function replaceMediaSubject(root: string, mediaSubject: unknown) {
-  const trustedRoot = join(root, "test-results", "m5e", "trusted");
+  const trustedRoot = join(root, "test-results", "provider-verification", "trusted");
   const bytes = recordBytes(mediaSubject);
-  await writeFile(join(trustedRoot, "m5e-media-subject.json"), bytes);
+  await writeFile(join(trustedRoot, "provider-verification-media-subject.json"), bytes);
   await writeRecord(
     join(trustedRoot, "media-rc.json"),
     trustedWrapper("media-rc", sha256(bytes)),
@@ -311,10 +311,10 @@ async function rewritePhaseAndChain(
   await writeRecord(auditPath, audit);
 }
 
-describe("M5E local evidence audit", () => {
+describe("ProviderVerification local evidence audit", () => {
   it("validates the exact complete audit-to-output digest chain", async () => {
     const { root } = await validEvidenceRoot();
-    await expect(validateM5ELocalEvidence({
+    await expect(validateProviderVerificationLocalEvidence({
       candidate,
       evidenceRoot: root,
       now: new Date("2026-08-03T01:00:00.000Z"),
@@ -322,14 +322,14 @@ describe("M5E local evidence audit", () => {
   });
 
   it("returns missing only for an absent root and rejects a partial tree", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5e-missing-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-provider-verification-missing-"));
     roots.push(root);
-    await expect(validateM5ELocalEvidence({ candidate, evidenceRoot: root }))
+    await expect(validateProviderVerificationLocalEvidence({ candidate, evidenceRoot: root }))
       .resolves.toBe("missing");
 
     const valid = await validEvidenceRoot();
     await unlink(join(valid.localRoot, "phase-11.log"));
-    await expect(validateM5ELocalEvidence({
+    await expect(validateProviderVerificationLocalEvidence({
       candidate,
       evidenceRoot: valid.root,
       now: new Date("2026-08-03T01:00:00.000Z"),
@@ -339,24 +339,24 @@ describe("M5E local evidence audit", () => {
   it("rejects extra files, symlinks, and hard-link aliases", async () => {
     const extra = await validEvidenceRoot();
     await writeFile(join(extra.localRoot, "unexpected.json"), "{}\n");
-    await expect(validateM5ELocalEvidence({ candidate, evidenceRoot: extra.root }))
+    await expect(validateProviderVerificationLocalEvidence({ candidate, evidenceRoot: extra.root }))
       .rejects.toThrow(/unexpected/iu);
 
     const symbolic = await validEvidenceRoot();
     await symlink(join(symbolic.localRoot, "gate.json"), join(symbolic.localRoot, "linked.json"));
-    await expect(validateM5ELocalEvidence({ candidate, evidenceRoot: symbolic.root }))
+    await expect(validateProviderVerificationLocalEvidence({ candidate, evidenceRoot: symbolic.root }))
       .rejects.toThrow(/symbolic|symlink/iu);
 
     const hard = await validEvidenceRoot();
     await link(join(hard.localRoot, "gate.json"), join(hard.root, "gate-alias.json"));
-    await expect(validateM5ELocalEvidence({ candidate, evidenceRoot: hard.root }))
+    await expect(validateProviderVerificationLocalEvidence({ candidate, evidenceRoot: hard.root }))
       .rejects.toThrow(/hard.?link/iu);
   });
 
   it("rejects wrong output hashes and reordered phase time", async () => {
     const wrongHash = await validEvidenceRoot();
     await writeFile(join(wrongHash.localRoot, "phase-10.log"), "tampered\n");
-    await expect(validateM5ELocalEvidence({
+    await expect(validateProviderVerificationLocalEvidence({
       candidate,
       evidenceRoot: wrongHash.root,
       now: new Date("2026-08-03T01:00:00.000Z"),
@@ -368,7 +368,7 @@ describe("M5E local evidence audit", () => {
       completed_at: timestamp(1, 30),
       started_at: timestamp(1),
     }));
-    await expect(validateM5ELocalEvidence({
+    await expect(validateProviderVerificationLocalEvidence({
       candidate,
       evidenceRoot: reordered.root,
       now: new Date("2026-08-03T01:00:00.000Z"),
@@ -377,14 +377,14 @@ describe("M5E local evidence audit", () => {
 
   it("rejects stale, future, wrong-identity, and wrong-gate audit evidence", async () => {
     const stale = await validEvidenceRoot();
-    await expect(validateM5ELocalEvidence({
+    await expect(validateProviderVerificationLocalEvidence({
       candidate,
       evidenceRoot: stale.root,
-      now: new Date(Date.parse(timestamp(12)) + M5E_MAX_EVIDENCE_AGE_MS + 1),
+      now: new Date(Date.parse(timestamp(12)) + PROVIDER_VERIFICATION_MAX_EVIDENCE_AGE_MS + 1),
     })).rejects.toThrow(/expired/iu);
 
     const future = await validEvidenceRoot();
-    await expect(validateM5ELocalEvidence({
+    await expect(validateProviderVerificationLocalEvidence({
       candidate,
       evidenceRoot: future.root,
       now: new Date("2026-08-03T00:11:59.999Z"),
@@ -395,7 +395,7 @@ describe("M5E local evidence audit", () => {
     const coverage = JSON.parse(await readFile(coveragePath, "utf8"));
     coverage.safe_snapshot_sha256 = "e".repeat(64);
     await writeRecord(coveragePath, coverage);
-    await expect(validateM5ELocalEvidence({
+    await expect(validateProviderVerificationLocalEvidence({
       candidate,
       evidenceRoot: identityMismatch.root,
       now: new Date("2026-08-03T01:00:00.000Z"),
@@ -406,7 +406,7 @@ describe("M5E local evidence audit", () => {
     const audit = JSON.parse(await readFile(auditPath, "utf8"));
     audit.gate_sha256 = "f".repeat(64);
     await writeRecord(auditPath, audit);
-    await expect(validateM5ELocalEvidence({
+    await expect(validateProviderVerificationLocalEvidence({
       candidate,
       evidenceRoot: wrongGate.root,
       now: new Date("2026-08-03T01:00:00.000Z"),
@@ -414,18 +414,18 @@ describe("M5E local evidence audit", () => {
   });
 
   it("keeps local and trusted completion dimensions honest", () => {
-    expect(auditM5E({
+    expect(auditProviderVerification({
       candidate,
       candidateClean: true,
       evidence: "pass",
       evidenceCandidate: candidate,
       trusted: "missing",
     })).toEqual({
-      blockers: ["M5E_TRUSTED_EVIDENCE_MISSING"],
+      blockers: ["PROVIDER_VERIFICATION_TRUSTED_EVIDENCE_MISSING"],
       local_status: "LOCAL_PASS",
       trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
     });
-    expect(auditM5E({
+    expect(auditProviderVerification({
       candidate,
       candidateClean: true,
       evidence: "pass",
@@ -436,36 +436,36 @@ describe("M5E local evidence audit", () => {
       local_status: "LOCAL_PASS",
       trusted_evidence_status: "TRUSTED_EVIDENCE_PASS",
     });
-    expect(auditM5E({
+    expect(auditProviderVerification({
       candidate,
       candidateClean: false,
       evidence: "pass",
       evidenceCandidate: candidate,
       trusted: "pass",
     })).toMatchObject({ local_status: "LOCAL_FAILED" });
-    expect(auditM5E({
+    expect(auditProviderVerification({
       candidate,
       candidateClean: true,
       evidence: "pass",
       evidenceCandidate: candidate,
       trusted: "expired",
-    }).blockers).toContain("M5E_TRUSTED_EVIDENCE_EXPIRED");
-    expect(auditM5E({
+    }).blockers).toContain("PROVIDER_VERIFICATION_TRUSTED_EVIDENCE_EXPIRED");
+    expect(auditProviderVerification({
       candidate,
       candidateClean: true,
       evidence: "pass",
       evidenceCandidate: candidate,
       trusted: "attestation-invalid",
-    }).blockers).toContain("M5E_TRUSTED_ATTESTATION_INVALID");
+    }).blockers).toContain("PROVIDER_VERIFICATION_TRUSTED_ATTESTATION_INVALID");
   });
 
   it("rejects stale timestamps and ambiguous CLI arguments", () => {
-    expect(() => assertFreshM5EEvidence(
+    expect(() => assertFreshProviderVerificationEvidence(
       "2026-08-03T00:00:00.000Z",
       new Date("2026-08-04T00:00:00.001Z"),
     )).toThrow(/expired/iu);
-    expect(parseM5EAuditArgs([])).toEqual({ requireTrusted: false });
-    expect(parseM5EAuditArgs([
+    expect(parseProviderVerificationAuditArgs([])).toEqual({ requireTrusted: false });
+    expect(parseProviderVerificationAuditArgs([
       "--evidence", "/tmp/local",
       "--require-trusted",
       "--trusted", "/tmp/evidence",
@@ -480,14 +480,14 @@ describe("M5E local evidence audit", () => {
       ["--trusted", "a", "--trusted", "b"],
       ["--evidence", "a", "--evidence", "b"],
       ["--unknown"],
-    ]) expect(() => parseM5EAuditArgs(args)).toThrow(/arguments/iu);
+    ]) expect(() => parseProviderVerificationAuditArgs(args)).toThrow(/arguments/iu);
   });
 
-  it("validates the complete PROVIDER_CORE and M5E trusted evidence set", async () => {
+  it("validates the complete PROVIDER_CORE and ProviderVerification trusted evidence set", async () => {
     const evidence = await validTrustedRoot();
     const options = trustedOptions(evidence.root);
 
-    await expect(validateM5ETrustedEvidence(options)).resolves.toBe("pass");
+    await expect(validateProviderVerificationTrustedEvidence(options)).resolves.toBe("pass");
     expect(options.validateProviderCoreTrustedEvidence).toHaveBeenCalledWith(expect.objectContaining({
       candidate,
       producerResults: { contract: "success", package: "success" },
@@ -503,7 +503,7 @@ describe("M5E local evidence audit", () => {
     const previousExitCode = process.exitCode;
     const consoleSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
-      await expect(runM5EAudit({
+      await expect(runProviderVerificationAudit({
         executionContext: Object.freeze({
           environment: Object.freeze({}),
           gitEnvironment: Object.freeze({ LANG: "C", LC_ALL: "C" }),
@@ -547,7 +547,7 @@ describe("M5E local evidence audit", () => {
   it("rejects unknown trusted files and wrong wrapper provenance", async () => {
     const extra = await validTrustedRoot();
     await writeFile(join(extra.trustedRoot, "unexpected.json"), "{}\n");
-    await expect(validateM5ETrustedEvidence(trustedOptions(extra.root)))
+    await expect(validateProviderVerificationTrustedEvidence(trustedOptions(extra.root)))
       .resolves.toBe("invalid");
 
     for (const mutation of [
@@ -561,7 +561,7 @@ describe("M5E local evidence audit", () => {
       const path = join(evidence.trustedRoot, "media-rc.json");
       const wrapper = JSON.parse(await readFile(path, "utf8"));
       await writeRecord(path, { ...wrapper, ...mutation });
-      await expect(validateM5ETrustedEvidence(trustedOptions(evidence.root)))
+      await expect(validateProviderVerificationTrustedEvidence(trustedOptions(evidence.root)))
         .resolves.toBe("invalid");
     }
   });
@@ -573,7 +573,7 @@ describe("M5E local evidence audit", () => {
   ] as const)("maps media %s to trusted status %s", async (terminal, expected) => {
     const evidence = await validTrustedRoot();
     const media = terminal === "SKIPPED" || terminal === "BUDGET_BLOCKED"
-      ? createM5EMediaSubject({
+      ? createProviderVerificationMediaSubject({
           candidate,
           completedAt: "2026-08-03T00:14:00.001Z",
           externalConnections: 0,
@@ -588,7 +588,7 @@ describe("M5E local evidence audit", () => {
           startedAt: "2026-08-03T00:14:00.000Z",
           terminalStatus: terminal,
         })
-      : createM5EMediaSubject({
+      : createProviderVerificationMediaSubject({
           candidate,
           completedAt: "2026-08-03T00:14:00.002Z",
           externalConnections: 1,
@@ -603,7 +603,7 @@ describe("M5E local evidence audit", () => {
         });
     await replaceMediaSubject(evidence.root, media);
 
-    await expect(validateM5ETrustedEvidence(trustedOptions(evidence.root)))
+    await expect(validateProviderVerificationTrustedEvidence(trustedOptions(evidence.root)))
       .resolves.toBe(expected);
   });
 
@@ -613,11 +613,11 @@ describe("M5E local evidence audit", () => {
       completedAt: "2026-08-01T00:00:02.000Z",
       startedAt: "2026-08-01T00:00:00.000Z",
     }));
-    await expect(validateM5ETrustedEvidence(trustedOptions(expired.root)))
+    await expect(validateProviderVerificationTrustedEvidence(trustedOptions(expired.root)))
       .resolves.toBe("expired");
 
     const unattested = await validTrustedRoot();
-    await expect(validateM5ETrustedEvidence(trustedOptions(unattested.root, {
+    await expect(validateProviderVerificationTrustedEvidence(trustedOptions(unattested.root, {
       verifyAttestation: vi.fn(async () => false),
     }))).resolves.toBe("attestation-invalid");
   });
@@ -631,7 +631,7 @@ describe("M5E local evidence audit", () => {
       created_at: "2026-08-03T00:14:01.000Z",
     });
 
-    await expect(validateM5ETrustedEvidence(trustedOptions(evidence.root)))
+    await expect(validateProviderVerificationTrustedEvidence(trustedOptions(evidence.root)))
       .resolves.toBe("invalid");
   });
 
@@ -641,7 +641,7 @@ describe("M5E local evidence audit", () => {
     ["attestation-invalid", "attestation-invalid"],
   ] as const)("propagates PROVIDER_CORE trusted status %s", async (providerCoreStatus, expected) => {
     const evidence = await validTrustedRoot();
-    await expect(validateM5ETrustedEvidence(trustedOptions(evidence.root, {
+    await expect(validateProviderVerificationTrustedEvidence(trustedOptions(evidence.root, {
       validateProviderCoreTrustedEvidence: vi.fn(async () => providerCoreStatus),
     }))).resolves.toBe(expected);
   });

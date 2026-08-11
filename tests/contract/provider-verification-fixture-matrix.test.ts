@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable Fixture matrix policy intentionally has no declaration file.
-import { M5E_FIXTURE_REQUIREMENTS, M5E_FIXTURE_TEST_FILES, createM5EFixtureMatrixRecord, parseM5EFixtureVitestReport } from "../../scripts/m5e/fixture-matrix.mjs";
+import { PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS, PROVIDER_VERIFICATION_FIXTURE_TEST_FILES, createProviderVerificationFixtureMatrixRecord, parseProviderVerificationFixtureVitestReport } from "../../scripts/quality/provider-verification/fixture-matrix.mjs";
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
 import { sha256 } from "../../scripts/quality/provider-core/evidence-schema.mjs";
 
@@ -36,8 +36,8 @@ const requiredIds = [
 
 function machineReport() {
   const assertionsByFile = new Map<string, Map<string, string>>();
-  for (const file of M5E_FIXTURE_TEST_FILES) assertionsByFile.set(file, new Map());
-  for (const requirement of M5E_FIXTURE_REQUIREMENTS) {
+  for (const file of PROVIDER_VERIFICATION_FIXTURE_TEST_FILES) assertionsByFile.set(file, new Map());
+  for (const requirement of PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS) {
     assertionsByFile.get(requirement.test_file)?.set(requirement.test_name, "passed");
   }
   return {
@@ -56,12 +56,12 @@ function reportBytes(report = machineReport()) {
   return Buffer.from(JSON.stringify(report));
 }
 
-describe("M5E machine-complete Fixture matrix", () => {
+describe("ProviderVerification machine-complete Fixture matrix", () => {
   it("commits the exact semantic requirement IDs in review order", () => {
-    expect(M5E_FIXTURE_REQUIREMENTS.map(({ id }: { id: string }) => id)).toEqual(requiredIds);
+    expect(PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS.map(({ id }: { id: string }) => id)).toEqual(requiredIds);
     expect(new Set(requiredIds).size).toBe(requiredIds.length);
-    expect(Object.isFrozen(M5E_FIXTURE_REQUIREMENTS)).toBe(true);
-    for (const requirement of M5E_FIXTURE_REQUIREMENTS) {
+    expect(Object.isFrozen(PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS)).toBe(true);
+    for (const requirement of PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS) {
       expect(Object.keys(requirement).sort()).toEqual([
         "capability",
         "id",
@@ -70,12 +70,12 @@ describe("M5E machine-complete Fixture matrix", () => {
         "test_name",
       ]);
       expect(Object.isFrozen(requirement)).toBe(true);
-      expect(M5E_FIXTURE_TEST_FILES).toContain(requirement.test_file);
+      expect(PROVIDER_VERIFICATION_FIXTURE_TEST_FILES).toContain(requirement.test_file);
     }
   });
 
   it("selects the exact owning test files without wildcard ambiguity", () => {
-    expect(M5E_FIXTURE_TEST_FILES).toEqual([
+    expect(PROVIDER_VERIFICATION_FIXTURE_TEST_FILES).toEqual([
       "packages/testing/test/provider-fixture.test.ts",
       "tests/contract/provider-http.contract.test.ts",
       "packages/provider-adapters/test/http-transport.test.ts",
@@ -97,14 +97,14 @@ describe("M5E machine-complete Fixture matrix", () => {
       "packages/model-ports/test/speech.test.ts",
       "tests/integration/speech-providers-runtime.test.ts",
     ]);
-    expect(Object.isFrozen(M5E_FIXTURE_TEST_FILES)).toBe(true);
-    expect(new Set(M5E_FIXTURE_TEST_FILES).size).toBe(M5E_FIXTURE_TEST_FILES.length);
+    expect(Object.isFrozen(PROVIDER_VERIFICATION_FIXTURE_TEST_FILES)).toBe(true);
+    expect(new Set(PROVIDER_VERIFICATION_FIXTURE_TEST_FILES).size).toBe(PROVIDER_VERIFICATION_FIXTURE_TEST_FILES.length);
   });
 
   it("accounts for every exact passed assertion in a machine report", () => {
-    const parsed = parseM5EFixtureVitestReport(reportBytes());
+    const parsed = parseProviderVerificationFixtureVitestReport(reportBytes());
     expect(parsed.requirements).toEqual(requiredIds);
-    expect(parsed.test_files).toEqual(M5E_FIXTURE_TEST_FILES);
+    expect(parsed.test_files).toEqual(PROVIDER_VERIFICATION_FIXTURE_TEST_FILES);
     expect(parsed.tests).toHaveLength(requiredIds.length);
     expect(parsed.tests.every(({ status }: { status: string }) => status === "passed"))
       .toBe(true);
@@ -120,7 +120,7 @@ describe("M5E machine-complete Fixture matrix", () => {
     provider.assertionResults = provider.assertionResults.filter(({ fullName }) =>
       fullName !== "OpenAI-compatible HTTP contract maps HTTP 401 to AUTHENTICATION_FAILED"
     );
-    expect(() => parseM5EFixtureVitestReport(reportBytes(omitted))).toThrow(/requirement/iu);
+    expect(() => parseProviderVerificationFixtureVitestReport(reportBytes(omitted))).toThrow(/requirement/iu);
 
     for (const status of ["skipped", "failed"]) {
       const report = machineReport();
@@ -128,12 +128,12 @@ describe("M5E machine-complete Fixture matrix", () => {
         name.endsWith("tests/contract/provider-http.contract.test.ts")
       )!;
       result.assertionResults.find(({ fullName }) => fullName.includes("HTTP 401"))!.status = status;
-      expect(() => parseM5EFixtureVitestReport(reportBytes(report))).toThrow(/requirement|report/iu);
+      expect(() => parseProviderVerificationFixtureVitestReport(reportBytes(report))).toThrow(/requirement|report/iu);
     }
 
     const duplicate = machineReport();
     duplicate.testResults.push(duplicate.testResults[0]!);
-    expect(() => parseM5EFixtureVitestReport(reportBytes(duplicate))).toThrow(/file|report/iu);
+    expect(() => parseProviderVerificationFixtureVitestReport(reportBytes(duplicate))).toThrow(/file|report/iu);
 
     const unexpected = machineReport();
     unexpected.testResults.push({
@@ -141,12 +141,12 @@ describe("M5E machine-complete Fixture matrix", () => {
       name: "/workspace/onePix/tests/unexpected.test.ts",
       status: "passed",
     });
-    expect(() => parseM5EFixtureVitestReport(reportBytes(unexpected))).toThrow(/file|report/iu);
+    expect(() => parseProviderVerificationFixtureVitestReport(reportBytes(unexpected))).toThrow(/file|report/iu);
   });
 
   it("creates the exact sorted local matrix record from the committed set", () => {
     const bytes = reportBytes();
-    const record = createM5EFixtureMatrixRecord({
+    const record = createProviderVerificationFixtureMatrixRecord({
       candidate: "a".repeat(40),
       completedAt: "2026-08-03T00:04:00.000Z",
       externalConnections: 0,

@@ -4,13 +4,13 @@ import { runProviderCorePublicEntrypoint } from "./quality/provider-core/public-
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const runtimeUrl = new URL("./run-m5e-tests.runtime.mjs", import.meta.url);
+    const runtimeUrl = new URL("./run-provider-verification-tests.runtime.mjs", import.meta.url);
     const checkRuntime = await import(
-      new URL("./run-m5e-check.runtime.mjs", import.meta.url)
+      new URL("./run-provider-verification-check.runtime.mjs", import.meta.url)
     );
-    const checkPreflight = await checkRuntime.runM5ECheckPreflight();
+    const checkPreflight = await checkRuntime.runProviderVerificationCheckPreflight();
     const result = await runProviderCorePublicEntrypoint({
-      run: (runtime, context) => runtime.runM5EGate({
+      run: (runtime, context) => runtime.runProviderVerificationGate({
         checkPreflight,
         executionContext: context,
       }),

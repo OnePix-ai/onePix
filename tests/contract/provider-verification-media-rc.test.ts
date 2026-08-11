@@ -11,14 +11,14 @@ import {
 } from "@onepix/testing";
 
 import {
-  M5EMediaRcPhaseError,
-  runM5EMediaRc,
-  type M5EMediaRcDependencies,
-  type M5EMediaRcExecutionContext,
-} from "../smoke/m5e-media-rc";
+  ProviderVerificationMediaRcPhaseError,
+  runProviderVerificationMediaRc,
+  type ProviderVerificationMediaRcDependencies,
+  type ProviderVerificationMediaRcExecutionContext,
+} from "../smoke/provider-verification-media-rc";
 import {
   executeDashScopeVideoForFixture,
-} from "../smoke/m5e-dashscope-runtime";
+} from "../smoke/provider-verification-dashscope-runtime";
 
 const candidate = "a".repeat(40);
 const output = Object.freeze({
@@ -37,10 +37,10 @@ function clock() {
   return () => new Date(tick++);
 }
 
-function successDependencies(overrides: Partial<M5EMediaRcDependencies> = {}) {
+function successDependencies(overrides: Partial<ProviderVerificationMediaRcDependencies> = {}) {
   return {
     cleanup: vi.fn(async () => undefined),
-    executeDashScope: vi.fn(async (context: M5EMediaRcExecutionContext) => {
+    executeDashScope: vi.fn(async (context: ProviderVerificationMediaRcExecutionContext) => {
       const {
         credential,
         recordExternalConnection,
@@ -77,7 +77,7 @@ async function failedAt(
     if (phase === "authentication" || phase === "submission") {
       await runAcceptedSubmission(async () => {
         recordExternalConnection();
-        if (phase === "authentication") throw new M5EMediaRcPhaseError("authentication");
+        if (phase === "authentication") throw new ProviderVerificationMediaRcPhaseError("authentication");
         throw new Error("provider body must never escape");
       });
       throw new Error("unreachable");
@@ -99,17 +99,17 @@ async function failedAt(
       throw new Error("private path /tmp/video.mp4");
     });
   }
-  return runM5EMediaRc({
+  return runProviderVerificationMediaRc({
     apiKey: "secret-value",
     budgetApproved: true,
     candidate,
   }, dependencies);
 }
 
-describe("M5E safe media RC state machine", () => {
+describe("ProviderVerification safe media RC state machine", () => {
   it("emits budget-blocked evidence without credentials, cleanup, or Provider work", async () => {
     const dependencies = successDependencies();
-    await expect(runM5EMediaRc({
+    await expect(runProviderVerificationMediaRc({
       apiKey: undefined,
       budgetApproved: false,
       candidate,
@@ -125,7 +125,7 @@ describe("M5E safe media RC state machine", () => {
 
   it("emits credential-unavailable evidence without Provider work", async () => {
     const dependencies = successDependencies();
-    const subject = await runM5EMediaRc({
+    const subject = await runProviderVerificationMediaRc({
       apiKey: undefined,
       budgetApproved: true,
       candidate,
@@ -150,7 +150,7 @@ describe("M5E safe media RC state machine", () => {
       captured = context.credential;
       return execute(context);
     });
-    const subject = await runM5EMediaRc({
+    const subject = await runProviderVerificationMediaRc({
       apiKey: "secret-value",
       budgetApproved: true,
       candidate,
@@ -200,7 +200,7 @@ describe("M5E safe media RC state machine", () => {
         return output;
       }),
     });
-    const subject = await runM5EMediaRc({
+    const subject = await runProviderVerificationMediaRc({
       apiKey: "secret-value",
       budgetApproved: true,
       candidate,
@@ -211,7 +211,7 @@ describe("M5E safe media RC state machine", () => {
   });
 
   it("reports a pre-network executor failure without inventing a connection", async () => {
-    const subject = await runM5EMediaRc({
+    const subject = await runProviderVerificationMediaRc({
       apiKey: "secret-value",
       budgetApproved: true,
       candidate,
@@ -237,7 +237,7 @@ describe("M5E safe media RC state machine", () => {
       throw new Error("post-decode private verification detail");
     });
 
-    const subject = await runM5EMediaRc({
+    const subject = await runProviderVerificationMediaRc({
       apiKey: "secret-value",
       budgetApproved: true,
       candidate,
@@ -250,7 +250,7 @@ describe("M5E safe media RC state machine", () => {
   });
 
   it("never writes the secret, constant prompt, URL, headers, ids, paths, or failures", async () => {
-    const subject = await runM5EMediaRc({
+    const subject = await runProviderVerificationMediaRc({
       apiKey: "secret-value",
       budgetApproved: true,
       candidate,
@@ -269,9 +269,9 @@ describe("M5E safe media RC state machine", () => {
   });
 
   it("runs the production DashScope composition against bounded fixtures", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m5e-dashscope-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-provider-verification-dashscope-"));
     const video = new Uint8Array(await readFile(new URL(
-      "../fixtures/media/m5e-rc-output.mp4",
+      "../fixtures/media/provider-verification-rc-output.mp4",
       import.meta.url,
     )));
     const videoDigest = createHash("sha256").update(video).digest("hex");
@@ -315,7 +315,7 @@ describe("M5E safe media RC state machine", () => {
                   submit_time: "2026-08-03 09:00:00.000",
                   task_id: "fixture-video-1",
                   task_status: "SUCCEEDED",
-                  video_url: "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/m5e/video.mp4?signature=fixture",
+                  video_url: "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/provider-verification/video.mp4?signature=fixture",
                 },
                 request_id: "fixture-request-4",
                 usage: {
@@ -333,7 +333,7 @@ describe("M5E safe media RC state machine", () => {
         },
         {
           method: "GET",
-          path: "/m5e/video.mp4",
+          path: "/provider-verification/video.mp4",
           responses: [{
             headers: { "content-type": "video/mp4" },
             raw: video,
@@ -395,7 +395,7 @@ describe("M5E safe media RC state machine", () => {
         "GET /api/v1/tasks/fixture-video-1",
         "GET /api/v1/tasks/fixture-video-1",
         "GET /api/v1/tasks/fixture-video-1",
-        "GET /m5e/video.mp4",
+        "GET /provider-verification/video.mp4",
       ]);
       const submissions = fixture.requests().filter(({ method }) => method === "POST");
       expect(submissions).toHaveLength(1);

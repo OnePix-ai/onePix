@@ -2,44 +2,44 @@ import { lstat, readdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createProviderCoreEvidenceStore } from "./quality/provider-core/evidence-store.mjs";
+import { createProviderCoreEvidenceStore } from "../provider-core/evidence-store.mjs";
 import {
   captureProviderCoreBootstrapSnapshot,
   createProviderCoreExecutionContext,
-} from "./quality/provider-core/execution-context.mjs";
-import { captureProviderCoreGitSnapshot } from "./quality/provider-core/git-snapshot.mjs";
-import { canonicalJson, parseJsonExact, sha256 } from "./quality/provider-core/evidence-schema.mjs";
+} from "../provider-core/execution-context.mjs";
+import { captureProviderCoreGitSnapshot } from "../provider-core/git-snapshot.mjs";
+import { canonicalJson, parseJsonExact, sha256 } from "../provider-core/evidence-schema.mjs";
 import {
   validateProviderCoreTrustedEvidence as validateProviderCoreTrustedEvidenceDefault,
   verifyProviderCoreAttestation,
-} from "./quality/provider-core/audit.runtime.mjs";
+} from "../provider-core/audit.runtime.mjs";
 import {
-  M5E_GATE_PHASES,
-  M5E_REPEAT_ATTEMPTS,
-  parseM5EAttemptRecord,
-  parseM5EAuditRecord,
-  parseM5ECoverageRecord,
-  parseM5EFixtureMatrixRecord,
-  parseM5EGateRecord,
-  parseM5EGenerationRecord,
-  parseM5EPhaseRecord,
-  parseM5ERepeatRecord,
-  sameM5EIdentity,
-} from "./m5e/local-evidence.mjs";
+  PROVIDER_VERIFICATION_GATE_PHASES,
+  PROVIDER_VERIFICATION_REPEAT_ATTEMPTS,
+  parseProviderVerificationAttemptRecord,
+  parseProviderVerificationAuditRecord,
+  parseProviderVerificationCoverageRecord,
+  parseProviderVerificationFixtureMatrixRecord,
+  parseProviderVerificationGateRecord,
+  parseProviderVerificationGenerationRecord,
+  parseProviderVerificationPhaseRecord,
+  parseProviderVerificationRepeatRecord,
+  sameProviderVerificationIdentity,
+} from "./local-evidence.mjs";
 import {
-  parseM5EMediaSubject,
-  parseM5ETrustedWrapper,
-} from "./m5e/media-evidence.mjs";
-import { assertM5ESafeEvidenceBytes } from "./m5e/redaction.mjs";
+  parseProviderVerificationMediaSubject,
+  parseProviderVerificationTrustedWrapper,
+} from "./media-evidence.mjs";
+import { assertProviderVerificationSafeEvidenceBytes } from "./redaction.mjs";
 
-const repositoryRootDefault = dirname(dirname(fileURLToPath(import.meta.url)));
-export const M5E_MAX_EVIDENCE_AGE_MS = 24 * 60 * 60 * 1_000;
+const repositoryRootDefault = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+export const PROVIDER_VERIFICATION_MAX_EVIDENCE_AGE_MS = 24 * 60 * 60 * 1_000;
 const maximumEvidenceBytes = 16 * 1_024 * 1_024;
 const maximumTrustedFileBytes = 1 * 1_024 * 1_024;
-const trustedM5EFiles = Object.freeze([
+const trustedProviderVerificationFiles = Object.freeze([
   "local-gate.json",
-  "m5e-local-gate.json",
-  "m5e-media-subject.json",
+  "provider-verification-local-gate.json",
+  "provider-verification-media-subject.json",
   "media-rc.json",
 ]);
 
@@ -69,26 +69,26 @@ function expectedLocalFiles(includeAudit = true) {
     "gate.json",
     "generation.json",
     "repeat-summary.json",
-    ...M5E_GATE_PHASES.flatMap((_phase, index) => {
+    ...PROVIDER_VERIFICATION_GATE_PHASES.flatMap((_phase, index) => {
       const number = String(index + 1).padStart(2, "0");
       return [`phase-${number}.json`, `phase-${number}.log`];
     }),
-    ...Array.from({ length: M5E_REPEAT_ATTEMPTS }, (_value, index) => {
+    ...Array.from({ length: PROVIDER_VERIFICATION_REPEAT_ATTEMPTS }, (_value, index) => {
       const number = String(index + 1).padStart(2, "0");
       return [`attempt-${number}.json`, `attempt-${number}-result.json`];
     }).flat(),
   ].sort());
 }
 
-export function assertFreshM5EEvidence(completedAt, now = new Date()) {
+export function assertFreshProviderVerificationEvidence(completedAt, now = new Date()) {
   const completed = Date.parse(completedAt);
   const current = now instanceof Date ? now.getTime() : Number(now);
   if (
     !Number.isFinite(completed) ||
     !Number.isFinite(current) ||
     completed > current ||
-    current - completed > M5E_MAX_EVIDENCE_AGE_MS
-  ) throw new Error("M5E evidence is expired or future-dated");
+    current - completed > PROVIDER_VERIFICATION_MAX_EVIDENCE_AGE_MS
+  ) throw new Error("ProviderVerification evidence is expired or future-dated");
 }
 
 async function assertExactTree(localRoot, store, includeAudit) {
@@ -99,20 +99,20 @@ async function assertExactTree(localRoot, store, includeAudit) {
   const actual = files.map(({ relativePath }) => relativePath).sort();
   const expected = expectedLocalFiles(includeAudit);
   if (canonicalJson(actual) !== canonicalJson(expected)) {
-    throw new Error("M5E local evidence set contains missing or unexpected files");
+    throw new Error("ProviderVerification local evidence set contains missing or unexpected files");
   }
   for (const file of files) {
     const metadata = await lstat(join(localRoot, file.relativePath));
     if (!metadata.isFile() || metadata.nlink !== 1) {
-      throw new Error("M5E local evidence cannot contain hard-link aliases");
+      throw new Error("ProviderVerification local evidence cannot contain hard-link aliases");
     }
   }
 }
 
 function assertBoundIdentity(expected, records) {
   for (const record of records) {
-    if (record.candidate !== expected.candidate || !sameM5EIdentity(expected, record)) {
-      throw new Error("M5E local evidence identity binding is invalid");
+    if (record.candidate !== expected.candidate || !sameProviderVerificationIdentity(expected, record)) {
+      throw new Error("ProviderVerification local evidence identity binding is invalid");
     }
   }
 }
@@ -128,7 +128,7 @@ function assertCoverageBinding(phase, coverage) {
     coverage.functions !== phase.details.functions ||
     coverage.lines !== phase.details.lines ||
     coverage.statements !== phase.details.statements
-  ) throw new Error("M5E coverage phase binding is invalid");
+  ) throw new Error("ProviderVerification coverage phase binding is invalid");
 }
 
 async function assertFixtureBinding(store, phase, matrix) {
@@ -141,11 +141,11 @@ async function assertFixtureBinding(store, phase, matrix) {
     matrix.report_path !== phase.details.report_path ||
     matrix.report_sha256 !== phase.details.report_sha256 ||
     matrix.requirements.length !== phase.details.requirement_count
-  ) throw new Error("M5E Fixture matrix phase binding is invalid");
+  ) throw new Error("ProviderVerification Fixture matrix phase binding is invalid");
   const report = await store.readRegularBounded(matrix.report_path, maximumEvidenceBytes);
   parseJsonExact(report);
   if (sha256(report) !== matrix.report_sha256) {
-    throw new Error("M5E Fixture matrix report hash is invalid");
+    throw new Error("ProviderVerification Fixture matrix report hash is invalid");
   }
 }
 
@@ -163,20 +163,20 @@ function assertRepeatBinding(phase, repeat) {
     repeat.completed_at !== phase.completed_at ||
     repeat.external_connections !== phase.external_connections ||
     repeat.paid_operations !== phase.paid_operations ||
-    phase.details.attempts !== M5E_REPEAT_ATTEMPTS ||
+    phase.details.attempts !== PROVIDER_VERIFICATION_REPEAT_ATTEMPTS ||
     phase.details.paid_operations !== 0 ||
     phase.details.safe_result_sha256 !== expectedSafeResult ||
     canonicalJson(phase.details.scenarios) !== canonicalJson(expectedScenarios)
-  ) throw new Error("M5E repeat phase binding is invalid");
+  ) throw new Error("ProviderVerification repeat phase binding is invalid");
 }
 
 async function assertAttempts(store, gate, repeat) {
-  for (let index = 0; index < M5E_REPEAT_ATTEMPTS; index += 1) {
+  for (let index = 0; index < PROVIDER_VERIFICATION_REPEAT_ATTEMPTS; index += 1) {
     const number = String(index + 1).padStart(2, "0");
     const attempt = await exactEvidence(
       store,
       `attempt-${number}.json`,
-      parseM5EAttemptRecord,
+      parseProviderVerificationAttemptRecord,
     );
     const output = await store.readRegularBounded(
       attempt.record.output_path,
@@ -186,32 +186,32 @@ async function assertAttempts(store, gate, repeat) {
     const summary = repeat.attempts[index];
     if (
       attempt.record.attempt !== index + 1 ||
-      !sameM5EIdentity(gate, attempt.record) ||
+      !sameProviderVerificationIdentity(gate, attempt.record) ||
       sha256(output) !== attempt.record.output_sha256 ||
       attempt.record.external_connections !== summary.external_connections ||
       attempt.record.paid_operations !== summary.paid_operations ||
       attempt.record.safe_result_sha256 !== summary.safe_result_sha256 ||
       canonicalJson(attempt.record.scenarios) !== canonicalJson(summary.scenarios) ||
       attempt.record.status !== summary.status
-    ) throw new Error("M5E repeat attempt identity, summary, or output hash is invalid");
+    ) throw new Error("ProviderVerification repeat attempt identity, summary, or output hash is invalid");
   }
 }
 
-export async function validateM5ELocalEvidence(options) {
+export async function validateProviderVerificationLocalEvidence(options) {
   if (![undefined, "gate"].includes(options.stage)) {
-    throw new TypeError("M5E local evidence validation stage is invalid");
+    throw new TypeError("ProviderVerification local evidence validation stage is invalid");
   }
   const gateOnly = options.stage === "gate";
   const localRoot = join(
     resolve(options.evidenceRoot),
     "test-results",
-    "m5e",
+    "provider-verification",
     options.candidate,
     "local",
   );
   try {
     const metadata = await lstat(localRoot);
-    if (!metadata.isDirectory()) throw new TypeError("M5E local evidence root is invalid");
+    if (!metadata.isDirectory()) throw new TypeError("ProviderVerification local evidence root is invalid");
   } catch (error) {
     if (isNotFound(error)) return "missing";
     throw error;
@@ -224,19 +224,19 @@ export async function validateM5ELocalEvidence(options) {
 
   const audit = gateOnly
     ? undefined
-    : await exactEvidence(store, "audit.json", parseM5EAuditRecord);
+    : await exactEvidence(store, "audit.json", parseProviderVerificationAuditRecord);
   const gate = await exactEvidence(
     store,
     audit?.record.gate_path ?? "gate.json",
-    parseM5EGateRecord,
+    parseProviderVerificationGateRecord,
   );
-  const generation = await exactEvidence(store, "generation.json", parseM5EGenerationRecord);
-  const coverage = await exactEvidence(store, "coverage.json", parseM5ECoverageRecord);
-  const matrix = await exactEvidence(store, "fixture-matrix.json", parseM5EFixtureMatrixRecord);
-  const repeat = await exactEvidence(store, "repeat-summary.json", parseM5ERepeatRecord);
+  const generation = await exactEvidence(store, "generation.json", parseProviderVerificationGenerationRecord);
+  const coverage = await exactEvidence(store, "coverage.json", parseProviderVerificationCoverageRecord);
+  const matrix = await exactEvidence(store, "fixture-matrix.json", parseProviderVerificationFixtureMatrixRecord);
+  const repeat = await exactEvidence(store, "repeat-summary.json", parseProviderVerificationRepeatRecord);
 
   if (gate.record.candidate !== options.candidate) {
-    throw new Error("M5E evidence is not bound to the candidate");
+    throw new Error("ProviderVerification evidence is not bound to the candidate");
   }
   assertBoundIdentity(gate.record, [
     ...(audit === undefined ? [] : [audit.record]),
@@ -246,11 +246,11 @@ export async function validateM5ELocalEvidence(options) {
     repeat.record,
   ]);
   if (audit !== undefined && sha256(gate.bytes) !== audit.record.gate_sha256) {
-    throw new Error("M5E audit gate hash is invalid");
+    throw new Error("ProviderVerification audit gate hash is invalid");
   }
   const expectedGenerationStatus = gateOnly ? "gate-passed" : "audited";
   if (generation.record.status !== expectedGenerationStatus) {
-    throw new Error(`M5E local evidence generation is not ${expectedGenerationStatus}`);
+    throw new Error(`ProviderVerification local evidence generation is not ${expectedGenerationStatus}`);
   }
   if (
     (
@@ -258,29 +258,29 @@ export async function validateM5ELocalEvidence(options) {
       Date.parse(audit.record.completed_at) < Date.parse(gate.record.completed_at)
     ) ||
     Date.parse(generation.record.updated_at) < Date.parse(gate.record.completed_at)
-  ) throw new Error("M5E audit or generation time is invalid");
+  ) throw new Error("ProviderVerification audit or generation time is invalid");
 
   const now = options.now ?? new Date();
-  if (audit !== undefined) assertFreshM5EEvidence(audit.record.completed_at, now);
-  assertFreshM5EEvidence(gate.record.completed_at, now);
+  if (audit !== undefined) assertFreshProviderVerificationEvidence(audit.record.completed_at, now);
+  assertFreshProviderVerificationEvidence(gate.record.completed_at, now);
   let previousCompleted = Date.parse(gate.record.started_at);
   const phases = [];
   for (const [index, reference] of gate.record.phases.entries()) {
-    const phase = await exactEvidence(store, reference.path, parseM5EPhaseRecord);
-    assertFreshM5EEvidence(phase.record.completed_at, now);
+    const phase = await exactEvidence(store, reference.path, parseProviderVerificationPhaseRecord);
+    assertFreshProviderVerificationEvidence(phase.record.completed_at, now);
     if (
       sha256(phase.bytes) !== reference.sha256 ||
-      !sameM5EIdentity(gate.record, phase.record) ||
+      !sameProviderVerificationIdentity(gate.record, phase.record) ||
       phase.record.index !== index + 1 ||
       Date.parse(phase.record.started_at) < previousCompleted ||
       Date.parse(phase.record.completed_at) > Date.parse(gate.record.completed_at)
-    ) throw new Error("M5E phase order, identity, time, or hash is invalid");
+    ) throw new Error("ProviderVerification phase order, identity, time, or hash is invalid");
     const output = await store.readRegularBounded(
       phase.record.output_path,
       maximumEvidenceBytes,
     );
     if (sha256(output) !== phase.record.output_sha256) {
-      throw new Error("M5E phase output hash is invalid");
+      throw new Error("ProviderVerification phase output hash is invalid");
     }
     phases.push(phase.record);
     previousCompleted = Date.parse(phase.record.completed_at);
@@ -288,7 +288,7 @@ export async function validateM5ELocalEvidence(options) {
   if (
     gate.record.started_at !== phases[0].started_at ||
     gate.record.completed_at !== phases.at(-1).completed_at
-  ) throw new Error("M5E gate boundary time is invalid");
+  ) throw new Error("ProviderVerification gate boundary time is invalid");
 
   await assertFixtureBinding(store, phases[3], matrix.record);
   assertCoverageBinding(phases[4], coverage.record);
@@ -297,35 +297,35 @@ export async function validateM5ELocalEvidence(options) {
   return "pass";
 }
 
-class M5EExpiredEvidenceError extends Error {}
+class ProviderVerificationExpiredEvidenceError extends Error {}
 
-async function readM5ETrustedFiles(root) {
-  const trustedRoot = join(root, "test-results", "m5e", "trusted");
+async function readProviderVerificationTrustedFiles(root) {
+  const trustedRoot = join(root, "test-results", "provider-verification", "trusted");
   const metadata = await lstat(trustedRoot);
   if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
-    throw new Error("M5E trusted evidence root is invalid");
+    throw new Error("ProviderVerification trusted evidence root is invalid");
   }
   const names = (await readdir(trustedRoot)).sort();
-  if (canonicalJson(names) !== canonicalJson([...trustedM5EFiles].sort())) {
-    throw new Error("M5E trusted evidence set is incomplete or unexpected");
+  if (canonicalJson(names) !== canonicalJson([...trustedProviderVerificationFiles].sort())) {
+    throw new Error("ProviderVerification trusted evidence set is incomplete or unexpected");
   }
   const store = await createProviderCoreEvidenceStore(trustedRoot, {
     trustedRoot: root,
   });
   const files = new Map();
   let totalBytes = 0;
-  for (const name of trustedM5EFiles) {
+  for (const name of trustedProviderVerificationFiles) {
     const path = join(trustedRoot, name);
     const fileMetadata = await lstat(path);
     if (
       fileMetadata.isSymbolicLink() ||
       !fileMetadata.isFile() ||
       fileMetadata.nlink !== 1
-    ) throw new Error("M5E trusted evidence file is invalid");
+    ) throw new Error("ProviderVerification trusted evidence file is invalid");
     const bytes = await store.readRegularBounded(name, maximumTrustedFileBytes);
     totalBytes += bytes.byteLength;
     if (totalBytes > maximumEvidenceBytes) {
-      throw new Error("M5E trusted evidence exceeds its byte budget");
+      throw new Error("ProviderVerification trusted evidence exceeds its byte budget");
     }
     files.set(name, Object.freeze({ bytes, path }));
   }
@@ -334,7 +334,7 @@ async function readM5ETrustedFiles(root) {
 
 function requireTrustedFile(files, name) {
   const file = files.get(name);
-  if (file === undefined) throw new Error("M5E trusted evidence file is missing");
+  if (file === undefined) throw new Error("ProviderVerification trusted evidence file is missing");
   return file;
 }
 
@@ -349,24 +349,24 @@ function assertTrustedIdentity(record, options, lane) {
     record.workflow_sha !== options.workflowSha ||
     record.invocation_id !==
       `https://github.com/${options.repository}/actions/runs/${options.runId}/attempts/${options.runAttempt}`
-  ) throw new Error("M5E trusted wrapper identity is invalid");
+  ) throw new Error("ProviderVerification trusted wrapper identity is invalid");
 }
 
 function assertTrustedFreshness(records, now) {
   try {
-    for (const completedAt of records) assertFreshM5EEvidence(completedAt, now);
+    for (const completedAt of records) assertFreshProviderVerificationEvidence(completedAt, now);
   } catch {
-    throw new M5EExpiredEvidenceError("M5E trusted evidence is expired");
+    throw new ProviderVerificationExpiredEvidenceError("ProviderVerification trusted evidence is expired");
   }
 }
 
 function assertWrapperAfterSubject(wrapper, subject) {
   if (Date.parse(wrapper.created_at) < Date.parse(subject.completed_at)) {
-    throw new Error("M5E trusted wrapper predates its subject");
+    throw new Error("ProviderVerification trusted wrapper predates its subject");
   }
 }
 
-export async function validateM5ETrustedEvidence(options) {
+export async function validateProviderVerificationTrustedEvidence(options) {
   const root = resolve(options.trustedRoot);
   try {
     if (
@@ -375,7 +375,7 @@ export async function validateM5ETrustedEvidence(options) {
       options.producerResults?.package !== "success" ||
       options.producerResults?.localGate !== "success" ||
       options.producerResults?.mediaRc !== "success"
-    ) throw new Error("M5E trusted producer result is invalid");
+    ) throw new Error("ProviderVerification trusted producer result is invalid");
 
     const validateProviderCore = options.validateProviderCoreTrustedEvidence ??
       validateProviderCoreTrustedEvidenceDefault;
@@ -400,20 +400,20 @@ export async function validateM5ETrustedEvidence(options) {
         : "invalid";
     }
 
-    const files = await readM5ETrustedFiles(root);
+    const files = await readProviderVerificationTrustedFiles(root);
     const localWrapperFile = requireTrustedFile(files, "local-gate.json");
     const mediaWrapperFile = requireTrustedFile(files, "media-rc.json");
-    const localSubjectFile = requireTrustedFile(files, "m5e-local-gate.json");
-    const mediaSubjectFile = requireTrustedFile(files, "m5e-media-subject.json");
-    assertM5ESafeEvidenceBytes([
-      { bytes: localSubjectFile.bytes, name: "m5e-local-gate.json" },
-      { bytes: mediaSubjectFile.bytes, name: "m5e-media-subject.json" },
+    const localSubjectFile = requireTrustedFile(files, "provider-verification-local-gate.json");
+    const mediaSubjectFile = requireTrustedFile(files, "provider-verification-media-subject.json");
+    assertProviderVerificationSafeEvidenceBytes([
+      { bytes: localSubjectFile.bytes, name: "provider-verification-local-gate.json" },
+      { bytes: mediaSubjectFile.bytes, name: "provider-verification-media-subject.json" },
     ]);
 
-    const localWrapper = parseM5ETrustedWrapper(
+    const localWrapper = parseProviderVerificationTrustedWrapper(
       parseJsonExact(localWrapperFile.bytes, maximumTrustedFileBytes),
     );
-    const mediaWrapper = parseM5ETrustedWrapper(
+    const mediaWrapper = parseProviderVerificationTrustedWrapper(
       parseJsonExact(mediaWrapperFile.bytes, maximumTrustedFileBytes),
     );
     assertTrustedIdentity(localWrapper, options, "local-gate");
@@ -421,19 +421,19 @@ export async function validateM5ETrustedEvidence(options) {
     if (
       sha256(localSubjectFile.bytes) !== localWrapper.subject_sha256 ||
       sha256(mediaSubjectFile.bytes) !== mediaWrapper.subject_sha256
-    ) throw new Error("M5E trusted subject digest is invalid");
+    ) throw new Error("ProviderVerification trusted subject digest is invalid");
 
-    const localSubject = parseM5EAuditRecord(
+    const localSubject = parseProviderVerificationAuditRecord(
       parseJsonExact(localSubjectFile.bytes, maximumTrustedFileBytes),
     );
-    const mediaSubject = parseM5EMediaSubject(
+    const mediaSubject = parseProviderVerificationMediaSubject(
       parseJsonExact(mediaSubjectFile.bytes, maximumTrustedFileBytes),
     );
     if (
       localSubject.candidate !== options.candidate ||
       mediaSubject.candidate !== options.candidate ||
       localSubject.status !== "PASS"
-    ) throw new Error("M5E trusted subject identity is invalid");
+    ) throw new Error("ProviderVerification trusted subject identity is invalid");
     assertWrapperAfterSubject(localWrapper, localSubject);
     assertWrapperAfterSubject(mediaWrapper, mediaSubject);
     if (mediaSubject.terminal_status === "SKIPPED") return "skipped";
@@ -480,33 +480,33 @@ export async function validateM5ETrustedEvidence(options) {
     }
     return "pass";
   } catch (error) {
-    if (error instanceof M5EExpiredEvidenceError) return "expired";
+    if (error instanceof ProviderVerificationExpiredEvidenceError) return "expired";
     if (isNotFound(error)) return "missing";
     return "invalid";
   }
 }
 
 function trustedBlocker(status) {
-  if (status === "missing" || status === undefined) return "M5E_TRUSTED_EVIDENCE_MISSING";
-  if (status === "skipped") return "M5E_MEDIA_RC_SKIPPED";
-  if (status === "budget-blocked") return "M5E_MEDIA_RC_BUDGET_BLOCKED";
-  if (status === "expired") return "M5E_TRUSTED_EVIDENCE_EXPIRED";
-  if (status === "attestation-invalid") return "M5E_TRUSTED_ATTESTATION_INVALID";
-  return "M5E_TRUSTED_EVIDENCE_INVALID";
+  if (status === "missing" || status === undefined) return "PROVIDER_VERIFICATION_TRUSTED_EVIDENCE_MISSING";
+  if (status === "skipped") return "PROVIDER_VERIFICATION_MEDIA_RC_SKIPPED";
+  if (status === "budget-blocked") return "PROVIDER_VERIFICATION_MEDIA_RC_BUDGET_BLOCKED";
+  if (status === "expired") return "PROVIDER_VERIFICATION_TRUSTED_EVIDENCE_EXPIRED";
+  if (status === "attestation-invalid") return "PROVIDER_VERIFICATION_TRUSTED_ATTESTATION_INVALID";
+  return "PROVIDER_VERIFICATION_TRUSTED_EVIDENCE_INVALID";
 }
 
-export function auditM5E(options = {}) {
+export function auditProviderVerification(options = {}) {
   const localBlockers = [];
   if (options.candidateClean !== true) {
-    localBlockers.push("M5E_CANDIDATE_DIRTY_OR_CHANGED");
+    localBlockers.push("PROVIDER_VERIFICATION_CANDIDATE_DIRTY_OR_CHANGED");
   }
   if (options.evidenceCandidate !== options.candidate) {
-    localBlockers.push("M5E_EVIDENCE_CANDIDATE_MISMATCH");
+    localBlockers.push("PROVIDER_VERIFICATION_EVIDENCE_CANDIDATE_MISMATCH");
   }
   if (options.evidence !== "pass") {
     localBlockers.push(options.evidence === "missing"
-      ? "M5E_LOCAL_EVIDENCE_MISSING"
-      : "M5E_LOCAL_EVIDENCE_INVALID");
+      ? "PROVIDER_VERIFICATION_LOCAL_EVIDENCE_MISSING"
+      : "PROVIDER_VERIFICATION_LOCAL_EVIDENCE_INVALID");
   }
   const localPass = localBlockers.length === 0;
   const blockers = [...localBlockers];
@@ -521,7 +521,7 @@ export function auditM5E(options = {}) {
   });
 }
 
-export function parseM5EAuditArgs(args) {
+export function parseProviderVerificationAuditArgs(args) {
   const options = { requireTrusted: false };
   for (let index = 0; index < args.length; index += 1) {
     const value = args[index];
@@ -540,13 +540,13 @@ export function parseM5EAuditArgs(args) {
     ) {
       options.trustedRoot = args[++index];
     } else {
-      throw new TypeError("M5E audit arguments are invalid");
+      throw new TypeError("ProviderVerification audit arguments are invalid");
     }
   }
   return Object.freeze(options);
 }
 
-export async function runM5EAudit(options = {}) {
+export async function runProviderVerificationAudit(options = {}) {
   const requestedRepositoryRoot = resolve(
     options.repositoryRoot ?? repositoryRootDefault,
   );
@@ -573,14 +573,14 @@ export async function runM5EAudit(options = {}) {
   });
   const evidence = snapshot.dirty
     ? "invalid"
-    : await validateM5ELocalEvidence({
+    : await validateProviderVerificationLocalEvidence({
         candidate: snapshot.candidate,
         evidenceRoot: artifactRoot,
         now: options.now ?? new Date(),
       });
   const trusted = trustedRoot === undefined
     ? options.trustedEvidence ?? "missing"
-    : await validateM5ETrustedEvidence({
+    : await validateProviderVerificationTrustedEvidence({
         attestationDependencies: {
           ...options.attestationDependencies,
           cwd: repositoryRoot,
@@ -591,8 +591,8 @@ export async function runM5EAudit(options = {}) {
         now: options.now,
         producerResults: options.producerResults ?? {
           contract: context.environment.ONEPIX_PROVIDER_CORE_CONTRACT_RESULT,
-          localGate: context.environment.ONEPIX_M5E_LOCAL_GATE_RESULT,
-          mediaRc: context.environment.ONEPIX_M5E_MEDIA_RC_RESULT,
+          localGate: context.environment.ONEPIX_PROVIDER_VERIFICATION_LOCAL_GATE_RESULT,
+          mediaRc: context.environment.ONEPIX_PROVIDER_VERIFICATION_MEDIA_RC_RESULT,
           package: context.environment.ONEPIX_PROVIDER_CORE_PACKAGE_RESULT,
         },
         repository: options.repository ?? context.environment.GITHUB_REPOSITORY,
@@ -612,7 +612,7 @@ export async function runM5EAudit(options = {}) {
     !completed.dirty &&
     completed.candidate === snapshot.candidate &&
     completed.safeSnapshotId === snapshot.safeSnapshotId;
-  const result = auditM5E({
+  const result = auditProviderVerification({
     candidate: snapshot.candidate,
     candidateClean,
     evidence,

@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseJsonWithoutDuplicateMembers } from "./frozen-run.mjs";
-const REQUIRED_ENTRY_DIGEST = "a34f038dd5a640d8ed3ab4e445c3549b372ac9e6e0402249792a8695b893e98c";
+const REQUIRED_ENTRY_DIGEST = "fdc4f7ba0d95f70efa63dcc82df55b29322836d9f26b054367937e2d854674fe";
 
 export const requiredCharacterizationMappings = Object.freeze([
   [
@@ -177,7 +177,7 @@ export const requiredCharacterizationMappings = Object.freeze([
     "reference/python/tests/characterization/test_no_external_io.py",
     [
       "tests/contract/standard-pipeline-network-denial.contract.test.ts",
-      "tests/contract/m5e-production-boundaries.test.ts"
+      "tests/contract/provider-verification-production-boundaries.test.ts"
     ]
   ],
   [

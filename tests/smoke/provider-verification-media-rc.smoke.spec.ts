@@ -6,36 +6,36 @@ import { canonicalProviderJson } from "@onepix/provider-adapters";
 import { expect, test } from "vitest";
 
 // @ts-expect-error Executable evidence policy intentionally has no declaration file.
-import { parseM5EMediaSubject } from "../../scripts/m5e/media-evidence.mjs";
+import { parseProviderVerificationMediaSubject } from "../../scripts/quality/provider-verification/media-evidence.mjs";
 import {
   executeLiveDashScopeVideo,
-  type M5EDashScopeVideoInput,
-} from "./m5e-dashscope-runtime.js";
+  type ProviderVerificationDashScopeVideoInput,
+} from "./provider-verification-dashscope-runtime.js";
 
-interface M5EMediaRcEnvironment {
+interface ProviderVerificationMediaRcEnvironment {
   readonly apiKey: string | undefined;
   readonly budgetApproved: boolean;
   readonly candidate: string;
   readonly subjectPath: string;
 }
 
-export function readM5EMediaRcEnvironment(
+export function readProviderVerificationMediaRcEnvironment(
   environment: NodeJS.ProcessEnv = process.env,
-): M5EMediaRcEnvironment | undefined {
-  if (environment.ONEPIX_M5E_MEDIA_RC !== "1") return undefined;
-  const candidate = environment.ONEPIX_M5E_CANDIDATE;
-  const subject = environment.ONEPIX_M5E_MEDIA_SUBJECT;
+): ProviderVerificationMediaRcEnvironment | undefined {
+  if (environment.ONEPIX_PROVIDER_VERIFICATION_MEDIA_RC !== "1") return undefined;
+  const candidate = environment.ONEPIX_PROVIDER_VERIFICATION_CANDIDATE;
+  const subject = environment.ONEPIX_PROVIDER_VERIFICATION_MEDIA_SUBJECT;
   if (
     typeof candidate !== "string" ||
     !/^[a-f0-9]{40}$/u.test(candidate) ||
     typeof subject !== "string" ||
     subject.length === 0 ||
     subject.includes("\0")
-  ) throw new TypeError("M5E media RC environment is invalid");
+  ) throw new TypeError("ProviderVerification media RC environment is invalid");
   const apiKey = environment.ONEPIX_RC_DASHSCOPE_API_KEY;
   return Object.freeze({
     apiKey: typeof apiKey === "string" && apiKey.length > 0 ? apiKey : undefined,
-    budgetApproved: environment.ONEPIX_M5E_BUDGET_APPROVED === "1",
+    budgetApproved: environment.ONEPIX_PROVIDER_VERIFICATION_BUDGET_APPROVED === "1",
     candidate,
     subjectPath: resolve(subject),
   });
@@ -45,7 +45,7 @@ async function writeSafeSubjectAtomically(
   path: string,
   subject: unknown,
 ): Promise<void> {
-  const parsed = parseM5EMediaSubject(subject);
+  const parsed = parseProviderVerificationMediaSubject(subject);
   const parent = dirname(path);
   await mkdir(parent, { mode: 0o700, recursive: true });
   const temporary = `${path}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
@@ -60,15 +60,15 @@ async function writeSafeSubjectAtomically(
   }
 }
 
-const liveEnvironment = readM5EMediaRcEnvironment();
+const liveEnvironment = readProviderVerificationMediaRcEnvironment();
 
 test.skipIf(liveEnvironment === undefined)(
   "runs one approved production DashScope video release candidate",
   async () => {
     if (liveEnvironment === undefined) {
-      throw new Error("M5E media RC environment is unavailable");
+      throw new Error("ProviderVerification media RC environment is unavailable");
     }
-    const input: M5EDashScopeVideoInput = {
+    const input: ProviderVerificationDashScopeVideoInput = {
       apiKey: liveEnvironment.apiKey,
       budgetApproved: liveEnvironment.budgetApproved,
       candidate: liveEnvironment.candidate,

@@ -6,16 +6,16 @@ import {
   isProviderCoreCandidate,
   isProviderCoreTimestamp,
   sha256,
-} from "../quality/provider-core/evidence-schema.mjs";
+} from "../provider-core/evidence-schema.mjs";
 import {
-  M5E_REPEAT_SAFE_RESULT_SHA256,
-  M5E_REPEAT_SCENARIOS,
-  M5E_REPEAT_TEST_NAMES,
+  PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256,
+  PROVIDER_VERIFICATION_REPEAT_SCENARIOS,
+  PROVIDER_VERIFICATION_REPEAT_TEST_NAMES,
 } from "./repeat.mjs";
 
-export const M5E_LOCAL_SCHEMA_VERSION = 1;
-export const M5E_REPEAT_ATTEMPTS = 20;
-export const M5E_GATE_PHASES = Object.freeze([
+export const PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION = 1;
+export const PROVIDER_VERIFICATION_REPEAT_ATTEMPTS = 20;
+export const PROVIDER_VERIFICATION_GATE_PHASES = Object.freeze([
   "check",
   "provider-compatibility",
   "provider-contracts",
@@ -115,33 +115,33 @@ function identity(input) {
 }
 
 function clonePlainData(value, seen = new WeakSet(), depth = 0) {
-  if (depth > 16) throw new TypeError("M5E evidence exceeds the data depth limit");
+  if (depth > 16) throw new TypeError("ProviderVerification evidence exceeds the data depth limit");
   if (value === null || typeof value === "boolean") return value;
   if (typeof value === "string") {
-    if (value.length > 65_536) throw new TypeError("M5E evidence string is too large");
+    if (value.length > 65_536) throw new TypeError("ProviderVerification evidence string is too large");
     return value;
   }
   if (typeof value === "number") {
     if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))) {
-      throw new TypeError("M5E evidence number is invalid");
+      throw new TypeError("ProviderVerification evidence number is invalid");
     }
     return value;
   }
   if (typeof value !== "object" || isProxy(value)) {
-    throw new TypeError("M5E evidence must contain only plain data");
+    throw new TypeError("ProviderVerification evidence must contain only plain data");
   }
-  if (seen.has(value)) throw new TypeError("M5E evidence must not be cyclic");
+  if (seen.has(value)) throw new TypeError("ProviderVerification evidence must not be cyclic");
   seen.add(value);
   try {
     if (Array.isArray(value)) {
       const values = arrayDataValues(value);
-      if (values === null) throw new TypeError("M5E evidence array is invalid");
+      if (values === null) throw new TypeError("ProviderVerification evidence array is invalid");
       return Object.freeze(values.map((item) => clonePlainData(item, seen, depth + 1)));
     }
 
     const descriptors = dataDescriptors(value);
     if (descriptors === null || Object.keys(descriptors).length > 256) {
-      throw new TypeError("M5E evidence object is invalid");
+      throw new TypeError("ProviderVerification evidence object is invalid");
     }
     const result = {};
     for (const [key, descriptor] of Object.entries(descriptors)) {
@@ -177,7 +177,7 @@ function exactStringArray(value, expected) {
     values.every((item, index) => item === expected[index]);
 }
 
-export function sameM5EIdentity(left, right) {
+export function sameProviderVerificationIdentity(left, right) {
   if (isProxy(left) || isProxy(right)) return false;
   try {
     const leftDescriptors = dataDescriptors(left);
@@ -202,11 +202,11 @@ export function sameM5EIdentity(left, right) {
   }
 }
 
-export function m5eRecordSha256(record) {
+export function providerVerificationRecordSha256(record) {
   return sha256(Buffer.from(`${canonicalJson(freezeRecord(record))}\n`));
 }
 
-export function parseM5ECoverageRecord(value) {
+export function parseProviderVerificationCoverageRecord(value) {
   if (
     !exactKeys(value, [
       "branches",
@@ -235,14 +235,14 @@ export function parseM5ECoverageRecord(value) {
     !percentage(value.statements) ||
     value.lines < 85 ||
     value.branches < 80 ||
-    value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
+    value.schema_version !== PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION ||
     value.status !== "PASS" ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
-  ) throw new TypeError("M5E coverage evidence is invalid");
+  ) throw new TypeError("ProviderVerification coverage evidence is invalid");
   return freezeRecord(value);
 }
 
-export function parseM5EFixtureMatrixRecord(value) {
+export function parseProviderVerificationFixtureMatrixRecord(value) {
   if (
     !exactKeys(value, [
       "candidate",
@@ -267,10 +267,10 @@ export function parseM5EFixtureMatrixRecord(value) {
     value.report_path !== "fixture-matrix-result.json" ||
     !sha256Pattern.test(value.report_sha256) ||
     !sortedUniqueStrings(value.requirements, requirementPattern, 1, 256) ||
-    value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
+    value.schema_version !== PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION ||
     value.status !== "PASS" ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
-  ) throw new TypeError("M5E fixture matrix evidence is invalid");
+  ) throw new TypeError("ProviderVerification fixture matrix evidence is invalid");
   return freezeRecord(value);
 }
 
@@ -286,14 +286,14 @@ function parseRepeatAttempt(value, index) {
     ]) ||
     value.attempt !== index + 1 ||
     !zeroCost(value) ||
-    value.safe_result_sha256 !== M5E_REPEAT_SAFE_RESULT_SHA256 ||
-    !exactStringArray(value.scenarios, M5E_REPEAT_SCENARIOS) ||
+    value.safe_result_sha256 !== PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256 ||
+    !exactStringArray(value.scenarios, PROVIDER_VERIFICATION_REPEAT_SCENARIOS) ||
     value.status !== "PASS"
-  ) throw new TypeError("M5E repeat requires exactly 20 valid attempts");
+  ) throw new TypeError("ProviderVerification repeat requires exactly 20 valid attempts");
   return freezeRecord(value);
 }
 
-export function parseM5ERepeatRecord(value) {
+export function parseProviderVerificationRepeatRecord(value) {
   if (
     !exactKeys(value, [
       "attempts",
@@ -313,19 +313,19 @@ export function parseM5ERepeatRecord(value) {
     !isProviderCoreTimestamp(value.completed_at) ||
     !zeroCost(value) ||
     value.kind !== "repeat" ||
-    arrayDataValues(value.attempts, M5E_REPEAT_ATTEMPTS)?.length !== M5E_REPEAT_ATTEMPTS ||
-    value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
+    arrayDataValues(value.attempts, PROVIDER_VERIFICATION_REPEAT_ATTEMPTS)?.length !== PROVIDER_VERIFICATION_REPEAT_ATTEMPTS ||
+    value.schema_version !== PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION ||
     value.status !== "PASS" ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
-  ) throw new TypeError("M5E repeat requires exactly 20 valid attempts");
-  const attemptValues = arrayDataValues(value.attempts, M5E_REPEAT_ATTEMPTS);
+  ) throw new TypeError("ProviderVerification repeat requires exactly 20 valid attempts");
+  const attemptValues = arrayDataValues(value.attempts, PROVIDER_VERIFICATION_REPEAT_ATTEMPTS);
   const attempts = attemptValues.map((attempt, index) =>
     parseRepeatAttempt(attempt, index)
   );
   return Object.freeze({ ...freezeRecord(value), attempts: Object.freeze(attempts) });
 }
 
-export function parseM5EGenerationRecord(value) {
+export function parseProviderVerificationGenerationRecord(value) {
   if (
     !exactKeys(value, [
       "candidate",
@@ -340,15 +340,15 @@ export function parseM5EGenerationRecord(value) {
     ]) ||
     !validIdentity(value) ||
     value.kind !== "generation" ||
-    value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
+    value.schema_version !== PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION ||
     !generationStatuses.has(value.status) ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE ||
     !isProviderCoreTimestamp(value.updated_at)
-  ) throw new TypeError("M5E generation evidence is invalid");
+  ) throw new TypeError("ProviderVerification generation evidence is invalid");
   return freezeRecord(value);
 }
 
-export function parseM5EPhaseRecord(value) {
+export function parseProviderVerificationPhaseRecord(value) {
   if (
     !exactKeys(value, [
       "candidate",
@@ -372,24 +372,24 @@ export function parseM5EPhaseRecord(value) {
     !validIdentity(value) ||
     !Number.isSafeInteger(value.index) ||
     value.index < 1 ||
-    value.index > M5E_GATE_PHASES.length ||
-    value.name !== M5E_GATE_PHASES[value.index - 1] ||
+    value.index > PROVIDER_VERIFICATION_GATE_PHASES.length ||
+    value.name !== PROVIDER_VERIFICATION_GATE_PHASES[value.index - 1] ||
     value.kind !== "phase" ||
     !zeroCost(value) ||
     value.output_path !== `phase-${String(value.index).padStart(2, "0")}.log` ||
     !sha256Pattern.test(value.output_sha256) ||
     dataDescriptors(value.details) === null ||
-    value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
+    value.schema_version !== PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION ||
     !isProviderCoreTimestamp(value.started_at) ||
     !isProviderCoreTimestamp(value.completed_at) ||
     Date.parse(value.started_at) > Date.parse(value.completed_at) ||
     value.status !== "PASS" ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
-  ) throw new TypeError("M5E phase evidence is invalid");
+  ) throw new TypeError("ProviderVerification phase evidence is invalid");
   return freezeRecord(value);
 }
 
-export function parseM5EGateRecord(value) {
+export function parseProviderVerificationGateRecord(value) {
   if (
     !exactKeys(value, [
       "candidate",
@@ -407,21 +407,21 @@ export function parseM5EGateRecord(value) {
     !validIdentity(value) ||
     !isProviderCoreTimestamp(value.completed_at) ||
     value.kind !== "gate" ||
-    arrayDataValues(value.phases, M5E_GATE_PHASES.length)?.length !== M5E_GATE_PHASES.length ||
-    arrayDataValues(value.phases, M5E_GATE_PHASES.length).some((phase, index) =>
+    arrayDataValues(value.phases, PROVIDER_VERIFICATION_GATE_PHASES.length)?.length !== PROVIDER_VERIFICATION_GATE_PHASES.length ||
+    arrayDataValues(value.phases, PROVIDER_VERIFICATION_GATE_PHASES.length).some((phase, index) =>
       !exactKeys(phase, ["path", "sha256"]) ||
       phase.path !== `phase-${String(index + 1).padStart(2, "0")}.json` ||
       !sha256Pattern.test(phase.sha256)) ||
-    value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
+    value.schema_version !== PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION ||
     !isProviderCoreTimestamp(value.started_at) ||
     Date.parse(value.started_at) > Date.parse(value.completed_at) ||
     value.status !== "PASS" ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
-  ) throw new TypeError("M5E full gate phase evidence is invalid");
+  ) throw new TypeError("ProviderVerification full gate phase evidence is invalid");
   return freezeRecord(value);
 }
 
-export function parseM5EAuditRecord(value) {
+export function parseProviderVerificationAuditRecord(value) {
   if (
     !exactKeys(value, [
       "candidate",
@@ -444,15 +444,15 @@ export function parseM5EAuditRecord(value) {
     !sha256Pattern.test(value.gate_sha256) ||
     value.kind !== "audit" ||
     value.local_status !== "LOCAL_PASS" ||
-    value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
+    value.schema_version !== PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION ||
     value.status !== "PASS" ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE ||
     value.trusted_evidence_status !== "TRUSTED_EVIDENCE_BLOCKED"
-  ) throw new TypeError("M5E audit evidence is invalid");
+  ) throw new TypeError("ProviderVerification audit evidence is invalid");
   return freezeRecord(value);
 }
 
-export function parseM5EAttemptRecord(value) {
+export function parseProviderVerificationAttemptRecord(value) {
   if (
     !exactKeys(value, [
       "attempt",
@@ -475,29 +475,29 @@ export function parseM5EAttemptRecord(value) {
     !validIdentity(value) ||
     !Number.isSafeInteger(value.attempt) ||
     value.attempt < 1 ||
-    value.attempt > M5E_REPEAT_ATTEMPTS ||
+    value.attempt > PROVIDER_VERIFICATION_REPEAT_ATTEMPTS ||
     value.kind !== "attempt" ||
     !zeroCost(value) ||
     value.output_path !== `attempt-${String(value.attempt).padStart(2, "0")}-result.json` ||
     !sha256Pattern.test(value.output_sha256) ||
-    value.safe_result_sha256 !== M5E_REPEAT_SAFE_RESULT_SHA256 ||
-    !exactStringArray(value.scenarios, M5E_REPEAT_SCENARIOS) ||
-    value.schema_version !== M5E_LOCAL_SCHEMA_VERSION ||
+    value.safe_result_sha256 !== PROVIDER_VERIFICATION_REPEAT_SAFE_RESULT_SHA256 ||
+    !exactStringArray(value.scenarios, PROVIDER_VERIFICATION_REPEAT_SCENARIOS) ||
+    value.schema_version !== PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION ||
     value.status !== "PASS" ||
     arrayDataValues(value.tests, 256) === null ||
-    arrayDataValues(value.tests, M5E_REPEAT_TEST_NAMES.length).length !==
-      M5E_REPEAT_TEST_NAMES.length ||
-    arrayDataValues(value.tests, M5E_REPEAT_TEST_NAMES.length).some((test, index) =>
+    arrayDataValues(value.tests, PROVIDER_VERIFICATION_REPEAT_TEST_NAMES.length).length !==
+      PROVIDER_VERIFICATION_REPEAT_TEST_NAMES.length ||
+    arrayDataValues(value.tests, PROVIDER_VERIFICATION_REPEAT_TEST_NAMES.length).some((test, index) =>
       !exactKeys(test, ["name", "status"]) ||
-      test.name !== M5E_REPEAT_TEST_NAMES[index] ||
+      test.name !== PROVIDER_VERIFICATION_REPEAT_TEST_NAMES[index] ||
       test.status !== "passed") ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE
-  ) throw new TypeError("M5E repeat attempt evidence is invalid");
+  ) throw new TypeError("ProviderVerification repeat attempt evidence is invalid");
   return freezeRecord(value);
 }
 
-export function createM5ECoverageRecord(input) {
-  return parseM5ECoverageRecord({
+export function createProviderVerificationCoverageRecord(input) {
+  return parseProviderVerificationCoverageRecord({
     branches: input.branches,
     ...identity(input),
     completed_at: input.completedAt,
@@ -506,15 +506,15 @@ export function createM5ECoverageRecord(input) {
     kind: "coverage",
     lines: input.lines,
     paid_operations: input.paidOperations,
-    schema_version: M5E_LOCAL_SCHEMA_VERSION,
+    schema_version: PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION,
     statements: input.statements,
     status: "PASS",
     trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
-export function createM5EFixtureMatrixRecord(input) {
-  return parseM5EFixtureMatrixRecord({
+export function createProviderVerificationFixtureMatrixRecord(input) {
+  return parseProviderVerificationFixtureMatrixRecord({
     ...identity(input),
     completed_at: input.completedAt,
     external_connections: input.externalConnections,
@@ -523,86 +523,86 @@ export function createM5EFixtureMatrixRecord(input) {
     report_path: input.reportPath,
     report_sha256: input.reportSha256,
     requirements: input.requirements,
-    schema_version: M5E_LOCAL_SCHEMA_VERSION,
+    schema_version: PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION,
     status: "PASS",
     trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
-export function createM5ERepeatRecord(input) {
-  return parseM5ERepeatRecord({
+export function createProviderVerificationRepeatRecord(input) {
+  return parseProviderVerificationRepeatRecord({
     attempts: input.attempts,
     ...identity(input),
     completed_at: input.completedAt,
     external_connections: input.externalConnections,
     kind: "repeat",
     paid_operations: input.paidOperations,
-    schema_version: M5E_LOCAL_SCHEMA_VERSION,
+    schema_version: PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION,
     status: "PASS",
     trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
-export function createM5EGenerationRecord(input) {
-  return parseM5EGenerationRecord({
+export function createProviderVerificationGenerationRecord(input) {
+  return parseProviderVerificationGenerationRecord({
     ...identity(input),
     kind: "generation",
-    schema_version: M5E_LOCAL_SCHEMA_VERSION,
+    schema_version: PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION,
     status: input.status,
     trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
     updated_at: input.updatedAt,
   });
 }
 
-export function createM5EPhaseRecord(input) {
-  return parseM5EPhaseRecord({
+export function createProviderVerificationPhaseRecord(input) {
+  return parseProviderVerificationPhaseRecord({
     ...identity(input),
     completed_at: input.completedAt,
     details: input.details,
     external_connections: input.externalConnections,
     index: input.index,
     kind: "phase",
-    name: M5E_GATE_PHASES[input.index - 1],
+    name: PROVIDER_VERIFICATION_GATE_PHASES[input.index - 1],
     output_path: `phase-${String(input.index).padStart(2, "0")}.log`,
     output_sha256: input.outputSha256,
     paid_operations: input.paidOperations,
-    schema_version: M5E_LOCAL_SCHEMA_VERSION,
+    schema_version: PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION,
     started_at: input.startedAt,
     status: "PASS",
     trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
-export function createM5EGateRecord(input) {
-  return parseM5EGateRecord({
+export function createProviderVerificationGateRecord(input) {
+  return parseProviderVerificationGateRecord({
     ...identity(input),
     completed_at: input.completedAt,
     kind: "gate",
     phases: input.phases,
-    schema_version: M5E_LOCAL_SCHEMA_VERSION,
+    schema_version: PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION,
     started_at: input.startedAt,
     status: "PASS",
     trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
   });
 }
 
-export function createM5EAuditRecord(input) {
-  return parseM5EAuditRecord({
+export function createProviderVerificationAuditRecord(input) {
+  return parseProviderVerificationAuditRecord({
     ...identity(input),
     completed_at: input.completedAt,
     gate_path: "gate.json",
     gate_sha256: input.gateSha256,
     kind: "audit",
     local_status: "LOCAL_PASS",
-    schema_version: M5E_LOCAL_SCHEMA_VERSION,
+    schema_version: PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION,
     status: "PASS",
     trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,
     trusted_evidence_status: "TRUSTED_EVIDENCE_BLOCKED",
   });
 }
 
-export function createM5EAttemptRecord(input) {
-  return parseM5EAttemptRecord({
+export function createProviderVerificationAttemptRecord(input) {
+  return parseProviderVerificationAttemptRecord({
     attempt: input.attempt,
     ...identity(input),
     external_connections: input.externalConnections,
@@ -612,7 +612,7 @@ export function createM5EAttemptRecord(input) {
     paid_operations: input.paidOperations,
     safe_result_sha256: input.safeResultSha256,
     scenarios: input.scenarios,
-    schema_version: M5E_LOCAL_SCHEMA_VERSION,
+    schema_version: PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION,
     status: "PASS",
     tests: input.tests,
     trust_scope: PROVIDER_CORE_LOCAL_TRUST_SCOPE,

@@ -2,11 +2,11 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { scanM5EProductionSources } from "./run-m5e-tests.runtime.mjs";
+import { scanProviderVerificationProductionSources } from "./run-provider-verification-tests.runtime.mjs";
 
 export async function scanM6BProductionSources(repositoryRoot, options = {}) {
   const root = resolve(repositoryRoot);
-  const scanBaseline = options.scanBaseline ?? scanM5EProductionSources;
+  const scanBaseline = options.scanBaseline ?? scanProviderVerificationProductionSources;
   await scanBaseline(root);
 
   const utilitySource = await readFile(
