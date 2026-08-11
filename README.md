@@ -6,12 +6,13 @@ onePix is the Electron + React + TypeScript successor to Pixelle-Video. It prese
 
 ## Status
 
-The migration completion audit is in progress. M1-M7 local implementation and
-candidate verification are complete. M8 release hardening and M9 Agent-assisted
-Creation are complete locally. Cross-platform trusted evidence remains
-intentionally deferred to one final protected run after local development.
-Local success never substitutes for missing trusted target evidence. Frozen,
-repository-owned compatibility fixtures remain authoritative during this audit.
+The migration is complete and self-contained for all locally applicable onePix
+requirements. The M0-M9 inventory, full compatibility and application suites,
+native darwin-x64 package smoke, and consolidated local gates pass for the
+audited candidate. See the [final completion audit](docs/migration/final-completion-audit.md)
+for the requirement-by-requirement evidence. Cross-platform signing,
+notarization and trusted attestations remain `NOT_AVAILABLE`; local success never
+substitutes for missing trusted target evidence.
 
 ## Product Naming
 

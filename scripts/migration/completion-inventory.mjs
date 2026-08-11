@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const MILESTONE_IDS = Object.freeze(Array.from({ length: 10 }, (_, index) => `M${index}`));
 const MILESTONE_FIELDS = Object.freeze(["capabilities", "owners", "tests", "gates"]);
+const EVIDENCE_FIELDS = Object.freeze(["audit_anchor", "local_status"]);
 
 export function validateCompletionInventory(value) {
   if (!isRecord(value)) {
@@ -34,6 +35,13 @@ export function validateCompletionInventory(value) {
       }
       normalized[field] = Object.freeze([...milestone[field]]);
     }
+    if (!isCompletionEvidence(milestone.evidence)) {
+      throw new TypeError(`Completion inventory ${milestone.id} evidence must bind a local PASS to a canonical audit anchor`);
+    }
+    normalized.evidence = Object.freeze({
+      audit_anchor: milestone.evidence.audit_anchor,
+      local_status: milestone.evidence.local_status,
+    });
     for (const capability of normalized.capabilities) {
       if (capabilities.has(capability)) {
         throw new TypeError(`Completion inventory capability is duplicated: ${capability}`);
@@ -53,7 +61,24 @@ export function validateCompletionInventory(value) {
 export async function verifyCompletionInventory(repositoryRoot, value) {
   const inventory = validateCompletionInventory(value);
   const canonicalRoot = await realpath(resolve(repositoryRoot));
+  const auditAnchorsByPath = new Map();
   for (const milestone of inventory.milestones) {
+    const anchorSeparator = milestone.evidence.audit_anchor.indexOf("#");
+    const auditPath = milestone.evidence.audit_anchor.slice(0, anchorSeparator);
+    const auditFragment = milestone.evidence.audit_anchor.slice(anchorSeparator + 1);
+    const lexicalAuditPath = resolve(canonicalRoot, auditPath);
+    assertContained(canonicalRoot, lexicalAuditPath, auditPath);
+    const physicalAuditPath = await realpath(lexicalAuditPath);
+    assertContained(canonicalRoot, physicalAuditPath, auditPath);
+    let auditAnchors = auditAnchorsByPath.get(physicalAuditPath);
+    if (auditAnchors === undefined) {
+      auditAnchors = markdownHeadingAnchors(await readFile(physicalAuditPath, "utf8"));
+      auditAnchorsByPath.set(physicalAuditPath, auditAnchors);
+    }
+    if (!auditAnchors.has(auditFragment)) {
+      throw new TypeError(`Completion inventory audit anchor does not exist: ${milestone.evidence.audit_anchor}`);
+    }
+
     for (const path of [...milestone.owners, ...milestone.tests]) {
       const lexicalPath = resolve(canonicalRoot, path);
       assertContained(canonicalRoot, lexicalPath, path);
@@ -72,6 +97,27 @@ function isNonemptyStringArray(value) {
   return Array.isArray(value) && value.length > 0 && value.every((entry) => typeof entry === "string" && entry.length > 0);
 }
 
+function isCompletionEvidence(value) {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const keys = Object.keys(value).sort();
+  if (keys.length !== EVIDENCE_FIELDS.length || keys.some((key, index) => key !== EVIDENCE_FIELDS[index])) {
+    return false;
+  }
+  if (value.local_status !== "PASS" || typeof value.audit_anchor !== "string") {
+    return false;
+  }
+  const separator = value.audit_anchor.indexOf("#");
+  if (separator <= 0 || separator !== value.audit_anchor.lastIndexOf("#")) {
+    return false;
+  }
+  const path = value.audit_anchor.slice(0, separator);
+  const fragment = value.audit_anchor.slice(separator + 1);
+  return path.endsWith(".md") && isCanonicalRepositoryPath(path) &&
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(fragment);
+}
+
 function isCanonicalRepositoryPath(path) {
   if (typeof path !== "string" || path.length === 0 || path.includes("\\") || path.includes("\0")) {
     return false;
@@ -80,6 +126,25 @@ function isCanonicalRepositoryPath(path) {
     return false;
   }
   return path.split("/").every((segment) => segment.length > 0 && segment !== "." && segment !== "..");
+}
+
+function markdownHeadingAnchors(source) {
+  const anchors = new Set();
+  for (const line of source.split(/\r?\n/u)) {
+    const heading = /^#{1,6}\s+(.+?)\s*#*\s*$/u.exec(line)?.[1];
+    if (heading === undefined) {
+      continue;
+    }
+    const anchor = heading.toLowerCase()
+      .replace(/[^a-z0-9\s-]/gu, "")
+      .trim()
+      .replace(/\s+/gu, "-")
+      .replace(/-+/gu, "-");
+    if (anchor.length > 0) {
+      anchors.add(anchor);
+    }
+  }
+  return anchors;
 }
 
 function assertContained(repositoryRoot, candidate, inventoryPath) {

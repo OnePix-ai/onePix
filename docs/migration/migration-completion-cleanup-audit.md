@@ -1,8 +1,10 @@
 # Migration Completion Cleanup Audit
 
-Status: **completion audit in progress**
+Status: **cleanup complete; final local audit PASS**
 
-This record captures Task 7 cleanup evidence. It does not declare the migration complete; Task 8 whole-branch and trusted-target gates remain authoritative.
+This record captures the Task 7 cleanup evidence. The subsequent
+[final completion audit](final-completion-audit.md) is authoritative for the
+whole branch and keeps unavailable trusted-target evidence explicit.
 
 ## Characterization and process artifacts
 
@@ -88,7 +90,7 @@ The before and after identity and working-tree state are identical.
 - Task 7 boundary suite: eight files, 101 tests passed.
 - TypeScript typecheck passed.
 
-The enforced migration scan and final whitespace checks are rerun immediately before the Task 7 commit; Task 8 owns the final whole-branch completion decision and the deferred FFmpeg-cache cleanup.
+The enforced migration scan and final whitespace checks were rerun immediately before the Task 7 commit. Task 8 subsequently completed the whole-branch local decision; the verified FFmpeg cache remained an intentional local runtime dependency rather than a tracked deliverable.
 
 ## Specification-review remediation
 
@@ -100,7 +102,7 @@ Task 7 review found that the positive template projection contract had been remo
 - The first review fix was incomplete: its three positive cases all used the `1024x1024` fallback value. Round two captured a new RED with two missing-`video_default` failures, then restored GREEN using literal, hand-reviewed `512x288` expectations through the real projector, importer, and strict parser. No production API change was required.
 - The first documentation audit also omitted `docs/release/**` and therefore its zero-stale claim was invalid. Round two manually reviewed every documentation hunk changed by `acb161e` and all 68 tracked retained files under release, superpowers specifications/plans, development/architecture guides, and migration audits.
 - Three final searches independently cover direct roots/environment/tool phases, runnable removed runner/live-pair procedures, and known corruption shapes. All three produce no output. Historical Python/runtime/file-format decisions remain explicit where useful, while current instructions use repository-owned frozen fixtures and current onePix commands.
-- The active Task 7/Task 8 plan still says the completion audit is in progress.
+- The active Task 7/Task 8 plan retained its execution-time wording; the final completion audit records the completed local result.
 
 Fresh remediation verification: focused positive template tests 13/13; frozen coverage contract 15/15; Task 7 boundary suite 101/101; enforced scanner `[]`; typecheck and diff checks exit 0. The external legacy source implementation remains at `671ea9f1484ea5f07faacdd48a0a7a203aa488dd` with its prior branch status and empty diff.
 
@@ -108,4 +110,4 @@ Fresh remediation verification: focused positive template tests 13/13; frozen co
 
 The coverage verifier now exact-binds the complete ordered legacy-artifact/test/fixture table. The current-tree scanner includes cached and nonignored untracked files, enforces one README occurrence, rejects operational name construction and runnable fenced Markdown commands, while preserving the reviewed tracked-only loader API. Template test bytes use one bounded, strict base64/gzip decoder with exact size and SHA checks. M6B/C/D plans now require frozen `legacy` records and current TypeScript runners.
 
-Current read-only snapshot: `main` is `fff64f77969f960ebb13d1b99afa770e19bed71e`; registered worktrees are only `main` and the active migration worktree. The sibling remains `671ea9f1484ea5f07faacdd48a0a7a203aa488dd`. The pre-deletion cherry results and remote-ref statements above are historical captured evidence: deleted local refs prevent independent recomputation, and no contemporaneous before/after remote-ref inventory was recorded. Task 8 remains final authority.
+Current read-only snapshot: `main` is `fff64f77969f960ebb13d1b99afa770e19bed71e`; registered worktrees are only `main` and the active migration worktree. The sibling remains `671ea9f1484ea5f07faacdd48a0a7a203aa488dd`. The pre-deletion cherry results and remote-ref statements above are historical captured evidence: deleted local refs prevent independent recomputation, and no contemporaneous before/after remote-ref inventory was recorded. The final completion audit is the current authority.

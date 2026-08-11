@@ -10,6 +10,18 @@ import { validateCompletionInventory, verifyCompletionInventory } from "../../sc
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const inventoryPath = resolve(repositoryRoot, "docs/migration/completion-inventory.json");
+const expectedAuditAnchors = [
+  "docs/migration/final-completion-audit.md#m0-compatibility-baseline",
+  "docs/migration/final-completion-audit.md#m1-electron-foundation",
+  "docs/migration/final-completion-audit.md#m2-deterministic-kernel",
+  "docs/migration/final-completion-audit.md#m3-media-template-rendering",
+  "docs/migration/final-completion-audit.md#m4-standard-pipeline",
+  "docs/migration/final-completion-audit.md#m5-provider-adapters-and-speech-runtime",
+  "docs/migration/final-completion-audit.md#m6-specialized-pipelines",
+  "docs/migration/final-completion-audit.md#m7-history-batch-and-localization",
+  "docs/migration/final-completion-audit.md#m8-release-hardening",
+  "docs/migration/final-completion-audit.md#m9-agent-assisted-creation",
+] as const;
 
 function resolveRepositoryPath(path: string): string {
   expect(isAbsolute(path)).toBe(false);
@@ -31,16 +43,42 @@ describe("migration completion inventory", () => {
     expect(new Set(inventory.milestones.flatMap(({ capabilities }: { capabilities: string[] }) => capabilities)).size)
       .toBe(inventory.milestones.flatMap(({ capabilities }: { capabilities: string[] }) => capabilities).length);
 
-    for (const milestone of inventory.milestones) {
+    for (const [index, milestone] of inventory.milestones.entries()) {
       expect(milestone.capabilities.length).toBeGreaterThan(0);
       expect(milestone.owners.length).toBeGreaterThan(0);
       expect(milestone.tests.length).toBeGreaterThan(0);
       expect(milestone.gates.length).toBeGreaterThan(0);
+      expect(milestone.evidence).toEqual({
+        audit_anchor: expectedAuditAnchors[index],
+        local_status: "PASS",
+      });
       await Promise.all([
         ...milestone.owners.map((path: string) => access(resolveRepositoryPath(path))),
         ...milestone.tests.map((path: string) => access(resolveRepositoryPath(path))),
       ]);
     }
+  });
+
+  it("rejects missing or malformed milestone completion evidence", async () => {
+    const inventory = JSON.parse(await readFile(inventoryPath, "utf8"));
+
+    const withoutEvidence = structuredClone(inventory);
+    delete withoutEvidence.milestones[0].evidence;
+    expect(() => validateCompletionInventory(withoutEvidence)).toThrow(/M0 evidence/u);
+
+    const withUnavailableLocalStatus = structuredClone(inventory);
+    withUnavailableLocalStatus.milestones[1].evidence.local_status = "NOT_AVAILABLE";
+    expect(() => validateCompletionInventory(withUnavailableLocalStatus)).toThrow(/M1 evidence/u);
+
+    const withExternalAnchor = structuredClone(inventory);
+    withExternalAnchor.milestones[2].evidence.audit_anchor = "../outside.md#m2";
+    expect(() => validateCompletionInventory(withExternalAnchor)).toThrow(/M2 evidence/u);
+
+    const withMissingHeading = structuredClone(inventory);
+    withMissingHeading.milestones[3].evidence.audit_anchor =
+      "docs/migration/final-completion-audit.md#m3-heading-that-does-not-exist";
+    await expect(verifyCompletionInventory(repositoryRoot, withMissingHeading))
+      .rejects.toThrow(/audit anchor does not exist/u);
   });
 
   it("rejects existing paths that are not canonical repository-relative paths", async () => {
