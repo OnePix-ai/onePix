@@ -15,6 +15,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { M7_GATE_PHASES, runM7Gate } from "../../scripts/m7/check.mjs";
 // @ts-expect-error Executable production scan intentionally has no declaration file.
 import { scanM7ProductionSources } from "../../scripts/run-m7-production-scan.mjs";
+// @ts-expect-error Executable inherited production policy intentionally has no declaration file.
+import { assertNoM5ESourceMaterial } from "../../scripts/run-m5e-tests.runtime.mjs";
 
 const roots: string[] = [];
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -54,8 +56,8 @@ describe("M7 local candidate gate", () => {
       "build",
       "electron-e2e",
       "responsive-layout",
-      "production-scan",
       "package-smoke",
+      "production-scan",
     ]);
     expect(calls).toEqual(M7_GATE_PHASES.map(
       ({ command, args }: { command: string; args: readonly string[] }) => [
@@ -72,6 +74,8 @@ describe("M7 local candidate gate", () => {
       "tests/e2e/history-workbench.electron.spec.ts",
       "--workers=1",
     ]);
+    expect(calls[8]).toEqual(["pnpm", "package:current"]);
+    expect(calls[9]).toEqual(["pnpm", "m7:scan"]);
     expect(calls.map((call) => call.join(" ")).join("\n")).not.toMatch(
       /\bgh\b|git\s+push|workflow[_ -]?dispatch|curl|wget|https?:\/\//iu,
     );
@@ -119,6 +123,38 @@ describe("M7 local candidate gate", () => {
     });
     expect(JSON.parse(await readFile(join(root, "gate.json"), "utf8")))
       .toMatchObject({ local_status: "LOCAL_FAIL" });
+  });
+
+  it("stops before production scan when current-target packaging fails", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m7-gate-"));
+    roots.push(root);
+    const calls: string[][] = [];
+
+    const result = await runM7Gate({
+      evidencePath: join(root, "gate.json"),
+      inspectCandidate: async () => ({ candidate: "e".repeat(40), clean: true }),
+      now: () => new Date("2026-08-04T00:00:00.000Z"),
+      repositoryRoot: root,
+      run: async (command: string, args: readonly string[]) => {
+        calls.push([command, ...args]);
+        return args[0] === "package:current" ? 23 : 0;
+      },
+    });
+
+    expect(calls.at(-1)).toEqual(["pnpm", "package:current"]);
+    expect(calls.some((call) => call.join(" ") === "pnpm m7:scan")).toBe(false);
+    expect(result).toMatchObject({
+      local_status: "LOCAL_FAIL",
+      phases: expect.arrayContaining([{
+        args: ["package:current"],
+        command: "pnpm",
+        duration_ms: 0,
+        exit_code: 23,
+        id: "package-smoke",
+        status: "FAIL",
+      }]),
+    });
+    expect(result.phases).toHaveLength(9);
   });
 
   it("rejects dirty and malformed candidates before running a phase", async () => {
@@ -179,9 +215,16 @@ describe("M7 local candidate gate", () => {
 });
 
 describe("M7 consolidated production scan", () => {
-  it("accepts the localized single-document production candidate", async () => {
+  it("accepts the schema-validated Agent envelope through the inherited M5E boundary", async () => {
     await expect(scanM7ProductionSources(repositoryRoot, {
-      scanBaseline: async () => "pass",
+      scanBaseline: async () => {
+        const path = "apps/desktop/src/preload/agent-api.ts";
+        assertNoM5ESourceMaterial(
+          path,
+          await readFile(join(repositoryRoot, path)),
+        );
+        return "pass";
+      },
     })).resolves.toBe("pass");
   });
 

@@ -11,7 +11,7 @@
 ## Global Constraints
 
 - Preserve the exact product identity `onePix` / `一素`, npm scope `@onepix/*`, app ID `ai.onepix.desktop`, and existing protocols.
-- Preserve the sibling `/Users/wangyl/Code/Pixelle-Video` as a read-only Python referee; no released package may contain or invoke Python.
+- Preserve the external legacy source implementation as read-only; no released package may contain or invoke the legacy runtime.
 - Keep `pnpm-workspace.yaml` `allowBuilds` limited to `electron`, `electron-winstaller`, and `esbuild`.
 - Keep Domain, Application, Pipeline, Agent, Tool, Skill, Memory, and Retrieval packages free of Electron, React, provider SDK, storage implementation, and Agent-framework types.
 - Use Zod `.strict()` for closed persisted/runtime envelopes; every new persisted envelope has `schema_version: 1`.
@@ -54,7 +54,7 @@
 
 - [ ] **Step 1: Write failing domain-schema and compatibility tests**
 
-Create tests that import `@onepix/domain` and assert the exact stage tuple, current and numeric legacy task IDs, Python defaults, strict unknown-key rejection, safe relative artifact paths, inclusive progress bounds, legacy-null optional progress fields, and sanitized errors:
+Create tests that import `@onepix/domain` and assert the exact stage tuple, current and numeric legacy task IDs, historical Python defaults, strict unknown-key rejection, safe relative artifact paths, inclusive progress bounds, legacy-null optional progress fields, and sanitized errors:
 
 ```ts
 expect(pipelineStages).toEqual([
@@ -432,7 +432,7 @@ expect(JSON.parse(await readFile(runPath, "utf8"))).toEqual(expect.objectContain
 }));
 ```
 
-Assert exact Python-compatible defaults for missing legacy fields, null `image_prompt` preservation, legacy output omission of `api_video_params`, versioned config snapshot retention of it, temp-file cleanup after write failure, file and directory `fsync`, atomic rename, strict 1 MiB JSON limit, no symlink following, and generic `STORAGE_FAILED` errors without paths/content. Event tests append unnumbered `TaskEventPayloadV1` values and require returned/persisted records numbered `0..n` across interleaved Pipeline/Trace payloads. Reject lines over 256 KiB, serialize concurrent writers without interleaving/loss, recover after re-instantiating the adapter on a simulated process restart, tolerate only one truncated final line after a simulated crash, and fail closed on malformed non-final lines, symlinks, or persisted sequence regression.
+Assert exact legacy-compatible defaults for missing fields, null `image_prompt` preservation, legacy output omission of `api_video_params`, versioned config snapshot retention of it, temp-file cleanup after write failure, file and directory `fsync`, atomic rename, strict 1 MiB JSON limit, no symlink following, and generic `STORAGE_FAILED` errors without paths/content. Event tests append unnumbered `TaskEventPayloadV1` values and require returned/persisted records numbered `0..n` across interleaved Pipeline/Trace payloads. Reject lines over 256 KiB, serialize concurrent writers without interleaving/loss, recover after re-instantiating the adapter on a simulated process restart, tolerate only one truncated final line after a simulated crash, and fail closed on malformed non-final lines, symlinks, or persisted sequence regression.
 
 - [ ] **Step 2: Run persistence tests and confirm RED**
 
@@ -1111,15 +1111,14 @@ git diff --check
 git status --short
 ```
 
-Then run the preserved Python referee with the shell working directory set explicitly:
+Then run the repository-owned compatibility and migration-policy gates:
 
 ```bash
-cd /Users/wangyl/Code/Pixelle-Video
-uv run pytest -c ../onePix/reference/python/pytest.ini ../onePix/reference/python/tests/characterization -q
-uv run ruff check ../onePix/reference/python/tests ../onePix/reference/python/scripts/characterization
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
-Expected: TypeScript gates pass; Domain/Pipeline coverage meets thresholds; native current-architecture package contains no Python and smoke-launches; Python reports 182 characterization tests and Ruff clean; worktree contains only intentional tracked M2 files.
+Expected: TypeScript gates pass; Domain/Pipeline coverage meets thresholds; the native package contains no legacy runtime and smoke-launches; compatibility and migration-policy gates pass; the worktree contains only intentional tracked M2 files.
 
 - [ ] **Step 5: Update M2 audit and commit Task 11**
 
@@ -1147,4 +1146,4 @@ git commit -m "test: enforce the M2 deterministic-core gate"
 - [ ] M2-owned M0 `metadata`, `artifacts`, `trace`, `progress_events`, and `storyboard` projections round-trip exactly, and every raw fixture SHA-256 matches the frozen manifest, with no committed allowlist.
 - [ ] Static import and manifest tests prove no Electron, Provider SDK, storage implementation, React, or Agent-framework type leakage.
 - [ ] Domain/Pipeline coverage is >= 90% lines/statements/functions and >= 85% branches.
-- [ ] `pnpm check`, M2 coverage, build, Electron layout/E2E, package verifier/smoke, Python characterization, and Ruff all pass from reviewed state.
+- [ ] `pnpm check`, M2 coverage, build, Electron layout/E2E, package verifier/smoke, and `pnpm test:compatibility` all pass from reviewed state.

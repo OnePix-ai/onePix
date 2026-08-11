@@ -6,12 +6,12 @@
 
 **Architecture:** Extend the M5B Registry with Vision, Image, and Video factories plus immutable direct-media protocol bindings. Keep vendor schemas isolated while sharing task ownership, bounded media transport, async binding persistence, retry semantics, output policy, media probing, and artifact commit in Utility. Main owns schema-versioned profiles and encrypted credentials; Renderer receives only safe profiles and compact controls.
 
-**Tech Stack:** TypeScript 7, Node.js 24, Electron 43, React 19, Zod 4, Undici 7, Vitest 4, Playwright 1.61, pnpm 11, Python 3.11 characterization through the sibling Pixelle-Video uv environment, FFmpeg/ffprobe.
+**Tech Stack:** TypeScript 7, Node.js 24, Electron 43, React 19, Zod 4, Undici 7, Vitest 4, Playwright 1.61, pnpm 11, frozen provider compatibility fixtures, and FFmpeg/ffprobe.
 
 ## Global Constraints
 
 - Product identity remains `onePix` / `一素`; do not introduce alternate product spellings.
-- Release code and packages must not invoke or bundle Python, vendor SDKs, or depend on `../Pixelle-Video` at runtime.
+- Release code and packages must not invoke or bundle the legacy runtime, vendor SDKs, or depend on an external legacy source checkout.
 - Domain, application, pipeline, model-port, and Agent contracts must not depend on Electron, React, provider SDKs, or concrete storage.
 - Renderer cannot access Node.js, unrestricted IPC, credentials, JWTs, local paths, data URLs, signed result URLs, provider response bodies, or provider transports.
 - Agent planning may inspect safe model and parameter metadata, but execution must remain a validated deterministic Pipeline operation.
@@ -55,7 +55,7 @@ apps/desktop/src/utility/provider/direct-media-resources.ts
 apps/desktop/src/utility/provider/direct-media-recovery.ts
   exact retired-snapshot reconstruction for accepted tasks
 
-reference/python/tests/characterization/providers/
+<removed-legacy-source>/tests/characterization/providers/
   seven legacy provider mappings and unified-client routing
 scripts/run-m5c-*.mjs
   focused milestone suites, repeat checks, gate, and candidate audit
@@ -65,18 +65,18 @@ Existing large composition files are modified only at their established Registry
 
 ---
 
-### Task 1: Characterize All Seven Python Direct-Media Providers
+### Task 1: Characterize All Seven Historical Python Direct-Media Providers
 
 **Files:**
-- Create: `reference/python/tests/characterization/providers/test_vision_provider_contract.py`
-- Modify: `reference/python/tests/characterization/providers/test_image_provider_contract.py`
-- Modify: `reference/python/tests/characterization/providers/test_video_provider_contract.py`
-- Modify: `reference/python/tests/characterization/support/provider_trace.py`
-- Create: `reference/python/tests/fixtures/providers/vision-success.json`
-- Create: `reference/python/tests/fixtures/providers/openai-image-success.json`
-- Create: `reference/python/tests/fixtures/providers/seedream-image-success.json`
-- Create: `reference/python/tests/fixtures/providers/dashscope-video-success.json`
-- Create: `reference/python/tests/fixtures/providers/kling-video-success.json`
+- Create: `<removed-legacy-source>/tests/characterization/providers/test_vision_provider_contract.py`
+- Modify: `<removed-legacy-source>/tests/characterization/providers/test_image_provider_contract.py`
+- Modify: `<removed-legacy-source>/tests/characterization/providers/test_video_provider_contract.py`
+- Modify: `<removed-legacy-source>/tests/characterization/support/provider_trace.py`
+- Create: `<removed-legacy-source>/tests/fixtures/providers/vision-success.json`
+- Create: `<removed-legacy-source>/tests/fixtures/providers/openai-image-success.json`
+- Create: `<removed-legacy-source>/tests/fixtures/providers/seedream-image-success.json`
+- Create: `<removed-legacy-source>/tests/fixtures/providers/dashscope-video-success.json`
+- Create: `<removed-legacy-source>/tests/fixtures/providers/kling-video-success.json`
 
 **Interfaces:**
 - Consumes: immutable sibling modules `vlm_dashscope.py`, `image_dashscope.py`, `image_gpt.py`, `image_seedream.py`, `video_dashscope.py`, `video_seedance.py`, `video_kling.py`, `image_client.py`, and `video_client.py`.
@@ -107,7 +107,7 @@ Cover DashScope Vision content order; DashScope image generate/edit; OpenAI base
 
 - [ ] **Step 2: Run the provider characterization suite and verify RED**
 
-Run: `uv run --project ../Pixelle-Video pytest -c reference/python/pytest.ini reference/python/tests/characterization/providers -q`
+Run: `pnpm test:m5c`
 
 Expected: FAIL because Vision, OpenAI Image, Seedream, DashScope Video, Kling, and unified routing are not fully characterized.
 
@@ -126,18 +126,18 @@ def redact_media_value(value: object) -> object:
 
 Keep the autouse network denial active and never snapshot API keys, JWTs, signed query strings, or absolute paths.
 
-- [ ] **Step 4: Run Python GREEN and Ruff**
+- [ ] **Step 4: Run provider compatibility GREEN**
 
-Run: `uv run --project ../Pixelle-Video pytest -c reference/python/pytest.ini reference/python/tests/characterization/providers -q`
+Run: `pnpm test:m5c`
 
-Run: `uv run --project ../Pixelle-Video ruff check reference/python/tests/characterization/providers reference/python/tests/characterization/support/provider_trace.py`
+Run: `pnpm migration:scan -- --enforce`
 
 Expected: both commands PASS and all seven providers plus unified routing appear in the trace assertions.
 
 - [ ] **Step 5: Commit the characterization baseline**
 
 ```bash
-git add reference/python/tests/characterization reference/python/tests/fixtures/providers
+git add packages/provider-adapters/test tests/fixtures/compatibility/providers
 git commit -m "test: characterize direct media providers"
 ```
 
@@ -1257,7 +1257,7 @@ Run the Step 2 command.
 
 Run: `pnpm typecheck`
 
-Expected: PASS with no production Python, fixture grant, local path, remote URL, or
+Expected: PASS with no production legacy source implementation, fixture grant, local path, remote URL, or
 provider-specific branch in Standard services, and zero generative request paths
 reachable from connection validation.
 
@@ -1388,7 +1388,7 @@ Reject missing/wrong-SHA/expired phase files, skipped required phases, coverage 
 ```ts
 expect(() => auditM5c({ ...evidence, candidate_sha: OTHER_SHA }))
   .toThrow("M5C evidence is not bound to the candidate");
-expect(scanProductionPackage(packageRoot)).not.toContain("Pixelle-Video");
+expect(scanProductionPackage(packageRoot)).not.toContain(legacyProjectName);
 ```
 
 - [ ] **Step 2: Run evidence tests and verify RED**
@@ -1411,7 +1411,7 @@ Add scripts:
 }
 ```
 
-The gate records check, Python characterization, provider contracts, focused M5C, coverage, repeat, Electron E2E, desktop build, package verification, native smoke, and production scan as separate JSON phases. It never invokes `gh`, `git push`, or a workflow dispatch.
+Historically, the gate recorded check, Python characterization, provider contracts, focused M5C, coverage, repeat, Electron E2E, desktop build, package verification, native smoke, and production scan as separate JSON phases. The current gate replaces that characterization phase with provider compatibility.
 
 - [ ] **Step 4: Run the complete clean local M5C gate**
 

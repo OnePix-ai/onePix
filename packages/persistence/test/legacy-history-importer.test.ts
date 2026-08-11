@@ -29,7 +29,7 @@ const LEGACY_TASK = "20250102_030405_abcd" as TaskId;
 const SECOND_TASK = "20250102_030406_efgh" as TaskId;
 const FIXTURE_DIRECTORY = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  "../../../reference/python/tests/fixtures/legacy-history/v1",
+  "../../../tests/fixtures/compatibility/history/v1",
 );
 const SIGNAL = new AbortController().signal;
 

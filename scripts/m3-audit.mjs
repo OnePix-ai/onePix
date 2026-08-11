@@ -71,15 +71,9 @@ export const M3_AUDIT_GATES = Object.freeze([
     target: "win32-x64",
   }),
   Object.freeze({
-    command: "uv run --project ../Pixelle-Video pytest -c reference/python/pytest.ini reference/python/tests/characterization -q",
+    command: "pnpm test:compatibility",
     dod: "9",
-    id: "python-characterization",
-    target: "local",
-  }),
-  Object.freeze({
-    command: "uv run --project ../Pixelle-Video ruff check reference/python/tests reference/python/scripts/characterization",
-    dod: "9",
-    id: "python-ruff",
+    id: "compatibility-contracts",
     target: "local",
   }),
 ]);

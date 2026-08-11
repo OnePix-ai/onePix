@@ -142,7 +142,7 @@ describe("M8 package configuration split", () => {
     await expect(readExpectedDesktopPackageMetadata(repositoryRoot)).resolves.toEqual({
       main: "out/main/index.js",
       name: "@onepix/desktop",
-      version: "0.1.0",
+      version: "0.1.0-rc.1",
     });
     const verifier = await readFile(
       join(repositoryRoot, "scripts", "verify-package.runtime.mjs"),

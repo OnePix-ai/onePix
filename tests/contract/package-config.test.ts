@@ -5,7 +5,9 @@ import {
   cp,
   mkdtemp,
   mkdir,
+  open,
   readFile,
+  realpath,
   rm,
   stat,
   symlink,
@@ -19,6 +21,7 @@ import { promisify } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { createPackage } from "@electron/asar";
+import { build as buildBundle } from "esbuild";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 
@@ -30,10 +33,13 @@ import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-pat
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { M5D_PROVIDER_SOURCE_PATHS } from "../../scripts/m5d/provider-source-paths.mjs";
 // @ts-expect-error Executable package verifier intentionally has no declaration file.
-import { runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
+import { assertNoProviderTestMaterial, compareAgentSkillResourceTrees, runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const legacyProjectName = ["Pixelle", "Video"].join("-");
+const legacyEnvironmentName = ["PIXELLE", "REFERENCE", "ROOT"].join("_");
+const directLauncher = ["p", "y"].join("");
 const builderConfigPath = join(repositoryRoot, "electron-builder.yml");
 const electronViteConfigPath = join(
   repositoryRoot,
@@ -76,8 +82,139 @@ const installedElectronVersionPath = join(
 const validAppPackageJson = JSON.stringify({
   main: "out/main/index.js",
   name: "@onepix/desktop",
-  version: "0.1.0",
+  version: "0.1.0-rc.1",
 });
+const reviewedFsPathArgumentIndexes = new Map<string, readonly number[]>([
+  ["access", [0]],
+  ["accessSync", [0]],
+  ["appendFile", [0]],
+  ["appendFileSync", [0]],
+  ["chmod", [0]],
+  ["chmodSync", [0]],
+  ["chown", [0]],
+  ["chownSync", [0]],
+  ["copyFile", [0, 1]],
+  ["copyFileSync", [0, 1]],
+  ["cp", [0, 1]],
+  ["cpSync", [0, 1]],
+  ["createReadStream", [0]],
+  ["createWriteStream", [0]],
+  ["exists", [0]],
+  ["existsSync", [0]],
+  ["glob", [0]],
+  ["globSync", [0]],
+  ["lchmod", [0]],
+  ["lchmodSync", [0]],
+  ["lchown", [0]],
+  ["lchownSync", [0]],
+  ["link", [0, 1]],
+  ["linkSync", [0, 1]],
+  ["lstat", [0]],
+  ["lstatSync", [0]],
+  ["lutimes", [0]],
+  ["lutimesSync", [0]],
+  ["mkdir", [0]],
+  ["mkdirSync", [0]],
+  ["mkdtemp", [0]],
+  ["mkdtempDisposable", [0]],
+  ["mkdtempDisposableSync", [0]],
+  ["mkdtempSync", [0]],
+  ["open", [0]],
+  ["openAsBlob", [0]],
+  ["openSync", [0]],
+  ["opendir", [0]],
+  ["opendirSync", [0]],
+  ["readFile", [0]],
+  ["readFileSync", [0]],
+  ["readdir", [0]],
+  ["readdirSync", [0]],
+  ["readlink", [0]],
+  ["readlinkSync", [0]],
+  ["realpath", [0]],
+  ["realpathSync", [0]],
+  ["rename", [0, 1]],
+  ["renameSync", [0, 1]],
+  ["rm", [0]],
+  ["rmSync", [0]],
+  ["rmdir", [0]],
+  ["rmdirSync", [0]],
+  ["stat", [0]],
+  ["statSync", [0]],
+  ["statfs", [0]],
+  ["statfsSync", [0]],
+  ["symlink", [0, 1]],
+  ["symlinkSync", [0, 1]],
+  ["truncate", [0]],
+  ["truncateSync", [0]],
+  ["unlink", [0]],
+  ["unlinkSync", [0]],
+  ["unwatchFile", [0]],
+  ["utimes", [0]],
+  ["utimesSync", [0]],
+  ["watch", [0]],
+  ["watchFile", [0]],
+  ["writeFile", [0]],
+  ["writeFileSync", [0]],
+]);
+const reviewedTwoPathFsApis = new Set([
+  "copyFile",
+  "copyFileSync",
+  "cp",
+  "cpSync",
+  "link",
+  "linkSync",
+  "rename",
+  "renameSync",
+  "symlink",
+  "symlinkSync",
+]);
+const reviewedNodeFsRuntimePathExports = [
+  "access", "accessSync", "appendFile", "appendFileSync", "chmod", "chmodSync",
+  "chown", "chownSync", "copyFile", "copyFileSync", "cp", "cpSync",
+  "createReadStream", "createWriteStream", "exists", "existsSync", "glob",
+  "globSync", "lchmod", "lchmodSync", "lchown", "lchownSync", "link",
+  "linkSync", "lstat", "lstatSync", "lutimes", "lutimesSync", "mkdir",
+  "mkdirSync", "mkdtemp", "mkdtempDisposableSync", "mkdtempSync", "open",
+  "openAsBlob", "openSync", "opendir", "opendirSync", "readFile", "readFileSync",
+  "readdir", "readdirSync", "readlink", "readlinkSync", "realpath", "realpathSync",
+  "rename", "renameSync", "rm", "rmSync", "rmdir", "rmdirSync", "stat",
+  "statSync", "statfs", "statfsSync", "symlink", "symlinkSync", "truncate",
+  "truncateSync", "unlink", "unlinkSync", "unwatchFile", "utimes", "utimesSync",
+  "watch", "watchFile", "writeFile", "writeFileSync",
+] as const;
+const reviewedNodeFsPromisesRuntimePathExports = [
+  "access", "appendFile", "chmod", "chown", "copyFile", "cp", "glob", "lchmod",
+  "lchown", "link", "lstat", "lutimes", "mkdir", "mkdtemp", "mkdtempDisposable",
+  "open", "opendir", "readFile", "readdir", "readlink", "realpath", "rename", "rm",
+  "rmdir", "stat", "statfs", "symlink", "truncate", "unlink", "utimes", "watch",
+  "writeFile",
+] as const;
+const reviewedFsPathCallForms = [
+  ["direct ESM", (name: string) => [
+    `import { ${name} as operation } from "${name === "mkdtempDisposable" ? "node:fs/promises" : "node:fs"}";`,
+    "operation",
+  ]],
+  ["ESM namespace", (name: string) => [
+    `import * as fs from "${name === "mkdtempDisposable" ? "node:fs/promises" : "node:fs"}";`,
+    `fs.${name}`,
+  ]],
+  ["CommonJS namespace", (name: string) => [
+    `const fs = require("${name === "mkdtempDisposable" ? "node:fs/promises" : "node:fs"}");`,
+    `fs.${name}`,
+  ]],
+] as const;
+const reviewedFsPathCases = [...reviewedFsPathArgumentIndexes].flatMap(
+  ([name, pathIndexes]) => reviewedFsPathCallForms.flatMap(([form, render]) => {
+    const [preamble, callee] = render(name);
+    return pathIndexes.map((pathIndex) => {
+      const argumentsSource = Array.from(
+        { length: Math.max(...pathIndexes) + 1 },
+        (_value, index) => index === pathIndex ? '"../outside"' : '"owned"',
+      ).join(", ");
+      return [name, form, pathIndex, `${preamble}\n${callee}(${argumentsSource});`] as const;
+    });
+  }),
+);
 const governedProviderSourcePaths = Object.freeze([
   "packages/provider-adapters/src/core/canonical-json.ts",
   "packages/provider-adapters/src/core/failure.ts",
@@ -109,6 +246,7 @@ interface BuilderConfig {
   asar: boolean;
   asarUnpack: string[];
   electronDist: string;
+  electronVersion: string;
   extraResources: Array<{
     filter?: string[];
     from: string;
@@ -178,12 +316,6 @@ interface AttestationPermissions {
   "id-token": "write";
 }
 
-interface M5AAuditPermissions {
-  actions: "read";
-  attestations: "read";
-  contents: "read";
-}
-
 interface WindowsVisualWorkflowConfig {
   env: CheckoutEnvironment;
   on: WorkflowTriggers;
@@ -206,69 +338,18 @@ interface WindowsVisualWorkflowConfig {
 }
 
 interface WorkflowConfig {
-  env: CheckoutEnvironment & { PIXELLE_REFERENCE_ROOT: string };
-  on: WorkflowTriggers & {
+  env: CheckoutEnvironment;
+  on: {
     workflow_dispatch: {
       inputs: Record<string, Record<string, unknown>>;
     };
   };
   jobs: {
-    "m5a-audit": {
-      if: string;
-      needs: string[];
-      permissions: M5AAuditPermissions;
-      steps: WorkflowStep[];
-    };
-    "m5a-contract": {
-      permissions: AttestationPermissions;
-      "runs-on": string;
-      steps: WorkflowStep[];
-    };
-    "m5e-audit": {
-      if: string;
-      needs: string[];
-      permissions: M5AAuditPermissions;
-      "runs-on": string;
-      steps: WorkflowStep[];
-    };
-    "m5e-local": {
-      if: string;
-      permissions: AttestationPermissions;
-      "runs-on": string;
-      steps: WorkflowStep[];
-      "timeout-minutes": number;
-    };
-    "m5e-media-rc": {
-      if: string;
-      needs: string[];
-      permissions: AttestationPermissions;
-      "runs-on": string;
-      steps: WorkflowStep[];
-      "timeout-minutes": number;
-    };
-    package: {
-      permissions: AttestationPermissions;
-      "runs-on": string;
-      steps: WorkflowStep[];
-      "timeout-minutes": number;
-      strategy: {
-        matrix: {
-          include: Array<Record<string, string>>;
-        };
-      };
-    };
-    publish: {
-      environment: string;
-      if: string;
-      "runs-on": string;
-      steps: WorkflowStep[];
-      "timeout-minutes": number;
-      strategy: {
-        matrix: {
-          include: Array<Record<string, string>>;
-        };
-      };
-    };
+    "aggregate-audit": Record<string, any>;
+    "local-audit": Record<string, any>;
+    "package-target": Record<string, any>;
+    publish: Record<string, any>;
+    "real-media": Record<string, any>;
   };
   permissions: { contents: "read" };
 }
@@ -300,6 +381,14 @@ interface ArchiveFixture {
   archivePath: string;
   archiveSource: string;
   fixtureRoot: string;
+}
+
+interface AgentSkillTreeFixture {
+  packagedResourcesRoot: string;
+  packagedSkillPath: string;
+  roots: readonly string[];
+  sourceRepositoryRoot: string;
+  sourceSkillPath: string;
 }
 
 function packagedResourcesRoot(packageRoot: string): string {
@@ -370,12 +459,54 @@ async function removeArchiveFixture(fixture: ArchiveFixture): Promise<void> {
   ]);
 }
 
+async function createAgentSkillTreeFixture(): Promise<AgentSkillTreeFixture> {
+  const sourceRepositoryRoot = await realpath(
+    await mkdtemp(join(tmpdir(), "onepix-source-skills-contract-")),
+  );
+  const packagedResourcesRoot = await realpath(
+    await mkdtemp(join(tmpdir(), "onepix-packaged-skills-contract-")),
+  );
+  const sourceSkillsRoot = join(sourceRepositoryRoot, "resources", "skills");
+  const packagedSkillsRoot = join(packagedResourcesRoot, "skills");
+  const sourceSkillPath = join(sourceSkillsRoot, "reviewed.v1.json");
+  const packagedSkillPath = join(packagedSkillsRoot, "reviewed.v1.json");
+  await Promise.all([
+    mkdir(sourceSkillsRoot, { recursive: true }),
+    mkdir(packagedSkillsRoot, { recursive: true }),
+  ]);
+  await Promise.all([
+    writeFile(sourceSkillPath, "{}\n", "utf8"),
+    writeFile(packagedSkillPath, "{}\n", "utf8"),
+  ]);
+  return {
+    packagedResourcesRoot,
+    packagedSkillPath,
+    roots: [sourceRepositoryRoot, packagedResourcesRoot],
+    sourceRepositoryRoot,
+    sourceSkillPath,
+  };
+}
+
+async function removeAgentSkillTreeFixture(
+  fixture: AgentSkillTreeFixture,
+): Promise<void> {
+  await Promise.all(fixture.roots.map((root) => rm(root, {
+    force: true,
+    recursive: true,
+  })));
+}
+
 async function installPackagedResources(packageRoot: string): Promise<void> {
   const target = `${process.platform}-${process.arch}`;
   if (!["darwin-arm64", "darwin-x64", "win32-x64"].includes(target)) {
     throw new Error(`Unsupported package fixture target: ${target}`);
   }
   const packagedRoot = packagedResourcesRoot(packageRoot);
+  await cp(
+    join(repositoryRoot, "resources", "skills"),
+    join(packagedRoot, "skills"),
+    { recursive: true },
+  );
   await cp(join(repositoryRoot, ".cache", "ffmpeg", target), join(packagedRoot, "ffmpeg"), {
     recursive: true,
   });
@@ -426,7 +557,360 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
   );
 }
 
+async function installArchiveMainChunk(
+  fixture: ArchiveFixture,
+  source: string,
+): Promise<void> {
+  const chunksRoot = join(fixture.archiveSource, "out", "main", "chunks");
+  await mkdir(chunksRoot, { recursive: true });
+  await writeFile(join(chunksRoot, "parent-path-fixture.js"), source, "utf8");
+  await createPackage(fixture.archiveSource, fixture.archivePath);
+  await installPackagedResources(fixture.fixtureRoot);
+}
+
 describe("desktop package configuration", () => {
+  describe("packaged agent skills", () => {
+    it("requires the exact repository-owned skill tree", async () => {
+      const fixture = await createArchiveFixture();
+      try {
+        await installPackagedResources(fixture.fixtureRoot);
+
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        })).resolves.toMatchObject({
+          stdout: expect.stringContaining("Verified 1 app.asar archive"),
+        });
+      } finally {
+        await removeArchiveFixture(fixture);
+      }
+    }, 60_000);
+
+    it("rejects a missing skills resource root", async () => {
+      const fixture = await createArchiveFixture();
+      try {
+        await installPackagedResources(fixture.fixtureRoot);
+        await rm(join(packagedResourcesRoot(fixture.fixtureRoot), "skills"), {
+          force: true,
+          recursive: true,
+        });
+
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        })).rejects.toMatchObject({
+          stderr: expect.stringContaining("skills: missing package resource root"),
+        });
+      } finally {
+        await removeArchiveFixture(fixture);
+      }
+    }, 60_000);
+
+    it("rejects an extra packaged skill", async () => {
+      const fixture = await createArchiveFixture();
+      try {
+        await installPackagedResources(fixture.fixtureRoot);
+        await writeFile(
+          join(
+            packagedResourcesRoot(fixture.fixtureRoot),
+            "skills",
+            "unreviewed.v1.json",
+          ),
+          "{}\n",
+          "utf8",
+        );
+
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        })).rejects.toMatchObject({
+          stderr: expect.stringContaining(
+            "Packaged agent skills file set differs from source",
+          ),
+        });
+      } finally {
+        await removeArchiveFixture(fixture);
+      }
+    }, 60_000);
+
+    it("rejects a missing packaged skill", async () => {
+      const fixture = await createArchiveFixture();
+      try {
+        await installPackagedResources(fixture.fixtureRoot);
+        await rm(join(
+          packagedResourcesRoot(fixture.fixtureRoot),
+          "skills",
+          "action-transfer.v1.json",
+        ));
+
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        })).rejects.toMatchObject({
+          stderr: expect.stringContaining(
+            "Packaged agent skills file set differs from source",
+          ),
+        });
+      } finally {
+        await removeArchiveFixture(fixture);
+      }
+    }, 60_000);
+
+    it("rejects packaged skill byte drift", async () => {
+      const fixture = await createArchiveFixture();
+      try {
+        await installPackagedResources(fixture.fixtureRoot);
+        await appendFile(
+          join(
+            packagedResourcesRoot(fixture.fixtureRoot),
+            "skills",
+            "action-transfer.v1.json",
+          ),
+          "\n",
+          "utf8",
+        );
+
+        await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        })).rejects.toMatchObject({
+          stderr: expect.stringContaining(
+            "Packaged agent skills file differs from source: action-transfer.v1.json",
+          ),
+        });
+      } finally {
+        await removeArchiveFixture(fixture);
+      }
+    }, 60_000);
+
+    it.each([
+      ["skills root", "skills"],
+      ["resources ancestor", "resources"],
+    ] as const)("rejects a repository source %s symlink substitution", async (
+      _label,
+      substitution,
+    ) => {
+      const fixture = await createAgentSkillTreeFixture();
+      const externalRoot = await realpath(
+        await mkdtemp(join(tmpdir(), "onepix-external-skills-contract-")),
+      );
+      try {
+        const externalSkillsRoot = join(externalRoot, "resources", "skills");
+        await mkdir(externalSkillsRoot, { recursive: true });
+        await writeFile(
+          join(externalSkillsRoot, "reviewed.v1.json"),
+          "{}\n",
+          "utf8",
+        );
+        await rm(join(fixture.sourceRepositoryRoot, "resources"), {
+          force: true,
+          recursive: true,
+        });
+        if (substitution === "skills") {
+          await mkdir(join(fixture.sourceRepositoryRoot, "resources"));
+          await symlink(
+            externalSkillsRoot,
+            join(fixture.sourceRepositoryRoot, "resources", "skills"),
+            process.platform === "win32" ? "junction" : "dir",
+          );
+        } else {
+          await symlink(
+            join(externalRoot, "resources"),
+            join(fixture.sourceRepositoryRoot, "resources"),
+            process.platform === "win32" ? "junction" : "dir",
+          );
+        }
+
+        await expect(compareAgentSkillResourceTrees(
+          fixture.sourceRepositoryRoot,
+          fixture.packagedResourcesRoot,
+        )).rejects.toThrow(/source agent skills path must contain only physical directories/iu);
+      } finally {
+        await Promise.all([
+          removeAgentSkillTreeFixture(fixture),
+          rm(externalRoot, { force: true, recursive: true }),
+        ]);
+      }
+    });
+
+    it("rejects an extra empty directory in packaged skills", async () => {
+      const fixture = await createAgentSkillTreeFixture();
+      try {
+        await mkdir(join(fixture.packagedResourcesRoot, "skills", "empty"));
+
+        await expect(compareAgentSkillResourceTrees(
+          fixture.sourceRepositoryRoot,
+          fixture.packagedResourcesRoot,
+        )).rejects.toThrow(/Packaged agent skills file set differs from source/u);
+      } finally {
+        await removeAgentSkillTreeFixture(fixture);
+      }
+    });
+
+    it.each(["source", "package"] as const)(
+      "rejects an oversized %s skill before opening the file",
+      async (side) => {
+        const fixture = await createAgentSkillTreeFixture();
+        const oversizedPath = side === "source"
+          ? fixture.sourceSkillPath
+          : fixture.packagedSkillPath;
+        const openCalls = new Map<string, number>();
+        const readCalls = new Map<string, number>();
+        try {
+          await truncate(oversizedPath, 262_145);
+
+          await expect(compareAgentSkillResourceTrees(
+            fixture.sourceRepositoryRoot,
+            fixture.packagedResourcesRoot,
+            {
+              openFile: async (path: string, flags: number) => {
+                openCalls.set(path, (openCalls.get(path) ?? 0) + 1);
+                const handle = await open(path, flags);
+                return new Proxy(handle, {
+                  get(target, property, receiver) {
+                    if (property === "read") {
+                      readCalls.set(path, (readCalls.get(path) ?? 0) + 1);
+                    }
+                    const value = Reflect.get(target, property, receiver);
+                    return typeof value === "function" ? value.bind(target) : value;
+                  },
+                });
+              },
+            },
+          )).rejects.toThrow(/agent skill file exceeds byte limit/iu);
+          expect(openCalls.get(oversizedPath) ?? 0).toBe(0);
+          expect(readCalls.get(oversizedPath) ?? 0).toBe(0);
+        } finally {
+          await removeAgentSkillTreeFixture(fixture);
+        }
+      },
+    );
+
+    it.each(["source", "package"] as const)(
+      "rejects an oversized %s skill after the file is opened without reading it",
+      async (side) => {
+        const fixture = await createAgentSkillTreeFixture();
+        const growingPath = side === "source"
+          ? fixture.sourceSkillPath
+          : fixture.packagedSkillPath;
+        const openCalls = new Map<string, number>();
+        const readCalls = new Map<string, number>();
+        try {
+          await expect(compareAgentSkillResourceTrees(
+            fixture.sourceRepositoryRoot,
+            fixture.packagedResourcesRoot,
+            {
+              openFile: async (path: string, flags: number) => {
+                if (path === growingPath) await truncate(path, 262_145);
+                openCalls.set(path, (openCalls.get(path) ?? 0) + 1);
+                const handle = await open(path, flags);
+                return new Proxy(handle, {
+                  get(target, property, receiver) {
+                    if (property === "read") {
+                      readCalls.set(path, (readCalls.get(path) ?? 0) + 1);
+                    }
+                    const value = Reflect.get(target, property, receiver);
+                    return typeof value === "function" ? value.bind(target) : value;
+                  },
+                });
+              },
+            },
+          )).rejects.toThrow(/agent skill file exceeds byte limit/iu);
+          expect(openCalls.get(growingPath) ?? 0).toBe(1);
+          expect(readCalls.get(growingPath) ?? 0).toBe(0);
+        } finally {
+          await removeAgentSkillTreeFixture(fixture);
+        }
+      },
+    );
+
+    it("rejects a packaged skill added when the first file is opened", async () => {
+      const fixture = await createAgentSkillTreeFixture();
+      const latePath = join(
+        fixture.packagedResourcesRoot,
+        "skills",
+        "late.v1.json",
+      );
+      let firstOpen = true;
+      try {
+        await expect(compareAgentSkillResourceTrees(
+          fixture.sourceRepositoryRoot,
+          fixture.packagedResourcesRoot,
+          {
+            openFile: async (path: string, flags: number) => {
+              if (firstOpen) {
+                firstOpen = false;
+                await writeFile(latePath, "{}\n", "utf8");
+              }
+              return open(path, flags);
+            },
+          },
+        )).rejects.toThrow(/agent skill resource snapshot changed/iu);
+      } finally {
+        await removeAgentSkillTreeFixture(fixture);
+      }
+    });
+
+    it("rejects an already-hashed packaged skill changed while a later source opens", async () => {
+      const fixture = await createAgentSkillTreeFixture();
+      const sourceSkillsRoot = join(
+        fixture.sourceRepositoryRoot,
+        "resources",
+        "skills",
+      );
+      const packagedSkillsRoot = join(fixture.packagedResourcesRoot, "skills");
+      const sourceA = join(sourceSkillsRoot, "a.v1.json");
+      const sourceB = join(sourceSkillsRoot, "b.v1.json");
+      const packagedA = join(packagedSkillsRoot, "a.v1.json");
+      const packagedB = join(packagedSkillsRoot, "b.v1.json");
+      let changed = false;
+      try {
+        await Promise.all([
+          writeFile(sourceA, "{}\n", "utf8"),
+          writeFile(sourceB, "{}\n", "utf8"),
+          writeFile(packagedA, "{}\n", "utf8"),
+          writeFile(packagedB, "{}\n", "utf8"),
+        ]);
+
+        await expect(compareAgentSkillResourceTrees(
+          fixture.sourceRepositoryRoot,
+          fixture.packagedResourcesRoot,
+          {
+            openFile: async (path: string, flags: number) => {
+              if (!changed && path === sourceB) {
+                changed = true;
+                await writeFile(packagedA, "[]\n", "utf8");
+              }
+              return open(path, flags);
+            },
+          },
+        )).rejects.toThrow(/agent skill resource snapshot changed/iu);
+      } finally {
+        await removeAgentSkillTreeFixture(fixture);
+      }
+    });
+
+    it.each([".", "..", "nested\\escape.v1.json", "nested/escape.v1.json"])(
+      "rejects a non-canonical skill directory entry %s",
+      async (alias) => {
+        const fixture = await createAgentSkillTreeFixture();
+        const visited = new Set<string>();
+        try {
+          await expect(compareAgentSkillResourceTrees(
+            fixture.sourceRepositoryRoot,
+            fixture.packagedResourcesRoot,
+            {
+              openDirectory: async (root: string) => ({
+                async *[Symbol.asyncIterator]() {
+                  if (visited.has(root)) return;
+                  visited.add(root);
+                  yield { name: alias };
+                },
+              }),
+            },
+          )).rejects.toThrow(/agent skill path segment is not canonical POSIX/iu);
+        } finally {
+          await removeAgentSkillTreeFixture(fixture);
+        }
+      },
+    );
+  });
+
   it("requires every governed provider source in the sealed Main build-input manifest", async () => {
     const fixture = await createArchiveFixture();
     const omitted = governedProviderSourcePaths.at(-1)!;
@@ -547,336 +1031,105 @@ describe("desktop package configuration", () => {
     }
   });
 
-  it("binds every M5A trusted artifact to the exact current run attempt", async () => {
-    const workflow = parse(await readFile(workflowPath, "utf8")) as WorkflowConfig;
-    const contract = workflow.jobs["m5a-contract"];
-    expect(contract["runs-on"]).toBe("macos-15-intel");
-    expect(contract.permissions).toEqual({
+  it("binds every protected M8 artifact to the exact current run attempt", async () => {
+    const workflow = parse(
+      await readFile(workflowPath, "utf8"),
+      { uniqueKeys: true },
+    ) as WorkflowConfig;
+    expect(Object.keys(workflow.jobs)).toEqual([
+      "local-audit",
+      "package-target",
+      "real-media",
+      "aggregate-audit",
+      "publish",
+    ]);
+
+    const local = workflow.jobs["local-audit"];
+    const localCheckout = local.steps.filter((step: WorkflowStep) =>
+      step.uses?.startsWith("actions/checkout@")
+    );
+    expect(localCheckout).toHaveLength(1);
+    expect(localCheckout[0]?.with).toEqual({
+      "fetch-depth": 0,
+      "persist-credentials": false,
+      ref: "${{ github.sha }}",
+    });
+    expect(local.steps.find((step: WorkflowStep) =>
+      step.name === "Upload local audit evidence"
+    )).toMatchObject({
+      uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+      with: {
+        "if-no-files-found": "error",
+        name: "onepix-local-audit-${{ github.run_id }}-${{ github.run_attempt }}",
+        "retention-days": 1,
+      },
+    });
+
+    const target = workflow.jobs["package-target"];
+    expect(target.permissions).toEqual({
       attestations: "write",
       contents: "read",
       "id-token": "write",
     });
-    expect(contract.steps.find((step) => step.name === "M5A canonical")?.run)
-      .toBe("pnpm test:m5a:canonical");
-    expect(contract.steps.find((step) => step.name === "M5A repeat")?.run)
-      .toBe("pnpm test:m5a:repeat");
-    expect(
-      contract.steps.find((step) => step.name === "Provision target FFmpeg"),
-    ).toMatchObject({
-      run: "pnpm ffmpeg:provision -- --target darwin-x64",
-    });
-    expect(
-      contract.steps.find((step) => step.name === "Verify target media runtime"),
-    ).toMatchObject({
-      run: "pnpm ffmpeg:verify -- --target darwin-x64",
-    });
-    expect(
-      contract.steps
-        .filter((step) => step.name?.startsWith("Attest M5A"))
-        .map((step) => step.with?.["subject-path"]),
-    ).toEqual([
-      "test-results/m5a/trusted/contract.json",
-      "test-results/m5a/${{ github.sha }}/local/repeat-summary.json",
+    expect(target.steps.filter((step: WorkflowStep) =>
+      step.uses?.startsWith("actions/attest@")
+    ).map((step: WorkflowStep) => step.with)).toEqual([
+      { "subject-checksums": "trusted/${{ matrix.runtime_target }}/subjects.sha256" },
+      { "subject-path": "trusted/${{ matrix.runtime_target }}/target.json" },
     ]);
-    expect(
-      contract.steps.find((step) => step.name === "Write M5A contract record"),
-    ).toMatchObject({
-      env: {
-        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
-      },
-      run:
-        "node scripts/write-m5a-trusted-record.mjs " +
-        "--lane contract " +
-        "--output test-results/m5a/trusted/contract.json " +
-        "--subject test-results/m5a/${{ github.sha }}/local/repeat-summary.json",
-    });
-    expect(
-      contract.steps.find((step) => step.name === "Upload M5A contract evidence"),
-    ).toMatchObject({
-      uses:
-        "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
-      with: {
-        "if-no-files-found": "error",
-        name:
-          "onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}",
-        path:
-          "apps/desktop/out/**\n" +
-          "test-results/m5a/${{ github.sha }}/local/**\n" +
-          "test-results/m5a/trusted/contract.json\n",
-      },
-    });
 
-    expect(
-      workflow.jobs.package.strategy.matrix.include.map((lane) => [
-        lane["runtime-target"],
-        lane["package-subject"],
-      ]),
-    ).toEqual([
-      ["darwin-x64", "release/mac/onePix.app/Contents/Resources/app.asar"],
-      ["darwin-arm64", "release/mac-arm64/onePix.app/Contents/Resources/app.asar"],
-      ["win32-x64", "release/win-unpacked/resources/app.asar"],
+    const aggregate = workflow.jobs["aggregate-audit"];
+    expect(aggregate.needs).toEqual(["local-audit", "package-target", "real-media"]);
+    expect(aggregate.steps.find((step: WorkflowStep) =>
+      step.name === "Download all target evidence"
+    )?.with).toMatchObject({
+      "merge-multiple": true,
+      pattern: "onepix-target-*-${{ github.run_id }}-${{ github.run_attempt }}",
+    });
+    expect(aggregate.steps.filter((step: WorkflowStep) =>
+      step.uses?.startsWith("actions/attest@")
+    ).map((step: WorkflowStep) => step.with)).toEqual([
+      { "subject-checksums": "trusted/aggregate-subjects.sha256" },
+      { "subject-path": "trusted/aggregate.json" },
     ]);
-    const packageSteps = workflow.jobs.package.steps;
-    expect(
-      packageSteps.find((step) => step.name === "Verify M5A package"),
-    ).toMatchObject({
-      env: {
-        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
-      },
-      run:
-        "node scripts/verify-package.mjs release " +
-        "--evidence \"test-results/m5a/package-${{ matrix.runtime-target }}-scan.json\"",
-    });
-    expect(
-      packageSteps.find((step) => step.name === "Write M5A package record"),
-    ).toMatchObject({
-      env: {
-        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
-      },
-      run:
-        "node scripts/write-m5a-trusted-record.mjs " +
-        "--lane package " +
-        "--runtime-target \"${{ matrix.runtime-target }}\" " +
-        "--output \"test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json\" " +
-        "--subject \"test-results/m5a/package-${{ matrix.runtime-target }}-scan.json\"",
-    });
-    expect(
-      packageSteps
-        .filter((step) => step.name?.startsWith("Attest M5A"))
-        .map((step) => step.with?.["subject-path"]),
-    ).toEqual([
-      "test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json",
-      "test-results/m5a/package-${{ matrix.runtime-target }}-scan.json",
-      "${{ matrix.package-subject }}",
-    ]);
-    expect(
-      packageSteps.find((step) => step.name === "Upload M5A package evidence"),
-    ).toMatchObject({
-      uses:
-        "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
-      with: {
-        "if-no-files-found": "error",
-        name:
-          "onepix-m5a-package-${{ matrix.runtime-target }}-${{ github.run_id }}-${{ github.run_attempt }}",
-        path:
-          "test-results/m5a/trusted/package-${{ matrix.runtime-target }}.json\n" +
-          "test-results/m5a/package-${{ matrix.runtime-target }}-scan.json\n" +
-          "${{ matrix.package-subject }}\n",
-      },
-    });
-
-    const audit = workflow.jobs["m5a-audit"];
-    expect(audit.if).toBe("always()");
-    expect(audit.needs).toEqual(["m5a-contract", "package"]);
-    expect(audit.permissions).toEqual({
-      actions: "read",
-      attestations: "read",
-      contents: "read",
-    });
-    const downloads = audit.steps.filter((step) =>
-      step.uses?.startsWith("actions/download-artifact@")
-    );
-    expect(downloads.map((step) => step.with?.name)).toEqual([
-      "onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5a-package-darwin-x64-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5a-package-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5a-package-win32-x64-${{ github.run_id }}-${{ github.run_attempt }}",
-    ]);
-    expect(downloads.every((step) => step.with?.pattern === undefined)).toBe(true);
-    expect(downloads.every((step) =>
-      String(step.with?.name).includes("${{ github.run_attempt }}"))).toBe(true);
-    expect(downloads.map((step) => step.with?.path)).toEqual([
-      "trusted-evidence",
-      "trusted-evidence",
-      "trusted-evidence",
-      "trusted-evidence",
-    ]);
-    const auditStep = audit.steps.find((step) => step.name === "Audit M5A evidence");
-    expect(auditStep).toEqual({
-      env: {
-        GH_TOKEN: "${{ github.token }}",
-        ONEPIX_M5A_CONTRACT_RESULT: "${{ needs.m5a-contract.result }}",
-        ONEPIX_M5A_PACKAGE_RESULT: "${{ needs.package.result }}",
-      },
-      name: "Audit M5A evidence",
-      run: "pnpm m5a:audit -- --trusted trusted-evidence --require-trusted",
-    });
-    expect(audit.steps.filter((step) => step.env?.GH_TOKEN !== undefined))
-      .toEqual([auditStep]);
   });
-
-  it("runs M5E only for one exact manually dispatched candidate", async () => {
-    const workflow = parse(await readFile(workflowPath, "utf8")) as WorkflowConfig;
-    const local = workflow.jobs["m5e-local"];
-    const media = workflow.jobs["m5e-media-rc"];
-    const audit = workflow.jobs["m5e-audit"];
-    const dispatchCondition =
-      "github.event_name == 'workflow_dispatch' && inputs.candidate_sha == github.sha";
-
+  it("runs paid media only after the exact protected dispatch approval", async () => {
+    const workflow = parse(
+      await readFile(workflowPath, "utf8"),
+      { uniqueKeys: true },
+    ) as WorkflowConfig;
     expect(workflow.on.workflow_dispatch.inputs.approve_paid_media_smoke).toEqual({
       default: false,
       description: "Approve one paid DashScope video release-candidate smoke",
       required: true,
       type: "boolean",
     });
-    expect(local.if).toBe(dispatchCondition);
-    expect(media.if).toBe(dispatchCondition);
-    expect(audit.if).toBe(`always() && ${dispatchCondition}`);
-    expect(local).toMatchObject({
-      permissions: { attestations: "write", contents: "read", "id-token": "write" },
-      "runs-on": "macos-15-intel",
-      "timeout-minutes": 360,
-    });
+    expect(workflow.on.workflow_dispatch.inputs.approve_signing_distribution)
+      .toMatchObject({ default: false, required: true, type: "boolean" });
+
+    const media = workflow.jobs["real-media"];
     expect(media).toMatchObject({
-      needs: ["package", "m5a-contract", "m5e-local"],
-      permissions: { attestations: "write", contents: "read", "id-token": "write" },
+      environment: "onepix-release-approval",
+      if: "${{ inputs.approve_paid_media_smoke }}",
+      needs: "local-audit",
+      permissions: { contents: "read" },
       "runs-on": "macos-15-intel",
       "timeout-minutes": 30,
     });
-    expect(audit).toMatchObject({
-      needs: ["package", "m5a-contract", "m5e-local", "m5e-media-rc"],
-      permissions: { actions: "read", attestations: "read", contents: "read" },
-      "runs-on": "ubuntu-24.04",
-    });
-
-    const localCheckout = local.steps.find((step) =>
-      step.uses?.startsWith("actions/checkout@") && step.name === undefined
+    const smoke = media.steps.find((step: WorkflowStep) =>
+      step.name === "Paid DashScope media smoke"
     );
-    expect(localCheckout?.with).toEqual({
-      "persist-credentials": false,
-      ref: "${{ github.sha }}",
-    });
-    expect(local.steps.find((step) => step.name === "Checkout Python reference"))
-      .toMatchObject({
-        with: {
-          path: "reference/Pixelle-Video",
-          ref: "848b054e4fae40dabc62ec58e960b573e83793ac",
-          repository: "ATH-MaaS/Pixelle-Video",
-        },
-      });
-    expect(local.steps.find((step) => step.name === "Install dependencies")?.run)
-      .toBe("pnpm install --frozen-lockfile");
-    expect(local.steps.find((step) => step.name === "Provision target FFmpeg")?.run)
-      .toBe("pnpm ffmpeg:provision -- --target darwin-x64");
-    expect(local.steps.find((step) => step.name === "Verify target media runtime")?.run)
-      .toBe("pnpm ffmpeg:verify -- --target darwin-x64");
-    expect(local.steps.find((step) => step.name === "M5E local gate")?.run)
-      .toBe("pnpm m5e:gate");
-    expect(local.steps.find((step) => step.name === "Write M5E local gate record"))
-      .toMatchObject({
-        env: {
-          ONEPIX_M5E_CANDIDATE: "${{ github.sha }}",
-          ONEPIX_M5E_PRODUCER_RESULT: "${{ job.status }}",
-        },
-        run:
-          "node scripts/write-m5e-trusted-record.mjs " +
-          "--lane local-gate " +
-          "--subject test-results/m5e/${{ github.sha }}/local/audit.json " +
-          "--output test-results/m5e/trusted/local-gate.json",
-      });
-    expect(local.steps
-      .filter((step) => step.name?.startsWith("Attest M5E local"))
-      .map((step) => step.with?.["subject-path"])).toEqual([
-        "test-results/m5e/trusted/local-gate.json",
-        "test-results/m5e/${{ github.sha }}/local/audit.json",
-      ]);
-    expect(local.steps.find((step) => step.name === "Upload M5E local evidence"))
-      .toMatchObject({
-        with: {
-          "if-no-files-found": "error",
-          name: "onepix-m5e-local-${{ github.run_id }}-${{ github.run_attempt }}",
-          path:
-            "test-results/m5e/${{ github.sha }}/local/**\n" +
-            "test-results/m5e/trusted/local-gate.json\n" +
-            "test-results/m5e/trusted/m5e-local-gate.json\n",
-          "retention-days": 1,
-        },
-      });
-
-    const smoke = media.steps.find((step) => step.name === "M5E media release-candidate smoke");
     expect(smoke).toEqual({
       env: {
-        ONEPIX_M5E_BUDGET_APPROVED:
-          "${{ inputs.approve_paid_media_smoke && '1' || '0' }}",
-        ONEPIX_M5E_CANDIDATE: "${{ github.sha }}",
-        ONEPIX_M5E_MEDIA_RC: "1",
-        ONEPIX_M5E_MEDIA_SUBJECT: "test-results/m5e/trusted/media-subject.json",
         ONEPIX_RC_DASHSCOPE_API_KEY: "${{ secrets.DASHSCOPE_API_KEY }}",
       },
-      name: "M5E media release-candidate smoke",
+      name: "Paid DashScope media smoke",
       run: "pnpm vitest run tests/smoke/m5e-media-rc.smoke.spec.ts",
     });
-    expect(media.steps.find((step) => step.name === "Write M5E media record"))
-      .toMatchObject({
-        env: {
-          ONEPIX_M5E_CANDIDATE: "${{ github.sha }}",
-          ONEPIX_M5E_PRODUCER_RESULT: "${{ job.status }}",
-          ONEPIX_RC_DASHSCOPE_API_KEY: "${{ secrets.DASHSCOPE_API_KEY }}",
-        },
-        run:
-          "node scripts/write-m5e-trusted-record.mjs " +
-          "--lane media-rc " +
-          "--subject test-results/m5e/trusted/media-subject.json " +
-          "--output test-results/m5e/trusted/media-rc.json",
-      });
-    expect(media.steps
-      .filter((step) => step.name?.startsWith("Attest M5E media"))
-      .map((step) => step.with?.["subject-path"])).toEqual([
-        "test-results/m5e/trusted/media-rc.json",
-        "test-results/m5e/trusted/media-subject.json",
-      ]);
-    expect(media.steps.find((step) => step.name === "Upload M5E media evidence"))
-      .toMatchObject({
-        with: {
-          "if-no-files-found": "error",
-          name: "onepix-m5e-media-rc-${{ github.run_id }}-${{ github.run_attempt }}",
-          path:
-            "test-results/m5e/trusted/media-rc.json\n" +
-            "test-results/m5e/trusted/m5e-media-subject.json\n",
-          "retention-days": 1,
-        },
-      });
-    expect(JSON.stringify(local)).not.toContain("secrets.");
-    expect(JSON.stringify(audit)).not.toContain("secrets.");
-    expect(JSON.stringify(media).match(/secrets\.DASHSCOPE_API_KEY/gu)).toHaveLength(2);
-
-    const downloads = audit.steps.filter((step) =>
-      step.uses?.startsWith("actions/download-artifact@")
-    );
-    expect(downloads.map((step) => step.with?.name)).toEqual([
-      "onepix-m5a-contract-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5a-package-darwin-x64-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5a-package-darwin-arm64-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5a-package-win32-x64-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5e-local-${{ github.run_id }}-${{ github.run_attempt }}",
-      "onepix-m5e-media-rc-${{ github.run_id }}-${{ github.run_attempt }}",
-    ]);
-    expect(downloads.map((step) => step.with?.path)).toEqual([
-      "trusted-evidence",
-      "trusted-evidence",
-      "trusted-evidence",
-      "trusted-evidence",
-      "trusted-evidence/test-results/m5e",
-      "trusted-evidence/test-results/m5e/trusted",
-    ]);
-    const auditStep = audit.steps.find((step) => step.name === "Audit M5E evidence");
-    expect(auditStep).toEqual({
-      env: {
-        GH_TOKEN: "${{ github.token }}",
-        ONEPIX_M5A_CONTRACT_RESULT: "${{ needs.m5a-contract.result }}",
-        ONEPIX_M5A_PACKAGE_RESULT: "${{ needs.package.result }}",
-        ONEPIX_M5E_LOCAL_GATE_RESULT: "${{ needs.m5e-local.result }}",
-        ONEPIX_M5E_MEDIA_RC_RESULT: "${{ needs.m5e-media-rc.result }}",
-      },
-      name: "Audit M5E evidence",
-      run:
-        "pnpm m5e:audit -- --evidence trusted-evidence " +
-        "--trusted trusted-evidence --require-trusted",
-    });
-    expect(audit.steps.filter((step) => step.env?.GH_TOKEN !== undefined))
-      .toEqual([auditStep]);
+    expect(JSON.stringify(workflow.jobs["local-audit"])).not.toContain("secrets.");
+    expect(JSON.stringify(workflow.jobs["aggregate-audit"])).not.toContain("secrets.");
+    expect(JSON.stringify(media).match(/secrets\.DASHSCOPE_API_KEY/gu)).toHaveLength(1);
   });
-
   it("keeps reviewed text bytes LF-stable on every checkout platform", async () => {
     expect(await readFile(gitAttributesPath, "utf8")).toBe(
       "* text=auto eol=lf\n",
@@ -899,12 +1152,18 @@ describe("desktop package configuration", () => {
     expect(
       existsSync(resolve(repositoryRoot, "apps", "desktop", config.electronDist)),
     ).toBe(true);
-    expect((await readFile(installedElectronVersionPath, "utf8")).trim()).toBe(
-      "43.1.0",
-    );
+    const installedElectronVersion = (
+      await readFile(installedElectronVersionPath, "utf8")
+    ).trim();
+    expect(installedElectronVersion).toBe("43.1.0");
     expect(config.mac.target).toEqual([{ target: "dmg" }]);
     expect(config.win.target).toEqual([{ target: "nsis" }]);
     expect(config.extraResources).toEqual([
+      {
+        filter: ["*.v1.json"],
+        from: "../../resources/skills",
+        to: "skills",
+      },
       {
         filter: ["THIRD_PARTY_NOTICES.md", "third-party.cdx.json"],
         from: "../../resources/third-party/release",
@@ -947,6 +1206,11 @@ describe("desktop package configuration", () => {
     const desktopPackage = JSON.parse(
       await readFile(desktopPackagePath, "utf8"),
     ) as RootPackage;
+    expect(config.electronVersion).toMatch(
+      /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u,
+    );
+    expect(config.electronVersion).toBe(rootPackage.devDependencies.electron);
+    expect(config.electronVersion).toBe(installedElectronVersion);
     expect(rootPackage.devDependencies["@electron/asar"]).toBe("3.4.1");
     expect(desktopPackage.scripts.package).toBe(
       "electron-builder --config ../../electron-builder.yml --publish never",
@@ -1066,304 +1330,77 @@ describe("desktop package configuration", () => {
     }
   }, 60_000);
 
-  it("runs every package target on its matching native GitHub runner", async () => {
-    const workflow = parse(await readFile(workflowPath, "utf8")) as WorkflowConfig;
-    expect(workflow.on.push.branches).toEqual(["main"]);
-    expect(workflow.on.pull_request).toBeNull();
-    expect(workflow.on.workflow_dispatch.inputs).toBeDefined();
-    expect(JSON.stringify(workflow.on.push)).not.toContain("codex/**");
+  it("runs every protected package target on its matching native runner", async () => {
+    const source = await readFile(workflowPath, "utf8");
+    const workflow = parse(source, { uniqueKeys: true }) as WorkflowConfig;
     expect(workflow.permissions).toEqual({ contents: "read" });
-    expect(workflow.jobs.package.permissions).toEqual({
-      attestations: "write",
-      contents: "read",
-      "id-token": "write",
-    });
     expect(workflow.env).toEqual({
-      PIXELLE_REFERENCE_ROOT:
-        "${{ github.workspace }}/reference/Pixelle-Video",
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: "core.autocrlf",
       GIT_CONFIG_VALUE_0: "false",
     });
-    expect(workflow.jobs.package["runs-on"]).toBe("${{ matrix.runner }}");
-    expect(workflow.jobs.package["timeout-minutes"]).toBe(60);
-    expect(workflow.jobs.package.strategy.matrix.include).toEqual([
+
+    const target = workflow.jobs["package-target"];
+    expect(target).toMatchObject({
+      environment: "onepix-release-approval",
+      needs: "local-audit",
+      "runs-on": "${{ matrix.runner }}",
+      "timeout-minutes": 90,
+    });
+    expect(target.strategy.matrix.include).toEqual([
       {
-        name: "macOS x64",
-        "package-subject":
-          "release/mac/onePix.app/Contents/Resources/app.asar",
-        "package-script": "package:mac:x64",
-        "runtime-target": "darwin-x64",
+        package_script: "mac:x64",
         runner: "macos-15-intel",
+        runtime_target: "darwin-x64",
       },
       {
-        name: "macOS arm64",
-        "package-subject":
-          "release/mac-arm64/onePix.app/Contents/Resources/app.asar",
-        "package-script": "package:mac:arm64",
-        "runtime-target": "darwin-arm64",
+        package_script: "mac:arm64",
         runner: "macos-15",
+        runtime_target: "darwin-arm64",
       },
       {
-        name: "Windows x64",
-        "package-subject": "release/win-unpacked/resources/app.asar",
-        "package-script": "package:win:x64",
-        "runtime-target": "win32-x64",
+        package_script: "win:x64",
         runner: "windows-2025",
+        runtime_target: "win32-x64",
       },
     ]);
-    expect(JSON.stringify(workflow)).not.toMatch(/(?:macos|windows)-latest/iu);
-
-    const steps = workflow.jobs.package.steps;
-    expect(steps.find((step) => step.uses === "actions/checkout@11d5960a326750d5838078e36cf38b85af677262")?.with).toEqual({
+    const checkout = target.steps.filter((step: WorkflowStep) =>
+      step.uses?.startsWith("actions/checkout@")
+    );
+    expect(checkout).toHaveLength(1);
+    expect(checkout[0]?.with).toEqual({
       "persist-credentials": false,
       ref: "${{ github.sha }}",
     });
-    expect(
-      steps.find((step) => step.name === "Checkout Python reference"),
-    ).toMatchObject({
-      uses: "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
-      with: {
-        path: "reference/Pixelle-Video",
-        ref: "848b054e4fae40dabc62ec58e960b573e83793ac",
-        repository: "ATH-MaaS/Pixelle-Video",
-      },
-    });
-    expect(steps.find((step) => step.uses?.startsWith("actions/setup-node@"))?.with).toEqual({
-      "node-version": "24",
-    });
-    expect(steps.find((step) => step.name === "Enable pnpm")?.run).toContain(
-      "corepack enable",
-    );
-    expect(steps.find((step) => step.name === "Install dependencies")?.run).toBe(
-      "pnpm install --frozen-lockfile",
-    );
-    const installIndex = steps.findIndex(
-      (step) => step.name === "Install dependencies",
-    );
-    const electronInstallIndex = steps.findIndex(
-      (step) => step.name === "Install Electron binary",
-    );
-    expect(electronInstallIndex).toBe(installIndex + 1);
-    expect(steps[electronInstallIndex]?.run).toBe("pnpm electron:install");
-    const provisionIndex = steps.findIndex(
-      (step) => step.name === "Provision target FFmpeg",
-    );
-    const runtimeVerifyIndex = steps.findIndex(
-      (step) => step.name === "Verify target media runtime",
-    );
-    const templatesIndex = steps.findIndex(
-      (step) => step.name === "Check production templates",
-    );
-    const windowsFramingIndex = steps.findIndex(
-      (step) => step.name === "Verify Windows launcher framing",
-    );
-    const checkIndex = steps.findIndex((step) => step.name === "Check");
-    expect(provisionIndex).toBe(electronInstallIndex + 1);
-    expect(steps[provisionIndex]?.run).toBe(
-      "pnpm ffmpeg:provision -- --target ${{ matrix.runtime-target }}",
-    );
-    expect(runtimeVerifyIndex).toBe(provisionIndex + 1);
-    expect(steps[runtimeVerifyIndex]?.run).toBe(
-      "pnpm ffmpeg:verify -- --target ${{ matrix.runtime-target }}",
-    );
-    expect(templatesIndex).toBe(runtimeVerifyIndex + 1);
-    expect(steps[templatesIndex]?.run).toBe("pnpm templates:check");
-    expect(windowsFramingIndex).toBe(templatesIndex + 1);
-    expect(steps[windowsFramingIndex]).toEqual({
-      if: "matrix.runtime-target == 'win32-x64'",
-      name: "Verify Windows launcher framing",
-      run: "pnpm vitest run packages/media/test/process-supervisor.test.ts -t \"emits bounded Windows launcher stages when tracing is enabled|consumes a chunked Windows launcher frame without waiting for stdin EOF|rejects a Windows launcher frame that ends before its declared length\"",
-    });
-    expect(checkIndex).toBe(windowsFramingIndex + 1);
-    expect(steps.find((step) => step.name === "Check")?.run).toBe("pnpm check");
-    expect(steps.find((step) => step.name === "Build")?.run).toBe("pnpm build");
-    expect(steps.find((step) => step.name === "Package")?.run).toBe(
-      "pnpm run ${{ matrix.package-script }}",
-    );
-    const packageGate = steps.find(
-      (step) => step.name === "M3 gate: package-${{ matrix.runtime-target }}",
-    );
-    expect(packageGate).toMatchObject({
-      env: {
-        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
-        ONEPIX_EVIDENCE_JOB_NAME: "${{ matrix.name }}",
-      },
-      run: "pnpm m3:gate -- package-${{ matrix.runtime-target }}",
-    });
-    expect(steps.some((step) => step.name === "Verify package")).toBe(false);
-    expect(steps.some((step) => step.name === "Smoke unpacked package")).toBe(false);
-    const packageIndex = steps.findIndex((step) => step.name === "Package");
-    const packageGateIndex = steps.indexOf(packageGate!);
-    const mediaSmokeIndex = steps.findIndex(
-      (step) => step.name === "Smoke target media runtime",
-    );
-    expect(mediaSmokeIndex).toBe(packageIndex + 1);
-    expect(packageGateIndex).toBe(mediaSmokeIndex + 1);
-    const setupUv = steps.find((step) => step.name === "Install uv for referee gates");
-    expect(setupUv).toMatchObject({
-      if: "matrix.runtime-target == 'darwin-x64'",
-      uses: "astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9",
-    });
-    const linkReference = steps.find(
-      (step) => step.name === "Link sibling Python reference",
-    );
-    expect(linkReference).toMatchObject({
-      if: "matrix.runtime-target == 'darwin-x64'",
-    });
-    expect(linkReference?.run).toContain("../Pixelle-Video");
-    for (const id of [
-      "check",
-      "build",
-      "test-m2",
-      "test-m2-coverage",
-      "test-m3",
-      "renderer-layout",
-      "electron-e2e",
-      "visual-macos",
-      "python-characterization",
-      "python-ruff",
-    ]) {
-      expect(steps.find((step) => step.name === `M3 gate: ${id}`)).toMatchObject({
-        env: {
-          ONEPIX_EVIDENCE_CANDIDATE:
-            "${{ github.sha }}",
-          ONEPIX_EVIDENCE_JOB_NAME: "macOS x64",
-        },
-        if: "matrix.runtime-target == 'darwin-x64'",
-        run: `pnpm m3:gate -- ${id}`,
-      });
-    }
-    expect(steps.find((step) => step.name === "Attest M3 evidence")).toEqual({
-      if: "always() && hashFiles('test-results/m3/*.json') != ''",
-      name: "Attest M3 evidence",
-      uses: "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35",
-      with: {
-        "subject-path": "test-results/m3/*.json",
-      },
-    });
-    const initializeEvidence = steps.find(
-      (step) => step.name === "Initialize text evidence",
-    );
-    expect(initializeEvidence?.run).toContain("test-results/package-context.txt");
-    expect(initializeEvidence?.run).toContain(
-      "commit=${{ github.sha }}",
-    );
-    const uploads = steps.filter((step) =>
-      step.uses?.startsWith("actions/upload-artifact@")
-    );
-    expect(uploads).toHaveLength(3);
-    const upload = uploads.find((step) => step.name === "Upload text evidence");
-    const visualFailureUpload = uploads.find(
-      (step) => step.name === "Upload macOS visual failure evidence",
-    );
-    expect(upload?.if).toBe("always()");
-    expect(upload?.name).toBe("Upload text evidence");
-    expect(upload?.with).toEqual({
-      "if-no-files-found": "error",
-      name:
-        "onepix-evidence-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}",
-      path: "test-results/**/*.json\ntest-results/**/*.txt\n",
-      "retention-days": 1,
-    });
-    expect(visualFailureUpload).toMatchObject({
-      if: "failure() && matrix.runtime-target == 'darwin-x64'",
-      name: "Upload macOS visual failure evidence",
-      with: {
-        "if-no-files-found": "ignore",
-        name:
-          "onepix-macos-visual-failure-${{ github.run_id }}-${{ github.run_attempt }}",
-        path:
-          "test-results/playwright/**/actual/*.png\n" +
-          "test-results/playwright/**/result.json\n" +
-          "test-results/playwright/**/error-context.md\n" +
-          "test-results/playwright/**/trace.zip\n",
-        "retention-days": 1,
-      },
-    });
+    expect(target.steps.find((step: WorkflowStep) =>
+      step.name === "Provision target FFmpeg"
+    )?.run).toBe("pnpm ffmpeg:provision -- --target ${{ matrix.runtime_target }}");
+    expect(target.steps.find((step: WorkflowStep) =>
+      step.name === "Verify target media runtime"
+    )?.run).toBe("pnpm ffmpeg:verify -- --target ${{ matrix.runtime_target }}");
+    expect(target.steps.find((step: WorkflowStep) =>
+      step.name === "Build desktop application"
+    )?.run).toBe("pnpm --filter @onepix/desktop build");
+    expect(target.steps.find((step: WorkflowStep) =>
+      step.name === "Package release candidate"
+    )?.run).toBe("pnpm package:release:${{ matrix.package_script }}");
+    expect(target.steps.find((step: WorkflowStep) =>
+      step.name === "Verify target and collect lifecycle evidence"
+    )?.run).toContain("scripts/m8/paired-performance.mjs");
 
-    expect(workflow.on.workflow_dispatch.inputs).toEqual({
-      approve_paid_media_smoke: {
-        default: false,
-        description: "Approve one paid DashScope video release-candidate smoke",
-        required: true,
-        type: "boolean",
-      },
-      approve_public_distribution: {
-        default: false,
-        description: "Confirm this exact candidate is legally approved for public distribution",
-        required: true,
-        type: "boolean",
-      },
-      candidate_sha: {
-        description: "Exact main-branch commit SHA approved for public distribution",
-        required: true,
-        type: "string",
-      },
+    const publish = workflow.jobs.publish;
+    expect(publish).toMatchObject({
+      environment: "onepix-release-approval",
+      if: "${{ needs.aggregate-audit.result == 'success' }}",
+      needs: ["package-target", "aggregate-audit"],
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 30,
     });
-    expect(workflow.jobs.publish.if).toBe(
-      "github.event_name == 'workflow_dispatch' && " +
-        "github.ref == 'refs/heads/main' && " +
-        "inputs.approve_public_distribution == true && " +
-        "inputs.candidate_sha == github.sha",
-    );
-    expect(JSON.stringify(workflow.jobs.publish)).not.toContain(
-      "M3_PUBLIC_DISTRIBUTION_APPROVED",
-    );
-    expect(workflow.jobs.publish.environment).toBe("m3-public-distribution");
-    expect(workflow.jobs.publish["runs-on"]).toBe("${{ matrix.runner }}");
-    expect(workflow.jobs.publish["timeout-minutes"]).toBe(60);
-    expect(workflow.jobs.publish.strategy.matrix.include).toEqual(
-      workflow.jobs.package.strategy.matrix.include,
-    );
-    const publishCheckout = workflow.jobs.publish.steps.find(
-      (step) => step.uses === "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
-    );
-    expect(publishCheckout?.with).toEqual({
-      "persist-credentials": false,
-      ref: "${{ github.sha }}",
-    });
-    const publishPackageIndex = workflow.jobs.publish.steps.findIndex(
-      (step) => step.name === "Package",
-    );
-    const publishMediaIndex = workflow.jobs.publish.steps.findIndex(
-      (step) => step.name === "Smoke target media runtime",
-    );
-    const publishGateIndex = workflow.jobs.publish.steps.findIndex(
-      (step) => step.name === "M3 gate: package-${{ matrix.runtime-target }}",
-    );
-    expect(publishMediaIndex).toBe(publishPackageIndex + 1);
-    expect(publishGateIndex).toBe(publishMediaIndex + 1);
-    expect(workflow.jobs.publish.steps[publishGateIndex]).toMatchObject({
-      env: {
-        ONEPIX_EVIDENCE_CANDIDATE: "${{ github.sha }}",
-        ONEPIX_EVIDENCE_JOB_NAME:
-          "Approved package upload (${{ matrix.name }})",
-      },
-      run: "pnpm m3:gate -- package-${{ matrix.runtime-target }}",
-    });
-    expect(
-      workflow.jobs.publish.steps.some(
-        (step) => step.uses?.startsWith("actions/attest@"),
-      ),
-    ).toBe(false);
-    const publishUpload = workflow.jobs.publish.steps.find(
-      (step) => step.name === "Upload legally approved package",
-    );
-    expect(publishUpload).toMatchObject({
-      uses: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
-      with: {
-        "if-no-files-found": "error",
-        name:
-          "onepix-package-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}",
-        path: "release/**",
-      },
-    });
-    expect(await readFile(join(repositoryRoot, ".gitignore"), "utf8")).toContain(
-      "reference/Pixelle-Video/",
-    );
+    expect(publish.steps.find((step: WorkflowStep) =>
+      step.name === "Verify and publish"
+    )?.run).toContain("verify-publication");
+    expect(source).not.toMatch(new RegExp(`${legacyEnvironmentName}|${legacyProjectName}|ln\\s+-s`, "iu"));
   });
-
   it("collects and accepts Windows visual baselines without repository write authority", async () => {
     expect(existsSync(windowsVisualWorkflowPath)).toBe(true);
 
@@ -1587,6 +1624,7 @@ describe("desktop package configuration", () => {
     }));
     const healthyProbe: RendererProbe = {
       apiKeys: [
+        "agent",
         "batch",
         "health",
         "history",
@@ -1625,6 +1663,10 @@ describe("desktop package configuration", () => {
       { ...healthyProbe, electron: "object" },
       { ...healthyProbe, ipcRenderer: "object" },
       { ...healthyProbe, apiKeys: ["health"] },
+      {
+        ...healthyProbe,
+        apiKeys: [...healthyProbe.apiKeys, "unexpected"].sort(),
+      },
       { ...healthyProbe, templates: [] },
       {
         ...healthyProbe,
@@ -1910,7 +1952,10 @@ ${cleanupScript}
       writeFile(join(archiveSource, "package.json"), validAppPackageJson, "utf8"),
       writeFile(
         join(archiveSource, "out", "main", "index.js"),
-        "exec('py -3 worker.py');",
+        [
+          'import { exec } from "node:child_process";',
+          `exec('${directLauncher} -3 worker.py');`,
+        ].join("\n"),
         "utf8",
       ),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
@@ -1938,6 +1983,307 @@ ${cleanupScript}
     }
   });
 
+  it.each([
+    [
+      "an ESM named spawn",
+      [
+        'import { spawn } from "node:child_process";',
+        'spawn("python3", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "an ESM namespace execFile",
+      [
+        'import * as childProcess from "child_process";',
+        'childProcess.execFile("/usr/bin/python3.12", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "an ESM default spawnSync",
+      [
+        'import childProcess from "node:child_process";',
+        'childProcess.spawnSync("python.exe", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "a CommonJS destructured exec",
+      [
+        'const { exec: run } = require("child_process");',
+        'run("/usr/bin/env python worker.py");',
+      ].join("\n"),
+    ],
+    [
+      "a statically aliased py launcher",
+      [
+        'const childProcess = require("node:child_process");',
+        "const launch = childProcess.execFile;",
+        'launch("py", ["-3", "worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "a spawn call adapter",
+      [
+        'import { spawn } from "node:child_process";',
+        'spawn.call(null, "python3", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "an execFile apply adapter through env",
+      [
+        'import { execFile } from "node:child_process";',
+        'execFile.apply(null, ["/usr/bin/env", ["python3", "worker.py"]]);',
+      ].join("\n"),
+    ],
+    [
+      "a command wrapper",
+      [
+        'import { execSync } from "node:child_process";',
+        'execSync("command python3 worker.py");',
+      ].join("\n"),
+    ],
+    [
+      "a dynamic Python candidate",
+      [
+        'import { execFileSync } from "node:child_process";',
+        'execFileSync(`python${majorVersion}`, ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "a dynamically assigned Python candidate",
+      [
+        'import { spawn } from "node:child_process";',
+        'let executable = "node";',
+        'executable = `python${majorVersion}`;',
+        'spawn(executable, ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "a dynamically assigned Python argument array",
+      [
+        'import { spawn } from "node:child_process";',
+        'let commandArguments = ["node", "worker.js"];',
+        'commandArguments = [`python${majorVersion}`, "worker.py"];',
+        'spawn("/usr/bin/env", commandArguments);',
+      ].join("\n"),
+    ],
+    [
+      "an assigned child-process alias",
+      [
+        'import { spawn } from "node:child_process";',
+        "const local = (executable) => executable;",
+        "let run = local;",
+        "run = spawn;",
+        'run("python3", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    [
+      "an assigned destructured child-process alias",
+      [
+        'import { spawn } from "node:child_process";',
+        "const local = { run: (executable) => executable };",
+        "let { run } = local;",
+        "run = spawn;",
+        'run("python3", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    ...[
+      ["sh", 'sh -c "python3 worker.py"'],
+      ["absolute sh", '/bin/sh -c "python3 worker.py"'],
+      ["bash", 'bash -lc "python3 worker.py"'],
+      ["cmd", 'cmd /c "python3 worker.py"'],
+      ["PowerShell", 'powershell -Command "python3 worker.py"'],
+    ].map(([label, command]) => [
+      `a ${label} shell command`,
+      [
+        'import { exec } from "node:child_process";',
+        `exec(${JSON.stringify(command)});`,
+      ].join("\n"),
+    ]),
+    ...[
+      ["absolute sh argv", "execFile", "/bin/sh", "-c"],
+      ["bash argv", "spawn", "bash", "-lc"],
+      ["cmd argv", "execFile", "cmd.exe", "/c"],
+      ["PowerShell argv", "spawn", "powershell.exe", "-Command"],
+    ].map(([label, method, executable, option]) => [
+      `a ${label} shell command`,
+      [
+        `import { ${method} } from "node:child_process";`,
+        `${method}(${JSON.stringify(executable)}, [` +
+          `${JSON.stringify(option)}, "python3 worker.py"]);`,
+      ].join("\n"),
+    ]),
+    [
+      "a budgeted process namespace",
+      [
+        'import * as childProcess from "node:child_process";',
+        "let namespace = localNamespace;",
+        ...Array.from(
+          { length: 33 },
+          () => "namespace = namespace.ownerDocument || namespace;",
+        ),
+        "namespace = childProcess;",
+        'namespace.spawn("python3", ["worker.py"]);',
+      ].join("\n"),
+    ],
+    ...["call", "apply"].map((adapter) => [
+      `a budgeted spawn ${adapter} adapter`,
+      [
+        'import { spawn } from "node:child_process";',
+        "let run = local;",
+        ...Array.from({ length: 33 }, () => "run = local;"),
+        "run = spawn;",
+        adapter === "call"
+          ? 'run.call(null, "python3", ["worker.py"]);'
+          : 'run.apply(null, ["python3", ["worker.py"]]);',
+      ].join("\n"),
+    ]),
+  ])("rejects Python invocation through %s", (_label, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from(source),
+    )).toThrow(/forbidden Python invocation|Python process alias scan exceeds/iu);
+  });
+
+  it.each([
+    [
+      "inert prompt and comment prose",
+      [
+        "// Prefer Python for exploratory scripts.",
+        'const prompt = "Avoid using Python scripts to print large chunks.";',
+      ].join("\n"),
+    ],
+    [
+      "a Node executable",
+      [
+        'import { spawn } from "node:child_process";',
+        'spawn("node", ["worker.js"]);',
+      ].join("\n"),
+    ],
+    [
+      "an FFmpeg executable",
+      [
+        'const { execFile } = require("child_process");',
+        'execFile("ffmpeg", ["-version"]);',
+      ].join("\n"),
+    ],
+    [
+      "ordinary echo arguments",
+      [
+        'import { spawn } from "node:child_process";',
+        'spawn("echo", ["python3 is a language"]);',
+      ].join("\n"),
+    ],
+    [
+      "ordinary Node arguments",
+      [
+        'import { execFile } from "node:child_process";',
+        'execFile("node", ["worker.js", "python3"]);',
+      ].join("\n"),
+    ],
+    [
+      "safe shell prose",
+      [
+        'import { exec, execFile } from "node:child_process";',
+        'exec(\'sh -c "echo python3 is a language"\');',
+        'execFile("/bin/sh", ["-c", "echo python3 is a language"]);',
+      ].join("\n"),
+    ],
+    [
+      "a locally shadowed spawn",
+      [
+        'function spawn(executable) { return executable; }',
+        'spawn("python3");',
+      ].join("\n"),
+    ],
+    [
+      "a locally assigned process alias",
+      [
+        "const local = (executable) => executable;",
+        "let run = local;",
+        "run = local;",
+        'run("python3");',
+      ].join("\n"),
+    ],
+    [
+      "a budgeted local DOM alias",
+      [
+        "var hoistableRoot = currentHoistableRoot;",
+        ...Array.from(
+          { length: 33 },
+          () =>
+            "hoistableRoot = hoistableRoot.ownerDocument || hoistableRoot;",
+        ),
+        "hoistableRoot.head.appendChild(currentResource);",
+      ].join("\n"),
+    ],
+  ])("allows Python prose and safe process use through %s", (_label, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from(source),
+    )).not.toThrow();
+  });
+
+  it("accepts inert Python prose in the real Agent runtime bundle surface", async () => {
+    const fixture = await createArchiveFixture();
+    try {
+      const [planningBundle, modelBundle] = await Promise.all([
+        buildBundle({
+          absWorkingDir: repositoryRoot,
+          bundle: true,
+          entryPoints: ["packages/agent-runtime/src/openai-agents-planning-adapter.ts"],
+          external: ["node:*"],
+          format: "esm",
+          logLevel: "silent",
+          platform: "browser",
+          treeShaking: true,
+          write: false,
+        }),
+        buildBundle({
+          absWorkingDir: repositoryRoot,
+          bundle: true,
+          entryPoints: ["packages/agent-runtime/src/model-bridge.ts"],
+          external: ["node:*"],
+          format: "esm",
+          logLevel: "silent",
+          platform: "browser",
+          treeShaking: true,
+          write: false,
+        }),
+      ]);
+      expect(planningBundle.outputFiles).toHaveLength(1);
+      expect(modelBundle.outputFiles).toHaveLength(1);
+      expect(planningBundle.outputFiles[0]!.text).toContain(
+        "Avoid using Python scripts",
+      );
+      expect(planningBundle.outputFiles[0]!.text).toContain(
+        "Prefer Python (stdlib only)",
+      );
+      expect(modelBundle.outputFiles[0]!.text).toContain("the Python SDK");
+      const chunksRoot = join(fixture.archiveSource, "out", "main", "chunks");
+      await mkdir(chunksRoot, { recursive: true });
+      await Promise.all([
+        writeFile(
+          join(chunksRoot, "agent-runtime.js"),
+          planningBundle.outputFiles[0]!.contents,
+        ),
+        writeFile(
+          join(fixture.archiveSource, "out", "main", "utility.js"),
+          modelBundle.outputFiles[0]!.contents,
+        ),
+      ]);
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+      await installPackagedResources(fixture.fixtureRoot);
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).resolves.toMatchObject({
+        stdout: expect.stringContaining("Verified 1 app.asar archive"),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 90_000);
+
   it("rejects third-party runtime imports omitted from the sealed archive", async () => {
     const fixture = await createArchiveFixture();
 
@@ -1963,6 +2309,936 @@ ${cleanupScript}
       await removeArchiveFixture(fixture);
     }
   }, 60_000);
+
+  it("accepts a sealed parent-directory static import with an existing ASAR target", async () => {
+    const fixture = await createArchiveFixture();
+    try {
+      await installArchiveMainChunk(fixture, 'import "../utility.js";\n');
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).resolves.toMatchObject({
+        stdout: expect.stringContaining("Verified 1 app.asar archive"),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it("ignores parent-directory text inside JavaScript comments", async () => {
+    const fixture = await createArchiveFixture();
+    try {
+      await installArchiveMainChunk(fixture, [
+        "/**",
+        " * import('../comment-only.js')",
+        " * @link ../dispatcher/client",
+        " */",
+        "export {};",
+      ].join("\n"));
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).resolves.toMatchObject({
+        stdout: expect.stringContaining("Verified 1 app.asar archive"),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it.each([
+    ["missing target", 'import "../missing.js";', "../missing.js"],
+    ["ASAR-root escape", 'import "../../../../outside.js";', "../../../../outside.js"],
+  ])("rejects a parent-directory static import with %s", async (
+    _label,
+    source,
+    specifier,
+  ) => {
+    const fixture = await createArchiveFixture();
+    try {
+      await installArchiveMainChunk(fixture, source);
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).rejects.toMatchObject({
+        stderr: expect.stringContaining(
+          `relative runtime import ${specifier} from out/main/chunks/parent-path-fixture.js does not resolve to a sealed file`,
+        ),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it.each([
+    ["require", 'require("../../../../outside.js");'],
+    ["dynamic import", 'import("../../../../outside.js");'],
+    ["dynamic require", 'require(`../${name}.js`);'],
+    ["dynamic import template", 'import(`../${name}.js`);'],
+  ])("rejects a parent-directory runtime escape through %s", async (
+    _label,
+    source,
+  ) => {
+    const fixture = await createArchiveFixture();
+    try {
+      await installArchiveMainChunk(fixture, source);
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).rejects.toMatchObject({
+        stderr: expect.stringContaining(
+          "forbidden parent-directory runtime reference",
+        ),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it("allows non-executed parent-path strings and third-party separators", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from([
+        'const p = "../not-consumed.json";',
+        'const separator = Array(level + 1).join("../");',
+        'const prose = "Documentation may mention ../relative paths";',
+      ].join("\n")),
+    )).not.toThrow();
+  });
+
+  it("accepts a sealed parent-directory new URL target", async () => {
+    const fixture = await createArchiveFixture();
+    try {
+      await installArchiveMainChunk(
+        fixture,
+        'const target = new URL("../utility.js", import.meta.url);\n',
+      );
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).resolves.toMatchObject({
+        stdout: expect.stringContaining("Verified 1 app.asar archive"),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
+  it("rejects an escaping parent-directory new URL target", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/chunks/runtime.js",
+      Buffer.from('const target = new URL("../../../../outside.js", import.meta.url);'),
+    )).toThrow(/does not resolve to a sealed file/iu);
+  });
+
+  it("rejects a dynamic parent-directory new URL target", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/chunks/runtime.js",
+      Buffer.from('const target = new URL(`../${name}.js`, import.meta.url);'),
+    )).toThrow(/parent-directory runtime reference/iu);
+  });
+
+  it("rejects a percent-encoded parent-directory new URL target", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/chunks/runtime.js",
+      Buffer.from('const target = new URL("%2e%2e/outside.js", import.meta.url);'),
+    )).toThrow(/does not resolve to a sealed file/iu);
+  });
+
+  it("rejects a parent-directory globalThis.URL target", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/chunks/runtime.js",
+      Buffer.from('const target = new globalThis.URL("../../../../outside.js", import.meta.url);'),
+    )).toThrow(/does not resolve to a sealed file/iu);
+  });
+
+  it("covers every reviewed runtime Node 25 fs path export", async () => {
+    expect(process.versions.node).toMatch(/^25[.]/u);
+    const modules = [
+      [await import("node:fs"), reviewedNodeFsRuntimePathExports],
+      [await import("node:fs/promises"), reviewedNodeFsPromisesRuntimePathExports],
+    ] as const;
+    for (const [runtimeModule, names] of modules) {
+      const runtimeExports = runtimeModule as unknown as Record<string, unknown>;
+      for (const name of names) {
+        expect(typeof runtimeExports[name]).toBe("function");
+        expect(reviewedFsPathArgumentIndexes.get(name)).toEqual(
+          reviewedTwoPathFsApis.has(name) ? [0, 1] : [0],
+        );
+      }
+    }
+    expect([...reviewedFsPathArgumentIndexes.keys()].sort()).toEqual(
+      [...new Set([
+        ...reviewedNodeFsRuntimePathExports,
+        ...reviewedNodeFsPromisesRuntimePathExports,
+      ])].sort(),
+    );
+  });
+
+  it.each(reviewedFsPathCases)(
+    "rejects %s %s path argument %i when it escapes the package",
+    (_name, _form, _pathIndex, source) => {
+      expect(() => assertNoProviderTestMaterial(
+        "out/main/runtime.js",
+        Buffer.from(source),
+      )).toThrow(/parent-directory runtime reference/iu);
+    },
+  );
+
+  it("allows parent text passed only to descriptor-based fs APIs", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from([
+        "import { closeSync, fstatSync, readSync, writeSync } from \"node:fs\";",
+        "closeSync(3);",
+        "fstatSync(3);",
+        "readSync(3, Buffer.from('../not-a-path'), 0, 1, 0);",
+        "writeSync(3, '../not-a-path');",
+      ].join("\n")),
+    )).not.toThrow();
+  });
+
+  it.each([
+    ["js", "dynamic parent template", "readFile(`../${name}.json`);"],
+    ["ts", "dynamic parent template", "readFile(`../${name}.json`);"],
+    ["js", "static parent concatenation", "readFile('..' + '/outside.json');"],
+    ["ts", "static parent concatenation", "readFile('..' + '/outside.json');"],
+    ["js", "normalized parent escape", "readFile('nested/../../outside');"],
+    ["ts", "normalized parent escape", "readFile('nested/../../outside');"],
+    ["ts", "as-wrapped parent path", 'readFile("../outside" as string);'],
+    ["ts", "non-null-wrapped parent path", 'readFile("../outside"!);'],
+    ["ts", "parenthesized parent path", 'readFile((("../outside")));'],
+    [
+      "js",
+      "node:path join consumed by open",
+      [
+        'import { open } from "node:fs/promises";',
+        'import { join } from "node:path";',
+        'open(join("..", "outside.json"));',
+      ].join("\n"),
+    ],
+    [
+      "ts",
+      "node:path resolve consumed by stat",
+      [
+        'import * as fs from "node:fs";',
+        'import path from "node:path";',
+        'fs.statSync(path.resolve("nested", "..", "..", "outside.json"));',
+      ].join("\n"),
+    ],
+  ])("rejects a %s package asset with %s", (extension, _label, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      `out/main/runtime.${extension}`,
+      Buffer.from([
+        'import { readFile } from "node:fs/promises";',
+        source,
+      ].join("\n")),
+    )).toThrow(/parent-directory runtime reference/iu);
+  });
+
+  it.each([
+    [
+      "an immutable ESM path binding",
+      [
+        'import { readFile } from "node:fs/promises";',
+        'const path = "../outside.json";',
+        "readFile(path);",
+      ].join("\n"),
+    ],
+    [
+      "a CommonJS fs namespace",
+      [
+        'const fs = require("node:fs");',
+        'fs.readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a one-level fs namespace destructure",
+      [
+        'import * as fs from "node:fs/promises";',
+        "const { readFile: readOwnedFile } = fs;",
+        'readOwnedFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a CommonJS fs promises namespace",
+      [
+        'const fsp = require("node:fs").promises;',
+        'fsp.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a conditional path union",
+      [
+        'import { readFile } from "node:fs/promises";',
+        'readFile(useOwned ? "owned.json" : "../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a logical path union",
+      [
+        'import { readFile } from "node:fs/promises";',
+        'readFile(candidate || "../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an ESM promises namespace binding",
+      [
+        'import { promises as fsp } from "node:fs";',
+        'fsp.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a CommonJS promises destructure",
+      [
+        'const { readFile } = require("node:fs").promises;',
+        'readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a one-hop const function alias",
+      [
+        'import { readFile } from "node:fs/promises";',
+        "const readOwnedFile = readFile;",
+        'readOwnedFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an inline CommonJS fs namespace",
+      'require("node:fs").readFileSync("../outside.json");',
+    ],
+    [
+      "an inline CommonJS fs promises namespace",
+      'require("node:fs").promises.readFile("../outside.json");',
+    ],
+    [
+      "an aliased fs namespace",
+      [
+        'import * as fs from "node:fs";',
+        "const fs2 = fs;",
+        'fs2.readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an aliased fs member",
+      [
+        'import * as fs from "node:fs";',
+        "const readOwnedFile = fs.readFileSync;",
+        'readOwnedFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an aliased fs promises namespace",
+      [
+        'import * as fs from "node:fs";',
+        "const fsp = fs.promises;",
+        'fsp.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a destructure from an aliased fs namespace",
+      [
+        'import * as fs from "node:fs";',
+        "const fs2 = fs;",
+        "const { readFileSync: readOwnedFile } = fs2;",
+        'readOwnedFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a destructured CommonJS promises namespace",
+      [
+        'const { promises } = require("node:fs");',
+        'promises.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a destructured ESM promises namespace",
+      [
+        'import * as fs from "node:fs";',
+        "const { promises: fsp } = fs;",
+        'fsp.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a nested CommonJS promises destructure",
+      [
+        'const { promises: { readFile } } = require("node:fs");',
+        'readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a one-hop destructured promises alias",
+      [
+        'const { promises } = require("node:fs");',
+        "const fsp = promises;",
+        'fsp.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a dynamic import namespace",
+      [
+        'const fs = await import("node:fs/promises");',
+        'fs.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a dynamic import destructure",
+      [
+        'const { readFile } = await import("node:fs/promises");',
+        'readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an inline createRequire loader",
+      [
+        'import { createRequire } from "node:module";',
+        "const req = createRequire(import.meta.url);",
+        'req("node:fs").readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a createRequire namespace",
+      [
+        'import { createRequire } from "node:module";',
+        "const req = createRequire(import.meta.url);",
+        'const fs = req("node:fs");',
+        'fs.readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a createRequire destructure",
+      [
+        'import { createRequire } from "node:module";',
+        "const req = createRequire(import.meta.url);",
+        'const { readFileSync } = req("node:fs");',
+        'readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an inline module.require loader",
+      'module.require("node:fs").readFileSync("../outside.json");',
+    ],
+    [
+      "an inline process.mainModule.require loader",
+      'process.mainModule.require("node:fs").readFileSync("../outside.json");',
+    ],
+    [
+      "an inline createRequire invocation",
+      [
+        'import { createRequire } from "node:module";',
+        'createRequire(import.meta.url)("node:fs").readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a module.require namespace",
+      [
+        'const fs = module.require("node:fs");',
+        'fs.readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a process.mainModule.require destructure",
+      [
+        'const { readFileSync } = process.mainModule.require("node:fs");',
+        'readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a global require alias namespace",
+      [
+        "const runtimeRequire = require;",
+        'const fs = runtimeRequire("node:fs");',
+        'fs.readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a one-hop global require alias namespace",
+      [
+        "const runtimeRequire = require;",
+        "const runtimeRequire2 = runtimeRequire;",
+        'const fs = runtimeRequire2("node:fs");',
+        'fs.readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a process.getBuiltinModule fs namespace",
+      'process.getBuiltinModule("node:fs").readFileSync("../outside.json");',
+    ],
+    [
+      "an aliased process.getBuiltinModule promises namespace",
+      [
+        "const processAlias = process;",
+        "const processAlias2 = processAlias;",
+        'const fsp = processAlias2.getBuiltinModule("node:fs/promises");',
+        'fsp.readFile("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a CommonJS node:module createRequire loader",
+      'require("node:module").createRequire(__filename)("node:fs").readFileSync("../outside.json");',
+    ],
+    [
+      "an ESM createRequire loader using __filename",
+      [
+        'import { createRequire } from "node:module";',
+        "const runtimeRequire = createRequire(__filename);",
+        'runtimeRequire("node:fs").readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "a one-hop ESM createRequire factory alias",
+      [
+        'import { createRequire } from "node:module";',
+        "const factory = createRequire;",
+        "const factory2 = factory;",
+        'factory2(__filename)("node:fs").readFileSync("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an ESM default realpath.native member",
+      [
+        'import fs from "node:fs";',
+        'fs.realpath.native("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an ESM namespace realpathSync.native member",
+      [
+        'import * as fs from "node:fs";',
+        'fs.realpathSync.native("../outside.json");',
+      ].join("\n"),
+    ],
+    [
+      "an aliased CommonJS realpath.native member",
+      [
+        'const fs = require("node:fs");',
+        "const resolveNative = fs.realpath.native;",
+        'resolveNative("../outside.json");',
+      ].join("\n"),
+    ],
+  ])("rejects a parent-directory fs consumer through %s", (_label, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from(source),
+    )).toThrow(/parent-directory runtime reference/iu);
+  });
+
+  it.each([
+    [
+      "a local readFile function",
+      'function readFile(path) { return path; } readFile("../not-a-filesystem-call");',
+    ],
+    [
+      "a local fs-shaped object",
+      'const fs = { readFileSync(path) { return path; } }; fs.readFileSync("../not-a-filesystem-call");',
+    ],
+    [
+      "a shadowed globalThis URL constructor",
+      'function inspect(globalThis) { return new globalThis.URL("../not-a-runtime-url", import.meta.url); }',
+    ],
+    [
+      "a shadowed CommonJS require",
+      'function inspect(require) { return require("node:fs").readFileSync("../not-a-filesystem-call"); }',
+    ],
+    [
+      "a local promises-shaped object",
+      [
+        "const local = { promises: { readFile(path) { return path; } } };",
+        "const { promises } = local;",
+        'promises.readFile("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "a local createRequire-shaped loader",
+      [
+        "const createRequire = () => () => ({ readFileSync(path) { return path; } });",
+        "const req = createRequire(import.meta.url);",
+        'req("node:fs").readFileSync("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "a local module-shaped loader",
+      [
+        "const module = { require: () => ({ readFileSync(path) { return path; } }) };",
+        'module.require("node:fs").readFileSync("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "a local process-shaped loader",
+      [
+        "const process = { mainModule: { require: () => ({ readFileSync(path) { return path; } }) } };",
+        'process.mainModule.require("node:fs").readFileSync("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "a local inline createRequire function",
+      [
+        "const createRequire = () => () => ({ readFileSync(path) { return path; } });",
+        'createRequire(import.meta.url)("node:fs").readFileSync("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "a shadowed require alias",
+      [
+        "function inspect(require) {",
+        "  const runtimeRequire = require;",
+        '  const fs = runtimeRequire("node:fs");',
+        '  return fs.readFileSync("../not-a-filesystem-call");',
+        "}",
+      ].join("\n"),
+    ],
+    [
+      "a local process.getBuiltinModule-shaped loader",
+      [
+        "const process = { getBuiltinModule: () => ({ readFileSync(path) { return path; } }) };",
+        'process.getBuiltinModule("node:fs").readFileSync("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "a local CommonJS node:module-shaped createRequire loader",
+      [
+        "function inspect(require) {",
+        '  return require("node:module").createRequire(__filename)("node:fs")',
+        '    .readFileSync("../not-a-filesystem-call");',
+        "}",
+      ].join("\n"),
+    ],
+    [
+      "a createRequire loader with shadowed __filename",
+      [
+        'import { createRequire } from "node:module";',
+        "function inspect(__filename) {",
+        "  const runtimeRequire = createRequire(__filename);",
+        '  return runtimeRequire("node:fs").readFileSync("../not-a-filesystem-call");',
+        "}",
+      ].join("\n"),
+    ],
+    [
+      "a dynamic process.getBuiltinModule result",
+      'process.getBuiltinModule(runtimeModule).readFileSync("../not-a-filesystem-call");',
+    ],
+    [
+      "a non-builtin process.getBuiltinModule result",
+      'process.getBuiltinModule("left-pad").readFileSync("../not-a-filesystem-call");',
+    ],
+    [
+      "a local realpath.native-shaped member",
+      [
+        "const fs = { realpath: { native(path) { return path; } } };",
+        'fs.realpath.native("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "an aliased local realpath.native-shaped member",
+      [
+        "const local = { realpath: { native(path) { return path; } } };",
+        "const resolveNative = local.realpath.native;",
+        'resolveNative("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+    [
+      "an unrelated native member on a trusted fs namespace",
+      [
+        'import * as fs from "node:fs";',
+        'fs.stat.native("../not-a-filesystem-call");',
+      ].join("\n"),
+    ],
+  ])("allows parent text consumed by %s", (_label, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from(source),
+    )).not.toThrow();
+  });
+
+  it("allows an unknown segment spread beneath an owned runtime root", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from([
+        'import { lstat, open } from "node:fs/promises";',
+        'import { join } from "node:path";',
+        "async function inspect(root, segments) {",
+        "  const target = join(root, ...segments);",
+        "  await lstat(target);",
+        '  await open(target, "r");',
+        "}",
+      ].join("\n")),
+    )).not.toThrow();
+  });
+
+  it.each([
+    [
+      "an explicit parent before an unknown spread",
+      [
+        'import { lstat } from "node:fs/promises";',
+        'import { join } from "node:path";',
+        'lstat(join(root, "..", ...segments));',
+      ].join("\n"),
+    ],
+    [
+      "a parent escape inside a static spread",
+      [
+        'import { open } from "node:fs/promises";',
+        'import { join } from "node:path";',
+        'open(join(root, ...["owned", "..", "..", "outside.json"]));',
+      ].join("\n"),
+    ],
+    [
+      "a recursive static path binding",
+      [
+        'import { readFile } from "node:fs/promises";',
+        "const recursivePath = recursivePath;",
+        "readFile(recursivePath);",
+      ].join("\n"),
+    ],
+  ])("rejects filesystem consumption through %s", (_label, source) => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from(source),
+    )).toThrow(/parent-directory|runtime path/iu);
+  });
+
+  it("allows an ordinary unknown value at a guarded filesystem consumer", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/main/runtime.js",
+      Buffer.from([
+        'import { readFile } from "node:fs/promises";',
+        "readFile(runtimeValidatedPath);",
+      ].join("\n")),
+    )).not.toThrow();
+  });
+
+  it.each([
+    [
+      "HTML script source",
+      "out/renderer/index.html",
+      "<script src='../outside.js'></script>",
+    ],
+    [
+      "HTML stylesheet link",
+      "out/renderer/index.html",
+      "<link rel='stylesheet' href='../outside.css'>",
+    ],
+    [
+      "HTML image source",
+      "out/renderer/index.html",
+      "<img src='../outside.png'>",
+    ],
+    [
+      "HTML numeric entity script source",
+      "out/renderer/index.html",
+      "<script src='&#46;&#46;/outside.js'></script>",
+    ],
+    [
+      "HTML named entity script source",
+      "out/renderer/index.html",
+      "<script src='&period;&period;&sol;outside.js'></script>",
+    ],
+    [
+      "HTML numeric tab canonicalization",
+      "out/renderer/index.html",
+      "<script src='.&#9;./outside.js'></script>",
+    ],
+    [
+      "HTML numeric newline canonicalization",
+      "out/renderer/index.html",
+      "<script src='.&#10;./outside.js'></script>",
+    ],
+    [
+      "HTML named tab canonicalization",
+      "out/renderer/index.html",
+      "<script src='.&Tab;./outside.js'></script>",
+    ],
+    [
+      "HTML named newline canonicalization",
+      "out/renderer/index.html",
+      "<script src='.&NewLine;./outside.js'></script>",
+    ],
+    [
+      "HTML raw tab canonicalization",
+      "out/renderer/index.html",
+      "<script src='.\t./outside.js'></script>",
+    ],
+    [
+      "HTML raw newline canonicalization",
+      "out/renderer/index.html",
+      "<script src='.\n./outside.js'></script>",
+    ],
+    [
+      "HTML percent-encoded script source",
+      "out/renderer/index.html",
+      "<script src='%2e%2e/outside.js'></script>",
+    ],
+    [
+      "HTML named percent entity script source",
+      "out/renderer/index.html",
+      '<script src="&percnt;2e&percnt;2e/outside.js"></script>',
+    ],
+    [
+      "HTML double-encoded named percent entity script source",
+      "out/renderer/index.html",
+      "<script src='&percnt;252e&percnt;252e/outside.js'></script>",
+    ],
+    [
+      "HTML second srcset candidate",
+      "out/renderer/index.html",
+      "<source srcset='owned.png 1x, ../outside.png 2x'>",
+    ],
+    [
+      "HTML named percent entity second srcset candidate",
+      "out/renderer/index.html",
+      "<source srcset='owned.png 1x, &percnt;2e&percnt;2e/outside.png 2x'>",
+    ],
+    [
+      "HTML base-resolved script source",
+      "out/renderer/index.html",
+      "<base href='../'><script src='main.js'></script>",
+    ],
+    [
+      "HTML style element URL",
+      "out/renderer/index.html",
+      "<style>.preview { background:url('../outside.png') }</style>",
+    ],
+    [
+      "HTML style attribute URL",
+      "out/renderer/index.html",
+      "<div style=\"background:url('../outside.png')\"></div>",
+    ],
+    [
+      "HTML named percent entity style attribute URL",
+      "out/renderer/index.html",
+      `<div style="background:url('&percnt;2e&percnt;2e/outside.png')"></div>`,
+    ],
+    [
+      "SVG image resource",
+      "out/renderer/index.html",
+      "<svg><image href='../outside.png'></image></svg>",
+    ],
+    [
+      "SVG named percent entity image resource",
+      "out/renderer/index.html",
+      "<svg><image href='&percnt;2e&percnt;2e/outside.png'></image></svg>",
+    ],
+    [
+      "HTML named percent entity base-resolved script source",
+      "out/renderer/index.html",
+      "<base href='&percnt;2e&percnt;2e/'><script src='main.js'></script>",
+    ],
+    [
+      "CSS URL",
+      "out/renderer/render-window/host.css",
+      ".preview { background: url('../outside.png'); }",
+    ],
+    [
+      "CSS import",
+      "out/renderer/render-window/host.css",
+      "@import '../outside.css';",
+    ],
+    [
+      "CSS percent-encoded URL",
+      "out/renderer/render-window/host.css",
+      ".preview { background: url('%2e%2e/outside.png'); }",
+    ],
+    [
+      "CSS escaped URL",
+      "out/renderer/render-window/host.css",
+      '.preview { background: url("\\2e \\2e /outside.png"); }',
+    ],
+    [
+      "CSS import separated by a comment",
+      "out/renderer/render-window/host.css",
+      "@import/**/'../outside.css';",
+    ],
+    [
+      "CSS URL separated by a comment",
+      "out/renderer/render-window/host.css",
+      ".preview { background: url/**/('../outside.png'); }",
+    ],
+    [
+      "CSS escaped import identifier",
+      "out/renderer/render-window/host.css",
+      "@\\69mport '../outside.css';",
+    ],
+    [
+      "CSS escaped URL identifier",
+      "out/renderer/render-window/host.css",
+      ".preview { background: u\\72l('../outside.png'); }",
+    ],
+    [
+      "CSS newline string continuation",
+      "out/renderer/render-window/host.css",
+      [
+        '.preview { background: url(".',
+        "\\",
+        "\n",
+        './outside.png"); }',
+      ].join(""),
+    ],
+    [
+      "CSS CRLF string continuation",
+      "out/renderer/render-window/host.css",
+      [
+        '.preview { background: url(".',
+        "\\",
+        "\r\n",
+        './outside.png"); }',
+      ].join(""),
+    ],
+  ])("rejects a parent-directory runtime URL in %s", (_label, path, source) => {
+    expect(() => assertNoProviderTestMaterial(path, Buffer.from(source)))
+      .toThrow(/parent-directory runtime reference/iu);
+  });
+
+  it("allows clean HTML and CSS data URLs", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/index.html",
+      Buffer.from("<script src='data:text/javascript,export%20{}'></script>"),
+    )).not.toThrow();
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/render-window/host.css",
+      Buffer.from(".preview { background: url('data:image/png;base64,AA=='); }"),
+    )).not.toThrow();
+  });
+
+  it("uses only the first HTML base element for runtime URL resolution", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/index.html",
+      Buffer.from(
+        "<base href='owned/'><base href='../'><script src='main.js'></script>",
+      ),
+    )).not.toThrow();
+  });
+
+  it("does not treat script text or ordinary HTML prose as runtime URLs", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/index.html",
+      Buffer.from([
+        "<script>const prose = '../not-an-html-resource';</script>",
+        "<p title='../not-an-html-resource'>../ordinary prose</p>",
+      ].join("")),
+    )).not.toThrow();
+  });
+
+  it("allows URL controls that do not canonicalize into a parent segment", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/index.html",
+      Buffer.from([
+        "<img src='owned&#9;/asset.png'>",
+        "<img src='owned&Tab;/asset.png'>",
+        "<img src='owned&tab;/asset.png'>",
+        "<script src='owned&percnt;2fasset.js'></script>",
+        "<script src='owned&percnt;252fasset.js'></script>",
+      ].join("")),
+    )).not.toThrow();
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/render-window/host.css",
+      Buffer.from([
+        '.preview { background: url("owned',
+        "\\",
+        "\n",
+        '/asset.png"); }',
+      ].join("")),
+    )).not.toThrow();
+  });
 
   it("resolves aliases of the global process loader root", () => {
     expect(runtimeImportsFromSource([
@@ -2349,7 +3625,7 @@ ${cleanupScript}
     }
   }, 60_000);
 
-  it("does not treat third-party license prose as a Python invocation", async () => {
+  it("does not treat inert text or third-party license prose as a Python invocation", async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));
     const archiveSource = await mkdtemp(join(tmpdir(), "onepix-asar-contract-"));
     const archivePath = join(packagedResourcesRoot(fixtureRoot), "app.asar");
@@ -2369,6 +3645,11 @@ ${cleanupScript}
       writeFile(
         join(fixtureRoot, "LICENSES.chromium.html"),
         "Includes software maintained by the Python Software Foundation.",
+        "utf8",
+      ),
+      writeFile(
+        join(fixtureRoot, "README.txt"),
+        "Python may be mentioned in ordinary packaged documentation.",
         "utf8",
       ),
     ]);
@@ -2590,7 +3871,8 @@ ${cleanupScript}
       } finally {
         await removeArchiveFixture(fixture);
       }
-    }
+    },
+    60_000,
   );
 
   it("rejects sidecar files not declared unpacked in the ASAR header", async () => {

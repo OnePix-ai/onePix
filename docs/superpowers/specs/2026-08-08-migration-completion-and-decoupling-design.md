@@ -5,14 +5,14 @@
 This work closes the migration that originated in Codex task
 `019fe078-4053-7d01-9f44-0aa8e091a512`. The implementation already delivered
 M0-M9 across the remote `main` history, but the current repository still
-contains temporary agent artifacts, Python characterization infrastructure,
+contains temporary agent artifacts, legacy source implementation characterization infrastructure,
 commands that execute a sibling checkout, and documentation that presents the
 legacy checkout as an active dependency.
 
 The final repository must be independently buildable, testable, packageable,
 and maintainable with Node.js, pnpm, Electron, TypeScript, repository-owned
 fixtures, and repository-owned media/tooling inputs. The released application
-must not bundle or invoke Python. The legacy repository remains read-only
+must not bundle or invoke legacy source implementation. The legacy repository remains read-only
 during this audit and is not a final build, test, or CI dependency.
 
 ## Confirmed Scope
@@ -53,11 +53,11 @@ The pre-change tree contains these known cleanup and decoupling targets:
 
 - ignored `.cache/` and `.worktrees/` directories occupying several gigabytes;
 - committed `.superpowers/sdd/**` progress and task reports;
-- `reference/python/**` pytest suites, Python scripts, Golden generators, and
-  fixtures mixed together under a Python-specific ownership boundary;
-- M3-M6 gate phases named `python-characterization` and `python-ruff`;
+- the removed legacy source implementation's tests, scripts, Golden generators, and
+  fixtures mixed together under its former ownership boundary;
+- M3-M6 gate phases named for the retired source-specific test and lint tools;
 - scripts that resolve a sibling checkout, accept a legacy reference-root
-  environment variable, or run `uv`, pytest, Ruff, and Python scenario programs;
+  environment variable, or run the retired environment, test, lint, and scenario programs;
 - GitHub Actions steps that checkout the legacy repository or create a sibling
   symlink;
 - workflow import write mode that can read the sibling checkout;
@@ -67,14 +67,14 @@ The pre-change tree contains these known cleanup and decoupling targets:
 ## Chosen Approach
 
 Use a self-contained cutover. Retain reviewed normalized results as immutable
-compatibility fixtures, replace their Python producers and validators with
+compatibility fixtures, replace their legacy source implementation producers and validators with
 TypeScript/Node implementations, and make every active gate consume only the
 onePix tree. Do not vendor the legacy production source and do not retain a
 Python test environment.
 
 Two alternatives were rejected:
 
-1. Vendoring a Python snapshot would remove the sibling path but preserve two
+1. Vendoring a legacy source snapshot would remove the sibling path but preserve two
    runtimes and allow the compatibility layer to drift into production.
 2. Deleting only transient artifacts would leave normal development and CI
    dependent on a separately provisioned repository.
@@ -92,7 +92,7 @@ result. The audit must distinguish:
 - `FAIL`: contradicted by current evidence;
 - `NOT_AVAILABLE`: requires protected credentials, signing identities, or a
   different native target and is not locally claimable;
-- `REPLACED`: a legacy Python check whose behavior is now covered by named
+- `REPLACED`: a legacy source implementation check whose behavior is now covered by named
   TypeScript contracts and frozen fixtures.
 
 No milestone may be marked complete solely because a source-task message or old
@@ -110,14 +110,14 @@ Separate immutable data from executable characterization code:
 - Reuse `tests/support/semantic-comparator.ts` for path, timestamp, identifier,
   float, and allowlisted compatibility normalization. Extend it only through
   failing tests.
-- Translate any still-unique Python assertions into focused Vitest contract
-  tests. Delete a Python test only after its behavior appears in the evidence
+- Translate any still-unique legacy source implementation assertions into focused Vitest contract
+  tests. Delete a legacy source implementation test only after its behavior appears in the evidence
   matrix with an exact TypeScript replacement.
 - Treat fixture regeneration as a reviewed maintenance operation. Normal gates
   verify committed bytes and never need the legacy repository.
 
 The compatibility layer remains outside production packages. Electron builder
-and package scans continue rejecting Python files, sibling paths, test grants,
+and package scans continue rejecting Python/runtime material, sibling paths, test grants,
 and characterization material.
 
 ### 3. Self-contained gate orchestration
@@ -128,11 +128,11 @@ legacy phases with repository-owned checks:
 - M3 verifies templates, media fixtures, FFmpeg supply-chain material, visual
   baselines, and migrated compatibility contracts using pnpm and Node.
 - M4 verifies deterministic standard-pipeline Golden output, repeatability,
-  network denial, coverage, and audit identity without creating a Python
+  network denial, coverage, and audit identity without creating a legacy source implementation
   snapshot.
 - M5A-M5E verify provider mapping, fixture-only network behavior, repeats,
   package boundaries, media evidence, and trusted-evidence schemas without
-  running Python provider tests.
+  running historical Python provider tests.
 - M6A-M6D compare TypeScript outputs to committed compatibility fixtures; the
   `run-*-python.py` programs and Python-side repeat hashes are removed.
 - M7-M9 retain their existing TypeScript contracts, E2E coverage, release
@@ -182,12 +182,12 @@ The final compatibility flow is:
 6. The gate writes ignored local evidence bound to the current clean commit.
 7. Package scans prove compatibility/test assets do not enter the application.
 
-There is no runtime or test edge from onePix to a Python interpreter or sibling
+There is no runtime or test edge from onePix to a legacy-source interpreter or sibling
 checkout.
 
 ## Error Handling and Safe Cleanup
 
-- A missing replacement assertion blocks deletion of its Python predecessor.
+- A missing replacement assertion blocks deletion of its legacy source implementation predecessor.
 - A changed Golden file fails closed until its manifest hash and reviewed
   expectation are intentionally updated.
 - Unexpected network access, subprocess execution, absolute paths, credentials,
@@ -205,7 +205,7 @@ checkout.
 
 Every runtime, script, or gate change follows red-green-refactor:
 
-1. Add or update a Vitest contract that fails because a Python phase, sibling
+1. Add or update a Vitest contract that fails because a legacy source implementation phase, sibling
    path, stale schema, or uncovered legacy behavior still exists.
 2. Run the focused test and record the expected failure.
 3. Make the smallest self-contained implementation change.
@@ -223,7 +223,7 @@ Fresh completion evidence must include:
 - a repository scan proving the root README is the only tracked file that names
   the source repository;
 - a repository scan proving no active script, workflow, package, or test invokes
-  Python, pytest, Ruff, `uv`, a sibling checkout, or a legacy reference-root
+  the legacy source runtime or its environment/test/lint tools, a sibling checkout, or a legacy reference-root
   environment variable;
 - `pnpm typecheck`;
 - the complete Vitest suite and renderer-layout suite;
@@ -250,13 +250,13 @@ The work is complete only when all of the following are true:
 1. Local `main` contains the complete M0-M9 history and no unmerged unique work
    remains in migration worktrees.
 2. onePix builds, tests, packages, and runs its offline E2E without the sibling
-   repository and without Python.
+   repository and without legacy source implementation.
 3. All compatibility assets and validation code required by active gates are
    owned by onePix.
 4. Transient process directories, reports, generated evidence, and stale local
    worktree metadata are removed.
 5. The root README is the only tracked file that names the source repository.
-6. Production packages contain no Python, migration-only assets, credentials,
+6. Production packages contain no legacy source implementation, migration-only assets, credentials,
    unrestricted filesystem grants, or sibling paths.
 7. The legacy repository's working tree and commits are unchanged by this work.
 8. The final completion audit contains fresh, requirement-by-requirement

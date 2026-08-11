@@ -17,6 +17,13 @@ const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
 
+async function useEnglish(page: Page): Promise<void> {
+  await page.locator(".language-preference__control").waitFor();
+  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+    .toBe("en-US");
+}
+
 interface MainDiagnostics {
   readonly fixtureCapabilities: boolean;
   readonly fixtureDialogSelections: number;
@@ -118,7 +125,7 @@ async function terminalStatus(page: Page, timeout = 120_000): Promise<string> {
   await expect.poll(
     () => page.locator(".task-status").textContent(),
     { timeout },
-  ).toMatch(/^(?:cancelled|completed|failed)$/u);
+  ).toMatch(/^(?:Cancelled|Completed|Failed)$/u);
   return await page.locator(".task-status").textContent() ?? "";
 }
 
@@ -240,6 +247,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     const app = await _electron.launch({
       args: [
         "--force-color-profile=srgb",
+        "--lang=en-US",
         desktopRoot,
         `--user-data-dir=${profilePath}`,
       ],
@@ -256,6 +264,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     electronApp = app;
     const page = await app.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
+    await useEnglish(page);
     await page.setViewportSize({ height: 800, width: 1280 });
     await expect(page.getByText("Utility ready")).toBeVisible();
     const initialWindow = await app.evaluate(
@@ -270,7 +279,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await replaceText(page, "Product name", "OnePix Camera");
     await replaceText(page, "Narration", "A supplied product narration.");
     await page.getByRole("button", { name: "Create video" }).click();
-    expect(await terminalStatus(page)).toBe("completed");
+    expect(await terminalStatus(page)).toBe("Completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
     await waitForAvatar(page);
@@ -278,7 +287,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await selectRole(page, "character");
     await replaceText(page, "Narration", "A custom avatar narration.");
     await page.getByRole("button", { name: "Create video" }).click();
-    expect(await terminalStatus(page)).toBe("completed");
+    expect(await terminalStatus(page)).toBe("Completed");
 
     await waitForAvatar(page);
     await useMode(page, "Product");
@@ -288,7 +297,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await replaceText(page, "Narration", "");
     const textCallsBeforeGeneration = await operationCount(profilePath, "text.generate");
     await page.getByRole("button", { name: "Create video" }).click();
-    expect(await terminalStatus(page)).toBe("completed");
+    expect(await terminalStatus(page)).toBe("Completed");
     expect(await operationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeGeneration);
 
@@ -304,7 +313,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     const cancelTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
     await waitForStage(profilePath, cancelTaskId, "generate_talking_video");
     await page.getByRole("button", { name: "Cancel task" }).click();
-    await expect(page.locator(".task-status")).toHaveText("cancelled", { timeout: 20_000 });
+    await expect(page.locator(".task-status")).toHaveText("Cancelled", { timeout: 20_000 });
 
     await waitForAvatar(page);
     await useMode(page, "Custom");
@@ -318,14 +327,14 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     const crashTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
     await waitForStage(profilePath, crashTaskId, "generate_talking_video");
     await crashUtility(app);
-    await expect(page.locator(".task-status")).toHaveText("interrupted", {
+    await expect(page.locator(".task-status")).toHaveText("Interrupted", {
       timeout: 20_000,
     });
     await expect.poll(async () => (await diagnostics(app)).utilityReady, {
       timeout: 20_000,
     }).toBe(true);
     await page.getByRole("button", { name: "Resume task" }).click();
-    expect(await terminalStatus(page)).toBe("completed");
+    expect(await terminalStatus(page)).toBe("Completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
     expect(await layoutSnapshot(page)).toEqual({

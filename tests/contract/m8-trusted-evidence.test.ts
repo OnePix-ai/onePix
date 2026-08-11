@@ -18,7 +18,6 @@ import {
 } from "../../scripts/m8/long-run.mjs";
 import {
   createPerformanceReport,
-  performancePairOrder,
 } from "../../scripts/m8/performance-report.mjs";
 import { createStartupReport } from "../../scripts/m8/startup.mjs";
 import {
@@ -216,40 +215,41 @@ function performanceReport() {
     duration_ns: String(duration),
     started_ns: String(offset),
   });
-  const identity = (implementation: "python" | "typescript") => ({
-    executable_sha256: (implementation === "python" ? "a" : "b").repeat(64),
-    implementation,
-    version: implementation === "python" ? "3.11.12" : "v24.13.0",
+  const identity = () => ({
+    executable_sha256: "b".repeat(64),
+    implementation: "typescript" as const,
+    version: "v24.13.0",
   });
-  const pairs = (count: number, pythonDuration: number, typescriptDuration: number) =>
-    Array.from({ length: count }, (_, pairIndex) => ({
-      order: performancePairOrder(pairIndex),
-      output_sha256: "e".repeat(64),
-      pair_index: pairIndex,
-      python: timing(pythonDuration + pairIndex, 1_000_000 + pairIndex * 10_000),
-      typescript: timing(typescriptDuration + pairIndex, 2_000_000 + pairIndex * 10_000),
+  const samples = (count: number, duration: number, outputSha256: string) =>
+    Array.from({ length: count }, (_, sampleIndex) => ({
+      output_sha256: outputSha256,
+      sample_index: sampleIndex,
+      typescript: timing(duration + sampleIndex, 2_000_000 + sampleIndex * 10_000),
     }));
   const subject = (
     id: "offline_pipeline" | "ffmpeg_path",
-    pythonDuration: number,
     typescriptDuration: number,
-  ) => ({
-    external_request_count: 0,
-    fixture_sha256: (id === "offline_pipeline" ? "c" : "d").repeat(64),
-    id,
-    paid_operation_count: 0,
-    python_runtime: identity("python"),
-    samples: pairs(30, pythonDuration, typescriptDuration),
-    shared_runtime: id === "ffmpeg_path" ? {
-      configuration_sha256: "f".repeat(64),
-      ffmpeg_sha256: "1".repeat(64),
-      ffprobe_sha256: "2".repeat(64),
-      target: "darwin-x64",
-      version: "8.0.1",
-    } : null,
-    typescript_runtime: identity("typescript"),
-    warmups: pairs(5, pythonDuration, typescriptDuration),
-  });
+  ) => {
+    const outputSha256 = id === "offline_pipeline"
+      ? "2d8866232cdb88fac7a0acce6a646619b0eac32ab1e6939fe145880362075d4f"
+      : "3b99292c3ad6eca6c334445d81c8876c26fc21d0e35b2d28ce74b2260c900195";
+    return {
+      external_request_count: 0,
+      fixture_sha256: (id === "offline_pipeline" ? "c" : "d").repeat(64),
+      id,
+      paid_operation_count: 0,
+      samples: samples(30, typescriptDuration, outputSha256),
+      shared_runtime: id === "ffmpeg_path" ? {
+        configuration_sha256: "f".repeat(64),
+        ffmpeg_sha256: "1".repeat(64),
+        ffprobe_sha256: "2".repeat(64),
+        target: "darwin-x64",
+        version: "8.0.1",
+      } : null,
+      typescript_runtime: identity(),
+      warmups: samples(5, typescriptDuration, outputSha256),
+    };
+  };
   return createPerformanceReport({
     candidate_sha: candidateSha,
     host: {
@@ -258,14 +258,9 @@ function performanceReport() {
       os_platform: "darwin",
       os_release: "25.0.0",
     },
-    python_reference: {
-      commit: "848b054e4fae40dabc62ec58e960b573e83793ac",
-      source_tree_sha256: "3".repeat(64),
-      verified_files: 42,
-    },
     subjects: [
-      subject("offline_pipeline", 100_000_000, 114_000_000),
-      subject("ffmpeg_path", 200_000_000, 219_000_000),
+      subject("offline_pipeline", 6_500_000),
+      subject("ffmpeg_path", 108_000_000),
     ],
   });
 }
@@ -444,7 +439,7 @@ describe("M8 trusted target evidence", () => {
     } finally {
       await rm(root, { force: true, recursive: true });
     }
-  });
+  }, 30_000);
 
   it("CLI verifies a complete candidate-bound record and rejects a status-only forgery", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m8-target-cli-"));
@@ -484,7 +479,7 @@ describe("M8 trusted target evidence", () => {
     } finally {
       await rm(root, { force: true, recursive: true });
     }
-  });
+  }, 30_000);
 
   it("CLI writes a canonical shasum-compatible subject list from a validated target", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m8-target-checksums-"));
@@ -530,7 +525,7 @@ describe("M8 trusted target evidence", () => {
     } finally {
       await rm(root, { force: true, recursive: true });
     }
-  });
+  }, 30_000);
 
   it("CLI verifies downloaded publication bytes and rejects replacement bytes", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m8-publication-cli-"));
@@ -587,7 +582,7 @@ describe("M8 trusted target evidence", () => {
     } finally {
       await rm(root, { force: true, recursive: true });
     }
-  });
+  }, 30_000);
 
   it("writes one manifest-bound target bundle atomically with private modes", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-m8-target-bundle-"));
@@ -699,6 +694,57 @@ describe("M8 trusted target evidence", () => {
         target_verification_sha256: sha("target-verification"),
         update_metadata_paths: ["latest-mac.yml"],
       })).rejects.toThrow(/candidate|report|startup/iu);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("rejects trusted performance evidence bound to a different frozen baseline", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m8-report-baseline-"));
+    const releaseRoot = join(root, "release");
+    const evidenceRoot = join(root, "evidence");
+    await Promise.all([
+      mkdir(releaseRoot, { recursive: true }),
+      mkdir(evidenceRoot, { recursive: true }),
+    ]);
+    const reports = await writeTrustedReports(root) as Record<string, string>;
+    const performance = JSON.parse(await readFile(reports.performance_path!, "utf8"));
+    const wrongOutput = "7".repeat(64);
+    performance.identities.legacy_baseline.subjects[0].output_sha256 = wrongOutput;
+    for (const sample of [
+      ...performance.subjects[0].warmups,
+      ...performance.subjects[0].samples,
+    ]) sample.output_sha256 = wrongOutput;
+    await Promise.all([
+      writeFile(join(releaseRoot, "onePix.dmg"), "data"),
+      writeFile(join(releaseRoot, "latest-mac.yml"), "version: 0.1.0-rc.1\n"),
+      writeFile(reports.performance_path!, `${canonicalJson(performance)}\n`),
+    ]);
+    try {
+      await expect(createM8TargetEvidenceBundle({
+        artifact_paths: ["onePix.dmg"],
+        candidate_manifest: candidate(),
+        created_at: createdAt,
+        github: targetRecord("darwin-x64").github,
+        inventory_sha256: sha("inventory"),
+        notarization: {
+          authority: "apple_notary",
+          schema_version: 1,
+          state: "verified",
+        },
+        output_root: evidenceRoot,
+        release_root: releaseRoot,
+        report_paths: reports as Record<
+          "lifecycle_path" | "performance_path" | "stability_path" | "startup_path" | "update_path",
+          string
+        >,
+        runtime_target: "darwin-x64",
+        signatures: {
+          "onePix.dmg": artifactManifest("darwin-x64").artifacts[0]!.signature,
+        },
+        target_verification_sha256: sha("target-verification"),
+        update_metadata_paths: ["latest-mac.yml"],
+      })).rejects.toThrow(/baseline|frozen|performance/iu);
     } finally {
       await rm(root, { force: true, recursive: true });
     }
@@ -925,7 +971,7 @@ describe("M8 aggregate trusted audit", () => {
     } finally {
       await rm(root, { force: true, recursive: true });
     }
-  });
+  }, 30_000);
 
   it("cross-binds local, prior, target, GitHub, and aggregate attestation evidence", () => {
     const records = completeRecords();

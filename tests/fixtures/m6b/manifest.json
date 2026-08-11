@@ -14,7 +14,7 @@
         "sha256": "9f9c0256f8b8a054ae600a7bd066c3c88c94d253d56ab3c013fcf0f151295e71"
       },
       "runs": {
-        "python": {
+        "legacy": {
           "repeat_sha256": "535ab89946fb3edc5e15517fb97a2bb3e15498d8b03134dceb40ce52fd670c3d"
         },
         "typescript": {
@@ -33,7 +33,7 @@
         "sha256": "fde0c6584360414e55c3e36b4e86c70db5f9b9423b552b946c683b1bdb7a77f8"
       },
       "runs": {
-        "python": {
+        "legacy": {
           "repeat_sha256": "63a0f996c9db92ca3a7accf178423f55a73fddceab67abd40bad2f5f54e251b9"
         },
         "typescript": {
@@ -52,7 +52,7 @@
         "sha256": "11fcdd5cd347655afd5ebd3ddf976accbe66a14c3893455b2cfa6807ce3c84d6"
       },
       "runs": {
-        "python": {
+        "legacy": {
           "repeat_sha256": "89049f4424bdea517619fbf4f24d3687c168ebe1543342cb49833c40d639a997"
         },
         "typescript": {
@@ -64,6 +64,6 @@
   "schema_version": 1,
   "security_differences": {
     "path": "security-differences.json",
-    "sha256": "d9d969a20ee3bb6f54719ac6a36c38895b77ca2fd1d2b8ceaaded80f6954a2d5"
+    "sha256": "4d1703a99c7d5ba347cf9b4a11c6fb22d74089cad810c7d109517125885528d8"
   }
 }

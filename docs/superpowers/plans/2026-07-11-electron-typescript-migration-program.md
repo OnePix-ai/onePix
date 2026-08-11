@@ -2,21 +2,21 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 将 Pixelle-Video 的全部兼容行为在 M0-M8 内迁移到 onePix，使其成为不依赖 Python 或自建业务服务器的 Electron + React + TypeScript 桌面应用，并在 M9 接入不能绕过确定性执行内核的 Agent 规划能力。
+**Goal:** 将 legacy source implementation 的全部兼容行为在 M0-M8 内迁移到 onePix，使其成为不依赖旧运行时或自建业务服务器的 Electron + React + TypeScript 桌面应用，并在 M9 接入不能绕过确定性执行内核的 Agent 规划能力。
 
 **Architecture:** React Renderer 只通过窄化、强类型 Preload IPC 调用 Electron Main；Main 管理桌面权限、凭据和 Utility Process；Utility Process 承载确定性 Pipeline、Provider、媒体和持久化；无 Node 的 RenderWindow 负责模板截图。Domain、Application、Model Ports 与 Agent Contracts 保持框架无关，具体 Electron、Provider、存储和 Agent Runtime 通过 Adapter 接入。
 
-**Tech Stack:** Electron, React, TypeScript, Vite, electron-vite, Ant Design, React Hook Form, Zod, Zustand, TanStack Query, pnpm workspace, Vitest, Playwright Electron, electron-builder, electron-updater, FFmpeg/ffprobe, Python 3.11 reference runner during migration.
+**Tech Stack:** Electron, React, TypeScript, Vite, electron-vite, Ant Design, React Hook Form, Zod, Zustand, TanStack Query, pnpm workspace, Vitest, Playwright Electron, electron-builder, electron-updater, FFmpeg/ffprobe, and a historical Python 3.11 reference runner used only during migration.
 
 ## Global Constraints
 
 - 设计事实源是 `docs/superpowers/specs/2026-07-11-electron-typescript-migration-design.md`；本计划不得放宽其中的兼容、安全和发布门槛。
 - 首个 GA 范围是 M0-M8。M9 只在 GA 后启用 Agent 产品能力，但 M2 必须先落地 Agent-ready Contract。
-- 正式 Electron 安装包不得包含或调用 Python；Python 仅作为迁移期 Reference Runner，保留至两个 Electron 发布周期结束。
+- 正式 Electron 安装包不得包含或调用 legacy source implementation；legacy source implementation 仅作为迁移期 Reference Runner，保留至两个 Electron 发布周期结束。
 - `metadata.json`、`storyboard.json`、`frames/` 和 `final.mp4` 是首版兼容事实源；SQLite 只能作为可替换索引 Adapter。
 - Renderer 不得接触 Node、任意文件系统、FFmpeg 或供应商密钥；Main 不得执行 Pipeline 或同步大文件工作。
 - Domain、Application、Model Ports 不得依赖 Electron、React、Provider SDK、文件系统实现或 Agent Framework 类型。
-- 每个功能先冻结 Python 行为，再以测试驱动迁移；未通过对应双跑和平台门禁的 Pipeline 不得标记为已迁移。
+- 每个功能先冻结 legacy source implementation 行为，再以测试驱动迁移；未通过对应双跑和平台门禁的 Pipeline 不得标记为已迁移。
 - PR 测试不得调用收费 Provider；真实 Provider 只用于 Nightly 或 Release Candidate 冒烟。
 - macOS Intel、macOS Apple Silicon、Windows x64 是首个 GA 的发布矩阵；Linux 不阻塞首个 GA。
 
@@ -112,7 +112,7 @@ scripts/
   release/
 ```
 
-根配置由 `package.json`、`pnpm-workspace.yaml`、`tsconfig.base.json`、`vitest.workspace.ts` 和锁文件统一管理。Python 源码在迁移期间保持原路径，不在 M0-M8 中进行与兼容无关的重构。
+根配置由 `package.json`、`pnpm-workspace.yaml`、`tsconfig.base.json`、`vitest.workspace.ts` 和锁文件统一管理。legacy source implementation 源码在迁移期间保持原路径，不在 M0-M8 中进行与兼容无关的重构。
 
 ---
 
@@ -165,7 +165,7 @@ PipelineDefinition
 - `image_width` -> `media_width`
 - `image_height` -> `media_height`
 - `image_workflow` -> `media_workflow`
-- 缺失字段使用 Python 当前默认值
+- 缺失字段使用 legacy source implementation 当前默认值
 - `data/{resource}` 覆盖根目录内置资源
 
 ### 2.4 Agent boundary
@@ -182,9 +182,9 @@ Agent Trace 必须记录模型、Prompt 版本、Skill 版本、Tool 参数、�
 
 ## 3. Phase Gates
 
-### M0: Python Characterization Baseline
+### M0: legacy source implementation Characterization Baseline
 
-**Input:** 当前 Python 0.2.0 实现、31 个模板、29 个工作流和现有资源。
+**Input:** 当前 legacy source implementation 0.2.0 实现、31 个模板、29 个工作流和现有资源。
 
 **Deliverables:**
 
@@ -193,7 +193,7 @@ Agent Trace 必须记录模型、Prompt 版本、Skill 版本、Tool 参数、�
 - Legacy History Fixture、Template/Workflow Inventory 和媒体摘要 Golden。
 - 可重复生成、比较和更新 Golden 的命令文档。
 
-**Exit gate:** `uv run pytest tests/characterization -q` 与 `uv run ruff check tests scripts/characterization` 通过；Reference Runner 连续两次生成相同归一化 Manifest；所有外部服务均由 Fake 或 Fixture Server 代替。
+**Exit gate（已由当前门禁取代）:** `pnpm test:compatibility` 通过；兼容性运行器连续两次生成相同归一化 Manifest；所有外部服务均由 Fake 或 Fixture Server 代替。
 
 **Detailed plan:** `docs/superpowers/plans/2026-07-11-m0-characterization-baseline.md`。
 
@@ -235,7 +235,7 @@ Agent Trace 必须记录模型、Prompt 版本、Skill 版本、Tool 参数、�
 - 八份 M0 fixture 均先按冻结索引重新计算原始字节 SHA-256，再对 M2 所有五个投影执行无 Allowlist、无容差、保持列表顺序的精确语义回环。
 - Domain/Pipeline V8 覆盖率为 96.18% lines、96.24% statements、100% functions、86.66% branches。
 - TypeScript compiler scanner 与 package manifest 双重检查覆盖静态、动态、type-only 和 re-export 导入；Domain、Application、Pipeline 与 Agent-ready 模块边界全绿。
-- `pnpm check`、M2 coverage、四入口 build、Renderer layout、真实 Electron E2E、当前架构 package verifier/smoke、182 项 Python characterization 与 Ruff 均从同一候选工作树通过。
+- `pnpm check`、M2 coverage、四入口 build、Renderer layout、真实 Electron E2E、当前架构 package verifier/smoke 与 `pnpm test:compatibility` 均从同一候选工作树通过。
 
 ### M3: Media and Template Rendering
 
@@ -295,13 +295,13 @@ GitHub CI；跨平台 GitHub Actions 继续延后。M5 整体仍未完成，直�
 全部通过。
 
 **M5C local candidate rule:** M5C direct-media 只接受唯一入口 `pnpm m5c:gate`
-从干净、已提交的精确 `HEAD` 生成的本地证据。该入口按顺序隔离记录 check、Python
+从干净、已提交的精确 `HEAD` 生成的本地证据。该入口按顺序隔离记录 check、legacy source implementation
 provider characterization、provider contracts、focused tests、coverage、20 次 async
 lifecycle repeat、Electron settings E2E、desktop build、package verification、native
 smoke 与 production scan。每个 phase JSON、日志和 repeat machine report 都绑定同一
 candidate、safe snapshot、generation、SHA-256 与 24 小时新鲜度；任一缺失、额外、过期、
 软链、错序或不同 SHA 证据都失败。覆盖率不得低于 Adapter 行 85% 与分支 80%，生产扫描
-拒绝 Python/runtime、vendor SDK、fixture/test grant、凭据、signed URL 及兄弟仓库路径。
+拒绝旧实现运行时、vendor SDK、fixture/test grant、凭据、signed URL 及兄弟仓库路径。
 `pnpm m5c:audit` 只可报告 `LOCAL_PASS / DEFERRED_NOT_RUN`，M5C gate 不执行 push、workflow
 dispatch 或 GitHub Actions；跨平台 CI 继续按本地开发全部完成后集中运行的策略延后。
 
@@ -368,7 +368,7 @@ in progress；即使本地结果为 `LOCAL_PASS`，缺少同候选可信证据�
 - Worker 崩溃、磁盘失败、断网、更新中断和任务恢复演练。
 - 离线性能基线、包体积、启动时间和长任务稳定性报告。
 
-**Exit gate:** Release Matrix 全绿；离线 Pipeline p95 不慢于 Python 15%，FFmpeg 不慢于 10%；安装、升级、回滚、卸载和数据保留验证通过；正式包扫描确认无 Python 运行时。
+**Exit gate:** Release Matrix 全绿；离线 Pipeline p95 不慢于 legacy source implementation 15%，FFmpeg 不慢于 10%；安装、升级、回滚、卸载和数据保留验证通过；正式包扫描确认无 legacy source implementation 运行时。
 
 ### M9: Agent-assisted Creation after GA
 
@@ -411,7 +411,7 @@ pnpm test:media
 pnpm test:performance
 pnpm build
 pnpm release:verify
-uv run pytest tests/characterization -q
+pnpm test:compatibility
 ```
 
 任何命令失败都阻止对应阶段退出。平台签名和真实 Provider 凭据不可用时，该阶段保持未完成并记录外部阻塞，不以本地模拟结果替代发布门禁。

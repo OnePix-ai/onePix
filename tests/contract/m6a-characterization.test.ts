@@ -10,11 +10,12 @@ import {
   createAssetCharacterizationGolden,
 } from "../../scripts/m6a/asset-characterization.mjs";
 import { runAssetTypescriptCharacterization } from "../../scripts/m6a/run-asset-typescript.mjs";
+import { runM6ACharacterization } from "../../scripts/run-m6a-characterization.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 
 const securityModel = {
-  python: {
+  legacy: {
     audio_concat: "shell_file_list",
     missing_resource: "skip_or_warn",
     provider_selection: "source_and_workflow_paths",
@@ -30,7 +31,7 @@ const securityModel = {
   },
 } as const;
 
-function run(implementation: "python" | "typescript") {
+function run(implementation: "legacy" | "typescript") {
   return {
     implementation,
     input: {
@@ -77,10 +78,10 @@ function run(implementation: "python" | "typescript") {
 
 describe("M6A AssetBased characterization comparator", () => {
   it("accepts only the five approved security differences", () => {
-    const compared = compareAssetCharacterizations(run("python"), run("typescript"));
+    const compared = compareAssetCharacterizations(run("legacy"), run("typescript"));
 
-    expect(compared.output).toEqual(run("python").output);
-    expect(compared.trace).toEqual(run("python").trace);
+    expect(compared.output).toEqual(run("legacy").output);
+    expect(compared.trace).toEqual(run("legacy").trace);
     expect(compared.security_differences).toEqual(
       INTENTIONAL_ASSET_SECURITY_DIFFERENCES,
     );
@@ -91,34 +92,34 @@ describe("M6A AssetBased characterization comparator", () => {
     const typescript = run("typescript");
     typescript.output.frame_count = 4;
 
-    expect(() => compareAssetCharacterizations(run("python"), typescript))
+    expect(() => compareAssetCharacterizations(run("legacy"), typescript))
       .toThrow(/unapproved.*output\.frame_count/iu);
   });
 
   it("rejects external or paid work in either offline run", () => {
-    const python = run("python");
-    python.safety.network_calls = 1;
+    const legacy = run("legacy");
+    legacy.safety.network_calls = 1;
 
-    expect(() => compareAssetCharacterizations(python, run("typescript")))
+    expect(() => compareAssetCharacterizations(legacy, run("typescript")))
       .toThrow(/zero network and paid-provider calls/iu);
   });
 
   it("requires byte-identical repeats and binds all golden fixtures", () => {
-    const bytes = Buffer.from(`${JSON.stringify(run("python"))}\n`);
-    expect(assertRepeatedAssetCharacterization("python", bytes, bytes)).toMatch(
+    const bytes = Buffer.from(`${JSON.stringify(run("legacy"))}\n`);
+    expect(assertRepeatedAssetCharacterization("legacy", bytes, bytes)).toMatch(
       /^[0-9a-f]{64}$/u,
     );
     expect(() => assertRepeatedAssetCharacterization(
-      "python",
+      "legacy",
       bytes,
-      Buffer.from(`${JSON.stringify({ ...run("python"), changed: true })}\n`),
-    )).toThrow(/python.*byte-identical/iu);
+      Buffer.from(`${JSON.stringify({ ...run("legacy"), changed: true })}\n`),
+    )).toThrow(/legacy.*byte-identical/iu);
 
-    const compared = compareAssetCharacterizations(run("python"), run("typescript"));
+    const compared = compareAssetCharacterizations(run("legacy"), run("typescript"));
     const golden = createAssetCharacterizationGolden({
       compared,
       inputBytes: Buffer.from("{\"fixture\":true}\n"),
-      pythonRepeatSha256: "a".repeat(64),
+      legacyRepeatSha256: "a".repeat(64),
       typescriptRepeatSha256: "b".repeat(64),
     });
 
@@ -135,13 +136,24 @@ describe("M6A AssetBased characterization comparator", () => {
       trace: { path: "asset-mixed.trace.json" },
     });
     expect(golden.manifest.runs).toEqual({
-      python: { repeat_sha256: "a".repeat(64) },
+      legacy: { repeat_sha256: "a".repeat(64) },
       typescript: { repeat_sha256: "b".repeat(64) },
     });
   });
 });
 
 describe("M6A TypeScript AssetBased characterization", () => {
+  it("rejects a TypeScript run whose normalized input differs from the frozen legacy input", async () => {
+    await expect(runM6ACharacterization({
+      mapTypescriptResult: (
+        typescript: Awaited<ReturnType<typeof runAssetTypescriptCharacterization>>,
+      ) => ({
+        ...typescript,
+        input: { ...typescript.input, title: "Changed TypeScript title" },
+      }),
+    })).rejects.toThrow(/unapproved.*input\.title/iu);
+  });
+
   it("runs the actual eight-stage pipeline twice with exact offline results", async () => {
     const input = JSON.parse(await readFile(
       resolve(repositoryRoot, "tests/fixtures/m6a/asset-mixed.input.json"),
@@ -181,6 +193,7 @@ describe("M6A TypeScript AssetBased characterization", () => {
     if (!existsSync(entrypoint)) return;
     const source = await readFile(entrypoint, "utf8");
     expect(source).not.toMatch(/\bgh\b|git\s+push|workflow[_ -]?dispatch/iu);
+    expect(source).not.toMatch(/\.py\b|\bpython(?:3)?\b/iu);
 
     const packageDirectories = (await readdir(resolve(repositoryRoot, "packages"), {
       withFileTypes: true,

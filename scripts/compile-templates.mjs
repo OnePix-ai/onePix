@@ -199,13 +199,20 @@ async function writeAtomic(path, bytes) {
   await rename(temporary, path);
 }
 
+export function assertMatchingTemplateBlob(existing, candidate, digest) {
+  if (
+    existing !== candidate &&
+    !Buffer.from(existing).equals(Buffer.from(candidate))
+  ) {
+    throw new TypeError(`SHA-256 collision while compiling blob ${digest}`);
+  }
+}
+
 async function writeBlob(outputRoot, blobs, bytes) {
   const digest = sha256(bytes);
   const existing = blobs.get(digest);
   if (existing !== undefined) {
-    if (!Buffer.from(existing).equals(Buffer.from(bytes))) {
-      throw new TypeError(`SHA-256 collision while compiling blob ${digest}`);
-    }
+    assertMatchingTemplateBlob(existing, bytes, digest);
     return;
   }
   blobs.set(digest, bytes);

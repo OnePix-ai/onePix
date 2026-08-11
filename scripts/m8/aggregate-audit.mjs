@@ -259,287 +259,428 @@ export function assertM8DispatchPolicy(value) {
   });
 }
 
-function runSource(job) {
-  if (!Array.isArray(job?.steps)) fail("M8 workflow job steps are invalid");
-  return job.steps.map((step) => typeof step?.run === "string" ? step.run : "").join("\n");
+function reviewedRunStep(name, run, env) {
+  return Object.freeze(env === undefined
+    ? { name, run }
+    : { env: Object.freeze(env), name, run });
 }
 
-function uses(job, actionPrefix) {
-  return job.steps.some((step) =>
-    typeof step?.uses === "string" && step.uses.startsWith(actionPrefix)
+function reviewedActionStep(uses, withInputs, name) {
+  return Object.freeze(name === undefined
+    ? { uses, with: Object.freeze(withInputs) }
+    : { name, uses, with: Object.freeze(withInputs) });
+}
+
+const checkoutAction = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262";
+const setupNodeAction =
+  "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020";
+const pnpmSetupAction =
+  "pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa";
+const uploadArtifactAction =
+  "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
+const downloadArtifactAction =
+  "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093";
+const attestAction = "actions/attest@36051bcae73b7c2a8a6945a48cbf80953c6baa35";
+
+const checkout = reviewedActionStep(checkoutAction, {
+  ref: "${{ github.sha }}",
+  "persist-credentials": false,
+});
+const localCheckout = reviewedActionStep(checkoutAction, {
+  ref: "${{ github.sha }}",
+  "fetch-depth": 0,
+  "persist-credentials": false,
+});
+const setupNode = reviewedActionStep(setupNodeAction, { "node-version": "24" });
+
+const protectedWorkflowSteps = Object.freeze({
+  "local-audit": Object.freeze([
+    localCheckout,
+    setupNode,
+    reviewedRunStep("Enable pnpm", "corepack enable"),
+    reviewedRunStep("Install dependencies", "pnpm install --frozen-lockfile"),
+    reviewedRunStep("Install Electron binary", "pnpm electron:install"),
+    reviewedRunStep(
+      "Provision target FFmpeg",
+      "pnpm ffmpeg:provision -- --target darwin-x64",
+    ),
+    reviewedRunStep(
+      "Verify target media runtime",
+      "pnpm ffmpeg:verify -- --target darwin-x64",
+    ),
+    reviewedRunStep(
+      "Assert dispatch policy",
+      "node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/aggregate-audit.mjs assert-dispatch",
+      {
+        M8_APPROVE_PAID_MEDIA: "${{ inputs.approve_paid_media_smoke }}",
+        M8_APPROVE_SIGNING: "${{ inputs.approve_signing_distribution }}",
+        M8_CANDIDATE_SHA: "${{ inputs.candidate_sha }}",
+        M8_CHANNEL: "${{ inputs.channel }}",
+        M8_PROTECTED_ENVIRONMENT: "onepix-release-approval",
+        M8_VERSION: "${{ inputs.version }}",
+      },
+    ),
+    reviewedRunStep(
+      "Release candidate",
+      "pnpm release:candidate -- --channel rc --output test-results/m8/candidate.json",
+    ),
+    reviewedRunStep("Local gate and audit", "pnpm m8:gate\npnpm m8:audit"),
+    reviewedActionStep(
+      uploadArtifactAction,
+      {
+        name: "onepix-local-audit-${{ github.run_id }}-${{ github.run_attempt }}",
+        path: "test-results/m8/**\ntest-results/m8/candidate.json\n",
+        "if-no-files-found": "error",
+        "retention-days": 1,
+      },
+      "Upload local audit evidence",
+    ),
+  ]),
+  "package-target": Object.freeze([
+    checkout,
+    reviewedActionStep(pnpmSetupAction, {
+      version: "11.7.0",
+      run_install: false,
+    }),
+    reviewedActionStep(setupNodeAction, {
+      "node-version": "24",
+      cache: "pnpm",
+      "cache-dependency-path": "pnpm-lock.yaml",
+    }),
+    reviewedRunStep("Install dependencies", "pnpm install --frozen-lockfile"),
+    reviewedRunStep("Install Electron binary", "pnpm electron:install"),
+    reviewedRunStep(
+      "Provision target FFmpeg",
+      "pnpm ffmpeg:provision -- --target ${{ matrix.runtime_target }}",
+    ),
+    reviewedRunStep(
+      "Verify target media runtime",
+      "pnpm ffmpeg:verify -- --target ${{ matrix.runtime_target }}",
+    ),
+    reviewedRunStep("Check production templates", "pnpm templates:check"),
+    reviewedRunStep("Build desktop application", "pnpm --filter @onepix/desktop build"),
+    reviewedRunStep(
+      "Package release candidate",
+      "pnpm package:release:${{ matrix.package_script }}",
+    ),
+    reviewedRunStep(
+      "Verify target and collect lifecycle evidence",
+      [
+        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/release/verify-target.mjs verify target-verification-request.json",
+        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/lifecycle.mjs",
+        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/check.mjs update-fixture",
+        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/startup.mjs",
+        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/paired-performance.mjs",
+        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/long-run.mjs",
+      ].join("\n"),
+    ),
+    reviewedRunStep(
+      "Collect target evidence",
+      "node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/trusted-evidence.mjs collect-target request.json",
+    ),
+    reviewedRunStep(
+      "Write target checksums",
+      "node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/trusted-evidence.mjs write-checksums candidate.json trusted/${{ matrix.runtime_target }}/target.json trusted/${{ matrix.runtime_target }}/subjects.sha256",
+    ),
+    reviewedActionStep(
+      attestAction,
+      { "subject-checksums": "trusted/${{ matrix.runtime_target }}/subjects.sha256" },
+      "Attest target checksums",
+    ),
+    reviewedActionStep(
+      attestAction,
+      { "subject-path": "trusted/${{ matrix.runtime_target }}/target.json" },
+      "Attest target evidence",
+    ),
+    reviewedActionStep(
+      uploadArtifactAction,
+      {
+        name:
+          "onepix-target-${{ matrix.runtime_target }}-${{ github.run_id }}-${{ github.run_attempt }}",
+        path: "trusted/${{ matrix.runtime_target }}/**\nrelease/**\n",
+        "if-no-files-found": "error",
+        "retention-days": 1,
+      },
+      "Upload target evidence",
+    ),
+  ]),
+  "real-media": Object.freeze([
+    checkout,
+    setupNode,
+    reviewedRunStep("Enable pnpm", "corepack enable"),
+    reviewedRunStep("Install dependencies", "pnpm install --frozen-lockfile"),
+    reviewedRunStep("Install Electron binary", "pnpm electron:install"),
+    reviewedRunStep(
+      "Provision target FFmpeg",
+      "pnpm ffmpeg:provision -- --target darwin-x64",
+    ),
+    reviewedRunStep(
+      "Verify target media runtime",
+      "pnpm ffmpeg:verify -- --target darwin-x64",
+    ),
+    reviewedRunStep(
+      "Paid DashScope media smoke",
+      "pnpm vitest run tests/smoke/m5e-media-rc.smoke.spec.ts",
+      { ONEPIX_RC_DASHSCOPE_API_KEY: "${{ secrets.DASHSCOPE_API_KEY }}" },
+    ),
+  ]),
+  "aggregate-audit": Object.freeze([
+    checkout,
+    setupNode,
+    reviewedRunStep("Enable pnpm", "corepack enable"),
+    reviewedRunStep("Install dependencies", "pnpm install --frozen-lockfile"),
+    reviewedActionStep(
+      downloadArtifactAction,
+      {
+        pattern: "onepix-target-*-${{ github.run_id }}-${{ github.run_attempt }}",
+        path: "downloaded-targets",
+        "merge-multiple": true,
+      },
+      "Download all target evidence",
+    ),
+    reviewedRunStep(
+      "Verify attestations and create aggregate",
+      [
+        "gh attestation verify downloaded-targets --repo ${{ github.repository }}",
+        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/aggregate-audit.mjs create aggregate-request.json",
+      ].join("\n"),
+      { GH_TOKEN: "${{ github.token }}" },
+    ),
+    reviewedActionStep(
+      attestAction,
+      { "subject-checksums": "trusted/aggregate-subjects.sha256" },
+      "Attest aggregate checksums",
+    ),
+    reviewedActionStep(
+      attestAction,
+      { "subject-path": "trusted/aggregate.json" },
+      "Attest aggregate evidence",
+    ),
+  ]),
+  publish: Object.freeze([
+    checkout,
+    setupNode,
+    reviewedRunStep("Enable pnpm", "corepack enable"),
+    reviewedRunStep("Install dependencies", "pnpm install --frozen-lockfile"),
+    reviewedActionStep(
+      downloadArtifactAction,
+      {
+        pattern: "onepix-target-*-${{ github.run_id }}-${{ github.run_attempt }}",
+        path: "verified-release",
+        "merge-multiple": true,
+      },
+      "Download verified release bytes",
+    ),
+    reviewedRunStep(
+      "Verify and publish",
+      [
+        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/trusted-evidence.mjs verify-publication publication-request.json",
+        "gh release create v${M8_VERSION} --draft --verify-tag --repo ${{ github.repository }}",
+        "gh release upload v${M8_VERSION} verified-release/* --repo ${{ github.repository }}",
+        "gh release edit v${M8_VERSION} --draft=false --repo ${{ github.repository }}",
+      ].join("\n"),
+      {
+        GH_TOKEN: "${{ github.token }}",
+        M8_VERSION: "${{ inputs.version }}",
+      },
+    ),
+  ]),
+});
+
+const protectedWorkflowContract = Object.freeze({
+  name: "Desktop package evidence",
+  on: Object.freeze({
+    workflow_dispatch: Object.freeze({
+      inputs: Object.freeze({
+        approve_paid_media_smoke: Object.freeze({
+          default: false,
+          description: "Approve one paid DashScope video release-candidate smoke",
+          required: true,
+          type: "boolean",
+        }),
+        approve_signing_distribution: Object.freeze({
+          default: false,
+          description:
+            "Confirm this exact candidate is legally approved for public distribution",
+          required: true,
+          type: "boolean",
+        }),
+        candidate_sha: Object.freeze({
+          description: "Exact main-branch commit SHA approved for public distribution",
+          required: true,
+          type: "string",
+        }),
+        channel: Object.freeze({
+          description: "Release channel (rc or stable)",
+          required: true,
+          type: "string",
+        }),
+        version: Object.freeze({
+          description: "Semantic version for this release",
+          required: true,
+          type: "string",
+        }),
+      }),
+    }),
+  }),
+  permissions: Object.freeze({ contents: "read" }),
+  env: Object.freeze({
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "core.autocrlf",
+    GIT_CONFIG_VALUE_0: "false",
+  }),
+  jobs: Object.freeze({
+    "local-audit": Object.freeze({
+      name: "Local audit gate",
+      "runs-on": "macos-15-intel",
+      "timeout-minutes": 360,
+      permissions: Object.freeze({ contents: "read" }),
+      steps: protectedWorkflowSteps["local-audit"],
+    }),
+    "package-target": Object.freeze({
+      name: "Package and verify (${{ matrix.runtime_target }})",
+      needs: "local-audit",
+      environment: "onepix-release-approval",
+      "runs-on": "${{ matrix.runner }}",
+      "timeout-minutes": 90,
+      permissions: Object.freeze({
+        attestations: "write",
+        contents: "read",
+        "id-token": "write",
+      }),
+      strategy: Object.freeze({
+        "fail-fast": false,
+        matrix: Object.freeze({
+          include: Object.freeze([
+            Object.freeze({
+              package_script: "mac:x64",
+              runner: "macos-15-intel",
+              runtime_target: "darwin-x64",
+            }),
+            Object.freeze({
+              package_script: "mac:arm64",
+              runner: "macos-15",
+              runtime_target: "darwin-arm64",
+            }),
+            Object.freeze({
+              package_script: "win:x64",
+              runner: "windows-2025",
+              runtime_target: "win32-x64",
+            }),
+          ]),
+        }),
+      }),
+      steps: protectedWorkflowSteps["package-target"],
+    }),
+    "real-media": Object.freeze({
+      name: "Paid real-media smoke",
+      if: "${{ inputs.approve_paid_media_smoke }}",
+      needs: "local-audit",
+      environment: "onepix-release-approval",
+      "runs-on": "macos-15-intel",
+      "timeout-minutes": 30,
+      permissions: Object.freeze({ contents: "read" }),
+      steps: protectedWorkflowSteps["real-media"],
+    }),
+    "aggregate-audit": Object.freeze({
+      name: "Aggregate trusted evidence",
+      if: "${{ always() }}",
+      needs: Object.freeze(["local-audit", "package-target", "real-media"]),
+      environment: "onepix-release-approval",
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 30,
+      permissions: Object.freeze({
+        attestations: "write",
+        contents: "read",
+        "id-token": "write",
+      }),
+      steps: protectedWorkflowSteps["aggregate-audit"],
+    }),
+    publish: Object.freeze({
+      name: "Publish verified release",
+      if: "${{ needs.aggregate-audit.result == 'success' }}",
+      needs: Object.freeze(["package-target", "aggregate-audit"]),
+      environment: "onepix-release-approval",
+      "runs-on": "ubuntu-24.04",
+      "timeout-minutes": 30,
+      permissions: Object.freeze({ contents: "write" }),
+      steps: protectedWorkflowSteps.publish,
+    }),
+  }),
+});
+
+function failReviewedWorkflowContract() {
+  fail(
+    "M8 reviewed workflow execution contract is invalid; exact dispatch inputs, root " +
+      "environment, job context, runner, condition, timeout, dependency, permission, " +
+      "matrix, checkout, pinned action, command, step, local gate and audit, package " +
+      "target evidence collection, checksum and aggregate attestation verification, " +
+      "and publication draft release order without link, symlink, wrapper, directive, " +
+      "rebuild, mutation, new bytes, overwrite, replace, or clobber are required",
   );
 }
 
-function attestationInputs(job) {
-  return job.steps
-    .filter((step) =>
-      typeof step?.uses === "string" && step.uses.startsWith("actions/attest@")
-    )
-    .map((step) => step.with);
-}
-
-function exactNeeds(job, expected) {
-  const values = typeof job?.needs === "string" ? [job.needs] : job?.needs;
-  return Array.isArray(values) && canonicalJson(values) === canonicalJson(expected);
-}
-
-function exactMapping(value, expected) {
-  return plainRecord(value) && canonicalJson(value) === canonicalJson(expected);
-}
-
-function orderedStepIndexes(indexes) {
-  return indexes.every((index, position) =>
-    index >= 0 && (position === 0 || index > indexes[position - 1])
-  );
-}
-
-function assertPinnedActions(jobs) {
-  for (const job of jobs) {
-    if (!Array.isArray(job?.steps)) fail("M8 workflow job steps are invalid");
-    for (const step of job.steps) {
+function normalizeReviewedRunBody(source) {
+  if (typeof source !== "string") failReviewedWorkflowContract();
+  return source
+    .replace(/\r\n?/gu, "\n")
+    .split("\n")
+    .map((line) => {
+      const normalized = line.replace(/[\t ]+$/u, "");
       if (
-        typeof step?.uses === "string" &&
-        !/^[a-z0-9_.-]+\/[a-z0-9_./-]+@[a-f0-9]{40}$/iu.test(step.uses)
+        /^[\t ]*#requires(?:\s|$)/iu.test(normalized) ||
+        (/^[\t ]*#/u.test(normalized) && normalized.includes("${{"))
       ) {
-        fail("M8 workflow actions must be pinned to an exact commit SHA");
+        failReviewedWorkflowContract();
+      }
+      return normalized;
+    })
+    .filter((line) => !/^[\t ]*(?:#|$)/u.test(line))
+    .join("\n");
+}
+
+function normalizeReviewedWorkflow(value) {
+  if (!plainRecord(value) || !plainRecord(value.jobs)) {
+    failReviewedWorkflowContract();
+  }
+  const jobs = Object.create(null);
+  for (const [jobId, job] of Object.entries(value.jobs)) {
+    if (!plainRecord(job) || !Array.isArray(job.steps)) {
+      failReviewedWorkflowContract();
+    }
+    const steps = [];
+    for (const step of job.steps) {
+      if (!plainRecord(step)) failReviewedWorkflowContract();
+      if (Object.hasOwn(step, "run")) {
+        const run = normalizeReviewedRunBody(step.run);
+        if (run.length === 0) {
+          if (Object.keys(step).length !== 1) failReviewedWorkflowContract();
+          continue;
+        }
+        steps.push({ ...step, run });
+      } else {
+        steps.push(step);
       }
     }
+    jobs[jobId] = { ...job, steps };
   }
-}
-
-function noRebuild(job, label) {
-  if (
-    /electron-builder|\bpnpm\s+(?:--filter\s+\S+\s+)?build\b|\bpackage(?::|\s)|\bnpm\s+run\s+build\b/iu
-      .test(runSource(job))
-  ) {
-    fail(`M8 ${label} cannot rebuild verified release bytes`);
-  }
+  return { ...value, jobs };
 }
 
 export function assertM8WorkflowPolicy(value) {
-  if (!plainRecord(value) || !plainRecord(value.on) || !plainRecord(value.jobs)) {
-    fail("M8 workflow root is invalid");
+  const normalized = normalizeReviewedWorkflow(value);
+  try {
+    if (canonicalJson(normalized) !== canonicalJson(protectedWorkflowContract)) {
+      failReviewedWorkflowContract();
+    }
+  } catch (error) {
+    if (error instanceof TypeError && error.message.startsWith("M8 ")) throw error;
+    failReviewedWorkflowContract();
   }
-  if (
-    Object.keys(value.on).join("\n") !== "workflow_dispatch" ||
-    !plainRecord(value.on.workflow_dispatch?.inputs) ||
-    !exactMapping(value.permissions, { contents: "read" })
-  ) {
-    fail("M8 workflow must be one protected manual dispatch with read-only root permissions");
-  }
-  const inputKeys = Object.keys(value.on.workflow_dispatch.inputs).sort();
-  if (inputKeys.join("\n") !== [
-    "approve_paid_media_smoke",
-    "approve_signing_distribution",
-    "candidate_sha",
-    "channel",
-    "version",
-  ].join("\n")) {
-    fail("M8 workflow dispatch inputs are invalid");
-  }
-  const jobIds = Object.keys(value.jobs);
-  if (jobIds.join("\n") !== [
-    "local-audit",
-    "package-target",
-    "real-media",
-    "aggregate-audit",
-    "publish",
-  ].join("\n")) {
-    fail("M8 workflow job responsibilities are not consolidated");
-  }
-  const localJob = value.jobs["local-audit"];
-  const localRuns = runSource(localJob);
-  if (
-    !exactMapping(localJob.permissions, { contents: "read" }) ||
-    !/aggregate-audit\.mjs\s+assert-dispatch\b/u.test(localRuns) ||
-    !/\brelease:candidate\b/u.test(localRuns) ||
-    !/\bm8:gate\b/u.test(localRuns) ||
-    !/\bm8:audit\b/u.test(localRuns) ||
-    !uses(localJob, "actions/upload-artifact@")
-  ) {
-    fail("M8 local audit must verify dispatch, candidate, local gate, and audit");
-  }
-  const packageJob = value.jobs["package-target"];
-  const matrix = packageJob?.strategy?.matrix?.include;
-  const expectedMatrix = [
-    {
-      package_script: "mac:x64",
-      runner: "macos-15-intel",
-      runtime_target: "darwin-x64",
-    },
-    {
-      package_script: "mac:arm64",
-      runner: "macos-15",
-      runtime_target: "darwin-arm64",
-    },
-    {
-      package_script: "win:x64",
-      runner: "windows-2025",
-      runtime_target: "win32-x64",
-    },
-  ];
-  if (
-    packageJob.environment !== "onepix-release-approval" ||
-    !exactNeeds(packageJob, ["local-audit"]) ||
-    !exactMapping(packageJob.permissions, {
-      attestations: "write",
-      contents: "read",
-      "id-token": "write",
-    }) ||
-    !Array.isArray(matrix) ||
-    canonicalJson(matrix) !== canonicalJson(expectedMatrix)
-  ) {
-    fail(
-      "M8 package matrix requires exact target, runner, script, permissions, dependency, and approval mappings",
-    );
-  }
-  const packageRuns = runSource(packageJob);
-  const packageStageIndexes = [
-    packageRuns.indexOf("pnpm --filter @onepix/desktop build"),
-    packageRuns.indexOf("pnpm package:release:"),
-    packageRuns.search(/verify-target\.mjs\s+verify\b/u),
-    packageRuns.search(/scripts\/m8\/lifecycle\.mjs\b/u),
-    packageRuns.search(/scripts\/m8\/check\.mjs\s+update-fixture\b/u),
-    packageRuns.search(/scripts\/m8\/startup\.mjs\b/u),
-    packageRuns.search(/scripts\/m8\/paired-performance\.mjs\b/u),
-    packageRuns.search(/scripts\/m8\/long-run\.mjs\b/u),
-    packageRuns.search(/trusted-evidence\.mjs\s+collect-target\b/u),
-    packageRuns.search(/trusted-evidence\.mjs\s+write-checksums\b/u),
-  ];
-  const packageAttestations = attestationInputs(packageJob);
-  const expectedPackageAttestations = [
-    {
-      "subject-checksums":
-        "trusted/${{ matrix.runtime_target }}/subjects.sha256",
-    },
-    {
-      "subject-path": "trusted/${{ matrix.runtime_target }}/target.json",
-    },
-  ];
-  const packageTrustStepIndexes = [
-    packageJob.steps.findIndex((step) =>
-      typeof step?.run === "string" && /trusted-evidence\.mjs\s+collect-target\b/u.test(step.run)
-    ),
-    packageJob.steps.findIndex((step) =>
-      typeof step?.run === "string" && /trusted-evidence\.mjs\s+write-checksums\b/u.test(step.run)
-    ),
-    packageJob.steps.findIndex((step) =>
-      step?.with?.["subject-checksums"] ===
-        "trusted/${{ matrix.runtime_target }}/subjects.sha256"
-    ),
-    packageJob.steps.findIndex((step) =>
-      step?.with?.["subject-path"] ===
-        "trusted/${{ matrix.runtime_target }}/target.json"
-    ),
-    packageJob.steps.findIndex((step) =>
-      typeof step?.uses === "string" && step.uses.startsWith("actions/upload-artifact@")
-    ),
-  ];
-  if (
-    (packageRuns.match(/pnpm --filter @onepix\/desktop build/gu) ?? []).length !== 1 ||
-    (packageRuns.match(/pnpm package:release:/gu) ?? []).length !== 1 ||
-    packageStageIndexes.some((index) => index < 0) ||
-    packageStageIndexes.some((index, position) =>
-      position > 0 && index <= packageStageIndexes[position - 1]
-    ) ||
-    !orderedStepIndexes(packageTrustStepIndexes) ||
-    canonicalJson(packageAttestations) !== canonicalJson(expectedPackageAttestations) ||
-    !uses(packageJob, "actions/upload-artifact@")
-  ) {
-    fail(
-      "M8 package matrix must build once, verify target bytes, create ordered reports, collect evidence, and attest it",
-    );
-  }
-  const aggregateJob = value.jobs["aggregate-audit"];
-  const publishJob = value.jobs.publish;
-  const aggregateRuns = runSource(aggregateJob);
-  const aggregateTrustStepIndexes = [
-    aggregateJob.steps.findIndex((step) =>
-      typeof step?.uses === "string" && step.uses.startsWith("actions/download-artifact@")
-    ),
-    aggregateJob.steps.findIndex((step) =>
-      typeof step?.run === "string" &&
-        /aggregate-audit\.mjs\s+create\b/u.test(step.run)
-    ),
-    aggregateJob.steps.findIndex((step) =>
-      step?.with?.["subject-checksums"] === "trusted/aggregate-subjects.sha256"
-    ),
-    aggregateJob.steps.findIndex((step) =>
-      step?.with?.["subject-path"] === "trusted/aggregate.json"
-    ),
-  ];
-  if (
-    aggregateJob.environment !== "onepix-release-approval" ||
-    publishJob.environment !== "onepix-release-approval" ||
-    !exactMapping(aggregateJob.permissions, {
-      attestations: "write",
-      contents: "read",
-      "id-token": "write",
-    }) ||
-    !exactMapping(publishJob.permissions, { contents: "write" }) ||
-    !exactNeeds(aggregateJob, ["local-audit", "package-target", "real-media"]) ||
-    typeof aggregateJob.if !== "string" ||
-    !aggregateJob.if.includes("always()") ||
-    !exactNeeds(publishJob, ["package-target", "aggregate-audit"]) ||
-    typeof publishJob.if !== "string" ||
-    !publishJob.if.includes("needs.aggregate-audit.result == 'success'") ||
-    !uses(aggregateJob, "actions/download-artifact@") ||
-    !orderedStepIndexes(aggregateTrustStepIndexes) ||
-    canonicalJson(attestationInputs(aggregateJob)) !== canonicalJson([
-      { "subject-checksums": "trusted/aggregate-subjects.sha256" },
-      { "subject-path": "trusted/aggregate.json" },
-    ]) ||
-    !uses(publishJob, "actions/download-artifact@")
-  ) {
-    fail(
-      "M8 aggregate and publication dependencies, permissions, attestation, downloads, or approval are invalid",
-    );
-  }
-  noRebuild(aggregateJob, "aggregate audit");
-  noRebuild(publishJob, "publication");
-  const aggregateVerificationIndex = aggregateRuns.search(
-    /\bgh\s+attestation\s+verify\b/u,
-  );
-  const aggregateCreationIndex = aggregateRuns.search(
-    /aggregate-audit\.mjs\s+create\b/u,
-  );
-  if (
-    aggregateVerificationIndex < 0 ||
-    aggregateCreationIndex <= aggregateVerificationIndex
-  ) {
-    fail("M8 aggregate attestation verification is missing");
-  }
-  const publishRuns = runSource(publishJob);
-  const publicationIndexes = [
-    publishRuns.search(/trusted-evidence\.mjs\s+verify-publication\b/u),
-    publishRuns.search(/\bgh\s+release\s+create\b[^\n]*--draft\b[^\n]*--verify-tag\b/u),
-    publishRuns.search(/\bgh\s+release\s+upload\b/u),
-    publishRuns.search(/\bgh\s+release\s+edit\b[^\n]*--draft=false\b/u),
-  ];
-  if (
-    /(?:^|\s)(?:touch|cp|mv|dd|echo|printf|truncate|zip|tar)\b|>>?|\btee\b/imu.test(publishRuns) ||
-    /\s--clobber(?:\s|$)/u.test(publishRuns) ||
-    publicationIndexes.some((index) => index < 0) ||
-    publicationIndexes.some((index, position) =>
-      position > 0 && index <= publicationIndexes[position - 1]
-    )
-  ) {
-    fail(
-      "M8 publication must verify bytes before a non-overwriting draft release and cannot mutate or replace them",
-    );
-  }
-  const realMedia = value.jobs["real-media"];
-  if (
-    typeof realMedia.if !== "string" ||
-    !realMedia.if.includes("approve_paid_media_smoke") ||
-    !exactNeeds(realMedia, ["local-audit"]) ||
-    !exactMapping(realMedia.permissions, { contents: "read" }) ||
-    realMedia.environment !== "onepix-release-approval"
-  ) {
-    fail("M8 paid real-media lane requires separate explicit approval");
-  }
-  assertPinnedActions(Object.values(value.jobs));
-  return Object.freeze({ jobs: Object.freeze(jobIds), targets: m8TrustedTargets });
+  return Object.freeze({
+    jobs: Object.freeze(Object.keys(normalized.jobs)),
+    targets: m8TrustedTargets,
+  });
 }
 
 export async function writeM8AggregateAudit(path, record) {

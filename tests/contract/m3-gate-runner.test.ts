@@ -82,6 +82,29 @@ describe("M3 gate evidence runner", () => {
     ).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("executes the self-contained compatibility contract through pnpm", async () => {
+    const repositoryRoot = await fixtureRoot();
+    const calls: Array<{ args: readonly string[]; executable: string }> = [];
+
+    await expect(runM3Gate("compatibility-contracts", {
+      arch: "x64",
+      clock: sequenceClock([
+        "2026-07-22T06:00:00.000Z",
+        "2026-07-22T06:00:01.000Z",
+      ]),
+      env: {},
+      execute: async (executable: string, args: readonly string[]) => {
+        calls.push({ args, executable });
+        return { exitCode: 0, output: "compatibility contracts passed\n" };
+      },
+      git: git(),
+      platform: "darwin",
+      repositoryRoot,
+    })).resolves.toBe(0);
+
+    expect(calls).toEqual([{ args: ["test:compatibility"], executable: "pnpm" }]);
+  });
+
   it("retains a failed gate record and returns the command exit code", async () => {
     const repositoryRoot = await fixtureRoot();
     const exitCode = await runM3Gate("build", {

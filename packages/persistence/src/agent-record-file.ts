@@ -159,7 +159,7 @@ export async function readAgentRecord<T>(
 ): Promise<T | undefined> {
   const directory = await ensureNamespace(root, namespace);
   const fileName = recordFileName(identifier);
-  try {
+  const read = async () => {
     const record = await readAtomicJson(
       directory.path,
       fileName,
@@ -173,6 +173,9 @@ export async function readAgentRecord<T>(
       throw new AgentStoreError("record_identifier_mismatch");
     }
     return record;
+  };
+  try {
+    return await retryAgentRecordRead(read);
   } catch {
     if (await quarantinePath(directory.path, fileName)) {
       throw new AgentStoreError("record_quarantined");
@@ -195,7 +198,7 @@ export async function listAgentRecords<T>(
       await quarantinePath(directory.path, entry.name);
       throw new AgentStoreError("record_quarantined");
     }
-    try {
+    const read = async () => {
       const record = await readAtomicJson(
         directory.path,
         entry.name,
@@ -208,13 +211,26 @@ export async function listAgentRecords<T>(
       ) {
         throw new AgentStoreError("record_identifier_mismatch");
       }
-      records.push(record);
+      return record;
+    };
+    try {
+      records.push(await retryAgentRecordRead(read));
     } catch {
       await quarantinePath(directory.path, entry.name);
       throw new AgentStoreError("record_quarantined");
     }
   }
   return records;
+}
+
+async function retryAgentRecordRead<T>(
+  read: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await read();
+  } catch {
+    return read();
+  }
 }
 
 export async function deleteAgentRecord(

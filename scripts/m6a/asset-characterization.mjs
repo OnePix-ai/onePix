@@ -5,31 +5,31 @@ export const INTENTIONAL_ASSET_SECURITY_DIFFERENCES = Object.freeze([
   Object.freeze({
     id: "opaque-scene-asset-reference",
     pointer: "security_model.scene_asset_reference",
-    python: "absolute_path",
+    legacy: "absolute_path",
     typescript: "opaque_resource_id",
   }),
   Object.freeze({
     id: "imported-resource-fail-closed",
     pointer: "security_model.missing_resource",
-    python: "skip_or_warn",
+    legacy: "skip_or_warn",
     typescript: "fail_closed_imported_resource",
   }),
   Object.freeze({
     id: "structured-audio-concat",
     pointer: "security_model.audio_concat",
-    python: "shell_file_list",
+    legacy: "shell_file_list",
     typescript: "structured_media_job",
   }),
   Object.freeze({
     id: "owned-tail-frame-artifact",
     pointer: "security_model.tail_frame_reference",
-    python: "mutable_task_path",
+    legacy: "mutable_task_path",
     typescript: "owned_artifact",
   }),
   Object.freeze({
     id: "snapshot-pinned-provider-selection",
     pointer: "security_model.provider_selection",
-    python: "source_and_workflow_paths",
+    legacy: "source_and_workflow_paths",
     typescript: "snapshot_pinned_registry_selection",
   }),
 ]);
@@ -114,12 +114,12 @@ function requireEqual(left, right, pointer) {
   if (difference !== null) fail(`has unapproved difference at ${difference}`);
 }
 
-function requireSecurityDifferences(python, typescript) {
+function requireSecurityDifferences(legacy, typescript) {
   const allowedKeys = INTENTIONAL_ASSET_SECURITY_DIFFERENCES
     .map(({ pointer }) => pointer.slice("security_model.".length))
     .sort();
   const actualKeys = [...new Set([
-    ...Object.keys(python.security_model ?? {}),
+    ...Object.keys(legacy.security_model ?? {}),
     ...Object.keys(typescript.security_model ?? {}),
   ])].sort();
   requireEqual(actualKeys, allowedKeys, "security_model");
@@ -127,35 +127,35 @@ function requireSecurityDifferences(python, typescript) {
   for (const difference of INTENTIONAL_ASSET_SECURITY_DIFFERENCES) {
     const key = difference.pointer.slice("security_model.".length);
     if (
-      python.security_model[key] !== difference.python ||
+      legacy.security_model[key] !== difference.legacy ||
       typescript.security_model[key] !== difference.typescript
     ) fail(`security difference ${difference.id} is missing or changed`);
   }
 }
 
-export function compareAssetCharacterizations(pythonValue, typescriptValue) {
-  const python = requireRun(pythonValue, "python");
+export function compareAssetCharacterizations(legacyValue, typescriptValue) {
+  const legacy = requireRun(legacyValue, "legacy");
   const typescript = requireRun(typescriptValue, "typescript");
-  requireEqual(python.input, typescript.input, "input");
-  requireEqual(python.output, typescript.output, "output");
-  requireEqual(python.trace, typescript.trace, "trace");
-  requireSecurityDifferences(python, typescript);
+  requireEqual(legacy.input, typescript.input, "input");
+  requireEqual(legacy.output, typescript.output, "output");
+  requireEqual(legacy.trace, typescript.trace, "trace");
+  requireSecurityDifferences(legacy, typescript);
 
   return Object.freeze({
-    input: python.input,
-    output: python.output,
+    input: legacy.input,
+    output: legacy.output,
     safety: Object.freeze({ network_calls: 0, paid_provider_calls: 0 }),
-    scenario_id: python.scenario_id,
+    scenario_id: legacy.scenario_id,
     schema_version: 1,
     security_differences: INTENTIONAL_ASSET_SECURITY_DIFFERENCES,
-    trace: python.trace,
+    trace: legacy.trace,
   });
 }
 
 export function createAssetCharacterizationGolden({
   compared,
   inputBytes,
-  pythonRepeatSha256,
+  legacyRepeatSha256,
   typescriptRepeatSha256,
 }) {
   if (!Buffer.isBuffer(inputBytes)) fail("golden input must be bytes");
@@ -186,7 +186,7 @@ export function createAssetCharacterizationGolden({
     },
     pipeline: "asset-based@1.0.0",
     runs: {
-      python: { repeat_sha256: pythonRepeatSha256 },
+        legacy: { repeat_sha256: legacyRepeatSha256 },
       typescript: { repeat_sha256: typescriptRepeatSha256 },
     },
     safety: compared.safety,

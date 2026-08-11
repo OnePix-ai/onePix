@@ -2,8 +2,14 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { decodeReviewedTemplateSource } from "../../../tests/support/reviewed-template-source.js";
 
 import { describe, expect, it } from "vitest";
+
+import {
+  readFrozenEntry,
+  readFrozenManifest,
+} from "../../../scripts/compatibility/frozen-run.mjs";
 
 import {
   importLegacyTemplate,
@@ -19,14 +25,21 @@ interface ReviewedInventory {
   readonly schema_version: number;
 }
 
+interface ProjectionCase {
+  readonly path: string;
+  readonly sha256: string;
+  readonly source_gzip_base64: string;
+  readonly source_size: number;
+}
+
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const inventoryPath = resolve(
   repositoryRoot,
-  "reference/python/tests/fixtures/templates/expected-inventory.json",
+  "tests/fixtures/compatibility/templates/expected-inventory.json",
 );
-const referenceRoot = resolve(
-  process.env.PIXELLE_REFERENCE_ROOT ?? resolve(repositoryRoot, "../Pixelle-Video"),
-);
+const compatibilityRoot = resolve(repositoryRoot, "tests/fixtures/compatibility");
+const compatibilityManifestPath = resolve(compatibilityRoot, "manifest.json");
+const projectionCasesPath = "templates/projection-cases.json";
 
 async function reviewedInventory(): Promise<ReviewedInventory> {
   return JSON.parse(await readFile(inventoryPath, "utf8")) as ReviewedInventory;
@@ -34,6 +47,22 @@ async function reviewedInventory(): Promise<ReviewedInventory> {
 
 function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
+}
+
+
+async function projectionCases(): Promise<readonly ProjectionCase[]> {
+  const manifest = await readFrozenManifest(compatibilityRoot, compatibilityManifestPath);
+  const entry = manifest.entries.find(({ path }) => path === projectionCasesPath);
+  expect(entry, "positive template projection fixture must be frozen and indexed").toBeDefined();
+  if (entry === undefined) {
+    throw new Error("Missing positive template projection fixture");
+  }
+  const value = await readFrozenEntry(compatibilityRoot, entry) as {
+    readonly cases: readonly ProjectionCase[];
+    readonly schema_version: number;
+  };
+  expect(value.schema_version).toBe(1);
+  return value.cases;
 }
 
 describe("frozen legacy template import", () => {
@@ -44,33 +73,14 @@ describe("frozen legacy template import", () => {
     expect(legacyTemplateInventory).toEqual(reviewed.files);
     expect(legacyTemplateInventory).toHaveLength(31);
 
-    for (const record of reviewed.files) {
-      const bytes = await readFile(resolve(referenceRoot, record.path));
-      expect(sha256(bytes), record.path).toBe(record.sha256);
-
-      const imported = await importLegacyTemplate(record.path, bytes);
-      expect(imported.legacySource).toEqual({ path: record.path, sha256: record.sha256 });
-      expect(imported.manifest.files).toEqual([
-        {
-          license: "Apache-2.0",
-          mediaType: "text/html",
-          path: "index.html",
-          sha256: record.sha256,
-          size: bytes.byteLength,
-        },
-      ]);
-      expect(Object.isFrozen(imported)).toBe(true);
-      expect(Object.isFrozen(imported.manifest)).toBe(true);
-    }
+    expect(reviewed.files.every(({ path, sha256: digest }) =>
+      path.startsWith("templates/") && /^[a-f0-9]{64}$/u.test(digest)
+    )).toBe(true);
   });
 
   it("maps all stable IDs, categories, canvases, visibility, and the default alias", async () => {
     const reviewed = await reviewedInventory();
-    const imported = await Promise.all(
-      reviewed.files.map(async (record) =>
-        importLegacyTemplate(record.path, await readFile(resolve(referenceRoot, record.path))),
-      ),
-    );
+    const mappings = reviewed.files.map(({ path }) => legacyTemplateMapping(path));
 
     expect(legacyTemplateMapping("templates/1080x1920/image_default.html")).toEqual({
       bundleId: "onepix.1080x1920.image-default",
@@ -89,29 +99,103 @@ describe("frozen legacy template import", () => {
       hidden: false,
     });
 
-    expect(new Set(imported.map(({ manifest }) => `${manifest.canvas.width}x${manifest.canvas.height}`))).toEqual(
+    expect(new Set(reviewed.files.map(({ path }) => path.split("/")[1]))).toEqual(
       new Set(["1080x1080", "1080x1920", "1920x1080"]),
     );
-    expect(imported.filter(({ manifest }) => manifest.hidden).map(({ manifest }) => manifest.id)).toEqual([
+    expect(mappings.filter(({ hidden }) => hidden).map(({ bundleId }) => bundleId)).toEqual([
       "onepix.1080x1920.asset-default",
     ]);
-    expect(new Set(imported.map(({ manifest }) => manifest.id)).size).toBe(31);
-    expect(imported.map(({ manifest }) => manifest.id)).toEqual(
+    expect(new Set(mappings.map(({ bundleId }) => bundleId)).size).toBe(31);
+    expect(mappings.map(({ bundleId }) => bundleId)).toEqual(
       reviewed.files.map(({ path }) => {
         const [canvas, fileName] = path.split("/").slice(-2);
         return `onepix.${canvas}.${fileName!.slice(0, -5).replaceAll("_", "-")}`;
       }),
     );
-    expect(imported.filter(({ manifest }) => manifest.category === "static")).toHaveLength(2);
-    expect(imported.filter(({ manifest }) => manifest.category === "video")).toHaveLength(2);
-    expect(imported.filter(({ manifest }) => manifest.category === "image")).toHaveLength(27);
-    expect(imported.find(({ legacySource }) => legacySource.path.endsWith("video_default.html"))?.media).toEqual({
-      height: 288,
-      width: 512,
+    expect(mappings.filter(({ category }) => category === "static")).toHaveLength(2);
+    expect(mappings.filter(({ category }) => category === "video")).toHaveLength(2);
+    expect(mappings.filter(({ category }) => category === "image")).toHaveLength(27);
+  });
+
+  it("imports reviewed frozen bytes into deterministic, digest-bound manifests", async () => {
+    const cases = await projectionCases();
+    const byStem = new Map(cases.map((fixture) => [fixture.path.split("/").at(-1), fixture]));
+    const image = byStem.get("image_minimal_framed.html");
+    const asset = byStem.get("asset_default.html");
+    const video = byStem.get("video_default.html");
+    expect({ asset, image, video }, "reviewed positive projection cases").toMatchObject({
+      asset: { path: "templates/1080x1920/asset_default.html" },
+      image: { path: "templates/1080x1080/image_minimal_framed.html" },
+      video: { path: "templates/1080x1920/video_default.html" },
     });
-    expect(
-      imported.find(({ legacySource }) => legacySource.path.endsWith("image_health_preservation.html"))?.media,
-    ).toEqual({ height: 1024, width: 1024 });
+    if (asset === undefined || image === undefined || video === undefined) {
+      throw new Error("Positive projection cases are incomplete");
+    }
+
+    const imageBytes = decodeReviewedTemplateSource(image);
+    const projected = await projectLegacyManifest({
+      path: image.path,
+      sha256: image.sha256,
+      source: imageBytes,
+    });
+    const imported = await importLegacyTemplate(image.path, imageBytes);
+    const importedAgain = await importLegacyTemplate(image.path, imageBytes);
+
+    expect(sha256(imageBytes)).toBe(image.sha256);
+    expect(projected).toEqual(imported);
+    expect(importedAgain).toEqual(imported);
+    expect(imported.legacySource).toEqual({ path: image.path, sha256: image.sha256 });
+    expect(imported.media).toEqual({ height: 1024, width: 1024 });
+    expect(imported.manifest).toMatchObject({
+      canvas: { dpr: 1, height: 1080, width: 1080 },
+      category: "image",
+      files: [{
+        license: "Apache-2.0",
+        mediaType: "text/html",
+        path: "index.html",
+        sha256: image.sha256,
+        size: 2_612,
+      }],
+      hidden: false,
+      id: "onepix.1080x1080.image-minimal-framed",
+      parameters: {},
+      schemaVersion: 1,
+    });
+    expect(imported.legacyParameters).toEqual([]);
+    expect(imported.manifest.digest).toBe("cabe9f4d683d318c9fa1c0897ebef4d399939334b7967bc5693cc6077cab6e52");
+    expect(Object.isFrozen(imported)).toBe(true);
+    expect(Object.isFrozen(imported.manifest)).toBe(true);
+
+    const hiddenImport = await importLegacyTemplate(
+      asset.path,
+      decodeReviewedTemplateSource(asset),
+    );
+    expect(hiddenImport).toMatchObject({
+      legacySource: { path: asset.path, sha256: asset.sha256 },
+      manifest: {
+        canvas: { dpr: 1, height: 1920, width: 1080 },
+        hidden: true,
+        id: "onepix.1080x1920.asset-default",
+      },
+      media: { height: 1024, width: 1024 },
+    });
+
+    const videoImport = await importLegacyTemplate(
+      video.path,
+      decodeReviewedTemplateSource(video),
+    );
+    expect(videoImport).toMatchObject({
+      legacySource: { path: video.path, sha256: video.sha256 },
+      manifest: {
+        canvas: { dpr: 1, height: 1920, width: 1080 },
+        category: "video",
+        digest: "0f55fcb9d92cfc1513c24232649f964924274306ae7ff4182297ac4230b4789f",
+        files: [{ path: "index.html", sha256: video.sha256, size: 11_235 }],
+        hidden: false,
+        id: "onepix.1080x1920.video-default",
+      },
+      media: { height: 288, width: 512 },
+    });
   });
 
   it("parses characterized declarations and excludes preset names", () => {
@@ -161,23 +245,6 @@ describe("frozen legacy template import", () => {
     ]);
   });
 
-  it("uses the characterized square media fallback for reviewed frozen bytes", async () => {
-    const record = legacyTemplateInventory.find(
-      ({ path }) => path === "templates/1080x1920/image_health_preservation.html",
-    );
-    if (record === undefined) {
-      throw new Error("Missing reviewed fallback fixture");
-    }
-    const source = await readFile(resolve(referenceRoot, record.path));
-    const projected = await projectLegacyManifest({
-      path: record.path,
-      sha256: record.sha256,
-      source,
-    });
-
-    expect(projected.media).toEqual({ height: 1024, width: 1024 });
-  });
-
   it("rejects arbitrary projection paths even when caller bytes match their claimed digest", async () => {
     const source = new TextEncoder().encode("<html><body>{{caption:text=Hello}}</body></html>");
 
@@ -188,21 +255,6 @@ describe("frozen legacy template import", () => {
         source,
       }),
     ).rejects.toThrow(/reviewed inventory/iu);
-  });
-
-  it("projects reviewed frozen bytes when path and digest match the reviewed record", async () => {
-    const record = legacyTemplateInventory.find(
-      ({ path }) => path === "templates/1080x1920/image_default.html",
-    );
-    if (record === undefined) {
-      throw new Error("Missing reviewed default fixture");
-    }
-    const source = await readFile(resolve(referenceRoot, record.path));
-
-    const projected = await projectLegacyManifest({ path: record.path, sha256: record.sha256, source });
-
-    expect(projected.legacySource).toEqual({ path: record.path, sha256: record.sha256 });
-    expect(projected.manifest.files[0]?.sha256).toBe(record.sha256);
   });
 
   it("rejects unreviewed bytes before parsing or projection", async () => {
@@ -223,7 +275,7 @@ describe("frozen legacy template import", () => {
     if (record === undefined) {
       throw new Error("Missing reviewed default fixture");
     }
-    const source = await readFile(resolve(referenceRoot, record.path));
+    const source = new TextEncoder().encode("<html>changed</html>");
 
     await expect(
       projectLegacyManifest({

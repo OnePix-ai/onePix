@@ -51,10 +51,12 @@ describe("M6A local gate runner", () => {
       "build",
       "visual",
       "electron-e2e",
-      "production-scan",
       "package-smoke",
+      "production-scan",
       "pnpm-check",
     ]);
+    expect(calls[9]).toEqual(["pnpm", "package:current"]);
+    expect(calls[10]).toEqual(["node", "scripts/run-m6a-production-scan.mjs"]);
     expect(result.local_status).toBe("LOCAL_PASS");
     const evidence = JSON.parse(await readFile(join(root, "gate.json"), "utf8"));
     expect(evidence).toMatchObject({
@@ -89,6 +91,40 @@ describe("M6A local gate runner", () => {
     ]);
     expect(JSON.parse(await readFile(join(root, "gate.json"), "utf8")))
       .toMatchObject({ local_status: "LOCAL_FAIL" });
+  });
+
+  it("stops before production scan when current-target packaging fails", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-m6a-gate-"));
+    roots.push(root);
+    const calls: string[][] = [];
+
+    const result = await runM6AGate({
+      evidencePath: join(root, "gate.json"),
+      inspectCandidate: async () => ({ candidate: "e".repeat(40), clean: true }),
+      now: () => new Date("2026-08-03T00:00:00.000Z"),
+      repositoryRoot: root,
+      run: async (command: string, args: readonly string[]) => {
+        calls.push([command, ...args]);
+        return command === "pnpm" && args[0] === "package:current" ? 23 : 0;
+      },
+    });
+
+    expect(calls.at(-1)).toEqual(["pnpm", "package:current"]);
+    expect(calls.some((call) =>
+      call.join(" ") === "node scripts/run-m6a-production-scan.mjs"
+    )).toBe(false);
+    expect(result).toMatchObject({
+      local_status: "LOCAL_FAIL",
+      phases: expect.arrayContaining([{
+        args: ["package:current"],
+        command: "pnpm",
+        duration_ms: 0,
+        exit_code: 23,
+        id: "package-smoke",
+        status: "FAIL",
+      }]),
+    });
+    expect(result.phases).toHaveLength(10);
   });
 
   it("rejects a dirty candidate before running any phase", async () => {

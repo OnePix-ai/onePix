@@ -572,7 +572,7 @@ marker on failure, and successful literal marker. Inject and detect:
 4. missing or duplicate Templates band/order;
 5. a generic Renderer IPC or path API;
 6. a second production BrowserWindow;
-7. a Python production runtime reference;
+7. a legacy source implementation production runtime reference;
 8. a bad `allowBuilds` entry;
 9. weakened M7 history/batch Preload method counts.
 

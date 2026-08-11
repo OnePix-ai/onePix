@@ -60,6 +60,13 @@ async function waitForReady(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Create video" })).toBeEnabled();
 }
 
+async function useEnglish(page: Page): Promise<void> {
+  await page.locator(".language-preference__control").waitFor();
+  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+    .toBe("en-US");
+}
+
 async function playableDuration(page: Page): Promise<number> {
   const video = page.getByLabel("Completed video");
   await expect(video).toBeVisible();
@@ -186,11 +193,12 @@ async function crashUtility(electronApp: ElectronApplication): Promise<void> {
 async function terminalStatus(page: Page, timeout = 75_000): Promise<string> {
   await expect
     .poll(
-      () => page.locator(".task-status").textContent(),
+      async () =>
+        (await page.locator(".task-status").textContent())?.trim().toLowerCase(),
       { timeout },
     )
     .toMatch(/^(?:cancelled|completed|failed|interrupted)$/u);
-  return await page.locator(".task-status").textContent() ?? "";
+  return (await page.locator(".task-status").textContent())?.trim().toLowerCase() ?? "";
 }
 
 async function filesNamed(
@@ -243,6 +251,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     const app = await _electron.launch({
       args: [
         "--force-color-profile=srgb",
+        "--lang=en-US",
         desktopRoot,
         `--user-data-dir=${profilePath}`,
       ],
@@ -259,11 +268,14 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     electronApp = app;
     const page = await app.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
+    await useEnglish(page);
     await waitForReady(page);
     await page.setViewportSize({ height: 800, width: 1280 });
-    const initialWindow = await app.evaluate(
-      ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
+    const browserWindow = await app.browserWindow(page);
+    const initialWindow = await browserWindow.evaluate(
+      (window: { id: number }) => window.id,
     );
+    await browserWindow.dispose();
     expect(await page.evaluate(() => Object.keys(window.onePix).sort())).toEqual([
       "agent",
       "batch",
@@ -333,7 +345,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "[onepix-fixture-fail-until-resume] Fixed failure.",
     );
     await page.getByRole("button", { name: "Create video" }).click();
-    await expect(page.locator(".task-status")).toHaveText("failed", {
+    await expect(page.locator(".task-status")).toHaveText("Failed", {
       timeout: 20_000,
     });
     const diagnostic = page.getByRole("alert");
@@ -346,7 +358,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "Text provider is temporarily unavailable",
     );
     await page.getByRole("button", { name: "Resume task" }).click();
-    await expect(page.locator(".task-status")).toHaveText(/^(?:resuming|running|completed)$/u);
+    await expect(page.locator(".task-status")).toHaveText(/^(?:Resuming|Running|Completed)$/u);
     expect(await terminalStatus(page)).toBe("completed");
 
     await waitForReady(page);
@@ -365,7 +377,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       .poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCancel);
     await page.getByRole("button", { name: "Cancel task" }).click();
-    await expect(page.locator(".task-status")).toHaveText("cancelled", {
+    await expect(page.locator(".task-status")).toHaveText("Cancelled", {
       timeout: 20_000,
     });
 
@@ -383,7 +395,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       .poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCrash);
     await crashUtility(app);
-    await expect(page.locator(".task-status")).toHaveText("interrupted", {
+    await expect(page.locator(".task-status")).toHaveText("Interrupted", {
       timeout: 20_000,
     });
     await expect
@@ -392,7 +404,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       })
       .toBe(true);
     await page.getByRole("button", { name: "Resume task" }).click();
-    await expect(page.locator(".task-status")).toHaveText(/^(?:resuming|running|completed)$/u);
+    await expect(page.locator(".task-status")).toHaveText(/^(?:Resuming|Running|Completed)$/u);
     expect(await terminalStatus(page)).toBe("completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
 

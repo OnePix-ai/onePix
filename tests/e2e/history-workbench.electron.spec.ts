@@ -17,11 +17,10 @@ const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
 const legacyFixture = join(
   repositoryRoot,
-  "reference",
-  "python",
   "tests",
   "fixtures",
-  "legacy-history",
+  "compatibility",
+  "history",
   "v1",
 );
 const LEGACY_TASK_ID = "20250102_030405_abcd";

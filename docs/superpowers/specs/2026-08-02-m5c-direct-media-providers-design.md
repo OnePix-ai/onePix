@@ -10,7 +10,7 @@
 
 M5C adds production vision, image, and video adapters to the common Provider
 Registry completed in M5A and extended in M5B. It migrates every direct-media
-provider named by the Python reference: DashScope Vision, DashScope Image,
+provider named by the legacy source implementation reference: DashScope Vision, DashScope Image,
 DashScope Video, OpenAI Image, Seedream Image, Seedance Video, and Kling Video.
 
 The deterministic pipeline remains the only execution authority. A future
@@ -32,7 +32,7 @@ M5C must deliver:
 - strict task-owned media inputs instead of local paths in generic parameters;
 - fixture-backed HTTP implementations with no vendor SDK in production;
 - versioned, model-specific parameter schemas and protocol bindings;
-- complete characterization of all seven Python provider mappings;
+- complete characterization of all seven legacy source implementation provider mappings;
 - synchronous vision plus synchronous and asynchronous image execution with
   bounded response decoding;
 - persistent asynchronous video submission, polling, recovery, and guarded
@@ -43,7 +43,7 @@ M5C must deliver:
   and Kling;
 - focused local verification per vertical slice and one consolidated M5C gate.
 
-Production execution must not invoke Python, load a vendor SDK, read a sibling
+Production execution must not invoke legacy source implementation, load a vendor SDK, read a sibling
 repository, silently change providers, or return a remote URL to the Renderer.
 
 ## 3. Scope And Non-Goals
@@ -86,7 +86,7 @@ repository, silently change providers, or return a remote URL to the Renderer.
 
 M5C uses vertical provider slices on top of a small shared direct-media kernel:
 
-1. Characterize the Python mappings and add the missing task-owned input
+1. Characterize the legacy source implementation mappings and add the missing task-owned input
    contracts, Registry factories, resource resolver, materializers, and async
    binding store.
 2. Implement DashScope Vision and DashScope Image first to prove multimodal
@@ -108,7 +108,7 @@ Rejected alternatives:
   boundaries stabilize.
 - Limiting M5C to text-to-image and text-to-video would omit the reference
   application's image editing and image-to-video behavior.
-- Reusing the Python SDKs through a sidecar would violate the pure JS/TS client
+- Reusing the legacy source implementation SDKs through a sidecar would violate the pure JS/TS client
   boundary and make packaging and recovery nondeterministic.
 
 ## 5. Architecture
@@ -287,7 +287,7 @@ by an injected clock in tests.
   hidden adapter constant.
 - Streaming is not enabled in M5C.
 
-The Python `QwenVLClient` behavior is characterized for ordered text/image/video
+The legacy source implementation `QwenVLClient` behavior is characterized for ordered text/image/video
 content, model forwarding, non-stream execution, and response extraction. Its
 SDK dependency, global API key mutation, and exception text are not preserved.
 
@@ -324,7 +324,7 @@ alias is silently mapped to another model.
   count are model-version parameters. Unsupported dimensions fail locally.
 - A custom exact HTTPS origin remains possible, but its response shape must
   pass the same strict schema and output policy. An undocumented `extra_body`
-  image field from the Python relay implementation is not a production
+  image field from the legacy source implementation relay implementation is not a production
   contract.
 
 The initial exact model inventory includes the characterized `gpt-image-2`
@@ -343,7 +343,7 @@ mutable `latest` alias does not become verified automatically.
   the exact registered model supports it. A reviewed URL-only variant uses the
   remote materializer.
 - Size is validated against the exact model schema. The adapter does not
-  silently upscale an unsupported request as the Python implementation did.
+  silently upscale an unsupported request as the legacy source implementation did.
 - Seed, quality, style, watermark, sequential generation, guidance, and prompt
   optimization fields are admitted only when declared by that model version.
 
@@ -387,7 +387,7 @@ reference voice where the exact model supports them.
 - Parameters: duration or frames, ratio, resolution, seed, watermark,
   generated audio, and return-last-frame only where declared by the model.
 
-The Python submit/poll/download mapping remains the compatibility baseline.
+The legacy source implementation submit/poll/download mapping remains the compatibility baseline.
 M5C adds official cancellation and strict status handling without changing a
 successful request's observable media result.
 
@@ -675,7 +675,7 @@ leaves the active snapshot unchanged.
 
 ## 15. Characterization And Compatibility
 
-Before each TypeScript adapter is implemented, M5C adds deterministic Python
+Before each TypeScript adapter is implemented, M5C adds deterministic legacy source implementation
 characterization for the corresponding source module:
 
 - `vlm_dashscope.py`;
@@ -694,7 +694,7 @@ accounted for.
 
 Reviewed divergences are explicit:
 
-- production uses HTTP, not Python or vendor SDKs;
+- production uses HTTP, not legacy source implementation or vendor SDKs;
 - provider selection is exact, not model-name substring matching;
 - Seedream rejects unsupported dimensions instead of silently upscaling;
 - OpenAI image editing uses the documented endpoint instead of an undocumented
@@ -707,8 +707,8 @@ Reviewed divergences are explicit:
 - current official queued-task cancellation is added for DashScope and
   Seedance under strict ownership.
 
-The Python repository remains an immutable development reference. Production
-packages contain no Python code, interpreter, subprocess call, import path, or
+The legacy source implementation remains an immutable development reference. Production
+packages contain no legacy source implementation code, interpreter, subprocess call, import path, or
 sibling-repository dependency.
 
 ## 16. Verification Strategy
@@ -728,7 +728,7 @@ Required focused coverage includes:
   paths, snapshot lease stability, and registration disposal;
 - version-2 to version-3 profile migration, result-origin canonicalization,
   credential-kind validation, and unchanged active snapshot on failure;
-- all seven Python request and response mappings plus unified-client routing;
+- all seven legacy source implementation request and response mappings plus unified-client routing;
 - strict model parameter validation and unsupported combination rejection
   before network I/O;
 - DashScope Vision text, JSON, ordered image/video inputs, malformed content,
@@ -758,7 +758,7 @@ After all focused slices pass, one clean candidate runs:
 - provider-adapter coverage at the inherited M5 thresholds;
 - repeated async submission, recovery, cancellation, and protected download
   scenarios;
-- packaged application scans for Python, vendor SDKs, fixtures, test grants,
+- packaged application scans for legacy source implementation, vendor SDKs, fixtures, test grants,
   credentials, signed URLs, and sibling-repository paths;
 - desktop settings screenshots at 1280x800 and 390x844 with no overlap,
   nested window, clipped action, or broken focus flow;
@@ -773,7 +773,7 @@ M5B-M8 candidate. M5 remains incomplete until M5D and M5E also pass.
 
 ### C0: Contracts And Characterization
 
-- Characterize all seven Python providers and unified routing.
+- Characterize all seven legacy source implementation providers and unified routing.
 - Add typed direct-media inputs and update callers.
 - Add Registry factories, exact protocol bindings, profile schema version 3,
   and credential contracts.
@@ -812,7 +812,7 @@ M5B-M8 candidate. M5 remains incomplete until M5D and M5E also pass.
 M5C is accepted when:
 
 1. All seven direct-media provider mappings are characterized and represented
-   by strict TypeScript adapters with no production Python or vendor SDK.
+   by strict TypeScript adapters with no production legacy source implementation or vendor SDK.
 2. Vision, Image, and Video resolve only from exact enabled, verified Registry
    identities and immutable task leases.
 3. Reference media crosses the boundary only as task-owned typed resources;

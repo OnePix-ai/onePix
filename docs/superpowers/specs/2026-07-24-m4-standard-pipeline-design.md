@@ -33,7 +33,7 @@ The repository already contains:
 - template bundles, 31 production templates, RenderWindow capture, speech
   spikes, FFmpeg planning/execution, BGM planning, resource policies, and media
   recovery from M3;
-- Python characterization fixtures and normalized Golden manifests for
+- historical Python characterization fixtures and normalized Golden manifests for
   Standard generate/fixed behavior;
 - a secure Electron shell with typed IPC and a provisional task workspace.
 
@@ -59,7 +59,7 @@ replace missing M3 evidence.
   strict serial task execution, and continue-after-failure behavior.
 - Cancellation, checkpoint resume, stable error mapping, and post-output
   persistence warnings.
-- Offline fixtures, Python/TypeScript semantic comparison, real local M3 media
+- Offline fixtures, historical Python/TypeScript semantic comparison, real local M3 media
   integration, and a minimal Quick Create Electron E2E path.
 - Versioned model capability ports needed by the Standard call path.
 
@@ -187,7 +187,7 @@ Normalization applies these defaults exactly:
   omitted.
 
 The normalized request always contains the exact template version and digest.
-For comparison, a Python call with no BGM path is normalized to no BGM
+For comparison, a historical Python call with no BGM path is normalized to no BGM
 regardless of its inert legacy `bgm_mode` value.
 
 Legacy template paths, workflow paths, and local file selections are converted
@@ -195,7 +195,7 @@ to registry-backed refs by trusted import or dialog adapters before the
 PipelineRequest crosses the Application boundary.
 
 Blank input is rejected as `INPUT_INVALID` before workspace creation. This is
-an explicit safety correction to Python's undefined zero-frame path and the
+an explicit safety correction to legacy source implementation's undefined zero-frame path and the
 only default Standard compatibility difference allowed by this design.
 
 ### 6.2 Standard Context
@@ -555,7 +555,7 @@ ports. Cover:
 - serial and simulated RunningHub concurrency;
 - final probe, Artifact inventory, metadata, and Storyboard.
 
-### 13.4 Python/TypeScript Double-Run
+### 13.4 Historical Python/TypeScript Double-Run
 
 Compare:
 
@@ -663,7 +663,7 @@ deterministic creation to assisted and bounded-autonomous planning.
 | Requirement | Authoritative evidence |
 |---|---|
 | Generate and fixed modes | Unit, Canonical double-run, Quick Create E2E |
-| Paragraph/line/sentence split | Unit plus three Python Golden comparisons |
+| Paragraph/line/sentence split | Unit plus three historical Python Golden comparisons |
 | Static/image/video templates | Integration plus existing M3 visual gate |
 | Title, narration, visual prompt, TTS, media, BGM, output | Stage tests, integration trace, Artifact inventory |
 | Batch maximum 100 | Schema boundary tests |

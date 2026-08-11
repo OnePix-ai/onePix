@@ -14,7 +14,7 @@ export const M5C_REPEAT_SCENARIOS = Object.freeze([
 ]);
 export const M5C_GATE_PHASES = Object.freeze([
   "check",
-  "python-characterization",
+  "provider-compatibility",
   "provider-contracts",
   "focused-tests",
   "coverage",

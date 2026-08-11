@@ -11,13 +11,6 @@ test-results/
 .env.*
 !.env.example
 
-# Python reference test caches
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.ruff_cache/
-reference/Pixelle-Video/
-
 # Local migration and agent scratch data
 .superpowers/
 .codex/
@@ -25,6 +18,10 @@ reference/Pixelle-Video/
 
 # Provisioned audited media runtimes
 .cache/ffmpeg/
+
+# Template compiler transaction workspaces
+/resources/.templates-build-*/
+/resources/.templates-backup/
 
 # Desktop build output and signing material
 /release/

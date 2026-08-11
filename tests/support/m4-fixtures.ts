@@ -134,11 +134,10 @@ export interface M4FixtureResult {
 const repositoryRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const goldenRoot = join(
   repositoryRoot,
-  "reference",
-  "python",
   "tests",
+  "fixtures",
+  "compatibility",
   "golden",
-  "reference",
 );
 const taskId = "task_01j00000000000000000000000" as TaskId;
 const now = "2026-07-28T00:00:00.000Z";

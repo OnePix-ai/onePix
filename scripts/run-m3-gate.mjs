@@ -125,32 +125,8 @@ function executionsForGate(id, platform, env) {
   const executions = {
     build: ["pnpm", ["build"]],
     check: ["pnpm", ["check"]],
+    "compatibility-contracts": ["pnpm", ["test:compatibility"]],
     "electron-e2e": ["pnpm", ["test:e2e"]],
-    "python-characterization": [
-      "uv",
-      [
-        "run",
-        "--project",
-        "../Pixelle-Video",
-        "pytest",
-        "-c",
-        "reference/python/pytest.ini",
-        "reference/python/tests/characterization",
-        "-q",
-      ],
-    ],
-    "python-ruff": [
-      "uv",
-      [
-        "run",
-        "--project",
-        "../Pixelle-Video",
-        "ruff",
-        "check",
-        "reference/python/tests",
-        "reference/python/scripts/characterization",
-      ],
-    ],
     "renderer-layout": ["pnpm", ["test:renderer-layout"]],
     "test-m2": ["pnpm", ["test:m2"]],
     "test-m2-coverage": ["pnpm", ["test:m2:coverage"]],

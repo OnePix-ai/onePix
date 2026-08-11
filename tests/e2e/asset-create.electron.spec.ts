@@ -17,6 +17,13 @@ const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
 
+async function useEnglish(page: Page): Promise<void> {
+  await page.locator(".language-preference__control").waitFor();
+  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+    .toBe("en-US");
+}
+
 interface MainDiagnostics {
   readonly fixtureCapabilities: boolean;
   readonly fixtureDialogSelections: number;
@@ -108,7 +115,7 @@ async function terminalStatus(page: Page, timeout = 120_000): Promise<string> {
   await expect.poll(
     () => page.locator(".task-status").textContent(),
     { timeout },
-  ).toMatch(/^(?:cancelled|completed|failed)$/u);
+  ).toMatch(/^(?:Cancelled|Completed|Failed)$/u);
   return await page.locator(".task-status").textContent() ?? "";
 }
 
@@ -195,6 +202,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     const app = await _electron.launch({
       args: [
         "--force-color-profile=srgb",
+        "--lang=en-US",
         desktopRoot,
         `--user-data-dir=${profilePath}`,
       ],
@@ -211,6 +219,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     electronApp = app;
     const page = await app.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
+    await useEnglish(page);
     await page.setViewportSize({ height: 800, width: 1280 });
     await expect(page.getByText("Utility ready")).toBeVisible();
     const initialWindow = await app.evaluate(
@@ -224,7 +233,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await page.getByRole("textbox", { name: "Title" }).fill("Asset collection");
     await page.getByRole("spinbutton", { name: "Duration (seconds)" }).fill("15");
     await page.getByRole("button", { name: "Create video" }).click();
-    expect(await terminalStatus(page)).toBe("completed");
+    expect(await terminalStatus(page)).toBe("Completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
     await waitForAssetForm(page);
@@ -236,7 +245,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await expect.poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCancel);
     await page.getByRole("button", { name: "Cancel task" }).click();
-    await expect(page.locator(".task-status")).toHaveText("cancelled", { timeout: 20_000 });
+    await expect(page.locator(".task-status")).toHaveText("Cancelled", { timeout: 20_000 });
 
     await waitForAssetForm(page);
     await selectAssetPair(page);
@@ -246,14 +255,14 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await expect.poll(() => capabilityOperationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeCrash);
     await crashUtility(app);
-    await expect(page.locator(".task-status")).toHaveText("interrupted", {
+    await expect(page.locator(".task-status")).toHaveText("Interrupted", {
       timeout: 20_000,
     });
     await expect.poll(async () => (await diagnostics(app)).utilityReady, {
       timeout: 20_000,
     }).toBe(true);
     await page.getByRole("button", { name: "Resume task" }).click();
-    expect(await terminalStatus(page)).toBe("completed");
+    expect(await terminalStatus(page)).toBe("Completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
     await expectBoundedLayout(page);

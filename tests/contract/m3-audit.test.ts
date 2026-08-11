@@ -166,17 +166,15 @@ function attestationJson(
 }
 
 describe("M3 completion audit", () => {
-  it("runs Python referee gates from the sibling project environment", () => {
-    expect(auditGates.find((gate) => gate.id === "python-characterization")).toMatchObject({
-      command:
-        "uv run --project ../Pixelle-Video pytest -c reference/python/pytest.ini reference/python/tests/characterization -q",
+  it("requires one self-contained compatibility contract gate", () => {
+    expect(auditGates).toContainEqual({
+      command: "pnpm test:compatibility",
+      dod: "9",
+      id: "compatibility-contracts",
       target: "local",
     });
-    expect(auditGates.find((gate) => gate.id === "python-ruff")).toMatchObject({
-      command:
-        "uv run --project ../Pixelle-Video ruff check reference/python/tests reference/python/scripts/characterization",
-      target: "local",
-    });
+    expect(auditGates.map(({ id }) => id)).not.toContain("python-characterization");
+    expect(auditGates.map(({ id }) => id)).not.toContain("python-ruff");
   });
 
   it("reports missing evidence without manufacturing technical completion", async () => {

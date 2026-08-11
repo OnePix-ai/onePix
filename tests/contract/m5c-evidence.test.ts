@@ -61,7 +61,7 @@ describe("M5C candidate-bound local evidence", () => {
   it("requires all eleven phase-isolated local gates in their exact order", () => {
     expect(M5C_GATE_PHASES).toEqual([
       "check",
-      "python-characterization",
+      "provider-compatibility",
       "provider-contracts",
       "focused-tests",
       "coverage",
@@ -91,6 +91,93 @@ describe("M5C candidate-bound local evidence", () => {
     expect(parseM5CGateRecord(gate).phases).toHaveLength(11);
     expect(() => parseM5CGateRecord({ ...gate, phases: gate.phases.slice(0, 10) }))
       .toThrow(/full gate|phase/iu);
+  });
+
+  it("runs the exact frozen provider compatibility suite through the bounded network-audited runner", async () => {
+    const runM5CPhase = (m5cTestsModule as {
+      runM5CPhase?: (
+        phase: string,
+        session: Record<string, unknown>,
+        dependencies: Record<string, unknown>,
+      ) => Promise<{
+        externalConnections: number;
+        output: Buffer;
+      }>;
+    }).runM5CPhase;
+    expect(typeof runM5CPhase).toBe("function");
+
+    const expectedArgv = [
+      "run",
+      "tests/contract/provider-legacy-compatibility.contract.test.ts",
+      "packages/provider-adapters/test/dashscope-image.test.ts",
+      "packages/provider-adapters/test/dashscope-video.test.ts",
+      "packages/provider-adapters/test/dashscope-vision.test.ts",
+      "packages/provider-adapters/test/kling-video.test.ts",
+      "packages/provider-adapters/test/openai-compatible-text.test.ts",
+      "packages/provider-adapters/test/openai-image.test.ts",
+      "packages/provider-adapters/test/seedance-video.test.ts",
+      "packages/provider-adapters/test/seedream-image.test.ts",
+    ];
+    const boundedResult = Object.freeze({
+      code: 0,
+      signal: null,
+      stderr: Buffer.alloc(0),
+      stdout: Buffer.from("provider-compatibility:PASS\n"),
+    });
+    const observed: Record<string, unknown> = {};
+    const result = await runM5CPhase!("provider-compatibility", {
+      context: {
+        environment: Object.freeze({}),
+        nodeExecutable: process.execPath,
+        repositoryRoot: process.cwd(),
+      },
+    }, {
+      nodeCliInvocation: (packageName: string, binName: string, args: readonly string[]) => {
+        observed.packageName = packageName;
+        observed.binName = binName;
+        return { args, executable: "vitest" };
+      },
+      phaseClock: () => 0,
+      runBoundedProcess: async (
+        executable: string,
+        args: readonly string[],
+        options: Record<string, unknown>,
+      ) => {
+        observed.executable = executable;
+        observed.args = args;
+        observed.processOptions = options;
+        return boundedResult;
+      },
+      runWithNetworkAudit: async (
+        execute: (environment: Readonly<Record<string, string>>) => Promise<unknown>,
+        options: Record<string, unknown>,
+      ) => {
+        observed.auditOptions = options;
+        return {
+          audit: { externalConnections: 0 },
+          value: await execute(Object.freeze({})),
+        };
+      },
+    });
+
+    expect(observed).toMatchObject({
+      args: expectedArgv,
+      auditOptions: { phase: "provider-compatibility" },
+      binName: "vitest",
+      executable: "vitest",
+      packageName: "vitest",
+      processOptions: {
+        maxStderrBytes: 32 * 1024 * 1024,
+        maxStdoutBytes: 64 * 1024 * 1024,
+        maxTotalBytes: 64 * 1024 * 1024,
+        timeoutMs: 600_000,
+      },
+    });
+    expect(result).toEqual({
+      details: {},
+      externalConnections: 0,
+      output: boundedResult.stdout,
+    });
   });
 
   it("rejects wrong-SHA and expired phase evidence", () => {

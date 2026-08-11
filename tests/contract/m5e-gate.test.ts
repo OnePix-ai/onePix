@@ -89,7 +89,6 @@ function checkPreflight(report = providerReport()) {
     completedAt: "2026-08-03T00:00:02.000Z",
     externalConnections: 0,
     output: Buffer.from("check:PASS\n"),
-    pythonOutput: Buffer.from("python-characterization:PASS\npython-ruff:PASS\n"),
     report,
     safeSnapshotId: snapshot.safeSnapshotId,
     safeSnapshotSha256: snapshot.safeSnapshotSha256,
@@ -151,13 +150,8 @@ describe("M5E consolidated local gate", () => {
     }, snapshot)).toThrow(/preflight|report/iu);
   });
 
-  it("runs full TypeScript and offline Python checks exactly once before the root guard", async () => {
+  it("runs full TypeScript checks exactly once before the root guard", async () => {
     const calls: Array<{ args: readonly string[]; bin: string }> = [];
-    const uvCalls: Array<{
-      args: readonly string[];
-      environment: Readonly<Record<string, string>>;
-      executable: string;
-    }> = [];
     let snapshots = 0;
     let tick = 0;
     const preflight = await runM5ECheckPreflight({
@@ -185,19 +179,6 @@ describe("M5E consolidated local gate", () => {
           },
         };
       },
-      runBoundedProcess: async (
-        executable: string,
-        args: readonly string[],
-        options: { env: Readonly<Record<string, string>> },
-      ) => {
-        uvCalls.push({ args, environment: options.env, executable });
-        return {
-          code: 0,
-          signal: null,
-          stderr: Buffer.alloc(0),
-          stdout: Buffer.from("python:PASS\n"),
-        };
-      },
       snapshot: async () => {
         snapshots += 1;
         return snapshot;
@@ -212,25 +193,7 @@ describe("M5E consolidated local gate", () => {
       "--testTimeout=20000",
       "--reporter=json",
     ]));
-    expect(uvCalls).toHaveLength(2);
-    expect(uvCalls.every(({ args, environment, executable }) =>
-      executable === "uv" &&
-      args.includes("--no-sync") &&
-      environment.UV_OFFLINE === "1"
-    )).toBe(true);
-    expect(uvCalls[0]?.args).toEqual(expect.arrayContaining([
-      "pytest",
-      join(process.cwd(), "reference", "python", "tests", "characterization"),
-      "-q",
-    ]));
-    expect(uvCalls[1]?.args).toEqual(expect.arrayContaining([
-      "ruff",
-      "check",
-      join(process.cwd(), "reference", "python", "tests"),
-    ]));
     expect(snapshots).toBe(2);
-    expect(preflight.pythonOutput.toString("utf8"))
-      .toBe("python:PASS\npython:PASS\n");
     expect(validateM5EProviderContractReport(preflight.report).tests)
       .toHaveLength(M5E_FIXTURE_REQUIREMENTS.length);
   });
@@ -264,7 +227,7 @@ describe("M5E consolidated local gate", () => {
   it("fixes exact phase order and bounded deadlines", () => {
     expect(M5E_GATE_PHASES).toEqual([
       "check",
-      "python-characterization",
+      "provider-compatibility",
       "provider-contracts",
       "fixture-matrix",
       "coverage",
@@ -277,14 +240,20 @@ describe("M5E consolidated local gate", () => {
     ]);
     expect(Object.keys(M5E_PHASE_DEADLINE_MS).sort())
       .toEqual([...M5E_GATE_PHASES].sort());
+    expect(M5E_GATE_PHASES).toContain("provider-compatibility");
+    expect(M5E_GATE_PHASES).not.toContain("python-characterization");
+    expect(M5E_PHASE_DEADLINE_MS["provider-compatibility"]).toBe(600_000);
     expect((Object.values(M5E_PHASE_DEADLINE_MS) as number[]).every((value) =>
       Number.isSafeInteger(value) && value >= 60_000 && value <= 1_800_000
     )).toBe(true);
   });
 
-  it("seals the candidate-bound Python preflight without a guarded child process", async () => {
-    const runBoundedProcess = vi.fn();
-    const result = await runM5EPhase("python-characterization", {
+  it("runs the frozen provider compatibility suite through the local Vitest policy", async () => {
+    const runNodeCli = vi.fn(async () => ({
+      externalConnections: 0,
+      result: { stderr: Buffer.alloc(0), stdout: Buffer.from("provider-compatibility:PASS\n") },
+    }));
+    const result = await runM5EPhase("provider-compatibility", {
       context: { environment: Object.freeze({}), repositoryRoot: process.cwd() },
       identity: {
         candidate,
@@ -293,15 +262,25 @@ describe("M5E consolidated local gate", () => {
         safe_snapshot_sha256: snapshot.safeSnapshotSha256,
       },
     }, {
-      checkPreflight: checkPreflight(),
       phaseClock: () => 0,
-      runBoundedProcess,
+      runNodeCli,
     });
 
-    expect(runBoundedProcess).not.toHaveBeenCalled();
+    expect(runNodeCli).toHaveBeenCalledWith(expect.anything(), "vitest", "vitest", [
+      "run",
+      "tests/contract/provider-legacy-compatibility.contract.test.ts",
+      "packages/provider-adapters/test/dashscope-image.test.ts",
+      "packages/provider-adapters/test/dashscope-video.test.ts",
+      "packages/provider-adapters/test/dashscope-vision.test.ts",
+      "packages/provider-adapters/test/kling-video.test.ts",
+      "packages/provider-adapters/test/openai-compatible-text.test.ts",
+      "packages/provider-adapters/test/openai-image.test.ts",
+      "packages/provider-adapters/test/seedance-video.test.ts",
+      "packages/provider-adapters/test/seedream-image.test.ts",
+    ], expect.objectContaining({ phase: "provider-compatibility", timeoutMs: 600_000 }));
     expect(result).toMatchObject({
       externalConnections: 0,
-      output: checkPreflight().pythonOutput,
+      output: Buffer.from("provider-compatibility:PASS\n"),
       paidOperations: 0,
     });
   });

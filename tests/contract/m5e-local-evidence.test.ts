@@ -112,7 +112,7 @@ describe("M5E strict local evidence", () => {
     expect(M5E_REPEAT_ATTEMPTS).toBe(20);
     expect(M5E_GATE_PHASES).toEqual([
       "check",
-      "python-characterization",
+      "provider-compatibility",
       "provider-contracts",
       "fixture-matrix",
       "coverage",

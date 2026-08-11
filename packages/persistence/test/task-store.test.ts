@@ -258,7 +258,7 @@ const TASK_ID = "task_alpha" as TaskId;
 const FIXTURE_TASK_ID = "20250102_030405_abcd" as TaskId;
 const FIXTURE_DIRECTORY = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  "../../../reference/python/tests/fixtures/legacy-history/v1",
+  "../../../tests/fixtures/compatibility/history/v1",
 );
 
 function makeRun(taskId: TaskId, status: TaskRunV1["status"] = "running"): TaskRunV1 {

@@ -32,14 +32,14 @@ export const M6A_GATE_PHASES = Object.freeze([
   Object.freeze({ args: Object.freeze(["test:visual"]), command: "pnpm", id: "visual" }),
   Object.freeze({ args: Object.freeze(["test:e2e"]), command: "pnpm", id: "electron-e2e" }),
   Object.freeze({
-    args: Object.freeze(["scripts/run-m6a-production-scan.mjs"]),
-    command: "node",
-    id: "production-scan",
-  }),
-  Object.freeze({
     args: Object.freeze(["package:current"]),
     command: "pnpm",
     id: "package-smoke",
+  }),
+  Object.freeze({
+    args: Object.freeze(["scripts/run-m6a-production-scan.mjs"]),
+    command: "node",
+    id: "production-scan",
   }),
   Object.freeze({ args: Object.freeze(["check"]), command: "pnpm", id: "pnpm-check" }),
 ]);

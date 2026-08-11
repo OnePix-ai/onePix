@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- Release code and packages must not invoke or bundle Python or depend on `../Pixelle-Video` at runtime.
+- Release code and packages must not invoke or bundle the legacy runtime or depend on an external legacy source checkout.
 - Domain, application, pipeline, model-port, and Agent contracts must not depend on Electron, React, provider SDKs, or unrestricted storage.
 - Renderer code must not receive Node access, credentials, raw workflow graphs, remote workflow IDs, signed URLs, filesystem paths, or direct provider transports.
 - Agent planning may read safe workflow descriptors but must execute only through a validated `CreativePlan` and deterministic Pipeline.
@@ -253,7 +253,7 @@ git commit -m "feat: version provider endpoint profiles"
 - Test: `tests/contract/workflow-assets.contract.test.ts`
 
 **Interfaces:**
-- Consumes: frozen inventory `reference/python/tests/fixtures/workflows/expected-inventory.json` and development-only source `../Pixelle-Video/workflows`.
+- Consumes: frozen inventory `tests/fixtures/compatibility/workflows/expected-inventory.json` and repository-owned reviewed workflow sources.
 - Produces: strict `WorkflowBundle` unions, `compileComfyUiBundle(source)`, `compileRunningHubSource(source)`, and reproducible `workflow:import:check` / `workflow:compile:check` scripts.
 - Produces: exported `WorkflowCatalogEntry` / `workflowCatalogEntrySchema` safe metadata with exactly six `ready` selfhost entries, 21 `mapping-required` RunningHub entries, and two selfhost `unsupported-output` analysis entries.
 
@@ -297,7 +297,7 @@ Clone values before substitution, reject prototype keys, and build `parameter_sc
 
 - [ ] **Step 4: Implement the importer and reproducible compiler scripts**
 
-`import-workflows.mjs --check` compares committed onePix source bytes to the frozen inventory and never reads the sibling repository or writes. `--write --accept-reviewed-output` is the only mode that reads `../Pixelle-Video/workflows`; it copies only listed relative files and emits a sorted manifest. `compile-workflows.mjs --check` compares generated canonical JSON to committed output; its write mode requires the same acceptance flag.
+`import-workflows.mjs --check` compares committed onePix source bytes to the frozen inventory and never reads an external repository or writes. Reviewed write mode consumes only repository-owned workflow sources and emits a sorted manifest. `compile-workflows.mjs --check` compares generated canonical JSON to committed output; its write mode requires the same acceptance flag.
 
 - [ ] **Step 5: Import and compile the reviewed assets**
 
@@ -799,7 +799,7 @@ git commit -m "feat: add inline workflow provider settings"
 
 - [ ] **Step 1: Write failing boundary, package, and audit tests**
 
-Assert no Electron/React/provider SDK dependency in stable contracts; no Node/credential/graph/remote ID in Renderer; no Python, fixture grants, sibling paths, or raw secrets in production packages; exact 29-workflow inventory; honest cancellation metadata; and required local evidence files bound to `git rev-parse HEAD`.
+Assert no Electron/React/provider SDK dependency in stable contracts; no Node/credential/graph/remote ID in Renderer; no legacy source implementation, fixture grants, sibling paths, or raw secrets in production packages; exact 29-workflow inventory; honest cancellation metadata; and required local evidence files bound to `git rev-parse HEAD`.
 
 - [ ] **Step 2: Run the new contract tests and verify RED**
 

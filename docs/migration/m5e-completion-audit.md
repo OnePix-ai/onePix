@@ -38,7 +38,7 @@ Use the actual host target in place of `darwin-arm64`. The release matrix is
 exactly `darwin-x64`, `darwin-arm64`, and `win32-x64`.
 
 The gate records eleven ordered phases under
-`test-results/m5e/<candidate>/local`: check, Python characterization, Provider
+`test-results/m5e/<candidate>/local`: check, provider compatibility, Provider
 contracts, fixture matrix, coverage, repeat, Electron E2E, desktop build,
 package verification, native smoke, and production scan. Evidence is bound to
 one committed `HEAD`, safe snapshot, generation, phase order, SHA-256 chain,

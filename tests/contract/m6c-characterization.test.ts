@@ -14,6 +14,7 @@ import {
 } from "../../scripts/m6c/image-to-video-characterization.mjs";
 import { runImageToVideoTypescriptCharacterization } from
   "../../scripts/m6c/run-image-to-video-typescript.mjs";
+import { runM6CCharacterization } from "../../scripts/run-m6c-characterization.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const fixtureRoot = resolve(repositoryRoot, "tests/fixtures/m6c");
@@ -26,7 +27,7 @@ function digest(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function run(implementation: "python" | "typescript") {
+function run(implementation: "legacy" | "typescript") {
   return {
     audit: {
       network_calls: 0,
@@ -57,7 +58,7 @@ function run(implementation: "python" | "typescript") {
     },
     scenario_id: "i2v.first-image-only",
     schema_version: 1 as const,
-    security_model: implementation === "python"
+    security_model: implementation === "legacy"
       ? {
           capability_catalog: "configured_capability_names",
           first_image_disclosure: "implicit_first_image_only",
@@ -116,11 +117,11 @@ describe("M6C Image-to-Video characterization comparator", () => {
 
   it("accepts only exact first-only semantics with zero network and paid calls", () => {
     const compared = compareImageToVideoCharacterizations(
-      run("python"),
+      run("legacy"),
       run("typescript"),
     );
-    expect(compared.output).toEqual(run("python").output);
-    expect(compared.trace).toEqual(run("python").trace);
+    expect(compared.output).toEqual(run("legacy").output);
+    expect(compared.trace).toEqual(run("legacy").trace);
     expect(compared.audit).toMatchObject({
       network_calls: 0,
       paid_provider_calls: 0,
@@ -129,9 +130,9 @@ describe("M6C Image-to-Video characterization comparator", () => {
 
     const ignored = run("typescript");
     ignored.audit.video_generate.resource_ids.push("resource:ignored");
-    expect(() => compareImageToVideoCharacterizations(run("python"), ignored))
+    expect(() => compareImageToVideoCharacterizations(run("legacy"), ignored))
       .toThrow(/unapproved.*audit\.video_generate\.resource_ids/iu);
-    const unsafe = run("python");
+    const unsafe = run("legacy");
     unsafe.audit.network_calls = 1;
     expect(() => compareImageToVideoCharacterizations(unsafe, run("typescript")))
       .toThrow(/zero network and paid-provider calls/iu);
@@ -140,8 +141,8 @@ describe("M6C Image-to-Video characterization comparator", () => {
   it("requires canonical repeats and binds every reviewed fixture digest", async () => {
     expect(canonicalImageToVideoCharacterizationJson({ z: 1, a: { d: 2, b: 1 } }))
       .toBe('{\n  "a": {\n    "b": 1,\n    "d": 2\n  },\n  "z": 1\n}\n');
-    const bytes = Buffer.from(canonicalImageToVideoCharacterizationJson(run("python")));
-    expect(assertRepeatedImageToVideoCharacterization("python", bytes, bytes))
+    const bytes = Buffer.from(canonicalImageToVideoCharacterizationJson(run("legacy")));
+    expect(assertRepeatedImageToVideoCharacterization("legacy", bytes, bytes))
       .toMatch(/^[0-9a-f]{64}$/u);
     expect(() => assertRepeatedImageToVideoCharacterization(
       "typescript",
@@ -153,11 +154,11 @@ describe("M6C Image-to-Video characterization comparator", () => {
     const golden = createImageToVideoCharacterizationGolden({
       scenarios: [{
         compared: compareImageToVideoCharacterizations(
-          run("python"),
+          run("legacy"),
           run("typescript"),
         ),
         inputBytes,
-        pythonRepeatSha256: "a".repeat(64),
+        legacyRepeatSha256: "a".repeat(64),
         typescriptRepeatSha256: "b".repeat(64),
       }],
     });
@@ -202,6 +203,17 @@ describe("M6C Image-to-Video characterization comparator", () => {
 });
 
 describe("M6C TypeScript Image-to-Video characterization", () => {
+  it("rejects a TypeScript run whose normalized input differs from the frozen legacy input", async () => {
+    await expect(runM6CCharacterization({
+      mapTypescriptResult: (
+        typescript: Awaited<ReturnType<typeof runImageToVideoTypescriptCharacterization>>,
+      ) => ({
+        ...typescript,
+        input: { ...typescript.input, prompt: "Changed TypeScript prompt" },
+      }),
+    })).rejects.toThrow(/unapproved.*input\.prompt/iu);
+  });
+
   it("runs the real five-stage pipeline twice with only the first image in generation", async () => {
     const input = JSON.parse(await readFile(
       resolve(fixtureRoot, "i2v.first-image-only.input.json"),
@@ -233,6 +245,7 @@ describe("M6C TypeScript Image-to-Video characterization", () => {
     if (!existsSync(entrypoint)) return;
     const source = await readFile(entrypoint, "utf8");
     expect(source).not.toMatch(/\bgh\b|git\s+push|workflow[_ -]?dispatch/iu);
+    expect(source).not.toMatch(/\.py\b|\bpython(?:3)?\b/iu);
     expect(source).toMatch(/API_KEY\|ACCESS_TOKEN\|AUTH_TOKEN\|PASSWORD\|SECRET/iu);
 
     const packageDirectories = (await readdir(resolve(repositoryRoot, "packages"), {

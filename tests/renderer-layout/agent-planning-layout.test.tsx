@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AgentPlanReview } from "../../apps/desktop/src/renderer/src/features/tasks/AgentPlanReview.js";
 import { enUS, zhCN } from "../../apps/desktop/src/renderer/src/localization/catalogs.js";
+import { LocaleProvider } from "../../apps/desktop/src/renderer/src/localization/LocaleProvider.js";
 
 const SESSION = agentSessionViewSchema.parse({
   agent_session_id: `agt_${"a".repeat(32)}`,
@@ -47,6 +48,40 @@ const SESSION = agentSessionViewSchema.parse({
   updated_at: "2026-08-05T09:00:00.000Z",
 });
 
+const ONE_SECOND_SESSION = agentSessionViewSchema.parse({
+  ...SESSION,
+  plan: {
+    ...SESSION.plan,
+    estimates: {
+      ...SESSION.plan?.estimates,
+      time_ms: 1_000,
+    },
+  },
+});
+
+function localizedPlan(
+  locale: "en-US" | "zh-CN",
+  session = SESSION,
+): React.JSX.Element {
+  return (
+    <LocaleProvider
+      settings={{
+        get: async () => ({ ui_language: locale }),
+        update: async (settings) => settings,
+      }}
+      systemLanguages={[locale]}
+    >
+      <AgentPlanReview
+        busy={false}
+        onApprove={vi.fn()}
+        onReject={vi.fn()}
+        onRevise={vi.fn()}
+        session={session}
+      />
+    </LocaleProvider>
+  );
+}
+
 afterEach(() => cleanup());
 
 describe("Agent planning layout contract", () => {
@@ -72,4 +107,19 @@ describe("Agent planning layout contract", () => {
     expect(enUS).toHaveProperty("agent.action.approve", "Approve and run");
     expect(zhCN).toHaveProperty("agent.action.approve", "批准并运行");
   });
+
+  it.each([
+    { expected: "20 seconds", locale: "en-US", session: SESSION },
+    { expected: "1 second", locale: "en-US", session: ONE_SECOND_SESSION },
+    { expected: "20 秒", locale: "zh-CN", session: SESSION },
+    { expected: "1 秒", locale: "zh-CN", session: ONE_SECOND_SESSION },
+  ] as const)(
+    "localizes the $locale plan duration estimate as $expected",
+    ({ expected, locale, session }) => {
+      render(localizedPlan(locale, session));
+
+      expect(screen.getByText(expected)).toBeDefined();
+      expect(screen.queryByText(/^(?:1|20)s$/u)).toBeNull();
+    },
+  );
 });

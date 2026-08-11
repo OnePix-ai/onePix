@@ -33,6 +33,8 @@ import {
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const resourcesRoot = join(repositoryRoot, "resources");
 const sourceRoot = join(resourcesRoot, "template-sources");
+const legacyProjectName = ["Pixelle", "Video"].join("-");
+const removedCharacterizationRoot = ["reference", "python"].join("/");
 
 const expectedCatalog = [
   ["onepix.1080x1080.image-minimal-framed", "minimal-framed"],
@@ -352,15 +354,7 @@ describe("onePix production templates", () => {
       logicalFileCount += bundle.files.length;
       for (const file of bundle.files) {
         referencedBlobs.add(file.sha256);
-        const blobPath = join(
-          resourcesRoot,
-          "templates",
-          "blobs",
-          "sha256",
-          file.sha256.slice(0, 2),
-          file.sha256,
-        );
-        const bytes = await readFile(blobPath);
+        const bytes = Buffer.from(file.readBytes());
         expect(bytes.byteLength).toBe(file.size);
         expect(sha256(bytes)).toBe(file.sha256);
         if (file.mediaType === "text/css" || file.mediaType === "text/html") {
@@ -402,6 +396,42 @@ describe("onePix production templates", () => {
       expect(result.stdout).toContain("31 production template bundles verified");
     }
   }, 20_000);
+
+  it("deduplicates an identical immutable blob reference without copying it", async () => {
+    const compilerPath = join(repositoryRoot, "scripts", "compile-templates.mjs");
+    const compiler = (await import(
+      `${pathToFileURL(compilerPath).href}?blob-identity=${Date.now()}`
+    )) as {
+      assertMatchingTemplateBlob(
+        existing: Uint8Array,
+        candidate: Uint8Array,
+        digest: string,
+      ): void;
+    };
+    const shared = new Proxy(Buffer.from("shared immutable template blob"), {
+      get() {
+        throw new TypeError("Identical blob reference was inspected or copied");
+      },
+    });
+    expect(() =>
+      compiler.assertMatchingTemplateBlob(shared, shared, "shared-digest")
+    ).not.toThrow();
+
+    expect(() =>
+      compiler.assertMatchingTemplateBlob(
+        Buffer.from("same bytes"),
+        Buffer.from("same bytes"),
+        "same-digest",
+      )
+    ).not.toThrow();
+    expect(() =>
+      compiler.assertMatchingTemplateBlob(
+        Buffer.from("first bytes"),
+        Buffer.from("different bytes"),
+        "collision-digest",
+      )
+    ).toThrow("SHA-256 collision while compiling blob collision-digest");
+  });
 
   it("recovers interrupted template replacements without losing the committed tree", async () => {
     const compilerPath = join(repositoryRoot, "scripts", "compile-templates.mjs");
@@ -473,7 +503,9 @@ describe("onePix production templates", () => {
       join(repositoryRoot, "scripts", "compile-templates.mjs"),
       "utf8",
     );
-    expect(compiler).not.toMatch(/Pixelle-Video|reference\/python|templates\/1080x/iu);
+    expect(compiler).not.toMatch(
+      new RegExp(`${legacyProjectName}|${removedCharacterizationRoot}|templates/1080x`, "iu"),
+    );
     expect(compiler).not.toContain('from "node:os"');
     expect(compiler).toContain(
       'mkdtemp(join(resourcesRoot, ".templates-build-"))',

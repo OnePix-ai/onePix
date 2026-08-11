@@ -36,6 +36,7 @@ const fsAudit = vi.hoisted(() => ({
   beforeOpenPath: undefined as string | undefined,
   closeAttempts: [] as string[],
   closeFailures: new Map<string, number>(),
+  corruptFirstReadPath: undefined as string | undefined,
   forceCloses: new Map<string, () => Promise<void>>(),
   operations: [] as Array<{ flags?: number; kind: "close" | "open"; path: string }>,
   persistentCloseFailures: new Set<string>(),
@@ -92,6 +93,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
           ) => {
             fsAudit.readCalls += 1;
             const result = await originalRead(buffer, offset, length, position);
+            if (fsAudit.corruptFirstReadPath === path && result.bytesRead > 0) {
+              fsAudit.corruptFirstReadPath = undefined;
+              buffer[offset] = buffer[offset]! ^ 0xff;
+            }
             if (fsAudit.afterRead !== undefined && fsAudit.afterReadPath === path) {
               const callback = fsAudit.afterRead;
               fsAudit.afterRead = undefined;
@@ -679,6 +684,7 @@ describe("immutable template bundle loading", () => {
     fsAudit.beforeOpenPath = undefined;
     fsAudit.closeAttempts.length = 0;
     fsAudit.closeFailures.clear();
+    fsAudit.corruptFirstReadPath = undefined;
     fsAudit.operations.length = 0;
     fsAudit.persistentCloseFailures.clear();
     fsAudit.readCalls = 0;
@@ -705,6 +711,29 @@ describe("immutable template bundle loading", () => {
     expect(fsAudit.readCalls).toBeGreaterThan(0);
     expect(fsAudit.readFileCalls).toBe(0);
     await verified.close();
+    expectAllOpenedHandlesClosed();
+  });
+
+  it("retries one transient blob digest mismatch with a complete independent read", async () => {
+    const bytes = Buffer.from("verified blob");
+    const digest = sha256(bytes);
+    const path = blobPath(root, digest);
+    await put(path, bytes);
+    fsAudit.corruptFirstReadPath = path;
+
+    const verified = await new ContentAddressedBlobStore(root).openVerified(
+      digest,
+      bytes.byteLength,
+    );
+
+    expect(Buffer.from(verified.bytes)).toEqual(bytes);
+    expect(
+      fsAudit.operations.filter(
+        (operation) => operation.kind === "open" && operation.path === path,
+      ),
+    ).toHaveLength(2);
+    await verified.close();
+    expect(fsAudit.closeAttempts.filter((attemptPath) => attemptPath === path)).toHaveLength(2);
     expectAllOpenedHandlesClosed();
   });
 
@@ -919,11 +948,17 @@ describe("immutable template bundle loading", () => {
   it("closes every handle when blob verification fails", async () => {
     const fixture = await writeBundle(root);
     const record = fixture.files[1]!;
-    await writeFile(blobPath(root, record.sha256), "same-size-bad-content".slice(0, record.size));
+    const target = blobPath(root, record.sha256);
+    await writeFile(target, Buffer.alloc(record.size, 0x61));
 
     await expect(
       new ImmutableTemplateBundleLoader(root).load(BUNDLE_ID, VERSION, fixture.digest),
     ).rejects.toThrow();
+    expect(
+      fsAudit.operations.filter(
+        (operation) => operation.kind === "open" && operation.path === target,
+      ),
+    ).toHaveLength(2);
     expectAllOpenedHandlesClosed();
   });
 

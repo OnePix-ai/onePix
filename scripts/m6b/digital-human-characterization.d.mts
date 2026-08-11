@@ -1,7 +1,7 @@
 export interface DigitalHumanSecurityDifference {
   readonly id: string;
   readonly pointer: string;
-  readonly python: string;
+  readonly legacy: string;
   readonly typescript: string;
 }
 
@@ -31,7 +31,7 @@ export interface DigitalHumanCharacterizationOutput {
 
 export interface DigitalHumanCharacterizationRun {
   readonly audit: DigitalHumanCharacterizationAudit;
-  readonly implementation: "python" | "typescript";
+  readonly implementation: "legacy" | "typescript";
   readonly input: Record<string, unknown>;
   readonly output: DigitalHumanCharacterizationOutput;
   readonly scenario_id: string;
@@ -59,7 +59,7 @@ export interface DigitalHumanCharacterizationManifest {
     readonly input: { readonly path: string; readonly sha256: string };
     readonly output: { readonly path: string; readonly sha256: string };
     readonly runs: {
-      readonly python: { readonly repeat_sha256: string };
+      readonly legacy: { readonly repeat_sha256: string };
       readonly typescript: { readonly repeat_sha256: string };
     };
   }[];
@@ -81,14 +81,14 @@ export function assertRepeatedDigitalHumanCharacterization(
   second: Buffer,
 ): string;
 export function compareDigitalHumanCharacterizations(
-  python: DigitalHumanCharacterizationRun,
+  legacy: DigitalHumanCharacterizationRun,
   typescript: DigitalHumanCharacterizationRun,
 ): ComparedDigitalHumanCharacterization;
 export function createDigitalHumanCharacterizationGolden(options: {
   readonly scenarios: readonly {
     readonly compared: ComparedDigitalHumanCharacterization;
     readonly inputBytes: Buffer;
-    readonly pythonRepeatSha256: string;
+    readonly legacyRepeatSha256: string;
     readonly typescriptRepeatSha256: string;
   }[];
 }): {

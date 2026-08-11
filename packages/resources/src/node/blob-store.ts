@@ -315,17 +315,19 @@ export class ContentAddressedBlobStore {
     if (!sha256Pattern.test(sha256)) {
       throw new BundleStorageError();
     }
-    const opened = await openPinnedFile(
-      this.#resourcesRoot,
-      ["templates", "blobs", "sha256", sha256.slice(0, 2), sha256],
-      MAX_TEMPLATE_BLOB_BYTES,
-      expectedSize,
-      signal,
-    );
-    if (opened.sha256 !== sha256) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const opened = await openPinnedFile(
+        this.#resourcesRoot,
+        ["templates", "blobs", "sha256", sha256.slice(0, 2), sha256],
+        MAX_TEMPLATE_BLOB_BYTES,
+        expectedSize,
+        signal,
+      );
+      if (opened.sha256 === sha256) {
+        return Object.freeze({ bytes: opened.bytes, close: opened.close });
+      }
       await opened.close();
-      throw new BundleStorageError();
     }
-    return Object.freeze({ bytes: opened.bytes, close: opened.close });
+    throw new BundleStorageError();
   }
 }

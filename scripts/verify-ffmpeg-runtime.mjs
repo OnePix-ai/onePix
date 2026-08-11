@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const packageSourceRoot = new URL("../packages/", import.meta.url);
@@ -27,6 +27,7 @@ const {
 } = await import("@onepix/media/node");
 
 const scriptPath = fileURLToPath(import.meta.url);
+const repositoryRoot = realpathSync(dirname(dirname(scriptPath)));
 
 export function parseVerifyArguments(argv) {
   const args = argv[0] === "--" ? argv.slice(1) : [...argv];
@@ -60,13 +61,25 @@ export function parseVerifyArguments(argv) {
 }
 
 export async function verifyRuntimeFromCli(argv) {
-  const { packagedRoot, target } = parseVerifyArguments(argv);
-  const runtime = await new FfmpegRuntimeResolver().resolve({
-    isPackaged: packagedRoot !== undefined,
-    resourcesPath: packagedRoot,
-    target,
-  });
+  const runtime = await new FfmpegRuntimeResolver().resolve(
+    createVerifyRuntimeContext(argv),
+  );
   return runtime.metadata;
+}
+
+export function createVerifyRuntimeContext(argv) {
+  const { packagedRoot, target } = parseVerifyArguments(argv);
+  return packagedRoot === undefined
+    ? Object.freeze({
+      isPackaged: false,
+      repositoryRoot,
+      target,
+    })
+    : Object.freeze({
+      isPackaged: true,
+      resourcesPath: packagedRoot,
+      target,
+    });
 }
 
 function usageError() {

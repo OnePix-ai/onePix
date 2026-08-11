@@ -6,7 +6,7 @@
 
 **Architecture:** Add strict application and pipeline contracts, derive a renderer-safe Action Transfer catalog from immutable direct-media role and duration schemas plus ready canonical workflow bundles, and keep media probing, generation, publication, cancellation, and recovery in Utility. The Renderer prepares one task, imports one character image and one reference video, submits one strict request, and reuses the existing task activity surface.
 
-**Tech Stack:** TypeScript, Zod, Vitest, Electron 43, React 19, pnpm 11, FFmpeg/FFprobe, Playwright, Python 3 characterization fixtures.
+**Tech Stack:** TypeScript, Zod, Vitest, Electron 43, React 19, pnpm 11, FFmpeg/FFprobe, Playwright, legacy-source runtime characterization fixtures.
 
 ## Global Constraints
 
@@ -900,7 +900,7 @@ node scripts/run-m6c-production-scan.mjs
 ```
 
 Expected: PASS; packaged production still contains no active fixture capability
-or Python runtime path.
+or legacy-source runtime path.
 
 - [ ] **Step 5: Commit Task 8**
 
@@ -1015,12 +1015,12 @@ git commit -m "feat: add action transfer task workflow"
 
 ---
 
-### Task 10: Python Characterization And Offline Repeatability
+### Task 10: legacy source implementation Characterization And Offline Repeatability
 
 **Files:**
 - Create: `scripts/m6d/action-transfer-characterization.mjs`
 - Create: `scripts/m6d/run-action-transfer-typescript.mjs`
-- Create: `scripts/m6d/run-action-transfer-python.py`
+- Use: current Node/TypeScript M6D characterization runner
 - Create: `scripts/run-m6d-characterization.mjs`
 - Create: `tests/fixtures/m6d/action-transfer.duration-limit.input.json`
 - Create: `tests/fixtures/m6d/action-transfer.duration-limit.output.json`
@@ -1030,7 +1030,7 @@ git commit -m "feat: add action transfer task workflow"
 - Modify: `package.json`
 
 **Interfaces:**
-- Consumes: pinned `reference/python`, M0 scenario `action-transfer.duration-limit`, Task 6 definition, and Task 8 offline services.
+- Consumes: repository-owned frozen `legacy` records, M0 scenario `action-transfer.duration-limit`, Task 6 definition, and Task 8 offline services.
 - Produces: `pnpm m6d:characterize`, reviewed normalized fixtures, exact dual-duration/resource audit, output/trace comparison, and zero-network/zero-paid evidence.
 
 - [ ] **Step 1: Write failing characterization contract tests**
@@ -1065,9 +1065,9 @@ pnpm vitest run tests/contract/m6d-characterization.test.ts
 
 Expected: FAIL because scripts and fixtures are missing.
 
-- [ ] **Step 3: Implement isolated Python baseline and TypeScript runners**
+- [ ] **Step 3: Implement isolated legacy source implementation baseline and TypeScript runners**
 
-The Python runner loads the pinned M0 scenario and captures existing semantic
+The current TypeScript runner loads the frozen M0 scenario and replays reviewed semantic
 decisions: one character image, one reference video, non-empty prompt, floor and
 30-second cap, verified `action_transfer` ability, API duration normalization,
 and exact image/video roles. The TypeScript runner executes the real definition
@@ -1174,9 +1174,9 @@ resolve(repositoryRoot, "test-results", "m6d", candidate, "local", "gate.json")
 ```
 
 The production scan rejects Action Transfer fixture markers, deterministic
-providers, and Python runtime imports from packaged execution. It statically
+providers, and legacy-source runtime imports from packaged execution. It statically
 proves fixture mode is false in production registration and composes the
-existing M5E/M6B/M6C secret, URL, fixture, and Python scans.
+existing M5E/M6B/M6C secret, URL, fixture, and legacy source implementation scans.
 
 - [ ] **Step 4: Run focused E2E, gate contracts, production scan, and typecheck**
 
@@ -1237,7 +1237,7 @@ Before claiming M6D complete, verify all of these against current-state evidence
 - [ ] Cancellation and resume do not duplicate registered external work.
 - [ ] Playback authorization accepts only the exact final Action Transfer artifact.
 - [ ] Transfer UI is one-page, compact, responsive, path-free, and shares one task activity surface.
-- [ ] Production sources contain no Python runtime or fixture-provider path.
+- [ ] Production sources contain no legacy-source runtime or fixture-provider path.
 - [ ] `pnpm-workspace.yaml` still allows only `electron`, `electron-winstaller`, and `esbuild` builds.
 - [ ] Candidate-bound local evidence contains all 12 passing phases.
 - [ ] The candidate is clean and no remote CI was dispatched.

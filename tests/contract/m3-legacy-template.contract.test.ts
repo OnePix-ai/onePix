@@ -2,20 +2,27 @@ import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { decodeReviewedTemplateSource } from "../support/reviewed-template-source.js";
 
 import { describe, expect, it } from "vitest";
 
 import {
+  importLegacyTemplate,
   legacyTemplateInventory,
   legacyTemplateMapping,
   parseTemplateManifest,
   projectLegacyManifest,
 } from "@onepix/resources";
 
+import {
+  readFrozenEntry,
+  readFrozenManifest,
+} from "../../scripts/compatibility/frozen-run.mjs";
+
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const referenceRoot = resolve(
-  process.env.PIXELLE_REFERENCE_ROOT ?? resolve(repositoryRoot, "../Pixelle-Video"),
-);
+const compatibilityRoot = resolve(repositoryRoot, "tests/fixtures/compatibility");
+const compatibilityManifestPath = resolve(compatibilityRoot, "manifest.json");
+const projectionCasesPath = "templates/projection-cases.json";
 
 async function filesBelow(root: string): Promise<string[]> {
   const entries = await readdir(root, { withFileTypes: true });
@@ -29,6 +36,51 @@ async function filesBelow(root: string): Promise<string[]> {
 }
 
 describe("M3 legacy template compatibility boundary", () => {
+  it("projects reviewed repository-owned bytes through the strict manifest boundary", async () => {
+    const frozenManifest = await readFrozenManifest(compatibilityRoot, compatibilityManifestPath);
+    const entry = frozenManifest.entries.find(({ path }) => path === projectionCasesPath);
+    expect(entry, "positive template projection fixture must be frozen and indexed").toBeDefined();
+    if (entry === undefined) {
+      throw new Error("Missing positive template projection fixture");
+    }
+    const fixture = await readFrozenEntry(compatibilityRoot, entry) as {
+      readonly cases: readonly {
+        readonly path: string;
+        readonly sha256: string;
+        readonly source_gzip_base64: string;
+        readonly source_size: number;
+      }[];
+    };
+    const reviewed = fixture.cases.find(({ path }) => path.endsWith("/video_default.html"));
+    expect(reviewed).toBeDefined();
+    if (reviewed === undefined) {
+      throw new Error("Missing reviewed positive template case");
+    }
+    const source = decodeReviewedTemplateSource(reviewed);
+
+    const projected = await projectLegacyManifest({
+      path: reviewed.path,
+      sha256: reviewed.sha256,
+      source,
+    });
+    const imported = await importLegacyTemplate(reviewed.path, source);
+
+    expect(parseTemplateManifest(projected.manifest)).toEqual(projected.manifest);
+    expect(imported).toEqual(projected);
+    expect(projected).toMatchObject({
+      legacySource: { path: reviewed.path, sha256: reviewed.sha256 },
+      manifest: {
+        canvas: { dpr: 1, height: 1920, width: 1080 },
+        category: "video",
+        files: [{ path: "index.html", sha256: reviewed.sha256, size: 11_235 }],
+        hidden: false,
+        id: "onepix.1080x1920.video-default",
+        schemaVersion: 1,
+      },
+      media: { height: 288, width: 512 },
+    });
+  });
+
   it("keeps category fallback in the importer and production manifests strict", () => {
     expect(legacyTemplateMapping("templates/1080x1920/future_template.html").category).toBe("image");
     expect(() =>
@@ -37,28 +89,6 @@ describe("M3 legacy template compatibility boundary", () => {
         legacySource: { path: "templates/1080x1920/future_template.html" },
       }),
     ).toThrow();
-  });
-
-  it("keeps legacySource outside the strict production manifest", async () => {
-    const record = legacyTemplateInventory.find(
-      ({ path }) => path === "templates/1080x1920/image_default.html",
-    );
-    if (record === undefined) {
-      throw new Error("Missing reviewed default fixture");
-    }
-    const source = await readFile(resolve(referenceRoot, record.path));
-    const imported = await projectLegacyManifest({
-      path: record.path,
-      sha256: record.sha256,
-      source,
-    });
-
-    expect(parseTemplateManifest(imported.manifest)).toEqual(imported.manifest);
-    expect(() => parseTemplateManifest(imported)).toThrow();
-    expect(imported.legacySource).toEqual({
-      path: record.path,
-      sha256: record.sha256,
-    });
   });
 
   it("does not copy frozen HTML bytes into onePix resources or package sources", async () => {

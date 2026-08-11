@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   createPerformanceReport,
   m8PerformanceProtocol,
+  parseLegacyPerformanceBaseline,
   parsePerformanceReport,
-  performancePairOrder,
   summarizePerformanceSeries,
   writePerformanceReport,
 } from "../../scripts/m8/performance-report.mjs";
@@ -24,50 +24,65 @@ function timing(duration: number, offset: number) {
   };
 }
 
-function pairs(count: number, pythonDuration: number, typescriptDuration: number) {
-  return Array.from({ length: count }, (_, pairIndex) => ({
-    order: performancePairOrder(pairIndex),
-    output_sha256: digest("e"),
-    pair_index: pairIndex,
-    python: timing(pythonDuration + pairIndex, 1_000_000 + pairIndex * 10_000),
-    typescript: timing(
-      typescriptDuration + pairIndex,
-      2_000_000 + pairIndex * 10_000,
-    ),
+function samples(count: number, duration: number, outputSha256: string) {
+  return Array.from({ length: count }, (_, sampleIndex) => ({
+    output_sha256: outputSha256,
+    sample_index: sampleIndex,
+    typescript: timing(duration + sampleIndex, 1_000_000 + sampleIndex * 10_000),
   }));
 }
 
-function identity(implementation: "python" | "typescript") {
+function legacyBaseline() {
   return {
-    executable_sha256: digest(implementation === "python" ? "a" : "b"),
-    implementation,
-    version: implementation === "python" ? "3.11.12" : "v24.13.0",
+    schema_version: 1,
+    source_commit: "848b054e4fae40dabc62ec58e960b573e83793ac",
+    subjects: [
+      {
+        id: "offline_pipeline",
+        median_ms: 6.674601,
+        output_sha256: "2d8866232cdb88fac7a0acce6a646619b0eac32ab1e6939fe145880362075d4f",
+        p95_ms: 7.506419,
+      },
+      {
+        id: "ffmpeg_path",
+        median_ms: 111.003491,
+        output_sha256: "3b99292c3ad6eca6c334445d81c8876c26fc21d0e35b2d28ce74b2260c900195",
+        p95_ms: 116.091908,
+      },
+    ],
+  };
+}
+
+function identity() {
+  return {
+    executable_sha256: digest("b"),
+    implementation: "typescript",
+    version: "v24.13.0",
   };
 }
 
 function subject(
   id: "offline_pipeline" | "ffmpeg_path",
-  pythonDuration: number,
   typescriptDuration: number,
 ) {
+  const outputSha256 = legacyBaseline().subjects.find((entry) => entry.id === id)!.output_sha256;
   return {
     external_request_count: 0,
     fixture_sha256: digest(id === "offline_pipeline" ? "c" : "d"),
     id,
     paid_operation_count: 0,
-    python_runtime: identity("python"),
-    samples: pairs(30, pythonDuration, typescriptDuration),
+    samples: samples(30, typescriptDuration, outputSha256),
     shared_runtime: id === "ffmpeg_path"
       ? {
-          configuration_sha256: digest("f"),
+          configuration_sha256: digest("a"),
           ffmpeg_sha256: digest("1"),
           ffprobe_sha256: digest("2"),
           target: "darwin-x64",
           version: "8.0.1",
         }
       : null,
-    typescript_runtime: identity("typescript"),
-    warmups: pairs(5, pythonDuration, typescriptDuration),
+    typescript_runtime: identity(),
+    warmups: samples(5, typescriptDuration, outputSha256),
   };
 }
 
@@ -80,14 +95,9 @@ function reportInput() {
       os_platform: "darwin",
       os_release: "25.0.0",
     },
-    python_reference: {
-      commit: "848b054e4fae40dabc62ec58e960b573e83793ac",
-      source_tree_sha256: digest("3"),
-      verified_files: 42,
-    },
     subjects: [
-      subject("offline_pipeline", 100_000_000, 114_000_000),
-      subject("ffmpeg_path", 200_000_000, 219_000_000),
+      subject("offline_pipeline", 6_500_000),
+      subject("ffmpeg_path", 108_000_000),
     ],
   };
 }
@@ -98,35 +108,50 @@ afterEach(async () => {
   ));
 });
 
-describe("M8 paired performance protocol", () => {
-  it("requires five warmups, thirty measured pairs, and alternating order", () => {
+describe("M8 frozen performance protocol", () => {
+  it("requires five warmups and thirty deterministic TypeScript runs", () => {
     expect(m8PerformanceProtocol).toEqual({
-      measured_pairs: 30,
-      warmup_pairs: 5,
+      measured_runs: 30,
+      warmup_runs: 5,
     });
-    expect(Array.from({ length: 6 }, (_, index) => performancePairOrder(index)))
-      .toEqual([
-        "python-first",
-        "typescript-first",
-        "python-first",
-        "typescript-first",
-        "python-first",
-        "typescript-first",
-      ]);
   });
 
-  it("retains every raw sample and calculates p50, p95, and MAD", () => {
+  it("validates the exact frozen legacy baseline shape", () => {
+    expect(parseLegacyPerformanceBaseline(legacyBaseline())).toEqual(legacyBaseline());
+    for (const invalid of [
+      { ...legacyBaseline(), extra: true },
+      { ...legacyBaseline(), source_commit: "9".repeat(40) },
+      { ...legacyBaseline(), subjects: [...legacyBaseline().subjects].reverse() },
+      { ...legacyBaseline(), subjects: legacyBaseline().subjects.slice(1) },
+      {
+        ...legacyBaseline(),
+        subjects: legacyBaseline().subjects.map((entry, index) =>
+          index === 0 ? { ...entry, median_ms: 0 } : entry
+        ),
+      },
+      {
+        ...legacyBaseline(),
+        subjects: legacyBaseline().subjects.map((entry, index) =>
+          index === 0 ? { ...entry, p95_ms: -1 } : entry
+        ),
+      },
+    ]) {
+      expect(() => parseLegacyPerformanceBaseline(invalid)).toThrow();
+    }
+  });
+
+  it("retains raw TypeScript samples and compares median and p95 to the baseline", () => {
     const values = Array.from({ length: 30 }, (_, index) =>
       (index + 1) * 1_000_000
     );
     values[29] = 1_000_000_000;
-
     expect(summarizePerformanceSeries(values)).toEqual({
       mad_ms: 7.5,
       p50_ms: 15,
       p95_ms: 29,
       sample_count: 30,
     });
+
     const report = createPerformanceReport(reportInput());
     expect(report.subjects[0]?.samples).toHaveLength(30);
     expect(report.subjects[0]?.warmups).toHaveLength(5);
@@ -141,7 +166,43 @@ describe("M8 paired performance protocol", () => {
     expect(parsePerformanceReport(structuredClone(report))).toEqual(report);
   });
 
-  it("rejects missing, reordered, non-monotonic, or altered raw samples", () => {
+  it("rejects caller-selected baseline timings and output identities", () => {
+    const input = reportInput();
+    const inflatedTiming = {
+      ...legacyBaseline(),
+      subjects: legacyBaseline().subjects.map((entry) => ({
+          ...entry,
+          median_ms: 1_000_000_000_000,
+          p95_ms: 1_000_000_000_000,
+        })),
+    };
+    expect(() => parseLegacyPerformanceBaseline(inflatedTiming))
+      .toThrow(/baseline|frozen|identity/iu);
+    expect(() => createPerformanceReport({
+      ...input,
+      legacy_baseline: inflatedTiming,
+    })).toThrow(/input|baseline|frozen|identity/iu);
+
+    const wrongOutput = digest("7");
+    const outputDrift = {
+      ...legacyBaseline(),
+      subjects: legacyBaseline().subjects.map((entry, index) =>
+          index === 0 ? { ...entry, output_sha256: wrongOutput } : entry
+        ),
+    };
+    expect(() => parseLegacyPerformanceBaseline(outputDrift))
+      .toThrow(/baseline|frozen|identity/iu);
+
+    const report = structuredClone(createPerformanceReport(input)) as any;
+    report.identities.legacy_baseline.subjects[0]!.output_sha256 = wrongOutput;
+    for (const sample of [
+      ...report.subjects[0]!.warmups,
+      ...report.subjects[0]!.samples,
+    ]) sample.output_sha256 = wrongOutput;
+    expect(() => parsePerformanceReport(report)).toThrow(/baseline|frozen|identity/iu);
+  });
+
+  it("rejects missing, reordered, non-monotonic, altered, or hash-drifted samples", () => {
     const input = reportInput();
     expect(() => createPerformanceReport({
       ...input,
@@ -154,7 +215,7 @@ describe("M8 paired performance protocol", () => {
       subjects: input.subjects.map((value, index) =>
         index === 0 ? { ...value, samples: [...value.samples].reverse() } : value
       ),
-    })).toThrow(/pair order/iu);
+    })).toThrow(/sample order/iu);
     expect(() => createPerformanceReport({
       ...input,
       subjects: input.subjects.map((value, index) => index === 0
@@ -163,7 +224,10 @@ describe("M8 paired performance protocol", () => {
             samples: value.samples.map((sample, sampleIndex) => sampleIndex === 0
               ? {
                   ...sample,
-                  python: { ...sample.python, completed_ns: sample.python.started_ns },
+                  typescript: {
+                    ...sample.typescript,
+                    completed_ns: sample.typescript.started_ns,
+                  },
                 }
               : sample),
           }
@@ -175,59 +239,36 @@ describe("M8 paired performance protocol", () => {
         ? {
             ...value,
             samples: value.samples.map((sample, sampleIndex) => sampleIndex === 0
-              ? {
-                  ...sample,
-                  python: { ...sample.python, duration_ns: "1" },
-                }
+              ? { ...sample, output_sha256: digest("7") }
               : sample),
           }
         : value),
-    })).toThrow(/duration/iu);
+    })).toThrow(/baseline/iu);
   });
 
-  it("fails closed on fixture/runtime drift, network, paid work, or p95 regression", () => {
+  it("fails closed on identity drift, network, paid work, or median/p95 regression", () => {
     const input = reportInput();
     for (const override of [
       { external_request_count: 1 },
       { paid_operation_count: 1 },
       { fixture_sha256: "invalid" },
-      {
-        python_runtime: {
-          ...identity("python"),
-          implementation: "typescript",
-        },
-      },
+      { typescript_runtime: { ...identity(), implementation: "python" } },
     ]) {
       expect(() => createPerformanceReport({
         ...input,
         subjects: input.subjects.map((value, index) => index === 0
-          ? {
-              ...value,
-              ...override,
-              warmups: value.warmups.map((sample) => ({
-                ...sample,
-                ...(override.fixture_sha256 === undefined ? {} : {
-                  output_sha256: digest("7"),
-                }),
-              })),
-            }
+          ? { ...value, ...override }
           : value),
       })).toThrow();
     }
     expect(() => createPerformanceReport({
       ...input,
-      subjects: [
-        subject("offline_pipeline", 100_000_000, 116_000_000),
-        input.subjects[1]!,
-      ],
-    })).toThrow(/p95 ratio/iu);
+      subjects: [subject("offline_pipeline", 9_000_000), input.subjects[1]!],
+    })).toThrow(/regression/iu);
     expect(() => createPerformanceReport({
       ...input,
-      subjects: [
-        input.subjects[0]!,
-        subject("ffmpeg_path", 200_000_000, 221_000_000),
-      ],
-    })).toThrow(/p95 ratio/iu);
+      subjects: [input.subjects[0]!, subject("ffmpeg_path", 130_000_000)],
+    })).toThrow(/regression/iu);
   });
 
   it("writes candidate-bound canonical mode-0600 evidence", async () => {

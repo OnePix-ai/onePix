@@ -20,6 +20,6 @@
 | 7,9 | package-darwin-x64 | `node scripts/verify-package.mjs release && node scripts/verify-package.mjs --smoke release` | NOT_AVAILABLE | darwin-x64 | MISSING | `test-results/m3/package-darwin-x64.json` |
 | 7,9 | package-darwin-arm64 | `node scripts/verify-package.mjs release && node scripts/verify-package.mjs --smoke release` | NOT_AVAILABLE | darwin-arm64 | MISSING | `test-results/m3/package-darwin-arm64.json` |
 | 7,9 | package-win32-x64 | `node scripts/verify-package.mjs release && node scripts/verify-package.mjs --smoke release` | NOT_AVAILABLE | win32-x64 | MISSING | `test-results/m3/package-win32-x64.json` |
-| 9 | python-characterization | `uv run --project ../Pixelle-Video pytest -c reference/python/pytest.ini reference/python/tests/characterization -q` | NOT_AVAILABLE | local | MISSING | `test-results/m3/python-characterization.json` |
-| 9 | python-ruff | `uv run --project ../Pixelle-Video ruff check reference/python/tests reference/python/scripts/characterization` | NOT_AVAILABLE | local | MISSING | `test-results/m3/python-ruff.json` |
+| 9 | compatibility-contracts | `pnpm test:compatibility` | NOT_AVAILABLE | local | MISSING | `test-results/m3/compatibility-contracts.json` |
+| 9 | migration-policy | `pnpm migration:scan -- --enforce` | NOT_AVAILABLE | local | MISSING | `test-results/m3/migration-policy.json` |
 | 8 | allow-builds | `inspect pnpm-workspace.yaml allowBuilds` | NOT_AVAILABLE | repository | PASS | `pnpm-workspace.yaml` |

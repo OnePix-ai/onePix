@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -18,6 +18,7 @@ import { isM5AMediaRuntimeInvocationAllowed, isM5AQuickCreateElectronInvocationA
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const packagePolicyPath = join(repositoryRoot, "scripts", "m5d", "package-policy.mjs");
 const sourcePathsModule = join(repositoryRoot, "scripts", "m5d", "provider-source-paths.mjs");
+const legacyProjectName = ["Pixelle", "Video"].join("-");
 
 interface M5DPackagePolicy {
   readonly assertNoM5DProductionMaterial: (path: string, bytes: Uint8Array) => void;
@@ -46,7 +47,14 @@ describe("M5D production boundaries", () => {
     ["apps/desktop/src/utility/speech/edge-runtime.ts", "const EDGE_ORIGIN = 'https://speech.invalid'", /Edge Speech origin/iu],
     ["apps/desktop/src/utility/speech/edge-runtime.ts", "const credential = 'sk-proj-123456789012345678901234'", /key|secret/iu],
     ["apps/desktop/src/utility/speech/bridge.py", "print('production')", /Python/iu],
-    ["apps/desktop/src/utility/speech/runtime.ts", "const root = '../Pixelle-Video/reference'", /sibling/iu],
+    [
+      "out/main/runtime.js",
+      [
+        'import { readFile } from "node:fs/promises";',
+        `readFile("../${legacyProjectName}/reference");`,
+      ].join("\n"),
+      /parent-directory/iu,
+    ],
     ["apps/desktop/src/utility/speech/runtime.ts", "createTestOnlyProviderHttpGrant()", /test material/iu],
   ])("rejects forbidden Speech production material in %s", async (path, source, message) => {
     const policy = await loadPackagePolicy();
@@ -99,7 +107,7 @@ describe("M5D production boundaries", () => {
     ))).join("\n");
 
     expect(source).not.toMatch(/\bgh\b|git\s+push|workflow[_ -]?dispatch/iu);
-    expect(source).not.toContain("../Pixelle-Video");
+    expect(source).not.toContain(`../${legacyProjectName}`);
   });
 
   it("allows only the closed Speech FFmpeg and ffprobe command shapes", async () => {
@@ -228,11 +236,34 @@ describe("M5D production boundaries", () => {
     const playwrightRoot = join(repositoryRoot, "test-results", "playwright");
     await mkdir(playwrightRoot, { recursive: true });
     const profile = await mkdtemp(join(playwrightRoot, "m5d-electron-policy-"));
+    const ownedProfileParent = await mkdtemp(join(playwrightRoot, "m5d-electron-owned-target-"));
+    const ownedProfile = join(ownedProfileParent, "profile");
+    const profileParentAlias = `${ownedProfileParent}-alias-parent`;
+    const aliasRoot = await mkdtemp(join(tmpdir(), "onepix-m5d-electron-alias-"));
+    const appAlias = join(aliasRoot, "desktop");
+    const cwdAlias = join(aliasRoot, "repository");
+    await mkdir(ownedProfile);
+    await symlink(
+      ownedProfileParent,
+      profileParentAlias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await symlink(
+      join(repositoryRoot, "apps", "desktop"),
+      appAlias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    await symlink(
+      repositoryRoot,
+      cwdAlias,
+      process.platform === "win32" ? "junction" : "dir",
+    );
     try {
       const args = [
         "--inspect=0",
         "--remote-debugging-port=0",
         "--force-color-profile=srgb",
+        "--lang=en-US",
         join(repositoryRoot, "apps", "desktop"),
         `--user-data-dir=${profile}`,
       ];
@@ -248,13 +279,48 @@ describe("M5D production boundaries", () => {
       expect(isM5AQuickCreateElectronInvocationAllowed(context, args, options)).toBe(true);
       expect(isM5AQuickCreateElectronInvocationAllowed(
         context,
-        [...args.slice(0, 3), join(repositoryRoot, "apps"), ...args.slice(4)],
+        [...args.slice(0, 3), ...args.slice(4)],
         options,
       )).toBe(false);
       expect(isM5AQuickCreateElectronInvocationAllowed(
         context,
-        [...args.slice(0, 4), `--user-data-dir=${tmpdir()}`],
+        [...args.slice(0, 3), "--lang=zh-CN", ...args.slice(4)],
         options,
+      )).toBe(false);
+      expect(isM5AQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 2), args[3], args[2], ...args.slice(4)],
+        options,
+      )).toBe(false);
+      expect(isM5AQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 5), "--disable-gpu", args[5]],
+        options,
+      )).toBe(false);
+      expect(isM5AQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 4), join(repositoryRoot, "apps"), ...args.slice(5)],
+        options,
+      )).toBe(false);
+      expect(isM5AQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 5), `--user-data-dir=${tmpdir()}`],
+        options,
+      )).toBe(false);
+      expect(isM5AQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 5), `--user-data-dir=${join(profileParentAlias, "profile")}`],
+        options,
+      )).toBe(false);
+      expect.soft(isM5AQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 4), appAlias, ...args.slice(5)],
+        options,
+      )).toBe(false);
+      expect.soft(isM5AQuickCreateElectronInvocationAllowed(
+        context,
+        args,
+        { ...options, cwd: cwdAlias },
       )).toBe(false);
       expect(isM5AQuickCreateElectronInvocationAllowed(
         { ...context, phase: "desktop-build" },
@@ -263,6 +329,9 @@ describe("M5D production boundaries", () => {
       )).toBe(false);
     } finally {
       await rm(profile, { force: true, recursive: true });
+      await rm(profileParentAlias, { force: true, recursive: true });
+      await rm(ownedProfileParent, { force: true, recursive: true });
+      await rm(aliasRoot, { force: true, recursive: true });
     }
   });
 });

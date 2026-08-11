@@ -27,11 +27,10 @@ const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
 const legacyFixture = join(
   repositoryRoot,
-  "reference",
-  "python",
   "tests",
   "fixtures",
-  "legacy-history",
+  "compatibility",
+  "history",
   "v1",
 );
 const LEGACY_TASK_ID = "20250102_030405_abcd";
@@ -184,6 +183,13 @@ async function listHistory(page: Page, overrides: Record<string, unknown> = {}) 
   }), overrides);
 }
 
+async function useEnglish(page: Page): Promise<void> {
+  await page.locator(".language-preference__control").waitFor();
+  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await expect.poll(() => page.evaluate(() => document.documentElement.lang))
+    .toBe("en-US");
+}
+
 test("runs the offline history data plane through the trusted Preload API", async ({}, testInfo) => {
   test.setTimeout(180_000);
   const profilePath = testInfo.outputPath("profile");
@@ -229,6 +235,7 @@ test("runs the offline history data plane through the trusted Preload API", asyn
     await expect.poll(async () => (await diagnostics(electronApp!)).utilityReady, {
       timeout: 20_000,
     }).toBe(true);
+    await useEnglish(page);
     const initial = await diagnostics(electronApp);
     expect(initial.historyFixtureCapabilities).toBe(true);
     expect(initial.historyVideoSaveFixtureCapabilities).toBe(true);

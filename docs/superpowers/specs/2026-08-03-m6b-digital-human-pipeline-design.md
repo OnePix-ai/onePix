@@ -6,8 +6,8 @@
 
 ## Goal
 
-Port the Python Digital Human flow into the pure JS/TS desktop runtime without
-shipping Python or leaving orchestration in the renderer. The port must support
+Port the legacy source implementation Digital Human flow into the pure JS/TS desktop runtime without
+shipping legacy source implementation or leaving orchestration in the renderer. The port must support
 custom narration and product-promotion modes, preserve supplied-script priority,
 compose a presenter image when required, synthesize speech, generate a talking
 video through either a verified direct provider or a workflow provider, and
@@ -25,7 +25,7 @@ Implement an independent `digital-human@1.0.0` definition in
 video, workflow, resource, media, and persistence ports from the immutable
 provider snapshot captured at task start.
 
-The pipeline preserves user-visible intent rather than copying the Python UI's
+The pipeline preserves user-visible intent rather than copying the legacy source implementation UI's
 provider-specific branches. Both direct-provider and workflow-provider routes
 therefore execute the same domain stages and produce the same normalized
 context shape.
@@ -173,7 +173,7 @@ before request validation. They are not dependencies of the pipeline and do not
 enter checkpoints as opaque retrieval state. This keeps Digital Human usable
 with Agent features disabled and makes plans replayable.
 
-## Intentional Python Differences
+## Intentional legacy source implementation Differences
 
 - Each role accepts exactly one imported image instead of accepting many and
   silently using index zero.
@@ -223,7 +223,7 @@ M6B is accepted only when all of the following pass locally:
 - direct image plus reference-video and workflow image plus video service tests
 - cancellation and resume tests at text, image, speech, submit, collect, probe,
   and persistence boundaries
-- Python-to-TS characterization with reviewed intentional differences
+- historical Python-to-TypeScript characterization with reviewed intentional differences
 - two isolated offline runs with exact normalized output and trace identity and
   zero network or paid-provider calls
 - Electron E2E for product success, custom success, cancellation, Utility crash

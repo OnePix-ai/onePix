@@ -15,7 +15,7 @@ import {
   pipelineStageSchema,
   taskIdSchema,
 } from "@onepix/domain";
-import { providerProfileIdSchema } from "@onepix/model-ports";
+import { providerProfileIdSchema } from "@onepix/model-ports/provider-profile-id";
 import { z } from "zod";
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);

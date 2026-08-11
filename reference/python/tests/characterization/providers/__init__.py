@@ -1,1 +1,0 @@
-"""Offline provider request characterization."""

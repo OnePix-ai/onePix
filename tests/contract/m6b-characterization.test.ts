@@ -13,11 +13,12 @@ import {
 } from "../../scripts/m6b/digital-human-characterization.mjs";
 import { runDigitalHumanTypescriptCharacterization } from
   "../../scripts/m6b/run-digital-human-typescript.mjs";
+import { runM6BCharacterization } from "../../scripts/run-m6b-characterization.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const fixtureRoot = resolve(repositoryRoot, "tests/fixtures/m6b");
 
-function run(implementation: "python" | "typescript", scenarioId = "digital-human.product") {
+function run(implementation: "legacy" | "typescript", scenarioId = "digital-human.product") {
   const product = scenarioId === "digital-human.product";
   return {
     audit: {
@@ -49,7 +50,7 @@ function run(implementation: "python" | "typescript", scenarioId = "digital-huma
     },
     scenario_id: scenarioId,
     schema_version: 1 as const,
-    security_model: implementation === "python"
+    security_model: implementation === "legacy"
       ? {
           provider_paths: "branch_specific",
           publication: "mutable_output_paths",
@@ -94,11 +95,11 @@ describe("M6B Digital Human characterization comparator", () => {
 
   it("accepts only exact semantics and zero-network zero-paid runs", () => {
     const compared = compareDigitalHumanCharacterizations(
-      run("python"),
+      run("legacy"),
       run("typescript"),
     );
-    expect(compared.output).toEqual(run("python").output);
-    expect(compared.trace).toEqual(run("python").trace);
+    expect(compared.output).toEqual(run("legacy").output);
+    expect(compared.trace).toEqual(run("legacy").trace);
     expect(compared.audit).toMatchObject({
       network_calls: 0,
       paid_provider_calls: 0,
@@ -106,9 +107,9 @@ describe("M6B Digital Human characterization comparator", () => {
 
     const changed = run("typescript");
     changed.output.resolved_script = "Changed narration";
-    expect(() => compareDigitalHumanCharacterizations(run("python"), changed))
+    expect(() => compareDigitalHumanCharacterizations(run("legacy"), changed))
       .toThrow(/unapproved.*output\.resolved_script/iu);
-    const unsafe = run("python");
+    const unsafe = run("legacy");
     unsafe.audit.network_calls = 1;
     expect(() => compareDigitalHumanCharacterizations(unsafe, run("typescript")))
       .toThrow(/zero network and paid-provider calls/iu);
@@ -117,8 +118,8 @@ describe("M6B Digital Human characterization comparator", () => {
   it("requires canonical byte-identical repeats and binds every fixture digest", () => {
     expect(canonicalDigitalHumanCharacterizationJson({ z: 1, a: { d: 2, b: 1 } }))
       .toBe('{\n  "a": {\n    "b": 1,\n    "d": 2\n  },\n  "z": 1\n}\n');
-    const bytes = Buffer.from(canonicalDigitalHumanCharacterizationJson(run("python")));
-    expect(assertRepeatedDigitalHumanCharacterization("python", bytes, bytes))
+    const bytes = Buffer.from(canonicalDigitalHumanCharacterizationJson(run("legacy")));
+    expect(assertRepeatedDigitalHumanCharacterization("legacy", bytes, bytes))
       .toMatch(/^[0-9a-f]{64}$/u);
     expect(() => assertRepeatedDigitalHumanCharacterization(
       "typescript",
@@ -127,9 +128,9 @@ describe("M6B Digital Human characterization comparator", () => {
     )).toThrow(/typescript.*byte-identical/iu);
 
     const scenarios = DIGITAL_HUMAN_SCENARIO_IDS.map((id) => ({
-      compared: compareDigitalHumanCharacterizations(run("python", id), run("typescript", id)),
+      compared: compareDigitalHumanCharacterizations(run("legacy", id), run("typescript", id)),
       inputBytes: Buffer.from(`{"scenario_id":"${id}"}\n`),
-      pythonRepeatSha256: "a".repeat(64),
+      legacyRepeatSha256: "a".repeat(64),
       typescriptRepeatSha256: "b".repeat(64),
     }));
     const golden = createDigitalHumanCharacterizationGolden({ scenarios });
@@ -149,6 +150,17 @@ describe("M6B Digital Human characterization comparator", () => {
 });
 
 describe("M6B TypeScript Digital Human characterization", () => {
+  it("rejects a TypeScript run whose normalized input differs from the frozen legacy input", async () => {
+    await expect(runM6BCharacterization({
+      mapTypescriptResult: (
+        typescript: Awaited<ReturnType<typeof runDigitalHumanTypescriptCharacterization>>,
+      ) => ({
+        ...typescript,
+        input: { ...typescript.input, script: `${typescript.input.script} changed` },
+      }),
+    })).rejects.toThrow(/unapproved.*input\.script/iu);
+  }, 15_000);
+
   it("runs the actual six-stage pipeline twice for all three offline scenarios", async () => {
     for (const scenarioId of DIGITAL_HUMAN_SCENARIO_IDS) {
       const slug = scenarioId.slice("digital-human.".length);
@@ -181,6 +193,7 @@ describe("M6B TypeScript Digital Human characterization", () => {
     if (!existsSync(entrypoint)) return;
     const source = await readFile(entrypoint, "utf8");
     expect(source).not.toMatch(/\bgh\b|git\s+push|workflow[_ -]?dispatch/iu);
+    expect(source).not.toMatch(/\.py\b|\bpython(?:3)?\b/iu);
 
     const packageDirectories = (await readdir(resolve(repositoryRoot, "packages"), {
       withFileTypes: true,

@@ -32,15 +32,16 @@ new clean candidate after any source change.
 
 ## Performance Interpretation
 
-The paired protocol uses five warmup pairs and thirty measured pairs on the
-same host, fixture, pinned Python reference, TypeScript candidate, and verified
-FFmpeg runtime. Pair order alternates to reduce order bias. No sample may use
-network or a paid Provider, and slow valid samples are not discarded.
+The current protocol loads the reviewed frozen legacy baseline from
+`tests/fixtures/m8/legacy-performance-baseline.json`, then measures only the
+onePix TypeScript candidate on the current host with the same repository-owned
+fixture and verified FFmpeg runtime. No sample may use network or a paid
+Provider, and slow valid samples are not discarded.
 
 The release budgets are:
 
-- offline Pipeline p95 ratio, TypeScript/Python: at most `1.15`;
-- FFmpeg path p95 ratio, TypeScript/Python: at most `1.10`.
+- offline Pipeline p95 ratio, current TypeScript/frozen legacy baseline: at most `1.15`;
+- FFmpeg path p95 ratio, current TypeScript/frozen legacy baseline: at most `1.10`.
 
 The report retains raw timings, p50, p95, median absolute deviation, order,
 runtime identity, CPU, OS, candidate SHA, and fixture digests. A threshold

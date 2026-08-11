@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   chmod,
   mkdtemp,
+  open,
   readFile,
   readdir,
   rm,
@@ -65,6 +66,37 @@ function session(revision: number, status: "idle" | "planning" = "idle") {
   });
 }
 
+async function corruptNextFileRead(path: string): Promise<{
+  readonly injected: () => boolean;
+  readonly restore: () => void;
+}> {
+  const probe = await open(path, "r");
+  const prototype = Object.getPrototypeOf(probe) as object;
+  const originalRead = Reflect.get(prototype, "read") as (
+    ...arguments_: unknown[]
+  ) => Promise<{ readonly bytesRead: number }>;
+  await probe.close();
+  let injected = false;
+  Reflect.set(prototype, "read", async function(
+    this: unknown,
+    ...arguments_: unknown[]
+  ) {
+    const result = await Reflect.apply(originalRead, this, arguments_);
+    const [buffer, offset] = arguments_ as [Buffer, number];
+    if (!injected && result.bytesRead > 0) {
+      buffer[offset] = buffer[offset]! ^ 0xff;
+      injected = true;
+    }
+    return result;
+  });
+  return {
+    injected: () => injected,
+    restore: () => {
+      Reflect.set(prototype, "read", originalRead);
+    },
+  };
+}
+
 describe("file-backed Agent stores", () => {
   test("persists canonical 0600 session envelopes with compare-and-swap", async () => {
     const store = new FileAgentSessionStore(root);
@@ -81,6 +113,38 @@ describe("file-backed Agent stores", () => {
     expect(bytes.slice(0, -1)).not.toMatch(/\n|  /u);
     expect(Object.keys(JSON.parse(bytes))).toEqual(["digest", "record", "schema_version"]);
     expect((await stat(path)).mode & 0o777).toBe(0o600);
+  });
+
+  test("retries one transient record read before quarantining a valid session", async () => {
+    const store = new FileAgentSessionStore(root);
+    const expected = session(0);
+    await store.save(expected, null);
+    const directory = join(root, "agent-sessions");
+    const [fileName] = (await readdir(directory)).filter((name) => name.endsWith(".json"));
+    const fault = await corruptNextFileRead(join(directory, fileName!));
+    try {
+      await expect(store.get(sessionId)).resolves.toEqual(expected);
+      expect(fault.injected()).toBe(true);
+      expect((await readdir(directory)).some((name) => name.endsWith(".bad"))).toBe(false);
+    } finally {
+      fault.restore();
+    }
+  });
+
+  test("retries one transient record read while listing sessions for recovery", async () => {
+    const store = new FileAgentSessionStore(root);
+    const expected = session(0);
+    await store.save(expected, null);
+    const directory = join(root, "agent-sessions");
+    const [fileName] = (await readdir(directory)).filter((name) => name.endsWith(".json"));
+    const fault = await corruptNextFileRead(join(directory, fileName!));
+    try {
+      await expect(store.list()).resolves.toEqual([expected]);
+      expect(fault.injected()).toBe(true);
+      expect((await readdir(directory)).some((name) => name.endsWith(".bad"))).toBe(false);
+    } finally {
+      fault.restore();
+    }
   });
 
   test("serializes concurrent approval claims and rejects invalid identifiers", async () => {

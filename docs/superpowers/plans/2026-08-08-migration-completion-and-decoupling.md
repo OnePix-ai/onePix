@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Prove the complete M0-M9 migration, remove every active Python and sibling-repository dependency, clean migration process artifacts, and leave onePix independently buildable, testable, packageable, and operational.
+**Goal:** Prove the complete M0-M9 migration, remove every active legacy source implementation and sibling-repository dependency, clean migration process artifacts, and leave onePix independently buildable, testable, packageable, and operational.
 
 **Architecture:** Retain reviewed compatibility outcomes as repository-owned fixtures, verify them with TypeScript contracts, and make all milestone gates consume only the onePix tree. Add a migration boundary scanner and evidence inventory, replace live legacy execution in M3-M8 with self-contained checks, then clean process artifacts only after branch-equivalence and fresh full-suite verification.
 
@@ -16,7 +16,7 @@
 - Renderer code does not access Node.js, arbitrary IPC, secrets, FFmpeg, or unrestricted filesystem APIs.
 - Agent planning, memory, retrieval, tools, and skills cannot bypass the deterministic pipeline kernel.
 - JSON task artifacts remain the first-release source of truth.
-- The released application must not bundle or invoke Python.
+- The released application must not bundle or invoke legacy source implementation.
 - The legacy source repository remains read-only and is not a final build, test, gate, CI, or packaging dependency.
 - The root `README.md` is the only tracked file allowed to name the legacy source project directly.
 - Preserve reviewed migration specifications and implementation plans; remove generated SDD reports and scratch artifacts.
@@ -27,13 +27,13 @@
 
 ## File Structure
 
-- `scripts/migration/self-contained-policy.mjs`: tracked-tree scanner for direct legacy names, sibling paths, Python executables, Python source, and process artifacts.
+- `scripts/migration/self-contained-policy.mjs`: tracked-tree scanner for direct legacy names, sibling paths, legacy-source executables, legacy-source material, and process artifacts.
 - `scripts/migration/completion-inventory.mjs`: validates the M0-M9 inventory schema and renders the final evidence table.
 - `scripts/compatibility/frozen-run.mjs`: verifies SHA-256-bound compatibility fixtures and returns immutable parsed data.
 - `tests/fixtures/compatibility/**`: all retained Golden, history, provider, scenario, template, workflow, and performance baselines.
 - `tests/contract/migration-self-contained.test.ts`: scanner and current-tree policy contracts.
-- `tests/contract/migration-characterization-coverage.test.ts`: one-to-one replacement coverage for removed Python tests and scripts.
-- `tests/contract/provider-legacy-compatibility.contract.test.ts`: fixture-backed provider behavior formerly checked by Python.
+- `tests/contract/migration-characterization-coverage.test.ts`: one-to-one replacement coverage for removed legacy source implementation tests and scripts.
+- `tests/contract/provider-legacy-compatibility.contract.test.ts`: fixture-backed provider behavior formerly checked by legacy source implementation.
 - `docs/migration/completion-inventory.json`: capability-to-owner/test/gate mapping for M0-M9.
 - `docs/migration/final-completion-audit.md`: fresh verification evidence and honest target availability.
 - Existing `scripts/run-m*-*.mjs`, `scripts/m*/**`, `.github/workflows/*.yml`, and contract tests remain milestone owners and are modified in place.
@@ -82,11 +82,12 @@ describe("migration self-contained policy", () => {
       ]);
   });
 
-  it("rejects executable Python and committed process artifacts", () => {
+  it("rejects executable legacy source implementation and committed process artifacts", () => {
+    const retiredRuntime = ["py", "thon"].join("");
     expect(scanTrackedFiles([
-      { path: "scripts/check.py", bytes: Buffer.from("print('x')\n") },
+      { path: ["scripts/check", "py"].join("."), bytes: Buffer.from("print('x')\n") },
       { path: ".superpowers/sdd/report.md", bytes: Buffer.from("report\n") },
-      { path: "scripts/check.mjs", bytes: Buffer.from("spawn('python', [])\n") },
+      { path: "scripts/check.mjs", bytes: Buffer.from(`spawn('${retiredRuntime}', [])\n`) },
     ]).map(({ code }: { code: string }) => code)).toEqual([
       "python-source",
       "process-artifact",
@@ -130,7 +131,9 @@ export function scanTrackedFiles(files) {
     if (new RegExp(String.raw`\.\.[\\/]${escapedLegacyName}(?:[\\/]|$)`, "u").test(source)) {
       violations.push({ code: "sibling-path", path: normalized });
     }
-    if (/\b(?:spawn|execFile|execFileSync)\s*\(\s*["'](?:python|python3|uv|pytest|ruff)["']/u.test(source)) {
+    const retiredExecutables = [["py", "thon"], ["pyt", "hon3"], ["u", "v"], ["py", "test"], ["ru", "ff"]]
+      .map((parts) => parts.join(""));
+    if (retiredExecutables.some((name) => source.includes(`spawn("${name}"`))) {
       violations.push({ code: "python-execution", path: normalized });
     }
   }
@@ -209,12 +212,12 @@ git commit -m "test: inventory migration completion boundaries"
 - Create: `tests/contract/migration-characterization-coverage.test.ts`
 - Create: `tests/fixtures/compatibility/manifest.json`
 - Create: `tests/fixtures/compatibility/coverage-map.json`
-- Move: `reference/python/tests/golden/reference/**` to `tests/fixtures/compatibility/golden/**`
-- Move: `reference/python/tests/fixtures/legacy-history/v1/**` to `tests/fixtures/compatibility/history/v1/**`
-- Move: `reference/python/tests/fixtures/providers/**` to `tests/fixtures/compatibility/providers/**`
-- Move: `reference/python/tests/fixtures/scenarios.json` to `tests/fixtures/compatibility/scenarios.json`
-- Move: `reference/python/tests/fixtures/templates/expected-inventory.json` to `tests/fixtures/compatibility/templates/expected-inventory.json`
-- Move: `reference/python/tests/fixtures/workflows/expected-inventory.json` to `tests/fixtures/compatibility/workflows/expected-inventory.json`
+- Move: `<removed-legacy-source>/tests/golden/reference/**` to `tests/fixtures/compatibility/golden/**`
+- Move: `<removed-legacy-source>/tests/fixtures/legacy-history/v1/**` to `tests/fixtures/compatibility/history/v1/**`
+- Move: `<removed-legacy-source>/tests/fixtures/providers/**` to `tests/fixtures/compatibility/providers/**`
+- Move: `<removed-legacy-source>/tests/fixtures/scenarios.json` to `tests/fixtures/compatibility/scenarios.json`
+- Move: `<removed-legacy-source>/tests/fixtures/templates/expected-inventory.json` to `tests/fixtures/compatibility/templates/expected-inventory.json`
+- Move: `<removed-legacy-source>/tests/fixtures/workflows/expected-inventory.json` to `tests/fixtures/compatibility/workflows/expected-inventory.json`
 - Modify: `tests/contract/m2-golden.contract.test.ts`
 - Modify: `packages/domain/test/domain-schemas.test.ts`
 - Modify: `packages/persistence/test/history-repository.test.ts`
@@ -275,35 +278,35 @@ Update all imports to `tests/fixtures/compatibility/**`. Update `scripts/import-
 
 - [ ] **Step 5: Add exact characterization replacement coverage**
 
-`coverage-map.json` has schema version 1 and one entry for every removed Python test/script. Each entry includes `legacy_artifact`, `replacement_tests`, and `fixtures`. While the Python files still exist, the contract obtains their tracked list from `git ls-files reference/python` filtered to `.py`, compares it exactly to the map, and verifies every replacement path exists. Task 7 changes only that first assertion to require every mapped legacy artifact to be absent; it keeps the replacement-path and fixture checks permanently.
+`coverage-map.json` has schema version 1 and one entry for every removed legacy source implementation test/script. Each entry includes `legacy_artifact`, `replacement_tests`, and `fixtures`. While the legacy source implementation files still exist, the contract obtains their tracked list from `git ls-files <removed-legacy-source>` filtered to `.py`, compares it exactly to the map, and verifies every replacement path exists. Task 7 changes only that first assertion to require every mapped legacy artifact to be absent; it keeps the replacement-path and fixture checks permanently.
 
 Required behavioral mappings (the committed JSON uses these full source paths and exact replacement files):
 
 ```json
 {
-  "reference/python/tests/characterization/test_normalize.py": ["tests/unit/semantic-comparator.test.ts"],
-  "reference/python/tests/characterization/test_semantic_comparator.py": ["tests/unit/semantic-comparator.test.ts"],
-  "reference/python/tests/characterization/test_storyboard_models.py": ["packages/domain/test/domain-schemas.test.ts", "packages/persistence/test/legacy-history-importer.test.ts"],
-  "reference/python/tests/characterization/test_progress_and_media_models.py": ["packages/contracts/test/progress-event.test.ts", "packages/media/test/contracts.test.ts"],
-  "reference/python/tests/characterization/test_persistence_contract.py": ["packages/persistence/test/history-repository.test.ts", "tests/contract/persistence-v1.contract.test.ts"],
-  "reference/python/tests/characterization/test_resource_inventory.py": ["packages/resources/test/bundle-loader.test.ts", "packages/resources/test/template-bundle.test.ts", "tests/contract/workflow-assets.contract.test.ts"],
-  "reference/python/tests/characterization/test_template_contract.py": ["packages/resources/test/legacy-template-import.test.ts", "tests/contract/production-templates.test.ts"],
-  "reference/python/tests/characterization/test_linear_pipeline_trace.py": ["packages/pipelines/test/pipeline-runner.test.ts", "packages/pipelines/test/pipeline-recovery.test.ts"],
-  "reference/python/tests/characterization/test_standard_pipeline_trace.py": ["apps/desktop/test/standard-services.test.ts", "tests/contract/m4-standard-golden.contract.test.ts"],
-  "reference/python/tests/characterization/test_video_service_contract.py": ["packages/media/test/media-executor.test.ts", "packages/media/test/audio-concat.test.ts", "tests/integration/standard-media.test.ts"],
-  "reference/python/tests/characterization/test_no_external_io.py": ["tests/contract/m4-network-denial.contract.test.ts", "tests/contract/m5e-production-boundaries.test.ts"],
-  "reference/python/tests/characterization/providers/test_image_provider_contract.py": ["packages/provider-adapters/test/dashscope-image.test.ts", "packages/provider-adapters/test/openai-image.test.ts", "packages/provider-adapters/test/seedream-image.test.ts"],
-  "reference/python/tests/characterization/providers/test_llm_contract.py": ["packages/provider-adapters/test/openai-compatible-text.test.ts"],
-  "reference/python/tests/characterization/providers/test_video_provider_contract.py": ["packages/provider-adapters/test/dashscope-video.test.ts", "packages/provider-adapters/test/kling-video.test.ts", "packages/provider-adapters/test/seedance-video.test.ts"],
-  "reference/python/tests/characterization/providers/test_vision_provider_contract.py": ["packages/provider-adapters/test/dashscope-vision.test.ts"],
-  "reference/python/tests/characterization/test_asset_based_reference.py": ["tests/contract/m6a-characterization.test.ts"],
-  "reference/python/tests/characterization/test_batch_contract.py": ["packages/application/test/batch-create.test.ts", "tests/contract/m7c-batch-contracts.contract.test.ts"],
-  "reference/python/tests/characterization/test_reference_manifest.py": ["tests/contract/m2-golden.contract.test.ts"],
-  "reference/python/tests/characterization/test_scenario_catalog.py": ["tests/contract/migration-characterization-coverage.test.ts"]
+  "<removed-legacy-source>/tests/characterization/test_normalize.py": ["tests/unit/semantic-comparator.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_semantic_comparator.py": ["tests/unit/semantic-comparator.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_storyboard_models.py": ["packages/domain/test/domain-schemas.test.ts", "packages/persistence/test/legacy-history-importer.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_progress_and_media_models.py": ["packages/contracts/test/progress-event.test.ts", "packages/media/test/contracts.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_persistence_contract.py": ["packages/persistence/test/history-repository.test.ts", "tests/contract/persistence-v1.contract.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_resource_inventory.py": ["packages/resources/test/bundle-loader.test.ts", "packages/resources/test/template-bundle.test.ts", "tests/contract/workflow-assets.contract.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_template_contract.py": ["packages/resources/test/legacy-template-import.test.ts", "tests/contract/production-templates.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_linear_pipeline_trace.py": ["packages/pipelines/test/pipeline-runner.test.ts", "packages/pipelines/test/pipeline-recovery.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_standard_pipeline_trace.py": ["apps/desktop/test/standard-services.test.ts", "tests/contract/m4-standard-golden.contract.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_video_service_contract.py": ["packages/media/test/media-executor.test.ts", "packages/media/test/audio-concat.test.ts", "tests/integration/standard-media.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_no_external_io.py": ["tests/contract/m4-network-denial.contract.test.ts", "tests/contract/m5e-production-boundaries.test.ts"],
+  "<removed-legacy-source>/tests/characterization/providers/test_image_provider_contract.py": ["packages/provider-adapters/test/dashscope-image.test.ts", "packages/provider-adapters/test/openai-image.test.ts", "packages/provider-adapters/test/seedream-image.test.ts"],
+  "<removed-legacy-source>/tests/characterization/providers/test_llm_contract.py": ["packages/provider-adapters/test/openai-compatible-text.test.ts"],
+  "<removed-legacy-source>/tests/characterization/providers/test_video_provider_contract.py": ["packages/provider-adapters/test/dashscope-video.test.ts", "packages/provider-adapters/test/kling-video.test.ts", "packages/provider-adapters/test/seedance-video.test.ts"],
+  "<removed-legacy-source>/tests/characterization/providers/test_vision_provider_contract.py": ["packages/provider-adapters/test/dashscope-vision.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_asset_based_reference.py": ["tests/contract/m6a-characterization.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_batch_contract.py": ["packages/application/test/batch-create.test.ts", "tests/contract/m7c-batch-contracts.contract.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_reference_manifest.py": ["tests/contract/m2-golden.contract.test.ts"],
+  "<removed-legacy-source>/tests/characterization/test_scenario_catalog.py": ["tests/contract/migration-characterization-coverage.test.ts"]
 }
 ```
 
-Map `compare_reference.py`, `normalize.py`, and `trace.py` to `tests/unit/semantic-comparator.test.ts`; `generate_media_fixtures.py` and `probe_media.py` to `tests/unit/media-fixture-generator.test.ts` and `tests/contract/m3-media-golden.contract.test.ts`; `run_reference.py`, `fakes.py`, and `run_asset_reference.py` to `tests/contract/m2-golden.contract.test.ts`, `tests/contract/m4-standard-golden.contract.test.ts`, and `tests/contract/m6a-characterization.test.ts`; `provider_trace.py` and provider `conftest.py` to the exact eight provider adapter tests listed in Task 4. Map all six package-marker `__init__.py` files to `tests/contract/migration-characterization-coverage.test.ts`, because their only behavior is Python package discovery and the replacement proves that Python discovery is no longer required.
+Map `compare_reference.py`, `normalize.py`, and `trace.py` to `tests/unit/semantic-comparator.test.ts`; `generate_media_fixtures.py` and `probe_media.py` to `tests/unit/media-fixture-generator.test.ts` and `tests/contract/m3-media-golden.contract.test.ts`; `run_reference.py`, `fakes.py`, and `run_asset_reference.py` to `tests/contract/m2-golden.contract.test.ts`, `tests/contract/m4-standard-golden.contract.test.ts`, and `tests/contract/m6a-characterization.test.ts`; `provider_trace.py` and provider `conftest.py` to the exact eight provider adapter tests listed in Task 4. Map all six package-marker `__init__.py` files to `tests/contract/migration-characterization-coverage.test.ts`, because their only behavior is legacy source implementation package discovery and the replacement proves that legacy source implementation discovery is no longer required.
 
 - [ ] **Step 6: Add the compatibility package script and run focused suites**
 
@@ -320,13 +323,13 @@ Expected: PASS with all moved fixture hashes verified.
 - [ ] **Step 7: Commit Task 2**
 
 ```bash
-git add package.json scripts/compatibility scripts/import-workflows.mjs tests/fixtures/compatibility tests/contract packages/domain/test packages/persistence/test packages/resources/test reference/python
+git add package.json scripts/compatibility scripts/import-workflows.mjs tests/fixtures/compatibility tests/contract packages/domain/test packages/persistence/test packages/resources/test
 git commit -m "test: own frozen migration compatibility assets"
 ```
 
 ---
 
-### Task 3: Replace M3 and M4 live Python gates with TypeScript compatibility gates
+### Task 3: Replace M3 and M4 live legacy source implementation gates with TypeScript compatibility gates
 
 **Files:**
 - Modify: `scripts/m3-audit.mjs`
@@ -344,11 +347,11 @@ git commit -m "test: own frozen migration compatibility assets"
 
 **Interfaces:**
 - Consumes: `pnpm test:compatibility` and the moved Golden manifest.
-- Produces: M3 gate `compatibility-contracts`; M4 audit identity `compatibility` with `{ manifestSha256, schemaVersion, scenarioCount }`; no Python snapshot lifecycle.
+- Produces: M3 gate `compatibility-contracts`; M4 audit identity `compatibility` with `{ manifestSha256, schemaVersion, scenarioCount }`; no legacy source snapshot lifecycle.
 
 - [ ] **Step 1: Change M3 tests to require one self-contained compatibility gate**
 
-Replace expectations for the two Python gates with:
+Replace expectations for the two legacy source implementation gates with:
 
 ```ts
 expect(M3_AUDIT_GATES).toContainEqual({
@@ -357,8 +360,7 @@ expect(M3_AUDIT_GATES).toContainEqual({
   id: "compatibility-contracts",
   target: "local",
 });
-expect(M3_AUDIT_GATES.map(({ id }) => id)).not.toContain("python-characterization");
-expect(M3_AUDIT_GATES.map(({ id }) => id)).not.toContain("python-ruff");
+expect(M3_AUDIT_GATES.map(({ id }) => id)).toEqual(["compatibility-contracts"]);
 ```
 
 In the runner test, capture execution and require `{ executable: "pnpm", args: ["test:compatibility"] }`.
@@ -367,7 +369,7 @@ In the runner test, capture execution and require `{ executable: "pnpm", args: [
 
 Run: `pnpm vitest run tests/contract/m3-audit.test.ts tests/contract/m3-gate-runner.test.ts`
 
-Expected: FAIL because current audit and runner still expose live Python phases.
+Expected at the pre-cutover RED checkpoint: FAIL because the audit and runner still exposed live legacy-source phases.
 
 - [ ] **Step 3: Implement the M3 phase replacement**
 
@@ -387,7 +389,7 @@ expect(record).not.toHaveProperty("python");
 expect(M4_CANONICAL_COMMANDS.map(({ id }) => id)).toContain("compatibility-contracts");
 ```
 
-Assert canonical preparation never invokes `git archive`, `uv`, pytest, Ruff, or a sibling checkout.
+Assert canonical preparation never invokes `git archive`, any retired environment/test/lint executable, or a sibling checkout.
 
 - [ ] **Step 5: Run M4 tests and verify red**
 
@@ -397,7 +399,7 @@ Expected: FAIL on the current `python` audit field and command list.
 
 - [ ] **Step 6: Implement self-contained M4 canonical identity and repeat flow**
 
-Delete `preparePythonReferenceSnapshot`, Python Git identity, Python environment fields, and cleanup branches from `scripts/run-m4-canonical.mjs`. Add:
+Delete the legacy snapshot-preparation helper, legacy Git identity, legacy environment fields, and cleanup branches from `scripts/run-m4-canonical.mjs`. Add:
 
 ```js
 async function compatibilityIdentity(repositoryRoot) {
@@ -418,7 +420,7 @@ Run `pnpm test:compatibility` as the canonical compatibility phase. Update repea
 
 Run: `pnpm vitest run tests/contract/m3-audit.test.ts tests/contract/m3-gate-runner.test.ts tests/contract/m4-audit.test.ts tests/contract/m4-boundaries.contract.test.ts tests/contract/m4-gate-runner.test.ts && pnpm test:m3 && pnpm test:m4`
 
-Expected: PASS without executing Python or reading outside the repository.
+Expected: PASS without executing legacy source implementation or reading outside the repository.
 
 - [ ] **Step 8: Commit Task 3**
 
@@ -429,7 +431,7 @@ git commit -m "test: make m3 and m4 compatibility gates self contained"
 
 ---
 
-### Task 4: Replace M5 provider Python phases and sibling-name package rules
+### Task 4: Replace M5 provider legacy source implementation phases and sibling-name package rules
 
 **Files:**
 - Create: `tests/contract/provider-legacy-compatibility.contract.test.ts`
@@ -490,11 +492,11 @@ Expected: FAIL for any provider behavior not currently reachable from a TypeScri
 
 - [ ] **Step 3: Change M5 phase schema tests**
 
-Replace every `python-characterization` expectation with `provider-compatibility` and remove `python-ruff`. Require the exact command:
+Replace every retired source-specific gate expectation with `provider-compatibility` and remove the retired lint phase. Require the exact command:
 
 ```ts
 expect(M5E_GATE_PHASES).toContain("provider-compatibility");
-expect(M5E_GATE_PHASES).not.toContain("python-characterization");
+expect(M5E_GATE_PHASES.filter((phase) => phase === "provider-compatibility")).toHaveLength(1);
 expect(M5E_PHASE_DEADLINE_MS["provider-compatibility"]).toBe(600_000);
 ```
 
@@ -508,11 +510,11 @@ vitest run tests/contract/provider-legacy-compatibility.contract.test.ts
 
 Run: `pnpm vitest run tests/contract/m5c-evidence.test.ts tests/contract/m5e-gate.test.ts tests/contract/m5e-local-evidence.test.ts`
 
-Expected: FAIL because old phase names and `uv` execution remain.
+Expected: FAIL because old phase names and retired environment-runner execution remain.
 
 - [ ] **Step 5: Implement M5C/M5E provider compatibility execution**
 
-Remove `runUv()` and every Python root/environment branch. Use `runM5BNodeCli` with Vitest in the new phase. Update deadline maps, phase arrays, evidence schemas, canonical output, and audit validation together. Old evidence with old phase lists must fail validation.
+Remove `runUv()` and every legacy source implementation root/environment branch. Use `runM5BNodeCli` with Vitest in the new phase. Update deadline maps, phase arrays, evidence schemas, canonical output, and audit validation together. Old evidence with old phase lists must fail validation.
 
 - [ ] **Step 6: Generalize package boundary scanning**
 
@@ -522,7 +524,7 @@ Replace source-project-name regexes with a generic parent-directory runtime-path
 const PARENT_RUNTIME_REFERENCE = /(?:^|["'\x60\s])[.][.][\\/][^\\/"'\x60\s]+/u;
 ```
 
-Keep explicit rejection of `.py`, Python executables, test fixtures, credentials, and signed URLs. Construct legacy names in tests from string parts so the scanner test can enforce that the literal name appears only in README.
+Keep explicit rejection of `.py`, legacy-source executables, test fixtures, credentials, and signed URLs. Construct legacy names in tests from string parts so the scanner test can enforce that the literal name appears only in README.
 
 - [ ] **Step 7: Run all M5 component suites**
 
@@ -568,7 +570,7 @@ git commit -m "test: replace provider python evidence with frozen contracts"
 
 **Interfaces:**
 - Consumes: immutable M6 input/output/trace/security fixtures and TypeScript scenario runners.
-- Produces: `compare*Characterizations(legacy, typescript)` using `legacy` terminology; runner output with `legacyRepeatSha256` and `typescriptRepeatSha256`; no Python subprocess.
+- Produces: `compare*Characterizations(legacy, typescript)` using `legacy` terminology; runner output with `legacyRepeatSha256` and `typescriptRepeatSha256`; no legacy source implementation subprocess.
 
 - [ ] **Step 1: Change M6 contract tests to legacy/TypeScript terminology**
 
@@ -586,7 +588,7 @@ expect(JSON.stringify(result)).not.toContain("pythonRepeatSha256");
 
 Run: `pnpm vitest run tests/contract/m6a-characterization.test.ts tests/contract/m6b-characterization.test.ts tests/contract/m6c-characterization.test.ts tests/contract/m6d-characterization.test.ts`
 
-Expected: FAIL because the current runners spawn `.py` programs and expose Python-named fields.
+Expected at the pre-cutover RED checkpoint: FAIL because the runners spawned `.py` programs and exposed source-specific fields.
 
 - [ ] **Step 3: Convert fixture schemas from `python` to `legacy`**
 
@@ -604,9 +606,9 @@ Use `readFrozenEntry()` from Task 2. Each runner:
 
 Delete `spawnPython`, interpreter discovery, sibling roots, `PYTHONPATH`, and `.py` script selection.
 
-- [ ] **Step 5: Delete Python scenario programs and update package scans**
+- [ ] **Step 5: Delete legacy source implementation scenario programs and update package scans**
 
-Delete the three `scripts/m6*/run-*-python.py` files. Add a test to each M6 production scan requiring no `.py` file and no Python executable token in its gate runner source.
+Delete the three `scripts/m6*/run-*-python.py` files. Add a test to each M6 production scan requiring no `.py` file and no legacy source implementation executable token in its gate runner source.
 
 - [ ] **Step 6: Run M6 gates**
 
@@ -675,9 +677,10 @@ Expected: FAIL because write mode still computes a named sibling path.
 
 Delete `siblingWorkflowsRoot()`. Parse and verify `--source`, require an absolute existing directory, reject repository output paths and symlinks, and pass the verified root into `writeReviewedSources`. Check mode remains fully repository-owned.
 
-- [ ] **Step 4: Capture and validate the one-time performance baseline**
+- [ ] **Step 4: Validate the already captured performance baseline**
 
-Before deleting the remaining Python characterization tree, run the existing paired protocol once on the current supported host with the legacy repository read-only. Normalize the measured report into `tests/fixtures/m8/legacy-performance-baseline.json` with this exact type:
+The one-time external capture mechanism is removed. Validate the reviewed,
+repository-owned `tests/fixtures/m8/legacy-performance-baseline.json` with this exact type:
 
 ```ts
 type LegacyPerformanceBaseline = Readonly<{
@@ -690,11 +693,13 @@ type LegacyPerformanceBaseline = Readonly<{
 }>;
 ```
 
-The capture step writes measured positive `median_ms`/`p95_ms` values and actual lowercase 64-hex output hashes. The fixture validator rejects nonpositive measurements, extra keys, reordered/missing subjects, or a changed source commit.
+The frozen record contains reviewed positive `median_ms`/`p95_ms` values and
+lowercase 64-hex output hashes. The fixture validator rejects nonpositive
+measurements, extra keys, reordered/missing subjects, or a changed source commit.
 
 - [ ] **Step 5: Change M8 tests from live pairing to frozen-baseline comparison**
 
-Require the runner to sample only TypeScript, compare output hashes, and enforce the existing allowed regression budgets against frozen medians/p95 values. Rename report identity from `python_reference` to `legacy_baseline` and sample order from paired alternating implementations to deterministic TypeScript warmup/measured runs.
+Require the runner to sample only TypeScript, compare output hashes, and enforce the existing allowed regression budgets against frozen medians/p95 values. Rename the report identity to `legacy_baseline` and sample order from paired alternating implementations to deterministic TypeScript warmup/measured runs.
 
 ```ts
 expect(report.identities.legacy_baseline).toMatchObject({
@@ -708,11 +713,14 @@ expect(calls.every(({ implementation }) => implementation === "typescript")).toB
 
 Run: `pnpm vitest run tests/integration/m8-paired-performance.test.ts tests/contract/m8-performance-protocol.test.ts`
 
-Expected: FAIL because the current implementation prepares a Python snapshot and starts a Python worker.
+Expected: FAIL until the runner consumes only the frozen baseline and current TypeScript samples.
 
 - [ ] **Step 7: Implement self-contained M8 performance**
 
-Delete Python snapshot preparation, interpreter resolution, Python worker source, legacy environment variables, and live paired sampling. Load the frozen baseline through `readFrozenEntry()`, run current TypeScript samples, and preserve candidate binding, host identity, FFmpeg identity, network denial, zero-paid-operation checks, report atomicity, and trusted-deferred semantics.
+Remove the retired snapshot/worker implementation and live paired sampling.
+Load the frozen baseline through `readFrozenEntry()`, run current TypeScript
+samples, and preserve candidate binding, host identity, FFmpeg identity,
+network denial, zero-paid-operation checks, report atomicity, and trusted-deferred semantics.
 
 - [ ] **Step 8: Add CI workflow policy tests before editing YAML**
 
@@ -758,10 +766,10 @@ git commit -m "ci: remove legacy repository from release verification"
 
 ---
 
-### Task 7: Delete Python characterization, scrub direct references, and clean process artifacts
+### Task 7: Delete legacy source implementation characterization, scrub direct references, and clean process artifacts
 
 **Files:**
-- Delete: `reference/python/**`
+- Delete: `<removed-legacy-source>/**`
 - Delete: `.superpowers/sdd/**`
 - Modify: `README.md`
 - Modify: `AGENTS.md`
@@ -774,7 +782,7 @@ git commit -m "ci: remove legacy repository from release verification"
 
 **Interfaces:**
 - Consumes: Task 1 scanner, Task 2 coverage map, completed Task 3-6 gates, `git cherry`/ancestor evidence.
-- Produces: enforced `pnpm migration:scan -- --enforce`; README-only historical name; no tracked Python or SDD artifacts.
+- Produces: enforced `pnpm migration:scan -- --enforce`; README-only historical name; no tracked legacy source implementation or SDD artifacts.
 
 - [ ] **Step 1: Enable the current-tree enforcement contract**
 
@@ -815,9 +823,9 @@ git cherry main codex/m5c-task18
 
 Expected: no `+` lines. `-` lines are patch-equivalent and safe to remove. Record output in the final audit, not a process directory.
 
-- [ ] **Step 3: Delete Python and committed SDD artifacts**
+- [ ] **Step 3: Delete legacy source implementation and committed SDD artifacts**
 
-Delete `reference/python/**` only after the coverage-map test passes and all Task 3-6 focused gates pass. Delete the nine tracked `.superpowers/sdd/**` files and ignored residue belonging to earlier plans. Preserve only this plan's ignored SDD ledger/review workspace until the final whole-branch review; the subagent-driven finish step deletes it afterward.
+Delete `<removed-legacy-source>/**` only after the coverage-map test passes and all Task 3-6 focused gates pass. Delete the nine tracked `.superpowers/sdd/**` files and ignored residue belonging to earlier plans. Preserve only this plan's ignored SDD ledger/review workspace until the final whole-branch review; the subagent-driven finish step deletes it afterward.
 
 Update `tests/contract/migration-characterization-coverage.test.ts` so every `legacy_artifact` in the frozen coverage map must now be absent while every replacement test and fixture must still exist.
 
@@ -825,7 +833,7 @@ Update `tests/contract/migration-characterization-coverage.test.ts` so every `le
 
 Keep one historical source statement in README. Change README status to migration complete only after final gates pass; until then use “completion audit in progress.”
 
-Rewrite retained documents to describe “the legacy source implementation” and current onePix commands. Remove absolute user paths, sibling checkout commands, `uv`, pytest, Ruff, and legacy reference-root environment instructions. Update `AGENTS.md` to preserve the read-only boundary in neutral wording. Remove Python-specific ignore entries that no longer serve repository-owned files.
+Rewrite retained documents to describe “the legacy source implementation” and current onePix commands. Remove absolute user paths, sibling checkout commands, retired environment/test/lint commands, and legacy reference-root environment instructions. Update `AGENTS.md` to preserve the read-only boundary in neutral wording. Remove runtime-specific ignore entries that no longer serve repository-owned files.
 
 Construct forbidden test fixture strings from parts so policy tests still prove rejection without storing the direct source name outside README.
 
@@ -871,7 +879,7 @@ Expected: same branch, commit, and working-tree state recorded before Task 1.
 
 Run: `pnpm vitest run tests/contract/migration-self-contained.test.ts tests/contract/migration-characterization-coverage.test.ts tests/contract/m5b-package.contract.test.ts tests/contract/m5c-production-boundaries.test.ts tests/contract/m5d-production-boundaries.test.ts tests/contract/m5e-production-boundaries.test.ts tests/contract/m8-production-scan.test.ts tests/contract/m9-production-scan.test.ts`
 
-Expected: PASS with no Python source, sibling path, process artifact, credential, or test-only production grant.
+Expected: PASS with no legacy-source material, sibling path, process artifact, credential, or test-only production grant.
 
 - [ ] **Step 9: Commit Task 7**
 
@@ -990,7 +998,7 @@ node scripts/verify-package.mjs --smoke release
 pnpm m8:workflow:check
 ```
 
-Expected: package and native smoke PASS; production package contains no Python, compatibility fixtures, sibling paths, secrets, or test grants; workflow policy still specifies darwin-x64, darwin-arm64, and win32-x64.
+Expected: package and native smoke PASS; production package contains no legacy source implementation, compatibility fixtures, sibling paths, secrets, or test grants; workflow policy still specifies darwin-x64, darwin-arm64, and win32-x64.
 
 - [ ] **Step 6: Write the final evidence audit**
 

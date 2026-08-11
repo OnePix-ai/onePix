@@ -1,6 +1,8 @@
-import { chmod, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { mkdtemp, rm } from "node:fs/promises";
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -37,9 +39,19 @@ import { runM4Repeat, validateM4AttemptEvidence } from "../../scripts/run-m4-rep
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
 import { resolvePnpmInvocation } from "../../scripts/m4-process.mjs";
 // @ts-ignore Executable Node scripts intentionally have no declaration files.
-import { preparePythonReferenceSnapshot, verifyPythonSnapshot } from "../../scripts/run-m4-canonical.mjs";
+import { readM4CompatibilityIdentity } from "../../scripts/m4-compatibility.mjs";
 
 const candidate = "a".repeat(40);
+interface CompatibilityIdentity {
+  manifestSha256: string;
+  scenarioCount: number;
+  schemaVersion: number;
+}
+const compatibility = Object.freeze({
+  manifestSha256: "c".repeat(64),
+  scenarioCount: 17,
+  schemaVersion: 1,
+});
 const roots: string[] = [];
 const template = templateBundleRefSchema.parse({
   digest: "b".repeat(64),
@@ -55,9 +67,52 @@ afterEach(async () => {
 });
 
 async function temporaryRepository(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "onepix-m4-boundary-"));
+  const root = await realpath(
+    await mkdtemp(join(tmpdir(), "onepix-m4-boundary-")),
+  );
   roots.push(root);
   return root;
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+async function writeFrozenCompatibility(
+  repositoryRoot: string,
+  options: {
+    readonly malformedEntry?: boolean;
+    readonly scenarioManifestSha256?: string;
+  } = {},
+) {
+  const root = join(repositoryRoot, "tests", "fixtures", "compatibility");
+  const scenarioPath = join(root, "golden", "standard-basic.json");
+  const scenarioBytes = `${JSON.stringify({ scenario: "standard-basic" }, null, 2)}\n`;
+  const scenario = {
+    path: "standard-basic.json",
+    sha256: options.scenarioManifestSha256 ?? sha256(scenarioBytes),
+    ...(options.malformedEntry ? { unexpected: true } : {}),
+  };
+  const goldenBytes = `${JSON.stringify({
+    schema_version: 1,
+    scenarios: { "standard-basic": scenario },
+  }, null, 2)}\n`;
+  const manifestBytes = `${JSON.stringify({
+    entries: [
+      { path: "golden/manifest.json", sha256: sha256(goldenBytes) },
+      { path: "golden/standard-basic.json", sha256: sha256(scenarioBytes) },
+    ],
+    schema_version: 1,
+  }, null, 2)}\n`;
+  await mkdir(dirname(scenarioPath), { recursive: true });
+  await writeFile(scenarioPath, scenarioBytes, "utf8");
+  await writeFile(join(root, "golden", "manifest.json"), goldenBytes, "utf8");
+  await writeFile(join(root, "manifest.json"), manifestBytes, "utf8");
+  return Object.freeze({
+    manifestSha256: sha256(goldenBytes),
+    scenarioCount: 1,
+    schemaVersion: 1,
+  });
 }
 
 function git(options: {
@@ -112,18 +167,8 @@ function canonicalDependencies(repositoryRoot: string, overrides: {
       };
     },
     git: git(overrides),
-    goldenIdentity: async () => ({
-      fixtureCatalogSha256: "c".repeat(64),
-      goldenIndexSha256: "d".repeat(64),
-    }),
+    compatibilityIdentity: async () => compatibility,
     platform: "darwin",
-    pythonIdentity: async () => ({
-      commit: "848b054e4fae40dabc62ec58e960b573e83793ac",
-      implementation: "python-0.3.0",
-      snapshot: "fixture-snapshot",
-      sourceTreeSha256: "e".repeat(64),
-      verifiedFiles: 1,
-    }),
     readAudit: async () => [{ kind: "ready", pid: 1 }],
     repositoryRoot,
     runId: () => "run-fixture-0001",
@@ -453,6 +498,16 @@ describe("M4 focused runner", () => {
 });
 
 describe("M4 candidate-bound canonical evidence", () => {
+  it("reads the actual frozen Golden identity through the sealed top manifest", async () => {
+    await expect(readM4CompatibilityIdentity(
+      resolve(dirname(fileURLToPath(import.meta.url)), "../.."),
+    )).resolves.toEqual({
+      manifestSha256: "5d028b65928afa7e1b5e930dc27ca067d59d9788db971e64f3a8821ed0c632df",
+      scenarioCount: 17,
+      schemaVersion: 1,
+    });
+  });
+
   it("injects the native pnpm resolver for canonical Windows commands", async () => {
     const repositoryRoot = await temporaryRepository();
     const pnpmArgs: Array<readonly string[]> = [];
@@ -468,73 +523,89 @@ describe("M4 candidate-bound canonical evidence", () => {
         };
       },
     });
-    expect(pnpmArgs).toHaveLength(4);
+    expect(pnpmArgs).toHaveLength(5);
   });
 
-  it("rejects an extra file in the pinned Python snapshot", async () => {
+  it("binds canonical evidence to the frozen compatibility manifest identity", async () => {
     const root = await temporaryRepository();
-    await writeFile(join(root, "expected.py"), "expected\n", "utf8");
-    await writeFile(join(root, "sitecustomize.py"), "raise RuntimeError\n", "utf8");
-    const expected = Buffer.from("expected\n");
-    const header = Buffer.from(`blob ${expected.length}\0`, "utf8");
-    const blob = (await import("node:crypto")).createHash("sha1")
-      .update(Buffer.concat([header, expected]))
-      .digest("hex");
+    const result = await runM4Canonical(
+      { allowDirty: false },
+      canonicalDependencies(root),
+    );
 
-    await expect(
-      verifyPythonSnapshot(
-        root,
-        `100644 blob ${blob}\texpected.py\0`,
-      ),
-    ).rejects.toThrow(/unexpected path.*sitecustomize\.py/iu);
-  });
-
-  it("accepts a valid executable Git blob when Windows loses execute bits", async () => {
-    const root = await temporaryRepository();
-    const path = join(root, "script.py");
-    const expected = Buffer.from("#!/usr/bin/env python\n");
-    await writeFile(path, expected);
-    await chmod(path, 0o644);
-    const header = Buffer.from(`blob ${expected.length}\0`, "utf8");
-    const blob = (await import("node:crypto")).createHash("sha1")
-      .update(Buffer.concat([header, expected]))
-      .digest("hex");
-    const tree = `100755 blob ${blob}\tscript.py\0`;
-
-    await expect(
-      verifyPythonSnapshot(root, tree, { platform: "win32" }),
-    ).resolves.toEqual([`script.py\0${blob}`]);
-    await expect(
-      verifyPythonSnapshot(root, tree, { platform: "linux" }),
-    ).rejects.toThrow(/mode differs.*script\.py/iu);
-    await expect(
-      verifyPythonSnapshot(
-        root,
-        `120000 blob ${blob}\tscript.py\0`,
-        { platform: "win32" },
-      ),
-    ).rejects.toThrow(/mode differs.*script\.py/iu);
-
-    await writeFile(path, "mutated\n", "utf8");
-    await expect(
-      verifyPythonSnapshot(root, tree, { platform: "win32" }),
-    ).rejects.toThrow(/snapshot differs.*script\.py/iu);
-  });
-
-  it("extracts each pinned Python snapshot into a fresh private directory", async () => {
-    const pollutedRoot = await temporaryRepository();
-    await writeFile(join(pollutedRoot, "sitecustomize.py"), "polluted\n", "utf8");
-    const prepared = await preparePythonReferenceSnapshot({
-      pythonEnvironmentRoot: pollutedRoot,
-      repositoryRoot: pollutedRoot,
-    }, {
-      archive: async (targetRoot: string) => {
-        await writeFile(join(targetRoot, "expected.py"), "expected\n", "utf8");
-      },
+    expect(result.compatibility).toEqual({
+      manifestSha256: "c".repeat(64),
+      scenarioCount: 17,
+      schemaVersion: 1,
     });
-    roots.push(prepared.temporaryRoot);
-    expect(prepared.root).not.toBe(pollutedRoot);
-    expect(await readdir(prepared.root)).toEqual(["expected.py"]);
+    expect(result).not.toHaveProperty("python");
+  });
+
+  it("rejects a malformed entry in the hash-sealed golden manifest", async () => {
+    const root = await temporaryRepository();
+    await writeFrozenCompatibility(root, { malformedEntry: true });
+    const dependencies = {
+      ...canonicalDependencies(root),
+      compatibilityIdentity: undefined,
+    };
+
+    await expect(runM4Canonical(
+      { allowDirty: false },
+      dependencies,
+    )).rejects.toThrow(/golden compatibility scenario/iu);
+  });
+
+  it("rejects a golden scenario hash that differs from the sealed entry", async () => {
+    const root = await temporaryRepository();
+    await writeFrozenCompatibility(root, {
+      scenarioManifestSha256: "d".repeat(64),
+    });
+    const dependencies = {
+      ...canonicalDependencies(root),
+      compatibilityIdentity: undefined,
+    };
+
+    await expect(runM4Canonical(
+      { allowDirty: false },
+      dependencies,
+    )).rejects.toThrow(/scenario set differs/iu);
+  });
+
+  it("rejects stale Python-shaped canonical attempt evidence", async () => {
+    const repositoryRoot = await temporaryRepository();
+    const runId = "stale-python-0001";
+    await runM4Canonical(
+      { allowDirty: false, repeatAttempt: 1, runId },
+      canonicalDependencies(repositoryRoot),
+    );
+    const attemptPath = join(
+      repositoryRoot,
+      "test-results",
+      "m4",
+      candidate,
+      "local",
+      "attempt-01.json",
+    );
+    const record = JSON.parse(await readFile(attemptPath, "utf8")) as Record<string, unknown>;
+    delete record.compatibility;
+    record.python = {
+      commit: "848b054e4fae40dabc62ec58e960b573e83793ac",
+      implementation: "python-0.3.0",
+      snapshot: "stale",
+      sourceTreeSha256: "f".repeat(64),
+      verifiedFiles: 1,
+    };
+    record.schemaVersion = 1;
+    await writeFile(attemptPath, JSON.stringify(record), "utf8");
+
+    await expect(validateM4AttemptEvidence(attemptPath, {
+      attempt: 1,
+      candidate,
+      compatibility,
+      launchedAt: "2026-07-27T23:59:59.000Z",
+      repositoryRoot,
+      runId,
+    })).rejects.toThrow(/schema is invalid/iu);
   });
 
   it("accepts pnpm's literal argument separator and rejects unknown flags", () => {
@@ -546,7 +617,7 @@ describe("M4 candidate-bound canonical evidence", () => {
     );
   });
 
-  it("uses the fixed six-command local plan and writes candidate-bound evidence", async () => {
+  it("uses the fixed self-contained local plan and writes candidate-bound evidence", async () => {
     const repositoryRoot = await temporaryRepository();
     const result = await runM4Canonical(
       { allowDirty: false, repeatAttempt: 1 },
@@ -558,8 +629,7 @@ describe("M4 candidate-bound canonical evidence", () => {
         ({ id }: { readonly id: string }) => id,
       ),
     ).toEqual([
-      "python-characterization",
-      "python-ruff",
+      "compatibility-contracts",
       "m4-tests",
       "m4-coverage",
       "real-media",
@@ -573,10 +643,10 @@ describe("M4 candidate-bound canonical evidence", () => {
       trusted: false,
       packaged: false,
     });
-    expect(result.commands).toHaveLength(6);
+    expect(result.commands).toHaveLength(5);
     expect(result.commands.every(({ exitCode }: { exitCode: number }) => exitCode === 0))
       .toBe(true);
-    expect(result.commands.slice(2).every((
+    expect(result.commands.every((
       command: { externalIoAttempts?: number; networkDenialReadyProcesses?: number },
     ) =>
       command.externalIoAttempts === 0 &&
@@ -670,7 +740,7 @@ describe("M4 candidate-bound canonical evidence", () => {
       { allowDirty: false },
       canonicalDependencies(repositoryRoot, {
         candidateAfter: "b".repeat(40),
-        candidateChangeAt: 14,
+          candidateChangeAt: 12,
       }),
     )).rejects.toThrow(/candidate changed/iu);
     await expect(stat(join(
@@ -719,18 +789,24 @@ describe("M4 strict repeat gate", () => {
     let active = 0;
     let peak = 0;
     const summary = await runM4Repeat({
+      compatibilityIdentity: async () => compatibility,
       git: git(),
       repositoryRoot,
       runCanonical: async (
         attempt: number,
-        context: { readonly runId: string },
+        context: { readonly compatibility: typeof compatibility; readonly runId: string },
       ) => {
         active += 1;
         peak = Math.max(peak, active);
         calls.push(attempt);
         await Promise.resolve();
         active -= 1;
-        return { candidate, runId: context.runId, status: "PASS" as const };
+        return {
+          candidate,
+          compatibility: context.compatibility,
+          runId: context.runId,
+          status: "PASS" as const,
+        };
       },
       runId: (() => {
         let value = 0;
@@ -740,7 +816,7 @@ describe("M4 strict repeat gate", () => {
 
     expect(calls).toEqual(Array.from({ length: 20 }, (_, index) => index + 1));
     expect(peak).toBe(1);
-    expect(summary).toMatchObject({ candidate, status: "PASS" });
+    expect(summary).toMatchObject({ candidate, compatibility, schemaVersion: 2, status: "PASS" });
     expect(summary.attempts).toEqual(
       Array.from({ length: 20 }, (_, index) => ({
         attempt: index + 1,
@@ -756,15 +832,21 @@ describe("M4 strict repeat gate", () => {
     const calls: number[] = [];
     await expect(
       runM4Repeat({
+        compatibilityIdentity: async () => compatibility,
         git: git(),
         repositoryRoot,
         runCanonical: async (
           attempt: number,
-          context: { readonly runId: string },
+          context: { readonly compatibility: typeof compatibility; readonly runId: string },
         ) => {
           calls.push(attempt);
           if (attempt === 3) throw new Error("attempt failed");
-          return { candidate, runId: context.runId, status: "PASS" as const };
+          return {
+            candidate,
+            compatibility: context.compatibility,
+            runId: context.runId,
+            status: "PASS" as const,
+          };
         },
       }),
     ).rejects.toThrow("attempt failed");
@@ -788,14 +870,20 @@ describe("M4 strict repeat gate", () => {
     const calls: number[] = [];
     await expect(
       runM4Repeat({
+        compatibilityIdentity: async () => compatibility,
         git: git({ candidateAfter: "b".repeat(40) }),
         repositoryRoot,
         runCanonical: async (
           attempt: number,
-          context: { readonly runId: string },
+          context: { readonly compatibility: typeof compatibility; readonly runId: string },
         ) => {
           calls.push(attempt);
-          return { candidate, runId: context.runId, status: "PASS" as const };
+          return {
+            candidate,
+            compatibility: context.compatibility,
+            runId: context.runId,
+            status: "PASS" as const,
+          };
         },
       }),
     ).rejects.toThrow(/candidate changed/iu);
@@ -820,6 +908,7 @@ describe("M4 strict repeat gate", () => {
     }), "utf8");
 
     await expect(runM4Repeat({
+      compatibilityIdentity: async () => compatibility,
       executeCanonical: async () => 0,
       git: git(),
       pnpmInvocation: (args: readonly string[]) => ({
@@ -850,6 +939,7 @@ describe("M4 strict repeat gate", () => {
     await expect(validateM4AttemptEvidence(attemptPath, {
       attempt: 1,
       candidate,
+      compatibility,
       launchedAt: "2026-07-27T23:59:59.000Z",
       repositoryRoot,
       runId,
@@ -866,10 +956,66 @@ describe("M4 strict repeat gate", () => {
     await expect(validateM4AttemptEvidence(attemptPath, {
       attempt: 1,
       candidate,
+      compatibility,
       launchedAt: "2026-07-27T23:59:59.000Z",
       repositoryRoot,
       runId,
     })).rejects.toThrow(/hash mismatch/iu);
+  });
+
+  it.each([
+    ["manifest hash", { ...compatibility, manifestSha256: "d".repeat(64) }],
+    ["scenario count", { ...compatibility, scenarioCount: 16 }],
+    ["schema version", { ...compatibility, schemaVersion: 2 }],
+  ])("rejects an attempt with the wrong compatibility %s", async (_label, actual) => {
+    const repositoryRoot = await temporaryRepository();
+    const runId = "identity-run-0001";
+    await runM4Canonical(
+      { allowDirty: false, repeatAttempt: 1, runId },
+      canonicalDependencies(repositoryRoot),
+    );
+    const attemptPath = join(
+      repositoryRoot,
+      "test-results",
+      "m4",
+      candidate,
+      "local",
+      "attempt-01.json",
+    );
+    const record = JSON.parse(await readFile(attemptPath, "utf8")) as {
+      compatibility: CompatibilityIdentity;
+    };
+    record.compatibility = actual;
+    await writeFile(attemptPath, JSON.stringify(record), "utf8");
+
+    await expect(validateM4AttemptEvidence(attemptPath, {
+      attempt: 1,
+      candidate,
+      compatibility,
+      launchedAt: "2026-07-27T23:59:59.000Z",
+      repositoryRoot,
+      runId,
+    })).rejects.toThrow(/compatibility identity/iu);
+  });
+
+  it("rejects a compatibility identity mismatch across repeat attempts", async () => {
+    const repositoryRoot = await temporaryRepository();
+    await expect(runM4Repeat({
+      compatibilityIdentity: async () => compatibility,
+      git: git(),
+      repositoryRoot,
+      runCanonical: async (
+        attempt: number,
+        context: { readonly runId: string },
+      ) => ({
+        candidate,
+        compatibility: attempt === 2
+          ? { ...compatibility, manifestSha256: "d".repeat(64) }
+          : compatibility,
+        runId: context.runId,
+        status: "PASS" as const,
+      }),
+    })).rejects.toThrow(/compatibility identity/iu);
   });
 });
 

@@ -4,7 +4,7 @@
 > consolidated local gate after Task 10 and defer centralized remote evidence.
 
 **Goal:** Implement `asset-based@1.0.0` in the pure JS/TS desktop runtime with
-characterized behavior, deterministic recovery, and no Python runtime.
+characterized behavior, deterministic recovery, and no legacy-source runtime.
 
 **Architecture:** Add strict AssetBased application contracts, extend the
 prepared-task resource import boundary, implement an independent eight-step
@@ -126,7 +126,7 @@ definition, and prove zero external work before validation.
 - Add: golden input/output/trace/manifest fixtures
 - Modify: package scripts and production-boundary scans
 
-Compare the Python baseline to normalized TS results, explicitly whitelist the
+Compare the legacy source implementation baseline to normalized TS results, explicitly whitelist the
 security differences from the design, repeat the offline run, and assert exact
 output/trace identity with zero network and paid-provider calls.
 

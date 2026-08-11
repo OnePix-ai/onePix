@@ -13,7 +13,7 @@
 - Work on `codex/m2-deterministic-core`; do not push or dispatch remote CI during Tasks 1-17.
 - Begin every behavioral task with a failing focused test and record the expected failure before implementation.
 - Keep `pnpm-workspace.yaml` `allowBuilds` exactly `electron`, `electron-winstaller`, and `esbuild`.
-- Do not add Python, updater authority, feed URLs, paths, credentials, generic IPC, or installer handles to Renderer or the production package.
+- Do not add legacy source implementation, updater authority, feed URLs, paths, credentials, generic IPC, or installer handles to Renderer or the production package.
 - Do not add another user-facing `BrowserWindow`, modal, wizard, or nested settings card.
 - Use immutable fixtures, loopback-only servers, synthetic credentials, and isolated profile roots. Never read the developer's real profile or keychain.
 - Every evidence writer uses canonical JSON, atomic rename, candidate binding, and file mode `0600`.
@@ -341,7 +341,7 @@ interface UpdateAdapter {
 - [ ] Run `pnpm m8:recovery` twice, then the focused tests and existing related M5/M6 recovery tests.
 - [ ] Commit with `git commit -m "test: add release recovery drills"`.
 
-## Task 13: Add Paired Python/TypeScript And FFmpeg Performance Evidence
+## Task 13: Add Frozen Legacy-Baseline/TypeScript And FFmpeg Performance Evidence
 
 **Files:**
 
@@ -351,10 +351,10 @@ interface UpdateAdapter {
 - Create: `tests/integration/m8-paired-performance.test.ts`
 - Modify: `package.json`
 
-- [ ] Write failing tests for five warmups, thirty measured pairs, alternating pair order, monotonic timings, immutable fixture/runtime identity, missing samples, raw-sample retention, percentile calculation, and p95 ratio gates.
+- [ ] Write failing tests for deterministic TypeScript warmups/measured samples, monotonic timings, immutable fixture/runtime identity, missing samples, raw-sample retention, percentile calculation, and p95 ratio gates against the frozen baseline.
 - [ ] Run focused tests; expect missing harness/report.
-- [ ] Reuse pinned Python referee commit `848b054e4fae40dabc62ec58e960b573e83793ac`, `PIXELLE_REFERENCE_ROOT`, M4 canonical fixtures, M6 characterization adapters, and the exact verified FFmpeg runtime.
-- [ ] Run Python and TypeScript on the same host/input/runtime. Prohibit network and paid Providers; do not discard slow valid samples or alter semantics/media quality.
+- [ ] Load the digest-bound frozen legacy baseline, M4 canonical fixtures, M6 characterization adapters, and the exact verified FFmpeg runtime.
+- [ ] Measure only the current TypeScript implementation. Prohibit network and paid Providers; do not discard slow valid samples or alter semantics/media quality.
 - [ ] Report raw duration, p50, p95, median absolute deviation, order, runtime identity, CPU, OS, candidate, and fixture digest.
 - [ ] Gate offline Pipeline p95 ratio at `<= 1.15` and FFmpeg path p95 ratio at `<= 1.10`.
 - [ ] Run `pnpm m8:performance`; if a threshold fails, profile the measured path and optimize without changing output contracts, then repeat the complete protocol.
@@ -421,7 +421,7 @@ interface UpdateAdapter {
 
 - [ ] Write one failing injection test for every Section 15 design rule and gate-runner tests for dirty HEAD, non-40-character SHA, phase omission/reorder, stale evidence, permissive file mode, partial writes, process leaks, and false success markers.
 - [ ] Run focused tests; expect missing scanner/gate failures.
-- [ ] Reuse M7 package/source policies and additionally reject updater imports outside Main release modules, dynamic/Renderer feed authority, release secrets in Renderer/Preload, private signing material, unsigned protected publication, extra update methods, second user BrowserWindow/update modal, uninstall data deletion, mutable binary sources, Python production runtime, post-verification rebuild, and allowlist expansion.
+- [ ] Reuse M7 package/source policies and additionally reject updater imports outside Main release modules, dynamic/Renderer feed authority, release secrets in Renderer/Preload, private signing material, unsigned protected publication, extra update methods, second user BrowserWindow/update modal, uninstall data deletion, mutable binary sources, legacy source implementation production runtime, post-verification rebuild, and allowlist expansion.
 - [ ] Implement exactly these local phases in order: `formatting`, `typecheck`, `release-contracts`, `supply-chain`, `update-fixture`, `recovery-drills`, `paired-performance`, `long-run-stability`, `build`, `package-current`, `lifecycle-current`, `production-scan`. Because the repository has no formatter dependency, `formatting` means `git diff --check` plus byte-for-byte checks of every generated manifest/catalog; it must not install or silently rewrite source.
 - [ ] Require a clean committed HEAD and atomically write `test-results/m8/<sha>/local/gate.json` mode `0600`. Print only `M8_GATE_LOCAL_PASS phases=12` after every phase and cleanup check passes.
 - [ ] Make `pnpm m8:audit` report `LOCAL_PASS / TRUSTED_DEFERRED` when local evidence is complete and trusted target evidence is absent.

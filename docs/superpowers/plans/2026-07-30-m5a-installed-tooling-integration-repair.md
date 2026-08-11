@@ -16,7 +16,7 @@
 - Node remains `>=24 <26`; pnpm remains `>=11 <12`; TypeScript remains `7.0.2`.
 - `pnpm-workspace.yaml` `allowBuilds` remains exactly `electron`, `electron-winstaller`, and `esbuild`.
 - No pnpm virtual-store directory name, peer suffix, hash length, or `virtualStoreDirMaxLength` value is derived or copied.
-- No Python runtime, shell command string, repository-external verifier, or new dependency is added.
+- No legacy-source runtime, shell command string, repository-external verifier, or new dependency is added.
 - No third-party package loads before Task 1 process/network controls are installed.
 - Package identity failures for tooling declared by the root onePix manifest fail closed.
 - Existing Task 1 guard behavior, Task 2 sensitive-source and repeat-claim protocols, and Task 3 evidence interfaces remain unchanged.

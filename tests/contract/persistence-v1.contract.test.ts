@@ -15,7 +15,7 @@ import { FsEventStore, FsTaskStore, LegacyHistoryReader } from "@onepix/persiste
 const TASK_ID = "20250102_030405_abcd" as TaskId;
 const FIXTURE_DIRECTORY = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  "../../reference/python/tests/fixtures/legacy-history/v1",
+  "../fixtures/compatibility/history/v1",
 );
 
 describe("persistence v1 contract", () => {

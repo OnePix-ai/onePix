@@ -6,7 +6,7 @@
 
 **Architecture:** Freeze provider-neutral contracts first, then implement the eight deterministic stages behind `standard@1.0.0`. Application Batch and Electron UI call the same TaskCoordinator path; provider, media, persistence, and future Agent behavior stay behind typed ports.
 
-**Tech Stack:** Node.js 24, pnpm 11, TypeScript 7, Zod 4, Vitest 4, Electron 43, React 19, Playwright 1.61, FFmpeg/ffprobe, Python 3 with pytest/ruff through the sibling Pixelle-Video uv environment.
+**Tech Stack:** Node.js 24, pnpm 11, TypeScript 7, Zod 4, Vitest 4, Electron 43, React 19, Playwright 1.61, FFmpeg/ffprobe, and frozen compatibility fixtures from the legacy source implementation.
 
 ## Global Constraints
 
@@ -87,7 +87,7 @@
 - `apps/desktop/src/renderer/src/features/tasks/TaskActivity.tsx`: in-place progress/error/warning/result view.
 - `tests/support/m4-fixtures.ts`: deterministic IDs, ports, clock, and normalized manifests.
 - `tests/integration/standard-media.test.ts`: real local M3 render/FFmpeg integration.
-- `tests/contract/m4-standard-golden.contract.test.ts`: Python/TS semantic comparison.
+- `tests/contract/m4-standard-golden.contract.test.ts`: historical Python/TypeScript semantic comparison.
 - `tests/e2e/quick-create.electron.spec.ts`: complete desktop path.
 - `scripts/run-m4-canonical.mjs`: candidate-bound Canonical gate.
 - `scripts/run-m4-tests.mjs`: cross-platform explicit M4 Vitest list.
@@ -97,23 +97,23 @@
 
 ---
 
-### Task 1: Expand The Python M4 Behavior Referee
+### Task 1: Expand The Historical Python M4 Behavior Referee
 
 **Files:**
-- Modify: `reference/python/tests/fixtures/scenarios.json`
-- Modify: `reference/python/scripts/characterization/run_reference.py`
-- Modify: `reference/python/tests/characterization/test_scenario_catalog.py`
-- Modify: `reference/python/tests/characterization/test_reference_manifest.py`
-- Modify: `reference/python/tests/characterization/test_standard_pipeline_trace.py`
-- Create: `reference/python/tests/characterization/test_batch_contract.py`
-- Create/Update: `reference/python/tests/golden/reference/*.json`
-- Modify: `reference/python/tests/golden/reference/manifest.json`
+- Modify: `<removed-legacy-source>/tests/fixtures/scenarios.json`
+- Modify: `<removed-legacy-source>/scripts/characterization/run_reference.py`
+- Modify: `<removed-legacy-source>/tests/characterization/test_scenario_catalog.py`
+- Modify: `<removed-legacy-source>/tests/characterization/test_reference_manifest.py`
+- Modify: `<removed-legacy-source>/tests/characterization/test_standard_pipeline_trace.py`
+- Create: `<removed-legacy-source>/tests/characterization/test_batch_contract.py`
+- Create/Update: `<removed-legacy-source>/tests/golden/reference/*.json`
+- Modify: `<removed-legacy-source>/tests/golden/reference/manifest.json`
 - Modify: `docs/development/characterization.md`
 
 **Interfaces:**
-- Consumes: sibling `Pixelle-Video` at commit `848b054e4fae40dabc62ec58e960b573e83793ac`.
+- Consumes: frozen behavior captured from the legacy source implementation at commit `848b054e4fae40dabc62ec58e960b573e83793ac`.
 - Produces: `M4_REFERENCE_SCENARIOS`, `implementation: "python-0.3.0"`,
-  deterministic normalized manifests, and exact Python traces used by Task 13.
+  deterministic normalized manifests, and exact legacy source implementation traces used by Task 13.
 
 - [ ] **Step 1: Add failing catalog and manifest expectations**
 
@@ -149,12 +149,10 @@ def test_m4_reference_scenarios_are_all_reviewed():
 
 - [ ] **Step 2: Run the focused test and observe the missing-scenario failure**
 
-Run from `/Users/wangyl/Code/Pixelle-Video`:
+Run the current repository-owned compatibility gate:
 
 ```bash
-uv run pytest -c ../onePix/reference/python/pytest.ini \
-  ../onePix/reference/python/tests/characterization/test_scenario_catalog.py \
-  ../onePix/reference/python/tests/characterization/test_reference_manifest.py -q
+pnpm test:compatibility
 ```
 
 Expected: FAIL because five new Standard/BGM/concurrency/persistence IDs are
@@ -237,7 +235,7 @@ alias for existing tests. Patch `runninghub_concurrent_limit` from the scenario
 during the run. Translate legacy BGM call values `truncate -> once` and
 `none -> loop with no path`, then normalize `once -> truncate` and absent music
 to `none` in the manifest. Normalize the Storyboard persistence failure as a
-successful result plus its existing redacted trace; Python and TypeScript still
+successful result plus its existing redacted trace; legacy source implementation and TypeScript still
 attempt metadata then Storyboard in the compared scenario.
 
 - [ ] **Step 5: Characterize Batch serial order and continue-after-failure**
@@ -246,7 +244,7 @@ attempt metadata then Storyboard in the compared scenario.
 def test_batch_is_serial_and_continues_after_failure():
     calls = []
 
-    class FakePixelle:
+    class FakeLegacyCore:
         async def generate_video(self, **params):
             calls.append(("start", params["text"]))
             if params["text"] == "fixture failure":
@@ -255,7 +253,7 @@ def test_batch_is_serial_and_continues_after_failure():
             return SimpleNamespace(video_path=f"output/{params['text']}/final.mp4")
 
     result = SimpleBatchManager().execute_batch(
-        FakePixelle(),
+        FakeLegacyCore(),
         ["first", "fixture failure", "third"],
         {"title_prefix": "Batch"},
     )
@@ -271,10 +269,10 @@ def test_batch_is_serial_and_continues_after_failure():
     assert [item["index"] for item in result["errors"]] == [2]
 ```
 
-Add `_run_batch` to `run_reference.py`. Invoke
-`SimpleBatchManager.execute_batch` through `await asyncio.to_thread(...)` so
-its internal `run_async` bridge does not nest event loops. The fake records
-start/complete calls and returns deterministic task-relative video paths.
+Historical mechanism (removed): the external runner added `_run_batch` and
+bridged `SimpleBatchManager.execute_batch` without nesting event loops. The
+repository-owned compatibility fixtures retain its deterministic start/complete
+observations and task-relative video paths.
 Normalize only ordered indices/topics/status/counts; deliberately omit legacy
 traceback strings. Dispatch `batch.continue-after-failure` to `_run_batch`
 before the Standard fallback in `_build_manifest`.
@@ -283,35 +281,31 @@ Update manifest validation/tests from `python-0.2.0` to `python-0.3.0`; regenera
 all representative manifests so one Golden index never mixes referee contract
 versions.
 
-- [ ] **Step 6: Run the complete Python characterization gate**
+- [ ] **Step 6: Run the complete historical characterization gate**
 
-Run from `/Users/wangyl/Code/Pixelle-Video`:
+Run the current self-contained gates:
 
 ```bash
-uv run pytest -c ../onePix/reference/python/pytest.ini \
-  ../onePix/reference/python/tests/characterization -q
-uv run ruff check \
-  ../onePix/reference/python/tests \
-  ../onePix/reference/python/scripts/characterization
+pnpm test:compatibility
+pnpm migration:scan -- --enforce
 ```
 
-Expected: all characterization tests PASS and Ruff exits 0 with no network access.
+Expected: compatibility and migration-policy gates PASS with no network access.
 
-- [ ] **Step 7: Generate every M4 manifest twice and compare byte-for-byte**
+- [ ] **Step 7: Verify every frozen M4 manifest deterministically**
 
-Use `run_reference.py --scenario <id> --seed 1` for every
-`M4_REFERENCE_SCENARIOS` entry into `/private/tmp/onepix-m4-ref-a` and
-`/private/tmp/onepix-m4-ref-b`, then run `compare_reference.py` and `cmp` for
-each pair.
+The former external runner/comparator procedure has been removed. The current
+equivalent is `pnpm test:compatibility`, which verifies the indexed
+repository-owned manifests, semantic comparisons, and deterministic hashes.
 
-Expected: every semantic comparator exits 0 and every `cmp` exits 0.
+Expected: the compatibility gate exits 0 without an external checkout or temporary reference outputs.
 
 - [ ] **Step 8: Review and publish the deterministic Golden index**
 
-Copy the reviewed `a` manifests to
-`reference/python/tests/golden/reference/`, retain the non-M4 resource/history
-manifests, build a sorted SHA-256 index over `REPRESENTATIVE_SCENARIOS`, and
-update `characterization.md` with the exact M4 scenario list and commands.
+Review the committed manifests under `tests/fixtures/compatibility/golden/`,
+retain the non-M4 resource/history manifests, verify the sorted SHA-256 index
+over `REPRESENTATIVE_SCENARIOS`, and update `characterization.md` with the exact
+M4 scenario list and current onePix commands.
 
 Expected: `test_reference_manifest.py` PASSes and no Golden contains a machine
 path, credential, signed URL, or non-finite number.
@@ -319,8 +313,8 @@ path, credential, signed URL, or non-finite number.
 - [ ] **Step 9: Commit the referee expansion**
 
 ```bash
-git add reference/python docs/development/characterization.md
-git commit -m "test: expand M4 Python referee"
+git add tests/fixtures/compatibility docs/development/characterization.md
+git commit -m "test: expand M4 legacy source implementation referee"
 ```
 
 ---
@@ -2105,7 +2099,7 @@ git commit -m "feat: add Standard Quick Create workflow"
 - Create: `docs/development/m4-verification.md`
 
 **Interfaces:**
-- Consumes: reviewed Python Golden index, Standard/Batch/IPC contracts, real
+- Consumes: reviewed historical Golden index, Standard/Batch/IPC contracts, real
   local M3 integration, Quick Create E2E, and current Git candidate.
 - Produces: `test:m4`, 90/90/90/85 coverage, candidate-bound Canonical evidence,
   and exactly 20 sequential clean attempts.
@@ -2114,14 +2108,14 @@ git commit -m "feat: add Standard Quick Create workflow"
 
 For every sorted `M4_REFERENCE_SCENARIOS` entry:
 
-1. load the reviewed Python manifest and verify its indexed SHA-256;
+1. load the reviewed legacy source implementation manifest and verify its indexed SHA-256;
 2. run the TypeScript deterministic fixture with the same seed;
 3. normalize through `tests/support/semantic-comparator.ts`;
 4. compare stage/service causal order, Storyboard, metadata, progress, warnings,
    Artifact inventory, probe summary, and ordered frame indices;
 5. allow only the documented blank-text `INPUT_INVALID` difference.
 
-The comparator converts Python's legacy overall progress callbacks and
+The comparator converts legacy source implementation's legacy overall progress callbacks and
 TypeScript's stage-relative events plus Main projection into one canonical
 `{stage, action, overall_progress}` sequence before comparison. It does not
 ignore arbitrary progress records or use a broad field allowlist.
@@ -2223,8 +2217,8 @@ pass; do not lower or broadly exclude difficult branches.
 - rejects a dirty tracked worktree unless `--allow-dirty` is explicitly used
   for local development;
 - records candidate `git rev-parse HEAD`, platform, architecture, Node/pnpm,
-  Python reference commit, fixture/Golden index SHA-256, and start/end times;
-- runs Python characterization/Ruff, `test:m4`, coverage, real media
+  legacy source implementation reference commit, fixture/Golden index SHA-256, and start/end times;
+- runs `pnpm test:compatibility`, `test:m4`, coverage, real media
   integration, and Quick Create Electron E2E in fixed order;
 - writes atomic JSON under `test-results/m4/<candidate>/local/`;
 - records command exit status and evidence file hashes;
@@ -2350,7 +2344,7 @@ budget/capacity failure into a test pass.
 
 - [ ] **Step 5: Run the full local verification sequence**
 
-From `/Users/wangyl/Code/onePix` on a clean candidate:
+From `<repository-root>` on a clean candidate:
 
 ```bash
 pnpm install --frozen-lockfile
@@ -2430,7 +2424,7 @@ substitute for this step.
 - [x] Full events, 0.99 ceiling, output warnings, and final playback map to Task
   11.
 - [x] Trusted import and the one-page 1280/390 Quick Create flow map to Task 12.
-- [x] Python/TS comparison, coverage, network denial, Canonical, and 20
+- [x] historical Python/TypeScript comparison, coverage, network denial, Canonical, and 20
   sequential attempts map to Task 13.
 - [x] M2/M3 regressions, three-platform package/E2E, trusted provenance, and
   honest blocked status map to Task 14.

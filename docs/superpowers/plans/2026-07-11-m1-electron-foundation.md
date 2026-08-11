@@ -11,7 +11,7 @@
 ## Global Constraints
 
 - Product identity is exactly `onePix` / `一素`; npm scope is `@onepix`, app ID is `ai.onepix.desktop`, public protocol is `onepix://`, and internal protocols are `onepix-media://` and `onepix-resource://`.
-- Released Electron code must not package or invoke Python.
+- Released Electron code must not package or invoke legacy source implementation.
 - Renderer windows use `contextIsolation: true`, `sandbox: true`, and `nodeIntegration: false`.
 - Preload exposes no raw `ipcRenderer`, dynamic channel, generic filesystem method, provider secret, or Electron object.
 - Every IPC request, response, error, and event is validated by a strict Zod schema from `@onepix/contracts`; Main validates sender identity before handling a request.
@@ -94,7 +94,7 @@ git commit -m "build: add Electron desktop toolchain"
 - Create: `tests/contract/ipc.contract.test.ts`
 
 **Interfaces:**
-- Consumes: Zod and the existing Python-compatible `ProgressEvent` schema.
+- Consumes: Zod and the existing legacy-compatible `ProgressEvent` schema.
 - Produces: `ipcChannels`, `ipcContract`, `IpcRequest<C>`, `IpcResponse<C>`, `UtilityCommand`, `UtilityEvent`, `utilityCommandSchema`, and `utilityEventSchema`.
 
 - [x] **Step 1: Write failing strict-schema and channel-closure tests**
@@ -432,7 +432,7 @@ git commit -m "feat: launch the supervised Electron desktop"
 
 - [x] **Step 1: Write failing package identity and target tests**
 
-Parse `electron-builder.yml` and assert app ID, product name, `asar: true`, no Python paths, explicit mac `x64/arm64`, explicit Windows `x64`, and inclusion of only Electron build output plus required resources. Test `verify-package.mjs` against a fixture tree containing a forbidden `.py` file and expect failure.
+Parse `electron-builder.yml` and assert app ID, product name, `asar: true`, no legacy source implementation paths, explicit mac `x64/arm64`, explicit Windows `x64`, and inclusion of only Electron build output plus required resources. Test `verify-package.mjs` against a fixture tree containing a forbidden `.py` file and expect failure.
 
 - [x] **Step 2: Run tests and confirm packaging configuration is absent**
 
@@ -457,7 +457,7 @@ node scripts/verify-package.mjs release
 git status --short
 ```
 
-Expected: all commands exit 0; the current-architecture app launches, Renderer has no Node global, Utility crash does not close the window, IPC contracts pass, package contains no Python, and no runtime output is untracked.
+Expected: all commands exit 0; the current-architecture app launches, Renderer has no Node global, Utility crash does not close the window, IPC contracts pass, package contains no legacy source implementation, and no runtime output is untracked.
 
 - [x] **Step 5: Commit Task 8**
 
@@ -478,5 +478,5 @@ git commit -m "build: package the onePix desktop foundation"
 - [x] Structured logs contain process context and no secrets.
 - [x] Current-architecture package passes local launch smoke.
 - [ ] CI provides native launch and package evidence for macOS x64, macOS arm64, and Windows x64.
-- [ ] Packaged artifacts contain no Python runtime, source, or invocation.
+- [ ] Packaged artifacts contain no legacy-source runtime, source, or invocation.
 - [x] `pnpm check`, Electron E2E, package contract tests, and package verifier pass from a clean checkout.

@@ -3,7 +3,6 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { runM5ABoundedProcess } from "./m5a/bounded-process.mjs";
 import {
   createM5AEvidenceStore,
   resetM5AEvidenceRoot,
@@ -54,6 +53,18 @@ export const M5C_PROVIDER_CONTRACT_TESTS = Object.freeze([
   "packages/provider-adapters/test/registry.test.ts",
 ]);
 
+export const M5C_PROVIDER_COMPATIBILITY_TESTS = Object.freeze([
+  "tests/contract/provider-legacy-compatibility.contract.test.ts",
+  "packages/provider-adapters/test/dashscope-image.test.ts",
+  "packages/provider-adapters/test/dashscope-video.test.ts",
+  "packages/provider-adapters/test/dashscope-vision.test.ts",
+  "packages/provider-adapters/test/kling-video.test.ts",
+  "packages/provider-adapters/test/openai-compatible-text.test.ts",
+  "packages/provider-adapters/test/openai-image.test.ts",
+  "packages/provider-adapters/test/seedance-video.test.ts",
+  "packages/provider-adapters/test/seedream-image.test.ts",
+]);
+
 export const M5C_TESTS = Object.freeze([
   "packages/persistence/test/direct-media-task-binding-persistence.test.ts",
   "apps/desktop/test/direct-media-composition.test.ts",
@@ -89,7 +100,7 @@ export const M5C_PHASE_DEADLINE_MS = Object.freeze({
   "package-verification": 900_000,
   "production-scan": 60_000,
   "provider-contracts": 300_000,
-  "python-characterization": 300_000,
+  "provider-compatibility": 600_000,
   "repeat": 300_000,
 });
 
@@ -140,28 +151,6 @@ async function runNodeScript(context, script, args, options = {}) {
       executable: context.nodeExecutable,
     }),
   });
-}
-
-async function runUv(context, args, options = {}) {
-  const result = await (options.runBoundedProcess ?? runM5ABoundedProcess)(
-    context.platform === "win32" ? "uv.exe" : "uv",
-    args,
-    {
-      cwd: context.repositoryRoot,
-      env: context.environment,
-      maxStderrBytes: 32 * 1024 * 1024,
-      maxStdoutBytes: 64 * 1024 * 1024,
-      maxTotalBytes: 64 * 1024 * 1024,
-      timeoutMs: options.timeoutMs,
-      onChunk(kind, chunk) {
-        (kind === "stderr" ? process.stderr : process.stdout).write(chunk);
-      },
-    },
-  );
-  if (result.code !== 0 || result.signal !== null) {
-    throw new Error(`M5C ${options.phase ?? "python"} failed with exit ${result.code ?? result.signal}`);
-  }
-  return Object.freeze({ externalConnections: 0, result });
 }
 
 function packageSmokeExecutable(context) {
@@ -302,19 +291,15 @@ async function defaultRunM5CPhase(phase, session, dependencies, budget) {
       details: {},
     };
   }
-  if (phase === "python-characterization") {
-    const pythonRoot = resolve(context.repositoryRoot, "..", "Pixelle-Video");
-    const tests = await runUv(context, [
-      "run", "--project", pythonRoot, "--no-sync", "pytest",
-      "-c", "reference/python/pytest.ini",
-      "reference/python/tests/characterization/providers", "-q",
-    ], { ...dependencies, phase: "python-characterization", timeoutMs: budget.remaining() });
-    const ruff = await runUv(context, [
-      "run", "--project", pythonRoot, "--no-sync", "ruff", "check",
-      "reference/python/tests/characterization/providers",
-      "reference/python/tests/characterization/support/provider_trace.py",
-    ], { ...dependencies, phase: "python-ruff", timeoutMs: budget.remaining() });
-    return { ...combineRuns([tests, ruff]), details: {} };
+  if (phase === "provider-compatibility") {
+    const run = await runM5BNodeCli(context, "vitest", "vitest", [
+      "run", ...M5C_PROVIDER_COMPATIBILITY_TESTS,
+    ], {
+      ...dependencies,
+      phase,
+      timeoutMs: budget.remaining(),
+    });
+    return { ...combineRuns([run]), details: {} };
   }
   if (phase === "provider-contracts" || phase === "focused-tests") {
     const selected = phase === "provider-contracts" ? M5C_PROVIDER_CONTRACT_TESTS : M5C_TESTS;

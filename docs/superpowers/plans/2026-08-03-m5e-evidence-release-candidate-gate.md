@@ -79,7 +79,7 @@ Assert the ordered phase contract and reject omitted, extra, reordered, wrong-ca
 ```ts
 expect(M5E_GATE_PHASES).toEqual([
   "check",
-  "python-characterization",
+  "provider-compatibility",
   "provider-contracts",
   "fixture-matrix",
   "coverage",
@@ -113,7 +113,7 @@ Use exact own-key checks and immutable copies. Keep the audit outside the eleven
 export const M5E_LOCAL_SCHEMA_VERSION = 1;
 export const M5E_REPEAT_ATTEMPTS = 20;
 export const M5E_GATE_PHASES = Object.freeze([
-  "check", "python-characterization", "provider-contracts",
+  "check", "provider-compatibility", "provider-contracts",
   "fixture-matrix", "coverage", "repeat", "e2e", "desktop-build",
   "package-verification", "native-smoke", "production-scan",
 ]);
@@ -681,7 +681,7 @@ Run typecheck plus the complete Vitest suite once before the M5A root guard. Cap
 
 - [x] **Step 4: Implement the remaining exact phases**
 
-- `python-characterization`: frozen 182-test Python suite and Ruff through `uv --no-sync`.
+- `provider-compatibility`: current repository-owned provider and compatibility fixtures through `pnpm test:compatibility`.
 - `fixture-matrix`: selected Fixture/Provider tests plus exact report parser.
 - `coverage`: `vitest.m5e-coverage.config.ts` and canonical summary.
 - `repeat`: twenty combined M5B/C/D attempts.
@@ -689,7 +689,7 @@ Run typecheck plus the complete Vitest suite once before the M5A root guard. Cap
 - `desktop-build`: Electron Vite build.
 - `package-verification`: one unpacked current-target package and verifier.
 - `native-smoke`: second verifier pass with packaged executable launch.
-- `production-scan`: no secrets, live prompt, test grants, Python runtime, fixture capability, raw response, or M5E script in production/package material.
+- `production-scan`: no secrets, live prompt, test grants, legacy-source runtime, fixture capability, raw response, or M5E script in production/package material.
 
 - [x] **Step 5: Write evidence atomically and audit after gate close**
 
@@ -797,7 +797,7 @@ pnpm vitest run tests/contract/package-config.test.ts tests/contract/m5e-product
 
 - [x] **Step 3: Add the local trusted lane**
 
-`m5e-local` checks out the exact candidate and Python reference, installs frozen dependencies, provisions/verifies `darwin-x64` FFmpeg, runs `pnpm m5e:gate`, writes `local-gate.json`, attests wrapper and local `audit.json`, and uploads only the exact M5E local evidence.
+`m5e-local` checks out the exact candidate and legacy source implementation reference, installs frozen dependencies, provisions/verifies `darwin-x64` FFmpeg, runs `pnpm m5e:gate`, writes `local-gate.json`, attests wrapper and local `audit.json`, and uploads only the exact M5E local evidence.
 
 - [x] **Step 4: Add the single media lane**
 

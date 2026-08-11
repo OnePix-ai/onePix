@@ -1,6 +1,6 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { scanM6BProductionSources } from "../../scripts/run-m6b-production-scan.mjs";
 
 const roots: string[] = [];
+const repositoryRoot = resolve(import.meta.dirname, "../..");
+const forbiddenRunnerMaterial = /\.py\b|\bpython(?:3)?\b/iu;
 
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) =>
@@ -48,6 +50,19 @@ const execution = {
 `;
 
 describe("M6B production scan", () => {
+  it("keeps the characterization runner and M6B directory free of Python material", async () => {
+    const runner = await readFile(
+      resolve(repositoryRoot, "scripts/run-m6b-characterization.mjs"),
+      "utf8",
+    );
+    const files = await readdir(resolve(repositoryRoot, "scripts/m6b"));
+
+    expect(runner).not.toMatch(forbiddenRunnerMaterial);
+    expect(files).not.toContain("run-digital-human-python.py");
+    expect(files).not.toContainEqual(expect.stringMatching(/\.py$/iu));
+    expect("python3 forbidden.py").toMatch(forbiddenRunnerMaterial);
+  });
+
   it("accepts a packaged-disabled fixture path after the baseline scan", async () => {
     const root = await fixtureRoot();
     const scanBaseline = vi.fn(async () => "pass");

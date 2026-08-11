@@ -479,6 +479,9 @@ describe("M2 import scanner", () => {
       "@onepix/domain": "workspace:*",
       zod: "4.4.3",
     });
-    expect(modelPorts.exports).toEqual({ ".": "./src/index.ts" });
+    expect(modelPorts.exports).toEqual({
+      ".": "./src/index.ts",
+      "./provider-profile-id": "./src/provider/profile-id.ts",
+    });
   });
 });

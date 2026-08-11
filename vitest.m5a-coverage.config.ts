@@ -30,6 +30,11 @@ export const M5A_ADAPTER_THRESHOLDS = Object.freeze({
   statements: 85,
 });
 
+export const M5A_COVERAGE_TESTS = Object.freeze([
+  ...M5A_TESTS,
+  "packages/provider-adapters/test/**/*.test.ts",
+]);
+
 export default defineConfig({
   server: {
     host: "127.0.0.1",
@@ -40,11 +45,14 @@ export default defineConfig({
       exclude: [...M5A_COVERAGE_EXCLUDE],
       include: [...M5A_COVERAGE_INCLUDE],
       provider: "v8",
+      reporter: ["text", "json", "json-summary"],
+      reportsDirectory: "coverage/m5a",
       thresholds: {
         "packages/provider-adapters/src/**/*.ts": M5A_ADAPTER_THRESHOLDS,
       },
     },
-    include: [...M5A_TESTS],
+    include: [...M5A_COVERAGE_TESTS],
     passWithNoTests: false,
+    testTimeout: 20_000,
   },
 });

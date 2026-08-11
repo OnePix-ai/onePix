@@ -19,6 +19,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
+import { parse } from "yaml";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
@@ -45,6 +46,7 @@ import {
   M5A_ADAPTER_THRESHOLDS,
   M5A_COVERAGE_EXCLUDE,
   M5A_COVERAGE_INCLUDE,
+  M5A_COVERAGE_TESTS,
 } from "../../vitest.m5a-coverage.config.js";
 import baseVitestConfig from "../../vitest.config.js";
 import m5aCoverageConfig from "../../vitest.m5a-coverage.config.js";
@@ -273,49 +275,44 @@ describe("M5A gate contract", () => {
     expect(M5A_REPEAT_ATTEMPTS).toBe(20);
   });
 
-  it("binds PR and push trusted producers and audit to one GitHub SHA", async () => {
-    const workflow = await readFile(
+  it("binds the protected dispatch audit to one GitHub SHA after the historical M5A lanes were retired", async () => {
+    const workflowSource = await readFile(
       new URL("../../.github/workflows/desktop-build.yml", import.meta.url),
       "utf8",
     );
-    const packageJob = workflow.match(
-      /\n  package:\n([\s\S]*?)\n  m5a-contract:/u,
-    )?.[1];
-    const contractJob = workflow.match(
-      /\n  m5a-contract:\n([\s\S]*?)\n  m5a-audit:/u,
-    )?.[1];
-    const auditJob = workflow.match(
-      /\n  m5a-audit:\n([\s\S]*?)\n  m3-visual-windows:/u,
-    )?.[1];
-    const candidateAssignments = [
-      ...workflow.matchAll(/ONEPIX_EVIDENCE_CANDIDATE:\s*(.+)$/gmu),
-    ].map((match) => match[1]!.trim());
+    const workflow = parse(workflowSource, { uniqueKeys: true }) as {
+      jobs: Record<string, { steps: Array<Record<string, any>> }>;
+      on: Record<string, unknown>;
+    };
+    const localAudit = workflow.jobs["local-audit"];
+    const checkout = localAudit?.steps.find((step) =>
+      typeof step.uses === "string" && step.uses.startsWith("actions/checkout@"));
+    const dispatchPolicy = localAudit?.steps.find((step) =>
+      step.name === "Assert dispatch policy");
+    const gate = localAudit?.steps.find((step) =>
+      step.name === "Local gate and audit");
 
-    expect(workflow).toContain("  pull_request:\n");
-    expect(workflow).toContain("  push:\n");
-    expect(workflow).not.toContain("github.event.pull_request.head.sha");
-    expect(candidateAssignments.length).toBeGreaterThan(0);
-    expect(new Set(candidateAssignments)).toEqual(
-      new Set(["${{ github.sha }}"]),
+    expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
+    expect(Object.keys(workflow.jobs)).toEqual([
+      "local-audit",
+      "package-target",
+      "real-media",
+      "aggregate-audit",
+      "publish",
+    ]);
+    expect(workflow.jobs.package).toBeUndefined();
+    expect(workflow.jobs["m5a-contract"]).toBeUndefined();
+    expect(workflow.jobs["m5a-audit"]).toBeUndefined();
+    expect(checkout?.with).toEqual(expect.objectContaining({
+      ref: "${{ github.sha }}",
+    }));
+    expect(dispatchPolicy?.env).toEqual(expect.objectContaining({
+      M8_CANDIDATE_SHA: "${{ inputs.candidate_sha }}",
+    }));
+    expect(dispatchPolicy?.run).toBe(
+      "node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/aggregate-audit.mjs assert-dispatch",
     );
-    expect(packageJob).toContain("ref: ${{ github.sha }}");
-    expect(packageJob).toContain(
-      "ONEPIX_M5A_PRODUCER_RESULT: ${{ job.status }}",
-    );
-    expect(contractJob).toContain("ref: ${{ github.sha }}");
-    expect(contractJob).toContain(
-      "ONEPIX_M5A_PRODUCER_RESULT: ${{ job.status }}",
-    );
-    expect(contractJob).toContain(
-      "test-results/m5a/${{ github.sha }}/local/repeat-summary.json",
-    );
-    expect(auditJob).toContain("ref: ${{ github.sha }}");
-    expect(auditJob).toContain(
-      "ONEPIX_M5A_CONTRACT_RESULT: ${{ needs.m5a-contract.result }}",
-    );
-    expect(auditJob).toContain(
-      "ONEPIX_M5A_PACKAGE_RESULT: ${{ needs.package.result }}",
-    );
+    expect(gate?.run).toBe("pnpm m8:gate\npnpm m8:audit\n");
   });
 
   it("writes one exact contract wrapper without serializing ambient environment", async () => {
@@ -1992,6 +1989,12 @@ jobs:
       "apps/desktop/src/utility/standard/services.ts",
     ]);
     expect(M5A_COVERAGE_EXCLUDE).toEqual(["**/index.ts"]);
+    expect(M5A_COVERAGE_TESTS).toEqual([
+      ...M5A_TESTS,
+      "packages/provider-adapters/test/**/*.test.ts",
+    ]);
+    expect(m5aCoverageConfig.test?.include).toEqual(M5A_COVERAGE_TESTS);
+    expect(m5aCoverageConfig.test?.testTimeout).toBe(20_000);
     expect(M5A_ADAPTER_THRESHOLDS).toEqual({
       branches: 80,
       functions: 85,
@@ -2003,6 +2006,14 @@ jobs:
     expect(m5aCoverageConfig.test?.coverage?.thresholds).toEqual({
       "packages/provider-adapters/src/**/*.ts": M5A_ADAPTER_THRESHOLDS,
     });
+    expect(m5aCoverageConfig.test?.coverage?.reporter).toEqual([
+      "text",
+      "json",
+      "json-summary",
+    ]);
+    expect(m5aCoverageConfig.test?.coverage?.reportsDirectory).toBe(
+      "coverage/m5a",
+    );
   });
 
   it("collects only explicit test and spec modules from the tests tree", () => {

@@ -1,7 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, relative, resolve } from "node:path";
+
+import { parse } from "@babel/parser";
 
 import {
   createM5AEvidenceStore,
@@ -57,7 +59,7 @@ import { resolveM5APackageBootstrapPolicy } from "./verify-package.mjs";
 
 export const M5E_PHASE_DEADLINE_MS = Object.freeze({
   check: 1_800_000,
-  "python-characterization": 600_000,
+  "provider-compatibility": 600_000,
   "provider-contracts": 60_000,
   "fixture-matrix": 600_000,
   coverage: 600_000,
@@ -71,10 +73,25 @@ export const M5E_PHASE_DEADLINE_MS = Object.freeze({
 
 const maximumMachineReportBytes = 128 * 1_024 * 1_024;
 const maximumProductionFileBytes = 16 * 1_024 * 1_024;
+const reviewedAgentApiPath = "apps/desktop/src/preload/agent-api.ts";
+const reviewedAgentApiSha256 =
+  "cedd3fd40bb4b6e7bf3462dfcceefa4b9c60bcf94511b7574746bd15a9e3a18c";
 const textExtensions = new Set([".cjs", ".js", ".json", ".mjs", ".py", ".ts"]);
 const repeatNamePattern = M5E_REPEAT_TEST_NAMES
   .map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"))
   .join("|");
+
+export const M5E_PROVIDER_COMPATIBILITY_TESTS = Object.freeze([
+  "tests/contract/provider-legacy-compatibility.contract.test.ts",
+  "packages/provider-adapters/test/dashscope-image.test.ts",
+  "packages/provider-adapters/test/dashscope-video.test.ts",
+  "packages/provider-adapters/test/dashscope-vision.test.ts",
+  "packages/provider-adapters/test/kling-video.test.ts",
+  "packages/provider-adapters/test/openai-compatible-text.test.ts",
+  "packages/provider-adapters/test/openai-image.test.ts",
+  "packages/provider-adapters/test/seedance-video.test.ts",
+  "packages/provider-adapters/test/seedream-image.test.ts",
+]);
 
 function phaseBudget(phase, dependencies) {
   const clock = dependencies.phaseClock ?? Date.now;
@@ -219,6 +236,540 @@ function forbiddenProductionMessage(path, message) {
   throw new Error(`${path}: forbidden M5E ${message} material`);
 }
 
+function isReviewedAgentIpcEnvelope(path, bytes) {
+  if (path !== reviewedAgentApiPath) return false;
+  const sourceBytes = Buffer.from(bytes);
+  if (
+    createHash("sha256").update(sourceBytes).digest("hex") !==
+      reviewedAgentApiSha256
+  ) return false;
+  const source = sourceBytes.toString("utf8");
+  let ast;
+  try {
+    ast = parse(source, {
+      plugins: ["typescript"],
+      sourceType: "module",
+    });
+  } catch {
+    return false;
+  }
+  let fileRawResponseMaterial = 0;
+  walkAst(ast.program, (node) => {
+    if (isRawResponseMaterial(node)) fileRawResponseMaterial += 1;
+  });
+  const ipcContractSpecifier = importedValueSpecifier(
+    ast.program,
+    "@onepix/contracts",
+    "ipcContract",
+  );
+  if (
+    ipcContractSpecifier === undefined ||
+    !hasOnlyBinding(ast.program, "ipcContract", ipcContractSpecifier.local) ||
+    hasRootMutation(ast.program, "ipcContract")
+  ) return false;
+  const createAgentApi = ast.program.body
+    .find((node) =>
+      node.type === "ExportNamedDeclaration" &&
+      node.declaration?.type === "FunctionDeclaration" &&
+      node.declaration.id?.name === "createAgentApi"
+    )?.declaration;
+  if (
+    createAgentApi?.type !== "FunctionDeclaration" ||
+    createAgentApi.params.length !== 1 ||
+    !isIdentifier(createAgentApi.params[0], "port")
+  ) return false;
+  if (
+    !hasOnlyBinding(createAgentApi, "port", createAgentApi.params[0]) ||
+    hasRootMutation(createAgentApi.body, "port")
+  ) return false;
+  const invokeDeclaration = createAgentApi.body.body.find((node) =>
+    node.type === "VariableDeclaration" &&
+    node.kind === "const" &&
+    node.declarations.length === 1 &&
+    isIdentifier(node.declarations[0]?.id, "invoke")
+  );
+  const invoke = invokeDeclaration?.declarations[0]?.init;
+  if (
+    invoke?.type !== "ArrowFunctionExpression" ||
+    invoke.async !== true ||
+    invoke.params.length !== 2 ||
+    !isIdentifier(invoke.params[0], "channel") ||
+    !isIdentifier(invoke.params[1], "request") ||
+    invoke.body.type !== "BlockStatement"
+  ) return false;
+
+  const statements = invoke.body.body;
+  const rawIndex = statements.findIndex(isUnknownRawResponseDeclaration);
+  if (
+    rawIndex !== 2 ||
+    statements.length !== 8 ||
+    !isIpcRequestParse(statements[0]) ||
+    !isFailureGuard(
+      statements[1],
+      (test) => isStaticMember(
+        test,
+        "success",
+        (object) => isIdentifier(object, "parsedRequest"),
+      ),
+    ) ||
+    !isPortInvokeAssignment(statements[rawIndex + 1]) ||
+    !isIpcResponseParse(statements[rawIndex + 2]) ||
+    !isFailureGuard(
+      statements[rawIndex + 3],
+      (test) => isStaticMember(
+        test,
+        "success",
+        (object) => isIdentifier(object, "response"),
+      ),
+    ) ||
+    !isFailureGuard(
+      statements[rawIndex + 4],
+      (test) => isStaticMember(
+        test,
+        "ok",
+        (object) => isStaticMember(
+          object,
+          "data",
+          (candidate) => isIdentifier(candidate, "response"),
+        ),
+      ),
+    ) ||
+    !isResponseValueReturn(statements[rawIndex + 5]) ||
+    hasRootMutation(invoke.body, "response")
+  ) return false;
+
+  const subscribe = namedArrowFunction(createAgentApi.body, "subscribe");
+  if (subscribe === undefined) return false;
+  const subscribePort = reviewedAssignedPortUse(
+    subscribe.body,
+    "disposeNative",
+    "subscribe",
+    "CallExpression",
+    (args) => args.length === 2 &&
+      isStaticMember(
+        args[0],
+        "subscribe",
+        (object) => isIdentifier(object, "agentIpcChannels"),
+      ) &&
+      isIdentifier(args[1], "receive"),
+  );
+  const teardownPort = reviewedAssignedPortUse(
+    subscribe.body,
+    "disposeTeardown",
+    "onTeardown",
+    "OptionalCallExpression",
+    (args) => args.length === 1 && isIdentifier(args[0], "deactivate"),
+  );
+  if (subscribePort === undefined || teardownPort === undefined) return false;
+
+  const requestIpcContract = ipcContractParseIdentifier(statements[0]);
+  const invokePort = portInvokeIdentifier(statements[rawIndex + 1]);
+  const responseIpcContract = ipcContractParseIdentifier(statements[rawIndex + 2]);
+  if (
+    requestIpcContract === undefined ||
+    invokePort === undefined ||
+    responseIpcContract === undefined ||
+    !hasOnlyIdentifierNodes(ast.program, "ipcContract", new Set([
+      ipcContractSpecifier.imported,
+      ipcContractSpecifier.local,
+      requestIpcContract,
+      responseIpcContract,
+    ])) ||
+    !hasOnlyIdentifierNodes(ast.program, "port", new Set([
+      createAgentApi.params[0],
+      invokePort,
+      subscribePort,
+      teardownPort,
+    ]))
+  ) return false;
+
+  let rawReferences = 0;
+  walkAst(invoke.body, (node) => {
+    if (isIdentifier(node, "rawResponse")) rawReferences += 1;
+  });
+  const returns = [];
+  walkFunctionScope(invoke.body, (node) => {
+    if (node.type === "ReturnStatement") returns.push(node.argument);
+  });
+  return fileRawResponseMaterial === 3 &&
+    rawReferences === 3 &&
+    returns.length === 1 &&
+    isStaticMember(
+      returns[0],
+      "value",
+      (object) => isStaticMember(
+        object,
+        "data",
+        (candidate) => isIdentifier(candidate, "response"),
+      ),
+    );
+}
+
+function isUnknownRawResponseDeclaration(statement) {
+  if (
+    statement?.type !== "VariableDeclaration" ||
+    statement.kind !== "let" ||
+    statement.declarations.length !== 1
+  ) return false;
+  const declaration = statement.declarations[0];
+  return declaration?.init === null &&
+    isIdentifier(declaration?.id, "rawResponse") &&
+    declaration.id.typeAnnotation?.type === "TSTypeAnnotation" &&
+    declaration.id.typeAnnotation.typeAnnotation?.type === "TSUnknownKeyword";
+}
+
+function isIpcRequestParse(statement) {
+  if (
+    statement?.type !== "VariableDeclaration" ||
+    statement.kind !== "const" ||
+    statement.declarations.length !== 1
+  ) return false;
+  const declaration = statement.declarations[0];
+  const call = declaration?.init;
+  return isIdentifier(declaration?.id, "parsedRequest") &&
+    call?.type === "CallExpression" &&
+    isStaticMember(
+      call.callee,
+      "safeParse",
+      (object) => isStaticMember(
+        object,
+        "request",
+        (candidate) => isIndexedIpcContract(candidate),
+      ),
+    ) &&
+    call.arguments.length === 1 &&
+    isIdentifier(call.arguments[0], "request");
+}
+
+function isPortInvokeAssignment(statement) {
+  if (
+    statement?.type !== "TryStatement" ||
+    statement.block.body.length !== 1 ||
+    statement.handler?.body.body.length !== 1 ||
+    statement.handler.body.body[0]?.type !== "ThrowStatement" ||
+    statement.finalizer !== null
+  ) return false;
+  const expression = statement.block.body[0];
+  if (
+    expression?.type !== "ExpressionStatement" ||
+    expression.expression.type !== "AssignmentExpression" ||
+    expression.expression.operator !== "=" ||
+    !isIdentifier(expression.expression.left, "rawResponse") ||
+    expression.expression.right.type !== "AwaitExpression"
+  ) return false;
+  const call = expression.expression.right.argument;
+  return call.type === "CallExpression" &&
+    isStaticMember(
+      call.callee,
+      "invoke",
+      (object) => isIdentifier(object, "port"),
+    ) &&
+    call.arguments.length === 2 &&
+    isIdentifier(call.arguments[0], "channel") &&
+    isStaticMember(
+      call.arguments[1],
+      "data",
+      (object) => isIdentifier(object, "parsedRequest"),
+    );
+}
+
+function isIpcResponseParse(statement) {
+  if (
+    statement?.type !== "VariableDeclaration" ||
+    statement.kind !== "const" ||
+    statement.declarations.length !== 1
+  ) return false;
+  const declaration = statement.declarations[0];
+  const call = declaration?.init;
+  return isIdentifier(declaration?.id, "response") &&
+    call?.type === "CallExpression" &&
+    isStaticMember(
+      call.callee,
+      "safeParse",
+      (object) => isStaticMember(
+        object,
+        "response",
+        (candidate) => isIndexedIpcContract(candidate),
+      ),
+    ) &&
+    call.arguments.length === 1 &&
+    isIdentifier(call.arguments[0], "rawResponse");
+}
+
+function isIndexedIpcContract(node) {
+  return node?.type === "MemberExpression" &&
+    node.computed === true &&
+    isIdentifier(node.object, "ipcContract") &&
+    isIdentifier(node.property, "channel");
+}
+
+function isFailureGuard(statement, testMatches) {
+  if (
+    statement?.type !== "IfStatement" ||
+    statement.alternate !== null ||
+    statement.test.type !== "UnaryExpression" ||
+    statement.test.operator !== "!" ||
+    !testMatches(statement.test.argument)
+  ) return false;
+  return statement.consequent.type === "ThrowStatement" ||
+    (statement.consequent.type === "BlockStatement" &&
+      statement.consequent.body.length === 1 &&
+      statement.consequent.body[0]?.type === "ThrowStatement");
+}
+
+function isResponseValueReturn(statement) {
+  return statement?.type === "ReturnStatement" &&
+    isStaticMember(
+      statement.argument,
+      "value",
+      (object) => isStaticMember(
+        object,
+        "data",
+        (candidate) => isIdentifier(candidate, "response"),
+      ),
+    );
+}
+
+function ipcContractParseIdentifier(statement) {
+  const node = statement?.declarations?.[0]?.init?.callee?.object?.object?.object;
+  return isIdentifier(node, "ipcContract") ? node : undefined;
+}
+
+function portInvokeIdentifier(statement) {
+  const node = statement?.block?.body?.[0]?.expression?.right?.argument?.callee?.object;
+  return isIdentifier(node, "port") ? node : undefined;
+}
+
+function isIdentifier(node, name) {
+  return node?.type === "Identifier" && node.name === name;
+}
+
+function isRawResponseMaterial(node) {
+  const name = node?.type === "Identifier"
+    ? node.name
+    : node?.type === "StringLiteral"
+      ? node.value
+      : undefined;
+  return typeof name === "string" && /^raw[_-]?response$/iu.test(name);
+}
+
+function importedValueSpecifier(program, source, name) {
+  const matches = [];
+  for (const statement of program.body) {
+    if (
+      statement.type !== "ImportDeclaration" ||
+      statement.importKind === "type" ||
+      statement.source.value !== source
+    ) continue;
+    for (const specifier of statement.specifiers) {
+      if (
+        specifier.type === "ImportSpecifier" &&
+        specifier.importKind !== "type" &&
+        isIdentifier(specifier.imported, name) &&
+        isIdentifier(specifier.local, name)
+      ) matches.push(specifier);
+    }
+  }
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function namedArrowFunction(body, name) {
+  const matches = body.body
+    .filter((statement) =>
+      statement.type === "VariableDeclaration" &&
+      statement.kind === "const" &&
+      statement.declarations.length === 1 &&
+      isIdentifier(statement.declarations[0]?.id, name) &&
+      statement.declarations[0]?.init?.type === "ArrowFunctionExpression" &&
+      statement.declarations[0].init.body.type === "BlockStatement"
+    )
+    .map((statement) => statement.declarations[0].init);
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function reviewedAssignedPortUse(
+  root,
+  target,
+  method,
+  callType,
+  argumentsMatch,
+) {
+  const matches = [];
+  walkAst(root, (node) => {
+    if (
+      node.type !== "AssignmentExpression" ||
+      node.operator !== "=" ||
+      !isIdentifier(node.left, target) ||
+      node.right.type !== callType ||
+      !isStaticMember(
+        node.right.callee,
+        method,
+        (object) => isIdentifier(object, "port"),
+      ) ||
+      !argumentsMatch(node.right.arguments)
+    ) return;
+    matches.push(node.right.callee.object);
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function hasOnlyIdentifierNodes(root, name, allowed) {
+  const found = new Set();
+  walkAst(root, (node) => {
+    if (isIdentifier(node, name)) found.add(node);
+  });
+  return found.size === allowed.size &&
+    [...found].every((node) => allowed.has(node));
+}
+
+function hasOnlyBinding(root, name, expected) {
+  const bindings = [];
+  walkAst(root, (node) => {
+    if (node.type === "VariableDeclarator") {
+      collectPatternBindings(node.id, name, bindings);
+    } else if (
+      [
+        "ArrowFunctionExpression",
+        "FunctionDeclaration",
+        "FunctionExpression",
+        "ObjectMethod",
+      ].includes(node.type)
+    ) {
+      if (node.type !== "ArrowFunctionExpression") {
+        collectPatternBindings(node.id, name, bindings);
+      }
+      for (const parameter of node.params) {
+        collectPatternBindings(parameter, name, bindings);
+      }
+    } else if (node.type === "CatchClause") {
+      collectPatternBindings(node.param, name, bindings);
+    } else if (node.type === "ImportDeclaration") {
+      for (const specifier of node.specifiers) {
+        collectPatternBindings(specifier.local, name, bindings);
+      }
+    } else if (node.type === "ClassDeclaration") {
+      collectPatternBindings(node.id, name, bindings);
+    }
+  });
+  return bindings.length === 1 && bindings[0] === expected;
+}
+
+function collectPatternBindings(pattern, name, bindings) {
+  if (pattern === null || pattern === undefined) return;
+  if (isIdentifier(pattern, name)) {
+    bindings.push(pattern);
+    return;
+  }
+  if (pattern.type === "AssignmentPattern") {
+    collectPatternBindings(pattern.left, name, bindings);
+  } else if (pattern.type === "RestElement") {
+    collectPatternBindings(pattern.argument, name, bindings);
+  } else if (pattern.type === "ArrayPattern") {
+    for (const element of pattern.elements) {
+      collectPatternBindings(element, name, bindings);
+    }
+  } else if (pattern.type === "ObjectPattern") {
+    for (const property of pattern.properties) {
+      collectPatternBindings(
+        property.type === "RestElement" ? property.argument : property.value,
+        name,
+        bindings,
+      );
+    }
+  } else if (pattern.type === "TSParameterProperty") {
+    collectPatternBindings(pattern.parameter, name, bindings);
+  }
+}
+
+function hasRootMutation(root, name) {
+  let mutated = false;
+  walkAst(root, (node) => {
+    if (
+      (node.type === "AssignmentExpression" && isRootedAt(node.left, name)) ||
+      (node.type === "UpdateExpression" && isRootedAt(node.argument, name)) ||
+      (node.type === "UnaryExpression" &&
+        node.operator === "delete" &&
+        isRootedAt(node.argument, name)) ||
+      (node.type === "CallExpression" &&
+        isKnownMutator(node.callee) &&
+        isRootedAt(node.arguments[0], name))
+    ) mutated = true;
+  });
+  return mutated;
+}
+
+function isRootedAt(node, name) {
+  if (isIdentifier(node, name)) return true;
+  if (node?.type === "MemberExpression") return isRootedAt(node.object, name);
+  if (
+    [
+      "ParenthesizedExpression",
+      "TSAsExpression",
+      "TSNonNullExpression",
+      "TSTypeAssertion",
+    ].includes(node?.type)
+  ) return isRootedAt(node.expression, name);
+  return false;
+}
+
+function isKnownMutator(callee) {
+  return [
+    ["Object", "assign"],
+    ["Object", "defineProperties"],
+    ["Object", "defineProperty"],
+    ["Reflect", "defineProperty"],
+    ["Reflect", "set"],
+  ].some(([object, property]) =>
+    isStaticMember(callee, property, (node) => isIdentifier(node, object))
+  );
+}
+
+function isStaticMember(node, property, objectMatches) {
+  return node?.type === "MemberExpression" &&
+    node.computed === false &&
+    isIdentifier(node.property, property) &&
+    objectMatches(node.object);
+}
+
+function walkAst(root, visit) {
+  const walk = (node) => {
+    if (node === null || typeof node !== "object") return;
+    visit(node);
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        for (const child of value) walk(child);
+      } else {
+        walk(value);
+      }
+    }
+  };
+  walk(root);
+}
+
+function walkFunctionScope(root, visit) {
+  const walk = (node) => {
+    if (node === null || typeof node !== "object") return;
+    if (
+      node !== root &&
+      [
+        "ArrowFunctionExpression",
+        "FunctionDeclaration",
+        "FunctionExpression",
+        "ObjectMethod",
+      ].includes(node.type)
+    ) return;
+    visit(node);
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) {
+        for (const child of value) walk(child);
+      } else {
+        walk(value);
+      }
+    }
+  };
+  walk(root);
+}
+
 function assertNoM5EMaterial(path, bytes, baseline) {
   const normalizedPath = String(path).replaceAll("\\", "/").replace(/^\/+/, "");
   const source = Buffer.from(bytes);
@@ -250,9 +801,13 @@ function assertNoM5EMaterial(path, bytes, baseline) {
   if (/ONEPIX_M4_FIXTURE_CAPABILITIES/iu.test(text) && !reviewedFixtureEntry) {
     forbiddenProductionMessage(normalizedPath, "fixture capability");
   }
-  if (
+  const rawResponseMaterial =
     /\b(?:const|let|var)\s+raw[_-]?response\b|\braw[_-]?response\s*[:=]/iu
-      .test(text)
+      .test(text);
+  if (
+    (normalizedPath === reviewedAgentApiPath &&
+      !isReviewedAgentIpcEnvelope(normalizedPath, source)) ||
+    (normalizedPath !== reviewedAgentApiPath && rawResponseMaterial)
   ) {
     forbiddenProductionMessage(normalizedPath, "raw response");
   }
@@ -529,16 +1084,18 @@ async function defaultRunM5EPhase(phase, session, dependencies, budget) {
       paidOperations: 0,
     };
   }
-  if (phase === "python-characterization") {
-    const preflight = validateM5ECheckPreflight(dependencies.checkPreflight, {
-      candidate: session.identity.candidate,
-      safeSnapshotId: session.identity.safe_snapshot_id,
-      safeSnapshotSha256: session.identity.safe_snapshot_sha256,
+  if (phase === "provider-compatibility") {
+    const runNodeCli = dependencies.runNodeCli ?? runM5BNodeCli;
+    const run = await runNodeCli(context, "vitest", "vitest", [
+      "run", ...M5E_PROVIDER_COMPATIBILITY_TESTS,
+    ], {
+      ...dependencies,
+      phase,
+      timeoutMs: budget.remaining(),
     });
     return {
       details: {},
-      externalConnections: 0,
-      output: preflight.pythonOutput,
+      ...combineRuns([run]),
       paidOperations: 0,
     };
   }

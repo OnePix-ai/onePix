@@ -9,37 +9,37 @@ export const INTENTIONAL_ACTION_TRANSFER_SECURITY_DIFFERENCES = Object.freeze([
   Object.freeze({
     id: "single-resource-native-selection",
     pointer: "security_model.resource_selection",
-    python: "pipeline_path_parameters",
+    legacy: "pipeline_path_parameters",
     typescript: "single_resource_native_selection",
   }),
   Object.freeze({
     id: "utility-owned-media-probe",
     pointer: "security_model.duration_source",
-    python: "caller_supplied_duration",
+    legacy: "caller_supplied_duration",
     typescript: "utility_owned_media_probe",
   }),
   Object.freeze({
     id: "opaque-task-resources",
     pointer: "security_model.resource_identity",
-    python: "filesystem_paths",
+    legacy: "filesystem_paths",
     typescript: "opaque_task_resources",
   }),
   Object.freeze({
     id: "verified-action-transfer-catalog",
     pointer: "security_model.capability_catalog",
-    python: "configured_action_transfer_ability",
+    legacy: "configured_action_transfer_ability",
     typescript: "verified_action_transfer_catalog",
   }),
   Object.freeze({
     id: "registered-external-task-recovery",
     pointer: "security_model.recovery",
-    python: "process_local_generation",
+    legacy: "process_local_generation",
     typescript: "registered_external_task_recovery",
   }),
   Object.freeze({
     id: "verified-task-owned-publication",
     pointer: "security_model.publication",
-    python: "mutable_output_paths",
+    legacy: "mutable_output_paths",
     typescript: "verified_task_owned_artifacts",
   }),
 ]);
@@ -161,49 +161,49 @@ function requireEqual(left, right, pointer) {
   if (difference !== null) fail(`has unapproved difference at ${difference}`);
 }
 
-function requireSecurityDifferences(python, typescript) {
+function requireSecurityDifferences(legacy, typescript) {
   const allowedKeys = INTENTIONAL_ACTION_TRANSFER_SECURITY_DIFFERENCES
     .map(({ pointer }) => pointer.slice("security_model.".length))
     .sort();
   const actualKeys = [...new Set([
-    ...Object.keys(python.security_model ?? {}),
+    ...Object.keys(legacy.security_model ?? {}),
     ...Object.keys(typescript.security_model ?? {}),
   ])].sort();
   requireEqual(actualKeys, allowedKeys, "security_model");
   for (const difference of INTENTIONAL_ACTION_TRANSFER_SECURITY_DIFFERENCES) {
     const key = difference.pointer.slice("security_model.".length);
     if (
-      python.security_model[key] !== difference.python ||
+      legacy.security_model[key] !== difference.legacy ||
       typescript.security_model[key] !== difference.typescript
     ) fail(`security difference ${difference.id} is missing or changed`);
   }
 }
 
-export function compareActionTransferCharacterizations(pythonValue, typescriptValue) {
-  const python = requireRun(pythonValue, "python");
+export function compareActionTransferCharacterizations(legacyValue, typescriptValue) {
+  const legacy = requireRun(legacyValue, "legacy");
   const typescript = requireRun(typescriptValue, "typescript");
-  requireEqual(python.scenario_id, typescript.scenario_id, "scenario_id");
-  requireEqual(python.input, typescript.input, "input");
-  requireEqual(python.output, typescript.output, "output");
-  requireEqual(python.trace, typescript.trace, "trace");
+  requireEqual(legacy.scenario_id, typescript.scenario_id, "scenario_id");
+  requireEqual(legacy.input, typescript.input, "input");
+  requireEqual(legacy.output, typescript.output, "output");
+  requireEqual(legacy.trace, typescript.trace, "trace");
   requireEqual(
-    python.audit.video_generate,
+    legacy.audit.video_generate,
     typescript.audit.video_generate,
     "audit.video_generate",
   );
-  requireSecurityDifferences(python, typescript);
+  requireSecurityDifferences(legacy, typescript);
   return Object.freeze({
     audit: Object.freeze({
       network_calls: 0,
       paid_provider_calls: 0,
-      video_generate: python.audit.video_generate,
+      video_generate: legacy.audit.video_generate,
     }),
-    input: python.input,
-    output: python.output,
-    scenario_id: python.scenario_id,
+    input: legacy.input,
+    output: legacy.output,
+    scenario_id: legacy.scenario_id,
     schema_version: 1,
     security_differences: INTENTIONAL_ACTION_TRANSFER_SECURITY_DIFFERENCES,
-    trace: python.trace,
+    trace: legacy.trace,
   });
 }
 
@@ -239,7 +239,7 @@ export function createActionTransferCharacterizationGolden({ scenarios }) {
       input: { path: inputPath, sha256: sha256(scenario.inputBytes) },
       output: { path: outputPath, sha256: sha256(output) },
       runs: {
-        python: { repeat_sha256: scenario.pythonRepeatSha256 },
+        legacy: { repeat_sha256: scenario.legacyRepeatSha256 },
         typescript: { repeat_sha256: scenario.typescriptRepeatSha256 },
       },
     }],

@@ -848,12 +848,12 @@ git commit -m "feat: add image to video motion workflow"
 
 ---
 
-### Task 10: Python Characterization And Offline Repeatability
+### Task 10: legacy source implementation Characterization And Offline Repeatability
 
 **Files:**
 - Create: `scripts/m6c/image-to-video-characterization.mjs`
 - Create: `scripts/m6c/run-image-to-video-typescript.mjs`
-- Create: `scripts/m6c/run-image-to-video-python.py`
+- Use: current Node/TypeScript M6C characterization runner
 - Create: `scripts/run-m6c-characterization.mjs`
 - Create: `tests/fixtures/m6c/i2v.first-image-only.input.json`
 - Create: `tests/fixtures/m6c/i2v.first-image-only.output.json`
@@ -863,7 +863,7 @@ git commit -m "feat: add image to video motion workflow"
 - Modify: `package.json`
 
 **Interfaces:**
-- Consumes: pinned `reference/python`, M0 scenario `i2v.first-image-only`, Task 6 definition, and Task 8 offline services.
+- Consumes: repository-owned frozen `legacy` records, M0 scenario `i2v.first-image-only`, Task 6 definition, and Task 8 offline services.
 - Produces: `pnpm m6c:characterize`, reviewed normalized fixtures, exact first-only request audit, output/trace comparison, and zero-network/zero-paid evidence.
 
 - [ ] **Step 1: Write failing characterization contract tests**
@@ -890,9 +890,9 @@ pnpm vitest run tests/contract/m6c-characterization.test.ts
 
 Expected: FAIL because scripts and fixtures are missing.
 
-- [ ] **Step 3: Implement isolated Python baseline and TypeScript runners**
+- [ ] **Step 3: Implement isolated legacy source implementation baseline and TypeScript runners**
 
-The Python runner captures existing semantic decisions: one or more images,
+The current TypeScript runner replays frozen legacy semantic decisions: one or more images,
 non-empty prompt, source selection, capability `first_frame_i2v`, and only index
 zero passed to generation. The TS runner executes the real definition with
 deterministic services. Normalize IDs, times, digests, and task roots through
@@ -996,9 +996,9 @@ resolve(repositoryRoot, "test-results", "m6c", candidate, "local", "gate.json")
 ```
 
 The production scan must reject fixture markers, deterministic providers, and
-Python runtime imports from packaged execution. It must statically prove the
+legacy-source runtime imports from packaged execution. It must statically prove the
 I2V fixture flag is false in production registration and reuse the existing
-M5E/M6B secret, URL, fixture, and Python scans.
+M5E/M6B secret, URL, fixture, and legacy source implementation scans.
 
 - [ ] **Step 4: Run focused E2E, gate contracts, production scan, and typecheck**
 
@@ -1057,6 +1057,6 @@ Before claiming M6C complete, verify all of these against current-state evidence
 - [ ] Cancellation and resume do not duplicate registered external work.
 - [ ] Playback authorization accepts only the exact final Image-to-Video artifact.
 - [ ] Motion UI is one-page, compact, responsive, explicit about first-image use, and shares one task activity surface.
-- [ ] Production sources contain no Python runtime or fixture-provider path.
+- [ ] Production sources contain no legacy-source runtime or fixture-provider path.
 - [ ] Candidate-bound local evidence contains all 12 passing phases.
 - [ ] The candidate is clean and no remote CI was dispatched.

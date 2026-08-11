@@ -1,239 +1,153 @@
 import { spawn } from "node:child_process";
-import { constants as fsConstants } from "node:fs";
-import {
-  access,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  IMAGE_TO_VIDEO_SCENARIO_IDS,
+  readFrozenEntry,
+  readFrozenEntrySnapshot,
+} from "./compatibility/frozen-run.mjs";
+import {
   assertRepeatedImageToVideoCharacterization,
-  canonicalImageToVideoCharacterizationJson,
   compareImageToVideoCharacterizations,
   createImageToVideoCharacterizationGolden,
 } from "./m6c/image-to-video-characterization.mjs";
 
 const repositoryRoot = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const fixtureRoot = join(repositoryRoot, "tests", "fixtures", "m6c");
-const maximumOutputBytes = 8 * 1_024 * 1_024;
 
-function childEnvironment() {
-  const environment = { ...process.env };
-  for (const key of Object.keys(environment)) {
-    if (/(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|PASSWORD|SECRET)$/iu.test(key)) {
-      delete environment[key];
-    }
-  }
-  environment.NO_PROXY = "*";
-  environment.no_proxy = "*";
-  return environment;
+function exact(value, keys, label) {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    JSON.stringify(Object.keys(value).sort()) !== JSON.stringify([...keys].sort())
+  ) throw new Error(`M6C ${label} fields differ`);
+  return value;
 }
 
-async function runBounded(executable, args, cwd) {
-  await new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(executable, args, {
-      cwd,
-      env: childEnvironment(),
+function legacyInputFromFrozenFixture(value) {
+  return Object.freeze({
+    image_count: value.images.length,
+    images: Object.freeze(value.images.map((_, index) =>
+      index === 0 ? "resource:first" : "resource:ignored")),
+    prompt: value.prompt,
+    selection: Object.freeze({ ...value.selection }),
+  });
+}
+
+async function run(args) {
+  await new Promise((yes, no) => {
+    const env = Object.fromEntries(Object.entries(process.env).filter(
+      ([key]) => !/(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|PASSWORD|SECRET)$/iu.test(key),
+    ));
+    const child = spawn(process.execPath, args, {
+      cwd: repositoryRoot,
+      env,
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
     });
     const chunks = [];
-    let size = 0;
-    const collect = (chunk) => {
-      size += chunk.length;
-      if (size > maximumOutputBytes) {
-        child.kill("SIGKILL");
-        rejectPromise(new Error("M6C characterization child output exceeded its budget"));
-        return;
-      }
-      chunks.push(chunk);
-    };
-    child.stdout.on("data", collect);
-    child.stderr.on("data", collect);
-    child.once("error", rejectPromise);
+    child.stdout.on("data", (chunk) => chunks.push(chunk));
+    child.stderr.on("data", (chunk) => chunks.push(chunk));
+    child.once("error", no);
     child.once("close", (code, signal) => {
-      if (code === 0 && signal === null) {
-        resolvePromise();
-        return;
-      }
-      const output = Buffer.concat(chunks).toString("utf8").slice(-16_384);
-      rejectPromise(new Error(
-        `M6C characterization child failed (${code ?? signal ?? "unknown"})\n${output}`,
+      if (code === 0 && signal === null) yes();
+      else no(new Error(
+        `M6C characterization child failed (${code ?? signal ?? "unknown"})\n` +
+        Buffer.concat(chunks).toString("utf8").slice(-16384),
       ));
     });
   });
 }
 
-async function writeAtomic(path, bytes) {
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = `${path}.tmp`;
-  await writeFile(temporary, bytes);
-  await rename(temporary, path);
-}
-
-async function requirePinnedReference() {
-  await access(
-    join(repositoryRoot, "reference", "python", "tests", "fixtures", "scenarios.json"),
-    fsConstants.R_OK,
-  ).catch(() => {
-    throw new Error("M6C pinned Python scenario catalog is unavailable");
-  });
-}
-
 function parseMode(args) {
   if (args.length === 0) return "check";
-  if (
-    args.length === 2 &&
-    args[0] === "--write" &&
-    args[1] === "--accept-reviewed-output"
-  ) return "write";
-  throw new Error(
-    "Usage: node scripts/run-m6c-characterization.mjs [--write --accept-reviewed-output]",
-  );
+  throw new Error("M6C characterization evidence is frozen; write mode is unavailable");
 }
 
-async function compareOrWriteGolden(files, mode) {
-  for (const [name, expected] of Object.entries(files)) {
-    const path = join(fixtureRoot, name);
-    if (mode === "write") {
-      await writeAtomic(path, expected);
-      continue;
-    }
-    let actual;
-    try {
-      actual = await readFile(path);
-    } catch {
-      throw new Error(`M6C golden fixture is missing: ${name}`);
-    }
-    if (!actual.equals(expected)) {
-      throw new Error(`M6C golden fixture is stale: ${name}`);
-    }
-  }
-}
-
-async function runScenario(scenarioId, temporaryRoot) {
-  const inputPath = join(fixtureRoot, `${scenarioId}.input.json`);
-  const runRoot = join(temporaryRoot, "first-image-only");
-  const outputs = {
-    pythonA: join(runRoot, "python-a", "result.json"),
-    pythonB: join(runRoot, "python-b", "result.json"),
-    typescriptA: join(runRoot, "typescript-a", "result.json"),
-    typescriptB: join(runRoot, "typescript-b", "result.json"),
-  };
-  const pythonScript = join(
-    repositoryRoot,
-    "scripts",
-    "m6c",
-    "run-image-to-video-python.py",
+export async function runM6CCharacterization({
+  mode = "check",
+  mapTypescriptResult = (value) => value,
+} = {}) {
+  if (mode !== "check") throw new Error("Invalid M6C mode");
+  const manifest = exact(
+    JSON.parse(await readFile(join(fixtureRoot, "manifest.json"), "utf8")),
+    ["network_calls", "paid_provider_calls", "pipeline", "scenarios", "schema_version", "security_differences"],
+    "manifest",
   );
-  for (const [name, output] of Object.entries({
-    pythonA: outputs.pythonA,
-    pythonB: outputs.pythonB,
-  })) {
-    await runBounded("python3", [
-      pythonScript,
-      "--input",
-      inputPath,
-      "--output",
-      output,
-      "--work-root",
-      join(runRoot, `${name}-work`),
-    ], repositoryRoot);
+  const scenario = manifest.scenarios[0];
+  exact(scenario, ["id", "input", "output", "runs"], "scenario");
+  exact(scenario.runs, ["legacy", "typescript"], "scenario runs");
+  const security = await readFrozenEntry(fixtureRoot, manifest.security_differences);
+  exact(security, ["differences", "schema_version"], "security evidence");
+  for (const item of security.differences) {
+    exact(item, ["id", "legacy", "pointer", "typescript"], "security difference");
   }
-  const typescriptScript = join(
-    repositoryRoot,
-    "scripts",
-    "m6c",
-    "run-image-to-video-typescript.mjs",
-  );
-  const loader = join(
-    repositoryRoot,
-    "scripts",
-    "m6a",
-    "register-asset-typescript-loader.mjs",
-  );
-  for (const [name, output] of Object.entries({
-    typescriptA: outputs.typescriptA,
-    typescriptB: outputs.typescriptB,
-  })) {
-    await runBounded(process.execPath, [
-      "--import",
-      loader,
-      typescriptScript,
-      "--input",
-      inputPath,
-      "--output",
-      output,
-      "--work-root",
-      join(runRoot, `${name}-work`),
-    ], repositoryRoot);
-  }
-  const [pythonA, pythonB, typescriptA, typescriptB, inputBytes] = await Promise.all([
-    readFile(outputs.pythonA),
-    readFile(outputs.pythonB),
-    readFile(outputs.typescriptA),
-    readFile(outputs.typescriptB),
-    readFile(inputPath),
+  const [input, output] = await Promise.all([
+    readFrozenEntrySnapshot(fixtureRoot, scenario.input),
+    readFrozenEntry(fixtureRoot, scenario.output),
   ]);
-  const canonicalInput = Buffer.from(canonicalImageToVideoCharacterizationJson(
-    JSON.parse(inputBytes.toString("utf8")),
-  ));
-  if (!canonicalInput.equals(inputBytes)) {
-    throw new Error(`M6C input fixture is not canonical: ${scenarioId}`);
-  }
-  return {
-    compared: compareImageToVideoCharacterizations(
-      JSON.parse(pythonA.toString("utf8")),
-      JSON.parse(typescriptA.toString("utf8")),
-    ),
-    inputBytes,
-    pythonRepeatSha256: assertRepeatedImageToVideoCharacterization(
-      "python",
-      pythonA,
-      pythonB,
-    ),
-    typescriptRepeatSha256: assertRepeatedImageToVideoCharacterization(
-      "typescript",
-      typescriptA,
-      typescriptB,
-    ),
-  };
-}
-
-export async function runM6CCharacterization({ mode = "check" } = {}) {
-  if (mode !== "check" && mode !== "write") throw new Error("Invalid M6C mode");
-  await requirePinnedReference();
-  const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-m6c-characterization-"));
+  const root = await mkdtemp(join(tmpdir(), "onepix-m6c-characterization-"));
   try {
-    const scenarios = [];
-    for (const scenarioId of IMAGE_TO_VIDEO_SCENARIO_IDS) {
-      scenarios.push(await runScenario(scenarioId, temporaryRoot));
+    const script = join(repositoryRoot, "scripts", "m6c", "run-image-to-video-typescript.mjs");
+    const loader = join(repositoryRoot, "scripts", "m6a", "register-asset-typescript-loader.mjs");
+    const firstRoot = join(root, "typescript-a");
+    const secondRoot = join(root, "typescript-b");
+    const firstPath = join(firstRoot, "result.json");
+    const secondPath = join(secondRoot, "result.json");
+    for (const [runRoot, outputPath] of [[firstRoot, firstPath], [secondRoot, secondPath]]) {
+      const inputPath = join(runRoot, "input.json");
+      await mkdir(runRoot, { recursive: true });
+      await writeFile(inputPath, input.bytes);
+      await run([
+        "--import", loader,
+        script,
+        "--input", inputPath,
+        "--output", outputPath,
+        "--work-root", join(runRoot, "work"),
+      ]);
     }
-    const golden = createImageToVideoCharacterizationGolden({ scenarios });
-    await compareOrWriteGolden(golden.files, mode);
+    const [first, second] = await Promise.all([readFile(firstPath), readFile(secondPath)]);
+    const typescriptRepeatSha256 = assertRepeatedImageToVideoCharacterization(
+      "typescript",
+      first,
+      second,
+    );
+    const typescript = mapTypescriptResult(JSON.parse(first.toString("utf8")));
+    const legacy = {
+      ...output,
+      implementation: "legacy",
+      input: legacyInputFromFrozenFixture(input.value),
+      security_model: Object.fromEntries(security.differences.map((item) => [
+        item.pointer.slice("security_model.".length),
+        item.legacy,
+      ])),
+    };
+    const golden = createImageToVideoCharacterizationGolden({
+      scenarios: [{
+        compared: compareImageToVideoCharacterizations(legacy, typescript),
+        inputBytes: input.bytes,
+        legacyRepeatSha256: scenario.runs.legacy.repeat_sha256,
+        typescriptRepeatSha256,
+      }],
+    });
+    for (const [name, bytes] of Object.entries(golden.files)) {
+      if (!(await readFile(join(fixtureRoot, name))).equals(bytes)) {
+        throw new Error(`M6C golden fixture is stale: ${name}`);
+      }
+    }
     return golden.manifest;
   } finally {
-    await rm(temporaryRoot, { force: true, recursive: true });
+    await rm(root, { force: true, recursive: true });
   }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const manifest = await runM6CCharacterization({
-      mode: parseMode(process.argv.slice(2)),
-    });
-    console.log(
-      `M6C_CHARACTERIZATION_PASS scenarios=${manifest.scenarios.length} ` +
-      `network=${manifest.network_calls} paid=${manifest.paid_provider_calls}`,
-    );
+    const manifest = await runM6CCharacterization({ mode: parseMode(process.argv.slice(2)) });
+    console.log(`M6C_CHARACTERIZATION_PASS scenarios=${manifest.scenarios.length} network=${manifest.network_calls} paid=${manifest.paid_provider_calls}`);
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

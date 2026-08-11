@@ -40,7 +40,7 @@ The repository already provides:
   integration;
 - candidate-bound local gates and audits for M5A through M5D;
 - a real Text smoke that is opt-in through environment variables;
-- desktop build, package verification, native smoke, Python characterization,
+- desktop build, package verification, native smoke, legacy source implementation characterization,
   Electron E2E, and production-source scans.
 
 The remaining gaps are concrete:
@@ -205,7 +205,7 @@ dispatch, `gh` call, or remote-provider request.
 Required phases are:
 
 1. repository preflight and `pnpm check`;
-2. frozen Python provider characterization and Ruff;
+2. frozen provider compatibility through `pnpm test:compatibility`;
 3. complete Provider, Registry, persistence, workflow, direct-media, Speech,
    IPC, and production-composition contract suites;
 4. exact Fixture Server error matrix;
@@ -217,7 +217,7 @@ Required phases are:
 9. package verification twice against the same candidate;
 10. native packaged application smoke;
 11. production-source, package-content, credential, secret, fixture-capability,
-    and Python/runtime reference scans;
+    and legacy-runtime/reference scans;
 12. post-gate final local evidence audit.
 
 The first eleven entries are hashed execution phases in `gate.json`. The final

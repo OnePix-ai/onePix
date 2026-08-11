@@ -86,7 +86,7 @@ M7B_CHECK_LOCAL_PASS phases=7
 - [x] Facts, diagnostics, final video, and frames are bounded and accessible.
 - [x] Import, MP4 save, ZIP export, cancellation, and deletion expose no path.
 - [x] Four viewport geometry and media readiness checks pass locally.
-- [x] Production scanning preserves Renderer, fixture, Python, and allowBuilds boundaries.
+- [x] Production scanning preserves Renderer, fixture, legacy source implementation, and allowBuilds boundaries.
 - [ ] The final clean candidate has seven passing local check phases.
 - [x] No remote CI is dispatched by the M7B check.
 

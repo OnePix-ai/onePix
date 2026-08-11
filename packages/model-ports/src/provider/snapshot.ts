@@ -10,6 +10,15 @@ import {
   type ProviderCredentialKind,
 } from "./credential.js";
 import { modelDescriptorSchema, type ModelDescriptor } from "./descriptor.js";
+import {
+  providerProfileIdSchema,
+  type ProviderProfileId,
+} from "./profile-id.js";
+
+export {
+  providerProfileIdSchema,
+  type ProviderProfileId,
+} from "./profile-id.js";
 
 const providerIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 const displayNameSchema = z.string().min(1).max(256);
@@ -74,10 +83,6 @@ const exactLocalComfyUiOriginSchema = z.string().refine(
   "Expected an exact local ComfyUI origin",
 );
 const edgeSpeechOrigin = "https://speech.platform.bing.com" as const;
-
-export const providerProfileIdSchema = z.string()
-  .regex(/^provider_profile_[a-z0-9]{26}$/u);
-export type ProviderProfileId = z.infer<typeof providerProfileIdSchema>;
 
 export const providerSnapshotIdSchema = z.string()
   .regex(/^provider_snapshot_[a-f0-9]{64}$/u);

@@ -16,12 +16,24 @@ import { M5B_PROVIDER_SOURCE_PATHS } from "../../scripts/m5b/provider-source-pat
 // @ts-ignore Executable source inventory intentionally has no declaration file.
 import { M5D_PROVIDER_SOURCE_PATHS } from "../../scripts/m5d/provider-source-paths.mjs";
 
+const legacyProjectName = ["Pixelle", "Video"].join("-");
+const directPython3 = ["py", "thon3"].join("");
+
 describe("M5C production boundaries", () => {
   it.each([
     ["bridge.py", "print('production')", /Python/iu],
-    ["runtime.js", "spawn('python3', ['worker.py'])", /Python/iu],
+    ["runtime.js", `spawn('${directPython3}', ['worker.py'])`, /Python/iu],
     ["runtime.js", "import OpenAI from 'openai'", /vendor SDK/iu],
-    ["runtime.js", "const root = '../Pixelle-Video/reference'", /sibling/iu],
+    [
+      "out/main/runtime.js",
+      `import { readFile } from 'node:fs/promises'; readFile('../${legacyProjectName}/reference')`,
+      /parent-directory/iu,
+    ],
+    [
+      "out/main/runtime.js",
+      "import { readFile } from 'node:fs/promises'; readFile('../any-parent-runtime/reference')",
+      /parent-directory/iu,
+    ],
     ["runtime.js", "createTestOnlyProviderHttpGrant()", /test material/iu],
     ["runtime.js", "const key = 'sk-proj-123456789012345678901234'", /key|secret/iu],
     [
@@ -38,6 +50,13 @@ describe("M5C production boundaries", () => {
     expect(() => assertNoM5CSourceMaterial(
       "packages/provider-adapters/src/dashscope/image-adapter.ts",
       Buffer.from("export const endpoint = new URL('/api/v1/images', baseUrl);"),
+    )).not.toThrow();
+  });
+
+  it("allows parent-directory module imports inside repository source", () => {
+    expect(() => assertNoM5CSourceMaterial(
+      "apps/desktop/src/utility/standard/services.ts",
+      Buffer.from("import { FrameRenderService } from '../media/frame-render-service.js';"),
     )).not.toThrow();
   });
 

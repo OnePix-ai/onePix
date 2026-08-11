@@ -19,6 +19,8 @@ import {
 
 const defaultRepositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const execFileAsync = promisify(execFile);
+const PROCESS_EXIT_POLL_ATTEMPTS = 100;
+const PROCESS_EXIT_POLL_MS = 100;
 
 function phase(id, command, args) {
   return Object.freeze({ args: Object.freeze(args), command, id });
@@ -193,11 +195,30 @@ async function inspectProcesses(repositoryRoot) {
     maxBuffer: 4 * 1024 * 1024,
   });
   return stdout.split(/\r?\n/u).filter((line) =>
-    line.includes(repositoryRoot) &&
-    /onePix(?:\.app| Helper)?|electron-vite|ffmpeg|ffprobe|playwright|vite(?:\s|$)|fixture-server|hdiutil/iu
-      .test(line) &&
-    !line.includes("scripts/m8/check.mjs")
+    isM8OwnedProcessLine(line, repositoryRoot)
   );
+}
+
+export function isM8OwnedProcessLine(line, repositoryRoot) {
+  return line.includes(repositoryRoot) &&
+    /(?:onePix|Electron)(?:\.app| Helper)|electron-vite|ffmpeg|ffprobe|playwright|vite(?:\s|$)|fixture-server|hdiutil/iu
+      .test(line) &&
+    !line.includes("scripts/m8/check.mjs");
+}
+
+async function waitForProcessExit(repositoryRoot, inspect, delay) {
+  let leaks = [];
+  for (let attempt = 0; attempt <= PROCESS_EXIT_POLL_ATTEMPTS; attempt += 1) {
+    leaks = await inspect(repositoryRoot);
+    if (!Array.isArray(leaks)) {
+      throw new Error("M8 gate process inspection is invalid");
+    }
+    if (leaks.length === 0) return;
+    if (attempt < PROCESS_EXIT_POLL_ATTEMPTS) {
+      await delay(PROCESS_EXIT_POLL_MS);
+    }
+  }
+  throw new Error("M8 gate detected a process leak after local verification");
 }
 
 export async function runM8Gate(options = {}) {
@@ -238,9 +259,16 @@ export async function runM8Gate(options = {}) {
     if (final?.clean !== true || final.candidate !== candidate) {
       throw new Error("M8 gate candidate changed or became dirty during verification");
     }
-    const leaks = await (options.inspectProcesses ?? inspectProcesses)(repositoryRoot);
-    if (!Array.isArray(leaks) || leaks.length !== 0) {
-      throw new Error("M8 gate detected a process leak after local verification");
+    await waitForProcessExit(
+      repositoryRoot,
+      options.inspectProcesses ?? inspectProcesses,
+      options.delay ?? ((milliseconds) => new Promise((resolveDelay) =>
+        setTimeout(resolveDelay, milliseconds)
+      )),
+    );
+    const afterProcessExit = await inspectCandidate(repositoryRoot);
+    if (afterProcessExit?.clean !== true || afterProcessExit.candidate !== candidate) {
+      throw new Error("M8 gate candidate changed or became dirty during verification");
     }
   }
 

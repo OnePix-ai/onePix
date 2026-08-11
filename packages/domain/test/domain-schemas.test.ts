@@ -477,7 +477,7 @@ describe("Domain schemas", () => {
     const fixture = JSON.parse(
       await readFile(
         new URL(
-          "../../../reference/python/tests/fixtures/legacy-history/v1/storyboard.json",
+          "../../../tests/fixtures/compatibility/history/v1/storyboard.json",
           import.meta.url,
         ),
         "utf8",
@@ -520,7 +520,7 @@ describe("Domain schemas", () => {
     const fixture = JSON.parse(
       await readFile(
         new URL(
-          "../../../reference/python/tests/fixtures/legacy-history/v1/metadata.json",
+          "../../../tests/fixtures/compatibility/history/v1/metadata.json",
           import.meta.url,
         ),
         "utf8",

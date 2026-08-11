@@ -1,5 +1,4 @@
 export type M8PerformanceSubjectId = "offline_pipeline" | "ffmpeg_path";
-export type M8PerformanceOrder = "python-first" | "typescript-first";
 
 export interface M8PerformanceTiming {
   readonly completed_ns: string;
@@ -7,17 +6,15 @@ export interface M8PerformanceTiming {
   readonly started_ns: string;
 }
 
-export interface M8PerformancePair {
-  readonly order: M8PerformanceOrder;
+export interface M8PerformanceSample {
   readonly output_sha256: string;
-  readonly pair_index: number;
-  readonly python: M8PerformanceTiming;
+  readonly sample_index: number;
   readonly typescript: M8PerformanceTiming;
 }
 
 export interface M8PerformanceRuntimeIdentity {
   readonly executable_sha256: string;
-  readonly implementation: "python" | "typescript";
+  readonly implementation: "typescript";
   readonly version: string;
 }
 
@@ -29,27 +26,40 @@ export interface M8PerformanceSharedRuntimeIdentity {
   readonly version: "8.0.1";
 }
 
+export interface LegacyPerformanceBaselineSubject {
+  readonly id: M8PerformanceSubjectId;
+  readonly median_ms: number;
+  readonly output_sha256: string;
+  readonly p95_ms: number;
+}
+
+export interface LegacyPerformanceBaseline {
+  readonly schema_version: 1;
+  readonly source_commit: "848b054e4fae40dabc62ec58e960b573e83793ac";
+  readonly subjects: readonly [
+    LegacyPerformanceBaselineSubject & { readonly id: "offline_pipeline" },
+    LegacyPerformanceBaselineSubject & { readonly id: "ffmpeg_path" },
+  ];
+}
+
 export interface M8PerformanceSubjectInput {
   readonly external_request_count: number;
   readonly fixture_sha256: string;
   readonly id: M8PerformanceSubjectId;
   readonly paid_operation_count: number;
-  readonly python_runtime: M8PerformanceRuntimeIdentity;
-  readonly samples: readonly M8PerformancePair[];
+  readonly samples: readonly M8PerformanceSample[];
   readonly shared_runtime: M8PerformanceSharedRuntimeIdentity | null;
   readonly typescript_runtime: M8PerformanceRuntimeIdentity;
-  readonly warmups: readonly M8PerformancePair[];
+  readonly warmups: readonly M8PerformanceSample[];
 }
 
 export interface M8PerformanceReport {
   readonly candidate_sha: string;
   readonly host: Readonly<Record<string, string>>;
+  readonly identities: Readonly<{
+    legacy_baseline: LegacyPerformanceBaseline;
+  }>;
   readonly protocol: typeof m8PerformanceProtocol;
-  readonly python_reference: {
-    readonly commit: string;
-    readonly source_tree_sha256: string;
-    readonly verified_files: number;
-  };
   readonly schema_version: 1;
   readonly subjects: readonly (M8PerformanceSubjectInput & {
     readonly budget: Readonly<Record<string, number | boolean>>;
@@ -64,10 +74,13 @@ export interface M8PerformanceReport {
 }
 
 export const m8PerformanceProtocol: Readonly<{
-  measured_pairs: 30;
-  warmup_pairs: 5;
+  measured_runs: 30;
+  warmup_runs: 5;
 }>;
-export function performancePairOrder(pairIndex: number): M8PerformanceOrder;
+export const legacyPerformanceBaseline: LegacyPerformanceBaseline;
+export function parseLegacyPerformanceBaseline(
+  value: unknown,
+): LegacyPerformanceBaseline;
 export function summarizePerformanceSeries(
   durationNanoseconds: readonly number[],
 ): Readonly<{
@@ -79,7 +92,6 @@ export function summarizePerformanceSeries(
 export function createPerformanceReport(input: {
   readonly candidate_sha: string;
   readonly host: Readonly<Record<string, string>>;
-  readonly python_reference: M8PerformanceReport["python_reference"];
   readonly subjects: readonly M8PerformanceSubjectInput[];
 }): M8PerformanceReport;
 export function createPerformanceReport(input: unknown): M8PerformanceReport;

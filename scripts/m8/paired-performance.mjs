@@ -25,16 +25,9 @@ import {
 } from "../m5a/network-policy.mjs";
 import { terminateM5AProcessTree } from "../m5a/process-tree.mjs";
 import {
-  preparePythonReferenceSnapshot,
-  verifyPythonSnapshot,
-} from "../run-m4-canonical.mjs";
-import {
-  compareAssetCharacterizations,
-} from "../m6a/asset-characterization.mjs";
-import {
   createPerformanceReport,
+  legacyPerformanceBaseline,
   m8PerformanceProtocol,
-  performancePairOrder,
   writePerformanceReport,
 } from "./performance-report.mjs";
 
@@ -85,42 +78,25 @@ function timingFromResult(value, label) {
   });
 }
 
-async function runPair(options, definition, phase, pairIndex) {
-  const order = performancePairOrder(pairIndex);
-  const implementations = order === "python-first"
-    ? ["python", "typescript"]
-    : ["typescript", "python"];
-  const results = new Map();
-  for (const implementation of implementations) {
-    const raw = await options.runSample(Object.freeze({
-      implementation,
-      order,
-      pairIndex,
-      phase,
-      subject: definition,
-    }));
-    results.set(
-      implementation,
-      timingFromResult(raw, `${definition.id} ${phase} ${implementation}`),
-    );
-  }
-  const python = results.get("python");
-  const typescript = results.get("typescript");
-  if (python.output_sha256 !== typescript.output_sha256) {
-    fail(`${definition.id} paired output identity drifted`);
+async function runTypescriptSample(options, definition, phase, sampleIndex, baseline) {
+  const raw = await options.runSample(Object.freeze({
+    implementation: "typescript",
+    phase,
+    sampleIndex,
+    subject: definition,
+  }));
+  const typescript = timingFromResult(raw, `${definition.id} ${phase} TypeScript`);
+  if (typescript.output_sha256 !== baseline.output_sha256) {
+    fail(`${definition.id} output differs from legacy baseline`);
   }
   return Object.freeze({
-    external_request_count:
-      python.external_request_count + typescript.external_request_count,
-    pair: Object.freeze({
-      order,
-      output_sha256: python.output_sha256,
-      pair_index: pairIndex,
-      python: python.timing,
+    external_request_count: typescript.external_request_count,
+    paid_operation_count: typescript.paid_operation_count,
+    sample: Object.freeze({
+      output_sha256: typescript.output_sha256,
+      sample_index: sampleIndex,
       typescript: typescript.timing,
     }),
-    paid_operation_count:
-      python.paid_operation_count + typescript.paid_operation_count,
   });
 }
 
@@ -139,25 +115,27 @@ export async function runPairedPerformanceProtocol(options) {
   ) {
     fail("options are invalid");
   }
+  const legacyBaseline = legacyPerformanceBaseline;
   const identitiesBefore = await options.inspectIdentities();
   const subjects = [];
-  for (const definition of m8PerformanceSubjectDefinitions) {
+  for (const [subjectIndex, definition] of m8PerformanceSubjectDefinitions.entries()) {
     let externalRequestCount = 0;
     let paidOperationCount = 0;
     const warmups = [];
     const samples = [];
     for (const [phase, count, target] of [
-      ["warmup", m8PerformanceProtocol.warmup_pairs, warmups],
-      ["measured", m8PerformanceProtocol.measured_pairs, samples],
+      ["warmup", m8PerformanceProtocol.warmup_runs, warmups],
+      ["measured", m8PerformanceProtocol.measured_runs, samples],
     ]) {
-      for (let pairIndex = 0; pairIndex < count; pairIndex += 1) {
-        const result = await runPair(
+      for (let sampleIndex = 0; sampleIndex < count; sampleIndex += 1) {
+        const result = await runTypescriptSample(
           options,
           definition,
           phase,
-          pairIndex,
+          sampleIndex,
+          legacyBaseline.subjects[subjectIndex],
         );
-        target.push(result.pair);
+        target.push(result.sample);
         externalRequestCount += result.external_request_count;
         paidOperationCount += result.paid_operation_count;
       }
@@ -168,7 +146,6 @@ export async function runPairedPerformanceProtocol(options) {
       fixture_sha256: identity.fixture_sha256,
       id: definition.id,
       paid_operation_count: paidOperationCount,
-      python_runtime: identity.python_runtime,
       samples: Object.freeze(samples),
       shared_runtime: identity.shared_runtime,
       typescript_runtime: identity.typescript_runtime,
@@ -182,7 +159,6 @@ export async function runPairedPerformanceProtocol(options) {
   const report = createPerformanceReport({
     candidate_sha: options.candidateSha,
     host: identitiesBefore.host,
-    python_reference: identitiesBefore.python_reference,
     subjects,
   });
   if (options.outputPath !== undefined) {
@@ -192,112 +168,7 @@ export async function runPairedPerformanceProtocol(options) {
 }
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
-const pinnedPythonCommit = "848b054e4fae40dabc62ec58e960b573e83793ac";
 const maximumWorkerOutputBytes = 16 * 1024 * 1024;
-const pythonWorkerSource = String.raw`
-import asyncio
-import hashlib
-import importlib.util
-import json
-import os
-from pathlib import Path
-import shutil
-import socket
-import subprocess
-import sys
-import time
-
-fixture = json.loads(Path(os.environ["ONEPIX_M8_PIPELINE_FIXTURE"]).read_text(encoding="utf-8"))
-runner_path = Path(os.environ["ONEPIX_M8_PYTHON_RUNNER"])
-spec = importlib.util.spec_from_file_location("onepix_m8_python_runner", runner_path)
-runner = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(runner)
-ffmpeg = os.environ["ONEPIX_M8_FFMPEG"]
-image = os.environ["ONEPIX_M8_FFMPEG_IMAGE"]
-audio = os.environ["ONEPIX_M8_FFMPEG_AUDIO"]
-work_root = Path(os.environ["ONEPIX_M8_WORK_ROOT"])
-network_attempts = 0
-
-def denied_network(*_args, **_kwargs):
-    global network_attempts
-    network_attempts += 1
-    raise RuntimeError("M8 performance external network denied")
-
-socket.socket.connect = denied_network
-socket.create_connection = denied_network
-
-def canonical(value):
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-
-def semantic(value):
-    return {
-        "input": value["input"],
-        "output": value["output"],
-        "scenario_id": value["scenario_id"],
-        "trace": value["trace"],
-    }
-
-def ffmpeg_args(output):
-    return [
-        ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-loop", "1",
-        "-i", image, "-i", audio, "-t", "1.000", "-map", "0:v:0", "-map",
-        "1:a:0", "-vf",
-        "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
-        "-af", "aresample=48000,aformat=sample_rates=48000:channel_layouts=mono,apad",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt",
-        "yuv420p", "-r", "30", "-c:a", "aac", "-ar", "48000", "-ac", "1",
-        "-movflags", "+faststart", output,
-    ]
-
-def execute(request):
-    before_network = network_attempts
-    if request["subject"] == "offline_pipeline":
-        started = time.perf_counter_ns()
-        value = asyncio.run(runner.run_asset_reference_characterization(fixture))
-        completed = time.perf_counter_ns()
-        normalized = semantic(value)
-        output_sha256 = hashlib.sha256(canonical(normalized).encode("utf-8")).hexdigest()
-        paid = value["safety"]["paid_provider_calls"]
-        characterization = value
-    else:
-        sample_root = work_root / request["sample_id"]
-        sample_root.mkdir(parents=True, exist_ok=False)
-        output = sample_root / "output.mp4"
-        try:
-            started = time.perf_counter_ns()
-            subprocess.run(
-                ffmpeg_args(str(output)),
-                cwd=sample_root,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=True,
-                shell=False,
-            )
-            completed = time.perf_counter_ns()
-            output_sha256 = hashlib.sha256(output.read_bytes()).hexdigest()
-            paid = 0
-            characterization = None
-        finally:
-            shutil.rmtree(sample_root, ignore_errors=True)
-    return {
-        "characterization": characterization,
-        "completed_ns": str(completed),
-        "external_request_count": network_attempts - before_network,
-        "output_sha256": output_sha256,
-        "paid_operation_count": paid,
-        "started_ns": str(started),
-    }
-
-for line in sys.stdin:
-    request = json.loads(line)
-    try:
-        response = {"id": request["id"], "result": execute(request)}
-    except Exception as error:
-        response = {"error": type(error).__name__, "id": request.get("id")}
-    print(json.dumps(response, ensure_ascii=True, separators=(",", ":")), flush=True)
-`;
-
 function cleanEnvironment(environment) {
   const result = { ...environment };
   for (const name of Object.keys(result)) {
@@ -335,94 +206,6 @@ async function gitOutput(repository, args, options = {}) {
     throw new Error("M8 performance Git identity check failed");
   }
   return result.stdout;
-}
-
-async function preparePythonReference() {
-  const sourceRoot = await realpath(resolve(
-    process.env.PIXELLE_REFERENCE_ROOT ??
-      process.env.ONEPIX_M4_PYTHON_ENV_ROOT ??
-      join(repositoryRoot, "..", "Pixelle-Video"),
-  ));
-  const commit = (await gitOutput(sourceRoot, [
-    "rev-parse",
-    "--verify",
-    `${pinnedPythonCommit}^{commit}`,
-  ])).toString("utf8").trim();
-  if (commit !== pinnedPythonCommit) fail("pinned Python commit is unavailable");
-  const snapshot = await preparePythonReferenceSnapshot({
-    pythonEnvironmentRoot: sourceRoot,
-    pythonReferenceRoot: undefined,
-  });
-  try {
-    const tree = await gitOutput(sourceRoot, [
-      "ls-tree",
-      "-r",
-      "-z",
-      pinnedPythonCommit,
-    ]);
-    const identity = await verifyPythonSnapshot(
-      snapshot.root,
-      tree.toString("utf8"),
-      { platform: platform() },
-    );
-    return Object.freeze({
-      cleanup: snapshot.cleanup,
-      environmentRoot: sourceRoot,
-      identity: Object.freeze({
-        commit: pinnedPythonCommit,
-        source_tree_sha256: createHash("sha256")
-          .update(identity.join("\n"))
-          .digest("hex"),
-        verified_files: identity.length,
-      }),
-      root: snapshot.root,
-    });
-  } catch (error) {
-    await snapshot.cleanup();
-    throw error;
-  }
-}
-
-async function resolvePythonRuntime(environmentRoot) {
-  const result = await runM5ABoundedProcess("uv", [
-    "run",
-    "--project",
-    environmentRoot,
-    "--no-sync",
-    "python",
-    "-c",
-    "import json,sys; print(json.dumps({'executable':sys.executable,'version':'.'.join(map(str,sys.version_info[:3]))}))",
-  ], {
-    cwd: repositoryRoot,
-    env: cleanEnvironment(process.env),
-    maxStderrBytes: 1024 * 1024,
-    maxStdoutBytes: 1024 * 1024,
-    maxTotalBytes: 2 * 1024 * 1024,
-    timeoutMs: 30_000,
-  });
-  if (result.code !== 0 || result.signal !== null) {
-    throw new Error("M8 performance Python runtime is unavailable");
-  }
-  let value;
-  try {
-    value = JSON.parse(result.stdout.toString("utf8"));
-  } catch {
-    fail("Python runtime identity is invalid");
-  }
-  if (
-    typeof value.executable !== "string" ||
-    typeof value.version !== "string"
-  ) {
-    fail("Python runtime identity is invalid");
-  }
-  return Object.freeze({
-    executable: value.executable,
-    identity: Object.freeze({
-      executable_sha256: await sha256File(value.executable),
-      implementation: "python",
-      version: value.version,
-    }),
-  });
 }
 
 async function resolveFfmpegRuntime(target) {
@@ -858,31 +641,11 @@ async function startPerformanceWorkers(context) {
     ONEPIX_M8_FFMPEG_AUDIO: context.fixture.audio,
     ONEPIX_M8_FFMPEG_IMAGE: context.fixture.image,
     ONEPIX_M8_PIPELINE_FIXTURE: context.pipelineFixture,
-    ONEPIX_M8_PYTHON_RUNNER: join(
-      repositoryRoot,
-      "reference",
-      "python",
-      "scripts",
-      "characterization",
-      "run_asset_reference.py",
-    ),
     ONEPIX_M8_TYPESCRIPT_MEDIA: context.typescriptModules.mediaPath,
     ONEPIX_M8_TYPESCRIPT_PIPELINE: context.typescriptModules.pipelinePath,
   };
-  const pythonWorkRoot = join(context.sessionRoot, "python-worker");
   const typescriptWorkRoot = join(context.sessionRoot, "typescript-worker");
-  await Promise.all([
-    mkdir(pythonWorkRoot, { mode: 0o700 }),
-    mkdir(typescriptWorkRoot, { mode: 0o700 }),
-  ]);
-  const pythonEnv = {
-    ...cleanEnvironment(process.env),
-    ...common,
-    ONEPIX_M8_WORK_ROOT: pythonWorkRoot,
-    PIXELLE_REFERENCE_ROOT: context.pythonReference.root,
-    PYTHONDONTWRITEBYTECODE: "1",
-    PYTHONPATH: context.pythonReference.root,
-  };
+  await mkdir(typescriptWorkRoot, { mode: 0o700 });
   const auditPath = join(context.sessionRoot, "typescript-network.jsonl");
   const networkSession = `m8-performance-${process.pid}-${randomUUID()}`;
   const scriptPath = resolve(import.meta.dirname, "paired-performance.mjs");
@@ -905,11 +668,6 @@ async function startPerformanceWorkers(context) {
     },
     session: networkSession,
   });
-  const python = new JsonLineWorker(
-    context.pythonRuntime.executable,
-    ["-u", "-c", pythonWorkerSource],
-    { cwd: repositoryRoot, env: pythonEnv, name: "Python" },
-  );
   const typescript = new JsonLineWorker(
     process.execPath,
     [scriptPath, "--worker", "typescript"],
@@ -918,10 +676,7 @@ async function startPerformanceWorkers(context) {
   return Object.freeze({
     async dispose() {
       let failure;
-      const outcomes = await Promise.allSettled([
-        python.dispose(),
-        typescript.dispose(),
-      ]);
+      const outcomes = await Promise.allSettled([typescript.dispose()]);
       const workerFailures = outcomes
         .filter((outcome) => outcome.status === "rejected")
         .map((outcome) => outcome.reason);
@@ -943,7 +698,6 @@ async function startPerformanceWorkers(context) {
       }
       if (failure !== undefined) throw failure;
     },
-    python,
     typescript,
   });
 }
@@ -964,17 +718,6 @@ async function ffmpegFixtureDigest(fixture) {
 }
 
 async function inspectPerformanceIdentities(context) {
-  const tree = await gitOutput(context.pythonReference.environmentRoot, [
-    "ls-tree",
-    "-r",
-    "-z",
-    pinnedPythonCommit,
-  ]);
-  const pythonSourceIdentity = await verifyPythonSnapshot(
-    context.pythonReference.root,
-    tree.toString("utf8"),
-    { platform: platform() },
-  );
   const manifest = JSON.parse(await readFile(
     join(repositoryRoot, "resources", "runtime", "ffmpeg", "manifest.json"),
     "utf8",
@@ -989,7 +732,6 @@ async function inspectPerformanceIdentities(context) {
   const [
     pipelineFixtureSha256,
     mediaFixtureSha256,
-    pythonExecutableSha256,
     typescriptExecutableSha256,
     ffmpegSha256,
     ffprobeSha256,
@@ -998,18 +740,12 @@ async function inspectPerformanceIdentities(context) {
   ] = await Promise.all([
     sha256File(context.pipelineFixture),
     ffmpegFixtureDigest(context.fixture),
-    sha256File(context.pythonRuntime.executable),
     sha256File(process.execPath),
     sha256File(context.ffmpeg.ffmpegPath),
     sha256File(context.ffmpeg.ffprobePath),
     sha256File(context.typescriptModules.mediaPath),
     sha256File(context.typescriptModules.pipelinePath),
   ]);
-  const pythonRuntime = Object.freeze({
-    executable_sha256: pythonExecutableSha256,
-    implementation: "python",
-    version: context.pythonRuntime.identity.version,
-  });
   const typescriptRuntime = Object.freeze({
     executable_sha256: typescriptExecutableSha256,
     implementation: "typescript",
@@ -1022,13 +758,6 @@ async function inspectPerformanceIdentities(context) {
       os_platform: platform(),
       os_release: release(),
     }),
-    python_reference: Object.freeze({
-      commit: pinnedPythonCommit,
-      source_tree_sha256: createHash("sha256")
-        .update(pythonSourceIdentity.join("\n"))
-        .digest("hex"),
-      verified_files: pythonSourceIdentity.length,
-    }),
     typescript_modules: Object.freeze({
       media_sha256: typescriptMediaSha256,
       pipeline_sha256: typescriptPipelineSha256,
@@ -1037,14 +766,12 @@ async function inspectPerformanceIdentities(context) {
       Object.freeze({
         fixture_sha256: pipelineFixtureSha256,
         id: "offline_pipeline",
-        python_runtime: pythonRuntime,
         shared_runtime: null,
         typescript_runtime: typescriptRuntime,
       }),
       Object.freeze({
         fixture_sha256: mediaFixtureSha256,
         id: "ffmpeg_path",
-        python_runtime: pythonRuntime,
         shared_runtime: Object.freeze({
           configuration_sha256: runtimeRecord.configurationSha256,
           ffmpeg_sha256: ffmpegSha256,
@@ -1062,8 +789,7 @@ function sampleId(request) {
   return [
     request.subject.id === "offline_pipeline" ? "pipeline" : "ffmpeg",
     request.phase,
-    String(request.pairIndex).padStart(2, "0"),
-    request.implementation,
+    String(request.sampleIndex).padStart(2, "0"),
   ].join("-");
 }
 
@@ -1072,13 +798,6 @@ async function cleanupPerformanceResources(resources) {
   if (resources.workers !== undefined) {
     try {
       await resources.workers.dispose();
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (resources.pythonReference !== undefined) {
-    try {
-      await resources.pythonReference.cleanup();
     } catch (error) {
       failures.push(error);
     }
@@ -1098,7 +817,6 @@ async function cleanupPerformanceResources(resources) {
 
 export async function runM8PerformanceCli() {
   const resources = {
-    pythonReference: undefined,
     sessionRoot: undefined,
     workers: undefined,
   };
@@ -1109,11 +827,7 @@ export async function runM8PerformanceCli() {
     const candidateSha = await currentCandidateSha();
     const target = checkedTarget();
     resources.sessionRoot = await mkdtemp(join(tmpdir(), "onepix-m8-performance-"));
-    resources.pythonReference = await preparePythonReference();
-    const [pythonRuntime, ffmpeg] = await Promise.all([
-      resolvePythonRuntime(resources.pythonReference.environmentRoot),
-      resolveFfmpegRuntime(target),
-    ]);
+    const ffmpeg = await resolveFfmpegRuntime(target);
     const fixture = await createFfmpegInputFixture(
       ffmpeg.ffmpegPath,
       resources.sessionRoot,
@@ -1134,21 +848,16 @@ export async function runM8PerformanceCli() {
         "m6a",
         "asset-mixed.input.json",
       ),
-      pythonReference: resources.pythonReference,
-      pythonRuntime,
       sessionRoot: resources.sessionRoot,
       target,
       typescriptModules,
     });
     resources.workers = await startPerformanceWorkers(context);
-    const characterizations = new Map();
     report = await runPairedPerformanceProtocol({
       candidateSha,
       inspectIdentities: () => inspectPerformanceIdentities(context),
       runSample: async (request) => {
-        const result = await resources.workers[
-          request.implementation
-        ].request(Object.freeze({
+        const result = await resources.workers.typescript.request(Object.freeze({
           sample_id: sampleId(request),
           subject: request.subject.id,
         }));
@@ -1161,14 +870,6 @@ export async function runM8PerformanceCli() {
               trace: result.characterization?.trace,
             }))
             .digest("hex");
-          const key = `${request.phase}-${request.pairIndex}`;
-          const pair = characterizations.get(key) ?? {};
-          pair[request.implementation] = result.characterization;
-          characterizations.set(key, pair);
-          if (pair.python !== undefined && pair.typescript !== undefined) {
-            compareAssetCharacterizations(pair.python, pair.typescript);
-            characterizations.delete(key);
-          }
         } else if (result.characterization !== null) {
           fail("FFmpeg worker returned unexpected characterization data");
         }
@@ -1179,15 +880,9 @@ export async function runM8PerformanceCli() {
         return sample;
       },
     });
-    if (characterizations.size !== 0) {
-      fail("Pipeline characterization pairs are incomplete");
-    }
     const workers = resources.workers;
     resources.workers = undefined;
     await workers.dispose();
-    const pythonReference = resources.pythonReference;
-    resources.pythonReference = undefined;
-    await pythonReference.cleanup();
     const sessionRoot = resources.sessionRoot;
     resources.sessionRoot = undefined;
     await rm(sessionRoot, { force: true, recursive: true });
@@ -1215,7 +910,7 @@ export async function runM8PerformanceCli() {
   }
   if (failure !== undefined) throw failure;
   const ratios = report.subjects
-    .map(({ budget, id }) => `${id}=${budget.ratio.toFixed(4)}`)
+    .map(({ budget, id }) => `${id}=${budget.p95_ratio.toFixed(4)}`)
     .join(" ");
   process.stdout.write(`M8_PERFORMANCE_PASS ${ratios} ${outputPath}\n`);
   return report;

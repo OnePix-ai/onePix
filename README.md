@@ -6,13 +6,13 @@ onePix is the Electron + React + TypeScript successor to Pixelle-Video. It prese
 
 ## Status
 
-Migration is in progress. M1-M7 local implementation and candidate verification
-are complete. M8 release hardening and M9 Agent-assisted Creation are complete
-locally. Cross-platform trusted evidence remains intentionally deferred to
-one final protected run after local development. Local success never
+The migration is complete and self-contained for all locally applicable onePix
+requirements. The M0-M9 inventory, full compatibility and application suites,
+native darwin-x64 package smoke, and consolidated local gates pass for the
+audited candidate. See the [final completion audit](docs/migration/final-completion-audit.md)
+for the requirement-by-requirement evidence. Cross-platform signing,
+notarization and trusted attestations remain `NOT_AVAILABLE`; local success never
 substitutes for missing trusted target evidence.
-The existing `../Pixelle-Video` repository remains the pinned Python reference
-until the final compatibility and release gates pass.
 
 ## Product Naming
 
@@ -35,7 +35,7 @@ Agent planning, memory, retrieval, tools, and skills sit above the deterministic
 
 ## Development
 
-- [Python characterization and migration referee](docs/development/characterization.md)
+- [Frozen compatibility baselines](docs/development/characterization.md)
 
 Electron 43 installs its native binary explicitly rather than from a dependency
 `postinstall` hook. Provision a clean checkout before running the gates:
@@ -134,13 +134,13 @@ pnpm m5c:audit
 ```
 
 The gate records eleven candidate-bound phases under
-`test-results/m5c/<candidate>/local`: full check, pinned Python provider
-characterization, provider contracts, focused integration tests, coverage,
+`test-results/m5c/<candidate>/local`: full check, frozen provider compatibility,
+provider contracts, focused integration tests, coverage,
 20 async lifecycle repeats, Electron settings E2E, desktop build, package
 verification, native smoke, and production scan. Evidence is valid only for a
 clean committed `HEAD`, one safe snapshot and generation, exact phase/output
 hashes, and a maximum age of 24 hours. M5C requires at least 85% direct-provider
-lines and 80% branches and rejects Python runtime material, vendor SDK imports,
+lines and 80% branches and rejects legacy runtime material, vendor SDK imports,
 test grants/fixtures, credentials, signed URLs, and sibling-repository paths
 from production output.
 
