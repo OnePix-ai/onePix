@@ -65,6 +65,12 @@ export const DIRECT_MEDIA_PROVIDERS_PROVIDER_COMPATIBILITY_TESTS = Object.freeze
   "packages/provider-adapters/test/seedream-image.test.ts",
 ]);
 
+export const DIRECT_MEDIA_PROVIDERS_COVERAGE_ARGS = Object.freeze([
+  "run",
+  "--config",
+  "vitest.direct-media-providers.coverage.config.ts",
+]);
+
 export const DIRECT_MEDIA_PROVIDERS_TESTS = Object.freeze([
   "packages/persistence/test/direct-media-task-binding-persistence.test.ts",
   "apps/desktop/test/direct-media-composition.test.ts",
@@ -219,13 +225,13 @@ export async function runDirectMediaProvidersCoverage(dependencies = {}) {
   const initial = requireCleanWorkflowProvidersSnapshot(
     await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
-  const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
-    "run",
-    "--config",
-    "vitest.direct-media-providers-coverage.config.ts",
-    "--configLoader",
-    "runner",
-  ], { ...dependencies, phase: "coverage" });
+  const run = await runWorkflowProvidersNodeCli(
+    context,
+    "vitest",
+    "vitest",
+    DIRECT_MEDIA_PROVIDERS_COVERAGE_ARGS,
+    { ...dependencies, phase: "coverage" },
+  );
   requireCleanWorkflowProvidersSnapshot(await captureWorkflowProvidersRunnerSnapshot(context, dependencies), initial);
   const summary = JSON.parse(await readFile(
     join(context.repositoryRoot, "coverage", "direct-media-providers", "coverage-summary.json"),
@@ -315,10 +321,13 @@ async function defaultRunDirectMediaProvidersPhase(phase, session, dependencies,
     return { ...combineRuns([run]), details: {} };
   }
   if (phase === "coverage") {
-    const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
-      "run", "--config", "vitest.direct-media-providers-coverage.config.ts",
-      "--configLoader", "runner",
-    ], { ...dependencies, phase, timeoutMs: budget.remaining() });
+    const run = await runWorkflowProvidersNodeCli(
+      context,
+      "vitest",
+      "vitest",
+      DIRECT_MEDIA_PROVIDERS_COVERAGE_ARGS,
+      { ...dependencies, phase, timeoutMs: budget.remaining() },
+    );
     const summary = JSON.parse(await readFile(
       join(context.repositoryRoot, "coverage", "direct-media-providers", "coverage-summary.json"),
       "utf8",

@@ -58,6 +58,16 @@ function repeat(overrides: Record<string, unknown> = {}) {
 }
 
 describe("DirectMediaProviders candidate-bound local evidence", () => {
+  it("uses the semantic direct-media coverage config path", () => {
+    expect((directMediaProvidersTestsModule as {
+      DIRECT_MEDIA_PROVIDERS_COVERAGE_ARGS?: readonly string[];
+    }).DIRECT_MEDIA_PROVIDERS_COVERAGE_ARGS).toEqual([
+      "run",
+      "--config",
+      "vitest.direct-media-providers.coverage.config.ts",
+    ]);
+  });
+
   it("requires all eleven phase-isolated local gates in their exact order", () => {
     expect(DIRECT_MEDIA_PROVIDERS_GATE_PHASES).toEqual([
       "check",

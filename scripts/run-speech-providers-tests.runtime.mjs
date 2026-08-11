@@ -55,6 +55,12 @@ export const SPEECH_PROVIDERS_SPEECH_CONTRACT_TESTS = Object.freeze([
   "tests/contract/speech-providers-runtime.contract.test.ts",
 ]);
 
+export const SPEECH_PROVIDERS_COVERAGE_ARGS = Object.freeze([
+  "run",
+  "--config",
+  "vitest.speech-providers.coverage.config.ts",
+]);
+
 export const SPEECH_PROVIDERS_TESTS = Object.freeze([
   "apps/desktop/test/ipc-handlers.test.ts",
   "apps/desktop/test/preload-api.test.ts",
@@ -225,13 +231,7 @@ export async function runSpeechProvidersCoverage(dependencies = {}) {
   const initial = requireCleanWorkflowProvidersSnapshot(
     await captureWorkflowProvidersRunnerSnapshot(context, dependencies),
   );
-  const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
-    "run",
-    "--config",
-    "vitest.speech-providers-coverage.config.ts",
-    "--configLoader",
-    "runner",
-  ], {
+  const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", SPEECH_PROVIDERS_COVERAGE_ARGS, {
     ...dependencies,
     mediaRuntimeExecutables: developmentMediaRuntimeExecutables(context),
     phase: "coverage",
@@ -355,10 +355,7 @@ async function defaultRunSpeechProvidersPhase(phase, session, dependencies, budg
     return { ...combineRuns([run]), details: {} };
   }
   if (phase === "coverage") {
-    const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
-      "run", "--config", "vitest.speech-providers-coverage.config.ts",
-      "--configLoader", "runner",
-    ], {
+    const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", SPEECH_PROVIDERS_COVERAGE_ARGS, {
       ...dependencies,
       mediaRuntimeExecutables: developmentMediaRuntimeExecutables(context),
       phase,

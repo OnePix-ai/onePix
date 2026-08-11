@@ -16,7 +16,7 @@ import { SPEECH_PROVIDERS_GATE_PHASES, SPEECH_PROVIDERS_REPEAT_ATTEMPTS, SPEECH_
 // @ts-expect-error Executable audit runtime intentionally has no declaration file.
 import { assertFreshSpeechProvidersEvidence, auditSpeechProviders, validateSpeechProvidersLocalEvidence } from "../../scripts/quality/speech-providers/audit.runtime.mjs";
 // @ts-expect-error Executable runner intentionally has no declaration file.
-import { createSpeechProvidersCheckEnvironment, runSpeechProvidersGate, runSpeechProvidersPhase, runSpeechProvidersRepeat, validateSpeechProvidersCheckPreflight } from "../../scripts/run-speech-providers-tests.runtime.mjs";
+import { SPEECH_PROVIDERS_COVERAGE_ARGS, createSpeechProvidersCheckEnvironment, runSpeechProvidersGate, runSpeechProvidersPhase, runSpeechProvidersRepeat, validateSpeechProvidersCheckPreflight } from "../../scripts/run-speech-providers-tests.runtime.mjs";
 
 const candidate = "a".repeat(40);
 const identity = Object.freeze({
@@ -116,6 +116,14 @@ async function validGateRoot(): Promise<string> {
 }
 
 describe("SpeechProviders candidate-bound local evidence", () => {
+  it("uses the semantic speech coverage config path", () => {
+    expect(SPEECH_PROVIDERS_COVERAGE_ARGS).toEqual([
+      "run",
+      "--config",
+      "vitest.speech-providers.coverage.config.ts",
+    ]);
+  });
+
   it("removes only the inherited PROVIDER_CORE preload controls from the full check", () => {
     const source = Object.freeze({
       NODE_OPTIONS: "--import=file:///locked/provider-core/network-guard.mjs",
