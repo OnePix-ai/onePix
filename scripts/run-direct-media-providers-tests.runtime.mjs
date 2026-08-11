@@ -223,6 +223,8 @@ export async function runDirectMediaProvidersCoverage(dependencies = {}) {
     "run",
     "--config",
     "vitest.direct-media-providers-coverage.config.ts",
+    "--configLoader",
+    "runner",
   ], { ...dependencies, phase: "coverage" });
   requireCleanWorkflowProvidersSnapshot(await captureWorkflowProvidersRunnerSnapshot(context, dependencies), initial);
   const summary = JSON.parse(await readFile(
@@ -315,6 +317,7 @@ async function defaultRunDirectMediaProvidersPhase(phase, session, dependencies,
   if (phase === "coverage") {
     const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
       "run", "--config", "vitest.direct-media-providers-coverage.config.ts",
+      "--configLoader", "runner",
     ], { ...dependencies, phase, timeoutMs: budget.remaining() });
     const summary = JSON.parse(await readFile(
       join(context.repositoryRoot, "coverage", "direct-media-providers", "coverage-summary.json"),

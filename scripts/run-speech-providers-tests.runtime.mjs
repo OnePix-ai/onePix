@@ -229,6 +229,8 @@ export async function runSpeechProvidersCoverage(dependencies = {}) {
     "run",
     "--config",
     "vitest.speech-providers-coverage.config.ts",
+    "--configLoader",
+    "runner",
   ], {
     ...dependencies,
     mediaRuntimeExecutables: developmentMediaRuntimeExecutables(context),
@@ -355,6 +357,7 @@ async function defaultRunSpeechProvidersPhase(phase, session, dependencies, budg
   if (phase === "coverage") {
     const run = await runWorkflowProvidersNodeCli(context, "vitest", "vitest", [
       "run", "--config", "vitest.speech-providers-coverage.config.ts",
+      "--configLoader", "runner",
     ], {
       ...dependencies,
       mediaRuntimeExecutables: developmentMediaRuntimeExecutables(context),
