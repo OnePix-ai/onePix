@@ -1,5 +1,4 @@
 import {
-  Grid2X2,
   History,
   LayoutTemplate,
   ListTodo,
@@ -18,6 +17,7 @@ import {
   type TemplateEntryRequest,
 } from "./features/templates/template-entry.js";
 import { LocaleProvider, useI18n } from "./localization/LocaleProvider.js";
+import brandIconUrl from "../../../../../resources/brand/onepix-icon.svg";
 
 function layoutFor(width: number): "compact" | "wide" {
   return width < 640 ? "compact" : "wide";
@@ -88,7 +88,7 @@ function Workbench(): React.JSX.Element {
       <header className="app-header">
         <div className="header-content">
           <a className="brand" href="#tasks">
-            <Grid2X2 aria-hidden="true" size={19} />
+            <img alt="" aria-hidden="true" className="brand-icon" src={brandIconUrl} />
             <h1>{t("app.brand")}</h1>
           </a>
           <nav aria-label={t("app.navigation")} className="app-nav">

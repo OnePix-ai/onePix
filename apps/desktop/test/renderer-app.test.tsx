@@ -892,6 +892,19 @@ describe("Batch Quick Create", () => {
 });
 
 describe("Standard Quick Create", () => {
+  it("uses the canonical brand icon in the workbench header", () => {
+    const workbench = renderWorkbench();
+    const brandIcon = document.querySelector<HTMLImageElement>(".brand-icon");
+
+    expect(brandIcon).not.toBeNull();
+    expect(brandIcon?.getAttribute("aria-hidden")).toBe("true");
+    expect(brandIcon?.getAttribute("alt")).toBe("");
+    expect(appCss).toMatch(
+      /\.brand-icon\s*\{[^}]*height:\s*20px[^}]*width:\s*20px/s,
+    );
+    workbench.unmount();
+  });
+
   it("loads one prepared document and switches generate/fixed conditional controls", async () => {
     const workbench = renderWorkbench();
     await readyForm();

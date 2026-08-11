@@ -40,6 +40,7 @@ extraResources:
 
 mac:
   identity: null
+  icon: ../../resources/brand/onepix-icon.icns
   extraResources:
     - from: ../../.cache/ffmpeg/darwin-${arch}
       to: ffmpeg
@@ -51,6 +52,7 @@ mac:
     - target: dmg
 
 win:
+  icon: ../../resources/brand/onepix-icon.ico
   extraResources:
     - from: ../../.cache/ffmpeg/win32-${arch}
       to: ffmpeg
