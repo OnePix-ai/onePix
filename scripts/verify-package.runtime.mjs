@@ -133,6 +133,7 @@ const MAXIMUM_PACKAGE_ENTRIES = 32_768;
 const MAXIMUM_PACKAGE_BYTES = 8 * 1_024 * 1_024 * 1_024;
 const MAXIMUM_PACKAGE_DEPTH = 64;
 const MAXIMUM_AGENT_SKILL_BYTES = 262_144;
+const MAXIMUM_BRAND_ICON_BYTES = 1_048_576;
 const MAC_FRAMEWORK_LINKS = new Map([
   ["Electron Framework.framework/Electron Framework",
     "Versions/Current/Electron Framework"],
@@ -277,7 +278,11 @@ export async function verifyPackage(packageRoot, expectedArchive, options = {}) 
     await inspectAsarUnpacked(archivePath, packageRoot, failures, unpackedFiles);
   }
   if (archives.length === 1) {
-    await validatePackageResourceRoot(dirname(archives[0]), failures);
+    await validatePackageResourceRoot(
+      dirname(archives[0]),
+      failures,
+      options.runtimeTarget,
+    );
     try {
       await verifyPackagedM3Resources(
         dirname(archives[0]),
@@ -321,7 +326,8 @@ export async function verifyPackage(packageRoot, expectedArchive, options = {}) 
   console.log(`Verified ${archives.length} app.asar archive(s) under ${packageRoot}.`);
 }
 
-async function validatePackageResourceRoot(resourcesRoot, failures) {
+async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarget) {
+  const isMacPackage = runtimeTarget === "darwin-arm64" || runtimeTarget === "darwin-x64";
   const allowed = new Set([
     "app.asar",
     "app.asar.unpacked",
@@ -344,6 +350,10 @@ async function validatePackageResourceRoot(resourcesRoot, failures) {
     "third-party",
     "workflows",
   ];
+  if (isMacPackage) {
+    allowed.add("icon.icns");
+    required.push("icon.icns");
+  }
   const entries = await readM5ABoundedPackageDirectory(resourcesRoot);
   const names = new Set(entries.map(({ name }) => name));
   for (const entry of entries) {
@@ -354,6 +364,25 @@ async function validatePackageResourceRoot(resourcesRoot, failures) {
   for (const name of required) {
     if (!names.has(name)) {
       failures.push(`${name}: missing package resource root`);
+    }
+  }
+  if (isMacPackage && names.has("icon.icns")) {
+    try {
+      const [source, packaged] = await Promise.all([
+        readRegularFileBounded(
+          join(sourceResourcesRoot, "brand", "onepix-icon.icns"),
+          MAXIMUM_BRAND_ICON_BYTES,
+        ),
+        readRegularFileBounded(
+          join(resourcesRoot, "icon.icns"),
+          MAXIMUM_BRAND_ICON_BYTES,
+        ),
+      ]);
+      if (!source.equals(packaged)) {
+        failures.push("Packaged macOS brand icon differs from source");
+      }
+    } catch (error) {
+      failures.push(`icon.icns: ${errorMessage(error)}`);
     }
   }
 }

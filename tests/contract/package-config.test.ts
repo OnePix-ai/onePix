@@ -555,6 +555,12 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
       recursive: true,
     },
   );
+  if (process.platform === "darwin") {
+    await cp(
+      join(repositoryRoot, "resources", "brand", "onepix-icon.icns"),
+      join(packagedRoot, "icon.icns"),
+    );
+  }
 }
 
 async function installArchiveMainChunk(
@@ -569,6 +575,71 @@ async function installArchiveMainChunk(
 }
 
 describe("desktop package configuration", () => {
+  describe("packaged application icon", () => {
+    it.runIf(process.platform === "darwin")(
+      "requires the exact repository-owned macOS brand icon",
+      async () => {
+        const fixture = await createArchiveFixture();
+        try {
+          await installPackagedResources(fixture.fixtureRoot);
+
+          await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+            cwd: repositoryRoot,
+          })).resolves.toMatchObject({
+            stdout: expect.stringContaining("Verified 1 app.asar archive"),
+          });
+        } finally {
+          await removeArchiveFixture(fixture);
+        }
+      },
+      60_000,
+    );
+
+    it.runIf(process.platform === "darwin")(
+      "rejects a missing packaged macOS brand icon",
+      async () => {
+        const fixture = await createArchiveFixture();
+        try {
+          await installPackagedResources(fixture.fixtureRoot);
+          await rm(join(packagedResourcesRoot(fixture.fixtureRoot), "icon.icns"));
+
+          await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+            cwd: repositoryRoot,
+          })).rejects.toMatchObject({
+            stderr: expect.stringContaining("icon.icns: missing package resource root"),
+          });
+        } finally {
+          await removeArchiveFixture(fixture);
+        }
+      },
+      60_000,
+    );
+
+    it.runIf(process.platform === "darwin")(
+      "rejects packaged macOS brand icon byte drift",
+      async () => {
+        const fixture = await createArchiveFixture();
+        try {
+          await installPackagedResources(fixture.fixtureRoot);
+          await writeFile(
+            join(packagedResourcesRoot(fixture.fixtureRoot), "icon.icns"),
+            "drift",
+            "utf8",
+          );
+
+          await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+            cwd: repositoryRoot,
+          })).rejects.toMatchObject({
+            stderr: expect.stringContaining("Packaged macOS brand icon differs from source"),
+          });
+        } finally {
+          await removeArchiveFixture(fixture);
+        }
+      },
+      60_000,
+    );
+  });
+
   describe("packaged agent skills", () => {
     it("requires the exact repository-owned skill tree", async () => {
       const fixture = await createArchiveFixture();
