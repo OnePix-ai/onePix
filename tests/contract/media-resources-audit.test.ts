@@ -314,7 +314,7 @@ describe("Media resources completion audit", () => {
     const run = {
       conclusion: "success",
       event: "pull_request",
-      head_branch: "codex/deterministic-core-deterministic-core",
+      head_branch: "codex/deterministic-core",
       head_repository: { full_name: "OnePix-ai/onePix" },
       head_sha: candidate,
       id: 4242,

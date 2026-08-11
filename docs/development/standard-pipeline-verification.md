@@ -40,11 +40,11 @@ pnpm test:standard-pipeline:coverage
 
 The thresholds are lines 90%, statements 90%, functions 90%, and branches 85%.
 Coverage runs through the same fail-closed process denial and readiness audit.
-Coverage owns the Standard pipeline Standard/Batch application code, generation contracts,
-Standard pipeline and runner extension, Utility Standard and frame render
+Coverage owns the Standard/Batch application code, generation contracts,
+the standard pipeline and runner extension, Utility Standard and frame render
 services, task event projection, playback/resource import, and Quick Create.
-Generated output, type-only indexes/interfaces, and pre-Standard pipeline modules are not part
-of this metric.
+Generated output, type-only indexes/interfaces, and modules that predate the
+standard pipeline are not part of this metric.
 
 Run one canonical local candidate:
 
