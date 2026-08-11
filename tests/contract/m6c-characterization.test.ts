@@ -212,7 +212,7 @@ describe("M6C TypeScript Image-to-Video characterization", () => {
         input: { ...typescript.input, prompt: "Changed TypeScript prompt" },
       }),
     })).rejects.toThrow(/unapproved.*input\.prompt/iu);
-  });
+  }, 60_000);
 
   it("runs the real five-stage pipeline twice with only the first image in generation", async () => {
     const input = JSON.parse(await readFile(

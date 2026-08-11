@@ -84,7 +84,7 @@ describe("migration completion inventory", () => {
   it("rejects existing paths that are not canonical repository-relative paths", async () => {
     const inventory = JSON.parse(await readFile(inventoryPath, "utf8"));
     const absoluteExistingPath = repositoryRoot;
-    const traversalExistingPath = "../migration-completion-decoupling/package.json";
+    const traversalExistingPath = "..";
     await access(absoluteExistingPath);
     await access(resolve(repositoryRoot, traversalExistingPath));
 

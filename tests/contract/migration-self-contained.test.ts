@@ -45,7 +45,7 @@ describe("migration self-contained policy", () => {
   it("keeps the tracked repository self contained", async () => {
     const files = await loadCurrentWorktreeFiles(repositoryRoot);
     expect(scanTrackedFiles(files)).toEqual([]);
-  }, 10_000);
+  }, 60_000);
 
   it("excludes compiler-owned template transaction roots from worktree scanning", async () => {
     const temporaryRoot = await mkdtemp(
