@@ -1,12 +1,12 @@
 import { canonicalJson, sha256 } from "../quality/provider-core/evidence-schema.mjs";
 import { WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES } from "../quality/workflow-providers/evidence.mjs";
-import { M5C_REPEAT_TEST_NAMES } from "../m5c/evidence.mjs";
-import { M5D_REPEAT_TEST_NAMES } from "../m5d/evidence.mjs";
+import { DIRECT_MEDIA_PROVIDERS_REPEAT_TEST_NAMES } from "../quality/direct-media-providers/evidence.mjs";
+import { SPEECH_PROVIDERS_REPEAT_TEST_NAMES } from "../quality/speech-providers/evidence.mjs";
 
 export const M5E_REPEAT_TEST_NAMES = Object.freeze([
   ...WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES,
-  ...M5C_REPEAT_TEST_NAMES,
-  ...M5D_REPEAT_TEST_NAMES,
+  ...DIRECT_MEDIA_PROVIDERS_REPEAT_TEST_NAMES,
+  ...SPEECH_PROVIDERS_REPEAT_TEST_NAMES,
 ]);
 
 export const M5E_REPEAT_SCENARIOS = Object.freeze([
@@ -27,7 +27,7 @@ export const M5E_REPEAT_TEST_FILES = Object.freeze([
   "packages/provider-adapters/test/comfyui-workflow.test.ts",
   "packages/provider-adapters/test/runninghub-workflow.test.ts",
   "packages/provider-adapters/test/direct-media-async-runtime.test.ts",
-  "tests/integration/m5d-speech-runtime.test.ts",
+  "tests/integration/speech-providers-runtime.test.ts",
 ]);
 
 const safeResult = Object.freeze(M5E_REPEAT_TEST_NAMES.map((name) =>

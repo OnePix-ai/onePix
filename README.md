@@ -125,42 +125,42 @@ evidence only and is written only after package verification and native smoke.
 Cross-platform GitHub Actions and trusted CI evidence remain deferred, and M5
 remains incomplete until M5E and deferred trusted evidence pass.
 
-### M5C direct-media provider candidate gate
+### Direct-media provider candidate gate
 
-M5C consolidates the seven direct Vision, Image, and Video provider mappings
+The direct-media provider capability consolidates the seven direct Vision, Image, and Video provider mappings
 into one clean-candidate local gate:
 
 ```bash
-pnpm m5c:gate
-pnpm m5c:audit
+pnpm direct-media-providers:gate
+pnpm direct-media-providers:audit
 ```
 
 The gate records eleven candidate-bound phases under
-`test-results/m5c/<candidate>/local`: full check, frozen provider compatibility,
+`test-results/direct-media-providers/<candidate>/local`: full check, frozen provider compatibility,
 provider contracts, focused integration tests, coverage,
 20 async lifecycle repeats, Electron settings E2E, desktop build, package
 verification, native smoke, and production scan. Evidence is valid only for a
 clean committed `HEAD`, one safe snapshot and generation, exact phase/output
-hashes, and a maximum age of 24 hours. M5C requires at least 85% direct-provider
+hashes, and a maximum age of 24 hours. The gate requires at least 85% direct-provider
 lines and 80% branches and rejects legacy runtime material, vendor SDK imports,
 test grants/fixtures, credentials, signed URLs, and sibling-repository paths
 from production output.
 
-`LOCAL_PASS / DEFERRED_NOT_RUN` is intentionally local-only. The M5C gate never
+`LOCAL_PASS / DEFERRED_NOT_RUN` is intentionally local-only. The direct-media provider gate never
 pushes, dispatches a workflow, or claims trusted CI; cross-platform GitHub
 Actions remain deferred until the consolidated migration candidate is ready.
 
-### M5D Speech runtime candidate gate
+### Speech-provider runtime candidate gate
 
-M5D binds Edge and reviewed ComfyUI Speech to immutable task Provider leases
+The speech-provider capability binds Edge and reviewed ComfyUI Speech to immutable task Provider leases
 and seals the complete offline desktop path behind one clean-candidate gate:
 
 ```bash
-pnpm m5d:gate
-pnpm m5d:audit
+pnpm speech-providers:gate
+pnpm speech-providers:audit
 ```
 
-The gate records ten exact phases under `test-results/m5d/<candidate>/local`:
+The gate records ten exact phases under `test-results/speech-providers/<candidate>/local`:
 full check, Speech contracts, focused runtime tests, coverage, 20 repeats,
 Provider settings plus Quick Create E2E, desktop build, package verification,
 native smoke, and production scan. Coverage must reach at least 80% branches
@@ -170,7 +170,7 @@ connections, zero paid operations, and the exact safe-result digest.
 Evidence is bound to one committed `HEAD`, safe snapshot, generation, phase
 order, output SHA-256, and 24-hour freshness. The package gate also verifies
 the reviewed `ws@8.21.0` source/license material and rejects an unbundled `ws`
-runtime import. `LOCAL_PASS / DEFERRED_NOT_RUN` remains local-only: M5D never
+runtime import. `LOCAL_PASS / DEFERRED_NOT_RUN` remains local-only: the speech-provider gate never
 pushes or dispatches GitHub Actions, and M5 remains incomplete until M5E and
 deferred trusted evidence pass.
 

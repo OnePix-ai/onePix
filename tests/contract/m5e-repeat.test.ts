@@ -23,9 +23,9 @@ const exactNames = [
   "async direct media runtime restarts from the persisted recovery envelope without submitting again",
   "async direct media runtime retries transient polling but never the accepted submission",
   "async direct media runtime cancels an owned queued task and completes only after a durable safe failure",
-  "M5D offline Speech runtime integration keeps task leases isolated, restores A, and repeats Edge safely without external connections",
-  "M5D offline Speech runtime integration executes only reviewed ComfyUI tts-edge Speech and preserves explicit Workflow",
-  "M5D offline Speech runtime integration closes an active Edge client exactly once when synthesis is cancelled",
+  "Speech providers offline runtime integration keeps task leases isolated, restores A, and repeats Edge safely without external connections",
+  "Speech providers offline runtime integration executes only reviewed ComfyUI tts-edge Speech and preserves explicit Workflow",
+  "Speech providers offline runtime integration closes an active Edge client exactly once when synthesis is cancelled",
 ];
 
 function tests() {
@@ -44,7 +44,7 @@ function report() {
               ? name.startsWith("RunningHub")
               : file.includes("direct-media")
                 ? name.startsWith("async direct media")
-                : name.startsWith("M5D offline Speech"))
+                : name.startsWith("Speech providers offline runtime"))
         .map((fullName) => ({ fullName, status: "passed" })),
       name: `/workspace/onePix/${file}`,
       status: "passed",
@@ -64,7 +64,7 @@ function attempts() {
 }
 
 describe("M5E consolidated cross-slice repeats", () => {
-  it("reuses the exact eleven WorkflowProviders, M5C, and M5D assertions", () => {
+  it("reuses the exact eleven WorkflowProviders, Direct media providers, and Speech providers assertions", () => {
     expect(M5E_REPEAT_TEST_NAMES).toEqual(exactNames);
     expect(M5E_REPEAT_SCENARIOS).toEqual([
       "workflow-submit",
@@ -85,7 +85,7 @@ describe("M5E consolidated cross-slice repeats", () => {
       "packages/provider-adapters/test/comfyui-workflow.test.ts",
       "packages/provider-adapters/test/runninghub-workflow.test.ts",
       "packages/provider-adapters/test/direct-media-async-runtime.test.ts",
-      "tests/integration/m5d-speech-runtime.test.ts",
+      "tests/integration/speech-providers-runtime.test.ts",
     ]);
   });
 

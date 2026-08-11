@@ -32,9 +32,9 @@ import * as packageVerifierModule from "../../scripts/verify-package.runtime.mjs
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/workflow-providers/provider-source-paths.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
-import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-paths.mjs";
+import { DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/direct-media-providers/provider-source-paths.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
-import { M5D_PROVIDER_SOURCE_PATHS } from "../../scripts/m5d/provider-source-paths.mjs";
+import { SPEECH_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/speech-providers/provider-source-paths.mjs";
 // @ts-expect-error Executable Node scripts intentionally have no declaration files.
 import { PROVIDER_CORE_CANONICAL_COMMANDS, canonicalCommandSetSha256 } from "../../scripts/run-provider-core-canonical.runtime.mjs";
 
@@ -435,8 +435,8 @@ async function validBuildInputManifest(): Promise<Buffer> {
     [
       ...PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST,
       ...WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS,
-      ...M5C_PROVIDER_SOURCE_PATHS,
-      ...M5D_PROVIDER_SOURCE_PATHS,
+      ...DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS,
+      ...SPEECH_PROVIDERS_PROVIDER_SOURCE_PATHS,
     ].map(
       async (path: string) => ({
         path,

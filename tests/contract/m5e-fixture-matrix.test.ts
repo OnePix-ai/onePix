@@ -95,7 +95,7 @@ describe("M5E machine-complete Fixture matrix", () => {
       "packages/resources/test/bundle-loader.test.ts",
       "packages/resources/test/download-policy.test.ts",
       "packages/model-ports/test/speech.test.ts",
-      "tests/integration/m5d-speech-runtime.test.ts",
+      "tests/integration/speech-providers-runtime.test.ts",
     ]);
     expect(Object.isFrozen(M5E_FIXTURE_TEST_FILES)).toBe(true);
     expect(new Set(M5E_FIXTURE_TEST_FILES).size).toBe(M5E_FIXTURE_TEST_FILES.length);

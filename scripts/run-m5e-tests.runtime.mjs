@@ -19,10 +19,10 @@ import {
   runWorkflowProvidersNodeCli,
 } from "./quality/workflow-providers/runner.mjs";
 import {
-  assertNoM5DProductionMaterial,
-  assertNoM5DSourceMaterial,
-} from "./m5d/package-policy.mjs";
-import { scanM5DProductionSources } from "./m5d-audit.runtime.mjs";
+  assertNoSpeechProvidersProductionMaterial,
+  assertNoSpeechProvidersSourceMaterial,
+} from "./quality/speech-providers/package-policy.mjs";
+import { scanSpeechProvidersProductionSources } from "./quality/speech-providers/audit.runtime.mjs";
 import {
   M5E_FIXTURE_REQUIREMENTS,
   M5E_FIXTURE_TEST_FILES,
@@ -820,16 +820,16 @@ function assertNoM5EMaterial(path, bytes, baseline) {
 }
 
 export function assertNoM5EProductionMaterial(path, bytes) {
-  assertNoM5EMaterial(path, bytes, assertNoM5DProductionMaterial);
+  assertNoM5EMaterial(path, bytes, assertNoSpeechProvidersProductionMaterial);
 }
 
 export function assertNoM5ESourceMaterial(path, bytes) {
-  assertNoM5EMaterial(path, bytes, assertNoM5DSourceMaterial);
+  assertNoM5EMaterial(path, bytes, assertNoSpeechProvidersSourceMaterial);
 }
 
 export async function scanM5EProductionSources(repositoryRoot) {
   const root = resolve(repositoryRoot);
-  await scanM5DProductionSources(root);
+  await scanSpeechProvidersProductionSources(root);
   for (const [directory, assertMaterial] of [
     [join(root, "apps", "desktop", "src"), assertNoM5ESourceMaterial],
     [join(root, "packages", "provider-adapters", "src"), assertNoM5ESourceMaterial],

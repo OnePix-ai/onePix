@@ -109,7 +109,7 @@ describe("M6C production scan", () => {
       "forbidden M5E Python reference material",
       "forbidden M6B deterministic fixture material",
       "forbidden M5E secret key material",
-      "forbidden M5D URL material",
+      "forbidden Speech providers URL material",
     ]) {
       await expect(scanM6CProductionSources(root, {
         readFixtureSetting: (mode: string, value: unknown) =>

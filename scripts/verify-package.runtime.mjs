@@ -43,10 +43,10 @@ import {
 } from "./quality/provider-core/process-tree.mjs";
 import { assertNoWorkflowProviderPackageMaterial } from "./quality/workflow-providers/package-material.mjs";
 import { WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS } from "./quality/workflow-providers/provider-source-paths.mjs";
-import { assertNoM5CPackageMaterial } from "./m5c/package-material.mjs";
-import { M5C_PROVIDER_SOURCE_PATHS } from "./m5c/provider-source-paths.mjs";
-import { assertNoM5DPackageMaterial } from "./m5d/package-material.mjs";
-import { M5D_PROVIDER_SOURCE_PATHS } from "./m5d/provider-source-paths.mjs";
+import { assertNoDirectMediaProvidersPackageMaterial } from "./quality/direct-media-providers/package-material.mjs";
+import { DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS } from "./quality/direct-media-providers/provider-source-paths.mjs";
+import { assertNoSpeechProvidersPackageMaterial } from "./quality/speech-providers/package-material.mjs";
+import { SPEECH_PROVIDERS_PROVIDER_SOURCE_PATHS } from "./quality/speech-providers/provider-source-paths.mjs";
 import { readExpectedDesktopPackageMetadata } from "./release/package-policy.mjs";
 
 const REQUIRED_ASAR_ENTRIES = [
@@ -99,8 +99,8 @@ const KNOWN_PROVIDER_KEY =
 const GOVERNED_PROVIDER_SOURCE_PATHS = new Set([
   ...PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST,
   ...WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS,
-  ...M5C_PROVIDER_SOURCE_PATHS,
-  ...M5D_PROVIDER_SOURCE_PATHS,
+  ...DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS,
+  ...SPEECH_PROVIDERS_PROVIDER_SOURCE_PATHS,
 ]);
 const SENSITIVE_RAW_PROPERTY = new Set([
   "rawbody",
@@ -3345,8 +3345,8 @@ function assertNoProviderTestMaterialWithSealedAsar(
   );
   assertNoPythonProcessInvocation(normalizedPath, source);
   assertNoWorkflowProviderPackageMaterial(normalizedPath, bytes);
-  assertNoM5CPackageMaterial(normalizedPath, bytes);
-  assertNoM5DPackageMaterial(normalizedPath, bytes);
+  assertNoDirectMediaProvidersPackageMaterial(normalizedPath, bytes);
+  assertNoSpeechProvidersPackageMaterial(normalizedPath, bytes);
 }
 
 export function assertNoProviderTestMaterial(path, bytes) {

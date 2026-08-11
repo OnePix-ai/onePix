@@ -73,7 +73,7 @@ function repeatReport() {
           ? name.startsWith("RunningHub")
           : file.includes("direct-media")
             ? name.startsWith("async direct media")
-            : name.startsWith("M5D offline Speech")
+            : name.startsWith("Speech providers offline runtime")
     ));
   }
   return reportFor(M5E_REPEAT_TEST_FILES, [], byFile);

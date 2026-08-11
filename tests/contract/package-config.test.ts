@@ -29,9 +29,9 @@ import { productionTemplateCatalog } from "../../resources/template-sources/cata
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/workflow-providers/provider-source-paths.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
-import { M5C_PROVIDER_SOURCE_PATHS } from "../../scripts/m5c/provider-source-paths.mjs";
+import { DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/direct-media-providers/provider-source-paths.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
-import { M5D_PROVIDER_SOURCE_PATHS } from "../../scripts/m5d/provider-source-paths.mjs";
+import { SPEECH_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/speech-providers/provider-source-paths.mjs";
 // @ts-expect-error Executable package verifier intentionally has no declaration file.
 import { assertNoProviderTestMaterial, compareAgentSkillResourceTrees, runtimeImportsFromSource } from "../../scripts/verify-package.runtime.mjs";
 
@@ -237,8 +237,8 @@ const governedProviderSourcePaths = Object.freeze([
   "packages/provider-adapters/src/openai-compatible/schemas.ts",
   "packages/provider-adapters/src/openai-compatible/text-adapter.ts",
   ...WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS,
-  ...M5C_PROVIDER_SOURCE_PATHS,
-  ...M5D_PROVIDER_SOURCE_PATHS,
+  ...DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS,
+  ...SPEECH_PROVIDERS_PROVIDER_SOURCE_PATHS,
 ]);
 
 interface BuilderConfig {
@@ -1295,8 +1295,10 @@ describe("desktop package configuration", () => {
       "package:win:x64": "pnpm --filter @onepix/desktop package --win --x64",
       "media-resources:audit": "node scripts/quality/media-resources/audit.mjs",
       "provider-core:audit": "node scripts/quality/provider-core/audit.mjs",
-      "m5d:audit": "node scripts/m5d-audit.mjs",
-      "m5d:gate": "node scripts/run-m5d-gate.mjs",
+      "direct-media-providers:audit": "node scripts/quality/direct-media-providers/audit.mjs",
+      "direct-media-providers:gate": "node scripts/run-direct-media-providers-gate.mjs",
+      "speech-providers:audit": "node scripts/quality/speech-providers/audit.mjs",
+      "speech-providers:gate": "node scripts/run-speech-providers-gate.mjs",
       "quality:inventory": "node scripts/quality/repository/capability-inventory.mjs docs/quality/capability-inventory.json",
       "quality:self-contained": "node scripts/quality/repository/self-contained-policy.mjs",
       "standard-pipeline:audit": "node scripts/quality/standard-pipeline/audit.mjs",
@@ -1320,9 +1322,12 @@ describe("desktop package configuration", () => {
       "test:provider-core:canonical": "node scripts/run-provider-core-canonical.mjs",
       "test:provider-core:coverage": "node scripts/run-provider-core-coverage.mjs",
       "test:provider-core:repeat": "node scripts/run-provider-core-repeat.mjs",
-      "test:m5d": "node scripts/run-m5d-tests.mjs",
-      "test:m5d:coverage": "node scripts/run-m5d-coverage.mjs",
-      "test:m5d:repeat": "node scripts/run-m5d-repeat.mjs",
+      "test:direct-media-providers": "node scripts/run-direct-media-providers-tests.mjs",
+      "test:direct-media-providers:coverage": "node scripts/run-direct-media-providers-coverage.mjs",
+      "test:direct-media-providers:repeat": "node scripts/run-direct-media-providers-repeat.mjs",
+      "test:speech-providers": "node scripts/run-speech-providers-tests.mjs",
+      "test:speech-providers:coverage": "node scripts/run-speech-providers-coverage.mjs",
+      "test:speech-providers:repeat": "node scripts/run-speech-providers-repeat.mjs",
       "test:e2e": "playwright test tests/e2e",
       "test:media-resources:visual":
         "playwright test tests/visual/templates.electron.spec.ts",

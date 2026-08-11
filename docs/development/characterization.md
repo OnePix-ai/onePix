@@ -35,7 +35,8 @@ pnpm test:standard-pipeline
 Provider and specialized-pipeline gates use their current onePix commands:
 
 ```bash
-pnpm test:m5c
+pnpm test:direct-media-providers
+pnpm test:speech-providers
 pnpm m6a:characterize
 pnpm m6b:characterize
 pnpm m6c:characterize
