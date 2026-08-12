@@ -9,7 +9,7 @@ const RENDERER_OR_PRELOAD = /(?:^|\/)out\/(?:renderer|preload)\//u;
 const SKILL_MANIFEST = /(?:^|\/)resources\/skills\/[^/]+\.json$/u;
 const EXECUTABLE_SKILL_KEYS = ["code", "function", "handler", "execute", "script", "entry"];
 
-function assertNoM9PackageMaterial(normalizedPath, bytes) {
+function assertNoAgentCreationPackageMaterial(normalizedPath, bytes) {
   const source = Buffer.from(bytes).toString("utf8");
   if (RENDERER_OR_PRELOAD.test(normalizedPath) && AGENT_FRAMEWORK_IMPORT.test(source)) {
     throw new Error(`${normalizedPath}: forbidden Agent framework import in Renderer or Preload`);
@@ -39,5 +39,5 @@ export function assertNoWorkflowProviderProductionMaterial(path, bytes) {
   const normalizedPath = String(path).replaceAll("\\", "/").replace(/^\/+/, "");
   assertNoWorkflowProviderSourceMaterial(normalizedPath, bytes);
   assertNoProviderTestMaterial(normalizedPath, bytes);
-  assertNoM9PackageMaterial(normalizedPath, bytes);
+  assertNoAgentCreationPackageMaterial(normalizedPath, bytes);
 }
