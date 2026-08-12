@@ -624,7 +624,7 @@ describe("createOnePixApi", () => {
       },
     };
     await expect(api.updates.get()).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_INVALID_RESPONSE", "Request failed", [
+      expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_RESPONSE", "Request failed", [
         "/private",
         "update.zip",
       ]);
@@ -803,7 +803,7 @@ describe("createOnePixApi", () => {
         parameters: { accent: { nested: "not a scalar" } },
       } as never),
     ).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
+      expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST", "Invalid request");
       return true;
     });
     await expect(
@@ -812,7 +812,7 @@ describe("createOnePixApi", () => {
         timeout_ms: 60_000,
       } as never),
     ).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
+      expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST", "Invalid request");
       return true;
     });
     expect(port.invocations).toEqual([]);
@@ -824,7 +824,7 @@ describe("createOnePixApi", () => {
 
     await expect(api.history.get("/Users/example/private-task" as never))
       .rejects.toSatisfy((error: unknown) => {
-        expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
+        expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST", "Invalid request");
         return true;
       });
     await expect(api.history.list({
@@ -834,7 +834,7 @@ describe("createOnePixApi", () => {
       search: "https://example.test/?token=secret",
       sort: "created_desc",
     } as never)).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
+      expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST", "Invalid request");
       return true;
     });
     expect(port.invocations).toEqual([]);
@@ -845,7 +845,7 @@ describe("createOnePixApi", () => {
     };
     await expect(api.history.get(HISTORY_TASK_ID)).rejects.toSatisfy(
       (error: unknown) => {
-        expectFailure(error, "M1_PRELOAD_INVALID_RESPONSE", "Request failed", [
+        expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_RESPONSE", "Request failed", [
           "/Users/example",
           "private-task",
         ]);
@@ -865,7 +865,7 @@ describe("createOnePixApi", () => {
       },
     };
     await expect(api.templates.list()).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_INVALID_RESPONSE", "Request failed", [
+      expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_RESPONSE", "Request failed", [
         "/private",
         "templates",
       ]);
@@ -884,7 +884,7 @@ describe("createOnePixApi", () => {
     };
     await expect(api.templates.preview(TEMPLATE_PREVIEW_REQUEST)).rejects.toSatisfy(
       (error: unknown) => {
-        expectFailure(error, "M1_PRELOAD_INVALID_RESPONSE", "Request failed", [
+        expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_RESPONSE", "Request failed", [
           "/private",
           "preview.png",
         ]);
@@ -910,7 +910,7 @@ describe("createOnePixApi", () => {
     };
 
     await expect(api.providers.workflowCatalog()).rejects.toMatchObject({
-      code: "M1_PRELOAD_INVALID_RESPONSE",
+      code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_RESPONSE",
       message: "Request failed",
     });
   });
@@ -928,32 +928,32 @@ describe("createOnePixApi", () => {
     );
 
     await expect(api.task.cancel("Task_1")).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
+      expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST", "Invalid request");
       return true;
     });
     await expect(api.settings.update(hostileSettings)).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request", [
+      expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST", "Invalid request", [
         "/private",
         "provider-secret",
       ]);
       return true;
     });
     await expect(api.task.start("task_1", { source: "clip.mov" } as never)).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
+      expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST", "Invalid request");
       return true;
     });
     await expect(api.task.start("Task_1" as never, PIPELINE_REQUEST)).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
+      expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST", "Invalid request");
       return true;
     });
     expectSyncFailure(
       () => api.task.subscribe("Task_1", () => undefined),
-      "M1_PRELOAD_INVALID_REQUEST",
+      "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST",
       "Invalid request",
     );
     expectSyncFailure(
       () => api.task.subscribe("task_1", undefined as never),
-      "M1_PRELOAD_INVALID_REQUEST",
+      "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST",
       "Invalid request",
     );
 
@@ -966,11 +966,11 @@ describe("createOnePixApi", () => {
     const api = createOnePixApi(port);
 
     port.nextResponse = {
-      error: { code: "M1_UTILITY_NOT_READY", message: "/private/provider-secret" },
+      error: { code: "DESKTOP_FOUNDATION_UTILITY_NOT_READY", message: "/private/provider-secret" },
       ok: false,
     };
     await expect(api.task.start("task_1", PIPELINE_REQUEST)).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_UTILITY_NOT_READY", "Service unavailable", [
+      expectFailure(error, "DESKTOP_FOUNDATION_UTILITY_NOT_READY", "Service unavailable", [
         "/private",
         "provider-secret",
       ]);
@@ -978,11 +978,11 @@ describe("createOnePixApi", () => {
     });
 
     port.nextResponse = {
-      error: { code: "M1_EXTERNAL_/private", message: "provider-secret" },
+      error: { code: "DESKTOP_FOUNDATION_EXTERNAL_/private", message: "provider-secret" },
       ok: false,
     };
     await expect(api.health.get()).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_FAILURE", "Request failed", [
+      expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_FAILURE", "Request failed", [
         "/private",
         "provider-secret",
       ]);
@@ -992,7 +992,7 @@ describe("createOnePixApi", () => {
     port.nextResponse = undefined;
     port.invokeFailure = new Error("Electron /private/provider-secret");
     await expect(api.health.get()).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_UNAVAILABLE", "Service unavailable", [
+      expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_UNAVAILABLE", "Service unavailable", [
         "/private",
         "provider-secret",
         "Electron",
@@ -1063,7 +1063,7 @@ describe("createOnePixApi", () => {
     const api = createOnePixApi(port);
 
     await expect(api.settings.update(settings)).rejects.toMatchObject({
-      code: "M1_PRELOAD_INVALID_REQUEST",
+      code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST",
       message: "Invalid request",
     });
     expect(port.invocations).toEqual([]);
@@ -1381,7 +1381,7 @@ describe("createOnePixApi", () => {
 
       expectSyncFailure(
         () => api.task.subscribe("task_1", callback),
-        "M1_PRELOAD_UNAVAILABLE",
+        "DESKTOP_FOUNDATION_PRELOAD_UNAVAILABLE",
         "Service unavailable",
       );
       expect(port.invocations).toEqual([]);
@@ -1411,7 +1411,7 @@ describe("createOnePixApi", () => {
     const api = createOnePixApi(port);
 
     await expect(api.health.get()).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "M1_PRELOAD_UNAVAILABLE", "Service unavailable", [
+      expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_UNAVAILABLE", "Service unavailable", [
         "Electron",
         "/private",
         "provider-secret",
@@ -1420,7 +1420,7 @@ describe("createOnePixApi", () => {
     });
     expectSyncFailure(
       () => api.task.subscribe("task_1", () => undefined),
-      "M1_PRELOAD_UNAVAILABLE",
+      "DESKTOP_FOUNDATION_PRELOAD_UNAVAILABLE",
       "Service unavailable",
     );
   });

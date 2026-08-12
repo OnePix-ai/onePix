@@ -1,14 +1,17 @@
+import { loadCurrentWorktreeFiles } from "./self-contained-policy.mjs";
+
 const HISTORICAL_PATH_PATTERNS = Object.freeze([
   /^docs\/superpowers\/plans\//u,
   /^docs\/superpowers\/specs\//u,
   /^docs\/migration\/(?:[^/]+-completion-audit|final-completion-audit)\.md$/u,
+  /^docs\/migration\/migration-completion-cleanup-audit\.md$/u,
 ]);
 
 const ACTIVE_MILESTONE_PATTERNS = Object.freeze([
   /(?:^|\/)m[0-9][a-e]?(?:[./_-]|$)/iu,
   /\btest:m[0-9][a-e]?(?:[:"'\s]|$)/iu,
   /\bvitest\.m[0-9][a-e]?(?:[._-]|$)/iu,
-  /\bM[0-9][A-E]?_[A-Z0-9_]+\b/u,
+  /\bm[0-9][a-e]?_[a-z0-9_]+\b/iu,
   /\bmigration:(?:inventory|scan)\b/u,
   /\bscripts\/migration\//u,
   /\bdocs\/migration\/completion-inventory\.json\b/u,
@@ -28,4 +31,14 @@ export function findActiveMilestoneReferences(entries) {
       .find(Boolean);
     return match === undefined ? [] : [{ path, match }];
   });
+}
+
+export async function scanActiveCapabilityNames(repositoryRoot) {
+  const files = await loadCurrentWorktreeFiles(repositoryRoot);
+  return findActiveMilestoneReferences(
+    files.map(({ path, bytes }) => ({
+      path,
+      text: bytes.includes(0) ? "" : bytes.toString("utf8"),
+    })),
+  );
 }

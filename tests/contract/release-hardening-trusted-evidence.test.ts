@@ -892,10 +892,10 @@ describe("ReleaseHardening aggregate trusted audit", () => {
       targetRecordPaths.push(path);
     }
     const prior = {
-      m3_sha256: sha("m3"),
-      m4_sha256: sha("m4"),
-      m5_sha256: sha("m5"),
-      m6_sha256: sha("m6"),
+      media_resources_sha256: sha("media-resources"),
+      standard_pipeline_sha256: sha("standard-pipeline"),
+      provider_platform_sha256: sha("provider-platform"),
+      specialized_pipelines_sha256: sha("specialized-pipelines"),
       desktop_workflows_sha256: sha("desktop-workflows"),
     };
     const request = {
@@ -992,10 +992,10 @@ describe("ReleaseHardening aggregate trusted audit", () => {
       },
       local_gate: localGate(),
       prior_evidence: {
-        m3_sha256: sha("m3"),
-        m4_sha256: sha("m4"),
-        m5_sha256: sha("m5"),
-        m6_sha256: sha("m6"),
+        media_resources_sha256: sha("media-resources"),
+        standard_pipeline_sha256: sha("standard-pipeline"),
+        provider_platform_sha256: sha("provider-platform"),
+        specialized_pipelines_sha256: sha("specialized-pipelines"),
         desktop_workflows_sha256: sha("desktop-workflows"),
       },
       target_records: records,

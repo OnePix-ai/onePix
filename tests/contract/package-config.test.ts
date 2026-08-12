@@ -1348,27 +1348,10 @@ describe("desktop package configuration", () => {
         "node scripts/compile-templates.mjs --write --accept-reviewed-output",
       "visual:update": "node scripts/update-visual-baselines.mjs",
     });
-    for (const oldName of [
-      "test:m2",
-      "test:m3",
-      "test:m4",
-      "test:m5a",
-      "test:m7:coverage",
-      "m7:gate",
-      "m7:scan",
-      "m7a:gate",
-      "m7a:legacy",
-      "m7a:scan",
-      "m7b:check",
-      "m7b:scan",
-      "m7c:check",
-      "m7c:scan",
-    ]) {
-      expect(rootPackage.scripts).not.toHaveProperty(oldName);
-    }
-    expect(rootPackage.scripts).not.toHaveProperty("m5a:audit");
-    expect(rootPackage.scripts).not.toHaveProperty("migration:inventory");
-    expect(rootPackage.scripts).not.toHaveProperty("migration:scan");
+    const oldCommands = Object.keys(rootPackage.scripts).filter(
+      (name) => /^test:m\d|^m\d|^migration:/u.test(name),
+    );
+    expect(oldCommands).toEqual([]);
     expect(rootPackage.scripts["templates:write"]).not.toMatch(
       /^[A-Za-z_][A-Za-z0-9_]*=/u,
     );

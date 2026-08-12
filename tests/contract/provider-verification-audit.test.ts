@@ -233,7 +233,7 @@ function trustedWrapper(lane: "local-gate" | "media-rc", subjectSha256: string) 
       : "provider-verification-media-subject.json",
     subject_sha256: subjectSha256,
     trust_scope: "github-actions-attested-v1",
-    workflow_ref: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
+    workflow_ref: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/deterministic-core",
     workflow_sha: candidate,
   };
 }
@@ -276,7 +276,7 @@ function trustedOptions(
     trustedRoot: root,
     validateProviderCoreTrustedEvidence: vi.fn(async () => "pass"),
     verifyAttestation: vi.fn(async () => true),
-    workflowRef: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
+    workflowRef: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/deterministic-core",
     workflowSha: candidate,
     ...overrides,
   };
@@ -529,7 +529,7 @@ describe("ProviderVerification local evidence audit", () => {
         trustedRoot: evidence.root,
         validateProviderCoreTrustedEvidence: validateProviderCore,
         verifyAttestation,
-        workflowRef: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/m2-deterministic-core",
+        workflowRef: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/codex/deterministic-core",
         workflowSha: candidate,
       })).resolves.toEqual({
         blockers: [],

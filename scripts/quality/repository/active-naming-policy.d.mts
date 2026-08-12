@@ -9,3 +9,8 @@ export function findActiveMilestoneReferences(
   readonly match: string;
   readonly path: string;
 }[];
+
+export function scanActiveCapabilityNames(repositoryRoot: string): Promise<ReadonlyArray<{
+  readonly match: string;
+  readonly path: string;
+}>>;

@@ -229,13 +229,13 @@ describe("update IPC", () => {
         sender: value.sender,
         senderFrame: {},
       }, {})).resolves.toMatchObject({
-        error: { code: "M1_IPC_UNTRUSTED_SENDER" },
+        error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER" },
         ok: false,
       });
       await expect(handlerFor(value, channel)(value.event, {
         feed_url: "https://attacker.invalid",
       })).resolves.toMatchObject({
-        error: { code: "M1_IPC_INVALID_REQUEST" },
+        error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
         ok: false,
       });
     }

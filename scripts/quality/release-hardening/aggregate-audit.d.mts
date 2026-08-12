@@ -15,10 +15,10 @@ export interface ReleaseHardeningLocalGateEvidence {
 }
 
 export interface ReleaseHardeningPriorEvidence {
-  m3_sha256: string;
-  m4_sha256: string;
-  m5_sha256: string;
-  m6_sha256: string;
+  media_resources_sha256: string;
+  standard_pipeline_sha256: string;
+  provider_platform_sha256: string;
+  specialized_pipelines_sha256: string;
   desktop_workflows_sha256: string;
 }
 

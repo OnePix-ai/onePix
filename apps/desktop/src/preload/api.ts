@@ -186,38 +186,38 @@ export class OnePixApiError extends Error {
 const m1FailureMessages = new Map<string, string>([
   ["CONFIG_MISSING", "History task is unavailable"],
   ["INPUT_INVALID", "Invalid request"],
-  ["M1_IPC_INVALID_COMMAND", "Request failed"],
-  ["M1_IPC_INVALID_REQUEST", "Invalid request"],
-  ["M1_IPC_INVALID_RESPONSE", "Request failed"],
-  ["M1_IPC_INTERNAL", "Request failed"],
-  ["M1_IPC_UNAVAILABLE", "Service unavailable"],
-  ["M1_IPC_UNTRUSTED_SENDER", "Request failed"],
-  ["M1_UTILITY_NOT_READY", "Service unavailable"],
-  ["M3_PREVIEW_CANCELLED", "Preview cancelled"],
-  ["M3_PREVIEW_FAILED", "Template preview failed"],
-  ["M3_PREVIEW_IN_PROGRESS", "Preview already requested"],
-  ["M3_PREVIEW_UNAVAILABLE", "Preview unavailable"],
+  ["DESKTOP_FOUNDATION_IPC_INVALID_COMMAND", "Request failed"],
+  ["DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request"],
+  ["DESKTOP_FOUNDATION_IPC_INVALID_RESPONSE", "Request failed"],
+  ["DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed"],
+  ["DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable"],
+  ["DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER", "Request failed"],
+  ["DESKTOP_FOUNDATION_UTILITY_NOT_READY", "Service unavailable"],
+  ["MEDIA_RESOURCES_PREVIEW_CANCELLED", "Preview cancelled"],
+  ["MEDIA_RESOURCES_PREVIEW_FAILED", "Template preview failed"],
+  ["MEDIA_RESOURCES_PREVIEW_IN_PROGRESS", "Preview already requested"],
+  ["MEDIA_RESOURCES_PREVIEW_UNAVAILABLE", "Preview unavailable"],
   ["STORAGE_FAILED", "History task data is unavailable"],
   ["TASK_CANCELLED", "History request cancelled"],
   ["TASK_INTERRUPTED", "History service unavailable"],
 ]);
 
 function invalidRequest(): OnePixApiError {
-  return new OnePixApiError("M1_PRELOAD_INVALID_REQUEST", "Invalid request");
+  return new OnePixApiError("DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST", "Invalid request");
 }
 
 function invalidResponse(): OnePixApiError {
-  return new OnePixApiError("M1_PRELOAD_INVALID_RESPONSE", "Request failed");
+  return new OnePixApiError("DESKTOP_FOUNDATION_PRELOAD_INVALID_RESPONSE", "Request failed");
 }
 
 function unavailable(): OnePixApiError {
-  return new OnePixApiError("M1_PRELOAD_UNAVAILABLE", "Service unavailable");
+  return new OnePixApiError("DESKTOP_FOUNDATION_PRELOAD_UNAVAILABLE", "Service unavailable");
 }
 
 function m1Failure(code: string): OnePixApiError {
   const message = m1FailureMessages.get(code);
   return message === undefined
-    ? new OnePixApiError("M1_PRELOAD_FAILURE", "Request failed")
+    ? new OnePixApiError("DESKTOP_FOUNDATION_PRELOAD_FAILURE", "Request failed")
     : new OnePixApiError(code, message);
 }
 

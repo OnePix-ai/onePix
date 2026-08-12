@@ -417,9 +417,9 @@ function successResponse(channel: IpcChannel, value: unknown): unknown {
     const parsed = ipcContract[channel].response.safeParse({ ok: true, value });
     return parsed.success
       ? parsed.data
-      : failure(channel, "M1_IPC_INVALID_RESPONSE", "Request failed");
+      : failure(channel, "DESKTOP_FOUNDATION_IPC_INVALID_RESPONSE", "Request failed");
   } catch {
-    return failure(channel, "M1_IPC_INVALID_RESPONSE", "Request failed");
+    return failure(channel, "DESKTOP_FOUNDATION_IPC_INVALID_RESPONSE", "Request failed");
   }
 }
 
@@ -432,7 +432,7 @@ function parseCommand(value: unknown): UtilityCommand {
   } catch {
     // The fixed failure below contains no candidate data or parser diagnostics.
   }
-  throw new IpcFailure("M1_IPC_INVALID_COMMAND", "Request failed");
+  throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_COMMAND", "Request failed");
 }
 
 function sameHistoryMedia(
@@ -620,7 +620,7 @@ class HandlerRegistration implements Registration {
       this.#batchOwners.has(batchId) ||
       this.#terminalBatches.has(batchId)
     ) {
-      throw new IpcFailure("M1_IPC_INVALID_COMMAND", "Request failed");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_COMMAND", "Request failed");
     }
     entry.batches.add(batchId);
     this.#batchOwners.set(batchId, entry);
@@ -636,7 +636,7 @@ class HandlerRegistration implements Registration {
       this.#isSenderDestroyed(sender) ||
       !this.#isCurrentFrame(frame)
     ) {
-      throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
     }
 
     const current = this.#entries.get(sender);
@@ -677,20 +677,20 @@ class HandlerRegistration implements Registration {
       const disposeDestroyed = this.#dependencies.senderLifecycle.onDestroyed(sender, invalidate);
       if (!entry.active) {
         this.#runOrDefer(disposeDestroyed);
-        throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
       }
       entry.disposers.push(disposeDestroyed);
       const disposeNavigated = this.#dependencies.senderLifecycle.onNavigated(sender, invalidate);
       if (!entry.active) {
         this.#runOrDefer(disposeNavigated);
-        throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
       }
       entry.disposers.push(disposeNavigated);
     } catch (error) {
       const failure =
         error instanceof IpcFailure
           ? error
-          : new IpcFailure("M1_IPC_INTERNAL", "Request failed");
+          : new IpcFailure("DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
       this.#invalidateEntry(entry);
       throw failure;
     }
@@ -701,7 +701,7 @@ class HandlerRegistration implements Registration {
       !this.#isCurrentFrame(frame)
     ) {
       this.#invalidateEntry(entry);
-      throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
     }
     this.#entries.set(sender, entry);
     return entry;
@@ -716,7 +716,7 @@ class HandlerRegistration implements Registration {
         entry.send(ipcChannels.taskSubscribe, eventValue);
       } catch {
         this.#invalidateEntry(entry);
-        throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
       }
     }
   }
@@ -730,7 +730,7 @@ class HandlerRegistration implements Registration {
         entry.send(ipcChannels.batchSubscribe, eventValue);
       } catch {
         this.#invalidateEntry(entry);
-        throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
       }
     }
     if (this.#terminalBatches.has(batchId)) {
@@ -797,7 +797,7 @@ class HandlerRegistration implements Registration {
           type: "batch.start",
         });
         if (command.type !== "batch.start") {
-          throw new IpcFailure("M1_IPC_INVALID_COMMAND", "Request failed");
+          throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_COMMAND", "Request failed");
         }
         this.#requireLiveEntry(entry);
         this.#claimBatch(entry, command.batch_id);
@@ -830,7 +830,7 @@ class HandlerRegistration implements Registration {
           !entry.batches.has(batchId) ||
           this.#terminalBatches.has(batchId)
         ) {
-          throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+          throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
         }
         const command = parseCommand({
           ...this.#commandMetadata(),
@@ -849,7 +849,7 @@ class HandlerRegistration implements Registration {
           this.#batchOwners.get(batchId) !== entry ||
           !entry.batches.has(batchId)
         ) {
-          throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+          throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
         }
         this.#activateBatchSubscription(entry, batchId);
         return { batch_id: batchId };
@@ -1032,7 +1032,7 @@ class HandlerRegistration implements Registration {
         const entry = this.#getOrCreateEntry(sender, frame, send);
         const prepared = this.#requirePrepared(entry, taskId);
         if (prepared.selectionInFlight) {
-          throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+          throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
         }
         const pipelineRequest = (request as IpcRequest<typeof ipcChannels.taskStart>).input;
         this.#validatePreparedPipelineRequest(prepared, pipelineRequest);
@@ -1134,7 +1134,7 @@ class HandlerRegistration implements Registration {
 
   async #handle(channel: IpcChannel, event: IpcInvokeEvent, request: unknown): Promise<unknown> {
     if (!this.#active) {
-      return failure(channel, "M1_IPC_UNAVAILABLE", "Service unavailable");
+      return failure(channel, "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
     }
 
     let sender: IpcSender | undefined;
@@ -1158,28 +1158,28 @@ class HandlerRegistration implements Registration {
       this.#dependencies.frameResolver,
     );
     if (sender === undefined || send === undefined || frame === undefined) {
-      return failure(channel, "M1_IPC_UNTRUSTED_SENDER", "Untrusted sender");
+      return failure(channel, "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER", "Untrusted sender");
     }
 
     const parsedRequest = parseRequest(channel, request);
     if (!parsedRequest.success) {
-      return failure(channel, "M1_IPC_INVALID_REQUEST", "Invalid request");
+      return failure(channel, "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
 
     try {
       const value = await this.#dispatch(channel, parsedRequest.value, sender, frame, send);
       if (!this.#active) {
-        return failure(channel, "M1_IPC_UNAVAILABLE", "Service unavailable");
+        return failure(channel, "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
       }
       return successResponse(channel, value);
     } catch (error) {
       if (!this.#active) {
-        return failure(channel, "M1_IPC_UNAVAILABLE", "Service unavailable");
+        return failure(channel, "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
       }
       if (error instanceof IpcFailure) {
         return failure(channel, error.code, error.message);
       }
-      return failure(channel, "M1_IPC_INTERNAL", "Request failed");
+      return failure(channel, "DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
     }
   }
 
@@ -1528,7 +1528,7 @@ class HandlerRegistration implements Registration {
       return value;
     } catch (error) {
       if (!entry.active) {
-        throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
       }
       if (error instanceof IpcFailure) throw error;
       throw historyIpcFailure(error);
@@ -1559,7 +1559,7 @@ class HandlerRegistration implements Registration {
       (candidate) => candidate.profile_id === profileId,
     );
     if (profile === undefined) {
-      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
     return profile;
   }
@@ -1617,7 +1617,7 @@ class HandlerRegistration implements Registration {
       !profile.enabled ||
       (profile.endpoint.kind === "https" && profile.credential_ref === undefined)
     ) {
-      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
     const controller = new AbortController();
     entry.providerTests.add(controller);
@@ -1641,7 +1641,7 @@ class HandlerRegistration implements Registration {
       !this.#isCurrentFrame(entry.frame)
     ) {
       this.#invalidateEntry(entry);
-      throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
     }
   }
 
@@ -1654,11 +1654,11 @@ class HandlerRegistration implements Registration {
     const entry = this.#getOrCreateEntry(sender, frame, send);
     const taskId = this.#dependencies.nextTaskId();
     if (entry.preparedTasks.has(taskId)) {
-      throw new IpcFailure("M1_IPC_INVALID_COMMAND", "Request failed");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_COMMAND", "Request failed");
     }
     const now = this.#dependencies.clock.now().getTime();
     if (!Number.isSafeInteger(now) || now < 0 || now > Number.MAX_SAFE_INTEGER - PREPARED_TASK_TTL_MS) {
-      throw new IpcFailure("M1_IPC_INTERNAL", "Request failed");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
     }
     const prepared: PreparedTask = {
       controller: new AbortController(),
@@ -1690,7 +1690,7 @@ class HandlerRegistration implements Registration {
     const entry = this.#getOrCreateEntry(sender, frame, send);
     const prepared = this.#requirePrepared(entry, request.task_id);
     if (prepared.selectionInFlight) {
-      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
     prepared.selectionInFlight = true;
     try {
@@ -1708,14 +1708,14 @@ class HandlerRegistration implements Registration {
         this.#isPreparedExpired(prepared)
       ) {
         this.#releasePrepared(entry, prepared, true);
-        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
       }
       if (selected === undefined) {
         return {};
       }
       const resource = resourceRefSchema.parse(selected.resource);
       if (resource.task_id !== prepared.taskId) {
-        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
       }
       prepared.resources.set(resourceIdentity(resource), resource);
       return { display_name: selected.displayName, resource };
@@ -1723,7 +1723,7 @@ class HandlerRegistration implements Registration {
       if (error instanceof IpcFailure) {
         throw error;
       }
-      throw new IpcFailure("M1_IPC_INTERNAL", "Request failed");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
     } finally {
       prepared.selectionInFlight = false;
     }
@@ -1748,7 +1748,7 @@ class HandlerRegistration implements Registration {
     const entry = this.#getOrCreateEntry(sender, frame, send);
     const prepared = this.#requirePrepared(entry, request.task_id);
     if (prepared.selectionInFlight) {
-      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
     prepared.selectionInFlight = true;
     try {
@@ -1765,7 +1765,7 @@ class HandlerRegistration implements Registration {
         this.#isPreparedExpired(prepared)
       ) {
         this.#releasePrepared(entry, prepared, true);
-        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
       }
       if (selected === undefined) return {};
       const assets = selected.map((asset) => {
@@ -1774,7 +1774,7 @@ class HandlerRegistration implements Registration {
           resource.task_id !== prepared.taskId ||
           prepared.resources.has(resourceIdentity(resource))
         ) {
-          throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+          throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
         }
         prepared.resources.set(resourceIdentity(resource), resource);
         return Object.freeze({
@@ -1784,7 +1784,7 @@ class HandlerRegistration implements Registration {
         });
       });
       if (assets.length < 1 || assets.length > 16) {
-        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
       }
       return { assets: Object.freeze(assets) };
     } catch (error) {
@@ -1793,7 +1793,7 @@ class HandlerRegistration implements Registration {
         throw error;
       }
       this.#releasePrepared(entry, prepared, true);
-      throw new IpcFailure("M1_IPC_INTERNAL", "Request failed");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
     } finally {
       prepared.selectionInFlight = false;
     }
@@ -1817,7 +1817,7 @@ class HandlerRegistration implements Registration {
     const entry = this.#getOrCreateEntry(sender, frame, send);
     const prepared = this.#requirePrepared(entry, request.task_id);
     if (prepared.selectionInFlight) {
-      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
     prepared.selectionInFlight = true;
     try {
@@ -1834,7 +1834,7 @@ class HandlerRegistration implements Registration {
         this.#isPreparedExpired(prepared)
       ) {
         this.#releasePrepared(entry, prepared, true);
-        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
       }
       if (selected === undefined) return {};
       const images = selected.map((image) => {
@@ -1843,7 +1843,7 @@ class HandlerRegistration implements Registration {
           resource.task_id !== prepared.taskId ||
           prepared.resources.has(resourceIdentity(resource))
         ) {
-          throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+          throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
         }
         prepared.resources.set(resourceIdentity(resource), resource);
         return Object.freeze({
@@ -1852,7 +1852,7 @@ class HandlerRegistration implements Registration {
         });
       });
       if (images.length < 1 || images.length > 16) {
-        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
       }
       return { images: Object.freeze(images) };
     } catch (error) {
@@ -1861,7 +1861,7 @@ class HandlerRegistration implements Registration {
         throw error;
       }
       this.#releasePrepared(entry, prepared, true);
-      throw new IpcFailure("M1_IPC_INTERNAL", "Request failed");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
     } finally {
       prepared.selectionInFlight = false;
     }
@@ -1873,7 +1873,7 @@ class HandlerRegistration implements Registration {
       if (prepared !== undefined) {
         this.#releasePrepared(entry, prepared, true);
       }
-      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
     return prepared;
   }
@@ -1898,7 +1898,7 @@ class HandlerRegistration implements Registration {
           (reference): reference is ResourceRef => reference !== null,
         );
       } catch {
-        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
       }
     } else if (
       request.pipeline_id === "asset-based" &&
@@ -1912,7 +1912,7 @@ class HandlerRegistration implements Registration {
           input.bgm.music,
         ].filter((reference): reference is ResourceRef => reference !== null);
       } catch {
-        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
       }
     } else if (
       request.pipeline_id === "digital-human" &&
@@ -1926,7 +1926,7 @@ class HandlerRegistration implements Registration {
           input.speech.reference_audio,
         ].filter((reference): reference is ResourceRef => reference !== null);
       } catch {
-        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
       }
     } else if (
       request.pipeline_id === "image-to-video" &&
@@ -1935,7 +1935,7 @@ class HandlerRegistration implements Registration {
       try {
         references = imageToVideoInputSchema.parse(request.input).images;
       } catch {
-        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
       }
     } else if (
       request.pipeline_id === "action-transfer" &&
@@ -1945,24 +1945,24 @@ class HandlerRegistration implements Registration {
         const input = actionTransferInputSchema.parse(request.input);
         references = [input.character_image, input.reference_video];
       } catch {
-        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
       }
     } else {
-      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
     for (const reference of references) {
       if (
         reference.task_id !== prepared.taskId ||
         !prepared.resources.has(resourceIdentity(reference))
       ) {
-        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
       }
     }
   }
 
   #consumePrepared(entry: SenderEntry, prepared: PreparedTask): void {
     if (entry.preparedTasks.get(prepared.taskId) !== prepared) {
-      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
     entry.preparedTasks.delete(prepared.taskId);
     this.#dependencies.timer.clearTimeout(prepared.timer);
@@ -2073,7 +2073,7 @@ class HandlerRegistration implements Registration {
       ) {
         this.#rejectPreview(
           pending,
-          new IpcFailure("M3_PREVIEW_FAILED", "Template preview failed"),
+          new IpcFailure("MEDIA_RESOURCES_PREVIEW_FAILED", "Template preview failed"),
         );
       }
       return;
@@ -2083,7 +2083,7 @@ class HandlerRegistration implements Registration {
       if (pending !== undefined && this.#claimPreviewTerminal(pending)) {
         this.#rejectPreview(
           pending,
-          new IpcFailure("M3_PREVIEW_FAILED", "Template preview failed"),
+          new IpcFailure("MEDIA_RESOURCES_PREVIEW_FAILED", "Template preview failed"),
         );
       }
       return;
@@ -2108,8 +2108,8 @@ class HandlerRegistration implements Registration {
             pending,
             new IpcFailure(
               parsed.data.type === "task.interrupted"
-                ? "M3_PREVIEW_UNAVAILABLE"
-                : "M3_PREVIEW_FAILED",
+                ? "MEDIA_RESOURCES_PREVIEW_UNAVAILABLE"
+                : "MEDIA_RESOURCES_PREVIEW_FAILED",
               parsed.data.type === "task.interrupted"
                 ? "Preview unavailable"
                 : "Template preview failed",
@@ -2441,14 +2441,14 @@ class HandlerRegistration implements Registration {
 
   #requireActive(): void {
     if (!this.#active) {
-      throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
     }
   }
 
   #requireUtilityReady(): void {
     this.#requireActive();
     if (!this.#dependencies.utilityHealth.isReady()) {
-      throw new IpcFailure("M1_UTILITY_NOT_READY", "Service unavailable");
+      throw new IpcFailure("DESKTOP_FOUNDATION_UTILITY_NOT_READY", "Service unavailable");
     }
     this.#requireActive();
   }
@@ -2469,7 +2469,7 @@ class HandlerRegistration implements Registration {
     } catch {
       this.#rejectPreview(
         pending,
-        new IpcFailure("M3_PREVIEW_UNAVAILABLE", "Preview unavailable"),
+        new IpcFailure("MEDIA_RESOURCES_PREVIEW_UNAVAILABLE", "Preview unavailable"),
       );
       return;
     }
@@ -2501,7 +2501,7 @@ class HandlerRegistration implements Registration {
     this.#settlePreview(pending, invalidateEntry);
     this.#requestPreviewCancellation(pending.taskId);
     pending.reject(
-      new IpcFailure("M3_PREVIEW_CANCELLED", "Preview cancelled"),
+      new IpcFailure("MEDIA_RESOURCES_PREVIEW_CANCELLED", "Preview cancelled"),
     );
   }
 
@@ -2521,7 +2521,7 @@ class HandlerRegistration implements Registration {
         candidate.digest === request.bundle.digest,
     );
     if (template === undefined) {
-      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
 
     let parameters: Readonly<Record<string, boolean | number | string>>;
@@ -2531,7 +2531,7 @@ class HandlerRegistration implements Registration {
         request.parameters,
       );
     } catch {
-      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
     const normalizedRequest = {
       bundle: request.bundle,
@@ -2544,7 +2544,7 @@ class HandlerRegistration implements Registration {
     if (current !== undefined) {
       if (current.fingerprint === fingerprint) {
         throw new IpcFailure(
-          "M3_PREVIEW_IN_PROGRESS",
+          "MEDIA_RESOURCES_PREVIEW_IN_PROGRESS",
           "Preview already requested",
         );
       }
@@ -2587,7 +2587,7 @@ class HandlerRegistration implements Registration {
     } catch {
       this.#rejectPreview(
         pending,
-        new IpcFailure("M3_PREVIEW_UNAVAILABLE", "Preview unavailable"),
+        new IpcFailure("MEDIA_RESOURCES_PREVIEW_UNAVAILABLE", "Preview unavailable"),
       );
     }
     return result;
@@ -2614,7 +2614,7 @@ class HandlerRegistration implements Registration {
     try {
       candidates = await this.#dependencies.templateCatalog.list();
     } catch {
-      throw new IpcFailure("M3_PREVIEW_UNAVAILABLE", "Preview unavailable");
+      throw new IpcFailure("MEDIA_RESOURCES_PREVIEW_UNAVAILABLE", "Preview unavailable");
     }
     let parsed: ReturnType<
       (typeof ipcContract)[typeof ipcChannels.templateList]["response"]["safeParse"]
@@ -2625,10 +2625,10 @@ class HandlerRegistration implements Registration {
         value: { templates: candidates },
       });
     } catch {
-      throw new IpcFailure("M1_IPC_INVALID_RESPONSE", "Request failed");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_RESPONSE", "Request failed");
     }
     if (!parsed.success || !parsed.data.ok) {
-      throw new IpcFailure("M1_IPC_INVALID_RESPONSE", "Request failed");
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_RESPONSE", "Request failed");
     }
     return parsed.data.value.templates;
   }
@@ -2747,7 +2747,7 @@ function credentialForProfile(
   ) {
     return credential;
   }
-  throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+  throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
 }
 
 function terminalKind(

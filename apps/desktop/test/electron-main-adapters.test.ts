@@ -71,7 +71,7 @@ describe("ElectronIpcMainAdapter", () => {
     await expect(router?.({}, {})).resolves.toEqual({ owner: "second" });
     expect(adapter.exchangeHandler(ipcChannels.healthGet, second, undefined)).toBe(true);
     await expect(router?.({}, {})).resolves.toEqual({
-      error: { code: "M1_IPC_UNAVAILABLE", message: "Service unavailable" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
       ok: false,
     });
 

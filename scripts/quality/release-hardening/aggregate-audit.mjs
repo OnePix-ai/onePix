@@ -123,10 +123,10 @@ function parseLocalGate(value, candidateSha) {
 
 function parsePriorEvidence(value) {
   exactKeys(value, [
-    "m3_sha256",
-    "m4_sha256",
-    "m5_sha256",
-    "m6_sha256",
+    "media_resources_sha256",
+    "standard_pipeline_sha256",
+    "provider_platform_sha256",
+    "specialized_pipelines_sha256",
     "desktop_workflows_sha256",
   ], "prior migration evidence");
   return Object.freeze(Object.fromEntries(

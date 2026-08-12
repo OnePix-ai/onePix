@@ -2191,7 +2191,7 @@ describe("registerIpcHandlers", () => {
       unavailable.event,
       { profile_id: PROVIDER_PROFILE_ID },
     )).resolves.toMatchObject({
-      error: { code: "M1_UTILITY_NOT_READY" },
+      error: { code: "DESKTOP_FOUNDATION_UTILITY_NOT_READY" },
       ok: false,
     });
 
@@ -2216,7 +2216,7 @@ describe("registerIpcHandlers", () => {
     harness.senderLifecycle.emitNavigation(harness.sender);
 
     await expect(pending).resolves.toEqual({
-      error: { code: "M1_IPC_INTERNAL", message: "Request failed" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INTERNAL", message: "Request failed" },
       ok: false,
     });
     expect(harness.effects.providerTest[0]?.signal.aborted).toBe(true);
@@ -2252,7 +2252,7 @@ describe("registerIpcHandlers", () => {
       https.event,
       { profile_id: PROVIDER_PROFILE_ID },
     )).resolves.toMatchObject({
-      error: { code: "M1_IPC_INVALID_REQUEST" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,
     });
     expect(https.effects.providerTest).toEqual([]);
@@ -2273,13 +2273,13 @@ describe("registerIpcHandlers", () => {
       profile_id: RUNNINGHUB_PROFILE_ID,
       snapshot: harness.dependencies.providerSettings.current(),
     })).resolves.toMatchObject({
-      error: { code: "M1_IPC_INVALID_REQUEST" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,
     });
     await expect(refresh({ sender: harness.sender }, {
       profile_id: RUNNINGHUB_PROFILE_ID,
     })).resolves.toMatchObject({
-      error: { code: "M1_IPC_UNTRUSTED_SENDER" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER" },
       ok: false,
     });
     expect(harness.effects.providerRefresh).toEqual([]);
@@ -2419,7 +2419,7 @@ describe("registerIpcHandlers", () => {
     });
 
     expect(response).toMatchObject({
-      error: { code: "M1_IPC_UNAVAILABLE" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
       ok: false,
     });
     expect(harness.effects.providerCredentialSet).toEqual([]);
@@ -2454,7 +2454,7 @@ describe("registerIpcHandlers", () => {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
     })).resolves.toMatchObject({
-      error: { code: "M1_IPC_INVALID_REQUEST" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,
     });
     harness.senderLifecycle.emitNavigation(harness.sender);
@@ -2523,7 +2523,7 @@ describe("registerIpcHandlers", () => {
     const selectImages = handlerFor(harness, ipcChannels.resourceSelectImages);
     const start = handlerFor(harness, ipcChannels.taskStart);
     const invalid = {
-      error: { code: "M1_IPC_INVALID_REQUEST", message: "Invalid request" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", message: "Invalid request" },
       ok: false,
     };
     await prepare(harness.event, {});
@@ -2566,7 +2566,7 @@ describe("registerIpcHandlers", () => {
     const select = handlerFor(harness, ipcChannels.resourceSelect);
     const start = handlerFor(harness, ipcChannels.taskStart);
     const invalid = {
-      error: { code: "M1_IPC_INVALID_REQUEST", message: "Invalid request" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", message: "Invalid request" },
       ok: false,
     };
     await prepare(harness.event, {});
@@ -2671,7 +2671,7 @@ describe("registerIpcHandlers", () => {
       input: assetBasedPipelineRequest(),
       task_id: "task_1",
     })).resolves.toMatchObject({
-      error: { code: "M1_IPC_INVALID_REQUEST" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,
     });
     expect(harness.utility.commands).toEqual([]);
@@ -2695,7 +2695,7 @@ describe("registerIpcHandlers", () => {
     const select = handlerFor(harness, ipcChannels.resourceSelect);
     const start = handlerFor(harness, ipcChannels.taskStart);
     const invalid = {
-      error: { code: "M1_IPC_INVALID_REQUEST", message: "Invalid request" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", message: "Invalid request" },
       ok: false,
     };
     await prepare(harness.event, {});
@@ -2739,7 +2739,7 @@ describe("registerIpcHandlers", () => {
     const prepare = handlerFor(harness, ipcChannels.taskPrepare);
     const start = handlerFor(harness, ipcChannels.taskStart);
     const invalid = {
-      error: { code: "M1_IPC_INVALID_REQUEST", message: "Invalid request" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", message: "Invalid request" },
       ok: false,
     };
 
@@ -2825,7 +2825,7 @@ describe("registerIpcHandlers", () => {
     });
 
     expect(response).toEqual({
-      error: { code: "M1_IPC_INTERNAL", message: "Request failed" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INTERNAL", message: "Request failed" },
       ok: false,
     });
     await settleIpc();
@@ -2862,7 +2862,7 @@ describe("registerIpcHandlers", () => {
     await settleIpc();
 
     expect(response).toEqual({
-      error: { code: "M1_IPC_UNAVAILABLE", message: "Service unavailable" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
       ok: false,
     });
     expect(harness.effects.resourceCleanup).toEqual(["task_1"]);
@@ -2897,7 +2897,7 @@ describe("registerIpcHandlers", () => {
       {},
     );
     expect(leaking).toEqual({
-      error: { code: "M1_IPC_INVALID_RESPONSE", message: "Request failed" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_RESPONSE", message: "Request failed" },
       ok: false,
     });
     expect(JSON.stringify(leaking)).not.toContain("/private/templates");
@@ -2982,7 +2982,7 @@ describe("registerIpcHandlers", () => {
 
     expect(commands).toEqual([]);
     expect(response).toEqual({
-      error: { code: "M1_IPC_UNAVAILABLE", message: "Service unavailable" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
       ok: false,
     });
     expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(0);
@@ -2997,7 +2997,7 @@ describe("registerIpcHandlers", () => {
         TEMPLATE_PREVIEW_REQUEST,
       ),
     ).resolves.toEqual({
-      error: { code: "M1_UTILITY_NOT_READY", message: "Service unavailable" },
+      error: { code: "DESKTOP_FOUNDATION_UTILITY_NOT_READY", message: "Service unavailable" },
       ok: false,
     });
     expect(unavailable.utility.commands).toEqual([]);
@@ -3010,7 +3010,7 @@ describe("registerIpcHandlers", () => {
         bundle: { ...TEMPLATE_PREVIEW_REQUEST.bundle, digest: "c".repeat(64) },
       }),
     ).resolves.toMatchObject({
-      error: { code: "M1_IPC_INVALID_REQUEST" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,
     });
     await expect(
@@ -3019,7 +3019,7 @@ describe("registerIpcHandlers", () => {
         parameters: { accent: 42 },
       }),
     ).resolves.toMatchObject({
-      error: { code: "M1_IPC_INVALID_REQUEST" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,
     });
     expect(invalid.utility.commands).toEqual([]);
@@ -3038,7 +3038,7 @@ describe("registerIpcHandlers", () => {
     await settleIpc();
     await expect(preview(harness.event, TEMPLATE_PREVIEW_REQUEST)).resolves.toEqual({
       error: {
-        code: "M3_PREVIEW_IN_PROGRESS",
+        code: "MEDIA_RESOURCES_PREVIEW_IN_PROGRESS",
         message: "Preview already requested",
       },
       ok: false,
@@ -3052,7 +3052,7 @@ describe("registerIpcHandlers", () => {
     const second = preview(harness.event, secondRequest);
     await settleIpc();
     await expect(first).resolves.toEqual({
-      error: { code: "M3_PREVIEW_CANCELLED", message: "Preview cancelled" },
+      error: { code: "MEDIA_RESOURCES_PREVIEW_CANCELLED", message: "Preview cancelled" },
       ok: false,
     });
     expect(harness.utility.commands.map(({ type }) => type)).toEqual([
@@ -3120,7 +3120,7 @@ describe("registerIpcHandlers", () => {
     expect(commandTypes).toEqual(["preview.create"]);
     expect(duplicateResponse).toEqual({
       error: {
-        code: "M3_PREVIEW_IN_PROGRESS",
+        code: "MEDIA_RESOURCES_PREVIEW_IN_PROGRESS",
         message: "Preview already requested",
       },
       ok: false,
@@ -3147,7 +3147,7 @@ describe("registerIpcHandlers", () => {
         harness.senderLifecycle.emitDestroyed(harness.sender);
       }
       await expect(pending).resolves.toEqual({
-        error: { code: "M3_PREVIEW_CANCELLED", message: "Preview cancelled" },
+        error: { code: "MEDIA_RESOURCES_PREVIEW_CANCELLED", message: "Preview cancelled" },
         ok: false,
       });
       expect(harness.utility.commands.at(-1)).toMatchObject({
@@ -3186,7 +3186,7 @@ describe("registerIpcHandlers", () => {
 
     const response = await pending;
     expect(response).toEqual({
-      error: { code: "M3_PREVIEW_FAILED", message: "Template preview failed" },
+      error: { code: "MEDIA_RESOURCES_PREVIEW_FAILED", message: "Template preview failed" },
       ok: false,
     });
     expect(JSON.stringify(response)).not.toMatch(/provider-secret|\/private/);
@@ -3274,7 +3274,7 @@ describe("registerIpcHandlers", () => {
     await expect(handlerFor(harness, ipcChannels.batchCancel)(harness.event, {
       batch_id: "task_batch",
     })).resolves.toMatchObject({
-      error: { code: "M1_IPC_INVALID_REQUEST" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,
     });
   });
@@ -3290,7 +3290,7 @@ describe("registerIpcHandlers", () => {
     await expect(handlerFor(harness, ipcChannels.batchCancel)(other, {
       batch_id: "task_batch",
     })).resolves.toMatchObject({
-      error: { code: "M1_IPC_INVALID_REQUEST" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,
     });
     await expect(handlerFor(harness, ipcChannels.batchCancel)(harness.event, {
@@ -3380,7 +3380,7 @@ describe("registerIpcHandlers", () => {
       sender: harness.sender,
       senderFrame: undefined,
     }, { input: BATCH_INPUT })).resolves.toMatchObject({
-      error: { code: "M1_IPC_UNTRUSTED_SENDER" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER" },
       ok: false,
     });
   });
@@ -3511,7 +3511,7 @@ describe("registerIpcHandlers", () => {
     const second = registerIpcHandlers(harness.dependencies);
 
     expect(await stale(harness.event, {})).toEqual({
-      error: { code: "M1_IPC_UNAVAILABLE", message: "Service unavailable" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
       ok: false,
     });
     expect(harness.effects.settingsGet).toBe(0);
@@ -3524,7 +3524,7 @@ describe("registerIpcHandlers", () => {
     const captured = handlerFor(harness, ipcChannels.settingsGet);
     second.dispose();
     expect(await captured(harness.event, {})).toEqual({
-      error: { code: "M1_IPC_UNAVAILABLE", message: "Service unavailable" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
       ok: false,
     });
     expect(harness.effects.settingsGet).toBe(1);
@@ -3540,7 +3540,7 @@ describe("registerIpcHandlers", () => {
     registration.dispose();
     expect(harness.ipcMain.handlers.get(ipcChannels.settingsGet)).toBe(captured);
     expect(await captured(harness.event, {})).toMatchObject({
-      error: { code: "M1_IPC_UNAVAILABLE" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
       ok: false,
     });
 
@@ -3564,7 +3564,7 @@ describe("registerIpcHandlers", () => {
       kind: "audio",
       task_id: "task_1",
     })).toMatchObject({
-      error: { code: "M1_IPC_UNTRUSTED_SENDER" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER" },
       ok: false,
     });
     expect(harness.effects.resourceSelect).toHaveLength(0);
@@ -3581,14 +3581,14 @@ describe("registerIpcHandlers", () => {
       kind: "audio",
       task_id: "task_1",
     })).resolves.toMatchObject({
-      error: { code: "M1_IPC_UNTRUSTED_SENDER" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER" },
       ok: false,
     });
     expect(harness.effects.resourceSelect).toHaveLength(0);
 
     const settings = handlerFor(harness, ipcChannels.settingsUpdate);
     expect(await settings(harness.event, { settings: {}, unexpected: "secret" })).toMatchObject({
-      error: { code: "M1_IPC_INVALID_REQUEST" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,
     });
     expect(harness.effects.settingsUpdate).toBe(0);
@@ -3599,13 +3599,13 @@ describe("registerIpcHandlers", () => {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
     })).toEqual({
-      error: { code: "M1_UTILITY_NOT_READY", message: "Service unavailable" },
+      error: { code: "DESKTOP_FOUNDATION_UTILITY_NOT_READY", message: "Service unavailable" },
       ok: false,
     });
     expect(harness.utility.commands).toEqual([]);
 
     expect(await handlerFor(harness, ipcChannels.healthGet)(harness.event, {})).toEqual({
-      error: { code: "M1_UTILITY_NOT_READY", message: "Service unavailable" },
+      error: { code: "DESKTOP_FOUNDATION_UTILITY_NOT_READY", message: "Service unavailable" },
       ok: false,
     });
   });
@@ -3628,7 +3628,7 @@ describe("registerIpcHandlers", () => {
     expect(await start(harness.event, {
       input: { input: PIPELINE_REQUEST, schema_version: 1 },
       task_id: "task_1",
-    })).toMatchObject({ error: { code: "M1_IPC_INVALID_REQUEST" }, ok: false });
+    })).toMatchObject({ error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" }, ok: false });
     expect(harness.utility.commands).toHaveLength(1);
 
     const invalid = createHarness({ ready: true });
@@ -3641,7 +3641,7 @@ describe("registerIpcHandlers", () => {
         task_id: "task_1",
       }),
     ).toEqual({
-      error: { code: "M1_IPC_INVALID_COMMAND", message: "Request failed" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_COMMAND", message: "Request failed" },
       ok: false,
     });
     expect(invalid.utility.commands).toEqual([]);
@@ -3656,7 +3656,7 @@ describe("registerIpcHandlers", () => {
     registerIpcHandlers(harness.dependencies);
 
     expect(await handlerFor(harness, ipcChannels.settingsGet)(harness.event, {})).toEqual({
-      error: { code: "M1_IPC_INVALID_RESPONSE", message: "Request failed" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_RESPONSE", message: "Request failed" },
       ok: false,
     });
     const failureResponse = await handlerFor(harness, ipcChannels.settingsUpdate)(
@@ -3664,7 +3664,7 @@ describe("registerIpcHandlers", () => {
       { settings: { theme: "dark" } },
     );
     expect(failureResponse).toEqual({
-      error: { code: "M1_IPC_INTERNAL", message: "Request failed" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_INTERNAL", message: "Request failed" },
       ok: false,
     });
     expect(JSON.stringify(failureResponse)).not.toMatch(/private|provider-secret/);
@@ -3733,7 +3733,7 @@ describe("registerIpcHandlers", () => {
 
     for (const settings of unsafeSettings) {
       await expect(update(harness.event, { settings })).resolves.toEqual({
-        error: { code: "M1_IPC_INVALID_REQUEST", message: "Invalid request" },
+        error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", message: "Invalid request" },
         ok: false,
       });
     }
@@ -4389,7 +4389,7 @@ describe("registerIpcHandlers", () => {
         task_id: "task_1",
       }),
     ).toMatchObject({
-      error: { code: "M1_IPC_UNAVAILABLE" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
       ok: false,
     });
     expect(harness.senderLifecycle.listenerCount(harness.sender)).toBe(0);
@@ -4408,7 +4408,7 @@ describe("registerIpcHandlers", () => {
         task_id: "task_1",
       }),
     ).toEqual({
-      error: { code: "M1_IPC_UNAVAILABLE", message: "Service unavailable" },
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
       ok: false,
     });
     expect(harness.senderLifecycle.disposeAttempts).toBe(2);

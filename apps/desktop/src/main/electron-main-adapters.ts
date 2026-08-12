@@ -60,7 +60,7 @@ export class ElectronIpcMainAdapter implements IpcMainAdapter {
       const handler = this.#logical.get(channel);
       return handler === undefined
         ? ipcContract[channel].response.parse({
-            error: { code: "M1_IPC_UNAVAILABLE", message: "Service unavailable" },
+            error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
             ok: false,
           })
         : handler(event, request);
