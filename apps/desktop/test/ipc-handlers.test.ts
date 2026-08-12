@@ -1164,7 +1164,7 @@ function createHarness(options: {
       },
       async createTaskWorkspaces(taskIds, workspace) {
         effects.projectCalls.push({ method: "createTaskWorkspaces", values: [taskIds, workspace] });
-        return { ownerships: taskIds.map((task_id) => ({ task_id } as never)), taskIds };
+        return Object.freeze(Object.create(null)) as never;
       },
       async deleteTaskWorkspaces(receipt) {
         effects.projectCalls.push({ method: "deleteTaskWorkspaces", values: [receipt] });
@@ -2587,9 +2587,9 @@ describe("registerIpcHandlers", () => {
       ["task_1"],
       DEFAULT_WORKSPACE,
     ]);
-    expect(harness.effects.projectCalls[1]?.values[0]).toMatchObject({
-      taskIds: ["task_1"],
-    });
+    const receipt = harness.effects.projectCalls[1]?.values[0] as object;
+    expect(Reflect.ownKeys(receipt)).toEqual([]);
+    expect(JSON.stringify(receipt)).toBe("{}");
     expect(harness.utility.commands).toEqual([]);
   });
 
@@ -2644,7 +2644,7 @@ describe("registerIpcHandlers", () => {
     await settleIpc();
     expect(trace).toEqual(["workspace:start"]);
     expect(harness.utility.commands).toEqual([]);
-    created.resolve({ ownerships: [{ task_id: "task_1" } as never], taskIds: ["task_1"] });
+    created.resolve(Object.freeze(Object.create(null)) as never);
     await expect(pending).resolves.toMatchObject({ ok: true });
     expect(trace).toEqual([
       "workspace:start",
@@ -3643,9 +3643,9 @@ describe("registerIpcHandlers", () => {
       "createTaskWorkspaces",
       "deleteTaskWorkspaces",
     ]);
-    expect(harness.effects.projectCalls[1]?.values[0]).toMatchObject({
-      taskIds: ["task_batch", "task_child_0", "task_child_1"],
-    });
+    const receipt = harness.effects.projectCalls[1]?.values[0] as object;
+    expect(Reflect.ownKeys(receipt)).toEqual([]);
+    expect(JSON.stringify(receipt)).toBe("{}");
     await expect(handlerFor(harness, ipcChannels.batchStart)({
       sender: harness.sender,
       senderFrame: undefined,
@@ -3683,14 +3683,7 @@ describe("registerIpcHandlers", () => {
     expect(trace).toEqual([
       "workspace:task_batch,task_child_0,task_child_1:start",
     ]);
-    created.resolve({
-      ownerships: [
-        { task_id: "task_batch" } as never,
-        { task_id: "task_child_0" } as never,
-        { task_id: "task_child_1" } as never,
-      ],
-      taskIds: ["task_batch", "task_child_0", "task_child_1"],
-    });
+    created.resolve(Object.freeze(Object.create(null)) as never);
     await expect(pending).resolves.toMatchObject({ ok: true });
     expect(trace).toEqual([
       "workspace:task_batch,task_child_0,task_child_1:start",

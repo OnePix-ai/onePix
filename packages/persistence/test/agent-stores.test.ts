@@ -231,11 +231,17 @@ describe("file-backed Agent stores", () => {
     };
     const outcome = await store.putOwned(document);
     if (outcome.status !== "created") throw outcome.error;
+    expect(await readdir(root)).not.toContain(".onepix-owned-delete");
 
-    await expect(store.deleteIfOwned({
-      chunks: [outcome.ownership],
-      document_id: document.document_id,
-    })).resolves.toBe(true);
+    const receipt = store.createReceipt(document.document_id, [outcome.ownership]);
+    expect(Object.keys(receipt)).toEqual([]);
+    expect(JSON.stringify(receipt)).toBe("{}");
+    expect(Reflect.ownKeys(receipt)).toEqual([]);
+    expect(() => structuredClone(receipt)).not.toThrow();
+    await expect(store.deleteIfOwned(structuredClone(receipt))).rejects.toMatchObject({
+      code: "invalid_ownership",
+    });
+    await expect(store.deleteIfOwned(receipt)).resolves.toBe(true);
     await expect(store.get(document.id)).resolves.toBeUndefined();
   });
 
@@ -266,10 +272,10 @@ describe("file-backed Agent stores", () => {
     await rename(firstPath, movedOwned);
     await writeFile(firstPath, replacementBytes);
 
-    await expect(store.deleteIfOwned({
-      chunks: [first.ownership, second.ownership],
-      document_id: "multi-document",
-    })).resolves.toBe(true);
+    await expect(store.deleteIfOwned(store.createReceipt(
+      "multi-document",
+      [first.ownership, second.ownership],
+    ))).resolves.toBe(true);
     await expect(readFile(firstPath, "utf8")).resolves.toBe(replacementBytes);
     await expect(store.get("multi-document.chunk-0002")).resolves.toBeUndefined();
     await expect(readFile(movedOwned)).resolves.toBeDefined();

@@ -44,10 +44,18 @@ type ProjectServiceErrorCode =
   | "PROJECT_UNAVAILABLE"
   | "TASK_WORKSPACE_UNAVAILABLE";
 
+declare const taskWorkspaceCreationReceiptBrand: unique symbol;
 export interface TaskWorkspaceCreationReceipt {
+  readonly [taskWorkspaceCreationReceiptBrand]: true;
+}
+interface TaskWorkspaceCreationReceiptState {
   readonly taskIds: readonly TaskId[];
   readonly ownerships: readonly TaskWorkspaceOwnership[];
 }
+const taskWorkspaceCreationReceiptState = new WeakMap<
+  object,
+  TaskWorkspaceCreationReceiptState
+>();
 
 export class ProjectServiceError extends Error {
   constructor(readonly code: ProjectServiceErrorCode) {
@@ -364,10 +372,12 @@ export class ProjectService {
         if (outcome.status === "failed") throw outcome.error;
         created.push(taskId);
       }
-      return Object.freeze({
+      const receipt = Object.freeze({}) as TaskWorkspaceCreationReceipt;
+      taskWorkspaceCreationReceiptState.set(receipt, Object.freeze({
         ownerships: Object.freeze([...ownerships]),
         taskIds: Object.freeze([...created]),
-      });
+      }));
+      return receipt;
     } catch (error) {
       await this.#deleteOwned(ownerships);
       throw closedWorkspace(error);
@@ -376,20 +386,15 @@ export class ProjectService {
 
   async deleteTaskWorkspaces(receipt: TaskWorkspaceCreationReceipt): Promise<void> {
     try {
-      if (
-        receipt === null ||
-        typeof receipt !== "object" ||
-        !Array.isArray(receipt.taskIds) ||
-        !Array.isArray(receipt.ownerships) ||
-        receipt.taskIds.length !== receipt.ownerships.length
-      ) {
+      const state = taskWorkspaceCreationReceiptState.get(receipt);
+      if (state === undefined || state.taskIds.length !== state.ownerships.length) {
         throw new ProjectServiceError("TASK_WORKSPACE_UNAVAILABLE");
       }
-      const parsed = receipt.taskIds.map((taskId) => taskIdSchema.parse(taskId));
+      const parsed = state.taskIds.map((taskId) => taskIdSchema.parse(taskId));
       if (new Set(parsed).size !== parsed.length) {
         throw new ProjectServiceError("TASK_WORKSPACE_UNAVAILABLE");
       }
-      await this.#deleteOwned(receipt.ownerships, true);
+      await this.#deleteOwned(state.ownerships, true);
     } catch {
       throw new ProjectServiceError("TASK_WORKSPACE_UNAVAILABLE");
     }

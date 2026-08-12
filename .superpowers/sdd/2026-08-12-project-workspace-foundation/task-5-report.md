@@ -102,6 +102,50 @@ Result: exited 0. The two expanded ownership suites report 32/32 tests passed.
 
 `pnpm typecheck` and both pre/post `git diff --check` exited 0.
 
+## Review Fix Round 3
+
+Moved exact deletion quarantine allocation entirely out of artifact creation.
+Accepted workspace and Agent-document writes now retain no quarantine directory.
+Deletion lazily creates one mode-0700 store-owned recovery root, serializes
+reservations, enforces a hard 32-entry capacity before any move/open, reuses an
+exact stale entry for retry, and removes successful empty entries/root. Real
+mkdir, rename, unlink, rmdir, capacity, and crash/retry cases fail closed.
+
+The final pre-rename race now restores a moved mismatch to an absent public path
+using no-clobber linking. If the public path is occupied, both the occupant and
+the moved mismatch survive, with the latter retained inside the bounded recovery
+root. Post-rename and pre-unlink replacements receive the same non-destructive
+handling. Root/task/entry identities remain guarded throughout.
+
+Atomic, workspace, Agent-record, document, and Main aggregate creation receipts
+are frozen empty objects backed only by module-private WeakMaps. They contain no
+enumerable, reflected, serialized, cloned, path, inode, quarantine, task, or
+chunk state. Structured clones and forged empty tokens fail closed. The
+persistence root export no longer exposes intermediate creation/chunk receipt
+structures.
+
+Extracted bounded project Agent ingestion into a testable Main module. Real
+multi-chunk partial failure cleans exact created chunks in reverse, while real
+replacement/preexisting records and selected source bytes remain untouched.
+The real deferred batch post-accept test remains and verifies root/child JSON
+persistence with zero rollback.
+
+### Review Round 3 Verification
+
+```text
+pnpm vitest run apps/desktop/test/project-service.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts apps/desktop/test/sender-policy.test.ts apps/desktop/test/project-file-service.test.ts apps/desktop/test/project-agent-ingestion.test.ts packages/persistence/test/task-workspace-store.test.ts packages/persistence/test/agent-stores.test.ts tests/contract/ipc.contract.test.ts
+```
+
+Result: exited 0.
+
+```text
+pnpm vitest run packages/persistence/test
+```
+
+Result: exited 0.
+
+`pnpm typecheck` and `git diff --check` exited 0.
+
 ## Security Self-review
 
 - Grants: exact five-minute expiry, monotonic time, single-use consumption, and

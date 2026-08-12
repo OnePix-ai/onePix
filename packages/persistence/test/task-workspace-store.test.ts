@@ -18,18 +18,46 @@ import type { TaskWorkspaceRecordV1 } from "@onepix/domain";
 import { FsTaskWorkspaceStore } from "@onepix/persistence";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { deleteAtomicJsonIfOwned } from "../src/atomic-json.js";
+import type { AtomicJsonDeletePaths } from "../src/atomic-json.js";
 
 const fsAudit = vi.hoisted(() => ({
   afterClose: undefined as ((path: string) => Promise<void> | undefined) | undefined,
   afterLstat: undefined as ((path: string) => Promise<void> | undefined) | undefined,
   afterSync: undefined as ((path: string) => Promise<void> | undefined) | undefined,
+  failMkdir: undefined as ((path: string) => boolean) | undefined,
+  failRename: undefined as ((source: string, target: string) => boolean) | undefined,
+  failRmdir: undefined as ((path: string) => boolean) | undefined,
+  failUnlink: undefined as ((path: string) => boolean) | undefined,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
+      if (fsAudit.failMkdir?.(String(args[0]))) throw Object.assign(new Error("mkdir failed"), {
+        code: "EIO",
+      });
+      return actual.mkdir(...args);
+    },
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      if (fsAudit.failRename?.(String(args[0]), String(args[1]))) {
+        throw Object.assign(new Error("rename failed"), { code: "EIO" });
+      }
+      return actual.rename(...args);
+    },
+    rmdir: async (...args: Parameters<typeof actual.rmdir>) => {
+      if (fsAudit.failRmdir?.(String(args[0]))) throw Object.assign(new Error("rmdir failed"), {
+        code: "EIO",
+      });
+      return actual.rmdir(...args);
+    },
+    unlink: async (...args: Parameters<typeof actual.unlink>) => {
+      if (fsAudit.failUnlink?.(String(args[0]))) throw Object.assign(new Error("unlink failed"), {
+        code: "EIO",
+      });
+      return actual.unlink(...args);
+    },
     lstat: async (...args: Parameters<typeof actual.lstat>) => {
       const path = String(args[0]);
       const result = await actual.lstat(...args);
@@ -111,6 +139,10 @@ describe("FsTaskWorkspaceStore", () => {
     fsAudit.afterClose = undefined;
     fsAudit.afterLstat = undefined;
     fsAudit.afterSync = undefined;
+    fsAudit.failMkdir = undefined;
+    fsAudit.failRename = undefined;
+    fsAudit.failRmdir = undefined;
+    fsAudit.failUnlink = undefined;
     tasksRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-task-workspace-")));
   });
 
@@ -387,6 +419,90 @@ describe("FsTaskWorkspaceStore", () => {
     );
   });
 
+  it("creates no recovery directories during long-run accepted creation", async () => {
+    for (let index = 0; index < 40; index += 1) {
+      const taskId = `task_${index.toString(36).padStart(26, "0")}` as const;
+      const store = new FsTaskWorkspaceStore(tasksRoot);
+      await store.create({ ...workspace(), task_id: taskId });
+    }
+
+    expect((await import("node:fs/promises").then(({ readdir }) => readdir(tasksRoot))))
+      .not.toContain(".onepix-owned-delete");
+  }, 15_000);
+
+  it("returns a runtime-opaque path-free ownership receipt and rejects forgeries", async () => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const outcome = await store.createOwned(workspace());
+    if (outcome.status !== "created") throw outcome.error;
+
+    expect(Object.keys(outcome.ownership)).toEqual([]);
+    expect(Reflect.ownKeys(outcome.ownership)).toEqual([]);
+    expect(JSON.stringify(outcome.ownership)).toBe("{}");
+    const clone = structuredClone(outcome.ownership);
+    expect(JSON.stringify(clone)).not.toContain(tasksRoot);
+    await expect(store.deleteIfOwned(clone)).rejects.toMatchObject({
+      code: "STORAGE_FAILED",
+    });
+    await expect(store.deleteIfOwned(Object.freeze(Object.create(null)))).rejects.toMatchObject({
+      code: "STORAGE_FAILED",
+    });
+    await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(true);
+  });
+
+  it.each(["mkdir", "rename", "unlink", "rmdir"] as const)(
+    "fails closed across a real %s deletion failure without deleting replacement data",
+    async (operation) => {
+      const store = new FsTaskWorkspaceStore(tasksRoot);
+      const outcome = await store.createOwned(workspace());
+      if (outcome.status !== "created") throw outcome.error;
+      const workspacePath = join(tasksRoot, TASK_ID, "workspace.json");
+      const recovery = join(tasksRoot, ".onepix-owned-delete");
+      if (operation === "mkdir") fsAudit.failMkdir = (path) => path === recovery;
+      if (operation === "rename") {
+        fsAudit.failRename = (source) => source === workspacePath;
+      }
+      if (operation === "unlink") {
+        fsAudit.failUnlink = (path) => path.endsWith("/workspace.json");
+      }
+      if (operation === "rmdir") {
+        fsAudit.failRmdir = (path) => path.includes(".onepix-owned-delete");
+      }
+
+      if (operation === "rmdir") {
+        await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(true);
+      } else {
+        expectStorageFailure(await captureFailure(store.deleteIfOwned(outcome.ownership)));
+      }
+      fsAudit.failMkdir = undefined;
+      fsAudit.failRename = undefined;
+      fsAudit.failUnlink = undefined;
+      fsAudit.failRmdir = undefined;
+      if (operation !== "rmdir") {
+        await expect(new FsTaskWorkspaceStore(tasksRoot).deleteIfOwned(outcome.ownership))
+          .resolves.toBe(true);
+      }
+    },
+  );
+
+  it("fails before moving when the bounded recovery root is at capacity", async () => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const outcome = await store.createOwned(workspace());
+    if (outcome.status !== "created") throw outcome.error;
+    const recovery = join(tasksRoot, ".onepix-owned-delete");
+    await mkdir(recovery, { mode: 0o700 });
+    for (let index = 0; index < 32; index += 1) {
+      await mkdir(join(
+        recovery,
+        `entry-00000000-0000-4000-8000-${index.toString().padStart(12, "0")}`,
+      ));
+    }
+
+    expectStorageFailure(await captureFailure(store.deleteIfOwned(outcome.ownership)));
+    await expect(store.load(TASK_ID)).resolves.toEqual(workspace());
+    await expect(import("node:fs/promises").then(({ readdir }) => readdir(recovery)))
+      .resolves.toHaveLength(32);
+  });
+
   it.each([
     "beforeRename",
     "afterRename",
@@ -394,51 +510,48 @@ describe("FsTaskWorkspaceStore", () => {
   ] as const)(
     "preserves replacement bytes injected %s during exact owned deletion",
     async (racePoint) => {
-      const store = new FsTaskWorkspaceStore(tasksRoot);
+      let quarantinePath = "";
+      const store = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: {
+        [racePoint]: async ({ quarantined, target }: AtomicJsonDeletePaths) => {
+          quarantinePath = quarantined;
+          const current = racePoint === "beforeRename" ? target : quarantined;
+          await rename(current, movedOwned);
+          await rename(replacement, current);
+        },
+      } });
       const outcome = await store.createOwned(workspace());
       if (outcome.status !== "created") throw outcome.error;
       const workspacePath = join(tasksRoot, TASK_ID, "workspace.json");
-      const quarantinePath = join(
-        outcome.ownership.artifact.quarantine.realPath,
-        "workspace.json",
-      );
       const movedOwned = join(tasksRoot, TASK_ID, `workspace-${racePoint}-owned.json`);
       const replacement = join(tasksRoot, TASK_ID, `workspace-${racePoint}-replacement.json`);
       const replacementBytes = `replacement-${racePoint}-bytes`;
       await writeFile(replacement, replacementBytes);
-      const inject = async () => {
-        const current = racePoint === "beforeRename" ? workspacePath : quarantinePath;
-        await rename(current, movedOwned);
-        await rename(replacement, current);
-      };
+      const deletion = store.deleteIfOwned(outcome.ownership);
 
-      const deletion = deleteAtomicJsonIfOwned(outcome.ownership.artifact, {
-        [racePoint]: inject,
-      });
-
-      if (racePoint === "beforeUnlink") {
-        expectStorageFailure(await captureFailure(deletion));
+      await expect(deletion).resolves.toBe(false);
+      if (racePoint === "beforeRename") {
+        await expect(readFile(workspacePath, "utf8")).resolves.toBe(replacementBytes);
+      } else if (racePoint === "afterRename") {
+        await expect(readFile(workspacePath, "utf8")).resolves.toBe(replacementBytes);
+        await expect(readFile(quarantinePath)).rejects.toMatchObject({ code: "ENOENT" });
       } else {
-        await expect(deletion).resolves.toBe(false);
+        await expect(readFile(workspacePath, "utf8")).resolves.toBe(replacementBytes);
+        await expect(readFile(quarantinePath)).rejects.toMatchObject({ code: "ENOENT" });
       }
-      const replacementLocation = racePoint === "beforeRename"
-        ? quarantinePath
-        : quarantinePath;
-      await expect(readFile(replacementLocation, "utf8")).resolves.toBe(replacementBytes);
       await expect(readFile(movedOwned)).resolves.toBeDefined();
     },
   );
 
   it("deletes only the moved owned artifact when the public path is recreated", async () => {
-    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const replacementBytes = "attacker-recreated-original";
+    const store = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: {
+      afterRename: ({ target }) => writeFile(target, replacementBytes),
+    } });
     const outcome = await store.createOwned(workspace());
     if (outcome.status !== "created") throw outcome.error;
     const workspacePath = join(tasksRoot, TASK_ID, "workspace.json");
-    const replacementBytes = "attacker-recreated-original";
 
-    await expect(deleteAtomicJsonIfOwned(outcome.ownership.artifact, {
-      afterRename: () => writeFile(workspacePath, replacementBytes),
-    })).resolves.toBe(true);
+    await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(true);
 
     await expect(readFile(workspacePath, "utf8")).resolves.toBe(replacementBytes);
   });
@@ -446,44 +559,50 @@ describe("FsTaskWorkspaceStore", () => {
   it.each(["beforeRename", "beforeUnlink"] as const)(
     "leaves the exact artifact recoverable after a %s failure",
     async (failurePoint) => {
-      const store = new FsTaskWorkspaceStore(tasksRoot);
+      const store = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: {
+        [failurePoint]: async () => { throw new Error("injected failure"); },
+      } });
       const outcome = await store.createOwned(workspace());
       if (outcome.status !== "created") throw outcome.error;
 
-      expectStorageFailure(await captureFailure(deleteAtomicJsonIfOwned(
-        outcome.ownership.artifact,
-        { [failurePoint]: async () => { throw new Error("injected failure"); } },
-      )));
-      await expect(deleteAtomicJsonIfOwned(outcome.ownership.artifact)).resolves.toBe(true);
+      expectStorageFailure(await captureFailure(store.deleteIfOwned(outcome.ownership)));
+      await expect(new FsTaskWorkspaceStore(tasksRoot).deleteIfOwned(outcome.ownership))
+        .resolves.toBe(true);
       await expect(store.load(TASK_ID)).resolves.toBeUndefined();
     },
   );
 
   it("keeps one bounded recoverable quarantine after repeated mismatch cleanup", async () => {
+    let recoveryRoot = "";
     const store = new FsTaskWorkspaceStore(tasksRoot);
     const outcome = await store.createOwned(workspace());
     if (outcome.status !== "created") throw outcome.error;
     const workspacePath = join(tasksRoot, TASK_ID, "workspace.json");
     const replacement = join(tasksRoot, TASK_ID, "workspace-mismatch.json");
     await writeFile(replacement, "mismatch-bytes");
+    const publicOccupant = join(tasksRoot, TASK_ID, "workspace-public.json");
+    await writeFile(publicOccupant, "public-occupant");
 
-    await expect(deleteAtomicJsonIfOwned(outcome.ownership.artifact, {
-      beforeRename: async () => {
-        await rename(workspacePath, `${workspacePath}.owned`);
-        await rename(replacement, workspacePath);
+    const occupiedStore = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: {
+      beforeRename: async ({ target }) => {
+        await rename(target, `${target}.owned`);
+        await rename(replacement, target);
       },
-    })).resolves.toBe(false);
-    await expect(deleteAtomicJsonIfOwned(outcome.ownership.artifact)).resolves.toBe(false);
+      afterRename: async ({ recoveryRoot: root, target }) => {
+        recoveryRoot = root;
+        await rename(publicOccupant, target);
+      },
+    } });
+
+    await expect(occupiedStore.deleteIfOwned(outcome.ownership)).resolves.toBe(false);
+    await expect(occupiedStore.deleteIfOwned(outcome.ownership)).resolves.toBe(false);
 
     const entries = await import("node:fs/promises").then(({ readdir }) =>
-      readdir(join(tasksRoot, TASK_ID))
+      readdir(recoveryRoot)
     );
-    expect(entries.filter((entry) => entry.endsWith(".owned-delete"))).toEqual([
-      outcome.ownership.artifact.quarantine.realPath.split("/").at(-1),
-    ]);
-    await expect(readFile(
-      join(outcome.ownership.artifact.quarantine.realPath, "workspace.json"),
-      "utf8",
-    )).resolves.toBe("mismatch-bytes");
+    expect(entries).toHaveLength(1);
+    await expect(readFile(workspacePath, "utf8")).resolves.toBe("public-occupant");
+    await expect(readFile(join(recoveryRoot, entries[0]!, "workspace.json"), "utf8"))
+      .resolves.toBe("mismatch-bytes");
   });
 });

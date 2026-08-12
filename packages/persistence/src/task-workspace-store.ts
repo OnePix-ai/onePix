@@ -13,6 +13,7 @@ import {
   asStorageFailure,
   deleteAtomicJsonIfOwned,
   ensureTaskDirectory,
+  ensureTasksRoot,
   errorCode,
   getExistingTaskDirectory,
   noFollowFlag,
@@ -24,6 +25,7 @@ import {
   writeAtomicCanonicalJson,
   writeAtomicCanonicalJsonOwned,
   type AtomicJsonOwnership,
+  type AtomicJsonDeleteHooks,
 } from "./atomic-json.js";
 import { withProcessTaskLock } from "./task-lock.js";
 
@@ -39,9 +41,15 @@ export interface TaskWorkspaceStore {
 }
 
 export interface TaskWorkspaceOwnership {
-  readonly artifact: AtomicJsonOwnership;
-  readonly task_id: TaskId;
+  readonly [taskWorkspaceOwnershipBrand]: true;
 }
+
+declare const taskWorkspaceOwnershipBrand: unique symbol;
+interface TaskWorkspaceOwnershipState {
+  readonly artifact: AtomicJsonOwnership;
+  readonly taskId: TaskId;
+}
+const taskWorkspaceOwnershipState = new WeakMap<object, TaskWorkspaceOwnershipState>();
 
 export type TaskWorkspaceCreateOutcome =
   | {
@@ -55,9 +63,11 @@ export type TaskWorkspaceCreateOutcome =
     };
 
 export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
+  readonly #deleteHooks: AtomicJsonDeleteHooks;
   readonly #tasksRoot: string;
 
-  constructor(tasksRoot: string) {
+  constructor(tasksRoot: string, options: { readonly deleteHooks?: AtomicJsonDeleteHooks } = {}) {
+    this.#deleteHooks = options.deleteHooks ?? {};
     this.#tasksRoot = validateTasksRoot(tasksRoot);
   }
 
@@ -77,6 +87,7 @@ export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
     }
     return withProcessTaskLock(this.#tasksRoot, record.task_id, async () => {
       try {
+        const root = await ensureTasksRoot(this.#tasksRoot);
         const directory = await ensureTaskDirectory(this.#tasksRoot, record.task_id);
         if (
           await readAtomicJson(
@@ -93,6 +104,7 @@ export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
           WORKSPACE_FILE,
           record,
           directory.identity,
+          root.identity,
         );
         const ownership = outcome.ownership === undefined
           ? undefined
@@ -121,19 +133,11 @@ export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
 
   async deleteIfOwned(ownership: TaskWorkspaceOwnership): Promise<boolean> {
     try {
-      const taskId = validateTaskId(ownership.task_id);
-      if (
-        ownership === null ||
-        typeof ownership !== "object" ||
-        ownership.artifact === null ||
-        typeof ownership.artifact !== "object" ||
-        ownership.artifact.fileName !== WORKSPACE_FILE ||
-        ownership.artifact.directory.realPath !== join(this.#tasksRoot, taskId)
-      ) {
-        throw new StorageFailure();
-      }
+      const state = taskWorkspaceOwnershipState.get(ownership);
+      if (state === undefined) throw new StorageFailure();
+      const taskId = validateTaskId(state.taskId);
       return await withProcessTaskLock(this.#tasksRoot, taskId, () =>
-        deleteAtomicJsonIfOwned(ownership.artifact)
+        deleteAtomicJsonIfOwned(state.artifact, this.#deleteHooks)
       );
     } catch (error) {
       throw asStorageFailure(error);
@@ -205,7 +209,9 @@ function freezeOwnership(
   taskId: TaskId,
   artifact: AtomicJsonOwnership,
 ): TaskWorkspaceOwnership {
-  return Object.freeze({ artifact, task_id: taskId });
+  const ownership = Object.freeze({}) as TaskWorkspaceOwnership;
+  taskWorkspaceOwnershipState.set(ownership, Object.freeze({ artifact, taskId }));
+  return ownership;
 }
 
 function failedCreate(

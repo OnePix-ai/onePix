@@ -12,10 +12,8 @@ import {
 } from "@onepix/application";
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 import {
-  agentDocumentViewSchema,
   productIdentity,
   utilityCommandSchema,
-  type AgentDocumentViewV1,
   type HistoryMediaDescriptorV1,
   type HistoryMediaRefV1,
   type UtilityCommand,
@@ -50,9 +48,9 @@ import {
   TaskResourceStore,
   type DocumentCreationReceipt,
 } from "@onepix/persistence";
-import { ingestAgentDocument } from "@onepix/retrieval";
 
 import { createAtomicFileAdapter } from "./atomic-file-adapter.js";
+import { ingestProjectAgentDocument } from "./project-agent-ingestion.js";
 import { applyDeterministicElectronColorProfile } from "./electron-color-profile.js";
 import {
   createMainWindow,
@@ -1649,70 +1647,6 @@ function createPreviewAccessController(
 
 function nextRequestId(): string {
   return `request_${randomUUID().replaceAll("-", "_")}`;
-}
-
-async function ingestProjectAgentDocument(
-  documents: FileDocumentStore,
-  input: {
-    readonly bytes: Uint8Array;
-    readonly display_name: string;
-    readonly scope: `project:${string}` | "user:global";
-  },
-): Promise<{
-  readonly ownership: DocumentCreationReceipt;
-  readonly view: AgentDocumentViewV1;
-}> {
-  const document = ingestAgentDocument({
-    ...input,
-    document_id: `doc_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
-  });
-  const stored: DocumentCreationReceipt["chunks"][number][] = [];
-  try {
-    for (const chunk of document.chunks) {
-      if (await documents.get(chunk.chunk_id) !== undefined) {
-        throw new Error("Agent document unavailable");
-      }
-    }
-    for (const chunk of document.chunks) {
-      const outcome = await documents.putOwned({
-        content: chunk.content,
-        content_sha256: chunk.content_sha256,
-        display_label: chunk.label,
-        document_id: document.document_id,
-        id: chunk.chunk_id,
-        schema_version: 1,
-        scope: document.scope,
-        source_sha256: document.source_sha256,
-      });
-      if (outcome.ownership !== undefined) stored.push(outcome.ownership);
-      if (outcome.status === "failed") throw outcome.error;
-    }
-    const separator = document.scope.indexOf(":");
-    const kind = document.scope.slice(0, separator);
-    const id = document.scope.slice(separator + 1);
-    if ((kind !== "project" && kind !== "user") || id.length === 0) {
-      throw new Error("Agent document unavailable");
-    }
-    const view = agentDocumentViewSchema.parse({
-      display_label: document.display_label,
-      document_id: document.document_id,
-      scope: { id, kind },
-      source_sha256: document.source_sha256,
-    });
-    return Object.freeze({
-      ownership: Object.freeze({
-        chunks: Object.freeze([...stored]),
-        document_id: document.document_id,
-      }),
-      view,
-    });
-  } catch {
-    await documents.deleteIfOwned({
-      chunks: Object.freeze([...stored]),
-      document_id: document.document_id,
-    }).catch(() => undefined);
-    throw new Error("Agent document unavailable");
-  }
 }
 
 function nextTaskId(): string {

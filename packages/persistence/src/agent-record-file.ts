@@ -11,6 +11,7 @@ import { isAbsolute, join, normalize, resolve } from "node:path";
 
 import {
   ensureTasksRoot,
+  atomicJsonOwnershipMatches,
   deleteAtomicJsonIfOwned,
   errorCode,
   noFollowFlag,
@@ -40,10 +41,21 @@ export class AgentStoreError extends Error {
   }
 }
 
+declare const agentRecordOwnershipBrand: unique symbol;
 export interface AgentRecordOwnership {
+  readonly [agentRecordOwnershipBrand]: true;
+}
+interface AgentRecordOwnershipState {
   readonly artifact: AtomicJsonOwnership;
   readonly identifier: string;
   readonly namespace: string;
+}
+const agentRecordOwnershipState = new WeakMap<object, AgentRecordOwnershipState>();
+
+export function agentRecordOwnershipIdentifier(
+  ownership: AgentRecordOwnership,
+): string | undefined {
+  return agentRecordOwnershipState.get(ownership)?.identifier;
 }
 
 export type AgentRecordOwnedWriteOutcome =
@@ -173,20 +185,24 @@ export async function writeAgentRecordOwned(
   identifier: string,
   record: unknown,
 ): Promise<AgentRecordOwnedWriteOutcome> {
+  const recoveryRoot = await ensureTasksRoot(root);
   const directory = await ensureNamespace(root, namespace);
   const outcome = await writeAtomicCanonicalJsonOwned(
     directory.path,
     recordFileName(identifier),
     envelope(record),
     directory.identity,
+    recoveryRoot.identity,
   );
-  const ownership = outcome.ownership === undefined
-    ? undefined
-    : Object.freeze({
-        artifact: outcome.ownership,
-        identifier,
-        namespace,
-      });
+  let ownership: AgentRecordOwnership | undefined;
+  if (outcome.ownership !== undefined) {
+    ownership = Object.freeze({}) as AgentRecordOwnership;
+    agentRecordOwnershipState.set(ownership, Object.freeze({
+      artifact: outcome.ownership,
+      identifier,
+      namespace,
+    }));
+  }
   return outcome.status === "created"
     ? Object.freeze({ ownership: ownership!, status: "created" })
     : Object.freeze({
@@ -201,21 +217,21 @@ export async function deleteAgentRecordIfOwned(
   ownership: AgentRecordOwnership,
 ): Promise<boolean> {
   try {
-    const directory = await ensureNamespace(root, ownership.namespace);
+    const state = agentRecordOwnershipState.get(ownership);
+    if (state === undefined) throw new AgentStoreError("invalid_ownership");
+    const directory = await ensureNamespace(root, state.namespace);
     if (
-      ownership === null ||
-      typeof ownership !== "object" ||
-      typeof ownership.identifier !== "string" ||
-      !agentStoreNamespaces.includes(ownership.namespace) ||
-      ownership.artifact.fileName !== recordFileName(ownership.identifier) ||
-      ownership.artifact.directory.realPath !== directory.identity.realPath ||
-      ownership.artifact.directory.dev !== directory.identity.dev ||
-      ownership.artifact.directory.ino !== directory.identity.ino
+      !agentStoreNamespaces.includes(state.namespace) ||
+      !atomicJsonOwnershipMatches(
+        state.artifact,
+        directory.identity,
+        recordFileName(state.identifier),
+      )
     ) {
       throw new AgentStoreError("invalid_ownership");
     }
-    return withAgentRecordLease(root, ownership.namespace, ownership.identifier, () =>
-      deleteAtomicJsonIfOwned(ownership.artifact)
+    return withAgentRecordLease(root, state.namespace, state.identifier, () =>
+      deleteAtomicJsonIfOwned(state.artifact)
     );
   } catch (error) {
     if (error instanceof AgentStoreError) throw error;

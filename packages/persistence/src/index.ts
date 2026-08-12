@@ -14,8 +14,6 @@ export { FileMemoryStore } from "./file-memory-store.js";
 export {
   FileDocumentStore,
   type DocumentCreationReceipt,
-  type DocumentChunkOwnership,
-  type DocumentOwnedPutOutcome,
 } from "./file-document-store.js";
 export { FsCheckpointStore } from "./checkpoint-store.js";
 export { FsBatchSummaryStore } from "./batch-summary-store.js";
@@ -33,7 +31,6 @@ export {
 } from "./project-repository.js";
 export {
   FsTaskWorkspaceStore,
-  type TaskWorkspaceCreateOutcome,
   type TaskWorkspaceOwnership,
   type TaskWorkspaceStore,
 } from "./task-workspace-store.js";

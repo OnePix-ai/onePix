@@ -326,7 +326,12 @@ describe("ProjectService", () => {
   it("removes only workspace records created before an atomic batch failure", async () => {
     const created: string[] = [];
     const deleted: string[] = [];
-    const ownership = (taskId: string) => ({ task_id: taskId }) as TaskWorkspaceOwnership;
+    const ownerships = new Map<TaskWorkspaceOwnership, string>();
+    const ownership = (taskId: string) => {
+      const value = Object.freeze(Object.create(null)) as TaskWorkspaceOwnership;
+      ownerships.set(value, taskId);
+      return value;
+    };
     const workspaces: TaskWorkspaceStore = {
       async create(record) {
         if (record.task_id === "task_child") throw new Error("write failed");
@@ -344,7 +349,7 @@ describe("ProjectService", () => {
         return true;
       },
       async deleteIfOwned(value) {
-        deleted.push(value.task_id);
+        deleted.push(ownerships.get(value)!);
         return true;
       },
       async load() {
@@ -373,7 +378,7 @@ describe("ProjectService", () => {
   });
 
   it("cleans the current artifact when create rejects after publication", async () => {
-    const owned = { task_id: "task_root" } as TaskWorkspaceOwnership;
+    const owned = Object.freeze(Object.create(null)) as TaskWorkspaceOwnership;
     const deleted: string[] = [];
     const workspaces = workspaceStore({
       createOwned: async () => ({
@@ -382,7 +387,7 @@ describe("ProjectService", () => {
         status: "failed",
       }),
       deleteIfOwned: async (ownership) => {
-        deleted.push(ownership.task_id);
+        deleted.push(ownership === owned ? "task_root" : "unexpected");
         return true;
       },
     });
@@ -398,7 +403,12 @@ describe("ProjectService", () => {
   it("completes owned workspace cleanup sequentially in exact reverse order", async () => {
     const trace: string[] = [];
     const releases = new Map<string, () => void>();
-    const ownership = (taskId: string) => ({ task_id: taskId }) as TaskWorkspaceOwnership;
+    const ownerships = new Map<TaskWorkspaceOwnership, string>();
+    const ownership = (taskId: string) => {
+      const value = Object.freeze(Object.create(null)) as TaskWorkspaceOwnership;
+      ownerships.set(value, taskId);
+      return value;
+    };
     const workspaces = workspaceStore({
       createOwned: async (record) =>
         record.task_id === "task_failure"
@@ -409,9 +419,10 @@ describe("ProjectService", () => {
             }
           : { ownership: ownership(record.task_id), status: "created" },
       deleteIfOwned: async (value) => {
-        trace.push(`start:${value.task_id}`);
-        await new Promise<void>((resolve) => releases.set(value.task_id, resolve));
-        trace.push(`end:${value.task_id}`);
+        const taskId = ownerships.get(value)!;
+        trace.push(`start:${taskId}`);
+        await new Promise<void>((resolve) => releases.set(taskId, resolve));
+        trace.push(`end:${taskId}`);
         return true;
       },
     });
@@ -451,8 +462,8 @@ describe("ProjectService", () => {
         error: new Error("already exists"),
         status: "failed",
       }),
-      deleteIfOwned: async (ownership) => {
-        deleted.push(ownership.task_id);
+      deleteIfOwned: async () => {
+        deleted.push("unexpected");
         return true;
       },
     });
@@ -467,7 +478,12 @@ describe("ProjectService", () => {
   it("attempts every cleanup without masking the primary create failure", async () => {
     const primary = new ProjectServiceError("PROJECT_UNAVAILABLE");
     const deleted: string[] = [];
-    const ownership = (taskId: string) => ({ task_id: taskId }) as TaskWorkspaceOwnership;
+    const ownerships = new Map<TaskWorkspaceOwnership, string>();
+    const ownership = (taskId: string) => {
+      const value = Object.freeze(Object.create(null)) as TaskWorkspaceOwnership;
+      ownerships.set(value, taskId);
+      return value;
+    };
     const workspaces = workspaceStore({
       createOwned: async (record) =>
         record.task_id === "task_failure"
@@ -478,8 +494,9 @@ describe("ProjectService", () => {
             }
           : { ownership: ownership(record.task_id), status: "created" },
       deleteIfOwned: async (value) => {
-        deleted.push(value.task_id);
-        if (value.task_id === "task_failure") throw new Error("cleanup failed");
+        const taskId = ownerships.get(value)!;
+        deleted.push(taskId);
+        if (taskId === "task_failure") throw new Error("cleanup failed");
         return true;
       },
     });
@@ -494,7 +511,7 @@ describe("ProjectService", () => {
   it("returns an ownership receipt used for safe post-create rollback", async () => {
     const legacyDeletes: string[] = [];
     const ownedDeletes: string[] = [];
-    const owned = { task_id: "task_root" } as TaskWorkspaceOwnership;
+    const owned = Object.freeze(Object.create(null)) as TaskWorkspaceOwnership;
     const workspaces = workspaceStore({
       createOwned: async () => ({ ownership: owned, status: "created" }),
       delete: async (taskId) => {
@@ -502,7 +519,7 @@ describe("ProjectService", () => {
         return true;
       },
       deleteIfOwned: async (ownership) => {
-        ownedDeletes.push(ownership.task_id);
+        ownedDeletes.push(ownership === owned ? "task_root" : "unexpected");
         return false;
       },
     });
