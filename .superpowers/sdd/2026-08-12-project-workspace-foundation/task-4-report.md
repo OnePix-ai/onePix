@@ -178,3 +178,45 @@ Addressed the two remaining Important findings against
   quarantine remains bounded to two configured byte arrays and can only fail
   closed through false positives during its two-epoch window.
 - Scope: no Renderer/Preload/IPC/CSP/protocol privilege surface changed.
+
+## Review fix round 3 (2026-08-13)
+
+Addressed the helper-concurrency regression against
+`5c5cf489af5c80c367d4a62cb9154d0e5e3bdff9`:
+
+- Added a service-wide atomic directory-scan limiter with a production default
+  of four and a constructor-injectable limit for tests. Every root, nested, and
+  cursor scan passes through the same `#scan` reservation.
+- Capacity is reserved before path resolution, the test hook, pinned directory
+  handle acquisition, or helper spawn. Overflow immediately returns the fixed
+  `PROJECT_FILE_UNAVAILABLE` error; there is no waiter queue.
+- The permit is released through nested `finally` blocks after success, helper
+  failure, timeout/cancellation, and even a directory-close failure.
+
+### RED/GREEN evidence
+
+- RED: with limit two, two held scans entered and a third scan also opened and
+  completed; injected helper error/timeout/cancellation paths did not exercise
+  any limiter. Four focused tests failed.
+- GREEN: at most two scans reach pre-open/enumeration hooks, the third rejects
+  without opening, spawning, or issuing node/cursor IDs, and capacity is reused
+  after the held scans complete. With limit one, capacity is reused after each
+  injected helper error, timeout, and cancellation. Focused service suite:
+  26/26 passed.
+
+### Verification
+
+- `pnpm vitest run apps/desktop/test/project-file-service.test.ts` — 1 file,
+  26 tests passed.
+- `pnpm vitest run apps/desktop/test/project-file-service.test.ts apps/desktop/test/project-preview-protocol.test.ts apps/desktop/test/resource-import-service.test.ts apps/desktop/test/security-policy.test.ts apps/desktop/test/protocols.test.ts`
+  — 5 files, 158 tests passed.
+- `pnpm typecheck` — passed.
+- `git diff --check` — passed.
+
+### Self-review
+
+- Resource bound: helper processes and their pinned directory handles are
+  limited together by one synchronous reservation counter; no unbounded
+  promises, callbacks, or queue entries accumulate on overflow.
+- Security: rejection remains sanitized and issues no grants; directory
+  identity binding and all post-enumeration checks are unchanged.

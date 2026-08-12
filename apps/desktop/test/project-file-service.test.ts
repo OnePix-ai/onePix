@@ -4,6 +4,7 @@ import {
   link,
   mkdir,
   mkdtemp,
+  readdir,
   realpath,
   rename,
   rm,
@@ -189,6 +190,14 @@ describe("ProjectFileService", () => {
     }
   }
 
+  async function boundEnumeration(directory: string) {
+    const metadata = await import("node:fs/promises").then(({ lstat }) => lstat(directory));
+    return {
+      identity: { dev: metadata.dev, ino: metadata.ino },
+      names: await readdir(directory),
+    };
+  }
+
   it("projects only safe visible regular files and directories in both scopes", async () => {
     const outside = join(temporaryRoot, "outside.txt");
     await writeFile(outside, "outside");
@@ -299,8 +308,69 @@ describe("ProjectFileService", () => {
 
     await expect(list(service)).rejects.toMatchObject({
       code: "PROJECT_FILE_UNAVAILABLE",
+      message: "Project file operation failed",
     });
     expect(nextNodeId).not.toHaveBeenCalled();
+  });
+
+  it("rejects scan overflow immediately without opening or spawning another helper", async () => {
+    let entered = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const enumerateDirectory = vi.fn(boundEnumeration);
+    const beforeDirectoryOpen = vi.fn();
+    const beforeDirectoryEnumeration = vi.fn(async () => {
+      entered += 1;
+      if (entered <= 2) await gate;
+    });
+    const nextNodeId = vi.fn(() => id("project_node", nextNode++));
+    const nextCursorId = vi.fn(() => id("project_cursor", nextCursor++));
+    const { service } = harness({
+      beforeDirectoryEnumeration,
+      beforeDirectoryOpen,
+      enumerateDirectory,
+      maxConcurrentDirectoryScans: 2,
+      nextCursorId,
+      nextNodeId,
+    });
+
+    const active = [list(service), list(service, { kind: "global" })];
+    await vi.waitFor(() => expect(beforeDirectoryEnumeration).toHaveBeenCalledTimes(2));
+    await expect(list(service)).rejects.toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+    });
+    expect(beforeDirectoryEnumeration).toHaveBeenCalledTimes(2);
+    expect(beforeDirectoryOpen).toHaveBeenCalledTimes(2);
+    expect(enumerateDirectory).not.toHaveBeenCalled();
+    expect(nextNodeId).not.toHaveBeenCalled();
+    expect(nextCursorId).not.toHaveBeenCalled();
+
+    release();
+    await Promise.all(active);
+    await expect(list(service)).resolves.toMatchObject({ items: { length: 2 } });
+    expect(enumerateDirectory).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ["helper error", Object.assign(new Error("failed"), { code: "EIO" })],
+    ["helper timeout", Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })],
+    ["helper cancellation", Object.assign(new Error("cancelled"), { code: "ABORT_ERR" })],
+  ])("releases scan capacity after %s", async (_name, failure) => {
+    const enumerateDirectory = vi.fn()
+      .mockRejectedValueOnce(failure)
+      .mockImplementation(boundEnumeration);
+    const { service } = harness({
+      enumerateDirectory,
+      maxConcurrentDirectoryScans: 1,
+    });
+
+    await expect(list(service)).rejects.toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+    });
+    await expect(list(service)).resolves.toMatchObject({ items: { length: 2 } });
+    expect(enumerateDirectory).toHaveBeenCalledTimes(2);
   });
 
   it("binds directory and file node grants to the exact scope revision", async () => {
