@@ -4,20 +4,20 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-export const M9_GATE_COMMANDS = Object.freeze([
+export const AGENT_CREATION_GATE_COMMANDS = Object.freeze([
   "pnpm typecheck",
   "pnpm test:deterministic-core",
   "pnpm release-hardening:gate",
   "pnpm agent-skills:check",
-  "pnpm m9:evaluate",
-  "pnpm m9:scan",
+  "pnpm agent-creation:evaluate",
+  "pnpm agent-creation:scan",
   "pnpm test:e2e -- agent-planning.electron.spec.ts",
-  "pnpm package:current && node scripts/m9/package-evidence.mjs",
-  "pnpm supply-chain:check && node scripts/m9/supply-chain-evidence.mjs",
-  "node scripts/m9/audit.mjs",
+  "pnpm package:current && node scripts/quality/agent-creation/package-evidence.mjs",
+  "pnpm supply-chain:check && node scripts/quality/agent-creation/supply-chain-evidence.mjs",
+  "node scripts/quality/agent-creation/audit.mjs",
 ]);
 
-export async function runM9Gate(options = {}) {
+export async function runAgentCreationGate(options = {}) {
   const run = options.run ?? (async (command) => {
     const { exec } = await import("node:child_process");
     return new Promise((resolveResult) => {
@@ -26,7 +26,7 @@ export async function runM9Gate(options = {}) {
     });
   });
   const results = [];
-  for (const command of M9_GATE_COMMANDS) {
+  for (const command of AGENT_CREATION_GATE_COMMANDS) {
     const exitCode = await run(command);
     results.push({ command, exitCode });
     if (exitCode !== 0) {
@@ -46,9 +46,9 @@ export async function runM9Gate(options = {}) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const result = await runM9Gate();
-    if (result.local_status === "LOCAL_PASS" && result.phases.length === M9_GATE_COMMANDS.length) {
-      process.stdout.write(`M9_GATE_LOCAL_PASS phases=${result.phases.length}\n`);
+    const result = await runAgentCreationGate();
+    if (result.local_status === "LOCAL_PASS" && result.phases.length === AGENT_CREATION_GATE_COMMANDS.length) {
+      process.stdout.write(`AGENT_CREATION_GATE_LOCAL_PASS phases=${result.phases.length}\n`);
     } else {
       process.exitCode = 1;
     }

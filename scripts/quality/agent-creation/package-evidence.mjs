@@ -4,13 +4,13 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import {
-  requireCleanM9Candidate,
-  requireSameCleanM9Candidate,
+  requireCleanAgentCreationCandidate,
+  requireSameCleanAgentCreationCandidate,
 } from "./evidence.mjs";
 
 const execFileAsync = promisify(execFile);
 
-const repositoryRoot = resolve(import.meta.dirname, "../..");
+const repositoryRoot = resolve(import.meta.dirname, "../../..");
 
 async function runVerifier(candidate, root) {
   const { stdout } = await execFileAsync(
@@ -31,11 +31,18 @@ async function runVerifier(candidate, root) {
   return stdout;
 }
 
-export async function runM9PackageEvidence(options = {}) {
+export async function runAgentCreationPackageEvidence(options = {}) {
   const root = resolve(options.repositoryRoot ?? repositoryRoot);
-  const candidate = await requireCleanM9Candidate(root, options.inspectCandidate);
+  const candidate = await requireCleanAgentCreationCandidate(
+    root,
+    options.inspectCandidate,
+  );
   const stdout = await (options.runVerifier ?? runVerifier)(candidate, root);
-  await requireSameCleanM9Candidate(root, candidate, options.inspectCandidate);
+  await requireSameCleanAgentCreationCandidate(
+    root,
+    candidate,
+    options.inspectCandidate,
+  );
   return stdout;
 }
 
@@ -43,7 +50,7 @@ if (
   process.argv[1] !== undefined &&
   fileURLToPath(import.meta.url) === resolve(process.argv[1])
 ) {
-  runM9PackageEvidence().then((stdout) => {
+  runAgentCreationPackageEvidence().then((stdout) => {
     process.stdout.write(stdout);
   }).catch((error) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

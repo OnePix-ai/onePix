@@ -821,7 +821,7 @@ const agentContext = new ContextAssembler({
 const agentFixtureEnabled = readUtilityAgentFixtureSetting(
   executionMode,
   process.env.ONEPIX_E2E_TEST_MODE,
-  process.env.ONEPIX_M9_AGENT_FIXTURE,
+  process.env.ONEPIX_AGENT_CREATION_FIXTURE,
 );
 const agentRuntime = createAgentRuntimeFactory({
   executionMode,

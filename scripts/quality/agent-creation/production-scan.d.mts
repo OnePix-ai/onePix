@@ -1,33 +1,33 @@
-export interface M9ScanOptions {
+export interface AgentCreationScanOptions {
   readonly readText?: (path: string) => Promise<string>;
 }
 
-export interface M9ProductionScanRecord {
+export interface AgentCreationProductionScanRecord {
   readonly candidate_sha: string;
   readonly local_status: "LOCAL_PASS";
   readonly schema_version: 1;
   readonly violations: readonly string[];
 }
 
-export interface M9ProductionScanOptions {
+export interface AgentCreationProductionScanOptions {
   readonly candidate?: string;
   readonly inspectCandidate?: (
     repositoryRoot: string,
   ) => Promise<{ readonly candidate: string; readonly clean: boolean }>;
   readonly outputPath?: string;
   readonly repositoryRoot?: string;
-  readonly scanOptions?: M9ScanOptions;
+  readonly scanOptions?: AgentCreationScanOptions;
   readonly writeEvidence?: (
     path: string,
-    value: M9ProductionScanRecord,
+    value: AgentCreationProductionScanRecord,
   ) => Promise<void>;
 }
 
-export function scanM9ProductionSources(
+export function scanAgentCreationProductionSources(
   repositoryRoot: string,
-  options?: M9ScanOptions,
+  options?: AgentCreationScanOptions,
 ): Promise<readonly string[]>;
 
-export function runM9ProductionScan(
-  options?: M9ProductionScanOptions,
-): Promise<M9ProductionScanRecord>;
+export function runAgentCreationProductionScan(
+  options?: AgentCreationProductionScanOptions,
+): Promise<AgentCreationProductionScanRecord>;

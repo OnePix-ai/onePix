@@ -1,4 +1,4 @@
-export interface M9PackageEvidenceOptions {
+export interface AgentCreationPackageEvidenceOptions {
   readonly inspectCandidate?: (
     repositoryRoot: string,
   ) => Promise<{ readonly candidate: string; readonly clean: boolean }>;
@@ -9,6 +9,6 @@ export interface M9PackageEvidenceOptions {
   ) => Promise<string>;
 }
 
-export function runM9PackageEvidence(
-  options?: M9PackageEvidenceOptions,
+export function runAgentCreationPackageEvidence(
+  options?: AgentCreationPackageEvidenceOptions,
 ): Promise<string>;

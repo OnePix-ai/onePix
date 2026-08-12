@@ -3,10 +3,10 @@ import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  requireCleanM9Candidate,
-  requireSameCleanM9Candidate,
-  validM9Candidate,
-  writeM9Evidence,
+  requireCleanAgentCreationCandidate,
+  requireSameCleanAgentCreationCandidate,
+  validAgentCreationCandidate,
+  writeAgentCreationEvidence,
 } from "./evidence.mjs";
 
 const AGENT_FRAMEWORK_PATTERNS = [
@@ -55,7 +55,7 @@ function inSkills(root, filePath) {
   return rel.startsWith("resources/skills/");
 }
 
-export async function scanM9ProductionSources(repositoryRoot, options = {}) {
+export async function scanAgentCreationProductionSources(repositoryRoot, options = {}) {
   const root = resolve(repositoryRoot);
   const readText = options.readText ?? ((path) => readFile(path, "utf8"));
   const violations = [];
@@ -88,7 +88,7 @@ export async function scanM9ProductionSources(repositoryRoot, options = {}) {
     const raw = await readText(skillPath);
     const parsed = JSON.parse(raw);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new TypeError("M9 skill manifest must be a JSON object");
+      throw new TypeError("Agent-creation skill manifest must be a JSON object");
     }
     if (EXECUTABLE_SKILL_KEYS.some((key) => key in parsed)) {
       violations.push("executable_skill_manifest");
@@ -98,18 +98,21 @@ export async function scanM9ProductionSources(repositoryRoot, options = {}) {
   return Object.freeze([...new Set(violations)].sort());
 }
 
-export async function runM9ProductionScan(options = {}) {
+export async function runAgentCreationProductionScan(options = {}) {
   const repositoryRoot = resolve(options.repositoryRoot ?? process.cwd());
   const inspectedCandidate = options.candidate === undefined;
   const candidate = inspectedCandidate
-    ? await requireCleanM9Candidate(repositoryRoot, options.inspectCandidate)
-    : validM9Candidate(options.candidate);
-  const violations = await scanM9ProductionSources(
+    ? await requireCleanAgentCreationCandidate(
+      repositoryRoot,
+      options.inspectCandidate,
+    )
+    : validAgentCreationCandidate(options.candidate);
+  const violations = await scanAgentCreationProductionSources(
     repositoryRoot,
     options.scanOptions,
   );
   if (violations.length > 0) {
-    throw new Error(`M9 production scan found violations: ${violations.join(", ")}`);
+    throw new Error(`Agent-creation production scan found violations: ${violations.join(", ")}`);
   }
   const record = Object.freeze({
     candidate_sha: candidate,
@@ -118,16 +121,16 @@ export async function runM9ProductionScan(options = {}) {
     violations,
   });
   if (inspectedCandidate) {
-    await requireSameCleanM9Candidate(
+    await requireSameCleanAgentCreationCandidate(
       repositoryRoot,
       candidate,
       options.inspectCandidate,
     );
   }
-  await (options.writeEvidence ?? writeM9Evidence)(
+  await (options.writeEvidence ?? writeAgentCreationEvidence)(
     resolve(
       options.outputPath ??
-        join(repositoryRoot, "test-results", "m9", "scan-report.json"),
+        join(repositoryRoot, "test-results", "agent-creation", "scan-report.json"),
     ),
     record,
     repositoryRoot,
@@ -139,9 +142,9 @@ if (
   process.argv[1] !== undefined &&
   fileURLToPath(import.meta.url) === resolve(process.argv[1])
 ) {
-  runM9ProductionScan().then((record) => {
+  runAgentCreationProductionScan().then((record) => {
     process.stdout.write(
-      `M9_PRODUCTION_SCAN_PASS violations=${record.violations.length}\n`,
+      `AGENT_CREATION_PRODUCTION_SCAN_PASS violations=${record.violations.length}\n`,
     );
   }).catch((error) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

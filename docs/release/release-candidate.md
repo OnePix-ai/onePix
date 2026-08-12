@@ -79,8 +79,8 @@ bytes.
 
 ## Protected Dispatch
 
-The final remote run is intentionally deferred until M9 and the final post-M9
-Release Hardening gate are complete. When the protected workflow is activated, its manual
+The final remote run is intentionally deferred until Agent Creation and the final
+post-Agent-Creation Release Hardening gate are complete. When the protected workflow is activated, its manual
 inputs must bind the exact candidate SHA, version, channel, signing approval,
 and optional paid-media approval. The `onepix-release-approval` Environment must
 approve the run. A fork, non-main ref, tag mismatch, missing target, changed

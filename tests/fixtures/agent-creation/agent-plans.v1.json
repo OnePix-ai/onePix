@@ -78,7 +78,7 @@
             "split_mode": "paragraph",
             "template": {
               "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-              "id": "onepix.1080x1920.m9a-fixture",
+              "id": "onepix.1080x1920.agent-creation-fixture",
               "version": "1.0.0"
             },
             "template_params": null,
@@ -253,7 +253,7 @@
           "split_mode": "paragraph",
           "template": {
             "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "id": "onepix.1080x1920.m9a-fixture",
+            "id": "onepix.1080x1920.agent-creation-fixture",
             "version": "1.0.0"
           },
           "template_params": null,
@@ -357,7 +357,7 @@
             "target_duration_seconds": 30,
             "template": {
               "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-              "id": "onepix.1080x1920.m9a-fixture",
+              "id": "onepix.1080x1920.agent-creation-fixture",
               "version": "1.0.0"
             },
             "template_params": null,
@@ -547,7 +547,7 @@
           "target_duration_seconds": 30,
           "template": {
             "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "id": "onepix.1080x1920.m9a-fixture",
+            "id": "onepix.1080x1920.agent-creation-fixture",
             "version": "1.0.0"
           },
           "template_params": null,

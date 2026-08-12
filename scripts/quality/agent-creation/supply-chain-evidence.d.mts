@@ -1,4 +1,4 @@
-export interface M9SupplyChainEvidenceRecord {
+export interface AgentCreationSupplyChainEvidenceRecord {
   readonly candidate_sha: string;
   readonly component_count: number;
   readonly local_status: "LOCAL_PASS";
@@ -7,7 +7,7 @@ export interface M9SupplyChainEvidenceRecord {
   readonly schema_version: 1;
 }
 
-export interface M9SupplyChainEvidenceOptions {
+export interface AgentCreationSupplyChainEvidenceOptions {
   readonly inspectCandidate?: (
     repositoryRoot: string,
   ) => Promise<{ readonly candidate: string; readonly clean: boolean }>;
@@ -22,11 +22,11 @@ export interface M9SupplyChainEvidenceOptions {
   }>;
   readonly writeEvidence?: (
     path: string,
-    value: M9SupplyChainEvidenceRecord,
+    value: AgentCreationSupplyChainEvidenceRecord,
     repositoryRoot: string,
   ) => Promise<void>;
 }
 
-export function runM9SupplyChainEvidence(
-  options?: M9SupplyChainEvidenceOptions,
-): Promise<M9SupplyChainEvidenceRecord>;
+export function runAgentCreationSupplyChainEvidence(
+  options?: AgentCreationSupplyChainEvidenceOptions,
+): Promise<AgentCreationSupplyChainEvidenceRecord>;

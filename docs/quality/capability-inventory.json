@@ -96,7 +96,7 @@
       "capabilities": ["agent-assisted-creation"],
       "owners": ["packages/agent-contracts", "packages/agent-planning", "packages/agent-runtime"],
       "tests": ["tests/e2e/agent-planning.electron.spec.ts"],
-      "gates": ["pnpm m9:gate"],
+      "gates": ["pnpm agent-creation:gate"],
       "verification": {
         "local_status": "PASS"
       }

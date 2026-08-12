@@ -7,7 +7,7 @@ onePix is the Electron + React + TypeScript successor to Pixelle-Video. It prese
 ## Status
 
 The migration is complete and self-contained for all locally applicable onePix
-requirements. The M0-M9 inventory, full compatibility and application suites,
+requirements. The capability inventory, full compatibility and application suites,
 native darwin-x64 package smoke, and consolidated local gates pass for the
 audited candidate. See the [final completion audit](docs/migration/final-completion-audit.md)
 for the requirement-by-requirement evidence. Cross-platform signing,
@@ -253,8 +253,8 @@ pnpm release-hardening:audit
 ```
 
 The expected local audit state before the final protected workflow is
-`LOCAL_PASS / TRUSTED_DEFERRED`. Remote publication remains deferred until M9
-and the final post-M9 local gate are complete. The gate includes a canonical
+`LOCAL_PASS / TRUSTED_DEFERRED`. Remote publication remains deferred until Agent Creation
+and the final post-Agent-Creation local gate are complete. The gate includes a canonical
 candidate-bound `update-fixture.json`; protected target collection additionally
 requires byte-bound `target-verification.json` plus protected lifecycle,
 startup, performance, and stability reports before attestation.
@@ -265,7 +265,7 @@ startup, performance, and stability reports before attestation.
 - [Update channels](docs/release/update-channels.md)
 - [Recovery and performance evidence](docs/release/recovery-and-performance.md)
 
-## M9 Agent-Assisted Creation
+## Agent-Assisted Creation
 
 The Agent creation mode is an optional companion to Direct creation. It
 produces a reviewed, bounded plan from a natural-language goal, then stops
@@ -273,15 +273,15 @@ for explicit approval before any local work starts. See
 [Agent Planning](docs/agent-planning.md) for the architecture, local
 enablement, Provider setup, context, recovery, and privacy limits.
 
-Run the consolidated Release Hardening/M9 local candidate gate from a clean commit:
+Run the consolidated Release Hardening/Agent Creation local candidate gate from a clean commit:
 
 ```bash
-pnpm m9:gate
+pnpm agent-creation:gate
 ```
 
 The gate runs typecheck, deterministic-core boundaries, the Release Hardening gate, agent-skill checks,
-six-mode evaluation, the M9 production scan, the Agent Electron E2E, local
+six-mode evaluation, the Agent Creation production scan, the Agent Electron E2E, local
 packaging, supply-chain checks, and the candidate-bound audit. Do not
 dispatch GitHub Actions from this command. See
-[M9 Local Verification](docs/release/m9-local-verification.md) for the exact
+[Agent Creation Local Verification](docs/release/agent-creation-local-verification.md) for the exact
 sequence and protected-CI policy.

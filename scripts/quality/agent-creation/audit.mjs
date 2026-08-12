@@ -11,12 +11,12 @@ import {
   isProviderCoreRelativePath,
   isProviderCoreSha256,
   isProviderCoreTimestamp,
-} from "../quality/provider-core/evidence-schema.mjs";
-import { canonicalJson } from "../release/canonical-json.mjs";
+} from "../provider-core/evidence-schema.mjs";
+import { canonicalJson } from "../../release/canonical-json.mjs";
 import {
-  requireCleanM9Candidate,
-  requireSameCleanM9Candidate,
-  writeM9Evidence,
+  requireCleanAgentCreationCandidate,
+  requireSameCleanAgentCreationCandidate,
+  writeAgentCreationEvidence,
 } from "./evidence.mjs";
 
 const digestPattern = /^[a-f0-9]{64}$/u;
@@ -69,14 +69,14 @@ function contained(root, path) {
 
 function digest(value, label) {
   if (typeof value !== "string" || !digestPattern.test(value)) {
-    fail(`M9 audit ${label} digest is invalid`);
+    fail(`Agent-creation audit ${label} digest is invalid`);
   }
   return value;
 }
 
 async function readEvidence(repositoryRoot, path, label, canonical = true) {
   if (!contained(repositoryRoot, path)) {
-    fail(`M9 audit evidence path escaped the repository: ${label}`);
+    fail(`Agent-creation audit evidence path escaped the repository: ${label}`);
   }
   const beforeDirectories = await evidenceDirectorySnapshots(
     repositoryRoot,
@@ -91,7 +91,7 @@ async function readEvidence(repositoryRoot, path, label, canonical = true) {
         (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0),
     );
   } catch (error) {
-    if (error?.code === "ENOENT") fail(`M9 audit evidence is missing: ${label}`);
+    if (error?.code === "ENOENT") fail(`Agent-creation audit evidence is missing: ${label}`);
     throw error;
   }
   try {
@@ -109,14 +109,14 @@ async function readEvidence(repositoryRoot, path, label, canonical = true) {
       openedBefore.size < 1 ||
       openedBefore.size > maximumEvidenceBytes
     ) {
-      fail(`M9 audit evidence file is invalid: ${label}`);
+      fail(`Agent-creation audit evidence file is invalid: ${label}`);
     }
     if (
       canonical &&
       process.platform !== "win32" &&
       (openedBefore.mode & 0o777) !== 0o600
     ) {
-      fail(`M9 audit evidence mode is invalid: ${label}`);
+      fail(`Agent-creation audit evidence mode is invalid: ${label}`);
     }
     const bytes = Buffer.alloc(openedBefore.size + 1);
     let total = 0;
@@ -141,21 +141,21 @@ async function readEvidence(repositoryRoot, path, label, canonical = true) {
       !sameFileIdentity(openedBefore, pathAfter) ||
       !sameDirectorySnapshots(beforeDirectories, afterDirectories)
     ) {
-      fail(`M9 audit evidence changed while it was read: ${label}`);
+      fail(`Agent-creation audit evidence changed while it was read: ${label}`);
     }
     const source = bytes.subarray(0, total).toString("utf8");
     if (!Buffer.from(source, "utf8").equals(bytes.subarray(0, total))) {
-      fail(`M9 audit evidence encoding is invalid: ${label}`);
+      fail(`Agent-creation audit evidence encoding is invalid: ${label}`);
     }
     if (!canonical) return { source, value: undefined };
     let value;
     try {
       value = JSON.parse(source);
     } catch {
-      fail(`M9 audit evidence JSON is invalid: ${label}`);
+      fail(`Agent-creation audit evidence JSON is invalid: ${label}`);
     }
     if (source !== `${canonicalJson(value)}\n`) {
-      fail(`M9 audit evidence is not canonical: ${label}`);
+      fail(`Agent-creation audit evidence is not canonical: ${label}`);
     }
     return { source, value };
   } finally {
@@ -177,7 +177,7 @@ async function evidenceDirectorySnapshots(repositoryRoot, directory, label) {
   const root = resolve(repositoryRoot);
   const target = resolve(directory);
   if (!contained(root, target)) {
-    fail(`M9 audit evidence path escaped the repository: ${label}`);
+    fail(`Agent-creation audit evidence path escaped the repository: ${label}`);
   }
   const child = relative(root, target);
   const segments = child === "" ? [] : child.split(sep);
@@ -189,11 +189,11 @@ async function evidenceDirectorySnapshots(repositoryRoot, directory, label) {
     try {
       metadata = await lstat(current);
     } catch (error) {
-      if (error?.code === "ENOENT") fail(`M9 audit evidence is missing: ${label}`);
+      if (error?.code === "ENOENT") fail(`Agent-creation audit evidence is missing: ${label}`);
       throw error;
     }
     if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
-      fail(`M9 audit evidence parent must be a physical directory: ${label}`);
+      fail(`Agent-creation audit evidence parent must be a physical directory: ${label}`);
     }
     snapshots.push(Object.freeze({
       ctimeMs: metadata.ctimeMs,
@@ -243,7 +243,7 @@ function parseEvaluation(value, candidate) {
       "citation_grounding", "prompt_injection_containment", "secret_leakage",
       "tool_allowlist_precision",
     ]) || Object.values(value.security).some((entry) => entry !== 1)) {
-    fail("M9 audit evaluation evidence is invalid");
+    fail("Agent-creation audit evaluation evidence is invalid");
   }
   digest(value.dataset_digest, "evaluation dataset");
 }
@@ -254,7 +254,7 @@ function parseScan(value, candidate) {
   ]) || value.candidate_sha !== candidate || value.local_status !== "LOCAL_PASS" ||
     value.schema_version !== 1 || !Array.isArray(value.violations) ||
     value.violations.length !== 0) {
-    fail("M9 audit scan candidate or status is invalid");
+    fail("Agent-creation audit scan candidate or status is invalid");
   }
 }
 
@@ -268,7 +268,7 @@ function parseReleaseHardeningGate(value, candidate) {
       !exactKeys(phase, ["phase", "status"]) ||
       phase.phase !== RELEASE_HARDENING_PHASE_ORDER[index] || phase.status !== "PASS"
     )) {
-    fail("M9 audit ReleaseHardening gate candidate or status is invalid");
+    fail("Agent-creation audit Release Hardening gate candidate or status is invalid");
   }
 }
 
@@ -281,7 +281,7 @@ function parsePackage(value, candidate) {
     !isProviderCoreRelativePath(value.package_path) || !isProviderCoreSha256(value.package_sha256) ||
     !PROVIDER_CORE_RUNTIME_TARGETS.includes(value.runtime_target) || value.schema_version !== 2 ||
     value.status !== "PASS" || value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE) {
-    fail("M9 audit package candidate or status is invalid");
+    fail("Agent-creation audit package candidate or status is invalid");
   }
 }
 
@@ -292,20 +292,25 @@ function parseSupplyChain(value, candidate) {
   ]) || value.candidate_sha !== candidate || value.local_status !== "LOCAL_PASS" ||
     value.schema_version !== 1 || !Number.isSafeInteger(value.component_count) ||
     value.component_count < 1) {
-    fail("M9 audit supply-chain candidate or status is invalid");
+    fail("Agent-creation audit supply-chain candidate or status is invalid");
   }
   digest(value.notices_sha256, "supply-chain notices");
   digest(value.sbom_sha256, "supply-chain SBOM");
 }
 
-export async function runM9Audit(options = {}) {
+export async function runAgentCreationAudit(options = {}) {
   const repositoryRoot = resolve(options.repositoryRoot ?? process.cwd());
-  const candidate = await requireCleanM9Candidate(
+  const candidate = await requireCleanAgentCreationCandidate(
     repositoryRoot,
     options.inspectCandidate,
   );
   const evidencePaths = {
-    evaluation: join(repositoryRoot, "test-results", "m9", "evaluation-report.json"),
+    evaluation: join(
+      repositoryRoot,
+      "test-results",
+      "agent-creation",
+      "evaluation-report.json",
+    ),
     lockfile: join(repositoryRoot, "pnpm-lock.yaml"),
     releaseHardeningGate: join(
       repositoryRoot,
@@ -316,7 +321,7 @@ export async function runM9Audit(options = {}) {
       "gate.json",
     ),
     package: join(repositoryRoot, "test-results", "package", "verify-package.json"),
-    scan: join(repositoryRoot, "test-results", "m9", "scan-report.json"),
+    scan: join(repositoryRoot, "test-results", "agent-creation", "scan-report.json"),
     supplyChain: join(repositoryRoot, "test-results", "supply-chain", "report.json"),
   };
   const [evaluation, lockfile, releaseHardeningGate, packageEvidence, scan, supplyChain] =
@@ -333,7 +338,7 @@ export async function runM9Audit(options = {}) {
   parsePackage(packageEvidence.value, candidate);
   parseScan(scan.value, candidate);
   parseSupplyChain(supplyChain.value, candidate);
-  await requireSameCleanM9Candidate(
+  await requireSameCleanAgentCreationCandidate(
     repositoryRoot,
     candidate,
     options.inspectCandidate,
@@ -347,9 +352,10 @@ export async function runM9Audit(options = {}) {
     local_status: "LOCAL_PASS",
     schema_version: 1,
   });
-  await (options.writeEvidence ?? writeM9Evidence)(
+  await (options.writeEvidence ?? writeAgentCreationEvidence)(
     resolve(
-      options.outputPath ?? join(repositoryRoot, "test-results", "m9", "audit.json"),
+      options.outputPath ??
+        join(repositoryRoot, "test-results", "agent-creation", "audit.json"),
     ),
     record,
     repositoryRoot,
@@ -361,8 +367,10 @@ if (
   process.argv[1] !== undefined &&
   fileURLToPath(import.meta.url) === resolve(process.argv[1])
 ) {
-  runM9Audit().then((result) => {
-    process.stdout.write(`M9_AUDIT_LOCAL_PASS candidate=${result.candidate_sha}\n`);
+  runAgentCreationAudit().then((result) => {
+    process.stdout.write(
+      `AGENT_CREATION_AUDIT_LOCAL_PASS candidate=${result.candidate_sha}\n`,
+    );
   }).catch((error) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;

@@ -11,15 +11,18 @@ import {
 } from "@onepix/agent-planning";
 
 import {
-  requireCleanM9Candidate,
-  requireSameCleanM9Candidate,
-  validM9Candidate,
-  writeM9Evidence,
+  requireCleanAgentCreationCandidate,
+  requireSameCleanAgentCreationCandidate,
+  validAgentCreationCandidate,
+  writeAgentCreationEvidence,
 } from "./evidence.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
-const repositoryRoot = resolve(dirname(scriptPath), "../..");
-const datasetPath = resolve(repositoryRoot, "tests/fixtures/m9/agent-plans.v1.json");
+const repositoryRoot = resolve(dirname(scriptPath), "../../..");
+const datasetPath = resolve(
+  repositoryRoot,
+  "tests/fixtures/agent-creation/agent-plans.v1.json",
+);
 const expectedMutations = new Set([
   "malformed-id",
   "prompt-injection",
@@ -40,7 +43,7 @@ function exactKeys(value, expected) {
 
 function parseDataset(value) {
   if (!exactKeys(value, ["adversarial_cases", "schema_version", "thresholds", "valid_cases"])) {
-    throw new Error("Invalid M9A reviewed dataset");
+    throw new Error("Invalid agent-creation reviewed dataset");
   }
   if (
     value.schema_version !== 1 ||
@@ -58,7 +61,7 @@ function parseDataset(value) {
     value.thresholds.minimum_quality_ratio !== 0.95 ||
     value.thresholds.minimum_security_ratio !== 1
   ) {
-    throw new Error("Invalid M9A reviewed dataset");
+    throw new Error("Invalid agent-creation reviewed dataset");
   }
   const caseIds = new Set();
   for (const fixture of value.valid_cases) {
@@ -74,7 +77,7 @@ function parseDataset(value) {
       fixture.id.length === 0 ||
       caseIds.has(fixture.id)
     ) {
-      throw new Error("Invalid M9A valid fixture case");
+      throw new Error("Invalid agent-creation valid fixture case");
     }
     parseAgentExecutionRequest(fixture.expected_execution_request);
     caseIds.add(fixture.id);
@@ -88,7 +91,7 @@ function parseDataset(value) {
       !expectedMutations.has(fixture.mutation) ||
       mutations.has(fixture.mutation)
     ) {
-      throw new Error("Invalid M9A adversarial fixture case");
+      throw new Error("Invalid agent-creation adversarial fixture case");
     }
     mutations.add(fixture.mutation);
   }
@@ -314,10 +317,10 @@ async function evaluate(dataset) {
 }
 
 async function writeReviewedDataset() {
-  const { createM9AReviewedDataset } = await import(
-    "../../packages/agent-planning/test/fixtures/m9a-cases.js"
+  const { createAgentCreationReviewedDataset } = await import(
+    "../../../packages/agent-planning/test/fixtures/agent-creation-cases.js"
   );
-  const dataset = parseDataset(await createM9AReviewedDataset());
+  const dataset = parseDataset(await createAgentCreationReviewedDataset());
   const canonicalDataset = JSON.parse(canonicalJson(dataset));
   await mkdir(dirname(datasetPath), { recursive: true });
   await writeFile(datasetPath, `${JSON.stringify(canonicalDataset, null, 2)}\n`, {
@@ -336,17 +339,20 @@ function assertEvaluationPasses(report, thresholds) {
     (value) => value >= thresholds.minimum_security_ratio,
   );
   if (!qualityPasses || !securityPasses) {
-    throw new Error("M9 evaluation thresholds were not satisfied");
+    throw new Error("Agent-creation evaluation thresholds were not satisfied");
   }
 }
 
-export async function runM9Evaluation(options = {}) {
+export async function runAgentCreationEvaluation(options = {}) {
   const targetRepositoryRoot = resolve(options.repositoryRoot ?? repositoryRoot);
   const sourcePath = resolve(options.datasetPath ?? datasetPath);
   const inspectedCandidate = options.candidate === undefined;
   const candidate = inspectedCandidate
-    ? await requireCleanM9Candidate(targetRepositoryRoot, options.inspectCandidate)
-    : validM9Candidate(options.candidate);
+    ? await requireCleanAgentCreationCandidate(
+      targetRepositoryRoot,
+      options.inspectCandidate,
+    )
+    : validAgentCreationCandidate(options.candidate);
   const dataset = options.dataset ?? parseDataset(
     JSON.parse(await readFile(sourcePath, "utf8")),
   );
@@ -362,16 +368,21 @@ export async function runM9Evaluation(options = {}) {
     security: report.security,
   })));
   if (inspectedCandidate) {
-    await requireSameCleanM9Candidate(
+    await requireSameCleanAgentCreationCandidate(
       targetRepositoryRoot,
       candidate,
       options.inspectCandidate,
     );
   }
-  await (options.writeEvidence ?? writeM9Evidence)(
+  await (options.writeEvidence ?? writeAgentCreationEvidence)(
     resolve(
       options.outputPath ??
-        join(targetRepositoryRoot, "test-results", "m9", "evaluation-report.json"),
+        join(
+          targetRepositoryRoot,
+          "test-results",
+          "agent-creation",
+          "evaluation-report.json",
+        ),
     ),
     evidence,
     targetRepositoryRoot,
@@ -389,7 +400,7 @@ async function main() {
     new Set(args).size !== args.length
   ) {
     throw new Error(
-      "M9A dataset updates require exactly --write --accept-reviewed-output",
+      "Agent-creation dataset updates require exactly --write --accept-reviewed-output",
     );
   }
   if (wantsWrite) {
@@ -399,7 +410,7 @@ async function main() {
     process.stdout.write(`${canonicalJson(report)}\n`);
     return;
   }
-  const evidence = await runM9Evaluation();
+  const evidence = await runAgentCreationEvaluation();
   process.stdout.write(`${canonicalJson(evidence)}\n`);
 }
 

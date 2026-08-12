@@ -10,24 +10,24 @@ import {
 import { describe, expect, test } from "vitest";
 
 import {
-  M9A_MODES,
-  M9A_MODEL_DIGEST,
-  createM9AReviewedDataset,
-} from "./fixtures/m9a-cases.js";
+  AGENT_CREATION_MODES,
+  AGENT_CREATION_MODEL_DIGEST,
+  createAgentCreationReviewedDataset,
+} from "./fixtures/agent-creation-cases.js";
 
 const execFileAsync = promisify(execFile);
 const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url));
 const datasetPath = fileURLToPath(
-  new URL("../../../tests/fixtures/m9/agent-plans.v1.json", import.meta.url),
+  new URL("../../../tests/fixtures/agent-creation/agent-plans.v1.json", import.meta.url),
 );
 
 describe("FixtureAgentRuntime", () => {
   test("returns one detached deterministic candidate for all six creation modes", async () => {
-    const dataset = await createM9AReviewedDataset();
+    const dataset = await createAgentCreationReviewedDataset();
     const runtime = new FixtureAgentRuntime(dataset.valid_cases);
 
     expect(dataset.valid_cases.map((fixture) => fixture.candidate.execution_request.kind))
-      .toEqual(M9A_MODES);
+      .toEqual(AGENT_CREATION_MODES);
     for (const fixture of dataset.valid_cases) {
       const signal = new AbortController().signal;
       const first = await runtime.plan(fixture.request, fixture.context, { signal });
@@ -42,7 +42,7 @@ describe("FixtureAgentRuntime", () => {
         fixture.candidate,
         {
           context: fixture.context,
-          expected_model_digest: M9A_MODEL_DIGEST,
+          expected_model_digest: AGENT_CREATION_MODEL_DIGEST,
           request: fixture.request,
         },
       )).resolves.toMatchObject({ status: "awaiting_approval" });
@@ -50,7 +50,7 @@ describe("FixtureAgentRuntime", () => {
   });
 
   test("fails closed for an unreviewed context and honours cancellation", async () => {
-    const dataset = await createM9AReviewedDataset();
+    const dataset = await createAgentCreationReviewedDataset();
     const runtime = new FixtureAgentRuntime(dataset.valid_cases);
     const fixture = dataset.valid_cases[0]!;
     const unreviewedRequest = {
@@ -73,7 +73,7 @@ describe("FixtureAgentRuntime", () => {
     const { stdout, stderr } = await execFileAsync(process.execPath, [
       "--import",
       "./scripts/register-typescript-relative-loader.mjs",
-      "scripts/m9/evaluate.mjs",
+      "scripts/quality/agent-creation/evaluate.mjs",
     ], { cwd: repositoryRoot });
     const report = JSON.parse(stdout) as {
       quality: Record<string, number>;
@@ -105,7 +105,7 @@ describe("FixtureAgentRuntime", () => {
     await expect(execFileAsync(process.execPath, [
       "--import",
       "./scripts/register-typescript-relative-loader.mjs",
-      "scripts/m9/evaluate.mjs",
+      "scripts/quality/agent-creation/evaluate.mjs",
       "--write",
     ], { cwd: repositoryRoot })).rejects.toMatchObject({ code: 1 });
     await expect(readFile(datasetPath, "utf8")).resolves.toBe(before);

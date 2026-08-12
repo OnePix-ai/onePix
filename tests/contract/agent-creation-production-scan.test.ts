@@ -5,9 +5,9 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
-  runM9ProductionScan,
-  scanM9ProductionSources,
-} from "../../scripts/m9/production-scan.mjs";
+  runAgentCreationProductionScan,
+  scanAgentCreationProductionSources,
+} from "../../scripts/quality/agent-creation/production-scan.mjs";
 
 const roots: string[] = [];
 
@@ -18,7 +18,7 @@ afterEach(async () => {
 });
 
 async function fixtureTree(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "onepix-m9-scan-"));
+  const root = await mkdtemp(join(tmpdir(), "onepix-agent-creation-scan-"));
   roots.push(root);
   await mkdir(join(root, "packages", "agent-runtime", "src"), { recursive: true });
   await mkdir(join(root, "packages", "contracts", "src"), { recursive: true });
@@ -52,22 +52,22 @@ async function fixtureTree(): Promise<string> {
   return root;
 }
 
-describe("M9 production scan", () => {
+describe("agent-creation production scan", () => {
   it("accepts the real reviewed production tree", async () => {
-    expect(await scanM9ProductionSources(resolve(import.meta.dirname, "../.."))).toEqual([]);
+    expect(await scanAgentCreationProductionSources(resolve(import.meta.dirname, "../.."))).toEqual([]);
   });
 
   it("reports no violations for a clean fixture tree", async () => {
     const root = await fixtureTree();
-    expect(await scanM9ProductionSources(root)).toEqual([]);
+    expect(await scanAgentCreationProductionSources(root)).toEqual([]);
   });
 
   it("writes candidate-bound canonical scan evidence only for a clean tree", async () => {
     const root = await fixtureTree();
-    const outputPath = join(root, "test-results", "m9", "scan-report.json");
+    const outputPath = join(root, "test-results", "agent-creation", "scan-report.json");
     const candidate = "a".repeat(40);
 
-    await expect(runM9ProductionScan({
+    await expect(runAgentCreationProductionScan({
       candidate,
       outputPath,
       repositoryRoot: root,
@@ -91,7 +91,7 @@ describe("M9 production scan", () => {
 
     await writeFile(join(root, "apps", "desktop", "src", "main", "index.ts"),
       `new PipelineRunner();\n`);
-    await expect(runM9ProductionScan({
+    await expect(runAgentCreationProductionScan({
       candidate,
       outputPath,
       repositoryRoot: root,
@@ -102,14 +102,14 @@ describe("M9 production scan", () => {
     const root = await fixtureTree();
     await writeFile(join(root, "apps", "desktop", "src", "renderer", "src", "App.tsx"),
       `import "@openai/agents";\nexport function App(){return null;}\n`);
-    expect(await scanM9ProductionSources(root)).toContain("agent_framework_outside_adapter");
+    expect(await scanAgentCreationProductionSources(root)).toContain("agent_framework_outside_adapter");
   });
 
   it("rejects Main/Renderer agent execution authority outside Utility", async () => {
     const root = await fixtureTree();
     await writeFile(join(root, "apps", "desktop", "src", "main", "index.ts"),
       `new PipelineRunner();\nexport const main = true;\n`);
-    expect(await scanM9ProductionSources(root)).toContain("agent_authority_outside_utility");
+    expect(await scanAgentCreationProductionSources(root)).toContain("agent_authority_outside_utility");
   });
 
   it("rejects executable or code-bearing Skill manifests", async () => {
@@ -128,16 +128,16 @@ describe("M9 production scan", () => {
         version: "1.0.0",
       }),
     );
-    expect(await scanM9ProductionSources(root)).toContain("executable_skill_manifest");
+    expect(await scanAgentCreationProductionSources(root)).toContain("executable_skill_manifest");
   });
 
   it("fails closed when required roots or source reads fail", async () => {
     const root = await fixtureTree();
     await rm(join(root, "packages"), { force: true, recursive: true });
-    await expect(scanM9ProductionSources(root)).rejects.toThrow(/packages|scan|source/iu);
+    await expect(scanAgentCreationProductionSources(root)).rejects.toThrow(/packages|scan|source/iu);
 
     const readable = await fixtureTree();
-    await expect(scanM9ProductionSources(readable, {
+    await expect(scanAgentCreationProductionSources(readable, {
       readText: async () => {
         const error = new Error("injected EIO") as NodeJS.ErrnoException;
         error.code = "EIO";
@@ -150,7 +150,7 @@ describe("M9 production scan", () => {
       join(malformed, "resources", "skills", "script-to-video.v1.json"),
       "{malformed",
     );
-    await expect(scanM9ProductionSources(malformed)).rejects.toThrow(/JSON|position/iu);
+    await expect(scanAgentCreationProductionSources(malformed)).rejects.toThrow(/JSON|position/iu);
   });
 
   it("rechecks the clean candidate before writing scan evidence", async () => {
@@ -158,7 +158,7 @@ describe("M9 production scan", () => {
     const candidate = "a".repeat(40);
     let inspections = 0;
     let writes = 0;
-    await expect(runM9ProductionScan({
+    await expect(runAgentCreationProductionScan({
       inspectCandidate: async () => ({
         candidate,
         clean: inspections++ === 0,

@@ -1,4 +1,4 @@
-export interface M9EvaluationEvidence {
+export interface AgentCreationEvaluationEvidence {
   readonly candidate_sha: string;
   readonly case_counts: {
     readonly adversarial: number;
@@ -11,7 +11,7 @@ export interface M9EvaluationEvidence {
   readonly security: Readonly<Record<string, number>>;
 }
 
-export interface M9EvaluationOptions {
+export interface AgentCreationEvaluationOptions {
   readonly candidate?: string;
   readonly dataset?: unknown;
   readonly datasetPath?: string;
@@ -22,10 +22,10 @@ export interface M9EvaluationOptions {
   readonly repositoryRoot?: string;
   readonly writeEvidence?: (
     path: string,
-    value: M9EvaluationEvidence,
+    value: AgentCreationEvaluationEvidence,
   ) => Promise<void>;
 }
 
-export function runM9Evaluation(
-  options?: M9EvaluationOptions,
-): Promise<M9EvaluationEvidence>;
+export function runAgentCreationEvaluation(
+  options?: AgentCreationEvaluationOptions,
+): Promise<AgentCreationEvaluationEvidence>;

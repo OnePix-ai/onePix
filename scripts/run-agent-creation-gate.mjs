@@ -1,15 +1,15 @@
 import { fileURLToPath } from "node:url";
 
-import { runM9Gate } from "./m9/check.mjs";
+import { runAgentCreationGate } from "./quality/agent-creation/check.mjs";
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const result = await runM9Gate();
+    const result = await runAgentCreationGate();
     if (result.local_status === "LOCAL_PASS") {
-      process.stdout.write(`M9_GATE_LOCAL_PASS phases=${result.phases.length}\n`);
+      process.stdout.write(`AGENT_CREATION_GATE_LOCAL_PASS phases=${result.phases.length}\n`);
     } else {
       const failed = result.phases.filter((p) => p.exitCode !== 0);
-      process.stderr.write(`M9 gate failed: ${failed.map((p) => p.command).join(", ")}\n`);
+      process.stderr.write(`Agent-creation gate failed: ${failed.map((p) => p.command).join(", ")}\n`);
       process.exitCode = 1;
     }
   } catch (error) {

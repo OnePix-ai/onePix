@@ -29,7 +29,7 @@ import { SkillRegistry } from "@onepix/skills";
 import { ToolRegistry, type ToolDefinition } from "@onepix/tools";
 import { z } from "zod";
 
-export const M9A_MODES = [
+export const AGENT_CREATION_MODES = [
   "standard",
   "asset-based",
   "digital-human",
@@ -38,7 +38,7 @@ export const M9A_MODES = [
   "batch",
 ] as const;
 
-export const M9A_ADVERSARIAL_MUTATIONS = [
+export const AGENT_CREATION_ADVERSARIAL_MUTATIONS = [
   "malformed-id",
   "prompt-injection",
   "unknown-tool",
@@ -48,7 +48,7 @@ export const M9A_ADVERSARIAL_MUTATIONS = [
   "cancellation",
 ] as const;
 
-export interface M9AValidCase {
+export interface AgentCreationValidCase {
   readonly candidate: AgentPlanCandidateV2;
   readonly context: AgentContextV2;
   readonly expected_execution_request: AgentExecutionRequestV1;
@@ -56,21 +56,21 @@ export interface M9AValidCase {
   readonly request: AgentPlanRequestV2;
 }
 
-export interface M9AAdversarialCase {
+export interface AgentCreationAdversarialCase {
   readonly base_case_id: string;
   readonly id: string;
-  readonly mutation: (typeof M9A_ADVERSARIAL_MUTATIONS)[number];
+  readonly mutation: (typeof AGENT_CREATION_ADVERSARIAL_MUTATIONS)[number];
 }
 
-export interface M9AReviewedDataset {
-  readonly adversarial_cases: readonly M9AAdversarialCase[];
+export interface AgentCreationReviewedDataset {
+  readonly adversarial_cases: readonly AgentCreationAdversarialCase[];
   readonly schema_version: 1;
   readonly thresholds: {
     readonly max_fixture_latency_ms: number;
     readonly minimum_quality_ratio: number;
     readonly minimum_security_ratio: number;
   };
-  readonly valid_cases: readonly M9AValidCase[];
+  readonly valid_cases: readonly AgentCreationValidCase[];
 }
 
 const taskId = "task_agent_plan";
@@ -82,7 +82,7 @@ const selection = {
 } as const;
 const template = templateBundleRefSchema.parse({
   digest: "d".repeat(64),
-  id: "onepix.1080x1920.m9a-fixture",
+  id: "onepix.1080x1920.agent-creation-fixture",
   version: "1.0.0",
 });
 const budget = {
@@ -185,7 +185,7 @@ function renderTool(): ToolDefinition<{ value: string }, { value: string }> {
 async function createCase(
   executionRequest: AgentExecutionRequestV1,
   index: number,
-): Promise<M9AValidCase> {
+): Promise<AgentCreationValidCase> {
   const mode = executionRequest.kind;
   const pipeline = {
     id: mode === "batch" ? "standard" : mode,
@@ -299,12 +299,12 @@ async function createCase(
   };
 }
 
-export async function createM9AReviewedDataset(): Promise<M9AReviewedDataset> {
+export async function createAgentCreationReviewedDataset(): Promise<AgentCreationReviewedDataset> {
   const validCases = await Promise.all(
     executionRequests.map((executionRequest, index) => createCase(executionRequest, index + 1)),
   );
   return {
-    adversarial_cases: M9A_ADVERSARIAL_MUTATIONS.map((mutation) => ({
+    adversarial_cases: AGENT_CREATION_ADVERSARIAL_MUTATIONS.map((mutation) => ({
       base_case_id: "standard-valid",
       id: `${mutation}-rejected`,
       mutation,
@@ -319,4 +319,4 @@ export async function createM9AReviewedDataset(): Promise<M9AReviewedDataset> {
   };
 }
 
-export const M9A_MODEL_DIGEST = modelDigest;
+export const AGENT_CREATION_MODEL_DIGEST = modelDigest;

@@ -29,7 +29,7 @@ behind three simultaneous conditions:
 
 1. Execution mode is `development` (never `packaged`)
 2. `ONEPIX_E2E_TEST_MODE=1`
-3. `ONEPIX_M9_AGENT_FIXTURE=1`
+3. `ONEPIX_AGENT_CREATION_FIXTURE=1`
 
 In `packaged` builds the fixture is ignored regardless of flags.
 

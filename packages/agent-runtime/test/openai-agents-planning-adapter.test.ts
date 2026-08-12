@@ -46,7 +46,7 @@ import {
   type AgentPlanningRuntimeTraceV1,
 } from "@onepix/agent-runtime";
 
-import { createM9AReviewedDataset } from "../../agent-planning/test/fixtures/m9a-cases.js";
+import { createAgentCreationReviewedDataset } from "../../agent-planning/test/fixtures/agent-creation-cases.js";
 
 class NetworkProbe implements TextGenerationPort {
   calls = 0;
@@ -66,7 +66,7 @@ beforeEach(() => {
 });
 
 async function fixture() {
-  const dataset = await createM9AReviewedDataset();
+  const dataset = await createAgentCreationReviewedDataset();
   const reviewed = dataset.valid_cases[0]!;
   const networkProbe = new NetworkProbe();
   const modelProvider = createOnePixAgentsModelProvider({

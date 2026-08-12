@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { runM9Evaluation } from "../../scripts/m9/evaluate.mjs";
+import { runAgentCreationEvaluation } from "../../scripts/quality/agent-creation/evaluate.mjs";
 
 const roots: string[] = [];
 
@@ -14,15 +14,15 @@ afterEach(async () => {
   ));
 });
 
-describe("M9 offline evaluation evidence", () => {
+describe("agent-creation offline evaluation evidence", () => {
   it("writes a passing candidate-bound canonical report", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m9-evaluation-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-agent-creation-evaluation-"));
     roots.push(root);
     const candidate = "a".repeat(40);
-    const outputPath = join(root, "test-results", "m9", "evaluation-report.json");
-    const report = await runM9Evaluation({
+    const outputPath = join(root, "test-results", "agent-creation", "evaluation-report.json");
+    const report = await runAgentCreationEvaluation({
       candidate,
-      datasetPath: resolve(import.meta.dirname, "../fixtures/m9/agent-plans.v1.json"),
+      datasetPath: resolve(import.meta.dirname, "../fixtures/agent-creation/agent-plans.v1.json"),
       outputPath,
       repositoryRoot: root,
     });
@@ -42,13 +42,13 @@ describe("M9 offline evaluation evidence", () => {
   });
 
   it("rechecks the clean candidate before writing evaluation evidence", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m9-evaluation-candidate-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-agent-creation-evaluation-candidate-"));
     roots.push(root);
     const candidate = "a".repeat(40);
     let inspections = 0;
     let writes = 0;
-    await expect(runM9Evaluation({
-      datasetPath: resolve(import.meta.dirname, "../fixtures/m9/agent-plans.v1.json"),
+    await expect(runAgentCreationEvaluation({
+      datasetPath: resolve(import.meta.dirname, "../fixtures/agent-creation/agent-plans.v1.json"),
       inspectCandidate: async () => ({
         candidate,
         clean: inspections++ === 0,
@@ -63,10 +63,10 @@ describe("M9 offline evaluation evidence", () => {
   });
 
   it("checks the candidate before reading or evaluating the dataset", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m9-evaluation-precheck-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-agent-creation-evaluation-precheck-"));
     roots.push(root);
     let inspections = 0;
-    await expect(runM9Evaluation({
+    await expect(runAgentCreationEvaluation({
       datasetPath: join(root, "missing.json"),
       inspectCandidate: async () => {
         inspections += 1;
@@ -79,13 +79,13 @@ describe("M9 offline evaluation evidence", () => {
 
   it("rejects evidence output through a parent symlink", async () => {
     if (process.platform === "win32") return;
-    const root = await mkdtemp(join(tmpdir(), "onepix-m9-evaluation-output-"));
-    const outside = await mkdtemp(join(tmpdir(), "onepix-m9-evaluation-outside-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-agent-creation-evaluation-output-"));
+    const outside = await mkdtemp(join(tmpdir(), "onepix-agent-creation-evaluation-outside-"));
     roots.push(root, outside);
     await symlink(outside, join(root, "test-results"), "dir");
-    await expect(runM9Evaluation({
+    await expect(runAgentCreationEvaluation({
       candidate: "a".repeat(40),
-      datasetPath: resolve(import.meta.dirname, "../fixtures/m9/agent-plans.v1.json"),
+      datasetPath: resolve(import.meta.dirname, "../fixtures/agent-creation/agent-plans.v1.json"),
       repositoryRoot: root,
     })).rejects.toThrow(/output|physical directory|symlink/iu);
   });

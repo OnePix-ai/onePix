@@ -4,19 +4,19 @@ import { lstat, mkdir } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
-import { writeCanonicalJsonAtomic } from "../release/canonical-json.mjs";
+import { writeCanonicalJsonAtomic } from "../../release/canonical-json.mjs";
 
 const execFileAsync = promisify(execFile);
 const candidatePattern = /^[a-f0-9]{40}$/u;
 
-export function validM9Candidate(value) {
+export function validAgentCreationCandidate(value) {
   if (typeof value !== "string" || !candidatePattern.test(value)) {
-    throw new TypeError("M9 evidence candidate is invalid");
+    throw new TypeError("Agent-creation evidence candidate is invalid");
   }
   return value;
 }
 
-export async function inspectM9Candidate(repositoryRoot) {
+export async function inspectAgentCreationCandidate(repositoryRoot) {
   const root = resolve(repositoryRoot);
   const options = {
     cwd: root,
@@ -32,28 +32,31 @@ export async function inspectM9Candidate(repositoryRoot) {
     ),
   ]);
   return Object.freeze({
-    candidate: validM9Candidate(candidate.trim()),
+    candidate: validAgentCreationCandidate(candidate.trim()),
     clean: status.trim().length === 0,
   });
 }
 
-export async function requireCleanM9Candidate(repositoryRoot, inspect = inspectM9Candidate) {
+export async function requireCleanAgentCreationCandidate(
+  repositoryRoot,
+  inspect = inspectAgentCreationCandidate,
+) {
   const candidate = await inspect(resolve(repositoryRoot));
   if (candidate?.clean !== true) {
-    throw new TypeError("M9 evidence requires a clean git candidate");
+    throw new TypeError("Agent-creation evidence requires a clean git candidate");
   }
-  return validM9Candidate(candidate.candidate);
+  return validAgentCreationCandidate(candidate.candidate);
 }
 
-export async function requireSameCleanM9Candidate(
+export async function requireSameCleanAgentCreationCandidate(
   repositoryRoot,
   expectedCandidate,
-  inspect = inspectM9Candidate,
+  inspect = inspectAgentCreationCandidate,
 ) {
-  const expected = validM9Candidate(expectedCandidate);
-  const candidate = await requireCleanM9Candidate(repositoryRoot, inspect);
+  const expected = validAgentCreationCandidate(expectedCandidate);
+  const candidate = await requireCleanAgentCreationCandidate(repositoryRoot, inspect);
   if (candidate !== expected) {
-    throw new TypeError("M9 evidence candidate changed during verification");
+    throw new TypeError("Agent-creation evidence candidate changed during verification");
   }
   return candidate;
 }
@@ -75,7 +78,7 @@ async function assertPhysicalEvidenceDirectory(
   const root = resolve(repositoryRoot);
   const target = resolve(directory);
   if (!contained(root, target)) {
-    throw new TypeError("M9 evidence output path escaped the repository");
+    throw new TypeError("Agent-creation evidence output path escaped the repository");
   }
   const child = relative(root, target);
   const segments = child === "" ? [] : child.split(sep);
@@ -90,17 +93,23 @@ async function assertPhysicalEvidenceDirectory(
       throw error;
     }
     if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
-      throw new TypeError("M9 evidence output parent must be a physical directory");
+      throw new TypeError("Agent-creation evidence output parent must be a physical directory");
     }
   }
 }
 
-export async function writeM9Evidence(path, value, repositoryRoot = process.cwd()) {
+export async function writeAgentCreationEvidence(
+  path,
+  value,
+  repositoryRoot = process.cwd(),
+) {
   const output = resolve(path);
   await assertPhysicalEvidenceDirectory(repositoryRoot, dirname(output), true);
   await mkdir(dirname(output), { mode: 0o700, recursive: true });
   await assertPhysicalEvidenceDirectory(repositoryRoot, dirname(output));
-  await writeCanonicalJsonAtomic(output, value, { prefix: ".onepix-m9-evidence-" });
+  await writeCanonicalJsonAtomic(output, value, {
+    prefix: ".onepix-agent-creation-evidence-",
+  });
   await assertPhysicalEvidenceDirectory(repositoryRoot, dirname(output));
 }
 

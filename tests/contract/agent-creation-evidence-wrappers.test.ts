@@ -2,21 +2,21 @@ import { createHash } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
-import { runM9PackageEvidence } from "../../scripts/m9/package-evidence.mjs";
-import { runM9SupplyChainEvidence } from "../../scripts/m9/supply-chain-evidence.mjs";
+import { runAgentCreationPackageEvidence } from "../../scripts/quality/agent-creation/package-evidence.mjs";
+import { runAgentCreationSupplyChainEvidence } from "../../scripts/quality/agent-creation/supply-chain-evidence.mjs";
 
 const candidate = "a".repeat(40);
 
-describe("M9 command evidence wrappers", () => {
+describe("agent-creation command evidence wrappers", () => {
   it("rechecks the package candidate after verification", async () => {
     let inspections = 0;
     let verifierCandidate = "";
-    const stdout = await runM9PackageEvidence({
+    const stdout = await runAgentCreationPackageEvidence({
       inspectCandidate: async () => {
         inspections += 1;
         return { candidate, clean: true };
       },
-      repositoryRoot: "/tmp/onepix-m9-package-wrapper",
+      repositoryRoot: "/tmp/onepix-agent-creation-package-wrapper",
       runVerifier: async (value) => {
         verifierCandidate = value;
         return "Verified 1 app.asar\n";
@@ -27,12 +27,12 @@ describe("M9 command evidence wrappers", () => {
     expect(inspections).toBe(2);
 
     inspections = 0;
-    await expect(runM9PackageEvidence({
+    await expect(runAgentCreationPackageEvidence({
       inspectCandidate: async () => ({
         candidate,
         clean: inspections++ === 0,
       }),
-      repositoryRoot: "/tmp/onepix-m9-package-wrapper",
+      repositoryRoot: "/tmp/onepix-agent-creation-package-wrapper",
       runVerifier: async () => "Verified 1 app.asar\n",
     })).rejects.toThrow(/candidate|clean/iu);
     expect(inspections).toBe(2);
@@ -41,12 +41,12 @@ describe("M9 command evidence wrappers", () => {
   it("rechecks supply-chain generation before writing evidence", async () => {
     let inspections = 0;
     let written: unknown;
-    const result = await runM9SupplyChainEvidence({
+    const result = await runAgentCreationSupplyChainEvidence({
       inspectCandidate: async () => {
         inspections += 1;
         return { candidate, clean: true };
       },
-      repositoryRoot: "/tmp/onepix-m9-supply-wrapper",
+      repositoryRoot: "/tmp/onepix-agent-creation-supply-wrapper",
       runSupplyChain: async () => ({
         components: [{ name: "onepix" }],
         notices_bytes: "notices\n",
@@ -69,12 +69,12 @@ describe("M9 command evidence wrappers", () => {
 
     inspections = 0;
     let writes = 0;
-    await expect(runM9SupplyChainEvidence({
+    await expect(runAgentCreationSupplyChainEvidence({
       inspectCandidate: async () => ({
         candidate,
         clean: inspections++ === 0,
       }),
-      repositoryRoot: "/tmp/onepix-m9-supply-wrapper",
+      repositoryRoot: "/tmp/onepix-agent-creation-supply-wrapper",
       runSupplyChain: async () => ({
         components: [{ name: "onepix" }],
         notices_bytes: "notices\n",

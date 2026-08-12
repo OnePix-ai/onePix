@@ -1,28 +1,31 @@
 import { describe, expect, it } from "vitest";
 
-import { M9_GATE_COMMANDS, runM9Gate } from "../../scripts/m9/check.mjs";
+import {
+  AGENT_CREATION_GATE_COMMANDS,
+  runAgentCreationGate,
+} from "../../scripts/quality/agent-creation/check.mjs";
 
 const expectedCommands = [
   "pnpm typecheck",
   "pnpm test:deterministic-core",
   "pnpm release-hardening:gate",
   "pnpm agent-skills:check",
-  "pnpm m9:evaluate",
-  "pnpm m9:scan",
+  "pnpm agent-creation:evaluate",
+  "pnpm agent-creation:scan",
   "pnpm test:e2e -- agent-planning.electron.spec.ts",
-  "pnpm package:current && node scripts/m9/package-evidence.mjs",
-  "pnpm supply-chain:check && node scripts/m9/supply-chain-evidence.mjs",
-  "node scripts/m9/audit.mjs",
+  "pnpm package:current && node scripts/quality/agent-creation/package-evidence.mjs",
+  "pnpm supply-chain:check && node scripts/quality/agent-creation/supply-chain-evidence.mjs",
+  "node scripts/quality/agent-creation/audit.mjs",
 ] as const;
 
-describe("M9 gate runner", () => {
+describe("agent-creation gate runner", () => {
   it("runs the exact reviewed ten-phase sequence", () => {
-    expect(M9_GATE_COMMANDS).toEqual(expectedCommands);
+    expect(AGENT_CREATION_GATE_COMMANDS).toEqual(expectedCommands);
   });
 
   it("stops at the first failed phase", async () => {
     const calls: string[] = [];
-    const result = await runM9Gate({
+    const result = await runAgentCreationGate({
       run: async (command) => {
         calls.push(command);
         return command === expectedCommands[3] ? 7 : 0;

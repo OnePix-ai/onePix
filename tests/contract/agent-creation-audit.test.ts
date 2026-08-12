@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { runM9Audit } from "../../scripts/m9/audit.mjs";
+import { runAgentCreationAudit } from "../../scripts/quality/agent-creation/audit.mjs";
 
 const roots: string[] = [];
 const candidate = "a".repeat(40);
@@ -32,10 +32,10 @@ async function writeJson(path: string, value: unknown): Promise<void> {
 }
 
 async function fixture(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "onepix-m9-audit-"));
+  const root = await mkdtemp(join(tmpdir(), "onepix-agent-creation-audit-"));
   roots.push(root);
   await writeFile(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
-  await writeJson(join(root, "test-results", "m9", "evaluation-report.json"), {
+  await writeJson(join(root, "test-results", "agent-creation", "evaluation-report.json"), {
     candidate_sha: candidate,
     case_counts: { adversarial: 7, valid: 6 },
     dataset_digest: digest,
@@ -56,7 +56,7 @@ async function fixture(): Promise<string> {
       tool_allowlist_precision: 1,
     },
   });
-  await writeJson(join(root, "test-results", "m9", "scan-report.json"), {
+  await writeJson(join(root, "test-results", "agent-creation", "scan-report.json"), {
     candidate_sha: candidate,
     local_status: "LOCAL_PASS",
     schema_version: 1,
@@ -96,10 +96,10 @@ async function fixture(): Promise<string> {
   return root;
 }
 
-describe("M9 final local audit", () => {
+describe("agent-creation final local audit", () => {
   it("validates and binds every candidate-owned evidence record", async () => {
     const root = await fixture();
-    const result = await runM9Audit({
+    const result = await runAgentCreationAudit({
       inspectCandidate: async () => ({ candidate, clean: true }),
       repositoryRoot: root,
     });
@@ -115,7 +115,7 @@ describe("M9 final local audit", () => {
     expect(result.evidence.lockfile).toBe(createHash("sha256")
       .update("lockfileVersion: '9.0'\n")
       .digest("hex"));
-    const outputPath = join(root, "test-results", "m9", "audit.json");
+    const outputPath = join(root, "test-results", "agent-creation", "audit.json");
     expect(JSON.parse(await readFile(outputPath, "utf8"))).toEqual(result);
     if (process.platform !== "win32") {
       expect((await stat(outputPath)).mode & 0o777).toBe(0o600);
@@ -124,21 +124,21 @@ describe("M9 final local audit", () => {
 
   it("rejects dirty candidates and mismatched or missing evidence", async () => {
     const root = await fixture();
-    await expect(runM9Audit({
+    await expect(runAgentCreationAudit({
       inspectCandidate: async () => ({ candidate, clean: false }),
       repositoryRoot: root,
     })).rejects.toThrow(/clean/iu);
 
-    const scanPath = join(root, "test-results", "m9", "scan-report.json");
+    const scanPath = join(root, "test-results", "agent-creation", "scan-report.json");
     const scan = JSON.parse(await readFile(scanPath, "utf8"));
     await writeJson(scanPath, { ...scan, candidate_sha: "c".repeat(40) });
-    await expect(runM9Audit({
+    await expect(runAgentCreationAudit({
       inspectCandidate: async () => ({ candidate, clean: true }),
       repositoryRoot: root,
     })).rejects.toThrow(/scan|candidate/iu);
 
     await rm(scanPath);
-    await expect(runM9Audit({
+    await expect(runAgentCreationAudit({
       inspectCandidate: async () => ({ candidate, clean: true }),
       repositoryRoot: root,
     })).rejects.toThrow(/missing.*scan/iu);
@@ -153,7 +153,7 @@ describe("M9 final local audit", () => {
       completed_at: "0",
       package_path: "../../outside.asar",
     });
-    await expect(runM9Audit({
+    await expect(runAgentCreationAudit({
       inspectCandidate: async () => ({ candidate, clean: true }),
       repositoryRoot: root,
     })).rejects.toThrow(/package/iu);
@@ -161,7 +161,7 @@ describe("M9 final local audit", () => {
 
   it("rejects separator-collision keys in nested metrics", async () => {
     const root = await fixture();
-    const evaluationPath = join(root, "test-results", "m9", "evaluation-report.json");
+    const evaluationPath = join(root, "test-results", "agent-creation", "evaluation-report.json");
     const record = JSON.parse(await readFile(evaluationPath, "utf8"));
     await writeJson(evaluationPath, {
       ...record,
@@ -169,7 +169,7 @@ describe("M9 final local audit", () => {
         "exact_request_match\nfixture_latency\nreplay_determinism": 1,
       },
     });
-    await expect(runM9Audit({
+    await expect(runAgentCreationAudit({
       inspectCandidate: async () => ({ candidate, clean: true }),
       repositoryRoot: root,
     })).rejects.toThrow(/evaluation/iu);
@@ -178,13 +178,13 @@ describe("M9 final local audit", () => {
   it("rejects evidence reached through a parent symlink", async () => {
     if (process.platform === "win32") return;
     const root = await fixture();
-    const outside = await mkdtemp(join(tmpdir(), "onepix-m9-audit-outside-"));
+    const outside = await mkdtemp(join(tmpdir(), "onepix-agent-creation-audit-outside-"));
     roots.push(outside);
     const testResults = join(root, "test-results");
     const moved = join(outside, "test-results");
     await rename(testResults, moved);
     await symlink(moved, testResults, "dir");
-    await expect(runM9Audit({
+    await expect(runAgentCreationAudit({
       inspectCandidate: async () => ({ candidate, clean: true }),
       repositoryRoot: root,
     })).rejects.toThrow(/symlink|directory|evidence/iu);
@@ -194,7 +194,7 @@ describe("M9 final local audit", () => {
     const root = await fixture();
     let inspections = 0;
     let writes = 0;
-    await expect(runM9Audit({
+    await expect(runAgentCreationAudit({
       inspectCandidate: async () => ({
         candidate,
         clean: inspections++ === 0,
