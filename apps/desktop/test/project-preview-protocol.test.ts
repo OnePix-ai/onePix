@@ -156,7 +156,7 @@ describe("ProjectPreviewProtocol", () => {
     })).rejects.toThrow("Project preview unavailable");
   });
 
-  it("sweeps expired grants, enforces active scope/global caps, and quarantines recent IDs", async () => {
+  it("sweeps expired grants, enforces active caps, and rotates the recent-ID quarantine", async () => {
     const ids = [
       `project_preview_${"a".repeat(26)}`,
       `project_preview_${"b".repeat(26)}`,
@@ -179,9 +179,40 @@ describe("ProjectPreviewProtocol", () => {
     expect(second.reference.preview_id).toMatch(/_b{26}$/u);
     expect(third.reference.preview_id).toMatch(/_c{26}$/u);
     now += 5 * 60_000;
-    await expect(grant(current)).rejects.toThrow("Project preview unavailable");
+    const reused = await grant(current);
+    expect(reused.reference.preview_id).toMatch(/_a{26}$/u);
     expect(first.reference.preview_id).toMatch(/_a{26}$/u);
   });
+
+  it("retries duplicate live IDs but stops after a bounded number of attempts", async () => {
+    const a = `project_preview_${"a".repeat(26)}`;
+    const b = `project_preview_${"b".repeat(26)}`;
+    const candidates = [a, a, b, ...Array.from({ length: 16 }, () => a)];
+    const nextPreviewId = vi.fn(() => candidates.shift()!);
+    const current = protocol({
+      maxActiveGrantsPerScope: 3,
+      nextPreviewId,
+    });
+
+    await grant(current);
+    expect((await grant(current)).reference.preview_id).toBe(b);
+    await expect(grant(current)).rejects.toThrow("Project preview unavailable");
+    expect(nextPreviewId).toHaveBeenCalledTimes(19);
+  });
+
+  it("keeps issuing across substantially more than 1,024 expired ID epochs", async () => {
+    let sequence = 0;
+    const current = protocol({
+      maxRecentIds: 8,
+      nextPreviewId: () => `project_preview_${(sequence++).toString(36).padStart(26, "0")}`,
+    });
+
+    for (let index = 0; index < 1_300; index += 1) {
+      await grant(current);
+      now += 5 * 60_000;
+    }
+    expect(sequence).toBeLessThanOrEqual(1_300 * 2);
+  }, 30_000);
 
   it("reserves global capacity across concurrent grants", async () => {
     const ids = [

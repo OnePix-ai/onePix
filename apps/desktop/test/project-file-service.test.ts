@@ -119,7 +119,7 @@ describe("ProjectFileService", () => {
     return `${prefix}_${value.toString(36).padStart(26, "0")}`;
   }
 
-  function harness() {
+  function harness(serviceOverrides: Record<string, unknown> = {}) {
     const projects = repository();
     const previewProtocol = new ProjectPreviewProtocol({
       clock: { now: () => new Date(now) },
@@ -163,7 +163,8 @@ describe("ProjectFileService", () => {
         },
       },
       shell: { openPath },
-    });
+      ...serviceOverrides,
+    } as ConstructorParameters<typeof ProjectFileService>[0]);
     return { previewProtocol, service };
   }
 
@@ -277,6 +278,29 @@ describe("ProjectFileService", () => {
     await expect(list(service, undefined, null, first.cursor)).rejects.toMatchObject({
       code: "PROJECT_FILE_UNAVAILABLE",
     });
+  });
+
+  it("fails closed when the directory is swapped between handle verification and enumeration", async () => {
+    const original = join(temporaryRoot, "project-original");
+    const replacement = join(temporaryRoot, "project-replacement");
+    await mkdir(replacement);
+    await writeFile(join(replacement, "attacker.txt"), "attacker");
+    const nextNodeId = vi.fn(() => id("project_node", nextNode++));
+    let swapped = false;
+    const { service } = harness({
+      beforeDirectoryEnumeration: async () => {
+        if (swapped) return;
+        swapped = true;
+        await rename(projectRoot, original);
+        await rename(replacement, projectRoot);
+      },
+      nextNodeId,
+    });
+
+    await expect(list(service)).rejects.toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+    });
+    expect(nextNodeId).not.toHaveBeenCalled();
   });
 
   it("binds directory and file node grants to the exact scope revision", async () => {

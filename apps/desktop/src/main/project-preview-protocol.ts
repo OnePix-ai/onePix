@@ -25,6 +25,7 @@ const MAX_VIDEO_BYTES = 128 * 1_024 * 1_024;
 const DEFAULT_MAX_ACTIVE_GRANTS_GLOBAL = 512;
 const DEFAULT_MAX_ACTIVE_GRANTS_PER_SCOPE = 128;
 const DEFAULT_MAX_RECENT_IDS = 1_024;
+const MAX_ID_ATTEMPTS = 16;
 const PREVIEW_ID = /^project_preview_[a-z0-9]{26}$/u;
 const NODE_ID = /^project_node_[a-z0-9]{26}$/u;
 const DIGEST = /^[a-f0-9]{64}$/u;
@@ -116,8 +117,10 @@ export class ProjectPreviewProtocol {
   readonly #nextPreviewId: () => string;
   readonly #pending = new Map<string, string>();
   readonly #projects: ProjectRepository;
+  readonly #quarantineCurrent: Uint8Array;
+  #quarantineEpochStartedAt: number;
+  readonly #quarantinePrevious: Uint8Array;
   readonly #records = new Map<string, PreviewRecord>();
-  readonly #usedIdBits: Uint8Array;
 
   constructor(dependencies: ProjectPreviewProtocolDependencies) {
     this.#clock = dependencies.clock ?? { now: () => new Date() };
@@ -136,7 +139,9 @@ export class ProjectPreviewProtocol {
       dependencies.maxRecentIds,
       DEFAULT_MAX_RECENT_IDS,
     );
-    this.#usedIdBits = new Uint8Array(this.#maxRecentIds);
+    this.#quarantineCurrent = new Uint8Array(this.#maxRecentIds);
+    this.#quarantinePrevious = new Uint8Array(this.#maxRecentIds);
+    this.#quarantineEpochStartedAt = this.#now();
   }
 
   readonly handle: ProtocolHandler = (request) => this.#respond(request);
@@ -275,21 +280,24 @@ export class ProjectPreviewProtocol {
   }
 
   #nextId(): string {
-    let id: string;
-    try {
-      id = this.#nextPreviewId();
-    } catch {
-      throw unavailable();
+    this.#rotateQuarantine();
+    for (let attempt = 0; attempt < MAX_ID_ATTEMPTS; attempt += 1) {
+      let id: string;
+      try {
+        id = this.#nextPreviewId();
+      } catch {
+        throw unavailable();
+      }
+      if (
+        PREVIEW_ID.test(id) &&
+        !this.#pending.has(id) &&
+        !this.#records.has(id) &&
+        !this.#wasIdUsed(id)
+      ) {
+        return id;
+      }
     }
-    if (
-      !PREVIEW_ID.test(id) ||
-      this.#pending.has(id) ||
-      this.#records.has(id) ||
-      this.#wasIdUsed(id)
-    ) {
-      throw unavailable();
-    }
-    return id;
+    throw unavailable();
   }
 
   #sweepExpired(): void {
@@ -319,14 +327,29 @@ export class ProjectPreviewProtocol {
   }
 
   #wasIdUsed(id: string): boolean {
-    return idBitIndexes(id, this.#usedIdBits.length)
-      .every((index) => this.#usedIdBits[index] === 1);
+    return idBitIndexes(id, this.#maxRecentIds).every((index) =>
+      this.#quarantineCurrent[index] === 1 || this.#quarantinePrevious[index] === 1
+    );
   }
 
   #rememberId(id: string): void {
-    for (const index of idBitIndexes(id, this.#usedIdBits.length)) {
-      this.#usedIdBits[index] = 1;
+    this.#rotateQuarantine();
+    for (const index of idBitIndexes(id, this.#maxRecentIds)) {
+      this.#quarantineCurrent[index] = 1;
     }
+  }
+
+  #rotateQuarantine(): void {
+    const now = this.#now();
+    const elapsed = now - this.#quarantineEpochStartedAt;
+    if (elapsed < GRANT_TTL_MS) return;
+    if (elapsed >= GRANT_TTL_MS * 2) {
+      this.#quarantinePrevious.fill(0);
+    } else {
+      this.#quarantinePrevious.set(this.#quarantineCurrent);
+    }
+    this.#quarantineCurrent.fill(0);
+    this.#quarantineEpochStartedAt = now;
   }
 
   async #resolveRoot(scope: WorkspaceFileScopeV1): Promise<ScopeRoot> {

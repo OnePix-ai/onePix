@@ -129,3 +129,52 @@ Addressed all review findings against `a3343f2827d8d6e7ee84cc330d731124ee093a9f`
 - Protocol/CSP: `onepix-project` remains secure, standard, streaming-only with
   no Fetch/CORS/CSP-bypass/service-worker/navigation privilege; no registration
   or CSP surface was broadened in this round.
+
+## Review fix round 2 (2026-08-13)
+
+Addressed the two remaining Important findings against
+`bf8eea962f38536334ab228cb55d4591f3939eaf`:
+
+- Directory enumeration no longer uses an unobservable second
+  `opendir(directoryPath)` object. A bounded Node helper is spawned with its
+  process cwd bound by the kernel to the selected directory at creation. It
+  reports that directory object's device/inode before streaming names, stops
+  at 5,000 entries while reading, and rechecks the same cwd identity on
+  completion. The parent compares the reported identity to its already-open
+  pinned directory handle before inspecting or granting any child.
+- Preview ID quarantine is now two rotating TTL epochs with fixed memory. Exact
+  active and pending maps remain authoritative for live capabilities; expired
+  records are swept, quarantine epochs rotate, and candidate generation retries
+  at most 16 times on duplicates, invalid IDs, or Bloom false positives.
+  Active and pending global/per-scope caps remain unchanged and bounded.
+
+### RED/GREEN evidence
+
+- Intra-scan swap test injected a deterministic replacement after pinned-handle
+  verification and immediately before enumeration. RED returned nodes from the
+  original directory and called the node-ID source; GREEN fails closed with
+  `PROJECT_FILE_UNAVAILABLE` and grants no node IDs.
+- Rotating quarantine tests were RED because an old ID remained permanently
+  rejected, live duplicates received no retry, and long-running creation failed
+  after Bloom saturation. GREEN permits safe post-window reuse, retries past a
+  live duplicate, exhausts after exactly 16 unsafe candidates, and successfully
+  creates 1,300 grants across expired epochs with bounded state.
+
+### Verification
+
+- `pnpm vitest run apps/desktop/test/project-file-service.test.ts apps/desktop/test/project-preview-protocol.test.ts`
+  — 2 files, 33 tests passed.
+- `pnpm vitest run apps/desktop/test/project-file-service.test.ts apps/desktop/test/project-preview-protocol.test.ts apps/desktop/test/resource-import-service.test.ts apps/desktop/test/security-policy.test.ts apps/desktop/test/protocols.test.ts`
+  — 5 files, 154 tests passed.
+- `pnpm typecheck` — passed.
+- `git diff --check` — passed.
+
+### Self-review
+
+- Directory race: enumerator identity is obtained from the actual bound cwd
+  object, not its pathname, and is compared before any node grant is issued;
+  parent handle/path/root/revision checks still bracket child inspection.
+- Preview lifecycle: no ID can collide with an active or pending grant; rotating
+  quarantine remains bounded to two configured byte arrays and can only fail
+  closed through false positives during its two-epoch window.
+- Scope: no Renderer/Preload/IPC/CSP/protocol privilege surface changed.

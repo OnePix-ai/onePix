@@ -1,9 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
-import { constants, type Dirent, type Stats } from "node:fs";
+import { execFile } from "node:child_process";
+import { constants, type Stats } from "node:fs";
 import {
   lstat,
   open,
-  opendir,
   realpath,
   type FileHandle,
 } from "node:fs/promises";
@@ -73,6 +73,7 @@ interface AgentDocumentIngestionPort {
 
 interface ProjectFileServiceDependencies {
   readonly agentDocuments: AgentDocumentIngestionPort;
+  readonly beforeDirectoryEnumeration?: () => Promise<void>;
   readonly globalWorkspaceRoot: string;
   readonly nextCursorId?: () => string;
   readonly nextNodeId?: () => string;
@@ -152,6 +153,7 @@ interface OpenedAuthorizedFile {
 
 export class ProjectFileService {
   readonly #agentDocuments: AgentDocumentIngestionPort;
+  readonly #beforeDirectoryEnumeration: (() => Promise<void>) | undefined;
   readonly #cursors = new Map<string, CursorGrant>();
   readonly #globalWorkspaceRoot: string;
   readonly #nextCursorId: () => string;
@@ -169,6 +171,7 @@ export class ProjectFileService {
 
   constructor(dependencies: ProjectFileServiceDependencies) {
     this.#agentDocuments = dependencies.agentDocuments;
+    this.#beforeDirectoryEnumeration = dependencies.beforeDirectoryEnumeration;
     this.#globalWorkspaceRoot = validateRootInput(dependencies.globalWorkspaceRoot);
     this.#nextCursorId = dependencies.nextCursorId ?? (() => opaqueId("project_cursor"));
     this.#nextNodeId = dependencies.nextNodeId ?? (() => opaqueId("project_node"));
@@ -458,27 +461,27 @@ export class ProjectFileService {
       ? root.canonical
       : confinedTarget(root.canonical, parent.relativePath);
     const directory = await this.#openDirectory(directoryPath, parent, root);
-    let stream: Awaited<ReturnType<typeof opendir>> | undefined;
     const scanned: ScannedEntry[] = [];
     try {
-      stream = await opendir(directoryPath);
-      const candidates: Dirent[] = [];
+      await this.#beforeDirectoryEnumeration?.();
+      const enumerated = await enumerateBoundDirectory(directoryPath);
+      if (!sameDirectory(parent.identity, enumerated.identity)) throw unavailable();
+      const candidates: string[] = [];
       let prospectiveDistinct = this.#indexedNodeCount(root);
-      for await (const entry of stream) {
-        if (isPrivate(entry)) continue;
+      for (const name of enumerated.names) {
+        if (isPrivate(name)) continue;
         const relativePath = parent.relativePath === null
-          ? entry.name
-          : `${parent.relativePath}/${entry.name}`;
+          ? name
+          : `${parent.relativePath}/${name}`;
         if (!this.#nodeIdsByPath.has(nodePathKey(root, relativePath))) {
           prospectiveDistinct += 1;
           if (prospectiveDistinct > MAX_INDEXED_NODES_PER_PROJECT) throw scanLimit();
         }
-        candidates.push(entry);
+        candidates.push(name);
       }
-      stream = undefined;
       await this.#assertOpenDirectory(directory, parent, root);
-      for (const entry of candidates) {
-        const candidate = join(directoryPath, entry.name);
+      for (const name of candidates) {
+        const candidate = join(directoryPath, name);
         let metadata: Stats;
         try {
           metadata = await lstat(candidate);
@@ -492,21 +495,21 @@ export class ProjectFileService {
           await this.#assertOpenDirectory(directory, parent, root);
         }
         const relativePath = parent.relativePath === null
-          ? entry.name
-          : `${parent.relativePath}/${entry.name}`;
+          ? name
+          : `${parent.relativePath}/${name}`;
         if (metadata.isDirectory()) {
           scanned.push(Object.freeze({
             identity: directoryIdentity(metadata),
             kind: "directory",
-            label: entry.name,
+            label: name,
             relativePath,
           }));
         } else {
-          const mediaType = resourceMediaType(extname(entry.name).toLowerCase());
+          const mediaType = resourceMediaType(extname(name).toLowerCase());
           scanned.push(Object.freeze({
             identity: fileIdentity(metadata),
             kind: "file",
-            label: entry.name,
+            label: name,
             ...(mediaType === undefined ? {} : { mediaType }),
             relativePath,
             size: metadata.size,
@@ -516,7 +519,6 @@ export class ProjectFileService {
       await this.#assertOpenDirectory(directory, parent, root);
       return Object.freeze(scanned.sort(compareEntries));
     } finally {
-      await stream?.close().catch(() => undefined);
       await directory.close();
     }
   }
@@ -827,10 +829,10 @@ function plainExactObject(value: unknown, keys: readonly string[]): boolean {
   );
 }
 
-function isPrivate(entry: Dirent): boolean {
-  return entry.name.startsWith(".") || PRIVATE_NAMES.has(entry.name) ||
-    containsLabelControl(entry.name) || /[/\\]/u.test(entry.name) ||
-    entry.name.normalize("NFC") !== entry.name;
+function isPrivate(name: string): boolean {
+  return name.startsWith(".") || PRIVATE_NAMES.has(name) ||
+    containsLabelControl(name) || /[/\\]/u.test(name) ||
+    name.normalize("NFC") !== name;
 }
 
 function containsUnsafeTextControl(value: string): boolean {
@@ -1088,6 +1090,70 @@ function noFollowFlag(): number {
 
 function directoryFlag(): number {
   return typeof constants.O_DIRECTORY === "number" ? constants.O_DIRECTORY : 0;
+}
+
+interface BoundDirectoryEnumeration {
+  readonly identity: DirectoryIdentity;
+  readonly names: readonly string[];
+}
+
+async function enumerateBoundDirectory(path: string): Promise<BoundDirectoryEnumeration> {
+  const script = [
+    "const fs=require('node:fs');",
+    "const first=fs.statSync('.');",
+    "fs.writeSync(1,JSON.stringify({dev:String(first.dev),ino:String(first.ino)})+'\\n');",
+    "const directory=fs.opendirSync('.');let count=0;let entry;",
+    "while((entry=directory.readSync())!==null){",
+    "if(++count>5000){directory.closeSync();process.exit(76);}",
+    "fs.writeSync(1,JSON.stringify(entry.name)+'\\n');}",
+    "directory.closeSync();",
+    "const second=fs.statSync('.');",
+    "if(first.dev!==second.dev||first.ino!==second.ino)process.exit(75);",
+  ].join("");
+  const output = await new Promise<string>((resolve, reject) => {
+    execFile(
+      process.execPath,
+      ["-e", script],
+      {
+        cwd: path,
+        encoding: "utf8",
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        maxBuffer: 2 * 1_024 * 1_024,
+        timeout: 30_000,
+      },
+      (error, stdout) => {
+        if (error === null) resolve(stdout);
+        else if (typeof error === "object" && error !== null && "code" in error && error.code === 76) {
+          reject(scanLimit());
+        } else {
+          reject(error);
+        }
+      },
+    );
+  });
+  const lines = output.endsWith("\n") ? output.slice(0, -1).split("\n") : [];
+  const value: unknown = JSON.parse(lines.shift() ?? "null");
+  if (!plainExactObject(value, ["dev", "ino"])) throw unavailable();
+  const record = value as Record<string, unknown>;
+  const dev = typeof record.dev === "string" && /^\d+$/u.test(record.dev)
+    ? Number(record.dev)
+    : Number.NaN;
+  const ino = typeof record.ino === "string" && /^\d+$/u.test(record.ino)
+    ? Number(record.ino)
+    : Number.NaN;
+  const names: unknown[] = lines.map((line) => JSON.parse(line));
+  if (
+    !Number.isSafeInteger(dev) ||
+    !Number.isSafeInteger(ino) ||
+    names.length > MAX_INDEXED_NODES_PER_PROJECT ||
+    !names.every((name) => typeof name === "string")
+  ) {
+    throw unavailable();
+  }
+  return Object.freeze({
+    identity: Object.freeze({ dev, ino }),
+    names: Object.freeze(names as string[]),
+  });
 }
 
 function invalidNode(): ProjectFileServiceError {
