@@ -125,6 +125,20 @@ export default defineConfig({
   main: {
     define: {
       __ONEPIX_UPDATE_SIGNATURE_POLICY__: JSON.stringify(updateSignaturePolicy),
+      "process.env.WS_NO_BUFFER_UTIL": JSON.stringify("1"),
+      "process.env.WS_NO_UTF_8_VALIDATE": JSON.stringify("1"),
+    },
+    resolve: {
+      alias: [
+        {
+          find: /^bufferutil$/u,
+          replacement: desktopPath("src/build/ws-optional-peer-shim.ts"),
+        },
+        {
+          find: /^utf-8-validate$/u,
+          replacement: desktopPath("src/build/ws-optional-peer-shim.ts"),
+        },
+      ],
     },
     build: {
       externalizeDeps: {

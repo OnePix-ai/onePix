@@ -123,6 +123,7 @@ import {
 import { resolveHistoryVideoSaveSelection } from
   "./history-video-save-selection.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
+import { utilityReadinessTimeoutMs } from "./utility-readiness.js";
 import { createNavigationRestoreController } from "./navigation-restore.js";
 import {
   selectDesktopUpdateAdapter,
@@ -639,7 +640,10 @@ async function bootstrap(): Promise<void> {
   if (supervisor.state === "failed") {
     throw new Error("Utility startup failed");
   }
-  await waitForUtilityReady(supervisor, 5_000);
+  await waitForUtilityReady(
+    supervisor,
+    utilityReadinessTimeoutMs(app.isPackaged),
+  );
   await providerUtility.waitUntilReady(providerSettings.current().snapshot_id);
   const providerConfiguration = new ProviderConfigurationCoordinator({
     initialSnapshotId: providerSettings.current().snapshot_id,

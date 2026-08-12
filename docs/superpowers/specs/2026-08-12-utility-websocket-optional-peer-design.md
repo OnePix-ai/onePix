@@ -34,9 +34,16 @@ After the focused contract passes, run the desktop build and an actual
 readiness. The existing `punycode` deprecation warning is outside this change
 because it does not terminate startup.
 
+The development readiness wait is bounded at 20 seconds, matching the reviewed
+release maximum launch budget, because a real development Utility cold start
+loads the unoptimized workspace bundle and takes more than 5 seconds. Packaged
+startup retains its existing 5-second wait. Both modes still require the strict
+`health.ready` event and still reject timeout or initialization failure.
+
 ## Non-goals
 
 - Do not add `bufferutil` or `utf-8-validate` as dependencies.
 - Do not externalize `ws` or change packaged dependency ownership.
-- Do not relax protocol-root, Utility readiness, or package-verification policy.
+- Do not relax protocol-root, the strict Utility readiness signal, or
+  package-verification policy.
 - Do not change WebSocket request, authentication, or provider behavior.
