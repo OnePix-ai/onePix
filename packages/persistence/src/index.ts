@@ -21,6 +21,16 @@ export {
 export { FsArtifactStore, MAX_ARTIFACT_BYTES } from "./artifact-store.js";
 export { FsTaskIndex } from "./task-index.js";
 export {
+  FsProjectRepository,
+  type ProjectRecordV1,
+  type ProjectRepository,
+  type StoredProjectV1,
+} from "./project-repository.js";
+export {
+  FsTaskWorkspaceStore,
+  type TaskWorkspaceStore,
+} from "./task-workspace-store.js";
+export {
   LayeredResourceResolver,
   MAX_RESOURCE_BYTES,
   type LayeredResourceRoots,
