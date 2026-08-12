@@ -234,6 +234,8 @@ describe("file-backed Agent stores", () => {
     expect(await readdir(root)).not.toContain(".onepix-owned-delete");
 
     const receipt = store.createReceipt(document.document_id, [outcome.ownership]);
+    expect(() => store.createReceipt(document.document_id, [outcome.ownership]))
+      .toThrowError("invalid_ownership");
     expect(Object.keys(receipt)).toEqual([]);
     expect(JSON.stringify(receipt)).toBe("{}");
     expect(Reflect.ownKeys(receipt)).toEqual([]);
@@ -241,7 +243,17 @@ describe("file-backed Agent stores", () => {
     await expect(store.deleteIfOwned(structuredClone(receipt))).rejects.toMatchObject({
       code: "invalid_ownership",
     });
+    const otherStore = new FileDocumentStore(root);
+    await expect(otherStore.deleteIfOwned(receipt)).rejects.toMatchObject({
+      code: "invalid_ownership",
+    });
+    await expect(() => otherStore.createReceipt(document.document_id, [outcome.ownership]))
+      .toThrowError("invalid_ownership");
+    await expect(store.get(document.id)).resolves.toEqual(document);
     await expect(store.deleteIfOwned(receipt)).resolves.toBe(true);
+    await expect(store.deleteIfOwned(receipt)).rejects.toMatchObject({
+      code: "invalid_ownership",
+    });
     await expect(store.get(document.id)).resolves.toBeUndefined();
   });
 

@@ -168,6 +168,58 @@ Result: exited 0.
 None. The optional workspace argument is intentionally temporary and exists only
 in Preload for current Renderer call sites, as permitted by this foundation plan.
 
+## Review Fix Round 4
+
+Replaced the process-local recovery admission check with 32 fixed mode-0700
+filesystem slots acquired by atomic `mkdir`. Each deletion owns one random
+mode-0700 private directory inside its slot, records root/slot/private identities,
+and reopens its exact reservation before considering general capacity. Setup,
+unlink, sync, and cleanup failures retain bounded retry state; empty-slot cleanup
+failures now surface instead of reporting deletion success. The validated shared
+root remains stable after use, avoiding a cross-process rmdir/recreation race,
+while successful deletion removes every capacity-bearing slot.
+
+The final pathname unlink now occurs only after moving the candidate into that
+exclusive private namespace and rechecking the root, slot, private directory,
+pathname, and open-file identities. No hook or application callback runs between
+the final checks and unlink. Concurrent onePix instances cannot enter an occupied
+slot; the code documents the remaining portable POSIX same-UID trust boundary.
+
+Workspace, Agent-document, and aggregate workspace receipts are now issuer-bound
+by per-store/per-service WeakMaps. Clones, forgeries, cross-store/service use,
+duplicate wrapping, stale tokens, and double use fail closed. Multi-item receipts
+retain only failed children after a partial cleanup, so retries do not replay
+already consumed child capabilities and still preserve exact reverse cleanup.
+
+### Review Round 4 TDD Evidence
+
+- New REDs reproduced the two-process 31-to-32 slot race, exact retry at a full
+  root, the 33-instance hard cap, immediate post-slot-mkdir validation failure,
+  private-directory mkdir and slot fsync recovery, rmdir cleanup retention, and
+  isolation between simultaneous legitimate store instances.
+- Replacement races at every exposed hook preserve replacement bytes. The final
+  unlink has no post-check hook, and only the exact moved inode is removed.
+- Cross-store workspace/document receipts, cross-service aggregate receipts,
+  clones, duplicate chunk wrapping, stale tokens, and double use all fail closed.
+- Aggregate cleanup retries only the failed ownership after other reverse-order
+  ownerships have been consumed.
+
+### Review Round 4 Verification
+
+```text
+pnpm exec vitest run apps/desktop/test/project-service.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts apps/desktop/test/sender-policy.test.ts apps/desktop/test/project-file-service.test.ts apps/desktop/test/project-agent-ingestion.test.ts packages/persistence/test/task-workspace-store.test.ts packages/persistence/test/agent-stores.test.ts
+```
+
+Result: 8 files passed, 244 tests passed.
+
+```text
+pnpm exec vitest run packages/persistence/test
+```
+
+Result: 19 files passed, 262 tests passed, 1 skipped.
+
+`pnpm typecheck` and pre/post `git diff --check` exited 0.
+
 ## Review Fix Round 1
 
 Replaced task-ID rollback with an ownership receipt backed by the exact atomic

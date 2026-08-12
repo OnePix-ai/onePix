@@ -529,10 +529,61 @@ describe("ProjectService", () => {
       ["task_root"],
       { display_title: "新任务", output_policy: "global" },
     );
+    const other = serviceWithWorkspaces(workspaces);
+    await expect(other.deleteTaskWorkspaces(receipt)).rejects.toMatchObject({
+      code: "TASK_WORKSPACE_UNAVAILABLE",
+    });
+    await expect(target.deleteTaskWorkspaces(structuredClone(receipt)))
+      .rejects.toMatchObject({ code: "TASK_WORKSPACE_UNAVAILABLE" });
     await target.deleteTaskWorkspaces(receipt);
+    await expect(target.deleteTaskWorkspaces(receipt)).rejects.toMatchObject({
+      code: "TASK_WORKSPACE_UNAVAILABLE",
+    });
 
     expect(legacyDeletes).toEqual([]);
     expect(ownedDeletes).toEqual(["task_root"]);
+  });
+
+  it("retries only still-pending ownerships after partial receipt cleanup", async () => {
+    const taskIds = ["task_root", "task_child", "task_leaf"] as const;
+    const ownerships = new Map<TaskWorkspaceOwnership, string>();
+    const consumed = new WeakSet<object>();
+    const attempts: string[] = [];
+    let childFailed = false;
+    const workspaces = workspaceStore({
+      createOwned: async (record) => {
+        const value = Object.freeze(Object.create(null)) as TaskWorkspaceOwnership;
+        ownerships.set(value, record.task_id);
+        return { ownership: value, status: "created" };
+      },
+      deleteIfOwned: async (value) => {
+        const taskId = ownerships.get(value)!;
+        attempts.push(taskId);
+        if (taskId === "task_child" && !childFailed) {
+          childFailed = true;
+          throw new Error("transient cleanup failure");
+        }
+        if (consumed.has(value)) throw new Error("consumed ownership");
+        consumed.add(value);
+        return true;
+      },
+    });
+    const target = serviceWithWorkspaces(workspaces);
+    const receipt = await target.createTaskWorkspaces(
+      taskIds,
+      { display_title: "新任务", output_policy: "global" },
+    );
+
+    await expect(target.deleteTaskWorkspaces(receipt)).rejects.toMatchObject({
+      code: "TASK_WORKSPACE_UNAVAILABLE",
+    });
+    expect(attempts).toEqual(["task_leaf", "task_child", "task_root"]);
+
+    await expect(target.deleteTaskWorkspaces(receipt)).resolves.toBeUndefined();
+    expect(attempts).toEqual(["task_leaf", "task_child", "task_root", "task_child"]);
+    await expect(target.deleteTaskWorkspaces(receipt)).rejects.toMatchObject({
+      code: "TASK_WORKSPACE_UNAVAILABLE",
+    });
   });
 
   function workspaceStore(

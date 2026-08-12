@@ -49,7 +49,6 @@ interface TaskWorkspaceOwnershipState {
   readonly artifact: AtomicJsonOwnership;
   readonly taskId: TaskId;
 }
-const taskWorkspaceOwnershipState = new WeakMap<object, TaskWorkspaceOwnershipState>();
 
 export type TaskWorkspaceCreateOutcome =
   | {
@@ -64,6 +63,7 @@ export type TaskWorkspaceCreateOutcome =
 
 export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
   readonly #deleteHooks: AtomicJsonDeleteHooks;
+  readonly #ownerships = new WeakMap<object, TaskWorkspaceOwnershipState>();
   readonly #tasksRoot: string;
 
   constructor(tasksRoot: string, options: { readonly deleteHooks?: AtomicJsonDeleteHooks } = {}) {
@@ -108,7 +108,7 @@ export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
         );
         const ownership = outcome.ownership === undefined
           ? undefined
-          : freezeOwnership(record.task_id, outcome.ownership);
+          : this.#freezeOwnership(record.task_id, outcome.ownership);
         return outcome.status === "created"
           ? Object.freeze({ ownership: ownership!, status: "created" as const })
           : failedCreate(outcome.error, ownership);
@@ -133,12 +133,14 @@ export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
 
   async deleteIfOwned(ownership: TaskWorkspaceOwnership): Promise<boolean> {
     try {
-      const state = taskWorkspaceOwnershipState.get(ownership);
+      const state = this.#ownerships.get(ownership);
       if (state === undefined) throw new StorageFailure();
       const taskId = validateTaskId(state.taskId);
-      return await withProcessTaskLock(this.#tasksRoot, taskId, () =>
+      const result = await withProcessTaskLock(this.#tasksRoot, taskId, () =>
         deleteAtomicJsonIfOwned(state.artifact, this.#deleteHooks)
       );
+      this.#ownerships.delete(ownership);
+      return result;
     } catch (error) {
       throw asStorageFailure(error);
     }
@@ -203,15 +205,15 @@ export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
       throw asStorageFailure(error);
     }
   }
-}
 
-function freezeOwnership(
-  taskId: TaskId,
-  artifact: AtomicJsonOwnership,
-): TaskWorkspaceOwnership {
-  const ownership = Object.freeze({}) as TaskWorkspaceOwnership;
-  taskWorkspaceOwnershipState.set(ownership, Object.freeze({ artifact, taskId }));
-  return ownership;
+  #freezeOwnership(
+    taskId: TaskId,
+    artifact: AtomicJsonOwnership,
+  ): TaskWorkspaceOwnership {
+    const ownership = Object.freeze({}) as TaskWorkspaceOwnership;
+    this.#ownerships.set(ownership, Object.freeze({ artifact, taskId }));
+    return ownership;
+  }
 }
 
 function failedCreate(

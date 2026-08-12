@@ -1,3 +1,4 @@
+import { fork, type ChildProcess } from "node:child_process";
 import {
   chmod,
   link,
@@ -101,14 +102,14 @@ const TASK_ID = "task_01k00000000000000000000000";
 const CREATED_AT = "2026-08-12T09:00:00.000Z";
 const UPDATED_AT = "2026-08-12T10:00:00.000Z";
 
-function workspace(): TaskWorkspaceRecordV1 {
+function workspace(taskId = TASK_ID): TaskWorkspaceRecordV1 {
   return {
     created_at: CREATED_AT,
     display_title: "春季新品短片",
     output_policy: "project",
     project_id: "project_01k00000000000000000000000",
     schema_version: 1,
-    task_id: TASK_ID,
+    task_id: taskId,
     updated_at: CREATED_AT,
   };
 }
@@ -446,13 +447,27 @@ describe("FsTaskWorkspaceStore", () => {
     await expect(store.deleteIfOwned(Object.freeze(Object.create(null)))).rejects.toMatchObject({
       code: "STORAGE_FAILED",
     });
+    await expect(new FsTaskWorkspaceStore(tasksRoot).deleteIfOwned(outcome.ownership))
+      .rejects.toMatchObject({ code: "STORAGE_FAILED" });
+    await expect(store.load(TASK_ID)).resolves.toEqual(workspace());
     await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(true);
+    await expect(store.deleteIfOwned(outcome.ownership)).rejects.toMatchObject({
+      code: "STORAGE_FAILED",
+    });
   });
 
-  it.each(["mkdir", "rename", "unlink", "rmdir"] as const)(
+  it.each(["mkdir", "rename", "unlink", "rmdir", "fsync"] as const)(
     "fails closed across a real %s deletion failure without deleting replacement data",
     async (operation) => {
-      const store = new FsTaskWorkspaceStore(tasksRoot);
+      const store = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: operation === "fsync"
+        ? { beforeUnlink: async () => {
+            fsAudit.afterSync = (path) => {
+              if (!path.includes(".onepix-owned-delete")) return undefined;
+              fsAudit.afterSync = undefined;
+              throw Object.assign(new Error("fsync failed"), { code: "EIO" });
+            };
+          } }
+        : {} });
       const outcome = await store.createOwned(workspace());
       if (outcome.status !== "created") throw outcome.error;
       const workspacePath = join(tasksRoot, TASK_ID, "workspace.json");
@@ -467,22 +482,87 @@ describe("FsTaskWorkspaceStore", () => {
       if (operation === "rmdir") {
         fsAudit.failRmdir = (path) => path.includes(".onepix-owned-delete");
       }
-
-      if (operation === "rmdir") {
-        await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(true);
-      } else {
-        expectStorageFailure(await captureFailure(store.deleteIfOwned(outcome.ownership)));
-      }
+      expectStorageFailure(await captureFailure(store.deleteIfOwned(outcome.ownership)));
       fsAudit.failMkdir = undefined;
       fsAudit.failRename = undefined;
       fsAudit.failUnlink = undefined;
       fsAudit.failRmdir = undefined;
-      if (operation !== "rmdir") {
-        await expect(new FsTaskWorkspaceStore(tasksRoot).deleteIfOwned(outcome.ownership))
-          .resolves.toBe(true);
-      }
+      fsAudit.afterSync = undefined;
+      await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(
+        operation === "fsync" ? false : true,
+      );
+      await expect(store.deleteIfOwned(outcome.ownership)).rejects.toMatchObject({
+        code: "STORAGE_FAILED",
+      });
     },
   );
+
+  it("retries the exact reserved slot after private-directory mkdir fails", async () => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const outcome = await store.createOwned(workspace());
+    if (outcome.status !== "created") throw outcome.error;
+    const recovery = join(tasksRoot, ".onepix-owned-delete");
+    let failed = false;
+    fsAudit.failMkdir = (path) => {
+      if (failed || !path.includes("/slot-") || !path.includes("/private-")) return false;
+      failed = true;
+      return true;
+    };
+
+    expectStorageFailure(await captureFailure(store.deleteIfOwned(outcome.ownership)));
+    await expect(import("node:fs/promises").then(({ readdir }) => readdir(recovery)))
+      .resolves.toHaveLength(1);
+
+    fsAudit.failMkdir = undefined;
+    await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(true);
+    await expect(import("node:fs/promises").then(({ readdir }) => readdir(recovery)))
+      .resolves.toEqual([]);
+  });
+
+  it("retains its exact slot when validation fails immediately after slot mkdir", async () => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const outcome = await store.createOwned(workspace());
+    if (outcome.status !== "created") throw outcome.error;
+    const recovery = join(tasksRoot, ".onepix-owned-delete");
+    fsAudit.afterLstat = (path) => {
+      if (!path.endsWith("slot-00")) return undefined;
+      fsAudit.afterLstat = undefined;
+      throw Object.assign(new Error("lstat failed"), { code: "EIO" });
+    };
+
+    expectStorageFailure(await captureFailure(store.deleteIfOwned(outcome.ownership)));
+    await expect(import("node:fs/promises").then(({ readdir }) => readdir(recovery)))
+      .resolves.toEqual(["slot-00"]);
+
+    await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(true);
+    await expect(import("node:fs/promises").then(({ readdir }) => readdir(recovery)))
+      .resolves.toEqual([]);
+  });
+
+  it("retries the exact reserved slot after its root fsync fails", async () => {
+    const recovery = join(tasksRoot, ".onepix-owned-delete");
+    let failed = false;
+    const store = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: {
+      beforeSlotReserve: async () => {
+        fsAudit.afterSync = (path) => {
+          if (failed || path !== recovery) return undefined;
+          failed = true;
+          fsAudit.afterSync = undefined;
+          throw Object.assign(new Error("fsync failed"), { code: "EIO" });
+        };
+      },
+    } });
+    const outcome = await store.createOwned(workspace());
+    if (outcome.status !== "created") throw outcome.error;
+
+    expectStorageFailure(await captureFailure(store.deleteIfOwned(outcome.ownership)));
+    await expect(import("node:fs/promises").then(({ readdir }) => readdir(recovery)))
+      .resolves.toHaveLength(1);
+
+    await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(true);
+    await expect(import("node:fs/promises").then(({ readdir }) => readdir(recovery)))
+      .resolves.toEqual([]);
+  });
 
   it("fails before moving when the bounded recovery root is at capacity", async () => {
     const store = new FsTaskWorkspaceStore(tasksRoot);
@@ -493,14 +573,169 @@ describe("FsTaskWorkspaceStore", () => {
     for (let index = 0; index < 32; index += 1) {
       await mkdir(join(
         recovery,
-        `entry-00000000-0000-4000-8000-${index.toString().padStart(12, "0")}`,
-      ));
+        fixedRecoverySlot(index),
+      ), { mode: 0o700 });
     }
 
     expectStorageFailure(await captureFailure(store.deleteIfOwned(outcome.ownership)));
     await expect(store.load(TASK_ID)).resolves.toEqual(workspace());
     await expect(import("node:fs/promises").then(({ readdir }) => readdir(recovery)))
       .resolves.toHaveLength(32);
+  });
+
+  it("retries its exact retained slot before rejecting general capacity", async () => {
+    let failOnce = true;
+    const store = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: {
+      beforeUnlink: async () => {
+        if (!failOnce) return;
+        failOnce = false;
+        throw new Error("interrupt after move");
+      },
+    } });
+    const outcome = await store.createOwned(workspace());
+    if (outcome.status !== "created") throw outcome.error;
+    expectStorageFailure(await captureFailure(store.deleteIfOwned(outcome.ownership)));
+    const recovery = join(tasksRoot, ".onepix-owned-delete");
+    const [retained] = await import("node:fs/promises").then(({ readdir }) =>
+      readdir(recovery)
+    );
+    expect(retained).toBeDefined();
+    for (let index = 0; index < 32; index += 1) {
+      const slot = fixedRecoverySlot(index);
+      if (slot !== retained) await mkdir(join(recovery, slot), { mode: 0o700 });
+    }
+
+    await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(true);
+    await expect(import("node:fs/promises").then(({ readdir }) => readdir(recovery)))
+      .resolves.toHaveLength(31);
+  });
+
+  it("atomically limits two processes contending for the final recovery slot", async () => {
+    const recovery = join(tasksRoot, ".onepix-owned-delete");
+    await mkdir(recovery, { mode: 0o700 });
+    for (let index = 0; index < 31; index += 1) {
+      await mkdir(join(recovery, fixedRecoverySlot(index)), { mode: 0o700 });
+    }
+    const workers = [
+      startCapacityWorker(tasksRoot, "task_01k00000000000000000000001"),
+      startCapacityWorker(tasksRoot, "task_01k00000000000000000000002"),
+    ];
+    const messages: CapacityWorkerMessage[] = [];
+    for (const worker of workers) {
+      worker.on("message", (message) => messages.push(message as CapacityWorkerMessage));
+    }
+    try {
+      await vi.waitFor(() => {
+        expect(messages.filter(({ type }) => type === "prepared")).toHaveLength(2);
+      }, { timeout: 10_000 });
+      for (const worker of workers) worker.send("start");
+      await vi.waitFor(() => {
+        expect(messages.filter(({ type }) => type === "contending")).toHaveLength(2);
+      }, { timeout: 10_000 });
+      for (const worker of workers) worker.send("reserve");
+      await vi.waitFor(() => {
+        const terminal = messages.filter(({ type }) =>
+          type === "reserved" || type === "failed"
+        );
+        expect(terminal).toHaveLength(2);
+      }, { timeout: 10_000 });
+
+      expect(messages.filter(({ type }) => type === "reserved")).toHaveLength(1);
+      expect(messages.filter(({ type }) => type === "failed")).toHaveLength(1);
+      await expect(import("node:fs/promises").then(({ readdir }) => readdir(recovery)))
+        .resolves.toHaveLength(32);
+    } finally {
+      for (const worker of workers) {
+        if (worker.connected) worker.send("release");
+      }
+      await Promise.all(workers.map(waitForWorkerExit));
+    }
+  }, 30_000);
+
+  it("atomically caps 33 concurrent store instances at 32 recovery slots", async () => {
+    let release!: () => void;
+    const paused = new Promise<void>((resolve) => { release = resolve; });
+    const taskIds = Array.from({ length: 33 }, (_, index) =>
+      `task_${(index + 1).toString(36).padStart(26, "0")}` as const
+    );
+    const outcomes = await Promise.all(taskIds.map(async (taskId) => {
+      const store = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: {
+        beforeUnlink: async () => {
+          await paused;
+        },
+      } });
+      const outcome = await store.createOwned(workspace(taskId));
+      if (outcome.status !== "created") throw outcome.error;
+      return { outcome, store };
+    }));
+
+    const results: Array<"fulfilled" | "rejected"> = [];
+    const deletions = outcomes.map(({ outcome, store }) => store
+      .deleteIfOwned(outcome.ownership)
+      .then(() => { results.push("fulfilled"); })
+      .catch(() => { results.push("rejected"); }));
+    try {
+      await vi.waitFor(() => {
+        expect(results.filter((status) => status === "rejected")).toHaveLength(1);
+      }, { timeout: 10_000 });
+      await expect(import("node:fs/promises").then(({ readdir }) => readdir(
+        join(tasksRoot, ".onepix-owned-delete"),
+      ))).resolves.toHaveLength(32);
+    } finally {
+      release();
+    }
+    await Promise.all(deletions);
+    expect(results.filter((status) => status === "fulfilled")).toHaveLength(32);
+  }, 30_000);
+
+  it("keeps simultaneous legitimate store instances in distinct private slots", async () => {
+    let firstPath = "";
+    let secondPath = "";
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    const firstPaused = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const secondPaused = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const first = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: {
+      beforeUnlink: async ({ quarantined }) => {
+        firstPath = quarantined;
+        await firstPaused;
+      },
+    } });
+    const second = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: {
+      beforeUnlink: async ({ quarantined }) => {
+        secondPath = quarantined;
+        await secondPaused;
+      },
+    } });
+    const firstOutcome = await first.createOwned(workspace(
+      "task_01k00000000000000000000001",
+    ));
+    const secondOutcome = await second.createOwned(workspace(
+      "task_01k00000000000000000000002",
+    ));
+    if (firstOutcome.status !== "created" || secondOutcome.status !== "created") {
+      throw new Error("fixture ownership unavailable");
+    }
+    const firstDeletion = first.deleteIfOwned(firstOutcome.ownership);
+    let secondDeletion: Promise<boolean> | undefined;
+    try {
+      await vi.waitFor(() => expect(firstPath).not.toBe(""));
+      secondDeletion = second.deleteIfOwned(secondOutcome.ownership);
+      await vi.waitFor(() => expect(secondPath).not.toBe(""));
+      const firstSlot = firstPath.match(/[/\\](slot-\d{2})[/\\]private-/u)?.[1];
+      const secondSlot = secondPath.match(/[/\\](slot-\d{2})[/\\]private-/u)?.[1];
+      expect(firstSlot).toBeDefined();
+      expect(secondSlot).toBeDefined();
+      expect(firstSlot).not.toBe(secondSlot);
+      await expect(second.deleteIfOwned(firstOutcome.ownership)).rejects.toMatchObject({
+        code: "STORAGE_FAILED",
+      });
+    } finally {
+      releaseFirst();
+      releaseSecond();
+    }
+    await expect(firstDeletion).resolves.toBe(true);
+    await expect(secondDeletion!).resolves.toBe(true);
   });
 
   it.each([
@@ -559,29 +794,28 @@ describe("FsTaskWorkspaceStore", () => {
   it.each(["beforeRename", "beforeUnlink"] as const)(
     "leaves the exact artifact recoverable after a %s failure",
     async (failurePoint) => {
+      let failOnce = true;
       const store = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: {
-        [failurePoint]: async () => { throw new Error("injected failure"); },
+        [failurePoint]: async () => {
+          if (!failOnce) return;
+          failOnce = false;
+          throw new Error("injected failure");
+        },
       } });
       const outcome = await store.createOwned(workspace());
       if (outcome.status !== "created") throw outcome.error;
 
       expectStorageFailure(await captureFailure(store.deleteIfOwned(outcome.ownership)));
-      await expect(new FsTaskWorkspaceStore(tasksRoot).deleteIfOwned(outcome.ownership))
-        .resolves.toBe(true);
+      await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(true);
       await expect(store.load(TASK_ID)).resolves.toBeUndefined();
     },
   );
 
   it("keeps one bounded recoverable quarantine after repeated mismatch cleanup", async () => {
     let recoveryRoot = "";
-    const store = new FsTaskWorkspaceStore(tasksRoot);
-    const outcome = await store.createOwned(workspace());
-    if (outcome.status !== "created") throw outcome.error;
     const workspacePath = join(tasksRoot, TASK_ID, "workspace.json");
     const replacement = join(tasksRoot, TASK_ID, "workspace-mismatch.json");
-    await writeFile(replacement, "mismatch-bytes");
     const publicOccupant = join(tasksRoot, TASK_ID, "workspace-public.json");
-    await writeFile(publicOccupant, "public-occupant");
 
     const occupiedStore = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: {
       beforeRename: async ({ target }) => {
@@ -593,16 +827,66 @@ describe("FsTaskWorkspaceStore", () => {
         await rename(publicOccupant, target);
       },
     } });
+    const outcome = await occupiedStore.createOwned(workspace());
+    if (outcome.status !== "created") throw outcome.error;
+    await writeFile(replacement, "mismatch-bytes");
+    await writeFile(publicOccupant, "public-occupant");
 
-    await expect(occupiedStore.deleteIfOwned(outcome.ownership)).resolves.toBe(false);
-    await expect(occupiedStore.deleteIfOwned(outcome.ownership)).resolves.toBe(false);
+    expectStorageFailure(await captureFailure(occupiedStore.deleteIfOwned(outcome.ownership)));
 
     const entries = await import("node:fs/promises").then(({ readdir }) =>
       readdir(recoveryRoot)
     );
     expect(entries).toHaveLength(1);
+    const [privateEntry] = await import("node:fs/promises").then(({ readdir }) =>
+      readdir(join(recoveryRoot, entries[0]!))
+    );
+    expect(privateEntry).toBeDefined();
     await expect(readFile(workspacePath, "utf8")).resolves.toBe("public-occupant");
-    await expect(readFile(join(recoveryRoot, entries[0]!, "workspace.json"), "utf8"))
+    await expect(readFile(
+      join(recoveryRoot, entries[0]!, privateEntry!, "workspace.json"),
+      "utf8",
+    ))
       .resolves.toBe("mismatch-bytes");
+    await rm(workspacePath);
+    await expect(occupiedStore.deleteIfOwned(outcome.ownership)).resolves.toBe(false);
+    await expect(import("node:fs/promises").then(({ readdir }) => readdir(recoveryRoot)))
+      .resolves.toEqual([]);
   });
 });
+
+function fixedRecoverySlot(index: number): string {
+  return `slot-${index.toString().padStart(2, "0")}`;
+}
+
+type CapacityWorkerMessage = {
+  readonly type: "contending" | "failed" | "prepared" | "reserved";
+};
+
+function startCapacityWorker(tasksRoot: string, taskId: string): ChildProcess {
+  return fork(
+    new URL("./fixtures/owned-delete-cap-worker.ts", import.meta.url),
+    [tasksRoot, taskId],
+    {
+      execArgv: [
+        "--import",
+        join(process.cwd(), "scripts/register-typescript-relative-loader.mjs"),
+      ],
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+    },
+  );
+}
+
+async function waitForWorkerExit(worker: ChildProcess): Promise<void> {
+  if (worker.exitCode !== null || worker.signalCode !== null) return;
+  await new Promise<void>((resolve) => {
+    const timeout = setTimeout(() => {
+      worker.kill();
+      resolve();
+    }, 5_000);
+    worker.once("exit", () => {
+      clearTimeout(timeout);
+      resolve();
+    });
+  });
+}
