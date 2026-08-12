@@ -2,9 +2,10 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { build as buildBundle } from "esbuild";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
+
+import { buildWorkflowProviderRendererContractBundle } from "../support/workflow-provider-renderer-contract-bundle.js";
 
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { assertNoWorkflowProviderProductionMaterial, assertNoWorkflowProviderSourceMaterial } from "../../scripts/quality/workflow-providers/package-policy.mjs";
@@ -20,25 +21,14 @@ const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 
 describe("Workflow providers production package policy", () => {
   it("keeps the executable Renderer agent bundle outside workflow material", async () => {
-    const result = await buildBundle({
-      absWorkingDir: repositoryRoot,
-      bundle: true,
-      entryPoints: [
-        "apps/desktop/src/renderer/src/features/tasks/AgentPlanningWorkspace.tsx",
-      ],
-      format: "esm",
-      logLevel: "silent",
-      metafile: true,
-      platform: "browser",
-      treeShaking: true,
-      write: false,
-    });
+    const result = await buildWorkflowProviderRendererContractBundle(repositoryRoot);
     expect(result.outputFiles).toHaveLength(1);
     const source = result.outputFiles[0]!.text;
     const bundle = Buffer.from(source, "utf8");
     const inputs = Object.keys(result.metafile.inputs);
     expect(inputs).toContain("packages/contracts/src/agent.ts");
     expect(inputs).toContain("packages/model-ports/src/provider/profile-id.ts");
+    expect(inputs.some((path) => path.includes("node_modules"))).toBe(false);
     const forbiddenInputs = new Set([
       "packages/contracts/src/index.ts",
       "packages/contracts/src/ipc.ts",
@@ -50,6 +40,13 @@ describe("Workflow providers production package policy", () => {
       "packages/model-ports/src/provider/workflow-descriptor.ts",
     ]);
     expect(inputs.filter((path) => forbiddenInputs.has(path))).toEqual([]);
+    const output = Object.values(result.metafile.outputs)[0];
+    expect(output?.imports).toEqual(expect.arrayContaining([
+      expect.objectContaining({ external: true, path: "lucide-react" }),
+      expect.objectContaining({ external: true, path: "react" }),
+      expect.objectContaining({ external: true, path: "zod" }),
+    ]));
+    expect(output?.imports.some(({ path }) => path.startsWith("@onepix/"))).toBe(false);
     expect(() => assertNoWorkflowProviderProductionMaterial(
       "out/renderer/assets/agent.js",
       bundle,
