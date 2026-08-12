@@ -2257,6 +2257,10 @@ describe("privileged protocol schemes", () => {
         privileges: { secure: true, standard: true, stream: true },
         scheme: "onepix-media",
       },
+      {
+        privileges: { secure: true, standard: true, stream: true },
+        scheme: "onepix-project",
+      },
     ]);
     for (const entry of privilegedProtocolSchemes) {
       expect(entry.privileges).not.toHaveProperty("corsEnabled");
@@ -2272,6 +2276,7 @@ describe("privileged protocol schemes", () => {
       "onepix-template",
       "onepix-resource",
       "onepix-media",
+      "onepix-project",
     ]) {
       expect(
         privilegedProtocolSchemes.find((entry) => entry.scheme === scheme)
