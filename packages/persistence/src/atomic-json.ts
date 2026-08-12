@@ -56,9 +56,87 @@ export interface TaskDirectoryReference {
 
 export type TasksRootReference = TaskDirectoryReference;
 
-interface FileIdentity {
+export interface FileIdentity {
   readonly dev: number;
   readonly ino: number;
+}
+
+export interface AtomicJsonOwnership {
+  readonly directory: DirectoryIdentityToken;
+  readonly fileName: string;
+  readonly file: FileIdentity;
+}
+
+export type AtomicJsonOwnedWriteOutcome =
+  | {
+      readonly ownership: AtomicJsonOwnership;
+      readonly status: "created";
+    }
+  | {
+      readonly error: StorageFailure;
+      readonly ownership?: AtomicJsonOwnership;
+      readonly status: "failed";
+    };
+
+export async function deleteAtomicJsonIfOwned(
+  ownership: AtomicJsonOwnership,
+): Promise<boolean> {
+  let handle: FileHandle | undefined;
+  const directory = ownership.directory.realPath;
+  const target = join(directory, ownership.fileName);
+  try {
+    return await withDirectoryGuard(
+      directory,
+      async (guard) => {
+        await guard.assertStable();
+        let before: Awaited<ReturnType<typeof lstat>>;
+        try {
+          before = await lstat(target);
+        } catch (error) {
+          if (errorCode(error) === "ENOENT") {
+            await guard.assertStable();
+            return false;
+          }
+          throw error;
+        }
+        if (
+          before.isSymbolicLink() ||
+          !before.isFile() ||
+          before.nlink !== 1 ||
+          before.dev !== ownership.file.dev ||
+          before.ino !== ownership.file.ino
+        ) {
+          return false;
+        }
+        handle = await open(
+          target,
+          constants.O_RDONLY | noFollowFlag(),
+        );
+        await guard.assertStable();
+        await assertOpenRegularFile(target, handle, ownership.file);
+        await handle.close();
+        handle = undefined;
+        await guard.assertStable();
+        const beforeUnlink = await lstat(target);
+        if (
+          beforeUnlink.isSymbolicLink() ||
+          !beforeUnlink.isFile() ||
+          beforeUnlink.nlink !== 1 ||
+          beforeUnlink.dev !== ownership.file.dev ||
+          beforeUnlink.ino !== ownership.file.ino
+        ) {
+          return false;
+        }
+        await unlink(target);
+        await guard.sync();
+        return true;
+      },
+      ownership.directory,
+    );
+  } catch (error) {
+    await handle?.close().catch(() => undefined);
+    throw asStorageFailure(error);
+  }
 }
 
 interface TargetState extends FileIdentity {
@@ -516,7 +594,24 @@ export async function writeAtomicCanonicalJson(
   value: unknown,
   expectedDirectory?: DirectoryIdentityToken,
 ): Promise<void> {
-  return writeAtomicJsonFile(
+  const outcome = await writeAtomicJsonFileOwned(
+    directory,
+    fileName,
+    value,
+    expectedDirectory,
+    false,
+    canonicalJson,
+  );
+  if (outcome.status === "failed") throw outcome.error;
+}
+
+export async function writeAtomicCanonicalJsonOwned(
+  directory: string,
+  fileName: string,
+  value: unknown,
+  expectedDirectory?: DirectoryIdentityToken,
+): Promise<AtomicJsonOwnedWriteOutcome> {
+  return writeAtomicJsonFileOwned(
     directory,
     fileName,
     value,
@@ -543,12 +638,32 @@ async function writeAtomicJsonFile(
   serialize: (value: unknown) => string | undefined = (input) =>
     JSON.stringify(input, undefined, 2),
 ): Promise<void> {
+  const outcome = await writeAtomicJsonFileOwned(
+    directory,
+    fileName,
+    value,
+    expectedDirectory,
+    allowRootIndex,
+    serialize,
+  );
+  if (outcome.status === "failed") throw outcome.error;
+}
+
+async function writeAtomicJsonFileOwned(
+  directory: string,
+  fileName: string,
+  value: unknown,
+  expectedDirectory: DirectoryIdentityToken | undefined,
+  allowRootIndex: boolean,
+  serialize: (value: unknown) => string | undefined,
+): Promise<AtomicJsonOwnedWriteOutcome> {
   assertFileName(fileName, allowRootIndex);
   const target = join(directory, fileName);
   const temporary = join(directory, `.${fileName}.${randomUUID()}.tmp`);
   let handle: FileHandle | undefined;
   let temporaryCreated = false;
   let temporaryIdentity: FileIdentity | undefined;
+  let ownership: AtomicJsonOwnership | undefined;
   try {
     await withDirectoryGuard(directory, async (guard) => {
       const targetBefore = await regularTargetOrMissing(target);
@@ -594,17 +709,28 @@ async function writeAtomicJsonFile(
       await assertTargetState(target, targetBefore);
       await ownedRegularPath(temporary, temporaryIdentity);
       await rename(temporary, target);
+      ownership = Object.freeze({
+        directory: guard.identityToken(),
+        fileName,
+        file: Object.freeze({ ...temporaryIdentity }),
+      });
       await guard.assertStable();
       await ownedRegularPath(target, temporaryIdentity);
       await guard.sync();
       await guard.assertStable();
     }, expectedDirectory);
+    if (ownership === undefined) throw new StorageFailure();
+    return Object.freeze({ ownership, status: "created" });
   } catch (error) {
     await handle?.close().catch(() => undefined);
     if (temporaryCreated) {
       await cleanupOwnedTemp(temporary, temporaryIdentity);
     }
-    throw asStorageFailure(error);
+    return Object.freeze({
+      error: asStorageFailure(error),
+      ...(ownership === undefined ? {} : { ownership }),
+      status: "failed",
+    });
   }
 }
 

@@ -216,6 +216,7 @@ class FakeIpcMain implements IpcMainAdapter {
 
 class FakeUtility {
   readonly commands: UtilityCommand[] = [];
+  readonly trace: string[] = [];
   readonly listeners = new Set<(event: unknown) => void>();
   emitOnUnsubscribe: unknown;
   failUnsubscribe = false;
@@ -230,6 +231,7 @@ class FakeUtility {
   }
 
   request(command: UtilityCommand): void {
+    this.trace.push(`utility:${command.type}`);
     if (this.requestFailure !== undefined) {
       throw this.requestFailure;
     }
@@ -1148,16 +1150,19 @@ function createHarness(options: {
       revoke: () => undefined,
     },
     project: {
+      async deleteAgentReference(documentId) {
+        effects.projectCalls.push({ method: "deleteAgentReference", values: [documentId] });
+      },
       async create(...values) {
         effects.projectCalls.push({ method: "create", values });
         return PROJECT_SUMMARY;
       },
       async createTaskWorkspaces(taskIds, workspace) {
         effects.projectCalls.push({ method: "createTaskWorkspaces", values: [taskIds, workspace] });
-        return taskIds;
+        return { ownerships: taskIds.map((task_id) => ({ task_id } as never)), taskIds };
       },
-      async deleteTaskWorkspaces(taskIds) {
-        effects.projectCalls.push({ method: "deleteTaskWorkspaces", values: [taskIds] });
+      async deleteTaskWorkspaces(receipt) {
+        effects.projectCalls.push({ method: "deleteTaskWorkspaces", values: [receipt] });
       },
       async list() {
         effects.projectCalls.push({ method: "list", values: [] });
@@ -2577,7 +2582,73 @@ describe("registerIpcHandlers", () => {
       ["task_1"],
       DEFAULT_WORKSPACE,
     ]);
+    expect(harness.effects.projectCalls[1]?.values[0]).toMatchObject({
+      taskIds: ["task_1"],
+    });
     expect(harness.utility.commands).toEqual([]);
+  });
+
+  it("does not replace the primary direct dispatch failure with a rollback failure", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+    harness.utility.requestFailure = new Error("primary dispatch failed");
+    harness.dependencies.project.deleteTaskWorkspaces = async () => {
+      throw Object.assign(new Error("rollback failed"), {
+        code: "PROJECT_UNAVAILABLE",
+      });
+    };
+
+    await expect(handlerFor(harness, ipcChannels.taskStart)(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
+    })).resolves.toEqual({
+      error: { code: "M1_IPC_INTERNAL", message: "Request failed" },
+      ok: false,
+    });
+  });
+
+  it("awaits direct workspace creation before Utility transfer and never rolls back after acceptance", async () => {
+    const harness = createHarness({ ready: true });
+    const trace: string[] = [];
+    const created = deferred<Awaited<ReturnType<
+      typeof harness.dependencies.project.createTaskWorkspaces
+    >>>();
+    harness.dependencies.project.createTaskWorkspaces = async () => {
+      trace.push("workspace:start");
+      const result = await created.promise;
+      trace.push("workspace:end");
+      return result;
+    };
+    harness.dependencies.project.deleteTaskWorkspaces = async () => {
+      trace.push("workspace:rollback");
+    };
+    harness.utility.request = (command) => {
+      trace.push(`utility:${command.type}`);
+      harness.utility.commands.push(command);
+    };
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+
+    const pending = handlerFor(harness, ipcChannels.taskStart)(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
+    });
+    await settleIpc();
+    expect(trace).toEqual(["workspace:start"]);
+    expect(harness.utility.commands).toEqual([]);
+    created.resolve({ ownerships: [{ task_id: "task_1" } as never], taskIds: ["task_1"] });
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    expect(trace).toEqual([
+      "workspace:start",
+      "workspace:end",
+      "utility:task.start",
+    ]);
+    harness.utility.emit({ type: "late.invalid" });
+    await settleIpc();
+    expect(trace).not.toContain("workspace:rollback");
   });
 
   it("imports opaque visual assets under the same prepared-task lease", async () => {
@@ -3524,6 +3595,9 @@ describe("registerIpcHandlers", () => {
       "createTaskWorkspaces",
       "deleteTaskWorkspaces",
     ]);
+    expect(harness.effects.projectCalls[1]?.values[0]).toMatchObject({
+      taskIds: ["task_batch", "task_child_0", "task_child_1"],
+    });
     await expect(handlerFor(harness, ipcChannels.batchStart)({
       sender: harness.sender,
       senderFrame: undefined,
@@ -3532,6 +3606,160 @@ describe("registerIpcHandlers", () => {
       ok: false,
     });
   });
+
+  it("awaits batch root and child workspaces before Utility transfer", async () => {
+    const harness = createHarness({ ready: true });
+    const taskIds = ["task_batch", "task_child_0", "task_child_1"];
+    harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+    const trace: string[] = [];
+    const created = deferred<Awaited<ReturnType<
+      typeof harness.dependencies.project.createTaskWorkspaces
+    >>>();
+    harness.dependencies.project.createTaskWorkspaces = async (ids) => {
+      trace.push(`workspace:${ids.join(",")}:start`);
+      const result = await created.promise;
+      trace.push("workspace:end");
+      return result;
+    };
+    harness.utility.request = (command) => {
+      trace.push(`utility:${command.type}`);
+      harness.utility.commands.push(command);
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const pending = handlerFor(harness, ipcChannels.batchStart)(harness.event, {
+      input: BATCH_INPUT,
+      workspace: DEFAULT_WORKSPACE,
+    });
+    await settleIpc();
+    expect(trace).toEqual([
+      "workspace:task_batch,task_child_0,task_child_1:start",
+    ]);
+    created.resolve({
+      ownerships: [
+        { task_id: "task_batch" } as never,
+        { task_id: "task_child_0" } as never,
+        { task_id: "task_child_1" } as never,
+      ],
+      taskIds: ["task_batch", "task_child_0", "task_child_1"],
+    });
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    expect(trace).toEqual([
+      "workspace:task_batch,task_child_0,task_child_1:start",
+      "workspace:end",
+      "utility:batch.start",
+    ]);
+  });
+
+  it.each(["navigation", "destroy"] as const)(
+    "rejects a stale %s sender after a deferred project operation without leaking its value",
+    async (lifecycle) => {
+      const harness = createHarness();
+      const listed = deferred<readonly typeof PROJECT_SUMMARY[]>();
+      harness.dependencies.project.list = () => listed.promise;
+      registerIpcHandlers(harness.dependencies);
+
+      const pending = handlerFor(harness, ipcChannels.projectList)(
+        harness.event,
+        {},
+      );
+      await settleIpc();
+      if (lifecycle === "navigation") {
+        harness.frame.frameToken = "stale-frame-token";
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      listed.resolve([{ ...PROJECT_SUMMARY, display_name: "/private/hidden" }]);
+
+      const response = await pending;
+      expect(response).toMatchObject({ ok: false });
+      expect(JSON.stringify(response)).not.toContain("/private/hidden");
+      expect(harness.sender.sent).toEqual([]);
+    },
+  );
+
+  it.each(["navigation", "destroy"] as const)(
+    "rejects a stale %s sender after deferred project resource forwarding",
+    async (lifecycle) => {
+      const harness = createHarness();
+      const referenced = deferred<{
+        readonly display_name: string;
+        readonly resource: typeof PREPARED_VIDEO_RESOURCE;
+      }>();
+      harness.dependencies.project.referenceFile = () => referenced.promise;
+      registerIpcHandlers(harness.dependencies);
+      await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+      const pending = handlerFor(harness, ipcChannels.projectFileReference)(
+        harness.event,
+        {
+          node_id: PROJECT_NODE_ID,
+          scope: { kind: "project", project_id: PROJECT_ID },
+          task_id: "task_1",
+        },
+      );
+      await settleIpc();
+      if (lifecycle === "navigation") {
+        harness.frame.frameToken = "stale-frame-token";
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      referenced.resolve({
+        display_name: "/private/hidden.mp4",
+        resource: PREPARED_VIDEO_RESOURCE,
+      });
+
+      const response = await pending;
+      expect(response).toMatchObject({ ok: false });
+      expect(JSON.stringify(response)).not.toContain("/private/hidden.mp4");
+      expect(harness.sender.sent).toEqual([]);
+    },
+  );
+
+  it.each(["navigation", "destroy"] as const)(
+    "compensates stale %s sender Agent ingestion without exposing the document",
+    async (lifecycle) => {
+      const harness = createHarness();
+      const referenced = deferred<{
+        readonly display_label: string;
+        readonly document_id: string;
+        readonly scope: { readonly id: string; readonly kind: "user" };
+        readonly source_sha256: string;
+      }>();
+      harness.dependencies.project.referenceFileForAgent = () => referenced.promise;
+      registerIpcHandlers(harness.dependencies);
+      const pending = handlerFor(
+        harness,
+        ipcChannels.projectFileAgentReference,
+      )(harness.event, {
+        node_id: PROJECT_NODE_ID,
+        scope: { kind: "global" },
+      });
+      await settleIpc();
+      if (lifecycle === "navigation") {
+        harness.frame.frameToken = "stale-frame-token";
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      referenced.resolve({
+        display_label: "/private/hidden.txt",
+        document_id: "doc_private",
+        scope: { id: "global", kind: "user" },
+        source_sha256: "a".repeat(64),
+      });
+
+      const response = await pending;
+      expect(response).toMatchObject({ ok: false });
+      expect(JSON.stringify(response)).not.toContain("doc_private");
+      expect(harness.effects.projectCalls).toContainEqual({
+        method: "deleteAgentReference",
+        values: ["doc_private"],
+      });
+      expect(harness.sender.sent).toEqual([]);
+    },
+  );
 
   it("routes project methods only after trusted-sender and strict-request validation", async () => {
     const harness = createHarness();

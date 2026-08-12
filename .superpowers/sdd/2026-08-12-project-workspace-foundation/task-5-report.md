@@ -73,3 +73,57 @@ Result: 7 files passed, 299 tests passed.
 
 None. The optional workspace argument is intentionally temporary and exists only
 in Preload for current Renderer call sites, as permitted by this foundation plan.
+
+## Review Fix Round 1
+
+Replaced task-ID rollback with an ownership receipt backed by the exact atomic
+write inode plus guarded directory identity. `createOwned` reports ownership
+even when the final directory sync rejects after publication, while a
+preexisting workspace conflict reports none. `deleteIfOwned` revalidates the
+directory and inode and therefore preserves replacement or unrelated artifacts.
+Project orchestration cleans receipts sequentially in true reverse order,
+attempts every cleanup, and retains the primary creation error.
+
+Added deferred ordering and sender-liveness tests for direct and batch workspace
+creation, Utility transfer, ordinary project operations, prepared project media
+forwarding, and Agent ingestion. A stale sender receives only a sanitized
+failure; stale media resources follow the existing prepared-task cleanup, and a
+stale repository-owned Agent document is compensated through a narrow document
+remover that never touches the selected user file.
+
+Replaced lifetime selection-ID retention with a five-minute active/replay
+quarantine, bounded collision retry, and expiry sweeping. Long-run reuse,
+active/consumed collisions, retry exhaustion, and replay-window behavior are
+covered.
+
+### Review TDD Evidence
+
+- Persistence RED: `createOwned` was absent for final-sync ownership and
+  preexisting conflicts (2 failed); GREEN after adding owned atomic writes.
+- Service RED: current-artifact cleanup, reverse completion, conflict
+  preservation, and primary-error retention all failed (4 failed); GREEN after
+  receipt-based sequential cleanup.
+- Grant RED: expiry reuse, collision retry, and bounded exhaustion all failed
+  (3 failed); GREEN after bounded replay quarantine.
+- Ownership-receipt RED proved bare-ID rollback still called `delete`; GREEN
+  after IPC carried the owned receipt.
+- IPC primary-error RED showed rollback failure replaced the synchronous Utility
+  failure; GREEN after exhaustive rollback became subordinate to the original.
+- Deferred liveness/ordering cases and stale Agent compensation are GREEN for
+  both navigation and destruction.
+
+### Review Verification
+
+```text
+pnpm vitest run apps/desktop/test/project-service.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts apps/desktop/test/sender-policy.test.ts apps/desktop/test/project-file-service.test.ts packages/persistence/test/task-workspace-store.test.ts tests/contract/ipc.contract.test.ts
+```
+
+Result: 7 files passed, 209 tests passed.
+
+```text
+pnpm vitest run packages/persistence/test
+```
+
+Result: 19 files passed, 237 tests passed, 1 skipped.
+
+`pnpm typecheck` and `git diff --check` both exited 0.

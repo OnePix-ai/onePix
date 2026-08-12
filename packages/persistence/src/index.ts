@@ -28,6 +28,8 @@ export {
 } from "./project-repository.js";
 export {
   FsTaskWorkspaceStore,
+  type TaskWorkspaceCreateOutcome,
+  type TaskWorkspaceOwnership,
   type TaskWorkspaceStore,
 } from "./task-workspace-store.js";
 export {

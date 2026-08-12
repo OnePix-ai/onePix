@@ -90,6 +90,7 @@ interface ResourceImportPort {
 }
 
 interface AgentDocumentIngestionPort {
+  delete(documentId: string): Promise<boolean>;
   ingest(input: {
     readonly bytes: Uint8Array;
     readonly display_name: string;
@@ -220,6 +221,14 @@ export class ProjectFileService {
     this.#projects = dependencies.projects;
     this.#resources = dependencies.resources;
     this.#shell = dependencies.shell;
+  }
+
+  async deleteAgentReference(documentId: string): Promise<void> {
+    try {
+      await this.#agentDocuments.delete(documentId);
+    } catch {
+      throw unavailable();
+    }
   }
 
   async list(request: ProjectFileListRequest): Promise<ProjectFilePageV1> {

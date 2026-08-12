@@ -132,6 +132,7 @@ describe("ProjectFileService", () => {
     });
     const service = new ProjectFileService({
       agentDocuments: {
+        delete: async () => false,
         ingest: async (input) => {
           ingested.push(input);
           return agentDocumentViewSchema.parse({
@@ -706,6 +707,7 @@ describe("ProjectFileService", () => {
     });
     const service = new ProjectFileService({
       agentDocuments: {
+        delete: async () => false,
         ingest: async (input) => agentDocumentViewSchema.parse({
           display_label: input.display_name,
           document_id: `doc_${"d".repeat(32)}`,
@@ -778,7 +780,7 @@ describe("ProjectFileService", () => {
     });
     const repeatedId = `project_node_${"n".repeat(26)}`;
     const service = new ProjectFileService({
-      agentDocuments: { ingest: vi.fn() },
+      agentDocuments: { delete: async () => false, ingest: vi.fn() },
       globalWorkspaceRoot: globalRoot,
       nextCursorId: () => `project_cursor_${"c".repeat(26)}`,
       nextNodeId: () => repeatedId,

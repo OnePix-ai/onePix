@@ -26,6 +26,7 @@ import {
   type IpcChannel,
   type IpcRequest,
   type AgentIpcChannel,
+  type AgentDocumentViewV1,
   type HistoryDeleteResultV1,
   type HistoryExportGrantV1,
   type HistoryExportResultV1,
@@ -97,7 +98,10 @@ import {
 import type { ActivePlaybackAccess } from "./protocols/playback-protocol.js";
 import type { ActiveHistoryMediaAccess } from
   "./protocols/history-media-protocol.js";
-import type { ProjectService } from "./project-service.js";
+import type {
+  ProjectService,
+  TaskWorkspaceCreationReceipt,
+} from "./project-service.js";
 
 type Dispose = () => void;
 
@@ -226,6 +230,7 @@ export interface IpcHandlerDependencies {
     ProjectService,
     | "create"
     | "createTaskWorkspaces"
+    | "deleteAgentReference"
     | "deleteTaskWorkspaces"
     | "list"
     | "listFiles"
@@ -863,7 +868,7 @@ class HandlerRegistration implements Registration {
         }
         this.#requireLiveEntry(entry);
         this.#claimBatch(entry, command.batch_id);
-        let workspaceTaskIds: readonly TaskId[] = [];
+        let workspaceReceipt: TaskWorkspaceCreationReceipt | undefined;
         try {
           this.#batchActivities.set(command.batch_id, batchActivitySchema.parse({
             active_index: null,
@@ -877,23 +882,19 @@ class HandlerRegistration implements Registration {
             schema_version: 1,
             total: command.input.topics.length,
           }));
-          workspaceTaskIds = await this.#dependencies.project.createTaskWorkspaces(
+          workspaceReceipt = await this.#dependencies.project.createTaskWorkspaces(
             [command.batch_id, ...command.child_task_ids],
             workspace,
           );
           this.#requireLiveEntry(entry);
           this.#dependencies.utility.request(command);
         } catch (error) {
-          let rollbackError: unknown;
-          if (workspaceTaskIds.length > 0) {
+          if (workspaceReceipt !== undefined) {
             try {
-              await this.#dependencies.project.deleteTaskWorkspaces(workspaceTaskIds);
-            } catch (caught) {
-              rollbackError = caught;
-            }
+              await this.#dependencies.project.deleteTaskWorkspaces(workspaceReceipt);
+            } catch {}
           }
           this.#releaseBatchCapture(entry, command.batch_id);
-          if (rollbackError !== undefined) throw rollbackError;
           throw error;
         }
         return { batch_id: command.batch_id };
@@ -1062,11 +1063,11 @@ class HandlerRegistration implements Registration {
         const projectRequest = request as IpcRequest<
           typeof ipcChannels.projectFileAgentReference
         >;
-        return this.#runProjectRequest(sender, frame, send, () =>
-          this.#dependencies.project.referenceFileForAgent(
-            projectRequest.scope,
-            projectRequest.node_id,
-          )
+        return this.#referenceProjectFileForAgent(
+          projectRequest,
+          sender,
+          frame,
+          send,
         );
       }
       case ipcChannels.projectFolderOpen: {
@@ -1231,31 +1232,27 @@ class HandlerRegistration implements Registration {
         });
         this.#requireActive();
         let ownershipConsumed = false;
-        let workspaceTaskIds: readonly TaskId[] = [];
+        let workspaceReceipt: TaskWorkspaceCreationReceipt | undefined;
         try {
           this.#consumePrepared(entry, prepared);
           ownershipConsumed = true;
           this.#addSubscription(sender, frame, send, taskId, false);
-          workspaceTaskIds = await this.#dependencies.project.createTaskWorkspaces(
+          workspaceReceipt = await this.#dependencies.project.createTaskWorkspaces(
             [taskId],
             workspace,
           );
           this.#requireLiveEntry(entry);
           this.#dependencies.utility.request(command);
         } catch (error) {
-          let rollbackError: unknown;
-          if (workspaceTaskIds.length > 0) {
+          if (workspaceReceipt !== undefined) {
             try {
-              await this.#dependencies.project.deleteTaskWorkspaces(workspaceTaskIds);
-            } catch (caught) {
-              rollbackError = caught;
-            }
+              await this.#dependencies.project.deleteTaskWorkspaces(workspaceReceipt);
+            } catch {}
           }
           if (ownershipConsumed) {
             this.#removeTaskCapture(sender, taskId);
             this.#scheduleResourceCleanup(taskId);
           }
-          if (rollbackError !== undefined) throw rollbackError;
           throw error;
         }
         return { task_id: taskId };
@@ -1996,6 +1993,29 @@ class HandlerRegistration implements Registration {
       return { display_name: selected.display_name, resource };
     } finally {
       prepared.selectionInFlight = false;
+    }
+  }
+
+  async #referenceProjectFileForAgent(
+    request: IpcRequest<typeof ipcChannels.projectFileAgentReference>,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<AgentDocumentViewV1> {
+    this.#requireActive();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const reference = await this.#dependencies.project.referenceFileForAgent(
+      request.scope,
+      request.node_id,
+    );
+    try {
+      this.#requireLiveEntry(entry);
+      return reference;
+    } catch (error) {
+      await this.#dependencies.project.deleteAgentReference(
+        reference.document_id,
+      ).catch(() => undefined);
+      throw error;
     }
   }
 

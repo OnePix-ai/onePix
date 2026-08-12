@@ -26,10 +26,12 @@ import {
 import type {
   ProjectRepository,
   StoredProjectV1,
+  TaskWorkspaceOwnership,
   TaskWorkspaceStore,
 } from "@onepix/persistence";
 
 const FOLDER_SELECTION_TTL_MS = 5 * 60_000;
+const MAX_SELECTION_ID_ATTEMPTS = 16;
 const selectionIdPattern = /^project_selection_[a-z0-9]{26}$/u;
 
 type ProjectServiceErrorCode =
@@ -38,6 +40,11 @@ type ProjectServiceErrorCode =
   | "PROJECT_NAME_CONFLICT"
   | "PROJECT_UNAVAILABLE"
   | "TASK_WORKSPACE_UNAVAILABLE";
+
+export interface TaskWorkspaceCreationReceipt {
+  readonly taskIds: readonly TaskId[];
+  readonly ownerships: readonly TaskWorkspaceOwnership[];
+}
 
 export class ProjectServiceError extends Error {
   constructor(readonly code: ProjectServiceErrorCode) {
@@ -56,7 +63,12 @@ interface FolderGrant {
   readonly path: string;
 }
 
+interface SelectionQuarantine {
+  readonly expiresAt: number;
+}
+
 export interface ProjectServiceFilePort {
+  deleteAgentReference(documentId: string): Promise<void>;
   invalidateScope(scope: WorkspaceFileScopeV1): void;
   list(request: {
     readonly cursor: string | null;
@@ -102,7 +114,7 @@ export class ProjectService {
   readonly #nextSelectionId: () => string;
   readonly #picker: ProjectServiceDependencies["picker"];
   readonly #projects: ProjectRepository;
-  readonly #usedSelectionIds = new Set<string>();
+  readonly #selectionQuarantine = new Map<string, SelectionQuarantine>();
   readonly #workspaces: TaskWorkspaceStore;
 
   constructor(dependencies: ProjectServiceDependencies) {
@@ -123,19 +135,13 @@ export class ProjectService {
       const now = this.#now();
       const expiresAt = now + FOLDER_SELECTION_TTL_MS;
       if (!Number.isSafeInteger(expiresAt)) throw unavailable();
-      const selectionId = this.#nextSelectionId();
-      if (
-        !selectionIdPattern.test(selectionId) ||
-        this.#usedSelectionIds.has(selectionId)
-      ) {
-        throw unavailable();
-      }
+      const selectionId = this.#nextAvailableSelectionId();
       const selection = projectFolderSelectionSchema.parse({
         derived_display_name: basename(selected),
         expires_at: new Date(expiresAt).toISOString(),
         selection_id: selectionId,
       });
-      this.#usedSelectionIds.add(selectionId);
+      this.#selectionQuarantine.set(selectionId, Object.freeze({ expiresAt }));
       this.#grants.set(selectionId, Object.freeze({ expiresAt, path: selected }));
       return selection;
     } catch (error) {
@@ -290,6 +296,10 @@ export class ProjectService {
     return this.#files.referenceForAgent({ node_id: nodeId, scope });
   }
 
+  deleteAgentReference(documentId: string): Promise<void> {
+    return this.#files.deleteAgentReference(documentId);
+  }
+
   openFolder(scope: WorkspaceFileScopeV1): Promise<void> {
     return this.#files.openFolder(scope);
   }
@@ -315,8 +325,9 @@ export class ProjectService {
   async createTaskWorkspaces(
     taskIdsValue: readonly TaskId[],
     workspaceValue: TaskWorkspaceSelectionV1,
-  ): Promise<readonly TaskId[]> {
+  ): Promise<TaskWorkspaceCreationReceipt> {
     const created: TaskId[] = [];
+    const ownerships: TaskWorkspaceOwnership[] = [];
     try {
       const taskIds = taskIdsValue.map((taskId) => taskIdSchema.parse(taskId));
       if (new Set(taskIds).size !== taskIds.length || taskIds.length === 0) {
@@ -345,20 +356,37 @@ export class ProjectService {
           task_id: taskId,
           updated_at: timestamp,
         });
-        await this.#workspaces.create(record);
+        const outcome = await this.#workspaces.createOwned(record);
+        if (outcome.ownership !== undefined) ownerships.push(outcome.ownership);
+        if (outcome.status === "failed") throw outcome.error;
         created.push(taskId);
       }
-      return Object.freeze([...created]);
+      return Object.freeze({
+        ownerships: Object.freeze([...ownerships]),
+        taskIds: Object.freeze([...created]),
+      });
     } catch (error) {
-      await this.#deleteCreated(created);
+      await this.#deleteOwned(ownerships);
       throw closedWorkspace(error);
     }
   }
 
-  async deleteTaskWorkspaces(taskIds: readonly TaskId[]): Promise<void> {
+  async deleteTaskWorkspaces(receipt: TaskWorkspaceCreationReceipt): Promise<void> {
     try {
-      const parsed = taskIds.map((taskId) => taskIdSchema.parse(taskId));
-      await this.#deleteCreated(parsed);
+      if (
+        receipt === null ||
+        typeof receipt !== "object" ||
+        !Array.isArray(receipt.taskIds) ||
+        !Array.isArray(receipt.ownerships) ||
+        receipt.taskIds.length !== receipt.ownerships.length
+      ) {
+        throw new ProjectServiceError("TASK_WORKSPACE_UNAVAILABLE");
+      }
+      const parsed = receipt.taskIds.map((taskId) => taskIdSchema.parse(taskId));
+      if (new Set(parsed).size !== parsed.length) {
+        throw new ProjectServiceError("TASK_WORKSPACE_UNAVAILABLE");
+      }
+      await this.#deleteOwned(receipt.ownerships, true);
     } catch {
       throw new ProjectServiceError("TASK_WORKSPACE_UNAVAILABLE");
     }
@@ -373,11 +401,19 @@ export class ProjectService {
     return grant;
   }
 
-  async #deleteCreated(taskIds: readonly TaskId[]): Promise<void> {
-    const results = await Promise.allSettled(
-      [...taskIds].reverse().map((taskId) => this.#workspaces.delete(taskId)),
-    );
-    if (results.some((result) => result.status === "rejected")) {
+  async #deleteOwned(
+    ownerships: readonly TaskWorkspaceOwnership[],
+    reportFailure = false,
+  ): Promise<void> {
+    let failed = false;
+    for (const ownership of [...ownerships].reverse()) {
+      try {
+        await this.#workspaces.deleteIfOwned(ownership);
+      } catch {
+        failed = true;
+      }
+    }
+    if (reportFailure && failed) {
       throw new ProjectServiceError("TASK_WORKSPACE_UNAVAILABLE");
     }
   }
@@ -445,6 +481,25 @@ export class ProjectService {
     for (const [selectionId, grant] of this.#grants) {
       if (now >= grant.expiresAt) this.#grants.delete(selectionId);
     }
+    for (const [selectionId, quarantine] of this.#selectionQuarantine) {
+      if (now >= quarantine.expiresAt && !this.#grants.has(selectionId)) {
+        this.#selectionQuarantine.delete(selectionId);
+      }
+    }
+  }
+
+  #nextAvailableSelectionId(): string {
+    for (let attempt = 0; attempt < MAX_SELECTION_ID_ATTEMPTS; attempt += 1) {
+      const selectionId = this.#nextSelectionId();
+      if (
+        selectionIdPattern.test(selectionId) &&
+        !this.#grants.has(selectionId) &&
+        !this.#selectionQuarantine.has(selectionId)
+      ) {
+        return selectionId;
+      }
+    }
+    throw unavailable();
   }
 }
 

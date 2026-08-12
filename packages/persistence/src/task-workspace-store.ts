@@ -11,6 +11,7 @@ import {
 
 import {
   asStorageFailure,
+  deleteAtomicJsonIfOwned,
   ensureTaskDirectory,
   errorCode,
   getExistingTaskDirectory,
@@ -21,6 +22,8 @@ import {
   validateTasksRoot,
   withDirectoryGuard,
   writeAtomicCanonicalJson,
+  writeAtomicCanonicalJsonOwned,
+  type AtomicJsonOwnership,
 } from "./atomic-json.js";
 import { withProcessTaskLock } from "./task-lock.js";
 
@@ -28,10 +31,28 @@ const WORKSPACE_FILE = "workspace.json";
 
 export interface TaskWorkspaceStore {
   create(record: TaskWorkspaceRecordV1): Promise<void>;
+  createOwned(record: TaskWorkspaceRecordV1): Promise<TaskWorkspaceCreateOutcome>;
   delete(taskId: TaskId): Promise<boolean>;
+  deleteIfOwned(ownership: TaskWorkspaceOwnership): Promise<boolean>;
   load(taskId: TaskId): Promise<TaskWorkspaceRecordV1 | undefined>;
   rename(taskId: TaskId, displayTitle: string, at: string): Promise<TaskWorkspaceRecordV1>;
 }
+
+export interface TaskWorkspaceOwnership {
+  readonly artifact: AtomicJsonOwnership;
+  readonly task_id: TaskId;
+}
+
+export type TaskWorkspaceCreateOutcome =
+  | {
+      readonly ownership: TaskWorkspaceOwnership;
+      readonly status: "created";
+    }
+  | {
+      readonly error: Error;
+      readonly ownership?: TaskWorkspaceOwnership;
+      readonly status: "failed";
+    };
 
 export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
   readonly #tasksRoot: string;
@@ -41,9 +62,21 @@ export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
   }
 
   async create(rawRecord: TaskWorkspaceRecordV1): Promise<void> {
+    const outcome = await this.createOwned(rawRecord);
+    if (outcome.status === "failed") throw outcome.error;
+  }
+
+  async createOwned(
+    rawRecord: TaskWorkspaceRecordV1,
+  ): Promise<TaskWorkspaceCreateOutcome> {
+    let record: TaskWorkspaceRecordV1;
     try {
-      const record = parseWorkspace(rawRecord);
-      await withProcessTaskLock(this.#tasksRoot, record.task_id, async () => {
+      record = parseWorkspace(rawRecord);
+    } catch (error) {
+      return failedCreate(asStorageFailure(error));
+    }
+    return withProcessTaskLock(this.#tasksRoot, record.task_id, async () => {
+      try {
         const directory = await ensureTaskDirectory(this.#tasksRoot, record.task_id);
         if (
           await readAtomicJson(
@@ -55,16 +88,22 @@ export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
         ) {
           throw new StorageFailure();
         }
-        await writeAtomicCanonicalJson(
+        const outcome = await writeAtomicCanonicalJsonOwned(
           directory.path,
           WORKSPACE_FILE,
           record,
           directory.identity,
         );
-      });
-    } catch (error) {
-      throw asStorageFailure(error);
-    }
+        const ownership = outcome.ownership === undefined
+          ? undefined
+          : freezeOwnership(record.task_id, outcome.ownership);
+        return outcome.status === "created"
+          ? Object.freeze({ ownership: ownership!, status: "created" as const })
+          : failedCreate(outcome.error, ownership);
+      } catch (error) {
+        return failedCreate(asStorageFailure(error));
+      }
+    });
   }
 
   async delete(taskId: TaskId): Promise<boolean> {
@@ -75,6 +114,27 @@ export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
         if (directory === undefined) return false;
         return removeWorkspace(directory.path, directory.identity);
       });
+    } catch (error) {
+      throw asStorageFailure(error);
+    }
+  }
+
+  async deleteIfOwned(ownership: TaskWorkspaceOwnership): Promise<boolean> {
+    try {
+      const taskId = validateTaskId(ownership.task_id);
+      if (
+        ownership === null ||
+        typeof ownership !== "object" ||
+        ownership.artifact === null ||
+        typeof ownership.artifact !== "object" ||
+        ownership.artifact.fileName !== WORKSPACE_FILE ||
+        ownership.artifact.directory.realPath !== join(this.#tasksRoot, taskId)
+      ) {
+        throw new StorageFailure();
+      }
+      return await withProcessTaskLock(this.#tasksRoot, taskId, () =>
+        deleteAtomicJsonIfOwned(ownership.artifact)
+      );
     } catch (error) {
       throw asStorageFailure(error);
     }
@@ -139,6 +199,24 @@ export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
       throw asStorageFailure(error);
     }
   }
+}
+
+function freezeOwnership(
+  taskId: TaskId,
+  artifact: AtomicJsonOwnership,
+): TaskWorkspaceOwnership {
+  return Object.freeze({ artifact, task_id: taskId });
+}
+
+function failedCreate(
+  error: Error,
+  ownership?: TaskWorkspaceOwnership,
+): TaskWorkspaceCreateOutcome {
+  return Object.freeze({
+    error,
+    ...(ownership === undefined ? {} : { ownership }),
+    status: "failed" as const,
+  });
 }
 
 function parseWorkspace(value: unknown): TaskWorkspaceRecordV1 {

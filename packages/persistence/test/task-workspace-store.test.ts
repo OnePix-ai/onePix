@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const fsAudit = vi.hoisted(() => ({
   afterClose: undefined as ((path: string) => Promise<void> | undefined) | undefined,
   afterLstat: undefined as ((path: string) => Promise<void> | undefined) | undefined,
+  afterSync: undefined as ((path: string) => Promise<void> | undefined) | undefined,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -41,6 +42,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       const path = String(args[0]);
       const handle = await actual.open(...args);
       const originalClose = handle.close.bind(handle);
+      const originalSync = handle.sync.bind(handle);
       Object.defineProperty(handle, "close", {
         configurable: true,
         value: async () => {
@@ -50,6 +52,14 @@ vi.mock("node:fs/promises", async (importOriginal) => {
             fsAudit.afterClose = undefined;
             await afterClose;
           }
+        },
+      });
+      Object.defineProperty(handle, "sync", {
+        configurable: true,
+        value: async () => {
+          await originalSync();
+          const afterSync = fsAudit.afterSync?.(path);
+          if (afterSync !== undefined) await afterSync;
         },
       });
       return handle;
@@ -98,6 +108,7 @@ describe("FsTaskWorkspaceStore", () => {
   beforeEach(async () => {
     fsAudit.afterClose = undefined;
     fsAudit.afterLstat = undefined;
+    fsAudit.afterSync = undefined;
     tasksRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-task-workspace-")));
   });
 
@@ -313,5 +324,64 @@ describe("FsTaskWorkspaceStore", () => {
     expect(results.filter(({ status }) => status === "rejected")).toHaveLength(1);
     const loaded = await first.load(TASK_ID);
     expect(["春季新品短片", "并发替换"]).toContain(loaded?.display_title);
+  });
+
+  it("returns ownership when the final directory sync rejects after publication", async () => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const taskDirectory = join(tasksRoot, TASK_ID);
+    const workspacePath = join(taskDirectory, "workspace.json");
+    fsAudit.afterSync = (path) => {
+      if (path !== taskDirectory) return undefined;
+      return readFile(workspacePath).then(() => {
+        fsAudit.afterSync = undefined;
+        throw new Error("final sync failed");
+      }).catch((error: unknown) => {
+        if (
+          error !== null &&
+          typeof error === "object" &&
+          Reflect.get(error, "code") === "ENOENT"
+        ) return;
+        throw error;
+      });
+    };
+
+    const outcome = await store.createOwned(workspace());
+
+    expect(outcome).toMatchObject({ status: "failed" });
+    expect(outcome.ownership).toBeDefined();
+    await expect(store.deleteIfOwned(outcome.ownership!)).resolves.toBe(true);
+    await expect(store.load(TASK_ID)).resolves.toBeUndefined();
+  });
+
+  it("never returns ownership for a preexisting workspace conflict", async () => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const original = workspace();
+    await store.create(original);
+
+    const outcome = await store.createOwned({
+      ...original,
+      display_title: "不得替换",
+    });
+
+    expect(outcome.status).toBe("failed");
+    expect(outcome.ownership).toBeUndefined();
+    expect(await store.load(TASK_ID)).toEqual(original);
+  });
+
+  it("does not delete a workspace that replaced the owned artifact", async () => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const outcome = await store.createOwned(workspace());
+    if (outcome.status !== "created") throw outcome.error;
+    const workspacePath = join(tasksRoot, TASK_ID, "workspace.json");
+    const movedOwned = join(tasksRoot, TASK_ID, "workspace-owned.json");
+    const replacement = join(tasksRoot, TASK_ID, "workspace-replacement.json");
+    await writeFile(replacement, "replacement-bytes");
+    await rename(workspacePath, movedOwned);
+    await rename(replacement, workspacePath);
+
+    await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(false);
+    await expect(readFile(workspacePath, "utf8")).resolves.toBe(
+      "replacement-bytes",
+    );
   });
 });

@@ -13,12 +13,14 @@ import { resourceRefSchema } from "@onepix/domain";
 import {
   FsProjectRepository,
   FsTaskWorkspaceStore,
+  type TaskWorkspaceOwnership,
   type TaskWorkspaceStore,
 } from "@onepix/persistence";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ProjectService,
+  ProjectServiceError,
   type ProjectServiceFilePort,
 } from "../src/main/project-service.js";
 
@@ -71,6 +73,7 @@ describe("ProjectService", () => {
 
   function filePort(): ProjectServiceFilePort {
     return {
+      deleteAgentReference: async () => undefined,
       invalidateScope: (scope) => invalidated.push(scope),
       list: async () => ({
         cursor: null,
@@ -176,6 +179,73 @@ describe("ProjectService", () => {
     await expect(target.list()).resolves.toEqual([]);
   });
 
+  it("reuses an expired selection ID without retaining lifetime grant history", async () => {
+    const nextSelectionId = vi.fn(() => SELECTION_IDS[0]);
+    const target = serviceWithSelectionIds(nextSelectionId);
+    for (let index = 0; index < 1_100; index += 1) {
+      pickerResults.push({ canceled: false, filePaths: [selectedRoot] });
+      await expect(target.pickFolder()).resolves.toMatchObject({
+        selection_id: SELECTION_IDS[0],
+      });
+      now += 5 * 60_000;
+    }
+    expect(nextSelectionId).toHaveBeenCalledTimes(1_100);
+  });
+
+  it("retries live selection ID collisions before issuing a unique grant", async () => {
+    const ids = [SELECTION_IDS[0], SELECTION_IDS[0], SELECTION_IDS[1]];
+    const nextSelectionId = vi.fn(() => ids.shift()!);
+    const target = serviceWithSelectionIds(nextSelectionId);
+    pickerResults.push(
+      { canceled: false, filePaths: [selectedRoot] },
+      { canceled: false, filePaths: [relocatedRoot] },
+    );
+
+    await expect(target.pickFolder()).resolves.toMatchObject({
+      selection_id: SELECTION_IDS[0],
+    });
+    await expect(target.pickFolder()).resolves.toMatchObject({
+      selection_id: SELECTION_IDS[1],
+    });
+    expect(nextSelectionId).toHaveBeenCalledTimes(3);
+  });
+
+  it("fails closed after bounded selection ID collision retries", async () => {
+    const nextSelectionId = vi.fn(() => SELECTION_IDS[0]);
+    const target = serviceWithSelectionIds(nextSelectionId);
+    pickerResults.push(
+      { canceled: false, filePaths: [selectedRoot] },
+      { canceled: false, filePaths: [relocatedRoot] },
+    );
+    await target.pickFolder();
+
+    await expect(target.pickFolder()).rejects.toMatchObject({
+      code: "PROJECT_UNAVAILABLE",
+    });
+    expect(nextSelectionId.mock.calls.length).toBeGreaterThan(2);
+    expect(nextSelectionId.mock.calls.length).toBeLessThanOrEqual(33);
+  });
+
+  it("quarantines a consumed selection ID until its original replay window expires", async () => {
+    const ids = [SELECTION_IDS[0], SELECTION_IDS[0], SELECTION_IDS[1], SELECTION_IDS[0]];
+    const target = serviceWithSelectionIds(() => ids.shift()!);
+    pickerResults.push(
+      { canceled: false, filePaths: [selectedRoot] },
+      { canceled: false, filePaths: [relocatedRoot] },
+      { canceled: false, filePaths: [relocatedRoot] },
+    );
+    const first = await target.pickFolder();
+    await target.create(first!.selection_id, "项目");
+
+    await expect(target.pickFolder()).resolves.toMatchObject({
+      selection_id: SELECTION_IDS[1],
+    });
+    now += 5 * 60_000;
+    await expect(target.pickFolder()).resolves.toMatchObject({
+      selection_id: SELECTION_IDS[0],
+    });
+  });
+
   it("relocates with its own picker, increments revision, and invalidates prior file grants", async () => {
     pickerResults.push(
       { canceled: false, filePaths: [selectedRoot] },
@@ -253,13 +323,25 @@ describe("ProjectService", () => {
   it("removes only workspace records created before an atomic batch failure", async () => {
     const created: string[] = [];
     const deleted: string[] = [];
+    const ownership = (taskId: string) => ({ task_id: taskId }) as TaskWorkspaceOwnership;
     const workspaces: TaskWorkspaceStore = {
       async create(record) {
         if (record.task_id === "task_child") throw new Error("write failed");
         created.push(record.task_id);
       },
+      async createOwned(record) {
+        if (record.task_id === "task_child") {
+          return { error: new Error("write failed"), status: "failed" };
+        }
+        created.push(record.task_id);
+        return { ownership: ownership(record.task_id), status: "created" };
+      },
       async delete(taskId) {
         deleted.push(taskId);
+        return true;
+      },
+      async deleteIfOwned(value) {
+        deleted.push(value.task_id);
         return true;
       },
       async load() {
@@ -286,4 +368,192 @@ describe("ProjectService", () => {
     expect(created).toEqual(["task_root"]);
     expect(deleted).toEqual(["task_root"]);
   });
+
+  it("cleans the current artifact when create rejects after publication", async () => {
+    const owned = { task_id: "task_root" } as TaskWorkspaceOwnership;
+    const deleted: string[] = [];
+    const workspaces = workspaceStore({
+      createOwned: async () => ({
+        error: new Error("final sync failed"),
+        ownership: owned,
+        status: "failed",
+      }),
+      deleteIfOwned: async (ownership) => {
+        deleted.push(ownership.task_id);
+        return true;
+      },
+    });
+    const target = serviceWithWorkspaces(workspaces);
+
+    await expect(target.createTaskWorkspaces(
+      ["task_root"],
+      { display_title: "新任务", output_policy: "global" },
+    )).rejects.toMatchObject({ code: "TASK_WORKSPACE_UNAVAILABLE" });
+    expect(deleted).toEqual(["task_root"]);
+  });
+
+  it("completes owned workspace cleanup sequentially in exact reverse order", async () => {
+    const trace: string[] = [];
+    const releases = new Map<string, () => void>();
+    const ownership = (taskId: string) => ({ task_id: taskId }) as TaskWorkspaceOwnership;
+    const workspaces = workspaceStore({
+      createOwned: async (record) =>
+        record.task_id === "task_failure"
+          ? {
+              error: new Error("create failed"),
+              ownership: ownership(record.task_id),
+              status: "failed",
+            }
+          : { ownership: ownership(record.task_id), status: "created" },
+      deleteIfOwned: async (value) => {
+        trace.push(`start:${value.task_id}`);
+        await new Promise<void>((resolve) => releases.set(value.task_id, resolve));
+        trace.push(`end:${value.task_id}`);
+        return true;
+      },
+    });
+    const target = serviceWithWorkspaces(workspaces);
+    const pending = target.createTaskWorkspaces(
+      ["task_root", "task_child", "task_failure"],
+      { display_title: "新任务", output_policy: "global" },
+    );
+    await vi.waitFor(() => expect(trace).toEqual(["start:task_failure"]));
+    releases.get("task_failure")!();
+    await vi.waitFor(() => expect(trace).toEqual([
+      "start:task_failure",
+      "end:task_failure",
+      "start:task_child",
+    ]));
+    releases.get("task_child")!();
+    await vi.waitFor(() => expect(trace.at(-1)).toBe("start:task_root"));
+    releases.get("task_root")!();
+
+    await expect(pending).rejects.toMatchObject({
+      code: "TASK_WORKSPACE_UNAVAILABLE",
+    });
+    expect(trace).toEqual([
+      "start:task_failure",
+      "end:task_failure",
+      "start:task_child",
+      "end:task_child",
+      "start:task_root",
+      "end:task_root",
+    ]);
+  });
+
+  it("preserves a preexisting workspace conflict without claiming cleanup ownership", async () => {
+    const deleted: string[] = [];
+    const workspaces = workspaceStore({
+      createOwned: async () => ({
+        error: new Error("already exists"),
+        status: "failed",
+      }),
+      deleteIfOwned: async (ownership) => {
+        deleted.push(ownership.task_id);
+        return true;
+      },
+    });
+
+    await expect(serviceWithWorkspaces(workspaces).createTaskWorkspaces(
+      ["task_existing"],
+      { display_title: "新任务", output_policy: "global" },
+    )).rejects.toMatchObject({ code: "TASK_WORKSPACE_UNAVAILABLE" });
+    expect(deleted).toEqual([]);
+  });
+
+  it("attempts every cleanup without masking the primary create failure", async () => {
+    const primary = new ProjectServiceError("PROJECT_UNAVAILABLE");
+    const deleted: string[] = [];
+    const ownership = (taskId: string) => ({ task_id: taskId }) as TaskWorkspaceOwnership;
+    const workspaces = workspaceStore({
+      createOwned: async (record) =>
+        record.task_id === "task_failure"
+          ? {
+              error: primary,
+              ownership: ownership(record.task_id),
+              status: "failed",
+            }
+          : { ownership: ownership(record.task_id), status: "created" },
+      deleteIfOwned: async (value) => {
+        deleted.push(value.task_id);
+        if (value.task_id === "task_failure") throw new Error("cleanup failed");
+        return true;
+      },
+    });
+
+    await expect(serviceWithWorkspaces(workspaces).createTaskWorkspaces(
+      ["task_root", "task_failure"],
+      { display_title: "新任务", output_policy: "global" },
+    )).rejects.toBe(primary);
+    expect(deleted).toEqual(["task_failure", "task_root"]);
+  });
+
+  it("returns an ownership receipt used for safe post-create rollback", async () => {
+    const legacyDeletes: string[] = [];
+    const ownedDeletes: string[] = [];
+    const owned = { task_id: "task_root" } as TaskWorkspaceOwnership;
+    const workspaces = workspaceStore({
+      createOwned: async () => ({ ownership: owned, status: "created" }),
+      delete: async (taskId) => {
+        legacyDeletes.push(taskId);
+        return true;
+      },
+      deleteIfOwned: async (ownership) => {
+        ownedDeletes.push(ownership.task_id);
+        return false;
+      },
+    });
+    const target = serviceWithWorkspaces(workspaces);
+
+    const receipt = await target.createTaskWorkspaces(
+      ["task_root"],
+      { display_title: "新任务", output_policy: "global" },
+    );
+    await target.deleteTaskWorkspaces(receipt);
+
+    expect(legacyDeletes).toEqual([]);
+    expect(ownedDeletes).toEqual(["task_root"]);
+  });
+
+  function workspaceStore(
+    overrides: Partial<TaskWorkspaceStore>,
+  ): TaskWorkspaceStore {
+    return {
+      create: async () => undefined,
+      createOwned: async () => {
+        throw new Error("not configured");
+      },
+      delete: async () => false,
+      deleteIfOwned: async () => false,
+      load: async () => undefined,
+      rename: async () => {
+        throw new Error("not used");
+      },
+      ...overrides,
+    };
+  }
+
+  function serviceWithWorkspaces(workspaces: TaskWorkspaceStore): ProjectService {
+    return new ProjectService({
+      clock: { now: () => new Date(now) },
+      files: filePort(),
+      nextProjectId: () => PROJECT_ID,
+      nextSelectionId: () => SELECTION_IDS[0],
+      picker: { showOpenDialog: picker },
+      projects: new FsProjectRepository(projectsRoot),
+      workspaces,
+    });
+  }
+
+  function serviceWithSelectionIds(nextSelectionId: () => string): ProjectService {
+    return new ProjectService({
+      clock: { now: () => new Date(now) },
+      files: filePort(),
+      nextProjectId: () => PROJECT_ID,
+      nextSelectionId,
+      picker: { showOpenDialog: picker },
+      projects: new FsProjectRepository(projectsRoot),
+      workspaces: new FsTaskWorkspaceStore(tasksRoot),
+    });
+  }
 });

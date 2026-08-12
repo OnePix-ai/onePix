@@ -353,6 +353,7 @@ async function bootstrap(): Promise<void> {
   });
   const projectFiles = new ProjectFileService({
     agentDocuments: {
+      delete: (documentId) => agentDocuments.deleteDocument(documentId),
       ingest: (input) => ingestProjectAgentDocument(agentDocuments, input),
     },
     globalWorkspaceRoot,
