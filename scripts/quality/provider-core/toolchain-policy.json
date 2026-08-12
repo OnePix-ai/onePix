@@ -34,7 +34,7 @@
       ],
       "path": ".github/workflows/desktop-build.yml",
       "setupCount": 1,
-      "sha256": "03c2b8be1a441db50413fe952bc3db358c2a8cf5be10421404d93f8a5eab3100"
+      "sha256": "50b8340556766122985a5e1c0a257dfcf6228736e182e80a5bbb47120048573d"
     },
     {
       "actions": [
