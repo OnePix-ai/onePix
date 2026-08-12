@@ -44,7 +44,7 @@ const CHILD_PROCESS_MODULES = new Set(["child_process", "node:child_process"]);
 const ESCAPED_LEGACY_NAME = LEGACY_NAME.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 const RAW_SIBLING_PATH = new RegExp(String.raw`\.\.[\\/]${ESCAPED_LEGACY_NAME}(?:[\\/]|["']|$)`, "u");
 const DECODED_SIBLING_PATH = new RegExp(String.raw`\.\.[\\/]${ESCAPED_LEGACY_NAME}(?:[\\/]|$)`, "iu");
-const PRESERVED_HISTORICAL_DOCUMENT = /^(?:docs\/superpowers\/(?:plans|specs)\/|docs\/migration\/(?:[^/]+-completion-audit|final-completion-audit)\.md$)/u;
+const PRESERVED_HISTORICAL_DOCUMENT = /^(?:docs\/superpowers\/(?:plans|specs)\/.+\.md|docs\/migration\/(?:[^/]+-completion-audit|final-completion-audit)\.md)$/u;
 
 export function scanTrackedFiles(files) {
   const legacyName = LEGACY_NAME;

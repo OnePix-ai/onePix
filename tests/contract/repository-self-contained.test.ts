@@ -103,6 +103,33 @@ describe("repository self-contained policy", () => {
       ]);
   });
 
+  it("does not exclude executable or Python files in historical document directories", () => {
+    const executable = `const root = "../${sourceName}"; spawn("${directPython3}", []);`;
+    const pythonSource = `root = "../${sourceName}"\n`;
+    const violations = scanTrackedFiles([
+      { path: "docs/superpowers/plans/current.mjs", bytes: Buffer.from(executable) },
+      { path: "docs/superpowers/plans/current.py", bytes: Buffer.from(pythonSource) },
+      { path: "docs/superpowers/specs/current.mjs", bytes: Buffer.from(executable) },
+      { path: "docs/superpowers/specs/current.py", bytes: Buffer.from(pythonSource) },
+    ]);
+
+    expect(violations.map(({ code, path }: { code: string; path: string }) => [code, path]))
+      .toEqual([
+        ["legacy-name", "docs/superpowers/plans/current.mjs"],
+        ["sibling-path", "docs/superpowers/plans/current.mjs"],
+        ["python-execution", "docs/superpowers/plans/current.mjs"],
+        ["python-source", "docs/superpowers/plans/current.py"],
+        ["legacy-name", "docs/superpowers/plans/current.py"],
+        ["sibling-path", "docs/superpowers/plans/current.py"],
+        ["legacy-name", "docs/superpowers/specs/current.mjs"],
+        ["sibling-path", "docs/superpowers/specs/current.mjs"],
+        ["python-execution", "docs/superpowers/specs/current.mjs"],
+        ["python-source", "docs/superpowers/specs/current.py"],
+        ["legacy-name", "docs/superpowers/specs/current.py"],
+        ["sibling-path", "docs/superpowers/specs/current.py"],
+      ]);
+  });
+
   it("rejects decoded operational legacy names without duplicating raw-name violations", () => {
     const firstToken = ["Pix", "elle"].join("");
     const secondToken = ["Vid", "eo"].join("");
