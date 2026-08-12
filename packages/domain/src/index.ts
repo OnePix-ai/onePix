@@ -25,6 +25,16 @@ export {
   type TaskId,
 } from "./ids.js";
 export {
+  projectIdSchema,
+  taskDisplayTitleSchema,
+  taskOutputPolicySchema,
+  taskWorkspaceRecordSchema,
+  type ProjectId,
+  type TaskDisplayTitle,
+  type TaskOutputPolicy,
+  type TaskWorkspaceRecordV1,
+} from "./project-workspace.js";
+export {
   artifactRefSchema,
   playbackRefSchema,
   previewRefSchema,
