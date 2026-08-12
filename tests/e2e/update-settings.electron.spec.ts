@@ -92,10 +92,10 @@ async function launch(
     cwd: desktopRoot,
     env: {
       ...process.env,
-      ONEPIX_M8_UPDATE_FIXTURE_CERTIFICATE: server.certificatePath,
-      ONEPIX_M8_UPDATE_FIXTURE_DOWNLOAD_ROOT: downloadPath,
-      ONEPIX_M8_UPDATE_FIXTURE_ORIGIN: server.origin,
-      ONEPIX_M8_UPDATE_FIXTURE_RUNTIME: runtimePath,
+      ONEPIX_RELEASE_HARDENING_UPDATE_FIXTURE_CERTIFICATE: server.certificatePath,
+      ONEPIX_RELEASE_HARDENING_UPDATE_FIXTURE_DOWNLOAD_ROOT: downloadPath,
+      ONEPIX_RELEASE_HARDENING_UPDATE_FIXTURE_ORIGIN: server.origin,
+      ONEPIX_RELEASE_HARDENING_UPDATE_FIXTURE_RUNTIME: runtimePath,
     },
     executablePath: electronExecutable,
     timeout: 20_000,
@@ -240,7 +240,7 @@ test("keeps interrupted updates inside one safe localized settings flow", async 
       server.certificatePath,
       server.privateKeyPath,
       downloadPath,
-      "ONEPIX_M8_UPDATE_FIXTURE",
+      "ONEPIX_RELEASE_HARDENING_UPDATE_FIXTURE",
     ]) {
       expect(rendererSnapshot).not.toContain(privateValue);
     }

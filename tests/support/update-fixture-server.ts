@@ -218,14 +218,14 @@ export async function startUpdateFixtureServer(
     options.manifestPath,
     "utf8",
   )));
-  const directory = await mkdtemp(join(tmpdir(), "onepix-m8-update-server-"));
+  const directory = await mkdtemp(join(tmpdir(), "onepix-release-hardening-update-server-"));
   const certificatePath = join(directory, "certificate.pem");
   const privateKeyPath = join(directory, "private-key.pem");
   const now = Date.now();
   let server: Server | undefined;
   try {
     const authority = await selfsigned.generate(
-      [{ name: "commonName", value: "onePix M8 fixture authority" }],
+      [{ name: "commonName", value: "onePix ReleaseHardening fixture authority" }],
       {
         algorithm: "sha256",
         extensions: [

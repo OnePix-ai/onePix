@@ -658,7 +658,7 @@ async function bootstrap(): Promise<void> {
   const updateAdapter = selectDesktopUpdateAdapter({
     createEnabled: () => new ElectronUpdateAdapter({ channel: updateChannel }),
     fixtureMode: e2eMode &&
-        process.env.ONEPIX_M8_UPDATE_FIXTURE_MODE === "disabled"
+        process.env.ONEPIX_RELEASE_HARDENING_UPDATE_FIXTURE_MODE === "disabled"
       ? "disabled"
       : "none",
     isPackaged: app.isPackaged,

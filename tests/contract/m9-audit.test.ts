@@ -62,7 +62,7 @@ async function fixture(): Promise<string> {
     schema_version: 1,
     violations: [],
   });
-  await writeJson(join(root, "test-results", "m8", candidate, "local", "gate.json"), {
+  await writeJson(join(root, "test-results", "release-hardening", candidate, "local", "gate.json"), {
     candidate_sha: candidate,
     local_status: "LOCAL_PASS",
     phases: [
@@ -110,7 +110,7 @@ describe("M9 final local audit", () => {
       schema_version: 1,
     });
     expect(Object.keys(result.evidence).sort()).toEqual([
-      "evaluation", "lockfile", "m8Gate", "package", "scan", "supplyChain",
+      "evaluation", "lockfile", "package", "releaseHardeningGate", "scan", "supplyChain",
     ]);
     expect(result.evidence.lockfile).toBe(createHash("sha256")
       .update("lockfileVersion: '9.0'\n")

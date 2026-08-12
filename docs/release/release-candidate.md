@@ -9,7 +9,7 @@ does not sign, notarize, publish, or claim trusted completion.
 - Install with `pnpm install --frozen-lockfile` and provision the current target
   runtime as described in the root README.
 - Start from `main` in the canonical `OnePix-ai/onePix` repository.
-- Keep `HEAD` committed and the worktree empty. The M8 gate fails closed on a
+- Keep `HEAD` committed and the worktree empty. The Release Hardening gate fails closed on a
   dirty or changing candidate.
 - Confirm no onePix, Electron, FFmpeg, Playwright, Vite, fixture-server, mounted
   DMG, or installer process from an earlier run remains.
@@ -47,18 +47,18 @@ Run focused checks while iterating. Once the candidate is committed and clean,
 run the complete gate once:
 
 ```bash
-pnpm m8:gate
-pnpm m8:audit
+pnpm release-hardening:gate
+pnpm release-hardening:audit
 ```
 
 The gate succeeds only with the exact final marker:
 
 ```text
-M8_GATE_LOCAL_PASS phases=12
+RELEASE_HARDENING_GATE_LOCAL_PASS phases=12
 ```
 
 The audit must report `LOCAL_PASS / TRUSTED_DEFERRED`. Local evidence is stored
-under `test-results/m8/<candidate-sha>/local/`, is canonical JSON, and is bound
+under `test-results/release-hardening/<candidate-sha>/local/`, is canonical JSON, and is bound
 to the current 40-character commit SHA. A changed `HEAD`, stale report, missing
 phase, wrong file mode, process leak, or regenerated package invalidates it.
 
@@ -68,7 +68,7 @@ For local inspection, write the ignored candidate manifest inside the
 repository:
 
 ```bash
-pnpm release:candidate -- --channel rc --output test-results/m8/candidate.json
+pnpm release:candidate -- --channel rc --output test-results/release-hardening/candidate.json
 ```
 
 Protected publication additionally requires an annotated or lightweight tag
@@ -80,7 +80,7 @@ bytes.
 ## Protected Dispatch
 
 The final remote run is intentionally deferred until M9 and the final post-M9
-M8 gate are complete. When the protected workflow is activated, its manual
+Release Hardening gate are complete. When the protected workflow is activated, its manual
 inputs must bind the exact candidate SHA, version, channel, signing approval,
 and optional paid-media approval. The `onepix-release-approval` Environment must
 approve the run. A fork, non-main ref, tag mismatch, missing target, changed

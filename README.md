@@ -243,13 +243,13 @@ node scripts/verify-package.mjs release
 node scripts/verify-package.mjs --smoke release
 ```
 
-## M8 Release Operations
+## Release Hardening Release Operations
 
-Run the complete M8 gate only from a clean committed candidate:
+Run the complete Release Hardening gate only from a clean committed candidate:
 
 ```bash
-pnpm m8:gate
-pnpm m8:audit
+pnpm release-hardening:gate
+pnpm release-hardening:audit
 ```
 
 The expected local audit state before the final protected workflow is
@@ -273,13 +273,13 @@ for explicit approval before any local work starts. See
 [Agent Planning](docs/agent-planning.md) for the architecture, local
 enablement, Provider setup, context, recovery, and privacy limits.
 
-Run the consolidated M8/M9 local candidate gate from a clean commit:
+Run the consolidated Release Hardening/M9 local candidate gate from a clean commit:
 
 ```bash
 pnpm m9:gate
 ```
 
-The gate runs typecheck, deterministic-core boundaries, the M8 gate, agent-skill checks,
+The gate runs typecheck, deterministic-core boundaries, the Release Hardening gate, agent-skill checks,
 six-mode evaluation, the M9 production scan, the Agent Electron E2E, local
 packaging, supply-chain checks, and the candidate-bound audit. Do not
 dispatch GitHub Actions from this command. See

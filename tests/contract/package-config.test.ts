@@ -1102,7 +1102,7 @@ describe("desktop package configuration", () => {
     }
   });
 
-  it("binds every protected M8 artifact to the exact current run attempt", async () => {
+  it("binds every protected ReleaseHardening artifact to the exact current run attempt", async () => {
     const workflow = parse(
       await readFile(workflowPath, "utf8"),
       { uniqueKeys: true },
@@ -1508,7 +1508,7 @@ describe("desktop package configuration", () => {
     )?.run).toBe("pnpm package:release:${{ matrix.package_script }}");
     expect(target.steps.find((step: WorkflowStep) =>
       step.name === "Verify target and collect lifecycle evidence"
-    )?.run).toContain("scripts/m8/paired-performance.mjs");
+    )?.run).toContain("scripts/quality/release-hardening/paired-performance.mjs");
 
     const publish = workflow.jobs.publish;
     expect(publish).toMatchObject({

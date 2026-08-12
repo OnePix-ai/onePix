@@ -84,9 +84,9 @@
     {
       "id": "release-hardening",
       "capabilities": ["release-hardening"],
-      "owners": ["packages/release", "scripts/release", "scripts/m8"],
-      "tests": ["tests/contract/m8-workflow.test.ts"],
-      "gates": ["pnpm m8:gate"],
+      "owners": ["packages/release", "scripts/release", "scripts/quality/release-hardening"],
+      "tests": ["tests/contract/release-hardening-workflow.test.ts"],
+      "gates": ["pnpm release-hardening:gate"],
       "verification": {
         "local_status": "PASS"
       }

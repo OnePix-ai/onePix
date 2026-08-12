@@ -307,12 +307,12 @@ describe("PROVIDER_CORE gate contract", () => {
       ref: "${{ github.sha }}",
     }));
     expect(dispatchPolicy?.env).toEqual(expect.objectContaining({
-      M8_CANDIDATE_SHA: "${{ inputs.candidate_sha }}",
+      RELEASE_HARDENING_CANDIDATE_SHA: "${{ inputs.candidate_sha }}",
     }));
     expect(dispatchPolicy?.run).toBe(
-      "node --import ./scripts/register-typescript-relative-loader.mjs scripts/m8/aggregate-audit.mjs assert-dispatch",
+      "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/aggregate-audit.mjs assert-dispatch",
     );
-    expect(gate?.run).toBe("pnpm m8:gate\npnpm m8:audit\n");
+    expect(gate?.run).toBe("pnpm release-hardening:gate\npnpm release-hardening:audit\n");
   });
 
   it("writes one exact contract wrapper without serializing ambient environment", async () => {

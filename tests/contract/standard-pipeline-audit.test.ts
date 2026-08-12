@@ -1495,7 +1495,7 @@ describe("Standard pipeline CI contract", () => {
     }));
   });
 
-  it("defines the protected M8 target, aggregation, and publication chain", async () => {
+  it("defines the protected ReleaseHardening target, aggregation, and publication chain", async () => {
     const workflow = parse(
       await readFile(join(repositoryRoot, workflowPath), "utf8"),
     ) as any;

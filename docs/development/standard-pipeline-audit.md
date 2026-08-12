@@ -8,7 +8,7 @@ desktop release workflow does not contain an `standard-pipeline-audit` job and d
 those old lane records as its release aggregate. Local Standard pipeline evidence remains
 useful diagnostic evidence and is never trusted or packaged by this command.
 
-The protected release path is the M8 workflow described below. A capacity,
+The protected release path is the Release Hardening workflow described below. A capacity,
 runner, attestation, target-verification, or audit failure remains a blocker
 and is never converted into PASS.
 
@@ -127,11 +127,11 @@ does not rewrite evidence or promote local files into a trusted directory.
 
 ## Current Protected Desktop Workflow
 
-`.github/workflows/desktop-build.yml` now implements the M8 release chain:
+`.github/workflows/desktop-build.yml` now implements the Release Hardening release chain:
 
 1. `local-audit` checks out the requested candidate, provisions the local
    toolchain and target FFmpeg, enforces dispatch policy, creates the release
-   candidate, runs `pnpm m8:gate` and `pnpm m8:audit`, and uploads the M8 local
+   candidate, runs `pnpm release-hardening:gate` and `pnpm release-hardening:audit`, and uploads the Release Hardening local
    evidence.
 2. `package-target` needs `local-audit`, runs in the protected release
    environment for `darwin-x64`, `darwin-arm64`, and `win32-x64`, verifies and

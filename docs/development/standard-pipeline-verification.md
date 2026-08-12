@@ -112,7 +112,7 @@ attempts use `attempt-01.json` through
 
 `test-results/` is ignored and must not be committed.
 
-Local evidence is never trusted and never packaged. The current protected M8
+Local evidence is never trusted and never packaged. The current protected Release Hardening
 workflow independently verifies candidate, provenance, platform, workflow, and
 target evidence before publishing release artifacts; it does not contain an
 `standard-pipeline-audit` job.

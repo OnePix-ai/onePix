@@ -76,10 +76,10 @@ describe("release candidate command", () => {
       "--channel",
       "stable",
       "--output",
-      "test-results/m8/candidate.json",
+      "test-results/release-hardening/candidate.json",
     ])).toEqual({
       channel: "stable",
-      outputPath: "test-results/m8/candidate.json",
+      outputPath: "test-results/release-hardening/candidate.json",
     });
   });
 

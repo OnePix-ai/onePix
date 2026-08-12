@@ -1,19 +1,19 @@
 # Recovery And Performance Evidence
 
-M8 treats recovery, performance, startup, and long-run stability as release
+Release Hardening treats recovery, performance, startup, and long-run stability as release
 contracts. Reports are local evidence until the protected workflow binds and
 attests the corresponding target records.
 
 ## Commands
 
 ```bash
-pnpm m8:recovery
-pnpm m8:performance
-pnpm m8:startup
-pnpm m8:stability
+pnpm release-hardening:recovery
+pnpm release-hardening:performance
+pnpm release-hardening:startup
+pnpm release-hardening:stability
 ```
 
-The complete clean-candidate run is `pnpm m8:gate`; it runs these checks in the
+The complete clean-candidate run is `pnpm release-hardening:gate`; it runs these checks in the
 approved twelve-phase order and performs final process cleanup inspection.
 
 ## Recovery Interpretation
@@ -33,7 +33,7 @@ new clean candidate after any source change.
 ## Performance Interpretation
 
 The current protocol loads the reviewed frozen legacy baseline from
-`tests/fixtures/m8/legacy-performance-baseline.json`, then measures only the
+`tests/fixtures/release-hardening/legacy-performance-baseline.json`, then measures only the
 onePix TypeScript candidate on the current host with the same repository-owned
 fixture and verified FFmpeg runtime. No sample may use network or a paid
 Provider, and slow valid samples are not discarded.

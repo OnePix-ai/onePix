@@ -10,14 +10,14 @@ describe("active capability naming policy", () => {
     const findings = findActiveMilestoneReferences([
       { path: "vitest.m5a-coverage.config.ts", text: "export const M5A_COVERAGE_INCLUDE = [];" },
       { path: "package.json", text: '"test:m2": "vitest run"' },
-      { path: "scripts/m8/check.mjs", text: "export function runM8Gate() {}" },
+      { path: "scripts/m4/check.mjs", text: "export function runM4Gate() {}" },
       { path: "package.json", text: '"migration:scan": "node scripts/migration/self-contained-policy.mjs"' },
     ]);
 
     expect(findings.map(({ path }) => path)).toEqual([
       "vitest.m5a-coverage.config.ts",
       "package.json",
-      "scripts/m8/check.mjs",
+      "scripts/m4/check.mjs",
       "package.json",
     ]);
   });

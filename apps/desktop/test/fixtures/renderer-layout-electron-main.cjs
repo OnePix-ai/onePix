@@ -529,10 +529,10 @@ ipcMain.handle(updateInstallChannel, () =>
 );
 
 async function createUpdateFixtureRuntime() {
-  const certificatePath = process.env.ONEPIX_M8_UPDATE_FIXTURE_CERTIFICATE;
-  const downloadDirectory = process.env.ONEPIX_M8_UPDATE_FIXTURE_DOWNLOAD_ROOT;
-  const fixtureOrigin = process.env.ONEPIX_M8_UPDATE_FIXTURE_ORIGIN;
-  const runtimePath = process.env.ONEPIX_M8_UPDATE_FIXTURE_RUNTIME;
+  const certificatePath = process.env.ONEPIX_RELEASE_HARDENING_UPDATE_FIXTURE_CERTIFICATE;
+  const downloadDirectory = process.env.ONEPIX_RELEASE_HARDENING_UPDATE_FIXTURE_DOWNLOAD_ROOT;
+  const fixtureOrigin = process.env.ONEPIX_RELEASE_HARDENING_UPDATE_FIXTURE_ORIGIN;
+  const runtimePath = process.env.ONEPIX_RELEASE_HARDENING_UPDATE_FIXTURE_RUNTIME;
   const values = [certificatePath, downloadDirectory, fixtureOrigin, runtimePath];
   if (values.every((value) => value === undefined)) return undefined;
   if (values.some((value) => typeof value !== "string" || value.length === 0)) {

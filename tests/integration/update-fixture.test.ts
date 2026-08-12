@@ -76,7 +76,7 @@ describe.sequential("loopback HTTPS update fixture", () => {
   });
 
   beforeEach(async () => {
-    downloadRoot = await mkdtemp(join(tmpdir(), "onepix-m8-update-download-"));
+    downloadRoot = await mkdtemp(join(tmpdir(), "onepix-release-hardening-update-download-"));
     server.setScenario("complete");
   });
 
@@ -146,7 +146,7 @@ describe.sequential("loopback HTTPS update fixture", () => {
       "../../apps/desktop/src/main/disabled-update-adapter.ts",
     ].map((path) => readFile(join(import.meta.dirname, path), "utf8")));
     expect(productionSources.join("\n")).not.toContain(
-      "ONEPIX_M8_UPDATE_FIXTURE_ORIGIN",
+      "ONEPIX_RELEASE_HARDENING_UPDATE_FIXTURE_ORIGIN",
     );
     expect(productionSources.join("\n")).not.toContain(
       "update-fixture-server",

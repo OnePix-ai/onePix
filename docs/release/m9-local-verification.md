@@ -1,6 +1,6 @@
 # M9 Local Verification
 
-The consolidated M8/M9 candidate gate runs entirely locally. Do not
+The consolidated Release Hardening/M9 candidate gate runs entirely locally. Do not
 dispatch GitHub Actions from this command.
 
 ## Prerequisites
@@ -22,7 +22,7 @@ dispatch GitHub Actions from this command.
 
 1. `pnpm typecheck`
 2. `pnpm test:deterministic-core`
-3. `pnpm m8:gate`
+3. `pnpm release-hardening:gate`
 4. `pnpm agent-skills:check`
 5. `pnpm m9:evaluate`
 6. `pnpm m9:scan`
@@ -32,7 +32,7 @@ dispatch GitHub Actions from this command.
 10. `node scripts/m9/audit.mjs`
 
 Each phase must exit 0 before the next runs. The audit binds the git
-commit, lockfile, evaluation report, scan report, M8 evidence, package
+commit, lockfile, evaluation report, scan report, Release Hardening evidence, package
 verification, and supply-chain report into a single candidate record.
 
 ## Protected CI

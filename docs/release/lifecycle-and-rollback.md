@@ -9,16 +9,16 @@ Build the current-host unsigned package before running the drill:
 
 ```bash
 pnpm package:current
-pnpm m8:lifecycle:current
+pnpm release-hardening:lifecycle:current
 ```
 
 The report is written to
-`test-results/m8/<candidate-sha>/local/lifecycle-current.json`. It must contain
+`test-results/release-hardening/<candidate-sha>/local/lifecycle-current.json`. It must contain
 the ordered phases `isolated-roots`, `bootstrap`, `install`, `retention`,
 `upgrade`, `launch`, `rollback`, `uninstall-retains-data`, and `cleanup`.
 
 Local packages report `current_unsigned_simulation`. A protected target job
-must set both `ONEPIX_M8_PACKAGE_ROOT` under `release/protected/` and
+must set both `ONEPIX_RELEASE_HARDENING_PACKAGE_ROOT` under `release/protected/` and
 `RELEASE_PROTECTED=1`; only then may the report use
 `protected_candidate_simulation`. Both modes remain `TRUSTED_DEFERRED` until
 the target record and aggregate attestation pass. A trusted target collector

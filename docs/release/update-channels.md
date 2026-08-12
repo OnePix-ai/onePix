@@ -32,7 +32,7 @@ SHA-512, and rename atomically. Corrupt, truncated, redirected, oversized, or
 interrupted downloads fail closed and remove partial bytes before retry.
 
 The update fixture gate writes
-`test-results/m8/<candidate-sha>/local/update-fixture.json` only after both the
+`test-results/release-hardening/<candidate-sha>/local/update-fixture.json` only after both the
 loopback HTTPS integration phase and inline Settings UI phase pass. The report
 is canonical, mode 0600, candidate-bound, target-bound, and records zero
 external requests and zero paid operations. Target collection rejects missing,

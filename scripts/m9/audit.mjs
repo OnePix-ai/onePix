@@ -21,7 +21,7 @@ import {
 
 const digestPattern = /^[a-f0-9]{64}$/u;
 const maximumEvidenceBytes = 4 * 1024 * 1024;
-const m8PhaseOrder = Object.freeze([
+const RELEASE_HARDENING_PHASE_ORDER = Object.freeze([
   "formatting",
   "typecheck",
   "release-contracts",
@@ -258,17 +258,17 @@ function parseScan(value, candidate) {
   }
 }
 
-function parseM8Gate(value, candidate) {
+function parseReleaseHardeningGate(value, candidate) {
   if (!exactKeys(value, [
     "candidate_sha", "local_status", "phases", "schema_version", "trusted_status",
   ]) || value.candidate_sha !== candidate || value.local_status !== "LOCAL_PASS" ||
     value.schema_version !== 1 || value.trusted_status !== "TRUSTED_DEFERRED" ||
-    !Array.isArray(value.phases) || value.phases.length !== m8PhaseOrder.length ||
+    !Array.isArray(value.phases) || value.phases.length !== RELEASE_HARDENING_PHASE_ORDER.length ||
     value.phases.some((phase, index) =>
       !exactKeys(phase, ["phase", "status"]) ||
-      phase.phase !== m8PhaseOrder[index] || phase.status !== "PASS"
+      phase.phase !== RELEASE_HARDENING_PHASE_ORDER[index] || phase.status !== "PASS"
     )) {
-    fail("M9 audit M8 gate candidate or status is invalid");
+    fail("M9 audit ReleaseHardening gate candidate or status is invalid");
   }
 }
 
@@ -307,10 +307,10 @@ export async function runM9Audit(options = {}) {
   const evidencePaths = {
     evaluation: join(repositoryRoot, "test-results", "m9", "evaluation-report.json"),
     lockfile: join(repositoryRoot, "pnpm-lock.yaml"),
-    m8Gate: join(
+    releaseHardeningGate: join(
       repositoryRoot,
       "test-results",
-      "m8",
+      "release-hardening",
       candidate,
       "local",
       "gate.json",
@@ -319,17 +319,17 @@ export async function runM9Audit(options = {}) {
     scan: join(repositoryRoot, "test-results", "m9", "scan-report.json"),
     supplyChain: join(repositoryRoot, "test-results", "supply-chain", "report.json"),
   };
-  const [evaluation, lockfile, m8Gate, packageEvidence, scan, supplyChain] =
+  const [evaluation, lockfile, releaseHardeningGate, packageEvidence, scan, supplyChain] =
     await Promise.all([
       readEvidence(repositoryRoot, evidencePaths.evaluation, "evaluation"),
       readEvidence(repositoryRoot, evidencePaths.lockfile, "lockfile", false),
-      readEvidence(repositoryRoot, evidencePaths.m8Gate, "m8Gate"),
+      readEvidence(repositoryRoot, evidencePaths.releaseHardeningGate, "releaseHardeningGate"),
       readEvidence(repositoryRoot, evidencePaths.package, "package"),
       readEvidence(repositoryRoot, evidencePaths.scan, "scan"),
       readEvidence(repositoryRoot, evidencePaths.supplyChain, "supplyChain"),
     ]);
   parseEvaluation(evaluation.value, candidate);
-  parseM8Gate(m8Gate.value, candidate);
+  parseReleaseHardeningGate(releaseHardeningGate.value, candidate);
   parsePackage(packageEvidence.value, candidate);
   parseScan(scan.value, candidate);
   parseSupplyChain(supplyChain.value, candidate);
@@ -338,7 +338,7 @@ export async function runM9Audit(options = {}) {
     candidate,
     options.inspectCandidate,
   );
-  const sources = { evaluation, lockfile, m8Gate, package: packageEvidence, scan, supplyChain };
+  const sources = { evaluation, lockfile, releaseHardeningGate, package: packageEvidence, scan, supplyChain };
   const record = Object.freeze({
     candidate_sha: candidate,
     evidence: Object.freeze(Object.fromEntries(

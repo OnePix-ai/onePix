@@ -1,0 +1,314 @@
+import { readFile, readdir } from "node:fs/promises";
+import { extname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { parse as parseYaml } from "yaml";
+
+import { scanDesktopWorkflowsProductionSources } from "./run-desktop-workflows-production-scan.mjs";
+
+const expectedUpdateMethods = Object.freeze([
+  "check",
+  "download",
+  "get",
+  "restartAndInstall",
+  "subscribe",
+]);
+const expectedAllowBuilds = Object.freeze([
+  "electron",
+  "electron-winstaller",
+  "esbuild",
+]);
+const updaterOwner = "apps/desktop/src/main/electron-update-adapter.ts";
+
+export async function scanReleaseHardeningProductionSources(repositoryRoot, options = {}) {
+  const root = resolve(repositoryRoot);
+  const readText = options.readText ?? ((path) => readFile(path, "utf8"));
+  const scanBaseline = options.scanBaseline ?? scanDesktopWorkflowsProductionSources;
+  const validateWorkflow = options.validateWorkflow ?? await loadWorkflowPolicy();
+  await scanBaseline(root, { readText });
+
+  const [desktopSources, packageSources] = await Promise.all([
+    readSources(join(root, "apps", "desktop", "src"), readText),
+    readPackageSources(join(root, "packages"), readText),
+  ]);
+  const sourceFiles = [...desktopSources, ...packageSources];
+  const paths = {
+    releaseConfig: join(root, "electron-builder.release.yml"),
+    updateApi: join(root, "apps", "desktop", "src", "preload", "update-api.ts"),
+    workflow: join(root, ".github", "workflows", "desktop-build.yml"),
+    workspace: join(root, "pnpm-workspace.yaml"),
+  };
+  const [releaseConfigSource, updateApiSource, workflowSource, workspaceSource] =
+    await Promise.all([
+      readText(paths.releaseConfig),
+      readText(paths.updateApi),
+      readText(paths.workflow),
+      readText(paths.workspace),
+    ]);
+
+  assertUpdaterImports(sourceFiles, root);
+  assertUpdateFeedAuthority(desktopSources, root);
+  assertNoReleaseSecretsInRendererOrPreload(desktopSources, root);
+  assertNoPrivateSigningMaterial(
+    [...sourceFiles, {
+      path: paths.releaseConfig,
+      source: releaseConfigSource,
+    }, {
+      path: paths.workflow,
+      source: workflowSource,
+    }],
+    root,
+  );
+  assertUpdateMethods(updateApiSource);
+  assertNoUpdateModal(desktopSources, root);
+  assertProtectedReleaseConfig(releaseConfigSource);
+  assertNoMutableBinarySources([
+    { path: paths.releaseConfig, source: releaseConfigSource },
+    { path: paths.workflow, source: workflowSource },
+  ], root);
+  assertNoPythonRuntime(sourceFiles, root);
+  assertAllowBuilds(workspaceSource);
+  validateWorkflow(parseYaml(workflowSource));
+  return "pass";
+}
+
+async function loadWorkflowPolicy() {
+  await import("./register-typescript-relative-loader.mjs");
+  const { assertReleaseHardeningWorkflowPolicy } = await import(
+    "./quality/release-hardening/aggregate-audit.mjs"
+  );
+  return assertReleaseHardeningWorkflowPolicy;
+}
+
+function assertUpdaterImports(files, repositoryRoot) {
+  const importPattern = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|\brequire\s*\(\s*)["']electron-updater["']/gu;
+  let ownerImports = 0;
+  for (const file of files) {
+    const matches = file.source.match(importPattern) ?? [];
+    if (matches.length === 0) continue;
+    const path = relative(repositoryRoot, file.path).split("\\").join("/");
+    if (path !== updaterOwner) {
+      throw new Error(`ReleaseHardening updater import escaped Main release module: ${path}`);
+    }
+    ownerImports += matches.length;
+  }
+  if (ownerImports !== 1) {
+    throw new Error("ReleaseHardening updater import owner is missing or duplicated");
+  }
+}
+
+function assertUpdateFeedAuthority(files, repositoryRoot) {
+  const owner = files.find((file) =>
+    relative(repositoryRoot, file.path).split("\\").join("/") === updaterOwner
+  );
+  if (
+    owner === undefined ||
+    (owner.source.match(/\.setFeedURL\s*\(/gu) ?? []).length !== 1 ||
+    !owner.source.includes(
+      "updater.setFeedURL({ ...githubFeedIdentity, channel: nativeChannel });",
+    )
+  ) {
+    throw new Error("ReleaseHardening update feed authority is dynamic, duplicated, or missing");
+  }
+  for (const file of files) {
+    const path = relative(repositoryRoot, file.path).split("\\").join("/");
+    if (
+      path !== updaterOwner &&
+      (/\.setFeedURL\s*\(/u.test(file.source) || /updateFeedUrl|feed[_-]?url/iu.test(file.source))
+    ) {
+      throw new Error(`ReleaseHardening update feed authority escaped its Main owner: ${path}`);
+    }
+  }
+}
+
+function assertNoReleaseSecretsInRendererOrPreload(files, repositoryRoot) {
+  const secretName = /\b(?:APPLE_API_(?:ISSUER|KEY|KEY_ID)|APPLE_TEAM_ID|CSC_(?:KEY_PASSWORD|LINK)|MAC_CODE_SIGN_IDENTITY|RELEASE_(?:CANDIDATE_MANIFEST|PROTECTED)|WINDOWS_CERTIFICATE_(?:SHA1|SUBJECT))\b/u;
+  for (const file of files) {
+    const path = relative(repositoryRoot, file.path).split("\\").join("/");
+    if (
+      (path.includes("/renderer/") || path.includes("/preload/")) &&
+      secretName.test(file.source)
+    ) {
+      throw new Error(`ReleaseHardening release secret reached Renderer or Preload: ${path}`);
+    }
+  }
+}
+
+function assertNoPrivateSigningMaterial(files, repositoryRoot) {
+  const privateMaterial = /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|(?:file:|["'`])[^\n"'`]*\.(?:p12|pfx|key)(?:["'`]|\s|$)/iu;
+  for (const file of files) {
+    if (privateMaterial.test(file.source)) {
+      throw new Error(
+        `ReleaseHardening private signing material entered source or package input: ${relative(repositoryRoot, file.path)}`,
+      );
+    }
+  }
+}
+
+function assertUpdateMethods(source) {
+  const interfaceBlock = source.match(
+    /export interface UpdatesApi\s*\{([\s\S]*?)\n\}/u,
+  )?.[1];
+  const implementationBlock = source.match(
+    /return Object\.freeze\(\{([\s\S]*?)\n  \}\);/u,
+  )?.[1];
+  if (interfaceBlock === undefined || implementationBlock === undefined) {
+    throw new Error("ReleaseHardening exact update methods surface is missing");
+  }
+  const interfaceMethods = [
+    ...interfaceBlock.matchAll(/^  ([A-Za-z][A-Za-z0-9]*)\(/gmu),
+  ].map((match) => match[1]).sort();
+  const implementationMethods = [
+    ...implementationBlock.matchAll(/^    ([A-Za-z][A-Za-z0-9]*)(?::|,)/gmu),
+  ].map((match) => match[1]).sort();
+  if (
+    interfaceMethods.join("\n") !== expectedUpdateMethods.join("\n") ||
+    implementationMethods.join("\n") !== expectedUpdateMethods.join("\n")
+  ) {
+    throw new Error("ReleaseHardening update methods must remain the exact five-method Preload surface");
+  }
+}
+
+function assertNoUpdateModal(files, repositoryRoot) {
+  for (const file of files) {
+    const path = relative(repositoryRoot, file.path).split("\\").join("/");
+    if (
+      /update/iu.test(path) &&
+      /\bnew\s+BrowserWindow\s*\(|\bshowMessageBox\s*\(|\bmodal\s*:\s*true/iu
+        .test(file.source)
+    ) {
+      throw new Error(`ReleaseHardening update modal or second user window detected: ${path}`);
+    }
+  }
+}
+
+function assertProtectedReleaseConfig(source) {
+  const value = parseYaml(source);
+  if (
+    value?.directories?.output !== "../../release/protected" ||
+    value?.publish?.provider !== "github" ||
+    value?.publish?.owner !== "OnePix-ai" ||
+    value?.publish?.repo !== "onePix" ||
+    value?.mac?.identity !== "${env.MAC_CODE_SIGN_IDENTITY}" ||
+    value?.mac?.hardenedRuntime !== true ||
+    value?.mac?.notarize !== true ||
+    value?.win?.certificateSubjectName !== "${env.WINDOWS_CERTIFICATE_SUBJECT}" ||
+    value?.win?.signAndEditExecutable !== true
+  ) {
+    throw new Error("ReleaseHardening protected publication is unsigned or has invalid signing policy");
+  }
+  if (value?.nsis?.deleteAppDataOnUninstall !== false) {
+    throw new Error("ReleaseHardening uninstall policy must retain user data");
+  }
+}
+
+function assertNoMutableBinarySources(files, repositoryRoot) {
+  for (const file of files) {
+    const path = relative(repositoryRoot, file.path).split("\\").join("/");
+    if (path !== ".github/workflows/desktop-build.yml") {
+      if (/releases\/latest|\/latest\/download|binarySource\s*:/iu.test(file.source)) {
+        throw new Error(`ReleaseHardening mutable binary source detected: ${path}`);
+      }
+      continue;
+    }
+    const workflow = parseYaml(file.source);
+    for (const job of Object.values(workflow?.jobs ?? {})) {
+      for (const step of job?.steps ?? []) {
+        if (
+          typeof step?.uses === "string" &&
+          !step.uses.startsWith("./") &&
+          !/@[a-f0-9]{40}$/u.test(step.uses)
+        ) {
+          throw new Error(`ReleaseHardening mutable binary source detected: ${path}`);
+        }
+        if (
+          step?.uses?.startsWith("actions/checkout@") &&
+          typeof step?.with?.repository === "string" &&
+          !/^[a-f0-9]{40}$/u.test(step.with.ref ?? "")
+        ) {
+          throw new Error(`ReleaseHardening mutable binary source detected: ${path}`);
+        }
+        if (
+          typeof step?.run === "string" &&
+          /(?:curl|wget|Invoke-WebRequest)[^\n]*(?:releases\/latest|\/latest\/download|refs\/heads\/(?:main|master))/iu
+            .test(step.run)
+        ) {
+          throw new Error(`ReleaseHardening mutable binary source detected: ${path}`);
+        }
+      }
+    }
+    if (!plainWorkflow(workflow)) {
+      throw new Error(
+        `ReleaseHardening mutable binary source detected: ${path}`,
+      );
+    }
+  }
+}
+
+function plainWorkflow(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function assertNoPythonRuntime(files, repositoryRoot) {
+  const forbidden = /python(?:3)?\s+-m|spawn\([^\n]*["']python|execFile\([^\n]*["']python|reference\/python/iu;
+  for (const file of files) {
+    if (forbidden.test(file.source)) {
+      throw new Error(
+        `ReleaseHardening Python production runtime detected: ${relative(repositoryRoot, file.path)}`,
+      );
+    }
+  }
+}
+
+function assertAllowBuilds(source) {
+  const value = parseYaml(source);
+  const entries = Object.entries(value?.allowBuilds ?? {})
+    .filter(([, enabled]) => enabled === true)
+    .map(([name]) => name)
+    .sort();
+  if (entries.join("\n") !== expectedAllowBuilds.join("\n")) {
+    throw new Error("ReleaseHardening workspace allowBuilds expanded beyond the reviewed set");
+  }
+}
+
+async function readSources(root, readText) {
+  const files = [];
+  async function visit(path) {
+    const entries = await readdir(path, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const child = join(path, entry.name);
+      if (entry.isDirectory()) {
+        await visit(child);
+      } else if ([".js", ".mjs", ".ts", ".tsx"].includes(extname(entry.name))) {
+        files.push({ path: child, source: await readText(child) });
+      }
+    }
+  }
+  await visit(root);
+  return files;
+}
+
+async function readPackageSources(packagesRoot, readText) {
+  const files = [];
+  for (const entry of await readdir(packagesRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const sourceRoot = join(packagesRoot, entry.name, "src");
+    try {
+      files.push(...await readSources(sourceRoot, readText));
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+  }
+  return files;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try {
+    await scanReleaseHardeningProductionSources(process.cwd());
+    process.stdout.write("RELEASE_HARDENING_PRODUCTION_SCAN_PASS\n");
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  }
+}
