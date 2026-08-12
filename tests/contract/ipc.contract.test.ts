@@ -73,6 +73,7 @@ describe("desktop IPC contract exports", () => {
       | "batch"
       | "health"
       | "history"
+      | "project"
       | "providers"
       | "resource"
       | "settings"
@@ -91,6 +92,20 @@ describe("desktop IPC contract exports", () => {
     expectTypeOf<keyof OnePixApi["history"]>().toEqualTypeOf<
       "deleteTask" | "exportTask" | "get" | "importLegacy" | "list" |
         "saveVideo"
+    >();
+    expectTypeOf<keyof OnePixApi["project"]>().toEqualTypeOf<
+      | "create"
+      | "list"
+      | "listFiles"
+      | "openFolder"
+      | "pickFolder"
+      | "previewFile"
+      | "referenceFile"
+      | "referenceFileForAgent"
+      | "relocate"
+      | "remove"
+      | "rename"
+      | "renameTask"
     >();
     expectTypeOf<HistoryVideoSaveValue>().toMatchTypeOf<
       | { readonly schema_version: 1; readonly status: "cancelled" }

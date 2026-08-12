@@ -477,6 +477,7 @@ describe("ipcContract", () => {
       ipcContract[ipcChannels.taskStart].request.safeParse({
         input: pipelineRequest,
         task_id: preparedTaskId,
+        workspace: { display_title: "新任务", output_policy: "global" },
       }).success,
     ).toBe(true);
     expect(
@@ -1206,6 +1207,7 @@ describe("ipcContract", () => {
       ipcContract[ipcChannels.taskStart].request.safeParse({
         input: pipelineRequest,
         task_id: preparedTaskId,
+        workspace: { display_title: "新任务", output_policy: "global" },
       }).success,
     ).toBe(true);
     expect(
@@ -1380,7 +1382,9 @@ describe("Batch IPC contracts", () => {
 
   it("accepts the three exact Batch IPC methods", () => {
     expect(desktopBatchCreateInputSchema.parse(input)).toEqual(input);
-    expect(ipcContract[ipcChannels.batchStart].request.parse({ input })).toEqual({ input });
+    const workspace = { display_title: "新任务", output_policy: "global" };
+    expect(ipcContract[ipcChannels.batchStart].request.parse({ input, workspace }))
+      .toEqual({ input, workspace });
     expect(ipcContract[ipcChannels.batchStart].response.parse({
       ok: true,
       value: { batch_id: "task_batch" },

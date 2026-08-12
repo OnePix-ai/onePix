@@ -97,6 +97,7 @@ import {
 import type { ActivePlaybackAccess } from "./protocols/playback-protocol.js";
 import type { ActiveHistoryMediaAccess } from
   "./protocols/history-media-protocol.js";
+import type { ProjectService } from "./project-service.js";
 
 type Dispose = () => void;
 
@@ -221,6 +222,23 @@ export interface IpcHandlerDependencies {
     authorize(preview: PreviewRef): Promise<void>;
     revoke(previewId: string): void;
   };
+  project: Pick<
+    ProjectService,
+    | "create"
+    | "createTaskWorkspaces"
+    | "deleteTaskWorkspaces"
+    | "list"
+    | "listFiles"
+    | "openFolder"
+    | "pickFolder"
+    | "previewFile"
+    | "referenceFile"
+    | "referenceFileForAgent"
+    | "relocate"
+    | "remove"
+    | "rename"
+    | "renameTask"
+  >;
   providerCatalog: { list(): Promise<unknown> | unknown };
   providerConfiguration: {
     apply(draft: ProviderProfileDraft): Promise<SafeProviderProfile>;
@@ -462,6 +480,47 @@ function historyIpcFailure(error: unknown): IpcFailure {
     ? "History service unavailable"
     : "History task data is unavailable";
   return new IpcFailure(code, message);
+}
+
+const projectFailureCodes = new Set([
+  "PROJECT_CONFLICT",
+  "PROJECT_FILE_INVALID_NODE",
+  "PROJECT_FILE_SCAN_LIMIT",
+  "PROJECT_FILE_UNAVAILABLE",
+  "PROJECT_INVALID_SELECTION",
+  "PROJECT_NAME_CONFLICT",
+  "PROJECT_UNAVAILABLE",
+  "TASK_WORKSPACE_UNAVAILABLE",
+]);
+
+const projectFailureChannels = new Set<IpcChannel>([
+  ipcChannels.batchStart,
+  ipcChannels.projectCreate,
+  ipcChannels.projectFilesList,
+  ipcChannels.projectFolderOpen,
+  ipcChannels.projectFilePreview,
+  ipcChannels.projectFileReference,
+  ipcChannels.projectFileAgentReference,
+  ipcChannels.projectList,
+  ipcChannels.projectPickFolder,
+  ipcChannels.projectRelocate,
+  ipcChannels.projectRemove,
+  ipcChannels.projectRename,
+  ipcChannels.taskRename,
+  ipcChannels.taskStart,
+]);
+
+function projectIpcFailure(
+  channel: IpcChannel,
+  error: unknown,
+): IpcFailure | undefined {
+  if (!projectFailureChannels.has(channel)) return undefined;
+  const code = error !== null && typeof error === "object" && "code" in error
+    ? error.code
+    : undefined;
+  return typeof code === "string" && projectFailureCodes.has(code)
+    ? new IpcFailure(code, "Project operation failed")
+    : undefined;
 }
 
 class HandlerRegistration implements Registration {
@@ -784,6 +843,9 @@ class HandlerRegistration implements Registration {
         this.#requireUtilityReady();
         const entry = this.#getOrCreateEntry(sender, frame, send);
         const input = (request as IpcRequest<typeof ipcChannels.batchStart>).input;
+        const workspace = (
+          request as IpcRequest<typeof ipcChannels.batchStart>
+        ).workspace;
         const ids = Array.from(
           { length: input.topics.length + 1 },
           () => this.#dependencies.nextTaskId(),
@@ -801,6 +863,7 @@ class HandlerRegistration implements Registration {
         }
         this.#requireLiveEntry(entry);
         this.#claimBatch(entry, command.batch_id);
+        let workspaceTaskIds: readonly TaskId[] = [];
         try {
           this.#batchActivities.set(command.batch_id, batchActivitySchema.parse({
             active_index: null,
@@ -814,9 +877,23 @@ class HandlerRegistration implements Registration {
             schema_version: 1,
             total: command.input.topics.length,
           }));
+          workspaceTaskIds = await this.#dependencies.project.createTaskWorkspaces(
+            [command.batch_id, ...command.child_task_ids],
+            workspace,
+          );
+          this.#requireLiveEntry(entry);
           this.#dependencies.utility.request(command);
         } catch (error) {
+          let rollbackError: unknown;
+          if (workspaceTaskIds.length > 0) {
+            try {
+              await this.#dependencies.project.deleteTaskWorkspaces(workspaceTaskIds);
+            } catch (caught) {
+              rollbackError = caught;
+            }
+          }
           this.#releaseBatchCapture(entry, command.batch_id);
+          if (rollbackError !== undefined) throw rollbackError;
           throw error;
         }
         return { batch_id: command.batch_id };
@@ -894,6 +971,113 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
+      case ipcChannels.projectPickFolder:
+        return await this.#runProjectRequest(sender, frame, send, async () =>
+          await this.#dependencies.project.pickFolder() ?? {}
+        );
+      case ipcChannels.projectCreate: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectCreate
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.create(
+            projectRequest.selection_id,
+            projectRequest.display_name,
+          )
+        );
+      }
+      case ipcChannels.projectList:
+        return this.#runProjectRequest(sender, frame, send, async () => ({
+          projects: await this.#dependencies.project.list(),
+        }));
+      case ipcChannels.projectRelocate: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectRelocate
+        >;
+        return this.#runProjectRequest(sender, frame, send, async () =>
+          await this.#dependencies.project.relocate(
+            projectRequest.project_id,
+            projectRequest.expected_revision,
+          ) ?? {}
+        );
+      }
+      case ipcChannels.projectRemove: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectRemove
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.remove(
+            projectRequest.project_id,
+            projectRequest.expected_revision,
+          )
+        );
+      }
+      case ipcChannels.projectRename: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectRename
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.rename(
+            projectRequest.project_id,
+            projectRequest.display_name,
+            projectRequest.expected_revision,
+          )
+        );
+      }
+      case ipcChannels.projectFilesList: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFilesList
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.listFiles(
+            projectRequest.scope,
+            projectRequest.node_id,
+            projectRequest.cursor,
+          )
+        );
+      }
+      case ipcChannels.projectFilePreview: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFilePreview
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.previewFile(
+            projectRequest.scope,
+            projectRequest.node_id,
+          )
+        );
+      }
+      case ipcChannels.projectFileReference: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFileReference
+        >;
+        return this.#referenceProjectFile(
+          projectRequest,
+          sender,
+          frame,
+          send,
+        );
+      }
+      case ipcChannels.projectFileAgentReference: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFileAgentReference
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.referenceFileForAgent(
+            projectRequest.scope,
+            projectRequest.node_id,
+          )
+        );
+      }
+      case ipcChannels.projectFolderOpen: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFolderOpen
+        >;
+        return this.#runProjectRequest(sender, frame, send, async () => {
+          await this.#dependencies.project.openFolder(projectRequest.scope);
+          return {};
+        });
+      }
       case ipcChannels.providerCatalog:
         this.#requireActive();
         return { providers: await this.#dependencies.providerCatalog.list() };
@@ -1035,6 +1219,9 @@ class HandlerRegistration implements Registration {
           throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
         }
         const pipelineRequest = (request as IpcRequest<typeof ipcChannels.taskStart>).input;
+        const workspace = (
+          request as IpcRequest<typeof ipcChannels.taskStart>
+        ).workspace;
         this.#validatePreparedPipelineRequest(prepared, pipelineRequest);
         const command = parseCommand({
           ...this.#commandMetadata(),
@@ -1044,19 +1231,43 @@ class HandlerRegistration implements Registration {
         });
         this.#requireActive();
         let ownershipConsumed = false;
+        let workspaceTaskIds: readonly TaskId[] = [];
         try {
           this.#consumePrepared(entry, prepared);
           ownershipConsumed = true;
           this.#addSubscription(sender, frame, send, taskId, false);
+          workspaceTaskIds = await this.#dependencies.project.createTaskWorkspaces(
+            [taskId],
+            workspace,
+          );
+          this.#requireLiveEntry(entry);
           this.#dependencies.utility.request(command);
         } catch (error) {
+          let rollbackError: unknown;
+          if (workspaceTaskIds.length > 0) {
+            try {
+              await this.#dependencies.project.deleteTaskWorkspaces(workspaceTaskIds);
+            } catch (caught) {
+              rollbackError = caught;
+            }
+          }
           if (ownershipConsumed) {
             this.#removeTaskCapture(sender, taskId);
             this.#scheduleResourceCleanup(taskId);
           }
+          if (rollbackError !== undefined) throw rollbackError;
           throw error;
         }
         return { task_id: taskId };
+      }
+      case ipcChannels.taskRename: {
+        const taskRequest = request as IpcRequest<typeof ipcChannels.taskRename>;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.renameTask(
+            taskRequest.task_id,
+            taskRequest.display_name,
+          )
+        );
       }
       case ipcChannels.taskPrepare:
         return this.#prepareTask(sender, frame, send);
@@ -1178,6 +1389,10 @@ class HandlerRegistration implements Registration {
       }
       if (error instanceof IpcFailure) {
         return failure(channel, error.code, error.message);
+      }
+      const projectFailure = projectIpcFailure(channel, error);
+      if (projectFailure !== undefined) {
+        return failure(channel, projectFailure.code, projectFailure.message);
       }
       return failure(channel, "M1_IPC_INTERNAL", "Request failed");
     }
@@ -1724,6 +1939,61 @@ class HandlerRegistration implements Registration {
         throw error;
       }
       throw new IpcFailure("M1_IPC_INTERNAL", "Request failed");
+    } finally {
+      prepared.selectionInFlight = false;
+    }
+  }
+
+  async #runProjectRequest<T>(
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    this.#requireActive();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const result = await operation();
+    this.#requireLiveEntry(entry);
+    return result;
+  }
+
+  async #referenceProjectFile(
+    request: IpcRequest<typeof ipcChannels.projectFileReference>,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<{ readonly display_name: string; readonly resource: ResourceRef }> {
+    this.#requireActive();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const prepared = this.#requirePrepared(entry, request.task_id);
+    if (prepared.selectionInFlight) {
+      throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+    }
+    prepared.selectionInFlight = true;
+    try {
+      const selected = await this.#dependencies.project.referenceFile(
+        request.scope,
+        request.node_id,
+        request.task_id,
+      );
+      if (
+        !this.#active ||
+        !entry.active ||
+        entry.preparedTasks.get(prepared.taskId) !== prepared ||
+        this.#isSenderDestroyed(entry.sender) ||
+        !this.#isCurrentFrame(entry.frame) ||
+        this.#isPreparedExpired(prepared)
+      ) {
+        this.#releasePrepared(entry, prepared, true);
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+      const resource = resourceRefSchema.parse(selected.resource);
+      if (resource.task_id !== prepared.taskId) {
+        this.#releasePrepared(entry, prepared, true);
+        throw new IpcFailure("M1_IPC_INVALID_REQUEST", "Invalid request");
+      }
+      prepared.resources.set(resourceIdentity(resource), resource);
+      return { display_name: selected.display_name, resource };
     } finally {
       prepared.selectionInFlight = false;
     }

@@ -53,6 +53,7 @@ import {
   projectFolderSelectionSchema,
   projectResourceValueSchema,
   rendererProjectSummarySchema,
+  taskWorkspaceSelectionSchema,
   workspaceFileScopeSchema,
 } from "./project.js";
 
@@ -203,6 +204,7 @@ const batchRequestSchema = z.object({ batch_id: taskIdSchema }).strict();
 const batchValueSchema = z.object({ batch_id: taskIdSchema }).strict();
 const batchStartRequestSchema = z.object({
   input: desktopBatchCreateInputSchema,
+  workspace: taskWorkspaceSelectionSchema,
 }).strict();
 const batchEventSchema = z.object({
   activity: batchActivitySchema,
@@ -376,6 +378,7 @@ const taskStartRequestSchema = z
   .object({
     input: pipelineRequestSchema,
     task_id: taskIdSchema,
+    workspace: taskWorkspaceSelectionSchema,
   })
   .strict();
 const resourceSelectRequestSchema = z

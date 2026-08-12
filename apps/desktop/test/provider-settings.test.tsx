@@ -248,6 +248,7 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
           throw new Error("not used");
         },
       },
+      project: {} as OnePixApi["project"],
       providers: {
         actionTransferCatalog: async () => [],
         catalog: async () => [],

@@ -553,6 +553,7 @@ function createApiHarness(
       },
     },
     health: { get: async () => ({}) },
+    project: {} as OnePixApi["project"],
     history: {
       deleteTask: async () => {
         throw new Error("Quick Create does not delete history");
@@ -3196,6 +3197,7 @@ describe("Standard Quick Create", () => {
       "batch",
       "health",
       "history",
+      "project",
       "providers",
       "resource",
       "settings",

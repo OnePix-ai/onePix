@@ -411,7 +411,7 @@ describe("registerProtocolHandlers", () => {
 
     protocol.unhandleFailures.set("onepix", 0);
     const registration = install();
-    expect(protocol.handlers.size).toBe(5);
+    expect(protocol.handlers.size).toBe(6);
     registration.dispose();
   });
 });

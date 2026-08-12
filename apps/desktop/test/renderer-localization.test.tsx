@@ -80,6 +80,7 @@ function localizedApi(): OnePixApi {
       subscribe: () => () => undefined,
     },
     health: { get: async () => ({}) },
+    project: {} as OnePixApi["project"],
     history: {
       deleteTask: async () => ({
         schema_version: 1,
