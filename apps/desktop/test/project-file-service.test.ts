@@ -9,6 +9,7 @@ import {
   rename,
   rm,
   symlink,
+  type FileHandle,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -32,6 +33,7 @@ import type {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  createProjectDirectoryScanLimiter,
   ProjectFileService,
   ProjectFileServiceError,
 } from "../src/main/project-file-service.js";
@@ -198,6 +200,25 @@ describe("ProjectFileService", () => {
     };
   }
 
+  function observedDirectoryScanLimiter(limit: number) {
+    const productionLimiter = createProjectDirectoryScanLimiter(limit);
+    let releaseCalls = 0;
+    let reservations = 0;
+    return {
+      counts: () => ({ releaseCalls, reservations }),
+      limiter: {
+        reserve: () => {
+          const release = productionLimiter.reserve();
+          reservations += 1;
+          return () => {
+            releaseCalls += 1;
+            release();
+          };
+        },
+      },
+    };
+  }
+
   it("projects only safe visible regular files and directories in both scopes", async () => {
     const outside = join(temporaryRoot, "outside.txt");
     await writeFile(outside, "outside");
@@ -330,8 +351,8 @@ describe("ProjectFileService", () => {
     const { service } = harness({
       beforeDirectoryEnumeration,
       beforeDirectoryOpen,
+      directoryScanLimiter: createProjectDirectoryScanLimiter(2),
       enumerateDirectory,
-      maxConcurrentDirectoryScans: 2,
       nextCursorId,
       nextNodeId,
     });
@@ -353,17 +374,200 @@ describe("ProjectFileService", () => {
     expect(enumerateDirectory).toHaveBeenCalledTimes(3);
   });
 
+  it("shares the production scan bound across service instances at N/N+1 and recovers capacity", async () => {
+    let entered = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const enumerateDirectory = vi.fn(boundEnumeration);
+    const beforeDirectoryOpen = vi.fn();
+    const beforeDirectoryEnumeration = vi.fn(async () => {
+      entered += 1;
+      if (entered <= 4) await gate;
+    });
+    const nextNodeId = vi.fn(() => id("project_node", nextNode++));
+    const nextCursorId = vi.fn(() => id("project_cursor", nextCursor++));
+    const first = harness({
+      beforeDirectoryEnumeration,
+      beforeDirectoryOpen,
+      enumerateDirectory,
+      nextCursorId,
+      nextNodeId,
+    }).service;
+    const second = harness({
+      beforeDirectoryEnumeration,
+      beforeDirectoryOpen,
+      enumerateDirectory,
+      nextCursorId,
+      nextNodeId,
+    }).service;
+
+    const active = [
+      list(first),
+      list(first, { kind: "global" }),
+      list(second),
+      list(second, { kind: "global" }),
+    ];
+    let overflow: unknown;
+    let callsBeforeRelease: Record<string, number> = {};
+    try {
+      await vi.waitFor(() => expect(beforeDirectoryEnumeration).toHaveBeenCalledTimes(4));
+      overflow = await list(second).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      callsBeforeRelease = {
+        cursorGrants: nextCursorId.mock.calls.length,
+        enumerations: enumerateDirectory.mock.calls.length,
+        nodeGrants: nextNodeId.mock.calls.length,
+        opens: beforeDirectoryOpen.mock.calls.length,
+      };
+    } finally {
+      release();
+      await Promise.allSettled(active);
+    }
+    const recovered = await list(second);
+
+    expect(overflow).toBeInstanceOf(ProjectFileServiceError);
+    expect(overflow).toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+      message: "Project file operation failed",
+    });
+    expect(callsBeforeRelease).toEqual({
+      cursorGrants: 0,
+      enumerations: 0,
+      nodeGrants: 0,
+      opens: 4,
+    });
+    expect(recovered.items).toHaveLength(2);
+    expect(enumerateDirectory).toHaveBeenCalledTimes(5);
+  });
+
+  it("rejects cursor overflow before opening and preserves the cursor for capacity recovery", async () => {
+    await rm(join(projectRoot, "brief.txt"));
+    await writeNumberedFiles(projectRoot, 200);
+    const cursorOpen = vi.fn();
+    const cursorEnumeration = vi.fn(boundEnumeration);
+    const cursorNodeId = vi.fn(() => id("project_node", nextNode++));
+    const cursorId = vi.fn(() => id("project_cursor", nextCursor++));
+    const cursorService = harness({
+      beforeDirectoryOpen: cursorOpen,
+      enumerateDirectory: cursorEnumeration,
+      nextCursorId: cursorId,
+      nextNodeId: cursorNodeId,
+    }).service;
+    const firstPage = await list(cursorService);
+    expect(firstPage.cursor).not.toBeNull();
+    cursorOpen.mockClear();
+    cursorEnumeration.mockClear();
+    cursorNodeId.mockClear();
+    cursorId.mockClear();
+
+    let entered = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const beforeDirectoryEnumeration = vi.fn(async () => {
+      entered += 1;
+      if (entered <= 4) await gate;
+    });
+    const firstBlocker = harness({ beforeDirectoryEnumeration }).service;
+    const secondBlocker = harness({ beforeDirectoryEnumeration }).service;
+    const active = [
+      list(firstBlocker),
+      list(firstBlocker, { kind: "global" }),
+      list(secondBlocker),
+      list(secondBlocker, { kind: "global" }),
+    ];
+    let overflow: unknown;
+    let callsBeforeRelease: Record<string, number> = {};
+    try {
+      await vi.waitFor(() => expect(beforeDirectoryEnumeration).toHaveBeenCalledTimes(4));
+      overflow = await list(
+        cursorService,
+        { kind: "project", project_id: PROJECT_ID },
+        null,
+        firstPage.cursor,
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      callsBeforeRelease = {
+        cursorGrants: cursorId.mock.calls.length,
+        enumerations: cursorEnumeration.mock.calls.length,
+        nodeGrants: cursorNodeId.mock.calls.length,
+        opens: cursorOpen.mock.calls.length,
+      };
+    } finally {
+      release();
+      await Promise.allSettled(active);
+    }
+    const recovered = await list(
+      cursorService,
+      { kind: "project", project_id: PROJECT_ID },
+      null,
+      firstPage.cursor,
+    );
+
+    expect(overflow).toBeInstanceOf(ProjectFileServiceError);
+    expect(overflow).toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+      message: "Project file operation failed",
+    });
+    expect(callsBeforeRelease).toEqual({
+      cursorGrants: 0,
+      enumerations: 0,
+      nodeGrants: 0,
+      opens: 0,
+    });
+    expect(recovered.items.map(({ relative_path }) => relative_path))
+      .toEqual(["entry-0199.txt"]);
+    expect(cursorOpen).toHaveBeenCalledTimes(2);
+    expect(cursorEnumeration).toHaveBeenCalledTimes(1);
+    expect(cursorNodeId).toHaveBeenCalledTimes(1);
+    expect(cursorId).not.toHaveBeenCalled();
+  });
+
+  it("releases exactly one permit when a directory handle close fails", async () => {
+    const observed = observedDirectoryScanLimiter(1);
+    let failedHandle: FileHandle | undefined;
+    let injected = false;
+    const { service } = harness({
+      beforeDirectoryEnumeration: async (handle: FileHandle) => {
+        if (injected) return;
+        injected = true;
+        failedHandle = handle;
+        vi.spyOn(handle, "close").mockRejectedValueOnce(
+          Object.assign(new Error("close failed"), { code: "EIO" }),
+        );
+      },
+      directoryScanLimiter: observed.limiter,
+      enumerateDirectory: boundEnumeration,
+    });
+
+    try {
+      await expect(list(service)).resolves.toMatchObject({ items: { length: 2 } });
+      await expect(list(service)).resolves.toMatchObject({ items: { length: 2 } });
+      expect(observed.counts()).toEqual({ releaseCalls: 2, reservations: 2 });
+    } finally {
+      await failedHandle?.close().catch(() => undefined);
+    }
+  });
+
   it.each([
     ["helper error", Object.assign(new Error("failed"), { code: "EIO" })],
     ["helper timeout", Object.assign(new Error("timed out"), { code: "ETIMEDOUT" })],
     ["helper cancellation", Object.assign(new Error("cancelled"), { code: "ABORT_ERR" })],
   ])("releases scan capacity after %s", async (_name, failure) => {
+    const observed = observedDirectoryScanLimiter(1);
     const enumerateDirectory = vi.fn()
       .mockRejectedValueOnce(failure)
       .mockImplementation(boundEnumeration);
     const { service } = harness({
+      directoryScanLimiter: observed.limiter,
       enumerateDirectory,
-      maxConcurrentDirectoryScans: 1,
     });
 
     await expect(list(service)).rejects.toMatchObject({
@@ -371,6 +575,7 @@ describe("ProjectFileService", () => {
     });
     await expect(list(service)).resolves.toMatchObject({ items: { length: 2 } });
     expect(enumerateDirectory).toHaveBeenCalledTimes(2);
+    expect(observed.counts()).toEqual({ releaseCalls: 2, reservations: 2 });
   });
 
   it("binds directory and file node grants to the exact scope revision", async () => {

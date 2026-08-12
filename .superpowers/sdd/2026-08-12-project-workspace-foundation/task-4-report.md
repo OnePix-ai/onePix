@@ -220,3 +220,51 @@ Addressed the helper-concurrency regression against
   promises, callbacks, or queue entries accumulate on overflow.
 - Security: rejection remains sanitized and issues no grants; directory
   identity binding and all post-enumeration checks are unchanged.
+
+## Review fix round 4 (2026-08-13)
+
+Addressed the remaining process-wide scan-limit and cursor pre-acquisition
+finding against `76e1ef414e0359e370e6f367d4ce5ed2a3cbd977`:
+
+- Replaced the instance-local counter with one fixed process-global production
+  limiter shared by every `ProjectFileService`. Tests can inject one explicitly
+  shared limiter with a validated limit, so configuration is deterministic and
+  no root-key registry or cross-test key lifecycle exists.
+- `list` now reserves synchronously before root resolution, nested-directory
+  validation, cursor lookup/consumption, directory opening, or helper spawn.
+  Overflow remains immediate and sanitized, with no waiter queue.
+- The idempotent permit release is owned by an outer `finally`, after directory
+  cleanup, so success, validation/helper failure, timeout/cancellation, and
+  directory-close failure each release exactly once without underflow.
+
+### RED/GREEN evidence
+
+- RED: four scans split across two default-configured service instances reached
+  enumeration and the fifth also opened/completed because each instance had its
+  own counter. GREEN: only the shared N=4 scans acquire resources; N+1 rejects
+  without helper execution or node/cursor grants, and capacity recovers.
+- RED: a saturated cursor continuation opened and validated its directory,
+  deleted the cursor, and only then rejected at `#scan`. GREEN: it opens nothing,
+  issues no grants, retains the cursor, and succeeds after capacity returns.
+- Exactly-once tests wrap the production limiter and cover helper error,
+  timeout, cancellation, plus an injected real directory-handle close error;
+  every successful reservation records one release and later work proceeds.
+
+### Verification
+
+- `pnpm vitest run apps/desktop/test/project-file-service.test.ts` — 1 file,
+  29 tests passed.
+- `pnpm vitest run apps/desktop/test/project-file-service.test.ts apps/desktop/test/project-preview-protocol.test.ts apps/desktop/test/resource-import-service.test.ts apps/desktop/test/security-policy.test.ts apps/desktop/test/protocols.test.ts`
+  — 5 files, 161 tests passed.
+- `pnpm typecheck` — passed.
+- `git diff --check` — passed.
+
+### Self-review
+
+- Resource bound: one module-global limiter has constant state and no keyed map;
+  injection replaces it only for explicitly grouped tests or service contexts.
+- Acquisition/release: parsing is allocation-free; every filesystem/root/
+  directory/helper acquisition is inside the permit, and outer cleanup releases
+  exactly once even when inner directory cleanup rejects.
+- Security: closed errors, confinement/identity checks, grant binding, and
+  preview/protocol privileges are unchanged.

@@ -56,6 +56,31 @@ export class ProjectFileServiceError extends Error {
   }
 }
 
+export interface ProjectDirectoryScanLimiter {
+  reserve(): () => void;
+}
+
+export function createProjectDirectoryScanLimiter(
+  maxConcurrentDirectoryScans = DEFAULT_MAX_CONCURRENT_DIRECTORY_SCANS,
+): ProjectDirectoryScanLimiter {
+  const limit = boundedDirectoryScanLimit(maxConcurrentDirectoryScans);
+  let activeDirectoryScans = 0;
+  return Object.freeze({
+    reserve(): () => void {
+      if (activeDirectoryScans >= limit) throw unavailable();
+      activeDirectoryScans += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        activeDirectoryScans -= 1;
+      };
+    },
+  });
+}
+
+const processDirectoryScanLimiter = createProjectDirectoryScanLimiter();
+
 interface ResourceImportPort {
   import(
     taskId: string,
@@ -75,10 +100,10 @@ interface AgentDocumentIngestionPort {
 interface ProjectFileServiceDependencies {
   readonly agentDocuments: AgentDocumentIngestionPort;
   readonly beforeDirectoryOpen?: () => void;
-  readonly beforeDirectoryEnumeration?: () => Promise<void>;
+  readonly beforeDirectoryEnumeration?: (handle: FileHandle) => Promise<void>;
+  readonly directoryScanLimiter?: ProjectDirectoryScanLimiter;
   readonly enumerateDirectory?: (path: string) => Promise<BoundDirectoryEnumeration>;
   readonly globalWorkspaceRoot: string;
-  readonly maxConcurrentDirectoryScans?: number;
   readonly nextCursorId?: () => string;
   readonly nextNodeId?: () => string;
   readonly previewProtocol: ProjectPreviewProtocol;
@@ -164,11 +189,11 @@ interface OpenedDirectory {
 export class ProjectFileService {
   readonly #agentDocuments: AgentDocumentIngestionPort;
   readonly #beforeDirectoryOpen: (() => void) | undefined;
-  readonly #beforeDirectoryEnumeration: (() => Promise<void>) | undefined;
+  readonly #beforeDirectoryEnumeration: ((handle: FileHandle) => Promise<void>) | undefined;
   readonly #cursors = new Map<string, CursorGrant>();
+  readonly #directoryScanLimiter: ProjectDirectoryScanLimiter;
   readonly #enumerateDirectory: (path: string) => Promise<BoundDirectoryEnumeration>;
   readonly #globalWorkspaceRoot: string;
-  readonly #maxConcurrentDirectoryScans: number;
   readonly #nextCursorId: () => string;
   readonly #nextNodeId: () => string;
   readonly #indexedNodeCounts = new Map<string, number>();
@@ -181,17 +206,14 @@ export class ProjectFileService {
   readonly #shell: { openPath(path: string): Promise<string> };
   readonly #usedCursorIds = new Set<string>();
   readonly #usedNodeIds = new Set<string>();
-  #activeDirectoryScans = 0;
 
   constructor(dependencies: ProjectFileServiceDependencies) {
     this.#agentDocuments = dependencies.agentDocuments;
     this.#beforeDirectoryOpen = dependencies.beforeDirectoryOpen;
     this.#beforeDirectoryEnumeration = dependencies.beforeDirectoryEnumeration;
+    this.#directoryScanLimiter = dependencies.directoryScanLimiter ?? processDirectoryScanLimiter;
     this.#enumerateDirectory = dependencies.enumerateDirectory ?? enumerateBoundDirectory;
     this.#globalWorkspaceRoot = validateRootInput(dependencies.globalWorkspaceRoot);
-    this.#maxConcurrentDirectoryScans = boundedDirectoryScanLimit(
-      dependencies.maxConcurrentDirectoryScans,
-    );
     this.#nextCursorId = dependencies.nextCursorId ?? (() => opaqueId("project_cursor"));
     this.#nextNodeId = dependencies.nextNodeId ?? (() => opaqueId("project_node"));
     this.#previewProtocol = dependencies.previewProtocol;
@@ -203,26 +225,31 @@ export class ProjectFileService {
   async list(request: ProjectFileListRequest): Promise<ProjectFilePageV1> {
     try {
       const parsed = parseListRequest(request);
-      const root = await this.#resolveRoot(parsed.scope);
-      this.#synchronizeScope(root);
-      if (parsed.cursor !== null) return await this.#continuePage(parsed, root);
-      let parent: DirectoryGrant = Object.freeze({
-        identity: root.identity,
-        relativePath: null,
-      });
-      if (parsed.parent_node_id !== null) {
-        const parentNode = this.#resolveNode(parsed.scope, parsed.parent_node_id, root);
-        if (parentNode.kind !== "directory") throw invalidNode();
-        await this.#assertDirectory(parentNode, root);
-        parent = Object.freeze({
-          identity: parentNode.identity as DirectoryIdentity,
-          relativePath: parentNode.relativePath,
+      const release = this.#directoryScanLimiter.reserve();
+      try {
+        const root = await this.#resolveRoot(parsed.scope);
+        this.#synchronizeScope(root);
+        if (parsed.cursor !== null) return await this.#continuePage(parsed, root);
+        let parent: DirectoryGrant = Object.freeze({
+          identity: root.identity,
+          relativePath: null,
         });
+        if (parsed.parent_node_id !== null) {
+          const parentNode = this.#resolveNode(parsed.scope, parsed.parent_node_id, root);
+          if (parentNode.kind !== "directory") throw invalidNode();
+          await this.#assertDirectory(parentNode, root);
+          parent = Object.freeze({
+            identity: parentNode.identity as DirectoryIdentity,
+            relativePath: parentNode.relativePath,
+          });
+        }
+        const entries = await this.#scan(root, parent);
+        const finalRoot = await this.#resolveRoot(parsed.scope);
+        if (!sameRoot(root, finalRoot)) throw unavailable();
+        return this.#page(root, parent, entries);
+      } finally {
+        release();
       }
-      const entries = await this.#scan(root, parent);
-      const finalRoot = await this.#resolveRoot(parsed.scope);
-      if (!sameRoot(root, finalRoot)) throw unavailable();
-      return this.#page(root, parent, entries);
     } catch (error) {
       throw closed(error);
     }
@@ -476,16 +503,14 @@ export class ProjectFileService {
   }
 
   async #scan(root: RootGrant, parent: DirectoryGrant): Promise<readonly ScannedEntry[]> {
-    const release = this.#reserveDirectoryScan();
     let directory: OpenedDirectory | undefined;
     try {
       const directoryPath = parent.relativePath === null
         ? root.canonical
         : confinedTarget(root.canonical, parent.relativePath);
-      this.#beforeDirectoryOpen?.();
       directory = await this.#openDirectory(directoryPath, parent, root);
       const scanned: ScannedEntry[] = [];
-      await this.#beforeDirectoryEnumeration?.();
+      await this.#beforeDirectoryEnumeration?.(directory.handle);
       const enumerated = await this.#enumerateDirectory(directoryPath);
       if (!sameDirectory(parent.identity, enumerated.identity)) throw unavailable();
       const candidates: string[] = [];
@@ -541,23 +566,8 @@ export class ProjectFileService {
       await this.#assertOpenDirectory(directory, parent, root);
       return Object.freeze(scanned.sort(compareEntries));
     } finally {
-      try {
-        await directory?.close();
-      } finally {
-        release();
-      }
+      await directory?.close();
     }
-  }
-
-  #reserveDirectoryScan(): () => void {
-    if (this.#activeDirectoryScans >= this.#maxConcurrentDirectoryScans) throw unavailable();
-    this.#activeDirectoryScans += 1;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      this.#activeDirectoryScans -= 1;
-    };
   }
 
   #page(
@@ -651,6 +661,7 @@ export class ProjectFileService {
   ): Promise<OpenedDirectory> {
     let handle: FileHandle | undefined;
     try {
+      this.#beforeDirectoryOpen?.();
       handle = await open(path, constants.O_RDONLY | directoryFlag() | noFollowFlag());
       const opened = await handle.stat();
       if (!opened.isDirectory() || !sameDirectory(parent.identity, opened)) throw unavailable();
@@ -1134,8 +1145,7 @@ interface BoundDirectoryEnumeration {
   readonly names: readonly string[];
 }
 
-function boundedDirectoryScanLimit(value: number | undefined): number {
-  const candidate = value ?? DEFAULT_MAX_CONCURRENT_DIRECTORY_SCANS;
+function boundedDirectoryScanLimit(candidate: number): number {
   if (!Number.isSafeInteger(candidate) || candidate < 1 || candidate > 32) {
     throw new TypeError("Invalid directory scan limit");
   }
