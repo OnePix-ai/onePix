@@ -35,6 +35,5 @@ export default defineConfig({
     },
     include: [...WORKFLOW_PROVIDERS_COVERAGE_TESTS],
     passWithNoTests: false,
-    testTimeout: 20_000,
   },
 });

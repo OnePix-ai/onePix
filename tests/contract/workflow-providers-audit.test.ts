@@ -20,7 +20,7 @@ import * as workflowProvidersTestsModule from "../../scripts/run-workflow-provid
 import { WORKFLOW_PROVIDERS_REPEAT_TEST_NAMES, runWorkflowProvidersRepeat } from "../../scripts/run-workflow-providers-repeat.runtime.mjs";
 // @ts-ignore Executable runner intentionally has no declaration file.
 import { runWorkflowProvidersBoundedNodeCli, runWorkflowProvidersNodeCli } from "../../scripts/quality/workflow-providers/runner.mjs";
-import {
+import workflowProvidersCoverageConfig, {
   WORKFLOW_PROVIDERS_COVERAGE_INCLUDE,
   WORKFLOW_PROVIDERS_COVERAGE_TESTS,
   WORKFLOW_PROVIDERS_COVERAGE_THRESHOLDS,
@@ -517,6 +517,7 @@ describe("Workflow providers local gate runners", () => {
       "packages/provider-adapters/test/runninghub-workflow.test.ts",
       "packages/provider-adapters/test/runninghub-policy.test.ts",
     ]));
+    expect(workflowProvidersCoverageConfig.test?.testTimeout).toBeUndefined();
   });
 
   it("assigns explicit bounded deadlines to every full-gate phase", () => {
