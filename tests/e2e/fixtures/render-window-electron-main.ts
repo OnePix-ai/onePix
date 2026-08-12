@@ -12,7 +12,7 @@ import {
   type BrowserWindowConstructorOptions,
 } from "electron";
 import {
-  m3Limits,
+  mediaLimits,
   renderRequestSchema,
   type RenderRequest,
 } from "@onepix/media";
@@ -168,7 +168,7 @@ function renderRequest(suffix: string): RenderRequest {
     },
     correlation_id: `correlation_01j0000000000000000000000${suffix}`,
     expected_canvas: { height: 180, width: 320 },
-    max_png_bytes: m3Limits.maxPngBytes,
+    max_png_bytes: mediaLimits.maxPngBytes,
     parameters: { enabled: true, title: "Isolated render" },
     purpose: "preview",
     request_id: `render_01j0000000000000000000000${suffix}`,
@@ -200,7 +200,7 @@ function renderRequest(suffix: string): RenderRequest {
     },
     schema_version: 1,
     task_id: taskId,
-    timeout_ms: m3Limits.renderTimeoutMs,
+    timeout_ms: mediaLimits.renderTimeoutMs,
   });
 }
 
@@ -245,7 +245,7 @@ function scope(): RenderGrantScope {
 
 function issueGrant(registry: RenderGrantRegistry) {
   const value = scope();
-  const token = registry.issue(value, m3Limits.renderTimeoutMs);
+  const token = registry.issue(value, mediaLimits.renderTimeoutMs);
   const grant = registry.consume(token, value);
   if (grant === undefined) {
     throw new Error("Fixture grant was not consumed");

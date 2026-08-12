@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { describe, expect, it, vi } from "vitest";
 
-import { m3Limits } from "@onepix/media";
+import { mediaLimits } from "@onepix/media";
 
 import {
   RenderGrantRegistry,
@@ -498,7 +498,7 @@ describe("RenderGrantRegistry", () => {
     -1,
     1.5,
     Number.MAX_SAFE_INTEGER + 1,
-    m3Limits.templateAssetBytes + 1,
+    mediaLimits.templateAssetBytes + 1,
   ])("rejects an invalid or oversized resource size: %s", (size) => {
     const { registry } = registryAt();
 
@@ -516,7 +516,7 @@ describe("RenderGrantRegistry", () => {
     -1,
     1.5,
     Number.MAX_SAFE_INTEGER + 1,
-    m3Limits.downloadBytes + 1,
+    mediaLimits.downloadBytes + 1,
   ])("rejects an invalid or oversized media size: %s", (size) => {
     const { registry } = registryAt();
 
@@ -535,20 +535,20 @@ describe("RenderGrantRegistry", () => {
     const resources = Array.from({ length: 4 }, (_, index) => ({
       digest: digest(index + 1),
       mediaType: "image/png",
-      size: m3Limits.templateAssetBytes,
+      size: mediaLimits.templateAssetBytes,
       target: `resource-${index}`,
     }));
     const media = [
       {
         digest: digest(10),
         mediaType: "video/mp4",
-        size: Math.floor(m3Limits.downloadBytes / 2) + 1,
+        size: Math.floor(mediaLimits.downloadBytes / 2) + 1,
         target: "media-1",
       },
       {
         digest: digest(11),
         mediaType: "video/mp4",
-        size: Math.floor(m3Limits.downloadBytes / 2) + 1,
+        size: Math.floor(mediaLimits.downloadBytes / 2) + 1,
         target: "media-2",
       },
     ];
@@ -556,7 +556,7 @@ describe("RenderGrantRegistry", () => {
     const combinedMedia = [
       {
         ...media[0]!,
-        size: m3Limits.downloadBytes - m3Limits.templateBundleBytes + 1,
+        size: mediaLimits.downloadBytes - mediaLimits.templateBundleBytes + 1,
       },
     ];
 
@@ -630,13 +630,13 @@ describe("RenderGrantRegistry", () => {
     const resources = Array.from({ length: 3 }, (_, index) => ({
       digest: index === 0 ? sharedDigest : `${index}`.repeat(64),
       mediaType: "image/png",
-      size: m3Limits.templateAssetBytes,
+      size: mediaLimits.templateAssetBytes,
       target: `resource-${index}`,
     }));
     const mediaAtLimit = {
       digest: sharedDigest,
       mediaType: "video/mp4",
-      size: m3Limits.downloadBytes - m3Limits.templateBundleBytes,
+      size: mediaLimits.downloadBytes - mediaLimits.templateBundleBytes,
       target: "media-shared",
     };
     const acceptedScope = scope({ media: [mediaAtLimit], resources });

@@ -34,7 +34,7 @@ import {
   type MediaProcessSpawnOptions,
   type VerifiedFfmpegRuntime,
 } from "@onepix/media/node";
-import { m3DiagnosticSchema, m3Limits } from "@onepix/media";
+import { mediaDiagnosticSchema, mediaLimits } from "@onepix/media";
 import {
   createWindowsJobCompilerInvocation,
   createWindowsJobLauncherEnvironment,
@@ -415,7 +415,7 @@ describe("MediaProcessSupervisor", () => {
     if (result.ok) {
       throw new Error("Expected failed fixture process");
     }
-    expect(() => m3DiagnosticSchema.parse(result.diagnostic)).not.toThrow();
+    expect(() => mediaDiagnosticSchema.parse(result.diagnostic)).not.toThrow();
     expect(result.diagnostic).toMatchObject({
       code: "MEDIA_PROCESS_FAILED",
       correlation_id: correlationId,
@@ -488,7 +488,7 @@ describe("MediaProcessSupervisor", () => {
     const result = await supervisor.run({
       ...validRequest(cwd),
       argv: [fixturePath, "multiline-boundary"],
-      logBudgetBytes: m3Limits.ffmpegLogBytes,
+      logBudgetBytes: mediaLimits.ffmpegLogBytes,
       userText: [privateText],
     });
 
@@ -517,7 +517,7 @@ describe("MediaProcessSupervisor", () => {
       const result = await supervisor.run({
         ...validRequest(cwd),
         argv: [fixturePath, "credential-boundary", kind],
-        logBudgetBytes: m3Limits.ffmpegLogBytes,
+        logBudgetBytes: mediaLimits.ffmpegLogBytes,
       });
 
       expect(result.ok).toBe(false);
@@ -611,7 +611,7 @@ describe("MediaProcessSupervisor", () => {
       { argv: ["x".repeat(4_097)] },
       { argv: Array.from({ length: 257 }, () => "x") },
       { executable: "arbitrary-path" },
-      { logBudgetBytes: m3Limits.ffmpegLogBytes + 1 },
+      { logBudgetBytes: mediaLimits.ffmpegLogBytes + 1 },
       { logBudgetBytes: 0 },
       { timeoutMs: 0 },
     ] as const;

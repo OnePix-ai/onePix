@@ -3,7 +3,7 @@ import { deflateSync } from "node:zlib";
 
 import type { RenderUseCaseRequest } from "@onepix/application";
 import { artifactRefSchema, resourceRefSchema } from "@onepix/domain";
-import { m3Limits, renderResultSchema } from "@onepix/media";
+import { mediaLimits, renderResultSchema } from "@onepix/media";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -92,9 +92,9 @@ function manifest(overrides: Record<string, unknown> = {}) {
 function input(overrides: Partial<RenderUseCaseRequest> = {}): RenderUseCaseRequest {
   return {
     budget: {
-      max_bytes: m3Limits.maxPngBytes,
-      max_duration_ms: m3Limits.renderTimeoutMs,
-      timeout_ms: m3Limits.renderTimeoutMs,
+      max_bytes: mediaLimits.maxPngBytes,
+      max_duration_ms: mediaLimits.renderTimeoutMs,
+      timeout_ms: mediaLimits.renderTimeoutMs,
     },
     bundle: {
       digest: bundleDigest,

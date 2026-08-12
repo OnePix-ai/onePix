@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 
 import {
-  m3DiagnosticCodeSchema,
-  m3Limits,
+  mediaDiagnosticCodeSchema,
+  mediaLimits,
   renderRequestSchema,
   renderResultSchema,
 } from "@onepix/media";
@@ -19,7 +19,7 @@ function renderRequest() {
     },
     correlation_id: "correlation_01j00000000000000000000000",
     expected_canvas: { height: 1920, width: 1080 },
-    max_png_bytes: m3Limits.maxPngBytes,
+    max_png_bytes: mediaLimits.maxPngBytes,
     parameters: { title: "Hello" },
     purpose: "preview",
     request_id: "render_01j00000000000000000000000",
@@ -33,7 +33,7 @@ function renderRequest() {
     },
     schema_version: 1,
     task_id,
-    timeout_ms: m3Limits.renderTimeoutMs,
+    timeout_ms: mediaLimits.renderTimeoutMs,
   };
 }
 
@@ -60,7 +60,7 @@ function renderResult() {
   };
 }
 
-describe("M3 media contracts", () => {
+describe("media-resources contracts", () => {
   test("accepts an owned bounded render request", () => {
     expect(renderRequestSchema.parse(renderRequest())).toMatchObject({
       purpose: "preview",
@@ -158,12 +158,12 @@ describe("M3 media contracts", () => {
     }
   });
 
-  test("rejects budgets that exceed M3 hard limits", () => {
+  test("rejects budgets that exceed media-resources hard limits", () => {
     expect(() =>
-      renderRequestSchema.parse({ ...renderRequest(), timeout_ms: m3Limits.renderTimeoutMs + 1 }),
+      renderRequestSchema.parse({ ...renderRequest(), timeout_ms: mediaLimits.renderTimeoutMs + 1 }),
     ).toThrow();
     expect(() =>
-      renderRequestSchema.parse({ ...renderRequest(), max_png_bytes: m3Limits.maxPngBytes + 1 }),
+      renderRequestSchema.parse({ ...renderRequest(), max_png_bytes: mediaLimits.maxPngBytes + 1 }),
     ).toThrow();
   });
 
@@ -192,7 +192,7 @@ describe("M3 media contracts", () => {
       png: result.png,
       task_id,
     });
-    expect(m3DiagnosticCodeSchema.options).toContain("MEDIA_BINARY_MISSING");
+    expect(mediaDiagnosticCodeSchema.options).toContain("MEDIA_BINARY_MISSING");
   });
 
   test("rejects a diagnostic with a different correlation ID", () => {
@@ -227,7 +227,7 @@ describe("M3 media contracts", () => {
     },
   );
 
-  test.each([0, m3Limits.maxPngBytes + 1])(
+  test.each([0, mediaLimits.maxPngBytes + 1])(
     "rejects a structurally invalid PNG transfer size of %i bytes",
     (byteLength) => {
       expect(() =>

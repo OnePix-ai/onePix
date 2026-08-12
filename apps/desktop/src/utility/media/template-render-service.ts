@@ -19,7 +19,7 @@ import {
   type ResourceRef,
 } from "@onepix/domain";
 import {
-  m3Limits,
+  mediaLimits,
   renderBundleIdentitySchema,
   renderCanvasSchema,
   renderGrantReferenceSchema,
@@ -395,13 +395,13 @@ function parseRenderBudget(
   if (
     !Number.isSafeInteger(budget.max_bytes) ||
     budget.max_bytes <= 0 ||
-    budget.max_bytes > m3Limits.maxPngBytes ||
+    budget.max_bytes > mediaLimits.maxPngBytes ||
     !Number.isSafeInteger(budget.max_duration_ms) ||
     budget.max_duration_ms <= 0 ||
-    budget.max_duration_ms > m3Limits.renderTimeoutMs ||
+    budget.max_duration_ms > mediaLimits.renderTimeoutMs ||
     !Number.isSafeInteger(budget.timeout_ms) ||
     budget.timeout_ms <= 0 ||
-    budget.timeout_ms > m3Limits.renderTimeoutMs
+    budget.timeout_ms > mediaLimits.renderTimeoutMs
   ) {
     throw new TypeError("Preview budget is invalid");
   }

@@ -29,8 +29,8 @@ import { pipeline } from "node:stream/promises";
 import { isProxy } from "node:util/types";
 
 import type {
-  M3Diagnostic,
-  M3DiagnosticCode,
+  MediaDiagnostic,
+  MediaDiagnosticCode,
 } from "../contracts/diagnostic.js";
 import { redactMediaText } from "./redaction.js";
 import type { VerifiedFfmpegRuntime } from "./runtime-verifier.js";
@@ -217,7 +217,7 @@ export interface MediaProcessSuccess {
 }
 
 export interface MediaProcessFailure {
-  readonly diagnostic: M3Diagnostic;
+  readonly diagnostic: MediaDiagnostic;
   readonly ok: false;
 }
 
@@ -2487,12 +2487,12 @@ function boundedUtf8Tail(value: Buffer, maxBytes: number): string {
 
 function diagnosticFailure(
   correlationId: string,
-  code: M3DiagnosticCode,
+  code: MediaDiagnosticCode,
   detail: string,
   exitCode?: number,
   stderrTail?: string,
 ): MediaProcessFailure {
-  const diagnostic: M3Diagnostic = {
+  const diagnostic: MediaDiagnostic = {
     code,
     correlation_id: correlationId,
     detail,

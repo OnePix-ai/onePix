@@ -21,7 +21,7 @@ import {
   type ResourceRef,
   type TaskId,
 } from "@onepix/domain";
-import { m3Limits, type MediaJob, type NormalizedProbe } from "@onepix/media";
+import { mediaLimits, type MediaJob, type NormalizedProbe } from "@onepix/media";
 import {
   DownloadRequestError,
   NodeDownloadHttpPort,
@@ -688,7 +688,7 @@ describe("VerifiedDownloadAdapter policy and transport", () => {
     expect(requests).toBe(1);
   });
 
-  it("follows at most the M3 redirect limit", async () => {
+  it("follows at most the media-resources redirect limit", async () => {
     let requests = 0;
     const setup = await fixture({
       http: {
@@ -703,7 +703,7 @@ describe("VerifiedDownloadAdapter policy and transport", () => {
     });
 
     await expectDiagnostic(setup.adapter.download(job()), "DOWNLOAD_POLICY_DENIED");
-    expect(requests).toBe(m3Limits.downloadRedirects + 1);
+    expect(requests).toBe(mediaLimits.downloadRedirects + 1);
   });
 
   it("rejects a private or mixed DNS answer before transport", async () => {
@@ -1108,7 +1108,7 @@ describe("VerifiedDownloadAdapter media verification", () => {
   it("rejects grant byte limits above the hard ceiling", async () => {
     const http = { request: vi.fn<DownloadHttpPort["request"]>() };
     const setup = await fixture({
-      grant: grant({ maxBytes: m3Limits.downloadBytes + 1 }),
+      grant: grant({ maxBytes: mediaLimits.downloadBytes + 1 }),
       http,
     });
 

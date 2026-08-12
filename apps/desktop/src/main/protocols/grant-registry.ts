@@ -3,7 +3,7 @@ import { performance } from "node:perf_hooks";
 import { isProxy } from "node:util/types";
 
 import { taskIdSchema } from "@onepix/domain";
-import { m3Limits } from "@onepix/media";
+import { mediaLimits } from "@onepix/media";
 
 const sha256Pattern = /^[a-f0-9]{64}$/u;
 const bundleIdPattern =
@@ -82,7 +82,7 @@ export class RenderGrantRegistry {
     if (
       !Number.isSafeInteger(ttlMs) ||
       ttlMs <= 0 ||
-      ttlMs > m3Limits.renderTimeoutMs
+      ttlMs > mediaLimits.renderTimeoutMs
     ) {
       throw invalidGrant();
     }
@@ -251,8 +251,8 @@ export class RenderGrantRegistry {
           content.mediaType,
           content.size,
           protocol === "resource"
-            ? m3Limits.templateAssetBytes
-            : m3Limits.downloadBytes,
+            ? mediaLimits.templateAssetBytes
+            : mediaLimits.downloadBytes,
           record.scope.taskId,
         );
   }
@@ -375,13 +375,13 @@ function snapshotScope(value: unknown): RenderGrantScope {
   }
   const resources = snapshotContents(
     scope.resources,
-    m3Limits.templateAssetBytes,
-    m3Limits.templateBundleBytes,
+    mediaLimits.templateAssetBytes,
+    mediaLimits.templateBundleBytes,
   );
   const media = snapshotContents(
     scope.media,
-    m3Limits.downloadBytes,
-    m3Limits.downloadBytes,
+    mediaLimits.downloadBytes,
+    mediaLimits.downloadBytes,
   );
   const resourceDigests = new Set(
     resources.contents.map(({ digest }) => digest),
@@ -389,7 +389,7 @@ function snapshotScope(value: unknown): RenderGrantScope {
   if (media.contents.some(({ digest }) => resourceDigests.has(digest))) {
     throw invalidGrant();
   }
-  if (media.totalBytes > m3Limits.downloadBytes - resources.totalBytes) {
+  if (media.totalBytes > mediaLimits.downloadBytes - resources.totalBytes) {
     throw invalidGrant();
   }
   return Object.freeze({

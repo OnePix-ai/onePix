@@ -8,7 +8,7 @@ import {
   relativeArtifactPathSchema,
   type ArtifactRef,
 } from "@onepix/domain";
-import { m3Limits, planExtractFrame, planSegment, type IntendedArtifact } from "@onepix/media";
+import { mediaLimits, planExtractFrame, planSegment, type IntendedArtifact } from "@onepix/media";
 import {
   ProviderOperationError,
   providerSnapshotIdSchema,
@@ -412,9 +412,9 @@ function createAssets(
       if (request.template.compatible_resource_fields.includes("visual")) {
         const rendered = await standard.assets.render({
           budget: {
-            max_bytes: m3Limits.maxPngBytes,
-            max_duration_ms: m3Limits.renderTimeoutMs,
-            timeout_ms: m3Limits.renderTimeoutMs,
+            max_bytes: mediaLimits.maxPngBytes,
+            max_duration_ms: mediaLimits.renderTimeoutMs,
+            timeout_ms: mediaLimits.renderTimeoutMs,
           },
           bundle: request.template.bundle,
           expected_canvas: request.template.canvas,

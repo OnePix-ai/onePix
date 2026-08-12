@@ -1,5 +1,7 @@
 export function isHistoricalNamingPath(path: string): boolean;
 
+export function isApprovedOpaqueMilestoneMatch(path: string, match: string): boolean;
+
 export function findActiveMilestoneReferences(
   entries: readonly {
     readonly path: string;

@@ -48,7 +48,7 @@ import type {
   ProviderConfigSnapshot,
   ProviderRegistryLease,
 } from "@onepix/model-ports";
-import { m3Limits } from "@onepix/media";
+import { mediaLimits } from "@onepix/media";
 
 import type { UtilityBridgeMessagePort } from "./media/preview-service.js";
 import type {
@@ -1374,9 +1374,9 @@ export function createUtilityRuntime(
       .then(() => options.previewService?.render(
         {
           budget: {
-            max_bytes: m3Limits.maxPngBytes,
-            max_duration_ms: m3Limits.renderTimeoutMs,
-            timeout_ms: m3Limits.renderTimeoutMs,
+            max_bytes: mediaLimits.maxPngBytes,
+            max_duration_ms: mediaLimits.renderTimeoutMs,
+            timeout_ms: mediaLimits.renderTimeoutMs,
           },
           bundle: command.bundle,
           expected_canvas: command.expected_canvas,

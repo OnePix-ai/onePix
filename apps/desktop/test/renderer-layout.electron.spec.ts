@@ -75,7 +75,7 @@ function stressFilmStillFrame(frame: string): string {
     ["./styles/variant.css", filmStillVariantCssPath],
     ["./assets/editorial.webp", filmStillImagePath],
     [">onePix</span>", ">onePix Agent Studio</span>"],
-    [">01</span>", ">M2 / 31</span>"],
+    [">01</span>", ">Agent / 31</span>"],
     [
       ">让每一帧，都有明确的表达</h1>",
       ">把零散灵感整理成可被理解、编辑与持续延展的完整视觉叙事</h1>",

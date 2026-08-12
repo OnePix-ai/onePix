@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import {
-  m3Limits,
+  mediaLimits,
   renderBundleIdentitySchema,
   renderCanvasSchema,
   renderRequestSchema,
@@ -36,7 +36,7 @@ const renderGrantContentFields = {
 export const renderGrantContentSchema = z
   .object({
     ...renderGrantContentFields,
-    size: z.number().int().nonnegative().max(m3Limits.downloadBytes),
+    size: z.number().int().nonnegative().max(mediaLimits.downloadBytes),
   })
   .strict();
 
@@ -45,7 +45,7 @@ export const renderMediaGrantContentSchema = renderGrantContentSchema;
 export const renderResourceGrantContentSchema = z
   .object({
     ...renderGrantContentFields,
-    size: z.number().int().nonnegative().max(m3Limits.templateAssetBytes),
+    size: z.number().int().nonnegative().max(mediaLimits.templateAssetBytes),
   })
   .strict();
 
@@ -86,7 +86,7 @@ export const renderGrantScopeSchema = z
     }
     const mediaBytes = totalContentBytes(scope.media);
     const resourceBytes = totalContentBytes(scope.resources);
-    if (resourceBytes > m3Limits.templateBundleBytes) {
+    if (resourceBytes > mediaLimits.templateBundleBytes) {
       context.addIssue({
         code: "custom",
         message: "Render resource grants exceed the bundle byte budget",
@@ -94,8 +94,8 @@ export const renderGrantScopeSchema = z
       });
     }
     if (
-      mediaBytes > m3Limits.downloadBytes ||
-      mediaBytes > m3Limits.downloadBytes - resourceBytes
+      mediaBytes > mediaLimits.downloadBytes ||
+      mediaBytes > mediaLimits.downloadBytes - resourceBytes
     ) {
       context.addIssue({
         code: "custom",

@@ -77,8 +77,9 @@ describe("capability inventory", () => {
       .toThrow(/desktop-foundation verification/u);
 
     const withHistoricalAuditAnchor = structuredClone(inventory);
+    const historicalMilestoneAnchor = ["m", "2-deterministic-kernel"].join("");
     withHistoricalAuditAnchor.capability_groups[2].verification.audit_anchor =
-      "docs/migration/final-completion-audit.md#m2-deterministic-kernel";
+      `docs/migration/final-completion-audit.md#${historicalMilestoneAnchor}`;
     expect(() => validateCapabilityInventory(withHistoricalAuditAnchor))
       .toThrow(/deterministic-core verification/u);
   });

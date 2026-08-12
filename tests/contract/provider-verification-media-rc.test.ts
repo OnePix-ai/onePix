@@ -258,7 +258,7 @@ describe("ProviderVerification safe media RC state machine", () => {
     const serialized = JSON.stringify(subject).toLowerCase();
     for (const forbidden of [
       "secret-value",
-      "onepix m5 release candidate",
+      "onepix provider-platform release candidate",
       "https://",
       "authorization",
       "task_id",

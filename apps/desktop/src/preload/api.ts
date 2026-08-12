@@ -183,7 +183,7 @@ export class OnePixApiError extends Error {
   }
 }
 
-const m1FailureMessages = new Map<string, string>([
+const desktopFoundationFailureMessages = new Map<string, string>([
   ["CONFIG_MISSING", "History task is unavailable"],
   ["INPUT_INVALID", "Invalid request"],
   ["DESKTOP_FOUNDATION_IPC_INVALID_COMMAND", "Request failed"],
@@ -214,8 +214,8 @@ function unavailable(): OnePixApiError {
   return new OnePixApiError("DESKTOP_FOUNDATION_PRELOAD_UNAVAILABLE", "Service unavailable");
 }
 
-function m1Failure(code: string): OnePixApiError {
-  const message = m1FailureMessages.get(code);
+function desktopFoundationFailure(code: string): OnePixApiError {
+  const message = desktopFoundationFailureMessages.get(code);
   return message === undefined
     ? new OnePixApiError("DESKTOP_FOUNDATION_PRELOAD_FAILURE", "Request failed")
     : new OnePixApiError(code, message);
@@ -333,7 +333,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
 
     const parsedResponse = validateResponse(channel, response);
     if (!parsedResponse.ok) {
-      throw m1Failure(parsedResponse.error.code);
+      throw desktopFoundationFailure(parsedResponse.error.code);
     }
     return parsedResponse.value as IpcSuccessValue<Channel>;
   };

@@ -1,9 +1,9 @@
 export const mediaPackageVersion = 1 as const;
 export {
-  m3DiagnosticCodeSchema,
-  m3DiagnosticSchema,
-  type M3Diagnostic,
-  type M3DiagnosticCode,
+  mediaDiagnosticCodeSchema,
+  mediaDiagnosticSchema,
+  type MediaDiagnostic,
+  type MediaDiagnosticCode,
 } from "./contracts/diagnostic.js";
 export { imageSummarySchema, type ImageSummary } from "./contracts/image.js";
 export {
@@ -23,7 +23,7 @@ export {
   type IntendedArtifact,
   type MediaJob,
 } from "./contracts/media-job.js";
-export { m3Limits } from "./contracts/policy.js";
+export { mediaLimits } from "./contracts/policy.js";
 export {
   normalizedAudioStreamSchema,
   normalizedProbeSchema,

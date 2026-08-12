@@ -154,7 +154,7 @@ recorded without a network-count claim because it includes contracts that
 exercise child-process and network-guard behavior; the guarded workflow-provider
 phases carry the zero-external-connection evidence. `LOCAL_PASS` is local
 evidence only and is written only after package verification and native smoke.
-Cross-platform GitHub Actions and trusted CI evidence remain deferred, and M5
+Cross-platform GitHub Actions and trusted CI evidence remain deferred, and the provider platform
 remains incomplete until provider verification and deferred trusted evidence pass.
 
 ### Direct-media provider candidate gate
@@ -203,7 +203,7 @@ Evidence is bound to one committed `HEAD`, safe snapshot, generation, phase
 order, output SHA-256, and 24-hour freshness. The package gate also verifies
 the reviewed `ws@8.21.0` source/license material and rejects an unbundled `ws`
 runtime import. `LOCAL_PASS / DEFERRED_NOT_RUN` remains local-only: the speech-provider gate never
-pushes or dispatches GitHub Actions, and M5 remains incomplete until provider verification and
+pushes or dispatches GitHub Actions, and the provider platform remains incomplete until provider verification and
 deferred trusted evidence pass.
 
 ### Provider verification release-candidate evidence gate

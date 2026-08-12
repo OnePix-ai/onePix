@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 
 import {
-  m3Limits,
+  mediaLimits,
   renderRequestSchema,
   renderResultSchema,
   type RenderRequest,
@@ -215,7 +215,7 @@ function createRenderResult(
     capture.png instanceof SharedArrayBuffer ||
     capture.png.byteLength === 0 ||
     capture.png.byteLength > entry.request.max_png_bytes ||
-    capture.png.byteLength > m3Limits.maxPngBytes
+    capture.png.byteLength > mediaLimits.maxPngBytes
   ) {
     throw new TypeError("Invalid RenderWindow capture");
   }
@@ -256,9 +256,9 @@ function abortReason(signal: AbortSignal): Error {
 }
 
 function snapshotConcurrencyLimit(): number {
-  const value = m3Limits.maxRenderConcurrency;
+  const value = mediaLimits.maxRenderConcurrency;
   if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new TypeError("Invalid M3 render concurrency limit");
+    throw new TypeError("Invalid media-resources render concurrency limit");
   }
   return value;
 }

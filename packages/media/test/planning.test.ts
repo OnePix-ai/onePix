@@ -4,7 +4,7 @@ import {
   canonicalVideo,
   isCanonicalVideoProbe,
   mediaJobSchema,
-  m3Limits,
+  mediaLimits,
   normalizedProbeSchema,
   normalizeProbe,
   planBgm,
@@ -53,7 +53,7 @@ const canonicalProbe: NormalizedProbe = {
   ],
 };
 
-describe("M3 media planning", () => {
+describe("media-resources planning", () => {
   test("plans a task-owned final-frame extraction with an image output", () => {
     expect(planExtractFrame({
       output: output(undefined, "image"),
@@ -242,7 +242,7 @@ describe("M3 media planning", () => {
         streams: [video, { ...video, codec_name: "hevc" }],
       }),
     ).toThrow();
-    expect(m3Limits.maxCanvasPixels).toBe(1_920 * 1_920);
+    expect(mediaLimits.maxCanvasPixels).toBe(1_920 * 1_920);
   });
 
   test.each([

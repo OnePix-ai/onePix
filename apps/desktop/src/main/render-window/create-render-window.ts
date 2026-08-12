@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { m3Limits, type RenderRequest } from "@onepix/media";
+import { mediaLimits, type RenderRequest } from "@onepix/media";
 import { inspectPng } from "@onepix/media/node";
 
 import {
@@ -507,7 +507,7 @@ function captureSnapshot(
   }
   const inspection = inspectPng(png, {
     height: request.expected_canvas.height,
-    maxBytes: Math.min(request.max_png_bytes, m3Limits.maxPngBytes),
+    maxBytes: Math.min(request.max_png_bytes, mediaLimits.maxPngBytes),
     width: request.expected_canvas.width,
   });
   return {

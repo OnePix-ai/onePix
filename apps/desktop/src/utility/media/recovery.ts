@@ -31,7 +31,7 @@ import {
 } from "@onepix/domain";
 import {
   imageSummarySchema,
-  m3Limits,
+  mediaLimits,
   normalizedProbeSchema,
   type NormalizedProbe,
 } from "@onepix/media";
@@ -139,7 +139,7 @@ export class FfmpegMediaRecoveryProbe implements MediaRecoveryProbePort {
       !(bytes instanceof Uint8Array) ||
       bytes.buffer instanceof SharedArrayBuffer ||
       bytes.byteLength === 0 ||
-      bytes.byteLength > m3Limits.downloadBytes ||
+      bytes.byteLength > mediaLimits.downloadBytes ||
       !opaqueTaskIdPattern.test(input.task_id)
     ) {
       return undefined;
@@ -157,7 +157,7 @@ export class FfmpegMediaRecoveryProbe implements MediaRecoveryProbePort {
         candidateRoot: candidate.root,
         correlationId: `recovery_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
         cwd: workspace.work,
-        signal: AbortSignal.timeout(m3Limits.renderTimeoutMs),
+        signal: AbortSignal.timeout(mediaLimits.renderTimeoutMs),
       });
     } catch (error) {
       probeError = error;
@@ -201,11 +201,11 @@ export class DefaultMediaRecoveryArtifactVerifier
       return false;
     }
     if (checkpoint.summary.kind === "image") {
-      if (bytes.byteLength > m3Limits.maxPngBytes) return false;
+      if (bytes.byteLength > mediaLimits.maxPngBytes) return false;
       try {
         const inspected = inspectPng(bytes, {
           height: checkpoint.summary.image.height,
-          maxBytes: m3Limits.maxPngBytes,
+          maxBytes: mediaLimits.maxPngBytes,
           width: checkpoint.summary.image.width,
         });
         return inspected.hasAlpha === checkpoint.summary.image.has_alpha;
@@ -213,7 +213,7 @@ export class DefaultMediaRecoveryArtifactVerifier
         return false;
       }
     }
-    if (bytes.byteLength > m3Limits.downloadBytes) return false;
+    if (bytes.byteLength > mediaLimits.downloadBytes) return false;
     const probed = await this.#mediaProbe.probe(
       Uint8Array.from(bytes),
       { task_id: checkpoint.artifact.task_id },

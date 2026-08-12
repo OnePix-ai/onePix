@@ -13,7 +13,7 @@ import {
   type WebRequestFilter,
 } from "electron";
 import {
-  m3Limits,
+  mediaLimits,
   renderRequestSchema,
   type RenderRequest,
 } from "@onepix/media";
@@ -218,14 +218,14 @@ function renderRequest(
       height: entry.canvas.height,
       width: entry.canvas.width,
     },
-    max_png_bytes: m3Limits.maxPngBytes,
+    max_png_bytes: mediaLimits.maxPngBytes,
     parameters,
     purpose: "preview",
     request_id: opaqueId("render", index),
     resource_grants: {},
     schema_version: 1,
     task_id: taskId,
-    timeout_ms: m3Limits.renderTimeoutMs,
+    timeout_ms: mediaLimits.renderTimeoutMs,
   });
 }
 
@@ -233,7 +233,7 @@ function issueGrant(
   registry: RenderGrantRegistry,
   scope: RenderGrantScope,
 ) {
-  const token = registry.issue(scope, m3Limits.renderTimeoutMs);
+  const token = registry.issue(scope, mediaLimits.renderTimeoutMs);
   const grant = registry.consume(token, scope);
   if (grant === undefined) {
     throw new Error("Visual fixture grant was not consumed");

@@ -6,7 +6,7 @@ import { isProxy } from "node:util/types";
 
 import type { TaskId } from "@onepix/domain";
 
-import type { M3Diagnostic, M3DiagnosticCode } from "../contracts/diagnostic.js";
+import type { MediaDiagnostic, MediaDiagnosticCode } from "../contracts/diagnostic.js";
 import type { NormalizedProbe } from "../contracts/probe.js";
 import { MediaExecutionError } from "./media-executor.js";
 import { FfmpegProbeAdapter, type MediaProcessRunner } from "./probe-adapter.js";
@@ -753,10 +753,10 @@ function cancelledError(correlationId: string): MediaExecutionError {
 
 function processingError(
   correlationId: string,
-  code: M3DiagnosticCode,
+  code: MediaDiagnosticCode,
   detail: string,
 ): MediaExecutionError {
-  const diagnostic: M3Diagnostic = Object.freeze({
+  const diagnostic: MediaDiagnostic = Object.freeze({
     code,
     correlation_id: correlationIdPattern.test(correlationId)
       ? correlationId

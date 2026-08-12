@@ -10,7 +10,7 @@ import {
 } from "@onepix/domain";
 import {
   intendedArtifactSchema,
-  m3Limits,
+  mediaLimits,
   type IntendedArtifact,
 } from "@onepix/media";
 import {
@@ -244,7 +244,7 @@ export function createVerifiedProviderOutputDownloaderFactory(
           correlationId: context.correlationId,
           cwd: context.cwd,
           executable: "ffmpeg",
-          logBudgetBytes: m3Limits.ffmpegLogBytes,
+          logBudgetBytes: mediaLimits.ffmpegLogBytes,
           signal: context.signal,
           timeoutMs: 15_000,
         });

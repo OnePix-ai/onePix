@@ -12,7 +12,7 @@ import {
 import {
   imageSummarySchema,
   isCanonicalVideoProbe,
-  m3Limits,
+  mediaLimits,
   normalizedProbeSchema,
   planSegment,
   type MediaJob,
@@ -290,9 +290,9 @@ function renderRequest(
   };
   return {
     budget: {
-      max_bytes: m3Limits.maxPngBytes,
-      max_duration_ms: m3Limits.renderTimeoutMs,
-      timeout_ms: m3Limits.renderTimeoutMs,
+      max_bytes: mediaLimits.maxPngBytes,
+      max_duration_ms: mediaLimits.renderTimeoutMs,
+      timeout_ms: mediaLimits.renderTimeoutMs,
     },
     bundle: context.template.bundle,
     expected_canvas: context.template.canvas,

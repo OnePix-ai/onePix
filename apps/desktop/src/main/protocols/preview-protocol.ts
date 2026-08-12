@@ -14,7 +14,7 @@ import {
   taskIdSchema,
   type PreviewRef,
 } from "@onepix/domain";
-import { m3Limits } from "@onepix/media";
+import { mediaLimits } from "@onepix/media";
 
 import type {
   ProtocolHandler,
@@ -417,7 +417,7 @@ export class PreviewAccessRegistry {
       metadata.nlink !== 1 ||
       !Number.isSafeInteger(metadata.size) ||
       metadata.size < pngSignature.byteLength ||
-      metadata.size > m3Limits.maxPngBytes
+      metadata.size > mediaLimits.maxPngBytes
     ) {
       throw denied();
     }

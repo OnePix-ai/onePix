@@ -25,8 +25,8 @@ import type {
 import { PNG } from "pngjs";
 
 import type {
-  M3Diagnostic,
-  M3DiagnosticCode,
+  MediaDiagnostic,
+  MediaDiagnosticCode,
 } from "../contracts/diagnostic.js";
 import type { IntendedArtifact, MediaJob } from "../contracts/media-job.js";
 import type { NormalizedProbe } from "../contracts/probe.js";
@@ -360,10 +360,10 @@ export class DownloadRequestError extends Error {
 }
 
 export class DownloadExecutionError extends Error {
-  readonly diagnostic: M3Diagnostic;
+  readonly diagnostic: MediaDiagnostic;
   readonly preserveWorkspace: boolean;
 
-  constructor(diagnostic: M3Diagnostic, preserveWorkspace = false) {
+  constructor(diagnostic: MediaDiagnostic, preserveWorkspace = false) {
     super(diagnostic.detail);
     this.name = "DownloadExecutionError";
     this.diagnostic = diagnostic;
@@ -1184,21 +1184,21 @@ function interruptedError(
 
 function loadDownloadLimits(): Promise<OwnedDownloadLimits> {
   downloadLimitsPromise ??= import("../contracts/policy.js").then(
-    ({ m3Limits }) => {
+    ({ mediaLimits }) => {
       if (
-        !Number.isSafeInteger(m3Limits.downloadBytes) ||
-        m3Limits.downloadBytes <= 0 ||
-        !Number.isSafeInteger(m3Limits.downloadRedirects) ||
-        m3Limits.downloadRedirects < 0 ||
-        !Number.isSafeInteger(m3Limits.maxCanvasPixels) ||
-        m3Limits.maxCanvasPixels <= 0
+        !Number.isSafeInteger(mediaLimits.downloadBytes) ||
+        mediaLimits.downloadBytes <= 0 ||
+        !Number.isSafeInteger(mediaLimits.downloadRedirects) ||
+        mediaLimits.downloadRedirects < 0 ||
+        !Number.isSafeInteger(mediaLimits.maxCanvasPixels) ||
+        mediaLimits.maxCanvasPixels <= 0
       ) {
         throw new TypeError("Invalid download limits");
       }
       const limits = Object.freeze({
-        bytes: m3Limits.downloadBytes,
-        canvasPixels: m3Limits.maxCanvasPixels,
-        redirects: m3Limits.downloadRedirects,
+        bytes: mediaLimits.downloadBytes,
+        canvasPixels: mediaLimits.maxCanvasPixels,
+        redirects: mediaLimits.downloadRedirects,
       });
       downloadLimits = limits;
       return limits;
@@ -2470,7 +2470,7 @@ function safeCancel(value: unknown): void {
   }
 }
 
-function diagnosticOf(error: unknown): M3Diagnostic | undefined {
+function diagnosticOf(error: unknown): MediaDiagnostic | undefined {
   if (
     error === null ||
     typeof error !== "object" ||
@@ -2486,7 +2486,7 @@ function diagnosticOf(error: unknown): M3Diagnostic | undefined {
   };
   return typeof diagnostic.code === "string" &&
     typeof diagnostic.detail === "string"
-    ? (diagnostic as M3Diagnostic)
+    ? (diagnostic as MediaDiagnostic)
     : undefined;
 }
 
@@ -2524,9 +2524,9 @@ function normalizeDownloadError(
 
 function downloadDiagnostic(
   correlationId: string,
-  code: M3DiagnosticCode,
+  code: MediaDiagnosticCode,
   detail: string,
-): M3Diagnostic {
+): MediaDiagnostic {
   return Object.freeze({
     code,
     correlation_id: correlationId,

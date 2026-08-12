@@ -22,7 +22,7 @@ import {
   type TaskId,
   type TraceEventV1,
 } from "@onepix/domain";
-import { m3Limits, type NormalizedProbe } from "@onepix/media";
+import { mediaLimits, type NormalizedProbe } from "@onepix/media";
 import type {
   ImageGenerationPort,
   ProviderFailureCode,
@@ -1197,7 +1197,7 @@ describe("Standard media authority adversaries", () => {
     },
     {
       name: "oversized bytes",
-      bytes: { byteLength: m3Limits.downloadBytes + 1 } as Uint8Array,
+      bytes: { byteLength: mediaLimits.downloadBytes + 1 } as Uint8Array,
       resolutionRef: undefined,
     },
     {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { m3Limits } from "@onepix/media";
+import { mediaLimits } from "@onepix/media";
 
 import { visualFixtureTimeouts } from "../support/visual-fixture-timeouts.js";
 
@@ -10,7 +10,7 @@ describe("visual fixture timeout budget", () => {
     const fixtureStartupAllowanceMs = 30_000;
 
     expect(visualFixtureTimeouts.fixtureWatchdogMs).toBeGreaterThanOrEqual(
-      productionTemplateCount * m3Limits.renderTimeoutMs +
+      productionTemplateCount * mediaLimits.renderTimeoutMs +
         fixtureStartupAllowanceMs,
     );
     expect(

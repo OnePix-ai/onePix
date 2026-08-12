@@ -100,7 +100,7 @@ function providerSection(contents: string, start: string, end: string): string[]
     .sort();
 }
 
-describe("M3 FFmpeg audited supply chain", () => {
+describe("media-resources FFmpeg audited supply chain", () => {
   it("pins the exact immutable reviewed sources from the approved plan", () => {
     expect(ffmpegSources).toEqual({
       "darwin-x64": {

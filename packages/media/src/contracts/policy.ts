@@ -1,4 +1,4 @@
-export const m3Limits = Object.freeze({
+export const mediaLimits = Object.freeze({
   downloadBytes: 512 * 1024 * 1024,
   downloadRedirects: 4,
   ffmpegLogBytes: 256 * 1024,

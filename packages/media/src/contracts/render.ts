@@ -8,9 +8,9 @@ import {
   templateBundleRefSchema,
 } from "@onepix/domain";
 
-import { m3DiagnosticSchema } from "./diagnostic.js";
+import { mediaDiagnosticSchema } from "./diagnostic.js";
 import { imageSummarySchema } from "./image.js";
-import { m3Limits } from "./policy.js";
+import { mediaLimits } from "./policy.js";
 
 const opaqueIdentifier = (prefix: string) =>
   z.string().regex(new RegExp(`^${prefix}_[a-z0-9]{26}$`, "u"));
@@ -29,10 +29,10 @@ export const renderCanvasSchema = z
   })
   .strict()
   .superRefine((canvas, context) => {
-    if (canvas.width * canvas.height > m3Limits.maxCanvasPixels) {
+    if (canvas.width * canvas.height > mediaLimits.maxCanvasPixels) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Canvas pixels exceed the M3 canvas limit",
+        message: "Canvas pixels exceed the media-resources canvas limit",
         path: ["width"],
       });
     }
@@ -43,14 +43,14 @@ export const renderRequestSchema = z
     bundle: renderBundleIdentitySchema,
     correlation_id: opaqueIdentifier("correlation"),
     expected_canvas: renderCanvasSchema,
-    max_png_bytes: z.number().int().positive().max(m3Limits.maxPngBytes),
+    max_png_bytes: z.number().int().positive().max(mediaLimits.maxPngBytes),
     parameters: z.record(z.string(), z.json()),
     purpose: z.enum(["frame", "preview"]),
     request_id: opaqueIdentifier("render"),
     resource_grants: z.record(z.string(), renderGrantReferenceSchema),
     schema_version: z.literal(1),
     task_id: taskIdSchema,
-    timeout_ms: z.number().int().positive().max(m3Limits.renderTimeoutMs),
+    timeout_ms: z.number().int().positive().max(mediaLimits.renderTimeoutMs),
   })
   .strict()
   .superRefine((request, context) => {
@@ -101,7 +101,7 @@ function renderGrantIdentity(
 export const renderResultSchema = z
   .object({
     correlation_id: opaqueIdentifier("correlation"),
-    diagnostics: z.array(m3DiagnosticSchema),
+    diagnostics: z.array(mediaDiagnosticSchema),
     has_alpha: z.boolean(),
     height: positiveInteger,
     png: z.instanceof(ArrayBuffer),
@@ -113,17 +113,17 @@ export const renderResultSchema = z
   })
   .strict()
   .superRefine((result, context) => {
-    if (result.width * result.height > m3Limits.maxCanvasPixels) {
+    if (result.width * result.height > mediaLimits.maxCanvasPixels) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Rendered pixels exceed the M3 canvas limit",
+        message: "Rendered pixels exceed the media-resources canvas limit",
         path: ["width"],
       });
     }
-    if (result.png.byteLength > m3Limits.maxPngBytes) {
+    if (result.png.byteLength > mediaLimits.maxPngBytes) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Rendered PNG exceeds the M3 byte limit",
+        message: "Rendered PNG exceeds the media-resources byte limit",
         path: ["png"],
       });
     }

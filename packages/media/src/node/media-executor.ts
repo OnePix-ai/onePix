@@ -12,8 +12,8 @@ import type {
 } from "@onepix/domain";
 
 import type {
-  M3Diagnostic,
-  M3DiagnosticCode,
+  MediaDiagnostic,
+  MediaDiagnosticCode,
 } from "../contracts/diagnostic.js";
 import {
   isCanonicalNarrationAudioProbe,
@@ -95,9 +95,9 @@ export interface FfmpegMediaExecutorOptions {
 }
 
 export class MediaExecutionError extends Error {
-  readonly diagnostic: M3Diagnostic;
+  readonly diagnostic: MediaDiagnostic;
 
-  constructor(diagnostic: M3Diagnostic) {
+  constructor(diagnostic: MediaDiagnostic) {
     super(diagnostic.detail);
     this.name = "MediaExecutionError";
     this.diagnostic = diagnostic;
@@ -106,9 +106,9 @@ export class MediaExecutionError extends Error {
 
 export function mediaDiagnostic(
   correlationId: string,
-  code: M3DiagnosticCode,
+  code: MediaDiagnosticCode,
   detail: string,
-): M3Diagnostic {
+): MediaDiagnostic {
   return Object.freeze({
     code,
     correlation_id: correlationId,

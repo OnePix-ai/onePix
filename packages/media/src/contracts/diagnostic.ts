@@ -2,9 +2,9 @@ import { z } from "zod";
 
 import { artifactRefSchema, resourceRefSchema } from "@onepix/domain";
 
-import { m3Limits } from "./policy.js";
+import { mediaLimits } from "./policy.js";
 
-export const m3DiagnosticCodeSchema = z.enum([
+export const mediaDiagnosticCodeSchema = z.enum([
   "MEDIA_BINARY_MISSING",
   "MEDIA_BINARY_UNTRUSTED",
   "MEDIA_CODEC_UNAVAILABLE",
@@ -22,7 +22,7 @@ export const m3DiagnosticCodeSchema = z.enum([
   "DOWNLOAD_INTEGRITY_FAILED",
 ]);
 
-export const m3DiagnosticSchema = z
+export const mediaDiagnosticSchema = z
   .object({
     adapter: z
       .object({
@@ -32,16 +32,16 @@ export const m3DiagnosticSchema = z
       .strict()
       .optional(),
     artifact_ref: artifactRefSchema.optional(),
-    code: m3DiagnosticCodeSchema,
+    code: mediaDiagnosticCodeSchema,
     correlation_id: z.string().regex(/^correlation_[a-z0-9]{26}$/u),
     detail: z.string().min(1),
     exit_code: z.number().int().optional(),
     resource_ref: resourceRefSchema.optional(),
     retryable: z.boolean(),
     stage: z.enum(["download", "media", "render", "speech"]),
-    stderr_tail: z.string().max(m3Limits.ffmpegLogBytes).optional(),
+    stderr_tail: z.string().max(mediaLimits.ffmpegLogBytes).optional(),
   })
   .strict();
 
-export type M3DiagnosticCode = z.infer<typeof m3DiagnosticCodeSchema>;
-export type M3Diagnostic = z.infer<typeof m3DiagnosticSchema>;
+export type MediaDiagnosticCode = z.infer<typeof mediaDiagnosticCodeSchema>;
+export type MediaDiagnostic = z.infer<typeof mediaDiagnosticSchema>;

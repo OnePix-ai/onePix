@@ -77,7 +77,7 @@ function run(implementation: "legacy" | "typescript", scenarioId = "digital-huma
 }
 
 describe("Digital Human pipeline Digital Human characterization comparator", () => {
-  it("pins the three M0 scenarios and five reviewed security differences", () => {
+  it("pins the three legacy scenarios and five reviewed security differences", () => {
     expect(DIGITAL_HUMAN_SCENARIO_IDS).toEqual([
       "digital-human.character",
       "digital-human.custom",

@@ -13,7 +13,7 @@ import {
 } from "@onepix/domain";
 
 import { intendedArtifactSchema, type IntendedArtifact } from "../contracts/media-job.js";
-import { m3Limits } from "../contracts/policy.js";
+import { mediaLimits } from "../contracts/policy.js";
 import { FfmpegProbeAdapter, type MediaProcessRunner } from "./probe-adapter.js";
 import {
   MediaProcessSupervisor,
@@ -818,8 +818,8 @@ function readUint32(bytes: Uint8Array, offset: number): number | undefined {
 
 function exceedsCanvasPixelLimit(width: number, height: number): boolean {
   return (
-    height > m3Limits.maxCanvasPixels ||
-    width > Math.floor(m3Limits.maxCanvasPixels / height)
+    height > mediaLimits.maxCanvasPixels ||
+    width > Math.floor(mediaLimits.maxCanvasPixels / height)
   );
 }
 

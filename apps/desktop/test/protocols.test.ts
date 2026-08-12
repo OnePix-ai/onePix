@@ -16,7 +16,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { m3Limits } from "@onepix/media";
+import { mediaLimits } from "@onepix/media";
 
 import {
   RenderGrantRegistry,
@@ -1185,7 +1185,7 @@ describe("scoped render protocols", () => {
     expect(read).toHaveBeenCalledWith(
       "resource-target",
       {
-        maxBytes: m3Limits.templateAssetBytes,
+        maxBytes: mediaLimits.templateAssetBytes,
         sha256: resourceDigest,
         size: resourceBytes.byteLength,
       },
@@ -1374,12 +1374,12 @@ describe("scoped render protocols", () => {
 
     expect(expectedReads).toEqual([
       {
-        maxBytes: m3Limits.templateAssetBytes,
+        maxBytes: mediaLimits.templateAssetBytes,
         sha256: resourceDigest,
         size: resourceBytes.byteLength,
       },
       {
-        maxBytes: m3Limits.downloadBytes,
+        maxBytes: mediaLimits.downloadBytes,
         sha256: mediaDigest,
         size: mediaBytes.byteLength,
       },

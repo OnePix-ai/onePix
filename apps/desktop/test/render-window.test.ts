@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 
 import {
-  m3Limits,
+  mediaLimits,
   type RenderRequest,
 } from "@onepix/media";
 import { resourceRefSchema } from "@onepix/domain";
@@ -109,14 +109,14 @@ function request(overrides: Partial<RenderRequest> = {}): RenderRequest {
     },
     correlation_id: "correlation_01j00000000000000000000000",
     expected_canvas: { height: 180, width: 320 },
-    max_png_bytes: m3Limits.maxPngBytes,
+    max_png_bytes: mediaLimits.maxPngBytes,
     parameters: { enabled: true, title: "Hello" },
     purpose: "preview",
     request_id: "render_01j00000000000000000000000",
     resource_grants: {},
     schema_version: 1,
     task_id: taskId,
-    timeout_ms: m3Limits.renderTimeoutMs,
+    timeout_ms: mediaLimits.renderTimeoutMs,
     ...overrides,
   } as RenderRequest;
 }
@@ -142,7 +142,7 @@ function activeGrant(
   registry: RenderGrantRegistry,
   scope = grantScope(),
 ): ActiveRenderGrant {
-  const token = registry.issue(scope, m3Limits.renderTimeoutMs);
+  const token = registry.issue(scope, mediaLimits.renderTimeoutMs);
   const grant = registry.consume(token, scope);
   if (grant === undefined) {
     throw new Error("Test grant was not consumed");
@@ -1251,7 +1251,7 @@ function executorResult(input: RenderRequest, value = 1) {
 }
 
 describe("RenderWindowPool", () => {
-  it("re-parses and snapshots requests, caps active renders at the M3 limit, and returns exact independent ArrayBuffers", async () => {
+  it("re-parses and snapshots requests, caps active renders at the media-resources limit, and returns exact independent ArrayBuffers", async () => {
     const calls: Array<{
       gate: ReturnType<typeof deferred<ReturnType<typeof executorResult>>>;
       input: RenderRequest;
@@ -1274,7 +1274,7 @@ describe("RenderWindowPool", () => {
     const registry = new RenderGrantRegistry();
     const source = request();
     const grants = Array.from(
-      { length: m3Limits.maxRenderConcurrency + 1 },
+      { length: mediaLimits.maxRenderConcurrency + 1 },
       () => activeGrant(registry),
     );
 
@@ -1283,9 +1283,9 @@ describe("RenderWindowPool", () => {
     );
     source.parameters.title = "mutated";
     await vi.waitFor(() => {
-      expect(calls).toHaveLength(m3Limits.maxRenderConcurrency);
+      expect(calls).toHaveLength(mediaLimits.maxRenderConcurrency);
     });
-    expect(maximumActive).toBe(m3Limits.maxRenderConcurrency);
+    expect(maximumActive).toBe(mediaLimits.maxRenderConcurrency);
     expect(calls[0]?.input.parameters).toEqual({
       enabled: true,
       title: "Hello",
@@ -1294,7 +1294,7 @@ describe("RenderWindowPool", () => {
     const firstBytes = executorResult(calls[0]!.input, 10);
     calls[0]!.gate.resolve(firstBytes);
     await vi.waitFor(() => {
-      expect(calls).toHaveLength(m3Limits.maxRenderConcurrency + 1);
+      expect(calls).toHaveLength(mediaLimits.maxRenderConcurrency + 1);
     });
     for (let index = 1; index < calls.length; index += 1) {
       calls[index]!.gate.resolve(executorResult(calls[index]!.input, index + 10));
@@ -1324,7 +1324,7 @@ describe("RenderWindowPool", () => {
     vi.useFakeTimers();
     try {
       const gates = Array.from(
-        { length: m3Limits.maxRenderConcurrency },
+        { length: mediaLimits.maxRenderConcurrency },
         () => deferred<ReturnType<typeof executorResult>>(),
       );
       let starts = 0;
@@ -1354,7 +1354,7 @@ describe("RenderWindowPool", () => {
 
       await vi.advanceTimersByTimeAsync(11);
       await queuedTimeout;
-      expect(starts).toBe(m3Limits.maxRenderConcurrency);
+      expect(starts).toBe(mediaLimits.maxRenderConcurrency);
       expect(revoke).toHaveBeenCalledTimes(1);
       expect(revoke).toHaveBeenCalledWith(queuedGrant);
 
@@ -1368,7 +1368,7 @@ describe("RenderWindowPool", () => {
   it("cancels queued and active work with one terminal winner while the permit covers executor cleanup", async () => {
     const permitsFilled = deferred<void>();
     const cleanups = Array.from(
-      { length: m3Limits.maxRenderConcurrency + 1 },
+      { length: mediaLimits.maxRenderConcurrency + 1 },
       () => deferred<void>(),
     );
     const activeSignals: AbortSignal[] = [];
@@ -1379,7 +1379,7 @@ describe("RenderWindowPool", () => {
         const index = starts;
         starts += 1;
         activeSignals.push(signal);
-        if (starts === m3Limits.maxRenderConcurrency) {
+        if (starts === mediaLimits.maxRenderConcurrency) {
           permitsFilled.resolve();
         }
         await new Promise<void>((_resolve, reject) => {
@@ -1397,7 +1397,7 @@ describe("RenderWindowPool", () => {
     const pool = new RenderWindowPool(executor);
     const registry = new RenderGrantRegistry();
     const activeAborts = Array.from(
-      { length: m3Limits.maxRenderConcurrency },
+      { length: mediaLimits.maxRenderConcurrency },
       () => new AbortController(),
     );
     const active = activeAborts.map((controller) =>
@@ -1408,7 +1408,7 @@ describe("RenderWindowPool", () => {
       ),
     );
     await permitsFilled.promise;
-    expect(starts).toBe(m3Limits.maxRenderConcurrency);
+    expect(starts).toBe(mediaLimits.maxRenderConcurrency);
 
     const queuedAbort = new AbortController();
     const queuedGrant = activeGrant(registry);
@@ -1419,7 +1419,7 @@ describe("RenderWindowPool", () => {
     );
     queuedAbort.abort(new DOMException("queued cancelled", "AbortError"));
     await expect(queued).rejects.toMatchObject({ name: "AbortError" });
-    expect(starts).toBe(m3Limits.maxRenderConcurrency);
+    expect(starts).toBe(mediaLimits.maxRenderConcurrency);
     expect(revoke).toHaveBeenCalledTimes(1);
     expect(revoke).toHaveBeenCalledWith(queuedGrant);
 
@@ -1436,11 +1436,11 @@ describe("RenderWindowPool", () => {
       nextAbort.signal,
     );
     await Promise.resolve();
-    expect(starts).toBe(m3Limits.maxRenderConcurrency);
+    expect(starts).toBe(mediaLimits.maxRenderConcurrency);
 
     cleanups[0]!.resolve();
     await vi.waitFor(() =>
-      expect(starts).toBe(m3Limits.maxRenderConcurrency + 1),
+      expect(starts).toBe(mediaLimits.maxRenderConcurrency + 1),
     );
 
     activeAborts[1]!.abort(
@@ -1462,7 +1462,7 @@ describe("RenderWindowPool", () => {
 
     await expect(
       pool.render(
-        { ...request(), timeout_ms: m3Limits.renderTimeoutMs + 1 },
+        { ...request(), timeout_ms: mediaLimits.renderTimeoutMs + 1 },
         invalidGrant,
         new AbortController().signal,
       ),

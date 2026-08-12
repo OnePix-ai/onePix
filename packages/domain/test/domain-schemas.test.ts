@@ -196,7 +196,7 @@ describe("Domain schemas", () => {
     expect(() => taskIdSchema.parse("../escape")).toThrow();
   });
 
-  it("applies the exact M0 storyboard defaults", () => {
+  it("applies the exact legacy storyboard defaults", () => {
     expect(storyboardConfigSchema.parse({ media_width: 1080, media_height: 1920 })).toMatchObject({
       frame_template: "1080x1920/default.html",
       max_image_prompt_words: 60,
@@ -473,7 +473,7 @@ describe("Domain schemas", () => {
     }
   });
 
-  it("parses the frozen M0 legacy storyboard fixture canonically", async () => {
+  it("parses the frozen legacy storyboard fixture canonically", async () => {
     const fixture = JSON.parse(
       await readFile(
         new URL(
@@ -516,7 +516,7 @@ describe("Domain schemas", () => {
     expect(storyboard.content_metadata).toMatchObject({ cover_url: null, subtitle: null });
   });
 
-  it("round-trips the frozen M0 legacy metadata fixture exactly", async () => {
+  it("round-trips the frozen legacy metadata fixture exactly", async () => {
     const fixture = JSON.parse(
       await readFile(
         new URL(
@@ -530,7 +530,7 @@ describe("Domain schemas", () => {
     expect(taskMetadataSchema.parse(fixture)).toEqual(fixture);
   });
 
-  it("accepts M0 local and versioned offset datetimes while rejecting invalid dates", () => {
+  it("accepts legacy local and versioned offset datetimes while rejecting invalid dates", () => {
     expect(isoDateTimeSchema.parse("2025-01-02T03:04:05")).toBe(
       "2025-01-02T03:04:05",
     );

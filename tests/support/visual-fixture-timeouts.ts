@@ -1,8 +1,8 @@
-import { m3Limits } from "@onepix/media";
+import { mediaLimits } from "@onepix/media";
 
 const productionVisualTemplateCount = 31;
 const fixtureWatchdogMs =
-  productionVisualTemplateCount * m3Limits.renderTimeoutMs + 30_000;
+  productionVisualTemplateCount * mediaLimits.renderTimeoutMs + 30_000;
 
 export const visualFixtureTimeouts = Object.freeze({
   childProcessMs: fixtureWatchdogMs + 20_000,

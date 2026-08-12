@@ -1,6 +1,6 @@
 import { PNG } from "pngjs";
 
-import { m3Limits } from "../contracts/policy.js";
+import { mediaLimits } from "../contracts/policy.js";
 
 export interface ExpectedPng {
   readonly height: number;
@@ -97,7 +97,7 @@ export function inspectPng(
 
 function exceedsCanvasPixelLimit(width: number, height: number): boolean {
   return (
-    height > m3Limits.maxCanvasPixels ||
-    width > Math.floor(m3Limits.maxCanvasPixels / height)
+    height > mediaLimits.maxCanvasPixels ||
+    width > Math.floor(mediaLimits.maxCanvasPixels / height)
   );
 }

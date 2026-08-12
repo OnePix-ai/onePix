@@ -105,7 +105,7 @@ describe("FsHistoryRepository", () => {
     await rm(tasksRoot, { force: true, recursive: true });
   });
 
-  it("reconciles current and M0 legacy tasks into one canonical index", async () => {
+  it("reconciles current and legacy tasks into one canonical index", async () => {
     const store = new FsTaskStore(tasksRoot);
     await store.saveRun(currentRun());
     await store.saveMetadata(CURRENT_TASK_ID, currentMetadata());
@@ -148,7 +148,7 @@ describe("FsHistoryRepository", () => {
       .toBe(copiedStoryboardBefore);
   });
 
-  it("loads guarded current and legacy bundles with exact M0 aliases", async () => {
+  it("loads guarded current and legacy bundles with exact legacy aliases", async () => {
     const store = new FsTaskStore(tasksRoot);
     await store.saveRun(currentRun());
     await store.saveMetadata(CURRENT_TASK_ID, currentMetadata());

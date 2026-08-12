@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { sha256Schema } from "@onepix/domain";
 
-import { m3Limits } from "./policy.js";
+import { mediaLimits } from "./policy.js";
 
 const imageDimensionSchema = z.number().int().positive();
 
@@ -15,10 +15,10 @@ export const imageSummarySchema = z
   })
   .strict()
   .superRefine((image, context) => {
-    if (image.width * image.height > m3Limits.maxCanvasPixels) {
+    if (image.width * image.height > mediaLimits.maxCanvasPixels) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Image pixels exceed the M3 canvas limit",
+        message: "Image pixels exceed the media-resources canvas limit",
         path: ["width"],
       });
     }

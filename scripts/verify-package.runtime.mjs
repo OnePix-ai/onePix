@@ -284,7 +284,7 @@ export async function verifyPackage(packageRoot, expectedArchive, options = {}) 
       options.runtimeTarget,
     );
     try {
-      await verifyPackagedM3Resources(
+      await verifyPackagedMediaResources(
         dirname(archives[0]),
         options.runtimeTarget,
       );
@@ -5021,7 +5021,7 @@ function errorMessage(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function verifyPackagedM3Resources(packagedResourcesRoot, target) {
+async function verifyPackagedMediaResources(packagedResourcesRoot, target) {
   if (!["darwin-arm64", "darwin-x64", "win32-x64"].includes(target)) {
     throw new Error(`Unsupported packaged FFmpeg target: ${String(target)}`);
   }

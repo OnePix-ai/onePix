@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { m3Limits } from "./policy.js";
+import { mediaLimits } from "./policy.js";
 
 const finitePositiveInteger = z.number().int().positive();
 
@@ -95,10 +95,10 @@ export const normalizedProbeSchema = z
       }
       sawVideo = true;
       videoCount += 1;
-      if (stream.width * stream.height > m3Limits.maxCanvasPixels) {
+      if (stream.width * stream.height > mediaLimits.maxCanvasPixels) {
         context.addIssue({
           code: z.ZodIssueCode.custom,
-          message: "Video pixels exceed the M3 media limit",
+          message: "Video pixels exceed the media-resources media limit",
           path: ["streams", index, "width"],
         });
       }

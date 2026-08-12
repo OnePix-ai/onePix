@@ -127,7 +127,7 @@ describe("LegacyHistoryImporter", () => {
     await rm(sandbox, { force: true, recursive: true });
   });
 
-  it("imports the exact M0 single-task fixture without mutating a read-only source", async () => {
+  it("imports the exact legacy single-task fixture without mutating a read-only source", async () => {
     await copyFixture(sourceRoot);
     await writeFile(join(sourceRoot, "final.mp4"), "legacy-video");
     await mkdir(join(sourceRoot, "frames"));

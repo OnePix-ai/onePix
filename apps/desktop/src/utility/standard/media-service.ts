@@ -10,7 +10,7 @@ import {
   type ResourceRef,
 } from "@onepix/domain";
 import {
-  m3Limits,
+  mediaLimits,
   type MediaJob,
   type NormalizedProbe,
 } from "@onepix/media";
@@ -298,7 +298,7 @@ export class StandardMediaService implements StandardMediaPort {
       }
       bytes = resolution.bytes;
     }
-    if (bytes === undefined || bytes.byteLength > m3Limits.downloadBytes) {
+    if (bytes === undefined || bytes.byteLength > mediaLimits.downloadBytes) {
       return undefined;
     }
     const copy = new Uint8Array(bytes);

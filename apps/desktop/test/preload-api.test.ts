@@ -961,7 +961,7 @@ describe("createOnePixApi", () => {
     expect(port.listeners).toEqual(new Set());
   });
 
-  it("validates returned responses and sanitizes contract, transport, and M1 failures", async () => {
+  it("validates returned responses and sanitizes contract, transport, and desktop-foundation failures", async () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);
 
