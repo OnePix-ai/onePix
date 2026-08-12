@@ -2,10 +2,14 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { build as buildBundle } from "esbuild";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
-import { buildWorkflowProviderRendererContractBundle } from "../support/workflow-provider-renderer-contract-bundle.js";
+import {
+  buildWorkflowProviderRendererContractBundle,
+  externalizeWorkflowProviderThirdPartyImports,
+} from "../support/workflow-provider-renderer-contract-bundle.js";
 
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { assertNoWorkflowProviderProductionMaterial, assertNoWorkflowProviderSourceMaterial } from "../../scripts/quality/workflow-providers/package-policy.mjs";
@@ -41,16 +45,66 @@ describe("Workflow providers production package policy", () => {
     ]);
     expect(inputs.filter((path) => forbiddenInputs.has(path))).toEqual([]);
     const output = Object.values(result.metafile.outputs)[0];
-    expect(output?.imports).toEqual(expect.arrayContaining([
-      expect.objectContaining({ external: true, path: "lucide-react" }),
-      expect.objectContaining({ external: true, path: "react" }),
-      expect.objectContaining({ external: true, path: "zod" }),
-    ]));
+    const externalImports = [...new Set(
+      output?.imports.filter(({ external }) => external).map(({ path }) => path),
+    )].sort();
+    expect(externalImports).toEqual([
+      "lucide-react",
+      "react",
+      "react/jsx-runtime",
+      "zod",
+    ]);
     expect(output?.imports.some(({ path }) => path.startsWith("@onepix/"))).toBe(false);
     expect(() => assertNoWorkflowProviderProductionMaterial(
       "out/renderer/assets/agent.js",
       bundle,
     )).not.toThrow();
+  });
+
+  it.each([
+    "node:fs",
+    "unreviewed-renderer-alias",
+  ])("does not externalize the unreviewed bare specifier %s", async (specifier) => {
+    await expect(buildBundle({
+      bundle: true,
+      format: "esm",
+      logLevel: "silent",
+      platform: "browser",
+      plugins: [externalizeWorkflowProviderThirdPartyImports],
+      stdin: {
+        contents: `import ${JSON.stringify(specifier)};`,
+        loader: "js",
+        resolveDir: repositoryRoot,
+      },
+      write: false,
+    })).rejects.toThrow(/Could not resolve/iu);
+  });
+
+  it("keeps relative and @onepix imports in the local bundle graph", async () => {
+    const result = await buildBundle({
+      bundle: true,
+      format: "esm",
+      logLevel: "silent",
+      metafile: true,
+      platform: "browser",
+      plugins: [externalizeWorkflowProviderThirdPartyImports],
+      stdin: {
+        contents: [
+          'import "./packages/model-ports/src/provider/profile-id.ts";',
+          'import "@onepix/contracts/agent";',
+        ].join("\n"),
+        loader: "js",
+        resolveDir: repositoryRoot,
+      },
+      write: false,
+    });
+    const inputs = Object.keys(result.metafile.inputs);
+    expect(inputs).toEqual(expect.arrayContaining([
+      "packages/contracts/src/agent.ts",
+      "packages/model-ports/src/provider/profile-id.ts",
+    ]));
+    expect(Object.values(result.metafile.outputs).flatMap(({ imports }) => imports)
+      .some(({ path }) => path.startsWith("@onepix/"))).toBe(false);
   });
 
   it.each([

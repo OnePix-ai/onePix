@@ -1,14 +1,21 @@
-import { build, type OnResolveArgs, type Plugin } from "esbuild";
+import { build, type Plugin } from "esbuild";
 
-function thirdPartyBareImport(args: OnResolveArgs) {
-  if (args.path.startsWith("@onepix/")) return undefined;
-  return { external: true, path: args.path };
-}
+export const WORKFLOW_PROVIDER_RENDERER_EXTERNAL_IMPORTS = Object.freeze([
+  "lucide-react",
+  "react",
+  "react/jsx-runtime",
+  "zod",
+]);
 
 export const externalizeWorkflowProviderThirdPartyImports: Plugin = {
   name: "externalize-workflow-provider-third-party-imports",
   setup(buildContext) {
-    buildContext.onResolve({ filter: /^[^./]/ }, thirdPartyBareImport);
+    for (const path of WORKFLOW_PROVIDER_RENDERER_EXTERNAL_IMPORTS) {
+      buildContext.onResolve(
+        { filter: new RegExp(`^${path.replace("/", "\\/")}$`) },
+        () => ({ external: true, path }),
+      );
+    }
   },
 };
 
