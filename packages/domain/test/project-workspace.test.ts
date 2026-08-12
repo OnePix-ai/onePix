@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import {
   projectIdSchema,
+  taskDisplayTitleSchema,
   taskWorkspaceRecordSchema,
 } from "@onepix/domain";
 
@@ -36,8 +37,31 @@ describe("TaskWorkspaceRecordV1", () => {
     expect(parsed).not.toHaveProperty("root_path");
   });
 
-  test("rejects unknown keys and invalid opaque IDs", () => {
+  test("rejects invalid opaque project IDs", () => {
     expect(() => projectIdSchema.parse("/Users/person/project")).toThrow();
+  });
+
+  test("rejects unknown workspace record keys", () => {
     expect(() => taskWorkspaceRecordSchema.parse({ ...base, root_path: "/tmp/x" })).toThrow();
+  });
+
+  test("normalizes a display title at the 256-character limit", () => {
+    expect(taskDisplayTitleSchema.parse(` ${"a".repeat(256)} `)).toBe("a".repeat(256));
+  });
+
+  test.each([
+    "   ",
+    "title\u0000",
+    "title\u007f",
+    "a".repeat(257),
+  ])("rejects blank, control-character, or oversized display titles: %j", (title) => {
+    expect(() => taskDisplayTitleSchema.parse(title)).toThrow();
+  });
+
+  test("rejects a workspace update timestamp before creation", () => {
+    expect(() => taskWorkspaceRecordSchema.parse({
+      ...base,
+      updated_at: "2026-08-12T08:59:59.999Z",
+    })).toThrow();
   });
 });

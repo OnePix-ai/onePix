@@ -30,7 +30,6 @@ export {
   taskOutputPolicySchema,
   taskWorkspaceRecordSchema,
   type ProjectId,
-  type TaskDisplayTitle,
   type TaskOutputPolicy,
   type TaskWorkspaceRecordV1,
 } from "./project-workspace.js";
