@@ -44,6 +44,10 @@ import {
   type ComfyUiTransportPort,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
+import {
+  FsProjectRepository,
+  FsTaskWorkspaceStore,
+} from "@onepix/persistence";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -54,6 +58,7 @@ import {
   type IpcSender,
   type SenderLifecycleAdapter,
 } from "../src/main/ipc-handlers.js";
+import { ProjectService } from "../src/main/project-service.js";
 import { resolveHistoryVideoSaveSelection } from
   "../src/main/history-video-save-selection.js";
 import { ProviderConfigurationCoordinator } from
@@ -1150,8 +1155,8 @@ function createHarness(options: {
       revoke: () => undefined,
     },
     project: {
-      async deleteAgentReference(documentId) {
-        effects.projectCalls.push({ method: "deleteAgentReference", values: [documentId] });
+      async deleteAgentReferenceIfOwned(ownership) {
+        effects.projectCalls.push({ method: "deleteAgentReferenceIfOwned", values: [ownership] });
       },
       async create(...values) {
         effects.projectCalls.push({ method: "create", values });
@@ -1198,14 +1203,14 @@ function createHarness(options: {
         effects.projectCalls.push({ method: "referenceFile", values: [scope, nodeId, taskId] });
         return { display_name: "clip.mp4", resource: PREPARED_VIDEO_RESOURCE };
       },
-      async referenceFileForAgent(scope, nodeId) {
-        effects.projectCalls.push({ method: "referenceFileForAgent", values: [scope, nodeId] });
-        return {
+      async referenceFileForAgentOwned(scope, nodeId) {
+        effects.projectCalls.push({ method: "referenceFileForAgentOwned", values: [scope, nodeId] });
+        return { ownership: Object.freeze({ receipt: "agent-owned" }), view: {
           display_label: "brief.txt",
           document_id: "doc_1",
           scope: { id: "global", kind: "user" as const },
           source_sha256: "a".repeat(64),
-        };
+        } };
       },
       async relocate(...values) {
         effects.projectCalls.push({ method: "relocate", values });
@@ -3365,6 +3370,49 @@ describe("registerIpcHandlers", () => {
     },
   );
 
+  it("keeps stale Agent rejection primary when exact-owned compensation fails", async () => {
+    const harness = createHarness();
+    const referenced = deferred<{
+      readonly display_label: string;
+      readonly document_id: string;
+      readonly scope: { readonly id: string; readonly kind: "user" };
+      readonly source_sha256: string;
+    }>();
+    const ownership = Object.freeze({ receipt: "exact-created-document" });
+    harness.dependencies.project.referenceFileForAgentOwned = async () => ({
+      ownership,
+      view: await referenced.promise,
+    });
+    harness.dependencies.project.deleteAgentReferenceIfOwned = async () => {
+      throw new Error("compensation failed at /private/agent-store");
+    };
+    registerIpcHandlers(harness.dependencies);
+    const pending = handlerFor(
+      harness,
+      ipcChannels.projectFileAgentReference,
+    )(harness.event, {
+      node_id: PROJECT_NODE_ID,
+      scope: { kind: "global" },
+    });
+    await settleIpc();
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+    referenced.resolve({
+      display_label: "secret.txt",
+      document_id: "doc_secret",
+      scope: { id: "global", kind: "user" },
+      source_sha256: "e".repeat(64),
+    });
+
+    const response = await pending;
+
+    expect(response).toMatchObject({
+      error: { code: "M1_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(JSON.stringify(response)).not.toMatch(/secret|private|agent-store/u);
+    expect(harness.sender.sent).toEqual([]);
+  });
+
   it("settles only the exact preview terminal and sanitizes Utility failures", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
@@ -3651,6 +3699,74 @@ describe("registerIpcHandlers", () => {
     ]);
   });
 
+  it("retains every persisted batch workspace after Utility acceptance and a later failure", async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), "onepix-batch-workspaces-"));
+    const tasksRoot = join(storageRoot, "tasks");
+    const projectsRoot = join(storageRoot, "projects");
+    const taskIds = ["task_batch", "task_child_0", "task_child_1"];
+    const trace: string[] = [];
+    const accepted = deferred<void>();
+    try {
+      const workspaces = new FsTaskWorkspaceStore(tasksRoot);
+      const service = new ProjectService({
+        clock: { now: () => new Date("2026-08-13T00:00:00.000Z") },
+        files: {
+          deleteAgentReferenceIfOwned: async () => undefined,
+          invalidateScope: () => undefined,
+          list: vi.fn(),
+          openFolder: vi.fn(),
+          preview: vi.fn(),
+          reference: vi.fn(),
+          referenceForAgent: vi.fn(),
+        },
+        nextProjectId: () => PROJECT_ID,
+        nextSelectionId: () => `project_selection_${"s".repeat(26)}`,
+        picker: { showOpenDialog: vi.fn() },
+        projects: new FsProjectRepository(projectsRoot),
+        workspaces,
+      });
+      const harness = createHarness({ ready: true });
+      harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+      harness.dependencies.project.createTaskWorkspaces = async (ids, workspace) => {
+        trace.push(`workspace:${ids.join(",")}:start`);
+        const receipt = await service.createTaskWorkspaces(ids, workspace!);
+        trace.push("workspace:persisted");
+        return receipt;
+      };
+      harness.dependencies.project.deleteTaskWorkspaces = async (receipt) => {
+        trace.push("workspace:rollback");
+        await service.deleteTaskWorkspaces(receipt);
+      };
+      harness.utility.request = (command) => {
+        trace.push(`utility:${command.type}:accepted`);
+        harness.utility.commands.push(command);
+        accepted.resolve();
+      };
+      registerIpcHandlers(harness.dependencies);
+
+      const response = await handlerFor(harness, ipcChannels.batchStart)(harness.event, {
+        input: BATCH_INPUT,
+        workspace: DEFAULT_WORKSPACE,
+      });
+      await accepted.promise;
+      harness.utility.emit({ type: "late.invalid" });
+      await settleIpc();
+
+      expect(response).toMatchObject({ ok: true });
+      expect(trace).toEqual([
+        "workspace:task_batch,task_child_0,task_child_1:start",
+        "workspace:persisted",
+        "utility:batch.start:accepted",
+      ]);
+      for (const taskId of ["task_batch", "task_child_0", "task_child_1"] as const) {
+        await expect(workspaces.load(taskId)).resolves.toMatchObject({ task_id: taskId });
+      }
+      expect(trace).not.toContain("workspace:rollback");
+    } finally {
+      await rm(storageRoot, { force: true, recursive: true });
+    }
+  });
+
   it.each(["navigation", "destroy"] as const)(
     "rejects a stale %s sender after a deferred project operation without leaking its value",
     async (lifecycle) => {
@@ -3727,7 +3843,11 @@ describe("registerIpcHandlers", () => {
         readonly scope: { readonly id: string; readonly kind: "user" };
         readonly source_sha256: string;
       }>();
-      harness.dependencies.project.referenceFileForAgent = () => referenced.promise;
+      const ownership = Object.freeze({ receipt: `owned-${lifecycle}` });
+      harness.dependencies.project.referenceFileForAgentOwned = async () => ({
+        ownership,
+        view: await referenced.promise,
+      });
       registerIpcHandlers(harness.dependencies);
       const pending = handlerFor(
         harness,
@@ -3754,8 +3874,8 @@ describe("registerIpcHandlers", () => {
       expect(response).toMatchObject({ ok: false });
       expect(JSON.stringify(response)).not.toContain("doc_private");
       expect(harness.effects.projectCalls).toContainEqual({
-        method: "deleteAgentReference",
-        values: ["doc_private"],
+        method: "deleteAgentReferenceIfOwned",
+        values: [ownership],
       });
       expect(harness.sender.sent).toEqual([]);
     },

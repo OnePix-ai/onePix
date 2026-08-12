@@ -14,13 +14,35 @@ import {
 import {
   AgentStoreError,
   deleteAgentRecord,
+  deleteAgentRecordIfOwned,
   listAgentRecords,
   readAgentRecord,
   withAgentRecordLease,
   writeAgentRecord,
+  writeAgentRecordOwned,
+  type AgentRecordOwnership,
 } from "./agent-record-file.js";
 
 const namespace = "agent-documents";
+
+export interface DocumentCreationReceipt {
+  readonly chunks: readonly DocumentChunkOwnership[];
+  readonly document_id: string;
+}
+
+export interface DocumentChunkOwnership {
+  readonly artifact: AgentRecordOwnership;
+  readonly chunk_id: string;
+  readonly document_id: string;
+}
+
+export type DocumentOwnedPutOutcome =
+  | { readonly ownership: DocumentChunkOwnership; readonly status: "created" }
+  | {
+      readonly error: AgentStoreError;
+      readonly ownership?: DocumentChunkOwnership;
+      readonly status: "failed";
+    };
 
 function invalidBoundary<T>(operation: () => T, code: string): T {
   try {
@@ -54,6 +76,70 @@ export class FileDocumentStore implements DocumentStore {
     await withAgentRecordLease(this.root, namespace, document.id, () =>
       writeAgentRecord(this.root, namespace, document.id, document)
     );
+  }
+
+  async putOwned(rawDocument: RetrievalDocumentV1): Promise<DocumentOwnedPutOutcome> {
+    const document = verifyDocument(rawDocument);
+    const documentId = document.document_id;
+    if (typeof documentId !== "string") {
+      return Object.freeze({
+        error: new AgentStoreError("invalid_document_record"),
+        status: "failed",
+      });
+    }
+    return withAgentRecordLease(this.root, namespace, document.id, async () => {
+      if (await this.get(document.id) !== undefined) {
+        return Object.freeze({
+          error: new AgentStoreError("immutable_document_conflict"),
+          status: "failed" as const,
+        });
+      }
+      const outcome = await writeAgentRecordOwned(this.root, namespace, document.id, document);
+      const ownership = outcome.ownership === undefined
+        ? undefined
+        : Object.freeze({
+            artifact: outcome.ownership,
+            chunk_id: document.id,
+            document_id: documentId,
+          });
+      return outcome.status === "created"
+        ? Object.freeze({ ownership: ownership!, status: "created" as const })
+        : Object.freeze({
+            error: outcome.error,
+            ...(ownership === undefined ? {} : { ownership }),
+            status: "failed" as const,
+          });
+    });
+  }
+
+  async deleteIfOwned(receipt: DocumentCreationReceipt): Promise<boolean> {
+    if (
+      receipt === null ||
+      typeof receipt !== "object" ||
+      typeof receipt.document_id !== "string" ||
+      !Array.isArray(receipt.chunks)
+    ) {
+      throw new AgentStoreError("invalid_ownership");
+    }
+    let deleted = false;
+    let failure: unknown;
+    for (const chunk of [...receipt.chunks].reverse()) {
+      if (
+        chunk === null ||
+        typeof chunk !== "object" ||
+        chunk.document_id !== receipt.document_id ||
+        chunk.chunk_id !== chunk.artifact.identifier
+      ) {
+        throw new AgentStoreError("invalid_ownership");
+      }
+      try {
+        deleted = await deleteAgentRecordIfOwned(this.root, chunk.artifact) || deleted;
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    if (failure !== undefined) throw failure;
+    return deleted;
   }
 
   async get(rawId: string): Promise<RetrievalDocumentV1 | undefined> {

@@ -11,7 +11,12 @@ export {
 export { FileAgentSessionStore } from "./agent-session-store.js";
 export { FileAgentTraceStore } from "./agent-trace-store.js";
 export { FileMemoryStore } from "./file-memory-store.js";
-export { FileDocumentStore } from "./file-document-store.js";
+export {
+  FileDocumentStore,
+  type DocumentCreationReceipt,
+  type DocumentChunkOwnership,
+  type DocumentOwnedPutOutcome,
+} from "./file-document-store.js";
 export { FsCheckpointStore } from "./checkpoint-store.js";
 export { FsBatchSummaryStore } from "./batch-summary-store.js";
 export {

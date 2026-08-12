@@ -90,12 +90,19 @@ interface ResourceImportPort {
 }
 
 interface AgentDocumentIngestionPort {
-  delete(documentId: string): Promise<boolean>;
+  deleteIfOwned(ownership: AgentDocumentOwnership): Promise<boolean>;
   ingest(input: {
     readonly bytes: Uint8Array;
     readonly display_name: string;
     readonly scope: `project:${string}` | "user:global";
-  }): Promise<AgentDocumentViewV1>;
+  }): Promise<ProjectAgentReference>;
+}
+
+export type AgentDocumentOwnership = object;
+
+export interface ProjectAgentReference {
+  readonly ownership: AgentDocumentOwnership;
+  readonly view: AgentDocumentViewV1;
 }
 
 interface ProjectFileServiceDependencies {
@@ -223,9 +230,9 @@ export class ProjectFileService {
     this.#shell = dependencies.shell;
   }
 
-  async deleteAgentReference(documentId: string): Promise<void> {
+  async deleteAgentReferenceIfOwned(ownership: AgentDocumentOwnership): Promise<void> {
     try {
-      await this.#agentDocuments.delete(documentId);
+      await this.#agentDocuments.deleteIfOwned(ownership);
     } catch {
       throw unavailable();
     }
@@ -385,7 +392,8 @@ export class ProjectFileService {
     }
   }
 
-  async referenceForAgent(request: ProjectFileRequest): Promise<AgentDocumentViewV1> {
+  async referenceForAgent(request: ProjectFileRequest): Promise<ProjectAgentReference> {
+    let created: ProjectAgentReference | undefined;
     try {
       const parsed = parseFileRequest(request);
       const root = await this.#resolveRoot(parsed.scope);
@@ -412,8 +420,9 @@ export class ProjectFileService {
           display_name: node.label,
           scope: expectedScope,
         });
+        created = result;
         await this.#assertOpenIdentity(opened, node);
-        const view = agentDocumentViewSchema.parse(result);
+        const view = agentDocumentViewSchema.parse(result.view);
         const scopeMatches = parsed.scope.kind === "global"
           ? view.scope.kind === "user" && view.scope.id === "global"
           : view.scope.kind === "project" && view.scope.id === parsed.scope.project_id;
@@ -424,11 +433,15 @@ export class ProjectFileService {
         ) {
           throw unavailable();
         }
-        return view;
+        created = Object.freeze({ ownership: result.ownership, view });
       } finally {
         await opened.close();
       }
+      return created;
     } catch (error) {
+      if (created !== undefined) {
+        await this.#agentDocuments.deleteIfOwned(created.ownership).catch(() => undefined);
+      }
       throw closed(error);
     }
   }

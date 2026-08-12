@@ -52,6 +52,56 @@ Result: 7 files passed, 299 tests passed.
 
 `pnpm typecheck` and `git diff --check` both exited 0.
 
+## Review Fix Round 2
+
+Closed the exact-deletion pathname race by reserving a private, identity-bound
+quarantine directory at artifact creation. Receipt cleanup first moves the
+candidate into that directory, verifies the moved inode, keeps its verified
+handle open through a final path check and unlink, and removes only that exact
+owned artifact. Mismatches fail closed in one bounded, recoverable quarantine;
+replacement bytes, recreated public paths, symlinks, hard links, directory/root
+replacement, and operation failures are never treated as owned data.
+
+Agent ingestion now creates exact per-chunk ownership receipts. Partial import
+and stale-sender compensation delete only receipt-bound chunks in reverse order;
+preexisting or replaced records survive. Receipts remain inside Main and never
+cross IPC/Preload. Invalid post-ingest views and stale sender responses attempt
+compensation without replacing the primary closed error or touching the source
+file.
+
+Added a real-store deferred Batch test proving root and child workspace JSON is
+fully persisted before Utility acceptance and remains after a later invalid
+Utility event, with zero rollback.
+
+### Review Round 2 TDD Evidence
+
+- Deterministic races before rename, after rename/before verification, and
+  before unlink preserve injected replacement bytes; the exact moved artifact
+  is deleted only on identity match.
+- Rename/unlink-stage failures are retryable from the same receipt, and repeated
+  mismatches retain one bounded quarantine.
+- Real `FileDocumentStore` tests cover exact cleanup, replacement preservation,
+  preexisting conflict, and multi-chunk partial compensation.
+- IPC tests cover navigation/destruction stale rejection with opaque receipts,
+  no response/path leakage, and compensation failure subordinate to the stale
+  error.
+
+### Review Round 2 Verification
+
+```text
+pnpm vitest run apps/desktop/test/project-service.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts apps/desktop/test/sender-policy.test.ts apps/desktop/test/project-file-service.test.ts packages/persistence/test/task-workspace-store.test.ts packages/persistence/test/agent-stores.test.ts tests/contract/ipc.contract.test.ts
+```
+
+Result: exited 0.
+
+```text
+pnpm vitest run packages/persistence/test
+```
+
+Result: exited 0. The two expanded ownership suites report 32/32 tests passed.
+
+`pnpm typecheck` and both pre/post `git diff --check` exited 0.
+
 ## Security Self-review
 
 - Grants: exact five-minute expiry, monotonic time, single-use consumption, and

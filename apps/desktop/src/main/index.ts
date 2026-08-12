@@ -48,11 +48,9 @@ import {
   FsProjectRepository,
   FsTaskWorkspaceStore,
   TaskResourceStore,
+  type DocumentCreationReceipt,
 } from "@onepix/persistence";
-import {
-  ingestAgentDocument,
-  type DocumentStore,
-} from "@onepix/retrieval";
+import { ingestAgentDocument } from "@onepix/retrieval";
 
 import { createAtomicFileAdapter } from "./atomic-file-adapter.js";
 import { applyDeterministicElectronColorProfile } from "./electron-color-profile.js";
@@ -353,7 +351,8 @@ async function bootstrap(): Promise<void> {
   });
   const projectFiles = new ProjectFileService({
     agentDocuments: {
-      delete: (documentId) => agentDocuments.deleteDocument(documentId),
+      deleteIfOwned: (ownership) =>
+        agentDocuments.deleteIfOwned(ownership as DocumentCreationReceipt),
       ingest: (input) => ingestProjectAgentDocument(agentDocuments, input),
     },
     globalWorkspaceRoot,
@@ -1653,18 +1652,21 @@ function nextRequestId(): string {
 }
 
 async function ingestProjectAgentDocument(
-  documents: DocumentStore,
+  documents: FileDocumentStore,
   input: {
     readonly bytes: Uint8Array;
     readonly display_name: string;
     readonly scope: `project:${string}` | "user:global";
   },
-): Promise<AgentDocumentViewV1> {
+): Promise<{
+  readonly ownership: DocumentCreationReceipt;
+  readonly view: AgentDocumentViewV1;
+}> {
   const document = ingestAgentDocument({
     ...input,
     document_id: `doc_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
   });
-  const stored: string[] = [];
+  const stored: DocumentCreationReceipt["chunks"][number][] = [];
   try {
     for (const chunk of document.chunks) {
       if (await documents.get(chunk.chunk_id) !== undefined) {
@@ -1672,8 +1674,7 @@ async function ingestProjectAgentDocument(
       }
     }
     for (const chunk of document.chunks) {
-      stored.push(chunk.chunk_id);
-      await documents.put({
+      const outcome = await documents.putOwned({
         content: chunk.content,
         content_sha256: chunk.content_sha256,
         display_label: chunk.label,
@@ -1683,6 +1684,8 @@ async function ingestProjectAgentDocument(
         scope: document.scope,
         source_sha256: document.source_sha256,
       });
+      if (outcome.ownership !== undefined) stored.push(outcome.ownership);
+      if (outcome.status === "failed") throw outcome.error;
     }
     const separator = document.scope.indexOf(":");
     const kind = document.scope.slice(0, separator);
@@ -1690,14 +1693,24 @@ async function ingestProjectAgentDocument(
     if ((kind !== "project" && kind !== "user") || id.length === 0) {
       throw new Error("Agent document unavailable");
     }
-    return agentDocumentViewSchema.parse({
+    const view = agentDocumentViewSchema.parse({
       display_label: document.display_label,
       document_id: document.document_id,
       scope: { id, kind },
       source_sha256: document.source_sha256,
     });
+    return Object.freeze({
+      ownership: Object.freeze({
+        chunks: Object.freeze([...stored]),
+        document_id: document.document_id,
+      }),
+      view,
+    });
   } catch {
-    await Promise.allSettled(stored.map((id) => documents.delete(id)));
+    await documents.deleteIfOwned({
+      chunks: Object.freeze([...stored]),
+      document_id: document.document_id,
+    }).catch(() => undefined);
     throw new Error("Agent document unavailable");
   }
 }

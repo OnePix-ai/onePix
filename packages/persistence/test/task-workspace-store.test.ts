@@ -18,6 +18,8 @@ import type { TaskWorkspaceRecordV1 } from "@onepix/domain";
 import { FsTaskWorkspaceStore } from "@onepix/persistence";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { deleteAtomicJsonIfOwned } from "../src/atomic-json.js";
+
 const fsAudit = vi.hoisted(() => ({
   afterClose: undefined as ((path: string) => Promise<void> | undefined) | undefined,
   afterLstat: undefined as ((path: string) => Promise<void> | undefined) | undefined,
@@ -383,5 +385,105 @@ describe("FsTaskWorkspaceStore", () => {
     await expect(readFile(workspacePath, "utf8")).resolves.toBe(
       "replacement-bytes",
     );
+  });
+
+  it.each([
+    "beforeRename",
+    "afterRename",
+    "beforeUnlink",
+  ] as const)(
+    "preserves replacement bytes injected %s during exact owned deletion",
+    async (racePoint) => {
+      const store = new FsTaskWorkspaceStore(tasksRoot);
+      const outcome = await store.createOwned(workspace());
+      if (outcome.status !== "created") throw outcome.error;
+      const workspacePath = join(tasksRoot, TASK_ID, "workspace.json");
+      const quarantinePath = join(
+        outcome.ownership.artifact.quarantine.realPath,
+        "workspace.json",
+      );
+      const movedOwned = join(tasksRoot, TASK_ID, `workspace-${racePoint}-owned.json`);
+      const replacement = join(tasksRoot, TASK_ID, `workspace-${racePoint}-replacement.json`);
+      const replacementBytes = `replacement-${racePoint}-bytes`;
+      await writeFile(replacement, replacementBytes);
+      const inject = async () => {
+        const current = racePoint === "beforeRename" ? workspacePath : quarantinePath;
+        await rename(current, movedOwned);
+        await rename(replacement, current);
+      };
+
+      const deletion = deleteAtomicJsonIfOwned(outcome.ownership.artifact, {
+        [racePoint]: inject,
+      });
+
+      if (racePoint === "beforeUnlink") {
+        expectStorageFailure(await captureFailure(deletion));
+      } else {
+        await expect(deletion).resolves.toBe(false);
+      }
+      const replacementLocation = racePoint === "beforeRename"
+        ? quarantinePath
+        : quarantinePath;
+      await expect(readFile(replacementLocation, "utf8")).resolves.toBe(replacementBytes);
+      await expect(readFile(movedOwned)).resolves.toBeDefined();
+    },
+  );
+
+  it("deletes only the moved owned artifact when the public path is recreated", async () => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const outcome = await store.createOwned(workspace());
+    if (outcome.status !== "created") throw outcome.error;
+    const workspacePath = join(tasksRoot, TASK_ID, "workspace.json");
+    const replacementBytes = "attacker-recreated-original";
+
+    await expect(deleteAtomicJsonIfOwned(outcome.ownership.artifact, {
+      afterRename: () => writeFile(workspacePath, replacementBytes),
+    })).resolves.toBe(true);
+
+    await expect(readFile(workspacePath, "utf8")).resolves.toBe(replacementBytes);
+  });
+
+  it.each(["beforeRename", "beforeUnlink"] as const)(
+    "leaves the exact artifact recoverable after a %s failure",
+    async (failurePoint) => {
+      const store = new FsTaskWorkspaceStore(tasksRoot);
+      const outcome = await store.createOwned(workspace());
+      if (outcome.status !== "created") throw outcome.error;
+
+      expectStorageFailure(await captureFailure(deleteAtomicJsonIfOwned(
+        outcome.ownership.artifact,
+        { [failurePoint]: async () => { throw new Error("injected failure"); } },
+      )));
+      await expect(deleteAtomicJsonIfOwned(outcome.ownership.artifact)).resolves.toBe(true);
+      await expect(store.load(TASK_ID)).resolves.toBeUndefined();
+    },
+  );
+
+  it("keeps one bounded recoverable quarantine after repeated mismatch cleanup", async () => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const outcome = await store.createOwned(workspace());
+    if (outcome.status !== "created") throw outcome.error;
+    const workspacePath = join(tasksRoot, TASK_ID, "workspace.json");
+    const replacement = join(tasksRoot, TASK_ID, "workspace-mismatch.json");
+    await writeFile(replacement, "mismatch-bytes");
+
+    await expect(deleteAtomicJsonIfOwned(outcome.ownership.artifact, {
+      beforeRename: async () => {
+        await rename(workspacePath, `${workspacePath}.owned`);
+        await rename(replacement, workspacePath);
+      },
+    })).resolves.toBe(false);
+    await expect(deleteAtomicJsonIfOwned(outcome.ownership.artifact)).resolves.toBe(false);
+
+    const entries = await import("node:fs/promises").then(({ readdir }) =>
+      readdir(join(tasksRoot, TASK_ID))
+    );
+    expect(entries.filter((entry) => entry.endsWith(".owned-delete"))).toEqual([
+      outcome.ownership.artifact.quarantine.realPath.split("/").at(-1),
+    ]);
+    await expect(readFile(
+      join(outcome.ownership.artifact.quarantine.realPath, "workspace.json"),
+      "utf8",
+    )).resolves.toBe("mismatch-bytes");
   });
 });

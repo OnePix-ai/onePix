@@ -5,6 +5,7 @@ import {
   open,
   readFile,
   readdir,
+  rename,
   rm,
   stat,
   writeFile,
@@ -24,6 +25,8 @@ import {
   recoverInterruptedAgentStoreWrites,
 } from "@onepix/persistence";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { recordFileName } from "../src/agent-record-file.js";
 
 let root: string;
 
@@ -211,6 +214,87 @@ describe("file-backed Agent stores", () => {
     await expect(store.get("agent-document.chunk-0002")).resolves.toBeUndefined();
     await expect(store.get("other-document.chunk-0001")).resolves.toBeDefined();
     await expect(store.deleteDocument("agent-document")).resolves.toBe(false);
+  });
+
+  test("deletes an exact repository-owned document chunk by receipt", async () => {
+    const store = new FileDocumentStore(root);
+    const content = "owned chunk";
+    const document = {
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "owned.md",
+      document_id: "owned-document",
+      id: "owned-document.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:local" as const,
+      source_sha256: "b".repeat(64),
+    };
+    const outcome = await store.putOwned(document);
+    if (outcome.status !== "created") throw outcome.error;
+
+    await expect(store.deleteIfOwned({
+      chunks: [outcome.ownership],
+      document_id: document.document_id,
+    })).resolves.toBe(true);
+    await expect(store.get(document.id)).resolves.toBeUndefined();
+  });
+
+  test("preserves a replacement document and compensates remaining owned chunks", async () => {
+    const store = new FileDocumentStore(root);
+    const makeDocument = (id: string, content: string) => ({
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "multi.md",
+      document_id: "multi-document",
+      id,
+      schema_version: 1 as const,
+      scope: "user:local" as const,
+      source_sha256: "c".repeat(64),
+    });
+    const first = await store.putOwned(makeDocument("multi-document.chunk-0001", "first"));
+    const second = await store.putOwned(makeDocument("multi-document.chunk-0002", "second"));
+    if (first.status !== "created" || second.status !== "created") {
+      throw new Error("fixture ownership unavailable");
+    }
+    const firstPath = join(
+      root,
+      "agent-documents",
+      recordFileName("multi-document.chunk-0001"),
+    );
+    const movedOwned = `${firstPath}.owned`;
+    const replacementBytes = "replacement-document-bytes";
+    await rename(firstPath, movedOwned);
+    await writeFile(firstPath, replacementBytes);
+
+    await expect(store.deleteIfOwned({
+      chunks: [first.ownership, second.ownership],
+      document_id: "multi-document",
+    })).resolves.toBe(true);
+    await expect(readFile(firstPath, "utf8")).resolves.toBe(replacementBytes);
+    await expect(store.get("multi-document.chunk-0002")).resolves.toBeUndefined();
+    await expect(readFile(movedOwned)).resolves.toBeDefined();
+  });
+
+  test("returns no ownership for a preexisting document conflict", async () => {
+    const store = new FileDocumentStore(root);
+    const content = "preexisting";
+    const document = {
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "preexisting.md",
+      document_id: "preexisting-document",
+      id: "preexisting-document.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:local" as const,
+      source_sha256: "d".repeat(64),
+    };
+    await store.put(document);
+
+    const outcome = await store.putOwned({ ...document, display_label: "replacement.md" });
+
+    expect(outcome.status).toBe("failed");
+    expect(outcome.ownership).toBeUndefined();
+    await expect(store.get(document.id)).resolves.toEqual(document);
   });
 
   test("quarantines interrupted temporary files during recovery", async () => {

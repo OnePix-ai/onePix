@@ -11,6 +11,7 @@ import {
   open,
   realpath,
   rename,
+  rmdir,
   unlink,
   type FileHandle,
 } from "node:fs/promises";
@@ -65,6 +66,13 @@ export interface AtomicJsonOwnership {
   readonly directory: DirectoryIdentityToken;
   readonly fileName: string;
   readonly file: FileIdentity;
+  readonly quarantine: DirectoryIdentityToken;
+}
+
+export interface AtomicJsonDeleteHooks {
+  readonly afterRename?: () => Promise<void>;
+  readonly beforeRename?: () => Promise<void>;
+  readonly beforeUnlink?: () => Promise<void>;
 }
 
 export type AtomicJsonOwnedWriteOutcome =
@@ -78,61 +86,82 @@ export type AtomicJsonOwnedWriteOutcome =
       readonly status: "failed";
     };
 
+type AtomicJsonWriteOutcome =
+  | {
+      readonly ownership?: AtomicJsonOwnership;
+      readonly status: "created";
+    }
+  | {
+      readonly error: StorageFailure;
+      readonly ownership?: AtomicJsonOwnership;
+      readonly status: "failed";
+    };
+
 export async function deleteAtomicJsonIfOwned(
   ownership: AtomicJsonOwnership,
+  hooks: AtomicJsonDeleteHooks = {},
 ): Promise<boolean> {
   let handle: FileHandle | undefined;
   const directory = ownership.directory.realPath;
   const target = join(directory, ownership.fileName);
+  const quarantineDirectory = ownership.quarantine.realPath;
+  const quarantined = join(quarantineDirectory, ownership.fileName);
   try {
-    return await withDirectoryGuard(
+    const deleted = await withDirectoryGuard(
       directory,
       async (guard) => {
-        await guard.assertStable();
-        let before: Awaited<ReturnType<typeof lstat>>;
-        try {
-          before = await lstat(target);
-        } catch (error) {
-          if (errorCode(error) === "ENOENT") {
-            await guard.assertStable();
-            return false;
-          }
-          throw error;
-        }
-        if (
-          before.isSymbolicLink() ||
-          !before.isFile() ||
-          before.nlink !== 1 ||
-          before.dev !== ownership.file.dev ||
-          before.ino !== ownership.file.ino
-        ) {
-          return false;
-        }
-        handle = await open(
-          target,
-          constants.O_RDONLY | noFollowFlag(),
+        assertOwnedQuarantinePath(directory, ownership.fileName, quarantineDirectory);
+        await guard.assertStable(true);
+        return withDirectoryGuard(
+          quarantineDirectory,
+          async (quarantineGuard) => {
+            await quarantineGuard.assertStable();
+            const alreadyQuarantined = await matchingOwnedPath(
+              quarantined,
+              ownership.file,
+            );
+            if (!alreadyQuarantined) {
+              if (await pathExists(quarantined)) return false;
+              if (!await matchingOwnedPath(target, ownership.file)) return false;
+              await hooks.beforeRename?.();
+              await guard.assertStable(true);
+              await quarantineGuard.assertStable();
+              if (await pathExists(quarantined)) return false;
+              try {
+                await rename(target, quarantined);
+              } catch (error) {
+                if (errorCode(error) === "ENOENT") return false;
+                throw error;
+              }
+              await hooks.afterRename?.();
+            }
+            await guard.assertStable(true);
+            await quarantineGuard.assertStable();
+            if (!await matchingOwnedPath(quarantined, ownership.file)) return false;
+            handle = await open(quarantined, constants.O_RDONLY | noFollowFlag());
+            await assertOpenRegularFile(quarantined, handle, ownership.file);
+            await hooks.beforeUnlink?.();
+            await guard.assertStable(true);
+            await quarantineGuard.assertStable();
+            await assertOpenRegularFile(quarantined, handle, ownership.file);
+            await unlink(quarantined);
+            const unlinked = await handle.stat();
+            if (unlinked.dev !== ownership.file.dev || unlinked.ino !== ownership.file.ino) {
+              throw new StorageFailure();
+            }
+            await handle.close();
+            handle = undefined;
+            await quarantineGuard.sync();
+            await guard.sync(true);
+            return true;
+          },
+          ownership.quarantine,
         );
-        await guard.assertStable();
-        await assertOpenRegularFile(target, handle, ownership.file);
-        await handle.close();
-        handle = undefined;
-        await guard.assertStable();
-        const beforeUnlink = await lstat(target);
-        if (
-          beforeUnlink.isSymbolicLink() ||
-          !beforeUnlink.isFile() ||
-          beforeUnlink.nlink !== 1 ||
-          beforeUnlink.dev !== ownership.file.dev ||
-          beforeUnlink.ino !== ownership.file.ino
-        ) {
-          return false;
-        }
-        await unlink(target);
-        await guard.sync();
-        return true;
       },
       ownership.directory,
     );
+    if (deleted) await cleanupEmptyOwnedQuarantine(ownership.quarantine);
+    return deleted;
   } catch (error) {
     await handle?.close().catch(() => undefined);
     throw asStorageFailure(error);
@@ -601,6 +630,7 @@ export async function writeAtomicCanonicalJson(
     expectedDirectory,
     false,
     canonicalJson,
+    false,
   );
   if (outcome.status === "failed") throw outcome.error;
 }
@@ -611,14 +641,19 @@ export async function writeAtomicCanonicalJsonOwned(
   value: unknown,
   expectedDirectory?: DirectoryIdentityToken,
 ): Promise<AtomicJsonOwnedWriteOutcome> {
-  return writeAtomicJsonFileOwned(
+  const outcome = await writeAtomicJsonFileOwned(
     directory,
     fileName,
     value,
     expectedDirectory,
     false,
     canonicalJson,
+    true,
   );
+  if (outcome.status === "created" && outcome.ownership === undefined) {
+    return Object.freeze({ error: new StorageFailure(), status: "failed" });
+  }
+  return outcome as AtomicJsonOwnedWriteOutcome;
 }
 
 export async function writeAtomicRootIndexJson(
@@ -645,6 +680,7 @@ async function writeAtomicJsonFile(
     expectedDirectory,
     allowRootIndex,
     serialize,
+    false,
   );
   if (outcome.status === "failed") throw outcome.error;
 }
@@ -656,7 +692,8 @@ async function writeAtomicJsonFileOwned(
   expectedDirectory: DirectoryIdentityToken | undefined,
   allowRootIndex: boolean,
   serialize: (value: unknown) => string | undefined,
-): Promise<AtomicJsonOwnedWriteOutcome> {
+  reserveOwnership: boolean,
+): Promise<AtomicJsonWriteOutcome> {
   assertFileName(fileName, allowRootIndex);
   const target = join(directory, fileName);
   const temporary = join(directory, `.${fileName}.${randomUUID()}.tmp`);
@@ -664,9 +701,16 @@ async function writeAtomicJsonFileOwned(
   let temporaryCreated = false;
   let temporaryIdentity: FileIdentity | undefined;
   let ownership: AtomicJsonOwnership | undefined;
+  let quarantine: DirectoryIdentityToken | undefined;
   try {
+    quarantine = reserveOwnership
+      ? await reserveOwnedQuarantine(directory, fileName, expectedDirectory)
+      : undefined;
     await withDirectoryGuard(directory, async (guard) => {
       const targetBefore = await regularTargetOrMissing(target);
+      if (reserveOwnership && targetBefore !== undefined) {
+        throw new StorageFailure();
+      }
       const serialized = serialize(value);
       if (serialized === undefined) {
         throw new StorageFailure();
@@ -709,28 +753,130 @@ async function writeAtomicJsonFileOwned(
       await assertTargetState(target, targetBefore);
       await ownedRegularPath(temporary, temporaryIdentity);
       await rename(temporary, target);
-      ownership = Object.freeze({
-        directory: guard.identityToken(),
-        fileName,
-        file: Object.freeze({ ...temporaryIdentity }),
-      });
+      if (quarantine !== undefined) {
+        ownership = Object.freeze({
+          directory: guard.identityToken(),
+          fileName,
+          file: Object.freeze({ ...temporaryIdentity }),
+          quarantine,
+        });
+      }
       await guard.assertStable();
       await ownedRegularPath(target, temporaryIdentity);
       await guard.sync();
       await guard.assertStable();
     }, expectedDirectory);
-    if (ownership === undefined) throw new StorageFailure();
-    return Object.freeze({ ownership, status: "created" });
+    if (reserveOwnership && ownership === undefined) throw new StorageFailure();
+    return Object.freeze({
+      ...(ownership === undefined ? {} : { ownership }),
+      status: "created" as const,
+    });
   } catch (error) {
     await handle?.close().catch(() => undefined);
     if (temporaryCreated) {
       await cleanupOwnedTemp(temporary, temporaryIdentity);
+    }
+    if (ownership === undefined && quarantine !== undefined) {
+      await cleanupEmptyOwnedQuarantine(quarantine);
     }
     return Object.freeze({
       error: asStorageFailure(error),
       ...(ownership === undefined ? {} : { ownership }),
       status: "failed",
     });
+  }
+}
+
+const MAX_QUARANTINE_NAME_ATTEMPTS = 16;
+const OWNED_QUARANTINE_NAME = /^\.[a-z][a-z0-9.-]{0,63}\.[a-f0-9-]{36}\.owned-delete$/u;
+
+async function reserveOwnedQuarantine(
+  directory: string,
+  fileName: string,
+  expectedDirectory: DirectoryIdentityToken | undefined,
+): Promise<DirectoryIdentityToken> {
+  return withDirectoryGuard(directory, async (guard) => {
+    for (let attempt = 0; attempt < MAX_QUARANTINE_NAME_ATTEMPTS; attempt += 1) {
+      const path = join(directory, `.${fileName}.${randomUUID()}.owned-delete`);
+      await guard.assertStable(true);
+      try {
+        await mkdir(path, { mode: 0o700 });
+      } catch (error) {
+        if (errorCode(error) === "EEXIST") continue;
+        throw error;
+      }
+      let quarantineGuard: DirectoryGuard | undefined;
+      try {
+        quarantineGuard = await DirectoryGuard.tryOpen(path);
+        if (quarantineGuard === undefined) throw new StorageFailure();
+        assertDirectoryContainment(guard, quarantineGuard);
+        await guard.sync(true);
+        await quarantineGuard.assertStable();
+        const identity = quarantineGuard.identityToken();
+        await quarantineGuard.close();
+        quarantineGuard = undefined;
+        return identity;
+      } catch (error) {
+        await quarantineGuard?.close().catch(() => undefined);
+        throw error;
+      }
+    }
+    throw new StorageFailure();
+  }, expectedDirectory);
+}
+
+function assertOwnedQuarantinePath(
+  directory: string,
+  fileName: string,
+  quarantineDirectory: string,
+): void {
+  const name = basename(quarantineDirectory);
+  if (
+    dirname(quarantineDirectory) !== directory ||
+    !name.startsWith(`.${fileName}.`) ||
+    !OWNED_QUARANTINE_NAME.test(name)
+  ) {
+    throw new StorageFailure();
+  }
+}
+
+async function matchingOwnedPath(path: string, expected: FileIdentity): Promise<boolean> {
+  try {
+    const metadata = await lstat(path);
+    return metadata.isFile() &&
+      !metadata.isSymbolicLink() &&
+      metadata.nlink === 1 &&
+      metadata.dev === expected.dev &&
+      metadata.ino === expected.ino;
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function cleanupEmptyOwnedQuarantine(
+  quarantine: DirectoryIdentityToken,
+): Promise<void> {
+  let guard: DirectoryGuard | undefined;
+  try {
+    guard = await DirectoryGuard.tryOpen(quarantine.realPath, quarantine);
+    if (guard === undefined) return;
+    await guard.assertStable();
+    await guard.close();
+    guard = undefined;
+    await rmdir(quarantine.realPath);
+  } catch {
+    await guard?.close().catch(() => undefined);
   }
 }
 

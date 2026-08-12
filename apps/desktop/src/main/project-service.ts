@@ -5,7 +5,6 @@ import {
   projectFolderSelectionSchema,
   rendererProjectSummarySchema,
   taskWorkspaceSelectionSchema,
-  type AgentDocumentViewV1,
   type ProjectFilePageV1,
   type ProjectFilePreviewV1,
   type ProjectFolderSelectionV1,
@@ -29,6 +28,10 @@ import type {
   TaskWorkspaceOwnership,
   TaskWorkspaceStore,
 } from "@onepix/persistence";
+import type {
+  AgentDocumentOwnership,
+  ProjectAgentReference,
+} from "./project-file-service.js";
 
 const FOLDER_SELECTION_TTL_MS = 5 * 60_000;
 const MAX_SELECTION_ID_ATTEMPTS = 16;
@@ -68,7 +71,7 @@ interface SelectionQuarantine {
 }
 
 export interface ProjectServiceFilePort {
-  deleteAgentReference(documentId: string): Promise<void>;
+  deleteAgentReferenceIfOwned(ownership: AgentDocumentOwnership): Promise<void>;
   invalidateScope(scope: WorkspaceFileScopeV1): void;
   list(request: {
     readonly cursor: string | null;
@@ -88,7 +91,7 @@ export interface ProjectServiceFilePort {
   referenceForAgent(request: {
     readonly node_id: string;
     readonly scope: WorkspaceFileScopeV1;
-  }): Promise<AgentDocumentViewV1>;
+  }): Promise<ProjectAgentReference>;
 }
 
 interface ProjectServiceDependencies {
@@ -289,15 +292,15 @@ export class ProjectService {
     return this.#files.reference({ node_id: nodeId, scope, task_id: taskId });
   }
 
-  referenceFileForAgent(
+  referenceFileForAgentOwned(
     scope: WorkspaceFileScopeV1,
     nodeId: string,
-  ): Promise<AgentDocumentViewV1> {
+  ): Promise<ProjectAgentReference> {
     return this.#files.referenceForAgent({ node_id: nodeId, scope });
   }
 
-  deleteAgentReference(documentId: string): Promise<void> {
-    return this.#files.deleteAgentReference(documentId);
+  deleteAgentReferenceIfOwned(ownership: AgentDocumentOwnership): Promise<void> {
+    return this.#files.deleteAgentReferenceIfOwned(ownership);
   }
 
   openFolder(scope: WorkspaceFileScopeV1): Promise<void> {

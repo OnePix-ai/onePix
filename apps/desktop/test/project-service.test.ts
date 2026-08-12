@@ -73,7 +73,7 @@ describe("ProjectService", () => {
 
   function filePort(): ProjectServiceFilePort {
     return {
-      deleteAgentReference: async () => undefined,
+      deleteAgentReferenceIfOwned: async () => undefined,
       invalidateScope: (scope) => invalidated.push(scope),
       list: async () => ({
         cursor: null,
@@ -99,11 +99,14 @@ describe("ProjectService", () => {
         }),
       }),
       referenceForAgent: async () => ({
-        display_label: "brief.txt",
-        document_id: "doc_1",
-        scope: { id: "global", kind: "user" },
-        source_sha256: "e".repeat(64),
-      }) satisfies AgentDocumentViewV1,
+        ownership: Object.freeze({}),
+        view: {
+          display_label: "brief.txt",
+          document_id: "doc_1",
+          scope: { id: "global", kind: "user" },
+          source_sha256: "e".repeat(64),
+        } satisfies AgentDocumentViewV1,
+      }),
     };
   }
 

@@ -230,7 +230,7 @@ export interface IpcHandlerDependencies {
     ProjectService,
     | "create"
     | "createTaskWorkspaces"
-    | "deleteAgentReference"
+    | "deleteAgentReferenceIfOwned"
     | "deleteTaskWorkspaces"
     | "list"
     | "listFiles"
@@ -238,7 +238,7 @@ export interface IpcHandlerDependencies {
     | "pickFolder"
     | "previewFile"
     | "referenceFile"
-    | "referenceFileForAgent"
+    | "referenceFileForAgentOwned"
     | "relocate"
     | "remove"
     | "rename"
@@ -2004,16 +2004,16 @@ class HandlerRegistration implements Registration {
   ): Promise<AgentDocumentViewV1> {
     this.#requireActive();
     const entry = this.#getOrCreateEntry(sender, frame, send);
-    const reference = await this.#dependencies.project.referenceFileForAgent(
+    const reference = await this.#dependencies.project.referenceFileForAgentOwned(
       request.scope,
       request.node_id,
     );
     try {
       this.#requireLiveEntry(entry);
-      return reference;
+      return reference.view;
     } catch (error) {
-      await this.#dependencies.project.deleteAgentReference(
-        reference.document_id,
+      await this.#dependencies.project.deleteAgentReferenceIfOwned(
+        reference.ownership,
       ).catch(() => undefined);
       throw error;
     }

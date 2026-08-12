@@ -132,17 +132,17 @@ describe("ProjectFileService", () => {
     });
     const service = new ProjectFileService({
       agentDocuments: {
-        delete: async () => false,
+        deleteIfOwned: async () => false,
         ingest: async (input) => {
           ingested.push(input);
-          return agentDocumentViewSchema.parse({
+          return { ownership: Object.freeze({}), view: agentDocumentViewSchema.parse({
             display_label: input.display_name,
             document_id: `doc_${"d".repeat(32)}`,
             scope: input.scope === "user:global"
               ? { id: "global", kind: "user" }
               : { id: PROJECT_ID, kind: "project" },
             source_sha256: createHash("sha256").update(input.bytes).digest("hex"),
-          });
+          }) };
         },
       },
       globalWorkspaceRoot: globalRoot,
@@ -687,7 +687,7 @@ describe("ProjectFileService", () => {
     const { service } = harness();
     const brief = (await list(service, scope)).items.find(({ relative_path }) => relative_path === "brief.txt")!;
 
-    const result = await service.referenceForAgent({ node_id: brief.node_id, scope });
+    const result = (await service.referenceForAgent({ node_id: brief.node_id, scope })).view;
 
     expect(agentDocumentViewSchema.parse(result) satisfies AgentDocumentViewV1).toStrictEqual(result);
     expect(ingested).toHaveLength(1);
@@ -705,16 +705,18 @@ describe("ProjectFileService", () => {
       nextPreviewId: () => `project_preview_${"p".repeat(26)}`,
       projects,
     });
+    const ownership = Object.freeze({ receipt: "exact-ingestion" });
+    const deleteIfOwned = vi.fn(async () => true);
     const service = new ProjectFileService({
       agentDocuments: {
-        delete: async () => false,
-        ingest: async (input) => agentDocumentViewSchema.parse({
+        deleteIfOwned,
+        ingest: async (input) => ({ ownership, view: agentDocumentViewSchema.parse({
           display_label: input.display_name,
           document_id: `doc_${"d".repeat(32)}`,
           scope: { id: PROJECT_ID, kind: "project" },
           source_sha256: createHash("sha256").update(input.bytes).digest("hex"),
           ...override,
-        }),
+        }) }),
       },
       globalWorkspaceRoot: globalRoot,
       nextCursorId: () => id("project_cursor", nextCursor++),
@@ -730,6 +732,7 @@ describe("ProjectFileService", () => {
       node_id: brief.node_id,
       scope: { kind: "project", project_id: PROJECT_ID },
     })).rejects.toMatchObject({ code: "PROJECT_FILE_UNAVAILABLE" });
+    expect(deleteIfOwned).toHaveBeenCalledWith(ownership);
   });
 
   it("opens only the canonical selected scope root and returns no path", async () => {
@@ -780,7 +783,7 @@ describe("ProjectFileService", () => {
     });
     const repeatedId = `project_node_${"n".repeat(26)}`;
     const service = new ProjectFileService({
-      agentDocuments: { delete: async () => false, ingest: vi.fn() },
+      agentDocuments: { deleteIfOwned: async () => false, ingest: vi.fn() },
       globalWorkspaceRoot: globalRoot,
       nextCursorId: () => `project_cursor_${"c".repeat(26)}`,
       nextNodeId: () => repeatedId,

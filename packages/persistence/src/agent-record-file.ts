@@ -11,10 +11,13 @@ import { isAbsolute, join, normalize, resolve } from "node:path";
 
 import {
   ensureTasksRoot,
+  deleteAtomicJsonIfOwned,
   errorCode,
   noFollowFlag,
   readAtomicJson,
   writeAtomicCanonicalJson,
+  writeAtomicCanonicalJsonOwned,
+  type AtomicJsonOwnership,
 } from "./atomic-json.js";
 import { withProcessRootLock } from "./task-lock.js";
 
@@ -36,6 +39,20 @@ export class AgentStoreError extends Error {
     this.name = "AgentStoreError";
   }
 }
+
+export interface AgentRecordOwnership {
+  readonly artifact: AtomicJsonOwnership;
+  readonly identifier: string;
+  readonly namespace: string;
+}
+
+export type AgentRecordOwnedWriteOutcome =
+  | { readonly ownership: AgentRecordOwnership; readonly status: "created" }
+  | {
+      readonly error: AgentStoreError;
+      readonly ownership?: AgentRecordOwnership;
+      readonly status: "failed";
+    };
 
 function validateRoot(root: string): string {
   if (
@@ -148,6 +165,62 @@ export async function writeAgentRecord(
     envelope(record),
     directory.identity,
   );
+}
+
+export async function writeAgentRecordOwned(
+  root: string,
+  namespace: string,
+  identifier: string,
+  record: unknown,
+): Promise<AgentRecordOwnedWriteOutcome> {
+  const directory = await ensureNamespace(root, namespace);
+  const outcome = await writeAtomicCanonicalJsonOwned(
+    directory.path,
+    recordFileName(identifier),
+    envelope(record),
+    directory.identity,
+  );
+  const ownership = outcome.ownership === undefined
+    ? undefined
+    : Object.freeze({
+        artifact: outcome.ownership,
+        identifier,
+        namespace,
+      });
+  return outcome.status === "created"
+    ? Object.freeze({ ownership: ownership!, status: "created" })
+    : Object.freeze({
+        error: new AgentStoreError("storage_failed"),
+        ...(ownership === undefined ? {} : { ownership }),
+        status: "failed",
+      });
+}
+
+export async function deleteAgentRecordIfOwned(
+  root: string,
+  ownership: AgentRecordOwnership,
+): Promise<boolean> {
+  try {
+    const directory = await ensureNamespace(root, ownership.namespace);
+    if (
+      ownership === null ||
+      typeof ownership !== "object" ||
+      typeof ownership.identifier !== "string" ||
+      !agentStoreNamespaces.includes(ownership.namespace) ||
+      ownership.artifact.fileName !== recordFileName(ownership.identifier) ||
+      ownership.artifact.directory.realPath !== directory.identity.realPath ||
+      ownership.artifact.directory.dev !== directory.identity.dev ||
+      ownership.artifact.directory.ino !== directory.identity.ino
+    ) {
+      throw new AgentStoreError("invalid_ownership");
+    }
+    return withAgentRecordLease(root, ownership.namespace, ownership.identifier, () =>
+      deleteAtomicJsonIfOwned(ownership.artifact)
+    );
+  } catch (error) {
+    if (error instanceof AgentStoreError) throw error;
+    throw new AgentStoreError("storage_failed");
+  }
 }
 
 export async function readAgentRecord<T>(
