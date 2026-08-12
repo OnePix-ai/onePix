@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
 import {
   link,
   mkdir,
@@ -11,6 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import {
   agentDocumentViewSchema,
@@ -40,6 +42,7 @@ const PNG = Uint8Array.from(Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
   "base64",
 ));
+const execFileAsync = promisify(execFile);
 
 function project(rootPath: string, revision = 0): StoredProjectV1 {
   return Object.freeze({
@@ -173,6 +176,18 @@ describe("ProjectFileService", () => {
     return service.list({ cursor, parent_node_id: parentNodeId, scope });
   }
 
+  async function writeNumberedFiles(directory: string, count: number): Promise<void> {
+    for (let start = 0; start < count; start += 200) {
+      await Promise.all(Array.from(
+        { length: Math.min(200, count - start) },
+        (_, offset) => writeFile(
+          join(directory, `entry-${String(start + offset).padStart(4, "0")}.txt`),
+          "x",
+        ),
+      ));
+    }
+  }
+
   it("projects only safe visible regular files and directories in both scopes", async () => {
     const outside = join(temporaryRoot, "outside.txt");
     await writeFile(outside, "outside");
@@ -208,6 +223,60 @@ describe("ProjectFileService", () => {
 
     await expect(list(service, { kind: "global" }, null, first.cursor))
       .rejects.toMatchObject({ code: "PROJECT_FILE_INVALID_NODE" });
+  });
+
+  it("accepts exactly 5,000 directory entries and rejects 5,001 before issuing a page", async () => {
+    await rm(projectRoot, { recursive: true });
+    await mkdir(projectRoot);
+    await writeNumberedFiles(projectRoot, 5_000);
+    const first = harness().service;
+
+    let page = await list(first);
+    expect(page.items).toHaveLength(200);
+    while (page.cursor !== null) {
+      page = await list(first, { kind: "project", project_id: PROJECT_ID }, null, page.cursor);
+    }
+    await expect(list(first, { kind: "global" })).resolves.toMatchObject({
+      items: { length: 2 },
+    });
+
+    await writeFile(join(projectRoot, "overflow.txt"), "x");
+    const second = harness().service;
+    await expect(list(second)).rejects.toMatchObject({
+      code: "PROJECT_FILE_SCAN_LIMIT",
+    });
+  }, 60_000);
+
+  it("counts distinct indexed nodes instead of exhausting the cap on repeated listings", async () => {
+    await rm(projectRoot, { recursive: true });
+    await mkdir(projectRoot);
+    await writeNumberedFiles(projectRoot, 201);
+    const { service } = harness();
+
+    const first = await list(service);
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const repeated = await list(service);
+      expect(repeated.items.map(({ node_id }) => node_id))
+        .toEqual(first.items.map(({ node_id }) => node_id));
+    }
+  });
+
+  it("binds cursor continuation to the enumerated nested directory identity", async () => {
+    await rm(join(projectRoot, "素材"), { recursive: true });
+    await mkdir(join(projectRoot, "素材"));
+    await writeNumberedFiles(join(projectRoot, "素材"), 201);
+    const { service } = harness();
+    const directory = (await list(service)).items.find(({ kind }) => kind === "directory")!;
+    const first = await list(service, undefined, directory.node_id);
+    expect(first.cursor).not.toBeNull();
+
+    await rename(join(projectRoot, "素材"), join(projectRoot, "素材-original"));
+    await mkdir(join(projectRoot, "素材"));
+    await writeFile(join(projectRoot, "素材", "zzzz.txt"), "replacement");
+
+    await expect(list(service, undefined, null, first.cursor)).rejects.toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+    });
   });
 
   it("binds directory and file node grants to the exact scope revision", async () => {
@@ -293,6 +362,24 @@ describe("ProjectFileService", () => {
     expect(JSON.stringify(result)).not.toContain(projectRoot);
   });
 
+  it("rejects empty or extension-mismatched media before invoking the resource import port", async () => {
+    await writeFile(join(projectRoot, "empty.png"), new Uint8Array());
+    await writeFile(join(projectRoot, "wrong.mp4"), PNG);
+    const { service } = harness();
+    const page = await list(service);
+    const empty = page.items.find(({ relative_path }) => relative_path === "empty.png")!;
+    const wrong = page.items.find(({ relative_path }) => relative_path === "wrong.mp4")!;
+
+    for (const node of [empty, wrong]) {
+      await expect(service.reference({
+        node_id: node.node_id,
+        scope: { kind: "project", project_id: PROJECT_ID },
+        task_id: TASK_ID,
+      })).rejects.toMatchObject({ code: "PROJECT_FILE_UNAVAILABLE" });
+    }
+    expect(imported).toEqual([]);
+  });
+
   it.each([
     [{ kind: "global" } as const, "user:global"],
     [{ kind: "project", project_id: PROJECT_ID } as const, `project:${PROJECT_ID}`],
@@ -306,6 +393,42 @@ describe("ProjectFileService", () => {
     expect(ingested).toHaveLength(1);
     expect(ingested[0]).toMatchObject({ display_name: "brief.txt", scope: expectedScope });
     expect(JSON.stringify(result)).not.toContain(temporaryRoot);
+  });
+
+  it.each([
+    ["display label", { display_label: "other.txt" }],
+    ["source digest", { source_sha256: "f".repeat(64) }],
+  ])("rejects an Agent result with a mismatched authorized %s", async (_name, override) => {
+    const projects = repository();
+    const previewProtocol = new ProjectPreviewProtocol({
+      globalWorkspaceRoot: globalRoot,
+      nextPreviewId: () => `project_preview_${"p".repeat(26)}`,
+      projects,
+    });
+    const service = new ProjectFileService({
+      agentDocuments: {
+        ingest: async (input) => agentDocumentViewSchema.parse({
+          display_label: input.display_name,
+          document_id: `doc_${"d".repeat(32)}`,
+          scope: { id: PROJECT_ID, kind: "project" },
+          source_sha256: createHash("sha256").update(input.bytes).digest("hex"),
+          ...override,
+        }),
+      },
+      globalWorkspaceRoot: globalRoot,
+      nextCursorId: () => id("project_cursor", nextCursor++),
+      nextNodeId: () => id("project_node", nextNode++),
+      previewProtocol,
+      projects,
+      resources: { import: vi.fn() },
+      shell: { openPath },
+    });
+    const brief = (await list(service)).items.find(({ relative_path }) => relative_path === "brief.txt")!;
+
+    await expect(service.referenceForAgent({
+      node_id: brief.node_id,
+      scope: { kind: "project", project_id: PROJECT_ID },
+    })).rejects.toMatchObject({ code: "PROJECT_FILE_UNAVAILABLE" });
   });
 
   it("opens only the canonical selected scope root and returns no path", async () => {
@@ -375,11 +498,39 @@ describe("ProjectFileService", () => {
 
   it("skips unsafe control-character labels without failing the safe projection", async () => {
     await writeFile(join(projectRoot, "bad\nname.txt"), "bad");
+    await writeFile(join(projectRoot, `bad${String.fromCharCode(0x85)}name.txt`), "bad");
     const { service } = harness();
 
     const page = await list(service);
 
     expect(page.items.map(({ relative_path }) => relative_path))
       .toEqual(["素材", "brief.txt"]);
+  });
+
+  it.runIf(process.platform !== "win32" && process.platform !== "aix")(
+    "excludes a FIFO special file from the projection",
+    async () => {
+      await execFileAsync("mkfifo", [join(projectRoot, "pipe.txt")]);
+      const { service } = harness();
+
+      expect((await list(service)).items.map(({ relative_path }) => relative_path))
+        .toEqual(["素材", "brief.txt"]);
+    },
+  );
+
+  it("returns unsupported for invalid UTF-8 and C0/C1 control text", async () => {
+    await writeFile(join(projectRoot, "invalid.txt"), Uint8Array.of(0xc3, 0x28));
+    await writeFile(join(projectRoot, "c0.txt"), `safe${String.fromCharCode(1)}bad`);
+    await writeFile(join(projectRoot, "c1.txt"), `safe${String.fromCharCode(0x85)}bad`);
+    const { service } = harness();
+    const page = await list(service);
+
+    for (const name of ["invalid.txt", "c0.txt", "c1.txt"]) {
+      const node = page.items.find(({ relative_path }) => relative_path === name)!;
+      await expect(service.preview({
+        node_id: node.node_id,
+        scope: { kind: "project", project_id: PROJECT_ID },
+      })).resolves.toMatchObject({ kind: "unsupported" });
+    }
   });
 });

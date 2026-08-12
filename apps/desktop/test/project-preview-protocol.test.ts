@@ -50,7 +50,7 @@ describe("ProjectPreviewProtocol", () => {
     });
   }
 
-  function protocol() {
+  function protocol(overrides: Partial<ConstructorParameters<typeof ProjectPreviewProtocol>[0]> = {}) {
     const projects: ProjectRepository = {
       create: vi.fn(),
       get: vi.fn(async () => project()),
@@ -64,6 +64,7 @@ describe("ProjectPreviewProtocol", () => {
       globalWorkspaceRoot: join(temporaryRoot, "global"),
       nextPreviewId: () => PREVIEW_ID,
       projects,
+      ...overrides,
     });
   }
 
@@ -153,6 +154,82 @@ describe("ProjectPreviewProtocol", () => {
       scope_revision: 0,
       size: PNG.byteLength,
     })).rejects.toThrow("Project preview unavailable");
+  });
+
+  it("sweeps expired grants, enforces active scope/global caps, and quarantines recent IDs", async () => {
+    const ids = [
+      `project_preview_${"a".repeat(26)}`,
+      `project_preview_${"b".repeat(26)}`,
+      `project_preview_${"c".repeat(26)}`,
+      `project_preview_${"a".repeat(26)}`,
+    ];
+    const current = protocol({
+      maxActiveGrantsGlobal: 2,
+      maxActiveGrantsPerScope: 1,
+      maxRecentIds: 64,
+      nextPreviewId: () => ids.shift()!,
+    });
+    const first = await grant(current);
+    await expect(grant(current)).rejects.toThrow("Project preview unavailable");
+
+    now += 5 * 60_000;
+    const second = await grant(current);
+    now += 5 * 60_000;
+    const third = await grant(current);
+    expect(second.reference.preview_id).toMatch(/_b{26}$/u);
+    expect(third.reference.preview_id).toMatch(/_c{26}$/u);
+    now += 5 * 60_000;
+    await expect(grant(current)).rejects.toThrow("Project preview unavailable");
+    expect(first.reference.preview_id).toMatch(/_a{26}$/u);
+  });
+
+  it("reserves global capacity across concurrent grants", async () => {
+    const ids = [
+      `project_preview_${"d".repeat(26)}`,
+      `project_preview_${"e".repeat(26)}`,
+    ];
+    const current = protocol({
+      maxActiveGrantsGlobal: 1,
+      maxActiveGrantsPerScope: 2,
+      nextPreviewId: () => ids.shift()!,
+    });
+
+    const settled = await Promise.allSettled([grant(current), grant(current)]);
+    expect(settled.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    expect(settled.filter(({ status }) => status === "rejected")).toHaveLength(1);
+  });
+
+  it("serves valid ranges, rejects invalid ranges, and returns 404 for a stale grant with an invalid range", async () => {
+    const { current, reference } = await grant();
+    const partial = await current.handle({
+      headers: new Headers({ range: "bytes=0-7" }),
+      url: reference.url,
+    });
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get("content-range")).toBe(`bytes 0-7/${PNG.byteLength}`);
+    expect(new Uint8Array(await partial.arrayBuffer())).toEqual(PNG.subarray(0, 8));
+
+    await expect(current.handle({
+      headers: new Headers({ range: `bytes=${PNG.byteLength}-` }),
+      url: reference.url,
+    })).resolves.toMatchObject({ status: 416 });
+
+    revision = 1;
+    await expect(current.handle({
+      headers: new Headers({ range: `bytes=${PNG.byteLength}-` }),
+      url: reference.url,
+    })).resolves.toMatchObject({ status: 404 });
+
+    revision = 0;
+    const fresh = await grant();
+    const replacement = join(projectRoot, "range-replacement.png");
+    await writeFile(replacement, PNG);
+    await rm(target);
+    await rename(replacement, target);
+    await expect(fresh.current.handle({
+      headers: new Headers({ range: `bytes=${PNG.byteLength}-` }),
+      url: fresh.reference.url,
+    })).resolves.toMatchObject({ status: 404 });
   });
 
   it("rejects a granted media type that does not match the file extension", async () => {

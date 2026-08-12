@@ -3,7 +3,7 @@ import { constants, type Dirent, type Stats } from "node:fs";
 import {
   lstat,
   open,
-  readdir,
+  opendir,
   realpath,
   type FileHandle,
 } from "node:fs/promises";
@@ -124,8 +124,13 @@ interface NodeGrant {
 interface CursorGrant {
   readonly cursorId: string;
   readonly lastSortKey: { readonly kind: ScannedEntry["kind"]; readonly label: string };
-  readonly parentRelativePath: string | null;
+  readonly parent: DirectoryGrant;
   readonly root: RootGrant;
+}
+
+interface DirectoryGrant {
+  readonly identity: DirectoryIdentity;
+  readonly relativePath: string | null;
 }
 
 interface ScannedEntry {
@@ -151,11 +156,12 @@ export class ProjectFileService {
   readonly #globalWorkspaceRoot: string;
   readonly #nextCursorId: () => string;
   readonly #nextNodeId: () => string;
+  readonly #indexedNodeCounts = new Map<string, number>();
   readonly #nodes = new Map<string, NodeGrant>();
+  readonly #nodeIdsByPath = new Map<string, string>();
   readonly #previewProtocol: ProjectPreviewProtocol;
   readonly #projects: ProjectRepository;
   readonly #resources: ResourceImportPort;
-  readonly #scopeCounts = new Map<string, number>();
   readonly #scopeRevisions = new Map<string, string>();
   readonly #shell: { openPath(path: string): Promise<string> };
   readonly #usedCursorIds = new Set<string>();
@@ -178,17 +184,23 @@ export class ProjectFileService {
       const root = await this.#resolveRoot(parsed.scope);
       this.#synchronizeScope(root);
       if (parsed.cursor !== null) return await this.#continuePage(parsed, root);
-      let parentRelativePath: string | null = null;
+      let parent: DirectoryGrant = Object.freeze({
+        identity: root.identity,
+        relativePath: null,
+      });
       if (parsed.parent_node_id !== null) {
-        const parent = this.#resolveNode(parsed.scope, parsed.parent_node_id, root);
-        if (parent.kind !== "directory") throw invalidNode();
-        await this.#assertDirectory(parent, root);
-        parentRelativePath = parent.relativePath;
+        const parentNode = this.#resolveNode(parsed.scope, parsed.parent_node_id, root);
+        if (parentNode.kind !== "directory") throw invalidNode();
+        await this.#assertDirectory(parentNode, root);
+        parent = Object.freeze({
+          identity: parentNode.identity as DirectoryIdentity,
+          relativePath: parentNode.relativePath,
+        });
       }
-      const entries = await this.#scan(root, parentRelativePath);
+      const entries = await this.#scan(root, parent);
       const finalRoot = await this.#resolveRoot(parsed.scope);
       if (!sameRoot(root, finalRoot)) throw unavailable();
-      return this.#page(root, parentRelativePath, entries);
+      return this.#page(root, parent, entries);
     } catch (error) {
       throw closed(error);
     }
@@ -288,6 +300,12 @@ export class ProjectFileService {
       if (mediaType === undefined) throw unavailable();
       const opened = await this.#openNode(node, root, Number.MAX_SAFE_INTEGER);
       try {
+        await assertSupportedMedia(
+          opened.handle,
+          opened.identity.size,
+          mediaType,
+        );
+        await this.#assertOpenIdentity(opened, node);
         const source: TaskResourceImportSource = {
           assertIdentity: () => this.#assertOpenIdentity(opened, node),
           displayName: node.label,
@@ -326,6 +344,7 @@ export class ProjectFileService {
       const opened = await this.#openNode(node, root, MAX_AGENT_DOCUMENT_BYTES);
       try {
         const bytes = await readExact(opened.handle, opened.identity.size);
+        const sourceDigest = createHash("sha256").update(bytes).digest("hex");
         await this.#assertOpenIdentity(opened, node);
         const expectedScope = parsed.scope.kind === "global"
           ? "user:global" as const
@@ -340,7 +359,13 @@ export class ProjectFileService {
         const scopeMatches = parsed.scope.kind === "global"
           ? view.scope.kind === "user" && view.scope.id === "global"
           : view.scope.kind === "project" && view.scope.id === parsed.scope.project_id;
-        if (!scopeMatches) throw unavailable();
+        if (
+          !scopeMatches ||
+          view.display_label !== node.label ||
+          view.source_sha256 !== sourceDigest
+        ) {
+          throw unavailable();
+        }
         return view;
       } finally {
         await opened.close();
@@ -414,62 +439,91 @@ export class ProjectFileService {
 
   #dropScope(key: string): void {
     for (const [id, node] of this.#nodes) {
-      if (node.root.scopeKey === key) this.#nodes.delete(id);
+      if (node.root.scopeKey === key) {
+        this.#nodes.delete(id);
+        this.#nodeIdsByPath.delete(nodePathKey(node.root, node.relativePath));
+      }
     }
     for (const [id, cursor] of this.#cursors) {
       if (cursor.root.scopeKey === key) this.#cursors.delete(id);
     }
-    this.#scopeCounts.delete(key);
+    for (const indexedKey of this.#indexedNodeCounts.keys()) {
+      if (indexedKey.startsWith(`${key}\0`)) this.#indexedNodeCounts.delete(indexedKey);
+    }
     this.#scopeRevisions.delete(key);
   }
 
-  async #scan(root: RootGrant, parentRelativePath: string | null): Promise<readonly ScannedEntry[]> {
-    const directoryPath = parentRelativePath === null
+  async #scan(root: RootGrant, parent: DirectoryGrant): Promise<readonly ScannedEntry[]> {
+    const directoryPath = parent.relativePath === null
       ? root.canonical
-      : confinedTarget(root.canonical, parentRelativePath);
-    const entries = await readdir(directoryPath, { withFileTypes: true });
+      : confinedTarget(root.canonical, parent.relativePath);
+    const directory = await this.#openDirectory(directoryPath, parent, root);
+    let stream: Awaited<ReturnType<typeof opendir>> | undefined;
     const scanned: ScannedEntry[] = [];
-    for (const entry of entries) {
-      if (isPrivate(entry)) continue;
-      const candidate = join(directoryPath, entry.name);
-      let metadata: Stats;
-      try {
-        metadata = await lstat(candidate);
-        if (metadata.isSymbolicLink()) continue;
-        if (!metadata.isDirectory() && (!metadata.isFile() || metadata.nlink !== 1)) continue;
-        if ((await realpath(candidate)) !== candidate) continue;
-        assertConfined(root.canonical, candidate);
-      } catch {
-        continue;
+    try {
+      stream = await opendir(directoryPath);
+      const candidates: Dirent[] = [];
+      let prospectiveDistinct = this.#indexedNodeCount(root);
+      for await (const entry of stream) {
+        if (isPrivate(entry)) continue;
+        const relativePath = parent.relativePath === null
+          ? entry.name
+          : `${parent.relativePath}/${entry.name}`;
+        if (!this.#nodeIdsByPath.has(nodePathKey(root, relativePath))) {
+          prospectiveDistinct += 1;
+          if (prospectiveDistinct > MAX_INDEXED_NODES_PER_PROJECT) throw scanLimit();
+        }
+        candidates.push(entry);
       }
-      const relativePath = parentRelativePath === null
-        ? entry.name
-        : `${parentRelativePath}/${entry.name}`;
-      if (metadata.isDirectory()) {
-        scanned.push(Object.freeze({
-          identity: directoryIdentity(metadata),
-          kind: "directory",
-          label: entry.name,
-          relativePath,
-        }));
-      } else {
-        const mediaType = resourceMediaType(extname(entry.name).toLowerCase());
-        scanned.push(Object.freeze({
-          identity: fileIdentity(metadata),
-          kind: "file",
-          label: entry.name,
-          ...(mediaType === undefined ? {} : { mediaType }),
-          relativePath,
-          size: metadata.size,
-        }));
+      stream = undefined;
+      await this.#assertOpenDirectory(directory, parent, root);
+      for (const entry of candidates) {
+        const candidate = join(directoryPath, entry.name);
+        let metadata: Stats;
+        try {
+          metadata = await lstat(candidate);
+          if (metadata.isSymbolicLink()) continue;
+          if (!metadata.isDirectory() && (!metadata.isFile() || metadata.nlink !== 1)) continue;
+          if ((await realpath(candidate)) !== candidate) continue;
+          assertConfined(root.canonical, candidate);
+        } catch {
+          continue;
+        } finally {
+          await this.#assertOpenDirectory(directory, parent, root);
+        }
+        const relativePath = parent.relativePath === null
+          ? entry.name
+          : `${parent.relativePath}/${entry.name}`;
+        if (metadata.isDirectory()) {
+          scanned.push(Object.freeze({
+            identity: directoryIdentity(metadata),
+            kind: "directory",
+            label: entry.name,
+            relativePath,
+          }));
+        } else {
+          const mediaType = resourceMediaType(extname(entry.name).toLowerCase());
+          scanned.push(Object.freeze({
+            identity: fileIdentity(metadata),
+            kind: "file",
+            label: entry.name,
+            ...(mediaType === undefined ? {} : { mediaType }),
+            relativePath,
+            size: metadata.size,
+          }));
+        }
       }
+      await this.#assertOpenDirectory(directory, parent, root);
+      return Object.freeze(scanned.sort(compareEntries));
+    } finally {
+      await stream?.close().catch(() => undefined);
+      await directory.close();
     }
-    return Object.freeze(scanned.sort(compareEntries));
   }
 
   #page(
     root: RootGrant,
-    parentRelativePath: string | null,
+    parent: DirectoryGrant,
     entries: readonly ScannedEntry[],
   ): ProjectFilePageV1 {
     const selected = entries.slice(0, MAX_PAGE_SIZE);
@@ -481,7 +535,7 @@ export class ProjectFileService {
       this.#cursors.set(cursor, Object.freeze({
         cursorId: cursor,
         lastSortKey: Object.freeze({ kind: last.kind, label: last.label }),
-        parentRelativePath,
+        parent,
         root,
       }));
     }
@@ -504,18 +558,31 @@ export class ProjectFileService {
     const cursor = this.#cursors.get(request.cursor);
     this.#cursors.delete(request.cursor);
     if (cursor === undefined || !sameRoot(cursor.root, root)) throw invalidNode();
-    const entries = await this.#scan(root, cursor.parentRelativePath);
+    await this.#assertDirectoryGrant(cursor.parent, root);
+    const entries = await this.#scan(root, cursor.parent);
     const remaining = entries.filter((entry) =>
       compareEntries(entry, cursor.lastSortKey) > 0
     );
     const finalRoot = await this.#resolveRoot(request.scope);
     if (!sameRoot(root, finalRoot)) throw unavailable();
-    return this.#page(root, cursor.parentRelativePath, remaining);
+    return this.#page(root, cursor.parent, remaining);
   }
 
   #grantNode(root: RootGrant, entry: ScannedEntry): ProjectFileNodeV1 {
-    const count = this.#scopeCounts.get(root.scopeKey) ?? 0;
-    if (count >= MAX_INDEXED_NODES_PER_PROJECT) throw scanLimit();
+    const pathKey = nodePathKey(root, entry.relativePath);
+    const existingId = this.#nodeIdsByPath.get(pathKey);
+    if (existingId !== undefined) {
+      const existing = this.#nodes.get(existingId);
+      if (
+        existing === undefined ||
+        existing.kind !== entry.kind ||
+        !sameEntryIdentity(existing, entry)
+      ) {
+        throw unavailable();
+      }
+      return nodeView(existing);
+    }
+    if (this.#indexedNodeCount(root) >= MAX_INDEXED_NODES_PER_PROJECT) throw scanLimit();
     const nodeId = this.#nextUniqueNodeId();
     const grant: NodeGrant = Object.freeze({
       identity: entry.identity,
@@ -528,18 +595,71 @@ export class ProjectFileService {
       ...(entry.size === undefined ? {} : { size: entry.size }),
     });
     this.#nodes.set(nodeId, grant);
+    this.#nodeIdsByPath.set(pathKey, nodeId);
+    this.#indexedNodeCounts.set(indexedRootKey(root), this.#indexedNodeCount(root) + 1);
     this.#usedNodeIds.add(nodeId);
-    this.#scopeCounts.set(root.scopeKey, count + 1);
-    return {
-      expandable: entry.kind === "directory",
-      kind: entry.kind,
-      label: entry.label,
-      ...(entry.mediaType === undefined ? {} : { media_type: entry.mediaType }),
-      node_id: nodeId,
-      relative_path: entry.relativePath,
-      schema_version: 1,
-      ...(entry.size === undefined ? {} : { size: entry.size }),
-    };
+    return nodeView(grant);
+  }
+
+  #indexedNodeCount(root: RootGrant): number {
+    return this.#indexedNodeCounts.get(indexedRootKey(root)) ?? 0;
+  }
+
+  async #openDirectory(
+    path: string,
+    parent: DirectoryGrant,
+    root: RootGrant,
+  ): Promise<{ readonly close: () => Promise<void>; readonly handle: FileHandle; readonly path: string }> {
+    let handle: FileHandle | undefined;
+    try {
+      handle = await open(path, constants.O_RDONLY | directoryFlag() | noFollowFlag());
+      const opened = await handle.stat();
+      if (!opened.isDirectory() || !sameDirectory(parent.identity, opened)) throw unavailable();
+      const result = {
+        close: async () => {
+          await handle?.close().catch(() => undefined);
+          handle = undefined;
+        },
+        handle,
+        path,
+      };
+      await this.#assertOpenDirectory(result, parent, root);
+      return result;
+    } catch {
+      await handle?.close().catch(() => undefined);
+      throw unavailable();
+    }
+  }
+
+  async #assertOpenDirectory(
+    opened: { readonly handle: FileHandle; readonly path: string },
+    parent: DirectoryGrant,
+    root: RootGrant,
+  ): Promise<void> {
+    const [handleMetadata, pathMetadata, currentRoot] = await Promise.all([
+      opened.handle.stat(),
+      lstat(opened.path),
+      this.#resolveRoot(root.scope),
+    ]);
+    if (
+      !handleMetadata.isDirectory() ||
+      pathMetadata.isSymbolicLink() ||
+      !pathMetadata.isDirectory() ||
+      !sameDirectory(parent.identity, handleMetadata) ||
+      !sameDirectory(parent.identity, pathMetadata) ||
+      !sameRoot(root, currentRoot) ||
+      (await realpath(opened.path)) !== opened.path
+    ) {
+      throw unavailable();
+    }
+  }
+
+  async #assertDirectoryGrant(parent: DirectoryGrant, root: RootGrant): Promise<void> {
+    const path = parent.relativePath === null
+      ? root.canonical
+      : confinedTarget(root.canonical, parent.relativePath);
+    const opened = await this.#openDirectory(path, parent, root);
+    await opened.close();
   }
 
   #resolveNode(scope: WorkspaceFileScopeV1, nodeId: string, root: RootGrant): NodeGrant {
@@ -709,7 +829,7 @@ function plainExactObject(value: unknown, keys: readonly string[]): boolean {
 
 function isPrivate(entry: Dirent): boolean {
   return entry.name.startsWith(".") || PRIVATE_NAMES.has(entry.name) ||
-    /[\u0000-\u001f\u007f/\\]/u.test(entry.name) ||
+    containsLabelControl(entry.name) || /[/\\]/u.test(entry.name) ||
     entry.name.normalize("NFC") !== entry.name;
 }
 
@@ -717,11 +837,19 @@ function containsUnsafeTextControl(value: string): boolean {
   for (const character of value) {
     const code = character.codePointAt(0)!;
     if (
-      code === 0x7f ||
+      (code >= 0x7f && code <= 0x9f) ||
       (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d)
     ) {
       return true;
     }
+  }
+  return false;
+}
+
+function containsLabelControl(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0)!;
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
   }
   return false;
 }
@@ -732,6 +860,25 @@ function compareEntries(
 ): number {
   if (left.kind !== right.kind) return left.kind === "directory" ? -1 : 1;
   return compareUnicode(left.label, right.label);
+}
+
+function sameEntryIdentity(node: NodeGrant, entry: ScannedEntry): boolean {
+  return node.kind === "directory"
+    ? sameDirectory(node.identity as DirectoryIdentity, entry.identity as DirectoryIdentity)
+    : sameFile(node.identity as ProjectFileIdentity, entry.identity as ProjectFileIdentity);
+}
+
+function nodeView(node: NodeGrant): ProjectFileNodeV1 {
+  return {
+    expandable: node.kind === "directory",
+    kind: node.kind,
+    label: node.label,
+    ...(node.mediaType === undefined ? {} : { media_type: node.mediaType }),
+    node_id: node.nodeId,
+    relative_path: node.relativePath,
+    schema_version: 1,
+    ...(node.size === undefined ? {} : { size: node.size }),
+  };
 }
 
 function compareUnicode(left: string, right: string): number {
@@ -802,6 +949,63 @@ async function hashFile(handle: FileHandle, size: number): Promise<string> {
   return hash.digest("hex");
 }
 
+async function assertSupportedMedia(
+  handle: FileHandle,
+  size: number,
+  mediaType: string,
+): Promise<void> {
+  if (!Number.isSafeInteger(size) || size <= 0) throw unavailable();
+  const signature = new Uint8Array(Math.min(16, size));
+  const { bytesRead } = await handle.read(signature, 0, signature.byteLength, 0);
+  if (bytesRead !== signature.byteLength || !validMediaSignature(signature, mediaType)) {
+    throw unavailable();
+  }
+}
+
+function validMediaSignature(bytes: Uint8Array, mediaType: string): boolean {
+  switch (mediaType) {
+    case "image/gif":
+      return bytes.length >= 6 && ["GIF87a", "GIF89a"].includes(ascii(bytes, 0, 6));
+    case "image/jpeg":
+      return bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+    case "image/png":
+      return bytes.length >= 8 && [137, 80, 78, 71, 13, 10, 26, 10]
+        .every((value, index) => bytes[index] === value);
+    case "image/webp":
+      return bytes.length >= 12 && ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 12) === "WEBP";
+    case "video/mp4":
+    case "video/quicktime":
+      return bytes.length >= 12 && ascii(bytes, 4, 8) === "ftyp";
+    case "video/webm":
+    case "video/x-matroska":
+      return bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 &&
+        bytes[2] === 0xdf && bytes[3] === 0xa3;
+    case "video/x-msvideo":
+      return bytes.length >= 12 && ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 12) === "AVI ";
+    case "audio/aac":
+      return bytes.length >= 2 && bytes[0] === 0xff && (bytes[1]! & 0xf6) === 0xf0;
+    case "audio/flac":
+      return bytes.length >= 4 && ascii(bytes, 0, 4) === "fLaC";
+    case "audio/mp4":
+      return bytes.length >= 12 && ascii(bytes, 4, 8) === "ftyp";
+    case "audio/mpeg":
+      return bytes.length >= 3 && (
+        ascii(bytes, 0, 3) === "ID3" ||
+        (bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0)
+      );
+    case "audio/ogg":
+      return bytes.length >= 4 && ascii(bytes, 0, 4) === "OggS";
+    case "audio/wav":
+      return bytes.length >= 12 && ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 12) === "WAVE";
+    default:
+      return false;
+  }
+}
+
+function ascii(bytes: Uint8Array, start: number, end: number): string {
+  return String.fromCharCode(...bytes.subarray(start, end));
+}
+
 function confinedTarget(root: string, relativePath: string): string {
   const target = join(root, ...relativePath.split("/"));
   assertConfined(root, target);
@@ -862,6 +1066,14 @@ function rootRevisionKey(root: RootGrant): string {
   return `${root.revision}:${root.canonical}:${String(root.identity.dev)}:${String(root.identity.ino)}`;
 }
 
+function nodePathKey(root: RootGrant, relativePath: string): string {
+  return `${root.scopeKey}\0${root.revision}\0${relativePath}`;
+}
+
+function indexedRootKey(root: RootGrant): string {
+  return `${root.scopeKey}\0${root.revision}\0${root.canonical}\0${String(root.identity.dev)}\0${String(root.identity.ino)}`;
+}
+
 function scopeKey(scope: WorkspaceFileScopeV1): string {
   return scope.kind === "global" ? "global" : `project:${scope.project_id}`;
 }
@@ -872,6 +1084,10 @@ function opaqueId(prefix: string): string {
 
 function noFollowFlag(): number {
   return typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
+}
+
+function directoryFlag(): number {
+  return typeof constants.O_DIRECTORY === "number" ? constants.O_DIRECTORY : 0;
 }
 
 function invalidNode(): ProjectFileServiceError {

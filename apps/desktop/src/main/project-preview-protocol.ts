@@ -1,8 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants, type Stats } from "node:fs";
 import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
-import { isAbsolute, join, normalize, relative } from "node:path";
-import { extname } from "node:path";
+import { extname, isAbsolute, join, normalize, relative } from "node:path";
 
 import {
   projectFilePreviewSchema,
@@ -23,6 +22,9 @@ const GRANT_TTL_MS = 5 * 60_000;
 const READ_CHUNK_BYTES = 64 * 1_024;
 const MAX_IMAGE_BYTES = 20 * 1_024 * 1_024;
 const MAX_VIDEO_BYTES = 128 * 1_024 * 1_024;
+const DEFAULT_MAX_ACTIVE_GRANTS_GLOBAL = 512;
+const DEFAULT_MAX_ACTIVE_GRANTS_PER_SCOPE = 128;
+const DEFAULT_MAX_RECENT_IDS = 1_024;
 const PREVIEW_ID = /^project_preview_[a-z0-9]{26}$/u;
 const NODE_ID = /^project_node_[a-z0-9]{26}$/u;
 const DIGEST = /^[a-f0-9]{64}$/u;
@@ -55,6 +57,9 @@ interface ProjectPreviewProtocolDependencies {
   readonly clock?: { now(): Date };
   readonly globalWorkspaceRoot: string;
   readonly nextPreviewId?: () => string;
+  readonly maxActiveGrantsGlobal?: number;
+  readonly maxActiveGrantsPerScope?: number;
+  readonly maxRecentIds?: number;
   readonly projects: ProjectRepository;
 }
 
@@ -105,17 +110,33 @@ export class ProjectPreviewProtocol {
   readonly #clock: { now(): Date };
   readonly #globalWorkspaceRoot: string;
   #lastNow = 0;
+  readonly #maxActiveGrantsGlobal: number;
+  readonly #maxActiveGrantsPerScope: number;
+  readonly #maxRecentIds: number;
   readonly #nextPreviewId: () => string;
-  readonly #pending = new Set<string>();
+  readonly #pending = new Map<string, string>();
   readonly #projects: ProjectRepository;
   readonly #records = new Map<string, PreviewRecord>();
-  readonly #usedPreviewIds = new Set<string>();
+  readonly #usedIdBits: Uint8Array;
 
   constructor(dependencies: ProjectPreviewProtocolDependencies) {
     this.#clock = dependencies.clock ?? { now: () => new Date() };
     this.#globalWorkspaceRoot = validatedRootInput(dependencies.globalWorkspaceRoot);
     this.#nextPreviewId = dependencies.nextPreviewId ?? defaultPreviewId;
     this.#projects = dependencies.projects;
+    this.#maxActiveGrantsGlobal = boundedPositiveInteger(
+      dependencies.maxActiveGrantsGlobal,
+      DEFAULT_MAX_ACTIVE_GRANTS_GLOBAL,
+    );
+    this.#maxActiveGrantsPerScope = boundedPositiveInteger(
+      dependencies.maxActiveGrantsPerScope,
+      DEFAULT_MAX_ACTIVE_GRANTS_PER_SCOPE,
+    );
+    this.#maxRecentIds = boundedPositiveInteger(
+      dependencies.maxRecentIds,
+      DEFAULT_MAX_RECENT_IDS,
+    );
+    this.#usedIdBits = new Uint8Array(this.#maxRecentIds);
   }
 
   readonly handle: ProtocolHandler = (request) => this.#respond(request);
@@ -128,8 +149,10 @@ export class ProjectPreviewProtocol {
       const snapshot = snapshotGrant(input);
       const root = await this.#resolveRoot(snapshot.scope);
       if (root.revision !== snapshot.scope_revision) throw unavailable();
+      this.#sweepExpired();
+      this.#assertCapacity(snapshot.scope);
       const id = this.#nextId();
-      this.#pending.add(id);
+      this.#pending.set(id, scopeKey(snapshot.scope));
       try {
         const verified = await this.#verify(snapshot, root);
         const now = this.#now();
@@ -151,7 +174,7 @@ export class ProjectPreviewProtocol {
         });
         if (this.#records.has(id)) throw unavailable();
         this.#records.set(id, record);
-        this.#usedPreviewIds.add(id);
+        this.#rememberId(id);
         return projectFilePreviewSchema.parse({
           digest: record.digest,
           expires_at: new Date(record.expiresAt).toISOString(),
@@ -175,7 +198,7 @@ export class ProjectPreviewProtocol {
   invalidateScope(scope: WorkspaceFileScopeV1): void {
     const key = scopeKey(scope);
     for (const [id, record] of this.#records) {
-      if (scopeKey(record.scope) === key) this.#records.delete(id);
+      if (scopeKey(record.scope) === key) this.#removeRecord(id);
     }
   }
 
@@ -194,6 +217,11 @@ export class ProjectPreviewProtocol {
       ) {
         return protocolResponse(404);
       }
+      const root = await this.#resolveRoot(record.scope);
+      if (root.revision !== record.root.revision || !sameDirectory(root, record.root)) {
+        return protocolResponse(404);
+      }
+      if (!(await this.#isCurrentRecordFile(record, root))) return protocolResponse(404);
       const prepared = prepareByteRange(record.size, record.mediaType, request, true);
       if (prepared.range === undefined) {
         return preparedBytesResponse({
@@ -201,10 +229,6 @@ export class ProjectPreviewProtocol {
           headers: prepared.headers,
           status: prepared.status,
         });
-      }
-      const root = await this.#resolveRoot(record.scope);
-      if (root.revision !== record.root.revision || !sameDirectory(root, record.root)) {
-        return protocolResponse(404);
       }
       const verified = await this.#verify(
         {
@@ -244,7 +268,7 @@ export class ProjectPreviewProtocol {
     const record = this.#records.get(id);
     if (record === undefined) return undefined;
     if (this.#now() >= record.expiresAt) {
-      this.#records.delete(id);
+      this.#removeRecord(id);
       return undefined;
     }
     return record;
@@ -257,10 +281,52 @@ export class ProjectPreviewProtocol {
     } catch {
       throw unavailable();
     }
-    if (!PREVIEW_ID.test(id) || this.#pending.has(id) || this.#usedPreviewIds.has(id)) {
+    if (
+      !PREVIEW_ID.test(id) ||
+      this.#pending.has(id) ||
+      this.#records.has(id) ||
+      this.#wasIdUsed(id)
+    ) {
       throw unavailable();
     }
     return id;
+  }
+
+  #sweepExpired(): void {
+    const now = this.#now();
+    for (const [id, record] of this.#records) {
+      if (now >= record.expiresAt) this.#removeRecord(id);
+    }
+  }
+
+  #assertCapacity(scope: WorkspaceFileScopeV1): void {
+    if (this.#records.size + this.#pending.size >= this.#maxActiveGrantsGlobal) {
+      throw unavailable();
+    }
+    const key = scopeKey(scope);
+    let scoped = 0;
+    for (const record of this.#records.values()) {
+      if (scopeKey(record.scope) === key) scoped += 1;
+    }
+    for (const pendingScope of this.#pending.values()) {
+      if (pendingScope === key) scoped += 1;
+    }
+    if (scoped >= this.#maxActiveGrantsPerScope) throw unavailable();
+  }
+
+  #removeRecord(id: string): void {
+    this.#records.delete(id);
+  }
+
+  #wasIdUsed(id: string): boolean {
+    return idBitIndexes(id, this.#usedIdBits.length)
+      .every((index) => this.#usedIdBits[index] === 1);
+  }
+
+  #rememberId(id: string): void {
+    for (const index of idBitIndexes(id, this.#usedIdBits.length)) {
+      this.#usedIdBits[index] = 1;
+    }
   }
 
   async #resolveRoot(scope: WorkspaceFileScopeV1): Promise<ScopeRoot> {
@@ -324,6 +390,16 @@ export class ProjectPreviewProtocol {
     } catch {
       await handle?.close().catch(() => undefined);
       throw unavailable();
+    }
+  }
+
+  async #isCurrentRecordFile(record: PreviewRecord, root: ScopeRoot): Promise<boolean> {
+    try {
+      const target = confinedTarget(root.canonical, record.relativePath);
+      const current = await regularFile(target, maxBytesFor(record.mediaType));
+      return sameFile(current, record.file) && (await realpath(target)) === target;
+    } catch {
+      return false;
     }
   }
 
@@ -594,6 +670,22 @@ function noFollowFlag(): number {
 
 function defaultPreviewId(): string {
   return `project_preview_${randomBytes(16).toString("hex").slice(0, 26)}`;
+}
+
+function boundedPositiveInteger(value: number | undefined, fallback: number): number {
+  const candidate = value ?? fallback;
+  if (!Number.isSafeInteger(candidate) || candidate < 1 || candidate > 65_536) {
+    throw unavailable();
+  }
+  return candidate;
+}
+
+function idBitIndexes(id: string, byteLength: number): readonly number[] {
+  const digest = createHash("sha256").update(id).digest();
+  return Object.freeze([0, 4, 8, 12].map((offset) => {
+    const value = digest.readUInt32BE(offset);
+    return value % byteLength;
+  }));
 }
 
 function unavailable(): Error {
