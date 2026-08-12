@@ -78,6 +78,31 @@ describe("repository self-contained policy", () => {
       ]);
   });
 
+  it("excludes only approved historical documents from repository reference checks", () => {
+    const historicalLine = `- Do not modify or delete \`../${sourceName}\`; the packaged application must not bundle or invoke Python.`;
+    const pythonCommand = `\`\`\`sh\n${directPython3} tool.py\n\`\`\`\n`;
+    const violations = scanTrackedFiles([
+      { path: "docs/superpowers/plans/archived.md", bytes: Buffer.from(`${historicalLine}\n`) },
+      { path: "docs/superpowers/specs/archived.md", bytes: Buffer.from(`${historicalLine}\n`) },
+      { path: "docs/migration/provider-completion-audit.md", bytes: Buffer.from(`${historicalLine}\n`) },
+      { path: "docs/migration/final-completion-audit.md", bytes: Buffer.from(`${historicalLine}\n`) },
+      { path: "docs/development/current.md", bytes: Buffer.from(`${historicalLine}\n${pythonCommand}`) },
+      { path: "docs/migration/current.md", bytes: Buffer.from(`${historicalLine}\n${pythonCommand}`) },
+      { path: "scripts/current.mjs", bytes: Buffer.from(`// ${historicalLine}\nconst root = "../${sourceName}"; spawn("${directPython3}", []);`) },
+    ]);
+
+    expect(violations.map(({ code, path }: { code: string; path: string }) => [code, path]))
+      .toEqual([
+        ["legacy-name", "docs/development/current.md"],
+        ["python-execution", "docs/development/current.md"],
+        ["legacy-name", "docs/migration/current.md"],
+        ["python-execution", "docs/migration/current.md"],
+        ["legacy-name", "scripts/current.mjs"],
+        ["sibling-path", "scripts/current.mjs"],
+        ["python-execution", "scripts/current.mjs"],
+      ]);
+  });
+
   it("rejects decoded operational legacy names without duplicating raw-name violations", () => {
     const firstToken = ["Pix", "elle"].join("");
     const secondToken = ["Vid", "eo"].join("");

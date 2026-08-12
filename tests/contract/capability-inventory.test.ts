@@ -63,6 +63,29 @@ describe("capability inventory", () => {
     }
   });
 
+  it("preserves the provider platform associations through semantic substitution", async () => {
+    const inventory = await verifyCapabilityInventory(
+      repositoryRoot,
+      JSON.parse(await readFile(inventoryPath, "utf8")),
+    );
+    const providerPlatform = inventory.capability_groups.find(
+      ({ id }: { id: string }) => id === "provider-platform",
+    );
+
+    expect(providerPlatform?.capabilities).toEqual(["provider-adapters", "speech-providers"]);
+    expect(providerPlatform?.owners).toEqual([
+      "packages/provider-adapters",
+      "apps/desktop/src/utility/provider",
+      "apps/desktop/src/utility/speech",
+    ]);
+    expect(providerPlatform?.tests).toEqual([
+      "packages/provider-adapters/test/dashscope-image.test.ts",
+      "packages/provider-adapters/test/openai-compatible-text.test.ts",
+      "packages/provider-adapters/test/edge-speech-registration.test.ts",
+    ]);
+    expect(providerPlatform?.gates).toEqual(["pnpm provider-verification:gate"]);
+  });
+
   it("rejects missing or malformed capability verification", async () => {
     const inventory = JSON.parse(await readFile(inventoryPath, "utf8"));
 

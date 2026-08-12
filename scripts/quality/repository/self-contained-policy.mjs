@@ -44,6 +44,7 @@ const CHILD_PROCESS_MODULES = new Set(["child_process", "node:child_process"]);
 const ESCAPED_LEGACY_NAME = LEGACY_NAME.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 const RAW_SIBLING_PATH = new RegExp(String.raw`\.\.[\\/]${ESCAPED_LEGACY_NAME}(?:[\\/]|["']|$)`, "u");
 const DECODED_SIBLING_PATH = new RegExp(String.raw`\.\.[\\/]${ESCAPED_LEGACY_NAME}(?:[\\/]|$)`, "iu");
+const PRESERVED_HISTORICAL_DOCUMENT = /^(?:docs\/superpowers\/(?:plans|specs)\/|docs\/migration\/(?:[^/]+-completion-audit|final-completion-audit)\.md$)/u;
 
 export function scanTrackedFiles(files) {
   const legacyName = LEGACY_NAME;
@@ -51,6 +52,9 @@ export function scanTrackedFiles(files) {
   const violations = [];
   for (const { path, bytes } of files) {
     const normalized = path.replaceAll("\\", "/");
+    if (PRESERVED_HISTORICAL_DOCUMENT.test(normalized)) {
+      continue;
+    }
     const source = Buffer.from(bytes).toString("utf8");
     const executableAnalysis = shouldAnalyzeExecutable(normalized)
       ? analyzeExecutableSource(normalized, source)
