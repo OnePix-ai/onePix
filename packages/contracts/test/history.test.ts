@@ -16,6 +16,7 @@ import {
 const NOW = "2026-08-04T08:00:00.000Z";
 const LATER = "2026-08-04T08:01:00.000Z";
 const TASK_ID = "task_history_contract";
+const PROJECT_ID = "project_01k00000000000000000000000";
 const DIGEST = "a".repeat(64);
 
 const SUMMARY = {
@@ -108,6 +109,18 @@ describe("desktop history contracts", () => {
     expect(() => historyTaskSummarySchema.parse({
       ...SUMMARY,
       title: "Result stored at /private/task/final.mp4",
+    })).toThrow();
+  });
+
+  it("accepts optional project membership without changing legacy summaries", () => {
+    expect(historyTaskSummarySchema.parse(SUMMARY)).not.toHaveProperty("project_id");
+    expect(historyTaskSummarySchema.parse({
+      ...SUMMARY,
+      project_id: PROJECT_ID,
+    })).toMatchObject({ project_id: PROJECT_ID });
+    expect(() => historyTaskSummarySchema.parse({
+      ...SUMMARY,
+      project_id: "/private/project",
     })).toThrow();
   });
 

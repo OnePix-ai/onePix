@@ -4,10 +4,12 @@ import {
   isoDateTimeSchema,
   onePixErrorCodeSchema,
   onePixErrorRecordSchema,
+  projectIdSchema,
   sha256Schema,
   taskIdSchema,
   taskStatusSchema,
 } from "@onepix/domain";
+import { historyProjectGroupSchema } from "./project.js";
 
 const unsafeRendererTextPattern =
   /[\u0000-\u001f\u007f]|\b[a-z][a-z0-9+.-]*:\/\/|\b(?:access[_-]?key|api[_-]?key|auth|authorization|bearer|credential|password|secret|token)\s*[:=]/iu;
@@ -30,6 +32,7 @@ const pipelineIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 const nonNegativeFiniteSchema = z.number().finite().nonnegative();
 
 export const historyListQuerySchema = z.object({
+  group: historyProjectGroupSchema.optional(),
   page: z.number().int().min(1).max(1_000_000).default(1),
   page_size: z.number().int().min(1).max(100).default(20),
   pipeline_id: pipelineIdSchema.optional(),
@@ -57,6 +60,7 @@ export const historyTaskSummarySchema = z.object({
   has_final_video: z.boolean(),
   persistence_warning: z.boolean(),
   pipeline_id: pipelineIdSchema,
+  project_id: projectIdSchema.optional(),
   resumable: z.boolean(),
   schema_version: z.literal(1),
   status: taskStatusSchema,

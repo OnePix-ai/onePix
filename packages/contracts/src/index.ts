@@ -112,6 +112,25 @@ export {
   type LegacyImportGrantV1,
 } from "./history-utility.js";
 export {
+  historyProjectGroupSchema,
+  projectFileNodeSchema,
+  projectFilePageSchema,
+  projectFilePreviewSchema,
+  projectFolderSelectionSchema,
+  projectResourceValueSchema,
+  rendererProjectSummarySchema,
+  taskWorkspaceSelectionSchema,
+  workspaceFileScopeSchema,
+  type HistoryProjectGroupV1,
+  type ProjectFileNodeV1,
+  type ProjectFilePageV1,
+  type ProjectFilePreviewV1,
+  type ProjectFolderSelectionV1,
+  type RendererProjectSummaryV1,
+  type TaskWorkspaceSelectionV1,
+  type WorkspaceFileScopeV1,
+} from "./project.js";
+export {
   ipcChannels,
   ipcContract,
   ipcErrorSchema,
