@@ -1,9 +1,14 @@
 import {
   chmod,
+  link,
+  mkdir,
   mkdtemp,
   readFile,
+  realpath,
+  rename,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,7 +16,46 @@ import { join } from "node:path";
 
 import type { TaskWorkspaceRecordV1 } from "@onepix/domain";
 import { FsTaskWorkspaceStore } from "@onepix/persistence";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const fsAudit = vi.hoisted(() => ({
+  afterClose: undefined as ((path: string) => Promise<void> | undefined) | undefined,
+  afterLstat: undefined as ((path: string) => Promise<void> | undefined) | undefined,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    lstat: async (...args: Parameters<typeof actual.lstat>) => {
+      const path = String(args[0]);
+      const result = await actual.lstat(...args);
+      const afterLstat = fsAudit.afterLstat?.(path);
+      if (afterLstat !== undefined) {
+        fsAudit.afterLstat = undefined;
+        await afterLstat;
+      }
+      return result;
+    },
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const path = String(args[0]);
+      const handle = await actual.open(...args);
+      const originalClose = handle.close.bind(handle);
+      Object.defineProperty(handle, "close", {
+        configurable: true,
+        value: async () => {
+          await originalClose();
+          const afterClose = fsAudit.afterClose?.(path);
+          if (afterClose !== undefined) {
+            fsAudit.afterClose = undefined;
+            await afterClose;
+          }
+        },
+      });
+      return handle;
+    },
+  };
+});
 
 const TASK_ID = "task_01k00000000000000000000000";
 const CREATED_AT = "2026-08-12T09:00:00.000Z";
@@ -52,7 +96,9 @@ describe("FsTaskWorkspaceStore", () => {
   let tasksRoot = "";
 
   beforeEach(async () => {
-    tasksRoot = await mkdtemp(join(tmpdir(), "onepix-task-workspace-"));
+    fsAudit.afterClose = undefined;
+    fsAudit.afterLstat = undefined;
+    tasksRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-task-workspace-")));
   });
 
   afterEach(async () => {
@@ -70,6 +116,7 @@ describe("FsTaskWorkspaceStore", () => {
     });
 
     expect(await store.load(record.task_id)).toEqual(record);
+    expect(Object.isFrozen(await store.load(record.task_id))).toBe(true);
     expect((await stat(join(tasksRoot, TASK_ID, "workspace.json"))).mode & 0o777).toBe(0o600);
   });
 
@@ -87,6 +134,7 @@ describe("FsTaskWorkspaceStore", () => {
     });
     expect(renamed.project_id).toBe(record.project_id);
     expect(renamed.output_policy).toBe("project");
+    expect(Object.isFrozen(renamed)).toBe(true);
   });
 
   it("deletes only workspace.json and preserves sibling task artifacts", async () => {
@@ -101,6 +149,129 @@ describe("FsTaskWorkspaceStore", () => {
     expect(await readFile(sibling, "utf8")).toBe("keep");
     await expect(store.load(TASK_ID)).resolves.toBeUndefined();
     await expect(store.delete(TASK_ID)).resolves.toBe(false);
+  });
+
+  it("rejects a symlink workspace alias without deleting outside data", async ({ skip }) => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const taskDirectory = join(tasksRoot, TASK_ID);
+    const workspacePath = join(taskDirectory, "workspace.json");
+    const outside = join(tasksRoot, "outside-workspace.json");
+    const outsideBytes = "outside-workspace-bytes";
+    await mkdir(taskDirectory);
+    await writeFile(outside, outsideBytes);
+    try {
+      await symlink(outside, workspacePath, "file");
+    } catch (error) {
+      if (
+        process.platform === "win32" &&
+        error !== null &&
+        typeof error === "object" &&
+        Reflect.get(error, "code") === "EPERM"
+      ) {
+        skip("Windows denied symlink creation with EPERM");
+        return;
+      }
+      throw error;
+    }
+    expectStorageFailure(await captureFailure(store.delete(TASK_ID)), outside);
+    expect(await readFile(outside, "utf8")).toBe(outsideBytes);
+  });
+
+  it("rejects a hard-link workspace alias without deleting outside data", async () => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const taskDirectory = join(tasksRoot, TASK_ID);
+    const workspacePath = join(taskDirectory, "workspace.json");
+    const outside = join(tasksRoot, "outside-hardlink-workspace.json");
+    const outsideBytes = "outside-hardlink-workspace-bytes";
+    await mkdir(taskDirectory);
+    await writeFile(outside, outsideBytes);
+
+    await link(outside, workspacePath);
+    expectStorageFailure(await captureFailure(store.delete(TASK_ID)), outside);
+    expect(await readFile(outside, "utf8")).toBe(outsideBytes);
+  });
+
+  it("rejects task-directory replacement and preserves the replacement workspace", async () => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const taskDirectory = join(tasksRoot, TASK_ID);
+    const movedOriginal = `${tasksRoot}-moved-task`;
+    const replacementDirectory = `${tasksRoot}-replacement-task`;
+    const replacementWorkspace = join(replacementDirectory, "workspace.json");
+    const replacementBytes = "replacement-task-workspace";
+    await store.create(workspace());
+    await mkdir(replacementDirectory);
+    await writeFile(replacementWorkspace, replacementBytes);
+    fsAudit.afterLstat = (path) => {
+      if (path !== taskDirectory) return undefined;
+      return (async () => {
+        await rename(taskDirectory, movedOriginal);
+        await rename(replacementDirectory, taskDirectory);
+      })();
+    };
+
+    let error: unknown;
+    try {
+      error = await captureFailure(store.delete(TASK_ID));
+    } finally {
+      await rename(taskDirectory, `${replacementDirectory}-observed`);
+      await rename(movedOriginal, taskDirectory);
+    }
+    expectStorageFailure(error, tasksRoot);
+    expect(await readFile(join(`${replacementDirectory}-observed`, "workspace.json"), "utf8"))
+      .toBe(replacementBytes);
+    await rm(`${replacementDirectory}-observed`, { force: true, recursive: true });
+  });
+
+  it("rejects tasks-root replacement and preserves the replacement workspace", async () => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const movedOriginal = `${tasksRoot}-moved-root`;
+    const replacementRoot = `${tasksRoot}-replacement-root`;
+    const replacementWorkspace = join(replacementRoot, TASK_ID, "workspace.json");
+    const replacementBytes = "replacement-root-workspace";
+    await store.create(workspace());
+    await mkdir(join(replacementRoot, TASK_ID), { recursive: true });
+    await writeFile(replacementWorkspace, replacementBytes);
+    fsAudit.afterLstat = (path) => {
+      if (path !== tasksRoot) return undefined;
+      return (async () => {
+        await rename(tasksRoot, movedOriginal);
+        await rename(replacementRoot, tasksRoot);
+      })();
+    };
+
+    let error: unknown;
+    try {
+      error = await captureFailure(store.delete(TASK_ID));
+    } finally {
+      await rename(tasksRoot, `${replacementRoot}-observed`);
+      await rename(movedOriginal, tasksRoot);
+    }
+    expectStorageFailure(error, tasksRoot);
+    expect(await readFile(
+      join(`${replacementRoot}-observed`, TASK_ID, "workspace.json"),
+      "utf8",
+    )).toBe(replacementBytes);
+    await rm(`${replacementRoot}-observed`, { force: true, recursive: true });
+  });
+
+  it("rejects workspace replacement after identity checks and preserves replacement bytes", async () => {
+    const store = new FsTaskWorkspaceStore(tasksRoot);
+    const workspacePath = join(tasksRoot, TASK_ID, "workspace.json");
+    const movedOriginal = join(tasksRoot, TASK_ID, "workspace-original.json");
+    const replacement = join(tasksRoot, TASK_ID, "workspace-replacement.json");
+    const replacementBytes = "replacement-workspace-bytes";
+    await store.create(workspace());
+    await writeFile(replacement, replacementBytes);
+    fsAudit.afterClose = (path) => {
+      if (path !== workspacePath) return undefined;
+      return (async () => {
+        await rename(workspacePath, movedOriginal);
+        await rename(replacement, workspacePath);
+      })();
+    };
+
+    expectStorageFailure(await captureFailure(store.delete(TASK_ID)), tasksRoot);
+    expect(await readFile(workspacePath, "utf8")).toBe(replacementBytes);
   });
 
   it("rejects invalid writes and malformed or mismatched persisted records", async () => {
@@ -128,5 +299,19 @@ describe("FsTaskWorkspaceStore", () => {
   it("rejects rename of a missing workspace", async () => {
     const store = new FsTaskWorkspaceStore(tasksRoot);
     expectStorageFailure(await captureFailure(store.rename(TASK_ID, "新标题", UPDATED_AT)));
+  });
+
+  it("allows only one concurrent create across workspace store instances", async () => {
+    const first = new FsTaskWorkspaceStore(tasksRoot);
+    const second = new FsTaskWorkspaceStore(tasksRoot);
+    const results = await Promise.allSettled([
+      first.create(workspace()),
+      second.create({ ...workspace(), display_title: "并发替换" }),
+    ]);
+
+    expect(results.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    expect(results.filter(({ status }) => status === "rejected")).toHaveLength(1);
+    const loaded = await first.load(TASK_ID);
+    expect(["春季新品短片", "并发替换"]).toContain(loaded?.display_title);
   });
 });

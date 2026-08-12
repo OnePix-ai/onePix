@@ -9,12 +9,28 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
 
 import {
   FsProjectRepository,
   type ProjectRecordV1,
 } from "@onepix/persistence";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const fsAudit = vi.hoisted(() => ({
+  beforeRealpath: undefined as ((path: string) => Promise<void> | void) | undefined,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    realpath: async (...args: Parameters<typeof actual.realpath>) => {
+      await fsAudit.beforeRealpath?.(String(args[0]));
+      return actual.realpath(...args);
+    },
+  };
+});
 
 const PROJECT_A = "project_01k00000000000000000000000";
 const PROJECT_B = "project_01k00000000000000000000001";
@@ -65,6 +81,20 @@ function expectNameConflict(error: unknown, ...forbidden: string[]): void {
   for (const value of forbidden) expect(String(error)).not.toContain(value);
 }
 
+async function withProcessPlatform<T>(
+  platform: NodeJS.Platform,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const descriptor = Object.getOwnPropertyDescriptor(process, "platform");
+  if (descriptor === undefined) throw new Error("process.platform descriptor is unavailable");
+  Object.defineProperty(process, "platform", { ...descriptor, value: platform });
+  try {
+    return await operation();
+  } finally {
+    Object.defineProperty(process, "platform", descriptor);
+  }
+}
+
 describe("FsProjectRepository", () => {
   let data = "";
   let rootA = "";
@@ -72,6 +102,7 @@ describe("FsProjectRepository", () => {
   let rootC = "";
 
   beforeEach(async () => {
+    fsAudit.beforeRealpath = undefined;
     data = await realpath(await mkdtemp(join(tmpdir(), "onepix-project-data-")));
     rootA = await realpath(await mkdtemp(join(tmpdir(), "onepix-project-root-a-")));
     rootB = await realpath(await mkdtemp(join(tmpdir(), "onepix-project-root-b-")));
@@ -135,6 +166,25 @@ describe("FsProjectRepository", () => {
     expect(await repository.list()).toEqual([created]);
   });
 
+  it("rejects relative project roots before repository mutation", async () => {
+    const repositoryRoot = join(data, "projects");
+    const repository = new FsProjectRepository(repositoryRoot);
+
+    expectStorageFailure(await captureFailure(repository.create(
+      project(PROJECT_A, "relative/project-root"),
+    )));
+    await expect(stat(repositoryRoot)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const current = await repository.create(project(PROJECT_A, rootA));
+    expectStorageFailure(await captureFailure(repository.relocate(
+      PROJECT_A,
+      "relative/relocated-root",
+      0,
+      UPDATED_AT,
+    )));
+    expect(await repository.get(PROJECT_A)).toEqual(current);
+  });
+
   it("rejects canonically equal names on create and rename without changing records", async () => {
     const repository = new FsProjectRepository(join(data, "projects"));
     const composed = await repository.create(project(PROJECT_A, rootA, " Caf\u00e9 "));
@@ -173,6 +223,28 @@ describe("FsProjectRepository", () => {
     expect(await repository.get(PROJECT_A)).toEqual(current);
   });
 
+  it("rejects invalid revision values without changing persisted records", async () => {
+    const repository = new FsProjectRepository(join(data, "projects"));
+    const current = await repository.create(project(PROJECT_A, rootA));
+
+    for (const revision of [-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expectStorageFailure(await captureFailure(repository.rename(
+        PROJECT_A,
+        "无效修订",
+        revision,
+        UPDATED_AT,
+      )));
+      expectStorageFailure(await captureFailure(repository.relocate(
+        PROJECT_A,
+        rootB,
+        revision,
+        UPDATED_AT,
+      )));
+      expectStorageFailure(await captureFailure(repository.remove(PROJECT_A, revision)));
+    }
+    expect(await repository.get(PROJECT_A)).toEqual(current);
+  });
+
   it("serializes mutations across repository instances for the same root", async () => {
     const repositoryRoot = join(data, "projects");
     const first = new FsProjectRepository(repositoryRoot);
@@ -187,6 +259,39 @@ describe("FsProjectRepository", () => {
       PROJECT_A,
       PROJECT_B,
     ]);
+  });
+
+  it("serializes Windows-equivalent repository-root casing through one lock key", async () => {
+    await withProcessPlatform("win32", async () => {
+      const first = new FsProjectRepository(join(data, "ProjectIndex"));
+      const second = new FsProjectRepository(join(data, "projectindex"));
+      let releaseFirst: () => void = () => undefined;
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let signalFirstReached: () => void = () => undefined;
+      const firstReached = new Promise<void>((resolve) => {
+        signalFirstReached = resolve;
+      });
+      let secondEntered = false;
+      fsAudit.beforeRealpath = (path) => {
+        if (path === rootA) {
+          signalFirstReached();
+          return firstGate;
+        }
+        if (path === rootB) secondEntered = true;
+        return undefined;
+      };
+
+      const firstCreate = first.create(project(PROJECT_A, rootA));
+      await firstReached;
+      const secondCreate = second.create(project(PROJECT_B, rootB, "第二个"));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(secondEntered).toBe(false);
+      fsAudit.beforeRealpath = undefined;
+      releaseFirst();
+      await Promise.all([firstCreate, secondCreate]);
+    });
   });
 
   it("rejects revision overflow without changing the persisted index", async () => {
@@ -237,5 +342,33 @@ describe("FsProjectRepository", () => {
       "provider-secret",
       repositoryRoot,
     );
+  });
+
+  it("rejects unknown nested project fields in the strict index", async () => {
+    const repositoryRoot = join(data, "projects");
+    const repository = new FsProjectRepository(repositoryRoot);
+    const created = await repository.create(project(PROJECT_A, rootA));
+    await writeFile(
+      join(repositoryRoot, "projects.json"),
+      `${JSON.stringify({
+        projects: [{ ...created, unexpected: true }],
+        version: "1.0",
+      })}\n`,
+      "utf8",
+    );
+
+    expectStorageFailure(await captureFailure(repository.list()), "unexpected");
+  });
+
+  it("returns frozen records and project arrays", async () => {
+    const repository = new FsProjectRepository(join(data, "projects"));
+    const created = await repository.create(project(PROJECT_A, rootA));
+    const listed = await repository.list();
+    const loaded = await repository.get(PROJECT_A);
+
+    expect(Object.isFrozen(created)).toBe(true);
+    expect(Object.isFrozen(listed)).toBe(true);
+    expect(Object.isFrozen(listed[0])).toBe(true);
+    expect(Object.isFrozen(loaded)).toBe(true);
   });
 });

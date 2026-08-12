@@ -16,6 +16,7 @@ import {
   validateTasksRoot,
   writeAtomicCanonicalJson,
 } from "./atomic-json.js";
+import { withProcessRootLock } from "./task-lock.js";
 
 const PROJECT_INDEX_FILE = "projects.json";
 const PROJECT_INDEX_VERSION = "1.0" as const;
@@ -66,8 +67,7 @@ interface ProjectIndexFile {
   readonly projects: readonly StoredProjectV1[];
   readonly version: typeof PROJECT_INDEX_VERSION;
 }
-
-const processMutationQueues = new Map<string, Promise<void>>();
+const PROJECT_MUTATION_LOCK_SCOPE = "project-index";
 
 class ProjectNameConflict extends Error {
   readonly code = "PROJECT_NAME_CONFLICT" as const;
@@ -235,15 +235,11 @@ export class FsProjectRepository implements ProjectRepository {
   }
 
   #enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const key = this.#repositoryRoot;
-    const previous = processMutationQueues.get(key) ?? Promise.resolve();
-    const result = previous.then(operation);
-    const settled = result.then(() => undefined, () => undefined);
-    processMutationQueues.set(key, settled);
-    void settled.finally(() => {
-      if (processMutationQueues.get(key) === settled) processMutationQueues.delete(key);
-    });
-    return result;
+    return withProcessRootLock(
+      this.#repositoryRoot,
+      PROJECT_MUTATION_LOCK_SCOPE,
+      operation,
+    );
   }
 }
 
