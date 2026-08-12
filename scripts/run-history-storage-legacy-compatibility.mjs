@@ -29,7 +29,7 @@ const taskId = "20250102_030405_abcd";
 
 register("./quality/asset-pipeline/asset-typescript-loader.mjs", import.meta.url);
 
-export async function runM7ALegacyCompatibility() {
+export async function runHistoryStorageLegacyCompatibility() {
   const [
     { FsHistoryRepository, LegacyHistoryImporter },
     { projectHistoryBundle },
@@ -49,7 +49,7 @@ export async function runM7ALegacyCompatibility() {
     "utf8",
   )));
   const sandbox = await realpath(
-    await mkdtemp(join(tmpdir(), "onepix-m7a-legacy-")),
+    await mkdtemp(join(tmpdir(), "onepix-history-storage-legacy-")),
   );
   try {
     const results = [];
@@ -67,7 +67,7 @@ export async function runM7ALegacyCompatibility() {
       const sourceAfter = await digestTree(sourceRoot);
       const repository = new FsHistoryRepository(tasksRoot);
       const bundle = await repository.load(taskId);
-      if (bundle === undefined) throw new Error("M7A imported bundle is unavailable");
+      if (bundle === undefined) throw new Error("History Storage imported bundle is unavailable");
       results.push({
         detail: projectHistoryBundle(bundle),
         imported,
@@ -95,7 +95,7 @@ export async function runM7ALegacyCompatibility() {
       assertEqual(result.metadata, expectedMetadata, "normalized metadata");
       assertEqual(result.storyboard, expectedStoryboard, "normalized storyboard");
       if (result.sourceBefore !== result.sourceAfter) {
-        throw new Error("M7A legacy compatibility modified its source tree");
+        throw new Error("History Storage legacy compatibility modified its source tree");
       }
       if (
         result.detail.summary.task_id !== taskId ||
@@ -103,7 +103,7 @@ export async function runM7ALegacyCompatibility() {
         result.detail.summary.title !== "Legacy fixture" ||
         result.detail.frames.length !== 2
       ) {
-        throw new Error("M7A legacy detail projection is incompatible");
+        throw new Error("History Storage legacy detail projection is incompatible");
       }
     }
     assertEqual(results[0], results[1], "repeated compatibility projection");
@@ -116,7 +116,7 @@ export async function runM7ALegacyCompatibility() {
 
 function assertEqual(actual, expected, label) {
   if (!isDeepStrictEqual(actual, expected)) {
-    throw new Error(`M7A ${label} differs`);
+    throw new Error(`History Storage ${label} differs`);
   }
 }
 
@@ -167,9 +167,9 @@ async function makeWritable(root) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const result = await runM7ALegacyCompatibility();
+    const result = await runHistoryStorageLegacyCompatibility();
     console.log(
-      `M7A_LEGACY_COMPATIBILITY_PASS task=${result.task_id} ` +
+      `HISTORY_STORAGE_LEGACY_COMPATIBILITY_PASS task=${result.task_id} ` +
       `repeats=${String(result.repeats)}`,
     );
   } catch (error) {

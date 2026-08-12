@@ -275,29 +275,29 @@ async function bootstrap(): Promise<void> {
   e2eNavigationState.fixtureCapabilities = standardPipelineE2eFixtures;
   const historyFixtureCapabilities = e2eMode && readUtilityFixtureCapabilitySetting(
     app.isPackaged ? "packaged" : "development",
-    process.env.ONEPIX_M7A_HISTORY_FIXTURES,
+    process.env.ONEPIX_HISTORY_STORAGE_FIXTURES,
   );
   e2eNavigationState.historyFixtureCapabilities = historyFixtureCapabilities;
   const historyImportRoot = historyFixtureCapabilities
     ? await canonicalE2eFixtureDirectory(
-        process.env.ONEPIX_M7A_HISTORY_IMPORT_ROOT,
+        process.env.ONEPIX_HISTORY_STORAGE_IMPORT_ROOT,
       )
     : undefined;
   const historyExportRoot = historyFixtureCapabilities
     ? await canonicalE2eFixtureDirectory(
-        process.env.ONEPIX_M7A_HISTORY_EXPORT_ROOT,
+        process.env.ONEPIX_HISTORY_STORAGE_EXPORT_ROOT,
       )
     : undefined;
   const historyVideoSaveFixtureCapabilities = e2eMode &&
     readUtilityFixtureCapabilitySetting(
       app.isPackaged ? "packaged" : "development",
-      process.env.ONEPIX_M7B_HISTORY_FIXTURES,
+      process.env.ONEPIX_HISTORY_WORKBENCH_FIXTURES,
     );
   e2eNavigationState.historyVideoSaveFixtureCapabilities =
     historyVideoSaveFixtureCapabilities;
   const historyVideoSaveRoot = historyVideoSaveFixtureCapabilities
     ? await canonicalE2eFixtureDirectory(
-        process.env.ONEPIX_M7B_HISTORY_VIDEO_SAVE_ROOT,
+        process.env.ONEPIX_HISTORY_WORKBENCH_VIDEO_SAVE_ROOT,
       )
     : undefined;
   const rendererRoot = await canonicalizeProtocolRoot(

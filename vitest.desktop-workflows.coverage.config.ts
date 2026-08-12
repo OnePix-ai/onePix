@@ -1,20 +1,20 @@
 import { defineConfig } from "vitest/config";
 
-export const M7_RENDERER_COVERAGE_INCLUDE = Object.freeze([
+export const DESKTOP_WORKFLOWS_COVERAGE_INCLUDE = Object.freeze([
   "apps/desktop/src/renderer/src/**/*.ts",
   "apps/desktop/src/renderer/src/**/*.tsx",
 ]);
 
-export const M7_RENDERER_COVERAGE_EXCLUDE = Object.freeze([
+export const DESKTOP_WORKFLOWS_COVERAGE_EXCLUDE = Object.freeze([
   "**/*.d.ts",
 ]);
 
-export const M7_RENDERER_COVERAGE_THRESHOLDS = Object.freeze({
+export const DESKTOP_WORKFLOWS_COVERAGE_THRESHOLDS = Object.freeze({
   branches: 60,
   lines: 70,
 });
 
-export const M7_RENDERER_COVERAGE_TESTS = Object.freeze([
+export const DESKTOP_WORKFLOWS_COVERAGE_TESTS = Object.freeze([
   "apps/desktop/test/action-transfer-request.test.ts",
   "apps/desktop/test/asset-create-request.test.ts",
   "apps/desktop/test/batch-create-request.test.ts",
@@ -35,14 +35,14 @@ export default defineConfig({
   test: {
     coverage: {
       enabled: true,
-      exclude: [...M7_RENDERER_COVERAGE_EXCLUDE],
-      include: [...M7_RENDERER_COVERAGE_INCLUDE],
+      exclude: [...DESKTOP_WORKFLOWS_COVERAGE_EXCLUDE],
+      include: [...DESKTOP_WORKFLOWS_COVERAGE_INCLUDE],
       provider: "v8",
       reporter: ["text", "json", "json-summary"],
-      reportsDirectory: "coverage/m7-renderer",
-      thresholds: M7_RENDERER_COVERAGE_THRESHOLDS,
+      reportsDirectory: "coverage/desktop-workflows",
+      thresholds: DESKTOP_WORKFLOWS_COVERAGE_THRESHOLDS,
     },
-    include: [...M7_RENDERER_COVERAGE_TESTS],
+    include: [...DESKTOP_WORKFLOWS_COVERAGE_TESTS],
     passWithNoTests: false,
     testTimeout: 20_000,
   },

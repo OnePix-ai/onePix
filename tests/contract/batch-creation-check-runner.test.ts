@@ -12,9 +12,9 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable check runner intentionally has no declaration file.
-import { M7C_CHECK_PHASES, runM7CCheck } from "../../scripts/m7c/check.mjs";
+import { BATCH_CREATION_CHECK_PHASES, runBatchCreationCheck } from "../../scripts/quality/batch-creation/check.mjs";
 // @ts-expect-error Executable production scan intentionally has no declaration file.
-import { scanM7CProductionSources } from "../../scripts/run-m7c-production-scan.mjs";
+import { scanBatchCreationProductionSources } from "../../scripts/run-batch-creation-production-scan.mjs";
 
 const roots: string[] = [];
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -25,16 +25,16 @@ afterEach(async () => {
   ));
 });
 
-describe("M7C local completion check", () => {
+describe("Batch Creation local completion check", () => {
   it("runs the exact seven local phases and writes atomic candidate evidence", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7c-check-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-batch-creation-check-"));
     roots.push(root);
     const evidencePath = join(root, "check.json");
     const calls: string[][] = [];
     const candidate = "a".repeat(40);
     let tick = 0;
 
-    const result = await runM7CCheck({
+    const result = await runBatchCreationCheck({
       evidencePath,
       inspectCandidate: async () => ({ candidate, clean: true }),
       now: () => new Date(1_700_000_000_000 + tick++ * 1_000),
@@ -45,7 +45,7 @@ describe("M7C local completion check", () => {
       },
     });
 
-    expect(M7C_CHECK_PHASES.map(({ id }: { id: string }) => id)).toEqual([
+    expect(BATCH_CREATION_CHECK_PHASES.map(({ id }: { id: string }) => id)).toEqual([
       "formatting",
       "typecheck",
       "focused-vitest",
@@ -54,7 +54,7 @@ describe("M7C local completion check", () => {
       "responsive-layout",
       "production-scan",
     ]);
-    expect(calls).toEqual(M7C_CHECK_PHASES.map(
+    expect(calls).toEqual(BATCH_CREATION_CHECK_PHASES.map(
       ({ command, args }: { command: string; args: readonly string[] }) => [
         command,
         ...args,
@@ -71,7 +71,7 @@ describe("M7C local completion check", () => {
     const evidence = JSON.parse(await readFile(evidencePath, "utf8"));
     expect(evidence).toMatchObject({
       candidate,
-      check: "m7c",
+      check: "batch-creation",
       local_status: "LOCAL_PASS",
       schema_version: 1,
     });
@@ -87,10 +87,10 @@ describe("M7C local completion check", () => {
   });
 
   it("stops at the first failure and rejects dirty or malformed candidates", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7c-check-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-batch-creation-check-"));
     roots.push(root);
     let calls = 0;
-    const result = await runM7CCheck({
+    const result = await runBatchCreationCheck({
       evidencePath: join(root, "check.json"),
       inspectCandidate: async () => ({ candidate: "b".repeat(40), clean: true }),
       now: () => new Date("2026-08-04T00:00:00.000Z"),
@@ -113,12 +113,12 @@ describe("M7C local completion check", () => {
       return 0;
     };
     const callsBeforeInvalid = calls;
-    await expect(runM7CCheck({
+    await expect(runBatchCreationCheck({
       inspectCandidate: async () => ({ candidate: "c".repeat(40), clean: false }),
       repositoryRoot: root,
       run,
     })).rejects.toThrow("clean committed candidate");
-    await expect(runM7CCheck({
+    await expect(runBatchCreationCheck({
       inspectCandidate: async () => ({ candidate: "not-a-commit", clean: true }),
       repositoryRoot: root,
       run,
@@ -127,10 +127,10 @@ describe("M7C local completion check", () => {
   });
 
   it("binds default evidence to clean HEAD and uses shell-free atomic execution", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7c-check-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-batch-creation-check-"));
     roots.push(root);
     const candidate = "d".repeat(40);
-    await runM7CCheck({
+    await runBatchCreationCheck({
       inspectCandidate: async () => ({ candidate, clean: true }),
       now: () => new Date("2026-08-04T00:00:00.000Z"),
       repositoryRoot: root,
@@ -139,31 +139,31 @@ describe("M7C local completion check", () => {
     expect(JSON.parse(await readFile(join(
       root,
       "test-results",
-      "m7c",
+      "batch-creation",
       candidate,
       "local",
       "check.json",
-    ), "utf8"))).toMatchObject({ candidate, check: "m7c" });
+    ), "utf8"))).toMatchObject({ candidate, check: "batch-creation" });
 
     const source = await readFile(
-      join(repositoryRoot, "scripts", "m7c", "check.mjs"),
+      join(repositoryRoot, "scripts", "quality", "batch-creation", "check.mjs"),
       "utf8",
     );
     const entrypoint = await readFile(
-      join(repositoryRoot, "scripts", "run-m7c-check.mjs"),
+      join(repositoryRoot, "scripts", "run-batch-creation-check.mjs"),
       "utf8",
     );
     expect(source).toMatch(/spawn\([\s\S]*?shell:\s*false/u);
     expect(source).toMatch(/writeFile\([\s\S]*?mode:\s*0o600/u);
     expect(source).toMatch(/rename\(temporary, path\)/u);
-    expect(entrypoint).toContain("M7C_CHECK_LOCAL_PASS phases=7");
-    expect(entrypoint).not.toContain("M7C_CHECK_LOCAL_FAIL");
+    expect(entrypoint).toContain("BATCH_CREATION_CHECK_LOCAL_PASS phases=7");
+    expect(entrypoint).not.toContain("BATCH_CREATION_CHECK_LOCAL_FAIL");
   });
 });
 
-describe("M7C production scan", () => {
+describe("Batch Creation production scan", () => {
   it("accepts the production Batch ownership and packaged fixture boundary", async () => {
-    await expect(scanM7CProductionSources(repositoryRoot, {
+    await expect(scanBatchCreationProductionSources(repositoryRoot, {
       scanBaseline: async () => "pass",
     })).resolves.toBe("pass");
   });
@@ -215,13 +215,13 @@ describe("M7C production scan", () => {
     },
   ])("rejects $label", async ({ file, mutate }) => {
     const target = join(repositoryRoot, file);
-    await expect(scanM7CProductionSources(repositoryRoot, {
+    await expect(scanBatchCreationProductionSources(repositoryRoot, {
       readText: async (path: string) => {
         const source = await readFile(path, "utf8");
         return path === target ? mutate(source) : source;
       },
       scanBaseline: async () => "pass",
-    })).rejects.toThrow(/M7C/u);
+    })).rejects.toThrow(/Batch Creation/u);
   });
 
   it("keeps the scan and local check commands local-only", async () => {
@@ -229,13 +229,15 @@ describe("M7C production scan", () => {
       join(repositoryRoot, "package.json"),
       "utf8",
     )) as { scripts?: Record<string, string> };
-    expect(packageJson.scripts?.["m7c:check"]).toBe(
-      "node scripts/run-m7c-check.mjs",
+    expect(packageJson.scripts?.["batch-creation:check"]).toBe(
+      "node scripts/run-batch-creation-check.mjs",
     );
-    expect(packageJson.scripts?.["m7c:scan"]).toBe(
-      "node scripts/run-m7c-production-scan.mjs",
+    expect(packageJson.scripts?.["batch-creation:scan"]).toBe(
+      "node scripts/run-batch-creation-production-scan.mjs",
     );
-    expect(relative(repositoryRoot, join(repositoryRoot, "scripts", "m7c")))
-      .toBe(join("scripts", "m7c"));
+    expect(relative(
+      repositoryRoot,
+      join(repositoryRoot, "scripts", "quality", "batch-creation"),
+    )).toBe(join("scripts", "quality", "batch-creation"));
   });
 });

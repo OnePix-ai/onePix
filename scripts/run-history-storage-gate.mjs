@@ -1,13 +1,11 @@
 import { fileURLToPath } from "node:url";
 
-import { runM7BCheck } from "./m7b/check.mjs";
+import { runHistoryStorageGate } from "./quality/history-storage/gate.mjs";
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const result = await runM7BCheck();
-    console.log(
-      `M7B_CHECK_${result.local_status} phases=${String(result.phases.length)}`,
-    );
+    const result = await runHistoryStorageGate();
+    console.log(`HISTORY_STORAGE_GATE_${result.local_status} phases=${String(result.phases.length)}`);
     process.exitCode = result.local_status === "LOCAL_PASS" ? 0 : 1;
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);

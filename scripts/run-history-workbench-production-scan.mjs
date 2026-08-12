@@ -2,7 +2,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { scanM7AProductionSources } from "./run-m7a-production-scan.mjs";
+import { scanHistoryStorageProductionSources } from "./run-history-storage-production-scan.mjs";
 
 const HISTORY_METHODS = Object.freeze([
   "deleteTask",
@@ -13,9 +13,9 @@ const HISTORY_METHODS = Object.freeze([
   "saveVideo",
 ]);
 
-export async function scanM7BProductionSources(repositoryRoot, options = {}) {
+export async function scanHistoryWorkbenchProductionSources(repositoryRoot, options = {}) {
   const root = resolve(repositoryRoot);
-  const scanBaseline = options.scanBaseline ?? scanM7AProductionSources;
+  const scanBaseline = options.scanBaseline ?? scanHistoryStorageProductionSources;
   await scanBaseline(root);
 
   const rendererRoot = join(
@@ -77,17 +77,17 @@ function assertRendererSources(files, repositoryRoot) {
         .test(specifier)
     )) {
       throw new Error(
-        `M7B Renderer imported privileged history authority: ${relative(repositoryRoot, file.path)}`,
+        `History Workbench Renderer imported privileged history authority: ${relative(repositoryRoot, file.path)}`,
       );
     }
     if (forbiddenAuthority.test(file.source)) {
       throw new Error(
-        `M7B Renderer gained generic file, dialog, IPC, or download authority: ${relative(repositoryRoot, file.path)}`,
+        `History Workbench Renderer gained generic file, dialog, IPC, or download authority: ${relative(repositoryRoot, file.path)}`,
       );
     }
     if (rawError.test(file.source)) {
       throw new Error(
-        `M7B Renderer renders a raw caught error: ${relative(repositoryRoot, file.path)}`,
+        `History Workbench Renderer renders a raw caught error: ${relative(repositoryRoot, file.path)}`,
       );
     }
   }
@@ -101,7 +101,7 @@ function assertHistoryApi(source) {
     /\n    history:\s*Object\.freeze\(\{([\s\S]*?)\n    \}\),\n    providers:/u,
   )?.[1];
   if (interfaceBlock === undefined || implementationBlock === undefined) {
-    throw new Error("M7B strict History Preload surface is missing");
+    throw new Error("History Workbench strict History Preload surface is missing");
   }
   const interfaceMethods = [...interfaceBlock.matchAll(/^    ([a-zA-Z][a-zA-Z0-9]*)\(/gmu)]
     .map((match) => match[1])
@@ -114,41 +114,41 @@ function assertHistoryApi(source) {
     interfaceMethods.join("\n") !== expected.join("\n") ||
     implementationMethods.join("\n") !== expected.join("\n")
   ) {
-    throw new Error("M7B History API methods changed outside the saveVideo addition");
+    throw new Error("History Workbench History API methods changed outside the saveVideo addition");
   }
   if (
     /\b(?:download|invoke|openFile|openPath|selectPath|showDialog)\s*\(/iu.test(
       interfaceBlock,
     )
   ) {
-    throw new Error("M7B History API exposes generic Renderer authority");
+    throw new Error("History Workbench History API exposes generic Renderer authority");
   }
 }
 
 function assertFixtureAuthority(source) {
   if (
-    !/const\s+historyVideoSaveFixtureCapabilities\s*=\s*e2eMode\s*&&[\s\S]*?readUtilityFixtureCapabilitySetting\([\s\S]*?app\.isPackaged\s*\?\s*["']packaged["']\s*:\s*["']development["'][\s\S]*?ONEPIX_M7B_HISTORY_FIXTURES/u
+    !/const\s+historyVideoSaveFixtureCapabilities\s*=\s*e2eMode\s*&&[\s\S]*?readUtilityFixtureCapabilitySetting\([\s\S]*?app\.isPackaged\s*\?\s*["']packaged["']\s*:\s*["']development["'][\s\S]*?ONEPIX_HISTORY_WORKBENCH_FIXTURES/u
       .test(source) ||
     !/const\s+historyVideoSaveRoot\s*=\s*historyVideoSaveFixtureCapabilities\s*\?/u
       .test(source) ||
     !/if\s*\(historyVideoSaveFixtureCapabilities\)\s*\{[\s\S]*?historyVideoSaveSelections\s*\+=\s*1;/u
       .test(source)
   ) {
-    throw new Error("M7B video-save fixture authority is not E2E and mode guarded");
+    throw new Error("History Workbench video-save fixture authority is not E2E and mode guarded");
   }
 }
 
 function assertWorkspaceAllowBuilds(source) {
   const allowBuilds = source.match(/allowBuilds:\n((?: {2}[^\n]+\n?)+)/u)?.[1];
   if (allowBuilds === undefined) {
-    throw new Error("M7B workspace allowBuilds is missing");
+    throw new Error("History Workbench workspace allowBuilds is missing");
   }
   const entries = [...allowBuilds.matchAll(/^ {2}([^:]+):\s*true\s*$/gmu)]
     .map((match) => match[1])
     .sort();
   const expected = ["electron", "electron-winstaller", "esbuild"].sort();
   if (entries.join("\n") !== expected.join("\n")) {
-    throw new Error("M7B workspace allowBuilds changed");
+    throw new Error("History Workbench workspace allowBuilds changed");
   }
 }
 
@@ -159,7 +159,7 @@ function assertNoPythonHistoryRuntime(files, repositoryRoot) {
         .test(file.source)
     ) {
       throw new Error(
-        `M7B Python history runtime reached production: ${relative(repositoryRoot, file.path)}`,
+        `History Workbench Python history runtime reached production: ${relative(repositoryRoot, file.path)}`,
       );
     }
   }
@@ -181,8 +181,8 @@ async function readSources(root) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    await scanM7BProductionSources(resolve(import.meta.dirname, ".."));
-    console.log("M7B_PRODUCTION_SCAN_PASS");
+    await scanHistoryWorkbenchProductionSources(resolve(import.meta.dirname, ".."));
+    console.log("HISTORY_WORKBENCH_PRODUCTION_SCAN_PASS");
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

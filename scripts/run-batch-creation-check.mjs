@@ -1,12 +1,12 @@
 import { fileURLToPath } from "node:url";
 
-import { runM7CCheck } from "./m7c/check.mjs";
+import { runBatchCreationCheck } from "./quality/batch-creation/check.mjs";
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const result = await runM7CCheck();
+    const result = await runBatchCreationCheck();
     if (result.local_status === "LOCAL_PASS" && result.phases.length === 7) {
-      console.log("M7C_CHECK_LOCAL_PASS phases=7");
+      console.log("BATCH_CREATION_CHECK_LOCAL_PASS phases=7");
     } else {
       process.exitCode = 1;
     }

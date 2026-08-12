@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 
 import { assertM8WorkflowPolicy } from "./m8/aggregate-audit.mjs";
-import { scanM7ProductionSources } from "./run-m7-production-scan.mjs";
+import { scanDesktopWorkflowsProductionSources } from "./run-desktop-workflows-production-scan.mjs";
 
 const expectedUpdateMethods = Object.freeze([
   "check",
@@ -24,7 +24,7 @@ const updaterOwner = "apps/desktop/src/main/electron-update-adapter.ts";
 export async function scanM8ProductionSources(repositoryRoot, options = {}) {
   const root = resolve(repositoryRoot);
   const readText = options.readText ?? ((path) => readFile(path, "utf8"));
-  const scanBaseline = options.scanBaseline ?? scanM7ProductionSources;
+  const scanBaseline = options.scanBaseline ?? scanDesktopWorkflowsProductionSources;
   const validateWorkflow = options.validateWorkflow ?? assertM8WorkflowPolicy;
   await scanBaseline(root, { readText });
 

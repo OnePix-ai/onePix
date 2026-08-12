@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable check runner intentionally has no declaration file.
-import { M7B_CHECK_PHASES, runM7BCheck } from "../../scripts/m7b/check.mjs";
+import { HISTORY_WORKBENCH_CHECK_PHASES, runHistoryWorkbenchCheck } from "../../scripts/quality/history-workbench/check.mjs";
+// @ts-expect-error Executable production scan intentionally has no declaration file.
+import { scanHistoryWorkbenchProductionSources } from "../../scripts/run-history-workbench-production-scan.mjs";
 
 const roots: string[] = [];
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -17,16 +19,22 @@ afterEach(async () => {
   ));
 });
 
-describe("M7B local completion check", () => {
+describe("History Workbench local completion check", () => {
+  it("accepts the semantic video-save fixture protocol in production Main", async () => {
+    await expect(scanHistoryWorkbenchProductionSources(repositoryRoot, {
+      scanBaseline: async () => "pass",
+    })).resolves.toBe("pass");
+  });
+
   it("runs the exact local-only phases and writes atomic candidate evidence", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7b-check-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-history-workbench-check-"));
     roots.push(root);
     const evidencePath = join(root, "check.json");
     const calls: string[][] = [];
     const candidate = "a".repeat(40);
     let tick = 0;
 
-    const result = await runM7BCheck({
+    const result = await runHistoryWorkbenchCheck({
       evidencePath,
       inspectCandidate: async () => ({ candidate, clean: true }),
       now: () => new Date(1_700_000_000_000 + tick++ * 1_000),
@@ -37,7 +45,7 @@ describe("M7B local completion check", () => {
       },
     });
 
-    expect(M7B_CHECK_PHASES.map(({ id }: { id: string }) => id)).toEqual([
+    expect(HISTORY_WORKBENCH_CHECK_PHASES.map(({ id }: { id: string }) => id)).toEqual([
       "formatting",
       "typecheck",
       "focused-vitest",
@@ -46,7 +54,7 @@ describe("M7B local completion check", () => {
       "responsive-layout",
       "production-scan",
     ]);
-    expect(calls).toEqual(M7B_CHECK_PHASES.map(
+    expect(calls).toEqual(HISTORY_WORKBENCH_CHECK_PHASES.map(
       ({ command, args }: { command: string; args: readonly string[] }) => [
         command,
         ...args,
@@ -60,7 +68,7 @@ describe("M7B local completion check", () => {
     const evidence = JSON.parse(await readFile(evidencePath, "utf8"));
     expect(evidence).toMatchObject({
       candidate,
-      check: "m7b",
+      check: "history-workbench",
       local_status: "LOCAL_PASS",
       schema_version: 1,
     });
@@ -75,11 +83,11 @@ describe("M7B local completion check", () => {
   });
 
   it("stops on the first failed phase and persists the failure", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7b-check-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-history-workbench-check-"));
     roots.push(root);
     let calls = 0;
 
-    const result = await runM7BCheck({
+    const result = await runHistoryWorkbenchCheck({
       evidencePath: join(root, "check.json"),
       inspectCandidate: async () => ({ candidate: "b".repeat(40), clean: true }),
       now: () => new Date("2026-08-04T00:00:00.000Z"),
@@ -99,7 +107,7 @@ describe("M7B local completion check", () => {
   });
 
   it("rejects dirty and malformed candidates before running commands", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7b-check-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-history-workbench-check-"));
     roots.push(root);
     let calls = 0;
     const run = async () => {
@@ -107,12 +115,12 @@ describe("M7B local completion check", () => {
       return 0;
     };
 
-    await expect(runM7BCheck({
+    await expect(runHistoryWorkbenchCheck({
       inspectCandidate: async () => ({ candidate: "c".repeat(40), clean: false }),
       repositoryRoot: root,
       run,
     })).rejects.toThrow("clean committed candidate");
-    await expect(runM7BCheck({
+    await expect(runHistoryWorkbenchCheck({
       inspectCandidate: async () => ({ candidate: "not-a-commit", clean: true }),
       repositoryRoot: root,
       run,
@@ -121,11 +129,11 @@ describe("M7B local completion check", () => {
   });
 
   it("uses the clean HEAD as the default candidate scope and shell-free spawn", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7b-check-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-history-workbench-check-"));
     roots.push(root);
     const candidate = "d".repeat(40);
 
-    await runM7BCheck({
+    await runHistoryWorkbenchCheck({
       inspectCandidate: async () => ({ candidate, clean: true }),
       now: () => new Date("2026-08-04T00:00:00.000Z"),
       repositoryRoot: root,
@@ -135,15 +143,15 @@ describe("M7B local completion check", () => {
     const evidencePath = join(
       root,
       "test-results",
-      "m7b",
+      "history-workbench",
       candidate,
       "local",
       "check.json",
     );
     expect(JSON.parse(await readFile(evidencePath, "utf8")))
-      .toMatchObject({ candidate, check: "m7b", local_status: "LOCAL_PASS" });
+      .toMatchObject({ candidate, check: "history-workbench", local_status: "LOCAL_PASS" });
     const source = await readFile(
-      join(repositoryRoot, "scripts", "m7b", "check.mjs"),
+      join(repositoryRoot, "scripts", "quality", "history-workbench", "check.mjs"),
       "utf8",
     );
     expect(source).toMatch(/spawn\([\s\S]*?shell:\s*false/u);

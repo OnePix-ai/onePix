@@ -498,8 +498,8 @@ const batchFixtureSetting = readUtilityBatchFixtureSetting(
   executionMode,
   process.env.ONEPIX_E2E_TEST_MODE,
   fixtureCapabilities,
-  process.env.ONEPIX_M7C_FIXTURE_BATCH_FAILURE_INDEX,
-  process.env.ONEPIX_M7C_FIXTURE_BATCH_SLOW_SECOND,
+  process.env.ONEPIX_BATCH_CREATION_FIXTURE_FAILURE_INDEX,
+  process.env.ONEPIX_BATCH_CREATION_FIXTURE_SLOW_SECOND,
 );
 const batchFixturePolicy = batchFixtureSetting === undefined
   ? undefined

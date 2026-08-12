@@ -5,71 +5,62 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-export const M7A_GATE_PHASES = Object.freeze([
-  Object.freeze({
-    args: Object.freeze(["diff", "--check"]),
-    command: "git",
-    id: "formatting",
-  }),
-  Object.freeze({ args: Object.freeze(["typecheck"]), command: "pnpm", id: "typecheck" }),
-  Object.freeze({ args: Object.freeze(["test"]), command: "pnpm", id: "full-vitest" }),
-  Object.freeze({
-    args: Object.freeze(["m7a:legacy"]),
-    command: "pnpm",
-    id: "legacy-compatibility",
-  }),
-  Object.freeze({
-    args: Object.freeze([
-      "vitest",
-      "run",
-      "packages/persistence/test/history-repository.test.ts",
-      "packages/persistence/test/legacy-history-importer.test.ts",
-      "packages/persistence/test/history-deletion.test.ts",
-      "apps/desktop/test/history-services.test.ts",
-      "apps/desktop/test/history-export-service.test.ts",
-      "apps/desktop/test/history-media-protocol.test.ts",
-    ]),
-    command: "pnpm",
-    id: "import-export-security",
-  }),
-  Object.freeze({ args: Object.freeze(["build"]), command: "pnpm", id: "build" }),
-  Object.freeze({
-    args: Object.freeze(["test:e2e"]),
-    command: "pnpm",
-    id: "electron-e2e",
-  }),
-  Object.freeze({
-    args: Object.freeze(["scripts/run-m7a-production-scan.mjs"]),
-    command: "node",
-    id: "production-scan",
-  }),
-  Object.freeze({
-    args: Object.freeze(["package:current"]),
-    command: "pnpm",
-    id: "package-smoke",
-  }),
-  Object.freeze({ args: Object.freeze(["check"]), command: "pnpm", id: "pnpm-check" }),
+export const BATCH_CREATION_CHECK_PHASES = Object.freeze([
+  phase("formatting", "git", ["diff", "--check"]),
+  phase("typecheck", "pnpm", ["typecheck"]),
+  phase("focused-vitest", "pnpm", [
+    "vitest",
+    "run",
+    "packages/contracts/test/ipc.test.ts",
+    "packages/contracts/test/utility.test.ts",
+    "tests/contract/batch-creation-contracts.contract.test.ts",
+    "packages/application/test/batch-create.test.ts",
+    "packages/persistence/test/batch-summary-store.test.ts",
+    "apps/desktop/test/utility-batch-service.test.ts",
+    "apps/desktop/test/utility-runtime.test.ts",
+    "apps/desktop/test/ipc-handlers.test.ts",
+    "apps/desktop/test/preload-api.test.ts",
+    "apps/desktop/test/renderer-root.test.ts",
+    "apps/desktop/test/renderer-app.test.tsx",
+    "apps/desktop/test/renderer-layout-runtime.test.ts",
+    "apps/desktop/test/history-services.test.ts",
+    "apps/desktop/test/history-workbench.test.tsx",
+    "apps/desktop/test/utility-execution-mode.test.ts",
+    "tests/contract/ipc.contract.test.ts",
+    "tests/contract/standard-pipeline-boundaries.contract.test.ts",
+    "tests/contract/batch-creation-check-runner.test.ts",
+  ]),
+  phase("build", "pnpm", ["build"]),
+  phase("electron-e2e", "pnpm", [
+    "playwright",
+    "test",
+    "tests/e2e/batch-create.electron.spec.ts",
+    "tests/e2e/history-workbench.electron.spec.ts",
+    "--workers=1",
+  ]),
+  phase("responsive-layout", "pnpm", ["test:renderer-layout"]),
+  phase("production-scan", "pnpm", ["batch-creation:scan"]),
 ]);
 
-const defaultRepositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const defaultRepositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const execFileAsync = promisify(execFile);
 
-export async function runM7AGate(options = {}) {
+export async function runBatchCreationCheck(options = {}) {
   const repositoryRoot = resolve(options.repositoryRoot ?? defaultRepositoryRoot);
   const inspectCandidate = options.inspectCandidate ?? inspectGitCandidate;
   const candidateState = await inspectCandidate(repositoryRoot);
   const candidate = validCandidate(candidateState?.candidate);
   if (candidateState?.clean !== true) {
-    throw new Error("M7A gate requires a clean committed candidate");
+    throw new Error("Batch Creation check requires a clean committed candidate");
   }
   const evidencePath = resolve(
     options.evidencePath ?? resolve(
       repositoryRoot,
       "test-results",
-      "m7a",
+      "batch-creation",
       candidate,
       "local",
-      "gate.json",
+      "check.json",
     ),
   );
   const now = options.now ?? (() => new Date());
@@ -77,20 +68,20 @@ export async function runM7AGate(options = {}) {
   const startedAt = validDate(now()).toISOString();
   const phases = [];
 
-  for (const phase of M7A_GATE_PHASES) {
+  for (const definition of BATCH_CREATION_CHECK_PHASES) {
     const phaseStarted = validDate(now());
     const exitCode = normalizeExitCode(await run(
-      phase.command,
-      phase.args,
+      definition.command,
+      definition.args,
       repositoryRoot,
     ));
     const phaseCompleted = validDate(now());
     phases.push(Object.freeze({
-      args: [...phase.args],
-      command: phase.command,
+      args: [...definition.args],
+      command: definition.command,
       duration_ms: Math.max(0, phaseCompleted.getTime() - phaseStarted.getTime()),
       exit_code: exitCode,
-      id: phase.id,
+      id: definition.id,
       status: exitCode === 0 ? "PASS" : "FAIL",
     }));
     if (exitCode !== 0) break;
@@ -98,10 +89,10 @@ export async function runM7AGate(options = {}) {
 
   const result = Object.freeze({
     candidate,
+    check: "batch-creation",
     completed_at: validDate(now()).toISOString(),
-    gate: "m7a",
     local_status:
-      phases.length === M7A_GATE_PHASES.length &&
+      phases.length === BATCH_CREATION_CHECK_PHASES.length &&
       phases.every(({ status }) => status === "PASS")
         ? "LOCAL_PASS"
         : "LOCAL_FAIL",
@@ -111,6 +102,10 @@ export async function runM7AGate(options = {}) {
   });
   await writeEvidence(evidencePath, result);
   return result;
+}
+
+function phase(id, command, args) {
+  return Object.freeze({ args: Object.freeze(args), command, id });
 }
 
 async function inspectGitCandidate(repositoryRoot) {
@@ -156,14 +151,14 @@ function normalizeExitCode(value) {
 
 function validCandidate(value) {
   if (typeof value !== "string" || !/^[0-9a-f]{40}$/u.test(value)) {
-    throw new TypeError("M7A gate candidate is invalid");
+    throw new TypeError("Batch Creation check candidate is invalid");
   }
   return value;
 }
 
 function validDate(value) {
   if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
-    throw new TypeError("M7A gate clock is invalid");
+    throw new TypeError("Batch Creation check clock is invalid");
   }
   return value;
 }

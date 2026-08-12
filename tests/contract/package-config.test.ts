@@ -1297,6 +1297,15 @@ describe("desktop package configuration", () => {
       "provider-core:audit": "node scripts/quality/provider-core/audit.mjs",
       "direct-media-providers:audit": "node scripts/quality/direct-media-providers/audit.mjs",
       "direct-media-providers:gate": "node scripts/run-direct-media-providers-gate.mjs",
+      "desktop-workflows:gate": "node scripts/run-desktop-workflows-gate.mjs",
+      "desktop-workflows:scan": "node scripts/run-desktop-workflows-production-scan.mjs",
+      "history-storage:gate": "node scripts/run-history-storage-gate.mjs",
+      "history-storage:legacy": "node scripts/run-history-storage-legacy-compatibility.mjs",
+      "history-storage:scan": "node scripts/run-history-storage-production-scan.mjs",
+      "history-workbench:check": "node scripts/run-history-workbench-check.mjs",
+      "history-workbench:scan": "node scripts/run-history-workbench-production-scan.mjs",
+      "batch-creation:check": "node scripts/run-batch-creation-check.mjs",
+      "batch-creation:scan": "node scripts/run-batch-creation-production-scan.mjs",
       "speech-providers:audit": "node scripts/quality/speech-providers/audit.mjs",
       "speech-providers:gate": "node scripts/run-speech-providers-gate.mjs",
       "quality:inventory": "node scripts/quality/repository/capability-inventory.mjs docs/quality/capability-inventory.json",
@@ -1325,6 +1334,8 @@ describe("desktop package configuration", () => {
       "test:direct-media-providers": "node scripts/run-direct-media-providers-tests.mjs",
       "test:direct-media-providers:coverage": "node scripts/run-direct-media-providers-coverage.mjs",
       "test:direct-media-providers:repeat": "node scripts/run-direct-media-providers-repeat.mjs",
+      "test:desktop-workflows:coverage":
+        "vitest run --config vitest.desktop-workflows.coverage.config.ts",
       "test:speech-providers": "node scripts/run-speech-providers-tests.mjs",
       "test:speech-providers:coverage": "node scripts/run-speech-providers-coverage.mjs",
       "test:speech-providers:repeat": "node scripts/run-speech-providers-repeat.mjs",
@@ -1337,7 +1348,22 @@ describe("desktop package configuration", () => {
         "node scripts/compile-templates.mjs --write --accept-reviewed-output",
       "visual:update": "node scripts/update-visual-baselines.mjs",
     });
-    for (const oldName of ["test:m2", "test:m3", "test:m4", "test:m5a"]) {
+    for (const oldName of [
+      "test:m2",
+      "test:m3",
+      "test:m4",
+      "test:m5a",
+      "test:m7:coverage",
+      "m7:gate",
+      "m7:scan",
+      "m7a:gate",
+      "m7a:legacy",
+      "m7a:scan",
+      "m7b:check",
+      "m7b:scan",
+      "m7c:check",
+      "m7c:scan",
+    ]) {
       expect(rootPackage.scripts).not.toHaveProperty(oldName);
     }
     expect(rootPackage.scripts).not.toHaveProperty("m5a:audit");

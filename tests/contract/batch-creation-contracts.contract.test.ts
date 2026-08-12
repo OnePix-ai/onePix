@@ -19,7 +19,7 @@ function validInput() {
   };
 }
 
-describe("M7C desktop Batch boundary", () => {
+describe("Batch Creation desktop boundary", () => {
   it("is a strict subset of the existing Application Batch input", () => {
     const desktop = desktopBatchCreateInputSchema.parse(validInput());
     expect(batchCreateInputSchema.parse(desktop)).toEqual(desktop);

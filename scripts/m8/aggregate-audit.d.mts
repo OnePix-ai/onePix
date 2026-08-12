@@ -19,7 +19,7 @@ export interface M8PriorEvidence {
   m4_sha256: string;
   m5_sha256: string;
   m6_sha256: string;
-  m7_sha256: string;
+  desktop_workflows_sha256: string;
 }
 
 export interface M8AggregateAudit {

@@ -1,12 +1,12 @@
 import { fileURLToPath } from "node:url";
 
-import { runM7Gate } from "./m7/check.mjs";
+import { runDesktopWorkflowsGate } from "./quality/desktop-workflows/check.mjs";
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const result = await runM7Gate();
+    const result = await runDesktopWorkflowsGate();
     if (result.local_status === "LOCAL_PASS" && result.phases.length === 10) {
-      console.log("M7_GATE_LOCAL_PASS phases=10");
+      console.log("DESKTOP_WORKFLOWS_GATE_LOCAL_PASS phases=10");
     } else {
       process.exitCode = 1;
     }

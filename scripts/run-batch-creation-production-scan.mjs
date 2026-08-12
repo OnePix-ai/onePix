@@ -2,13 +2,13 @@ import { readFile, readdir } from "node:fs/promises";
 import { extname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { scanM7BProductionSources } from "./run-m7b-production-scan.mjs";
+import { scanHistoryWorkbenchProductionSources } from "./run-history-workbench-production-scan.mjs";
 
 const BATCH_METHODS = Object.freeze(["cancel", "start", "subscribe"]);
 
-export async function scanM7CProductionSources(repositoryRoot, options = {}) {
+export async function scanBatchCreationProductionSources(repositoryRoot, options = {}) {
   const root = resolve(repositoryRoot);
-  const scanBaseline = options.scanBaseline ?? scanM7BProductionSources;
+  const scanBaseline = options.scanBaseline ?? scanHistoryWorkbenchProductionSources;
   const readText = options.readText ?? ((path) => readFile(path, "utf8"));
   await scanBaseline(root);
 
@@ -72,7 +72,7 @@ export async function scanM7CProductionSources(repositoryRoot, options = {}) {
     readFixtureSetting("development", "1", false, "invalid", "invalid") !==
       undefined
   ) {
-    throw new Error("M7C packaged or inactive Batch fixture guard is invalid");
+    throw new Error("Batch Creation packaged or inactive Batch fixture guard is invalid");
   }
   const active = readFixtureSetting("development", "1", true, "1", "1");
   if (
@@ -80,7 +80,7 @@ export async function scanM7CProductionSources(repositoryRoot, options = {}) {
     active.slowSecondBatch !== true ||
     !Object.isFrozen(active)
   ) {
-    throw new Error("M7C active Batch fixture guard is invalid");
+    throw new Error("Batch Creation active Batch fixture guard is invalid");
   }
   return "pass";
 }
@@ -92,7 +92,7 @@ function assertRendererBatchOwnership(files, repositoryRoot) {
         .test(file.source)
     ) {
       throw new Error(
-        `M7C Renderer Batch orchestration escaped the Batch API: ${relative(repositoryRoot, file.path)}`,
+        `Batch Creation Renderer Batch orchestration escaped the Batch API: ${relative(repositoryRoot, file.path)}`,
       );
     }
   }
@@ -101,7 +101,7 @@ function assertRendererBatchOwnership(files, repositoryRoot) {
     form === undefined ||
     (form.source.match(/api\.batch\.start\(/gu) ?? []).length !== 1
   ) {
-    throw new Error("M7C Renderer Batch start boundary is invalid");
+    throw new Error("Batch Creation Renderer Batch start boundary is invalid");
   }
 }
 
@@ -118,7 +118,7 @@ function assertProductionBatchOwnership(files, repositoryRoot) {
   for (const file of files) {
     if (file.path !== allowed && /\bcreateBatchUseCase\b/u.test(file.source)) {
       throw new Error(
-        `M7C non-Utility production Batch ownership detected: ${relative(repositoryRoot, file.path)}`,
+        `Batch Creation non-Utility production Batch ownership detected: ${relative(repositoryRoot, file.path)}`,
       );
     }
   }
@@ -132,7 +132,7 @@ function assertBatchApi(source) {
     /\n    batch:\s*Object\.freeze\(\{([\s\S]*?)\n    \}\),\n    health:/u,
   )?.[1];
   if (interfaceBlock === undefined || implementationBlock === undefined) {
-    throw new Error("M7C strict Batch Preload surface is missing");
+    throw new Error("Batch Creation strict Batch Preload surface is missing");
   }
   const interfaceMethods = [
     ...interfaceBlock.matchAll(/^    ([a-zA-Z][a-zA-Z0-9]*)\(/gmu),
@@ -145,19 +145,19 @@ function assertBatchApi(source) {
     interfaceMethods.join("\n") !== expected.join("\n") ||
     implementationMethods.join("\n") !== expected.join("\n")
   ) {
-    throw new Error("M7C Preload must expose exactly three Batch methods");
+    throw new Error("Batch Creation Preload must expose exactly three Batch methods");
   }
 }
 
 function assertFixtureGuard(indexSource, modeSource) {
   if (
-    !/readUtilityBatchFixtureSetting\(\s*executionMode,\s*process\.env\.ONEPIX_E2E_TEST_MODE,\s*fixtureCapabilities,\s*process\.env\.ONEPIX_M7C_FIXTURE_BATCH_FAILURE_INDEX,\s*process\.env\.ONEPIX_M7C_FIXTURE_BATCH_SLOW_SECOND,?\s*\)/u
+    !/readUtilityBatchFixtureSetting\(\s*executionMode,\s*process\.env\.ONEPIX_E2E_TEST_MODE,\s*fixtureCapabilities,\s*process\.env\.ONEPIX_BATCH_CREATION_FIXTURE_FAILURE_INDEX,\s*process\.env\.ONEPIX_BATCH_CREATION_FIXTURE_SLOW_SECOND,?\s*\)/u
       .test(indexSource) ||
     !/batchFixtureSetting\s*===\s*undefined\s*\?\s*undefined\s*:\s*createUtilityBatchFixturePolicy/u
       .test(indexSource) ||
     !/mode\s*===\s*["']packaged["'][\s\S]*?return\s+undefined/u.test(modeSource)
   ) {
-    throw new Error("M7C packaged Batch fixture guard is missing");
+    throw new Error("Batch Creation packaged Batch fixture guard is missing");
   }
 }
 
@@ -166,11 +166,11 @@ function assertActivityProjection(source) {
     /const indexedBatchItem[\s\S]*?export type DesktopBatchCreateInputV1/u,
   )?.[0];
   if (activityBlock === undefined) {
-    throw new Error("M7C Batch activity contract is missing");
+    throw new Error("Batch Creation Batch activity contract is missing");
   }
   if (/^ {2}(?:credential|journal|output|path|payload|provider)[a-zA-Z0-9_]*\s*:/gmu
     .test(activityBlock)) {
-    throw new Error("M7C Batch activity exposes path, output, or provider fields");
+    throw new Error("Batch Creation Batch activity exposes path, output, or provider fields");
   }
 }
 
@@ -181,7 +181,7 @@ function assertNoPythonRuntime(files, repositoryRoot) {
         .test(file.source)
     ) {
       throw new Error(
-        `M7C Python runtime reached production Batch sources: ${relative(repositoryRoot, file.path)}`,
+        `Batch Creation Python runtime reached production Batch sources: ${relative(repositoryRoot, file.path)}`,
       );
     }
   }
@@ -190,14 +190,14 @@ function assertNoPythonRuntime(files, repositoryRoot) {
 function assertWorkspaceAllowBuilds(source) {
   const allowBuilds = source.match(/allowBuilds:\n((?: {2}[^\n]+\n?)+)/u)?.[1];
   if (allowBuilds === undefined) {
-    throw new Error("M7C workspace allowBuilds is missing");
+    throw new Error("Batch Creation workspace allowBuilds is missing");
   }
   const entries = [...allowBuilds.matchAll(/^ {2}([^:]+):\s*true\s*$/gmu)]
     .map((match) => match[1])
     .sort();
   const expected = ["electron", "electron-winstaller", "esbuild"].sort();
   if (entries.join("\n") !== expected.join("\n")) {
-    throw new Error("M7C workspace allowBuilds changed");
+    throw new Error("Batch Creation workspace allowBuilds changed");
   }
 }
 
@@ -238,18 +238,18 @@ async function loadFixtureSetting(repositoryRoot) {
     "src",
     "utility-execution-mode.ts",
   ));
-  moduleUrl.searchParams.set("m7c-scan", `${String(process.pid)}-${String(Date.now())}`);
+  moduleUrl.searchParams.set("batch-creation-scan", `${String(process.pid)}-${String(Date.now())}`);
   const module = await import(moduleUrl.href);
   if (typeof module.readUtilityBatchFixtureSetting !== "function") {
-    throw new Error("M7C Batch fixture setting reader is unavailable");
+    throw new Error("Batch Creation Batch fixture setting reader is unavailable");
   }
   return module.readUtilityBatchFixtureSetting;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    await scanM7CProductionSources(resolve(import.meta.dirname, ".."));
-    console.log("M7C_PRODUCTION_SCAN_PASS");
+    await scanBatchCreationProductionSources(resolve(import.meta.dirname, ".."));
+    console.log("BATCH_CREATION_PRODUCTION_SCAN_PASS");
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

@@ -896,7 +896,7 @@ describe("M8 aggregate trusted audit", () => {
       m4_sha256: sha("m4"),
       m5_sha256: sha("m5"),
       m6_sha256: sha("m6"),
-      m7_sha256: sha("m7"),
+      desktop_workflows_sha256: sha("desktop-workflows"),
     };
     const request = {
       attestation_checksum_path: checksumPath,
@@ -996,7 +996,7 @@ describe("M8 aggregate trusted audit", () => {
         m4_sha256: sha("m4"),
         m5_sha256: sha("m5"),
         m6_sha256: sha("m6"),
-        m7_sha256: sha("m7"),
+        desktop_workflows_sha256: sha("desktop-workflows"),
       },
       target_records: records,
     });

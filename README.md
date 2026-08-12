@@ -75,6 +75,23 @@ pnpm action-transfer-pipeline:gate
 Each gate runs its semantic characterization and production-scan entrypoints;
 the legacy source implementation is never loaded.
 
+### Desktop workflow gates
+
+The Renderer, History storage, History workbench, and Batch creation checks use
+their capability entrypoints:
+
+```bash
+pnpm history-storage:gate
+pnpm history-workbench:check
+pnpm batch-creation:check
+pnpm test:desktop-workflows:coverage
+pnpm desktop-workflows:gate
+```
+
+The consolidated gate retains the existing local-only phase order, 70% line and
+60% branch Renderer coverage floors, package smoke, and production scan. Its
+candidate-bound evidence is written under `test-results/desktop-workflows/`.
+
 ### Provider core verification
 
 The provider-core gate is offline and permits only exact `127.0.0.1` fixture

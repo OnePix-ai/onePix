@@ -226,7 +226,7 @@
       "legacy_artifact": "reference/python/tests/characterization/test_batch_contract.py",
       "replacement_tests": [
         "packages/application/test/batch-create.test.ts",
-        "tests/contract/m7c-batch-contracts.contract.test.ts"
+        "tests/contract/batch-creation-contracts.contract.test.ts"
       ]
     },
     {

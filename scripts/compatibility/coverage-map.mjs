@@ -4,7 +4,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseJsonWithoutDuplicateMembers } from "./frozen-run.mjs";
-const REQUIRED_ENTRY_DIGEST = "e9952f9e02e9b96a2b440433609ad14411162ad939eab3f068bfd12ed4b14862";
+const REQUIRED_ENTRY_DIGEST = "fae6bc0fd2ad36bc14482b3a2deb4ede5f8a520c231493c7c980ccf867014d9a";
 
 export const requiredCharacterizationMappings = Object.freeze([
   [
@@ -163,7 +163,7 @@ export const requiredCharacterizationMappings = Object.freeze([
     "reference/python/tests/characterization/test_batch_contract.py",
     [
       "packages/application/test/batch-create.test.ts",
-      "tests/contract/m7c-batch-contracts.contract.test.ts"
+      "tests/contract/batch-creation-contracts.contract.test.ts"
     ]
   ],
   [

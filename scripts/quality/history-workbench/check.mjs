@@ -5,59 +5,53 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-export const M7C_CHECK_PHASES = Object.freeze([
+export const HISTORY_WORKBENCH_CHECK_PHASES = Object.freeze([
   phase("formatting", "git", ["diff", "--check"]),
   phase("typecheck", "pnpm", ["typecheck"]),
   phase("focused-vitest", "pnpm", [
     "vitest",
     "run",
+    "packages/contracts/test/history.test.ts",
     "packages/contracts/test/ipc.test.ts",
     "packages/contracts/test/utility.test.ts",
-    "tests/contract/m7c-batch-contracts.contract.test.ts",
-    "packages/application/test/batch-create.test.ts",
-    "packages/persistence/test/batch-summary-store.test.ts",
-    "apps/desktop/test/utility-batch-service.test.ts",
+    "apps/desktop/test/history-services.test.ts",
+    "apps/desktop/test/history-video-save-service.test.ts",
+    "apps/desktop/test/history-utility-client.test.ts",
     "apps/desktop/test/utility-runtime.test.ts",
     "apps/desktop/test/ipc-handlers.test.ts",
     "apps/desktop/test/preload-api.test.ts",
-    "apps/desktop/test/renderer-root.test.ts",
-    "apps/desktop/test/renderer-app.test.tsx",
-    "apps/desktop/test/renderer-layout-runtime.test.ts",
-    "apps/desktop/test/history-services.test.ts",
+    "apps/desktop/test/history-controller.test.ts",
     "apps/desktop/test/history-workbench.test.tsx",
-    "apps/desktop/test/utility-execution-mode.test.ts",
+    "apps/desktop/test/renderer-app.test.tsx",
     "tests/contract/ipc.contract.test.ts",
-    "tests/contract/standard-pipeline-boundaries.contract.test.ts",
-    "tests/contract/m7c-check-runner.test.ts",
   ]),
   phase("build", "pnpm", ["build"]),
   phase("electron-e2e", "pnpm", [
     "playwright",
     "test",
-    "tests/e2e/batch-create.electron.spec.ts",
+    "tests/e2e/history-data.electron.spec.ts",
     "tests/e2e/history-workbench.electron.spec.ts",
-    "--workers=1",
   ]),
   phase("responsive-layout", "pnpm", ["test:renderer-layout"]),
-  phase("production-scan", "pnpm", ["m7c:scan"]),
+  phase("production-scan", "pnpm", ["history-workbench:scan"]),
 ]);
 
-const defaultRepositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const defaultRepositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const execFileAsync = promisify(execFile);
 
-export async function runM7CCheck(options = {}) {
+export async function runHistoryWorkbenchCheck(options = {}) {
   const repositoryRoot = resolve(options.repositoryRoot ?? defaultRepositoryRoot);
   const inspectCandidate = options.inspectCandidate ?? inspectGitCandidate;
   const candidateState = await inspectCandidate(repositoryRoot);
   const candidate = validCandidate(candidateState?.candidate);
   if (candidateState?.clean !== true) {
-    throw new Error("M7C check requires a clean committed candidate");
+    throw new Error("History Workbench check requires a clean committed candidate");
   }
   const evidencePath = resolve(
     options.evidencePath ?? resolve(
       repositoryRoot,
       "test-results",
-      "m7c",
+      "history-workbench",
       candidate,
       "local",
       "check.json",
@@ -68,7 +62,7 @@ export async function runM7CCheck(options = {}) {
   const startedAt = validDate(now()).toISOString();
   const phases = [];
 
-  for (const definition of M7C_CHECK_PHASES) {
+  for (const definition of HISTORY_WORKBENCH_CHECK_PHASES) {
     const phaseStarted = validDate(now());
     const exitCode = normalizeExitCode(await run(
       definition.command,
@@ -89,10 +83,10 @@ export async function runM7CCheck(options = {}) {
 
   const result = Object.freeze({
     candidate,
-    check: "m7c",
+    check: "history-workbench",
     completed_at: validDate(now()).toISOString(),
     local_status:
-      phases.length === M7C_CHECK_PHASES.length &&
+      phases.length === HISTORY_WORKBENCH_CHECK_PHASES.length &&
       phases.every(({ status }) => status === "PASS")
         ? "LOCAL_PASS"
         : "LOCAL_FAIL",
@@ -151,14 +145,14 @@ function normalizeExitCode(value) {
 
 function validCandidate(value) {
   if (typeof value !== "string" || !/^[0-9a-f]{40}$/u.test(value)) {
-    throw new TypeError("M7C check candidate is invalid");
+    throw new TypeError("History Workbench check candidate is invalid");
   }
   return value;
 }
 
 function validDate(value) {
   if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
-    throw new TypeError("M7C check clock is invalid");
+    throw new TypeError("History Workbench check clock is invalid");
   }
   return value;
 }

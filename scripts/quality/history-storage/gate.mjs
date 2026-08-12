@@ -5,42 +5,68 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-export const M7_GATE_PHASES = Object.freeze([
-  phase("formatting", "git", ["diff", "--check"]),
-  phase("typecheck", "pnpm", ["typecheck"]),
-  phase("full-vitest", "pnpm", ["test"]),
-  phase("renderer-coverage", "pnpm", ["test:m7:coverage"]),
-  phase("legacy-compatibility", "pnpm", ["m7a:legacy"]),
-  phase("build", "pnpm", ["build"]),
-  phase("electron-e2e", "pnpm", [
-    "playwright",
-    "test",
-    "tests/e2e/localization-template.electron.spec.ts",
-    "tests/e2e/batch-create.electron.spec.ts",
-    "tests/e2e/history-workbench.electron.spec.ts",
-    "--workers=1",
-  ]),
-  phase("responsive-layout", "pnpm", ["test:renderer-layout"]),
-  phase("package-smoke", "pnpm", ["package:current"]),
-  phase("production-scan", "pnpm", ["m7:scan"]),
+export const HISTORY_STORAGE_GATE_PHASES = Object.freeze([
+  Object.freeze({
+    args: Object.freeze(["diff", "--check"]),
+    command: "git",
+    id: "formatting",
+  }),
+  Object.freeze({ args: Object.freeze(["typecheck"]), command: "pnpm", id: "typecheck" }),
+  Object.freeze({ args: Object.freeze(["test"]), command: "pnpm", id: "full-vitest" }),
+  Object.freeze({
+    args: Object.freeze(["history-storage:legacy"]),
+    command: "pnpm",
+    id: "legacy-compatibility",
+  }),
+  Object.freeze({
+    args: Object.freeze([
+      "vitest",
+      "run",
+      "packages/persistence/test/history-repository.test.ts",
+      "packages/persistence/test/legacy-history-importer.test.ts",
+      "packages/persistence/test/history-deletion.test.ts",
+      "apps/desktop/test/history-services.test.ts",
+      "apps/desktop/test/history-export-service.test.ts",
+      "apps/desktop/test/history-media-protocol.test.ts",
+    ]),
+    command: "pnpm",
+    id: "import-export-security",
+  }),
+  Object.freeze({ args: Object.freeze(["build"]), command: "pnpm", id: "build" }),
+  Object.freeze({
+    args: Object.freeze(["test:e2e"]),
+    command: "pnpm",
+    id: "electron-e2e",
+  }),
+  Object.freeze({
+    args: Object.freeze(["scripts/run-history-storage-production-scan.mjs"]),
+    command: "node",
+    id: "production-scan",
+  }),
+  Object.freeze({
+    args: Object.freeze(["package:current"]),
+    command: "pnpm",
+    id: "package-smoke",
+  }),
+  Object.freeze({ args: Object.freeze(["check"]), command: "pnpm", id: "pnpm-check" }),
 ]);
 
-const defaultRepositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const defaultRepositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const execFileAsync = promisify(execFile);
 
-export async function runM7Gate(options = {}) {
+export async function runHistoryStorageGate(options = {}) {
   const repositoryRoot = resolve(options.repositoryRoot ?? defaultRepositoryRoot);
   const inspectCandidate = options.inspectCandidate ?? inspectGitCandidate;
   const candidateState = await inspectCandidate(repositoryRoot);
   const candidate = validCandidate(candidateState?.candidate);
   if (candidateState?.clean !== true) {
-    throw new Error("M7 gate requires a clean committed candidate");
+    throw new Error("History Storage gate requires a clean committed candidate");
   }
   const evidencePath = resolve(
     options.evidencePath ?? resolve(
       repositoryRoot,
       "test-results",
-      "m7",
+      "history-storage",
       candidate,
       "local",
       "gate.json",
@@ -51,20 +77,20 @@ export async function runM7Gate(options = {}) {
   const startedAt = validDate(now()).toISOString();
   const phases = [];
 
-  for (const definition of M7_GATE_PHASES) {
+  for (const phase of HISTORY_STORAGE_GATE_PHASES) {
     const phaseStarted = validDate(now());
     const exitCode = normalizeExitCode(await run(
-      definition.command,
-      definition.args,
+      phase.command,
+      phase.args,
       repositoryRoot,
     ));
     const phaseCompleted = validDate(now());
     phases.push(Object.freeze({
-      args: [...definition.args],
-      command: definition.command,
+      args: [...phase.args],
+      command: phase.command,
       duration_ms: Math.max(0, phaseCompleted.getTime() - phaseStarted.getTime()),
       exit_code: exitCode,
-      id: definition.id,
+      id: phase.id,
       status: exitCode === 0 ? "PASS" : "FAIL",
     }));
     if (exitCode !== 0) break;
@@ -73,9 +99,9 @@ export async function runM7Gate(options = {}) {
   const result = Object.freeze({
     candidate,
     completed_at: validDate(now()).toISOString(),
-    gate: "m7",
+    gate: "history-storage",
     local_status:
-      phases.length === M7_GATE_PHASES.length &&
+      phases.length === HISTORY_STORAGE_GATE_PHASES.length &&
       phases.every(({ status }) => status === "PASS")
         ? "LOCAL_PASS"
         : "LOCAL_FAIL",
@@ -85,10 +111,6 @@ export async function runM7Gate(options = {}) {
   });
   await writeEvidence(evidencePath, result);
   return result;
-}
-
-function phase(id, command, args) {
-  return Object.freeze({ args: Object.freeze(args), command, id });
 }
 
 async function inspectGitCandidate(repositoryRoot) {
@@ -134,14 +156,14 @@ function normalizeExitCode(value) {
 
 function validCandidate(value) {
   if (typeof value !== "string" || !/^[0-9a-f]{40}$/u.test(value)) {
-    throw new TypeError("M7 gate candidate is invalid");
+    throw new TypeError("History Storage gate candidate is invalid");
   }
   return value;
 }
 
 function validDate(value) {
   if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
-    throw new TypeError("M7 gate clock is invalid");
+    throw new TypeError("History Storage gate clock is invalid");
   }
   return value;
 }

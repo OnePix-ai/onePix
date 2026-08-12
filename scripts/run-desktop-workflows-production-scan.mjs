@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { scanM7CProductionSources } from "./run-m7c-production-scan.mjs";
+import { scanBatchCreationProductionSources } from "./run-batch-creation-production-scan.mjs";
 
 const BATCH_METHODS = Object.freeze(["cancel", "start", "subscribe"]);
 const HISTORY_METHODS = Object.freeze([
@@ -29,10 +29,10 @@ const UI_LITERAL_ATTRIBUTES = new Set([
 ]);
 const ALLOWED_PROTOCOL_TEXT = new Set(["HTTP", "WebSocket"]);
 
-export async function scanM7ProductionSources(repositoryRoot, options = {}) {
+export async function scanDesktopWorkflowsProductionSources(repositoryRoot, options = {}) {
   const root = resolve(repositoryRoot);
   const readText = options.readText ?? ((path) => readFile(path, "utf8"));
-  const scanBaseline = options.scanBaseline ?? scanM7CProductionSources;
+  const scanBaseline = options.scanBaseline ?? scanBatchCreationProductionSources;
   await scanBaseline(root, { readText });
 
   const rendererRoot = join(root, "apps", "desktop", "src", "renderer", "src");
@@ -83,7 +83,7 @@ function assertCatalogs(source, path) {
     english.join("\n") !== chinese.join("\n") ||
     locales.join("\n") !== "en-US\nzh-CN"
   ) {
-    throw new Error("M7 English and Chinese catalog parity is invalid");
+    throw new Error("Desktop Workflows English and Chinese catalog parity is invalid");
   }
 }
 
@@ -91,11 +91,11 @@ function assertLocalePreferences(source, path) {
   const ast = parseSource(source, path);
   const initializer = unwrap(variableInitializer(ast, "LOCALE_PREFERENCES"));
   if (initializer?.type !== "NewExpression" || initializer.arguments.length !== 1) {
-    throw new Error("M7 locale preference set is missing");
+    throw new Error("Desktop Workflows locale preference set is missing");
   }
   const values = stringArray(initializer.arguments[0]);
   if (values.join("\n") !== LOCALE_PREFERENCES.join("\n")) {
-    throw new Error("M7 locale preferences must remain exactly system, en-US, zh-CN");
+    throw new Error("Desktop Workflows locale preferences must remain exactly system, en-US, zh-CN");
   }
 }
 
@@ -132,7 +132,7 @@ function assertRendererCopy(files, repositoryRoot) {
           : undefined;
       if (value !== undefined && /[A-Za-z]/u.test(value)) {
         throw new Error(
-          `M7 hard-coded accessible Renderer copy: ${relative(repositoryRoot, file.path)}`,
+          `Desktop Workflows hard-coded accessible Renderer copy: ${relative(repositoryRoot, file.path)}`,
         );
       }
     });
@@ -148,7 +148,7 @@ function assertVisibleLiteral(value, parent, path, repositoryRoot) {
     : undefined;
   if (tag === "option" && ALLOWED_PROTOCOL_TEXT.has(text)) return;
   throw new Error(
-    `M7 hard-coded visible Renderer copy: ${relative(repositoryRoot, path)}`,
+    `Desktop Workflows hard-coded visible Renderer copy: ${relative(repositoryRoot, path)}`,
   );
 }
 
@@ -168,7 +168,7 @@ function assertNavigation(appSource, rendererSources, repositoryRoot) {
     }
   });
   if (sequence.join("\n") !== NAVIGATION_COMPONENTS.join("\n")) {
-    throw new Error("M7 Tasks, Templates, History, Settings document order changed");
+    throw new Error("Desktop Workflows Tasks, Templates, History, Settings document order changed");
   }
 
   const bandIds = [];
@@ -188,7 +188,7 @@ function assertNavigation(appSource, rendererSources, repositoryRoot) {
     });
   }
   if ([...bandIds].sort().join("\n") !== "history\nsettings\ntasks\ntemplates") {
-    throw new Error("M7 document bands are missing or duplicated");
+    throw new Error("Desktop Workflows document bands are missing or duplicated");
   }
 }
 
@@ -198,7 +198,7 @@ function assertRendererAuthority(files, repositoryRoot) {
   for (const file of files) {
     if (forbidden.test(file.source)) {
       throw new Error(
-        `M7 generic IPC or path authority reached Renderer: ${relative(repositoryRoot, file.path)}`,
+        `Desktop Workflows generic IPC or path authority reached Renderer: ${relative(repositoryRoot, file.path)}`,
       );
     }
     const ast = parseSource(file.source, file.path);
@@ -214,7 +214,7 @@ function assertRendererAuthority(files, repositoryRoot) {
         node.specifiers.some((specifier) => specifier.importKind !== "type");
       if (importsRuntimeValue) {
         throw new Error(
-          `M7 aggregate contracts reached Renderer runtime: ${relative(repositoryRoot, file.path)}`,
+          `Desktop Workflows aggregate contracts reached Renderer runtime: ${relative(repositoryRoot, file.path)}`,
         );
       }
     });
@@ -236,7 +236,7 @@ function assertApiMethods(source, name, nextName, expectedMethods, label) {
     "u",
   ))?.[1];
   if (interfaceBlock === undefined || implementationBlock === undefined) {
-    throw new Error(`M7 strict ${label} Preload surface is missing`);
+    throw new Error(`Desktop Workflows strict ${label} Preload surface is missing`);
   }
   const interfaceMethods = [
     ...interfaceBlock.matchAll(/^    ([a-zA-Z][a-zA-Z0-9]*)\(/gmu),
@@ -249,7 +249,7 @@ function assertApiMethods(source, name, nextName, expectedMethods, label) {
     interfaceMethods.join("\n") !== expected.join("\n") ||
     implementationMethods.join("\n") !== expected.join("\n")
   ) {
-    throw new Error(`M7 ${label} Preload method count changed`);
+    throw new Error(`Desktop Workflows ${label} Preload method count changed`);
   }
 }
 
@@ -257,7 +257,7 @@ function assertBrowserWindowCount(files) {
   const count = files.reduce((total, file) =>
     total + (file.source.match(/\bnew\s+BrowserWindow\s*\(/gu) ?? []).length, 0);
   if (count !== 2) {
-    throw new Error("M7 production BrowserWindow construction changed");
+    throw new Error("Desktop Workflows production BrowserWindow construction changed");
   }
 }
 
@@ -267,7 +267,7 @@ function assertNoPythonRuntime(files, repositoryRoot) {
   for (const file of files) {
     if (forbidden.test(file.source)) {
       throw new Error(
-        `M7 Python production runtime detected: ${relative(repositoryRoot, file.path)}`,
+        `Desktop Workflows Python production runtime detected: ${relative(repositoryRoot, file.path)}`,
       );
     }
   }
@@ -276,14 +276,14 @@ function assertNoPythonRuntime(files, repositoryRoot) {
 function assertWorkspaceAllowBuilds(source) {
   const allowBuilds = source.match(/allowBuilds:\n((?: {2}[^\n]+\n?)+)/u)?.[1];
   if (allowBuilds === undefined) {
-    throw new Error("M7 workspace allowBuilds is missing");
+    throw new Error("Desktop Workflows workspace allowBuilds is missing");
   }
   const entries = [...allowBuilds.matchAll(/^ {2}([^:]+):\s*true\s*$/gmu)]
     .map((match) => match[1])
     .sort();
   const expected = ["electron", "electron-winstaller", "esbuild"].sort();
   if (entries.join("\n") !== expected.join("\n")) {
-    throw new Error("M7 workspace allowBuilds changed");
+    throw new Error("Desktop Workflows workspace allowBuilds changed");
   }
 }
 
@@ -300,7 +300,7 @@ function variableInitializer(ast, name) {
     }
   });
   if (initializer === undefined) {
-    throw new Error(`M7 ${name} declaration is missing`);
+    throw new Error(`Desktop Workflows ${name} declaration is missing`);
   }
   return initializer;
 }
@@ -316,26 +316,26 @@ function objectKeys(initializer, name) {
     ? unwrap(value.arguments[0])
     : value;
   if (object?.type !== "ObjectExpression") {
-    throw new Error(`M7 ${name} object is invalid`);
+    throw new Error(`Desktop Workflows ${name} object is invalid`);
   }
   return object.properties.map((property) => {
     if (property.type !== "ObjectProperty" || property.computed) {
-      throw new Error(`M7 ${name} contains a non-literal key`);
+      throw new Error(`Desktop Workflows ${name} contains a non-literal key`);
     }
     if (property.key.type === "StringLiteral") return property.key.value;
     if (property.key.type === "Identifier") return property.key.name;
-    throw new Error(`M7 ${name} contains an invalid key`);
+    throw new Error(`Desktop Workflows ${name} contains an invalid key`);
   });
 }
 
 function stringArray(value) {
   const array = unwrap(value);
   if (array?.type !== "ArrayExpression") {
-    throw new Error("M7 locale preference values are invalid");
+    throw new Error("Desktop Workflows locale preference values are invalid");
   }
   return array.elements.map((element) => {
     if (element?.type !== "StringLiteral") {
-      throw new Error("M7 locale preference values must be literals");
+      throw new Error("Desktop Workflows locale preference values must be literals");
     }
     return element.value;
   });
@@ -366,7 +366,7 @@ function parseSource(source, path) {
       sourceType: "module",
     });
   } catch {
-    throw new Error(`M7 could not parse production source: ${path}`);
+    throw new Error(`Desktop Workflows could not parse production source: ${path}`);
   }
 }
 
@@ -416,8 +416,8 @@ async function readSources(root, readText) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    await scanM7ProductionSources(resolve(import.meta.dirname, ".."));
-    console.log("M7_PRODUCTION_SCAN_PASS");
+    await scanDesktopWorkflowsProductionSources(resolve(import.meta.dirname, ".."));
+    console.log("DESKTOP_WORKFLOWS_PRODUCTION_SCAN_PASS");
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;

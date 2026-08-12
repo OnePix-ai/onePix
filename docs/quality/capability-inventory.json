@@ -76,7 +76,7 @@
       "capabilities": ["history-batch-localization"],
       "owners": ["apps/desktop/src/renderer/src/features/history", "apps/desktop/src/utility/batch", "apps/desktop/src/renderer/src/localization"],
       "tests": ["tests/e2e/history-workbench.electron.spec.ts", "tests/e2e/batch-create.electron.spec.ts", "tests/e2e/localization-template.electron.spec.ts"],
-      "gates": ["pnpm m7:gate"],
+      "gates": ["pnpm desktop-workflows:gate"],
       "verification": {
         "local_status": "PASS"
       }

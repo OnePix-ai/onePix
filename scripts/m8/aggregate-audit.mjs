@@ -127,7 +127,7 @@ function parsePriorEvidence(value) {
     "m4_sha256",
     "m5_sha256",
     "m6_sha256",
-    "m7_sha256",
+    "desktop_workflows_sha256",
   ], "prior migration evidence");
   return Object.freeze(Object.fromEntries(
     Object.entries(value).map(([key, valueDigest]) => [key, digest(valueDigest, key)]),

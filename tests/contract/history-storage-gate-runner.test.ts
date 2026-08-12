@@ -6,9 +6,11 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 // @ts-expect-error Executable gate runner intentionally has no declaration file.
-import { M7A_GATE_PHASES, runM7AGate } from "../../scripts/m7a/gate.mjs";
+import { HISTORY_STORAGE_GATE_PHASES, runHistoryStorageGate } from "../../scripts/quality/history-storage/gate.mjs";
 // @ts-expect-error Executable compatibility runner intentionally has no declaration file.
-import { runM7ALegacyCompatibility } from "../../scripts/run-m7a-legacy-compatibility.mjs";
+import { runHistoryStorageLegacyCompatibility } from "../../scripts/run-history-storage-legacy-compatibility.mjs";
+// @ts-expect-error Executable production scan intentionally has no declaration file.
+import { scanHistoryStorageProductionSources } from "../../scripts/run-history-storage-production-scan.mjs";
 
 const roots: string[] = [];
 
@@ -18,11 +20,17 @@ afterEach(async () => {
   ));
 });
 
-describe("M7A local gate runner", () => {
+describe("History Storage local gate runner", () => {
+  it("accepts the semantic history fixture protocol in production Main", async () => {
+    await expect(scanHistoryStorageProductionSources(join(import.meta.dirname, "../.."), {
+      scanBaseline: async () => "pass",
+    })).resolves.toBe("pass");
+  });
+
   it("runs legacy compatibility only from the repository-owned fixture", async () => {
     const repositoryRoot = join(import.meta.dirname, "../..");
     const runnerSource = await readFile(
-      join(repositoryRoot, "scripts", "run-m7a-legacy-compatibility.mjs"),
+      join(repositoryRoot, "scripts", "run-history-storage-legacy-compatibility.mjs"),
       "utf8",
     );
     expect(runnerSource).not.toMatch(/"reference",\s*"python"/u);
@@ -46,21 +54,21 @@ describe("M7A local gate runner", () => {
       "metadata.json": "87ee2db5664cdcc9ff7e30d1bd7fa194a681d1f09ff946f68c779f3cda08382a",
       "storyboard.json": "5de01fd383f4b0e33e6688d2df039607bd48aee041fbf0c558f4019f2b033a31",
     });
-    await expect(runM7ALegacyCompatibility()).resolves.toEqual({
+    await expect(runHistoryStorageLegacyCompatibility()).resolves.toEqual({
       repeats: 2,
       task_id: "20250102_030405_abcd",
     });
   });
 
   it("runs the fixed local-only phases and writes candidate-bound evidence", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7a-gate-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-history-storage-gate-"));
     roots.push(root);
     const evidencePath = join(root, "gate.json");
     const calls: string[][] = [];
     const candidate = "a".repeat(40);
     let tick = 0;
 
-    const result = await runM7AGate({
+    const result = await runHistoryStorageGate({
       evidencePath,
       inspectCandidate: async () => ({ candidate, clean: true }),
       now: () => new Date(1_700_000_000_000 + tick++ * 1_000),
@@ -71,14 +79,14 @@ describe("M7A local gate runner", () => {
       },
     });
 
-    expect(calls).toEqual(M7A_GATE_PHASES.map(
+    expect(calls).toEqual(HISTORY_STORAGE_GATE_PHASES.map(
       ({ command, args }: { command: string; args: readonly string[] }) => [command, ...args],
     ));
     expect(calls.flat()).not.toContain("gh");
     expect(calls.map((call) => call.join(" ")).join("\n")).not.toMatch(
       /git\s+push|workflow[_ -]?dispatch/iu,
     );
-    expect(M7A_GATE_PHASES.map(({ id }: { id: string }) => id)).toEqual([
+    expect(HISTORY_STORAGE_GATE_PHASES.map(({ id }: { id: string }) => id)).toEqual([
       "formatting",
       "typecheck",
       "full-vitest",
@@ -94,11 +102,11 @@ describe("M7A local gate runner", () => {
     const evidence = JSON.parse(await readFile(evidencePath, "utf8"));
     expect(evidence).toMatchObject({
       candidate,
-      gate: "m7a",
+      gate: "history-storage",
       local_status: "LOCAL_PASS",
       schema_version: 1,
     });
-    expect(evidence.phases).toHaveLength(M7A_GATE_PHASES.length);
+    expect(evidence.phases).toHaveLength(HISTORY_STORAGE_GATE_PHASES.length);
     expect(evidence.phases.every(({ status }: { status: string }) => status === "PASS"))
       .toBe(true);
     if (process.platform !== "win32") {
@@ -107,11 +115,11 @@ describe("M7A local gate runner", () => {
   });
 
   it("stops after the first failed phase and persists the failure", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7a-gate-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-history-storage-gate-"));
     roots.push(root);
     let calls = 0;
 
-    const result = await runM7AGate({
+    const result = await runHistoryStorageGate({
       evidencePath: join(root, "gate.json"),
       inspectCandidate: async () => ({ candidate: "b".repeat(40), clean: true }),
       now: () => new Date("2026-08-04T00:00:00.000Z"),
@@ -131,7 +139,7 @@ describe("M7A local gate runner", () => {
   });
 
   it("rejects a dirty or malformed candidate before any phase", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7a-gate-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-history-storage-gate-"));
     roots.push(root);
     let calls = 0;
     const run = async () => {
@@ -139,12 +147,12 @@ describe("M7A local gate runner", () => {
       return 0;
     };
 
-    await expect(runM7AGate({
+    await expect(runHistoryStorageGate({
       inspectCandidate: async () => ({ candidate: "c".repeat(40), clean: false }),
       repositoryRoot: root,
       run,
     })).rejects.toThrow("clean committed candidate");
-    await expect(runM7AGate({
+    await expect(runHistoryStorageGate({
       inspectCandidate: async () => ({ candidate: "not-a-commit", clean: true }),
       repositoryRoot: root,
       run,
@@ -152,12 +160,12 @@ describe("M7A local gate runner", () => {
     expect(calls).toBe(0);
   });
 
-  it("uses the M7A candidate-scoped default evidence path", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7a-gate-"));
+  it("uses the History Storage candidate-scoped default evidence path", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-history-storage-gate-"));
     roots.push(root);
     const candidate = "d".repeat(40);
 
-    await runM7AGate({
+    await runHistoryStorageGate({
       inspectCandidate: async () => ({ candidate, clean: true }),
       now: () => new Date("2026-08-04T00:00:00.000Z"),
       repositoryRoot: root,
@@ -167,12 +175,12 @@ describe("M7A local gate runner", () => {
     const evidencePath = join(
       root,
       "test-results",
-      "m7a",
+      "history-storage",
       candidate,
       "local",
       "gate.json",
     );
     expect(JSON.parse(await readFile(evidencePath, "utf8")))
-      .toMatchObject({ candidate, gate: "m7a", local_status: "LOCAL_PASS" });
+      .toMatchObject({ candidate, gate: "history-storage", local_status: "LOCAL_PASS" });
   });
 });

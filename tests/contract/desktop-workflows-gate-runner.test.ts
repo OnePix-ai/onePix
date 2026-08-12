@@ -11,10 +11,17 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import desktopWorkflowsCoverageConfig, {
+  DESKTOP_WORKFLOWS_COVERAGE_EXCLUDE,
+  DESKTOP_WORKFLOWS_COVERAGE_INCLUDE,
+  DESKTOP_WORKFLOWS_COVERAGE_TESTS,
+  DESKTOP_WORKFLOWS_COVERAGE_THRESHOLDS,
+} from "../../vitest.desktop-workflows.coverage.config.js";
+
 // @ts-expect-error Executable gate runner intentionally has no declaration file.
-import { M7_GATE_PHASES, runM7Gate } from "../../scripts/m7/check.mjs";
+import { DESKTOP_WORKFLOWS_GATE_PHASES, runDesktopWorkflowsGate } from "../../scripts/quality/desktop-workflows/check.mjs";
 // @ts-expect-error Executable production scan intentionally has no declaration file.
-import { scanM7ProductionSources } from "../../scripts/run-m7-production-scan.mjs";
+import { scanDesktopWorkflowsProductionSources } from "../../scripts/run-desktop-workflows-production-scan.mjs";
 // @ts-expect-error Executable inherited production policy intentionally has no declaration file.
 import { assertNoProviderVerificationSourceMaterial } from "../../scripts/run-provider-verification-tests.runtime.mjs";
 
@@ -27,16 +34,52 @@ afterEach(async () => {
   ));
 });
 
-describe("M7 local candidate gate", () => {
+describe("Desktop Workflows local candidate gate", () => {
+  it("keeps the complete Renderer coverage contract under the capability config", () => {
+    expect(DESKTOP_WORKFLOWS_COVERAGE_INCLUDE).toEqual([
+      "apps/desktop/src/renderer/src/**/*.ts",
+      "apps/desktop/src/renderer/src/**/*.tsx",
+    ]);
+    expect(DESKTOP_WORKFLOWS_COVERAGE_EXCLUDE).toEqual(["**/*.d.ts"]);
+    expect(DESKTOP_WORKFLOWS_COVERAGE_THRESHOLDS).toEqual({
+      branches: 60,
+      lines: 70,
+    });
+    expect(DESKTOP_WORKFLOWS_COVERAGE_TESTS).toEqual([
+      "apps/desktop/test/action-transfer-request.test.ts",
+      "apps/desktop/test/asset-create-request.test.ts",
+      "apps/desktop/test/batch-create-request.test.ts",
+      "apps/desktop/test/digital-human-request.test.ts",
+      "apps/desktop/test/history-controller.test.ts",
+      "apps/desktop/test/history-workbench.test.tsx",
+      "apps/desktop/test/image-to-video-request.test.ts",
+      "apps/desktop/test/locale-provider.test.tsx",
+      "apps/desktop/test/localization.test.ts",
+      "apps/desktop/test/provider-settings.test.tsx",
+      "apps/desktop/test/renderer-app.test.tsx",
+      "apps/desktop/test/renderer-localization.test.tsx",
+      "apps/desktop/test/template-entry.test.tsx",
+    ]);
+    expect(desktopWorkflowsCoverageConfig.test?.coverage?.reporter).toEqual([
+      "text",
+      "json",
+      "json-summary",
+    ]);
+    expect(desktopWorkflowsCoverageConfig.test?.coverage?.reportsDirectory).toBe(
+      "coverage/desktop-workflows",
+    );
+    expect(desktopWorkflowsCoverageConfig.test?.testTimeout).toBe(20_000);
+  });
+
   it("runs the exact ten local phases and writes candidate-bound evidence", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7-gate-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-desktop-workflows-gate-"));
     roots.push(root);
     const evidencePath = join(root, "gate.json");
     const candidate = "a".repeat(40);
     const calls: string[][] = [];
     let tick = 0;
 
-    const result = await runM7Gate({
+    const result = await runDesktopWorkflowsGate({
       evidencePath,
       inspectCandidate: async () => ({ candidate, clean: true }),
       now: () => new Date(1_700_000_000_000 + tick++ * 1_000),
@@ -47,7 +90,7 @@ describe("M7 local candidate gate", () => {
       },
     });
 
-    expect(M7_GATE_PHASES.map(({ id }: { id: string }) => id)).toEqual([
+    expect(DESKTOP_WORKFLOWS_GATE_PHASES.map(({ id }: { id: string }) => id)).toEqual([
       "formatting",
       "typecheck",
       "full-vitest",
@@ -59,7 +102,7 @@ describe("M7 local candidate gate", () => {
       "package-smoke",
       "production-scan",
     ]);
-    expect(calls).toEqual(M7_GATE_PHASES.map(
+    expect(calls).toEqual(DESKTOP_WORKFLOWS_GATE_PHASES.map(
       ({ command, args }: { command: string; args: readonly string[] }) => [
         command,
         ...args,
@@ -75,7 +118,7 @@ describe("M7 local candidate gate", () => {
       "--workers=1",
     ]);
     expect(calls[8]).toEqual(["pnpm", "package:current"]);
-    expect(calls[9]).toEqual(["pnpm", "m7:scan"]);
+    expect(calls[9]).toEqual(["pnpm", "desktop-workflows:scan"]);
     expect(calls.map((call) => call.join(" ")).join("\n")).not.toMatch(
       /\bgh\b|git\s+push|workflow[_ -]?dispatch|curl|wget|https?:\/\//iu,
     );
@@ -83,7 +126,7 @@ describe("M7 local candidate gate", () => {
     const evidence = JSON.parse(await readFile(evidencePath, "utf8"));
     expect(evidence).toMatchObject({
       candidate,
-      gate: "m7",
+      gate: "desktop-workflows",
       local_status: "LOCAL_PASS",
       schema_version: 1,
     });
@@ -99,11 +142,11 @@ describe("M7 local candidate gate", () => {
   });
 
   it("stops on first failure and never treats partial evidence as a pass", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7-gate-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-desktop-workflows-gate-"));
     roots.push(root);
     let calls = 0;
 
-    const result = await runM7Gate({
+    const result = await runDesktopWorkflowsGate({
       evidencePath: join(root, "gate.json"),
       inspectCandidate: async () => ({ candidate: "b".repeat(40), clean: true }),
       now: () => new Date("2026-08-04T00:00:00.000Z"),
@@ -126,11 +169,11 @@ describe("M7 local candidate gate", () => {
   });
 
   it("stops before production scan when current-target packaging fails", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7-gate-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-desktop-workflows-gate-"));
     roots.push(root);
     const calls: string[][] = [];
 
-    const result = await runM7Gate({
+    const result = await runDesktopWorkflowsGate({
       evidencePath: join(root, "gate.json"),
       inspectCandidate: async () => ({ candidate: "e".repeat(40), clean: true }),
       now: () => new Date("2026-08-04T00:00:00.000Z"),
@@ -142,7 +185,7 @@ describe("M7 local candidate gate", () => {
     });
 
     expect(calls.at(-1)).toEqual(["pnpm", "package:current"]);
-    expect(calls.some((call) => call.join(" ") === "pnpm m7:scan")).toBe(false);
+    expect(calls.some((call) => call.join(" ") === "pnpm desktop-workflows:scan")).toBe(false);
     expect(result).toMatchObject({
       local_status: "LOCAL_FAIL",
       phases: expect.arrayContaining([{
@@ -158,7 +201,7 @@ describe("M7 local candidate gate", () => {
   });
 
   it("rejects dirty and malformed candidates before running a phase", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7-gate-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-desktop-workflows-gate-"));
     roots.push(root);
     let calls = 0;
     const run = async () => {
@@ -166,12 +209,12 @@ describe("M7 local candidate gate", () => {
       return 0;
     };
 
-    await expect(runM7Gate({
+    await expect(runDesktopWorkflowsGate({
       inspectCandidate: async () => ({ candidate: "c".repeat(40), clean: false }),
       repositoryRoot: root,
       run,
     })).rejects.toThrow("clean committed candidate");
-    await expect(runM7Gate({
+    await expect(runDesktopWorkflowsGate({
       inspectCandidate: async () => ({ candidate: "not-a-commit", clean: true }),
       repositoryRoot: root,
       run,
@@ -180,10 +223,10 @@ describe("M7 local candidate gate", () => {
   });
 
   it("uses the exact SHA path, shell-free spawn, and one literal pass marker", async () => {
-    const root = await mkdtemp(join(tmpdir(), "onepix-m7-gate-"));
+    const root = await mkdtemp(join(tmpdir(), "onepix-desktop-workflows-gate-"));
     roots.push(root);
     const candidate = "d".repeat(40);
-    await runM7Gate({
+    await runDesktopWorkflowsGate({
       inspectCandidate: async () => ({ candidate, clean: true }),
       now: () => new Date("2026-08-04T00:00:00.000Z"),
       repositoryRoot: root,
@@ -193,30 +236,30 @@ describe("M7 local candidate gate", () => {
     expect(JSON.parse(await readFile(join(
       root,
       "test-results",
-      "m7",
+      "desktop-workflows",
       candidate,
       "local",
       "gate.json",
-    ), "utf8"))).toMatchObject({ candidate, gate: "m7" });
+    ), "utf8"))).toMatchObject({ candidate, gate: "desktop-workflows" });
     const source = await readFile(
-      join(repositoryRoot, "scripts", "m7", "check.mjs"),
+      join(repositoryRoot, "scripts", "quality", "desktop-workflows", "check.mjs"),
       "utf8",
     );
     const entrypoint = await readFile(
-      join(repositoryRoot, "scripts", "run-m7-gate.mjs"),
+      join(repositoryRoot, "scripts", "run-desktop-workflows-gate.mjs"),
       "utf8",
     );
     expect(source).toMatch(/spawn\([\s\S]*?shell:\s*false/u);
     expect(source).toMatch(/writeFile\([\s\S]*?mode:\s*0o600/u);
     expect(source).toMatch(/rename\(temporary, path\)/u);
-    expect(entrypoint.match(/M7_GATE_LOCAL_PASS phases=10/gu)).toHaveLength(1);
-    expect(entrypoint).not.toContain("M7_GATE_LOCAL_FAIL");
+    expect(entrypoint.match(/DESKTOP_WORKFLOWS_GATE_LOCAL_PASS phases=10/gu)).toHaveLength(1);
+    expect(entrypoint).not.toContain("DESKTOP_WORKFLOWS_GATE_LOCAL_FAIL");
   });
 });
 
-describe("M7 consolidated production scan", () => {
+describe("Desktop Workflows consolidated production scan", () => {
   it("accepts the schema-validated Agent envelope through the inherited ProviderVerification boundary", async () => {
-    await expect(scanM7ProductionSources(repositoryRoot, {
+    await expect(scanDesktopWorkflowsProductionSources(repositoryRoot, {
       scanBaseline: async () => {
         const path = "apps/desktop/src/preload/agent-api.ts";
         assertNoProviderVerificationSourceMaterial(
@@ -301,13 +344,13 @@ describe("M7 consolidated production scan", () => {
     },
   ])("rejects $label", async ({ file, mutate }) => {
     const target = join(repositoryRoot, file);
-    await expect(scanM7ProductionSources(repositoryRoot, {
+    await expect(scanDesktopWorkflowsProductionSources(repositoryRoot, {
       readText: async (path: string) => {
         const source = await readFile(path, "utf8");
         return path === target ? mutate(source) : source;
       },
       scanBaseline: async () => "pass",
-    })).rejects.toThrow(/M7/u);
+    })).rejects.toThrow(/Desktop Workflows/u);
   });
 
   it("registers local-only gate and scan commands", async () => {
@@ -315,11 +358,11 @@ describe("M7 consolidated production scan", () => {
       join(repositoryRoot, "package.json"),
       "utf8",
     )) as { scripts?: Record<string, string> };
-    expect(packageJson.scripts?.["m7:gate"]).toBe(
-      "node scripts/run-m7-gate.mjs",
+    expect(packageJson.scripts?.["desktop-workflows:gate"]).toBe(
+      "node scripts/run-desktop-workflows-gate.mjs",
     );
-    expect(packageJson.scripts?.["m7:scan"]).toBe(
-      "node scripts/run-m7-production-scan.mjs",
+    expect(packageJson.scripts?.["desktop-workflows:scan"]).toBe(
+      "node scripts/run-desktop-workflows-production-scan.mjs",
     );
   });
 });

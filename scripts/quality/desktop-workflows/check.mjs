@@ -5,56 +5,45 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-export const M7B_CHECK_PHASES = Object.freeze([
+export const DESKTOP_WORKFLOWS_GATE_PHASES = Object.freeze([
   phase("formatting", "git", ["diff", "--check"]),
   phase("typecheck", "pnpm", ["typecheck"]),
-  phase("focused-vitest", "pnpm", [
-    "vitest",
-    "run",
-    "packages/contracts/test/history.test.ts",
-    "packages/contracts/test/ipc.test.ts",
-    "packages/contracts/test/utility.test.ts",
-    "apps/desktop/test/history-services.test.ts",
-    "apps/desktop/test/history-video-save-service.test.ts",
-    "apps/desktop/test/history-utility-client.test.ts",
-    "apps/desktop/test/utility-runtime.test.ts",
-    "apps/desktop/test/ipc-handlers.test.ts",
-    "apps/desktop/test/preload-api.test.ts",
-    "apps/desktop/test/history-controller.test.ts",
-    "apps/desktop/test/history-workbench.test.tsx",
-    "apps/desktop/test/renderer-app.test.tsx",
-    "tests/contract/ipc.contract.test.ts",
-  ]),
+  phase("full-vitest", "pnpm", ["test"]),
+  phase("renderer-coverage", "pnpm", ["test:desktop-workflows:coverage"]),
+  phase("legacy-compatibility", "pnpm", ["history-storage:legacy"]),
   phase("build", "pnpm", ["build"]),
   phase("electron-e2e", "pnpm", [
     "playwright",
     "test",
-    "tests/e2e/history-data.electron.spec.ts",
+    "tests/e2e/localization-template.electron.spec.ts",
+    "tests/e2e/batch-create.electron.spec.ts",
     "tests/e2e/history-workbench.electron.spec.ts",
+    "--workers=1",
   ]),
   phase("responsive-layout", "pnpm", ["test:renderer-layout"]),
-  phase("production-scan", "pnpm", ["m7b:scan"]),
+  phase("package-smoke", "pnpm", ["package:current"]),
+  phase("production-scan", "pnpm", ["desktop-workflows:scan"]),
 ]);
 
-const defaultRepositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const defaultRepositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const execFileAsync = promisify(execFile);
 
-export async function runM7BCheck(options = {}) {
+export async function runDesktopWorkflowsGate(options = {}) {
   const repositoryRoot = resolve(options.repositoryRoot ?? defaultRepositoryRoot);
   const inspectCandidate = options.inspectCandidate ?? inspectGitCandidate;
   const candidateState = await inspectCandidate(repositoryRoot);
   const candidate = validCandidate(candidateState?.candidate);
   if (candidateState?.clean !== true) {
-    throw new Error("M7B check requires a clean committed candidate");
+    throw new Error("Desktop Workflows gate requires a clean committed candidate");
   }
   const evidencePath = resolve(
     options.evidencePath ?? resolve(
       repositoryRoot,
       "test-results",
-      "m7b",
+      "desktop-workflows",
       candidate,
       "local",
-      "check.json",
+      "gate.json",
     ),
   );
   const now = options.now ?? (() => new Date());
@@ -62,7 +51,7 @@ export async function runM7BCheck(options = {}) {
   const startedAt = validDate(now()).toISOString();
   const phases = [];
 
-  for (const definition of M7B_CHECK_PHASES) {
+  for (const definition of DESKTOP_WORKFLOWS_GATE_PHASES) {
     const phaseStarted = validDate(now());
     const exitCode = normalizeExitCode(await run(
       definition.command,
@@ -83,10 +72,10 @@ export async function runM7BCheck(options = {}) {
 
   const result = Object.freeze({
     candidate,
-    check: "m7b",
     completed_at: validDate(now()).toISOString(),
+    gate: "desktop-workflows",
     local_status:
-      phases.length === M7B_CHECK_PHASES.length &&
+      phases.length === DESKTOP_WORKFLOWS_GATE_PHASES.length &&
       phases.every(({ status }) => status === "PASS")
         ? "LOCAL_PASS"
         : "LOCAL_FAIL",
@@ -145,14 +134,14 @@ function normalizeExitCode(value) {
 
 function validCandidate(value) {
   if (typeof value !== "string" || !/^[0-9a-f]{40}$/u.test(value)) {
-    throw new TypeError("M7B check candidate is invalid");
+    throw new TypeError("Desktop Workflows gate candidate is invalid");
   }
   return value;
 }
 
 function validDate(value) {
   if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
-    throw new TypeError("M7B check clock is invalid");
+    throw new TypeError("Desktop Workflows gate clock is invalid");
   }
   return value;
 }
