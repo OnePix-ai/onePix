@@ -177,3 +177,17 @@ the machine.
 The round is intentionally incomplete against the full requested rejection
 matrix: process executor/lease mode, a maximum-manifest boundary test, and the
 full expanded matrix still require additional review-fix work.
+
+## Round 2 continuation
+
+Added a byte-by-byte bounded NDJSON reader and connected raw byte accounting
+(including newline bytes) before JSON parsing. The trusted executable now
+recognizes both `publish` and `lease`, while remaining fail-closed before any
+unimplemented native action. The conservative path policy is documented in the
+protocol: only printable ASCII and CJK Unified Ideographs are accepted; this
+retains ordinary Chinese names and rejects combining/decomposed, Latin-accent,
+and Hangul-Jamo normalization aliases without expanding Cargo dependencies.
+
+Verification passed: full native `cargo test --locked` (3 integration cases),
+`cargo clippy --locked --all-targets -- -D warnings`, `cargo fmt --check`,
+`pnpm supply-chain:check` (262 components), and `git diff --check`.

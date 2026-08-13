@@ -1,23 +1,26 @@
-use std::io::{self, BufRead, Write};
+use std::io::{self, Write};
 
 use onepix_fs_guard::protocol::{
-    parse_input_line, Action, GuardError, ProtocolMachine, MAX_LINE_BYTES,
+    parse_input_line, Action, BoundedLineReader, GuardError, ProtocolMachine, MAX_LINE_BYTES,
 };
 
 fn main() {
     let mut args = std::env::args_os();
     let _ = args.next();
-    if args.next().as_deref() != Some("publish".as_ref()) || args.next().is_some() {
+    let mode = args.next();
+    if !matches!(mode.as_deref(), Some(value) if value == "publish" || value == "lease")
+        || args.next().is_some()
+    {
         fail(GuardError::MalformedFrame);
     }
     let mut machine = ProtocolMachine::new();
     let stdin = io::stdin();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
-    for line in stdin.lock().split(b'\n') {
-        let bytes = line.unwrap_or_else(|_| fail(GuardError::MalformedFrame));
-        if bytes.len() > MAX_LINE_BYTES {
-            fail(GuardError::InputBudgetExceeded);
-        }
+    let mut reader = BoundedLineReader::new(stdin.lock(), MAX_LINE_BYTES);
+    while let Some(bytes) = reader.next_line().unwrap_or_else(|e| fail(e)) {
+        machine
+            .accept_raw_len(bytes.len() + 1)
+            .unwrap_or_else(|e| fail(e));
         if bytes.is_empty() {
             continue;
         }

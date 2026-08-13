@@ -15,6 +15,43 @@ pub const MAX_LINE_BYTES: usize = 80 * 1024 * 1024;
 pub const MAX_WIRE_BYTES: u64 = 800 * 1024 * 1024;
 pub const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 
+pub struct BoundedLineReader<R> {
+    reader: R,
+    limit: usize,
+}
+impl<R: std::io::Read> BoundedLineReader<R> {
+    pub fn new(reader: R, limit: usize) -> Self {
+        Self { reader, limit }
+    }
+    pub fn next_line(&mut self) -> Result<Option<Vec<u8>>, GuardError> {
+        let mut line = Vec::new();
+        let mut one = [0_u8; 1];
+        loop {
+            match self
+                .reader
+                .read(&mut one)
+                .map_err(|_| GuardError::MalformedFrame)?
+            {
+                0 => {
+                    return if line.is_empty() {
+                        Ok(None)
+                    } else {
+                        Ok(Some(line))
+                    }
+                }
+                1 if one[0] == b'\n' => return Ok(Some(line)),
+                1 => {
+                    if line.len() >= self.limit {
+                        return Err(GuardError::InputBudgetExceeded);
+                    }
+                    line.push(one[0]);
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuardError {
     MalformedFrame,
@@ -458,7 +495,7 @@ impl ProtocolMachine {
                     self.state = State::Ready(c);
                     Ok(Action::Emit(OutputFrame::Ready {
                         frame_sequence: self.output_seq,
-                        protocol_version: "continue".into(),
+                        protocol_version: "await-input".into(),
                     }))
                 }
             }
@@ -555,6 +592,9 @@ impl ProtocolMachine {
         let size = serde_json::to_vec(&f)
             .map(|v| v.len() as u64 + 1)
             .unwrap_or(MAX_OUTPUT_BYTES + 1);
+        if self.output.checked_add(size).is_none() || self.output + size > MAX_OUTPUT_BYTES {
+            self.state = State::Closed;
+        }
         self.output = self.output.saturating_add(size);
         Action::Emit(f)
     }
@@ -598,6 +638,9 @@ fn validate_manifest(a: &[ArtifactSpec]) -> Result<(), GuardError> {
     }
     Ok(())
 }
+// Without a normalization dependency, accept only ASCII plus CJK Unified
+// Ideographs. This rejects normalization/case-fold aliases (combining marks,
+// Latin accents, Hangul Jamo and compatibility forms) while preserving Chinese.
 fn validate_path(p: &str) -> Result<(), GuardError> {
     if p.is_empty()
         || p.len() > MAX_RELATIVE_PATH_BYTES
@@ -605,8 +648,7 @@ fn validate_path(p: &str) -> Result<(), GuardError> {
         || p.contains('\\')
         || p.contains(':')
         || p.contains('\0')
-        || p.chars()
-            .any(|x| x.is_control() || ('\u{300}'..='\u{36f}').contains(&x))
+        || p.chars().any(|x| !matches!(x, '\u{20}'..='\u{7e}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'))
     {
         return Err(GuardError::InvalidPath);
     }

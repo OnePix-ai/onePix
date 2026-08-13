@@ -37,7 +37,18 @@ fn rejects_duplicate_and_unsafe_paths() {
     )
     .is_err());
     let h = "a".repeat(64);
-    for p in ["C:/x", "a:b", ".", "..", "CON", "a\\b", "a\0b"] {
+    for p in [
+        "C:/x", "a:b", ".", "..", "CON", "a\\b", "a\0b", "e\u{301}", "é", "\u{1100}", "Ä",
+    ] {
         assert!(ArtifactSpec::new(0, p.into(), 0, h.clone()).is_err());
     }
+    assert!(ArtifactSpec::new(0, "项目/分镜.json".into(), 0, h).is_ok());
+}
+#[test]
+fn bounded_reader_never_allocates_past_limit() {
+    let mut r = BoundedLineReader::new(&b"abcdef"[..], 3);
+    assert!(matches!(
+        r.next_line(),
+        Err(GuardError::InputBudgetExceeded)
+    ));
 }
