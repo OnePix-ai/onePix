@@ -161,6 +161,11 @@ pub enum InputFrame {
         slot: u8,
         manifest_sha256: String,
     },
+    #[serde(rename = "lease")]
+    Lease {
+        frame_sequence: u64,
+        project_id: String,
+    },
     #[serde(rename = "manifest")]
     Manifest {
         frame_sequence: u64,
@@ -175,15 +180,22 @@ pub enum InputFrame {
     },
     #[serde(rename = "commit")]
     Commit { frame_sequence: u64 },
+    #[serde(rename = "release")]
+    Release { frame_sequence: u64 },
+    #[serde(rename = "abort")]
+    Abort { frame_sequence: u64 },
 }
 impl InputFrame {
     fn seq(&self) -> u64 {
         match self {
             Self::Hello { frame_sequence, .. }
             | Self::Publish { frame_sequence, .. }
+            | Self::Lease { frame_sequence, .. }
             | Self::Manifest { frame_sequence, .. }
             | Self::Chunk { frame_sequence, .. }
-            | Self::Commit { frame_sequence } => *frame_sequence,
+            | Self::Commit { frame_sequence }
+            | Self::Release { frame_sequence }
+            | Self::Abort { frame_sequence } => *frame_sequence,
         }
     }
 }
@@ -240,6 +252,10 @@ pub enum Action {
         token: u64,
         request: LeaseRequest,
     },
+    AcquireMutationLease {
+        token: u64,
+        project_id: String,
+    },
     StartArtifact {
         token: u64,
         artifact: ArtifactSpec,
@@ -259,6 +275,12 @@ pub enum Action {
         token: u64,
         request: CommitRequest,
     },
+    ReleaseLease {
+        token: u64,
+    },
+    Abort {
+        token: u64,
+    },
     AwaitInput,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,6 +290,9 @@ pub enum ActionResult {
     ChunkWritten { token: u64 },
     ArtifactVerified { token: u64 },
     Committed { token: u64 },
+    MutationLeaseAcquired { token: u64, lease_identity: String },
+    LeaseReleased { token: u64 },
+    Aborted { token: u64 },
 }
 impl ActionResult {
     fn token(&self) -> u64 {
@@ -276,7 +301,10 @@ impl ActionResult {
             | Self::ArtifactReady { token }
             | Self::ChunkWritten { token }
             | Self::ArtifactVerified { token }
-            | Self::Committed { token } => *token,
+            | Self::Committed { token }
+            | Self::MutationLeaseAcquired { token, .. }
+            | Self::LeaseReleased { token }
+            | Self::Aborted { token } => *token,
         }
     }
     fn kind(&self) -> Kind {
@@ -286,6 +314,9 @@ impl ActionResult {
             Self::ChunkWritten { .. } => Kind::Write,
             Self::ArtifactVerified { .. } => Kind::Finish,
             Self::Committed { .. } => Kind::Commit,
+            Self::MutationLeaseAcquired { .. } => Kind::MutationLease,
+            Self::LeaseReleased { .. } => Kind::Release,
+            Self::Aborted { .. } => Kind::Abort,
         }
     }
 }
@@ -296,6 +327,9 @@ enum Kind {
     Write,
     Finish,
     Commit,
+    MutationLease,
+    Release,
+    Abort,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -321,6 +355,22 @@ pub enum OutputFrame {
         attempt_id: String,
         manifest_sha256: String,
     },
+    Released {
+        frame_sequence: u64,
+    },
+    Retained {
+        frame_sequence: u64,
+        code: String,
+    },
+    Failed {
+        frame_sequence: u64,
+        code: String,
+    },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtocolMode {
+    Publish,
+    Lease,
 }
 #[derive(Clone)]
 struct Ctx {
@@ -333,8 +383,12 @@ struct Ctx {
 }
 #[derive(Clone)]
 enum State {
-    Hello,
+    Hello(ProtocolMode),
     Publish,
+    Lease,
+    LeaseHeld,
+    Releasing,
+    Aborting,
     Manifest(LeaseRequest),
     Start(Ctx),
     Ready(Ctx),
@@ -362,8 +416,14 @@ impl Default for ProtocolMachine {
 }
 impl ProtocolMachine {
     pub fn new() -> Self {
+        Self::for_mode(ProtocolMode::Publish)
+    }
+    pub fn new_lease() -> Self {
+        Self::for_mode(ProtocolMode::Lease)
+    }
+    fn for_mode(mode: ProtocolMode) -> Self {
         Self {
-            state: State::Hello,
+            state: State::Hello(mode),
             pending: None,
             next_token: 1,
             input_seq: 0,
@@ -414,18 +474,21 @@ impl ProtocolMachine {
         };
         let result = match (&self.state, input) {
             (
-                State::Hello,
+                State::Hello(mode),
                 InputFrame::Hello {
                     protocol_version, ..
                 },
             ) if protocol_version == PROTOCOL_VERSION => {
-                self.state = State::Publish;
+                self.state = match mode {
+                    ProtocolMode::Publish => State::Publish,
+                    ProtocolMode::Lease => State::Lease,
+                };
                 self.emit(OutputFrame::Ready {
                     frame_sequence: 0,
                     protocol_version: PROTOCOL_VERSION.into(),
                 })
             }
-            (State::Hello, InputFrame::Hello { .. }) => Err(GuardError::ProtocolVersion),
+            (State::Hello(_), InputFrame::Hello { .. }) => Err(GuardError::ProtocolVersion),
             (
                 State::Publish,
                 InputFrame::Publish {
@@ -456,6 +519,15 @@ impl ProtocolMachine {
                     };
                     self.state = State::Manifest(r.clone());
                     self.pending_lease(r)
+                }
+            }
+            (State::Lease, InputFrame::Lease { project_id, .. }) => {
+                if !ident(&project_id) {
+                    Err(GuardError::MalformedFrame)
+                } else {
+                    self.state = State::LeaseHeld;
+                    let token = self.token(Kind::MutationLease)?;
+                    Ok(Action::AcquireMutationLease { token, project_id })
                 }
             }
             (State::Manifest(lease), InputFrame::Manifest { artifacts, .. }) => {
@@ -502,6 +574,18 @@ impl ProtocolMachine {
                     artifacts: c.artifacts.clone(),
                 };
                 self.pending_commit(r)
+            }
+            (State::LeaseHeld, InputFrame::Release { .. }) => {
+                self.state = State::Releasing;
+                let token = self.token(Kind::Release)?;
+                Ok(Action::ReleaseLease { token })
+            }
+            (state, InputFrame::Abort { .. })
+                if !matches!(state, State::Hello(_) | State::Done | State::Closed) =>
+            {
+                self.state = State::Aborting;
+                let token = self.token(Kind::Abort)?;
+                Ok(Action::Abort { token })
             }
             _ => Err(GuardError::UnexpectedFrame),
         };
@@ -625,6 +709,25 @@ impl ProtocolMachine {
                     manifest_sha256: c.lease.manifest_sha256,
                 })
             }
+            (State::LeaseHeld, ActionResult::MutationLeaseAcquired { lease_identity, .. })
+                if !lease_identity.is_empty() =>
+            {
+                self.emit(OutputFrame::LeaseAcquired {
+                    frame_sequence: 0,
+                    root_identity: lease_identity,
+                })
+            }
+            (State::Releasing, ActionResult::LeaseReleased { .. }) => {
+                self.state = State::Done;
+                self.emit(OutputFrame::Released { frame_sequence: 0 })
+            }
+            (State::Aborting, ActionResult::Aborted { .. }) => {
+                self.state = State::Done;
+                self.emit(OutputFrame::Failed {
+                    frame_sequence: 0,
+                    code: "ABORTED".into(),
+                })
+            }
             _ => Err(GuardError::AckMismatch),
         };
         out.or_else(|e| self.close(e))
@@ -689,7 +792,10 @@ impl ProtocolMachine {
             | OutputFrame::LeaseAcquired { frame_sequence, .. }
             | OutputFrame::ArtifactReady { frame_sequence, .. }
             | OutputFrame::ArtifactVerified { frame_sequence, .. }
-            | OutputFrame::Committed { frame_sequence, .. } => *frame_sequence = n,
+            | OutputFrame::Committed { frame_sequence, .. }
+            | OutputFrame::Released { frame_sequence }
+            | OutputFrame::Retained { frame_sequence, .. }
+            | OutputFrame::Failed { frame_sequence, .. } => *frame_sequence = n,
         };
         let size = serde_json::to_vec(&f)
             .map(|v| v.len() as u64 + 1)
@@ -707,6 +813,28 @@ impl ProtocolMachine {
         };
         self.output = total;
         Ok(Action::Emit(f))
+    }
+    pub fn terminal_retained(&mut self, code: &str) -> Result<Action, GuardError> {
+        if matches!(self.state, State::Done) {
+            return Err(GuardError::TerminalFrame);
+        }
+        self.pending = None;
+        self.state = State::Done;
+        self.emit(OutputFrame::Retained {
+            frame_sequence: 0,
+            code: code.into(),
+        })
+    }
+    pub fn terminal_failed(&mut self, code: &str) -> Result<Action, GuardError> {
+        if matches!(self.state, State::Done) {
+            return Err(GuardError::TerminalFrame);
+        }
+        self.pending = None;
+        self.state = State::Done;
+        self.emit(OutputFrame::Failed {
+            frame_sequence: 0,
+            code: code.into(),
+        })
     }
     fn close<T>(&mut self, e: GuardError) -> Result<T, GuardError> {
         self.pending = None;

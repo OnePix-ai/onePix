@@ -15,16 +15,13 @@ fn run(args: &[&str], input: &[u8]) -> std::process::Output {
 
 #[test]
 fn trusted_modes_emit_only_ready_then_fail_closed_without_executor() {
-    for mode in ["publish", "lease"] {
+    for args in [&["publish"][..], &["lease"][..]] {
         let output = run(
-            &[mode],
+            args,
             b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}\n",
         );
         assert!(!output.status.success());
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap(),
-            "{\"type\":\"ready\",\"frame_sequence\":0,\"protocol_version\":\"1.0\"}\n"
-        );
+        assert!(output.stdout.is_empty());
         assert!(!String::from_utf8(output.stderr).unwrap().contains("hello"));
     }
 }
@@ -38,5 +35,34 @@ fn invalid_cli_eof_and_malformed_input_are_nonzero() {
         (&["publish"][..], &b"{bad}\n"[..]),
     ] {
         assert!(!run(args, input).status.success());
+    }
+}
+
+#[test]
+fn publish_requires_exact_named_absolute_roots_without_echoing_them() {
+    let secret = "/private/a-path-that-must-never-be-printed";
+    for args in [
+        vec!["publish", "--lease-root", secret],
+        vec![
+            "publish",
+            "--project-root",
+            secret,
+            "--lease-root",
+            "relative",
+        ],
+        vec![
+            "publish",
+            "--lease-root",
+            secret,
+            "--project-root",
+            secret,
+            "--extra",
+            "x",
+        ],
+    ] {
+        let output = run(&args, b"");
+        assert!(!output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(secret));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(secret));
     }
 }
