@@ -262,3 +262,14 @@ return its nested `FinishArtifact`. Final native integration count is 33: 2
 action-flow, 2 CLI, 5 protocol, 19 dedicated matrix, and 5 supplemental
 rejections; all passed alongside pinned fmt, clippy, supply-chain, and diff
 checks.
+
+## Round 4 arithmetic and canonical chunks
+
+RED added canonical-chunk and derived-wire assertions; the first run exposed
+the expected existing noncanonical byte-overrun expectation. GREEN makes action
+token allocation fallible, closes input-sequence overflow, and requires every
+non-final nonzero chunk to be exactly 256 KiB with a final exact remainder.
+Wire capacity is now derived from finite maximum chunk count, encoded chunk
+size, chunk envelope allowance, and manifest allowance rather than a standalone
+800 MiB literal. The matrix now has 21 named cases; final verification follows
+the same pinned fmt, clippy, full test, supply-chain, and diff-check commands.

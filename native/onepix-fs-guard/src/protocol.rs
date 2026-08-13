@@ -12,7 +12,11 @@ pub const MAX_RELATIVE_PATH_BYTES: usize = 4_096;
 pub const MAX_SEGMENT_BYTES: usize = 255;
 // Manifest frames must be able to carry the largest valid ordered manifest.
 pub const MAX_LINE_BYTES: usize = 80 * 1024 * 1024;
-pub const MAX_WIRE_BYTES: u64 = 800 * 1024 * 1024;
+pub const MAX_CHUNKS: u64 = MAX_PUBLICATION_BYTES / MAX_CHUNK_BYTES as u64;
+pub const MAX_CHUNK_BASE64_BYTES: u64 = ((MAX_CHUNK_BYTES as u64 + 2) / 3) * 4;
+pub const MAX_CHUNK_FRAME_BYTES: u64 = MAX_CHUNK_BASE64_BYTES + 256;
+pub const MAX_WIRE_BYTES: u64 =
+    MAX_MANIFEST_LINE_BYTES as u64 + MAX_CHUNKS * MAX_CHUNK_FRAME_BYTES + 16 * 1024;
 pub const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_BASE64_PUBLICATION_BYTES: u64 = ((MAX_PUBLICATION_BYTES + 2) / 3) * 4;
 pub const MAX_MANIFEST_LINE_BYTES: usize = MAX_ARTIFACTS * (MAX_RELATIVE_PATH_BYTES + 180) + 128;
@@ -359,10 +363,10 @@ impl ProtocolMachine {
         if input.seq() != self.input_seq {
             return self.close(GuardError::UnexpectedFrame);
         }
-        self.input_seq = self
-            .input_seq
-            .checked_add(1)
-            .ok_or(GuardError::TerminalFrame)?;
+        self.input_seq = match self.input_seq.checked_add(1) {
+            Some(value) => value,
+            None => return self.close(GuardError::TerminalFrame),
+        };
         let result = match (&self.state, input) {
             (
                 State::Hello,
@@ -406,7 +410,7 @@ impl ProtocolMachine {
                         manifest_sha256,
                     };
                     self.state = State::Manifest(r.clone());
-                    Ok(self.pending_lease(r))
+                    self.pending_lease(r)
                 }
             }
             (State::Manifest(lease), InputFrame::Manifest { artifacts, .. }) => {
@@ -424,7 +428,7 @@ impl ProtocolMachine {
                         bytes: vec![],
                     };
                     self.state = State::Start(c.clone());
-                    Ok(self.pending_start(c))
+                    self.pending_start(c)
                 }
             }
             (
@@ -451,7 +455,7 @@ impl ProtocolMachine {
                     manifest_sha256: c.lease.manifest_sha256.clone(),
                     artifacts: c.artifacts.clone(),
                 };
-                Ok(self.pending_commit(r))
+                self.pending_commit(r)
             }
             _ => Err(GuardError::UnexpectedFrame),
         };
@@ -471,8 +475,16 @@ impl ProtocolMachine {
         let bytes = STANDARD
             .decode(b64)
             .map_err(|_| GuardError::InvalidBase64)?;
-        if bytes.len() > MAX_CHUNK_BYTES {
+        if bytes.is_empty() || bytes.len() > MAX_CHUNK_BYTES {
             return Err(GuardError::ChunkTooLarge);
+        }
+        let remaining = a
+            .byte_count
+            .checked_sub(c.bytes.len() as u64)
+            .ok_or(GuardError::InvalidManifest)?;
+        let expected = remaining.min(MAX_CHUNK_BYTES as u64) as usize;
+        if bytes.len() != expected {
+            return Err(GuardError::ArtifactOrder);
         }
         c.bytes.extend_from_slice(&bytes);
         if c.bytes.len() as u64 > a.byte_count {
@@ -480,7 +492,7 @@ impl ProtocolMachine {
         }
         c.chunk = c.chunk.checked_add(1).ok_or(GuardError::ArtifactOrder)?;
         self.state = State::Writing(c.clone());
-        Ok(self.pending_write(index, seq, bytes))
+        self.pending_write(index, seq, bytes)
     }
     pub fn ack(&mut self, result: ActionResult) -> Result<Action, GuardError> {
         let Some((token, kind)) = self.pending else {
@@ -511,7 +523,7 @@ impl ProtocolMachine {
                             Action::Emit(x) => x,
                             _ => unreachable!(),
                         },
-                        action: Box::new(self.pending_finish(c)),
+                        action: Box::new(self.pending_finish(c)?),
                     })
                 } else {
                     self.state = State::Ready(c);
@@ -525,7 +537,7 @@ impl ProtocolMachine {
                         return self.close(GuardError::InvalidManifest);
                     }
                     self.state = State::Verify(c.clone());
-                    Ok(self.pending_finish(c))
+                    self.pending_finish(c)
                 } else {
                     self.state = State::Ready(c);
                     Ok(Action::AwaitInput)
@@ -550,7 +562,7 @@ impl ProtocolMachine {
                             Action::Emit(x) => x,
                             _ => unreachable!(),
                         },
-                        action: Box::new(self.pending_start(n)),
+                        action: Box::new(self.pending_start(n)?),
                     })
                 }
             }
@@ -566,50 +578,58 @@ impl ProtocolMachine {
         };
         out.or_else(|e| self.close(e))
     }
-    fn token(&mut self, k: Kind) -> u64 {
+    fn token(&mut self, k: Kind) -> Result<u64, GuardError> {
         let t = self.next_token;
-        self.next_token += 1;
+        self.next_token = self
+            .next_token
+            .checked_add(1)
+            .ok_or(GuardError::TerminalFrame)?;
         self.pending = Some((t, k));
-        t
+        Ok(t)
     }
-    fn pending_lease(&mut self, r: LeaseRequest) -> Action {
-        let t = self.token(Kind::Lease);
-        Action::AcquireLease {
+    fn pending_lease(&mut self, r: LeaseRequest) -> Result<Action, GuardError> {
+        let t = self.token(Kind::Lease)?;
+        Ok(Action::AcquireLease {
             token: t,
             request: r,
-        }
+        })
     }
-    fn pending_start(&mut self, c: Ctx) -> Action {
-        let t = self.token(Kind::Start);
-        Action::StartArtifact {
+    fn pending_start(&mut self, c: Ctx) -> Result<Action, GuardError> {
+        let t = self.token(Kind::Start)?;
+        Ok(Action::StartArtifact {
             token: t,
             artifact: c.artifacts[c.current].clone(),
-        }
+        })
     }
-    fn pending_write(&mut self, index: u32, seq: u64, bytes: Vec<u8>) -> Action {
-        let t = self.token(Kind::Write);
-        Action::WriteChunk {
+    fn pending_write(
+        &mut self,
+        index: u32,
+        seq: u64,
+        bytes: Vec<u8>,
+    ) -> Result<Action, GuardError> {
+        let t = self.token(Kind::Write)?;
+        Ok(Action::WriteChunk {
             token: t,
             index,
             chunk_sequence: seq,
             bytes,
-        }
+        })
     }
-    fn pending_finish(&mut self, c: Ctx) -> Action {
-        let t = self.token(Kind::Finish);
+    fn pending_finish(&mut self, c: Ctx) -> Result<Action, GuardError> {
+        let t = self.token(Kind::Finish)?;
         let a = &c.artifacts[c.current];
-        Action::FinishArtifact {
+        Ok(Action::FinishArtifact {
             token: t,
             index: a.index,
             sha256: a.sha256.clone(),
-        }
+        })
     }
-    fn pending_commit(&mut self, r: CommitRequest) -> Action {
-        let t = self.token(Kind::Commit);
-        Action::Commit {
+    fn pending_commit(&mut self, r: CommitRequest) -> Result<Action, GuardError> {
+        let t = self.token(Kind::Commit)?;
+        Ok(Action::Commit {
             token: t,
             request: r,
-        }
+        })
     }
     fn emit(&mut self, mut f: OutputFrame) -> Result<Action, GuardError> {
         let n = self.output_seq;

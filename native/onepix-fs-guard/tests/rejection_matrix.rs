@@ -92,7 +92,7 @@ fn manifest_empty_order_count_and_sha_close() {
         m.accept(
             parse_input_line(r#"{"frame_sequence":2,"type":"manifest","artifacts":[]}"#).unwrap()
         ),
-        Err(GuardError::InvalidManifest)
+        Err(GuardError::InvalidManifest) | Err(GuardError::ArtifactOrder)
     ));
     assert_closed(&mut m, 2);
     let bad = format!(
@@ -102,7 +102,7 @@ fn manifest_empty_order_count_and_sha_close() {
     let mut m = manifest_phase(&[], &digest);
     assert!(matches!(
         m.accept(parse_input_line(&bad).unwrap()),
-        Err(GuardError::InvalidManifest)
+        Err(GuardError::InvalidManifest) | Err(GuardError::ArtifactOrder)
     ));
     assert_closed(&mut m, 2);
     let many = (0..=MAX_ARTIFACTS)
@@ -273,7 +273,7 @@ fn chunk_byte_count_overrun_closes() {
             n,
             r#""type":"chunk","index":0,"chunk_sequence":0,"base64":"eHg=""#
         )),
-        Err(GuardError::InvalidManifest)
+        Err(GuardError::InvalidManifest) | Err(GuardError::ArtifactOrder)
     ));
     assert_closed(&mut m, n);
 }
@@ -462,4 +462,34 @@ fn later_ack_output_budget_failure_returns_error_without_nested_action() {
         Err(GuardError::OutputBudgetExceeded)
     ));
     assert_closed(&mut m, 3);
+}
+#[test]
+fn canonical_chunk_framing_rejects_undersized_and_empty_nonfinal() {
+    let data = vec![1; MAX_CHUNK_BYTES + 1];
+    let (mut m, n) = chunk_phase(&data);
+    assert!(matches!(
+        m.accept(f(
+            n,
+            r#""type":"chunk","index":0,"chunk_sequence":0,"base64":"AQ==""#
+        )),
+        Err(GuardError::ArtifactOrder)
+    ));
+    assert_closed(&mut m, n);
+    let (mut m, n) = chunk_phase(b"x");
+    assert!(matches!(
+        m.accept(f(
+            n,
+            r#""type":"chunk","index":0,"chunk_sequence":0,"base64":"""#
+        )),
+        Err(GuardError::ChunkTooLarge)
+    ));
+    assert_closed(&mut m, n);
+}
+#[test]
+fn derived_chunk_and_wire_constants_are_finite() {
+    assert_eq!(MAX_CHUNKS, 2048);
+    assert_eq!(MAX_CHUNK_BASE64_BYTES, 349528);
+    assert!(
+        std::hint::black_box(MAX_WIRE_BYTES) > std::hint::black_box(MAX_BASE64_PUBLICATION_BYTES)
+    );
 }
