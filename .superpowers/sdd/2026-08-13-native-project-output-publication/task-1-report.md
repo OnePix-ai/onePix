@@ -285,3 +285,51 @@ it no longer clones complete artifact data between chunks. Maximum chunks now
 accounts for up to 16,384 one-byte artifacts (`18,431`) and the wire calculation
 uses aggregate base64 plus bounded framing rather than multiplying maximum
 base64 chunk size by all chunks.
+
+## Round 4 aggregate-wire correction
+
+The previous Round 4 text overstated the implementation: `MAX_WIRE_BYTES` still
+multiplied the largest single chunk frame by every possible chunk, producing an
+unnecessarily permissive roughly 6.5 GiB bound. RED first added the component
+equation and attempted to compile it:
+
+```text
+PATH=/Users/wangyl/.rustup/toolchains/1.85.1-x86_64-apple-darwin/bin:/usr/bin:/bin cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml derived_chunk_and_wire_constants_are_finite
+error[E0425]: cannot find value `MAX_AGGREGATE_BASE64_BYTES` in this scope
+error[E0425]: cannot find value `MAX_CHUNK_FRAME_OVERHEAD_BYTES` in this scope
+error[E0425]: cannot find value `MAX_FIXED_INPUT_BYTES` in this scope
+```
+
+GREEN defines the checked, finite v1.0 formula:
+
+```text
+MAX_CHUNKS = 18,431
+MAX_CHUNK_BASE64_BYTES = 349,528
+MAX_AGGREGATE_BASE64_BYTES = 4 * floor((MAX_PUBLICATION_BYTES + 2 * MAX_CHUNKS) / 3)
+MAX_CHUNK_FRAME_OVERHEAD_BYTES = 256
+MAX_MANIFEST_LINE_BYTES = 70,058,113
+MAX_FIXED_INPUT_BYTES = 16,384
+MAX_WIRE_BYTES = aggregate_base64 + chunks * frame_overhead + manifest + fixed = 790,669,865
+```
+
+The bound uses the sum of base64 encodings, multiplying only the fixed JSON
+envelope by chunk count; the maximum per-chunk base64 value is used solely for
+the single-line bound. The tests assert the exact formula, construct the largest
+decimal chunk envelope to verify the 256-byte allowance, prove the line bound is
+the maximum of manifest and chunk lines, prove the complete wire bound is below
+1 GiB and below the obsolete `MAX_CHUNKS * MAX_CHUNK_BASE64_BYTES` product, and
+exercise exact/+1 raw-wire accounting without allocating a payload.
+
+Final GREEN commands for this correction:
+
+```text
+PATH=/Users/wangyl/.rustup/toolchains/1.85.1-x86_64-apple-darwin/bin:/usr/bin:/bin cargo fmt --manifest-path native/onepix-fs-guard/Cargo.toml --check
+PATH=/Users/wangyl/.rustup/toolchains/1.85.1-x86_64-apple-darwin/bin:/usr/bin:/bin cargo clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+PATH=/Users/wangyl/.rustup/toolchains/1.85.1-x86_64-apple-darwin/bin:/usr/bin:/bin cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+pnpm supply-chain:check
+git diff --check
+```
+
+All commands passed. The native suite contains 38 tests: one private protocol
+counter test and 37 integration tests (2 action-flow, 2 CLI, 5 protocol, 21
+rejection-matrix, and 7 supplemental rejection/limit tests).

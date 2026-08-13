@@ -482,7 +482,32 @@ fn canonical_chunk_framing_rejects_undersized_and_empty_nonfinal() {
 fn derived_chunk_and_wire_constants_are_finite() {
     assert_eq!(MAX_CHUNKS, 18_431);
     assert_eq!(MAX_CHUNK_BASE64_BYTES, 349528);
+    assert_eq!(
+        MAX_AGGREGATE_BASE64_BYTES,
+        4 * ((MAX_PUBLICATION_BYTES + 2 * MAX_CHUNKS) / 3)
+    );
+    assert_eq!(
+        MAX_WIRE_BYTES,
+        MAX_AGGREGATE_BASE64_BYTES
+            + MAX_CHUNKS * MAX_CHUNK_FRAME_OVERHEAD_BYTES
+            + MAX_MANIFEST_LINE_BYTES as u64
+            + MAX_FIXED_INPUT_BYTES
+    );
+    let largest_chunk_envelope = format!(
+        "{{\"frame_sequence\":{},\"type\":\"chunk\",\"index\":{},\"chunk_sequence\":{},\"base64\":\"\"}}\n",
+        u64::MAX,
+        MAX_ARTIFACTS - 1,
+        u64::MAX,
+    );
+    assert!(largest_chunk_envelope.len() as u64 <= MAX_CHUNK_FRAME_OVERHEAD_BYTES);
+    assert_eq!(
+        MAX_LINE_BYTES,
+        MAX_MANIFEST_LINE_BYTES
+            .max((MAX_CHUNK_BASE64_BYTES + MAX_CHUNK_FRAME_OVERHEAD_BYTES) as usize)
+    );
+    assert!(std::hint::black_box(MAX_WIRE_BYTES) < std::hint::black_box(1024 * 1024 * 1024));
     assert!(
-        std::hint::black_box(MAX_WIRE_BYTES) > std::hint::black_box(MAX_BASE64_PUBLICATION_BYTES)
+        std::hint::black_box(MAX_WIRE_BYTES)
+            < std::hint::black_box(MAX_CHUNKS * MAX_CHUNK_BASE64_BYTES)
     );
 }

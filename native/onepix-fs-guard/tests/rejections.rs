@@ -89,7 +89,41 @@ fn formula_limits_cover_manifest_and_base64_publication() {
     let line = std::hint::black_box(MAX_LINE_BYTES);
     let manifest = std::hint::black_box(MAX_MANIFEST_LINE_BYTES);
     let wire = std::hint::black_box(MAX_WIRE_BYTES);
-    let base64 = std::hint::black_box(MAX_BASE64_PUBLICATION_BYTES);
+    let base64 = std::hint::black_box(MAX_AGGREGATE_BASE64_BYTES);
     assert!(line >= manifest);
     assert!(wire > base64);
+}
+
+#[test]
+fn derived_wire_budget_accepts_exact_counter_and_closes_at_plus_one() {
+    let mut exact = ProtocolMachine::with_limits(MAX_WIRE_BYTES, MAX_OUTPUT_BYTES);
+    assert!(exact.accept_raw_len(MAX_WIRE_BYTES as usize).is_ok());
+
+    let mut over = ProtocolMachine::with_limits(MAX_WIRE_BYTES, MAX_OUTPUT_BYTES);
+    assert!(matches!(
+        over.accept_raw_len(MAX_WIRE_BYTES as usize + 1),
+        Err(GuardError::InputBudgetExceeded)
+    ));
+    assert!(matches!(
+        over.accept_raw_len(0),
+        Err(GuardError::TerminalFrame)
+    ));
+}
+
+#[test]
+fn fixed_metadata_envelopes_fit_the_derived_allowance() {
+    let id = "a".repeat(255);
+    let hello =
+        r#"{"frame_sequence":18446744073709551615,"type":"hello","protocol_version":"1.0"}\n"#;
+    let publish = format!(
+        "{{\"frame_sequence\":{},\"type\":\"publish\",\"project_id\":\"{}\",\"task_id\":\"{}\",\"attempt_id\":\"{}\",\"expected_revision\":{},\"slot\":31,\"manifest_sha256\":\"{}\"}}\n",
+        u64::MAX,
+        id,
+        id,
+        id,
+        u64::MAX,
+        "a".repeat(64),
+    );
+    let commit = format!("{{\"frame_sequence\":{},\"type\":\"commit\"}}\n", u64::MAX);
+    assert!((hello.len() + publish.len() + commit.len()) as u64 <= MAX_FIXED_INPUT_BYTES);
 }

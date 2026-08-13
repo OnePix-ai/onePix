@@ -10,17 +10,63 @@ pub const MAX_CHUNK_BYTES: usize = 256 * 1024;
 pub const MAX_PUBLICATION_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_RELATIVE_PATH_BYTES: usize = 4_096;
 pub const MAX_SEGMENT_BYTES: usize = 255;
-// Manifest frames must be able to carry the largest valid ordered manifest.
-pub const MAX_LINE_BYTES: usize = 80 * 1024 * 1024;
-pub const MAX_CHUNKS: u64 =
-    MAX_ARTIFACTS as u64 + (MAX_PUBLICATION_BYTES - MAX_ARTIFACTS as u64) / MAX_CHUNK_BYTES as u64;
-pub const MAX_CHUNK_BASE64_BYTES: u64 = ((MAX_CHUNK_BYTES as u64 + 2) / 3) * 4;
-pub const MAX_CHUNK_FRAME_BYTES: u64 = MAX_CHUNK_BASE64_BYTES + 256;
-pub const MAX_WIRE_BYTES: u64 =
-    MAX_MANIFEST_LINE_BYTES as u64 + MAX_CHUNKS * MAX_CHUNK_FRAME_BYTES + 16 * 1024;
+
+const fn checked_add(a: u64, b: u64) -> u64 {
+    match a.checked_add(b) {
+        Some(value) => value,
+        None => panic!("protocol limit overflow"),
+    }
+}
+const fn checked_mul(a: u64, b: u64) -> u64 {
+    match a.checked_mul(b) {
+        Some(value) => value,
+        None => panic!("protocol limit overflow"),
+    }
+}
+
+// A valid artifact has at least one byte when it has chunks.  The chunk count is
+// therefore maximised by MAX_ARTIFACTS one-byte artifacts plus full chunks for
+// the remaining publication bytes.
+pub const MAX_CHUNKS: u64 = checked_add(
+    MAX_ARTIFACTS as u64,
+    (MAX_PUBLICATION_BYTES - MAX_ARTIFACTS as u64) / MAX_CHUNK_BYTES as u64,
+);
+pub const MAX_CHUNK_BASE64_BYTES: u64 = checked_mul((MAX_CHUNK_BYTES as u64 + 2) / 3, 4);
+// This excludes base64 and covers the JSON keys, quotes, maximum decimal field
+// values, and the terminating newline of a chunk NDJSON frame.
+pub const MAX_CHUNK_FRAME_OVERHEAD_BYTES: u64 = 256;
+// Paths cannot contain JSON-escaped bytes, so 180 bytes/spec plus the outer
+// frame is a conservative compact-JSON bound, including its newline.
+pub const MAX_MANIFEST_LINE_BYTES: usize = MAX_ARTIFACTS * (MAX_RELATIVE_PATH_BYTES + 180) + 129;
+// Hello, publish, and commit are small fixed metadata frames. This allowance
+// includes their newlines and remains independent of artifact payload volume.
+pub const MAX_FIXED_INPUT_BYTES: u64 = 16 * 1024;
+// For chunk lengths l_i, sum(4 * ceil(l_i / 3)) is bounded by
+// 4 * floor((sum(l_i) + 2 * number_of_chunks) / 3). This is finite because
+// canonical framing bounds both total publication bytes and chunk count.
+pub const MAX_AGGREGATE_BASE64_BYTES: u64 = checked_mul(
+    (checked_add(MAX_PUBLICATION_BYTES, checked_mul(2, MAX_CHUNKS))) / 3,
+    4,
+);
+pub const MAX_WIRE_BYTES: u64 = checked_add(
+    checked_add(
+        checked_add(
+            MAX_AGGREGATE_BASE64_BYTES,
+            checked_mul(MAX_CHUNKS, MAX_CHUNK_FRAME_OVERHEAD_BYTES),
+        ),
+        MAX_MANIFEST_LINE_BYTES as u64,
+    ),
+    MAX_FIXED_INPUT_BYTES,
+);
+// A single valid line is either the complete manifest or one largest chunk.
+pub const MAX_LINE_BYTES: usize = if MAX_MANIFEST_LINE_BYTES
+    > (MAX_CHUNK_BASE64_BYTES + MAX_CHUNK_FRAME_OVERHEAD_BYTES) as usize
+{
+    MAX_MANIFEST_LINE_BYTES
+} else {
+    (MAX_CHUNK_BASE64_BYTES + MAX_CHUNK_FRAME_OVERHEAD_BYTES) as usize
+};
 pub const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
-pub const MAX_BASE64_PUBLICATION_BYTES: u64 = ((MAX_PUBLICATION_BYTES + 2) / 3) * 4;
-pub const MAX_MANIFEST_LINE_BYTES: usize = MAX_ARTIFACTS * (MAX_RELATIVE_PATH_BYTES + 180) + 128;
 
 pub struct BoundedLineReader<R> {
     reader: R,
