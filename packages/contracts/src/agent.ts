@@ -18,6 +18,8 @@ import {
 import { providerProfileIdSchema } from "@onepix/model-ports/provider-profile-id";
 import { z } from "zod";
 
+import { taskWorkspaceSelectionSchema } from "./project.js";
+
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 export const MAX_DESKTOP_AGENT_GOAL_BYTES = 4_096;
 const publicIdentifierSchema = z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u);
@@ -64,7 +66,7 @@ export const agentAvailabilitySchema = z.discriminatedUnion("available", [
   }).strict(),
 ]);
 
-export const agentPlanRequestIpcSchema = agentGoalRequestSchema.superRefine(
+export const agentGoalRequestIpcSchema = agentGoalRequestSchema.superRefine(
   (request, context) => {
     if (new TextEncoder().encode(request.goal).byteLength > MAX_DESKTOP_AGENT_GOAL_BYTES) {
       context.addIssue({
@@ -75,6 +77,11 @@ export const agentPlanRequestIpcSchema = agentGoalRequestSchema.superRefine(
     }
   },
 );
+
+export const agentPlanRequestIpcSchema = z.object({
+  request: agentGoalRequestIpcSchema,
+  workspace: taskWorkspaceSelectionSchema,
+}).strict();
 
 export const agentSessionRequestSchema = z.object({
   agent_session_id: agentSessionIdSchema,
@@ -265,7 +272,7 @@ export type AgentCurrentSessionValueV1 = z.infer<typeof agentCurrentSessionValue
 export type AgentDesktopErrorV1 = z.infer<typeof agentDesktopErrorSchema>;
 export type AgentDocumentRemoveRequestV1 = z.infer<typeof agentDocumentRemoveRequestSchema>;
 export type AgentDocumentViewV1 = z.infer<typeof agentDocumentViewSchema>;
-export type AgentGoalRequestV1 = z.infer<typeof agentPlanRequestIpcSchema>;
+export type AgentGoalRequestV1 = z.infer<typeof agentGoalRequestIpcSchema>;
 export type AgentIpcChannel = (typeof agentIpcChannels)[keyof typeof agentIpcChannels];
 export type AgentPlanRequestIpcV1 = z.infer<typeof agentPlanRequestIpcSchema>;
 export type AgentPlanSummaryV1 = z.infer<typeof agentPlanSummarySchema>;

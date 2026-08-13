@@ -1,4 +1,5 @@
 import {
+  agentGoalRequestIpcSchema,
   MAX_DESKTOP_AGENT_GOAL_BYTES,
   type AgentPlanRequestIpcV1,
   type AgentSessionViewV1,
@@ -69,7 +70,7 @@ export function AgentPlanningWorkspace({
 
   const plan = useCallback(async () => {
     if (!available || !goalValid) return;
-    const request: AgentPlanRequestIpcV1 = {
+    const request: AgentPlanRequestIpcV1["request"] = agentGoalRequestIpcSchema.parse({
       budget: DEFAULT_BUDGET,
       capability_requirements: [],
       constraints: {},
@@ -81,8 +82,11 @@ export function AgentPlanningWorkspace({
       prompt_version: "1.0.0",
       schema_version: 1,
       skill_set_version: "1.0.0",
-    };
-    const next = await controller.plan(request);
+    });
+    const next = await controller.plan({
+      request,
+      workspace: { display_title: "新任务", output_policy: "global" },
+    });
     if (next?.status === "awaiting_approval") {
       editedSession.current = undefined;
       setEditing(false);

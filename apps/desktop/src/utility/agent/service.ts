@@ -1,9 +1,11 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { z } from "zod";
 
 import {
   agentApprovalDecisionV1Schema,
   agentGoalRequestSchema,
   agentPlanRequestV2Schema,
+  agentSessionIdSchema,
   agentSessionSchema,
   type AgentGoalRequestV1 as InternalAgentGoalRequestV1,
   type AgentToolMetadataV1,
@@ -20,17 +22,26 @@ import {
   agentOwnerTokenSchema,
   agentSessionViewSchema,
   agentStatusEventSchema,
+  taskWorkspaceSelectionSchema,
   utilityCommandSchema,
   utilityEventSchema,
   type AgentAvailabilityV1,
   type AgentSessionViewV1,
+  type TaskWorkspaceSelectionV1,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
 import {
   pipelineReferenceSchema,
+  taskIdSchema,
+  taskWorkspaceRecordSchema,
   type ContractVersion,
+  type TaskId,
+  type TaskWorkspaceRecordV1,
 } from "@onepix/domain";
+import type {
+  TaskWorkspaceOwnership,
+} from "@onepix/persistence";
 
 import {
   recoverAgentSessions,
@@ -39,8 +50,10 @@ import {
 import type {
   AgentRuntimeFactory,
 } from "./runtime-factory.js";
+import { desktopBatchCreateInputSchema } from "@onepix/contracts/batch";
 
 const MAX_DESKTOP_AGENT_CONTEXT_BYTES = 4_096;
+const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 
 type AgentCommand = Extract<UtilityCommand, { type: `agent.${string}` }>;
 
@@ -62,6 +75,122 @@ export interface AgentUtilityServiceDependencies {
   readonly publish: (event: UtilityEvent) => void;
   readonly runtime: { availability(): Promise<AgentAvailabilityV1> };
   readonly sessions: AgentUtilitySessionRepository;
+  readonly workspace: {
+    capturePlan(binding: AgentWorkspacePlanBinding): void;
+  };
+}
+
+export interface AgentWorkspacePlanBinding {
+  readonly agent_session_id: string;
+  readonly bundle_digest: string;
+  readonly workspace: TaskWorkspaceSelectionV1;
+}
+
+interface CapturedAgentWorkspacePlan extends AgentWorkspacePlanBinding {
+  status: "available" | "bound";
+  task_id?: TaskId;
+}
+
+type AgentWorkspaceCreateOutcome =
+  | { readonly ownership: TaskWorkspaceOwnership; readonly status: "created" }
+  | {
+      readonly error: Error;
+      readonly ownership?: TaskWorkspaceOwnership;
+      readonly status: "failed";
+    };
+
+export class AgentWorkspaceBindingStore {
+  readonly #clock: { now(): string };
+  readonly #plans = new Map<string, CapturedAgentWorkspacePlan>();
+  readonly #sessions: Pick<AgentUtilitySessionRepository, "get">;
+  readonly #workspaces: {
+    createOwned(record: TaskWorkspaceRecordV1): Promise<AgentWorkspaceCreateOutcome>;
+    deleteIfOwned(ownership: TaskWorkspaceOwnership): Promise<boolean>;
+  };
+
+  constructor(dependencies: {
+    readonly clock: { now(): string };
+    readonly sessions: Pick<AgentUtilitySessionRepository, "get">;
+    readonly workspaces: {
+      createOwned(record: TaskWorkspaceRecordV1): Promise<AgentWorkspaceCreateOutcome>;
+      deleteIfOwned(ownership: TaskWorkspaceOwnership): Promise<boolean>;
+    };
+  }) {
+    this.#clock = dependencies.clock;
+    this.#sessions = dependencies.sessions;
+    this.#workspaces = dependencies.workspaces;
+  }
+
+  capturePlan(binding: AgentWorkspacePlanBinding): void {
+    const workspace = taskWorkspaceSelectionSchema.parse(binding.workspace);
+    const digest = sha256Schema.parse(binding.bundle_digest);
+    const sessionId = agentSessionIdSchema.parse(binding.agent_session_id);
+    if (this.#plans.has(digest)) throw new Error("agent_workspace_binding_changed");
+    this.#plans.set(digest, {
+      agent_session_id: sessionId,
+      bundle_digest: digest,
+      status: "available",
+      workspace,
+    });
+  }
+
+  async bindBeforeStart(idempotencyKey: string, rawTaskId: TaskId): Promise<void> {
+    const digest = sha256Schema.parse(idempotencyKey);
+    const taskId = taskIdSchema.parse(rawTaskId);
+    const binding = this.#plans.get(digest);
+    if (binding === undefined) throw new Error("agent_workspace_binding_missing");
+    const session = await this.#sessions.get(binding.agent_session_id);
+    if (
+      session?.bundle?.bundle_digest !== digest ||
+      !["awaiting_approval", "starting", "started"].includes(session.status)
+    ) {
+      throw new Error("agent_workspace_binding_changed");
+    }
+    if (binding.status === "bound") {
+      if (binding.task_id !== taskId) throw new Error("agent_workspace_binding_changed");
+      return;
+    }
+    const request = session.bundle.execution_request;
+    const taskIds = request.kind === "batch"
+      ? [
+          taskId,
+          ...desktopBatchCreateInputSchema.parse(request.input).topics.map((_topic, index) =>
+            stableAgentTaskId(digest, `child-${index}`)
+          ),
+        ]
+      : [taskId];
+    const timestamp = this.#clock.now();
+    const ownerships: TaskWorkspaceOwnership[] = [];
+    try {
+      for (const workspaceTaskId of taskIds) {
+        const outcome = await this.#workspaces.createOwned(taskWorkspaceRecordSchema.parse({
+          created_at: timestamp,
+          display_title: binding.workspace.display_title,
+          output_policy: binding.workspace.output_policy,
+          ...(binding.workspace.project_id === undefined
+            ? {}
+            : { project_id: binding.workspace.project_id }),
+          schema_version: 1,
+          task_id: workspaceTaskId,
+          updated_at: timestamp,
+        }));
+        if (outcome.ownership !== undefined) ownerships.push(outcome.ownership);
+        if (outcome.status === "failed") throw outcome.error;
+      }
+    } catch (error) {
+      for (const ownership of ownerships.reverse()) {
+        await this.#workspaces.deleteIfOwned(ownership).catch(() => undefined);
+      }
+      throw error;
+    }
+    binding.status = "bound";
+    binding.task_id = taskId;
+  }
+}
+
+function stableAgentTaskId(key: string, scope: string): TaskId {
+  const digest = createHash("sha256").update(`${key}:${scope}`, "utf8").digest("hex");
+  return taskIdSchema.parse(`task_${digest.slice(0, 26)}`);
 }
 
 export interface DesktopAgentPlanningPreparerDependencies {
@@ -159,6 +288,7 @@ export class AgentUtilityService {
       now: () => this.#dependencies.clock.now(),
       revalidate: async (session) => {
         await this.#dependencies.coordinator.replay(session.agent_session_id);
+        throw new Error("agent_workspace_binding_not_recoverable");
       },
       save: (session, expectedRevision) =>
         this.#dependencies.sessions.save(session, expectedRevision),
@@ -208,7 +338,15 @@ export class AgentUtilityService {
             this.#postFailure(command.request_id, "unavailable", true);
             return;
           }
-          const session = await this.#dependencies.coordinator.plan(command.request);
+          const session = await this.#dependencies.coordinator.plan(command.request.request);
+          if (session.bundle === undefined || session.status !== "awaiting_approval") {
+            throw new Error("agent_workspace_bundle_unavailable");
+          }
+          this.#dependencies.workspace.capturePlan(Object.freeze({
+            agent_session_id: session.agent_session_id,
+            bundle_digest: session.bundle.bundle_digest,
+            workspace: command.request.workspace,
+          }));
           this.#setCurrent(session);
           this.#postStatus(command.request_id, session);
           return;

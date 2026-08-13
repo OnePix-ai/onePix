@@ -48,9 +48,11 @@ import {
   FileMemoryStore,
   FsHistoryRepository,
   FsHistoryDeletion,
+  FsProjectRepository,
   LegacyHistoryImporter,
   FsProviderSnapshotStore,
   FsTaskStore,
+  FsTaskWorkspaceStore,
   FsWorkflowTaskBindingPersistence,
   TaskResourceStore,
 } from "@onepix/persistence";
@@ -168,6 +170,7 @@ import {
   type FixtureActionTransferCapabilityAudit,
 } from "./action-transfer/fixture-services.js";
 import {
+  AgentWorkspaceBindingStore,
   AgentUtilityService,
   DesktopAgentPlanningPreparer,
 } from "./agent/service.js";
@@ -175,6 +178,7 @@ import { DesktopAgentExecutionStartPort } from
   "./agent/execution-start-port.js";
 import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
 import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
+import { ProjectOutputPublisher } from "./project-output-publisher.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -229,6 +233,7 @@ void prewarmWindowsMediaLauncher();
 
 const clock = { now: () => new Date() };
 const tasksRoot = join(userDataRoot, "onepix", "tasks");
+const projectsRoot = join(userDataRoot, "onepix", "projects");
 const batchesRoot = join(userDataRoot, "onepix", "batches");
 const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
 await mkdir(mediaRoot, { mode: 0o700, recursive: true });
@@ -247,6 +252,18 @@ const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
   verify: verifyProviderConfigSnapshot,
 });
 const artifactStore = new FsArtifactStore(tasksRoot, clock);
+const taskWorkspaceStore = new FsTaskWorkspaceStore(tasksRoot);
+const projectRepository = new FsProjectRepository(projectsRoot);
+const projectOutputPublisher = new ProjectOutputPublisher({
+  artifacts: artifactStore,
+  projects: projectRepository,
+  warning: (warning) => process.stderr.write(`${JSON.stringify({
+    event: "project.output_unavailable",
+    level: "warn",
+    task_id: warning.task_id,
+  })}\n`),
+  workspaces: taskWorkspaceStore,
+});
 const taskResourceStore = new TaskResourceStore(tasksRoot);
 const artifactManifest = new StandardArtifactManifestRegistry();
 const bundleLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
@@ -746,6 +763,7 @@ const execution = new UtilityPipelineExecutionAdapter({
 });
 const coordinator = new DefaultTaskCoordinator({
   clock,
+  completion: projectOutputPublisher,
   eventJournal,
   execution,
   publisher: createUtilityTaskEventPublisher(utilityPort, clock),
@@ -854,6 +872,11 @@ const agentPreparer = new DesktopAgentPlanningPreparer({
   runtime: agentRuntime,
   toolMetadata: agentToolMetadata,
 });
+const agentWorkspaceBindings = new AgentWorkspaceBindingStore({
+  clock: { now: () => clock.now().toISOString() },
+  sessions: agentSessions,
+  workspaces: taskWorkspaceStore,
+});
 const agentStart = new DesktopAgentExecutionStartPort({
   batches: {
     async start(request, signal) {
@@ -876,6 +899,7 @@ const agentStart = new DesktopAgentExecutionStartPort({
       await coordinator.start(taskId, request);
     },
   },
+  workspace: agentWorkspaceBindings,
 });
 const agentValidator = new PlanValidator();
 let agentServiceRef: { publishTransition(session: AgentSessionV1): void } | undefined;
@@ -909,6 +933,7 @@ const agentService = new AgentUtilityService({
   publish: (event) => utilityPort.postMessage(utilityEventSchema.parse(event)),
   runtime: agentRuntime,
   sessions: agentSessions,
+  workspace: agentWorkspaceBindings,
 });
 agentServiceRef = agentService;
 

@@ -8,6 +8,7 @@ export {
   agentDesktopErrorSchema,
   agentDocumentRemoveRequestSchema,
   agentDocumentViewSchema,
+  agentGoalRequestIpcSchema,
   agentIpcChannels,
   agentOwnerTokenSchema,
   agentPlanRequestIpcSchema,

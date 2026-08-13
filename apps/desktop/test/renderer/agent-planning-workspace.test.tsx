@@ -164,8 +164,11 @@ describe("inline Agent planning workspace", () => {
     expect(screen.queryByText(/chat history/iu)).toBeNull();
     expect(container.querySelectorAll(".task-card .task-card")).toHaveLength(0);
     expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
-      context_scopes: [{ id: "local", kind: "user" }],
-      goal: "Create a concise launch video.",
+      request: expect.objectContaining({
+        context_scopes: [{ id: "local", kind: "user" }],
+        goal: "Create a concise launch video.",
+      }),
+      workspace: { display_title: "新任务", output_policy: "global" },
     }));
 
     await user.click(screen.getByRole("button", { name: "Approve and run" }));

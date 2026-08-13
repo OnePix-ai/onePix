@@ -3,6 +3,7 @@ import type {
   PipelineExecutionObserver,
   PipelineExecutionOutcome,
   PipelineExecutionPort,
+  TaskCompletionPort,
   TaskEventPublisherPort,
   TaskStore,
 } from "@onepix/application";
@@ -152,8 +153,11 @@ class FakeExecution implements PipelineExecutionPort {
   }
 }
 
-function createHarness() {
-  const effects: string[] = [];
+function createHarness(options: {
+  readonly completion?: TaskCompletionPort;
+  readonly effects?: string[];
+} = {}) {
+  const effects = options.effects ?? [];
   const taskStore = new FakeTaskStore(effects);
   const execution = new FakeExecution(effects);
   const published: TaskEventRecordV1[] = [];
@@ -173,6 +177,7 @@ function createHarness() {
   };
   const coordinator = new DefaultTaskCoordinator({
     clock: { now: () => new Date(NOW) },
+    ...(options.completion === undefined ? {} : { completion: options.completion }),
     eventJournal,
     execution,
     publisher,
@@ -182,8 +187,16 @@ function createHarness() {
 }
 
 describe("DefaultTaskCoordinator", () => {
-  test("persists running before execution and journals every event before publishing", async () => {
-    const harness = createHarness();
+  test("finalizes once and persists completion before publishing the buffered terminal event", async () => {
+    const effects: string[] = [];
+    const harness = createHarness({
+      completion: {
+        async complete(taskId) {
+          effects.push(`complete:${taskId}`);
+        },
+      },
+      effects,
+    });
     harness.execution.startImplementation = async (_taskId, _request, observer) => {
       await observer.onEvent(pipelinePayload("pipeline.started"));
       await observer.onEvent(pipelinePayload("pipeline.completed"));
@@ -193,17 +206,99 @@ describe("DefaultTaskCoordinator", () => {
     await harness.coordinator.start(TASK_ID, REQUEST);
 
     expect(harness.execution.starts[0]).toMatchObject({ request: REQUEST, taskId: TASK_ID });
-    expect(harness.effects).toEqual([
+    expect(effects).toEqual([
       "save:running",
       "execute:start",
       "append:pipeline",
       "publish:pipeline",
+      `complete:${TASK_ID}`,
+      "save:completed",
       "append:pipeline",
       "publish:pipeline",
-      "save:completed",
     ]);
     expect(harness.published.map(({ journal_sequence }) => journal_sequence)).toEqual([0, 1]);
     expect(harness.taskStore.saved.map(({ status }) => status)).toEqual(["running", "completed"]);
+  });
+
+  test("turns output finalization failure into one sequenced failed terminal state", async () => {
+    const completionCalls: TaskId[] = [];
+    const harness = createHarness({
+      completion: {
+        async complete(taskId) {
+          completionCalls.push(taskId);
+          throw new Error("/private/project/secret");
+        },
+      },
+    });
+    harness.execution.startImplementation = async (_taskId, _request, observer) => {
+      await observer.onEvent(pipelinePayload("pipeline.completed"));
+      return { status: "completed", output: { artifact: "done" } };
+    };
+
+    await harness.coordinator.start(TASK_ID, REQUEST);
+
+    expect(completionCalls).toEqual([TASK_ID]);
+    expect(harness.taskStore.saved.map(({ status }) => status)).toEqual(["running", "failed"]);
+    expect(harness.published).toHaveLength(1);
+    expect(harness.published[0]).toMatchObject({
+      event: {
+        error: { code: "WORKFLOW_FAILED", message: "Task execution failed", retryable: false },
+        sequence: 2,
+        type: "pipeline.failed",
+      },
+      kind: "pipeline",
+    });
+    expect(JSON.stringify(harness.published)).not.toContain("/private/project/secret");
+  });
+
+  test("never finalizes failed or cancelled execution", async () => {
+    const completionCalls: TaskId[] = [];
+    for (const status of ["failed", "cancelled"] as const) {
+      const harness = createHarness({
+        completion: {
+          async complete(taskId) {
+            completionCalls.push(taskId);
+          },
+        },
+      });
+      harness.execution.startImplementation = async () => ({
+        error: {
+          code: status === "failed" ? "WORKFLOW_FAILED" : "TASK_CANCELLED",
+          message: status === "failed" ? "Task execution failed" : "Task cancelled",
+          retryable: false,
+        },
+        status,
+      });
+
+      await harness.coordinator.start(TASK_ID, REQUEST);
+    }
+
+    expect(completionCalls).toEqual([]);
+  });
+
+  test("fails closed when execution swallows a duplicate completed-event rejection", async () => {
+    const completionCalls: TaskId[] = [];
+    const harness = createHarness({
+      completion: {
+        async complete(taskId) {
+          completionCalls.push(taskId);
+        },
+      },
+    });
+    harness.execution.startImplementation = async (_taskId, _request, observer) => {
+      await observer.onEvent(pipelinePayload("pipeline.completed"));
+      await observer.onEvent(pipelinePayload("pipeline.completed")).catch(() => undefined);
+      return { status: "completed", output: { artifact: "done" } };
+    };
+
+    await harness.coordinator.start(TASK_ID, REQUEST);
+
+    expect(completionCalls).toEqual([]);
+    expect(harness.taskStore.saved.map(({ status }) => status)).toEqual(["running", "failed"]);
+    expect(harness.published).toHaveLength(1);
+    expect(harness.published[0]).toMatchObject({
+      event: { sequence: 2, type: "pipeline.failed" },
+    });
   });
 
   test("rejects a duplicate active task ID without a second execution", async () => {
@@ -284,7 +379,7 @@ describe("DefaultTaskCoordinator", () => {
     expect(JSON.stringify({ published: harness.published, terminal })).not.toContain("secret-upstream-body");
   });
 
-  test("publishes a fallback failure when terminal event publication rejects", async () => {
+  test("does not reinterpret completed delivery failure as a second terminal state", async () => {
     const harness = createHarness();
     const attempted: TaskEventRecordV1[] = [];
     let deliveries = 0;
@@ -308,15 +403,15 @@ describe("DefaultTaskCoordinator", () => {
       return { status: "completed", output: null };
     };
 
-    await coordinator.start(TASK_ID, REQUEST);
+    await expect(coordinator.start(TASK_ID, REQUEST))
+      .rejects.toThrow("task event transport failed");
     expect(attempted.map((record) =>
       record.kind === "pipeline" ? record.event.type : "trace"
-    )).toEqual([
-      "pipeline.completed",
-      "pipeline.failed",
+    )).toEqual(["pipeline.completed"]);
+    expect(harness.taskStore.saved.map(({ status }) => status)).toEqual([
+      "running",
+      "completed",
     ]);
-    expect(attempted[1]).toMatchObject({ event: { sequence: 2 } });
-    expect(harness.taskStore.saved.at(-1)?.status).toBe("failed");
   });
 
   test("cancels active work before marking unfinished persisted tasks interrupted", async () => {

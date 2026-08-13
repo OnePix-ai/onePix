@@ -40,6 +40,10 @@ const planRequest = {
   schema_version: 1,
   skill_set_version: "1.0.0",
 } as const;
+const planIpcRequest = {
+  request: planRequest,
+  workspace: { display_title: "春季新品短片", output_policy: "global" as const },
+};
 
 const sessionView = {
   agent_session_id: SESSION_ID,
@@ -97,21 +101,21 @@ describe("closed Agent desktop contracts", () => {
   });
 
   it("accepts bounded requests and rejects paths or Provider secrets", () => {
-    expect(agentPlanRequestIpcSchema.parse(planRequest)).toEqual(planRequest);
+    expect(agentPlanRequestIpcSchema.parse(planIpcRequest)).toEqual(planIpcRequest);
     expect(agentSessionRequestSchema.parse({
       agent_session_id: SESSION_ID,
       owner_token: OWNER_TOKEN,
     })).toEqual({ agent_session_id: SESSION_ID, owner_token: OWNER_TOKEN });
-    expect(() => agentPlanRequestIpcSchema.parse({ ...planRequest, path: "/tmp/a.md" })).toThrow();
-    expect(() => agentPlanRequestIpcSchema.parse({ ...planRequest, api_key: "secret" })).toThrow();
+    expect(() => agentPlanRequestIpcSchema.parse({ ...planIpcRequest, path: "/tmp/a.md" })).toThrow();
+    expect(() => agentPlanRequestIpcSchema.parse({ ...planIpcRequest, api_key: "secret" })).toThrow();
     expect(() => agentSessionRequestSchema.parse({
       agent_session_id: SESSION_ID,
       owner_token: OWNER_TOKEN,
       endpoint: "https://provider.example",
     })).toThrow();
     expect(() => agentPlanRequestIpcSchema.parse({
-      ...planRequest,
-      goal: "g".repeat(4_097),
+      ...planIpcRequest,
+      request: { ...planRequest, goal: "g".repeat(4_097) },
     })).toThrow();
   });
 
