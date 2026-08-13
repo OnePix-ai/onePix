@@ -211,6 +211,11 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
       return;
     }
 
+    if (state.pendingCompleted !== undefined && outcome.status !== "completed") {
+      outcome = { error: executionError, status: "failed" };
+      state.pendingCompleted = undefined;
+    }
+
     if (state.rejectedTerminalSequence || (
       outcome.status === "completed" && state.pendingCompleted === undefined
     )) {

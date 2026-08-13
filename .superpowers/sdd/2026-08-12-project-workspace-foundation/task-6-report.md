@@ -124,3 +124,61 @@ Result: 18 files passed, 345 tests passed.
 `git diff --check` exited 0. The production build includes the helper source in
 the Utility bundle and exposes no helper, root path, handle, or filesystem API to
 the renderer.
+
+## Review Fix Round 2
+
+Publication now uses a two-level capability boundary. The publication helper is
+spawned with the exact `生成结果` inode as its kernel-held cwd; every nested
+directory/file mutation is delegated to a bounded child whose cwd is the already
+opened exact parent directory. The child first reports that pinned state, then
+mutates one safe leaf only. Deterministic reparent/symlink races after pinning and
+before mkdir, open, write, and rename prove that bytes stay in the held inode and
+never enter the replacement tree. All helpers use relative leaf names, explicit
+argv, `shell: false`, no `process.chdir`, and a minimal environment that excludes
+Node/Electron preload and inspection variables.
+
+Cleanup first checks the public root identity, atomically detaches the candidate
+into one exclusive unpredictable recovery slot, verifies the moved root through
+an open handle, and removes entries only inside that private namespace. Public
+recreation and per-entry replacement are preserved. Recovery names are counted
+against a fixed cap before any traversal, retries are bounded, and retained state
+is represented only by the strict sanitized helper failure frame. A process-wide
+atomic two-publication limiter reserves before project/helper filesystem work and
+releases exactly once for success, rejection, timeout, and child failure.
+
+The parent now validates an exact helper frame sequence, exact keys, monotonic
+artifact indices, expected artifact paths, ordered parent directories, and every
+post-rename phase. Duplicate/out-of-order frames fail closed. Artifact bytes are
+sent only after the nested file helper has pinned its parent and opened its
+exclusive leaf. The final protocol is one `verified -> commit -> success`
+linearization: after the parent's final project revision/root read, the helper
+rechecks cwd, final identity, the full exact single-link tree, and fsyncs before
+success. A relocation before that read aborts and cleans; a relocation ordered
+after that read is explicitly after the publication decision.
+
+Coordinator regression tests cover a buffered completed event followed by a
+failed or cancelled execution outcome. Both are coerced to one durable failed
+terminal, discard the pending completion, never call completion, and preserve
+the exact journal/publisher sequence.
+
+### Review Fix Round 2 TDD Evidence
+
+- Focused: 2 files passed, 69 tests passed (49 publisher, 20 coordinator).
+- Adjacent Task 5/6 security matrix: 18 files passed, 367 tests passed.
+- Publisher races cover held project/output/nested-parent cwd behavior, hostile
+  preload environment, N/N+1 global permits and recovery, lifecycle timeout,
+  recovery cap/retry/public recreation, hardlinks before commit, relocation on
+  both sides of the final project read, forged/out-of-order frames, and every
+  post-final-rename cleanup window.
+
+### Review Fix Round 2 Verification
+
+```text
+pnpm vitest run packages/contracts/test apps/desktop/test/utility/agent-service.test.ts apps/desktop/test/main/agent-ipc-handlers.test.ts apps/desktop/test/preload/agent-api.test.ts apps/desktop/test/renderer/agent-planning-workspace.test.tsx packages/application/test/task-coordinator.test.ts apps/desktop/test/project-output-publisher.test.ts packages/persistence/test/artifact-store.test.ts apps/desktop/test/project-service.test.ts packages/persistence/test/task-workspace-store.test.ts
+```
+
+Result: 18 files passed, 367 tests passed.
+
+`pnpm vitest run apps/desktop/test/project-output-publisher.test.ts packages/application/test/task-coordinator.test.ts` (69 tests), `pnpm typecheck`,
+`pnpm --filter @onepix/desktop build`, and `git diff --check` exited 0. The build
+reported only the pre-existing Vite dynamic/static import chunk warning.

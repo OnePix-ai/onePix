@@ -29,9 +29,12 @@ const MAX_PORTABLE_PATH_BYTES = 4_096;
 const MAX_HELPER_LINE_BYTES = 512 * 1_024;
 const MAX_HELPER_OUTPUT_BYTES = 2 * 1_024 * 1_024;
 const HELPER_TIMEOUT_MS = 120_000;
+const DEFAULT_LIFECYCLE_TIMEOUT_MS = 5_000;
 const ARTIFACT_CHUNK_BYTES = 256 * 1_024;
 const MAX_ARTIFACT_COUNT = 16_384;
+const MAX_ACTIVE_PUBLICATION_HELPERS = 2;
 const PORTABLE_RESERVED_NAME = /^(?:aux|con|nul|prn|com[1-9]|lpt[1-9])(?:\..*)?$/iu;
+let activePublicationHelpers = 0;
 
 export interface ProjectOutputWarning {
   readonly code: "PROJECT_OUTPUT_UNAVAILABLE";
@@ -48,7 +51,12 @@ interface PublicationLifecycleEvent {
 export interface ProjectOutputPublisherDependencies {
   readonly artifacts: ArtifactStore;
   readonly lifecycle?: (event: PublicationLifecycleEvent) => Promise<void> | void;
+  readonly lifecycleTimeoutMs?: number;
   readonly projects: ProjectRepository;
+  readonly testHooks?: {
+    readonly onHelperFrame?: (frame: Readonly<Record<string, unknown>>) => void;
+    readonly transformHelperFrame?: (frame: Readonly<Record<string, unknown>>) => unknown;
+  };
   readonly warning?: (warning: ProjectOutputWarning) => void;
   readonly workspaces: Pick<TaskWorkspaceStore, "load">;
 }
@@ -80,6 +88,30 @@ interface LoadedArtifact {
 }
 
 type HelperFrame = Record<string, unknown>;
+type ParentHelperState =
+  | "hello"
+  | "bootstrap-output"
+  | "bootstrap-ready"
+  | "publication-begin"
+  | "existing"
+  | "temporary"
+  | "artifact-start"
+  | "artifact-parents"
+  | "artifact-parent-pinned"
+  | "artifact-open"
+  | "artifact-open-pinned"
+  | "artifact-write"
+  | "artifact-renamed"
+  | "final-rename"
+  | "parent-sync"
+  | "reopen"
+  | "tree-verify"
+  | "project-postcheck"
+  | "stability"
+  | "commit"
+  | "cleanup-detached"
+  | "cleanup-failed"
+  | "terminal";
 
 export class ProjectOutputPublisher implements TaskCompletionPort {
   readonly #dependencies: ProjectOutputPublisherDependencies;
@@ -90,6 +122,7 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
 
   async complete(rawTaskId: TaskId): Promise<void> {
     let taskId: TaskId | undefined;
+    let releasePermit: (() => void) | undefined;
     try {
       taskId = taskIdSchema.parse(rawTaskId);
       const workspace = taskWorkspaceRecordSchema.parse(
@@ -97,6 +130,7 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
       );
       if (workspace.task_id !== taskId) throw failure();
       if (workspace.output_policy === "global") return;
+      releasePermit = reserveHelperPermit();
       const project = await this.#dependencies.projects.get(workspace.project_id!);
       if (project === undefined) throw failure();
       const projectRoot = await openCanonicalDirectory(project.root_path);
@@ -109,6 +143,7 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
           projectRoot,
           projects: this.#dependencies.projects,
           taskId,
+          testHooks: this.#dependencies.testHooks,
         });
       } finally {
         await projectRoot.handle.close().catch(() => undefined);
@@ -118,11 +153,17 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
         this.#warn(Object.freeze({ code: "PROJECT_OUTPUT_UNAVAILABLE", task_id: taskId }));
       }
       throw failure();
+    } finally {
+      releasePermit?.();
     }
   }
 
   async #lifecycle(event: PublicationLifecycleEvent): Promise<void> {
-    await this.#dependencies.lifecycle?.(Object.freeze({ ...event }));
+    const timeout = this.#dependencies.lifecycleTimeoutMs ?? DEFAULT_LIFECYCLE_TIMEOUT_MS;
+    if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > HELPER_TIMEOUT_MS) throw failure();
+    const lifecycle = this.#dependencies.lifecycle;
+    if (lifecycle === undefined) return;
+    await withTimeout(Promise.resolve(lifecycle(Object.freeze({ ...event }))), timeout);
   }
 
   #warn(warning: ProjectOutputWarning): void {
@@ -134,6 +175,21 @@ export class ProjectOutputPublisher implements TaskCompletionPort {
   }
 }
 
+async function withTimeout<Value>(promise: Promise<Value>, timeoutMs: number): Promise<Value> {
+  let handle: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<Value>((_resolve, reject) => {
+        handle = setTimeout(() => reject(failure()), timeoutMs);
+        handle.unref();
+      }),
+    ]);
+  } finally {
+    if (handle !== undefined) clearTimeout(handle);
+  }
+}
+
 async function publishArtifacts(input: {
   readonly artifacts: readonly LoadedArtifact[];
   readonly lifecycle: (event: PublicationLifecycleEvent) => Promise<void>;
@@ -141,12 +197,19 @@ async function publishArtifacts(input: {
   readonly projectRoot: DirectoryReference;
   readonly projects: ProjectRepository;
   readonly taskId: TaskId;
+  readonly testHooks?: ProjectOutputPublisherDependencies["testHooks"];
 }): Promise<void> {
-  const helper = new AnchoredPublicationHelper(input.project.root_path);
+  let helper: AnchoredPublicationHelper | undefined;
   let outputRoot: DirectoryReference | undefined;
   let completed = false;
   try {
-    const hello = await helper.start();
+    const bootstrap = new AnchoredPublicationHelper(
+      input.project.root_path,
+      ["bootstrap"],
+      input.testHooks,
+    );
+    helper = bootstrap;
+    let hello = await bootstrap.start();
     assertFrame(hello, ["dev", "ino", "type"]);
     if (
       hello.type !== "hello" ||
@@ -156,10 +219,16 @@ async function publishArtifacts(input: {
       throw failure();
     }
     await assertStable(input.projectRoot);
-    await helper.send({ type: "enter" });
-    const ready = await helper.next();
+    await bootstrap.send({ type: "prepare-output" });
+    const beforeOutput = await bootstrap.next();
+    const beforeOutputEvent = parsePhase(beforeOutput);
+    if (beforeOutputEvent.phase !== "before-output-mkdir") throw failure();
+    await input.lifecycle(beforeOutputEvent);
+    await bootstrap.send({ type: "continue" });
+    const ready = await bootstrap.next();
     assertFrame(ready, ["dev", "ino", "type"]);
     if (ready.type !== "ready") throw failure();
+    await bootstrap.finish(true);
     outputRoot = await openDirectory(join(input.project.root_path, OUTPUT_DIRECTORY));
     if (
       outputRoot === undefined ||
@@ -171,7 +240,18 @@ async function publishArtifacts(input: {
     await input.lifecycle({ phase: "output-root-pinned" });
     await assertStable(input.projectRoot);
     await assertStable(outputRoot);
-    await helper.send({
+    const publication = new AnchoredPublicationHelper(
+      outputRoot.path,
+      [],
+      input.testHooks,
+      input.artifacts.map(({ record }) => record.path),
+    );
+    helper = publication;
+    hello = await publication.start();
+    assertFrame(hello, ["dev", "ino", "type"]);
+    if (hello.type !== "hello" || parseSafeInteger(hello.dev) !== outputRoot.identity.dev ||
+      parseSafeInteger(hello.ino) !== outputRoot.identity.ino) throw failure();
+    await publication.send({
       artifacts: input.artifacts.map(({ record }) => ({
         path: parsePortablePath(record.path),
         sha256: record.sha256,
@@ -182,20 +262,27 @@ async function publishArtifacts(input: {
     });
 
     for (;;) {
-      const frame = await helper.next();
+      const frame = await publication.next();
       if (frame.type === "existing") {
         assertFrame(frame, ["type"]);
         await assertProjectCurrent(input.projects, input.project);
         await assertStable(input.projectRoot);
         await assertStable(outputRoot);
-        await helper.send({ type: "continue" });
+        await publication.send({ type: "continue" });
         continue;
+      }
+      if (frame.type === "failed") {
+        assertFrame(frame, ["recovery_retained", "type"]);
+        if (typeof frame.recovery_retained !== "boolean") throw failure();
+        await publication.finish(false);
+        completed = true;
+        throw failure();
       }
       if (frame.type === "phase") {
         const event = parsePhase(frame);
-        if (event.phase === "before-final-cleanup") {
+        if (event.phase === "before-cleanup-detach" || event.phase === "after-cleanup-detach") {
           await input.lifecycle(event).catch(() => undefined);
-          await helper.send({ type: "continue" });
+          await publication.send({ type: "continue" });
           continue;
         }
         try {
@@ -210,62 +297,51 @@ async function publishArtifacts(input: {
           await assertStable(input.projectRoot);
           await assertStable(outputRoot);
           if (event.phase === "before-artifact-open") {
+            await publication.send({ index: event.index, type: "artifact-begin" });
+          } else if (event.phase === "after-artifact-open-before-write") {
             const artifact = requireArtifact(input.artifacts, event);
-            await helper.send({ index: event.index, type: "artifact-begin" });
-            await helper.sendBytes(artifact.bytes);
-            await helper.send({ type: "artifact-end" });
+            await publication.sendBytes(artifact.bytes);
+            await publication.send({ type: "artifact-end" });
           } else {
-            await helper.send({ type: "continue" });
+            await publication.send({ type: "continue" });
           }
         } catch (error) {
-          await helper.abort(input.lifecycle);
+          await publication.abort(input.lifecycle);
           throw error;
         }
         continue;
       }
       if (frame.type === "verified") {
         assertFrame(frame, ["type"]);
-        await input.lifecycle({ phase: "before-commit-accept" });
+        await input.lifecycle({ phase: "before-final-commit" });
         await assertProjectCurrent(input.projects, input.project);
         await assertStable(input.projectRoot);
         await assertStable(outputRoot);
-        await helper.send({ type: "accept" });
-        continue;
-      }
-      if (frame.type === "accepted") {
-        assertFrame(frame, ["type"]);
-        await input.lifecycle({ phase: "before-final-release" });
-        await assertProjectCurrent(input.projects, input.project);
-        await assertStable(input.projectRoot);
-        await assertStable(outputRoot);
-        await helper.send({ type: "release" });
+        await publication.send({ type: "commit" });
         continue;
       }
       if (frame.type === "success") {
         assertFrame(frame, ["type"]);
-        await helper.finish(true);
+        await publication.finish(true);
         completed = true;
         return;
-      }
-      if (frame.type === "failed") {
-        assertFrame(frame, ["type"]);
-        await helper.finish(false);
-        completed = true;
-        throw failure();
       }
       throw failure();
     }
   } catch (error) {
-    if (!completed) await helper.abort(input.lifecycle).catch(() => undefined);
+    if (!completed) await helper?.abort(input.lifecycle).catch(() => undefined);
     throw error;
   } finally {
     await outputRoot?.handle.close().catch(() => undefined);
-    await helper.dispose();
+    await helper?.dispose();
   }
 }
 
 class AnchoredPublicationHelper {
+  readonly #args: readonly string[];
   readonly #cwd: string;
+  readonly #artifactPaths: readonly string[] | undefined;
+  readonly #testHooks: ProjectOutputPublisherDependencies["testHooks"];
   #buffer = "";
   #child: ChildProcessWithoutNullStreams | undefined;
   #error: Error | undefined;
@@ -274,16 +350,29 @@ class AnchoredPublicationHelper {
   #queue: HelperFrame[] = [];
   #readers: Array<{ reject(error: Error): void; resolve(value: HelperFrame): void }> = [];
   #timer: NodeJS.Timeout | undefined;
+  #state: ParentHelperState = "hello";
+  #lastArtifactIndex = -1;
+  #artifactDirectories = new Set<string>();
+  #artifactPath: string | undefined;
+  #temporaryPath: string | undefined;
 
-  constructor(cwd: string) {
+  constructor(
+    cwd: string,
+    args: readonly string[] = [],
+    testHooks?: ProjectOutputPublisherDependencies["testHooks"],
+    artifactPaths?: readonly string[],
+  ) {
     this.#cwd = cwd;
+    this.#args = args;
+    this.#testHooks = testHooks;
+    this.#artifactPaths = artifactPaths;
   }
 
   async start(): Promise<HelperFrame> {
     if (this.#child !== undefined) throw failure();
-    const child = spawn(process.execPath, ["-e", projectOutputHelperSource], {
+    const child = spawn(process.execPath, ["-e", projectOutputHelperSource, ...this.#args], {
       cwd: this.#cwd,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+      env: scrubbedHelperEnvironment(),
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
@@ -311,6 +400,180 @@ class AnchoredPublicationHelper {
     if (queued !== undefined) return Promise.resolve(queued);
     if (this.#error !== undefined || this.#exited !== undefined) return Promise.reject(failure());
     return new Promise((resolve, reject) => this.#readers.push({ reject, resolve }));
+  }
+
+  expect(frame: HelperFrame): void {
+    const type = frame.type;
+    const phase = type === "phase" ? parsePhase(frame).phase : undefined;
+    if (type === "hello" || type === "ready") {
+      assertFrame(frame, ["dev", "ino", "type"]);
+    } else if (type === "existing" || type === "verified" || type === "success") {
+      assertFrame(frame, ["type"]);
+    } else if (type === "failed") {
+      assertFrame(frame, ["recovery_retained", "type"]);
+      if (typeof frame.recovery_retained !== "boolean") throw failure();
+    } else if (type !== "phase") {
+      throw failure();
+    }
+    if (this.#state === "hello") {
+      if (type !== "hello") throw failure();
+      this.#state = this.#args.includes("bootstrap") ? "bootstrap-output" : "publication-begin";
+      return;
+    }
+    if (this.#state === "bootstrap-output") {
+      if (phase !== "before-output-mkdir") throw failure();
+      this.#state = "bootstrap-ready";
+      return;
+    }
+    if (this.#state === "bootstrap-ready") {
+      if (type !== "ready") throw failure();
+      this.#state = "terminal";
+      return;
+    }
+    if (type === "failed") {
+      this.#state = "terminal";
+      return;
+    }
+    if (phase === "before-cleanup-detach") {
+      if (this.#state === "cleanup-detached" || this.#state === "cleanup-failed" ||
+        this.#state === "terminal") throw failure();
+      this.#state = "cleanup-detached";
+      return;
+    }
+    if (this.#state === "cleanup-detached") {
+      if (phase !== "after-cleanup-detach") throw failure();
+      this.#state = "cleanup-failed";
+      return;
+    }
+    if (this.#state === "cleanup-failed") throw failure();
+    if (this.#state === "publication-begin") {
+      if (type === "existing") this.#state = "existing";
+      else if (phase === "before-temporary-mkdir") this.#state = "temporary";
+      else throw failure();
+      return;
+    }
+    if (this.#state === "existing") {
+      if (type !== "verified") throw failure();
+      this.#state = "commit";
+      return;
+    }
+    if (this.#state === "temporary") {
+      this.#expectArtifactStart(frame, phase, 0);
+      return;
+    }
+    if (this.#state === "artifact-start" || this.#state === "artifact-parents") {
+      if (phase === "after-artifact-parent-pinned-before-mkdir" &&
+        this.#state === "artifact-parents" && frame.index === this.#lastArtifactIndex &&
+        frame.relative_path === this.#artifactPath &&
+        frame.temporary_path === this.#temporaryPath &&
+        this.#artifactDirectories.has(String(frame.directory_path))) {
+        this.#state = "artifact-parent-pinned";
+        return;
+      }
+      this.#expectArtifactStart(frame, phase, this.#lastArtifactIndex);
+      return;
+    }
+    if (this.#state === "artifact-parent-pinned") {
+      if (phase !== "before-artifact-parent-mkdir" && phase !== "before-artifact-open") throw failure();
+      this.#expectArtifactStart(frame, phase, this.#lastArtifactIndex);
+      return;
+    }
+    if (this.#state === "artifact-open") {
+      if (phase === "after-artifact-parent-pinned-before-open" && frame.index === this.#lastArtifactIndex &&
+        frame.relative_path === this.#artifactPath && frame.temporary_path === this.#temporaryPath) {
+        this.#state = "artifact-open-pinned";
+        return;
+      }
+      throw failure();
+    }
+    if (this.#state === "artifact-open-pinned") {
+      if (phase === "after-artifact-open-before-write" && frame.index === this.#lastArtifactIndex) {
+        if (frame.relative_path !== this.#artifactPath || frame.temporary_path !== this.#temporaryPath) {
+          throw failure();
+        }
+        this.#state = "artifact-write";
+        return;
+      }
+      throw failure();
+    }
+    if (this.#state === "artifact-write") {
+      if (phase !== "before-artifact-rename" || frame.index !== this.#lastArtifactIndex ||
+        frame.relative_path !== this.#artifactPath || frame.temporary_path !== this.#temporaryPath) throw failure();
+      this.#state = "artifact-renamed";
+      return;
+    }
+    if (this.#state === "artifact-renamed") {
+      if (phase === "before-final-rename") {
+        if (this.#lastArtifactIndex + 1 !== this.#artifactPaths?.length) throw failure();
+        this.#state = "final-rename";
+        return;
+      }
+      this.#artifactDirectories.clear();
+      this.#artifactPath = undefined;
+      this.#expectArtifactStart(frame, phase, this.#lastArtifactIndex + 1);
+      return;
+    }
+    if (this.#state === "final-rename") {
+      if (phase !== "after-final-rename-before-parent-sync") throw failure();
+      this.#state = "parent-sync";
+      return;
+    }
+    if (this.#state === "parent-sync") {
+      if (phase !== "after-parent-sync-before-reopen") throw failure();
+      this.#state = "reopen";
+      return;
+    }
+    if (this.#state === "reopen") {
+      if (phase !== "after-reopen-before-tree-verify") throw failure();
+      this.#state = "tree-verify";
+      return;
+    }
+    if (this.#state === "tree-verify") {
+      if (phase !== "before-project-postcheck") throw failure();
+      this.#state = "project-postcheck";
+      return;
+    }
+    if (this.#state === "project-postcheck") {
+      if (phase !== "before-stability-check") throw failure();
+      this.#state = "stability";
+      return;
+    }
+    if (this.#state === "stability") {
+      if (type !== "verified") throw failure();
+      this.#state = "commit";
+      return;
+    }
+    if (this.#state === "commit" && type === "success") {
+      this.#state = "terminal";
+      return;
+    }
+    throw failure();
+  }
+
+  #expectArtifactStart(frame: HelperFrame, phase: string | undefined, expectedIndex: number): void {
+    if (phase === "before-final-rename" && expectedIndex === (this.#artifactPaths?.length ?? -1)) {
+      this.#state = "final-rename";
+      return;
+    }
+    if ((phase !== "before-artifact-parent-mkdir" && phase !== "before-artifact-open") ||
+      frame.index !== expectedIndex || frame.relative_path !== this.#artifactPaths?.[expectedIndex] ||
+      typeof frame.temporary_path !== "string" ||
+      (this.#temporaryPath !== undefined && frame.temporary_path !== this.#temporaryPath)) throw failure();
+    this.#temporaryPath ??= frame.temporary_path;
+    this.#lastArtifactIndex = expectedIndex;
+    this.#artifactPath = String(frame.relative_path);
+    if (phase === "before-artifact-parent-mkdir") {
+      if (typeof frame.directory_path !== "string" || this.#artifactDirectories.has(frame.directory_path)) {
+        throw failure();
+      }
+      const prior = [...this.#artifactDirectories].at(-1);
+      if (!this.#artifactPath.startsWith(`${frame.directory_path}/`) ||
+        (prior !== undefined && !frame.directory_path.startsWith(`${prior}/`))) throw failure();
+      this.#artifactDirectories.add(frame.directory_path);
+      this.#state = "artifact-parents";
+      return;
+    }
+    this.#state = "artifact-open";
   }
 
   async send(value: object): Promise<void> {
@@ -343,12 +606,16 @@ class AnchoredPublicationHelper {
         const frame = await this.next();
         if (frame.type === "phase") {
           const event = parsePhase(frame);
-          if (event.phase !== "before-final-cleanup") throw failure();
+          if (event.phase !== "before-cleanup-detach" && event.phase !== "after-cleanup-detach") {
+            throw failure();
+          }
           await lifecycle(event).catch(() => undefined);
           await this.send({ type: "continue" });
           continue;
         }
         if (frame.type === "failed") {
+          assertFrame(frame, ["recovery_retained", "type"]);
+          if (typeof frame.recovery_retained !== "boolean") throw failure();
           await this.finish(false);
           return;
         }
@@ -403,6 +670,12 @@ class AnchoredPublicationHelper {
         return this.#closeWithError();
       }
       if (!isPlainObject(frame)) return this.#closeWithError();
+      try { this.#testHooks?.onHelperFrame?.(Object.freeze({ ...frame })); }
+      catch { return this.#closeWithError(); }
+      try { frame = this.#testHooks?.transformHelperFrame?.(Object.freeze({ ...frame })) ?? frame; }
+      catch { return this.#closeWithError(); }
+      if (!isPlainObject(frame)) return this.#closeWithError();
+      try { this.expect(frame); } catch { return this.#closeWithError(); }
       const reader = this.#readers.shift();
       if (reader === undefined) this.#queue.push(frame);
       else reader.resolve(frame);
@@ -469,20 +742,31 @@ function requireArtifact(
 function parsePhase(frame: HelperFrame): PublicationLifecycleEvent {
   if (frame.type !== "phase" || typeof frame.phase !== "string") throw failure();
   const artifactPhase = frame.phase === "before-artifact-open" ||
-    frame.phase === "before-artifact-rename";
+    frame.phase === "before-artifact-rename" || frame.phase === "after-artifact-parent-pinned-before-open" ||
+    frame.phase === "after-artifact-open-before-write";
+  const parentMkdirPhase = frame.phase === "before-artifact-parent-mkdir" ||
+    frame.phase === "after-artifact-parent-pinned-before-mkdir";
   const temporaryPhase = frame.phase === "before-final-rename" ||
-    frame.phase === "before-final-cleanup";
+    frame.phase === "before-cleanup-detach" || frame.phase === "after-cleanup-detach";
   const simplePhase = frame.phase === "after-final-rename-before-parent-sync" ||
     frame.phase === "after-parent-sync-before-reopen" ||
     frame.phase === "after-reopen-before-tree-verify" ||
-    frame.phase === "before-project-postcheck" || frame.phase === "before-stability-check";
+    frame.phase === "before-project-postcheck" || frame.phase === "before-stability-check" ||
+    frame.phase === "before-output-mkdir" || frame.phase === "before-temporary-mkdir";
   if (artifactPhase) {
     assertFrame(frame, ["index", "phase", "relative_path", "temporary_path", "type"]);
     if (!Number.isSafeInteger(frame.index) || typeof frame.relative_path !== "string" ||
       typeof frame.temporary_path !== "string") throw failure();
+  } else if (parentMkdirPhase) {
+    assertFrame(frame, ["directory_path", "index", "phase", "relative_path", "temporary_path", "type"]);
+    if (!Number.isSafeInteger(frame.index) || typeof frame.directory_path !== "string" ||
+      typeof frame.relative_path !== "string" || typeof frame.temporary_path !== "string") throw failure();
   } else if (temporaryPhase) {
-    assertFrame(frame, ["phase", "temporary_path", "type"]);
-    if (typeof frame.temporary_path !== "string") throw failure();
+    assertFrame(frame, frame.phase === "before-final-rename"
+      ? ["phase", "temporary_path", "type"]
+      : ["phase", "public_name", "type"]);
+    if (frame.phase === "before-final-rename" && typeof frame.temporary_path !== "string") throw failure();
+    if (frame.phase !== "before-final-rename" && typeof frame.public_name !== "string") throw failure();
   } else if (simplePhase) {
     assertFrame(frame, ["phase", "type"]);
   } else {
@@ -497,6 +781,27 @@ function parsePhase(frame: HelperFrame): PublicationLifecycleEvent {
     ...(typeof relativePath === "string" ? { relative_path: relativePath } : {}),
     ...(typeof temporaryPath === "string" ? { temporary_path: temporaryPath } : {}),
   });
+}
+
+function reserveHelperPermit(): () => void {
+  if (activePublicationHelpers >= MAX_ACTIVE_PUBLICATION_HELPERS) throw failure();
+  activePublicationHelpers += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activePublicationHelpers -= 1;
+  };
+}
+
+function scrubbedHelperEnvironment(): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const key of ["COMSPEC", "PATH", "PATHEXT", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "WINDIR"]) {
+    const value = process.env[key];
+    if (value !== undefined) environment[key] = value;
+  }
+  if (process.versions.electron !== undefined) environment.ELECTRON_RUN_AS_NODE = "1";
+  return environment;
 }
 
 async function openCanonicalDirectory(rawPath: string): Promise<DirectoryReference> {

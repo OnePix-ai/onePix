@@ -365,6 +365,37 @@ describe("DefaultTaskCoordinator", () => {
     ]);
   });
 
+  test.each(["failed", "cancelled"] as const)(
+    "rejects a buffered completed event followed by a %s execution outcome",
+    async (status) => {
+      const completionCalls: TaskId[] = [];
+      const harness = createHarness({
+        completion: { async complete(taskId) { completionCalls.push(taskId); } },
+      });
+      harness.execution.startImplementation = async (_taskId, _request, observer) => {
+        await observer.onEvent(pipelinePayload("pipeline.completed"));
+        return {
+          error: status === "failed"
+            ? { code: "WORKFLOW_FAILED", message: "Task execution failed", retryable: false }
+            : { code: "TASK_CANCELLED", message: "Task cancelled", retryable: false },
+          status,
+        };
+      };
+
+      await harness.coordinator.start(TASK_ID, REQUEST);
+
+      expect(completionCalls).toEqual([]);
+      expect(harness.taskStore.saved.map(({ status: savedStatus }) => savedStatus))
+        .toEqual(["running", "failed"]);
+      expect(harness.published.map((record) =>
+        record.kind === "pipeline" ? record.event.type : "trace"
+      )).toEqual(["pipeline.failed"]);
+      expect(harness.published[0]).toMatchObject({
+        event: { sequence: 2, type: "pipeline.failed" },
+      });
+    },
+  );
+
   test.each(["pipeline.failed", "pipeline.cancelled"] as const)(
     "keeps durable %s terminal state when subscriber publication rejects",
     async (terminalType) => {
