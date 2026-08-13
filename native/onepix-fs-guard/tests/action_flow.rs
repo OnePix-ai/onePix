@@ -241,3 +241,63 @@ fn duplicate_terminal_input_and_ack_close() {
         Err(GuardError::AckMismatch)
     ));
 }
+
+#[test]
+fn exact_committed_probe_is_a_read_only_terminal_protocol_action() {
+    let artifacts = [artifact(0, "result.txt", b"done")];
+    let digest = canonical_manifest_sha256(&artifacts);
+    let mut machine = ProtocolMachine::new();
+    output(
+        machine
+            .accept(frame(0, r#""type":"hello","protocol_version":"1.0""#))
+            .unwrap(),
+    );
+    let lease = machine
+        .accept(frame(
+            1,
+            &format!(
+                r#""type":"publish","project_id":"project-a","task_id":"task-a","attempt_id":"attempt-a","expected_revision":1,"slot":7,"manifest_sha256":"{digest}""#
+            ),
+        ))
+        .unwrap();
+    output(
+        machine
+            .ack(ActionResult::LeaseAcquired {
+                token: token(&lease),
+                root_identity: "root".into(),
+            })
+            .unwrap(),
+    );
+
+    let probe = machine
+        .accept(frame(
+            2,
+            &format!(
+                r#""type":"probe","artifacts":{}"#,
+                serde_json::to_string(&artifacts).unwrap()
+            ),
+        ))
+        .unwrap();
+    let Action::ProbeCommitted { token, request } = probe else {
+        panic!("expected read-only probe action")
+    };
+    assert_eq!(request.publication.project_id, "project-a");
+    assert_eq!(request.publication.task_id, "task-a");
+    assert_eq!(request.publication.attempt_id, "attempt-a");
+    assert_eq!(request.publication.slot, 7);
+    assert_eq!(request.artifacts, artifacts);
+
+    assert!(matches!(
+        output(
+            machine
+                .ack(ActionResult::AlreadyCommittedExact { token })
+                .unwrap()
+        ),
+        OutputFrame::AlreadyCommittedExact {
+            frame_sequence: 2,
+            attempt_id,
+            manifest_sha256,
+        } if attempt_id == "attempt-a" && manifest_sha256 == digest
+    ));
+    assert!(machine.is_terminal());
+}

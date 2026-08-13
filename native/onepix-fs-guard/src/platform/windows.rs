@@ -1,4 +1,5 @@
 use super::{FileIdentity, NativeError};
+use std::collections::BTreeSet;
 use std::ffi::CStr;
 use std::fs::File;
 use std::mem::{size_of, zeroed};
@@ -9,11 +10,12 @@ use windows_sys::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FileAttributeTagInfo, FileIdInfo, FileRenameInfo, FileStandardInfo,
-    GetFileInformationByHandleEx, SetFileInformationByHandle, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_STANDARD_INFO, OPEN_EXISTING,
+    CreateFileW, FileAttributeTagInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
+    FileIdInfo, FileRenameInfo, FileStandardInfo, GetFileInformationByHandleEx,
+    SetFileInformationByHandle, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO,
+    FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+    OPEN_EXISTING,
 };
 
 const STATUS_SUCCESS: i32 = 0;
@@ -139,6 +141,7 @@ pub fn identity(file: &File) -> Result<FileIdentity, NativeError> {
     } else {
         Ok(FileIdentity {
             volume: info.VolumeSerialNumber,
+            mount: info.VolumeSerialNumber,
             file: info.FileId.Identifier,
         })
     }
@@ -241,6 +244,136 @@ pub fn revalidate_at(
 
 pub fn sync_dir(directory: &File) -> Result<(), NativeError> {
     directory.sync_all().map_err(|_| NativeError::Unsupported)
+}
+
+pub fn tree_contains_exactly(
+    root: &File,
+    expected_artifacts: &[&str],
+    marker: &str,
+) -> Result<bool, NativeError> {
+    let mut expected_files = expected_artifacts
+        .iter()
+        .map(|path| (*path).to_owned())
+        .collect::<BTreeSet<_>>();
+    expected_files.insert(marker.to_owned());
+    let mut expected_directories = BTreeSet::new();
+    for path in expected_artifacts {
+        let mut prefix = String::new();
+        let segments = path.split('/').collect::<Vec<_>>();
+        for segment in &segments[..segments.len().saturating_sub(1)] {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(segment);
+            expected_directories.insert(prefix.clone());
+        }
+    }
+    let mut files = BTreeSet::new();
+    let mut directories = BTreeSet::new();
+    walk_tree(root, identity(root)?, "", &mut files, &mut directories)?;
+    Ok(files == expected_files && directories == expected_directories)
+}
+
+fn walk_tree(
+    directory: &File,
+    root_identity: FileIdentity,
+    prefix: &str,
+    files: &mut BTreeSet<String>,
+    directories: &mut BTreeSet<String>,
+) -> Result<(), NativeError> {
+    let entries = enumerate_names(directory)?;
+    for text in entries {
+        if text == "." || text == ".." {
+            continue;
+        }
+        let name = std::ffi::CString::new(text.as_str()).map_err(|_| NativeError::InvalidEntry)?;
+        let path = if prefix.is_empty() {
+            text
+        } else {
+            format!("{prefix}/{text}")
+        };
+        match open_dir_at(directory, &name) {
+            Ok(child) => {
+                let child_identity = identity(&child)?;
+                if child_identity.volume != root_identity.volume
+                    || child_identity.mount != root_identity.mount
+                {
+                    return Err(NativeError::Unsupported);
+                }
+                directories.insert(path.clone());
+                walk_tree(&child, root_identity, &path, files, directories)?;
+            }
+            Err(_) => {
+                let file = open_regular_at(directory, &name)?;
+                let file_identity = identity(&file)?;
+                if file_identity.volume != root_identity.volume
+                    || file_identity.mount != root_identity.mount
+                {
+                    return Err(NativeError::Unsupported);
+                }
+                files.insert(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn enumerate_names(directory: &File) -> Result<Vec<String>, NativeError> {
+    const BUFFER_BYTES: usize = 64 * 1024;
+    let mut storage = vec![0_usize; BUFFER_BYTES.div_ceil(size_of::<usize>())];
+    let buffer =
+        unsafe { std::slice::from_raw_parts_mut(storage.as_mut_ptr().cast::<u8>(), BUFFER_BYTES) };
+    let mut restart = true;
+    let mut names = Vec::new();
+    loop {
+        let class = if restart {
+            FileIdBothDirectoryRestartInfo
+        } else {
+            FileIdBothDirectoryInfo
+        };
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                directory.as_raw_handle() as HANDLE,
+                class,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+            )
+        };
+        if ok == 0 {
+            let raw = std::io::Error::last_os_error().raw_os_error();
+            if raw == Some(windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES as i32) {
+                break;
+            }
+            return Err(NativeError::Unsupported);
+        }
+        restart = false;
+        let mut offset = 0_usize;
+        loop {
+            if offset + size_of::<FILE_ID_BOTH_DIR_INFO>() > buffer.len() {
+                return Err(NativeError::InvalidEntry);
+            }
+            let info = unsafe { &*(buffer.as_ptr().add(offset) as *const FILE_ID_BOTH_DIR_INFO) };
+            let name_bytes = info.FileNameLength as usize;
+            let fixed = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+            if name_bytes % 2 != 0 || offset + fixed + name_bytes > buffer.len() {
+                return Err(NativeError::InvalidEntry);
+            }
+            let wide = unsafe {
+                std::slice::from_raw_parts(
+                    (buffer.as_ptr().add(offset + fixed)).cast::<u16>(),
+                    name_bytes / 2,
+                )
+            };
+            names.push(String::from_utf16(wide).map_err(|_| NativeError::InvalidEntry)?);
+            if info.NextEntryOffset == 0 {
+                break;
+            }
+            offset = offset
+                .checked_add(info.NextEntryOffset as usize)
+                .ok_or(NativeError::InvalidEntry)?;
+        }
+    }
+    Ok(names)
 }
 
 pub fn rename_no_replace(
@@ -362,13 +495,13 @@ fn nt_open(
             Err(NativeError::Io)
         };
     }
+    let file = unsafe { File::from_raw_handle(handle as _) };
     if !matches!(
         status.information,
         FILE_CREATED | FILE_OPENED | FILE_SUPERSEDED
     ) {
         return Err(NativeError::Io);
     }
-    let file = unsafe { File::from_raw_handle(handle as _) };
     verify_not_reparse(&file)?;
     if kind == FILE_DIRECTORY_FILE {
         verify_directory(&file)?;

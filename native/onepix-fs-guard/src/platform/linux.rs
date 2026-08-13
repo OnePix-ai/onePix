@@ -10,6 +10,10 @@ pub fn rename_no_replace(
     output: &File,
     task_name: &CStr,
 ) -> Result<(), NativeError> {
+    #[cfg(test)]
+    if TEST_UNSUPPORTED_RENAME.with(|fail| fail.replace(false)) {
+        return Err(NativeError::Unsupported);
+    }
     let result = unsafe {
         libc::syscall(
             libc::SYS_renameat2,
@@ -31,4 +35,14 @@ pub fn rename_no_replace(
             _ => Err(NativeError::Io),
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_UNSUPPORTED_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next_rename_unsupported() {
+    TEST_UNSUPPORTED_RENAME.with(|fail| fail.set(true));
 }

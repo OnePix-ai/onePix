@@ -19,6 +19,7 @@ pub enum PublicationErrorKind {
     InvalidRoot,
     InvalidRequest,
     ReservedPath,
+    CapacityFull,
     SlotOccupied,
     ArtifactOrder,
     ArtifactMismatch,
@@ -26,6 +27,12 @@ pub enum PublicationErrorKind {
     UnsupportedFilesystem,
     IdentityChanged,
     Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeOutcome {
+    AlreadyCommittedExact(CommittedReceipt),
+    Conflict,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +127,73 @@ impl GuardedProjectRoot {
     pub fn opaque_identity(&self) -> String {
         platform::opaque(self.root_identity)
     }
+
+    pub fn probe_committed_exact(
+        &self,
+        request: &PublicationRequest,
+        artifacts: &[ArtifactSpec],
+    ) -> Result<ProbeOutcome, PublicationError> {
+        self.probe_committed_exact_inner(request, artifacts, || {})
+    }
+
+    fn probe_committed_exact_inner(
+        &self,
+        request: &PublicationRequest,
+        artifacts: &[ArtifactSpec],
+        before_final_revalidation: impl FnOnce(),
+    ) -> Result<ProbeOutcome, PublicationError> {
+        validate_request(request)?;
+        crate::protocol::validate_manifest(artifacts)
+            .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRequest))?;
+        if crate::protocol::canonical_manifest_sha256(artifacts) != request.manifest_sha256 {
+            return Ok(ProbeOutcome::Conflict);
+        }
+        let output_name = CString::new(OUTPUT_DIRECTORY_NAME).expect("fixed output name");
+        let output = match platform::open_dir_at(&self.root, &output_name) {
+            Ok(output) => output,
+            Err(NativeError::NotFound) => return Ok(ProbeOutcome::Conflict),
+            Err(error) => return Err(map_before_native(error)),
+        };
+        let output_identity = platform::identity(&output).map_err(map_before_native)?;
+        require_same_volume(self.root_identity, output_identity).map_err(map_before_native)?;
+        let task_name = CString::new(request.task_id.as_bytes())
+            .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRequest))?;
+        let final_root = match platform::open_dir_at(&output, &task_name) {
+            Ok(root) => root,
+            Err(NativeError::NotFound) => return Ok(ProbeOutcome::Conflict),
+            Err(_) => return Ok(ProbeOutcome::Conflict),
+        };
+        let final_identity = platform::identity(&final_root).map_err(map_before_native)?;
+        require_same_volume(self.root_identity, final_identity).map_err(map_before_native)?;
+        if !marker_matches(&final_root, self.root_identity, request)? {
+            return Ok(ProbeOutcome::Conflict);
+        }
+        for artifact in artifacts {
+            if !artifact_matches(&final_root, self.root_identity, artifact)? {
+                return Ok(ProbeOutcome::Conflict);
+            }
+        }
+        let expected = artifacts
+            .iter()
+            .map(|artifact| artifact.relative_path.as_str())
+            .collect::<Vec<_>>();
+        if !platform::tree_contains_exactly(&final_root, &expected, INTERNAL_MARKER_NAME)
+            .map_err(map_before_native)?
+        {
+            return Ok(ProbeOutcome::Conflict);
+        }
+        before_final_revalidation();
+        if platform::revalidate_at(&self.parent, &self.name, self.root_identity, true).is_err()
+            || platform::revalidate_at(&self.root, &output_name, output_identity, true).is_err()
+            || platform::revalidate_at(&output, &task_name, final_identity, true).is_err()
+        {
+            return Ok(ProbeOutcome::Conflict);
+        }
+        Ok(ProbeOutcome::AlreadyCommittedExact(CommittedReceipt {
+            attempt_id: request.attempt_id.clone(),
+            manifest_sha256: request.manifest_sha256.clone(),
+        }))
+    }
 }
 
 #[derive(Debug)]
@@ -188,7 +262,28 @@ impl PublicationSession {
         let slot = match platform::create_dir_exclusive(&staging, &slot_name) {
             Ok(slot) => slot,
             Err(NativeError::Exists) => {
-                return Err(PublicationError::before(PublicationErrorKind::SlotOccupied))
+                let all_slots_occupied = (0..FIXED_SLOT_COUNT).all(|slot| {
+                    let name =
+                        CString::new(format!("slot-{slot:02}")).expect("fixed ASCII slot name");
+                    match platform::open_dir_at(&staging, &name) {
+                        Ok(directory) => platform::identity(&directory)
+                            .map(|identity| {
+                                require_same_volume(project.root_identity, identity).is_ok()
+                            })
+                            .unwrap_or(false),
+                        Err(_) => false,
+                    }
+                });
+                return Err(PublicationError::before(if all_slots_occupied {
+                    PublicationErrorKind::CapacityFull
+                } else {
+                    PublicationErrorKind::SlotOccupied
+                }));
+            }
+            Err(NativeError::CreatedButUnopened) => {
+                return Err(PublicationError::retained(
+                    PublicationErrorKind::IdentityChanged,
+                ))
             }
             Err(error) => return Err(map_before_native(error)),
         };
@@ -628,6 +723,117 @@ fn split_artifact_path(path: &str) -> Result<Vec<CString>, PublicationError> {
         .collect()
 }
 
+fn marker_matches(
+    final_root: &File,
+    root_identity: FileIdentity,
+    request: &PublicationRequest,
+) -> Result<bool, PublicationError> {
+    let marker_name = CString::new(INTERNAL_MARKER_NAME).expect("fixed marker name");
+    let marker = match platform::open_regular_at(final_root, &marker_name) {
+        Ok(marker) => marker,
+        Err(_) => return Ok(false),
+    };
+    let identity = platform::identity(&marker).map_err(map_before_native)?;
+    if require_same_volume(root_identity, identity).is_err() {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    marker
+        .take(4097)
+        .read_to_end(&mut bytes)
+        .map_err(|_| PublicationError::before(PublicationErrorKind::Failed))?;
+    if bytes.len() > 4096 {
+        return Ok(false);
+    }
+    let expected = serde_json::to_vec(&AttemptMarker {
+        protocol_version: &request.protocol_version,
+        project_id: &request.project_id,
+        task_id: &request.task_id,
+        attempt_id: &request.attempt_id,
+        slot: request.slot,
+        manifest_sha256: &request.manifest_sha256,
+    })
+    .map_err(|_| PublicationError::before(PublicationErrorKind::Failed))?;
+    if bytes != expected {
+        return Ok(false);
+    }
+    Ok(platform::revalidate_at(final_root, &marker_name, identity, false).is_ok())
+}
+
+fn artifact_matches(
+    final_root: &File,
+    root_identity: FileIdentity,
+    artifact: &ArtifactSpec,
+) -> Result<bool, PublicationError> {
+    let segments = split_artifact_path(&artifact.relative_path)?;
+    let mut directory = final_root
+        .try_clone()
+        .map_err(|_| PublicationError::before(PublicationErrorKind::Failed))?;
+    let mut directory_identities = Vec::new();
+    for segment in &segments[..segments.len() - 1] {
+        directory = match platform::open_dir_at(&directory, segment) {
+            Ok(directory) => directory,
+            Err(_) => return Ok(false),
+        };
+        let identity = platform::identity(&directory).map_err(map_before_native)?;
+        if require_same_volume(root_identity, identity).is_err() {
+            return Ok(false);
+        }
+        directory_identities.push(identity);
+    }
+    let mut file =
+        match platform::open_regular_at(&directory, segments.last().expect("artifact has leaf")) {
+            Ok(file) => file,
+            Err(_) => return Ok(false),
+        };
+    let identity = platform::identity(&file).map_err(map_before_native)?;
+    if require_same_volume(root_identity, identity).is_err()
+        || file
+            .metadata()
+            .map_err(|_| PublicationError::before(PublicationErrorKind::Failed))?
+            .len()
+            != artifact.byte_count
+    {
+        return Ok(false);
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|_| PublicationError::before(PublicationErrorKind::Failed))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    if format!("{:x}", hasher.finalize()) != artifact.sha256 {
+        return Ok(false);
+    }
+    let mut revalidated_directory = final_root
+        .try_clone()
+        .map_err(|_| PublicationError::before(PublicationErrorKind::Failed))?;
+    for (segment, expected) in segments[..segments.len() - 1]
+        .iter()
+        .zip(directory_identities)
+    {
+        if platform::revalidate_at(&revalidated_directory, segment, expected, true).is_err() {
+            return Ok(false);
+        }
+        revalidated_directory = match platform::open_dir_at(&revalidated_directory, segment) {
+            Ok(directory) => directory,
+            Err(_) => return Ok(false),
+        };
+    }
+    Ok(platform::revalidate_at(
+        &revalidated_directory,
+        segments.last().expect("artifact has leaf"),
+        identity,
+        false,
+    )
+    .is_ok())
+}
+
 fn c_string(value: &OsStr) -> Result<CString, ()> {
     #[cfg(unix)]
     {
@@ -658,13 +864,14 @@ fn map_native_kind(error: NativeError) -> PublicationErrorKind {
         }
         NativeError::Exists => PublicationErrorKind::SlotOccupied,
         NativeError::IdentityChanged => PublicationErrorKind::IdentityChanged,
+        NativeError::CreatedButUnopened => PublicationErrorKind::IdentityChanged,
         NativeError::Unsupported => PublicationErrorKind::UnsupportedFilesystem,
         NativeError::Io => PublicationErrorKind::Failed,
     }
 }
 
 fn require_same_volume(root: FileIdentity, candidate: FileIdentity) -> Result<(), NativeError> {
-    if root.volume == candidate.volume {
+    if root.volume == candidate.volume && root.mount == candidate.mount {
         Ok(())
     } else {
         Err(NativeError::Unsupported)
@@ -710,18 +917,22 @@ mod tests {
     use crate::protocol::canonical_manifest_sha256;
     use std::path::PathBuf;
     use std::process;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TEST_DIRECTORY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
     struct TestDir(PathBuf);
     impl TestDir {
         fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
-                "onepix-rename-race-{}-{}",
+                "onepix-rename-race-{}-{}-{}",
                 process::id(),
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap()
-                    .as_nanos()
+                    .as_nanos(),
+                TEST_DIRECTORY_SEQUENCE.fetch_add(1, Ordering::Relaxed)
             ));
             std::fs::create_dir(&path).unwrap();
             Self(std::fs::canonicalize(path).unwrap())
@@ -852,6 +1063,21 @@ mod tests {
                 .join(STAGING_PARENT_NAME)
                 .join("slot-00");
             assert!(slot.exists(), "{point:?}");
+            let marker = slot.join(INTERNAL_MARKER_NAME);
+            match point {
+                FailurePoint::Marker => assert!(!marker.exists()),
+                _ => assert!(marker.exists()),
+            }
+            let artifact = slot.join(relative_path);
+            match point {
+                FailurePoint::ArtifactFlush
+                | FailurePoint::ArtifactVerify
+                | FailurePoint::TreeFlush
+                | FailurePoint::Rename => {
+                    assert_eq!(std::fs::read(&artifact).unwrap(), bytes, "{point:?}")
+                }
+                _ => {}
+            }
             assert!(!project
                 .0
                 .join(OUTPUT_DIRECTORY_NAME)
@@ -859,5 +1085,209 @@ mod tests {
                 .exists());
             TEST_FAILURE_POINT.with(|failure| failure.set(None));
         }
+    }
+
+    #[test]
+    fn unsupported_no_replace_adapter_result_is_retained() {
+        let project = TestDir::new();
+        let bytes = b"x";
+        let spec = ArtifactSpec::new(0, "x.txt".into(), 1, format!("{:x}", Sha256::digest(bytes)))
+            .unwrap();
+        let root = GuardedProjectRoot::open(&project.0).unwrap();
+        let mut session = PublicationSession::reserve(
+            root,
+            PublicationRequest {
+                protocol_version: PROTOCOL_VERSION.into(),
+                project_id: "project-a".into(),
+                task_id: "task-a".into(),
+                attempt_id: "attempt-a".into(),
+                slot: 0,
+                manifest_sha256: canonical_manifest_sha256(std::slice::from_ref(&spec)),
+            },
+        )
+        .unwrap();
+        session.start_artifact(&spec).unwrap();
+        session.write_artifact(0, bytes).unwrap();
+        session.finish_artifact(0).unwrap();
+        crate::platform::fail_next_rename_unsupported();
+        let error = session.commit_no_replace().unwrap_err();
+        assert_eq!(error.kind(), PublicationErrorKind::UnsupportedFilesystem);
+        assert!(error.is_retained());
+        assert_eq!(
+            std::fs::read(
+                project
+                    .0
+                    .join(OUTPUT_DIRECTORY_NAME)
+                    .join(STAGING_PARENT_NAME)
+                    .join("slot-00/x.txt")
+            )
+            .unwrap(),
+            bytes
+        );
+    }
+
+    #[test]
+    fn mount_identity_mismatch_is_rejected_even_when_volume_matches() {
+        let root = FileIdentity {
+            volume: 7,
+            mount: 11,
+            file: [1; 16],
+        };
+        let bind_mount = FileIdentity {
+            volume: 7,
+            mount: 12,
+            file: [2; 16],
+        };
+        assert_eq!(
+            require_same_volume(root, bind_mount),
+            Err(NativeError::Unsupported)
+        );
+    }
+
+    #[test]
+    fn created_but_unopened_slot_is_retained_and_never_cleaned() {
+        let project = TestDir::new();
+        let spec =
+            ArtifactSpec::new(0, "x.txt".into(), 1, format!("{:x}", Sha256::digest(b"x"))).unwrap();
+        let root = GuardedProjectRoot::open(&project.0).unwrap();
+        crate::platform::fail_next_created_directory_open();
+        let error = PublicationSession::reserve(
+            root,
+            PublicationRequest {
+                protocol_version: PROTOCOL_VERSION.into(),
+                project_id: "project-a".into(),
+                task_id: "task-a".into(),
+                attempt_id: "attempt-a".into(),
+                slot: 0,
+                manifest_sha256: canonical_manifest_sha256(&[spec]),
+            },
+        )
+        .unwrap_err();
+        assert!(error.is_retained());
+        assert!(project
+            .0
+            .join(OUTPUT_DIRECTORY_NAME)
+            .join(STAGING_PARENT_NAME)
+            .join("slot-00")
+            .exists());
+    }
+
+    #[test]
+    fn exact_committed_probe_accepts_only_the_exact_tree() {
+        for mutation in ["none", "extra", "marker", "artifact", "link", "replacement"] {
+            let project = TestDir::new();
+            let bytes = b"exact";
+            let spec = ArtifactSpec::new(
+                0,
+                "dir/x.txt".into(),
+                bytes.len() as u64,
+                format!("{:x}", Sha256::digest(bytes)),
+            )
+            .unwrap();
+            let request = PublicationRequest {
+                protocol_version: PROTOCOL_VERSION.into(),
+                project_id: "project-a".into(),
+                task_id: "task-a".into(),
+                attempt_id: "attempt-a".into(),
+                slot: 0,
+                manifest_sha256: canonical_manifest_sha256(std::slice::from_ref(&spec)),
+            };
+            let root = GuardedProjectRoot::open(&project.0).unwrap();
+            let mut session = PublicationSession::reserve(root, request.clone()).unwrap();
+            session.start_artifact(&spec).unwrap();
+            session.write_artifact(0, bytes).unwrap();
+            session.finish_artifact(0).unwrap();
+            session.commit_no_replace().unwrap();
+
+            let final_root = project.0.join(OUTPUT_DIRECTORY_NAME).join("task-a");
+            match mutation {
+                "none" => {}
+                "extra" => std::fs::write(final_root.join("extra.txt"), b"extra").unwrap(),
+                "marker" => {
+                    std::fs::write(final_root.join(INTERNAL_MARKER_NAME), b"different marker")
+                        .unwrap()
+                }
+                "artifact" => std::fs::write(final_root.join("dir/x.txt"), b"other").unwrap(),
+                "link" => {
+                    std::fs::hard_link(final_root.join("dir/x.txt"), final_root.join("linked.txt"))
+                        .unwrap();
+                }
+                "replacement" => {
+                    std::fs::rename(&final_root, final_root.with_extension("old")).unwrap();
+                    std::fs::create_dir(&final_root).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let before = directory_snapshot(&final_root);
+            let root = GuardedProjectRoot::open(&project.0).unwrap();
+            let outcome = root
+                .probe_committed_exact(&request, std::slice::from_ref(&spec))
+                .unwrap();
+            if mutation == "none" {
+                assert!(matches!(outcome, ProbeOutcome::AlreadyCommittedExact(_)));
+            } else {
+                assert_eq!(outcome, ProbeOutcome::Conflict, "{mutation}");
+            }
+            assert_eq!(directory_snapshot(&final_root), before, "{mutation}");
+        }
+    }
+
+    #[test]
+    fn exact_probe_revalidates_the_public_name_after_streaming() {
+        let project = TestDir::new();
+        let bytes = b"exact";
+        let spec = ArtifactSpec::new(
+            0,
+            "x.txt".into(),
+            bytes.len() as u64,
+            format!("{:x}", Sha256::digest(bytes)),
+        )
+        .unwrap();
+        let request = PublicationRequest {
+            protocol_version: PROTOCOL_VERSION.into(),
+            project_id: "project-a".into(),
+            task_id: "task-a".into(),
+            attempt_id: "attempt-a".into(),
+            slot: 0,
+            manifest_sha256: canonical_manifest_sha256(std::slice::from_ref(&spec)),
+        };
+        let root = GuardedProjectRoot::open(&project.0).unwrap();
+        let mut session = PublicationSession::reserve(root, request.clone()).unwrap();
+        session.start_artifact(&spec).unwrap();
+        session.write_artifact(0, bytes).unwrap();
+        session.finish_artifact(0).unwrap();
+        session.commit_no_replace().unwrap();
+        let final_root = project.0.join(OUTPUT_DIRECTORY_NAME).join("task-a");
+        let root = GuardedProjectRoot::open(&project.0).unwrap();
+        let outcome = root
+            .probe_committed_exact_inner(&request, std::slice::from_ref(&spec), || {
+                std::fs::rename(&final_root, final_root.with_extension("old")).unwrap();
+                std::fs::create_dir(&final_root).unwrap();
+            })
+            .unwrap();
+        assert_eq!(outcome, ProbeOutcome::Conflict);
+        assert!(final_root.with_extension("old").join("x.txt").exists());
+    }
+
+    fn directory_snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        fn visit(base: &Path, path: &Path, entries: &mut Vec<(PathBuf, Vec<u8>)>) {
+            if let Ok(listed) = std::fs::read_dir(path) {
+                for entry in listed {
+                    let entry = entry.unwrap();
+                    let entry_path = entry.path();
+                    let relative = entry_path.strip_prefix(base).unwrap().to_path_buf();
+                    if entry.file_type().unwrap().is_dir() {
+                        entries.push((relative.clone(), Vec::new()));
+                        visit(base, &entry_path, entries);
+                    } else {
+                        entries.push((relative, std::fs::read(&entry_path).unwrap()));
+                    }
+                }
+            }
+        }
+        let mut entries = Vec::new();
+        visit(root, root, &mut entries);
+        entries.sort();
+        entries
     }
 }

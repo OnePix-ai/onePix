@@ -1,8 +1,12 @@
-use onepix_fs_guard::fs_guard::{GuardedProjectRoot, PublicationRequest, PublicationSession};
-use onepix_fs_guard::lease::ProjectLease;
+use onepix_fs_guard::deadline::DeadlineReader;
+use onepix_fs_guard::fs_guard::{
+    GuardedProjectRoot, ProbeOutcome, PublicationError, PublicationErrorKind, PublicationRequest,
+    PublicationSession,
+};
+use onepix_fs_guard::lease::{LeaseError, ProjectLease};
 use onepix_fs_guard::protocol::{
-    parse_input_line, Action, ActionResult, BoundedLineReader, GuardError, OutputFrame,
-    ProtocolMachine, MAX_LINE_BYTES,
+    parse_input_line, Action, ActionResult, BoundedLineReader, GuardError, NativeCode, OutputFrame,
+    ProtocolMachine, MAX_LINE_BYTES, PROTOCOL_VERSION,
 };
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -84,6 +88,21 @@ struct PublishExecutor {
     committed: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct NativeFailure {
+    code: NativeCode,
+    retained: bool,
+}
+
+impl NativeFailure {
+    fn failed(code: NativeCode) -> Self {
+        Self {
+            code,
+            retained: false,
+        }
+    }
+}
+
 impl PublishExecutor {
     fn new(lease_root: PathBuf, project_root: PathBuf) -> Self {
         Self {
@@ -106,12 +125,13 @@ impl PublishExecutor {
         self.committed
     }
 
-    fn execute(&mut self, action: Action) -> Result<(u64, ActionResult), ()> {
+    fn execute(&mut self, action: Action) -> Result<(u64, ActionResult), NativeFailure> {
         match action {
             Action::AcquireLease { token, request } => {
-                let lease =
-                    ProjectLease::acquire(&self.lease_root, &request.project_id).map_err(|_| ())?;
-                let project = GuardedProjectRoot::open(&self.project_root_path).map_err(|_| ())?;
+                let lease = ProjectLease::acquire(&self.lease_root, &request.project_id)
+                    .map_err(map_lease_error)?;
+                let project = GuardedProjectRoot::open(&self.project_root_path)
+                    .map_err(map_publication_error)?;
                 let root_identity = project.opaque_identity();
                 self.lease = Some(lease);
                 self.project = Some(project);
@@ -126,8 +146,14 @@ impl PublishExecutor {
             }
             Action::StartArtifact { token, artifact } => {
                 if self.session.is_none() {
-                    let request = self.request.as_ref().ok_or(())?;
-                    let project = self.project.take().ok_or(())?;
+                    let request = self
+                        .request
+                        .as_ref()
+                        .ok_or_else(|| NativeFailure::failed(NativeCode::Protocol))?;
+                    let project = self
+                        .project
+                        .take()
+                        .ok_or_else(|| NativeFailure::failed(NativeCode::Protocol))?;
                     let reserved = PublicationSession::reserve(
                         project,
                         PublicationRequest {
@@ -146,15 +172,15 @@ impl PublishExecutor {
                         }
                         Err(error) => {
                             self.reserved_ever |= error.is_retained();
-                            return Err(());
+                            return Err(map_publication_error(error));
                         }
                     }
                 }
                 self.session
                     .as_mut()
-                    .ok_or(())?
+                    .ok_or_else(|| NativeFailure::failed(NativeCode::Protocol))?
                     .start_artifact(&artifact)
-                    .map_err(|_| ())?;
+                    .map_err(map_publication_error)?;
                 Ok((token, ActionResult::ArtifactReady { token }))
             }
             Action::WriteChunk {
@@ -165,29 +191,55 @@ impl PublishExecutor {
             } => {
                 self.session
                     .as_mut()
-                    .ok_or(())?
+                    .ok_or_else(|| NativeFailure::failed(NativeCode::Protocol))?
                     .write_artifact(index, &bytes)
-                    .map_err(|_| ())?;
+                    .map_err(map_publication_error)?;
                 Ok((token, ActionResult::ChunkWritten { token }))
             }
             Action::FinishArtifact { token, index, .. } => {
                 self.session
                     .as_mut()
-                    .ok_or(())?
+                    .ok_or_else(|| NativeFailure::failed(NativeCode::Protocol))?
                     .finish_artifact(index)
-                    .map_err(|_| ())?;
+                    .map_err(map_publication_error)?;
                 Ok((token, ActionResult::ArtifactVerified { token }))
             }
             Action::Commit { token, .. } => {
                 self.session
                     .take()
-                    .ok_or(())?
+                    .ok_or_else(|| NativeFailure::failed(NativeCode::Protocol))?
                     .commit_no_replace()
-                    .map_err(|_| ())?;
+                    .map_err(map_publication_error)?;
                 self.committed = true;
                 Ok((token, ActionResult::Committed { token }))
             }
-            _ => Err(()),
+            Action::ProbeCommitted { token, request } => {
+                let project = self
+                    .project
+                    .as_ref()
+                    .ok_or_else(|| NativeFailure::failed(NativeCode::Protocol))?;
+                let publication = PublicationRequest {
+                    protocol_version: PROTOCOL_VERSION.into(),
+                    project_id: request.publication.project_id,
+                    task_id: request.publication.task_id,
+                    attempt_id: request.publication.attempt_id,
+                    slot: request.publication.slot,
+                    manifest_sha256: request.publication.manifest_sha256,
+                };
+                let result = project
+                    .probe_committed_exact(&publication, &request.artifacts)
+                    .map_err(map_publication_error)?;
+                match result {
+                    ProbeOutcome::AlreadyCommittedExact(_) => {
+                        self.committed = true;
+                        Ok((token, ActionResult::AlreadyCommittedExact { token }))
+                    }
+                    ProbeOutcome::Conflict => {
+                        Ok((token, ActionResult::CommittedConflict { token }))
+                    }
+                }
+            }
+            _ => Err(NativeFailure::failed(NativeCode::Protocol)),
         }
     }
 }
@@ -196,40 +248,69 @@ fn run_publish(lease_root: PathBuf, project_root: PathBuf) -> i32 {
     let mut machine = ProtocolMachine::new();
     let mut executor = PublishExecutor::new(lease_root, project_root);
     let stdin = io::stdin();
-    let mut reader = BoundedLineReader::new(stdin.lock(), MAX_LINE_BYTES);
+    let locked = stdin.lock();
+    let handle = stdin_handle(&locked);
+    let mut reader = BoundedLineReader::new(DeadlineReader::new(locked, handle), MAX_LINE_BYTES);
     let mut stdout = io::BufWriter::new(io::stdout().lock());
     loop {
         let raw = match reader.next_line() {
-            Ok(Some(raw)) => raw,
+            Ok(Some(raw)) => {
+                reader.reader_mut().mark_frame();
+                raw
+            }
             Ok(None) => {
                 let frame = if executor.has_reserved_slot() {
-                    machine.terminal_retained("PARENT_CLOSED")
+                    machine.terminal_retained(NativeCode::ParentClosed)
                 } else {
-                    machine.terminal_failed("PARENT_CLOSED")
+                    machine.terminal_failed(NativeCode::ParentClosed)
                 };
                 let _ = emit_action(&mut stdout, frame, &mut machine, &mut executor);
                 return 1;
             }
-            Err(_) => return terminal_error(&mut stdout, &mut machine, &executor, "PROTOCOL"),
+            Err(error) => {
+                let code = if error == GuardError::Timeout {
+                    NativeCode::Timeout
+                } else {
+                    NativeCode::Protocol
+                };
+                return terminal_error(&mut stdout, &mut machine, &executor, code, false);
+            }
         };
         let action = match decode(&mut machine, raw) {
             Ok(action) => action,
-            Err(()) => return terminal_error(&mut stdout, &mut machine, &executor, "PROTOCOL"),
+            Err(()) => {
+                return terminal_error(
+                    &mut stdout,
+                    &mut machine,
+                    &executor,
+                    NativeCode::Protocol,
+                    false,
+                )
+            }
         };
         if matches!(action, Action::Abort { .. }) {
             let frame = if executor.has_reserved_slot() {
-                machine.terminal_retained("ABORTED")
+                machine.terminal_retained(NativeCode::Aborted)
             } else {
-                machine.terminal_failed("ABORTED")
+                machine.terminal_failed(NativeCode::Aborted)
             };
             let _ = emit_action(&mut stdout, frame, &mut machine, &mut executor);
             return 1;
         }
-        if emit_action(&mut stdout, Ok(action), &mut machine, &mut executor).is_err() {
-            return terminal_error(&mut stdout, &mut machine, &executor, "FILESYSTEM");
+        if let Err(error) = emit_action(&mut stdout, Ok(action), &mut machine, &mut executor) {
+            if machine.is_terminal() || executor.is_committed() {
+                return 1;
+            }
+            return terminal_error(
+                &mut stdout,
+                &mut machine,
+                &executor,
+                error.code,
+                error.retained,
+            );
         }
         if machine.is_terminal() {
-            return 0;
+            return if executor.is_committed() { 0 } else { 1 };
         }
     }
 }
@@ -238,22 +319,41 @@ fn run_lease(lease_root: PathBuf) -> i32 {
     let mut machine = ProtocolMachine::new_lease();
     let mut lease: Option<ProjectLease> = None;
     let stdin = io::stdin();
-    let mut reader = BoundedLineReader::new(stdin.lock(), MAX_LINE_BYTES);
+    let locked = stdin.lock();
+    let handle = stdin_handle(&locked);
+    let mut reader = BoundedLineReader::new(DeadlineReader::new(locked, handle), MAX_LINE_BYTES);
     let mut stdout = io::BufWriter::new(io::stdout().lock());
     loop {
         let raw = match reader.next_line() {
-            Ok(Some(raw)) => raw,
-            Ok(None) => return if lease.is_some() { 0 } else { 1 },
-            Err(_) => return 1,
+            Ok(Some(raw)) => {
+                reader.reader_mut().mark_frame();
+                raw
+            }
+            Ok(None) => {
+                lease.take();
+                return lease_terminal(&mut stdout, &mut machine, NativeCode::ParentClosed);
+            }
+            Err(error) => {
+                lease.take();
+                let code = if error == GuardError::Timeout {
+                    NativeCode::Timeout
+                } else {
+                    NativeCode::Protocol
+                };
+                return lease_terminal(&mut stdout, &mut machine, code);
+            }
         };
         let action = match decode(&mut machine, raw) {
             Ok(action) => action,
-            Err(()) => return 1,
+            Err(()) => {
+                lease.take();
+                return lease_terminal(&mut stdout, &mut machine, NativeCode::Protocol);
+            }
         };
         let result = match action {
             Action::Emit(frame) => write_frame(&mut stdout, frame).map(|()| None),
             Action::AcquireMutationLease { token, project_id } => {
-                let acquired = ProjectLease::acquire(&lease_root, &project_id).map_err(|_| ());
+                let acquired = ProjectLease::acquire(&lease_root, &project_id);
                 match acquired {
                     Ok(acquired) => {
                         let identity = acquired.identity().to_owned();
@@ -266,7 +366,11 @@ fn run_lease(lease_root: PathBuf) -> i32 {
                             .map(Some)
                             .map_err(|_| ())
                     }
-                    Err(()) => Err(()),
+                    Err(error) => {
+                        let code = map_lease_error(error).code;
+                        lease.take();
+                        return lease_terminal(&mut stdout, &mut machine, code);
+                    }
                 }
             }
             Action::ReleaseLease { token } => {
@@ -276,7 +380,10 @@ fn run_lease(lease_root: PathBuf) -> i32 {
                     .map(Some)
                     .map_err(|_| ())
             }
-            Action::Abort { .. } => return 1,
+            Action::Abort { .. } => {
+                lease.take();
+                return lease_terminal(&mut stdout, &mut machine, NativeCode::Aborted);
+            }
             _ => Err(()),
         };
         match result {
@@ -286,7 +393,10 @@ fn run_lease(lease_root: PathBuf) -> i32 {
                 }
             }
             Ok(Some(_)) | Ok(None) => {}
-            Err(()) => return 1,
+            Err(()) => {
+                lease.take();
+                return lease_terminal(&mut stdout, &mut machine, NativeCode::Protocol);
+            }
         }
         if machine.is_terminal() {
             return 0;
@@ -312,22 +422,27 @@ fn emit_action(
     initial: Result<Action, GuardError>,
     machine: &mut ProtocolMachine,
     executor: &mut PublishExecutor,
-) -> Result<(), ()> {
-    let mut action = initial.map_err(|_| ())?;
+) -> Result<(), NativeFailure> {
+    let mut action = initial.map_err(|_| NativeFailure::failed(NativeCode::Protocol))?;
     loop {
         match action {
-            Action::Emit(frame) => return write_frame(stdout, frame),
+            Action::Emit(frame) => {
+                return write_frame(stdout, frame)
+                    .map_err(|_| NativeFailure::failed(NativeCode::Io))
+            }
             Action::EmitAndAct {
                 frame,
                 action: next,
             } => {
-                write_frame(stdout, frame)?;
+                write_frame(stdout, frame).map_err(|_| NativeFailure::failed(NativeCode::Io))?;
                 action = *next;
             }
             Action::AwaitInput => return Ok(()),
             native_action => {
                 let (_, result) = executor.execute(native_action)?;
-                action = machine.ack(result).map_err(|_| ())?;
+                action = machine
+                    .ack(result)
+                    .map_err(|_| NativeFailure::failed(NativeCode::Protocol))?;
             }
         }
     }
@@ -337,12 +452,13 @@ fn terminal_error(
     stdout: &mut impl Write,
     machine: &mut ProtocolMachine,
     executor: &PublishExecutor,
-    code: &str,
+    code: NativeCode,
+    force_retained: bool,
 ) -> i32 {
     if executor.is_committed() {
         return 1;
     }
-    let frame = if executor.has_reserved_slot() {
+    let frame = if force_retained || executor.has_reserved_slot() {
         machine.terminal_retained(code)
     } else {
         machine.terminal_failed(code)
@@ -351,6 +467,59 @@ fn terminal_error(
         let _ = write_frame(stdout, frame);
     }
     1
+}
+
+fn lease_terminal(stdout: &mut impl Write, machine: &mut ProtocolMachine, code: NativeCode) -> i32 {
+    if machine.is_terminal() {
+        return 1;
+    }
+    if let Ok(Action::Emit(frame)) = machine.terminal_failed(code) {
+        let _ = write_frame(stdout, frame);
+    }
+    1
+}
+
+fn map_publication_error(error: PublicationError) -> NativeFailure {
+    let code = match error.kind() {
+        PublicationErrorKind::InvalidRoot | PublicationErrorKind::InvalidRequest => {
+            NativeCode::InvalidRequest
+        }
+        PublicationErrorKind::ReservedPath
+        | PublicationErrorKind::ArtifactOrder
+        | PublicationErrorKind::ArtifactMismatch => NativeCode::Failed,
+        PublicationErrorKind::CapacityFull => NativeCode::CapacityFull,
+        PublicationErrorKind::SlotOccupied => NativeCode::SlotOccupied,
+        PublicationErrorKind::TargetExists => NativeCode::TargetExists,
+        PublicationErrorKind::UnsupportedFilesystem => NativeCode::UnsupportedFilesystem,
+        PublicationErrorKind::IdentityChanged => NativeCode::IdentityChanged,
+        PublicationErrorKind::Failed => NativeCode::Io,
+    };
+    NativeFailure {
+        code,
+        retained: error.is_retained(),
+    }
+}
+
+fn map_lease_error(error: LeaseError) -> NativeFailure {
+    let code = match error {
+        LeaseError::InvalidRoot | LeaseError::InvalidProjectId => NativeCode::InvalidRequest,
+        LeaseError::Busy => NativeCode::LeaseBusy,
+        LeaseError::Unsupported => NativeCode::UnsupportedFilesystem,
+        LeaseError::Failed => NativeCode::Io,
+    };
+    NativeFailure::failed(code)
+}
+
+#[cfg(unix)]
+fn stdin_handle(lock: &io::StdinLock<'_>) -> isize {
+    use std::os::fd::AsRawFd;
+    lock.as_raw_fd() as isize
+}
+
+#[cfg(windows)]
+fn stdin_handle(lock: &io::StdinLock<'_>) -> isize {
+    use std::os::windows::io::AsRawHandle;
+    lock.as_raw_handle() as isize
 }
 
 fn write_frame(out: &mut impl Write, frame: OutputFrame) -> Result<(), ()> {

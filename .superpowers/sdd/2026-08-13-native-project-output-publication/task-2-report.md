@@ -107,3 +107,94 @@ creating an AF_UNIX socket with `EPERM`, and unprivileged device-node creation w
 available; the same no-follow/non-blocking regular-file validation path that rejects the
 host-tested FIFO and directory types handles those entries, while native socket/device
 execution remains part of Task 7 platform verification.
+
+## Fix round 1 — review findings
+
+The round-1 review reported incomplete mount confinement, ambiguous post-`mkdirat`
+slot creation, missing helper-owned deadlines, a lock-entry replacement race, erased
+native error categories, missing boundary evidence, and no exact lost-response replay
+surface. The approved design's exact replay rule was confirmed to govern the narrower
+Task 2 brief.
+
+### Round-1 RED evidence
+
+- `exact_committed_probe_is_a_read_only_terminal_protocol_action` failed to compile
+  because `ProbeCommitted`, `AlreadyCommittedExact`, and the explicit output frame did
+  not exist.
+- `total_and_idle_deadlines_advance_independently` and the real held-stdin child test
+  failed to compile because the helper had no deadline module or timed input adapter.
+- After the first implementation step, the injected deadline-window assertion caught an
+  incorrect test timeline, and existing live lease tests exposed the unsafe interaction
+  between `poll(2)` and Rust's buffered `StdinLock`; production reads were changed to
+  direct handle reads after readiness instead of accepting the race.
+- `exact_probe_revalidates_the_public_name_after_streaming` failed to compile before the
+  final-entry identity revalidation hook and implementation existed.
+
+### Round-1 implementation and security self-review
+
+- `FileIdentity` now includes mount identity. Linux obtains `STATX_MNT_ID` with
+  `statx(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW)` and rejects kernels/filesystems that do
+  not report it. macOS combines `fstatfs` filesystem ID with `st_dev`; every opened
+  root/output/staging/slot/directory/file is checked against both identities. Windows
+  uses volume serial plus file ID and rejects reparse points. The host cannot create a
+  bind mount in the managed environment, so a same-volume/different-mount injection
+  proves the decision boundary without claiming a host bind-mount execution.
+- Slot creation distinguishes `CreatedButUnopened`; every error after successful
+  `mkdirat` is retained, `reserved_ever` propagates retained state, and the deterministic
+  post-mkdir/pre-open hook proves the slot remains without public visibility.
+- Both `publish` and `lease` use independent 10-minute total and 2-second idle-frame
+  deadlines. POSIX waits with `poll` then reads directly from the stdin descriptor;
+  Windows waits with `WaitForSingleObject` then uses `ReadFile`. No worker thread is
+  created. Real child tests keep stdin open, observe one `TIMEOUT` terminal, and prove a
+  timed-out lease releases its kernel lock.
+- Lease acquisition now records the opened lock identity, validates mount/volume,
+  acquires the OS lock, and handle-relatively reopens/revalidates the lease-root entry.
+  Deterministic post-open and post-lock replacement plus hardlink/symlink fixtures fail
+  closed, preventing two holders on replaced inodes.
+- The strict `NativeCode` enum preserves `TARGET_EXISTS`, `CAPACITY_FULL`,
+  `SLOT_OCCUPIED`, `IDENTITY_CHANGED`, `UNSUPPORTED_FILESYSTEM`, `LEASE_BUSY`,
+  `INVALID_REQUEST`, `PROTOCOL`, `IO`, `FAILED`, `RETAINED`, `ABORTED`, `TIMEOUT`, and
+  `PARENT_CLOSED`; no raw path or OS error crosses stdout/stderr. Publish and lease EOF,
+  abort, timeout, malformed input, contention, native failure, commit, and release paths
+  emit at most one terminal while stdout is writable. A committed/released output-write
+  failure never triggers a second terminal.
+- The read-only exact committed probe is available through the Rust API and strict
+  protocol. It opens the final tree handle-relatively; streams marker/artifact checks;
+  validates exact protocol/project/task/attempt/slot/manifest binding, type/link/size/
+  digest, directory set, and no extra entries; then revalidates project/output/final
+  names. Exact matches yield `already-committed-exact`; mismatch, extra entry, link,
+  content replacement, or entry replacement yields conflict without adopting, deleting,
+  or modifying anything. Durable intent authority remains outside native code for Task 4.
+- Unsupported no-replace evidence now reaches the platform adapter result. Every failure
+  phase asserts retained marker/artifact contents appropriate to that phase and no public
+  directory. The explicit threat limit is unchanged: a continuously malicious same-user
+  process is outside the claim; one-shot substitutions and every detected ambiguity fail
+  closed without recursive cleanup.
+- Windows exact-tree enumeration is handle-relative using
+  `GetFileInformationByHandleEx`; directory sync still returns `Unsupported` on failure,
+  never optimistic durability. Windows/Linux source is real cfg-gated code with no path
+  fallback, but was not cross-target compiled or run in this macOS-hosted round.
+
+### Fresh round-1 GREEN evidence
+
+Pinned Rust 1.85.1 host commands after all fixes:
+
+```text
+cargo fmt --manifest-path native/onepix-fs-guard/Cargo.toml --check
+PASS
+
+cargo clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+PASS
+
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --test lease --test publication --test deadlines
+PASS: 24 passed, 0 failed
+
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+PASS: 73 passed, 0 failed
+
+pnpm supply-chain:check
+SUPPLY_CHAIN_CHECK_PASS components=262
+
+git diff --check
+PASS
+```

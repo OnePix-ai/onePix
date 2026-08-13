@@ -1,4 +1,5 @@
 use super::{FileIdentity, NativeError};
+use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io;
@@ -41,6 +42,7 @@ pub fn identity(file: &File) -> Result<FileIdentity, NativeError> {
     let metadata = file.metadata().map_err(|_| NativeError::Io)?;
     Ok(FileIdentity {
         volume: metadata.dev(),
+        mount: mount_identity(file)?,
         file: (metadata.ino() as u128).to_be_bytes(),
     })
 }
@@ -60,7 +62,51 @@ pub fn create_dir_exclusive(parent: &File, name: &CStr) -> Result<File, NativeEr
             _ => Err(NativeError::Io),
         };
     }
-    open_dir_at(parent, name)
+    #[cfg(test)]
+    if TEST_FAIL_SLOT_OPEN.with(|fail| fail.replace(false)) {
+        return Err(NativeError::CreatedButUnopened);
+    }
+    open_dir_at(parent, name).map_err(|_| NativeError::CreatedButUnopened)
+}
+
+#[cfg(target_os = "linux")]
+fn mount_identity(file: &File) -> Result<u64, NativeError> {
+    let empty = CString::new("").expect("fixed empty path");
+    let mut stat: libc::statx = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::statx(
+            file.as_raw_fd(),
+            empty.as_ptr(),
+            libc::AT_EMPTY_PATH | libc::AT_SYMLINK_NOFOLLOW,
+            libc::STATX_MNT_ID,
+            &mut stat,
+        )
+    };
+    if result == 0 && stat.stx_mask & libc::STATX_MNT_ID != 0 {
+        Ok(stat.stx_mnt_id)
+    } else {
+        Err(NativeError::Unsupported)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn mount_identity(file: &File) -> Result<u64, NativeError> {
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut stat) } != 0 {
+        return Err(NativeError::Unsupported);
+    }
+    let fsid: [i32; 2] = unsafe { std::mem::transmute(stat.f_fsid) };
+    Ok(((fsid[0] as u32 as u64) << 32) | fsid[1] as u32 as u64)
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_FAIL_SLOT_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next_created_directory_open() {
+    TEST_FAIL_SLOT_OPEN.with(|fail| fail.set(true));
 }
 
 pub fn open_dir_at(parent: &File, name: &CStr) -> Result<File, NativeError> {
@@ -178,6 +224,96 @@ pub fn sync_dir(directory: &File) -> Result<(), NativeError> {
             Some(libc::EINVAL) | Some(libc::ENOTSUP) => NativeError::Unsupported,
             _ => NativeError::Io,
         })
+}
+
+pub fn tree_contains_exactly(
+    root: &File,
+    expected_artifacts: &[&str],
+    marker: &str,
+) -> Result<bool, NativeError> {
+    let mut expected_files = expected_artifacts
+        .iter()
+        .map(|path| (*path).to_owned())
+        .collect::<BTreeSet<_>>();
+    expected_files.insert(marker.to_owned());
+    let mut expected_directories = BTreeSet::new();
+    for path in expected_artifacts {
+        let mut prefix = String::new();
+        let segments = path.split('/').collect::<Vec<_>>();
+        for segment in &segments[..segments.len().saturating_sub(1)] {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(segment);
+            expected_directories.insert(prefix.clone());
+        }
+    }
+    let mut files = BTreeSet::new();
+    let mut directories = BTreeSet::new();
+    walk_tree(root, identity(root)?, "", &mut files, &mut directories)?;
+    Ok(files == expected_files && directories == expected_directories)
+}
+
+fn walk_tree(
+    directory: &File,
+    root_identity: FileIdentity,
+    prefix: &str,
+    files: &mut BTreeSet<String>,
+    directories: &mut BTreeSet<String>,
+) -> Result<(), NativeError> {
+    let duplicate = unsafe { libc::dup(directory.as_raw_fd()) };
+    if duplicate < 0 {
+        return Err(NativeError::Io);
+    }
+    let stream = unsafe { libc::fdopendir(duplicate) };
+    if stream.is_null() {
+        unsafe { libc::close(duplicate) };
+        return Err(NativeError::Io);
+    }
+    let result = (|| {
+        loop {
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                break;
+            }
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            if name.to_bytes() == b"." || name.to_bytes() == b".." {
+                continue;
+            }
+            let text = name.to_str().map_err(|_| NativeError::InvalidEntry)?;
+            let path = if prefix.is_empty() {
+                text.to_owned()
+            } else {
+                format!("{prefix}/{text}")
+            };
+            match open_dir_at(directory, name) {
+                Ok(child) => {
+                    let child_identity = identity(&child)?;
+                    if child_identity.volume != root_identity.volume
+                        || child_identity.mount != root_identity.mount
+                    {
+                        return Err(NativeError::Unsupported);
+                    }
+                    directories.insert(path.clone());
+                    walk_tree(&child, root_identity, &path, files, directories)?;
+                }
+                Err(NativeError::InvalidEntry) | Err(NativeError::Io) => {
+                    let file = open_regular_at(directory, name)?;
+                    let file_identity = identity(&file)?;
+                    if file_identity.volume != root_identity.volume
+                        || file_identity.mount != root_identity.mount
+                    {
+                        return Err(NativeError::Unsupported);
+                    }
+                    files.insert(path);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    })();
+    unsafe { libc::closedir(stream) };
+    result
 }
 
 fn verify_directory(file: &File) -> Result<(), NativeError> {

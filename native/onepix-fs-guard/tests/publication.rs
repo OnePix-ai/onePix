@@ -127,7 +127,7 @@ fn thirty_two_fixed_slots_are_exclusive_and_never_adopted() {
 
     let root = GuardedProjectRoot::open(project.path()).unwrap();
     let error = PublicationSession::reserve(root, request(0, "task-33", &spec)).unwrap_err();
-    assert_eq!(error.kind(), PublicationErrorKind::SlotOccupied);
+    assert_eq!(error.kind(), PublicationErrorKind::CapacityFull);
     assert!(!error.is_retained());
     drop(sessions);
 
@@ -136,7 +136,7 @@ fn thirty_two_fixed_slots_are_exclusive_and_never_adopted() {
         PublicationSession::reserve(root, request(0, "restart", &spec))
             .unwrap_err()
             .kind(),
-        PublicationErrorKind::SlotOccupied
+        PublicationErrorKind::CapacityFull
     );
 }
 
@@ -390,6 +390,7 @@ fn thirty_two_processes_reserve_all_slots_and_process_thirty_three_fails_pre_chu
     assert!(!output.status.success());
     let transcript = String::from_utf8(output.stdout).unwrap();
     assert_eq!(transcript.matches("\"type\":\"failed\"").count(), 1);
+    assert!(transcript.contains("\"code\":\"CAPACITY_FULL\""));
     assert!(!transcript.contains("\"type\":\"artifact-ready\""));
 
     for (mut child, _) in children {
@@ -573,4 +574,122 @@ fn malformed_input_before_and_after_reservation_has_one_sanitized_terminal() {
         );
         assert!(!String::from_utf8_lossy(&output.stderr).contains(project.path().to_str().unwrap()));
     }
+}
+
+#[test]
+fn process_terminal_codes_are_closed_and_phase_appropriate() {
+    use std::io::Write;
+
+    let project = TestDir::new("publish-codes-project");
+    let leases = TestDir::new("publish-codes-leases");
+    let spec = [artifact(0, "empty.txt", b"")];
+    let digest = canonical_manifest_sha256(&spec);
+    let manifest = serde_json::to_string(&spec).unwrap();
+    let frames = |slot: u8, tail: &str| {
+        format!(
+            "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}}\n\
+             {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-{slot}\",\"task_id\":\"task-{slot}\",\"attempt_id\":\"attempt-{slot}\",\"expected_revision\":1,\"slot\":{slot},\"manifest_sha256\":\"{digest}\"}}\n\
+             {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":{manifest}}}\n{tail}"
+        )
+    };
+    let mut holder = Command::new(env!("CARGO_BIN_EXE_onepix-fs-guard"))
+        .args(["publish", "--lease-root"])
+        .arg(leases.path())
+        .arg("--project-root")
+        .arg(project.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    holder
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(frames(0, "").as_bytes())
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+
+    let occupied = frames(0, "").replace("project-0", "project-other");
+    let output = run_publish_frames(leases.path(), project.path(), &occupied);
+    assert_single_terminal(&output, "failed", "SLOT_OCCUPIED");
+
+    let before = run_publish_frames(leases.path(), project.path(), "{bad}\n");
+    assert_single_terminal(&before, "failed", "PROTOCOL");
+
+    drop(holder.stdin.take());
+    assert!(!holder.wait().unwrap().success());
+}
+
+#[test]
+fn process_exact_probe_returns_receipt_without_modifying_the_final_tree() {
+    let project = TestDir::new("probe-process-project");
+    let leases = TestDir::new("probe-process-leases");
+    publish(project.path(), 0, "task-a", &[("result.txt", b"done")]).unwrap();
+    let spec = [artifact(0, "result.txt", b"done")];
+    let digest = canonical_manifest_sha256(&spec);
+    let manifest = serde_json::to_string(&spec).unwrap();
+    let probe = format!(
+        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}}\n\
+         {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"attempt_id\":\"attempt-0\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
+         {{\"frame_sequence\":2,\"type\":\"probe\",\"artifacts\":{manifest}}}\n"
+    );
+    let final_root = project.path().join("生成结果/task-a");
+    let before = std::fs::metadata(final_root.join("result.txt"))
+        .unwrap()
+        .ino();
+    let exact = run_publish_frames(leases.path(), project.path(), &probe);
+    assert_eq!(
+        exact
+            .matches("\"type\":\"already-committed-exact\"")
+            .count(),
+        1,
+        "{exact}"
+    );
+    assert_eq!(
+        std::fs::metadata(final_root.join("result.txt"))
+            .unwrap()
+            .ino(),
+        before
+    );
+
+    std::fs::write(final_root.join("extra.txt"), b"keep").unwrap();
+    let conflict = run_publish_frames(leases.path(), project.path(), &probe);
+    assert_single_terminal(&conflict, "failed", "TARGET_EXISTS");
+    assert_eq!(
+        std::fs::read(final_root.join("extra.txt")).unwrap(),
+        b"keep"
+    );
+}
+
+fn run_publish_frames(lease_root: &Path, project_root: &Path, frames: &str) -> String {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_onepix-fs-guard"))
+        .args(["publish", "--lease-root"])
+        .arg(lease_root)
+        .arg("--project-root")
+        .arg(project_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(frames.as_bytes())
+        .unwrap();
+    String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+}
+
+fn assert_single_terminal(transcript: &str, kind: &str, code: &str) {
+    assert_eq!(
+        transcript.matches(&format!("\"type\":\"{kind}\"")).count(),
+        1,
+        "{transcript}"
+    );
+    assert!(
+        transcript.contains(&format!("\"code\":\"{code}\"")),
+        "{transcript}"
+    );
 }

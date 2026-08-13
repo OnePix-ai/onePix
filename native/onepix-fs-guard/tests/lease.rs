@@ -153,3 +153,43 @@ fn killing_the_lease_process_releases_the_kernel_lock() {
     assert!(!child.wait().unwrap().success());
     ProjectLease::acquire(root.path(), "project-a").unwrap();
 }
+
+#[test]
+fn lease_busy_abort_eof_and_malformed_each_emit_one_terminal_and_release() {
+    let root = TestDir::new("lease-terminals");
+    let held = ProjectLease::acquire(root.path(), "project-a").unwrap();
+    let busy = run_lease_frames(
+        root.path(),
+        b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n",
+    );
+    assert_terminal(&busy, "LEASE_BUSY");
+    drop(held);
+
+    let malformed = run_lease_frames(root.path(), b"{bad}\n");
+    assert_terminal(&malformed, "PROTOCOL");
+
+    let abort = run_lease_frames(
+        root.path(),
+        b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n{\"frame_sequence\":2,\"type\":\"abort\"}\n",
+    );
+    assert_terminal(&abort, "ABORTED");
+    ProjectLease::acquire(root.path(), "project-a").unwrap();
+}
+
+fn run_lease_frames(root: &Path, frames: &[u8]) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_onepix-fs-guard"))
+        .args(["lease", "--lease-root"])
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(frames).unwrap();
+    String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+}
+
+fn assert_terminal(transcript: &str, code: &str) {
+    assert_eq!(transcript.matches("\"type\":\"failed\"").count(), 1);
+    assert!(transcript.contains(&format!("\"code\":\"{code}\"")));
+}

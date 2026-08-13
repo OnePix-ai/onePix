@@ -30,6 +30,14 @@ pub struct ProjectLease {
 
 impl ProjectLease {
     pub fn acquire(lease_root: &Path, project_id: &str) -> Result<Self, LeaseError> {
+        Self::acquire_inner(lease_root, project_id, |_| Ok(()))
+    }
+
+    fn acquire_inner(
+        lease_root: &Path,
+        project_id: &str,
+        mut hook: impl FnMut(LeaseHook) -> Result<(), LeaseError>,
+    ) -> Result<Self, LeaseError> {
         if !valid_id(project_id) {
             return Err(LeaseError::InvalidProjectId);
         }
@@ -37,8 +45,19 @@ impl ProjectLease {
         let name = CString::new(lock_name(project_id)).map_err(|_| LeaseError::InvalidProjectId)?;
         let file =
             platform::open_or_create_regular(&root, &name).map_err(|_| LeaseError::Failed)?;
-        let identity = platform::opaque(platform::identity(&file).map_err(|_| LeaseError::Failed)?);
+        let root_identity = platform::identity(&root).map_err(|_| LeaseError::Failed)?;
+        let file_identity = platform::identity(&file).map_err(|_| LeaseError::Failed)?;
+        if root_identity.volume != file_identity.volume
+            || root_identity.mount != file_identity.mount
+        {
+            return Err(LeaseError::Unsupported);
+        }
+        let identity = platform::opaque(file_identity);
+        hook(LeaseHook::Opened)?;
         imp::lock(&file)?;
+        hook(LeaseHook::Locked)?;
+        platform::revalidate_at(&root, &name, file_identity, false)
+            .map_err(|_| LeaseError::Failed)?;
         Ok(Self { file, identity })
     }
 
@@ -49,6 +68,12 @@ impl ProjectLease {
     pub fn as_file(&self) -> &File {
         &self.file
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeaseHook {
+    Opened,
+    Locked,
 }
 
 fn valid_id(value: &str) -> bool {
@@ -77,6 +102,71 @@ mod imp {
                 _ => Err(LeaseError::Failed),
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+    use std::process;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static TEST_DIRECTORY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+    impl TestDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "onepix-lease-race-{}-{}-{}",
+                process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+                TEST_DIRECTORY_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&path).unwrap();
+            Self(std::fs::canonicalize(path).unwrap())
+        }
+    }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn lock_entry_replacement_after_open_or_lock_fails_closed() {
+        for replacement_at in [LeaseHook::Opened, LeaseHook::Locked] {
+            let root = TestDir::new();
+            let name = root.0.join(lock_name("project-a"));
+            let error = ProjectLease::acquire_inner(&root.0, "project-a", |point| {
+                if point == replacement_at {
+                    std::fs::remove_file(&name).unwrap();
+                    std::fs::write(&name, b"replacement").unwrap();
+                }
+                Ok(())
+            })
+            .err();
+            assert_eq!(error, Some(LeaseError::Failed));
+            ProjectLease::acquire(&root.0, "project-a").unwrap();
+        }
+    }
+
+    #[test]
+    fn symlink_and_hardlinked_lock_entries_fail_closed() {
+        let root = TestDir::new();
+        let outside = root.0.join("outside");
+        std::fs::write(&outside, b"x").unwrap();
+        let name = root.0.join(lock_name("project-a"));
+        symlink(&outside, &name).unwrap();
+        assert!(ProjectLease::acquire(&root.0, "project-a").is_err());
+        std::fs::remove_file(&name).unwrap();
+        std::fs::hard_link(&outside, &name).unwrap();
+        assert!(ProjectLease::acquire(&root.0, "project-a").is_err());
     }
 }
 

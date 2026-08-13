@@ -85,11 +85,14 @@ impl<R: std::io::Read> BoundedLineReader<R> {
         let mut line = Vec::new();
         let mut one = [0_u8; 1];
         loop {
-            match self
-                .reader
-                .read(&mut one)
-                .map_err(|_| GuardError::MalformedFrame)?
-            {
+            let read = self.reader.read(&mut one).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::TimedOut {
+                    GuardError::Timeout
+                } else {
+                    GuardError::MalformedFrame
+                }
+            })?;
+            match read {
                 0 => {
                     return if line.is_empty() {
                         Ok(None)
@@ -116,6 +119,10 @@ impl<R: std::io::Read> BoundedLineReader<R> {
             }
         }
     }
+
+    pub fn reader_mut(&mut self) -> &mut R {
+        &mut self.reader
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +142,7 @@ pub enum GuardError {
     InputBudgetExceeded,
     OutputBudgetExceeded,
     AckMismatch,
+    Timeout,
 }
 impl fmt::Display for GuardError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -171,6 +179,11 @@ pub enum InputFrame {
         frame_sequence: u64,
         artifacts: Vec<ArtifactSpec>,
     },
+    #[serde(rename = "probe")]
+    Probe {
+        frame_sequence: u64,
+        artifacts: Vec<ArtifactSpec>,
+    },
     #[serde(rename = "chunk")]
     Chunk {
         frame_sequence: u64,
@@ -192,6 +205,7 @@ impl InputFrame {
             | Self::Publish { frame_sequence, .. }
             | Self::Lease { frame_sequence, .. }
             | Self::Manifest { frame_sequence, .. }
+            | Self::Probe { frame_sequence, .. }
             | Self::Chunk { frame_sequence, .. }
             | Self::Commit { frame_sequence }
             | Self::Release { frame_sequence }
@@ -242,6 +256,11 @@ pub struct CommitRequest {
     pub artifacts: Vec<ArtifactSpec>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeRequest {
+    pub publication: LeaseRequest,
+    pub artifacts: Vec<ArtifactSpec>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Emit(OutputFrame),
     EmitAndAct {
@@ -275,6 +294,10 @@ pub enum Action {
         token: u64,
         request: CommitRequest,
     },
+    ProbeCommitted {
+        token: u64,
+        request: ProbeRequest,
+    },
     ReleaseLease {
         token: u64,
     },
@@ -290,6 +313,8 @@ pub enum ActionResult {
     ChunkWritten { token: u64 },
     ArtifactVerified { token: u64 },
     Committed { token: u64 },
+    AlreadyCommittedExact { token: u64 },
+    CommittedConflict { token: u64 },
     MutationLeaseAcquired { token: u64, lease_identity: String },
     LeaseReleased { token: u64 },
     Aborted { token: u64 },
@@ -302,6 +327,8 @@ impl ActionResult {
             | Self::ChunkWritten { token }
             | Self::ArtifactVerified { token }
             | Self::Committed { token }
+            | Self::AlreadyCommittedExact { token }
+            | Self::CommittedConflict { token }
             | Self::MutationLeaseAcquired { token, .. }
             | Self::LeaseReleased { token }
             | Self::Aborted { token } => *token,
@@ -314,6 +341,7 @@ impl ActionResult {
             Self::ChunkWritten { .. } => Kind::Write,
             Self::ArtifactVerified { .. } => Kind::Finish,
             Self::Committed { .. } => Kind::Commit,
+            Self::AlreadyCommittedExact { .. } | Self::CommittedConflict { .. } => Kind::Probe,
             Self::MutationLeaseAcquired { .. } => Kind::MutationLease,
             Self::LeaseReleased { .. } => Kind::Release,
             Self::Aborted { .. } => Kind::Abort,
@@ -327,6 +355,7 @@ enum Kind {
     Write,
     Finish,
     Commit,
+    Probe,
     MutationLease,
     Release,
     Abort,
@@ -355,17 +384,40 @@ pub enum OutputFrame {
         attempt_id: String,
         manifest_sha256: String,
     },
+    AlreadyCommittedExact {
+        frame_sequence: u64,
+        attempt_id: String,
+        manifest_sha256: String,
+    },
     Released {
         frame_sequence: u64,
     },
     Retained {
         frame_sequence: u64,
-        code: String,
+        code: NativeCode,
     },
     Failed {
         frame_sequence: u64,
-        code: String,
+        code: NativeCode,
     },
+}
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NativeCode {
+    TargetExists,
+    CapacityFull,
+    SlotOccupied,
+    IdentityChanged,
+    UnsupportedFilesystem,
+    LeaseBusy,
+    InvalidRequest,
+    Protocol,
+    Io,
+    Failed,
+    Retained,
+    Aborted,
+    Timeout,
+    ParentClosed,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProtocolMode {
@@ -395,6 +447,7 @@ enum State {
     Writing(Ctx),
     Verify(Ctx),
     AwaitCommit(Ctx),
+    Probing(ProbeRequest),
     Done,
     Closed,
 }
@@ -547,6 +600,22 @@ impl ProtocolMachine {
                     };
                     self.state = State::Start(c.clone());
                     self.pending_start(c)
+                }
+            }
+            (State::Manifest(lease), InputFrame::Probe { artifacts, .. }) => {
+                if let Err(error) = validate_manifest(&artifacts) {
+                    return self.close(error);
+                }
+                if canonical_manifest_sha256(&artifacts) != lease.manifest_sha256 {
+                    Err(GuardError::ManifestDigestMismatch)
+                } else {
+                    let request = ProbeRequest {
+                        publication: lease.clone(),
+                        artifacts,
+                    };
+                    self.state = State::Probing(request.clone());
+                    let token = self.token(Kind::Probe)?;
+                    Ok(Action::ProbeCommitted { token, request })
                 }
             }
             (
@@ -709,6 +778,21 @@ impl ProtocolMachine {
                     manifest_sha256: c.lease.manifest_sha256,
                 })
             }
+            (State::Probing(request), ActionResult::AlreadyCommittedExact { .. }) => {
+                self.state = State::Done;
+                self.emit(OutputFrame::AlreadyCommittedExact {
+                    frame_sequence: 0,
+                    attempt_id: request.publication.attempt_id,
+                    manifest_sha256: request.publication.manifest_sha256,
+                })
+            }
+            (State::Probing(_), ActionResult::CommittedConflict { .. }) => {
+                self.state = State::Done;
+                self.emit(OutputFrame::Failed {
+                    frame_sequence: 0,
+                    code: NativeCode::TargetExists,
+                })
+            }
             (State::LeaseHeld, ActionResult::MutationLeaseAcquired { lease_identity, .. })
                 if !lease_identity.is_empty() =>
             {
@@ -725,7 +809,7 @@ impl ProtocolMachine {
                 self.state = State::Done;
                 self.emit(OutputFrame::Failed {
                     frame_sequence: 0,
-                    code: "ABORTED".into(),
+                    code: NativeCode::Aborted,
                 })
             }
             _ => Err(GuardError::AckMismatch),
@@ -793,6 +877,7 @@ impl ProtocolMachine {
             | OutputFrame::ArtifactReady { frame_sequence, .. }
             | OutputFrame::ArtifactVerified { frame_sequence, .. }
             | OutputFrame::Committed { frame_sequence, .. }
+            | OutputFrame::AlreadyCommittedExact { frame_sequence, .. }
             | OutputFrame::Released { frame_sequence }
             | OutputFrame::Retained { frame_sequence, .. }
             | OutputFrame::Failed { frame_sequence, .. } => *frame_sequence = n,
@@ -814,7 +899,7 @@ impl ProtocolMachine {
         self.output = total;
         Ok(Action::Emit(f))
     }
-    pub fn terminal_retained(&mut self, code: &str) -> Result<Action, GuardError> {
+    pub fn terminal_retained(&mut self, code: NativeCode) -> Result<Action, GuardError> {
         if matches!(self.state, State::Done) {
             return Err(GuardError::TerminalFrame);
         }
@@ -822,10 +907,10 @@ impl ProtocolMachine {
         self.state = State::Done;
         self.emit(OutputFrame::Retained {
             frame_sequence: 0,
-            code: code.into(),
+            code,
         })
     }
-    pub fn terminal_failed(&mut self, code: &str) -> Result<Action, GuardError> {
+    pub fn terminal_failed(&mut self, code: NativeCode) -> Result<Action, GuardError> {
         if matches!(self.state, State::Done) {
             return Err(GuardError::TerminalFrame);
         }
@@ -833,7 +918,7 @@ impl ProtocolMachine {
         self.state = State::Done;
         self.emit(OutputFrame::Failed {
             frame_sequence: 0,
-            code: code.into(),
+            code,
         })
     }
     fn close<T>(&mut self, e: GuardError) -> Result<T, GuardError> {
@@ -853,7 +938,7 @@ pub fn canonical_manifest_sha256(a: &[ArtifactSpec]) -> String {
     }
     format!("{:x}", h.finalize())
 }
-fn validate_manifest(a: &[ArtifactSpec]) -> Result<(), GuardError> {
+pub fn validate_manifest(a: &[ArtifactSpec]) -> Result<(), GuardError> {
     if a.is_empty() || a.len() > MAX_ARTIFACTS {
         return Err(GuardError::InvalidManifest);
     }
