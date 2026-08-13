@@ -19,11 +19,16 @@ pub struct BoundedLineReader<R> {
     reader: R,
     limit: usize,
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawLine {
+    pub bytes: Vec<u8>,
+    pub consumed: usize,
+}
 impl<R: std::io::Read> BoundedLineReader<R> {
     pub fn new(reader: R, limit: usize) -> Self {
         Self { reader, limit }
     }
-    pub fn next_line(&mut self) -> Result<Option<Vec<u8>>, GuardError> {
+    pub fn next_line(&mut self) -> Result<Option<RawLine>, GuardError> {
         let mut line = Vec::new();
         let mut one = [0_u8; 1];
         loop {
@@ -36,10 +41,18 @@ impl<R: std::io::Read> BoundedLineReader<R> {
                     return if line.is_empty() {
                         Ok(None)
                     } else {
-                        Ok(Some(line))
+                        Ok(Some(RawLine {
+                            consumed: line.len(),
+                            bytes: line,
+                        }))
                     }
                 }
-                1 if one[0] == b'\n' => return Ok(Some(line)),
+                1 if one[0] == b'\n' => {
+                    return Ok(Some(RawLine {
+                        consumed: line.len() + 1,
+                        bytes: line,
+                    }))
+                }
                 1 => {
                     if line.len() >= self.limit {
                         return Err(GuardError::InputBudgetExceeded);
@@ -349,10 +362,10 @@ impl ProtocolMachine {
                 },
             ) if protocol_version == PROTOCOL_VERSION => {
                 self.state = State::Publish;
-                Ok(self.emit(OutputFrame::Ready {
+                self.emit(OutputFrame::Ready {
                     frame_sequence: 0,
                     protocol_version: PROTOCOL_VERSION.into(),
-                }))
+                })
             }
             (State::Hello, InputFrame::Hello { .. }) => Err(GuardError::ProtocolVersion),
             (
@@ -470,16 +483,16 @@ impl ProtocolMachine {
             (State::Manifest(_), ActionResult::LeaseAcquired { root_identity, .. })
                 if !root_identity.is_empty() =>
             {
-                Ok(self.emit(OutputFrame::LeaseAcquired {
+                self.emit(OutputFrame::LeaseAcquired {
                     frame_sequence: 0,
                     root_identity,
-                }))
+                })
             }
             (State::Start(c), ActionResult::ArtifactReady { .. }) => {
                 let f = self.emit(OutputFrame::ArtifactReady {
                     frame_sequence: 0,
                     index: c.artifacts[c.current].index,
-                });
+                })?;
                 if c.artifacts[c.current].byte_count == 0 {
                     self.state = State::Verify(c.clone());
                     Ok(Action::EmitAndAct {
@@ -511,7 +524,7 @@ impl ProtocolMachine {
                 let f = self.emit(OutputFrame::ArtifactVerified {
                     frame_sequence: 0,
                     index: c.artifacts[c.current].index,
-                });
+                })?;
                 if c.current + 1 == c.artifacts.len() {
                     self.state = State::AwaitCommit(c);
                     Ok(f)
@@ -532,11 +545,11 @@ impl ProtocolMachine {
             }
             (State::AwaitCommit(c), ActionResult::Committed { .. }) => {
                 self.state = State::Done;
-                Ok(self.emit(OutputFrame::Committed {
+                self.emit(OutputFrame::Committed {
                     frame_sequence: 0,
                     attempt_id: c.lease.attempt_id,
                     manifest_sha256: c.lease.manifest_sha256,
-                }))
+                })
             }
             _ => Err(GuardError::AckMismatch),
         };
@@ -587,9 +600,8 @@ impl ProtocolMachine {
             request: r,
         }
     }
-    fn emit(&mut self, mut f: OutputFrame) -> Action {
+    fn emit(&mut self, mut f: OutputFrame) -> Result<Action, GuardError> {
         let n = self.output_seq;
-        self.output_seq += 1;
         match &mut f {
             OutputFrame::Ready { frame_sequence, .. }
             | OutputFrame::LeaseAcquired { frame_sequence, .. }
@@ -600,12 +612,19 @@ impl ProtocolMachine {
         let size = serde_json::to_vec(&f)
             .map(|v| v.len() as u64 + 1)
             .unwrap_or(MAX_OUTPUT_BYTES + 1);
-        if self.output.checked_add(size).is_none() || self.output + size > self.output_limit {
-            self.state = State::Closed;
-            return Action::AwaitInput;
+        let total = self
+            .output
+            .checked_add(size)
+            .ok_or(GuardError::OutputBudgetExceeded)?;
+        if total > self.output_limit {
+            return self.close(GuardError::OutputBudgetExceeded);
         }
-        self.output = self.output.saturating_add(size);
-        Action::Emit(f)
+        self.output_seq = self
+            .output_seq
+            .checked_add(1)
+            .ok_or(GuardError::OutputBudgetExceeded)?;
+        self.output = total;
+        Ok(Action::Emit(f))
     }
     fn close<T>(&mut self, e: GuardError) -> Result<T, GuardError> {
         self.pending = None;

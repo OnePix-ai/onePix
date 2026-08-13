@@ -17,14 +17,15 @@ fn main() {
     let stdin = io::stdin();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
     let mut reader = BoundedLineReader::new(stdin.lock(), MAX_LINE_BYTES);
-    while let Some(bytes) = reader.next_line().unwrap_or_else(|e| fail(e)) {
+    while let Some(raw) = reader.next_line().unwrap_or_else(|e| fail(e)) {
         machine
-            .accept_raw_len(bytes.len() + 1)
+            .accept_raw_len(raw.consumed)
             .unwrap_or_else(|e| fail(e));
-        if bytes.is_empty() {
-            continue;
+        if raw.bytes.is_empty() {
+            fail(GuardError::MalformedFrame);
         }
-        let text = std::str::from_utf8(&bytes).unwrap_or_else(|_| fail(GuardError::MalformedFrame));
+        let text =
+            std::str::from_utf8(&raw.bytes).unwrap_or_else(|_| fail(GuardError::MalformedFrame));
         let action = machine
             .accept(parse_input_line(text).unwrap_or_else(|e| fail(e)))
             .unwrap_or_else(|e| fail(e));

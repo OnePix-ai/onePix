@@ -52,3 +52,30 @@ fn bounded_reader_never_allocates_past_limit() {
         Err(GuardError::InputBudgetExceeded)
     ));
 }
+#[test]
+fn raw_line_counts_newline_and_eof_exactly() {
+    let mut r = BoundedLineReader::new(&b" \nabc\nend"[..], 3);
+    assert_eq!(r.next_line().unwrap().unwrap().consumed, 2);
+    assert_eq!(r.next_line().unwrap().unwrap().consumed, 4);
+    assert_eq!(r.next_line().unwrap().unwrap().consumed, 3);
+}
+#[test]
+fn output_budget_is_fallible_and_terminal() {
+    let hello = i(0, r#""type":"hello","protocol_version":"1.0""#);
+    let mut probe = ProtocolMachine::new();
+    let size = match probe.accept(hello.clone()).unwrap() {
+        Action::Emit(frame) => serde_json::to_vec(&frame).unwrap().len() as u64 + 1,
+        _ => 0,
+    };
+    let mut exact = ProtocolMachine::with_limits(1000, size);
+    assert!(matches!(exact.accept(hello.clone()), Ok(Action::Emit(_))));
+    let mut small = ProtocolMachine::with_limits(1000, size - 1);
+    assert!(matches!(
+        small.accept(hello),
+        Err(GuardError::OutputBudgetExceeded)
+    ));
+    assert!(matches!(
+        small.accept(i(0, r#""type":"hello","protocol_version":"1.0""#)),
+        Err(GuardError::TerminalFrame)
+    ));
+}

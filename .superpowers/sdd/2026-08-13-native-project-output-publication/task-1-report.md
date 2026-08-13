@@ -213,3 +213,18 @@ the missing Task 2 executor, while invalid CLI, malformed input, and EOF are
 nonzero with sanitized stderr. The checked manifest-line formula requires
 `MAX_LINE_BYTES` to exceed the largest valid manifest representation without
 building an 80 MiB test fixture.
+
+## Output-budget blocking fix
+
+RED added deterministic exact-output-size boundary tests. Before this fix,
+emission closed the machine but incorrectly returned `Ok(Action::AwaitInput)`.
+GREEN makes emission return `Result<Action, GuardError>`: it computes encoded
+JSON plus newline using checked arithmetic, fails before sequence/output-counter
+mutation, closes, and returns `OutputBudgetExceeded`. The regression test covers
+the exact-size pass and one-byte-short failure, followed by a terminal rejection.
+
+Raw lines now carry the exact consumed byte count: newline-terminated input
+counts its newline; EOF-without-newline does not invent one. Blank NDJSON frames
+are rejected rather than skipped. Final commands passed: fmt check, clippy
+`-D warnings`, full native tests (11 integration tests), supply-chain check, and
+diff check.
