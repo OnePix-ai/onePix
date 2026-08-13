@@ -328,6 +328,12 @@ impl ProtocolMachine {
         machine.output_limit = output_limit;
         machine
     }
+    #[doc(hidden)]
+    pub fn test_with_input_sequence(sequence: u64) -> Self {
+        let mut machine = Self::new();
+        machine.input_seq = sequence;
+        machine
+    }
     pub fn is_terminal(&self) -> bool {
         matches!(self.state, State::Done)
     }

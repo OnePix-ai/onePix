@@ -252,3 +252,13 @@ protocol tests. It covers invalid base64, exact/oversize chunks, index/sequence,
 byte overrun, content digest mismatch, early commit, pending input, wrong/stale
 token and kind, recursive JSON keys, and exact/plus-one wire budgets. Every
 machine failure is followed by a valid-looking frame assertion to prove closure.
+
+## Round 3 final three tests
+
+Added terminal replay coverage through a real zero-byte publication, injected
+input-sequence overflow closure, and a later acknowledgement output-budget test
+that proves the zero-byte `ArtifactReady` frame fails before an `EmitAndAct` can
+return its nested `FinishArtifact`. Final native integration count is 33: 2
+action-flow, 2 CLI, 5 protocol, 19 dedicated matrix, and 5 supplemental
+rejections; all passed alongside pinned fmt, clippy, supply-chain, and diff
+checks.

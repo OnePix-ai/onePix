@@ -193,3 +193,51 @@ fn publishes_multi_chunk_multi_artifact_and_zero_byte_with_exact_actions() {
     ));
     assert!(m.is_terminal());
 }
+#[test]
+fn duplicate_terminal_input_and_ack_close() {
+    fn done() -> ProtocolMachine {
+        let arts = [artifact(0, "x", &[])];
+        let digest = canonical_manifest_sha256(&arts);
+        let mut m = ProtocolMachine::new();
+        m.accept(frame(0, r#""type":"hello","protocol_version":"1.0""#))
+            .unwrap();
+        let l=m.accept(frame(1,&format!(r#""type":"publish","project_id":"p","task_id":"t","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"{digest}""#))).unwrap();
+        m.ack(ActionResult::LeaseAcquired {
+            token: token(&l),
+            root_identity: "r".into(),
+        })
+        .unwrap();
+        let s = m
+            .accept(frame(
+                2,
+                &format!(
+                    r#""type":"manifest","artifacts":{}"#,
+                    serde_json::to_string(&arts).unwrap()
+                ),
+            ))
+            .unwrap();
+        let z = m
+            .ack(ActionResult::ArtifactReady { token: token(&s) })
+            .unwrap();
+        let Action::EmitAndAct { action, .. } = z else {
+            panic!()
+        };
+        m.ack(ActionResult::ArtifactVerified {
+            token: token(&action),
+        })
+        .unwrap();
+        let c = m.accept(frame(3, r#""type":"commit""#)).unwrap();
+        m.ack(ActionResult::Committed { token: token(&c) }).unwrap();
+        m
+    }
+    let mut a = done();
+    assert!(matches!(
+        a.accept(frame(4, r#""type":"commit""#)),
+        Err(GuardError::TerminalFrame)
+    ));
+    let mut b = done();
+    assert!(matches!(
+        b.ack(ActionResult::Committed { token: 99 }),
+        Err(GuardError::AckMismatch)
+    ));
+}

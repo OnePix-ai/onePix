@@ -402,3 +402,64 @@ fn input_wire_budget_exact_and_plus_one_close() {
     ));
     assert_closed(&mut m, 0);
 }
+#[test]
+fn input_sequence_overflow_closes() {
+    let mut m = ProtocolMachine::test_with_input_sequence(u64::MAX);
+    assert!(matches!(
+        m.accept(f(u64::MAX, r#""type":"hello","protocol_version":"1.0""#)),
+        Err(GuardError::TerminalFrame)
+    ));
+    assert!(matches!(
+        m.accept(f(u64::MAX, r#""type":"hello","protocol_version":"1.0""#)),
+        Err(GuardError::TerminalFrame)
+    ));
+}
+#[test]
+fn later_ack_output_budget_failure_returns_error_without_nested_action() {
+    let mut probe = ProtocolMachine::new();
+    let ready = probe
+        .accept(f(0, r#""type":"hello","protocol_version":"1.0""#))
+        .unwrap();
+    let ready_size = match ready {
+        Action::Emit(x) => serde_json::to_vec(&x).unwrap().len() as u64 + 1,
+        _ => 0,
+    };
+    let lease = probe.accept(publish(1, EMPTY)).unwrap();
+    let lease_frame = probe
+        .ack(ActionResult::LeaseAcquired {
+            token: token(&lease),
+            root_identity: "r".into(),
+        })
+        .unwrap();
+    let lease_size = match lease_frame {
+        Action::Emit(x) => serde_json::to_vec(&x).unwrap().len() as u64 + 1,
+        _ => 0,
+    };
+    let arts = [a(0, "x", b"")];
+    let digest = canonical_manifest_sha256(&arts);
+    let mut m = ProtocolMachine::with_limits(1000, ready_size + lease_size);
+    m.accept(f(0, r#""type":"hello","protocol_version":"1.0""#))
+        .unwrap();
+    let lease = m.accept(publish(1, &digest)).unwrap();
+    m.ack(ActionResult::LeaseAcquired {
+        token: token(&lease),
+        root_identity: "r".into(),
+    })
+    .unwrap();
+    let start = m
+        .accept(f(
+            2,
+            &format!(
+                r#""type":"manifest","artifacts":{}"#,
+                serde_json::to_string(&arts).unwrap()
+            ),
+        ))
+        .unwrap();
+    assert!(matches!(
+        m.ack(ActionResult::ArtifactReady {
+            token: token(&start)
+        }),
+        Err(GuardError::OutputBudgetExceeded)
+    ));
+    assert_closed(&mut m, 3);
+}
