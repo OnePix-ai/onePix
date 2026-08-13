@@ -273,3 +273,15 @@ Wire capacity is now derived from finite maximum chunk count, encoded chunk
 size, chunk envelope allowance, and manifest allowance rather than a standalone
 800 MiB literal. The matrix now has 21 named cases; final verification follows
 the same pinned fmt, clippy, full test, supply-chain, and diff-check commands.
+
+## Round 4 correction
+
+Counter arithmetic now closes at its source: raw-byte input rejects terminal
+machines, token allocation, output totals, and output sequences use the common
+close path before returning an action. The private counter test injects every
+counter at `u64::MAX` and probes that no closed machine can accept raw input.
+Artifact state retains only a received-byte counter and incremental `Sha256`;
+it no longer clones complete artifact data between chunks. Maximum chunks now
+accounts for up to 16,384 one-byte artifacts (`18,431`) and the wire calculation
+uses aggregate base64 plus bounded framing rather than multiplying maximum
+base64 chunk size by all chunks.

@@ -12,7 +12,8 @@ pub const MAX_RELATIVE_PATH_BYTES: usize = 4_096;
 pub const MAX_SEGMENT_BYTES: usize = 255;
 // Manifest frames must be able to carry the largest valid ordered manifest.
 pub const MAX_LINE_BYTES: usize = 80 * 1024 * 1024;
-pub const MAX_CHUNKS: u64 = MAX_PUBLICATION_BYTES / MAX_CHUNK_BYTES as u64;
+pub const MAX_CHUNKS: u64 =
+    MAX_ARTIFACTS as u64 + (MAX_PUBLICATION_BYTES - MAX_ARTIFACTS as u64) / MAX_CHUNK_BYTES as u64;
 pub const MAX_CHUNK_BASE64_BYTES: u64 = ((MAX_CHUNK_BYTES as u64 + 2) / 3) * 4;
 pub const MAX_CHUNK_FRAME_BYTES: u64 = MAX_CHUNK_BASE64_BYTES + 256;
 pub const MAX_WIRE_BYTES: u64 =
@@ -281,7 +282,8 @@ struct Ctx {
     artifacts: Vec<ArtifactSpec>,
     current: usize,
     chunk: u64,
-    bytes: Vec<u8>,
+    received_bytes: u64,
+    hasher: Sha256,
 }
 #[derive(Clone)]
 enum State {
@@ -332,16 +334,13 @@ impl ProtocolMachine {
         machine.output_limit = output_limit;
         machine
     }
-    #[doc(hidden)]
-    pub fn test_with_input_sequence(sequence: u64) -> Self {
-        let mut machine = Self::new();
-        machine.input_seq = sequence;
-        machine
-    }
     pub fn is_terminal(&self) -> bool {
         matches!(self.state, State::Done)
     }
     pub fn accept_raw_len(&mut self, raw_len: usize) -> Result<(), GuardError> {
+        if matches!(self.state, State::Closed | State::Done) {
+            return Err(GuardError::TerminalFrame);
+        }
         let r = self.wire.checked_add(raw_len as u64).ok_or_else(|| {
             self.pending = None;
             self.state = State::Closed;
@@ -425,7 +424,8 @@ impl ProtocolMachine {
                         artifacts,
                         current: 0,
                         chunk: 0,
-                        bytes: vec![],
+                        received_bytes: 0,
+                        hasher: Sha256::new(),
                     };
                     self.state = State::Start(c.clone());
                     self.pending_start(c)
@@ -480,14 +480,18 @@ impl ProtocolMachine {
         }
         let remaining = a
             .byte_count
-            .checked_sub(c.bytes.len() as u64)
+            .checked_sub(c.received_bytes)
             .ok_or(GuardError::InvalidManifest)?;
         let expected = remaining.min(MAX_CHUNK_BYTES as u64) as usize;
         if bytes.len() != expected {
             return Err(GuardError::ArtifactOrder);
         }
-        c.bytes.extend_from_slice(&bytes);
-        if c.bytes.len() as u64 > a.byte_count {
+        c.received_bytes = c
+            .received_bytes
+            .checked_add(bytes.len() as u64)
+            .ok_or(GuardError::InvalidManifest)?;
+        c.hasher.update(&bytes);
+        if c.received_bytes > a.byte_count {
             return Err(GuardError::InvalidManifest);
         }
         c.chunk = c.chunk.checked_add(1).ok_or(GuardError::ArtifactOrder)?;
@@ -532,8 +536,8 @@ impl ProtocolMachine {
             }
             (State::Writing(c), ActionResult::ChunkWritten { .. }) => {
                 let a = &c.artifacts[c.current];
-                if c.bytes.len() as u64 == a.byte_count {
-                    if format!("{:x}", Sha256::digest(&c.bytes)) != a.sha256 {
+                if c.received_bytes == a.byte_count {
+                    if format!("{:x}", c.hasher.clone().finalize()) != a.sha256 {
                         return self.close(GuardError::InvalidManifest);
                     }
                     self.state = State::Verify(c.clone());
@@ -555,7 +559,8 @@ impl ProtocolMachine {
                     let mut n = c;
                     n.current += 1;
                     n.chunk = 0;
-                    n.bytes.clear();
+                    n.received_bytes = 0;
+                    n.hasher = Sha256::new();
                     self.state = State::Start(n.clone());
                     Ok(Action::EmitAndAct {
                         frame: match f {
@@ -580,10 +585,10 @@ impl ProtocolMachine {
     }
     fn token(&mut self, k: Kind) -> Result<u64, GuardError> {
         let t = self.next_token;
-        self.next_token = self
-            .next_token
-            .checked_add(1)
-            .ok_or(GuardError::TerminalFrame)?;
+        self.next_token = match self.next_token.checked_add(1) {
+            Some(value) => value,
+            None => return self.close(GuardError::TerminalFrame),
+        };
         self.pending = Some((t, k));
         Ok(t)
     }
@@ -643,17 +648,17 @@ impl ProtocolMachine {
         let size = serde_json::to_vec(&f)
             .map(|v| v.len() as u64 + 1)
             .unwrap_or(MAX_OUTPUT_BYTES + 1);
-        let total = self
-            .output
-            .checked_add(size)
-            .ok_or(GuardError::OutputBudgetExceeded)?;
+        let total = match self.output.checked_add(size) {
+            Some(value) => value,
+            None => return self.close(GuardError::OutputBudgetExceeded),
+        };
         if total > self.output_limit {
             return self.close(GuardError::OutputBudgetExceeded);
         }
-        self.output_seq = self
-            .output_seq
-            .checked_add(1)
-            .ok_or(GuardError::OutputBudgetExceeded)?;
+        self.output_seq = match self.output_seq.checked_add(1) {
+            Some(value) => value,
+            None => return self.close(GuardError::OutputBudgetExceeded),
+        };
         self.output = total;
         Ok(Action::Emit(f))
     }
@@ -777,6 +782,7 @@ fn duplicates(s: &str) -> Result<(), GuardError> {
         .map_err(|_| GuardError::MalformedFrame)?;
     d.end().map_err(|_| GuardError::MalformedFrame)
 }
+
 struct D;
 impl<'de> DeserializeSeed<'de> for D {
     type Value = ();
@@ -824,5 +830,59 @@ impl<'de> Visitor<'de> for V {
             a.next_value_seed(D)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod counter_tests {
+    use super::*;
+    #[test]
+    fn private_counter_overflows_close_machine() {
+        let mut input = ProtocolMachine::new();
+        input.input_seq = u64::MAX;
+        assert!(input
+            .accept(InputFrame::Hello {
+                frame_sequence: u64::MAX,
+                protocol_version: PROTOCOL_VERSION.into()
+            })
+            .is_err());
+        assert!(input.accept_raw_len(0).is_err());
+        let mut wire = ProtocolMachine::new();
+        wire.wire = u64::MAX;
+        assert!(wire.accept_raw_len(1).is_err());
+        assert!(wire.accept_raw_len(0).is_err());
+        let mut token = ProtocolMachine::new();
+        token.next_token = u64::MAX;
+        token.state = State::Publish;
+        assert!(token
+            .accept(InputFrame::Publish {
+                frame_sequence: 0,
+                project_id: "p".into(),
+                task_id: "t".into(),
+                attempt_id: "a".into(),
+                expected_revision: 0,
+                slot: 0,
+                manifest_sha256: "a".repeat(64)
+            })
+            .is_err());
+        assert!(token.accept_raw_len(0).is_err());
+        let mut output = ProtocolMachine::new();
+        output.output = u64::MAX;
+        assert!(output
+            .emit(OutputFrame::Ready {
+                frame_sequence: 0,
+                protocol_version: PROTOCOL_VERSION.into()
+            })
+            .is_err());
+        assert!(output.accept_raw_len(0).is_err());
+        let mut sequence = ProtocolMachine::new();
+        sequence.output_seq = u64::MAX;
+        assert!(sequence
+            .emit(OutputFrame::Ready {
+                frame_sequence: 0,
+                protocol_version: PROTOCOL_VERSION.into()
+            })
+            .is_err());
+        assert!(sequence.accept_raw_len(0).is_err());
     }
 }
