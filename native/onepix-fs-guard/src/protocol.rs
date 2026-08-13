@@ -14,6 +14,8 @@ pub const MAX_SEGMENT_BYTES: usize = 255;
 pub const MAX_LINE_BYTES: usize = 80 * 1024 * 1024;
 pub const MAX_WIRE_BYTES: u64 = 800 * 1024 * 1024;
 pub const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_BASE64_PUBLICATION_BYTES: u64 = ((MAX_PUBLICATION_BYTES + 2) / 3) * 4;
+pub const MAX_MANIFEST_LINE_BYTES: usize = MAX_ARTIFACTS * (MAX_RELATIVE_PATH_BYTES + 180) + 128;
 
 pub struct BoundedLineReader<R> {
     reader: R,
@@ -330,10 +332,11 @@ impl ProtocolMachine {
         matches!(self.state, State::Done)
     }
     pub fn accept_raw_len(&mut self, raw_len: usize) -> Result<(), GuardError> {
-        let r = self
-            .wire
-            .checked_add(raw_len as u64)
-            .ok_or(GuardError::InputBudgetExceeded)?;
+        let r = self.wire.checked_add(raw_len as u64).ok_or_else(|| {
+            self.pending = None;
+            self.state = State::Closed;
+            GuardError::InputBudgetExceeded
+        })?;
         if r > self.wire_limit {
             return self.close(GuardError::InputBudgetExceeded);
         }
@@ -401,7 +404,9 @@ impl ProtocolMachine {
                 }
             }
             (State::Manifest(lease), InputFrame::Manifest { artifacts, .. }) => {
-                validate_manifest(&artifacts)?;
+                if let Err(error) = validate_manifest(&artifacts) {
+                    return self.close(error);
+                }
                 if canonical_manifest_sha256(&artifacts) != lease.manifest_sha256 {
                     Err(GuardError::ManifestDigestMismatch)
                 } else {
@@ -511,7 +516,7 @@ impl ProtocolMachine {
                 let a = &c.artifacts[c.current];
                 if c.bytes.len() as u64 == a.byte_count {
                     if format!("{:x}", Sha256::digest(&c.bytes)) != a.sha256 {
-                        return Err(GuardError::InvalidManifest);
+                        return self.close(GuardError::InvalidManifest);
                     }
                     self.state = State::Verify(c.clone());
                     Ok(self.pending_finish(c))
@@ -654,6 +659,9 @@ fn validate_manifest(a: &[ArtifactSpec]) -> Result<(), GuardError> {
             return Err(GuardError::InvalidManifest);
         }
         validate_path(&x.relative_path)?;
+        if !is_sha(&x.sha256) {
+            return Err(GuardError::InvalidManifest);
+        }
         total = total
             .checked_add(x.byte_count)
             .ok_or(GuardError::PublicationTooLarge)?;
@@ -674,9 +682,9 @@ fn validate_path(p: &str) -> Result<(), GuardError> {
         || p.len() > MAX_RELATIVE_PATH_BYTES
         || p.starts_with('/')
         || p.contains('\\')
-        || p.contains(':')
+        || p.contains(':') || p.chars().any(|x| matches!(x, '"' | '*' | '?' | '<' | '>' | '|'))
         || p.contains('\0')
-        || p.chars().any(|x| !matches!(x, '\u{20}'..='\u{7e}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'))
+        || p.chars().any(|x| !matches!(x, '\u{20}'..='\u{7e}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'))
     {
         return Err(GuardError::InvalidPath);
     }
@@ -720,7 +728,9 @@ fn validate_path(p: &str) -> Result<(), GuardError> {
     Ok(())
 }
 fn is_sha(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn ident(s: &str) -> bool {
     !s.is_empty()

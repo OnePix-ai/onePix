@@ -228,3 +228,17 @@ counts its newline; EOF-without-newline does not invent one. Blank NDJSON frames
 are rejected rather than skipped. Final commands passed: fmt check, clippy
 `-D warnings`, full native tests (11 integration tests), supply-chain check, and
 diff check.
+
+## Round 3 hardening
+
+RED exposed that manifest validation and post-write digest failures could return
+without closing, and that uppercase SHA-256 / compatibility ideographs passed
+some paths. GREEN routes those validation failures through the single close
+path, validates canonical lowercase artifact SHA-256 values before any start
+action, rejects Windows-forbidden ASCII and CJK compatibility ideographs, and
+derives checked manifest/base64 capacity constants. The new live-machine tests
+verify corrected follow-up frames cannot resume after an invalid publish SHA and
+that U+F900 is rejected while ordinary Han remains accepted.
+
+Full native verification now reports 13 integration cases passed; fmt, clippy,
+supply-chain, and diff checks also passed.

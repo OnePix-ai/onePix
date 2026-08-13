@@ -71,3 +71,25 @@ fn limits_and_sequences_are_checked() {
         Err(GuardError::TerminalFrame)
     ));
 }
+#[test]
+fn wire_sha_and_compatibility_ideograph_rejections_close() {
+    let mut m = ProtocolMachine::new();
+    m.accept(
+        parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.0"}"#)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(m.accept(parse_input_line(r#"{"frame_sequence":1,"type":"publish","project_id":"p","task_id":"t","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#).unwrap()),Err(GuardError::MalformedFrame)));
+    assert!(matches!(m.accept(parse_input_line(r#"{"frame_sequence":1,"type":"publish","project_id":"p","task_id":"t","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#).unwrap()),Err(GuardError::TerminalFrame)));
+    assert!(ArtifactSpec::new(0, "\u{f900}".into(), 0, "a".repeat(64)).is_err());
+    assert!(ArtifactSpec::new(0, "豈".into(), 0, "a".repeat(64)).is_ok());
+}
+#[test]
+fn formula_limits_cover_manifest_and_base64_publication() {
+    let line = std::hint::black_box(MAX_LINE_BYTES);
+    let manifest = std::hint::black_box(MAX_MANIFEST_LINE_BYTES);
+    let wire = std::hint::black_box(MAX_WIRE_BYTES);
+    let base64 = std::hint::black_box(MAX_BASE64_PUBLICATION_BYTES);
+    assert!(line >= manifest);
+    assert!(wire > base64);
+}
