@@ -310,11 +310,20 @@ resources path for:
 - Linux x64.
 
 The release manifest records target, helper protocol version, byte size, and
-SHA-256. Utility resolves only the expected packaged resource, verifies the
-manifest and digest before spawn, and rejects writable, missing, unexpected, or
-wrong-target binaries. macOS signing/notarization and Windows signing include
-the helper. Linux gains an explicit build and verification lane before Linux is
-declared a supported release target.
+SHA-256. Utility and Main resolve only the expected packaged resource through
+one shared trusted desktop client. They verify the manifest and digest before
+spawn and reject missing, unexpected, wrong-target, group/world-writable POSIX,
+or unsafe Windows ACL/reparse-point binaries. Owner-writable application
+resources are not treated as hostile because the explicit threat model does not
+claim protection from a continuously malicious same-user process. macOS
+signing/notarization and Windows signing include the helper. Linux gains an
+explicit build and verification lane before Linux is declared a supported
+release target.
+
+The repository commits the native source policy and manifest schema, not hashes
+for foreign-platform binaries. Each protected target build generates one
+canonical target manifest from the exact binary it built; that manifest and
+binary are packaged and signed together, then recorded in release evidence.
 
 Development tests may inject an explicitly trusted helper path through a narrow
 test-only dependency. Production code cannot accept a path from IPC, settings,
