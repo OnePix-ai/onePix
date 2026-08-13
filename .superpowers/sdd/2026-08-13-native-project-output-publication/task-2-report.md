@@ -463,3 +463,82 @@ SUPPLY_CHAIN_CHECK_PASS components=262
 git diff --check
 PASS
 ```
+
+## Human-authorized exception — Prepared-to-Stolen cleanup ownership race
+
+This section records the one-time exception authorized on 2026-08-14 after the normal
+Task 2 SDD repair rounds were exhausted. The change is limited to the output lifecycle
+state in `supervisor.rs`; it does not reset the five-round breaker or broaden Task 2.
+
+### Exception RED evidence
+
+A deterministic production-state test pauses the writer after it publishes sequence 0
+and atomically changes `Idle -> Prepared`. It then lets timeout claim
+`Open -> TimedOut`, pauses the watchdog after `Prepared -> Stolen`, lets the writer run
+its terminal recheck and cleanup to completion, and only then lets the watchdog load the
+stolen sequence. Four two-party barriers impose this ordering without sleeps or mocks.
+
+Against the previous production cleanup, the pinned focused command ran one test and
+failed only on the lost sequence:
+
+```text
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --lib writer_cleanup_cannot_erase_a_sequence_stolen_by_timeout -- --nocapture
+
+FAILED: 0 passed, 1 failed
+left: Some(18446744073709551615)
+right: Some(0)
+```
+
+The old writer cleanup had overwritten watchdog-owned `Stolen` with `Idle` and then
+stored `NO_OUTPUT_IN_FLIGHT`, so the timeout terminal could use `u64::MAX` instead of
+the contiguous sequence 0.
+
+### Exception implementation and self-review
+
+- Terminal-recheck cleanup now changes `Prepared -> Idle` only with a compare-and-swap.
+  It clears the in-flight sequence only when that CAS succeeds, proving the writer still
+  owned `Prepared`. A failed CAS leaves watchdog-owned `Stolen` and its sequence intact.
+- The writer stores the in-flight sequence with release ordering before its acquire-
+  release `Idle -> Prepared` CAS. The watchdog's acquire-release
+  `Prepared -> Stolen` CAS therefore acquires the published sequence before its acquire
+  load. The writer's acquire terminal recheck observes `Open -> TimedOut`; its cleanup
+  CAS failure acquires the competing `Stolen` transition and performs no stores.
+- If the writer wins cleanup, the watchdog cannot steal that frame and observes `Idle`;
+  only then does the writer release-clear the in-flight sequence. The single mutable
+  `DeadlineOutput` writer contract prevents a second writer from entering this cleanup
+  interval.
+- `Prepared -> Stolen` same-sequence replacement, `Started -> Abandoned` partial-write
+  behavior, completed-sequence-before-`Idle`, exactly-one terminal arbitration, bounded
+  output, sanitization, and retained slot policy are unchanged. No filesystem, protocol,
+  platform, Renderer, TypeScript, dependency, or legacy-runtime behavior changed.
+
+The host remains macOS x64. This exception changes target-independent atomics and its
+production-state regression ran on the host. Windows and Linux runtime verification is
+still not claimed beyond the existing Task 2 target limits.
+
+### Fresh exception GREEN evidence
+
+Pinned Rust 1.85.1 host commands after the ownership fix:
+
+```text
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --lib writer_cleanup_cannot_erase_a_sequence_stolen_by_timeout -- --nocapture
+PASS: 1 passed, 0 failed
+
+cargo fmt --manifest-path native/onepix-fs-guard/Cargo.toml --all -- --check
+PASS
+
+cargo clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+PASS
+
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --test lease --test publication --test deadlines --test supervisor --test windows_control_contract
+PASS: 30 passed, 0 failed
+
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+PASS: 95 passed, 0 failed
+
+pnpm supply-chain:check
+SUPPLY_CHAIN_CHECK_PASS components=262
+
+git diff --check
+PASS
+```

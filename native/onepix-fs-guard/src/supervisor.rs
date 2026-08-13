@@ -34,6 +34,28 @@ pub struct LifecycleState {
     next_output_sequence: AtomicU64,
     in_flight_output_sequence: AtomicU64,
     output_phase: AtomicU8,
+    #[cfg(test)]
+    output_race_hook: std::sync::Mutex<Option<Arc<OutputRaceHook>>>,
+}
+
+#[cfg(test)]
+struct OutputRaceHook {
+    prepared: std::sync::Barrier,
+    resume_writer: std::sync::Barrier,
+    stolen: std::sync::Barrier,
+    resume_watchdog: std::sync::Barrier,
+}
+
+#[cfg(test)]
+impl OutputRaceHook {
+    fn new() -> Self {
+        Self {
+            prepared: std::sync::Barrier::new(2),
+            resume_writer: std::sync::Barrier::new(2),
+            stolen: std::sync::Barrier::new(2),
+            resume_watchdog: std::sync::Barrier::new(2),
+        }
+    }
 }
 
 const NO_OUTPUT_IN_FLIGHT: u64 = u64::MAX;
@@ -52,6 +74,8 @@ impl Default for LifecycleState {
             next_output_sequence: AtomicU64::new(0),
             in_flight_output_sequence: AtomicU64::new(NO_OUTPUT_IN_FLIGHT),
             output_phase: AtomicU8::new(OUTPUT_IDLE),
+            #[cfg(test)]
+            output_race_hook: std::sync::Mutex::new(None),
         }
     }
 }
@@ -110,10 +134,27 @@ impl LifecycleState {
                 .store(NO_OUTPUT_IN_FLIGHT, Ordering::Release);
             return false;
         }
+        #[cfg(test)]
+        let hook = { self.output_race_hook.lock().unwrap().clone() };
+        #[cfg(test)]
+        if let Some(hook) = hook {
+            hook.prepared.wait();
+            hook.resume_writer.wait();
+        }
         if self.terminal.load(Ordering::Acquire) != TerminalState::Open as u8 {
-            self.output_phase.store(OUTPUT_IDLE, Ordering::Release);
-            self.in_flight_output_sequence
-                .store(NO_OUTPUT_IN_FLIGHT, Ordering::Release);
+            if self
+                .output_phase
+                .compare_exchange(
+                    OUTPUT_PREPARED,
+                    OUTPUT_IDLE,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+            {
+                self.in_flight_output_sequence
+                    .store(NO_OUTPUT_IN_FLIGHT, Ordering::Release);
+            }
             return false;
         }
         true
@@ -170,6 +211,13 @@ impl LifecycleState {
                         )
                         .is_ok()
                     {
+                        #[cfg(test)]
+                        let hook = { self.output_race_hook.lock().unwrap().clone() };
+                        #[cfg(test)]
+                        if let Some(hook) = hook {
+                            hook.stolen.wait();
+                            hook.resume_watchdog.wait();
+                        }
                         return Some(self.in_flight_output_sequence.load(Ordering::Acquire));
                     }
                 }
@@ -426,6 +474,42 @@ impl TotalDeadline {
 
     pub fn is_expired(self) -> bool {
         self.remaining().is_none_or(|remaining| remaining.is_zero())
+    }
+}
+
+#[cfg(test)]
+mod output_state_tests {
+    use super::*;
+
+    #[test]
+    fn writer_cleanup_cannot_erase_a_sequence_stolen_by_timeout() {
+        let lifecycle = Arc::new(LifecycleState::default());
+        lifecycle.mark_slot_owned();
+        let hook = Arc::new(OutputRaceHook::new());
+        *lifecycle.output_race_hook.lock().unwrap() = Some(hook.clone());
+
+        let writer_lifecycle = lifecycle.clone();
+        let writer = std::thread::spawn(move || writer_lifecycle.begin_nonterminal_output(0));
+        hook.prepared.wait();
+
+        assert_eq!(lifecycle.claim_timeout(), TimeoutOutcome::Retained);
+        let watchdog_lifecycle = lifecycle.clone();
+        let watchdog = std::thread::spawn(move || watchdog_lifecycle.timeout_output_sequence());
+        hook.stolen.wait();
+
+        hook.resume_writer.wait();
+        assert!(!writer.join().unwrap());
+        hook.resume_watchdog.wait();
+
+        assert_eq!(watchdog.join().unwrap(), Some(0));
+        assert_eq!(
+            lifecycle.output_phase.load(Ordering::Acquire),
+            OUTPUT_STOLEN
+        );
+        assert_eq!(
+            lifecycle.in_flight_output_sequence.load(Ordering::Acquire),
+            0
+        );
     }
 }
 
