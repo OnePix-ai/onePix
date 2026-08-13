@@ -71,10 +71,10 @@ const executionError = Object.freeze(onePixErrorRecordSchema.parse({
 }));
 
 interface ObserverState {
-  invalidTerminalSequence: boolean;
+  durableTerminal: "pipeline.cancelled" | "pipeline.completed" | "pipeline.failed" | undefined;
   nextPipelineSequence: number;
   pendingCompleted: TaskEventPayloadV1 | undefined;
-  terminalSeen: boolean;
+  rejectedTerminalSequence: boolean;
 }
 
 export class DefaultTaskCoordinator implements TaskCoordinator {
@@ -176,10 +176,10 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
     execute: (observer: PipelineExecutionObserver) => Promise<PipelineExecutionOutcome>,
   ): Promise<void> {
     const state: ObserverState = {
-      invalidTerminalSequence: false,
+      durableTerminal: undefined,
       nextPipelineSequence: 0,
       pendingCompleted: undefined,
-      terminalSeen: false,
+      rejectedTerminalSequence: false,
     };
     const observer = this.#createObserver(running.task_id, state);
     let outcome: PipelineExecutionOutcome;
@@ -190,7 +190,30 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
       state.pendingCompleted = undefined;
     }
 
-    if (state.invalidTerminalSequence) {
+    if (state.durableTerminal !== undefined) {
+      state.pendingCompleted = undefined;
+      const durableStatus = state.durableTerminal === "pipeline.cancelled"
+        ? "cancelled"
+        : state.durableTerminal === "pipeline.failed"
+          ? "failed"
+          : "completed";
+      const terminal = parseRun({
+        ...running,
+        ...(durableStatus === "completed" ? {} : {
+          error: durableStatus === "cancelled"
+            ? { code: "TASK_CANCELLED", message: "Task cancelled", retryable: false }
+            : executionError,
+        }),
+        status: durableStatus,
+        updated_at: this.#clock.now().toISOString(),
+      });
+      await this.#taskStore.saveRun(terminal);
+      return;
+    }
+
+    if (state.rejectedTerminalSequence || (
+      outcome.status === "completed" && state.pendingCompleted === undefined
+    )) {
       outcome = { error: executionError, status: "failed" };
       state.pendingCompleted = undefined;
     }
@@ -210,8 +233,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
         });
         await this.#taskStore.saveRun(completed);
         if (state.pendingCompleted !== undefined) {
-          await this.#appendAndPublish(running.task_id, state.pendingCompleted);
-          state.terminalSeen = true;
+          await this.#appendAndPublish(running.task_id, state.pendingCompleted, state);
         }
         return;
       }
@@ -224,7 +246,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
       updated_at: this.#clock.now().toISOString(),
     });
     await this.#taskStore.saveRun(terminal);
-    if (!state.terminalSeen) {
+    if (state.durableTerminal === undefined) {
       await observer.onEvent({
         event: {
           error: outcome.error,
@@ -247,28 +269,38 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
             payload.event.sequence + 1,
           );
           if (payload.event.type === "pipeline.completed") {
-            if (state.pendingCompleted !== undefined || state.terminalSeen) {
-              state.invalidTerminalSequence = true;
+            if (state.pendingCompleted !== undefined || state.durableTerminal !== undefined) {
+              state.rejectedTerminalSequence = true;
               throw executionError;
             }
             state.pendingCompleted = payload;
             return;
           }
+          if (
+            ["pipeline.cancelled", "pipeline.failed"].includes(payload.event.type) &&
+            (state.pendingCompleted !== undefined || state.durableTerminal !== undefined)
+          ) {
+            state.rejectedTerminalSequence = true;
+            throw executionError;
+          }
         }
-        await this.#appendAndPublish(taskId, payload);
-        if (payload.kind === "pipeline") {
-          state.terminalSeen = [
-            "pipeline.cancelled",
-            "pipeline.completed",
-            "pipeline.failed",
-          ].includes(payload.event.type);
-        }
+        await this.#appendAndPublish(taskId, payload, state);
       },
     };
   }
 
-  async #appendAndPublish(taskId: TaskId, payload: TaskEventPayloadV1): Promise<void> {
+  async #appendAndPublish(
+    taskId: TaskId,
+    payload: TaskEventPayloadV1,
+    state: ObserverState,
+  ): Promise<void> {
     const record = await this.#eventJournal.append(taskId, payload);
+    if (
+      payload.kind === "pipeline" &&
+      ["pipeline.cancelled", "pipeline.completed", "pipeline.failed"].includes(payload.event.type)
+    ) {
+      state.durableTerminal = payload.event.type as ObserverState["durableTerminal"];
+    }
     await this.#publisher.publish(record);
   }
 }

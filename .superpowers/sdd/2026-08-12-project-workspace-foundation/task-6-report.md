@@ -61,3 +61,66 @@ Result: 16 files passed, 257 tests passed.
 No known blocker. The portable POSIX same-UID replacement boundary remains the
 documented platform limitation; every observable replacement is revalidated and
 fails closed.
+
+## Review Fix Round 1
+
+Replaced the parent process's validate-then-mutate pathname operations with one
+bounded Node helper per publication. The helper starts with the canonical project
+root as its kernel-bound `cwd`, reports the bound device/inode for comparison to
+the parent's pinned handle, enters and pins `生成结果`, and performs every mkdir,
+open, write, fsync, rename, unlink, and rmdir through validated relative names
+from that capability. It uses no shell, command interpolation, or caller-provided
+absolute destination. The strict JSON-lines protocol caps frames/output/runtime,
+streams artifact data in 256 KiB chunks, and verifies artifact byte counts and
+SHA-256 in both parent and helper.
+
+The helper retains exact final directory/file identities and cleanup authority
+until parent fsync, reopen, exact-tree verification, project postcheck, root
+stability checks, final parent accept, and a separate release handshake. Failure
+after final rename performs anchored cleanup only when every entry still matches
+its ownership identity and expected shape, with a fresh identity check directly
+before each unlink/rmdir; otherwise it preserves the replacement and fails
+closed. Artifact acceptance always requires `nlink === 1`; cleanup may unlink its
+own verified inode after an outside hardlink is added without touching that
+outside link. Project ID, revision, and root are re-read before rename,
+immediately after rename, after tree verification, before accept, and before
+release. Exact pre-existing output remains validation-only and is never cleanup
+owned.
+
+Coordinator terminal state is now recorded when a terminal journal append
+succeeds, before subscriber publication. A second completed/failed/cancelled
+terminal is rejected; completed execution without its buffered completed event
+fails; failed/cancelled subscriber failure cannot synthesize another terminal;
+and the persisted run remains consistent with a durable terminal.
+
+### Review Fix Round 1 TDD Evidence
+
+- Terminal REDs: duplicate failed/cancelled and mixed terminal pairs, missing
+  completed, failed/cancelled subscriber rejection, and journal append rejection
+  failed against the prior observer state. All 18 coordinator cases now pass.
+- Publisher REDs: 11 initial races/failure cases failed against the path-based
+  publisher. Expanded coverage now includes project-root, output-root, nested
+  artifact ancestor, artifact rename, and final rename replacement windows;
+  pre/post/final-accept/final-release project relocation; hardlinks in existing/temp/final
+  files; every post-rename verification window; exact cleanup; and unrelated
+  directory/file replacement preservation. All 28 publisher cases pass.
+
+- Independent fix-round review reported three Important findings and no Critical:
+  the accept/success authority window, deletion-time identity revalidation, and
+  loose lifecycle phase parsing. The release handshake, identity-bound recursive
+  cleanup, exact helper commands, and allowlisted exact phase shapes close all
+  three. Regression coverage includes relocation during release, pre-existing
+  output preservation, and artifact replacement immediately before cleanup.
+
+### Review Fix Round 1 Verification
+
+```text
+pnpm vitest run packages/contracts/test apps/desktop/test/utility/agent-service.test.ts apps/desktop/test/main/agent-ipc-handlers.test.ts apps/desktop/test/preload/agent-api.test.ts apps/desktop/test/renderer/agent-planning-workspace.test.tsx packages/application/test/task-coordinator.test.ts apps/desktop/test/project-output-publisher.test.ts packages/persistence/test/artifact-store.test.ts apps/desktop/test/project-service.test.ts packages/persistence/test/task-workspace-store.test.ts
+```
+
+Result: 18 files passed, 345 tests passed.
+
+`pnpm --filter @onepix/desktop build`, `pnpm typecheck`, and pre/post
+`git diff --check` exited 0. The production build includes the helper source in
+the Utility bundle and exposes no helper, root path, handle, or filesystem API to
+the renderer.
