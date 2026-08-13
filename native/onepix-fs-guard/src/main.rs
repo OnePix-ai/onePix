@@ -28,7 +28,7 @@ fn main() {
         match action {
             Action::Emit(frame) => write_frame(&mut stdout, frame),
             // Task 1 intentionally exits closed for every unacknowledged native action.
-            _ => fail(GuardError::AwaitingActionResult),
+            _ => fail(GuardError::PendingAction),
         }
     }
     if machine.is_terminal() {

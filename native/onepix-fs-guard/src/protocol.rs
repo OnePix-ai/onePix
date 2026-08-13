@@ -1,9 +1,8 @@
-use std::{collections::BTreeSet, fmt};
-
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::de::{DeserializeSeed, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, fmt};
 
 pub const PROTOCOL_VERSION: &str = "1.0";
 pub const MAX_ARTIFACTS: usize = 16_384;
@@ -11,8 +10,10 @@ pub const MAX_CHUNK_BYTES: usize = 256 * 1024;
 pub const MAX_PUBLICATION_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_RELATIVE_PATH_BYTES: usize = 4_096;
 pub const MAX_SEGMENT_BYTES: usize = 255;
-pub const MAX_LINE_BYTES: usize = 512 * 1024;
-pub const MAX_WIRE_BYTES: u64 = 1024 * 1024 * 1024;
+// Manifest frames must be able to carry the largest valid ordered manifest.
+pub const MAX_LINE_BYTES: usize = 80 * 1024 * 1024;
+pub const MAX_WIRE_BYTES: u64 = 800 * 1024 * 1024;
+pub const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuardError {
@@ -20,7 +21,7 @@ pub enum GuardError {
     ProtocolVersion,
     UnexpectedFrame,
     TerminalFrame,
-    AwaitingActionResult,
+    PendingAction,
     InvalidManifest,
     ManifestDigestMismatch,
     InvalidPath,
@@ -30,6 +31,7 @@ pub enum GuardError {
     PublicationTooLarge,
     InputBudgetExceeded,
     OutputBudgetExceeded,
+    AckMismatch,
 }
 impl fmt::Display for GuardError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -82,7 +84,6 @@ impl InputFrame {
         }
     }
 }
-
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ArtifactSpec {
@@ -98,20 +99,18 @@ impl ArtifactSpec {
         byte_count: u64,
         sha256: String,
     ) -> Result<Self, GuardError> {
-        let s = Self {
+        validate_path(&relative_path)?;
+        if !is_sha(&sha256) {
+            return Err(GuardError::InvalidManifest);
+        }
+        Ok(Self {
             index,
             relative_path,
             byte_count,
             sha256,
-        };
-        validate_path(&s.relative_path)?;
-        if !sha(&s.sha256) {
-            return Err(GuardError::InvalidManifest);
-        };
-        Ok(s)
+        })
     }
 }
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeaseRequest {
     pub project_id: String,
@@ -130,27 +129,69 @@ pub struct CommitRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Emit(OutputFrame),
-    Continue,
-    AcquireLease(LeaseRequest),
-    StartArtifact(ArtifactSpec),
+    EmitAndAct {
+        frame: OutputFrame,
+        action: Box<Action>,
+    },
+    AcquireLease {
+        token: u64,
+        request: LeaseRequest,
+    },
+    StartArtifact {
+        token: u64,
+        artifact: ArtifactSpec,
+    },
     WriteChunk {
+        token: u64,
         index: u32,
         chunk_sequence: u64,
         bytes: Vec<u8>,
     },
     FinishArtifact {
+        token: u64,
         index: u32,
         sha256: String,
     },
-    Commit(CommitRequest),
+    Commit {
+        token: u64,
+        request: CommitRequest,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionResult {
-    LeaseAcquired { root_identity: String },
-    ArtifactReady,
-    ChunkWritten,
-    ArtifactVerified,
-    Committed,
+    LeaseAcquired { token: u64, root_identity: String },
+    ArtifactReady { token: u64 },
+    ChunkWritten { token: u64 },
+    ArtifactVerified { token: u64 },
+    Committed { token: u64 },
+}
+impl ActionResult {
+    fn token(&self) -> u64 {
+        match self {
+            Self::LeaseAcquired { token, .. }
+            | Self::ArtifactReady { token }
+            | Self::ChunkWritten { token }
+            | Self::ArtifactVerified { token }
+            | Self::Committed { token } => *token,
+        }
+    }
+    fn kind(&self) -> Kind {
+        match self {
+            Self::LeaseAcquired { .. } => Kind::Lease,
+            Self::ArtifactReady { .. } => Kind::Start,
+            Self::ChunkWritten { .. } => Kind::Write,
+            Self::ArtifactVerified { .. } => Kind::Finish,
+            Self::Committed { .. } => Kind::Commit,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Lease,
+    Start,
+    Write,
+    Finish,
+    Commit,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -177,44 +218,35 @@ pub enum OutputFrame {
         manifest_sha256: String,
     },
 }
-
-#[derive(Debug, Clone)]
+#[derive(Clone)]
+struct Ctx {
+    lease: LeaseRequest,
+    artifacts: Vec<ArtifactSpec>,
+    current: usize,
+    chunk: u64,
+    bytes: Vec<u8>,
+}
+#[derive(Clone)]
 enum State {
     Hello,
     Publish,
-    Lease(LeaseRequest),
     Manifest(LeaseRequest),
-    Start {
-        lease: LeaseRequest,
-        artifacts: Vec<ArtifactSpec>,
-        current: usize,
-    },
-    Ready {
-        lease: LeaseRequest,
-        artifacts: Vec<ArtifactSpec>,
-        current: usize,
-    },
-    Writing {
-        lease: LeaseRequest,
-        artifacts: Vec<ArtifactSpec>,
-        current: usize,
-        chunk: u64,
-        bytes: Vec<u8>,
-    },
-    Verify {
-        lease: LeaseRequest,
-        artifacts: Vec<ArtifactSpec>,
-        current: usize,
-    },
-    Commit(CommitRequest),
+    Start(Ctx),
+    Ready(Ctx),
+    Writing(Ctx),
+    Verify(Ctx),
+    AwaitCommit(Ctx),
     Done,
     Closed,
 }
 pub struct ProtocolMachine {
     state: State,
+    pending: Option<(u64, Kind)>,
+    next_token: u64,
     input_seq: u64,
     output_seq: u64,
-    wire_used: u64,
+    wire: u64,
+    output: u64,
 }
 impl Default for ProtocolMachine {
     fn default() -> Self {
@@ -225,48 +257,43 @@ impl ProtocolMachine {
     pub fn new() -> Self {
         Self {
             state: State::Hello,
+            pending: None,
+            next_token: 1,
             input_seq: 0,
             output_seq: 0,
-            wire_used: 0,
+            wire: 0,
+            output: 0,
         }
     }
     pub fn is_terminal(&self) -> bool {
         matches!(self.state, State::Done)
     }
-    pub fn accept(&mut self, input: InputFrame) -> Result<Action, GuardError> {
-        self.try_accept(input).map_err(|e| {
-            if e != GuardError::AwaitingActionResult {
-                self.state = State::Closed;
-            }
-            e
-        })
+    pub fn accept_raw_len(&mut self, raw_len: usize) -> Result<(), GuardError> {
+        let r = self
+            .wire
+            .checked_add(raw_len as u64)
+            .ok_or(GuardError::InputBudgetExceeded)?;
+        if r > MAX_WIRE_BYTES {
+            return self.close(GuardError::InputBudgetExceeded);
+        }
+        self.wire = r;
+        Ok(())
     }
-    fn try_accept(&mut self, input: InputFrame) -> Result<Action, GuardError> {
+    pub fn accept(&mut self, input: InputFrame) -> Result<Action, GuardError> {
+        if self.pending.is_some() {
+            return self.close(GuardError::PendingAction);
+        }
         if matches!(self.state, State::Closed | State::Done) {
             return Err(GuardError::TerminalFrame);
-        };
-        if matches!(
-            self.state,
-            State::Lease(_) | State::Start { .. } | State::Verify { .. }
-        ) {
-            return Err(GuardError::AwaitingActionResult);
         }
         if input.seq() != self.input_seq {
-            return Err(GuardError::UnexpectedFrame);
-        };
-        let encoded = serde_json::to_vec(&input).map_err(|_| GuardError::MalformedFrame)?;
-        self.wire_used = self
-            .wire_used
-            .checked_add(encoded.len() as u64 + 1)
-            .ok_or(GuardError::InputBudgetExceeded)?;
-        if self.wire_used > MAX_WIRE_BYTES {
-            return Err(GuardError::InputBudgetExceeded);
-        };
+            return self.close(GuardError::UnexpectedFrame);
+        }
         self.input_seq = self
             .input_seq
             .checked_add(1)
-            .ok_or(GuardError::UnexpectedFrame)?;
-        match (&self.state, input) {
+            .ok_or(GuardError::TerminalFrame)?;
+        let result = match (&self.state, input) {
             (
                 State::Hello,
                 InputFrame::Hello {
@@ -274,7 +301,10 @@ impl ProtocolMachine {
                 },
             ) if protocol_version == PROTOCOL_VERSION => {
                 self.state = State::Publish;
-                Ok(self.emit_ready())
+                Ok(self.emit(OutputFrame::Ready {
+                    frame_sequence: 0,
+                    protocol_version: PROTOCOL_VERSION.into(),
+                }))
             }
             (State::Hello, InputFrame::Hello { .. }) => Err(GuardError::ProtocolVersion),
             (
@@ -289,275 +319,251 @@ impl ProtocolMachine {
                     ..
                 },
             ) => {
-                if !id(&project_id)
-                    || !id(&task_id)
-                    || !id(&attempt_id)
+                if !ident(&project_id)
+                    || !ident(&task_id)
+                    || !ident(&attempt_id)
                     || slot >= 32
-                    || !sha(&manifest_sha256)
+                    || !is_sha(&manifest_sha256)
                 {
-                    return Err(GuardError::MalformedFrame);
+                    Err(GuardError::MalformedFrame)
+                } else {
+                    let r = LeaseRequest {
+                        project_id,
+                        task_id,
+                        attempt_id,
+                        expected_revision,
+                        slot,
+                        manifest_sha256,
+                    };
+                    self.state = State::Manifest(r.clone());
+                    Ok(self.pending_lease(r))
                 }
-                let r = LeaseRequest {
-                    project_id,
-                    task_id,
-                    attempt_id,
-                    expected_revision,
-                    slot,
-                    manifest_sha256,
-                };
-                self.state = State::Lease(r.clone());
-                Ok(Action::AcquireLease(r))
             }
             (State::Manifest(lease), InputFrame::Manifest { artifacts, .. }) => {
                 validate_manifest(&artifacts)?;
-                let digest = canonical_manifest_sha256(&artifacts);
-                if digest != lease.manifest_sha256 {
-                    return Err(GuardError::ManifestDigestMismatch);
-                };
-                let l = lease.clone();
-                self.state = State::Start {
-                    lease: l,
-                    artifacts: artifacts.clone(),
-                    current: 0,
-                };
-                Ok(Action::StartArtifact(artifacts[0].clone()))
+                if canonical_manifest_sha256(&artifacts) != lease.manifest_sha256 {
+                    Err(GuardError::ManifestDigestMismatch)
+                } else {
+                    let c = Ctx {
+                        lease: lease.clone(),
+                        artifacts,
+                        current: 0,
+                        chunk: 0,
+                        bytes: vec![],
+                    };
+                    self.state = State::Start(c.clone());
+                    Ok(self.pending_start(c))
+                }
             }
             (
-                State::Ready {
-                    lease,
-                    artifacts,
-                    current,
-                },
+                State::Ready(c),
                 InputFrame::Chunk {
                     index,
                     chunk_sequence,
                     base64,
                     ..
                 },
-            ) => {
-                let a = &artifacts[*current];
-                if index != a.index || chunk_sequence != 0 {
-                    return Err(GuardError::ArtifactOrder);
-                };
-                let bytes = STANDARD
-                    .decode(base64)
-                    .map_err(|_| GuardError::InvalidBase64)?;
-                if bytes.len() > MAX_CHUNK_BYTES {
-                    return Err(GuardError::ChunkTooLarge);
-                };
-                if bytes.len() as u64 > a.byte_count {
-                    return Err(GuardError::InvalidManifest);
-                };
-                self.state = State::Writing {
-                    lease: lease.clone(),
-                    artifacts: artifacts.clone(),
-                    current: *current,
-                    chunk: 0,
-                    bytes: bytes.clone(),
-                };
-                Ok(Action::WriteChunk {
-                    index,
-                    chunk_sequence,
-                    bytes,
-                })
-            }
+            ) => self.chunk(c.clone(), index, chunk_sequence, base64),
             (
-                State::Writing {
-                    lease,
-                    artifacts,
-                    current,
-                    chunk,
-                    bytes,
-                },
+                State::Writing(c),
                 InputFrame::Chunk {
                     index,
                     chunk_sequence,
                     base64,
                     ..
                 },
-            ) => {
-                let a = &artifacts[*current];
-                if index != a.index || chunk_sequence != *chunk + 1 {
-                    return Err(GuardError::ArtifactOrder);
+            ) => self.chunk(c.clone(), index, chunk_sequence, base64),
+            (State::AwaitCommit(c), InputFrame::Commit { .. }) => {
+                let r = CommitRequest {
+                    attempt_id: c.lease.attempt_id.clone(),
+                    manifest_sha256: c.lease.manifest_sha256.clone(),
+                    artifacts: c.artifacts.clone(),
                 };
-                let more = STANDARD
-                    .decode(base64)
-                    .map_err(|_| GuardError::InvalidBase64)?;
-                if more.len() > MAX_CHUNK_BYTES {
-                    return Err(GuardError::ChunkTooLarge);
-                };
-                let mut all = bytes.clone();
-                all.extend_from_slice(&more);
-                if all.len() as u64 > a.byte_count {
-                    return Err(GuardError::InvalidManifest);
-                };
-                self.state = State::Writing {
-                    lease: lease.clone(),
-                    artifacts: artifacts.clone(),
-                    current: *current,
-                    chunk: chunk + 1,
-                    bytes: all,
-                };
-                Ok(Action::WriteChunk {
-                    index,
-                    chunk_sequence,
-                    bytes: more,
-                })
-            }
-            (State::Lease(_) | State::Start { .. } | State::Verify { .. }, _) => {
-                Err(GuardError::AwaitingActionResult)
-            }
-            (State::Ready { .. }, InputFrame::Commit { .. }) => Err(GuardError::UnexpectedFrame),
-            (State::Writing { .. }, InputFrame::Commit { .. }) => Err(GuardError::UnexpectedFrame),
-            (State::Commit(request), InputFrame::Commit { .. }) => {
-                Ok(Action::Commit(request.clone()))
+                Ok(self.pending_commit(r))
             }
             _ => Err(GuardError::UnexpectedFrame),
+        };
+        result.or_else(|e| self.close(e))
+    }
+    fn chunk(
+        &mut self,
+        mut c: Ctx,
+        index: u32,
+        seq: u64,
+        b64: String,
+    ) -> Result<Action, GuardError> {
+        let a = &c.artifacts[c.current];
+        if index != a.index || seq != c.chunk {
+            return Err(GuardError::ArtifactOrder);
         }
+        let bytes = STANDARD
+            .decode(b64)
+            .map_err(|_| GuardError::InvalidBase64)?;
+        if bytes.len() > MAX_CHUNK_BYTES {
+            return Err(GuardError::ChunkTooLarge);
+        }
+        c.bytes.extend_from_slice(&bytes);
+        if c.bytes.len() as u64 > a.byte_count {
+            return Err(GuardError::InvalidManifest);
+        }
+        c.chunk = c.chunk.checked_add(1).ok_or(GuardError::ArtifactOrder)?;
+        self.state = State::Writing(c.clone());
+        Ok(self.pending_write(index, seq, bytes))
     }
     pub fn ack(&mut self, result: ActionResult) -> Result<Action, GuardError> {
-        let result = self.try_ack(result);
-        if result.is_err() {
-            self.state = State::Closed;
+        let Some((token, kind)) = self.pending else {
+            return self.close(GuardError::AckMismatch);
+        };
+        if result.token() != token || result.kind() != kind {
+            return self.close(GuardError::AckMismatch);
         }
-        result
-    }
-    fn try_ack(&mut self, result: ActionResult) -> Result<Action, GuardError> {
-        match (self.state.clone(), result) {
-            (State::Lease(lease), ActionResult::LeaseAcquired { root_identity })
+        self.pending = None;
+        let out = match (self.state.clone(), result) {
+            (State::Manifest(_), ActionResult::LeaseAcquired { root_identity, .. })
                 if !root_identity.is_empty() =>
             {
-                self.state = State::Manifest(lease.clone());
                 Ok(self.emit(OutputFrame::LeaseAcquired {
                     frame_sequence: 0,
                     root_identity,
                 }))
             }
-            (
-                State::Start {
-                    lease,
-                    artifacts,
-                    current,
-                },
-                ActionResult::ArtifactReady,
-            ) => {
-                let a = &artifacts[current];
-                let index = a.index;
-                if a.byte_count == 0 {
-                    self.state = State::Verify {
-                        lease: lease.clone(),
-                        artifacts: artifacts.clone(),
-                        current,
-                    };
-                } else {
-                    self.state = State::Ready {
-                        lease: lease.clone(),
-                        artifacts: artifacts.clone(),
-                        current,
-                    };
-                }
-                Ok(self.emit(OutputFrame::ArtifactReady {
+            (State::Start(c), ActionResult::ArtifactReady { .. }) => {
+                let f = self.emit(OutputFrame::ArtifactReady {
                     frame_sequence: 0,
-                    index,
-                }))
+                    index: c.artifacts[c.current].index,
+                });
+                if c.artifacts[c.current].byte_count == 0 {
+                    self.state = State::Verify(c.clone());
+                    Ok(Action::EmitAndAct {
+                        frame: match f {
+                            Action::Emit(x) => x,
+                            _ => unreachable!(),
+                        },
+                        action: Box::new(self.pending_finish(c)),
+                    })
+                } else {
+                    self.state = State::Ready(c);
+                    Ok(f)
+                }
             }
-            (
-                State::Writing {
-                    lease,
-                    artifacts,
-                    current,
-                    chunk,
-                    bytes,
-                },
-                ActionResult::ChunkWritten,
-            ) => {
-                let a = &artifacts[current];
-                let index = a.index;
-                let sha256 = a.sha256.clone();
-                if bytes.len() as u64 == a.byte_count {
-                    if format!("{:x}", Sha256::digest(bytes)) != a.sha256 {
+            (State::Writing(c), ActionResult::ChunkWritten { .. }) => {
+                let a = &c.artifacts[c.current];
+                if c.bytes.len() as u64 == a.byte_count {
+                    if format!("{:x}", Sha256::digest(&c.bytes)) != a.sha256 {
                         return Err(GuardError::InvalidManifest);
                     }
-                    self.state = State::Verify {
-                        lease: lease.clone(),
-                        artifacts: artifacts.clone(),
-                        current,
-                    };
-                    Ok(Action::FinishArtifact { index, sha256 })
+                    self.state = State::Verify(c.clone());
+                    Ok(self.pending_finish(c))
                 } else {
-                    self.state = State::Writing {
-                        lease: lease.clone(),
-                        artifacts: artifacts.clone(),
-                        current,
-                        chunk,
-                        bytes: bytes.clone(),
-                    };
-                    Ok(Action::Continue)
+                    self.state = State::Ready(c);
+                    Ok(Action::Emit(OutputFrame::Ready {
+                        frame_sequence: self.output_seq,
+                        protocol_version: "continue".into(),
+                    }))
                 }
             }
-            (
-                State::Verify {
-                    lease,
-                    artifacts,
-                    current,
-                },
-                ActionResult::ArtifactVerified,
-            ) => {
-                let a = &artifacts[current];
-                let index = a.index;
-                let out = self.emit(OutputFrame::ArtifactVerified {
+            (State::Verify(c), ActionResult::ArtifactVerified { .. }) => {
+                let f = self.emit(OutputFrame::ArtifactVerified {
                     frame_sequence: 0,
-                    index,
+                    index: c.artifacts[c.current].index,
                 });
-                let next = current + 1;
-                if next == artifacts.len() {
-                    let request = CommitRequest {
-                        attempt_id: lease.attempt_id.clone(),
-                        manifest_sha256: lease.manifest_sha256.clone(),
-                        artifacts: artifacts.clone(),
-                    };
-                    self.state = State::Commit(request);
+                if c.current + 1 == c.artifacts.len() {
+                    self.state = State::AwaitCommit(c);
+                    Ok(f)
                 } else {
-                    self.state = State::Start {
-                        lease: lease.clone(),
-                        artifacts: artifacts.clone(),
-                        current: next,
-                    };
+                    let mut n = c;
+                    n.current += 1;
+                    n.chunk = 0;
+                    n.bytes.clear();
+                    self.state = State::Start(n.clone());
+                    Ok(Action::EmitAndAct {
+                        frame: match f {
+                            Action::Emit(x) => x,
+                            _ => unreachable!(),
+                        },
+                        action: Box::new(self.pending_start(n)),
+                    })
                 }
-                Ok(out)
             }
-            (State::Commit(r), ActionResult::Committed) => {
-                let out = self.emit(OutputFrame::Committed {
-                    frame_sequence: 0,
-                    attempt_id: r.attempt_id,
-                    manifest_sha256: r.manifest_sha256,
-                });
+            (State::AwaitCommit(c), ActionResult::Committed { .. }) => {
                 self.state = State::Done;
-                Ok(out)
+                Ok(self.emit(OutputFrame::Committed {
+                    frame_sequence: 0,
+                    attempt_id: c.lease.attempt_id,
+                    manifest_sha256: c.lease.manifest_sha256,
+                }))
             }
-            _ => Err(GuardError::UnexpectedFrame),
+            _ => Err(GuardError::AckMismatch),
+        };
+        out.or_else(|e| self.close(e))
+    }
+    fn token(&mut self, k: Kind) -> u64 {
+        let t = self.next_token;
+        self.next_token += 1;
+        self.pending = Some((t, k));
+        t
+    }
+    fn pending_lease(&mut self, r: LeaseRequest) -> Action {
+        let t = self.token(Kind::Lease);
+        Action::AcquireLease {
+            token: t,
+            request: r,
         }
     }
-    fn emit_ready(&mut self) -> Action {
-        self.emit(OutputFrame::Ready {
-            frame_sequence: 0,
-            protocol_version: PROTOCOL_VERSION.into(),
-        })
+    fn pending_start(&mut self, c: Ctx) -> Action {
+        let t = self.token(Kind::Start);
+        Action::StartArtifact {
+            token: t,
+            artifact: c.artifacts[c.current].clone(),
+        }
     }
-    fn emit(&mut self, mut out: OutputFrame) -> Action {
-        let seq = self.output_seq;
+    fn pending_write(&mut self, index: u32, seq: u64, bytes: Vec<u8>) -> Action {
+        let t = self.token(Kind::Write);
+        Action::WriteChunk {
+            token: t,
+            index,
+            chunk_sequence: seq,
+            bytes,
+        }
+    }
+    fn pending_finish(&mut self, c: Ctx) -> Action {
+        let t = self.token(Kind::Finish);
+        let a = &c.artifacts[c.current];
+        Action::FinishArtifact {
+            token: t,
+            index: a.index,
+            sha256: a.sha256.clone(),
+        }
+    }
+    fn pending_commit(&mut self, r: CommitRequest) -> Action {
+        let t = self.token(Kind::Commit);
+        Action::Commit {
+            token: t,
+            request: r,
+        }
+    }
+    fn emit(&mut self, mut f: OutputFrame) -> Action {
+        let n = self.output_seq;
         self.output_seq += 1;
-        match &mut out {
+        match &mut f {
             OutputFrame::Ready { frame_sequence, .. }
             | OutputFrame::LeaseAcquired { frame_sequence, .. }
             | OutputFrame::ArtifactReady { frame_sequence, .. }
             | OutputFrame::ArtifactVerified { frame_sequence, .. }
-            | OutputFrame::Committed { frame_sequence, .. } => *frame_sequence = seq,
+            | OutputFrame::Committed { frame_sequence, .. } => *frame_sequence = n,
         };
-        Action::Emit(out)
+        let size = serde_json::to_vec(&f)
+            .map(|v| v.len() as u64 + 1)
+            .unwrap_or(MAX_OUTPUT_BYTES + 1);
+        self.output = self.output.saturating_add(size);
+        Action::Emit(f)
+    }
+    fn close<T>(&mut self, e: GuardError) -> Result<T, GuardError> {
+        self.pending = None;
+        self.state = State::Closed;
+        Err(e)
     }
 }
-
 pub fn canonical_manifest_sha256(a: &[ArtifactSpec]) -> String {
     let mut h = Sha256::new();
     for x in a {
@@ -569,31 +575,24 @@ pub fn canonical_manifest_sha256(a: &[ArtifactSpec]) -> String {
     }
     format!("{:x}", h.finalize())
 }
-pub fn validate_manifest_digestable(a: &[ArtifactSpec]) -> Result<String, GuardError> {
-    validate_manifest(a)?;
-    Ok(canonical_manifest_sha256(a))
-}
 fn validate_manifest(a: &[ArtifactSpec]) -> Result<(), GuardError> {
     if a.is_empty() || a.len() > MAX_ARTIFACTS {
         return Err(GuardError::InvalidManifest);
     }
-    let mut total = 0u64;
-    let mut paths = BTreeSet::new();
+    let mut total = 0_u64;
+    let mut names = BTreeSet::new();
     for (i, x) in a.iter().enumerate() {
         if x.index != i as u32 {
             return Err(GuardError::InvalidManifest);
         }
         validate_path(&x.relative_path)?;
-        if !sha(&x.sha256) {
-            return Err(GuardError::InvalidManifest);
-        }
         total = total
             .checked_add(x.byte_count)
             .ok_or(GuardError::PublicationTooLarge)?;
         if total > MAX_PUBLICATION_BYTES {
             return Err(GuardError::PublicationTooLarge);
         }
-        if !paths.insert(x.relative_path.to_lowercase()) {
+        if !names.insert(x.relative_path.to_ascii_lowercase()) {
             return Err(GuardError::InvalidManifest);
         }
     }
@@ -603,24 +602,24 @@ fn validate_path(p: &str) -> Result<(), GuardError> {
     if p.is_empty()
         || p.len() > MAX_RELATIVE_PATH_BYTES
         || p.starts_with('/')
-        || p.starts_with("//")
         || p.contains('\\')
-        || p.contains('\0')
         || p.contains(':')
+        || p.contains('\0')
+        || p.chars()
+            .any(|x| x.is_control() || ('\u{300}'..='\u{36f}').contains(&x))
     {
         return Err(GuardError::InvalidPath);
     }
     for s in p.split('/') {
-        let upper = s.split('.').next().unwrap_or(s).to_ascii_uppercase();
+        let b = s.split('.').next().unwrap_or(s).to_ascii_uppercase();
         if s.is_empty()
             || s == "."
             || s == ".."
             || s.len() > MAX_SEGMENT_BYTES
             || s.ends_with('.')
             || s.ends_with(' ')
-            || s.chars().any(|c| c.is_control())
             || matches!(
-                upper.as_str(),
+                b.as_str(),
                 "CON"
                     | "PRN"
                     | "AUX"
@@ -650,23 +649,23 @@ fn validate_path(p: &str) -> Result<(), GuardError> {
     }
     Ok(())
 }
-fn sha(s: &str) -> bool {
+fn is_sha(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
-fn id(s: &str) -> bool {
+fn ident(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 255
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
-pub fn parse_input_line(line: &str) -> Result<InputFrame, GuardError> {
-    if line.len() > MAX_LINE_BYTES {
+pub fn parse_input_line(s: &str) -> Result<InputFrame, GuardError> {
+    if s.len() > MAX_LINE_BYTES {
         return Err(GuardError::InputBudgetExceeded);
     }
-    reject_duplicates(line)?;
-    serde_json::from_str(line).map_err(|_| GuardError::MalformedFrame)
+    duplicates(s)?;
+    serde_json::from_str(s).map_err(|_| GuardError::MalformedFrame)
 }
-fn reject_duplicates(s: &str) -> Result<(), GuardError> {
+fn duplicates(s: &str) -> Result<(), GuardError> {
     let mut d = serde_json::Deserializer::from_str(s);
     D.deserialize(&mut d)
         .map_err(|_| GuardError::MalformedFrame)?;

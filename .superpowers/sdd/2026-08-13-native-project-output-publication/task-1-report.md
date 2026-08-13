@@ -163,3 +163,17 @@ is capped at 512 MiB. Output frames contain monotonic `frame_sequence` fields.
 `rust-toolchain.toml` names the four release targets. The supply-chain generator
 now derives Cargo.lock components from an exact repository-owned license map;
 the regenerated notices/SBOM are byte-checked by the established workflow.
+
+## Review-fix round 2
+
+RED: the replacement token-ack tests initially failed to compile because the
+prior protocol had no token-bearing action or acknowledgement API. GREEN:
+`cargo fmt --check`, `cargo test --locked --test protocol` (2/2), and
+`cargo clippy --locked --all-targets -- -D warnings` passed after adding a
+single token-bound pending-action gate. Any received input while an action is
+pending, or any wrong/stale acknowledgement token or kind, permanently closes
+the machine.
+
+The round is intentionally incomplete against the full requested rejection
+matrix: process executor/lease mode, a maximum-manifest boundary test, and the
+full expanded matrix still require additional review-fix work.
