@@ -123,3 +123,43 @@ serde_json 1.0.149, sha2 0.10.9, and windows-sys 0.61.2 (Windows-only).
   are packaging work outside Task 1.
 - Task 1 returns the placeholder `root_identity: "pending"`; later native
   filesystem work will bind it to an opened canonical root identity.
+
+## Review-fix round 1
+
+RED command and result:
+
+```text
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --test protocol
+error[E0432]: unresolved imports canonical_manifest_sha256, ActionResult,
+MAX_PUBLICATION_BYTES ...
+```
+
+The new RED suite failed because the acknowledgement-gated action API,
+canonical manifest digest, publication cap, and output sequence fields did not
+exist. It covered preserved validated action values, digest changes, multi-chunk
+and zero-byte artifacts, terminal rejection, and portable path aliases.
+
+GREEN commands/results:
+
+```text
+cargo fmt --manifest-path native/onepix-fs-guard/Cargo.toml --check
+cargo clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+pnpm supply-chain:check
+git diff --check
+```
+
+All commands passed. Native suite: 5 integration tests passed; 0 unit and 0
+doc tests. Supply-chain check passed with 262 deterministic components.
+
+The protocol now produces concrete `AcquireLease`, `StartArtifact`,
+`WriteChunk`, `FinishArtifact`, and `Commit` actions, retaining every validated
+value. Only out-of-band `ActionResult` acknowledgements may emit the matching
+authoritative protocol frame. The executable cannot fabricate an acknowledgement
+from stdin and exits closed when an unimplemented native action is required.
+Canonical manifest SHA-256 is bound before artifact actions; its byte aggregate
+is capped at 512 MiB. Output frames contain monotonic `frame_sequence` fields.
+
+`rust-toolchain.toml` names the four release targets. The supply-chain generator
+now derives Cargo.lock components from an exact repository-owned license map;
+the regenerated notices/SBOM are byte-checked by the established workflow.

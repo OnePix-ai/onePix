@@ -2,37 +2,6 @@
 
 Generated deterministically from the frozen pnpm lockfile and reviewed onePix resource manifests.
 
-## Rust native filesystem guard dependencies
-
-The `onepix-fs-guard` native workspace is locked by `native/onepix-fs-guard/Cargo.lock`.
-
-| Package | Version | License | Package URL |
-| --- | --- | --- | --- |
-| base64 | 0.22.1 | MIT OR Apache-2.0 | pkg:cargo/base64@0.22.1 |
-| block-buffer | 0.10.4 | MIT OR Apache-2.0 | pkg:cargo/block-buffer@0.10.4 |
-| cfg-if | 1.0.4 | MIT OR Apache-2.0 | pkg:cargo/cfg-if@1.0.4 |
-| cpufeatures | 0.2.17 | MIT OR Apache-2.0 | pkg:cargo/cpufeatures@0.2.17 |
-| crypto-common | 0.1.7 | MIT OR Apache-2.0 | pkg:cargo/crypto-common@0.1.7 |
-| digest | 0.10.7 | MIT OR Apache-2.0 | pkg:cargo/digest@0.10.7 |
-| generic-array | 0.14.7 | MIT OR Apache-2.0 | pkg:cargo/generic-array@0.14.7 |
-| itoa | 1.0.18 | MIT OR Apache-2.0 | pkg:cargo/itoa@1.0.18 |
-| libc | 0.2.180 | MIT OR Apache-2.0 | pkg:cargo/libc@0.2.180 |
-| memchr | 2.8.3 | MIT | pkg:cargo/memchr@2.8.3 |
-| proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | pkg:cargo/proc-macro2@1.0.107 |
-| quote | 1.0.47 | MIT OR Apache-2.0 | pkg:cargo/quote@1.0.47 |
-| serde | 1.0.228 | MIT OR Apache-2.0 | pkg:cargo/serde@1.0.228 |
-| serde_core | 1.0.228 | MIT OR Apache-2.0 | pkg:cargo/serde_core@1.0.228 |
-| serde_derive | 1.0.228 | MIT OR Apache-2.0 | pkg:cargo/serde_derive@1.0.228 |
-| serde_json | 1.0.149 | MIT OR Apache-2.0 | pkg:cargo/serde_json@1.0.149 |
-| sha2 | 0.10.9 | MIT OR Apache-2.0 | pkg:cargo/sha2@0.10.9 |
-| syn | 2.0.119 | MIT OR Apache-2.0 | pkg:cargo/syn@2.0.119 |
-| typenum | 1.20.1 | MIT OR Apache-2.0 | pkg:cargo/typenum@1.20.1 |
-| unicode-ident | 1.0.24 | Unicode-3.0 | pkg:cargo/unicode-ident@1.0.24 |
-| version_check | 0.9.5 | MIT OR Apache-2.0 | pkg:cargo/version_check@0.9.5 |
-| windows-link | 0.2.1 | MIT OR Apache-2.0 | pkg:cargo/windows-link@0.2.1 |
-| windows-sys | 0.61.2 | MIT OR Apache-2.0 | pkg:cargo/windows-sys@0.61.2 |
-| zmij | 1.0.23 | MIT OR Apache-2.0 | pkg:cargo/zmij@1.0.23 |
-
 ## noto-sans-sc-variable.woff2 f8d157532fbfaeda587e826d4cd5b21a49186f7c
 
 - License: OFL-1.1
@@ -118,6 +87,150 @@ The `onepix-fs-guard` native workspace is locked by `native/onepix-fs-guard/Carg
 - License: LicenseRef-OnePix-Project-Owned
 - Identity: file:template/quiet-home-reading-4x5.webp@e17124299087b25d175014c36153f3233cebc30c8660eadeac2927cac8b4a006
 - SHA-256: e17124299087b25d175014c36153f3233cebc30c8660eadeac2927cac8b4a006
+
+## base64 0.22.1
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/base64@0.22.1
+- Source: https://crates.io/crates/base64/0.22.1
+
+## block-buffer 0.10.4
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/block-buffer@0.10.4
+- Source: https://crates.io/crates/block-buffer/0.10.4
+
+## cfg-if 1.0.4
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/cfg-if@1.0.4
+- Source: https://crates.io/crates/cfg-if/1.0.4
+
+## cpufeatures 0.2.17
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/cpufeatures@0.2.17
+- Source: https://crates.io/crates/cpufeatures/0.2.17
+
+## crypto-common 0.1.7
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/crypto-common@0.1.7
+- Source: https://crates.io/crates/crypto-common/0.1.7
+
+## digest 0.10.7
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/digest@0.10.7
+- Source: https://crates.io/crates/digest/0.10.7
+
+## generic-array 0.14.7
+
+- License: MIT
+- Identity: pkg:cargo/generic-array@0.14.7
+- Source: https://crates.io/crates/generic-array/0.14.7
+
+## itoa 1.0.18
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/itoa@1.0.18
+- Source: https://crates.io/crates/itoa/1.0.18
+
+## libc 0.2.180
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/libc@0.2.180
+- Source: https://crates.io/crates/libc/0.2.180
+
+## memchr 2.8.3
+
+- License: Unlicense OR MIT
+- Identity: pkg:cargo/memchr@2.8.3
+- Source: https://crates.io/crates/memchr/2.8.3
+
+## proc-macro2 1.0.107
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/proc-macro2@1.0.107
+- Source: https://crates.io/crates/proc-macro2/1.0.107
+
+## quote 1.0.47
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/quote@1.0.47
+- Source: https://crates.io/crates/quote/1.0.47
+
+## serde 1.0.228
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/serde@1.0.228
+- Source: https://crates.io/crates/serde/1.0.228
+
+## serde_core 1.0.228
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/serde_core@1.0.228
+- Source: https://crates.io/crates/serde_core/1.0.228
+
+## serde_derive 1.0.228
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/serde_derive@1.0.228
+- Source: https://crates.io/crates/serde_derive/1.0.228
+
+## serde_json 1.0.149
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/serde_json@1.0.149
+- Source: https://crates.io/crates/serde_json/1.0.149
+
+## sha2 0.10.9
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/sha2@0.10.9
+- Source: https://crates.io/crates/sha2/0.10.9
+
+## syn 2.0.119
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/syn@2.0.119
+- Source: https://crates.io/crates/syn/2.0.119
+
+## typenum 1.20.1
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/typenum@1.20.1
+- Source: https://crates.io/crates/typenum/1.20.1
+
+## unicode-ident 1.0.24
+
+- License: (Apache-2.0 OR MIT) AND Unicode-3.0
+- Identity: pkg:cargo/unicode-ident@1.0.24
+- Source: https://crates.io/crates/unicode-ident/1.0.24
+
+## version_check 0.9.5
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/version_check@0.9.5
+- Source: https://crates.io/crates/version_check/0.9.5
+
+## windows-link 0.2.1
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/windows-link@0.2.1
+- Source: https://crates.io/crates/windows-link/0.2.1
+
+## windows-sys 0.61.2
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/windows-sys@0.61.2
+- Source: https://crates.io/crates/windows-sys/0.61.2
+
+## zmij 1.0.23
+
+- License: MIT OR Apache-2.0
+- Identity: pkg:cargo/zmij@1.0.23
+- Source: https://crates.io/crates/zmij/1.0.23
 
 ## Alliance for Open Media AV1 3.13.1
 
