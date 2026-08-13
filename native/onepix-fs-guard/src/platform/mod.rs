@@ -111,6 +111,10 @@ pub fn write_output_with_start(
         return Err(NativeError::Io);
     }
     #[cfg(test)]
+    if partial_fail_started_output_if_requested(output_handle as i32) {
+        return Err(NativeError::Io);
+    }
+    #[cfg(test)]
     block_started_output_write_if_requested();
     let descriptor = output_handle as i32;
     let started = std::time::Instant::now();
@@ -161,6 +165,29 @@ static BLOCK_NEXT_STARTED_OUTPUT_WRITE: std::sync::atomic::AtomicBool =
 #[cfg(test)]
 pub(crate) fn block_next_started_output_write() {
     BLOCK_NEXT_STARTED_OUTPUT_WRITE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+static PARTIAL_FAIL_NEXT_STARTED_OUTPUT_WRITE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn partial_fail_next_started_output_write() {
+    PARTIAL_FAIL_NEXT_STARTED_OUTPUT_WRITE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+fn partial_fail_started_output_if_requested(descriptor: i32) -> bool {
+    if !PARTIAL_FAIL_NEXT_STARTED_OUTPUT_WRITE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    let prefix = b"{\"type";
+    assert_eq!(
+        unsafe { libc::write(descriptor, prefix.as_ptr().cast(), prefix.len()) },
+        prefix.len() as isize
+    );
+    std::thread::sleep(Duration::from_millis(40));
+    true
 }
 
 #[cfg(test)]

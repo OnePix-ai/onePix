@@ -41,6 +41,7 @@ const OUTPUT_IDLE: u8 = 0;
 const OUTPUT_PREPARED: u8 = 1;
 const OUTPUT_STARTED: u8 = 2;
 const OUTPUT_STOLEN: u8 = 3;
+const OUTPUT_ABANDONED: u8 = 4;
 
 impl Default for LifecycleState {
     fn default() -> Self {
@@ -135,10 +136,12 @@ impl LifecycleState {
         }
         if written {
             self.record_completed_output(frame_sequence);
+            self.in_flight_output_sequence
+                .store(NO_OUTPUT_IN_FLIGHT, Ordering::Release);
+            self.output_phase.store(OUTPUT_IDLE, Ordering::Release);
+        } else {
+            self.output_phase.store(OUTPUT_ABANDONED, Ordering::Release);
         }
-        self.in_flight_output_sequence
-            .store(NO_OUTPUT_IN_FLIGHT, Ordering::Release);
-        self.output_phase.store(OUTPUT_IDLE, Ordering::Release);
     }
 
     fn record_completed_output(&self, frame_sequence: u64) {
@@ -179,6 +182,7 @@ impl LifecycleState {
                 OUTPUT_STOLEN => {
                     return Some(self.in_flight_output_sequence.load(Ordering::Acquire));
                 }
+                OUTPUT_ABANDONED => return None,
                 _ => return None,
             }
         }
@@ -532,6 +536,40 @@ mod binary_deadline_tests {
         assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
         assert!(started.elapsed() < Duration::from_millis(500));
         assert!(transcript.is_empty(), "{transcript:?}");
+        assert_eq!(libc::WEXITSTATUS(status), 1);
+    }
+
+    #[test]
+    fn partial_failed_output_is_never_followed_by_a_timeout_terminal() {
+        let mut pipe = [-1; 2];
+        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+        let child = unsafe { libc::fork() };
+        assert_ne!(child, -1);
+        if child == 0 {
+            unsafe { libc::close(pipe[0]) };
+            platform::prepare_output(pipe[1] as isize).unwrap();
+            platform::partial_fail_next_started_output_write();
+            let lifecycle = Arc::new(LifecycleState::default());
+            lifecycle.mark_slot_owned();
+            let deadline = TotalDeadline::after(Duration::from_millis(20));
+            spawn_watchdog(deadline, lifecycle.clone(), pipe[1] as isize);
+            let mut output = DeadlineOutput::new(pipe[1] as isize, deadline, lifecycle);
+            let _ = output.frame(OutputFrame::Ready {
+                frame_sequence: 0,
+                protocol_version: "1.0".into(),
+            });
+            std::thread::sleep(Duration::from_secs(30));
+            unsafe { libc::_exit(9) };
+        }
+        unsafe { libc::close(pipe[1]) };
+        let started = Instant::now();
+        let mut read = unsafe { std::fs::File::from_raw_fd(pipe[0]) };
+        let mut transcript = Vec::new();
+        read.read_to_end(&mut transcript).unwrap();
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert_eq!(transcript, b"{\"type");
         assert_eq!(libc::WEXITSTATUS(status), 1);
     }
 

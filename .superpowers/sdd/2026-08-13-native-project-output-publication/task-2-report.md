@@ -96,6 +96,57 @@ git diff --check
 PASS
 ```
 
+## Fix round 5 — permanent partial-output abandonment
+
+### Round-5 RED evidence
+
+- The deterministic production-output hook wrote the literal prefix `{"type`, held
+  the write across the total deadline, and then returned an error. The full captured
+  transcript failed its literal assertion because the old `Started -> Idle` failure
+  transition let the watchdog append a complete `RETAINED/TIMEOUT` frame after the
+  malformed prefix.
+
+### Round-5 implementation and security self-review
+
+- A nonterminal write that reached `Started` now has only two safe completions. Full
+  success records the completed sequence and returns to `Idle`; every error becomes the
+  permanent `Abandoned` phase. `Abandoned` never exposes a timeout sequence, so the
+  watchdog exits without writing and the parent treats partial-frame/EOF as uncertain
+  failure.
+- `Prepared -> Stolen` remains the only replaceable state because its start CAS proves
+  no write began. `Started` conservatively assumes bytes may have transferred on every
+  platform error, including a Windows later-chunk timeout after earlier partial
+  transfers. Only fully completed output advances the next sequence.
+- The regression now captures only the exact malformed prefix, with no newline,
+  terminal, duplicate, or later sequence. Release/acquire ordering publishes completed
+  sequence before `Idle`; timeout observes `Started`/`Abandoned` with acquire ordering.
+- Existing same-user limits, sanitized protocol output, retained-tree policy, and
+  no-replace guarantees are unchanged. Windows runtime remains unclaimed on macOS.
+
+### Fresh round-5 GREEN evidence
+
+Pinned Rust 1.85.1 host commands after the final repair:
+
+```text
+cargo fmt --manifest-path native/onepix-fs-guard/Cargo.toml --all -- --check
+PASS
+
+cargo clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+PASS
+
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --test lease --test publication --test deadlines --test supervisor --test windows_control_contract
+PASS: 30 passed, 0 failed
+
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+PASS: 93 passed, 0 failed
+
+pnpm supply-chain:check
+SUPPLY_CHAIN_CHECK_PASS components=262
+
+git diff --check
+PASS
+```
+
 ## Fix round 3 — lock-free terminal arbitration and strict Windows control pipes
 
 ### Round-3 RED evidence
