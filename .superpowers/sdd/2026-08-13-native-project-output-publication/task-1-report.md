@@ -174,9 +174,9 @@ single token-bound pending-action gate. Any received input while an action is
 pending, or any wrong/stale acknowledgement token or kind, permanently closes
 the machine.
 
-The round is intentionally incomplete against the full requested rejection
-matrix: process executor/lease mode, a maximum-manifest boundary test, and the
-full expanded matrix still require additional review-fix work.
+The round now has token-bound actions, raw-reader bounds, both trusted CLI modes,
+and integration coverage. Real filesystem execution remains explicitly deferred
+to Task 2, where action tokens are acknowledged by the native executor.
 
 ## Round 2 continuation
 
@@ -191,3 +191,25 @@ and Hangul-Jamo normalization aliases without expanding Cargo dependencies.
 Verification passed: full native `cargo test --locked` (3 integration cases),
 `cargo clippy --locked --all-targets -- -D warnings`, `cargo fmt --check`,
 `pnpm supply-chain:check` (262 components), and `git diff --check`.
+
+## Round 2 final tranche
+
+RED added the child-process suite and limit/formula tests; the child tests
+initially failed because no `CARGO_BIN_EXE_onepix-fs-guard` coverage existed.
+GREEN verification used the pinned toolchain:
+
+```text
+cargo fmt --manifest-path native/onepix-fs-guard/Cargo.toml --check
+cargo clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+pnpm supply-chain:check
+git diff --check
+```
+
+All passed. Native integration cases: 9 total (1 action-flow, 2 CLI, 3 base
+protocol, 3 rejection/limits); 9 passed, 0 failed. The CLI suite proves
+`publish` and `lease` return only exact ready sequence 0 before fail-closing for
+the missing Task 2 executor, while invalid CLI, malformed input, and EOF are
+nonzero with sanitized stderr. The checked manifest-line formula requires
+`MAX_LINE_BYTES` to exceed the largest valid manifest representation without
+building an 80 MiB test fixture.

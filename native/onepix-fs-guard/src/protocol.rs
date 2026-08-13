@@ -285,6 +285,8 @@ pub struct ProtocolMachine {
     output_seq: u64,
     wire: u64,
     output: u64,
+    wire_limit: u64,
+    output_limit: u64,
 }
 impl Default for ProtocolMachine {
     fn default() -> Self {
@@ -301,7 +303,15 @@ impl ProtocolMachine {
             output_seq: 0,
             wire: 0,
             output: 0,
+            wire_limit: MAX_WIRE_BYTES,
+            output_limit: MAX_OUTPUT_BYTES,
         }
+    }
+    pub fn with_limits(wire_limit: u64, output_limit: u64) -> Self {
+        let mut machine = Self::new();
+        machine.wire_limit = wire_limit;
+        machine.output_limit = output_limit;
+        machine
     }
     pub fn is_terminal(&self) -> bool {
         matches!(self.state, State::Done)
@@ -311,7 +321,7 @@ impl ProtocolMachine {
             .wire
             .checked_add(raw_len as u64)
             .ok_or(GuardError::InputBudgetExceeded)?;
-        if r > MAX_WIRE_BYTES {
+        if r > self.wire_limit {
             return self.close(GuardError::InputBudgetExceeded);
         }
         self.wire = r;
@@ -590,8 +600,9 @@ impl ProtocolMachine {
         let size = serde_json::to_vec(&f)
             .map(|v| v.len() as u64 + 1)
             .unwrap_or(MAX_OUTPUT_BYTES + 1);
-        if self.output.checked_add(size).is_none() || self.output + size > MAX_OUTPUT_BYTES {
+        if self.output.checked_add(size).is_none() || self.output + size > self.output_limit {
             self.state = State::Closed;
+            return Action::AwaitInput;
         }
         self.output = self.output.saturating_add(size);
         Action::Emit(f)

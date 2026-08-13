@@ -54,3 +54,20 @@ fn protocol_rejection_matrix_closes() {
     let total = [spec(0, "a", MAX_PUBLICATION_BYTES), spec(1, "b", 1)];
     assert!(canonical_manifest_sha256(&total).len() == 64);
 }
+#[test]
+fn limits_and_sequences_are_checked() {
+    let formula = MAX_ARTIFACTS
+        .checked_mul(MAX_RELATIVE_PATH_BYTES + 160)
+        .unwrap();
+    assert!(MAX_LINE_BYTES >= formula);
+    let mut m = ProtocolMachine::new();
+    assert!(m.accept_raw_len(1).is_ok());
+    assert!(m.accept_raw_len(MAX_WIRE_BYTES as usize).is_err());
+    assert!(matches!(
+        m.accept(
+            parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.0"}"#)
+                .unwrap()
+        ),
+        Err(GuardError::TerminalFrame)
+    ));
+}
