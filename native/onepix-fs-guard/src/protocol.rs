@@ -193,6 +193,7 @@ pub enum Action {
         token: u64,
         request: CommitRequest,
     },
+    AwaitInput,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionResult {
@@ -493,10 +494,7 @@ impl ProtocolMachine {
                     Ok(self.pending_finish(c))
                 } else {
                     self.state = State::Ready(c);
-                    Ok(Action::Emit(OutputFrame::Ready {
-                        frame_sequence: self.output_seq,
-                        protocol_version: "await-input".into(),
-                    }))
+                    Ok(Action::AwaitInput)
                 }
             }
             (State::Verify(c), ActionResult::ArtifactVerified { .. }) => {
