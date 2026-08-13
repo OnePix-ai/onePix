@@ -315,14 +315,15 @@ impl PublicationSession {
         require_same_volume(project.root_identity, staging_identity).map_err(map_before_native)?;
         let slot_name = CString::new(format!("slot-{:02}", request.slot))
             .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRequest))?;
+        if let Some(lifecycle) = lifecycle {
+            lifecycle.begin_slot_create();
+        }
         let slot = match platform::create_dir_exclusive(&staging, &slot_name) {
-            Ok(slot) => {
-                if let Some(lifecycle) = lifecycle {
-                    lifecycle.mark_slot_owned();
-                }
-                slot
-            }
+            Ok(slot) => slot,
             Err(NativeError::Exists) => {
+                if let Some(lifecycle) = lifecycle {
+                    lifecycle.clear_slot_create();
+                }
                 let all_slots_occupied = (0..FIXED_SLOT_COUNT).all(|slot| {
                     let name =
                         CString::new(format!("slot-{slot:02}")).expect("fixed ASCII slot name");
@@ -342,14 +343,16 @@ impl PublicationSession {
                 }));
             }
             Err(NativeError::CreatedButUnopened) => {
-                if let Some(lifecycle) = lifecycle {
-                    lifecycle.mark_slot_owned();
-                }
                 return Err(PublicationError::retained(
                     PublicationErrorKind::IdentityChanged,
                 ));
             }
-            Err(error) => return Err(map_before_native(error)),
+            Err(error) => {
+                if let Some(lifecycle) = lifecycle {
+                    lifecycle.clear_slot_create();
+                }
+                return Err(map_before_native(error));
+            }
         };
         let slot_identity = platform::identity(&slot).map_err(map_retained_native)?;
         require_same_volume(project.root_identity, slot_identity).map_err(map_retained_native)?;
@@ -1417,6 +1420,52 @@ mod tests {
             .join(STAGING_PARENT_NAME)
             .join("slot-00")
             .exists());
+    }
+
+    #[test]
+    fn timeout_after_mkdir_before_open_is_retained_and_preserves_the_slot() {
+        let project = TestDir::new();
+        let slot = project
+            .0
+            .join(OUTPUT_DIRECTORY_NAME)
+            .join(STAGING_PARENT_NAME)
+            .join("slot-00");
+        let child = unsafe { libc::fork() };
+        assert_ne!(child, -1);
+        if child == 0 {
+            let root = GuardedProjectRoot::open(&project.0).unwrap();
+            let lifecycle = std::sync::Arc::new(crate::supervisor::LifecycleState::default());
+            crate::platform::block_after_next_created_directory();
+            let watchdog = lifecycle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(40));
+                let outcome = watchdog.claim_timeout();
+                unsafe {
+                    libc::_exit(if outcome == crate::supervisor::TimeoutOutcome::Retained {
+                        1
+                    } else {
+                        2
+                    })
+                };
+            });
+            let _ = PublicationSession::reserve_supervised(
+                root,
+                PublicationRequest {
+                    protocol_version: PROTOCOL_VERSION.into(),
+                    project_id: "project-a".into(),
+                    task_id: "task-a".into(),
+                    attempt_id: "attempt-a".into(),
+                    slot: 0,
+                    manifest_sha256: "0".repeat(64),
+                },
+                &lifecycle,
+            );
+            unsafe { libc::_exit(9) };
+        }
+        let mut raw = 0;
+        assert_eq!(unsafe { libc::waitpid(child, &mut raw, 0) }, child);
+        assert_eq!(libc::WEXITSTATUS(raw), 1);
+        assert!(slot.exists());
     }
 
     #[test]

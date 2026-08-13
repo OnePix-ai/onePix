@@ -175,6 +175,73 @@ were executed. Windows overlapped source and its strict CLI contract were review
 cfg/source tests but were not cross-target compiled or run; Linux and Windows runtime
 verification is not claimed in this round.
 
+## Fix round 4 — contiguous timeout output and create/pending-I/O uncertainty
+
+### Round-4 RED evidence
+
+- The actual stalled-output child transcript parsed successfully but contained only a
+  `retained` terminal at sequence 1. The new literal transcript assertion required its
+  sole replacement terminal at sequence 0 and failed with `1 != 0`, proving the parent
+  would reject the gap left by the never-written `ready` frame.
+- The post-`mkdirat`/pre-open reservation test initially failed to compile because no
+  production-platform hook existed at that exact boundary. Its required outcome is a
+  retained timeout plus the still-existing slot directory.
+- The Windows pending-I/O contract test failed because there was no centralized pending
+  resolver or explicit wait/cancel failure state; current branches could return while
+  the kernel still referenced the stack `OVERLAPPED`, event, or caller buffer.
+
+### Round-4 implementation and security self-review
+
+- Nonterminal output now moves through `Idle -> Prepared -> Started`, while the timeout
+  path may atomically move only `Prepared -> Stolen`. A stolen frame has written zero
+  bytes, so the watchdog emits its single timeout terminal at the same sequence and the
+  original writer's start transition fails. The regression parses the complete emitted
+  transcript and proves one `RETAINED/TIMEOUT` at sequence 0.
+- Once output reaches `Started`, replacement is unsafe because bytes may be partial.
+  The watchdog allows the bounded writer one terminal-write grace to finish; if it is
+  still active, it exits without appending a terminal. A separate actual-writer hook
+  proves bounded exit and an empty transcript rather than corrupt JSON, a duplicate, or
+  a sequence gap. Completed output alone advances the watchdog's next sequence.
+- Supervised reservation marks create uncertainty immediately before the exclusive
+  create syscall. Definite `Exists` and definite pre-create errors clear it before exact
+  `SLOT_OCCUPIED`/`CAPACITY_FULL`/I/O classification; success and
+  `CreatedButUnopened` retain it. The hook immediately after successful `mkdirat` proves
+  a concurrent timeout is retained and the helper never removes the slot.
+- Windows pending overlapped operations now pass through a single resolver. Timeout and
+  wait failure both request `CancelIoEx`; a signalled operation is always observed with
+  `GetOverlappedResult` before returning. Cancel failure or failure to signal within the
+  bounded drain grace terminates the process before the stack frame, event, or buffer
+  can unwind. Unit fault-decision tests cover cancel failure, `WAIT_FAILED`, successful
+  drain, and failed drain. macOS source-contract tests cover the cfg-gated Windows
+  shape; Windows runtime remains explicitly unclaimed on this host.
+- The same-user threat limit remains unchanged. No raw OS error/path enters protocol
+  output, retained slots are not recursively cleaned, and existing final targets remain
+  read-only/no-replace.
+
+### Fresh round-4 GREEN evidence
+
+Pinned Rust 1.85.1 host commands after all fixes:
+
+```text
+cargo fmt --manifest-path native/onepix-fs-guard/Cargo.toml --all -- --check
+PASS
+
+cargo clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+PASS
+
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --test lease --test publication --test deadlines --test supervisor --test windows_control_contract
+PASS: 30 passed, 0 failed
+
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+PASS: 92 passed, 0 failed
+
+pnpm supply-chain:check
+SUPPLY_CHAIN_CHECK_PASS components=262
+
+git diff --check
+PASS
+```
+
 ## Fix round 2 — lifecycle watchdog and boundary categories
 
 ### Round-2 RED evidence

@@ -63,6 +63,10 @@ pub fn create_dir_exclusive(parent: &File, name: &CStr) -> Result<File, NativeEr
         };
     }
     #[cfg(test)]
+    if TEST_BLOCK_AFTER_SLOT_MKDIR.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+    #[cfg(test)]
     if TEST_FAIL_SLOT_OPEN.with(|fail| fail.replace(false)) {
         return Err(NativeError::CreatedButUnopened);
     }
@@ -107,6 +111,15 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn fail_next_created_directory_open() {
     TEST_FAIL_SLOT_OPEN.with(|fail| fail.set(true));
+}
+
+#[cfg(test)]
+static TEST_BLOCK_AFTER_SLOT_MKDIR: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn block_after_next_created_directory() {
+    TEST_BLOCK_AFTER_SLOT_MKDIR.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 pub fn open_dir_at(parent: &File, name: &CStr) -> Result<File, NativeError> {

@@ -40,7 +40,7 @@ impl fmt::Display for NativeError {
 impl std::error::Error for NativeError {}
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-pub(crate) use unix::fail_next_created_directory_open;
+pub(crate) use unix::{block_after_next_created_directory, fail_next_created_directory_open};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use unix::{
     create_dir_exclusive, create_file_exclusive, identity, open_dir_at, open_or_create_dir,
@@ -95,8 +95,23 @@ pub fn write_output(
     bytes: &[u8],
     timeout: Duration,
 ) -> Result<(), NativeError> {
+    write_output_with_start(output_handle, bytes, timeout, || true)
+}
+
+#[cfg(unix)]
+pub fn write_output_with_start(
+    output_handle: isize,
+    bytes: &[u8],
+    timeout: Duration,
+    start: impl FnOnce() -> bool,
+) -> Result<(), NativeError> {
     #[cfg(test)]
     block_output_write_if_requested();
+    if !start() {
+        return Err(NativeError::Io);
+    }
+    #[cfg(test)]
+    block_started_output_write_if_requested();
     let descriptor = output_handle as i32;
     let started = std::time::Instant::now();
     let mut written = 0_usize;
@@ -137,6 +152,22 @@ static BLOCK_NEXT_OUTPUT_WRITE: std::sync::atomic::AtomicBool =
 #[cfg(test)]
 pub(crate) fn block_next_output_write() {
     BLOCK_NEXT_OUTPUT_WRITE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+static BLOCK_NEXT_STARTED_OUTPUT_WRITE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn block_next_started_output_write() {
+    BLOCK_NEXT_STARTED_OUTPUT_WRITE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+fn block_started_output_write_if_requested() {
+    if BLOCK_NEXT_STARTED_OUTPUT_WRITE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_secs(30));
+    }
 }
 
 #[cfg(test)]
@@ -235,6 +266,19 @@ pub fn write_output(
     bytes: &[u8],
     timeout: Duration,
 ) -> Result<(), NativeError> {
+    write_output_with_start(output_handle, bytes, timeout, || true)
+}
+
+#[cfg(windows)]
+pub fn write_output_with_start(
+    output_handle: isize,
+    bytes: &[u8],
+    timeout: Duration,
+    start: impl FnOnce() -> bool,
+) -> Result<(), NativeError> {
+    if !start() {
+        return Err(NativeError::Io);
+    }
     let started = std::time::Instant::now();
     let mut written = 0_usize;
     while written < bytes.len() {
@@ -301,12 +345,11 @@ fn windows_overlapped_io(
     reading: bool,
 ) -> Result<usize, WindowsIoError> {
     use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_IO_PENDING, ERROR_NOT_FOUND, ERROR_OPERATION_ABORTED,
-        HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        CloseHandle, GetLastError, ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
     use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
-    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+    use windows_sys::Win32::System::IO::OVERLAPPED;
 
     struct Event(HANDLE);
     impl Drop for Event {
@@ -352,32 +395,129 @@ fn windows_overlapped_io(
     }
     let milliseconds = duration_millis(timeout);
     let waited = unsafe { WaitForSingleObject(event.0, milliseconds) };
-    if waited == WAIT_TIMEOUT {
-        unsafe {
-            let cancelled = CancelIoEx(handle as HANDLE, &overlapped);
-            if cancelled == 0 && GetLastError() != ERROR_NOT_FOUND {
-                return Err(WindowsIoError::Io);
+    let wait = if waited == WAIT_OBJECT_0 {
+        PendingWait::Completed
+    } else if waited == WAIT_TIMEOUT {
+        PendingWait::TimedOut
+    } else {
+        PendingWait::WaitFailed
+    };
+    resolve_pending_windows_io(handle as HANDLE, &mut overlapped, wait, reading)
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingWait {
+    Completed,
+    TimedOut,
+    WaitFailed,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingCancel {
+    Requested,
+    AlreadyCompleted,
+    Failed,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingResolution {
+    Drain,
+    Terminate,
+}
+
+#[cfg(any(windows, test))]
+fn pending_resolution(
+    wait: PendingWait,
+    cancel: PendingCancel,
+    drain_signaled: bool,
+) -> PendingResolution {
+    if wait == PendingWait::Completed || (cancel != PendingCancel::Failed && drain_signaled) {
+        PendingResolution::Drain
+    } else {
+        PendingResolution::Terminate
+    }
+}
+
+#[cfg(windows)]
+fn resolve_pending_windows_io(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    overlapped: &mut windows_sys::Win32::System::IO::OVERLAPPED,
+    wait: PendingWait,
+    reading: bool,
+) -> Result<usize, WindowsIoError> {
+    use windows_sys::Win32::Foundation::{
+        GetLastError, ERROR_NOT_FOUND, ERROR_OPERATION_ABORTED, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult};
+
+    if wait != PendingWait::Completed {
+        let cancel = unsafe {
+            if CancelIoEx(handle, overlapped) != 0 {
+                PendingCancel::Requested
+            } else if GetLastError() == ERROR_NOT_FOUND {
+                PendingCancel::AlreadyCompleted
+            } else {
+                PendingCancel::Failed
             }
-        }
-        if unsafe { WaitForSingleObject(event.0, 100) } != WAIT_OBJECT_0 {
+        };
+        let drain_signaled = cancel != PendingCancel::Failed
+            && unsafe { WaitForSingleObject(overlapped.hEvent, 100) } == WAIT_OBJECT_0;
+        if pending_resolution(wait, cancel, drain_signaled) == PendingResolution::Terminate {
             terminate_timed_out_process();
         }
-        let mut cancelled = 0_u32;
-        let completed =
-            unsafe { GetOverlappedResult(handle as HANDLE, &overlapped, &mut cancelled, 0) };
-        if completed == 0 && unsafe { GetLastError() } != ERROR_OPERATION_ABORTED {
-            return Err(WindowsIoError::Io);
-        }
-        return Err(WindowsIoError::TimedOut);
     }
-    if waited != WAIT_OBJECT_0 {
-        return Err(WindowsIoError::Io);
-    }
+
     let mut transferred = 0_u32;
-    if unsafe { GetOverlappedResult(handle as HANDLE, &overlapped, &mut transferred, 0) } == 0 {
-        map_windows_io_error(unsafe { GetLastError() }, reading, false)
+    if unsafe { GetOverlappedResult(handle, overlapped, &mut transferred, 0) } != 0 {
+        if wait == PendingWait::TimedOut {
+            Err(WindowsIoError::TimedOut)
+        } else if wait == PendingWait::WaitFailed {
+            Err(WindowsIoError::Io)
+        } else {
+            Ok(transferred as usize)
+        }
     } else {
-        Ok(transferred as usize)
+        let error = unsafe { GetLastError() };
+        if wait == PendingWait::TimedOut && error == ERROR_OPERATION_ABORTED {
+            Err(WindowsIoError::TimedOut)
+        } else if wait == PendingWait::WaitFailed && error == ERROR_OPERATION_ABORTED {
+            Err(WindowsIoError::Io)
+        } else {
+            map_windows_io_error(error, reading, false)
+        }
+    }
+}
+
+#[cfg(test)]
+mod pending_resolution_tests {
+    use super::{pending_resolution, PendingCancel, PendingResolution, PendingWait};
+
+    #[test]
+    fn cancel_failure_terminates_before_pending_state_can_unwind() {
+        assert_eq!(
+            pending_resolution(PendingWait::TimedOut, PendingCancel::Failed, false),
+            PendingResolution::Terminate
+        );
+        assert_eq!(
+            pending_resolution(PendingWait::TimedOut, PendingCancel::AlreadyCompleted, true),
+            PendingResolution::Drain
+        );
+    }
+
+    #[test]
+    fn wait_failure_must_drain_a_cancelled_operation_or_terminate() {
+        assert_eq!(
+            pending_resolution(PendingWait::WaitFailed, PendingCancel::Requested, true),
+            PendingResolution::Drain
+        );
+        assert_eq!(
+            pending_resolution(PendingWait::WaitFailed, PendingCancel::Requested, false),
+            PendingResolution::Terminate
+        );
     }
 }
 
