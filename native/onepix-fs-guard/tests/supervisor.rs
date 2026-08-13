@@ -1,22 +1,22 @@
 #![cfg(unix)]
 
 use onepix_fs_guard::platform;
-use onepix_fs_guard::supervisor::{LifecycleState, TimeoutOutcome};
+use onepix_fs_guard::supervisor::{LifecycleState, RenameOutcome, TimeoutOutcome};
 use std::os::fd::RawFd;
 use std::time::{Duration, Instant};
 
 #[test]
 fn total_timeout_decision_tracks_ownership_and_linearization() {
-    let mut state = LifecycleState::default();
+    let state = LifecycleState::default();
     assert_eq!(state.claim_timeout(), TimeoutOutcome::Failed);
     assert_eq!(state.claim_timeout(), TimeoutOutcome::Silent);
 
-    let mut retained = LifecycleState::default();
-    retained.mark_slot_might_exist();
+    let retained = LifecycleState::default();
+    retained.mark_slot_owned();
     assert_eq!(retained.claim_timeout(), TimeoutOutcome::Retained);
 
     for terminal in ["committed", "released"] {
-        let mut state = LifecycleState::default();
+        let state = LifecycleState::default();
         if terminal == "committed" {
             state.mark_committed();
         } else {
@@ -24,6 +24,16 @@ fn total_timeout_decision_tracks_ownership_and_linearization() {
         }
         assert_eq!(state.claim_timeout(), TimeoutOutcome::Silent);
     }
+}
+
+#[test]
+fn timeout_can_claim_while_rename_is_in_flight_without_committed_contradiction() {
+    let state = LifecycleState::default();
+    state.mark_slot_owned();
+    assert!(state.begin_rename());
+    assert_eq!(state.claim_timeout(), TimeoutOutcome::Retained);
+    assert_eq!(state.finish_rename_success(), RenameOutcome::TimedOut);
+    assert!(state.is_terminal_claimed());
 }
 
 #[test]

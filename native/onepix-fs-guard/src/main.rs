@@ -9,11 +9,12 @@ use onepix_fs_guard::protocol::{
     ProtocolMachine, MAX_LINE_BYTES, PROTOCOL_VERSION,
 };
 use onepix_fs_guard::supervisor::{
-    spawn_watchdog, LifecycleState, SharedLifecycle, TotalDeadline, TERMINAL_WRITE_GRACE,
+    spawn_watchdog, DeadlineOutput, LifecycleState, SharedLifecycle, TotalDeadline,
 };
+#[cfg(unix)]
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 fn main() {
     std::process::exit(run());
@@ -29,8 +30,25 @@ fn run() -> i32 {
         Cli::Publish {
             lease_root,
             project_root,
-        } => run_publish(lease_root, project_root, total_deadline),
-        Cli::Lease { lease_root } => run_lease(lease_root, total_deadline),
+            control_input_handle,
+            control_output_handle,
+        } => run_publish(
+            lease_root,
+            project_root,
+            control_input_handle,
+            control_output_handle,
+            total_deadline,
+        ),
+        Cli::Lease {
+            lease_root,
+            control_input_handle,
+            control_output_handle,
+        } => run_lease(
+            lease_root,
+            control_input_handle,
+            control_output_handle,
+            total_deadline,
+        ),
     }
 }
 
@@ -38,9 +56,13 @@ enum Cli {
     Publish {
         lease_root: PathBuf,
         project_root: PathBuf,
+        control_input_handle: Option<isize>,
+        control_output_handle: Option<isize>,
     },
     Lease {
         lease_root: PathBuf,
+        control_input_handle: Option<isize>,
+        control_output_handle: Option<isize>,
     },
 }
 
@@ -48,38 +70,151 @@ impl Cli {
     fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Self, ()> {
         let args = arguments.collect::<Vec<_>>();
         match args.first().and_then(|value| value.to_str()) {
-            Some("publish") if args.len() == 5 => {
-                let flags = [(args[1].to_str(), &args[2]), (args[3].to_str(), &args[4])];
-                let mut lease_root = None;
-                let mut project_root = None;
-                for (flag, value) in flags {
-                    match flag {
-                        Some("--lease-root") if lease_root.is_none() => {
-                            lease_root = Some(PathBuf::from(value))
-                        }
-                        Some("--project-root") if project_root.is_none() => {
-                            project_root = Some(PathBuf::from(value))
-                        }
-                        _ => return Err(()),
-                    }
-                }
-                let lease_root = lease_root.filter(|path| path.is_absolute()).ok_or(())?;
-                let project_root = project_root.filter(|path| path.is_absolute()).ok_or(())?;
+            Some("publish") if args.len() == publish_argument_count() => {
+                let (lease_root, project_root, control_input_handle, control_output_handle) =
+                    parse_publish_arguments(&args)?;
                 Ok(Self::Publish {
                     lease_root,
                     project_root,
+                    control_input_handle,
+                    control_output_handle,
                 })
             }
-            Some("lease") if args.len() == 3 && args[1] == "--lease-root" => {
-                let lease_root = PathBuf::from(&args[2]);
-                if !lease_root.is_absolute() {
-                    return Err(());
-                }
-                Ok(Self::Lease { lease_root })
+            Some("lease") if args.len() == lease_argument_count() && args[1] == "--lease-root" => {
+                let (lease_root, control_input_handle, control_output_handle) =
+                    parse_lease_arguments(&args)?;
+                Ok(Self::Lease {
+                    lease_root,
+                    control_input_handle,
+                    control_output_handle,
+                })
             }
             _ => Err(()),
         }
     }
+}
+
+#[cfg(unix)]
+const fn publish_argument_count() -> usize {
+    5
+}
+
+#[cfg(windows)]
+const fn publish_argument_count() -> usize {
+    9
+}
+
+#[cfg(unix)]
+const fn lease_argument_count() -> usize {
+    3
+}
+
+#[cfg(windows)]
+const fn lease_argument_count() -> usize {
+    7
+}
+
+#[cfg(unix)]
+fn parse_publish_arguments(
+    args: &[std::ffi::OsString],
+) -> Result<(PathBuf, PathBuf, Option<isize>, Option<isize>), ()> {
+    let flags = [(args[1].to_str(), &args[2]), (args[3].to_str(), &args[4])];
+    let mut lease_root = None;
+    let mut project_root = None;
+    for (flag, value) in flags {
+        match flag {
+            Some("--lease-root") if lease_root.is_none() => lease_root = Some(PathBuf::from(value)),
+            Some("--project-root") if project_root.is_none() => {
+                project_root = Some(PathBuf::from(value))
+            }
+            _ => return Err(()),
+        }
+    }
+    Ok((
+        lease_root.filter(|path| path.is_absolute()).ok_or(())?,
+        project_root.filter(|path| path.is_absolute()).ok_or(())?,
+        None,
+        None,
+    ))
+}
+
+#[cfg(unix)]
+fn parse_lease_arguments(
+    args: &[std::ffi::OsString],
+) -> Result<(PathBuf, Option<isize>, Option<isize>), ()> {
+    let lease_root = PathBuf::from(&args[2]);
+    lease_root
+        .is_absolute()
+        .then_some((lease_root, None, None))
+        .ok_or(())
+}
+
+#[cfg(windows)]
+fn parse_publish_arguments(
+    args: &[std::ffi::OsString],
+) -> Result<(PathBuf, PathBuf, Option<isize>, Option<isize>), ()> {
+    let mut lease_root = None;
+    let mut project_root = None;
+    let mut input = None;
+    let mut output = None;
+    for pair in args[1..].chunks_exact(2) {
+        match pair[0].to_str() {
+            Some("--lease-root") if lease_root.is_none() => {
+                lease_root = Some(PathBuf::from(&pair[1]))
+            }
+            Some("--project-root") if project_root.is_none() => {
+                project_root = Some(PathBuf::from(&pair[1]))
+            }
+            Some("--control-input-handle") if input.is_none() => {
+                input = Some(parse_control_handle(&pair[1])?)
+            }
+            Some("--control-output-handle") if output.is_none() => {
+                output = Some(parse_control_handle(&pair[1])?)
+            }
+            _ => return Err(()),
+        }
+    }
+    Ok((
+        lease_root.filter(|path| path.is_absolute()).ok_or(())?,
+        project_root.filter(|path| path.is_absolute()).ok_or(())?,
+        Some(input.ok_or(())?),
+        Some(output.ok_or(())?),
+    ))
+}
+
+#[cfg(windows)]
+fn parse_lease_arguments(
+    args: &[std::ffi::OsString],
+) -> Result<(PathBuf, Option<isize>, Option<isize>), ()> {
+    let mut lease_root = None;
+    let mut input = None;
+    let mut output = None;
+    for pair in args[1..].chunks_exact(2) {
+        match pair[0].to_str() {
+            Some("--lease-root") if lease_root.is_none() => {
+                lease_root = Some(PathBuf::from(&pair[1]))
+            }
+            Some("--control-input-handle") if input.is_none() => {
+                input = Some(parse_control_handle(&pair[1])?)
+            }
+            Some("--control-output-handle") if output.is_none() => {
+                output = Some(parse_control_handle(&pair[1])?)
+            }
+            _ => return Err(()),
+        }
+    }
+    Ok((
+        lease_root.filter(|path| path.is_absolute()).ok_or(())?,
+        Some(input.ok_or(())?),
+        Some(output.ok_or(())?),
+    ))
+}
+
+#[cfg(windows)]
+fn parse_control_handle(value: &std::ffi::OsString) -> Result<isize, ()> {
+    let value = value.to_str().ok_or(())?.parse::<usize>().map_err(|_| ())?;
+    let handle = isize::try_from(value).map_err(|_| ())?;
+    (handle != 0).then_some(handle).ok_or(())
 }
 
 struct PublishExecutor {
@@ -252,10 +387,7 @@ impl PublishExecutor {
                     .map_err(map_publication_error)?;
                 match result {
                     ProbeOutcome::AlreadyCommittedExact(_) => {
-                        self.lifecycle
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner())
-                            .mark_committed();
+                        self.lifecycle.mark_committed();
                         self.committed = true;
                         Ok((token, ActionResult::AlreadyCommittedExact { token }))
                     }
@@ -269,9 +401,18 @@ impl PublishExecutor {
     }
 }
 
-fn run_publish(lease_root: PathBuf, project_root: PathBuf, total_deadline: TotalDeadline) -> i32 {
-    let lifecycle = Arc::new(Mutex::new(LifecycleState::default()));
-    let output_handle = stdout_handle();
+fn run_publish(
+    lease_root: PathBuf,
+    project_root: PathBuf,
+    provided_input_handle: Option<isize>,
+    provided_output_handle: Option<isize>,
+    total_deadline: TotalDeadline,
+) -> i32 {
+    let lifecycle = Arc::new(LifecycleState::default());
+    let output_handle = match control_output_handle(provided_output_handle) {
+        Ok(handle) => handle,
+        Err(()) => return 1,
+    };
     if onepix_fs_guard::platform::prepare_output(output_handle).is_err() {
         return 1;
     }
@@ -279,13 +420,12 @@ fn run_publish(lease_root: PathBuf, project_root: PathBuf, total_deadline: Total
     let mut machine = ProtocolMachine::new();
     let mut executor =
         PublishExecutor::new(lease_root, project_root, lifecycle.clone(), total_deadline);
-    let stdin = io::stdin();
-    let locked = stdin.lock();
-    let handle = stdin_handle(&locked);
-    let mut reader = BoundedLineReader::new(
-        DeadlineReader::new(locked, handle, total_deadline),
-        MAX_LINE_BYTES,
-    );
+    let handle = match control_input_handle(provided_input_handle) {
+        Ok(handle) => handle,
+        Err(()) => return 1,
+    };
+    let mut reader =
+        BoundedLineReader::new(DeadlineReader::new(handle, total_deadline), MAX_LINE_BYTES);
     let mut stdout = DeadlineOutput::new(output_handle, total_deadline, lifecycle.clone());
     loop {
         let raw = match reader.next_line() {
@@ -350,22 +490,29 @@ fn run_publish(lease_root: PathBuf, project_root: PathBuf, total_deadline: Total
     }
 }
 
-fn run_lease(lease_root: PathBuf, total_deadline: TotalDeadline) -> i32 {
-    let lifecycle = Arc::new(Mutex::new(LifecycleState::default()));
-    let output_handle = stdout_handle();
+fn run_lease(
+    lease_root: PathBuf,
+    provided_input_handle: Option<isize>,
+    provided_output_handle: Option<isize>,
+    total_deadline: TotalDeadline,
+) -> i32 {
+    let lifecycle = Arc::new(LifecycleState::default());
+    let output_handle = match control_output_handle(provided_output_handle) {
+        Ok(handle) => handle,
+        Err(()) => return 1,
+    };
     if onepix_fs_guard::platform::prepare_output(output_handle).is_err() {
         return 1;
     }
     spawn_watchdog(total_deadline, lifecycle.clone(), output_handle);
     let mut machine = ProtocolMachine::new_lease();
     let mut lease: Option<ProjectLease> = None;
-    let stdin = io::stdin();
-    let locked = stdin.lock();
-    let handle = stdin_handle(&locked);
-    let mut reader = BoundedLineReader::new(
-        DeadlineReader::new(locked, handle, total_deadline),
-        MAX_LINE_BYTES,
-    );
+    let handle = match control_input_handle(provided_input_handle) {
+        Ok(handle) => handle,
+        Err(()) => return 1,
+    };
+    let mut reader =
+        BoundedLineReader::new(DeadlineReader::new(handle, total_deadline), MAX_LINE_BYTES);
     let mut stdout = DeadlineOutput::new(output_handle, total_deadline, lifecycle.clone());
     loop {
         let raw = match reader.next_line() {
@@ -395,7 +542,9 @@ fn run_lease(lease_root: PathBuf, total_deadline: TotalDeadline) -> i32 {
             }
         };
         let result = match action {
-            Action::Emit(frame) => write_frame(&mut stdout, frame).map(|()| None),
+            Action::Emit(frame) => write_frame(&mut stdout, frame)
+                .map(|()| None)
+                .map_err(|_| ()),
             Action::AcquireMutationLease { token, project_id } => {
                 let acquired = ProjectLease::acquire(&lease_root, &project_id);
                 match acquired {
@@ -419,10 +568,7 @@ fn run_lease(lease_root: PathBuf, total_deadline: TotalDeadline) -> i32 {
             }
             Action::ReleaseLease { token } => {
                 lease.take();
-                lifecycle
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .mark_released();
+                lifecycle.mark_released();
                 machine
                     .ack(ActionResult::LeaseReleased { token })
                     .map(Some)
@@ -565,84 +711,34 @@ fn map_lease_error(error: LeaseError) -> NativeFailure {
 }
 
 #[cfg(unix)]
-fn stdin_handle(lock: &io::StdinLock<'_>) -> isize {
+fn control_input_handle(_provided: Option<isize>) -> Result<isize, ()> {
     use std::os::fd::AsRawFd;
-    lock.as_raw_fd() as isize
+    Ok(io::stdin().as_raw_fd() as isize)
 }
 
 #[cfg(windows)]
-fn stdin_handle(lock: &io::StdinLock<'_>) -> isize {
-    use std::os::windows::io::AsRawHandle;
-    lock.as_raw_handle() as isize
+fn control_input_handle(provided: Option<isize>) -> Result<isize, ()> {
+    let handle = provided.ok_or(())?;
+    onepix_fs_guard::platform::validate_control_handle(handle).map_err(|_| ())?;
+    Ok(handle)
 }
 
 #[cfg(unix)]
-fn stdout_handle() -> isize {
+fn control_output_handle(_provided: Option<isize>) -> Result<isize, ()> {
     use std::os::fd::AsRawFd;
-    io::stdout().as_raw_fd() as isize
+    Ok(io::stdout().as_raw_fd() as isize)
 }
 
 #[cfg(windows)]
-fn stdout_handle() -> isize {
-    use std::os::windows::io::AsRawHandle;
-    io::stdout().as_raw_handle() as isize
+fn control_output_handle(provided: Option<isize>) -> Result<isize, ()> {
+    let handle = provided.ok_or(())?;
+    onepix_fs_guard::platform::validate_control_handle(handle).map_err(|_| ())?;
+    Ok(handle)
 }
 
-struct DeadlineOutput {
-    output_handle: isize,
-    deadline: TotalDeadline,
-    lifecycle: SharedLifecycle,
-}
-
-impl DeadlineOutput {
-    fn new(output_handle: isize, deadline: TotalDeadline, lifecycle: SharedLifecycle) -> Self {
-        Self {
-            output_handle,
-            deadline,
-            lifecycle,
-        }
-    }
-
-    fn frame(&mut self, frame: OutputFrame) -> Result<(), ()> {
-        let mut bytes = serde_json::to_vec(&frame).map_err(|_| ())?;
-        if bytes.len() > MAX_LINE_BYTES {
-            return Err(());
-        }
-        bytes.push(b'\n');
-        let remaining = self
-            .deadline
-            .remaining()
-            .map(|remaining| remaining.min(TERMINAL_WRITE_GRACE))
-            .or_else(|| is_timeout_terminal(&frame).then_some(TERMINAL_WRITE_GRACE))
-            .ok_or(())?;
-        let mut state = self
-            .lifecycle
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        if !state.claim_output(&frame) {
-            return Err(());
-        }
-        if onepix_fs_guard::platform::write_output(self.output_handle, &bytes, remaining).is_err() {
-            state.abandon_output();
-            return Err(());
-        }
-        Ok(())
-    }
-}
-
-fn is_timeout_terminal(frame: &OutputFrame) -> bool {
-    matches!(
-        frame,
-        OutputFrame::Retained {
-            code: NativeCode::Timeout,
-            ..
-        } | OutputFrame::Failed {
-            code: NativeCode::Timeout,
-            ..
-        }
-    )
-}
-
-fn write_frame(out: &mut DeadlineOutput, frame: OutputFrame) -> Result<(), ()> {
+fn write_frame(
+    out: &mut DeadlineOutput,
+    frame: OutputFrame,
+) -> Result<(), onepix_fs_guard::supervisor::OutputClosed> {
     out.frame(frame)
 }

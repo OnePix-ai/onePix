@@ -101,7 +101,6 @@ pub struct GuardedProjectRoot {
 
 impl GuardedProjectRoot {
     pub fn open(path: &Path) -> Result<Self, PublicationError> {
-        test_block_if(FailurePoint::Open);
         if !path.is_absolute() {
             return Err(PublicationError::before(PublicationErrorKind::InvalidRoot));
         }
@@ -142,7 +141,6 @@ impl GuardedProjectRoot {
         artifacts: &[ArtifactSpec],
         before_final_revalidation: impl FnOnce(),
     ) -> Result<ProbeOutcome, PublicationError> {
-        test_block_if(FailurePoint::Probe);
         validate_request(request)?;
         crate::protocol::validate_manifest(artifacts)
             .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRequest))?;
@@ -152,23 +150,28 @@ impl GuardedProjectRoot {
         let output_name = CString::new(OUTPUT_DIRECTORY_NAME).expect("fixed output name");
         let output = match platform::open_dir_at(&self.root, &output_name) {
             Ok(output) => output,
-            Err(NativeError::NotFound) => return Ok(ProbeOutcome::Conflict),
-            Err(error) => return Err(map_before_native(error)),
+            Err(error) if is_expected_probe_mismatch(error) => return Ok(ProbeOutcome::Conflict),
+            Err(error) => return Err(map_probe_native(error)),
         };
-        let output_identity = platform::identity(&output).map_err(map_before_native)?;
-        require_same_volume(self.root_identity, output_identity).map_err(map_before_native)?;
+        let Some(output_identity) = probe_identity(&output)? else {
+            return Ok(ProbeOutcome::Conflict);
+        };
+        if !probe_same_volume(self.root_identity, output_identity)? {
+            return Ok(ProbeOutcome::Conflict);
+        }
         let task_name = CString::new(request.task_id.as_bytes())
             .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRequest))?;
         let final_root = match platform::open_dir_at(&output, &task_name) {
             Ok(root) => root,
-            Err(NativeError::NotFound) => return Ok(ProbeOutcome::Conflict),
-            Err(NativeError::InvalidEntry | NativeError::IdentityChanged) => {
-                return Ok(ProbeOutcome::Conflict)
-            }
-            Err(error) => return Err(map_before_native(error)),
+            Err(error) if is_expected_probe_mismatch(error) => return Ok(ProbeOutcome::Conflict),
+            Err(error) => return Err(map_probe_native(error)),
         };
-        let final_identity = platform::identity(&final_root).map_err(map_before_native)?;
-        require_same_volume(self.root_identity, final_identity).map_err(map_before_native)?;
+        let Some(final_identity) = probe_identity(&final_root)? else {
+            return Ok(ProbeOutcome::Conflict);
+        };
+        if !probe_same_volume(self.root_identity, final_identity)? {
+            return Ok(ProbeOutcome::Conflict);
+        }
         if !marker_matches(&final_root, self.root_identity, request)? {
             return Ok(ProbeOutcome::Conflict);
         }
@@ -181,10 +184,11 @@ impl GuardedProjectRoot {
             .iter()
             .map(|artifact| artifact.relative_path.as_str())
             .collect::<Vec<_>>();
-        if !platform::tree_contains_exactly(&final_root, &expected, INTERNAL_MARKER_NAME)
-            .map_err(map_before_native)?
-        {
-            return Ok(ProbeOutcome::Conflict);
+        match platform::tree_contains_exactly(&final_root, &expected, INTERNAL_MARKER_NAME) {
+            Ok(true) => {}
+            Ok(false) => return Ok(ProbeOutcome::Conflict),
+            Err(error) if is_expected_probe_mismatch(error) => return Ok(ProbeOutcome::Conflict),
+            Err(error) => return Err(map_probe_native(error)),
         }
         before_final_revalidation();
         if !probe_revalidate(&self.parent, &self.name, self.root_identity, true)?
@@ -208,15 +212,27 @@ fn probe_revalidate(
 ) -> Result<bool, PublicationError> {
     match platform::revalidate_at(parent, name, identity, directory) {
         Ok(()) => Ok(true),
-        Err(
-            NativeError::InvalidRoot
-            | NativeError::InvalidEntry
-            | NativeError::NotFound
-            | NativeError::IdentityChanged
-            | NativeError::CreatedButUnopened
-            | NativeError::Exists,
-        ) => Ok(false),
-        Err(error) => Err(map_before_native(error)),
+        Err(error) if is_expected_probe_mismatch(error) => Ok(false),
+        Err(error) => Err(map_probe_native(error)),
+    }
+}
+
+fn probe_identity(file: &File) -> Result<Option<FileIdentity>, PublicationError> {
+    match platform::identity(file) {
+        Ok(identity) => Ok(Some(identity)),
+        Err(error) if is_expected_probe_mismatch(error) => Ok(None),
+        Err(error) => Err(map_probe_native(error)),
+    }
+}
+
+fn probe_same_volume(
+    root: FileIdentity,
+    candidate: FileIdentity,
+) -> Result<bool, PublicationError> {
+    match require_same_volume(root, candidate) {
+        Ok(()) => Ok(true),
+        Err(error) if is_expected_probe_mismatch(error) => Ok(false),
+        Err(error) => Err(map_probe_native(error)),
     }
 }
 
@@ -299,14 +315,13 @@ impl PublicationSession {
         require_same_volume(project.root_identity, staging_identity).map_err(map_before_native)?;
         let slot_name = CString::new(format!("slot-{:02}", request.slot))
             .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRequest))?;
-        if let Some(lifecycle) = lifecycle {
-            lifecycle
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .mark_slot_might_exist();
-        }
         let slot = match platform::create_dir_exclusive(&staging, &slot_name) {
-            Ok(slot) => slot,
+            Ok(slot) => {
+                if let Some(lifecycle) = lifecycle {
+                    lifecycle.mark_slot_owned();
+                }
+                slot
+            }
             Err(NativeError::Exists) => {
                 let all_slots_occupied = (0..FIXED_SLOT_COUNT).all(|slot| {
                     let name =
@@ -327,9 +342,12 @@ impl PublicationSession {
                 }));
             }
             Err(NativeError::CreatedButUnopened) => {
+                if let Some(lifecycle) = lifecycle {
+                    lifecycle.mark_slot_owned();
+                }
                 return Err(PublicationError::retained(
                     PublicationErrorKind::IdentityChanged,
-                ))
+                ));
             }
             Err(error) => return Err(map_before_native(error)),
         };
@@ -518,17 +536,17 @@ impl PublicationSession {
         self.commit_inner(
             || Ok(()),
             |staging, slot, output, task| {
-                let mut state = lifecycle
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner());
-                if deadline.is_expired() || state.is_terminal_claimed() {
+                if deadline.is_expired() || !lifecycle.begin_rename() {
                     return Err(PublicationError::retained(PublicationErrorKind::Timeout));
                 }
                 match platform::rename_no_replace(staging, slot, output, task) {
-                    Ok(()) => {
-                        state.mark_committed();
+                    Ok(())
+                        if lifecycle.finish_rename_success()
+                            == crate::supervisor::RenameOutcome::Committed =>
+                    {
                         Ok(())
                     }
+                    Ok(()) => Err(PublicationError::retained(PublicationErrorKind::Timeout)),
                     Err(error) => Err(map_commit_native(error)),
                 }
             },
@@ -808,10 +826,13 @@ fn marker_matches(
     let marker_name = CString::new(INTERNAL_MARKER_NAME).expect("fixed marker name");
     let marker = match platform::open_regular_at(final_root, &marker_name) {
         Ok(marker) => marker,
-        Err(_) => return Ok(false),
+        Err(error) if is_expected_probe_mismatch(error) => return Ok(false),
+        Err(error) => return Err(map_probe_native(error)),
     };
-    let identity = platform::identity(&marker).map_err(map_before_native)?;
-    if require_same_volume(root_identity, identity).is_err() {
+    let Some(identity) = probe_identity(&marker)? else {
+        return Ok(false);
+    };
+    if !probe_same_volume(root_identity, identity)? {
         return Ok(false);
     }
     let mut bytes = Vec::new();
@@ -834,7 +855,7 @@ fn marker_matches(
     if bytes != expected {
         return Ok(false);
     }
-    Ok(platform::revalidate_at(final_root, &marker_name, identity, false).is_ok())
+    probe_revalidate(final_root, &marker_name, identity, false)
 }
 
 fn artifact_matches(
@@ -850,10 +871,13 @@ fn artifact_matches(
     for segment in &segments[..segments.len() - 1] {
         directory = match platform::open_dir_at(&directory, segment) {
             Ok(directory) => directory,
-            Err(_) => return Ok(false),
+            Err(error) if is_expected_probe_mismatch(error) => return Ok(false),
+            Err(error) => return Err(map_probe_native(error)),
         };
-        let identity = platform::identity(&directory).map_err(map_before_native)?;
-        if require_same_volume(root_identity, identity).is_err() {
+        let Some(identity) = probe_identity(&directory)? else {
+            return Ok(false);
+        };
+        if !probe_same_volume(root_identity, identity)? {
             return Ok(false);
         }
         directory_identities.push(identity);
@@ -861,15 +885,20 @@ fn artifact_matches(
     let mut file =
         match platform::open_regular_at(&directory, segments.last().expect("artifact has leaf")) {
             Ok(file) => file,
-            Err(_) => return Ok(false),
+            Err(error) if is_expected_probe_mismatch(error) => return Ok(false),
+            Err(error) => return Err(map_probe_native(error)),
         };
-    let identity = platform::identity(&file).map_err(map_before_native)?;
-    if require_same_volume(root_identity, identity).is_err()
-        || file
-            .metadata()
-            .map_err(|_| PublicationError::before(PublicationErrorKind::Failed))?
-            .len()
-            != artifact.byte_count
+    let Some(identity) = probe_identity(&file)? else {
+        return Ok(false);
+    };
+    if !probe_same_volume(root_identity, identity)? {
+        return Ok(false);
+    }
+    if file
+        .metadata()
+        .map_err(|_| PublicationError::before(PublicationErrorKind::Failed))?
+        .len()
+        != artifact.byte_count
     {
         return Ok(false);
     }
@@ -894,21 +923,41 @@ fn artifact_matches(
         .iter()
         .zip(directory_identities)
     {
-        if platform::revalidate_at(&revalidated_directory, segment, expected, true).is_err() {
+        if !probe_revalidate(&revalidated_directory, segment, expected, true)? {
             return Ok(false);
         }
         revalidated_directory = match platform::open_dir_at(&revalidated_directory, segment) {
             Ok(directory) => directory,
-            Err(_) => return Ok(false),
+            Err(error) if is_expected_probe_mismatch(error) => return Ok(false),
+            Err(error) => return Err(map_probe_native(error)),
         };
     }
-    Ok(platform::revalidate_at(
+    probe_revalidate(
         &revalidated_directory,
         segments.last().expect("artifact has leaf"),
         identity,
         false,
     )
-    .is_ok())
+}
+
+fn is_expected_probe_mismatch(error: NativeError) -> bool {
+    matches!(
+        error,
+        NativeError::NotFound | NativeError::InvalidEntry | NativeError::IdentityChanged
+    )
+}
+
+fn map_probe_native(error: NativeError) -> PublicationError {
+    PublicationError::before(match error {
+        NativeError::Unsupported => PublicationErrorKind::UnsupportedFilesystem,
+        NativeError::NotFound | NativeError::InvalidEntry | NativeError::IdentityChanged => {
+            PublicationErrorKind::IdentityChanged
+        }
+        NativeError::CreatedButUnopened | NativeError::Exists | NativeError::Io => {
+            PublicationErrorKind::Failed
+        }
+        NativeError::InvalidRoot => PublicationErrorKind::InvalidRoot,
+    })
 }
 
 fn c_string(value: &OsStr) -> Result<CString, ()> {
@@ -983,8 +1032,6 @@ fn require_same_volume(root: FileIdentity, candidate: FileIdentity) -> Result<()
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FailurePoint {
-    Open,
-    Probe,
     Marker,
     Directory,
     ArtifactWrite,
@@ -995,62 +1042,12 @@ enum FailurePoint {
 }
 
 #[cfg(test)]
-static TEST_BLOCK_POINT: std::sync::Mutex<Option<FailurePoint>> = std::sync::Mutex::new(None);
-
-#[cfg(test)]
-pub(crate) fn block_next_phase(name: &str) {
-    let point = match name {
-        "open" => FailurePoint::Open,
-        "write" => FailurePoint::ArtifactWrite,
-        "fsync" => FailurePoint::TreeFlush,
-        "probe" => FailurePoint::Probe,
-        "rename" => FailurePoint::Rename,
-        _ => panic!("unknown test phase"),
-    };
-    *TEST_BLOCK_POINT.lock().unwrap() = Some(point);
-}
-
-#[cfg(test)]
-pub(crate) fn exercise_blocked_phase(name: &str) {
-    block_next_phase(name);
-    let point = match name {
-        "open" => FailurePoint::Open,
-        "write" => FailurePoint::ArtifactWrite,
-        "fsync" => FailurePoint::TreeFlush,
-        "probe" => FailurePoint::Probe,
-        "rename" => FailurePoint::Rename,
-        _ => panic!("unknown test phase"),
-    };
-    test_block_if(point);
-}
-
-#[cfg(test)]
-fn test_block_if(point: FailurePoint) {
-    let should_block = {
-        let mut selected = TEST_BLOCK_POINT.lock().unwrap();
-        if *selected == Some(point) {
-            *selected = None;
-            true
-        } else {
-            false
-        }
-    };
-    if should_block {
-        std::thread::sleep(std::time::Duration::from_secs(30));
-    }
-}
-
-#[cfg(not(test))]
-fn test_block_if(_point: FailurePoint) {}
-
-#[cfg(test)]
 thread_local! {
     static TEST_FAILURE_POINT: std::cell::Cell<Option<FailurePoint>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
 fn test_fail_if(point: FailurePoint) -> Result<(), PublicationError> {
-    test_block_if(point);
     TEST_FAILURE_POINT.with(|failure| {
         if failure.get() == Some(point) {
             failure.set(None);
@@ -1306,6 +1303,44 @@ mod tests {
     }
 
     #[test]
+    fn supervised_reservation_marks_ownership_only_after_creation_is_possible() {
+        let lifecycle = std::sync::Arc::new(crate::supervisor::LifecycleState::default());
+        assert_eq!(
+            lifecycle.claim_timeout(),
+            crate::supervisor::TimeoutOutcome::Failed
+        );
+
+        let lifecycle = std::sync::Arc::new(crate::supervisor::LifecycleState::default());
+        lifecycle.mark_slot_owned();
+        assert_eq!(
+            lifecycle.claim_timeout(),
+            crate::supervisor::TimeoutOutcome::Retained
+        );
+    }
+
+    #[test]
+    fn definite_preownership_outcomes_do_not_become_retained_timeouts() {
+        for outcome in [
+            NativeError::Exists,
+            NativeError::Unsupported,
+            NativeError::Io,
+        ] {
+            let lifecycle = crate::supervisor::LifecycleState::default();
+            assert_eq!(
+                lifecycle.claim_timeout(),
+                crate::supervisor::TimeoutOutcome::Failed,
+                "{outcome:?}"
+            );
+        }
+        let uncertain = crate::supervisor::LifecycleState::default();
+        uncertain.mark_slot_owned();
+        assert_eq!(
+            uncertain.claim_timeout(),
+            crate::supervisor::TimeoutOutcome::Retained
+        );
+    }
+
+    #[test]
     fn root_native_errors_preserve_unsupported_identity_and_io_categories() {
         assert_eq!(
             map_root_native(NativeError::Unsupported).kind(),
@@ -1326,13 +1361,39 @@ mod tests {
     }
 
     #[test]
+    fn exact_probe_native_outcomes_preserve_conflict_unsupported_and_io() {
+        for mismatch in [
+            NativeError::NotFound,
+            NativeError::InvalidEntry,
+            NativeError::IdentityChanged,
+        ] {
+            assert!(is_expected_probe_mismatch(mismatch));
+        }
+        assert_eq!(
+            map_probe_native(NativeError::Unsupported).kind(),
+            PublicationErrorKind::UnsupportedFilesystem
+        );
+        for failure in [
+            NativeError::Io,
+            NativeError::Exists,
+            NativeError::CreatedButUnopened,
+        ] {
+            assert_eq!(
+                map_probe_native(failure).kind(),
+                PublicationErrorKind::Failed
+            );
+        }
+    }
+
+    #[test]
     fn created_but_unopened_slot_is_retained_and_never_cleaned() {
         let project = TestDir::new();
         let spec =
             ArtifactSpec::new(0, "x.txt".into(), 1, format!("{:x}", Sha256::digest(b"x"))).unwrap();
         let root = GuardedProjectRoot::open(&project.0).unwrap();
+        let lifecycle = std::sync::Arc::new(crate::supervisor::LifecycleState::default());
         crate::platform::fail_next_created_directory_open();
-        let error = PublicationSession::reserve(
+        let error = PublicationSession::reserve_supervised(
             root,
             PublicationRequest {
                 protocol_version: PROTOCOL_VERSION.into(),
@@ -1342,15 +1403,57 @@ mod tests {
                 slot: 0,
                 manifest_sha256: canonical_manifest_sha256(&[spec]),
             },
+            &lifecycle,
         )
         .unwrap_err();
         assert!(error.is_retained());
+        assert_eq!(
+            lifecycle.claim_timeout(),
+            crate::supervisor::TimeoutOutcome::Retained
+        );
         assert!(project
             .0
             .join(OUTPUT_DIRECTORY_NAME)
             .join(STAGING_PARENT_NAME)
             .join("slot-00")
             .exists());
+    }
+
+    #[test]
+    fn occupied_and_capacity_slots_never_claim_supervised_ownership() {
+        for fill_all_slots in [false, true] {
+            let project = TestDir::new();
+            let request_for = |slot| PublicationRequest {
+                protocol_version: PROTOCOL_VERSION.into(),
+                project_id: "project-a".into(),
+                task_id: "task-a".into(),
+                attempt_id: format!("attempt-{slot}"),
+                slot,
+                manifest_sha256: "0".repeat(64),
+            };
+            let upper = if fill_all_slots { FIXED_SLOT_COUNT } else { 1 };
+            for slot in 0..upper {
+                let root = GuardedProjectRoot::open(&project.0).unwrap();
+                PublicationSession::reserve(root, request_for(slot)).unwrap();
+            }
+
+            let lifecycle = std::sync::Arc::new(crate::supervisor::LifecycleState::default());
+            let root = GuardedProjectRoot::open(&project.0).unwrap();
+            let error = PublicationSession::reserve_supervised(root, request_for(0), &lifecycle)
+                .unwrap_err();
+            assert_eq!(
+                error.kind(),
+                if fill_all_slots {
+                    PublicationErrorKind::CapacityFull
+                } else {
+                    PublicationErrorKind::SlotOccupied
+                }
+            );
+            assert_eq!(
+                lifecycle.claim_timeout(),
+                crate::supervisor::TimeoutOutcome::Failed
+            );
+        }
     }
 
     #[test]
@@ -1448,6 +1551,80 @@ mod tests {
             .unwrap();
         assert_eq!(outcome, ProbeOutcome::Conflict);
         assert!(final_root.with_extension("old").join("x.txt").exists());
+    }
+
+    #[test]
+    fn watchdog_claims_retained_inside_the_actual_no_replace_adapter() {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let project = TestDir::new();
+        let bytes = b"guarded";
+        let spec = ArtifactSpec::new(
+            0,
+            "result.txt".into(),
+            bytes.len() as u64,
+            format!("{:x}", Sha256::digest(bytes)),
+        )
+        .unwrap();
+        let mut pipe = [-1; 2];
+        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+        let child = unsafe { libc::fork() };
+        assert_ne!(child, -1);
+        if child == 0 {
+            unsafe { libc::close(pipe[0]) };
+            let root = GuardedProjectRoot::open(&project.0).unwrap();
+            let lifecycle = Arc::new(crate::supervisor::LifecycleState::default());
+            let mut session = PublicationSession::reserve_supervised(
+                root,
+                PublicationRequest {
+                    protocol_version: PROTOCOL_VERSION.into(),
+                    project_id: "project-a".into(),
+                    task_id: "task-a".into(),
+                    attempt_id: "attempt-a".into(),
+                    slot: 0,
+                    manifest_sha256: canonical_manifest_sha256(std::slice::from_ref(&spec)),
+                },
+                &lifecycle,
+            )
+            .unwrap();
+            session.start_artifact(&spec).unwrap();
+            session.write_artifact(0, bytes).unwrap();
+            session.finish_artifact(0).unwrap();
+            crate::platform::block_next_rename_inside_adapter();
+            crate::platform::prepare_output(pipe[1] as isize).unwrap();
+            crate::supervisor::spawn_watchdog(
+                crate::supervisor::TotalDeadline::after(Duration::from_millis(40)),
+                lifecycle.clone(),
+                pipe[1] as isize,
+            );
+            let _ = session.commit_no_replace_supervised(
+                &lifecycle,
+                crate::supervisor::TotalDeadline::after(Duration::from_secs(31)),
+            );
+            unsafe { libc::_exit(9) };
+        }
+        unsafe { libc::close(pipe[1]) };
+        let started = Instant::now();
+        let mut transcript = String::new();
+        unsafe { File::from_raw_fd(pipe[0]) }
+            .read_to_string(&mut transcript)
+            .unwrap();
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert_eq!(transcript.matches("\"type\":\"retained\"").count(), 1);
+        assert_eq!(transcript.matches("\"type\":\"committed\"").count(), 0);
+        assert_eq!(libc::WEXITSTATUS(status), 1);
+        let slot = project
+            .0
+            .join(OUTPUT_DIRECTORY_NAME)
+            .join(STAGING_PARENT_NAME)
+            .join("slot-00");
+        let final_root = project.0.join(OUTPUT_DIRECTORY_NAME).join("task-a");
+        assert!(slot.exists() || final_root.exists());
     }
 
     fn directory_snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {

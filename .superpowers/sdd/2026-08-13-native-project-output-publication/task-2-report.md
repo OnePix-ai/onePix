@@ -96,6 +96,85 @@ git diff --check
 PASS
 ```
 
+## Fix round 3 — lock-free terminal arbitration and strict Windows control pipes
+
+### Round-3 RED evidence
+
+- The new supervisor race tests initially failed to compile because lifecycle state had
+  no atomic rename outcome or slot-ownership transition. This exposed that the previous
+  watchdog could wait behind the same mutex as a stuck rename/output operation.
+- The Windows source-contract test failed when decimal control handles were parsed with
+  an unchecked pointer-width cast; parsing now rejects values that do not fit `isize`.
+- Repeated parallel library runs exposed a pre-fork thread-local rename hook race. The
+  replacement hook is process-scoped, armed only in the forked child, and blocks inside
+  the real native no-replace adapter.
+
+### Round-3 implementation and security self-review
+
+- Terminal ownership is a compare-and-swap state machine independent of native action
+  and output locks. At total expiry the watchdog atomically claims `TimedOut`, snapshots
+  definite slot ownership, attempts one bounded terminal write, and exits the process.
+  Normal output and the watchdog share atomic frame ownership, so a stuck writer cannot
+  produce a duplicate terminal after timeout.
+- The no-replace boundary checks terminal ownership immediately before the syscall and
+  atomically claims `Committed` immediately after a successful return. If timeout wins
+  while rename is in flight, success becomes a retained/uncertain outcome and cannot
+  emit `committed`; exact read-only replay can recover it. If the rename wins, the
+  watchdog is silent and cannot contradict the commit.
+- Forked production-path tests block inside the actual macOS no-replace adapter and at
+  the start of the actual bounded output writer. Writable output receives exactly one
+  `RETAINED/TIMEOUT` after slot ownership; an intentionally full output pipe exits
+  within the bound with no protocol terminal bytes. The slot or successfully renamed
+  final tree remains available for exact replay, with no recursive cleanup.
+- Slot ownership is recorded only after exclusive create succeeds or returns the
+  explicit `CreatedButUnopened` uncertainty. Direct supervised tests prove existing and
+  all-32-capacity outcomes remain pre-ownership `FAILED`, while post-create uncertainty
+  is `RETAINED` and preserves the created slot.
+- Exact-probe open, identity, mount, tree-enumeration, and revalidation outcomes now use
+  the probe-specific category boundary throughout. Expected absence/type/identity
+  mismatch is read-only `Conflict`; `Unsupported` remains
+  `UNSUPPORTED_FILESYSTEM`; I/O and unexpected create/existence outcomes remain closed
+  failures. The public target is never adopted, changed, or deleted.
+- Windows requires explicit `--control-input-handle` and
+  `--control-output-handle` values on both trusted commands. Handles must be inherited
+  pipes opened for overlapped I/O, pass type/mode validation, be nonzero decimal values
+  fitting `isize`, and replace standard handles entirely. Reads and writes use event-
+  backed overlapped I/O with deadline wait, `CancelIoEx`, bounded cancellation, and
+  single event cleanup. Broken pipe/handle EOF maps to parent EOF, cancellation maps to
+  timeout, and other failures stay sanitized I/O.
+- The same-user boundary remains explicit: continuously malicious same-user races are
+  outside the protection claim. Every detected or uncertain replacement fails closed,
+  and retained content is never recursively removed.
+
+### Fresh round-3 GREEN evidence
+
+Pinned Rust 1.85.1 host commands after all fixes:
+
+```text
+cargo fmt --manifest-path native/onepix-fs-guard/Cargo.toml --all -- --check
+PASS
+
+cargo clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+PASS
+
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --test lease --test publication --test deadlines --test supervisor --test windows_control_contract
+PASS: 29 passed, 0 failed
+
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+PASS: 88 passed, 0 failed
+
+pnpm supply-chain:check
+SUPPLY_CHAIN_CHECK_PASS components=262
+
+git diff --check
+PASS
+```
+
+The host remains macOS x64. The macOS rename/output races and all host protocol tests
+were executed. Windows overlapped source and its strict CLI contract were reviewed by
+cfg/source tests but were not cross-target compiled or run; Linux and Windows runtime
+verification is not claimed in this round.
+
 ## Fix round 2 — lifecycle watchdog and boundary categories
 
 ### Round-2 RED evidence

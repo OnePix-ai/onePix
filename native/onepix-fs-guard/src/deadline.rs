@@ -35,18 +35,16 @@ impl DeadlineWindow {
     }
 }
 
-pub struct DeadlineReader<R> {
-    _inner: R,
+pub struct DeadlineReader {
     input_handle: isize,
     started: Instant,
     window: DeadlineWindow,
     total_deadline: TotalDeadline,
 }
 
-impl<R> DeadlineReader<R> {
-    pub fn new(inner: R, input_handle: isize, total_deadline: TotalDeadline) -> Self {
+impl DeadlineReader {
+    pub fn new(input_handle: isize, total_deadline: TotalDeadline) -> Self {
         Self {
-            _inner: inner,
             input_handle,
             started: Instant::now(),
             window: DeadlineWindow::new(MAX_TOTAL_RUNTIME, MAX_IDLE_FRAME_INTERVAL),
@@ -59,7 +57,7 @@ impl<R> DeadlineReader<R> {
     }
 }
 
-impl<R: Read> Read for DeadlineReader<R> {
+impl Read for DeadlineReader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let idle_remaining = self
             .window
@@ -86,9 +84,42 @@ fn read_with_deadline(handle: isize, buffer: &mut [u8], remaining: Duration) -> 
 
 #[cfg(windows)]
 fn read_with_deadline(handle: isize, buffer: &mut [u8], remaining: Duration) -> io::Result<usize> {
-    platform::read_input_deadline(handle, buffer, remaining).map_err(|_| timeout_error())
+    map_input_read(platform::read_input_deadline(handle, buffer, remaining))
+}
+
+#[cfg(windows)]
+fn map_input_read(result: Result<usize, platform::InputReadError>) -> io::Result<usize> {
+    result.map_err(|error| match error {
+        platform::InputReadError::TimedOut => timeout_error(),
+        _ => io::Error::new(io::ErrorKind::Other, "native input read failed"),
+    })
 }
 
 fn timeout_error() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "native input deadline exceeded")
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use crate::platform::InputReadError;
+
+    #[test]
+    fn cancelled_native_read_is_a_timeout() {
+        let error = map_input_read(Err(InputReadError::TimedOut)).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn other_native_read_failure_is_io() {
+        let error = map_input_read(Err(InputReadError::Io)).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn native_eof_is_preserved() {
+        assert_eq!(map_input_read(Ok(0)).unwrap(), 0);
+    }
 }

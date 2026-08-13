@@ -54,7 +54,6 @@ impl ProjectLease {
         }
         let identity = platform::opaque(file_identity);
         hook(LeaseHook::Opened)?;
-        test_block_lease();
         imp::lock(&file)?;
         hook(LeaseHook::Locked)?;
         platform::revalidate_at(&root, &name, file_identity, false).map_err(map_entry_error)?;
@@ -69,30 +68,6 @@ impl ProjectLease {
         &self.file
     }
 }
-
-#[cfg(test)]
-static TEST_BLOCK_LEASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(test)]
-pub(crate) fn block_next_acquire() {
-    TEST_BLOCK_LEASE.store(true, std::sync::atomic::Ordering::SeqCst);
-}
-
-#[cfg(test)]
-pub(crate) fn exercise_blocked_acquire() {
-    block_next_acquire();
-    test_block_lease();
-}
-
-#[cfg(test)]
-fn test_block_lease() {
-    if TEST_BLOCK_LEASE.swap(false, std::sync::atomic::Ordering::SeqCst) {
-        std::thread::sleep(std::time::Duration::from_secs(30));
-    }
-}
-
-#[cfg(not(test))]
-fn test_block_lease() {}
 
 fn map_root_error(error: NativeError) -> LeaseError {
     match error {
