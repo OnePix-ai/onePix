@@ -1,4 +1,5 @@
 use crate::platform;
+use crate::supervisor::TotalDeadline;
 use std::io::{self, Read};
 use std::time::{Duration, Instant};
 
@@ -39,15 +40,17 @@ pub struct DeadlineReader<R> {
     input_handle: isize,
     started: Instant,
     window: DeadlineWindow,
+    total_deadline: TotalDeadline,
 }
 
 impl<R> DeadlineReader<R> {
-    pub fn new(inner: R, input_handle: isize) -> Self {
+    pub fn new(inner: R, input_handle: isize, total_deadline: TotalDeadline) -> Self {
         Self {
             _inner: inner,
             input_handle,
             started: Instant::now(),
             window: DeadlineWindow::new(MAX_TOTAL_RUNTIME, MAX_IDLE_FRAME_INTERVAL),
+            total_deadline,
         }
     }
 
@@ -58,20 +61,32 @@ impl<R> DeadlineReader<R> {
 
 impl<R: Read> Read for DeadlineReader<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let remaining = self
+        let idle_remaining = self
             .window
             .remaining(self.started.elapsed())
             .ok_or_else(timeout_error)?;
-        match platform::wait_readable(self.input_handle, remaining) {
-            Ok(true) => platform::read_input(self.input_handle, buffer)
-                .map_err(|_| io::Error::new(io::ErrorKind::Other, "native input read failed")),
-            Ok(false) => Err(timeout_error()),
-            Err(_) => Err(io::Error::new(
-                io::ErrorKind::Other,
-                "native input wait failed",
-            )),
-        }
+        let total_remaining = self.total_deadline.remaining().ok_or_else(timeout_error)?;
+        let remaining = idle_remaining.min(total_remaining);
+        read_with_deadline(self.input_handle, buffer, remaining)
     }
+}
+
+#[cfg(unix)]
+fn read_with_deadline(handle: isize, buffer: &mut [u8], remaining: Duration) -> io::Result<usize> {
+    match platform::wait_readable(handle, remaining) {
+        Ok(true) => platform::read_input(handle, buffer)
+            .map_err(|_| io::Error::new(io::ErrorKind::Other, "native input read failed")),
+        Ok(false) => Err(timeout_error()),
+        Err(_) => Err(io::Error::new(
+            io::ErrorKind::Other,
+            "native input wait failed",
+        )),
+    }
+}
+
+#[cfg(windows)]
+fn read_with_deadline(handle: isize, buffer: &mut [u8], remaining: Duration) -> io::Result<usize> {
+    platform::read_input_deadline(handle, buffer, remaining).map_err(|_| timeout_error())
 }
 
 fn timeout_error() -> io::Error {

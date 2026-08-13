@@ -1,4 +1,4 @@
-use crate::platform;
+use crate::platform::{self, NativeError};
 use sha2::{Digest, Sha256};
 use std::ffi::CString;
 use std::fmt;
@@ -12,6 +12,7 @@ pub enum LeaseError {
     InvalidProjectId,
     Busy,
     Unsupported,
+    IdentityChanged,
     Failed,
 }
 
@@ -41,12 +42,11 @@ impl ProjectLease {
         if !valid_id(project_id) {
             return Err(LeaseError::InvalidProjectId);
         }
-        let root = platform::open_root(lease_root).map_err(|_| LeaseError::InvalidRoot)?;
+        let root = platform::open_root(lease_root).map_err(map_root_error)?;
         let name = CString::new(lock_name(project_id)).map_err(|_| LeaseError::InvalidProjectId)?;
-        let file =
-            platform::open_or_create_regular(&root, &name).map_err(|_| LeaseError::Failed)?;
-        let root_identity = platform::identity(&root).map_err(|_| LeaseError::Failed)?;
-        let file_identity = platform::identity(&file).map_err(|_| LeaseError::Failed)?;
+        let file = platform::open_or_create_regular(&root, &name).map_err(map_entry_error)?;
+        let root_identity = platform::identity(&root).map_err(map_entry_error)?;
+        let file_identity = platform::identity(&file).map_err(map_entry_error)?;
         if root_identity.volume != file_identity.volume
             || root_identity.mount != file_identity.mount
         {
@@ -54,10 +54,10 @@ impl ProjectLease {
         }
         let identity = platform::opaque(file_identity);
         hook(LeaseHook::Opened)?;
+        test_block_lease();
         imp::lock(&file)?;
         hook(LeaseHook::Locked)?;
-        platform::revalidate_at(&root, &name, file_identity, false)
-            .map_err(|_| LeaseError::Failed)?;
+        platform::revalidate_at(&root, &name, file_identity, false).map_err(map_entry_error)?;
         Ok(Self { file, identity })
     }
 
@@ -67,6 +67,57 @@ impl ProjectLease {
 
     pub fn as_file(&self) -> &File {
         &self.file
+    }
+}
+
+#[cfg(test)]
+static TEST_BLOCK_LEASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn block_next_acquire() {
+    TEST_BLOCK_LEASE.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+pub(crate) fn exercise_blocked_acquire() {
+    block_next_acquire();
+    test_block_lease();
+}
+
+#[cfg(test)]
+fn test_block_lease() {
+    if TEST_BLOCK_LEASE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+}
+
+#[cfg(not(test))]
+fn test_block_lease() {}
+
+fn map_root_error(error: NativeError) -> LeaseError {
+    match error {
+        NativeError::InvalidRoot | NativeError::InvalidEntry | NativeError::NotFound => {
+            LeaseError::InvalidRoot
+        }
+        NativeError::Unsupported => LeaseError::Unsupported,
+        NativeError::IdentityChanged | NativeError::CreatedButUnopened => {
+            LeaseError::IdentityChanged
+        }
+        NativeError::Exists | NativeError::Io => LeaseError::Failed,
+    }
+}
+
+fn map_entry_error(error: NativeError) -> LeaseError {
+    match error {
+        NativeError::Unsupported => LeaseError::Unsupported,
+        NativeError::IdentityChanged | NativeError::CreatedButUnopened => {
+            LeaseError::IdentityChanged
+        }
+        NativeError::InvalidRoot
+        | NativeError::InvalidEntry
+        | NativeError::Exists
+        | NativeError::NotFound
+        | NativeError::Io => LeaseError::Failed,
     }
 }
 
@@ -151,7 +202,7 @@ mod tests {
                 Ok(())
             })
             .err();
-            assert_eq!(error, Some(LeaseError::Failed));
+            assert_eq!(error, Some(LeaseError::IdentityChanged));
             ProjectLease::acquire(&root.0, "project-a").unwrap();
         }
     }
@@ -167,6 +218,23 @@ mod tests {
         std::fs::remove_file(&name).unwrap();
         std::fs::hard_link(&outside, &name).unwrap();
         assert!(ProjectLease::acquire(&root.0, "project-a").is_err());
+    }
+
+    #[test]
+    fn lease_native_errors_preserve_unsupported_and_io_categories() {
+        assert_eq!(
+            map_root_error(NativeError::Unsupported),
+            LeaseError::Unsupported
+        );
+        assert_eq!(
+            map_entry_error(NativeError::Unsupported),
+            LeaseError::Unsupported
+        );
+        assert_eq!(
+            map_entry_error(NativeError::IdentityChanged),
+            LeaseError::IdentityChanged
+        );
+        assert_eq!(map_entry_error(NativeError::Io), LeaseError::Failed);
     }
 }
 

@@ -8,14 +8,19 @@ use onepix_fs_guard::protocol::{
     parse_input_line, Action, ActionResult, BoundedLineReader, GuardError, NativeCode, OutputFrame,
     ProtocolMachine, MAX_LINE_BYTES, PROTOCOL_VERSION,
 };
-use std::io::{self, Write};
+use onepix_fs_guard::supervisor::{
+    spawn_watchdog, LifecycleState, SharedLifecycle, TotalDeadline, TERMINAL_WRITE_GRACE,
+};
+use std::io;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 fn main() {
     std::process::exit(run());
 }
 
 fn run() -> i32 {
+    let total_deadline = TotalDeadline::after(onepix_fs_guard::deadline::MAX_TOTAL_RUNTIME);
     let cli = match Cli::parse(std::env::args_os().skip(1)) {
         Ok(cli) => cli,
         Err(()) => return 1,
@@ -24,8 +29,8 @@ fn run() -> i32 {
         Cli::Publish {
             lease_root,
             project_root,
-        } => run_publish(lease_root, project_root),
-        Cli::Lease { lease_root } => run_lease(lease_root),
+        } => run_publish(lease_root, project_root, total_deadline),
+        Cli::Lease { lease_root } => run_lease(lease_root, total_deadline),
     }
 }
 
@@ -86,6 +91,8 @@ struct PublishExecutor {
     session: Option<PublicationSession>,
     reserved_ever: bool,
     committed: bool,
+    lifecycle: SharedLifecycle,
+    deadline: TotalDeadline,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -104,7 +111,12 @@ impl NativeFailure {
 }
 
 impl PublishExecutor {
-    fn new(lease_root: PathBuf, project_root: PathBuf) -> Self {
+    fn new(
+        lease_root: PathBuf,
+        project_root: PathBuf,
+        lifecycle: SharedLifecycle,
+        deadline: TotalDeadline,
+    ) -> Self {
         Self {
             lease_root,
             project_root_path: project_root,
@@ -114,6 +126,8 @@ impl PublishExecutor {
             session: None,
             reserved_ever: false,
             committed: false,
+            lifecycle,
+            deadline,
         }
     }
 
@@ -126,6 +140,12 @@ impl PublishExecutor {
     }
 
     fn execute(&mut self, action: Action) -> Result<(u64, ActionResult), NativeFailure> {
+        if self.deadline.is_expired() {
+            return Err(NativeFailure {
+                code: NativeCode::Timeout,
+                retained: self.reserved_ever,
+            });
+        }
         match action {
             Action::AcquireLease { token, request } => {
                 let lease = ProjectLease::acquire(&self.lease_root, &request.project_id)
@@ -154,7 +174,7 @@ impl PublishExecutor {
                         .project
                         .take()
                         .ok_or_else(|| NativeFailure::failed(NativeCode::Protocol))?;
-                    let reserved = PublicationSession::reserve(
+                    let reserved = PublicationSession::reserve_supervised(
                         project,
                         PublicationRequest {
                             protocol_version: "1.0".into(),
@@ -164,6 +184,7 @@ impl PublishExecutor {
                             slot: request.slot,
                             manifest_sha256: request.manifest_sha256.clone(),
                         },
+                        &self.lifecycle,
                     );
                     match reserved {
                         Ok(session) => {
@@ -208,7 +229,7 @@ impl PublishExecutor {
                 self.session
                     .take()
                     .ok_or_else(|| NativeFailure::failed(NativeCode::Protocol))?
-                    .commit_no_replace()
+                    .commit_no_replace_supervised(&self.lifecycle, self.deadline)
                     .map_err(map_publication_error)?;
                 self.committed = true;
                 Ok((token, ActionResult::Committed { token }))
@@ -231,6 +252,10 @@ impl PublishExecutor {
                     .map_err(map_publication_error)?;
                 match result {
                     ProbeOutcome::AlreadyCommittedExact(_) => {
+                        self.lifecycle
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .mark_committed();
                         self.committed = true;
                         Ok((token, ActionResult::AlreadyCommittedExact { token }))
                     }
@@ -244,14 +269,24 @@ impl PublishExecutor {
     }
 }
 
-fn run_publish(lease_root: PathBuf, project_root: PathBuf) -> i32 {
+fn run_publish(lease_root: PathBuf, project_root: PathBuf, total_deadline: TotalDeadline) -> i32 {
+    let lifecycle = Arc::new(Mutex::new(LifecycleState::default()));
+    let output_handle = stdout_handle();
+    if onepix_fs_guard::platform::prepare_output(output_handle).is_err() {
+        return 1;
+    }
+    spawn_watchdog(total_deadline, lifecycle.clone(), output_handle);
     let mut machine = ProtocolMachine::new();
-    let mut executor = PublishExecutor::new(lease_root, project_root);
+    let mut executor =
+        PublishExecutor::new(lease_root, project_root, lifecycle.clone(), total_deadline);
     let stdin = io::stdin();
     let locked = stdin.lock();
     let handle = stdin_handle(&locked);
-    let mut reader = BoundedLineReader::new(DeadlineReader::new(locked, handle), MAX_LINE_BYTES);
-    let mut stdout = io::BufWriter::new(io::stdout().lock());
+    let mut reader = BoundedLineReader::new(
+        DeadlineReader::new(locked, handle, total_deadline),
+        MAX_LINE_BYTES,
+    );
+    let mut stdout = DeadlineOutput::new(output_handle, total_deadline, lifecycle.clone());
     loop {
         let raw = match reader.next_line() {
             Ok(Some(raw)) => {
@@ -315,14 +350,23 @@ fn run_publish(lease_root: PathBuf, project_root: PathBuf) -> i32 {
     }
 }
 
-fn run_lease(lease_root: PathBuf) -> i32 {
+fn run_lease(lease_root: PathBuf, total_deadline: TotalDeadline) -> i32 {
+    let lifecycle = Arc::new(Mutex::new(LifecycleState::default()));
+    let output_handle = stdout_handle();
+    if onepix_fs_guard::platform::prepare_output(output_handle).is_err() {
+        return 1;
+    }
+    spawn_watchdog(total_deadline, lifecycle.clone(), output_handle);
     let mut machine = ProtocolMachine::new_lease();
     let mut lease: Option<ProjectLease> = None;
     let stdin = io::stdin();
     let locked = stdin.lock();
     let handle = stdin_handle(&locked);
-    let mut reader = BoundedLineReader::new(DeadlineReader::new(locked, handle), MAX_LINE_BYTES);
-    let mut stdout = io::BufWriter::new(io::stdout().lock());
+    let mut reader = BoundedLineReader::new(
+        DeadlineReader::new(locked, handle, total_deadline),
+        MAX_LINE_BYTES,
+    );
+    let mut stdout = DeadlineOutput::new(output_handle, total_deadline, lifecycle.clone());
     loop {
         let raw = match reader.next_line() {
             Ok(Some(raw)) => {
@@ -375,6 +419,10 @@ fn run_lease(lease_root: PathBuf) -> i32 {
             }
             Action::ReleaseLease { token } => {
                 lease.take();
+                lifecycle
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .mark_released();
                 machine
                     .ack(ActionResult::LeaseReleased { token })
                     .map(Some)
@@ -418,7 +466,7 @@ fn decode(
 }
 
 fn emit_action(
-    stdout: &mut impl Write,
+    stdout: &mut DeadlineOutput,
     initial: Result<Action, GuardError>,
     machine: &mut ProtocolMachine,
     executor: &mut PublishExecutor,
@@ -449,7 +497,7 @@ fn emit_action(
 }
 
 fn terminal_error(
-    stdout: &mut impl Write,
+    stdout: &mut DeadlineOutput,
     machine: &mut ProtocolMachine,
     executor: &PublishExecutor,
     code: NativeCode,
@@ -469,7 +517,11 @@ fn terminal_error(
     1
 }
 
-fn lease_terminal(stdout: &mut impl Write, machine: &mut ProtocolMachine, code: NativeCode) -> i32 {
+fn lease_terminal(
+    stdout: &mut DeadlineOutput,
+    machine: &mut ProtocolMachine,
+    code: NativeCode,
+) -> i32 {
     if machine.is_terminal() {
         return 1;
     }
@@ -492,6 +544,7 @@ fn map_publication_error(error: PublicationError) -> NativeFailure {
         PublicationErrorKind::TargetExists => NativeCode::TargetExists,
         PublicationErrorKind::UnsupportedFilesystem => NativeCode::UnsupportedFilesystem,
         PublicationErrorKind::IdentityChanged => NativeCode::IdentityChanged,
+        PublicationErrorKind::Timeout => NativeCode::Timeout,
         PublicationErrorKind::Failed => NativeCode::Io,
     };
     NativeFailure {
@@ -505,6 +558,7 @@ fn map_lease_error(error: LeaseError) -> NativeFailure {
         LeaseError::InvalidRoot | LeaseError::InvalidProjectId => NativeCode::InvalidRequest,
         LeaseError::Busy => NativeCode::LeaseBusy,
         LeaseError::Unsupported => NativeCode::UnsupportedFilesystem,
+        LeaseError::IdentityChanged => NativeCode::IdentityChanged,
         LeaseError::Failed => NativeCode::Io,
     };
     NativeFailure::failed(code)
@@ -522,11 +576,73 @@ fn stdin_handle(lock: &io::StdinLock<'_>) -> isize {
     lock.as_raw_handle() as isize
 }
 
-fn write_frame(out: &mut impl Write, frame: OutputFrame) -> Result<(), ()> {
-    let json = serde_json::to_string(&frame).map_err(|_| ())?;
-    if json.len() > MAX_LINE_BYTES {
-        return Err(());
+#[cfg(unix)]
+fn stdout_handle() -> isize {
+    use std::os::fd::AsRawFd;
+    io::stdout().as_raw_fd() as isize
+}
+
+#[cfg(windows)]
+fn stdout_handle() -> isize {
+    use std::os::windows::io::AsRawHandle;
+    io::stdout().as_raw_handle() as isize
+}
+
+struct DeadlineOutput {
+    output_handle: isize,
+    deadline: TotalDeadline,
+    lifecycle: SharedLifecycle,
+}
+
+impl DeadlineOutput {
+    fn new(output_handle: isize, deadline: TotalDeadline, lifecycle: SharedLifecycle) -> Self {
+        Self {
+            output_handle,
+            deadline,
+            lifecycle,
+        }
     }
-    writeln!(out, "{json}").map_err(|_| ())?;
-    out.flush().map_err(|_| ())
+
+    fn frame(&mut self, frame: OutputFrame) -> Result<(), ()> {
+        let mut bytes = serde_json::to_vec(&frame).map_err(|_| ())?;
+        if bytes.len() > MAX_LINE_BYTES {
+            return Err(());
+        }
+        bytes.push(b'\n');
+        let remaining = self
+            .deadline
+            .remaining()
+            .map(|remaining| remaining.min(TERMINAL_WRITE_GRACE))
+            .or_else(|| is_timeout_terminal(&frame).then_some(TERMINAL_WRITE_GRACE))
+            .ok_or(())?;
+        let mut state = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if !state.claim_output(&frame) {
+            return Err(());
+        }
+        if onepix_fs_guard::platform::write_output(self.output_handle, &bytes, remaining).is_err() {
+            state.abandon_output();
+            return Err(());
+        }
+        Ok(())
+    }
+}
+
+fn is_timeout_terminal(frame: &OutputFrame) -> bool {
+    matches!(
+        frame,
+        OutputFrame::Retained {
+            code: NativeCode::Timeout,
+            ..
+        } | OutputFrame::Failed {
+            code: NativeCode::Timeout,
+            ..
+        }
+    )
+}
+
+fn write_frame(out: &mut DeadlineOutput, frame: OutputFrame) -> Result<(), ()> {
+    out.frame(frame)
 }

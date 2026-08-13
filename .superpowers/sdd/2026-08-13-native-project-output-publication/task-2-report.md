@@ -96,6 +96,74 @@ git diff --check
 PASS
 ```
 
+## Fix round 2 — lifecycle watchdog and boundary categories
+
+### Round-2 RED evidence
+
+- `tests/supervisor.rs` initially failed to compile because the lifecycle supervisor,
+  total-timeout ownership state, and bounded stdout adapter did not exist.
+- Root and lease error-mapping unit tests initially failed to compile because native
+  errors were still mapped inline and could not prove the closed category matrix.
+- After the first GREEN step, the existing lock-entry replacement test caught the
+  intentional category refinement from generic `Failed` to `IdentityChanged`.
+
+### Round-2 implementation and security self-review
+
+- A process-start monotonic total deadline now supervises the complete helper lifetime,
+  independent of idle frames. A watchdog owns timeout termination and exits the helper
+  after a bounded best-effort terminal write, so a native action or parent output stall
+  cannot leave a helper or lease behind.
+- A shared lifecycle mutex serializes normal output with timeout output, tracks whether
+  a slot might exist, and allows exactly one terminal frame. Reservation marks possible
+  ownership immediately before the exclusive slot syscall. The final no-replace rename
+  runs while holding the same gate and marks commit at the successful syscall return;
+  a timeout therefore cannot contradict a committed publication. Release and exact
+  committed replay likewise become terminal before their receipt is written; receipt
+  write failure never produces a second terminal.
+- POSIX stdout is nonblocking and uses deadline-bounded `poll(POLLOUT)` plus partial
+  writes. A full-pipe test proves bounded return. Windows stdin and stdout source use
+  event-backed overlapped `ReadFile`/`WriteFile`, handle partial output, wait only to the
+  deadline, call `CancelIoEx` on timeout, obtain the overlapped result, and close the
+  event exactly once. Windows runtime verification remains Task 7 and is not claimed on
+  this macOS x64 host.
+- Deterministic forked tests block representative lease, root-open, write, fsync, probe,
+  and rename phases. They prove bounded process exit, `FAILED/TIMEOUT` before possible
+  ownership, `RETAINED/TIMEOUT` afterwards, exactly one terminal while writable, and no
+  public publication. A separate real child process is terminated during an action by
+  the same total-runtime watchdog.
+- Root/open and lease acquisition now preserve `UNSUPPORTED_FILESYSTEM`,
+  `IDENTITY_CHANGED`, `INVALID_REQUEST`, and `IO` rather than collapsing them. Probe
+  absence/replacement stays a read-only conflict, while adapter unsupported and I/O
+  failures remain explicit errors. No raw OS error or caller path reaches protocol
+  output.
+- The explicit same-user threat limit is unchanged: continuously malicious same-user
+  races are outside the claim. Detected substitutions fail closed; retained trees are
+  never recursively cleaned.
+
+### Fresh round-2 GREEN evidence
+
+Pinned Rust 1.85.1 host commands after all fixes:
+
+```text
+cargo fmt --manifest-path native/onepix-fs-guard/Cargo.toml --check
+PASS
+
+cargo clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+PASS
+
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --test lease --test publication --test deadlines --test supervisor
+PASS: 26 passed, 0 failed
+
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+PASS: 79 passed, 0 failed
+
+pnpm supply-chain:check
+SUPPLY_CHAIN_CHECK_PASS components=262
+
+git diff --check
+PASS
+```
+
 ## Known target verification limits
 
 The host is macOS x64. Host tests execute `renameatx_np(RENAME_EXCL)`, POSIX handle-

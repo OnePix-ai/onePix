@@ -578,7 +578,7 @@ fn malformed_input_before_and_after_reservation_has_one_sanitized_terminal() {
 
 #[test]
 fn process_terminal_codes_are_closed_and_phase_appropriate() {
-    use std::io::Write;
+    use std::io::{BufRead, Write};
 
     let project = TestDir::new("publish-codes-project");
     let leases = TestDir::new("publish-codes-leases");
@@ -598,7 +598,7 @@ fn process_terminal_codes_are_closed_and_phase_appropriate() {
         .arg("--project-root")
         .arg(project.path())
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     holder
@@ -607,7 +607,12 @@ fn process_terminal_codes_are_closed_and_phase_appropriate() {
         .unwrap()
         .write_all(frames(0, "").as_bytes())
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(100));
+    let mut holder_stdout = std::io::BufReader::new(holder.stdout.take().unwrap());
+    let mut holder_transcript = String::new();
+    for _ in 0..4 {
+        holder_stdout.read_line(&mut holder_transcript).unwrap();
+    }
+    assert!(holder_transcript.contains("\"type\":\"artifact-verified\""));
 
     let occupied = frames(0, "").replace("project-0", "project-other");
     let output = run_publish_frames(leases.path(), project.path(), &occupied);

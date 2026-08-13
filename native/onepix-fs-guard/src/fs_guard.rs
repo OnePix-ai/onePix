@@ -1,5 +1,6 @@
 use crate::platform::{self, FileIdentity, NativeError};
 use crate::protocol::{ArtifactSpec, PROTOCOL_VERSION};
+use crate::supervisor::{SharedLifecycle, TotalDeadline};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -27,6 +28,7 @@ pub enum PublicationErrorKind {
     UnsupportedFilesystem,
     IdentityChanged,
     Failed,
+    Timeout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +101,7 @@ pub struct GuardedProjectRoot {
 
 impl GuardedProjectRoot {
     pub fn open(path: &Path) -> Result<Self, PublicationError> {
+        test_block_if(FailurePoint::Open);
         if !path.is_absolute() {
             return Err(PublicationError::before(PublicationErrorKind::InvalidRoot));
         }
@@ -110,12 +113,9 @@ impl GuardedProjectRoot {
             .ok_or_else(|| PublicationError::before(PublicationErrorKind::InvalidRoot))?;
         let name = c_string(leaf)
             .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRoot))?;
-        let parent = platform::open_project_root(parent_path)
-            .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRoot))?;
-        let root = platform::open_dir_at(&parent, &name)
-            .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRoot))?;
-        let root_identity = platform::identity(&root)
-            .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRoot))?;
+        let parent = platform::open_project_root(parent_path).map_err(map_root_native)?;
+        let root = platform::open_dir_at(&parent, &name).map_err(map_root_native)?;
+        let root_identity = platform::identity(&root).map_err(map_root_native)?;
         Ok(Self {
             parent,
             name,
@@ -142,6 +142,7 @@ impl GuardedProjectRoot {
         artifacts: &[ArtifactSpec],
         before_final_revalidation: impl FnOnce(),
     ) -> Result<ProbeOutcome, PublicationError> {
+        test_block_if(FailurePoint::Probe);
         validate_request(request)?;
         crate::protocol::validate_manifest(artifacts)
             .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRequest))?;
@@ -161,7 +162,10 @@ impl GuardedProjectRoot {
         let final_root = match platform::open_dir_at(&output, &task_name) {
             Ok(root) => root,
             Err(NativeError::NotFound) => return Ok(ProbeOutcome::Conflict),
-            Err(_) => return Ok(ProbeOutcome::Conflict),
+            Err(NativeError::InvalidEntry | NativeError::IdentityChanged) => {
+                return Ok(ProbeOutcome::Conflict)
+            }
+            Err(error) => return Err(map_before_native(error)),
         };
         let final_identity = platform::identity(&final_root).map_err(map_before_native)?;
         require_same_volume(self.root_identity, final_identity).map_err(map_before_native)?;
@@ -183,9 +187,9 @@ impl GuardedProjectRoot {
             return Ok(ProbeOutcome::Conflict);
         }
         before_final_revalidation();
-        if platform::revalidate_at(&self.parent, &self.name, self.root_identity, true).is_err()
-            || platform::revalidate_at(&self.root, &output_name, output_identity, true).is_err()
-            || platform::revalidate_at(&output, &task_name, final_identity, true).is_err()
+        if !probe_revalidate(&self.parent, &self.name, self.root_identity, true)?
+            || !probe_revalidate(&self.root, &output_name, output_identity, true)?
+            || !probe_revalidate(&output, &task_name, final_identity, true)?
         {
             return Ok(ProbeOutcome::Conflict);
         }
@@ -193,6 +197,26 @@ impl GuardedProjectRoot {
             attempt_id: request.attempt_id.clone(),
             manifest_sha256: request.manifest_sha256.clone(),
         }))
+    }
+}
+
+fn probe_revalidate(
+    parent: &File,
+    name: &CString,
+    identity: FileIdentity,
+    directory: bool,
+) -> Result<bool, PublicationError> {
+    match platform::revalidate_at(parent, name, identity, directory) {
+        Ok(()) => Ok(true),
+        Err(
+            NativeError::InvalidRoot
+            | NativeError::InvalidEntry
+            | NativeError::NotFound
+            | NativeError::IdentityChanged
+            | NativeError::CreatedButUnopened
+            | NativeError::Exists,
+        ) => Ok(false),
+        Err(error) => Err(map_before_native(error)),
     }
 }
 
@@ -246,6 +270,22 @@ impl PublicationSession {
         project: GuardedProjectRoot,
         request: PublicationRequest,
     ) -> Result<Self, PublicationError> {
+        Self::reserve_inner(project, request, None)
+    }
+
+    pub fn reserve_supervised(
+        project: GuardedProjectRoot,
+        request: PublicationRequest,
+        lifecycle: &SharedLifecycle,
+    ) -> Result<Self, PublicationError> {
+        Self::reserve_inner(project, request, Some(lifecycle))
+    }
+
+    fn reserve_inner(
+        project: GuardedProjectRoot,
+        request: PublicationRequest,
+        lifecycle: Option<&SharedLifecycle>,
+    ) -> Result<Self, PublicationError> {
         validate_request(&request)?;
         let output_name = CString::new(OUTPUT_DIRECTORY_NAME).expect("fixed output name");
         let output =
@@ -259,6 +299,12 @@ impl PublicationSession {
         require_same_volume(project.root_identity, staging_identity).map_err(map_before_native)?;
         let slot_name = CString::new(format!("slot-{:02}", request.slot))
             .map_err(|_| PublicationError::before(PublicationErrorKind::InvalidRequest))?;
+        if let Some(lifecycle) = lifecycle {
+            lifecycle
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .mark_slot_might_exist();
+        }
         let slot = match platform::create_dir_exclusive(&staging, &slot_name) {
             Ok(slot) => slot,
             Err(NativeError::Exists) => {
@@ -456,13 +502,48 @@ impl PublicationSession {
     }
 
     pub fn commit_no_replace(self) -> Result<CommittedReceipt, PublicationError> {
-        self.commit_inner(|| Ok(()))
+        self.commit_inner(
+            || Ok(()),
+            |staging, slot, output, task| {
+                platform::rename_no_replace(staging, slot, output, task).map_err(map_commit_native)
+            },
+        )
     }
 
-    fn commit_inner(
+    pub fn commit_no_replace_supervised(
         self,
-        immediately_before_rename: impl FnOnce() -> Result<(), PublicationError>,
+        lifecycle: &SharedLifecycle,
+        deadline: TotalDeadline,
     ) -> Result<CommittedReceipt, PublicationError> {
+        self.commit_inner(
+            || Ok(()),
+            |staging, slot, output, task| {
+                let mut state = lifecycle
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                if deadline.is_expired() || state.is_terminal_claimed() {
+                    return Err(PublicationError::retained(PublicationErrorKind::Timeout));
+                }
+                match platform::rename_no_replace(staging, slot, output, task) {
+                    Ok(()) => {
+                        state.mark_committed();
+                        Ok(())
+                    }
+                    Err(error) => Err(map_commit_native(error)),
+                }
+            },
+        )
+    }
+
+    fn commit_inner<B, L>(
+        self,
+        immediately_before_rename: B,
+        linearize: L,
+    ) -> Result<CommittedReceipt, PublicationError>
+    where
+        B: FnOnce() -> Result<(), PublicationError>,
+        L: FnOnce(&File, &CString, &File, &CString) -> Result<(), PublicationError>,
+    {
         if self.active.is_some() || self.artifacts.is_empty() {
             return Err(PublicationError::retained(
                 PublicationErrorKind::ArtifactOrder,
@@ -490,8 +571,7 @@ impl PublicationSession {
             .map_err(|_| PublicationError::retained(PublicationErrorKind::InvalidRequest))?;
         test_fail_if(FailurePoint::Rename)?;
         immediately_before_rename()?;
-        match platform::rename_no_replace(&self.staging, &self.slot_name, &self.output, &task_name)
-        {
+        match linearize(&self.staging, &self.slot_name, &self.output, &task_name) {
             Ok(()) => {
                 // The rename is the linearization point. A post-commit sync error
                 // can make recovery ambiguous but must never fabricate rollback.
@@ -501,10 +581,7 @@ impl PublicationSession {
                     manifest_sha256: self.request.manifest_sha256,
                 })
             }
-            Err(NativeError::Exists) => Err(PublicationError::retained(
-                PublicationErrorKind::TargetExists,
-            )),
-            Err(error) => Err(map_retained_native(error)),
+            Err(error) => Err(error),
         }
     }
 
@@ -850,24 +927,50 @@ fn c_string(value: &OsStr) -> Result<CString, ()> {
 }
 
 fn map_before_native(error: NativeError) -> PublicationError {
-    PublicationError::before(map_native_kind(error))
+    PublicationError::before(match error {
+        NativeError::InvalidRoot => PublicationErrorKind::InvalidRoot,
+        NativeError::InvalidEntry
+        | NativeError::NotFound
+        | NativeError::IdentityChanged
+        | NativeError::CreatedButUnopened => PublicationErrorKind::IdentityChanged,
+        NativeError::Exists => PublicationErrorKind::SlotOccupied,
+        NativeError::Unsupported => PublicationErrorKind::UnsupportedFilesystem,
+        NativeError::Io => PublicationErrorKind::Failed,
+    })
 }
 
 fn map_retained_native(error: NativeError) -> PublicationError {
-    PublicationError::retained(map_native_kind(error))
+    PublicationError::retained(match error {
+        NativeError::InvalidRoot
+        | NativeError::InvalidEntry
+        | NativeError::NotFound
+        | NativeError::IdentityChanged
+        | NativeError::CreatedButUnopened => PublicationErrorKind::IdentityChanged,
+        NativeError::Exists => PublicationErrorKind::SlotOccupied,
+        NativeError::Unsupported => PublicationErrorKind::UnsupportedFilesystem,
+        NativeError::Io => PublicationErrorKind::Failed,
+    })
 }
 
-fn map_native_kind(error: NativeError) -> PublicationErrorKind {
-    match error {
+fn map_commit_native(error: NativeError) -> PublicationError {
+    if error == NativeError::Exists {
+        PublicationError::retained(PublicationErrorKind::TargetExists)
+    } else {
+        map_retained_native(error)
+    }
+}
+
+fn map_root_native(error: NativeError) -> PublicationError {
+    PublicationError::before(match error {
         NativeError::InvalidRoot | NativeError::InvalidEntry | NativeError::NotFound => {
             PublicationErrorKind::InvalidRoot
         }
-        NativeError::Exists => PublicationErrorKind::SlotOccupied,
-        NativeError::IdentityChanged => PublicationErrorKind::IdentityChanged,
-        NativeError::CreatedButUnopened => PublicationErrorKind::IdentityChanged,
+        NativeError::IdentityChanged | NativeError::CreatedButUnopened => {
+            PublicationErrorKind::IdentityChanged
+        }
         NativeError::Unsupported => PublicationErrorKind::UnsupportedFilesystem,
-        NativeError::Io => PublicationErrorKind::Failed,
-    }
+        NativeError::Exists | NativeError::Io => PublicationErrorKind::Failed,
+    })
 }
 
 fn require_same_volume(root: FileIdentity, candidate: FileIdentity) -> Result<(), NativeError> {
@@ -880,6 +983,8 @@ fn require_same_volume(root: FileIdentity, candidate: FileIdentity) -> Result<()
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FailurePoint {
+    Open,
+    Probe,
     Marker,
     Directory,
     ArtifactWrite,
@@ -890,12 +995,62 @@ enum FailurePoint {
 }
 
 #[cfg(test)]
+static TEST_BLOCK_POINT: std::sync::Mutex<Option<FailurePoint>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn block_next_phase(name: &str) {
+    let point = match name {
+        "open" => FailurePoint::Open,
+        "write" => FailurePoint::ArtifactWrite,
+        "fsync" => FailurePoint::TreeFlush,
+        "probe" => FailurePoint::Probe,
+        "rename" => FailurePoint::Rename,
+        _ => panic!("unknown test phase"),
+    };
+    *TEST_BLOCK_POINT.lock().unwrap() = Some(point);
+}
+
+#[cfg(test)]
+pub(crate) fn exercise_blocked_phase(name: &str) {
+    block_next_phase(name);
+    let point = match name {
+        "open" => FailurePoint::Open,
+        "write" => FailurePoint::ArtifactWrite,
+        "fsync" => FailurePoint::TreeFlush,
+        "probe" => FailurePoint::Probe,
+        "rename" => FailurePoint::Rename,
+        _ => panic!("unknown test phase"),
+    };
+    test_block_if(point);
+}
+
+#[cfg(test)]
+fn test_block_if(point: FailurePoint) {
+    let should_block = {
+        let mut selected = TEST_BLOCK_POINT.lock().unwrap();
+        if *selected == Some(point) {
+            *selected = None;
+            true
+        } else {
+            false
+        }
+    };
+    if should_block {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
+}
+
+#[cfg(not(test))]
+fn test_block_if(_point: FailurePoint) {}
+
+#[cfg(test)]
 thread_local! {
     static TEST_FAILURE_POINT: std::cell::Cell<Option<FailurePoint>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
 fn test_fail_if(point: FailurePoint) -> Result<(), PublicationError> {
+    test_block_if(point);
     TEST_FAILURE_POINT.with(|failure| {
         if failure.get() == Some(point) {
             failure.set(None);
@@ -974,11 +1129,17 @@ mod tests {
         session.finish_artifact(0).unwrap();
         let target = project.0.join(OUTPUT_DIRECTORY_NAME).join("task-a");
         let error = session
-            .commit_inner(|| {
-                std::fs::create_dir(&target)
-                    .and_then(|()| std::fs::write(target.join("owned.txt"), b"user"))
-                    .map_err(|_| PublicationError::retained(PublicationErrorKind::Failed))
-            })
+            .commit_inner(
+                || {
+                    std::fs::create_dir(&target)
+                        .and_then(|()| std::fs::write(target.join("owned.txt"), b"user"))
+                        .map_err(|_| PublicationError::retained(PublicationErrorKind::Failed))
+                },
+                |staging, slot, output, task| {
+                    platform::rename_no_replace(staging, slot, output, task)
+                        .map_err(map_commit_native)
+                },
+            )
             .unwrap_err();
         assert_eq!(error.kind(), PublicationErrorKind::TargetExists);
         assert_eq!(std::fs::read(target.join("owned.txt")).unwrap(), b"user");
@@ -1141,6 +1302,26 @@ mod tests {
         assert_eq!(
             require_same_volume(root, bind_mount),
             Err(NativeError::Unsupported)
+        );
+    }
+
+    #[test]
+    fn root_native_errors_preserve_unsupported_identity_and_io_categories() {
+        assert_eq!(
+            map_root_native(NativeError::Unsupported).kind(),
+            PublicationErrorKind::UnsupportedFilesystem
+        );
+        assert_eq!(
+            map_root_native(NativeError::IdentityChanged).kind(),
+            PublicationErrorKind::IdentityChanged
+        );
+        assert_eq!(
+            map_root_native(NativeError::Io).kind(),
+            PublicationErrorKind::Failed
+        );
+        assert_eq!(
+            map_root_native(NativeError::NotFound).kind(),
+            PublicationErrorKind::InvalidRoot
         );
     }
 

@@ -77,6 +77,57 @@ pub fn open_project_root(path: &Path) -> Result<File, NativeError> {
     open_root(path)
 }
 
+#[cfg(unix)]
+pub fn prepare_output(output_handle: isize) -> Result<(), NativeError> {
+    let descriptor = output_handle as i32;
+    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+    {
+        Err(NativeError::Io)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+pub fn write_output(
+    output_handle: isize,
+    bytes: &[u8],
+    timeout: Duration,
+) -> Result<(), NativeError> {
+    let descriptor = output_handle as i32;
+    let started = std::time::Instant::now();
+    let mut written = 0_usize;
+    while written < bytes.len() {
+        let remaining = timeout
+            .checked_sub(started.elapsed())
+            .ok_or(NativeError::Io)?;
+        if !poll_handle(descriptor, libc::POLLOUT, remaining)? {
+            return Err(NativeError::Io);
+        }
+        let result = unsafe {
+            libc::write(
+                descriptor,
+                bytes[written..].as_ptr().cast(),
+                bytes.len() - written,
+            )
+        };
+        if result > 0 {
+            written += result as usize;
+        } else if result < 0
+            && matches!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::EAGAIN) | Some(libc::EINTR)
+            )
+        {
+            continue;
+        } else {
+            return Err(NativeError::Io);
+        }
+    }
+    Ok(())
+}
+
 pub fn wait_readable(input_handle: isize, timeout: Duration) -> Result<bool, NativeError> {
     imp_wait_readable(input_handle, timeout)
 }
@@ -98,34 +149,24 @@ pub fn read_input(input_handle: isize, buffer: &mut [u8]) -> Result<usize, Nativ
 }
 
 #[cfg(windows)]
-pub fn read_input(input_handle: isize, buffer: &mut [u8]) -> Result<usize, NativeError> {
-    use windows_sys::Win32::Storage::FileSystem::ReadFile;
-    let mut read = 0_u32;
-    let ok = unsafe {
-        ReadFile(
-            input_handle as _,
-            buffer.as_mut_ptr().cast(),
-            buffer.len().min(u32::MAX as usize) as u32,
-            &mut read,
-            std::ptr::null_mut(),
-        )
-    };
-    if ok != 0 {
-        Ok(read as usize)
-    } else {
-        Err(NativeError::Io)
-    }
+pub fn read_input(_input_handle: isize, _buffer: &mut [u8]) -> Result<usize, NativeError> {
+    Err(NativeError::Unsupported)
 }
 
 #[cfg(unix)]
 fn imp_wait_readable(input_handle: isize, timeout: Duration) -> Result<bool, NativeError> {
+    poll_handle(input_handle as i32, libc::POLLIN, timeout)
+}
+
+#[cfg(unix)]
+fn poll_handle(descriptor: i32, events: i16, timeout: Duration) -> Result<bool, NativeError> {
     let milliseconds = timeout
         .as_millis()
         .saturating_add(u128::from(timeout.subsec_nanos() % 1_000_000 != 0))
         .min(i32::MAX as u128) as i32;
     let mut descriptor = libc::pollfd {
-        fd: input_handle as i32,
-        events: libc::POLLIN,
+        fd: descriptor,
+        events,
         revents: 0,
     };
     loop {
@@ -144,16 +185,140 @@ fn imp_wait_readable(input_handle: isize, timeout: Duration) -> Result<bool, Nat
 
 #[cfg(windows)]
 fn imp_wait_readable(input_handle: isize, timeout: Duration) -> Result<bool, NativeError> {
-    use windows_sys::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
-    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    let _ = (input_handle, timeout);
+    Err(NativeError::Unsupported)
+}
 
-    let milliseconds = timeout
-        .as_millis()
-        .saturating_add(u128::from(timeout.subsec_nanos() % 1_000_000 != 0))
-        .min(u32::MAX as u128) as u32;
-    match unsafe { WaitForSingleObject(input_handle as _, milliseconds) } {
-        WAIT_OBJECT_0 => Ok(true),
-        WAIT_TIMEOUT => Ok(false),
-        WAIT_FAILED | _ => Err(NativeError::Io),
+#[cfg(windows)]
+pub fn prepare_output(_output_handle: isize) -> Result<(), NativeError> {
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn write_output(
+    output_handle: isize,
+    bytes: &[u8],
+    timeout: Duration,
+) -> Result<(), NativeError> {
+    let started = std::time::Instant::now();
+    let mut written = 0_usize;
+    while written < bytes.len() {
+        let remaining = timeout
+            .checked_sub(started.elapsed())
+            .ok_or(NativeError::Io)?;
+        let count = windows_overlapped_io(
+            output_handle,
+            bytes[written..].as_ptr() as *mut u8,
+            bytes.len() - written,
+            remaining,
+            false,
+        )?;
+        if count == 0 {
+            return Err(NativeError::Io);
+        }
+        written = written.checked_add(count).ok_or(NativeError::Io)?;
     }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn read_input_deadline(
+    input_handle: isize,
+    buffer: &mut [u8],
+    timeout: Duration,
+) -> Result<usize, NativeError> {
+    windows_overlapped_io(
+        input_handle,
+        buffer.as_mut_ptr(),
+        buffer.len(),
+        timeout,
+        true,
+    )
+}
+
+#[cfg(windows)]
+fn windows_overlapped_io(
+    handle: isize,
+    buffer: *mut u8,
+    length: usize,
+    timeout: Duration,
+    reading: bool,
+) -> Result<usize, NativeError> {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+    use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+    struct Event(HANDLE);
+    impl Drop for Event {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+    let event = Event(unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) });
+    if event.0 == 0 {
+        return Err(NativeError::Io);
+    }
+    let mut overlapped = OVERLAPPED {
+        hEvent: event.0,
+        ..Default::default()
+    };
+    let count = length.min(u32::MAX as usize) as u32;
+    let started = if reading {
+        unsafe {
+            ReadFile(
+                handle as HANDLE,
+                buffer.cast(),
+                count,
+                std::ptr::null_mut(),
+                &mut overlapped,
+            )
+        }
+    } else {
+        unsafe {
+            WriteFile(
+                handle as HANDLE,
+                buffer.cast_const(),
+                count,
+                std::ptr::null_mut(),
+                &mut overlapped,
+            )
+        }
+    };
+    if started == 0 && unsafe { GetLastError() } != ERROR_IO_PENDING {
+        return Err(NativeError::Io);
+    }
+    let milliseconds = duration_millis(timeout);
+    if unsafe { WaitForSingleObject(event.0, milliseconds) } != WAIT_OBJECT_0 {
+        unsafe {
+            CancelIoEx(handle as HANDLE, &overlapped);
+        }
+        if unsafe { WaitForSingleObject(event.0, 100) } != WAIT_OBJECT_0 {
+            terminate_timed_out_process();
+        }
+        let mut ignored = 0_u32;
+        unsafe { GetOverlappedResult(handle as HANDLE, &overlapped, &mut ignored, 0) };
+        return Err(NativeError::Io);
+    }
+    let mut transferred = 0_u32;
+    if unsafe { GetOverlappedResult(handle as HANDLE, &overlapped, &mut transferred, 0) } == 0 {
+        Err(NativeError::Io)
+    } else {
+        Ok(transferred as usize)
+    }
+}
+
+#[cfg(windows)]
+fn terminate_timed_out_process() -> ! {
+    unsafe { windows_sys::Win32::System::Threading::ExitProcess(1) }
+}
+
+#[cfg(windows)]
+fn duration_millis(duration: Duration) -> u32 {
+    duration
+        .as_millis()
+        .saturating_add(u128::from(duration.subsec_nanos() % 1_000_000 != 0))
+        .min(u32::MAX as u128) as u32
 }
