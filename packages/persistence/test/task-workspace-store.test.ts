@@ -456,6 +456,91 @@ describe("FsTaskWorkspaceStore", () => {
     });
   });
 
+  it("claims an ownership receipt before awaiting its exact deletion", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let deleteEntries = 0;
+    const store = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: {
+      beforeSlotReserve: async () => {
+        deleteEntries += 1;
+        entered.resolve();
+        await release.promise;
+      },
+    } });
+    const outcome = await store.createOwned(workspace());
+    if (outcome.status !== "created") throw outcome.error;
+
+    const first = store.deleteIfOwned(outcome.ownership);
+    await entered.promise;
+    let secondStatus: "pending" | "fulfilled" | "rejected" = "pending";
+    const second = store.deleteIfOwned(outcome.ownership);
+    void second.then(
+      () => { secondStatus = "fulfilled"; },
+      () => { secondStatus = "rejected"; },
+    );
+    try {
+      await Promise.resolve();
+      expect(secondStatus).toBe("rejected");
+      expect(deleteEntries).toBe(1);
+    } finally {
+      release.resolve();
+    }
+
+    await expect(first).resolves.toBe(true);
+    await expect(second).rejects.toMatchObject({ code: "STORAGE_FAILED" });
+    await expect(store.deleteIfOwned(outcome.ownership)).rejects.toMatchObject({
+      code: "STORAGE_FAILED",
+    });
+    expect(deleteEntries).toBe(1);
+  });
+
+  it("lets only one retry reclaim an exact ownership after deletion fails", async () => {
+    const retryEntered = Promise.withResolvers<void>();
+    const retryRelease = Promise.withResolvers<void>();
+    let failFirst = true;
+    let pauseRetry = false;
+    let deleteEntries = 0;
+    const store = new FsTaskWorkspaceStore(tasksRoot, { deleteHooks: {
+      beforeRename: async () => {
+        deleteEntries += 1;
+        if (failFirst) {
+          failFirst = false;
+          throw new Error("transient cleanup failure");
+        }
+        if (pauseRetry) {
+          retryEntered.resolve();
+          await retryRelease.promise;
+        }
+      },
+    } });
+    const outcome = await store.createOwned(workspace());
+    if (outcome.status !== "created") throw outcome.error;
+    expectStorageFailure(await captureFailure(store.deleteIfOwned(outcome.ownership)));
+
+    pauseRetry = true;
+    const firstRetry = store.deleteIfOwned(outcome.ownership);
+    await retryEntered.promise;
+    let secondRetryStatus: "pending" | "fulfilled" | "rejected" = "pending";
+    const secondRetry = store.deleteIfOwned(outcome.ownership);
+    void secondRetry.then(
+      () => { secondRetryStatus = "fulfilled"; },
+      () => { secondRetryStatus = "rejected"; },
+    );
+    try {
+      await Promise.resolve();
+      expect(secondRetryStatus).toBe("rejected");
+      expect(deleteEntries).toBe(2);
+    } finally {
+      retryRelease.resolve();
+    }
+
+    await expect(firstRetry).resolves.toBe(true);
+    await expect(secondRetry).rejects.toMatchObject({ code: "STORAGE_FAILED" });
+    await expect(store.deleteIfOwned(outcome.ownership)).rejects.toMatchObject({
+      code: "STORAGE_FAILED",
+    });
+  });
+
   it.each(["mkdir", "rename", "unlink", "rmdir", "fsync"] as const)(
     "fails closed across a real %s deletion failure without deleting replacement data",
     async (operation) => {
@@ -488,9 +573,13 @@ describe("FsTaskWorkspaceStore", () => {
       fsAudit.failUnlink = undefined;
       fsAudit.failRmdir = undefined;
       fsAudit.afterSync = undefined;
-      await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(
-        operation === "fsync" ? false : true,
-      );
+      if (operation === "fsync" || operation === "rmdir" || operation === "mkdir") {
+        await expect(store.deleteIfOwned(outcome.ownership)).rejects.toMatchObject({
+          code: "STORAGE_FAILED",
+        });
+      } else {
+        await expect(store.deleteIfOwned(outcome.ownership)).resolves.toBe(true);
+      }
       await expect(store.deleteIfOwned(outcome.ownership)).rejects.toMatchObject({
         code: "STORAGE_FAILED",
       });

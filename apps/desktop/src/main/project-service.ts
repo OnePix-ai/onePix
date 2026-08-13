@@ -22,11 +22,12 @@ import {
   type TaskId,
   type TaskWorkspaceRecordV1,
 } from "@onepix/domain";
-import type {
-  ProjectRepository,
-  StoredProjectV1,
-  TaskWorkspaceOwnership,
-  TaskWorkspaceStore,
+import {
+  TaskWorkspaceRetryableDeleteError,
+  type ProjectRepository,
+  type StoredProjectV1,
+  type TaskWorkspaceOwnership,
+  type TaskWorkspaceStore,
 } from "@onepix/persistence";
 import type {
   AgentDocumentOwnership,
@@ -52,6 +53,7 @@ interface TaskWorkspaceCreationReceiptState {
   readonly taskIds: readonly TaskId[];
   readonly ownerships: readonly TaskWorkspaceOwnership[];
   readonly pending: TaskWorkspaceOwnership[];
+  status: "available" | "consumed" | "in_flight";
 }
 
 export class ProjectServiceError extends Error {
@@ -374,6 +376,7 @@ export class ProjectService {
       this.#workspaceReceipts.set(receipt, {
         ownerships: Object.freeze([...ownerships]),
         pending: [...ownerships],
+        status: "available",
         taskIds: Object.freeze([...created]),
       });
       return receipt;
@@ -384,18 +387,29 @@ export class ProjectService {
   }
 
   async deleteTaskWorkspaces(receipt: TaskWorkspaceCreationReceipt): Promise<void> {
+    const state = this.#workspaceReceipts.get(receipt);
+    if (state === undefined || state.status !== "available") {
+      throw new ProjectServiceError("TASK_WORKSPACE_UNAVAILABLE");
+    }
+    state.status = "in_flight";
+    let parsed: TaskId[];
     try {
-      const state = this.#workspaceReceipts.get(receipt);
-      if (state === undefined || state.taskIds.length !== state.ownerships.length) {
+      if (state.taskIds.length !== state.ownerships.length) {
         throw new ProjectServiceError("TASK_WORKSPACE_UNAVAILABLE");
       }
-      const parsed = state.taskIds.map((taskId) => taskIdSchema.parse(taskId));
+      parsed = state.taskIds.map((taskId) => taskIdSchema.parse(taskId));
       if (new Set(parsed).size !== parsed.length) {
         throw new ProjectServiceError("TASK_WORKSPACE_UNAVAILABLE");
       }
-      await this.#deletePendingOwned(state.pending);
-      this.#workspaceReceipts.delete(receipt);
     } catch {
+      state.status = "consumed";
+      throw new ProjectServiceError("TASK_WORKSPACE_UNAVAILABLE");
+    }
+    try {
+      await this.#deletePendingOwned(state.pending);
+      state.status = "consumed";
+    } catch {
+      state.status = state.pending.length === 0 ? "consumed" : "available";
       throw new ProjectServiceError("TASK_WORKSPACE_UNAVAILABLE");
     }
   }
@@ -432,7 +446,10 @@ export class ProjectService {
       try {
         await this.#workspaces.deleteIfOwned(pending[index]!);
         pending.splice(index, 1);
-      } catch {
+      } catch (error) {
+        if (!(error instanceof TaskWorkspaceRetryableDeleteError)) {
+          pending.splice(index, 1);
+        }
         failed = true;
       }
     }

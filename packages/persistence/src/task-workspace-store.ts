@@ -10,6 +10,7 @@ import {
 } from "@onepix/domain";
 
 import {
+  AtomicJsonRetryableDeleteFailure,
   asStorageFailure,
   deleteAtomicJsonIfOwned,
   ensureTaskDirectory,
@@ -48,6 +49,7 @@ declare const taskWorkspaceOwnershipBrand: unique symbol;
 interface TaskWorkspaceOwnershipState {
   readonly artifact: AtomicJsonOwnership;
   readonly taskId: TaskId;
+  status: "available" | "consumed" | "in_flight";
 }
 
 export type TaskWorkspaceCreateOutcome =
@@ -131,17 +133,27 @@ export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
     }
   }
 
-  async deleteIfOwned(ownership: TaskWorkspaceOwnership): Promise<boolean> {
+  async deleteIfOwned(
+    ownership: TaskWorkspaceOwnership,
+  ): Promise<boolean> {
+    const state = this.#ownerships.get(ownership);
+    if (state === undefined || state.status !== "available") {
+      throw new StorageFailure();
+    }
+    state.status = "in_flight";
     try {
-      const state = this.#ownerships.get(ownership);
-      if (state === undefined) throw new StorageFailure();
       const taskId = validateTaskId(state.taskId);
       const result = await withProcessTaskLock(this.#tasksRoot, taskId, () =>
         deleteAtomicJsonIfOwned(state.artifact, this.#deleteHooks)
       );
-      this.#ownerships.delete(ownership);
+      state.status = "consumed";
       return result;
     } catch (error) {
+      if (error instanceof AtomicJsonRetryableDeleteFailure) {
+        state.status = "available";
+        throw new TaskWorkspaceRetryableDeleteError();
+      }
+      state.status = "consumed";
       throw asStorageFailure(error);
     }
   }
@@ -211,8 +223,15 @@ export class FsTaskWorkspaceStore implements TaskWorkspaceStore {
     artifact: AtomicJsonOwnership,
   ): TaskWorkspaceOwnership {
     const ownership = Object.freeze({}) as TaskWorkspaceOwnership;
-    this.#ownerships.set(ownership, Object.freeze({ artifact, taskId }));
+    this.#ownerships.set(ownership, { artifact, status: "available", taskId });
     return ownership;
+  }
+}
+
+export class TaskWorkspaceRetryableDeleteError extends StorageFailure {
+  constructor() {
+    super();
+    this.name = "StorageFailure";
   }
 }
 

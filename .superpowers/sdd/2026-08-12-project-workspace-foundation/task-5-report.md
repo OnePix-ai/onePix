@@ -273,3 +273,45 @@ pnpm vitest run packages/persistence/test
 Result: 19 files passed, 237 tests passed, 1 skipped.
 
 `pnpm typecheck` and `git diff --check` both exited 0.
+
+## Review Fix Round 5
+
+Closed the remaining concurrent receipt-consumption race. Atomic JSON,
+workspace, Agent-document, and Main aggregate receipts now move synchronously
+from `available` to `in_flight` before their first await, so an overlapping
+consumer fails closed without entering filesystem or child-service cleanup.
+Success, mismatch, forged/clone/cross-issuer use, and ambiguous terminal errors
+remain consumed. Only a distinguished exact-recovery failure reopens a receipt;
+aggregate receipts retain only those exact children and never restore already
+processed authority.
+
+### Review Round 5 TDD Evidence
+
+- Initial deterministic deferred REDs showed five overlapping consumers stayed
+  pending and could enter cleanup; GREEN now rejects every second consumer
+  immediately and rejects all post-success third calls.
+- Workspace and Agent-document retry races permit exactly one retry. Document
+  partial cleanup deletes successful reverse-order children once and retries
+  only the retained child.
+- Project aggregate cleanup is sequential in reverse order, distinguishes exact
+  retryable child failures from ambiguous throws, and permits one concurrent
+  retry over only the reduced pending authority.
+- Clone, forged empty-object, cross-store, and cross-service regressions remain
+  closed at every layer.
+
+### Review Round 5 Verification
+
+```text
+pnpm exec vitest run apps/desktop/test/project-service.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts apps/desktop/test/sender-policy.test.ts apps/desktop/test/project-file-service.test.ts apps/desktop/test/project-agent-ingestion.test.ts packages/persistence/test/task-workspace-store.test.ts packages/persistence/test/agent-stores.test.ts --maxWorkers=1 --no-file-parallelism --testTimeout=30000
+```
+
+Result: 8 files passed, 251 tests passed.
+
+```text
+pnpm exec vitest run packages/persistence/test --maxWorkers=1 --no-file-parallelism --testTimeout=30000
+```
+
+Result: 19 files passed, 266 tests passed, 1 skipped.
+
+Focused concurrency suites passed 73/73 tests. `pnpm typecheck` and pre/post
+`git diff --check` exited 0.

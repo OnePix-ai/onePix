@@ -13,6 +13,7 @@ import { resourceRefSchema } from "@onepix/domain";
 import {
   FsProjectRepository,
   FsTaskWorkspaceStore,
+  TaskWorkspaceRetryableDeleteError,
   type TaskWorkspaceOwnership,
   type TaskWorkspaceStore,
 } from "@onepix/persistence";
@@ -535,6 +536,8 @@ describe("ProjectService", () => {
     });
     await expect(target.deleteTaskWorkspaces(structuredClone(receipt)))
       .rejects.toMatchObject({ code: "TASK_WORKSPACE_UNAVAILABLE" });
+    await expect(target.deleteTaskWorkspaces(Object.freeze(Object.create(null))))
+      .rejects.toMatchObject({ code: "TASK_WORKSPACE_UNAVAILABLE" });
     await target.deleteTaskWorkspaces(receipt);
     await expect(target.deleteTaskWorkspaces(receipt)).rejects.toMatchObject({
       code: "TASK_WORKSPACE_UNAVAILABLE",
@@ -542,6 +545,50 @@ describe("ProjectService", () => {
 
     expect(legacyDeletes).toEqual([]);
     expect(ownedDeletes).toEqual(["task_root"]);
+  });
+
+  it("claims an aggregate workspace receipt before awaiting child cleanup", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const owned = Object.freeze(Object.create(null)) as TaskWorkspaceOwnership;
+    let deleteEntries = 0;
+    const workspaces = workspaceStore({
+      createOwned: async () => ({ ownership: owned, status: "created" }),
+      deleteIfOwned: async () => {
+        deleteEntries += 1;
+        entered.resolve();
+        await release.promise;
+        return true;
+      },
+    });
+    const target = serviceWithWorkspaces(workspaces);
+    const receipt = await target.createTaskWorkspaces(
+      ["task_root"],
+      { display_title: "新任务", output_policy: "global" },
+    );
+
+    const first = target.deleteTaskWorkspaces(receipt);
+    await entered.promise;
+    let secondStatus: "pending" | "fulfilled" | "rejected" = "pending";
+    const second = target.deleteTaskWorkspaces(receipt);
+    void second.then(
+      () => { secondStatus = "fulfilled"; },
+      () => { secondStatus = "rejected"; },
+    );
+    try {
+      await Promise.resolve();
+      expect(secondStatus).toBe("rejected");
+      expect(deleteEntries).toBe(1);
+    } finally {
+      release.resolve();
+    }
+
+    await expect(first).resolves.toBeUndefined();
+    await expect(second).rejects.toMatchObject({ code: "TASK_WORKSPACE_UNAVAILABLE" });
+    await expect(target.deleteTaskWorkspaces(receipt)).rejects.toMatchObject({
+      code: "TASK_WORKSPACE_UNAVAILABLE",
+    });
+    expect(deleteEntries).toBe(1);
   });
 
   it("retries only still-pending ownerships after partial receipt cleanup", async () => {
@@ -561,7 +608,7 @@ describe("ProjectService", () => {
         attempts.push(taskId);
         if (taskId === "task_child" && !childFailed) {
           childFailed = true;
-          throw new Error("transient cleanup failure");
+          throw new TaskWorkspaceRetryableDeleteError();
         }
         if (consumed.has(value)) throw new Error("consumed ownership");
         consumed.add(value);
@@ -577,6 +624,10 @@ describe("ProjectService", () => {
     await expect(target.deleteTaskWorkspaces(receipt)).rejects.toMatchObject({
       code: "TASK_WORKSPACE_UNAVAILABLE",
     });
+    await expect(target.deleteTaskWorkspaces(Object.freeze(Object.create(null))))
+      .rejects.toMatchObject({ code: "TASK_WORKSPACE_UNAVAILABLE" });
+    await expect(serviceWithWorkspaces(workspaces).deleteTaskWorkspaces(receipt))
+      .rejects.toMatchObject({ code: "TASK_WORKSPACE_UNAVAILABLE" });
     expect(attempts).toEqual(["task_leaf", "task_child", "task_root"]);
 
     await expect(target.deleteTaskWorkspaces(receipt)).resolves.toBeUndefined();
@@ -584,6 +635,99 @@ describe("ProjectService", () => {
     await expect(target.deleteTaskWorkspaces(receipt)).rejects.toMatchObject({
       code: "TASK_WORKSPACE_UNAVAILABLE",
     });
+  });
+
+  it("permits only one retry over reduced aggregate workspace authority", async () => {
+    const taskIds = ["task_root", "task_child", "task_leaf"] as const;
+    const ownerships = new Map<TaskWorkspaceOwnership, string>();
+    const attempts: string[] = [];
+    const retryEntered = Promise.withResolvers<void>();
+    const retryRelease = Promise.withResolvers<void>();
+    let childFailed = false;
+    let pauseRetry = false;
+    const workspaces = workspaceStore({
+      createOwned: async (record) => {
+        const value = Object.freeze(Object.create(null)) as TaskWorkspaceOwnership;
+        ownerships.set(value, record.task_id);
+        return { ownership: value, status: "created" };
+      },
+      deleteIfOwned: async (value) => {
+        const taskId = ownerships.get(value)!;
+        attempts.push(taskId);
+        if (taskId === "task_child" && !childFailed) {
+          childFailed = true;
+          throw new TaskWorkspaceRetryableDeleteError();
+        }
+        if (taskId === "task_child" && pauseRetry) {
+          retryEntered.resolve();
+          await retryRelease.promise;
+        }
+        return true;
+      },
+    });
+    const target = serviceWithWorkspaces(workspaces);
+    const receipt = await target.createTaskWorkspaces(
+      taskIds,
+      { display_title: "新任务", output_policy: "global" },
+    );
+    await expect(target.deleteTaskWorkspaces(receipt)).rejects.toMatchObject({
+      code: "TASK_WORKSPACE_UNAVAILABLE",
+    });
+    expect(attempts).toEqual(["task_leaf", "task_child", "task_root"]);
+
+    pauseRetry = true;
+    const firstRetry = target.deleteTaskWorkspaces(receipt);
+    await retryEntered.promise;
+    let secondRetryStatus: "pending" | "fulfilled" | "rejected" = "pending";
+    const secondRetry = target.deleteTaskWorkspaces(receipt);
+    void secondRetry.then(
+      () => { secondRetryStatus = "fulfilled"; },
+      () => { secondRetryStatus = "rejected"; },
+    );
+    try {
+      await Promise.resolve();
+      expect(secondRetryStatus).toBe("rejected");
+      expect(attempts).toEqual([
+        "task_leaf",
+        "task_child",
+        "task_root",
+        "task_child",
+      ]);
+    } finally {
+      retryRelease.resolve();
+    }
+
+    await expect(firstRetry).resolves.toBeUndefined();
+    await expect(secondRetry).rejects.toMatchObject({
+      code: "TASK_WORKSPACE_UNAVAILABLE",
+    });
+    await expect(target.deleteTaskWorkspaces(receipt)).rejects.toMatchObject({
+      code: "TASK_WORKSPACE_UNAVAILABLE",
+    });
+  });
+
+  it("consumes ambiguous failed child authority instead of retrying it", async () => {
+    const owned = Object.freeze(Object.create(null)) as TaskWorkspaceOwnership;
+    let deleteEntries = 0;
+    const target = serviceWithWorkspaces(workspaceStore({
+      createOwned: async () => ({ ownership: owned, status: "created" }),
+      deleteIfOwned: async () => {
+        deleteEntries += 1;
+        throw new Error("ambiguous cleanup failure");
+      },
+    }));
+    const receipt = await target.createTaskWorkspaces(
+      ["task_root"],
+      { display_title: "新任务", output_policy: "global" },
+    );
+
+    await expect(target.deleteTaskWorkspaces(receipt)).rejects.toMatchObject({
+      code: "TASK_WORKSPACE_UNAVAILABLE",
+    });
+    await expect(target.deleteTaskWorkspaces(receipt)).rejects.toMatchObject({
+      code: "TASK_WORKSPACE_UNAVAILABLE",
+    });
+    expect(deleteEntries).toBe(1);
   });
 
   function workspaceStore(

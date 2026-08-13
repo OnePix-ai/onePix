@@ -243,6 +243,9 @@ describe("file-backed Agent stores", () => {
     await expect(store.deleteIfOwned(structuredClone(receipt))).rejects.toMatchObject({
       code: "invalid_ownership",
     });
+    await expect(store.deleteIfOwned(Object.freeze(Object.create(null)))).rejects.toMatchObject({
+      code: "invalid_ownership",
+    });
     const otherStore = new FileDocumentStore(root);
     await expect(otherStore.deleteIfOwned(receipt)).rejects.toMatchObject({
       code: "invalid_ownership",
@@ -255,6 +258,128 @@ describe("file-backed Agent stores", () => {
       code: "invalid_ownership",
     });
     await expect(store.get(document.id)).resolves.toBeUndefined();
+  });
+
+  test("claims a document receipt before awaiting exact chunk deletion", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const deleteEntries: string[] = [];
+    const store = new FileDocumentStore(root, {
+      beforeOwnedDelete: async (identifier) => {
+        deleteEntries.push(identifier);
+        entered.resolve();
+        await release.promise;
+      },
+    });
+    const content = "concurrent owned chunk";
+    const document = {
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "concurrent.md",
+      document_id: "concurrent-document",
+      id: "concurrent-document.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:local" as const,
+      source_sha256: "e".repeat(64),
+    };
+    const outcome = await store.putOwned(document);
+    if (outcome.status !== "created") throw outcome.error;
+    const receipt = store.createReceipt(document.document_id, [outcome.ownership]);
+
+    const first = store.deleteIfOwned(receipt);
+    await entered.promise;
+    let secondStatus: "pending" | "fulfilled" | "rejected" = "pending";
+    const second = store.deleteIfOwned(receipt);
+    void second.then(
+      () => { secondStatus = "fulfilled"; },
+      () => { secondStatus = "rejected"; },
+    );
+    try {
+      await Promise.resolve();
+      expect(secondStatus).toBe("rejected");
+      expect(deleteEntries).toEqual([document.id]);
+    } finally {
+      release.resolve();
+    }
+
+    await expect(first).resolves.toBe(true);
+    await expect(second).rejects.toMatchObject({ code: "invalid_ownership" });
+    await expect(store.deleteIfOwned(receipt)).rejects.toMatchObject({
+      code: "invalid_ownership",
+    });
+    expect(deleteEntries).toEqual([document.id]);
+  });
+
+  test("races only one retry over the exact chunks retained by partial cleanup", async () => {
+    const retryEntered = Promise.withResolvers<void>();
+    const retryRelease = Promise.withResolvers<void>();
+    const attempts: string[] = [];
+    let failMiddle = true;
+    let pauseRetry = false;
+    const store = new FileDocumentStore(root, {
+      beforeOwnedDelete: async (identifier) => {
+        attempts.push(identifier);
+        if (identifier.endsWith("0002") && failMiddle) {
+          failMiddle = false;
+          throw new Error("transient cleanup failure");
+        }
+        if (identifier.endsWith("0002") && pauseRetry) {
+          retryEntered.resolve();
+          await retryRelease.promise;
+        }
+      },
+    });
+    const ownerships: Array<Parameters<FileDocumentStore["createReceipt"]>[1][number]> = [];
+    for (const [index, content] of ["first", "second", "third"].entries()) {
+      const identifier = `partial-document.chunk-${String(index + 1).padStart(4, "0")}`;
+      const outcome = await store.putOwned({
+        content,
+        content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+        display_label: "partial.md",
+        document_id: "partial-document",
+        id: identifier,
+        schema_version: 1,
+        scope: "user:local",
+        source_sha256: "f".repeat(64),
+      });
+      if (outcome.status !== "created") throw outcome.error;
+      ownerships.push(outcome.ownership);
+    }
+    const receipt = store.createReceipt("partial-document", ownerships);
+
+    await expect(store.deleteIfOwned(receipt)).rejects.toMatchObject({
+      code: "storage_failed",
+    });
+    expect(attempts.map((identifier) => identifier.slice(-4)))
+      .toEqual(["0003", "0002", "0001"]);
+    await expect(store.get("partial-document.chunk-0001")).resolves.toBeUndefined();
+    await expect(store.get("partial-document.chunk-0002")).resolves.toBeDefined();
+    await expect(store.get("partial-document.chunk-0003")).resolves.toBeUndefined();
+
+    pauseRetry = true;
+    const firstRetry = store.deleteIfOwned(receipt);
+    await retryEntered.promise;
+    let secondRetryStatus: "pending" | "fulfilled" | "rejected" = "pending";
+    const secondRetry = store.deleteIfOwned(receipt);
+    void secondRetry.then(
+      () => { secondRetryStatus = "fulfilled"; },
+      () => { secondRetryStatus = "rejected"; },
+    );
+    try {
+      await Promise.resolve();
+      expect(secondRetryStatus).toBe("rejected");
+      expect(attempts.map((identifier) => identifier.slice(-4)))
+        .toEqual(["0003", "0002", "0001", "0002"]);
+    } finally {
+      retryRelease.resolve();
+    }
+
+    await expect(firstRetry).resolves.toBe(true);
+    await expect(secondRetry).rejects.toMatchObject({ code: "invalid_ownership" });
+    await expect(store.deleteIfOwned(receipt)).rejects.toMatchObject({
+      code: "invalid_ownership",
+    });
+    await expect(store.get("partial-document.chunk-0002")).resolves.toBeUndefined();
   });
 
   test("preserves a replacement document and compensates remaining owned chunks", async () => {

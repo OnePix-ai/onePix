@@ -10,6 +10,7 @@ import {
 import { isAbsolute, join, normalize, resolve } from "node:path";
 
 import {
+  AtomicJsonRetryableDeleteFailure,
   ensureTasksRoot,
   atomicJsonOwnershipMatches,
   deleteAtomicJsonIfOwned,
@@ -234,8 +235,17 @@ export async function deleteAgentRecordIfOwned(
       deleteAtomicJsonIfOwned(state.artifact)
     );
   } catch (error) {
+    if (error instanceof AtomicJsonRetryableDeleteFailure) {
+      throw new AgentRecordRetryableDeleteError();
+    }
     if (error instanceof AgentStoreError) throw error;
     throw new AgentStoreError("storage_failed");
+  }
+}
+
+export class AgentRecordRetryableDeleteError extends AgentStoreError {
+  constructor() {
+    super("storage_failed");
   }
 }
 

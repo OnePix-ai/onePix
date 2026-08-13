@@ -12,6 +12,7 @@ import {
 } from "@onepix/retrieval";
 
 import {
+  AgentRecordRetryableDeleteError,
   AgentStoreError,
   agentRecordOwnershipIdentifier,
   deleteAgentRecord,
@@ -31,9 +32,8 @@ export interface DocumentCreationReceipt {
   readonly [documentCreationReceiptBrand]: true;
 }
 interface DocumentCreationReceiptState {
-  readonly chunks: readonly AgentRecordOwnership[];
-  readonly documentId: string;
   readonly pending: AgentRecordOwnership[];
+  status: "available" | "consumed" | "in_flight";
 }
 
 export type DocumentOwnedPutOutcome =
@@ -114,25 +114,44 @@ export class FileDocumentStore implements DocumentStore {
     });
   }
 
-  async deleteIfOwned(receipt: DocumentCreationReceipt): Promise<boolean> {
+  async deleteIfOwned(
+    receipt: DocumentCreationReceipt,
+  ): Promise<boolean> {
     const state = this.#receipts.get(receipt);
-    if (state === undefined) throw new AgentStoreError("invalid_ownership");
+    if (state === undefined || state.status !== "available") {
+      throw new AgentStoreError("invalid_ownership");
+    }
+    state.status = "in_flight";
     let deleted = false;
     let failure: unknown;
     for (let index = state.pending.length - 1; index >= 0; index -= 1) {
       const chunk = state.pending[index]!;
       try {
         const identifier = agentRecordOwnershipIdentifier(chunk);
-        if (identifier === undefined) throw new AgentStoreError("invalid_ownership");
-        await this.#beforeOwnedDelete?.(identifier);
+        if (identifier === undefined) {
+          throw new AgentStoreError("invalid_ownership");
+        }
+        try {
+          await this.#beforeOwnedDelete?.(identifier);
+        } catch {
+          throw new AgentRecordRetryableDeleteError();
+        }
         deleted = await deleteAgentRecordIfOwned(this.root, chunk) || deleted;
         state.pending.splice(index, 1);
       } catch (error) {
+        if (!(error instanceof AgentRecordRetryableDeleteError)) {
+          state.pending.splice(index, 1);
+        }
         failure ??= error;
       }
     }
-    if (failure !== undefined) throw failure;
-    this.#receipts.delete(receipt);
+    if (failure !== undefined) {
+      state.status = state.pending.length === 0 ? "consumed" : "available";
+      throw failure instanceof AgentStoreError
+        ? failure
+        : new AgentStoreError("storage_failed");
+    }
+    state.status = "consumed";
     return deleted;
   }
 
@@ -157,9 +176,8 @@ export class FileDocumentStore implements DocumentStore {
     for (const chunk of chunks) this.#chunkOwnerships.delete(chunk);
     const receipt = Object.freeze({}) as DocumentCreationReceipt;
     this.#receipts.set(receipt, {
-      chunks: Object.freeze([...chunks]),
-      documentId: parsedDocumentId,
       pending: [...chunks],
+      status: "available",
     });
     return receipt;
   }

@@ -75,6 +75,8 @@ interface AtomicJsonOwnershipState {
   readonly file: FileIdentity;
   readonly recoveryParent: DirectoryIdentityToken;
   recovery: RecoveryReservationState | undefined;
+  status: "available" | "consumed" | "in_flight";
+  terminalResult: boolean | undefined;
 }
 
 const atomicJsonOwnershipState = new WeakMap<object, AtomicJsonOwnershipState>();
@@ -135,11 +137,15 @@ export async function deleteAtomicJsonIfOwned(
   hooks: AtomicJsonDeleteHooks = {},
 ): Promise<boolean> {
   const state = atomicJsonOwnershipState.get(ownership);
-  if (state === undefined) throw new StorageFailure();
+  if (state === undefined || state.status !== "available") {
+    throw new StorageFailure();
+  }
+  state.status = "in_flight";
   const directory = state.directory.realPath;
   const target = join(directory, state.fileName);
+  const hadRecovery = state.recovery !== undefined;
   try {
-    return await withRecoveryReservation(state, hooks, async (reservation) =>
+    const result = await withRecoveryReservation(state, hooks, async (reservation) =>
       withDirectoryGuard(directory, async (guard) => {
         let handle: FileHandle | undefined;
         const paths = Object.freeze({
@@ -150,6 +156,7 @@ export async function deleteAtomicJsonIfOwned(
         const completeWithoutDeletion = async (): Promise<false> => {
           if (await pathExists(reservation.target)) throw new StorageFailure();
           reservation.state.terminalResult = false;
+          state.terminalResult = false;
           await reservation.privateGuard?.sync(true);
           await reservation.guard?.sync(true);
           await guard.sync(true);
@@ -207,6 +214,7 @@ export async function deleteAtomicJsonIfOwned(
           await assertOpenRegularFile(reservation.target, handle, state.file);
           await unlink(reservation.target);
           reservation.state.terminalResult = true;
+          state.terminalResult = true;
           const unlinked = await handle.stat();
           if (unlinked.dev !== state.file.dev || unlinked.ino !== state.file.ino) {
             throw new StorageFailure();
@@ -222,8 +230,21 @@ export async function deleteAtomicJsonIfOwned(
         }
       }, state.directory)
     );
+    state.status = "consumed";
+    return result;
   } catch (error) {
-    throw asStorageFailure(error);
+    const failure = asStorageFailure(error);
+    const exactRetryRemains = state.terminalResult === undefined && (
+      state.recovery !== undefined || hadRecovery
+    );
+    if (error instanceof AtomicJsonRetryableDeleteFailure || exactRetryRemains) {
+      state.status = "available";
+      throw error instanceof AtomicJsonRetryableDeleteFailure
+        ? error
+        : new AtomicJsonRetryableDeleteFailure();
+    }
+    state.status = "consumed";
+    throw failure;
   }
 }
 
@@ -237,6 +258,13 @@ export class StorageFailure extends Error {
 
   constructor() {
     super(STORAGE_FAILURE_MESSAGE);
+    this.name = "StorageFailure";
+  }
+}
+
+export class AtomicJsonRetryableDeleteFailure extends StorageFailure {
+  constructor() {
+    super();
     this.name = "StorageFailure";
   }
 }
@@ -818,6 +846,8 @@ async function writeAtomicJsonFileOwned(
           fileName,
           recoveryParent: recoveryParent ?? expectedDirectory ?? guard.identityToken(),
           recovery: undefined,
+          status: "available",
+          terminalResult: undefined,
         });
       }
       await guard.assertStable();
@@ -932,7 +962,7 @@ async function withRecoveryReservation<T>(
     rootGuard = undefined;
     parentGuard = undefined;
     if (operationError !== undefined && reservation.state.terminalResult === undefined) {
-      throw operationError;
+      throw new AtomicJsonRetryableDeleteFailure();
     }
     try {
       await removeRecoveryReservation(reservation);
@@ -943,7 +973,12 @@ async function withRecoveryReservation<T>(
       throw asStorageFailure(error);
     }
   } finally {
-    await closeDirectoryGuards(privateGuard, slotGuard, rootGuard, parentGuard).catch(() => undefined);
+    try {
+      await closeDirectoryGuards(privateGuard, slotGuard, rootGuard, parentGuard);
+    } catch {
+      if (state.terminalResult !== undefined) throw new StorageFailure();
+      throw new AtomicJsonRetryableDeleteFailure();
+    }
   }
 }
 

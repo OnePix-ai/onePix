@@ -31,6 +31,7 @@ export {
 } from "./project-repository.js";
 export {
   FsTaskWorkspaceStore,
+  TaskWorkspaceRetryableDeleteError,
   type TaskWorkspaceOwnership,
   type TaskWorkspaceStore,
 } from "./task-workspace-store.js";
