@@ -1,0 +1,125 @@
+# Task 1 Report: Versioned Native Protocol and Rust Workspace
+
+## Status
+
+Complete. The Task 1 native protocol foundation is implemented in the focused
+`onepix-fs-guard` Rust workspace and does not access the legacy source or any
+filesystem publication primitive.
+
+## Toolchain
+
+- `rustc 1.85.1 (4eb161250 2025-03-15)`
+- `cargo 1.85.1 (d73d2caf9 2024-12-31)`
+- `rustfmt 1.8.0-stable`
+- `clippy 0.1.85`
+- Repository pin: `native/onepix-fs-guard/rust-toolchain.toml`, channel
+  `1.85.1`, minimal profile, `x86_64-apple-darwin` target, `rustfmt` and
+  `clippy` components.
+
+All Cargo invocations used the pinned binary directory:
+`PATH=/Users/wangyl/.rustup/toolchains/1.85.1-x86_64-apple-darwin/bin:/usr/bin:/bin`.
+
+## TDD evidence
+
+### RED
+
+Command:
+
+```text
+cargo test --manifest-path native/onepix-fs-guard/Cargo.toml --test protocol
+```
+
+Initial output/result:
+
+```text
+error: manifest path `native/onepix-fs-guard/Cargo.toml` does not exist
+```
+
+This is the expected RED failure: the protocol integration test existed before
+the native crate and protocol machine.
+
+### GREEN and final verification
+
+Commands:
+
+```text
+cargo fmt --manifest-path native/onepix-fs-guard/Cargo.toml --check
+cargo clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+```
+
+Outputs/counts:
+
+- Formatting check: passed with no diff.
+- Clippy: passed with `-D warnings`.
+- Test suite: passed: 6 integration tests, 0 unit tests, and 0 doc tests;
+  6 passed, 0 failed, 0 ignored.
+- `git diff --check`: passed.
+- CycloneDX JSON parse: passed.
+
+## Files and interfaces
+
+- `native/onepix-fs-guard/Cargo.toml`: exact dependency boundary and
+  Apache-2.0 package license.
+- `native/onepix-fs-guard/Cargo.lock`: committed lockfile, 24 resolved crates.
+- `native/onepix-fs-guard/rust-toolchain.toml`: repository-pinned toolchain.
+- `native/onepix-fs-guard/src/protocol.rs`: strict NDJSON input models,
+  `OutputFrame`, `Action`, `GuardError`, `ArtifactSpec`, and
+  `ProtocolMachine::accept(InputFrame) -> Result<Action, GuardError>`.
+- `native/onepix-fs-guard/src/main.rs`: trusted CLI mode parsing, bounded
+  stdin/stdout loop, closed-error nonzero exit; it has no shell spawning,
+  descendants, or filesystem action.
+- `native/onepix-fs-guard/tests/protocol.rs`: table-driven accepted sequence
+  plus malformed/bounded/reordered/overflow rejection coverage.
+- `.gitignore`: ignores only this crate's `target/` output.
+- `resources/third-party/release/THIRD_PARTY_NOTICES.md` and
+  `resources/third-party/release/third-party.cdx.json`: add the 24 locked Rust
+  package URLs and licenses.
+
+The accepted publish exchange is exactly:
+
+```text
+hello(1.0) -> ready(1.0)
+publish(meta) -> lease-acquired(root_identity)
+manifest([artifact...]) -> artifact-ready(index)
+chunk(index, sequence, base64) -> artifact-verified(index)
+commit -> committed(attempt_id, manifest_sha256)
+```
+
+## Security self-review
+
+- `serde(deny_unknown_fields)` and a recursive duplicate-key detector reject
+  unknown and duplicate JSON keys before state-machine processing.
+- Protocol version is exactly `1.0`; frame sequences are strict and monotonic.
+- The machine accepts only its expected phase, rejects reused terminal frames,
+  and binds `attempt_id` and manifest digest into the committed receipt.
+- Artifact paths reject absolute paths, backslashes, empty/dot/dotdot segments,
+  Windows reserved segments, segment lengths above 255 UTF-8 bytes, and paths
+  above 4,096 bytes.
+- Artifact order/count (16,384), SHA-256 form, checked total-byte arithmetic,
+  chunk index/sequence, decoded base64 validity, 256 KiB decoded chunk cap,
+  and input/output budgets are all validated before an action is emitted.
+- Errors are sanitized static classifications; raw input, absolute paths, and
+  artifact contents are not emitted. Task 1 intentionally contains no
+  filesystem mutation; the handle-relative platform primitives are later work.
+
+## Dependency, license, and SBOM update
+
+The generated lockfile pins exactly 24 third-party crates. Notices and
+CycloneDX inventory now list each locked package with the `pkg:cargo/...` PURL,
+version, and declared SPDX license expression. Direct runtime dependencies are
+the Task 1-required exact pins: base64 0.22.1, libc 0.2.180, serde 1.0.228,
+serde_json 1.0.149, sha2 0.10.9, and windows-sys 0.61.2 (Windows-only).
+
+## Commit
+
+`11bfe20a1b02ae159f688a04c71ab0cfa096e65e` —
+`feat: define native filesystem guard protocol`
+
+## Concerns
+
+- `rust-toolchain.toml` fixes the current macOS x64 target as requested. CI
+  target-specific copies/manifests for macOS arm64, Windows x64, and Linux x64
+  are packaging work outside Task 1.
+- Task 1 returns the placeholder `root_identity: "pending"`; later native
+  filesystem work will bind it to an opened canonical root identity.
