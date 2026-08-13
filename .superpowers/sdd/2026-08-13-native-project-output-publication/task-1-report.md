@@ -242,3 +242,13 @@ that U+F900 is rejected while ordinary Han remains accepted.
 
 Full native verification now reports 13 integration cases passed; fmt, clippy,
 supply-chain, and diff checks also passed.
+
+## Round 3 rejection-matrix continuation
+
+RED added a dedicated `rejection_matrix.rs`; it initially failed while the live
+fixtures were corrected. GREEN now has 17 independently named live rejection
+tests in that file, in addition to the action-flow, reader, CLI, and existing
+protocol tests. It covers invalid base64, exact/oversize chunks, index/sequence,
+byte overrun, content digest mismatch, early commit, pending input, wrong/stale
+token and kind, recursive JSON keys, and exact/plus-one wire budgets. Every
+machine failure is followed by a valid-looking frame assertion to prove closure.

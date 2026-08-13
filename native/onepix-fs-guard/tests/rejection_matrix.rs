@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use onepix_fs_guard::protocol::*;
 use sha2::{Digest, Sha256};
 
@@ -191,4 +192,213 @@ fn publication_exact_limit_is_accepted_and_plus_one_and_u64_overflow_close() {
         Err(GuardError::PublicationTooLarge)
     ));
     assert_closed(&mut m, 2);
+}
+fn chunk_phase(bytes: &[u8]) -> (ProtocolMachine, u64) {
+    let arts = [a(0, "x", bytes)];
+    let mut m = manifest_phase(&arts, &canonical_manifest_sha256(&arts));
+    let s = m
+        .accept(f(
+            2,
+            &format!(
+                r#""type":"manifest","artifacts":{}"#,
+                serde_json::to_string(&arts).unwrap()
+            ),
+        ))
+        .unwrap();
+    let t = token(&s);
+    m.ack(ActionResult::ArtifactReady { token: t }).unwrap();
+    (m, 3)
+}
+#[test]
+fn invalid_base64_closes() {
+    let (mut m, n) = chunk_phase(b"x");
+    assert!(matches!(
+        m.accept(f(
+            n,
+            r#""type":"chunk","index":0,"chunk_sequence":0,"base64":"%%%""#
+        )),
+        Err(GuardError::InvalidBase64)
+    ));
+    assert_closed(&mut m, n);
+}
+#[test]
+fn chunk_exact_limit_returns_write_action_and_plus_one_closes() {
+    let exact = vec![0; MAX_CHUNK_BYTES];
+    let (mut m, n) = chunk_phase(&exact);
+    assert!(matches!(
+        m.accept(f(
+            n,
+            &format!(
+                r#""type":"chunk","index":0,"chunk_sequence":0,"base64":"{}""#,
+                base64::engine::general_purpose::STANDARD.encode(&exact)
+            )
+        )),
+        Ok(Action::WriteChunk { .. })
+    ));
+    let over = vec![0; MAX_CHUNK_BYTES + 1];
+    let (mut m, n) = chunk_phase(&over);
+    assert!(matches!(
+        m.accept(f(
+            n,
+            &format!(
+                r#""type":"chunk","index":0,"chunk_sequence":0,"base64":"{}""#,
+                base64::engine::general_purpose::STANDARD.encode(&over)
+            )
+        )),
+        Err(GuardError::ChunkTooLarge)
+    ));
+    assert_closed(&mut m, n);
+}
+#[test]
+fn wrong_chunk_index_and_sequence_close() {
+    for (index, seq) in [(1, 0), (0, 1)] {
+        let (mut m, n) = chunk_phase(b"x");
+        assert!(matches!(
+            m.accept(f(
+                n,
+                &format!(
+                    r#""type":"chunk","index":{index},"chunk_sequence":{seq},"base64":"eA==""#
+                )
+            )),
+            Err(GuardError::ArtifactOrder)
+        ));
+        assert_closed(&mut m, n);
+    }
+}
+#[test]
+fn chunk_byte_count_overrun_closes() {
+    let (mut m, n) = chunk_phase(b"x");
+    assert!(matches!(
+        m.accept(f(
+            n,
+            r#""type":"chunk","index":0,"chunk_sequence":0,"base64":"eHg=""#
+        )),
+        Err(GuardError::InvalidManifest)
+    ));
+    assert_closed(&mut m, n);
+}
+#[test]
+fn chunk_content_digest_mismatch_on_ack_closes() {
+    let arts = [ArtifactSpec::new(0, "x".into(), 1, "a".repeat(64)).unwrap()];
+    let mut m = manifest_phase(&arts, &canonical_manifest_sha256(&arts));
+    let s = m
+        .accept(f(
+            2,
+            &format!(
+                r#""type":"manifest","artifacts":{}"#,
+                serde_json::to_string(&arts).unwrap()
+            ),
+        ))
+        .unwrap();
+    m.ack(ActionResult::ArtifactReady { token: token(&s) })
+        .unwrap();
+    let w = m
+        .accept(f(
+            3,
+            r#""type":"chunk","index":0,"chunk_sequence":0,"base64":"eA==""#,
+        ))
+        .unwrap();
+    assert!(matches!(
+        m.ack(ActionResult::ChunkWritten { token: token(&w) }),
+        Err(GuardError::InvalidManifest)
+    ));
+    assert_closed(&mut m, 4);
+}
+#[test]
+fn early_commit_closes() {
+    let (mut m, n) = chunk_phase(b"x");
+    assert!(matches!(
+        m.accept(f(n, r#""type":"commit""#)),
+        Err(GuardError::UnexpectedFrame)
+    ));
+    assert_closed(&mut m, n);
+}
+#[test]
+fn input_while_pending_closes() {
+    let arts = [a(0, "x", b"")];
+    let mut m = manifest_phase(&arts, &canonical_manifest_sha256(&arts));
+    let _ = m
+        .accept(f(
+            2,
+            &format!(
+                r#""type":"manifest","artifacts":{}"#,
+                serde_json::to_string(&arts).unwrap()
+            ),
+        ))
+        .unwrap();
+    assert!(matches!(
+        m.accept(f(3, r#""type":"commit""#)),
+        Err(GuardError::PendingAction)
+    ));
+    assert_closed(&mut m, 3);
+}
+#[test]
+fn wrong_token_on_open_machine_closes() {
+    let mut m = ProtocolMachine::new();
+    m.accept(f(0, r#""type":"hello","protocol_version":"1.0""#))
+        .unwrap();
+    let a = m.accept(publish(1, EMPTY)).unwrap();
+    assert!(matches!(
+        m.ack(ActionResult::LeaseAcquired {
+            token: token(&a) + 1,
+            root_identity: "r".into()
+        }),
+        Err(GuardError::AckMismatch)
+    ));
+    assert_closed(&mut m, 2);
+}
+#[test]
+fn wrong_kind_on_open_machine_closes() {
+    let mut m = ProtocolMachine::new();
+    m.accept(f(0, r#""type":"hello","protocol_version":"1.0""#))
+        .unwrap();
+    let a = m.accept(publish(1, EMPTY)).unwrap();
+    assert!(matches!(
+        m.ack(ActionResult::ArtifactReady { token: token(&a) }),
+        Err(GuardError::AckMismatch)
+    ));
+    assert_closed(&mut m, 2);
+}
+#[test]
+fn stale_or_replayed_ack_closes() {
+    let mut m = ProtocolMachine::new();
+    m.accept(f(0, r#""type":"hello","protocol_version":"1.0""#))
+        .unwrap();
+    let a = m.accept(publish(1, EMPTY)).unwrap();
+    let t = token(&a);
+    m.ack(ActionResult::LeaseAcquired {
+        token: t,
+        root_identity: "r".into(),
+    })
+    .unwrap();
+    assert!(matches!(
+        m.ack(ActionResult::LeaseAcquired {
+            token: t,
+            root_identity: "r".into()
+        }),
+        Err(GuardError::AckMismatch)
+    ));
+    assert_closed(&mut m, 2);
+}
+#[test]
+fn recursive_unknown_and_duplicate_json_keys_reject_before_machine() {
+    for wire in [
+        r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.0","x":1}"#,
+        r#"{"frame_sequence":0,"type":"manifest","artifacts":[{"index":0,"index":1,"relative_path":"x","byte_count":0,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}"#,
+    ] {
+        assert!(matches!(
+            parse_input_line(wire),
+            Err(GuardError::MalformedFrame)
+        ));
+    }
+}
+#[test]
+fn input_wire_budget_exact_and_plus_one_close() {
+    let mut m = ProtocolMachine::with_limits(3, 100);
+    assert!(m.accept_raw_len(3).is_ok());
+    assert!(matches!(
+        m.accept_raw_len(1),
+        Err(GuardError::InputBudgetExceeded)
+    ));
+    assert_closed(&mut m, 0);
 }
