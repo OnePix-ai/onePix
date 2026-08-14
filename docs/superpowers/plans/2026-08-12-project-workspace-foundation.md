@@ -37,7 +37,7 @@ This plan deliberately stops at a fully tested API foundation. The adaptive Rend
 - `apps/desktop/src/main/project-file-service.ts` — confined lazy project/global directory listing, safe preview grants, resource import, and closed folder-open operation.
 - `apps/desktop/src/main/project-preview-protocol.ts` — expiring `onepix-project://` media grants with digest and node ownership checks.
 - `apps/desktop/src/main/project-service.ts` — native folder creation/relocation plus project and task management orchestration.
-- `apps/desktop/src/utility/project-output-publisher.ts` — copies completed repository-owned artifacts into the managed project output directory.
+- `apps/desktop/src/utility/project-output-publisher.ts` — validates repository-owned artifacts and durable publication intent before delegating managed project output to the packaged native guard.
 - Tests matching each file under `packages/*/test` and `apps/desktop/test`.
 
 ### Files to modify
@@ -689,12 +689,20 @@ git commit -m "feat: expose project workspace API"
 - Test: `apps/desktop/test/project-output-publisher.test.ts`
 
 **Interfaces:**
-- Consumes: immutable `TaskWorkspaceStore`, project repository, `ArtifactStore`, and Agent bundle idempotency keys.
-- Produces: `TaskCompletionPort`, Agent session-to-workspace binding, and confined artifact publication.
+- Consumes: immutable `TaskWorkspaceStore`, project repository, `ArtifactStore`,
+  append-only `ProjectOutputIntentStore`, the verified `NativeFsGuardClient`, and
+  Agent bundle idempotency keys.
+- Produces: `TaskCompletionPort`, Agent session-to-workspace binding, durable
+  publication intent transitions, and confined atomic project publication.
+
+The final security boundary for this task is the approved native extension in
+`2026-08-13-native-project-output-publication.md`. The TypeScript publisher owns
+task/project/artifact policy; only the packaged native guard owns project-root
+filesystem mutation.
 
 - [ ] **Step 1: Add failing finalization and Agent binding tests**
 
-Add a coordinator test proving the observer buffers `pipeline.completed`, calls `completion.complete(taskId)` once, persists the completed run, and only then journals/publishes the buffered completion. A finalization failure must instead persist a failed run and publish one `pipeline.failed` event; failed/cancelled execution never invokes completion. Add an Agent test proving the workspace selected at plan time is written for the deterministic pipeline task ID before `tasks.start`. Add output tests proving global tasks perform no copy and project tasks publish files only beneath `生成结果/<task_id>`.
+Add a coordinator test proving the observer buffers `pipeline.completed`, calls `completion.complete(taskId)` once, persists the completed run, and only then journals/publishes the buffered completion. A finalization failure must instead persist a failed run and publish one `pipeline.failed` event; failed/cancelled execution never invokes completion. Add an Agent test proving the workspace selected at plan time is written for the deterministic pipeline task ID before `tasks.start`. Add output tests proving global tasks do not invoke the native guard and project tasks publish one complete tree only beneath `生成结果/<task_id>`. Cover durable `prepared -> committed | retained` intent transitions, exact replay, the 32 fixed staging slots, existing-target no-replace conflicts, project revision/root revalidation after lease acquisition, and retention on every ambiguous helper/process outcome.
 
 - [ ] **Step 2: Run focused completion tests**
 
@@ -727,15 +735,66 @@ readonly workspace: {
 
 Call `bindBeforeStart(key, taskId)` immediately after deriving `taskId` and before starting a task or batch. The binder resolves the captured Agent selection by bundle digest and creates the same immutable records as direct execution. Reject a changed or missing binding instead of silently switching to global.
 
-- [ ] **Step 4: Implement confined publication from repository artifacts**
+Partial Agent Batch binding retains one service-bound, process-local aggregate
+of the exact store-issued workspace ownership receipts. Cleanup attempts every
+receipt in reverse creation order, removes only terminally resolved ownership,
+and preserves retryable ownership for the same deterministic binding. Cleanup
+failure is never swallowed; the aggregate and its primary cause never cross the
+Renderer/Agent boundary, and plain task IDs cannot recreate deletion authority.
 
-`ProjectOutputPublisher.complete(taskId)` loads the task workspace. Return immediately for `global`. For `project`, load the still-resolving project record, canonicalize the root, create `生成结果` and then `<task_id>` using directory handles, and copy the ordered `ArtifactStore.list(taskId)` set with `ArtifactStore.get(taskId, artifact.path)`. Validate every `RelativeArtifactPath`, cap the total published bytes at the existing artifact-store budget, write through a sibling temporary file, fsync, rename atomically, and never follow symlinks. A missing or unreadable project produces one sanitized publication warning and no fallback to an arbitrary location.
+- [ ] **Step 4: Implement confined native publication from repository artifacts**
+
+`ProjectOutputPublisher.complete(taskId)` loads the immutable task workspace and
+returns immediately for `global`. For `project`, it loads the still-resolving
+project record and ordered `ArtifactStore` records, validates every portable
+relative path, byte count, digest, artifact count, duplicate, and the existing
+artifact-store budget, then appends a repository-owned protocol `1.1`
+publication intent containing the exact project revision, attempt, manifest,
+and one fixed slot number. Caller input never supplies a destination or helper
+path.
+
+The verified packaged `onepix-fs-guard` acquires the cross-process project lease,
+opens the canonical project root, and performs all traversal and mutation
+relative to opened directory handles. POSIX uses dirfd-relative no-follow
+operations and `renameat2(RENAME_NOREPLACE)` on Linux or
+`renameatx_np(RENAME_EXCL)` on macOS; Windows uses reparse-safe handles, file-ID
+checks, and a handle-based rename with replacement disabled. The helper creates
+and verifies the complete tree inside one of 32 exclusive private slots, flushes
+it, and exposes it only through the single atomic no-replace rename to
+`生成结果/<task_id>`. Unsupported primitives or filesystem semantics fail
+closed; there is no path-based rename or cross-filesystem fallback.
+
+Utility re-reads the project after the helper reports the lease held, streams
+each artifact once through the strict bounded protocol, waits for the actual
+helper exit, and appends `committed` only for the exact terminal receipt. A
+timeout, malformed sequence, process uncertainty, identity mismatch, failed
+cleanup, or other ambiguous outcome appends `retained`. Retained staging is
+never adopted by name/content and never recursively deleted by a later run; it
+consumes its bounded slot until an explicit maintenance action outside automatic
+task completion. A missing or unreadable project, exhausted slots, or an
+existing target produces one sanitized failure with no global-output fallback.
+
+Project relocation and removal acquire the same lease through a Main-only opaque
+guard. Protocol `1.1` sends one sequenced keepalive every 500 ms with at most one
+acknowledgment in flight; loss aborts the guard, waits for actual helper exit,
+and prevents a new repository mutation. Main re-reads the project and performs
+a fresh `verifyActive()` immediately before mutate. This liveness fence proves
+the observed acknowledgment, not an OS transaction covering the subsequent
+TypeScript repository call.
+
+The design protects against accidental concurrency, stale onePix processes,
+filesystem redirection, ordinary replacement races, malformed artifact data,
+and untrusted Renderer or model input. It does not claim to defeat an actively
+hostile process running continuously as the same operating-system user and
+changing directory entries at every syscall boundary. POSIX does not provide a
+portable "unlink this name only if it still has inode X" primitive.
 
 - [ ] **Step 5: Run application, Agent, persistence, and output tests**
 
 Run: `pnpm vitest run packages/application/test/task-coordinator.test.ts apps/desktop/test/utility/agent-service.test.ts apps/desktop/test/project-output-publisher.test.ts packages/persistence/test/artifact-store.test.ts`
 
-Expected: PASS; project publication never changes Pipeline execution order or task JSON authority.
+Expected: PASS; project publication never changes Pipeline execution order or
+task JSON authority, and no retained slot is automatically adopted or removed.
 
 - [ ] **Step 6: Commit Agent and output integration**
 

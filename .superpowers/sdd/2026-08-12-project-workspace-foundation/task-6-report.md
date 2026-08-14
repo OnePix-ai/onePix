@@ -182,3 +182,75 @@ Result: 18 files passed, 367 tests passed.
 `pnpm vitest run apps/desktop/test/project-output-publisher.test.ts packages/application/test/task-coordinator.test.ts` (69 tests), `pnpm typecheck`,
 `pnpm --filter @onepix/desktop build`, and `git diff --check` exited 0. The build
 reported only the pre-existing Vite dynamic/static import chunk warning.
+
+## Final native security gate reconciliation (Task 8, 2026-08-15)
+
+The Node helper described by the historical review rounds above was an
+intermediate implementation and is no longer a production authority. It was
+deleted when the approved native project-output extension landed. The final
+boundary is:
+
+- TypeScript owns immutable workspace/project policy, ordered ArtifactStore
+  validation, append-only protocol `1.1` intent transitions, and exactly one
+  durable task terminal event.
+- The packaged, target-bound `onepix-fs-guard` alone mutates a project output
+  tree. It acquires the cross-process project lease, anchors traversal to opened
+  directory handles, rejects links/unexpected types, creates one of 32 exclusive
+  slots, and publishes through the platform's atomic no-replace directory
+  rename. Unsupported semantics fail closed without a path-based fallback.
+- Relocate/remove use the same native lease plus fresh keepalive-backed liveness
+  fences. The last fence is observational and is not an OS transaction around
+  the following TypeScript repository call.
+- Ambiguous or failed publication appends `retained`. A later run never adopts
+  or recursively deletes retained staging. Capacity exhaustion is an explicit
+  maintenance boundary, not cleanup authority derived from a name or manifest.
+- The behavior protects against accidental concurrency, stale onePix processes,
+  ordinary replacement races, filesystem redirection, and untrusted
+  Renderer/model input. It does not claim to defeat an actively hostile process
+  running continuously as the same operating-system user and changing directory
+  entries at every syscall boundary.
+
+The source Foundation plan and UI design now describe that final boundary while
+preserving project output as the recommended/default choice for a selected
+project. The user-approved `24106f3` additions are unchanged: both wide-layout
+borders remain resizable, persisted, clamped, pointer/touch/keyboard accessible,
+and selected-task status retains bounded resource metrics whose active duration
+excludes user/approval wait time.
+
+### Fresh gate evidence
+
+Host claims are limited to exact `darwin-x64`. Rust used only
+`/Users/wangyl/.rustup/toolchains/1.85.1-x86_64-apple-darwin/bin/{cargo,rustc}`
+with restricted `PATH`, exact 1.85.1, and `--locked` for clippy/tests/build.
+
+```text
+Rust fmt                                  PASS
+Rust clippy --locked -D warnings          PASS
+Rust test --locked                        99 passed, 0 failed
+native/Foundation matrix                  12 files, 410 passed
+Foundation source-plan matrix             14 existing files, 455 passed
+native build/package/target Node trio     45 passed
+M2 architecture/compatibility             71 files, 1170 passed, 1 skipped
+pnpm typecheck                            PASS
+Desktop production build                  PASS
+supply-chain check                        PASS, 263 components
+darwin-x64 native build/verify/smoke      PASS, 2 artifacts, no overwrite
+Renderer/Preload authority scan           no matches
+old Node helper source/output scan        no matches
+```
+
+The Foundation source-plan command names 16 paths, but the two future
+resource-usage suites (`task-resource-usage-store.test.ts` and
+`task-resource-usage.test.ts`) do not exist yet. The command therefore executed
+14 existing files. This is the approved sequence boundary: after this native
+security gate, Foundation Task 7 implements group-aware History and bounded
+resource usage. No resource metric was fabricated for this report.
+
+`pnpm migration:scan` exited 0 and reported only repository-owned ignored SDD
+brief/report/ledger paths as `process-artifact`; no production legacy-runtime
+finding was emitted. The build retained the existing Vite mixed
+static/dynamic-import warning. Foreign native targets remain protected-runner
+claims; no local Windows, Linux, arm64, Authenticode, or notarization success is
+claimed here.
+
+The final independent Task 8 review result is recorded in the Task 8 report.

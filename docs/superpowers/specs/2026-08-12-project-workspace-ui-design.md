@@ -216,7 +216,10 @@ When a project is selected:
 - the completed task appears below the selected project in the sidebar.
 
 Output inside a project is confined to one managed `生成结果` subdirectory.
-The UI does not accept an arbitrary caller-controlled output path.
+The recommended default remains `项目目录 / 生成结果`; choosing it does not give
+the Renderer a filesystem capability. The UI sends only the immutable project
+identity and output policy. It does not accept an arbitrary caller-controlled
+output path, native-helper path, environment override, or recovery instruction.
 
 ### 4.2 Project left empty
 
@@ -453,6 +456,26 @@ opaque resource IDs, supported media metadata, and safe application URLs. It
 does not receive Node.js, generic IPC, raw directory handles, provider secrets,
 or unrestricted path operations.
 
+For project output, Utility validates the immutable workspace, current project
+revision, ordered repository artifacts, byte/digest bounds, and an append-only
+publication intent before invoking the verified packaged `onepix-fs-guard`.
+The native helper holds the same cross-process project lease used by relocation
+and removal, anchors traversal to opened directory handles, rejects links and
+unexpected types, builds in one of 32 exclusive private slots, and makes the
+complete tree visible only through the platform's atomic no-replace directory
+rename. An existing task directory is never overwritten or removed. Global
+output does not invoke the helper.
+
+Ambiguous, timed-out, identity-mismatched, or failed staging becomes a bounded
+retained maintenance condition. A later task run never adopts it by name or
+manifest and never recursively deletes it automatically. The Renderer receives
+only a closed warning and a folder-open action for the already-bound project;
+it receives neither the retained path nor deletion authority. This boundary
+protects against accidental concurrency, stale onePix processes, ordinary
+replacement races, filesystem redirection, and untrusted Renderer/model input.
+It does not claim to defeat a continuously hostile same-operating-system-user
+process that changes directory entries at every syscall boundary.
+
 Task resource usage is persisted and projected as strict aggregate counters and
 durations. Token totals retain whether reporting is complete, partial, or not
 applicable. Cache counters retain an explicit eligible denominator. The
@@ -491,12 +514,22 @@ New Task
   -> existing prepare/plan/start path
   -> immutable task project_id + output policy
   -> existing task activity and History persistence
+  -> on completed project output, buffer the terminal event
+     -> append exact prepared publication intent
+     -> verified native guard acquires project lease and revalidates revision
+     -> stream bounded artifacts into one exclusive retained-capable slot
+     -> atomic no-replace publish or closed retained/conflict failure
+     -> append exact committed/retained intent before releasing the permit
+  -> publish exactly one durable terminal task event
   -> sidebar groups task below project, or below Other
 ```
 
-Project mutations use generation guards so stale scans, renames, or deletions
-cannot replace newer state. File tree expansion and preview requests are
-cancellable and keyed by project revision plus opaque resource ID.
+Project relocation and removal hold the native cross-process lease, re-read the
+project revision, and perform a fresh keepalive-backed liveness fence directly
+before the repository mutation. The fence is observational rather than an OS
+transaction around the TypeScript repository call. File tree expansion and
+preview requests retain their generation guards, are cancellable, and are keyed
+by project revision plus opaque resource ID.
 
 Configuration library flow is:
 
@@ -524,6 +557,11 @@ Human UI or approved Agent management Tool
 - Project becomes unavailable after start: the immutable running task follows
   its resolved workspace and reports an ordinary task failure if the output can
   no longer be written.
+- Project output conflict or unsupported filesystem: fail task finalization with
+  one sanitized error; never overwrite the target or switch to global output.
+- Retained publication: show a bounded maintenance warning and the closed
+  folder-open action; never expose a staging path or offer automatic recursive
+  cleanup from Renderer state.
 - Name conflict: keep the rename field active and show one inline error.
 - Project removal: confirmation states that disk files are preserved and that
   its tasks will move to Other.
@@ -553,6 +591,9 @@ Unit and contract tests cover:
 - optional task `project_id` compatibility with existing task artifacts;
 - root confinement, traversal and symlink rejection, paging, and scan bounds;
 - global versus project output policy resolution;
+- strict native protocol/sequence, opened-root confinement, cross-process lease,
+  atomic no-replace publication, durable intent transitions, retained-slot
+  capacity, helper lifecycle, and global-output no-spawn behavior;
 - project removal without filesystem deletion;
 - grouping unresolved and absent project IDs under Other;
 - Memory, Knowledge, and Skill CRUD with revision, actor, scope, and audit data;
@@ -603,6 +644,9 @@ Electron E2E covers:
 15. select running and completed tasks and verify task/project identity,
     request/token/latency/active-duration/cache metrics, including unavailable
     and partial-reporting states without exposing raw Provider data.
+16. publish project output through the packaged native helper, preserve an
+    existing target, surface retained-slot maintenance without a path, and prove
+    global output never spawns the helper.
 
 ## 15. Acceptance Criteria
 
@@ -624,6 +668,10 @@ The design is implemented successfully when:
   software-wide preferences;
 - New Task works with a selected project or in global space;
 - project selection controls context and offers project/global output choices;
+- project output remains the recommended project default and is committed only
+  by one opened-root, cross-process-leased atomic no-replace native publication;
+- retained or ambiguous staging is bounded and requires explicit maintenance,
+  with no automatic adoption, recursive deletion, or silent global fallback;
 - unassigned tasks appear under Other;
 - FolderOpen is icon-only and anchored in the File panel header;
 - project and task menus use MoreHorizontal plus icon-only Pencil and Trash2;
