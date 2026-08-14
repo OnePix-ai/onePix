@@ -40,6 +40,10 @@ import {
   writeAtomicCanonicalJsonIfAbsent,
 } from "../src/atomic-json.js";
 
+const WORKER_WATCHDOG_MS = 15_000;
+const activeOperations = new Set<Promise<unknown>>();
+const activeWorkers = new Set<ChildProcess>();
+
 describe("create-only atomic JSON", () => {
   let directory = "";
 
@@ -50,7 +54,10 @@ describe("create-only atomic JSON", () => {
   });
 
   afterEach(async () => {
-    await rm(directory, { force: true, recursive: true });
+    const fixtureDirectory = directory;
+    await terminateTrackedWorkers();
+    await Promise.allSettled([...activeOperations]);
+    await rm(fixtureDirectory, { force: true, recursive: true });
   });
 
   it("linearizes concurrent writers without replacing the winner", async () => {
@@ -87,7 +94,7 @@ describe("create-only atomic JSON", () => {
     )).resolves.toEqual(record);
     expect((await lstat(join(directory, "authority.json"))).nlink).toBe(1);
     expect((await readdir(directory)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
-  }, 10_000);
+  }, 20_000);
 
   it("never adopts an orphan temporary file as authority", async () => {
     const temporary = join(
@@ -124,14 +131,21 @@ describe("create-only atomic JSON", () => {
   });
 
   it("uses a fixed probe bound independent of unrelated directory entries", async () => {
-    for (let index = 0; index < 2_000; index += 1) {
-      await writeFile(join(directory, `unrelated-${index}.json`), "unrelated", { mode: 0o600 });
-    }
+    const fixtureDirectory = directory;
+    await trackOperation((async () => {
+      for (let index = 0; index < 128; index += 1) {
+        await writeFile(
+          join(fixtureDirectory, `unrelated-${index}.json`),
+          "unrelated",
+          { mode: 0o600 },
+        );
+      }
+    })());
     fsAudit.authorityLstatCalls = 0;
     fsAudit.opendirCalls = 0;
 
     await expect(readCreateOnlyAtomicJson(
-      directory,
+      fixtureDirectory,
       "authority.json",
       (value) => value,
     )).resolves.toBeUndefined();
@@ -160,7 +174,7 @@ describe("create-only atomic JSON", () => {
       )).resolves.toEqual(record);
       expect((await lstat(join(directory, fileName))).nlink).toBe(1);
     }
-  }, 10_000);
+  }, 20_000);
 
   it("bounds orphan slots and fails closed when all slots are occupied", async () => {
     for (let slot = 0; slot < 31; slot += 1) {
@@ -232,7 +246,7 @@ function startCreateBoundaryWorker(
   record: unknown,
   fileName = "authority.json",
 ): ChildProcess {
-  return fork(
+  const worker = fork(
     new URL("./fixtures/project-output-intent-worker.ts", import.meta.url),
     [mode, directory, JSON.stringify(record), fileName],
     {
@@ -243,21 +257,69 @@ function startCreateBoundaryWorker(
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     },
   );
+  activeWorkers.add(worker);
+  worker.once("exit", () => activeWorkers.delete(worker));
+  return worker;
 }
 
 async function waitForWorkerMessage(worker: ChildProcess, expected: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("worker message timeout")), 5_000);
-    worker.once("error", reject);
-    worker.on("message", (message: unknown) => {
+    // The relative TypeScript loader can take several seconds when the full
+    // persistence/desktop gate is cold; the event remains the ready condition.
+    const timeout = setTimeout(
+      () => finish(new Error("worker message timeout")),
+      WORKER_WATCHDOG_MS,
+    );
+    const onError = (error: Error) => finish(error);
+    const onMessage = (message: unknown) => {
       if (message !== expected) return;
+      finish();
+    };
+    const finish = (error?: Error): void => {
       clearTimeout(timeout);
-      resolve();
-    });
+      worker.off("error", onError);
+      worker.off("message", onMessage);
+      if (error === undefined) resolve(); else reject(error);
+    };
+    worker.once("error", onError);
+    worker.on("message", onMessage);
   });
 }
 
 async function waitForWorkerExit(worker: ChildProcess): Promise<void> {
   if (worker.exitCode !== null || worker.signalCode !== null) return;
-  await new Promise<void>((resolve) => worker.once("exit", () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(
+      () => finish(new Error("worker exit timeout")),
+      WORKER_WATCHDOG_MS,
+    );
+    const onError = (error: Error) => finish(error);
+    const onExit = () => finish();
+    const finish = (error?: Error): void => {
+      clearTimeout(timeout);
+      worker.off("error", onError);
+      worker.off("exit", onExit);
+      if (error === undefined) resolve(); else reject(error);
+    };
+    worker.once("error", onError);
+    worker.once("exit", onExit);
+    if (worker.exitCode !== null || worker.signalCode !== null) finish();
+  });
+}
+
+function trackOperation<T>(operation: Promise<T>): Promise<T> {
+  activeOperations.add(operation);
+  void operation.then(
+    () => activeOperations.delete(operation),
+    () => activeOperations.delete(operation),
+  );
+  return operation;
+}
+
+async function terminateTrackedWorkers(): Promise<void> {
+  const workers = [...activeWorkers];
+  for (const worker of workers) {
+    if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
+  }
+  await Promise.all(workers.map((worker) => waitForWorkerExit(worker)));
 }

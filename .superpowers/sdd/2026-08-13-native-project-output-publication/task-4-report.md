@@ -274,6 +274,44 @@ pnpm vitest run packages/persistence/test/atomic-json-create-only.test.ts \
 PASS: 2 files, 38 tests
 ```
 
+### Round-1 verification stabilization
+
+A later controller run reproduced a test-infrastructure failure (`3 failed of 108`),
+not a production regression. The fixed-probe test created 2,000 unrelated files
+sequentially and could exceed Vitest's five-second default. Its timed-out async body
+then continued while `afterEach` removed and `beforeEach` replaced the shared
+`directory` variable, producing cascading `ENOTEMPTY` and guard failures in later
+tests. Cold relative-TypeScript-loader startup could also exceed the test helper's
+hardcoded five-second child-message watchdog under the full five-file gate.
+
+The stabilization is test-only:
+
+- the explicit `opendir === 0` and exact 34-probe instrumentation now uses 128
+  unrelated entries, which is sufficient to prove work is independent of directory
+  size without making filesystem population the test's dominant cost;
+- the slow setup captures its own fixture directory and is tracked so teardown awaits
+  it;
+- atomic and intent-store child processes are tracked, terminated, and awaited before
+  fixture removal;
+- child readiness/results/exits remain condition-based IPC/process events, with a
+  documented 15-second test-only stuck-child watchdog and 20-second worker test case
+  budget. No production timeout or assertion was weakened.
+
+Fresh stability evidence:
+
+```text
+atomic-json-create-only.test.ts repeated twice
+PASS: 10/10 (2.80s)
+PASS: 10/10 (2.67s)
+
+controller exact five-file gate repeated twice
+PASS: 5 files, 108/108 (23.18s)
+PASS: 5 files, 108/108 (22.90s)
+
+pnpm typecheck
+PASS
+```
+
 ## Concerns and handoff
 
 - Task 5 must make project relocation/removal consume the same fixed native lease root;

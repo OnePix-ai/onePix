@@ -59,6 +59,8 @@ const RETAINED_AT = "2026-08-14T01:02:00.000Z";
 const PREPARED_FILE = "project-output-intent.prepared.json";
 const COMMITTED_FILE = "project-output-intent.committed.json";
 const RETAINED_FILE = "project-output-intent.retained.json";
+const WORKER_WATCHDOG_MS = 15_000;
+const activeStoreWorkers = new Set<ChildProcess>();
 
 function preparation(
   overrides: Partial<ProjectOutputIntentPreparation> = {},
@@ -115,6 +117,7 @@ describe("FsProjectOutputIntentStore", () => {
 
   afterEach(async () => {
     fsAudit.afterLstatAttempt = undefined;
+    await terminateStoreWorkers();
     await chmod(tasksRoot, 0o700).catch(() => undefined);
     await rm(tasksRoot, { force: true, recursive: true });
   });
@@ -256,7 +259,7 @@ describe("FsProjectOutputIntentStore", () => {
     expect(await new FsProjectOutputIntentStore(tasksRoot, clock(PREPARED_AT)).load(TASK_ID))
       .toEqual(winner?.result);
     expect(attempts.map(({ attempt_id }) => attempt_id)).toContain(winner?.result?.attempt_id);
-  }, 10_000);
+  }, 20_000);
 
   it("linearizes cross-process commit versus retention with retained precedence", async () => {
     await new FsProjectOutputIntentStore(tasksRoot, clock(PREPARED_AT)).prepare(preparation());
@@ -272,7 +275,7 @@ describe("FsProjectOutputIntentStore", () => {
     const restarted = new FsProjectOutputIntentStore(tasksRoot, clock(RETAINED_AT));
     await expect(restarted.load(TASK_ID)).resolves.toMatchObject({ state: "retained" });
     expectStorageFailure(await captureFailure(restarted.markCommitted(preparation())));
-  }, 10_000);
+  }, 20_000);
 
   it("never lets a stale process overwrite a later retained marker", async () => {
     const store = new FsProjectOutputIntentStore(tasksRoot, clock(PREPARED_AT));
@@ -287,7 +290,7 @@ describe("FsProjectOutputIntentStore", () => {
 
     expect(retained?.result).toMatchObject({ state: "retained" });
     await expect(store.load(TASK_ID)).resolves.toEqual(retained?.result);
-  }, 10_000);
+  }, 20_000);
 
   it.each([
     ["corrupt", "{not-json\n"],
@@ -465,7 +468,7 @@ function startStoreWorker(
   command: StoreWorkerCommand,
   intent: ProjectOutputIntentPreparation,
 ): ChildProcess {
-  return fork(
+  const worker = fork(
     new URL("./fixtures/project-output-intent-worker.ts", import.meta.url),
     ["store", tasksRoot, command, JSON.stringify(intent)],
     {
@@ -476,6 +479,9 @@ function startStoreWorker(
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     },
   );
+  activeStoreWorkers.add(worker);
+  worker.once("exit", () => activeStoreWorkers.delete(worker));
+  return worker;
 }
 
 async function runWorkersTogether(workers: ChildProcess[]): Promise<StoreWorkerResult[]> {
@@ -489,36 +495,83 @@ async function runWorkersTogether(workers: ChildProcess[]): Promise<StoreWorkerR
 
 async function waitForWorkerMessage(worker: ChildProcess, expected: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("worker message timeout")), 5_000);
-    worker.once("error", reject);
-    worker.on("message", (message: unknown) => {
+    // Loader startup is condition-based on the IPC message; the watchdog only
+    // bounds a genuinely stuck child under a cold full-suite run.
+    const timeout = setTimeout(
+      () => finish(new Error("worker message timeout")),
+      WORKER_WATCHDOG_MS,
+    );
+    const onError = (error: Error) => finish(error);
+    const onMessage = (message: unknown) => {
       if (message !== expected) return;
+      finish();
+    };
+    const finish = (error?: Error): void => {
       clearTimeout(timeout);
-      resolve();
-    });
+      worker.off("error", onError);
+      worker.off("message", onMessage);
+      if (error === undefined) resolve(); else reject(error);
+    };
+    worker.once("error", onError);
+    worker.on("message", onMessage);
   });
 }
 
 async function waitForWorkerResult(worker: ChildProcess): Promise<StoreWorkerResult> {
   return await new Promise<StoreWorkerResult>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("worker result timeout")), 5_000);
-    worker.once("error", reject);
-    worker.on("message", (message: unknown) => {
+    const timeout = setTimeout(
+      () => finish(undefined, new Error("worker result timeout")),
+      WORKER_WATCHDOG_MS,
+    );
+    const onError = (error: Error) => finish(undefined, error);
+    const onMessage = (message: unknown) => {
       if (
         message === null ||
         typeof message !== "object" ||
         (Reflect.get(message, "status") !== "fulfilled" &&
           Reflect.get(message, "status") !== "rejected")
       ) return;
+      finish(message as StoreWorkerResult);
+    };
+    const finish = (result?: StoreWorkerResult, error?: Error): void => {
       clearTimeout(timeout);
-      resolve(message as StoreWorkerResult);
-    });
+      worker.off("error", onError);
+      worker.off("message", onMessage);
+      if (error !== undefined) reject(error);
+      else resolve(result!);
+    };
+    worker.once("error", onError);
+    worker.on("message", onMessage);
   });
 }
 
 async function waitForWorkerExit(worker: ChildProcess): Promise<void> {
   if (worker.exitCode !== null || worker.signalCode !== null) return;
-  await new Promise<void>((resolve) => worker.once("exit", () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(
+      () => finish(new Error("worker exit timeout")),
+      WORKER_WATCHDOG_MS,
+    );
+    const onError = (error: Error) => finish(error);
+    const onExit = () => finish();
+    const finish = (error?: Error): void => {
+      clearTimeout(timeout);
+      worker.off("error", onError);
+      worker.off("exit", onExit);
+      if (error === undefined) resolve(); else reject(error);
+    };
+    worker.once("error", onError);
+    worker.once("exit", onExit);
+    if (worker.exitCode !== null || worker.signalCode !== null) finish();
+  });
+}
+
+async function terminateStoreWorkers(): Promise<void> {
+  const workers = [...activeStoreWorkers];
+  for (const worker of workers) {
+    if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
+  }
+  await Promise.all(workers.map((worker) => waitForWorkerExit(worker)));
 }
 
 function canonicalRecord(
