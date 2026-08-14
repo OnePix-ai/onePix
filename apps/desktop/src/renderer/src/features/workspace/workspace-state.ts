@@ -1,4 +1,7 @@
-import type { TaskWorkspaceSelectionV1 } from "@onepix/contracts";
+import type {
+  HistoryProjectGroupV1,
+  TaskWorkspaceSelectionV1,
+} from "@onepix/contracts";
 import type { ProjectId, TaskId } from "@onepix/domain";
 
 export type WorkspaceViewport = "compact" | "medium" | "wide";
@@ -14,7 +17,11 @@ export type WorkspaceDestination =
   | { readonly kind: "new-task" }
   | { readonly kind: "project"; readonly project_id: ProjectId }
   | { readonly kind: "other" }
-  | { readonly kind: "task"; readonly task_id: TaskId }
+  | {
+    readonly group: HistoryProjectGroupV1;
+    readonly kind: "task";
+    readonly task_id: TaskId;
+  }
   | { readonly kind: "templates" }
   | {
     readonly kind: "configuration";
@@ -305,11 +312,18 @@ export function reduceWorkspaceState(
       };
     }
     case "project.removed": {
-      const destination =
+      let destination =
         state.destination.kind === "project" &&
           state.destination.project_id === action.project_id
           ? { kind: "other" as const }
           : state.destination;
+      if (
+        destination.kind === "task" &&
+        destination.group.kind === "project" &&
+        destination.group.project_id === action.project_id
+      ) {
+        destination = { ...destination, group: { kind: "other" } };
+      }
       if (
         state.newTask.locked ||
         state.newTask.project_id !== action.project_id

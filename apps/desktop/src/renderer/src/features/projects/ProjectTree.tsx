@@ -375,6 +375,7 @@ function GroupTasks({
       {tasks.map((task) => (
         <TaskRow
           api={api}
+          group={group}
           key={task.task_id}
           onDeleted={(taskId) => setTasks((current) =>
             current?.filter(({ task_id }) => task_id !== taskId)
@@ -393,6 +394,7 @@ function GroupTasks({
 
 function TaskRow({
   api,
+  group,
   onDeleted,
   onNavigate,
   onRenamed,
@@ -400,6 +402,7 @@ function TaskRow({
   task,
 }: {
   readonly api: Pick<OnePixApi, "history" | "project">;
+  readonly group: NonNullable<HistoryListQueryV1["group"]>;
   readonly onDeleted: (taskId: TaskId) => void;
   readonly onNavigate: (destination: WorkspaceDestination) => void;
   readonly onRenamed: (taskId: TaskId, title: string) => void;
@@ -420,7 +423,14 @@ function TaskRow({
     setError(undefined);
     try {
       const result = await api.history.deleteTask(task.task_id);
-      if (result.status === "deleted") onDeleted(task.task_id);
+      if (result.status === "deleted") {
+        onDeleted(task.task_id);
+        if (selected) {
+          onNavigate(group.kind === "other"
+            ? { kind: "other" }
+            : { kind: "project", project_id: group.project_id });
+        }
+      }
       setDeleting(false);
     } catch {
       setError(t("workspace.task.operationFailed"));
@@ -459,7 +469,7 @@ function TaskRow({
         ) : (
           <button
             className="project-task-label"
-            onClick={() => onNavigate({ kind: "task", task_id: task.task_id })}
+            onClick={() => onNavigate({ group, kind: "task", task_id: task.task_id })}
             type="button"
           >
             {task.title}

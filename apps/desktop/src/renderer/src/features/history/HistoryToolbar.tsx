@@ -27,6 +27,7 @@ const PIPELINE_IDS = [
 ] as const;
 
 export interface HistoryToolbarProps {
+  readonly allowImport?: boolean;
   readonly disabled: boolean;
   readonly onImport: () => void;
   readonly onQueryChange: (query: HistoryListQueryV1) => void;
@@ -38,6 +39,7 @@ export interface HistoryToolbarProps {
 }
 
 export function HistoryToolbar({
+  allowImport = true,
   disabled,
   onImport,
   onQueryChange,
@@ -192,15 +194,17 @@ export function HistoryToolbar({
         >
           <RefreshCw aria-hidden="true" size={17} />
         </button>
-        <button
-          className="secondary-button"
-          disabled={disabled}
-          onClick={onImport}
-          type="button"
-        >
-          <FolderInput aria-hidden="true" size={17} />
-          {t("history.import")}
-        </button>
+        {allowImport ? (
+          <button
+            className="secondary-button"
+            disabled={disabled}
+            onClick={onImport}
+            type="button"
+          >
+            <FolderInput aria-hidden="true" size={17} />
+            {t("history.import")}
+          </button>
+        ) : null}
       </div>
     </div>
   );

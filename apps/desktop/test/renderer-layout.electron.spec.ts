@@ -311,6 +311,29 @@ async function launchRuntime(width: number, height: number): Promise<LayoutRunti
   }
 }
 
+async function navigateCentralSurface(
+  runtime: LayoutRuntime,
+  target: "New task" | "Other" | "Settings",
+  width: number,
+  height: number,
+): Promise<void> {
+  const { page } = runtime;
+  const compact = width < 760;
+  if (compact) {
+    await page.setViewportSize({ height, width: 800 });
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await expect.poll(() => page.locator("main").getAttribute("data-layout"))
+      .toBe("medium");
+  }
+  await page.getByRole("button", { exact: true, name: target }).click();
+  if (compact) {
+    await page.setViewportSize({ height, width });
+    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+    await expect.poll(() => page.locator("main").getAttribute("data-layout"))
+      .toBe("compact");
+  }
+}
+
 async function overlappingRects(
   page: Page,
   selectors: readonly string[],
@@ -404,7 +427,7 @@ async function localizedLayoutGeometry(
         .filter((element) => element.scrollWidth > element.clientWidth + 1)
         .map(named),
       order: [
-        ...document.querySelectorAll<HTMLElement>("main > section[id]"),
+        ...document.querySelectorAll<HTMLElement>("main section[id]"),
       ].map(({ id }) => id),
       outOfViewport: candidates
         .filter((element) => {
@@ -495,11 +518,44 @@ describe("onePix renderer Electron layout fixture", () => {
       try {
         runtime = await launchRuntime(width, height);
         const { application, page } = runtime;
+        await navigateCentralSurface(runtime, "Settings", width, height);
         await page.locator(".language-preference__control").waitFor();
         await page.getByRole("button", { exact: true, name: "English" }).click();
         await expect.poll(() => page.evaluate(() => document.documentElement.lang))
           .toBe("en-US");
         await page.getByText("Utility ready").waitFor();
+        await page.getByRole("button", {
+          name: "OpenAI-compatible Text",
+        }).click();
+        expect(await page.locator("[data-provider-settings]").count()).toBe(1);
+        expect(await page.locator("[role=dialog]").count()).toBe(0);
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+          ),
+        ).toBe(true);
+        expect(await overlappingRects(page, [
+          "[data-provider-row]",
+          "[data-provider-actions]",
+        ])).toEqual([]);
+        const settingsGeometry = await page.evaluate(() => {
+          const modelControl = document.querySelector<
+            HTMLInputElement | HTMLTextAreaElement
+          >('[name="model_id"]');
+          return {
+            bodyText: document.body.innerText,
+            modelControl: modelControl === null ? undefined : {
+                clientHeight: modelControl.clientHeight,
+                clientWidth: modelControl.clientWidth,
+                scrollHeight: modelControl.scrollHeight,
+                scrollWidth: modelControl.scrollWidth,
+                tagName: modelControl.tagName,
+                value: modelControl.value,
+            },
+          };
+        });
+        await navigateCentralSurface(runtime, "New task", width, height);
+        const visitedSurfaces = ["tasks"];
         await page.getByRole("radio", { exact: true, name: "Manual" }).click();
         await page.getByRole("combobox", { exact: true, name: "Template" }).waitFor();
         await page.getByRole("button", { exact: true, name: "Batch" }).click();
@@ -543,9 +599,7 @@ describe("onePix renderer Electron layout fixture", () => {
               rect.right <= viewportWidth + 0.5;
           };
           return {
-            activityBeforeHistory: activity !== null && history !== null &&
-              activity.getBoundingClientRect().bottom <=
-                history.getBoundingClientRect().top + 0.5,
+            historyNotStacked: activity !== null && history === null,
             cancelContained: horizontallyContained(cancel),
             createContained: horizontallyContained(create),
             documentOverflow:
@@ -570,7 +624,7 @@ describe("onePix renderer Electron layout fixture", () => {
           };
         }, width);
         expect(batchGeometry).toEqual({
-          activityBeforeHistory: true,
+          historyNotStacked: true,
           cancelContained: true,
           createContained: true,
           documentOverflow: false,
@@ -591,20 +645,43 @@ describe("onePix renderer Electron layout fixture", () => {
         await page.getByRole("textbox", { exact: true, name: "Script" }).fill("Renderer layout task");
         await page.getByRole("button", { name: "Create video" }).click();
         await page.getByRole("heading", { name: "Task started" }).waitFor();
-        await page.getByRole("button", {
-          name: "OpenAI-compatible Text",
-        }).click();
-        expect(await page.locator("[data-provider-settings]").count()).toBe(1);
-        expect(await page.locator("[role=dialog]").count()).toBe(0);
-        expect(
-          await page.evaluate(
-            () => document.documentElement.scrollWidth <= innerWidth,
-          ),
+        await application.evaluate(({ BrowserWindow }, { action, channel }) => {
+          BrowserWindow.getAllWindows()[0]?.webContents.send(channel, {
+            action,
+            event_type: "progress",
+            progress: 0.42,
+          });
+        }, { action: longAction, channel: taskEventChannel });
+        await page.getByText(longAction, { exact: true }).waitFor();
+        const taskGeometry = await page.evaluate(() => ({
+          bodyText: document.body.innerText,
+          documentOverflow:
+            document.documentElement.scrollWidth >
+              document.documentElement.clientWidth,
+          historyPresent: document.querySelector("#history") !== null,
+          settingsPresent: document.querySelector("#settings") !== null,
+        }));
+        await application.evaluate(({ BrowserWindow }, channel) => {
+          BrowserWindow.getAllWindows()[0]?.webContents.send(channel, {
+            action: "Pipeline completed",
+            event_type: "completed",
+            output: { warnings: [] },
+            progress: 1,
+          });
+        }, taskEventChannel);
+        await expect.poll(() =>
+          page.getByRole("button", { name: "Create video" }).isEnabled()
         ).toBe(true);
-        expect(await overlappingRects(page, [
-          "[data-provider-row]",
-          "[data-provider-actions]",
-        ])).toEqual([]);
+        await page.getByRole("button", { exact: true, name: "Templates" }).click();
+        await page.locator("#templates").waitFor();
+        visitedSurfaces.push("templates");
+        if (layout === "wide") {
+          await page.locator(".template-context-preview").waitFor();
+        } else {
+          expect(await page.locator(".template-context-preview").count()).toBe(0);
+        }
+        await navigateCentralSurface(runtime, "Other", width, height);
+        visitedSurfaces.push("history");
         const historyRow = page.getByRole("button", {
           name: /Open Legacy launch reel/u,
         });
@@ -639,34 +716,36 @@ describe("onePix renderer Electron layout fixture", () => {
         ])).toEqual([]);
         await historyRow.click();
         await page.locator(".history-detail").waitFor();
-        await page.locator('video[aria-label="Final video"]').waitFor();
-        await page.locator(".history-frame").first().waitFor();
-        await page.locator(".history-frame-media img").first().scrollIntoViewIfNeeded();
-        await expect.poll(async () => page.evaluate(() => ({
-          imageReady: (() => {
-            const image = document.querySelector<HTMLImageElement>(
-              ".history-frame-media img",
-            );
-            return image?.complete === true && image.naturalWidth > 0;
-          })(),
-          videoReady: (
-            document.querySelector<HTMLVideoElement>(".history-final-media video")
-              ?.readyState ?? 0
-          ) >= 1,
-        }))).toEqual({ imageReady: true, videoReady: true });
+        await page.locator(".task-resource-status").waitFor();
+        expect(await page.locator(".history-final-media").count()).toBe(0);
+        expect(await page.locator(".history-frame").count()).toBe(0);
+        if (layout === "wide") {
+          await page.locator('.history-preview-panel video[aria-label="Final video"]')
+            .waitFor();
+          await page.locator(".history-preview-frames img").first()
+            .scrollIntoViewIfNeeded();
+          await expect.poll(async () => page.evaluate(() => ({
+            imageReady: (() => {
+              const image = document.querySelector<HTMLImageElement>(
+                ".history-preview-frames img",
+              );
+              return image?.complete === true && image.naturalWidth > 0;
+            })(),
+            videoReady: (
+              document.querySelector<HTMLVideoElement>(
+                '.history-preview-panel video[aria-label="Final video"]',
+              )?.readyState ?? 0
+            ) >= 1,
+          }))).toEqual({ imageReady: true, videoReady: true });
+        } else {
+          expect(await page.locator(".history-preview-panel").count()).toBe(0);
+        }
         expect(await overlappingRects(page, [
           ".history-detail-actions > *",
           ".history-detail-timestamps > *",
-          ".history-frame:first-of-type > *",
+          ".task-resource-metrics > *",
+          ".history-preview-frames > *",
         ])).toEqual([]);
-        await application.evaluate(({ BrowserWindow }, { action, channel }) => {
-          BrowserWindow.getAllWindows()[0]?.webContents.send(channel, {
-            action,
-            event_type: "progress",
-            progress: 0.42,
-          });
-        }, { action: longAction, channel: taskEventChannel });
-        await page.getByText(longAction, { exact: true }).waitFor();
 
         const security = await application.evaluate(() => {
           const preferences = Reflect.get(globalThis, "__onePixLayoutWebPreferences") as {
@@ -710,11 +789,14 @@ describe("onePix renderer Electron layout fixture", () => {
           const main = document.querySelector("main");
           const topBar = document.querySelector(".workspace-top-bar");
           const bandContents = [...document.querySelectorAll<HTMLElement>(".band-content")];
-          const historyFrames = [...document.querySelectorAll(".history-frame")];
+          const historyFrames = [
+            ...document.querySelectorAll(".history-preview-frames > *"),
+          ];
           const historyRequired = [
             document.querySelector(".history-detail"),
             document.querySelector(".history-detail-actions"),
-            document.querySelector(".history-final-media"),
+            document.querySelector(".task-resource-status"),
+            document.querySelector(".history-preview-panel > video"),
             ...document.querySelectorAll(".history-detail-actions button"),
             ...historyFrames,
             ...(viewportWidth <= 859
@@ -724,11 +806,6 @@ describe("onePix renderer Electron layout fixture", () => {
           const required = [
             main,
             topBar,
-            document.querySelector(".quick-create-form"),
-            document.querySelector(".task-activity-card"),
-            document.querySelector(".provider-editor__fields"),
-            document.querySelector(".task-progress"),
-            document.querySelector(".quick-create-actions .action-button"),
             ...historyRequired,
             ...document.querySelectorAll("button, input, select, textarea"),
           ];
@@ -750,27 +827,16 @@ describe("onePix renderer Electron layout fixture", () => {
             .map((element) => ({ box: box(element), name: element.className }))
             .filter(({ box: value }) => value === undefined || value.left < -0.5 || value.right > viewportWidth + 0.5)
             .map(({ name }) => name);
-          const formItems = [...document.querySelectorAll(".quick-create-grid > *")];
-          const settingItems = [
-            ...document.querySelectorAll(".provider-editor__fields > *"),
-          ];
-          const taskHeaderItems = [...document.querySelectorAll(".task-card-header > *")];
           const overlapNames = [
             [document.querySelector(".brand"), document.querySelector(".app-nav"), "brand/navigation"],
-            [formItems[1] ?? null, formItems[2] ?? null, "form fields"],
-            [settingItems[0] ?? null, settingItems[1] ?? null, "setting fields"],
-            [taskHeaderItems[0] ?? null, taskHeaderItems[1] ?? null, "task status/control"],
           ]
             .filter(([first, second]) => overlaps(box(first as Element | null), box(second as Element | null)))
             .map(([, , name]) => name as string);
           const mainBox = box(main);
           const expectedContentWidth = mainBox?.width ?? 0;
           const contentBox = box(document.querySelector(
-            ".workspace-main > .workbench-band .band-content",
+            ".workspace-main .workbench-band .band-content",
           ));
-          const modelControl = document.querySelector<
-            HTMLInputElement | HTMLTextAreaElement
-          >('[name="model_id"]');
           return {
             apiKeys: Object.keys(window.onePix).sort(),
             bodyWidth: document.body.clientWidth,
@@ -785,23 +851,15 @@ describe("onePix renderer Electron layout fixture", () => {
               actions: document.querySelectorAll(".history-detail-actions button").length,
               back: box(document.querySelector(".history-back-button")),
               detail: box(document.querySelector(".history-detail")),
-              finalMedia: box(document.querySelector(".history-final-media")),
+              finalMedia: box(document.querySelector(
+                ".history-preview-panel > video",
+              )),
               frameItems: historyFrames.map((frame) => box(frame)),
               frames: historyFrames.length,
               toolbar: box(document.querySelector(".history-toolbar")),
             },
             layout: main?.getAttribute("data-layout"),
             main: mainBox,
-            modelControl: modelControl === null
-              ? undefined
-              : {
-                  clientHeight: modelControl.clientHeight,
-                  clientWidth: modelControl.clientWidth,
-                  scrollHeight: modelControl.scrollHeight,
-                  scrollWidth: modelControl.scrollWidth,
-                  tagName: modelControl.tagName,
-                  value: modelControl.value,
-                },
             outOfViewport,
             overlapNames,
             zeroGeometry,
@@ -856,15 +914,15 @@ describe("onePix renderer Electron layout fixture", () => {
           geometry.viewportWidth,
         );
         expect(geometry.main?.height).toBeGreaterThan(400);
-        expect(geometry.modelControl?.tagName).toBe("TEXTAREA");
-        expect(geometry.modelControl?.value).toBe(longProviderModelId);
-        expect(geometry.modelControl?.scrollWidth).toBeLessThanOrEqual(
-          (geometry.modelControl?.clientWidth ?? 0) + 1,
+        expect(settingsGeometry.modelControl?.tagName).toBe("TEXTAREA");
+        expect(settingsGeometry.modelControl?.value).toBe(longProviderModelId);
+        expect(settingsGeometry.modelControl?.scrollWidth).toBeLessThanOrEqual(
+          (settingsGeometry.modelControl?.clientWidth ?? 0) + 1,
         );
-        expect(geometry.modelControl?.scrollHeight).toBeLessThanOrEqual(
-          (geometry.modelControl?.clientHeight ?? 0) + 1,
+        expect(settingsGeometry.modelControl?.scrollHeight).toBeLessThanOrEqual(
+          (settingsGeometry.modelControl?.clientHeight ?? 0) + 1,
         );
-        expect(geometry.modelControl?.clientHeight).toBeGreaterThanOrEqual(
+        expect(settingsGeometry.modelControl?.clientHeight).toBeGreaterThanOrEqual(
           width <= 720 ? 44 : 38,
         );
         expect(geometry.contentWidth).toBeCloseTo(geometry.expectedContentWidth, 0);
@@ -878,14 +936,20 @@ describe("onePix renderer Electron layout fixture", () => {
         }
         expect(geometry.history.detail?.width).toBeGreaterThan(0);
         expect(geometry.history.detail?.height).toBeGreaterThan(0);
-        expect(geometry.history.finalMedia?.width).toBeGreaterThan(0);
-        expect(geometry.history.finalMedia?.height).toBeGreaterThan(0);
         expect(geometry.history.actions).toBe(4);
-        expect(geometry.history.frames).toBe(24);
-        expect(geometry.history.frameItems).toHaveLength(24);
-        for (const frame of geometry.history.frameItems) {
-          expect(frame?.width).toBeGreaterThan(0);
-          expect(frame?.height).toBeGreaterThan(0);
+        if (layout === "wide") {
+          expect(geometry.history.finalMedia?.width).toBeGreaterThan(0);
+          expect(geometry.history.finalMedia?.height).toBeGreaterThan(0);
+          expect(geometry.history.frames).toBe(24);
+          expect(geometry.history.frameItems).toHaveLength(24);
+          for (const frame of geometry.history.frameItems) {
+            expect(frame?.width).toBeGreaterThan(0);
+            expect(frame?.height).toBeGreaterThan(0);
+          }
+        } else {
+          expect(geometry.history.finalMedia).toBeUndefined();
+          expect(geometry.history.frames).toBe(0);
+          expect(geometry.history.frameItems).toEqual([]);
         }
         if (width <= 859) {
           expect(geometry.history.back?.width).toBeGreaterThan(0);
@@ -899,10 +963,13 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(geometry.outOfViewport).toEqual([]);
         expect(geometry.overlapNames).toEqual([]);
         expect(geometry.bodyText).toContain("onePix / 一素");
-        expect(geometry.bodyText).toContain("Utility ready");
+        expect(await page.getByLabel("Utility ready").count()).toBeGreaterThan(0);
         expect(geometry.bodyText).not.toMatch(/\/canonical|provider-secret/);
-        expect(geometry.bodyText).toContain(longAction);
-        expect(geometry.bodyText).toContain("Providers");
+        expect(taskGeometry.bodyText).toContain(longAction);
+        expect(taskGeometry.documentOverflow).toBe(false);
+        expect(taskGeometry.historyPresent).toBe(false);
+        expect(taskGeometry.settingsPresent).toBe(false);
+        expect(settingsGeometry.bodyText).toContain("Providers");
         expect(geometry.bodyText).toContain("Legacy launch reel");
         expect(await localizedLayoutGeometry(page, width)).toEqual({
           clipped: [],
@@ -910,10 +977,14 @@ describe("onePix renderer Electron layout fixture", () => {
           ellipsized: layout === "compact" ? [] : ["project-task-label"],
           lang: "en-US",
           listOverflow: [],
-          order: ["tasks", "templates", "history", "settings"],
+          order: ["history"],
           outOfViewport: [],
           sectionOverlaps: [],
         });
+        await navigateCentralSurface(runtime, "Settings", width, height);
+        visitedSurfaces.push("settings");
+        expect(visitedSurfaces).toEqual(["tasks", "templates", "history", "settings"]);
+        await page.locator(".language-preference__control").waitFor();
         await page.getByRole("button", {
           exact: true,
           name: "Simplified Chinese",
@@ -928,15 +999,12 @@ describe("onePix renderer Electron layout fixture", () => {
           ellipsized: layout === "compact" ? [] : ["project-task-label"],
           lang: "zh-CN",
           listOverflow: [],
-          order: ["tasks", "templates", "history", "settings"],
+          order: ["settings"],
           outOfViewport: [],
           sectionOverlaps: [],
         });
         expect(await overlappingRects(page, [
-          ".history-detail-actions > *",
-          ".history-detail-timestamps > *",
           ".provider-editor__fields > *",
-          ".batch-progress-row > *",
         ])).toEqual([]);
         expect(await application.evaluate(
           ({ BrowserWindow }) => BrowserWindow.getAllWindows().length,

@@ -12,10 +12,15 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import type { WorkspaceState } from "../workspace/workspace-state.js";
 import { TaskWorkspace } from "./TaskWorkspace.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import type { TaskFileReferenceTarget } from "./task-file-reference.js";
 
 interface NewTaskWorkspaceProps {
   readonly api: OnePixApi;
   readonly onActiveChange?: (active: boolean) => void;
+  readonly onFileReferenceTargetChange?: ((
+    target: TaskFileReferenceTarget | undefined,
+  ) => void) | undefined;
+  readonly onOpenTemplates?: (() => void) | undefined;
   readonly onOutputSelected: (output: "global" | "project") => void;
   readonly onProjectCleared: () => void;
   readonly onProjectSelected: (projectId: RendererProjectSummaryV1["project_id"]) => void;
@@ -31,6 +36,8 @@ interface NewTaskWorkspaceProps {
 export function NewTaskWorkspace({
   api,
   onActiveChange,
+  onFileReferenceTargetChange,
+  onOpenTemplates,
   onOutputSelected,
   onProjectCleared,
   onProjectSelected,
@@ -163,6 +170,8 @@ export function NewTaskWorkspace({
           if (active && !selection.locked) onWorkspaceLocked();
           onActiveChange?.(active);
         }}
+        onFileReferenceTargetChange={onFileReferenceTargetChange}
+        onOpenTemplates={onOpenTemplates}
         {...(templateEntry === undefined ? {} : { templateEntry })}
         utilityReady={creationReady}
         workflowCatalogRevision={workflowCatalogRevision}

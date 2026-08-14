@@ -5,6 +5,7 @@ import {
   templateBundleRefSchema,
   type PipelineRequestV1,
   type ResourceRef,
+  type TaskId,
   type TemplateBundleRef,
 } from "@onepix/domain";
 import { Music, Play, Upload } from "lucide-react";
@@ -17,6 +18,7 @@ import {
   type TemplateEntryRequest,
 } from "../templates/template-entry.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
 type Api = WorkspaceScopedOnePixApi;
 type WorkflowCatalogEntry = Awaited<
@@ -31,6 +33,8 @@ interface SelectedAudio {
 export interface QuickCreateFormProps {
   readonly active: boolean;
   readonly api: Api;
+  readonly fileReference?: DirectFileReferenceValue;
+  readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -43,6 +47,8 @@ export interface QuickCreateFormProps {
 export function QuickCreateForm({
   active,
   api,
+  fileReference,
+  onPreparedTaskIdChange,
   onStartFailed,
   onStarted,
   onStarting,
@@ -152,6 +158,24 @@ export function QuickCreateForm({
       },
     );
   }, [api, prepareCycle, recoveryCycle]);
+
+  useEffect(() => {
+    onPreparedTaskIdChange?.(preparedTaskId as TaskId | undefined);
+    return () => onPreparedTaskIdChange?.(undefined);
+  }, [onPreparedTaskIdChange, preparedTaskId]);
+
+  useEffect(() => {
+    if (
+      fileReference !== undefined &&
+      fileReference.mediaType.startsWith("audio/") &&
+      fileReference.resource.task_id === preparedTaskId
+    ) {
+      setReferenceAudio({
+        displayName: fileReference.displayName,
+        resource: fileReference.resource,
+      });
+    }
+  }, [fileReference, preparedTaskId]);
 
   useEffect(() => {
     const generation = ++workflowGeneration.current;

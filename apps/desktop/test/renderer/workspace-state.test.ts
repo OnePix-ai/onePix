@@ -109,6 +109,27 @@ describe("workspace state", () => {
     });
   });
 
+  test("keeps a selected task and moves it to Other when its project is removed", () => {
+    const viewingTask = reduceWorkspaceState(initialWorkspaceState(), {
+      destination: {
+        group: { kind: "project", project_id: PROJECT_A },
+        kind: "task",
+        task_id: "task_project_removed_01",
+      },
+      type: "destination.navigate",
+    });
+    const removed = reduceWorkspaceState(viewingTask, {
+      project_id: PROJECT_A,
+      type: "project.removed",
+    });
+
+    expect(removed.destination).toEqual({
+      group: { kind: "other" },
+      kind: "task",
+      task_id: "task_project_removed_01",
+    });
+  });
+
   test("locks project and output mutations until a new-task reset", () => {
     const selected = reduceWorkspaceState(initialWorkspaceState(), {
       project_id: PROJECT_A,
@@ -231,10 +252,18 @@ describe("workspace state", () => {
       type: "drawer.open",
     });
     const task = reduceWorkspaceState(open, {
-      destination: { kind: "task", task_id: "task_workspace_a" },
+      destination: {
+        group: { kind: "other" },
+        kind: "task",
+        task_id: "task_workspace_a",
+      },
       type: "destination.navigate",
     });
     expect(task.drawer).toBeUndefined();
-    expect(task.destination).toEqual({ kind: "task", task_id: "task_workspace_a" });
+    expect(task.destination).toEqual({
+      group: { kind: "other" },
+      kind: "task",
+      task_id: "task_workspace_a",
+    });
   });
 });

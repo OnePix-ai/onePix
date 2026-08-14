@@ -1,12 +1,15 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
   AgentPlanRequestIpcV1,
+  AgentDocumentViewV1,
+  AgentSessionViewV1,
   RendererProjectSummaryV1,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
+import type { ResourceRef, TaskId } from "@onepix/domain";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi } from "../../src/preload/api.js";
@@ -15,6 +18,8 @@ import {
   scopedOnePixApi,
 } from "../../src/renderer/src/features/tasks/NewTaskWorkspace.js";
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
+import type { TaskFileReferenceTarget } from
+  "../../src/renderer/src/features/tasks/task-file-reference.js";
 
 const PROJECT_A = `project_${"a".repeat(26)}`;
 const PROJECT_B = `project_${"b".repeat(26)}`;
@@ -35,6 +40,14 @@ const PROJECTS = [
     schema_version: 1,
   },
 ] as const satisfies readonly RendererProjectSummaryV1[];
+
+function deferred<Value>() {
+  let resolve!: (value: Value) => void;
+  const promise = new Promise<Value>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+}
 
 function apiHarness() {
   const taskStart = vi.fn<OnePixApi["task"]["start"]>(async (taskId) => ({ task_id: taskId }));
@@ -130,6 +143,205 @@ function renderWorkspace(
 afterEach(() => cleanup());
 
 describe("NewTaskWorkspace", () => {
+  it("publishes only the current Agent/direct file target and writes explicit references into visible inputs", async () => {
+    let target: TaskFileReferenceTarget | undefined;
+    const onFileReferenceTargetChange = vi.fn((next: TaskFileReferenceTarget | undefined) => {
+      target = next;
+    });
+    renderWorkspace({
+      display_title: "新任务",
+      locked: false,
+      output_policy: "global",
+      reconfirmOutput: false,
+    }, { onFileReferenceTargetChange });
+
+    await waitFor(() => expect(target?.kind).toBe("agent"));
+    const document: AgentDocumentViewV1 = {
+      display_label: "项目创作说明.md",
+      document_id: "document-project-context",
+      scope: { id: "global", kind: "user" },
+      source_sha256: "d".repeat(64),
+    };
+    await act(async () => {
+      if (target?.kind !== "agent") throw new TypeError("Agent target missing");
+      target.receive(document);
+    });
+    expect(screen.getByText("项目创作说明.md")).toBeDefined();
+
+    await userEvent.click(screen.getByRole("radio", { name: "手动" }));
+    await waitFor(() => {
+      expect(target?.kind).toBe("direct");
+      if (target?.kind === "direct") {
+        expect(target.taskId).toBe("task_workspace_prepare");
+        expect(target.accepts("audio/mpeg")).toBe(true);
+        expect(target.accepts("image/png")).toBe(false);
+      }
+    });
+    const referenced = {
+      displayName: "旁白参考.mp3",
+      mediaType: "audio/mpeg",
+      resource: {
+        digest: "e".repeat(64),
+        id: `res_${"r".repeat(26)}`,
+        schema_version: 1,
+        task_id: "task_workspace_prepare" as TaskId,
+      } as ResourceRef,
+    };
+    await act(async () => {
+      if (target?.kind !== "direct") throw new TypeError("Direct target missing");
+      target.receive(referenced);
+    });
+    await userEvent.click(screen.getByText("高级"));
+    expect(screen.getByText("旁白参考.mp3")).toBeDefined();
+  });
+
+  it("withdraws the Agent file target during planning and awaiting approval", async () => {
+    let target: TaskFileReferenceTarget | undefined;
+    const planned = deferred<AgentSessionViewV1>();
+    const harness = apiHarness();
+    vi.mocked(harness.api.agent.current).mockResolvedValue({
+      availability: {
+        available: true,
+        provider_profile_id: "provider_profile_01j00000000000000000000000",
+      },
+      session: null,
+    });
+    harness.agentPlan.mockReturnValue(planned.promise);
+    renderWorkspace({
+      display_title: "新任务",
+      locked: false,
+      output_policy: "global",
+      reconfirmOutput: false,
+    }, {
+      api: harness.api,
+      onFileReferenceTargetChange: (next) => {
+        target = next;
+      },
+    });
+    const user = userEvent.setup();
+    await waitFor(() => expect(target?.kind).toBe("agent"));
+    await user.type(
+      await screen.findByRole("textbox", { name: "描述你想创作的内容" }),
+      "制作一支春季新品短片",
+    );
+    await user.click(screen.getByRole("button", { name: "生成计划" }));
+    await waitFor(() => expect(target).toBeUndefined());
+
+    await act(async () => planned.resolve({
+      agent_session_id: "agent_session_workspace",
+      owner_token: "agent_owner_workspace",
+      revision: 1,
+      status: "awaiting_approval",
+    } as AgentSessionViewV1));
+    await waitFor(() => expect(target).toBeUndefined());
+  });
+
+  it("passes referenced project and global document scopes into Agent planning unchanged", async () => {
+    let target: TaskFileReferenceTarget | undefined;
+    const harness = apiHarness();
+    vi.mocked(harness.api.agent.current).mockResolvedValue({
+      availability: {
+        available: true,
+        provider_profile_id: "provider_profile_01j00000000000000000000000",
+      },
+      session: null,
+    });
+    renderWorkspace({
+      display_title: "新任务",
+      locked: false,
+      output_policy: "global",
+      reconfirmOutput: false,
+    }, {
+      api: harness.api,
+      onFileReferenceTargetChange: (next) => {
+        target = next;
+      },
+    });
+    await waitFor(() => expect(target?.kind).toBe("agent"));
+    const references = [
+      {
+        display_label: "项目简报.md",
+        document_id: "document-project-brief",
+        scope: { id: PROJECT_A, kind: "project" as const },
+        source_sha256: "a".repeat(64),
+      },
+      {
+        display_label: "项目补充.md",
+        document_id: "document-project-notes",
+        scope: { id: PROJECT_A, kind: "project" as const },
+        source_sha256: "b".repeat(64),
+      },
+      {
+        display_label: "全局规范.md",
+        document_id: "document-global-guide",
+        scope: { id: "global", kind: "user" as const },
+        source_sha256: "c".repeat(64),
+      },
+    ] satisfies readonly AgentDocumentViewV1[];
+    for (const reference of references) {
+      await act(async () => {
+        if (target?.kind !== "agent") throw new TypeError("Agent target missing");
+        target.receive(reference);
+      });
+      await screen.findByText(reference.display_label);
+    }
+
+    const user = userEvent.setup();
+    await user.type(
+      screen.getByRole("textbox", { name: "描述你想创作的内容" }),
+      "按项目简报制作短片",
+    );
+    await user.click(screen.getByRole("button", { name: "生成计划" }));
+    await waitFor(() => expect(harness.agentPlan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        request: expect.objectContaining({
+          context_scopes: [
+            { id: PROJECT_A, kind: "project" },
+            { id: "global", kind: "user" },
+          ],
+        }),
+      }),
+    ));
+  });
+
+  it("applies one Avatar image reference to only the first empty role", async () => {
+    let target: TaskFileReferenceTarget | undefined;
+    renderWorkspace({
+      display_title: "新任务",
+      locked: false,
+      output_policy: "global",
+      reconfirmOutput: false,
+    }, {
+      onFileReferenceTargetChange: (next) => {
+        target = next;
+      },
+    });
+    await userEvent.click(screen.getByRole("radio", { name: "手动" }));
+    await userEvent.click(await screen.findByRole("button", { name: "数字人" }));
+    await waitFor(() => expect(target?.kind).toBe("direct"));
+
+    await act(async () => {
+      if (target?.kind !== "direct") throw new TypeError("Direct target missing");
+      target.receive({
+        displayName: "人物.png",
+        mediaType: "image/png",
+        resource: {
+          digest: "f".repeat(64),
+          id: `res_${"i".repeat(26)}`,
+          schema_version: 1,
+          task_id: target.taskId,
+        } as ResourceRef,
+      });
+    });
+
+    const character = screen.getByRole("button", { name: "选择人物" })
+      .closest(".role-picker");
+    const product = screen.getByRole("button", { name: "选择商品" })
+      .closest(".role-picker");
+    expect(within(character as HTMLElement).getByText("已选择")).toBeDefined();
+    expect(within(product as HTMLElement).getByText("无")).toBeDefined();
+  });
+
   it("starts without a project and exposes only global output before the existing task forms", async () => {
     renderWorkspace({
       display_title: "新任务",

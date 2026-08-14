@@ -151,6 +151,17 @@ contextBridge.exposeInMainWorld("onePix", {
       operation: "list",
       query,
     }),
+    resourceUsage: async () => ({
+      active_execution_ms: 65_432,
+      cache_eligible_lookups: 8,
+      cache_hits: 6,
+      first_response_ms: 842,
+      generation_requests: 12,
+      input_tokens: 12_345,
+      output_tokens: 6_789,
+      schema_version: 1,
+      token_reporting: "complete",
+    }),
     saveVideo: async (taskId) => ipcRenderer.invoke(historyFixtureChannel, {
       operation: "saveVideo",
       taskId,
@@ -187,7 +198,15 @@ contextBridge.exposeInMainWorld("onePix", {
     }),
   },
   project: {
+    listFiles: async (scope) => ({
+      cursor: null,
+      items: [],
+      schema_version: 1,
+      scope,
+      scope_revision: scope.kind === "global" ? 0 : 1,
+    }),
     list: async () => [],
+    openFolder: async () => undefined,
     pickFolder: async () => undefined,
   },
   resource: {

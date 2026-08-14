@@ -25,6 +25,7 @@ export interface AgentSessionController {
   readonly errorCode: string | undefined;
   readonly operation: AgentOperation | undefined;
   readonly session: AgentSessionViewV1 | undefined;
+  addDocument(document: AgentDocumentViewV1): void;
   approveAndStart(): Promise<AgentSessionViewV1 | undefined>;
   cancel(): Promise<AgentSessionViewV1 | undefined>;
   importDocument(): Promise<AgentDocumentViewV1 | undefined>;
@@ -223,6 +224,14 @@ export function useAgentSession(api: AgentApi): AgentSessionController {
     }
   }, [api, operation]);
 
+  const addDocument = useCallback((document: AgentDocumentViewV1): void => {
+    if (!mounted.current) return;
+    setDocuments((current) => Object.freeze([
+      ...current.filter(({ document_id: id }) => id !== document.document_id),
+      document,
+    ]));
+  }, []);
+
   const removeDocument = useCallback(async (documentId: string): Promise<boolean> => {
     if (operation !== undefined) return false;
     const generation = ++operationGeneration.current;
@@ -254,6 +263,7 @@ export function useAgentSession(api: AgentApi): AgentSessionController {
 
   return {
     active,
+    addDocument,
     availability,
     approveAndStart,
     cancel,

@@ -2,6 +2,7 @@ import {
   agentGoalRequestIpcSchema,
   MAX_DESKTOP_AGENT_GOAL_BYTES,
   type AgentPlanRequestIpcV1,
+  type AgentDocumentViewV1,
   type AgentSessionViewV1,
 } from "@onepix/contracts/agent";
 import { LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
@@ -19,10 +20,25 @@ const DEFAULT_BUDGET = Object.freeze({
   max_tool_calls: 32,
 });
 
+function referencedContextScopes(
+  documents: readonly AgentDocumentViewV1[],
+): AgentPlanRequestIpcV1["request"]["context_scopes"] {
+  const identities = new Set<string>();
+  const scopes: AgentPlanRequestIpcV1["request"]["context_scopes"] = [];
+  for (const { scope } of documents) {
+    const identity = `${scope.kind}:${scope.id}`;
+    if (identities.has(identity)) continue;
+    identities.add(identity);
+    scopes.push(scope);
+  }
+  return scopes;
+}
+
 interface AgentPlanningWorkspaceProps {
   readonly api: AgentApi;
   readonly onActiveChange?: (active: boolean) => void;
   readonly onTaskStarted: (taskId: string) => void;
+  readonly referencedDocument?: AgentDocumentViewV1;
   readonly utilityReady: boolean;
 }
 
@@ -30,6 +46,7 @@ export function AgentPlanningWorkspace({
   api,
   onActiveChange,
   onTaskStarted,
+  referencedDocument,
   utilityReady,
 }: AgentPlanningWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
@@ -44,6 +61,10 @@ export function AgentPlanningWorkspace({
   const busy = controller.operation !== undefined;
   const creationActive = controller.active && controller.operation !== "loading";
   const available = utilityReady && controller.availability?.available === true;
+
+  useEffect(() => {
+    if (referencedDocument !== undefined) controller.addDocument(referencedDocument);
+  }, [controller.addDocument, referencedDocument]);
 
   useEffect(() => {
     onActiveChange?.(creationActive);
@@ -75,9 +96,7 @@ export function AgentPlanningWorkspace({
       budget: DEFAULT_BUDGET,
       capability_requirements: [],
       constraints: {},
-      context_scopes: controller.documents.length === 0
-        ? []
-        : [{ id: "local", kind: "user" }],
+      context_scopes: referencedContextScopes(controller.documents),
       desired_artifact_kinds: ["video"],
       goal: goal.trim(),
       prompt_version: "1.0.0",

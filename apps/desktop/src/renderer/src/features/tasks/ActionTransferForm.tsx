@@ -1,5 +1,5 @@
 import type { ActionTransferCapabilityEntry } from "@onepix/contracts";
-import type { ResourceRef } from "@onepix/domain";
+import type { ResourceRef, TaskId } from "@onepix/domain";
 import { Image, Play, Video } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -8,12 +8,15 @@ import type { MessageKey } from "../../localization/core.js";
 import { createActionTransferPipelineRequest } from
   "./action-transfer-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
 type Api = WorkspaceScopedOnePixApi;
 
 export interface ActionTransferFormProps {
   readonly active: boolean;
   readonly api: Api;
+  readonly fileReference?: DirectFileReferenceValue;
+  readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -25,6 +28,8 @@ export interface ActionTransferFormProps {
 export function ActionTransferForm({
   active,
   api,
+  fileReference,
+  onPreparedTaskIdChange,
   onStartFailed,
   onStarted,
   onStarting,
@@ -116,6 +121,20 @@ export function ActionTransferForm({
       },
     );
   }, [api, prepareCycle, recoveryCycle]);
+
+  useEffect(() => {
+    onPreparedTaskIdChange?.(preparedTaskId as TaskId | undefined);
+    return () => onPreparedTaskIdChange?.(undefined);
+  }, [onPreparedTaskIdChange, preparedTaskId]);
+
+  useEffect(() => {
+    if (fileReference === undefined || fileReference.resource.task_id !== preparedTaskId) return;
+    if (fileReference.mediaType.startsWith("image/")) {
+      setCharacterImage(fileReference.resource);
+    } else if (fileReference.mediaType.startsWith("video/")) {
+      setReferenceVideo(fileReference.resource);
+    }
+  }, [fileReference, preparedTaskId]);
 
   const selectCharacterImage = useCallback(async () => {
     const taskId = preparedTaskId;

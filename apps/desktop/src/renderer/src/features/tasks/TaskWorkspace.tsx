@@ -1,5 +1,7 @@
 import type { BatchEvent, TaskEvent } from "../../../../preload/api.js";
 import type { DesktopBatchCreateInputV1 } from "@onepix/contracts";
+import type { AgentDocumentViewV1 } from "@onepix/contracts";
+import type { TaskId } from "@onepix/domain";
 import {
   Blend,
   Clapperboard,
@@ -8,6 +10,7 @@ import {
   ListVideo,
   MousePointer2,
   Sparkles,
+  SwatchBook,
   UserRound,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -32,6 +35,10 @@ import {
   type TaskPhase,
 } from "./TaskActivity.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import type {
+  DirectFileReferenceValue,
+  TaskFileReferenceTarget,
+} from "./task-file-reference.js";
 
 type Api = WorkspaceScopedOnePixApi;
 
@@ -40,6 +47,10 @@ interface TaskWorkspaceProps {
   readonly contextControls?: React.ReactNode;
   readonly defaultCreationSurface?: "agent" | "direct";
   readonly onActiveChange?: (active: boolean) => void;
+  readonly onFileReferenceTargetChange?: ((
+    target: TaskFileReferenceTarget | undefined,
+  ) => void) | undefined;
+  readonly onOpenTemplates?: (() => void) | undefined;
   readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision: number;
@@ -69,6 +80,8 @@ export function TaskWorkspace({
   contextControls,
   defaultCreationSurface = "direct",
   onActiveChange,
+  onFileReferenceTargetChange,
+  onOpenTemplates,
   templateEntry,
   utilityReady,
   workflowCatalogRevision,
@@ -84,6 +97,10 @@ export function TaskWorkspace({
     "assets" | "avatar" | "batch" | "motion" | "script" | "transfer"
   >("script");
   const [prepareCycle, setPrepareCycle] = useState(0);
+  const [preparedTaskId, setPreparedTaskId] = useState<TaskId>();
+  const [directFileReference, setDirectFileReference] =
+    useState<DirectFileReferenceValue>();
+  const [agentDocument, setAgentDocument] = useState<AgentDocumentViewV1>();
   const activityRef = useRef<TaskActivityState | undefined>(undefined);
   const batchActivityRef = useRef<BatchActivityState | undefined>(undefined);
   const controlGeneration = useRef(0);
@@ -91,6 +108,12 @@ export function TaskWorkspace({
   const mounted = useRef(false);
   const ownerRef = useRef<SubscriptionOwner | undefined>(undefined);
   const taskGeneration = useRef(0);
+  const fileTargetGeneration = useRef(0);
+
+  useEffect(() => {
+    setPreparedTaskId(undefined);
+    setDirectFileReference(undefined);
+  }, [creationKind, creationSurface]);
 
   const replaceActivity = useCallback((next: TaskActivityState | undefined) => {
     activityRef.current = next;
@@ -470,6 +493,35 @@ export function TaskWorkspace({
   );
   const active = taskActive || batchActive || agentActive;
   useEffect(() => {
+    const generation = ++fileTargetGeneration.current;
+    if (onFileReferenceTargetChange === undefined) return;
+    const receiveAgent = (document: AgentDocumentViewV1): void => {
+      if (generation === fileTargetGeneration.current) setAgentDocument(document);
+    };
+    const receiveDirect = (reference: DirectFileReferenceValue): void => {
+      if (generation === fileTargetGeneration.current) setDirectFileReference(reference);
+    };
+    const target: TaskFileReferenceTarget | undefined = active
+      ? undefined
+      : creationSurface === "agent"
+      ? { kind: "agent", receive: receiveAgent }
+      : preparedTaskId === undefined
+      ? undefined
+      : {
+        accepts: (mediaType) => acceptsFileReference(creationKind, mediaType),
+        kind: "direct",
+        receive: receiveDirect,
+        taskId: preparedTaskId,
+      };
+    onFileReferenceTargetChange(target);
+    return () => {
+      if (generation === fileTargetGeneration.current) {
+        fileTargetGeneration.current += 1;
+        onFileReferenceTargetChange(undefined);
+      }
+    };
+  }, [active, creationKind, creationSurface, onFileReferenceTargetChange, preparedTaskId]);
+  useEffect(() => {
     onActiveChange?.(active);
   }, [active, onActiveChange]);
 
@@ -516,6 +568,17 @@ export function TaskWorkspace({
               </button>
             </div>
           </div>
+          {onOpenTemplates === undefined ? null : (
+            <button
+              className="secondary-button task-template-button"
+              disabled={active}
+              onClick={onOpenTemplates}
+              type="button"
+            >
+              <SwatchBook aria-hidden="true" size={15} />
+              {t("nav.templates")}
+            </button>
+          )}
         </div>
         {contextControls}
         {creationSurface === "direct" ? (
@@ -593,6 +656,7 @@ export function TaskWorkspace({
             api={api.agent}
             onActiveChange={setAgentActive}
             onTaskStarted={onStarted}
+            {...(agentDocument === undefined ? {} : { referencedDocument: agentDocument })}
             utilityReady={utilityReady}
           />
         ) : creationKind === "script" ? (
@@ -603,6 +667,8 @@ export function TaskWorkspace({
             onStarted={onStarted}
             onStarting={onTaskStarting}
             prepareCycle={prepareCycle}
+            {...(directFileReference === undefined ? {} : { fileReference: directFileReference })}
+            onPreparedTaskIdChange={setPreparedTaskId}
             {...(active || templateEntry === undefined ? {} : { templateEntry })}
             utilityReady={utilityReady}
             workflowCatalogRevision={workflowCatalogRevision}
@@ -615,6 +681,8 @@ export function TaskWorkspace({
             onStarted={onStarted}
             onStarting={onTaskStarting}
             prepareCycle={prepareCycle}
+            {...(directFileReference === undefined ? {} : { fileReference: directFileReference })}
+            onPreparedTaskIdChange={setPreparedTaskId}
             utilityReady={utilityReady}
           />
         ) : creationKind === "avatar" ? (
@@ -625,6 +693,8 @@ export function TaskWorkspace({
             onStarted={onStarted}
             onStarting={onTaskStarting}
             prepareCycle={prepareCycle}
+            {...(directFileReference === undefined ? {} : { fileReference: directFileReference })}
+            onPreparedTaskIdChange={setPreparedTaskId}
             utilityReady={utilityReady}
           />
         ) : creationKind === "motion" ? (
@@ -635,6 +705,8 @@ export function TaskWorkspace({
             onStarted={onStarted}
             onStarting={onTaskStarting}
             prepareCycle={prepareCycle}
+            {...(directFileReference === undefined ? {} : { fileReference: directFileReference })}
+            onPreparedTaskIdChange={setPreparedTaskId}
             utilityReady={utilityReady}
             workflowCatalogRevision={workflowCatalogRevision}
           />
@@ -646,6 +718,8 @@ export function TaskWorkspace({
             onStarted={onStarted}
             onStarting={onTaskStarting}
             prepareCycle={prepareCycle}
+            {...(directFileReference === undefined ? {} : { fileReference: directFileReference })}
+            onPreparedTaskIdChange={setPreparedTaskId}
             utilityReady={utilityReady}
             workflowCatalogRevision={workflowCatalogRevision}
           />
@@ -709,4 +783,18 @@ function projectedWarnings(output: unknown): readonly ActivityWarning[] {
       ? [{ message }]
       : [];
   });
+}
+
+function acceptsFileReference(
+  creationKind: "assets" | "avatar" | "batch" | "motion" | "script" | "transfer",
+  mediaType: string,
+): boolean {
+  switch (creationKind) {
+    case "script": return mediaType.startsWith("audio/");
+    case "assets": return mediaType.startsWith("image/") || mediaType.startsWith("video/");
+    case "avatar": return mediaType.startsWith("image/") || mediaType.startsWith("audio/");
+    case "motion": return mediaType.startsWith("image/");
+    case "transfer": return mediaType.startsWith("image/") || mediaType.startsWith("video/");
+    case "batch": return false;
+  }
 }
