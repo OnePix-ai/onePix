@@ -35,7 +35,7 @@ import type {
   ProviderConfigSnapshot,
   ProviderProfileDraft,
   ProviderSnapshotId,
-  SafeProviderProfile,
+  SafeProviderProfileV4,
   WorkflowDescriptor,
 } from "@onepix/model-ports";
 import {
@@ -503,6 +503,8 @@ const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as con
 const PROVIDER_CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
 const PROVIDER_PROFILE = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  alias: "OpenAI-compatible Text",
+  config: {},
   credential_kind: "bearer" as const,
   credential_ref: PROVIDER_CREDENTIAL_REF,
   display_name: "OpenAI-compatible Text",
@@ -532,21 +534,27 @@ const PROVIDER_PROFILE = {
   profile_id: PROVIDER_PROFILE_ID,
   provider_id: "openai-compatible",
   result_origins: ["https://api.openai.com"],
-};
+  template_id: "openai-compatible",
+  template_version: 1,
+} satisfies SafeProviderProfileV4;
+const {
+  alias: _providerAlias,
+  config: _providerConfig,
+  credential_ref: _providerCredentialRef,
+  template_id: _providerTemplateId,
+  template_version: _providerTemplateVersion,
+  ...LEGACY_PROVIDER_PROFILE
+} = PROVIDER_PROFILE;
 const PROVIDER_RENDERER_PROFILE = {
-  ...PROVIDER_PROFILE,
+  ...LEGACY_PROVIDER_PROFILE,
   connection_mode: "local-validation" as const,
   credential_configured: true,
-  credential_ref: undefined,
 };
-delete (PROVIDER_RENDERER_PROFILE as { credential_ref?: unknown }).credential_ref;
-const PROVIDER_DRAFT = {
-  ...PROVIDER_RENDERER_PROFILE,
-  connection_mode: undefined,
-  credential_configured: undefined,
-};
-delete (PROVIDER_DRAFT as { connection_mode?: unknown }).connection_mode;
-delete (PROVIDER_DRAFT as { credential_configured?: unknown }).credential_configured;
+const {
+  connection_mode: _providerConnectionMode,
+  credential_configured: _providerCredentialConfigured,
+  ...PROVIDER_DRAFT
+} = PROVIDER_RENDERER_PROFILE;
 const PROVIDER_DESCRIPTOR = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
   capabilities: ["text" as const],
@@ -557,9 +565,10 @@ const PROVIDER_DESCRIPTOR = {
 };
 const RUNNINGHUB_PROFILE_ID =
   "provider_profile_01j00000000000000000000002" as const;
-const RUNNINGHUB_PROFILE: SafeProviderProfile = {
+const RUNNINGHUB_PROFILE: SafeProviderProfileV4 = {
   ...PROVIDER_PROFILE,
   adapter: { id: "runninghub", version: "1.0.0" },
+  alias: "RunningHub Workflows",
   display_name: "RunningHub Workflows",
   models: [{
     ...PROVIDER_PROFILE.models[0],
@@ -576,12 +585,14 @@ const RUNNINGHUB_PROFILE: SafeProviderProfile = {
   profile_id: RUNNINGHUB_PROFILE_ID,
   provider_id: "runninghub",
   result_origins: ["https://www.runninghub.cn"],
+  template_id: "runninghub",
 };
 const { credential_ref: _runningHubCredential, ...CREDENTIAL_FREE_WORKFLOW } =
   RUNNINGHUB_PROFILE;
-const COMFYUI_PROFILE: SafeProviderProfile = {
+const COMFYUI_PROFILE: SafeProviderProfileV4 = {
   ...CREDENTIAL_FREE_WORKFLOW,
   adapter: { id: "comfyui", version: "1.0.0" },
+  alias: "Local ComfyUI",
   credential_kind: "none",
   display_name: "Local ComfyUI",
   endpoint: {
@@ -600,6 +611,7 @@ const COMFYUI_PROFILE: SafeProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000003",
   provider_id: "comfyui.local",
   result_origins: [],
+  template_id: "comfyui-local",
 };
 
 const FINAL_VIDEO = {
@@ -954,17 +966,25 @@ const WORKFLOW_CATALOG = [{
 }];
 const I2V_CATALOG = [{
   display_name: "wan2.7-i2v (DashScope)",
-  selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+  selection: {
+    model_id: "wan2.7-i2v",
+    profile_id: PROVIDER_PROFILE_ID,
+    provider_id: "dashscope",
+  },
   source: "direct" as const,
 }];
 const ACTION_TRANSFER_CATALOG = [{
   display_name: "wan2.7-videoedit (DashScope)",
-  selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+  selection: {
+    model_id: "wan2.7-videoedit",
+    profile_id: PROVIDER_PROFILE_ID,
+    provider_id: "dashscope",
+  },
   source: "direct" as const,
 }];
 
 function createHarness(options: {
-  profile?: SafeProviderProfile;
+  profile?: SafeProviderProfileV4;
   ready?: boolean;
 } = {}) {
   const frame = new FakeFrame();
@@ -1015,7 +1035,7 @@ function createHarness(options: {
   const resolver: CurrentFrameResolver = {
     resolveCurrent: (eventFrame) => (eventFrame === frame ? frame : undefined),
   };
-  let currentProviderProfile: SafeProviderProfile =
+  let currentProviderProfile: SafeProviderProfileV4 =
     options.profile ?? PROVIDER_PROFILE;
   const dependencies: IpcHandlerDependencies = {
     agent: {
@@ -1140,7 +1160,9 @@ function createHarness(options: {
       apply: async (draft: ProviderProfileDraft) => {
         effects.providerApply.push(draft);
         currentProviderProfile = {
+          ...currentProviderProfile,
           ...draft,
+          alias: draft.display_name,
           profile_id: draft.profile_id ?? PROVIDER_PROFILE_ID,
         };
         return currentProviderProfile;
@@ -1169,12 +1191,13 @@ function createHarness(options: {
         defaults: {
           text: {
             model_id: "gpt-4.1-mini",
+            profile_id: currentProviderProfile.profile_id,
             provider_id: "openai-compatible",
           },
         },
         profiles: [currentProviderProfile],
         revision: 1,
-        schema_version: 3 as const,
+        schema_version: 4 as const,
         snapshot_id: `provider_snapshot_${"a".repeat(64)}` as const,
       }),
       list: () => [currentProviderProfile],
@@ -1924,7 +1947,7 @@ describe("registerIpcHandlers", () => {
     });
     expect(harness.effects.providerI2vCatalog).toBe(1);
     expect(JSON.stringify(catalog)).not.toMatch(
-      /binding|digest|endpoint|graph|mapping|profile|remote|credential|proxy/,
+      /"(?:binding|digest|endpoint|graph|mapping|profile|remote|credential|proxy)"\s*:/,
     );
   });
 
@@ -1943,7 +1966,7 @@ describe("registerIpcHandlers", () => {
     });
     expect(harness.effects.providerActionTransferCatalog).toBe(1);
     expect(JSON.stringify(catalog)).not.toMatch(
-      /binding|digest|duration_policy|endpoint|graph|mapping|profile|remote|credential|proxy/,
+      /"(?:binding|digest|duration_policy|endpoint|graph|mapping|profile|remote|credential|proxy)"\s*:/,
     );
   });
 
@@ -2001,7 +2024,7 @@ describe("registerIpcHandlers", () => {
       defaults: {},
       profiles: [COMFYUI_PROFILE],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
     });
     await host.applyStartupSnapshot(activeSnapshot);
     const oldLease = host.retainCurrent();
@@ -2074,6 +2097,7 @@ describe("registerIpcHandlers", () => {
         const descriptor = selected[capability];
         expect(() => oldLease.resolveWorkflow({
           model_id: descriptor.model_id,
+          profile_id: COMFYUI_PROFILE.profile_id,
           provider_id: descriptor.provider_id,
           workflow_id: descriptor.workflow_id,
         }, descriptor.workflow_id)).not.toThrow();
@@ -2103,7 +2127,7 @@ describe("registerIpcHandlers", () => {
         defaults: {},
         profiles: [],
         revision: 2,
-        schema_version: 3,
+        schema_version: 4,
       }));
       await expect(api.providers.workflowCatalog()).resolves.toEqual([]);
       expect(harness.utility.commands.filter(({ type }) => type === "task.start"))
@@ -2120,6 +2144,7 @@ describe("registerIpcHandlers", () => {
         const descriptor = selected[capability];
         expect(() => oldLease.resolveWorkflow({
           model_id: descriptor.model_id,
+          profile_id: COMFYUI_PROFILE.profile_id,
           provider_id: descriptor.provider_id,
           workflow_id: descriptor.workflow_id,
         }, descriptor.workflow_id)).not.toThrow();
@@ -2142,7 +2167,8 @@ describe("registerIpcHandlers", () => {
     );
 
     expect(harness.effects.providerApply).toEqual([{
-      ...PROVIDER_PROFILE,
+      ...PROVIDER_DRAFT,
+      credential_ref: PROVIDER_CREDENTIAL_REF,
       display_name: "Updated Text",
     }]);
     expect(response).toEqual({
@@ -2172,7 +2198,7 @@ describe("registerIpcHandlers", () => {
       "provider-secret",
     ]]);
     expect(harness.effects.providerApply).toEqual([{
-      ...PROVIDER_PROFILE,
+      ...PROVIDER_DRAFT,
       credential_ref: "credential_01j00000000000000000000001",
     }]);
     expect(response).toEqual({
@@ -2313,7 +2339,7 @@ describe("registerIpcHandlers", () => {
       defaults: {},
       profiles: [disabledProfile],
       revision: 4,
-      schema_version: 3,
+      schema_version: 4,
       snapshot_id: oldSnapshotId,
     };
     const newSnapshot: ProviderConfigSnapshot = {

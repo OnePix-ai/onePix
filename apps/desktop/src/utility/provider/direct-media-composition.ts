@@ -1,6 +1,6 @@
 import type {
   ProviderConfigSnapshot,
-  SafeProviderProfile,
+  SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   canonicalProviderJson,
@@ -43,7 +43,7 @@ export interface UtilityDirectMediaCompositionDependencies {
   readonly bindings: DirectMediaTaskBindingStore;
   readonly clock: ProviderSemaphoreClock;
   readonly createMaterializer: (
-    profile: SafeProviderProfile,
+    profile: SafeProviderProfileV4,
     policyId: DirectMediaOutputPolicyId,
   ) => DirectMediaResultMaterializer;
   readonly media: ProviderMediaHttpTransport;
@@ -76,7 +76,7 @@ export function createUtilityDirectMediaComposition(
         task_id: taskId,
       });
     },
-    validate(profile: SafeProviderProfile, snapshot: ProviderConfigSnapshot) {
+    validate(profile: SafeProviderProfileV4, snapshot: ProviderConfigSnapshot) {
       const verified = verifyProviderConfigSnapshot(snapshot);
       const selected = verified.profiles.filter(
         ({ profile_id }) => profile_id === profile.profile_id,
@@ -250,9 +250,9 @@ function validateDependencies(
 }
 
 function profileFromSnapshot(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   snapshot: ReturnType<typeof verifyProviderConfigSnapshot>,
-): SafeProviderProfile {
+): SafeProviderProfileV4 {
   const selected = snapshot.profiles.filter(
     ({ profile_id }) => profile_id === profile.profile_id,
   );
@@ -266,7 +266,7 @@ function profileFromSnapshot(
 }
 
 function bindingsFor(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
 ): readonly DirectMediaModelBinding[] {
   switch (providerIdentity(profile)) {
     case "openai-image@1.0.0":
@@ -282,12 +282,12 @@ function bindingsFor(
   }
 }
 
-function providerIdentity(profile: SafeProviderProfile): string {
+function providerIdentity(profile: SafeProviderProfileV4): string {
   return `${profile.provider_id}@${profile.adapter.version}`;
 }
 
 function connectionMode(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
 ): "local-validation" | "remote-safe" {
   return providerIdentity(profile) === "openai-image@1.0.0"
     ? "remote-safe"
@@ -311,7 +311,7 @@ function outputPolicyFor(
 }
 
 function validateOutputPolicy(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   policyId: DirectMediaOutputPolicyId,
 ): void {
   if (profile.endpoint.kind !== "https") throw invalidComposition();
@@ -324,7 +324,7 @@ function validateOutputPolicy(
 
 function recoveryFor(
   value: DirectMediaTaskRecovery | undefined,
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   snapshot: ReturnType<typeof verifyProviderConfigSnapshot>,
   bindings: readonly DirectMediaModelBinding[],
 ): DirectMediaTaskRecovery | undefined {
@@ -352,7 +352,7 @@ function recoveryFor(
 }
 
 function dormantRegistration(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   bindings: readonly DirectMediaModelBinding[],
   mode: "local-validation" | "remote-safe",
 ): ProviderAdapterRegistration {
@@ -387,6 +387,7 @@ function dormantRegistration(
     directMediaBindings: bindings,
     dispose() {},
     models: profile.models,
+    profile_id: profile.profile_id,
   });
 }
 

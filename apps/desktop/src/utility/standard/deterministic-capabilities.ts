@@ -34,6 +34,8 @@ import type {
 } from "./media-service.js";
 
 const adapter = Object.freeze({ id: "deterministic", version: "1.0.0" });
+export const deterministicProviderProfileId =
+  "provider_profile_00000000000000000000000000";
 
 export interface DeterministicStandardCapabilityDependencies {
   readonly artifactManifest: StandardArtifactManifestRegistry;
@@ -81,6 +83,7 @@ export function createDeterministicStandardCapabilities(
       },
       supports_cancel: true,
     },
+    profile_id: deterministicProviderProfileId,
     workflow,
     workflow_identity: {
       adapter: workflowAdapter,
@@ -99,6 +102,7 @@ export function createDeterministicStandardCapabilities(
           selection: null,
           supports_cancel: false,
         },
+        profile_id: null,
       },
       {
         descriptor: {
@@ -114,6 +118,7 @@ export function createDeterministicStandardCapabilities(
           supports_cancel: false,
         },
         image,
+        profile_id: deterministicProviderProfileId,
       },
       {
         descriptor: {
@@ -128,6 +133,7 @@ export function createDeterministicStandardCapabilities(
           },
           supports_cancel: false,
         },
+        profile_id: deterministicProviderProfileId,
         video,
       },
       registration("image", "workflow.image.default"),

@@ -15,7 +15,7 @@ import { basename, join, sep } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { SafeProviderProfile } from "@onepix/model-ports";
+import type { SafeProviderProfileV4 } from "@onepix/model-ports";
 import {
   comfyUiWorkflowBundleSchema,
   compiledRunningHubWorkflowSourceSchema,
@@ -154,10 +154,12 @@ afterEach(async () => {
   ));
 });
 
-function runningHubProfile(): SafeProviderProfile {
+function runningHubProfile(): SafeProviderProfileV4 {
   const adapter = { id: "runninghub", version: "1.0.0" } as const;
   return {
     adapter,
+    alias: "RunningHub",
+    config: {},
     credential_kind: "bearer",
     credential_ref: "credential_01j00000000000000000000000",
     display_name: "RunningHub",
@@ -187,6 +189,8 @@ function runningHubProfile(): SafeProviderProfile {
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "runninghub",
     result_origins: ["https://www.runninghub.cn"],
+    template_id: "runninghub",
+    template_version: 1,
   };
 }
 

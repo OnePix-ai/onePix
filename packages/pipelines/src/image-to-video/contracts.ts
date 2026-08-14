@@ -1,5 +1,4 @@
 import {
-  capabilitySelectionSchema,
   imageToVideoInputSchema,
   type ImageToVideoInputV1,
 } from "@onepix/application";
@@ -12,6 +11,7 @@ import {
 import { intendedArtifactSchema, normalizedProbeSchema } from "@onepix/media";
 import { z } from "zod";
 
+import { legacyCapabilitySelectionSchema } from "../capability-legacy.js";
 import { standardProviderSnapshotTraceSchema } from "../standard/contracts.js";
 
 const intendedVideoId = `art_${"0".repeat(24)}vi`;
@@ -19,7 +19,7 @@ const intendedVideoPath = "video/final.mp4";
 const checkpoints = new Set([0, 10, 20, 85, 95, 100]);
 
 export const imageToVideoResolvedCapabilitySchema = z.object({
-  selection: capabilitySelectionSchema,
+  selection: legacyCapabilitySelectionSchema,
   source: z.enum(["direct", "workflow"]),
 }).strict().superRefine((value, context) => {
   const hasWorkflow = value.selection.workflow_id !== undefined;
@@ -97,8 +97,8 @@ function deepFreeze<T>(value: T): T {
 }
 
 function sameSelection(
-  left: z.output<typeof capabilitySelectionSchema>,
-  right: z.output<typeof capabilitySelectionSchema>,
+  left: z.output<typeof legacyCapabilitySelectionSchema>,
+  right: z.output<typeof legacyCapabilitySelectionSchema>,
 ): boolean {
   return left.model_id === right.model_id &&
     left.provider_id === right.provider_id &&
@@ -255,7 +255,7 @@ export const imageToVideoOutputSchema = z.object({
   prompt: outputPromptSchema,
   schema_version: z.literal(1),
   selected_image_count: z.number().int().min(1).max(16),
-  selection: capabilitySelectionSchema,
+  selection: legacyCapabilitySelectionSchema,
   task_id: taskIdSchema,
   warnings: warningsSchema,
 }).strict().superRefine((value, context) => {

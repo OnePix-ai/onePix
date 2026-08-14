@@ -5,7 +5,7 @@ import {
   ProviderOperationError,
   type ModelDescriptor,
   type ProviderConfigSnapshot,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   createDashScopeBindings as dashScopeCatalog,
@@ -77,9 +77,11 @@ function model(modelId: ImageModelId): ModelDescriptor {
   };
 }
 
-function profile(selectedModels: readonly ModelDescriptor[]): SafeProviderProfile {
+function profile(selectedModels: readonly ModelDescriptor[]): SafeProviderProfileV4 {
   return {
     adapter: ADAPTER,
+    alias: "dashscope",
+    config: {},
     credential_kind: "bearer",
     credential_ref: CREDENTIAL_REF,
     display_name: "DashScope",
@@ -103,6 +105,8 @@ function profile(selectedModels: readonly ModelDescriptor[]): SafeProviderProfil
     profile_id: PROFILE_ID,
     provider_id: "dashscope",
     result_origins: ["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com"],
+    template_id: "dashscope-media",
+    template_version: 1,
   };
 }
 
@@ -123,19 +127,20 @@ function visionModel(): ModelDescriptor {
   };
 }
 
-function snapshot(selectedProfile: SafeProviderProfile): ProviderConfigSnapshot {
+function snapshot(selectedProfile: SafeProviderProfileV4): ProviderConfigSnapshot {
   const imageModel = selectedProfile.models.find((entry) => entry.capabilities.includes("image"));
   if (imageModel === undefined) throw new Error("Expected an image model");
   return createProviderConfigSnapshot({
     defaults: {
       image: {
         model_id: imageModel.model_id,
+        profile_id: selectedProfile.profile_id,
         provider_id: selectedProfile.provider_id,
       },
     },
     profiles: [selectedProfile],
     revision: 10,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -155,6 +160,7 @@ function binding(
   return createDirectMediaModelBinding({
     model: modelWithParameters,
     parameters,
+    profile_id: PROFILE_ID,
     protocol: createDirectMediaProtocolBinding({
       adapter: ADAPTER,
       capability: "image",
@@ -182,7 +188,11 @@ function request(
     inputs: [],
     parameters: {},
     prompt: "A precise ink drawing.",
-    selection: { model_id: selectedModel.model_id, provider_id: selectedModel.provider_id },
+    selection: {
+      model_id: selectedModel.model_id,
+      profile_id: PROFILE_ID,
+      provider_id: selectedModel.provider_id,
+    },
     task_id: TASK_ID,
     width: 1280,
     ...overrides,
@@ -601,7 +611,7 @@ describe("DashScope binding catalog", () => {
 
   it("rejects Image schema, version, modalities, unknown models, duplicates, and wrong identity", () => {
     const exact = model("wan2.7-image");
-    const invalidProfiles: SafeProviderProfile[] = [
+    const invalidProfiles: SafeProviderProfileV4[] = [
       profile([{ ...exact, parameter_schema: {} }]),
       profile([{ ...exact, version: "2026-01-02" }]),
       profile([{ ...exact, input_modalities: ["text"] }]),
@@ -1200,6 +1210,7 @@ describe("DashScope Image adapter", () => {
     const wrongPolicy = createDirectMediaModelBinding({
       model: selectedModel,
       parameters: exact.parameters,
+      profile_id: PROFILE_ID,
       protocol: createDirectMediaProtocolBinding({ ...body, output_policy: "same-origin" }),
     });
     expect(() => adapterFor(selectedModel, new ScriptedHttp(), { selectedBinding: wrongPolicy })).toThrow(TypeError);
@@ -1250,6 +1261,7 @@ describe("DashScope Image adapter", () => {
     const visionBinding = createDirectMediaModelBinding({
       model: visionModel,
       parameters: visionParameters,
+      profile_id: PROFILE_ID,
       protocol: createDirectMediaProtocolBinding({
         adapter: ADAPTER,
         capability: "vision",

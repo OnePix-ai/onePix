@@ -190,6 +190,7 @@ const I2V_CATALOG = [{
   display_name: "Wan Image-to-Video",
   selection: {
     model_id: "wan2.7-i2v-2026-04-25",
+    profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "dashscope",
   },
   source: "direct" as const,
@@ -197,6 +198,7 @@ const I2V_CATALOG = [{
   display_name: "LTX Image-to-Video",
   selection: {
     model_id: "workflow-runtime",
+    profile_id: "provider_profile_01j00000000000000000000001",
     provider_id: "comfyui.local",
     workflow_id: "i2v-ltx2",
   },
@@ -206,6 +208,7 @@ const ACTION_TRANSFER_CATALOG = [{
   display_name: "Wan Action Transfer",
   selection: {
     model_id: "wan2.2-animate-move",
+    profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "dashscope",
   },
   source: "direct" as const,
@@ -213,6 +216,7 @@ const ACTION_TRANSFER_CATALOG = [{
   display_name: "RunningHub Action Transfer",
   selection: {
     model_id: "workflow-runtime",
+    profile_id: "provider_profile_01j00000000000000000000002",
     provider_id: "runninghub",
     workflow_id: "action-transfer-canonical",
   },
@@ -1142,7 +1146,10 @@ describe("Standard Quick Create", () => {
       parameters: {},
       prompt: "Slow camera push-in",
       schema_version: 1,
-      selection: I2V_CATALOG[0]!.selection,
+      selection: {
+        model_id: I2V_CATALOG[0]!.selection.model_id,
+        provider_id: I2V_CATALOG[0]!.selection.provider_id,
+      },
     });
     await waitFor(() => expect(harness.start).toHaveBeenCalledWith(
       "task_quick_b",
@@ -1261,7 +1268,10 @@ describe("Standard Quick Create", () => {
       prompt: "Match the reference dance",
       reference_video: ASSET_VIDEO,
       schema_version: 1,
-      selection: ACTION_TRANSFER_CATALOG[0]!.selection,
+      selection: {
+        model_id: ACTION_TRANSFER_CATALOG[0]!.selection.model_id,
+        provider_id: ACTION_TRANSFER_CATALOG[0]!.selection.provider_id,
+      },
     });
     expect(harness.start).toHaveBeenCalledWith("task_quick_b", {
       input,

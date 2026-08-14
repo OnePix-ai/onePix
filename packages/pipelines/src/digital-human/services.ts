@@ -1,6 +1,6 @@
 import type {
-  CapabilitySelection,
   Clock,
+  DigitalHumanInputV1,
   JsonObject,
   NormalizedSpeechInput,
   PipelineStepRuntime,
@@ -43,7 +43,10 @@ export interface ComposePresenterRequest {
   readonly parameters: JsonObject;
   readonly product: ResourceRef;
   readonly script: string;
-  readonly selection: CapabilitySelection;
+  readonly selection: Extract<
+    DigitalHumanInputV1,
+    { readonly mode: "product" }
+  >["presenter"]["selection"];
   readonly task_id: TaskId;
   readonly user_direction: string;
 }
@@ -60,7 +63,7 @@ export interface GenerateTalkingVideoRequest {
   readonly output: DigitalHumanIntendedArtifact;
   readonly parameters: JsonObject;
   readonly presenter: ArtifactRef;
-  readonly selection: CapabilitySelection;
+  readonly selection: DigitalHumanInputV1["video"]["selection"];
   readonly task_id: TaskId;
   readonly user_direction: string;
 }

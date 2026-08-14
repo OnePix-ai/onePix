@@ -27,8 +27,25 @@ import { z } from "zod";
 
 import type {
   StandardCapabilityResolveRequest,
+  StandardCapabilityDescriptor,
   StandardTemplateDescriptor,
 } from "./descriptors.js";
+
+type StandardSelectedCapability = NonNullable<
+  StandardCapabilityDescriptor["selection"]
+>;
+type StandardImageGenerationRequest = Omit<
+  ImageGenerationRequest,
+  "selection"
+> & { readonly selection: StandardSelectedCapability };
+type StandardVideoGenerationRequest = Omit<
+  VideoGenerationRequest,
+  "selection"
+> & { readonly selection: StandardSelectedCapability };
+type StandardWorkflowSubmitRequest = Omit<
+  WorkflowSubmitRequest,
+  "selection"
+> & { readonly selection: StandardSelectedCapability };
 
 export interface StandardNarrationPlanRequest {
   readonly max_words: number;
@@ -111,12 +128,12 @@ export interface StandardStaticPublicationRequest
 
 export interface StandardWorkflowCollectRequest {
   readonly external_task_ref: WorkflowSubmission["external_task_ref"];
-  readonly request: WorkflowSubmitRequest;
+  readonly request: StandardWorkflowSubmitRequest;
 }
 
 export interface StandardWorkflowCancelRequest {
   readonly external_task_ref: WorkflowSubmission["external_task_ref"];
-  readonly request: WorkflowSubmitRequest;
+  readonly request: StandardWorkflowSubmitRequest;
 }
 
 export interface StandardAssetPort {
@@ -125,11 +142,11 @@ export interface StandardAssetPort {
     signal: AbortSignal,
   ): Promise<StandardMeasuredPublishedArtifact>;
   generateImage(
-    request: ImageGenerationRequest,
+    request: StandardImageGenerationRequest,
     signal: AbortSignal,
   ): Promise<StandardPublishedArtifact>;
   generateVideo(
-    request: VideoGenerationRequest,
+    request: StandardVideoGenerationRequest,
     signal: AbortSignal,
   ): Promise<StandardMeasuredPublishedArtifact>;
   publishStatic(
@@ -141,7 +158,7 @@ export interface StandardAssetPort {
     signal: AbortSignal,
   ): Promise<StandardRenderedArtifact>;
   submitWorkflow(
-    request: WorkflowSubmitRequest,
+    request: StandardWorkflowSubmitRequest,
     signal: AbortSignal,
   ): Promise<WorkflowSubmission>;
   collectWorkflow(

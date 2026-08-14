@@ -1,7 +1,7 @@
 import { resourceRefSchema } from "@onepix/domain";
 import { z } from "zod";
 
-import { capabilitySelectionSchema } from "../capability.js";
+import { legacyCapabilitySelectionSchema } from "../capability-legacy.js";
 import { draftSpeechSchema, normalizedSpeechSchema } from "../speech.js";
 import { standardSafeJsonRecordSchema } from "../standard/safety.js";
 
@@ -30,12 +30,12 @@ function boundedNonBlankText(maximum: number) {
 
 const draftCapabilityUseSchema = z.object({
   parameters: standardSafeJsonRecordSchema.optional(),
-  selection: capabilitySelectionSchema,
+  selection: legacyCapabilitySelectionSchema,
 }).strict();
 
 const normalizedCapabilityUseSchema = z.object({
   parameters: standardSafeJsonRecordSchema,
-  selection: capabilitySelectionSchema,
+  selection: legacyCapabilitySelectionSchema,
 }).strict();
 
 const draftCommonFields = {

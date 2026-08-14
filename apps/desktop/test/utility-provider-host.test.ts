@@ -4,7 +4,7 @@ import {
   type CredentialResolverPort,
   type ProviderConfigSnapshot,
   type ProviderProfileId,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   createDirectMediaModelBinding,
@@ -42,10 +42,16 @@ const PREPARED_IDS = [
 function snapshot(revision: number, modelId = `fixture-text-${revision}`): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
     defaults: {
-      text: { model_id: modelId, provider_id: "fixture-provider" },
+      text: {
+        model_id: modelId,
+        profile_id: PROFILE_ID,
+        provider_id: "fixture-provider",
+      },
     },
     profiles: [{
       adapter: ADAPTER,
+      alias: "Fixture Text",
+      config: {},
       credential_kind: "bearer",
       credential_ref: "credential_01j00000000000000000000000",
       display_name: "Fixture Text",
@@ -75,9 +81,11 @@ function snapshot(revision: number, modelId = `fixture-text-${revision}`): Provi
       profile_id: PROFILE_ID,
       provider_id: "fixture-provider",
       result_origins: ["https://fixture.example"],
+      template_id: "openai-compatible",
+      template_version: 1,
     }],
     revision,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -98,6 +106,7 @@ const DIRECT_MODEL = Object.freeze({
 const DIRECT_BINDING = createDirectMediaModelBinding({
   model: DIRECT_MODEL,
   parameters: DIRECT_PARAMETERS,
+  profile_id: "provider_profile_01j00000000000000000000002",
   protocol: createDirectMediaProtocolBinding({
     adapter: DIRECT_MODEL.adapter,
     capability: "image",
@@ -115,6 +124,8 @@ const DIRECT_BINDING = createDirectMediaModelBinding({
 });
 const DIRECT_PROFILE = Object.freeze({
   adapter: DIRECT_MODEL.adapter,
+  alias: "OpenAI Image",
+  config: {},
   credential_kind: "bearer" as const,
   credential_ref: "credential_01j00000000000000000000001",
   display_name: "OpenAI Image",
@@ -125,18 +136,24 @@ const DIRECT_PROFILE = Object.freeze({
   profile_id: "provider_profile_01j00000000000000000000002",
   provider_id: "openai-image",
   result_origins: [],
-});
+  template_id: "openai-image",
+  template_version: 1,
+} satisfies SafeProviderProfileV4);
 const DIRECT_SNAPSHOT_A = createProviderConfigSnapshot({
-  defaults: { image: { model_id: DIRECT_MODEL.model_id, provider_id: DIRECT_MODEL.provider_id } },
+  defaults: { image: {
+    model_id: DIRECT_MODEL.model_id,
+    profile_id: DIRECT_PROFILE.profile_id,
+    provider_id: DIRECT_MODEL.provider_id,
+  } },
   profiles: [DIRECT_PROFILE],
   revision: 20,
-  schema_version: 3,
+  schema_version: 4,
 });
 const DIRECT_SNAPSHOT_B = createProviderConfigSnapshot({
   defaults: DIRECT_SNAPSHOT_A.defaults,
   profiles: DIRECT_SNAPSHOT_A.profiles,
   revision: 21,
-  schema_version: 3,
+  schema_version: 4,
 });
 const INCOMPATIBLE_CREDENTIAL_SNAPSHOT = createProviderConfigSnapshot({
   defaults: SNAPSHOT_A.defaults,
@@ -145,7 +162,7 @@ const INCOMPATIBLE_CREDENTIAL_SNAPSHOT = createProviderConfigSnapshot({
     credential_kind: "kling-access-secret",
   }],
   revision: 3,
-  schema_version: 3,
+  schema_version: 4,
 });
 const INVALID_SNAPSHOT = {
   ...SNAPSHOT_B,
@@ -157,6 +174,7 @@ const { credential_ref: _fixtureCredential, ...DORMANT_BASE_PROFILE } =
 const DORMANT_RUNNINGHUB_PROFILE = {
   ...DORMANT_BASE_PROFILE,
   adapter: { id: "runninghub", version: "1.0.0" },
+  alias: "RunningHub Workflows",
   display_name: "RunningHub Workflows",
   enabled: false,
   endpoint: { kind: "https", origin: "https://www.runninghub.cn", proxy: null },
@@ -174,13 +192,14 @@ const DORMANT_RUNNINGHUB_PROFILE = {
   profile_id: DORMANT_PROFILE_ID,
   provider_id: "runninghub",
   result_origins: ["https://www.runninghub.cn"],
+  template_id: "runninghub",
 } as const;
 
 const SNAPSHOT_WITH_DORMANT_RUNNINGHUB = createProviderConfigSnapshot({
   defaults: SNAPSHOT_A.defaults,
   profiles: [...SNAPSHOT_A.profiles, DORMANT_RUNNINGHUB_PROFILE],
   revision: 3,
-  schema_version: 3,
+  schema_version: 4,
 });
 
 class ManualClock implements ProviderSemaphoreClock {
@@ -242,7 +261,7 @@ function hostHarness(options: { clock?: ManualClock; http?: ScriptedHttp } = {})
   };
 }
 
-function directRegistration(profile: SafeProviderProfile): ProviderAdapterRegistration {
+function directRegistration(profile: SafeProviderProfileV4): ProviderAdapterRegistration {
   return Object.freeze({
     connection: Object.freeze({ mode: "local-validation" as const }),
     createImage() {
@@ -259,6 +278,7 @@ function directRegistration(profile: SafeProviderProfile): ProviderAdapterRegist
     directMediaBindings: Object.freeze([DIRECT_BINDING]),
     dispose() {},
     models: profile.models,
+    profile_id: profile.profile_id,
   });
 }
 
@@ -353,7 +373,11 @@ describe("UtilityProviderHost", () => {
     const initial = host.retainCurrent();
     expect(initial.catalog).toEqual([]);
     try {
-      initial.resolveText({ model_id: "none", provider_id: "none" });
+      initial.resolveText({
+        model_id: "none",
+        profile_id: "provider_profile_01j00000000000000000000999",
+        provider_id: "none",
+      });
       throw new Error("Expected the empty Registry to reject Text resolution");
     } catch (error) {
       expect(error).toBeInstanceOf(ProviderOperationError);
@@ -376,13 +400,14 @@ describe("UtilityProviderHost", () => {
 
     expect(http.requests).toEqual([]);
     const lease = host.retainCurrent();
-    expect(lease.catalog.map(({ provider_id }) => provider_id)).toEqual([
+    expect(lease.catalog.map(({ model }) => model.provider_id)).toEqual([
       "fixture-provider",
       "runninghub",
     ]);
     expect(lease.workflow_catalog).toEqual([]);
     expect(() => lease.resolveWorkflow({
       model_id: "workflow-runtime",
+      profile_id: DORMANT_PROFILE_ID,
       provider_id: "runninghub",
       workflow_id: "image-flux",
     }, "image-flux")).toThrow(ProviderOperationError);
@@ -448,7 +473,7 @@ describe("UtilityProviderHost", () => {
     await host.applyStartupSnapshot(DIRECT_SNAPSHOT_B);
 
     expect(oldLease.snapshot_id).toBe(DIRECT_SNAPSHOT_A.snapshot_id);
-    expect(oldLease.catalog.map(({ model_id }) => model_id)).toEqual([
+    expect(oldLease.catalog.map(({ model }) => model.model_id)).toEqual([
       DIRECT_MODEL.model_id,
     ]);
     const restored = await host.restore(

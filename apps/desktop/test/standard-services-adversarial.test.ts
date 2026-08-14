@@ -54,12 +54,23 @@ const fixedNow = "2026-07-26T00:00:00.000Z";
 const clock: Clock = { now: () => new Date(fixedNow) };
 const directSelection = {
   model_id: "model",
+  profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "provider",
+} as const;
+const directDescriptorSelection = {
+  model_id: directSelection.model_id,
+  provider_id: directSelection.provider_id,
 } as const;
 const workflowSelection = {
   model_id: "model",
+  profile_id: "provider_profile_01j00000000000000000000001",
   provider_id: "provider",
   workflow_id: "workflow.image.review",
+} as const;
+const workflowDescriptorSelection = {
+  model_id: workflowSelection.model_id,
+  provider_id: workflowSelection.provider_id,
+  workflow_id: workflowSelection.workflow_id,
 } as const;
 const probe: NormalizedProbe = {
   format: { duration: 1, format_name: "mov,mp4" },
@@ -160,10 +171,11 @@ function directRegistration(
       media_kind: "image",
       registry_identity: null,
       runninghub_eligible: false,
-      selection: directSelection,
+      selection: directDescriptorSelection,
       supports_cancel: false,
     },
     image,
+    profile_id: directSelection.profile_id,
   };
 }
 
@@ -177,10 +189,11 @@ function workflowRegistration(
       media_kind: "image",
       registry_identity: workflowSelection.workflow_id,
       runninghub_eligible: false,
-      selection: workflowSelection,
+      selection: workflowDescriptorSelection,
       supports_cancel: true,
     },
     workflow,
+    profile_id: workflowSelection.profile_id,
     workflow_identity: {
       adapter: { id: "provider", version: "1.0.0" },
       snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
@@ -1012,6 +1025,7 @@ describe("Standard visual publication adversaries", () => {
       correlation_id: "correlation_01k00000000000000000000002",
       selection: {
         model_id: "model-other",
+        profile_id: "provider_profile_01j00000000000000000000002",
         provider_id: "provider-other",
         workflow_id: "workflow.image.other",
       },
@@ -1030,9 +1044,14 @@ describe("Standard visual publication adversaries", () => {
         media_kind: "image",
         registry_identity: request.selection.workflow_id!,
         runninghub_eligible: false,
-        selection: request.selection as typeof workflowSelection,
+        selection: {
+          model_id: request.selection.model_id,
+          provider_id: request.selection.provider_id,
+          workflow_id: request.selection.workflow_id!,
+        },
         supports_cancel: true,
       },
+      profile_id: request.selection.profile_id,
       workflow: {
         async cancel() {},
         async collect(input) {
@@ -1070,7 +1089,7 @@ describe("Standard visual publication adversaries", () => {
         snapshot_id: `provider_snapshot_${snapshotByte.repeat(64)}`,
         workflow_digest: snapshotByte.repeat(64),
       },
-    } as UtilityStandardCapabilityRegistration);
+    });
     const service = new StandardVisualService({
       artifactManifest: new StandardArtifactManifestRegistry(),
       artifactStore: artifacts.store,

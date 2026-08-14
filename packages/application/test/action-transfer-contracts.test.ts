@@ -37,6 +37,18 @@ function validDraft() {
 }
 
 describe("Action Transfer application contracts", () => {
+  it("keeps the frozen V1 selection at its historical byte shape", () => {
+    expect(actionTransferDraftInputSchema.parse(validDraft()).selection)
+      .toEqual(selection);
+    expect(actionTransferDraftInputSchema.safeParse({
+      ...validDraft(),
+      selection: {
+        ...selection,
+        profile_id: "provider_profile_01j00000000000000000000000",
+      },
+    }).success).toBe(false);
+  });
+
   it("normalizes the prompt and fixed nominal dimensions", () => {
     const input = createActionTransferInput(validDraft());
 

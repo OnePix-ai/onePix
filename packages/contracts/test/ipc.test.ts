@@ -708,7 +708,11 @@ describe("ipcContract", () => {
     const response = ipcContract[ipcChannels.providerI2vCatalog].response;
     const capability = {
       display_name: "wan2.7-i2v (DashScope)",
-      selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+      selection: {
+        model_id: "wan2.7-i2v",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "dashscope",
+      },
       source: "direct" as const,
     };
 
@@ -735,7 +739,11 @@ describe("ipcContract", () => {
     const response = ipcContract[ipcChannels.providerActionTransferCatalog].response;
     const capability = {
       display_name: "wan2.7-videoedit (DashScope)",
-      selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+      selection: {
+        model_id: "wan2.7-videoedit",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "dashscope",
+      },
       source: "direct" as const,
     };
 

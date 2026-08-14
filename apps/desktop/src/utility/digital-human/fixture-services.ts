@@ -36,10 +36,12 @@ const fixtureSnapshotId = providerSnapshotIdSchema.parse(
 );
 const fixtureImageSelection = Object.freeze({
   model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
   provider_id: "deterministic",
 });
 const fixtureVideoSelection = Object.freeze({
   model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
   provider_id: "deterministic",
 });
 

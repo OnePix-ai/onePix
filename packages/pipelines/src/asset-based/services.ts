@@ -1,4 +1,5 @@
 import type {
+  AssetBasedInputV1,
   Clock,
   JsonObject,
   PipelineStepRuntime,
@@ -13,9 +14,6 @@ import type {
   TemplateBundleRef,
 } from "@onepix/domain";
 import type { IntendedArtifact, MediaJob, NormalizedProbe } from "@onepix/media";
-import type {
-  CapabilitySelection,
-} from "@onepix/application";
 import type {
   SpeechSynthesisRequest,
   VisionAnalysisRequest,
@@ -40,8 +38,11 @@ export interface AssetBasedScriptPlanRequest {
 }
 
 export interface AssetBasedSpeechSynthesisRequest
-  extends SpeechSynthesisRequest {
-  readonly selection: CapabilitySelection | null;
+  extends Omit<SpeechSynthesisRequest, "selection"> {
+  readonly selection: Extract<
+    AssetBasedInputV1["speech"],
+    { readonly mode: "workflow" }
+  >["selection"] | null;
   readonly workflow_key: string;
 }
 
@@ -58,7 +59,9 @@ export interface AssetBasedContentServices {
 
 export interface AssetBasedAnalysisPort {
   analyze(
-    request: VisionAnalysisRequest,
+    request: Omit<VisionAnalysisRequest, "selection"> & {
+      readonly selection: AssetBasedInputV1["analysis"];
+    },
     signal: AbortSignal,
   ): Promise<VisionAnalysisResult | unknown>;
 }
@@ -118,7 +121,10 @@ export interface AssetBasedAnimationRequest {
   readonly parameters: JsonObject;
   readonly prompt: string;
   readonly reference: ArtifactRef;
-  readonly selection: CapabilitySelection;
+  readonly selection: Extract<
+    AssetBasedInputV1["animation"],
+    { readonly mode: "provider" }
+  >["selection"];
   readonly task_id: TaskId;
   readonly width: number;
 }

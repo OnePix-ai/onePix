@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ProviderOperationError,
   type ModelDescriptor,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type TextGenerationRequest,
 } from "@onepix/model-ports";
 import {
@@ -36,6 +36,8 @@ const MODEL: ModelDescriptor = {
 };
 const PROFILE = {
   adapter: ADAPTER,
+  alias: "fixture-text",
+  config: {},
   credential_kind: "bearer",
   credential_ref: "credential_01j00000000000000000000000",
   display_name: "Fixture Text",
@@ -55,13 +57,19 @@ const PROFILE = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "fixture-provider",
   result_origins: ["https://fixture.invalid"],
-} satisfies SafeProviderProfile;
+  template_id: "openai-compatible",
+  template_version: 1,
+} satisfies SafeProviderProfileV4;
 const TEXT_REQUEST: TextGenerationRequest = {
   correlation_id: "correlation_01j00000000000000000000000",
   max_output_tokens: 128,
   prompt: "Describe a quiet city.",
   response_format: "text",
-  selection: { model_id: MODEL.model_id, provider_id: MODEL.provider_id },
+  selection: {
+    model_id: MODEL.model_id,
+    profile_id: PROFILE.profile_id,
+    provider_id: MODEL.provider_id,
+  },
   task_id: "task_01j00000000000000000000000",
   temperature: 0.2,
 };
@@ -161,7 +169,7 @@ function adapterFor(
   options: {
     clock?: ManualClock;
     model?: ModelDescriptor;
-    profile?: SafeProviderProfile;
+    profile?: SafeProviderProfileV4;
   } = {},
 ): { adapter: OpenAiCompatibleTextAdapter; clock: ManualClock } {
   const clock = options.clock ?? new ManualClock();
@@ -311,7 +319,7 @@ describe("OpenAI-compatible Text mapping", () => {
       output_modalities: outputModalities,
       verified,
     };
-    const profile: SafeProviderProfile = { ...PROFILE, models: [model] };
+    const profile: SafeProviderProfileV4 = { ...PROFILE, models: [model] };
     const http = new ScriptedHttp(completion("{}"));
     const { adapter } = adapterFor(http, { model, profile });
 
@@ -751,7 +759,7 @@ describe("registration and models probe", () => {
   });
 
   it("deep-clones and freezes caller-owned registration configuration", async () => {
-    const mutable = structuredClone(PROFILE) as SafeProviderProfile;
+    const mutable = structuredClone(PROFILE) as SafeProviderProfileV4;
     const original = structuredClone(PROFILE);
     const clock = new ManualClock();
     const http = new ScriptedHttp(response({
@@ -815,7 +823,7 @@ describe("registration and models probe", () => {
       defaults: { text: TEXT_REQUEST.selection },
       profiles: [PROFILE],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
     });
     const registry = new ImmutableProviderRegistrySnapshot({
       concurrency,

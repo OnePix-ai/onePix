@@ -1,11 +1,12 @@
 import {
-  capabilitySelectionSchema,
   standardSafeJsonRecordSchema,
   standardSafeJsonValueSchema,
 } from "@onepix/application";
 import { templateBundleRefSchema } from "@onepix/domain";
 import { adapterIdentitySchema } from "@onepix/model-ports";
 import { z } from "zod";
+
+import { legacyCapabilitySelectionSchema } from "../capability-legacy.js";
 
 export const standardRegistryIdentitySchema = z.string()
   .max(256)
@@ -53,7 +54,7 @@ export const standardTemplateDescriptorSchema = z.object({
   }
 });
 
-const standardCapabilitySelectionSchema = capabilitySelectionSchema.extend({
+const standardCapabilitySelectionSchema = legacyCapabilitySelectionSchema.extend({
   workflow_id: standardRegistryIdentitySchema.optional(),
 }).strict();
 

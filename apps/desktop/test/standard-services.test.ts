@@ -21,7 +21,10 @@ import type {
   TextGenerationPort,
   WorkflowExecutionPort,
 } from "@onepix/model-ports";
-import { ProviderOperationError } from "@onepix/model-ports";
+import {
+  ProviderOperationError,
+  providerProfileIdSchema,
+} from "@onepix/model-ports";
 import {
   createProviderConfigSnapshot,
   createProviderFailure,
@@ -35,6 +38,10 @@ import {
   createUtilityStandardServices,
   type UtilityStandardServiceDependencies,
 } from "../src/utility/standard/services.js";
+import {
+  StandardVisualService,
+  UtilityStandardCapabilityRegistry,
+} from "../src/utility/standard/visual-service.js";
 
 const defaultTemplate = {
   digest: "0aaf9ed1a4406d1962dff8b3804719dfe052ca9a373c3728ef52dbda6cfe52d7",
@@ -454,10 +461,12 @@ describe("Utility Standard service assembly", () => {
     expect(titleB).toBe("Snapshot B");
     expect(first.selections).toEqual([{
       model_id: "text-1",
+      profile_id: "provider_profile_00000000000000000000000001",
       provider_id: "provider-1",
     }]);
     expect(second.selections).toEqual([{
       model_id: "text-2",
+      profile_id: "provider_profile_00000000000000000000000002",
       provider_id: "provider-2",
     }]);
     expect(contextA.provider_snapshot).toEqual({
@@ -511,10 +520,12 @@ describe("Utility Standard service assembly", () => {
     expect(requestsB.map(({ text }) => text)).toEqual(["Task B"]);
     expect(first.speechSelections).toEqual([{
       model_id: "speech-21",
+      profile_id: "provider_profile_0000000000000000000000000l",
       provider_id: "provider-21",
     }]);
     expect(second.speechSelections).toEqual([{
       model_id: "speech-22",
+      profile_id: "provider_profile_0000000000000000000000000m",
       provider_id: "provider-22",
     }]);
     expect(globalSpeech).not.toHaveBeenCalled();
@@ -604,6 +615,7 @@ describe("Utility Standard service assembly", () => {
     const base = providerLease(26, "Workflow Speech");
     const selection = {
       model_id: "workflow-runtime",
+      profile_id: "provider_profile_01j00000000000000000000026",
       provider_id: "comfyui.local",
       workflow_id: "tts-edge",
     };
@@ -629,16 +641,20 @@ describe("Utility Standard service assembly", () => {
         return workflow;
       },
       workflow_catalog: [{
-        adapter: { id: "comfyui", version: "1.0.0" },
-        capabilities: ["speech"],
-        digest: "d".repeat(64),
-        display_name: "Reviewed Speech",
-        model_id: selection.model_id,
-        parameter_schema: { type: "object" },
-        provider_id: selection.provider_id,
-        supports_cancel: true,
-        version: "1.0.0",
-        workflow_id: selection.workflow_id,
+        alias: "Reviewed Speech",
+        profile_id: selection.profile_id,
+        workflow: {
+          adapter: { id: "comfyui", version: "1.0.0" },
+          capabilities: ["speech"],
+          digest: "d".repeat(64),
+          display_name: "Reviewed Speech",
+          model_id: selection.model_id,
+          parameter_schema: { type: "object" },
+          provider_id: selection.provider_id,
+          supports_cancel: true,
+          version: "1.0.0",
+          workflow_id: selection.workflow_id,
+        },
       }],
     } as ProviderRegistryLease;
     const task = fixture.taskServices.create(lease);
@@ -676,10 +692,12 @@ describe("Utility Standard service assembly", () => {
     const text = providerLease(4, "Snapshot Direct");
     const imageSelection = {
       model_id: "image-4",
+      profile_id: "provider_profile_01j00000000000000000000004",
       provider_id: "provider-4",
     };
     const videoSelection = {
       model_id: "video-4",
+      profile_id: "provider_profile_01j00000000000000000000004",
       provider_id: "provider-4",
     };
     const imageFailure = new Error("selected image lease");
@@ -703,8 +721,8 @@ describe("Utility Standard service assembly", () => {
       ...text.lease,
       catalog: [
         ...text.lease.catalog,
-        directModel("image", imageSelection.model_id),
-        directModel("video", videoSelection.model_id),
+        { alias: "Snapshot Direct", model: directModel("image", imageSelection.model_id), profile_id: imageSelection.profile_id },
+        { alias: "Snapshot Direct", model: directModel("video", videoSelection.model_id), profile_id: videoSelection.profile_id },
       ],
       defaults: {
         ...text.lease.defaults,
@@ -746,19 +764,127 @@ describe("Utility Standard service assembly", () => {
     expect(resolved).toEqual([imageSelection, videoSelection]);
   });
 
+  it("isolates same-provider models by exact profile for image and video", async () => {
+    const profileA = "provider_profile_01j00000000000000000000000";
+    const profileB = "provider_profile_01j00000000000000000000001";
+    const adapter = { id: "fixture-direct", version: "1.0.0" } as const;
+    const imageA = new Error("image profile A");
+    const imageB = new Error("image profile B");
+    const videoA = new Error("video profile A");
+    const videoB = new Error("video profile B");
+    const selection = { model_id: "shared-model", provider_id: "shared-provider" };
+    const registrations = [
+      {
+        descriptor: {
+          adapter,
+          execution: "direct",
+          media_kind: "image",
+          registry_identity: null,
+          runninghub_eligible: false,
+          selection,
+          supports_cancel: false,
+        },
+        image: { async generate() { throw imageA; } },
+        profile_id: profileA,
+      },
+      {
+        descriptor: {
+          adapter,
+          execution: "direct",
+          media_kind: "image",
+          registry_identity: null,
+          runninghub_eligible: false,
+          selection,
+          supports_cancel: false,
+        },
+        image: { async generate() { throw imageB; } },
+        profile_id: profileB,
+      },
+      {
+        descriptor: {
+          adapter,
+          execution: "direct",
+          media_kind: "video",
+          registry_identity: null,
+          runninghub_eligible: false,
+          selection,
+          supports_cancel: false,
+        },
+        profile_id: profileA,
+        video: { async generate() { throw videoA; } },
+      },
+      {
+        descriptor: {
+          adapter,
+          execution: "direct",
+          media_kind: "video",
+          registry_identity: null,
+          runninghub_eligible: false,
+          selection,
+          supports_cancel: false,
+        },
+        profile_id: profileB,
+        video: { async generate() { throw videoB; } },
+      },
+    ] as const;
+    const visual = new StandardVisualService({
+      artifactManifest: new StandardArtifactManifestRegistry(),
+      artifactStore: memoryArtifacts({
+        now: () => new Date("2026-08-14T00:00:00.000Z"),
+      }),
+      registry: new UtilityStandardCapabilityRegistry(registrations),
+    });
+    const generation = (profile_id: string, correlation_id: string) => ({
+      correlation_id,
+      height: 32,
+      inputs: [],
+      parameters: {},
+      prompt: "Exact profile routing.",
+      selection: { ...selection, profile_id },
+      task_id: taskId,
+      width: 32,
+    });
+
+    const outcomes = await Promise.allSettled([
+      visual.generateImage(
+        generation(profileA, "correlation_01j00000000000000000000001"),
+        new AbortController().signal,
+      ),
+      visual.generateImage(
+        generation(profileB, "correlation_01j00000000000000000000002"),
+        new AbortController().signal,
+      ),
+      visual.generateVideo(
+        generation(profileA, "correlation_01j00000000000000000000003"),
+        new AbortController().signal,
+      ),
+      visual.generateVideo(
+        generation(profileB, "correlation_01j00000000000000000000004"),
+        new AbortController().signal,
+      ),
+    ]);
+
+    expect(outcomes.map((outcome) =>
+      outcome.status === "rejected" ? outcome.reason : outcome.value
+    )).toEqual([imageA, imageB, videoA, videoB]);
+  });
+
   it("routes a non-default direct model through the exact task lease selection", async () => {
     const fixture = utilityStandardFixture({ fixtureCapabilities: false });
     const text = providerLease(5, "Snapshot Direct Catalog");
     const defaultSelection = {
       model_id: "image-default-5",
+      profile_id: "provider_profile_01j00000000000000000000005",
       provider_id: "provider-5",
     };
     const selected = {
       model_id: "image-selected-5",
+      profile_id: "provider_profile_01j00000000000000000000005",
       provider_id: "provider-5",
     };
     const disabled = {
       model_id: "image-disabled-5",
+      profile_id: "provider_profile_01j00000000000000000000005",
       provider_id: "provider-5",
     };
     const selectedFailure = new Error("selected non-default image lease");
@@ -778,9 +904,9 @@ describe("Utility Standard service assembly", () => {
       ...text.lease,
       catalog: [
         ...text.lease.catalog,
-        imageModel(defaultSelection.model_id),
-        imageModel(selected.model_id),
-        imageModel(disabled.model_id),
+        { alias: "Snapshot Direct Catalog", model: imageModel(defaultSelection.model_id), profile_id: defaultSelection.profile_id },
+        { alias: "Snapshot Direct Catalog", model: imageModel(selected.model_id), profile_id: selected.profile_id },
+        { alias: "Snapshot Direct Catalog", model: imageModel(disabled.model_id), profile_id: disabled.profile_id },
       ],
       defaults: {
         ...text.lease.defaults,
@@ -920,14 +1046,19 @@ function providerLease(
     defaults: {},
     profiles: [],
     revision,
-    schema_version: 3,
+    schema_version: 4,
   });
+  const profileId = providerProfileIdSchema.parse(
+    `provider_profile_${revision.toString(36).padStart(26, "0")}`,
+  );
   const selection = {
     model_id: `text-${revision}`,
+    profile_id: profileId,
     provider_id: `provider-${revision}`,
   };
   const speechSelection = {
     model_id: `speech-${revision}`,
+    profile_id: profileId,
     provider_id: `provider-${revision}`,
   };
   const selections: unknown[] = [];

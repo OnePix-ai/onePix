@@ -10,7 +10,7 @@ import {
   providerProfileIdSchema,
   providerSnapshotIdSchema,
   ProviderOperationError,
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   type CredentialRef,
   type GenerationArtifactRef,
   type GenerationTaskId,
@@ -18,7 +18,7 @@ import {
   type ProviderConfigSnapshot,
   type ProviderProfileId,
   type ProviderSnapshotId,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import { z } from "zod";
 
@@ -65,7 +65,7 @@ export interface DirectMediaTaskIdentity {
 
 export interface DirectMediaTaskProfileSnapshot {
   readonly digest: string;
-  readonly value: SafeProviderProfile;
+  readonly value: SafeProviderProfileV4;
 }
 
 export interface DirectMediaTaskModelSnapshot {
@@ -101,7 +101,7 @@ export interface DirectMediaTaskBindInput {
   readonly external_task_ref: string;
   readonly model: ModelDescriptor;
   readonly operation?: DirectMediaOperation;
-  readonly profile: SafeProviderProfile;
+  readonly profile: SafeProviderProfileV4;
   readonly protocol: DirectMediaProtocolBinding;
   readonly snapshot: ProviderConfigSnapshot;
   readonly task_id: GenerationTaskId;
@@ -280,7 +280,7 @@ const identityObjectSchema = z.object({
 
 const taskProfileSnapshotObjectSchema = z.object({
   digest: z.string().regex(SHA256_PATTERN),
-  value: safeProviderProfileSchema,
+  value: safeProviderProfileV4Schema,
 }).strict();
 
 const taskModelSnapshotObjectSchema = z.object({
@@ -311,7 +311,7 @@ const bindInputObjectSchema = z.object({
   external_task_ref: opaqueExternalTaskRefSchema,
   model: modelDescriptorSchema,
   operation: directMediaOperationSchema.optional(),
-  profile: safeProviderProfileSchema,
+  profile: safeProviderProfileV4Schema,
   protocol: directMediaProtocolBindingSchema,
   snapshot: z.unknown(),
   task_id: generationTaskIdSchema,
@@ -357,7 +357,7 @@ export function createDirectMediaTaskRecovery(
   return guardBinding(() => {
     const input = bindInputObjectSchema.parse(snapshotData(inputValue));
     const registrySnapshot = verifyProviderConfigSnapshot(input.snapshot);
-    const profile = freezeValue(input.profile) as SafeProviderProfile;
+    const profile = freezeValue(input.profile) as SafeProviderProfileV4;
     const model = freezeValue(input.model) as ModelDescriptor;
     const protocol = verifyDirectMediaProtocolBinding(input.protocol);
     const profileDigest = digestProfile(profile);
@@ -413,11 +413,11 @@ export function verifyDirectMediaTaskRecovery(value: unknown): DirectMediaTaskRe
   return guardBinding(() => verifyRecoveryInternal(value));
 }
 
-export function directMediaTaskProfileDigest(value: SafeProviderProfile): string {
+export function directMediaTaskProfileDigest(value: SafeProviderProfileV4): string {
   return guardBinding(() => {
-    const profile = safeProviderProfileSchema.parse(
+    const profile = safeProviderProfileV4Schema.parse(
       snapshotData(value),
-    ) as SafeProviderProfile;
+    ) as SafeProviderProfileV4;
     return digestProfile(profile);
   });
 }
@@ -631,7 +631,7 @@ function verifyRecoveryInternal(value: unknown): DirectMediaTaskRecovery {
     return value as DirectMediaTaskRecovery;
   }
   const recovery = recoveryObjectSchema.parse(snapshotData(value));
-  const profile = freezeValue(recovery.profile.value) as SafeProviderProfile;
+  const profile = freezeValue(recovery.profile.value) as SafeProviderProfileV4;
   const model = freezeValue(recovery.model.value) as ModelDescriptor;
   const protocol = verifyDirectMediaProtocolBinding(recovery.protocol);
   const identity = verifyIdentityInternal(recovery.identity);
@@ -735,7 +735,7 @@ function recoveryBody(
   };
 }
 
-function digestProfile(value: SafeProviderProfile): string {
+function digestProfile(value: SafeProviderProfileV4): string {
   return digestCanonical("onepix-direct-media-task-profile-v1", value);
 }
 

@@ -945,6 +945,7 @@ describe("provider contracts", () => {
 
   it("compiles a registry snapshot with a workflow ID resolver", () => {
     const workflowPort = {} as WorkflowExecutionPort;
+    const profileId = "provider_profile_01j00000000000000000000000";
     const workflow: WorkflowDescriptor = {
       adapter: { id: "comfyui", version: "1.0.0" },
       capabilities: ["image"],
@@ -962,7 +963,7 @@ describe("provider contracts", () => {
       defaults: {},
       snapshot: {} as ProviderRegistrySnapshot["snapshot"],
       snapshot_id: "provider_snapshot_" + "a".repeat(64),
-      workflow_catalog: [workflow],
+      workflow_catalog: [{ alias: "local-comfyui", profile_id: profileId, workflow }],
       resolveText: () => { throw new Error("unused"); },
       resolveVision: () => { throw new Error("unused"); },
       resolveImage: () => { throw new Error("unused"); },
@@ -972,6 +973,7 @@ describe("provider contracts", () => {
       resolveWorkflow: (selection, workflowId) => {
         expect(selection).toEqual({
           model_id: "workflow-runtime",
+          profile_id: profileId,
           provider_id: "comfyui.local",
           workflow_id: "image-flux",
         });
@@ -982,10 +984,19 @@ describe("provider contracts", () => {
     };
 
     expect(registry.resolveWorkflow(
-      { model_id: "workflow-runtime", provider_id: "comfyui.local", workflow_id: "image-flux" },
+      {
+        model_id: "workflow-runtime",
+        profile_id: profileId,
+        provider_id: "comfyui.local",
+        workflow_id: "image-flux",
+      },
       "image-flux",
     )).toBe(workflowPort);
-    expect(registry.workflow_catalog).toEqual([workflow]);
+    expect(registry.workflow_catalog).toEqual([{
+      alias: "local-comfyui",
+      profile_id: profileId,
+      workflow,
+    }]);
   });
 
   it("parses one safe provider snapshot and rejects secrets or unresolved defaults", () => {

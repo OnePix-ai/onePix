@@ -8,6 +8,12 @@ import {
   type ArtifactRecord,
 } from "@onepix/domain";
 import { normalizeProbe } from "@onepix/media";
+import type {
+  ModelDescriptor,
+  ProviderCapability,
+  SafeProviderProfileV4,
+} from "@onepix/model-ports";
+import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 import {
   createDigitalHumanIntendedArtifacts,
 } from "@onepix/pipelines";
@@ -19,9 +25,64 @@ import { StandardArtifactManifestRegistry } from
   "../src/utility/standard/media-service.js";
 
 const TASK_ID = "task_01k00000000000000000000000" as const;
-const SNAPSHOT_ID = `provider_snapshot_${"a".repeat(64)}`;
 const SIGNAL = new AbortController().signal;
 const intended = createDigitalHumanIntendedArtifacts(TASK_ID);
+const TEXT_PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const MEDIA_PROFILE_ID = "provider_profile_01j00000000000000000000001";
+const WORKFLOW_PROFILE_ID = "provider_profile_01j00000000000000000000002";
+
+function model(
+  providerId: string,
+  modelId: string,
+  capabilities: readonly ProviderCapability[],
+  adapterId: string,
+): ModelDescriptor {
+  return {
+    adapter: { id: adapterId, version: "1.0.0" },
+    capabilities,
+    input_modalities: ["text"],
+    model_id: modelId,
+    output_modalities: ["text"],
+    parameter_schema: {},
+    provider_id: providerId,
+    verified: true,
+    version: "1.0.0",
+  };
+}
+
+function profile(
+  profileId: string,
+  providerId: string,
+  adapterId: string,
+  models: readonly ModelDescriptor[],
+): SafeProviderProfileV4 {
+  return {
+    adapter: { id: adapterId, version: "1.0.0" },
+    alias: `${providerId} Production`,
+    config: {},
+    credential_kind: "bearer",
+    credential_ref: "credential_01j00000000000000000000000",
+    display_name: providerId,
+    enabled: true,
+    endpoint: { kind: "https", origin: `https://${providerId}.example`, proxy: null },
+    limits: {
+      concurrency: 1,
+      connect_timeout_ms: 1_000,
+      first_byte_timeout_ms: 1_000,
+      idle_timeout_ms: 1_000,
+      max_attempts: 1,
+      retry_base_delay_ms: 1,
+      retry_max_delay_ms: 1,
+      total_timeout_ms: 1_000,
+    },
+    models,
+    profile_id: profileId,
+    provider_id: providerId,
+    result_origins: [`https://${providerId}.example`],
+    template_id: `${providerId}-fixture`,
+    template_version: 1,
+  };
+}
 
 function digest(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -78,6 +139,34 @@ const videoProbe = normalizeProbe({
 });
 
 function createHarness(options: { abortCollect?: AbortController } = {}) {
+  const snapshot = createProviderConfigSnapshot({
+    defaults: {
+      text: {
+        model_id: "text-model",
+        profile_id: TEXT_PROFILE_ID,
+        provider_id: "fixture",
+      },
+    },
+    profiles: [
+      profile(TEXT_PROFILE_ID, "fixture", "fixture", [
+        model("fixture", "text-model", ["text"], "fixture"),
+      ]),
+      profile(MEDIA_PROFILE_ID, "dashscope", "dashscope-media", [
+        model("dashscope", "wan2.7-image", ["image"], "dashscope-media"),
+        model("dashscope", "wan2.7-r2v-2026-06-12", ["video"], "dashscope-media"),
+      ]),
+      profile(WORKFLOW_PROFILE_ID, "runninghub", "runninghub", [
+        model(
+          "runninghub",
+          "workflow-runtime",
+          ["workflow", "image", "speech", "video"],
+          "runninghub",
+        ),
+      ]),
+    ],
+    revision: 1,
+    schema_version: 4,
+  });
   const characterBytes = new Uint8Array([1, 2, 3]);
   const productBytes = new Uint8Array([4, 5, 6]);
   const providerImageBytes = new Uint8Array([7, 8, 9]);
@@ -212,11 +301,15 @@ function createHarness(options: { abortCollect?: AbortController } = {}) {
   }));
   const lease = {
     defaults: {
-      text: { model_id: "text-model", provider_id: "fixture" },
+      text: {
+        model_id: "text-model",
+        profile_id: TEXT_PROFILE_ID,
+        provider_id: "fixture",
+      },
     },
     resolveText: vi.fn(() => ({ generate: generateText })),
-    snapshot: { snapshot_id: SNAPSHOT_ID },
-    snapshot_id: SNAPSHOT_ID,
+    snapshot,
+    snapshot_id: snapshot.snapshot_id,
   };
   const dependencies = {
     artifactManifest,

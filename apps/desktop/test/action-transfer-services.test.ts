@@ -33,14 +33,27 @@ import { StandardArtifactManifestRegistry } from
 
 const TASK_ID = "task_01k00000000000000000000000" as const;
 const SIGNAL = new AbortController().signal;
+const DIRECT_PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const WORKFLOW_PROFILE_ID = "provider_profile_01j00000000000000000000001";
 const DIRECT_SELECTION = {
   model_id: "wan2.7-videoedit",
+  profile_id: DIRECT_PROFILE_ID,
   provider_id: "dashscope",
 };
 const WORKFLOW_SELECTION = {
   model_id: "workflow-runtime",
+  profile_id: WORKFLOW_PROFILE_ID,
   provider_id: "runninghub",
   workflow_id: "af-motion-transfer",
+};
+const DIRECT_LEGACY_SELECTION = {
+  model_id: DIRECT_SELECTION.model_id,
+  provider_id: DIRECT_SELECTION.provider_id,
+};
+const WORKFLOW_LEGACY_SELECTION = {
+  model_id: WORKFLOW_SELECTION.model_id,
+  provider_id: WORKFLOW_SELECTION.provider_id,
+  workflow_id: WORKFLOW_SELECTION.workflow_id,
 };
 
 function digest(bytes: Uint8Array): string {
@@ -186,6 +199,8 @@ function createHarness(options: {
     defaults: {},
     profiles: [{
       adapter,
+      alias: "Production",
+      config: {},
       credential_kind: "bearer",
       credential_ref: "credential_01j00000000000000000000000",
       display_name: "DashScope Direct Media",
@@ -206,12 +221,14 @@ function createHarness(options: {
         total_timeout_ms: 1_000,
       },
       models: [directModel],
-      profile_id: "provider_profile_01j00000000000000000000000",
+      profile_id: DIRECT_PROFILE_ID,
       provider_id: "dashscope",
       result_origins: ["https://dashscope-result.example"],
+      template_id: "dashscope-media",
+      template_version: 1,
     }],
     revision: 1,
-    schema_version: 3,
+    schema_version: 4,
   });
   const records: ArtifactRecord[] = [{
     created_at: "2026-08-03T00:00:00.000Z",
@@ -321,7 +338,7 @@ function createHarness(options: {
         media_kind: "video",
         registry_identity: descriptor.workflow_id,
         runninghub_eligible: true,
-        selection: WORKFLOW_SELECTION,
+        selection: WORKFLOW_LEGACY_SELECTION,
         supports_cancel: descriptor.supports_cancel,
       })),
     },
@@ -331,7 +348,7 @@ function createHarness(options: {
   };
   const unsupported = () => { throw new Error("unused"); };
   const lease = {
-    catalog: [directModel],
+    catalog: [{ alias: "Production", model: directModel, profile_id: DIRECT_PROFILE_ID }],
     defaults: {},
     release() {},
     resolveImage: unsupported,
@@ -344,7 +361,11 @@ function createHarness(options: {
     snapshot,
     snapshot_id: snapshot.snapshot_id,
     videoInputRoles: () => ["first_clip" as const, "reference_image" as const],
-    workflow_catalog: [descriptor],
+    workflow_catalog: [{
+      alias: "Production",
+      profile_id: WORKFLOW_PROFILE_ID,
+      workflow: descriptor,
+    }],
   } as unknown as ProviderRegistryLease;
   const media = { probe: vi.fn(async () => videoProbe()) };
   const dependencies = {
@@ -392,7 +413,9 @@ function generationRequest(
     prompt: "Match the reference dance",
     provider_duration_seconds: source === "direct" ? 10 : 30,
     reference_video: REFERENCE_VIDEO,
-    selection: source === "direct" ? DIRECT_SELECTION : WORKFLOW_SELECTION,
+    selection: source === "direct"
+      ? DIRECT_LEGACY_SELECTION
+      : WORKFLOW_LEGACY_SELECTION,
     source,
     task_id: TASK_ID,
     width: 1_280,
@@ -421,20 +444,20 @@ describe("Utility Action Transfer services", () => {
     expect(context.snapshot).toBe(harness.lease.snapshot);
     await expect(context.services.capabilities.resolve({
       reference_window_seconds: 30,
-      selection: DIRECT_SELECTION,
+      selection: DIRECT_LEGACY_SELECTION,
       task_id: TASK_ID,
     }, SIGNAL)).resolves.toEqual({
       provider_duration_seconds: 10,
-      selection: DIRECT_SELECTION,
+      selection: DIRECT_LEGACY_SELECTION,
       source: "direct",
     });
     await expect(context.services.capabilities.resolve({
       reference_window_seconds: 30,
-      selection: WORKFLOW_SELECTION,
+      selection: WORKFLOW_LEGACY_SELECTION,
       task_id: TASK_ID,
     }, SIGNAL)).resolves.toEqual({
       provider_duration_seconds: 30,
-      selection: WORKFLOW_SELECTION,
+      selection: WORKFLOW_LEGACY_SELECTION,
       source: "workflow",
     });
 

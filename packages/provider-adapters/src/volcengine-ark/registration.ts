@@ -1,7 +1,7 @@
 import {
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   type ModelDescriptor,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
@@ -42,10 +42,10 @@ export type VolcengineArkRegistrationDependencies = Omit<
 };
 
 export function createVolcengineArkBindings(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
 ): readonly DirectMediaModelBinding[] {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (
       parsed.adapter.id !== ADAPTER.id ||
       parsed.adapter.version !== ADAPTER.version ||
@@ -73,6 +73,7 @@ export function createVolcengineArkBindings(
         ? createDirectMediaModelBinding({
           model,
           parameters: seedreamImageParameterValidator,
+          profile_id: parsed.profile_id,
           protocol: createDirectMediaProtocolBinding({
             adapter: ADAPTER,
             capability: "image",
@@ -91,6 +92,7 @@ export function createVolcengineArkBindings(
         : createDirectMediaModelBinding({
           model,
           parameters: seedanceVideoParameterValidator,
+          profile_id: parsed.profile_id,
           protocol: createDirectMediaProtocolBinding({
             adapter: ADAPTER,
             capability: "video",
@@ -113,7 +115,7 @@ export function createVolcengineArkBindings(
 }
 
 export function createVolcengineArkRegistration(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   bindings: readonly DirectMediaModelBinding[],
   dependencies: VolcengineArkRegistrationDependencies,
 ): VolcengineArkRegistration {
@@ -162,6 +164,7 @@ export function createVolcengineArkRegistration(
     directMediaBindings: pinnedBindings,
     dispose() {},
     models: pinnedProfile.models,
+    profile_id: pinnedProfile.profile_id,
   });
 }
 
@@ -199,11 +202,11 @@ function pinBindings(bindings: readonly DirectMediaModelBinding[]): readonly Dir
 }
 
 function pinProfile(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   bindings: readonly DirectMediaModelBinding[],
-): SafeProviderProfile {
+): SafeProviderProfileV4 {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (
       parsed.adapter.id !== ADAPTER.id ||
       parsed.adapter.version !== ADAPTER.version ||
@@ -215,14 +218,14 @@ function pinProfile(
       parsed.models.some((model) => !validModel(parsed, model, bindings)) ||
       bindings.length !== parsed.models.length
     ) throw invalidRegistration();
-    return freezeValue(parsed) as SafeProviderProfile;
+    return freezeValue(parsed) as SafeProviderProfileV4;
   } catch {
     throw invalidRegistration();
   }
 }
 
 function validModel(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   model: ModelDescriptor,
   bindings: readonly DirectMediaModelBinding[],
 ): boolean {
@@ -242,7 +245,7 @@ function validModel(
       canonicalProviderJson(model.output_modalities) === canonicalProviderJson(["video"]) &&
       model.verified &&
       canonicalProviderJson(model.parameter_schema) === canonicalProviderJson(seedanceVideoParameterValidator.parameter_schema) &&
-      directMediaModelBindingMatchesModel(binding, model) &&
+      directMediaModelBindingMatchesModel(binding, profile.profile_id, model) &&
       binding.protocol.operation === "ark-video" &&
       binding.protocol.output_policy === "ark-managed" &&
       binding.protocol.protocol === VIDEO_PROTOCOL &&
@@ -264,7 +267,7 @@ function validModel(
     model.verified &&
     canonicalProviderJson(model.parameter_schema) === canonicalProviderJson(seedreamImageParameterValidator.parameter_schema) &&
     binding !== undefined &&
-    directMediaModelBindingMatchesModel(binding, model) &&
+    directMediaModelBindingMatchesModel(binding, profile.profile_id, model) &&
     binding.protocol.capability === "image" &&
     binding.protocol.operation === "ark-image" &&
     binding.protocol.output_policy === "base64-only" &&
@@ -288,7 +291,7 @@ function bindingFor(
   );
 }
 
-function capabilitiesFor(profile: SafeProviderProfile): readonly ("image" | "video")[] {
+function capabilitiesFor(profile: SafeProviderProfileV4): readonly ("image" | "video")[] {
   const capabilities: Array<"image" | "video"> = [];
   if (profile.models.some((model) => model.capabilities.includes("image"))) capabilities.push("image");
   if (profile.models.some((model) => model.capabilities.includes("video"))) capabilities.push("video");
@@ -296,14 +299,14 @@ function capabilitiesFor(profile: SafeProviderProfile): readonly ("image" | "vid
 }
 
 function assertOperational(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   model: ModelDescriptor,
-  pinnedProfile: SafeProviderProfile,
+  pinnedProfile: SafeProviderProfileV4,
   bindings: readonly DirectMediaModelBinding[],
   profileJson: string,
 ): void {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (
       canonicalProviderJson(parsed) !== profileJson ||
       !pinnedProfile.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(model)) ||

@@ -4,7 +4,7 @@ import {
 } from "@onepix/domain";
 import { z } from "zod";
 
-import { capabilitySelectionSchema } from "../capability.js";
+import { legacyCapabilitySelectionSchema } from "../capability-legacy.js";
 import { draftSpeechSchema, normalizedSpeechSchema } from "../speech.js";
 import { standardSafeJsonRecordSchema } from "../standard/safety.js";
 
@@ -92,7 +92,7 @@ const draftAnimationSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("provider"),
     parameters: standardSafeJsonRecordSchema.optional(),
-    selection: capabilitySelectionSchema,
+    selection: legacyCapabilitySelectionSchema,
   }).strict(),
 ]);
 
@@ -101,7 +101,7 @@ const normalizedAnimationSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("provider"),
     parameters: standardSafeJsonRecordSchema,
-    selection: capabilitySelectionSchema,
+    selection: legacyCapabilitySelectionSchema,
   }).strict(),
 ]);
 
@@ -114,7 +114,7 @@ const normalizedExecutionSchema = z.object({
 }).strict();
 
 export const assetBasedDraftInputSchema = z.object({
-  analysis: capabilitySelectionSchema.optional(),
+  analysis: legacyCapabilitySelectionSchema.optional(),
   animation: draftAnimationSchema.optional(),
   assets: assetListSchema,
   bgm: draftBgmSchema.optional(),
@@ -130,7 +130,7 @@ export const assetBasedDraftInputSchema = z.object({
 }).strict();
 
 const rawAssetBasedInputSchema = z.object({
-  analysis: capabilitySelectionSchema,
+  analysis: legacyCapabilitySelectionSchema,
   animation: normalizedAnimationSchema,
   assets: assetListSchema,
   bgm: normalizedBgmSchema,

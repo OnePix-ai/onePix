@@ -15,7 +15,7 @@ import {
   type CredentialLease,
   type CredentialResolverPort,
   type ProviderConfigSnapshot,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type SpeechSynthesisRequest,
 } from "@onepix/model-ports";
 import {
@@ -199,10 +199,12 @@ afterAll(async () => {
   ));
 });
 
-function edgeProfile(label: string): SafeProviderProfile {
+function edgeProfile(label: string): SafeProviderProfileV4 {
   const adapter = { id: "edge-speech", version: "1.0.0" } as const;
   return {
     adapter,
+    alias: "edge-speech",
+    config: {},
     credential_kind: "none",
     display_name: label,
     enabled: true,
@@ -231,13 +233,17 @@ function edgeProfile(label: string): SafeProviderProfile {
     profile_id: "provider_profile_01j00000000000000000000001",
     provider_id: "edge-speech",
     result_origins: [],
+    template_id: "edge-speech",
+    template_version: 1,
   };
 }
 
-function comfyProfile(): SafeProviderProfile {
+function comfyProfile(): SafeProviderProfileV4 {
   const adapter = { id: "comfyui", version: "1.0.0" } as const;
   return {
     adapter,
+    alias: "comfyui-speech",
+    config: {},
     credential_kind: "none",
     display_name: "Local ComfyUI Speech",
     enabled: true,
@@ -271,11 +277,13 @@ function comfyProfile(): SafeProviderProfile {
     profile_id: "provider_profile_01j00000000000000000000002",
     provider_id: "comfyui.local",
     result_origins: [],
+    template_id: "comfyui-local",
+    template_version: 1,
   };
 }
 
 function snapshot(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   revision: number,
 ): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
@@ -284,12 +292,13 @@ function snapshot(
         model_id: profile.provider_id === "edge-speech"
           ? "edge-read-aloud"
           : "workflow-runtime",
+        profile_id: profile.profile_id,
         provider_id: profile.provider_id,
       },
     },
     profiles: [profile],
     revision,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -321,7 +330,7 @@ function audioStream(bytes: Uint8Array): EdgeTtsAudioStream {
 
 function createHost(options: {
   readonly comfyTransport?: FixtureComfyTransport;
-  readonly edgeRuntime?: (profile: SafeProviderProfile) => ReturnType<
+  readonly edgeRuntime?: (profile: SafeProviderProfileV4) => ReturnType<
     typeof createUtilityEdgeSpeechRuntime
   >;
 }): UtilityProviderHost {
@@ -539,6 +548,7 @@ describe("Speech providers offline runtime integration", () => {
 
     const workflow = lease.resolveWorkflow({
       model_id: "workflow-runtime",
+      profile_id: "provider_profile_01j00000000000000000000002",
       provider_id: "comfyui.local",
       workflow_id: "tts-edge",
     }, "tts-edge");
@@ -553,6 +563,7 @@ describe("Speech providers offline runtime integration", () => {
       resources: [],
       selection: {
         model_id: "workflow-runtime",
+        profile_id: "provider_profile_01j00000000000000000000002",
         provider_id: "comfyui.local",
         workflow_id: "tts-edge",
       },

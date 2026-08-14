@@ -4,9 +4,9 @@ import {
 } from "@onepix/domain";
 
 import {
-  capabilitySelectionSchema,
-  type CapabilitySelection,
-} from "../capability.js";
+  legacyCapabilitySelectionSchema,
+  type LegacyCapabilitySelection,
+} from "../capability-legacy.js";
 import {
   assetBasedDraftInputSchema,
   assetBasedInputSchema,
@@ -15,7 +15,7 @@ import {
 import { normalizeSpeechInput } from "../speech.js";
 
 export interface CreateAssetBasedInputOptions {
-  readonly defaultAnalysis: CapabilitySelection;
+  readonly defaultAnalysis: LegacyCapabilitySelection;
   readonly defaultTemplate: TemplateBundleRef;
 }
 
@@ -31,7 +31,7 @@ export function createAssetBasedInput(
   draftValue: unknown,
   options: CreateAssetBasedInputOptions,
 ): AssetBasedInputV1 {
-  const defaultAnalysis = capabilitySelectionSchema.parse(options.defaultAnalysis);
+  const defaultAnalysis = legacyCapabilitySelectionSchema.parse(options.defaultAnalysis);
   const defaultTemplate = templateBundleRefSchema.parse(options.defaultTemplate);
   const draft = assetBasedDraftInputSchema.parse(draftValue);
   const music = draft.bgm?.music ?? null;

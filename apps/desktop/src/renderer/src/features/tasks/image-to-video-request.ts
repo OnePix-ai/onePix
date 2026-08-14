@@ -23,10 +23,20 @@ export function createImageToVideoPipelineRequest(
       parameters: {},
       prompt: draft.prompt,
       schema_version: 1,
-      selection: draft.selection,
+      selection: legacySelection(draft.selection),
     }),
     pipeline_id: "image-to-video",
     pipeline_version: "1.0.0",
     schema_version: 1,
   });
+}
+
+function legacySelection(selection: CapabilitySelection) {
+  return {
+    model_id: selection.model_id,
+    provider_id: selection.provider_id,
+    ...(selection.workflow_id === undefined
+      ? {}
+      : { workflow_id: selection.workflow_id }),
+  };
 }

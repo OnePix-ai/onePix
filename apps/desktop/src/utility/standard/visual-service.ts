@@ -1,4 +1,8 @@
-import type { ArtifactStore } from "@onepix/application";
+import {
+  capabilitySelectionSchema,
+  type ArtifactStore,
+  type CapabilitySelection,
+} from "@onepix/application";
 import {
   artifactRecordSchema,
   artifactRefSchema,
@@ -7,15 +11,17 @@ import {
   type ArtifactRef,
 } from "@onepix/domain";
 import {
+  imageGenerationRequestSchema,
   imageGenerationResultSchema,
+  providerProfileIdSchema,
+  videoGenerationRequestSchema,
   videoGenerationResultSchema,
   workflowExecutionResultSchema,
   workflowSubmissionSchema,
   workflowSubmitRequestSchema,
   type ImageGenerationPort,
-  type ImageGenerationRequest,
+  type ProviderProfileId,
   type VideoGenerationPort,
-  type VideoGenerationRequest,
   type WorkflowExecutionPort,
   type WorkflowSubmitRequest,
 } from "@onepix/model-ports";
@@ -26,6 +32,7 @@ import {
   type StandardCapabilityDescriptor,
   type StandardCapabilityPort,
   type StandardCapabilityResolveRequest,
+  type StandardAssetPort,
   type StandardPublishedArtifact,
   type StandardWorkflowCancelRequest,
   type StandardWorkflowCollectRequest,
@@ -43,6 +50,7 @@ import type {
 export interface UtilityStandardCapabilityRegistration {
   readonly descriptor: StandardCapabilityDescriptor;
   readonly image?: ImageGenerationPort | undefined;
+  readonly profile_id: ProviderProfileId | null;
   readonly video?: VideoGenerationPort | undefined;
   readonly workflow?: WorkflowExecutionPort | undefined;
   readonly workflow_identity?: Omit<WorkflowTaskIdentity, "external_task_ref"> | undefined;
@@ -66,14 +74,22 @@ export class UtilityStandardCapabilityRegistry
   constructor(
     registrations: readonly UtilityStandardCapabilityRegistration[],
   ) {
-    this.#registrations = Object.freeze(registrations.map((registration) =>
-      Object.freeze({
+    this.#registrations = Object.freeze(registrations.map((registration) => {
+      const descriptor = parseStandardCapabilityDescriptor(
+        registration.descriptor,
+      );
+      const profileId = registration.profile_id === null
+        ? null
+        : providerProfileIdSchema.parse(registration.profile_id);
+      if ((descriptor.selection === null) !== (profileId === null)) {
+        throw new TypeError("Standard capability registration is invalid");
+      }
+      return Object.freeze({
         ...registration,
-        descriptor: parseStandardCapabilityDescriptor(
-          registration.descriptor,
-        ),
-      })
-    ));
+        descriptor,
+        profile_id: profileId,
+      });
+    }));
   }
 
   async resolve(
@@ -85,10 +101,34 @@ export class UtilityStandardCapabilityRegistry
   }
 
   registration(
-    requestValue: StandardCapabilityResolveRequest,
+    requestValue: StandardCapabilityResolveRequest | (
+      Omit<StandardCapabilityResolveRequest, "selection"> & {
+        readonly selection: CapabilitySelection | null;
+      }
+    ),
   ): UtilityStandardCapabilityRegistration {
-    const request = parseStandardCapabilityResolveRequest(requestValue);
-    const matches = this.#registrations.filter(({ descriptor }) => {
+    const selection = requestValue.selection;
+    const exact = selection !== null && Object.prototype.hasOwnProperty.call(
+      selection,
+      "profile_id",
+    )
+      ? capabilitySelectionSchema.safeParse(selection)
+      : undefined;
+    if (exact !== undefined && !exact.success) throw capabilityMissing;
+    const request = parseStandardCapabilityResolveRequest({
+      ...requestValue,
+      selection: selection === null
+        ? null
+        : {
+            model_id: selection.model_id,
+            provider_id: selection.provider_id,
+            ...(selection.workflow_id === undefined
+              ? {}
+              : { workflow_id: selection.workflow_id }),
+          },
+    });
+    const matches = this.#registrations.filter(({ descriptor, profile_id }) => {
+      if (exact?.success && exact.data.profile_id !== profile_id) return false;
       try {
         parseStandardCapabilityResolution(request, descriptor);
         return true;
@@ -123,7 +163,7 @@ export class StandardVisualService {
   }
 
   async generateImage(
-    request: ImageGenerationRequest,
+    request: Parameters<StandardAssetPort["generateImage"]>[0],
     signal: AbortSignal,
   ): Promise<StandardPublishedArtifact> {
     const registration = this.#registry.registration({
@@ -137,17 +177,21 @@ export class StandardVisualService {
     ) {
       throw capabilityMissing;
     }
-    const before = await this.#snapshot(request.task_id, signal);
+    const boundRequest = imageGenerationRequestSchema.parse({
+      ...request,
+      selection: exactRegistrationSelection(registration),
+    });
+    const before = await this.#snapshot(boundRequest.task_id, signal);
     throwIfAborted(signal);
     const result = imageGenerationResultSchema.parse(
-      await registration.image.generate(request, signal),
+      await registration.image.generate(boundRequest, signal),
     );
     if (
       result.adapter.id !== registration.descriptor.adapter.id ||
       result.adapter.version !== registration.descriptor.adapter.version ||
-      result.task_id !== request.task_id ||
-      result.width !== request.width ||
-      result.height !== request.height ||
+      result.task_id !== boundRequest.task_id ||
+      result.width !== boundRequest.width ||
+      result.height !== boundRequest.height ||
       result.diagnostics.length !== 0
     ) {
       throw generationFailure;
@@ -156,7 +200,7 @@ export class StandardVisualService {
   }
 
   async generateVideo(
-    request: VideoGenerationRequest,
+    request: Parameters<StandardAssetPort["generateVideo"]>[0],
     signal: AbortSignal,
   ): Promise<StandardPublishedArtifact> {
     const registration = this.#registry.registration({
@@ -170,17 +214,21 @@ export class StandardVisualService {
     ) {
       throw capabilityMissing;
     }
-    const before = await this.#snapshot(request.task_id, signal);
+    const boundRequest = videoGenerationRequestSchema.parse({
+      ...request,
+      selection: exactRegistrationSelection(registration),
+    });
+    const before = await this.#snapshot(boundRequest.task_id, signal);
     throwIfAborted(signal);
     const result = videoGenerationResultSchema.parse(
-      await registration.video.generate(request, signal),
+      await registration.video.generate(boundRequest, signal),
     );
     if (
       result.adapter.id !== registration.descriptor.adapter.id ||
       result.adapter.version !== registration.descriptor.adapter.version ||
-      result.task_id !== request.task_id ||
-      result.width !== request.width ||
-      result.height !== request.height ||
+      result.task_id !== boundRequest.task_id ||
+      result.width !== boundRequest.width ||
+      result.height !== boundRequest.height ||
       result.diagnostics.length !== 0
     ) {
       throw generationFailure;
@@ -189,14 +237,15 @@ export class StandardVisualService {
   }
 
   async submitWorkflow(
-    request: WorkflowSubmitRequest,
+    request: Parameters<StandardAssetPort["submitWorkflow"]>[0],
     signal: AbortSignal,
   ) {
     const registration = this.#workflowRegistration(request);
-    const before = await this.#snapshot(request.task_id, signal);
+    const boundRequest = bindWorkflowRequest(request, registration);
+    const before = await this.#snapshot(boundRequest.task_id, signal);
     throwIfAborted(signal);
     const submission = workflowSubmissionSchema.parse(
-      await registration.workflow!.submit(request, signal),
+      await registration.workflow!.submit(boundRequest, signal),
     );
     if (
       submission.adapter.id !== registration.descriptor.adapter.id ||
@@ -213,7 +262,7 @@ export class StandardVisualService {
     }
     this.#workflowPublications.set(identityKey, {
       before,
-      request: workflowRequestIdentity(request),
+      request: workflowRequestIdentity(boundRequest),
     });
     return submission;
   }
@@ -223,6 +272,7 @@ export class StandardVisualService {
     signal: AbortSignal,
   ): Promise<StandardWorkflowPublishedArtifact> {
     const registration = this.#workflowRegistration(input.request);
+    const boundRequest = bindWorkflowRequest(input.request, registration);
     const identityKey = workflowPublicationKey(
       registration,
       input.external_task_ref,
@@ -232,18 +282,18 @@ export class StandardVisualService {
     );
     if (
       publication !== undefined &&
-      publication.request !== workflowRequestIdentity(input.request)
+      publication.request !== workflowRequestIdentity(boundRequest)
     ) {
       throw generationFailure;
     }
     const before = publication?.before ??
-      await this.#snapshot(input.request.task_id, signal);
+      await this.#snapshot(boundRequest.task_id, signal);
     throwIfAborted(signal);
     const result = workflowExecutionResultSchema.parse(
       await registration.workflow!.collect({
-        correlation_id: input.request.correlation_id,
+        correlation_id: boundRequest.correlation_id,
         external_task_ref: input.external_task_ref,
-        task_id: input.request.task_id,
+        task_id: boundRequest.task_id,
       }, signal),
     );
     const descriptor = registration.descriptor;
@@ -252,7 +302,7 @@ export class StandardVisualService {
       result.adapter.id !== descriptor.adapter.id ||
       result.adapter.version !== descriptor.adapter.version ||
       result.external_task_ref !== input.external_task_ref ||
-      result.task_id !== input.request.task_id ||
+      result.task_id !== boundRequest.task_id ||
       result.diagnostics.length !== 0 ||
       result.artifacts.length !== 1 ||
       result.artifacts[0]!.kind !== descriptor.media_kind
@@ -273,6 +323,7 @@ export class StandardVisualService {
     signal: AbortSignal,
   ): Promise<void> {
     const registration = this.#workflowRegistration(input.request);
+    const boundRequest = bindWorkflowRequest(input.request, registration);
     const descriptor = registration.descriptor;
     if (descriptor.execution !== "workflow" || !descriptor.supports_cancel) {
       throw generationFailure;
@@ -286,21 +337,21 @@ export class StandardVisualService {
     );
     if (
       publication !== undefined &&
-      publication.request !== workflowRequestIdentity(input.request)
+      publication.request !== workflowRequestIdentity(boundRequest)
     ) {
       throw generationFailure;
     }
     throwIfAborted(signal);
     await registration.workflow!.cancel({
-      correlation_id: input.request.correlation_id,
+      correlation_id: boundRequest.correlation_id,
       external_task_ref: input.external_task_ref,
-      task_id: input.request.task_id,
+      task_id: boundRequest.task_id,
     }, signal);
     this.#workflowPublications.delete(identityKey);
   }
 
   #workflowRegistration(
-    request: WorkflowSubmitRequest,
+    request: Parameters<StandardAssetPort["submitWorkflow"]>[0],
   ): UtilityStandardCapabilityRegistration & {
     readonly workflow: WorkflowExecutionPort;
   } {
@@ -371,13 +422,36 @@ export class StandardVisualService {
 }
 
 function workflowMediaKind(
-  request: WorkflowSubmitRequest,
+  request: Parameters<StandardAssetPort["submitWorkflow"]>[0],
 ): "audio" | "image" | "video" {
   const operation = request.parameters.operation;
   if (operation === "speech") return "audio";
   if (operation === "image") return "image";
   if (operation === "video") return "video";
   throw generationFailure;
+}
+
+function exactRegistrationSelection(
+  registration: UtilityStandardCapabilityRegistration,
+): CapabilitySelection {
+  const selection = registration.descriptor.selection;
+  if (selection === null || registration.profile_id === null) {
+    throw capabilityMissing;
+  }
+  return capabilitySelectionSchema.parse({
+    ...selection,
+    profile_id: registration.profile_id,
+  });
+}
+
+function bindWorkflowRequest(
+  request: Parameters<StandardAssetPort["submitWorkflow"]>[0],
+  registration: UtilityStandardCapabilityRegistration,
+): WorkflowSubmitRequest {
+  return workflowSubmitRequestSchema.parse({
+    ...request,
+    selection: exactRegistrationSelection(registration),
+  });
 }
 
 function workflowRequestIdentity(request: WorkflowSubmitRequest): string {

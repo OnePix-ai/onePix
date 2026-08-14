@@ -1,7 +1,7 @@
 import { resourceRefSchema } from "@onepix/domain";
 import { z } from "zod";
 
-import { capabilitySelectionSchema } from "../capability.js";
+import { legacyCapabilitySelectionSchema } from "../capability-legacy.js";
 import { standardSafeJsonRecordSchema } from "../standard/safety.js";
 
 const maxPromptCodePoints = 20_000;
@@ -80,7 +80,7 @@ export const actionTransferDraftInputSchema = z.object({
   prompt: actionPromptSchema,
   reference_video: resourceRefSchema,
   schema_version: z.literal(1),
-  selection: capabilitySelectionSchema,
+  selection: legacyCapabilitySelectionSchema,
 }).strict().superRefine(assertResourceOwnershipAndDistinctness);
 
 export const actionTransferInputSchema = z.object({
@@ -90,7 +90,7 @@ export const actionTransferInputSchema = z.object({
   prompt: normalizedActionPromptSchema,
   reference_video: resourceRefSchema,
   schema_version: z.literal(1),
-  selection: capabilitySelectionSchema,
+  selection: legacyCapabilitySelectionSchema,
   width: z.literal(1_280),
 }).strict().superRefine(assertResourceOwnershipAndDistinctness);
 

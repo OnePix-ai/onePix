@@ -19,12 +19,9 @@ import {
   type NormalizedProbe,
 } from "@onepix/media";
 import {
-  imageGenerationRequestSchema,
   opaqueExternalTaskRefSchema,
   parseSpeechRequest,
-  videoGenerationRequestSchema,
   workflowSubmissionSchema,
-  workflowSubmitRequestSchema,
 } from "@onepix/model-ports";
 import { z } from "zod";
 
@@ -48,6 +45,7 @@ import { orderedMapBounded } from "../scheduler.js";
 import {
   standardMeasuredPublishedArtifactSchema,
   standardPublishedArtifactSchema,
+  type StandardAssetPort,
   type StandardPublishedArtifact,
   type StandardRenderedArtifact,
   type StandardServices,
@@ -305,13 +303,12 @@ function renderRequest(
 
 async function collectWorkflow(
   key: string,
-  requestValue: unknown,
+  request: Parameters<StandardAssetPort["submitWorkflow"]>[0],
   descriptor: Extract<StandardCapabilityDescriptor, { readonly execution: "workflow" }>,
   services: StandardServices,
   signal: AbortSignal,
   runtime: PipelineStepRuntime,
 ): Promise<StandardWorkflowPublishedArtifact> {
-  const request = parseOrFail(workflowSubmitRequestSchema, requestValue);
   const saved = runtime.externalTaskRef(key);
   let externalRef = saved === undefined
     ? undefined
@@ -365,7 +362,7 @@ async function speechForFrame(
   runtime: PipelineStepRuntime,
 ): Promise<MeasuredArtifact> {
   if (descriptor.execution === "workflow") {
-    const request = workflowSubmitRequestSchema.parse({
+    const request: Parameters<StandardAssetPort["submitWorkflow"]>[0] = Object.freeze({
       artifacts: [],
       correlation_id: correlationId(frame.index, "speech"),
       parameters: {
@@ -435,7 +432,7 @@ async function visualForFrame(
   };
 
   if (descriptor.execution === "workflow") {
-    const request = workflowSubmitRequestSchema.parse({
+    const request: Parameters<StandardAssetPort["submitWorkflow"]>[0] = Object.freeze({
       artifacts: [],
       correlation_id: correlationId(frame.index, kind),
       parameters: {
@@ -471,14 +468,16 @@ async function visualForFrame(
     width: context.template.canvas.width,
   };
   if (kind === "image") {
-    const request = imageGenerationRequestSchema.parse(requestValue);
+    const request: Parameters<StandardAssetPort["generateImage"]>[0] =
+      Object.freeze(requestValue);
     return parsePublished(
       await services.assets.generateImage(request, signal),
       context.task_id,
       ["image"],
     );
   }
-  const request = videoGenerationRequestSchema.parse(requestValue);
+  const request: Parameters<StandardAssetPort["generateVideo"]>[0] =
+    Object.freeze(requestValue);
   return parseMeasured(
     await services.assets.generateVideo(request, signal),
     context.task_id,

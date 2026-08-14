@@ -46,6 +46,7 @@ function resource(owner = taskId): ResourceRef {
 
 const selection = {
   model_id: "flux-1-dev",
+  profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "runninghub",
   workflow_id: "image-to-video/v1",
 };
@@ -261,7 +262,11 @@ describe("provider-neutral generation contracts", () => {
       max_output_tokens: 1_024,
       prompt: "Describe the subject.",
       response_format: "json",
-      selection: { model_id: "qwen-vl", provider_id: "dashscope" },
+      selection: {
+        model_id: "qwen-vl",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "dashscope",
+      },
       task_id: taskId,
       temperature: 0,
     }).inputs).toHaveLength(1);
@@ -556,7 +561,11 @@ describe("provider-neutral generation contracts", () => {
     }).selection.workflow_id).toHaveLength(256);
     expect(textGenerationRequestSchema.parse({
       ...validTextRequest,
-      selection: { model_id: selection.model_id, provider_id: selection.provider_id },
+      selection: {
+        model_id: selection.model_id,
+        profile_id: selection.profile_id,
+        provider_id: selection.provider_id,
+      },
     }).selection.workflow_id).toBeUndefined();
     expect(() => textGenerationRequestSchema.parse({
       ...validTextRequest,

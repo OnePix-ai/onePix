@@ -1,7 +1,7 @@
 import { resourceRefSchema } from "@onepix/domain";
 import { z } from "zod";
 
-import { capabilitySelectionSchema } from "./capability.js";
+import { legacyCapabilitySelectionSchema } from "./capability-legacy.js";
 
 const optionalResourceRefSchema = resourceRefSchema.nullable().optional();
 
@@ -15,7 +15,7 @@ export const draftSpeechSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("workflow"),
     reference_audio: optionalResourceRefSchema,
-    selection: capabilitySelectionSchema,
+    selection: legacyCapabilitySelectionSchema,
     speed: z.number().min(0.5).max(2).optional(),
     voice_id: z.string().min(1).max(256).optional(),
   }).strict(),
@@ -31,7 +31,7 @@ export const normalizedSpeechSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("workflow"),
     reference_audio: resourceRefSchema.nullable(),
-    selection: capabilitySelectionSchema,
+    selection: legacyCapabilitySelectionSchema,
     speed: z.number().min(0.5).max(2),
     voice_id: z.string().min(1).max(256),
   }).strict(),

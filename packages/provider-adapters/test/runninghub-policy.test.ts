@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   ProviderOperationError,
   type ProviderFailureCode,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 
 import type { ProviderHttpResponse } from "../src/http/contracts.js";
@@ -28,8 +28,10 @@ import {
 } from "../src/runninghub/schemas.js";
 import { RunningHubTaskStateStore } from "../src/runninghub/task-state.js";
 
-const PROFILE: SafeProviderProfile = {
+const PROFILE: SafeProviderProfileV4 = {
   adapter: { id: "runninghub", version: "1.0.0" },
+  alias: "runninghub",
+  config: {},
   credential_kind: "bearer",
   credential_ref: "credential_01j00000000000000000000000",
   display_name: "RunningHub",
@@ -63,6 +65,8 @@ const PROFILE: SafeProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "runninghub",
   result_origins: ["https://www.runninghub.cn"],
+  template_id: "runninghub",
+  template_version: 1,
 };
 
 const CORRELATION_ID = "correlation_01j00000000000000000000000";

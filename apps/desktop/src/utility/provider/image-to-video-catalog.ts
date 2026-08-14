@@ -33,10 +33,11 @@ export function createImageToVideoCapabilityCatalog(
   workflows?: UtilityWorkflowCatalog,
 ): readonly ImageToVideoCapabilityEntry[] {
   const entries: ImageToVideoCapabilityEntry[] = [];
-  for (const model of registry.catalog) {
+  for (const { alias, model, profile_id } of registry.catalog) {
     if (!model.capabilities.includes("video")) continue;
     const selection = {
       model_id: model.model_id,
+      profile_id,
       provider_id: model.provider_id,
     };
     let roles: readonly VideoGenerationInput["kind"][];
@@ -52,28 +53,25 @@ export function createImageToVideoCapabilityCatalog(
       throw error;
     }
     if (!isFirstFrameImageToVideoRoles(roles)) continue;
-    const profile = registry.snapshot.profiles.find(
-      (candidate) => candidate.provider_id === model.provider_id,
-    );
-    if (profile === undefined) continue;
     entries.push(parseEntry({
-      display_name: `${model.model_id} (${profile.display_name})`,
+      display_name: `${model.model_id} (${alias})`,
       selection,
       source: "direct",
     }));
   }
 
   if (workflows !== undefined) {
-    for (const descriptor of registry.workflow_catalog) {
+    for (const { alias, profile_id, workflow: descriptor } of registry.workflow_catalog) {
       if (!isImageToVideoWorkflowDescriptor(descriptor)) continue;
       const bundle = findExactBundle(descriptor, workflows);
       if (bundle === undefined || !isCanonicalImageToVideoBundle(bundle)) {
         continue;
       }
       entries.push(parseEntry({
-        display_name: `${descriptor.display_name} (${descriptor.provider_id})`,
+        display_name: `${descriptor.display_name} (${alias})`,
         selection: {
           model_id: descriptor.model_id,
+          profile_id,
           provider_id: descriptor.provider_id,
           workflow_id: descriptor.workflow_id,
         },

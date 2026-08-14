@@ -21,7 +21,12 @@ import type {
 import type { UtilityExecutionMode } from "../../utility-execution-mode.js";
 
 const fixtureProfileId = "provider_profile_00000000000000000000000000";
-const fixtureModelDigest = digestSelection("fixture", "fixture-agent-model", "fixture");
+const fixtureModelDigest = digestSelection(
+  fixtureProfileId,
+  "fixture",
+  "fixture-agent-model",
+  "fixture",
+);
 
 export interface AgentRuntimeSelectionV1 {
   readonly model_digest: string;
@@ -104,6 +109,7 @@ export function createAgentRuntimeFactory(
         }
         const text = lease.resolveText({
           model_id: selected.model_id,
+          profile_id: selected.profile_id,
           provider_id: selected.provider_id,
         });
         const adapter = runtimeBuilder({
@@ -145,6 +151,7 @@ function selectionFromLease(
   if (selected === undefined) return undefined;
   const profile = lease.snapshot.profiles.find((candidate) =>
     candidate.enabled &&
+    candidate.profile_id === selected.profile_id &&
     candidate.provider_id === selected.provider_id &&
     candidate.models.some((model) =>
       model.model_id === selected.model_id &&
@@ -155,6 +162,7 @@ function selectionFromLease(
   if (profile === undefined) return undefined;
   return Object.freeze({
     model_digest: digestSelection(
+      selected.profile_id,
       selected.provider_id,
       selected.model_id,
       lease.snapshot_id,
@@ -166,9 +174,14 @@ function selectionFromLease(
   });
 }
 
-function digestSelection(providerId: string, modelId: string, snapshotId: string): string {
+function digestSelection(
+  profileId: string,
+  providerId: string,
+  modelId: string,
+  snapshotId: string,
+): string {
   return createHash("sha256")
-    .update(`${providerId}\u0000${modelId}\u0000${snapshotId}`, "utf8")
+    .update(`${profileId}\u0000${providerId}\u0000${modelId}\u0000${snapshotId}`, "utf8")
     .digest("hex");
 }
 
@@ -176,6 +189,7 @@ function defaultRuntimeBuilder(input: AgentRuntimeBuilderInput): AgentRuntimePor
   const modelProvider = createOnePixAgentsModelProvider({
     max_output_tokens: 32_768,
     model_id: input.model_id,
+    profile_id: input.profile_id,
     provider_id: input.provider_id,
     text_generation: input.text_generation,
   });

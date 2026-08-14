@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 
-import type { ArtifactStore, PipelineStepRuntime } from "@onepix/application";
+import type {
+  ArtifactStore,
+  CapabilitySelection,
+  PipelineStepRuntime,
+} from "@onepix/application";
 import { actionTransferInputSchema } from "@onepix/application";
 import {
   artifactRecordSchema,
@@ -142,10 +146,11 @@ function createCapabilities(
       const referenceWindow = parseReferenceWindow(
         request.reference_window_seconds,
       );
-      const entry = records.find((candidate) =>
+      const matches = records.filter((candidate) =>
         sameSelection(candidate.selection, request.selection)
       );
-      if (entry === undefined) throw capabilityMissing;
+      if (matches.length !== 1) throw capabilityMissing;
+      const entry = matches[0]!;
       const providerDuration = entry.source === "workflow"
         ? referenceWindow
         : entry.duration_policy === null
@@ -154,11 +159,21 @@ function createCapabilities(
       if (providerDuration === undefined) throw capabilityMissing;
       return actionTransferResolvedCapabilitySchema.parse({
         provider_duration_seconds: providerDuration,
-        selection: entry.selection,
+        selection: legacySelection(entry.selection),
         source: entry.source,
       });
     },
   });
+}
+
+function legacySelection(selection: CapabilitySelection) {
+  return {
+    model_id: selection.model_id,
+    provider_id: selection.provider_id,
+    ...(selection.workflow_id === undefined
+      ? {}
+      : { workflow_id: selection.workflow_id }),
+  };
 }
 
 function createGeneration(
@@ -169,11 +184,15 @@ function createGeneration(
     async generate(requestValue, signal, runtime) {
       const request = parseGenerationRequest(requestValue);
       throwIfAborted(signal);
-      assertGenerationCapability(records, request);
+      const capability = assertGenerationCapability(records, request);
+      const boundRequest: BoundActionTransferGenerationRequest = Object.freeze({
+        ...request,
+        selection: capability.selection,
+      });
       try {
         const artifact = request.source === "direct"
-          ? await generateDirect(request, standard, signal)
-          : await generateWorkflow(request, standard, signal, runtime);
+          ? await generateDirect(boundRequest, standard, signal)
+          : await generateWorkflow(boundRequest, standard, signal, runtime);
         throwIfAborted(signal);
         return assertCandidate(artifact, request.task_id);
       } catch (error) {
@@ -192,17 +211,18 @@ function createGeneration(
 function assertGenerationCapability(
   records: readonly ActionTransferCapabilityRecord[],
   request: ActionTransferGenerationRequest,
-): void {
-  const entry = records.find((candidate) =>
+): ActionTransferCapabilityRecord {
+  const matches = records.filter((candidate) =>
     sameSelection(candidate.selection, request.selection) &&
     candidate.source === request.source
   );
-  if (entry === undefined) throw capabilityMissing;
+  if (matches.length !== 1) throw capabilityMissing;
+  const entry = matches[0]!;
   if (entry.source === "workflow") {
     if (request.provider_duration_seconds < 1 || request.provider_duration_seconds > 30) {
       throw productionFailure;
     }
-    return;
+    return entry;
   }
   if (entry.duration_policy === null) throw productionFailure;
   const policy = entry.duration_policy;
@@ -211,10 +231,16 @@ function assertGenerationCapability(
     : request.provider_duration_seconds >= policy.minimum &&
       request.provider_duration_seconds <= policy.maximum;
   if (!valid) throw productionFailure;
+  return entry;
 }
 
+type BoundActionTransferGenerationRequest = Omit<
+  ActionTransferGenerationRequest,
+  "selection"
+> & { readonly selection: CapabilitySelection };
+
 async function generateDirect(
-  request: ActionTransferGenerationRequest,
+  request: BoundActionTransferGenerationRequest,
   standard: StandardServices,
   signal: AbortSignal,
 ): Promise<ArtifactRef> {
@@ -241,7 +267,7 @@ async function generateDirect(
 }
 
 async function generateWorkflow(
-  request: ActionTransferGenerationRequest,
+  request: BoundActionTransferGenerationRequest,
   standard: StandardServices,
   signal: AbortSignal,
   runtime: PipelineStepRuntime,
@@ -271,7 +297,7 @@ async function generateWorkflow(
 }
 
 async function workflowDescriptor(
-  selection: ActionTransferGenerationRequest["selection"],
+  selection: CapabilitySelection,
   standard: StandardServices,
   signal: AbortSignal,
 ): Promise<Extract<StandardCapabilityDescriptor, { readonly execution: "workflow" }>> {
@@ -279,7 +305,7 @@ async function workflowDescriptor(
   const request = parseStandardCapabilityResolveRequest({
     media_kind: "video",
     registry_identity: selection.workflow_id,
-    selection,
+    selection: legacySelection(selection),
   });
   const descriptor = parseStandardCapabilityResolution(
     request,
@@ -635,7 +661,11 @@ function recordMatchesFinal(
 
 function sameSelection(
   left: ActionTransferCapabilityRecord["selection"],
-  right: ActionTransferCapabilityRecord["selection"],
+  right: {
+    readonly model_id: string;
+    readonly provider_id: string;
+    readonly workflow_id?: string | undefined;
+  },
 ): boolean {
   return left.model_id === right.model_id &&
     left.provider_id === right.provider_id &&

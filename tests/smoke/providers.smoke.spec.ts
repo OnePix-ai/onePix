@@ -2,7 +2,7 @@ import { lookup } from "node:dns/promises";
 
 import type {
   CredentialResolverPort,
-  SafeProviderProfile,
+  SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   OpenAiCompatibleTextAdapter,
@@ -69,8 +69,10 @@ export async function runLiveTextSmoke(
     verified: true,
     version: "live",
   } as const;
-  const profile: SafeProviderProfile = {
+  const profile: SafeProviderProfileV4 = {
     adapter: ADAPTER,
+    alias: "live-text",
+    config: {},
     credential_kind: "bearer",
     credential_ref: "credential_01j00000000000000000000000",
     display_name: "Live Text smoke",
@@ -90,6 +92,8 @@ export async function runLiveTextSmoke(
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: model.provider_id,
     result_origins: [environment.origin],
+    template_id: "openai-compatible",
+    template_version: 1,
   };
   const credentialResolver: CredentialResolverPort = {
     async resolve() {
@@ -136,6 +140,7 @@ export async function runLiveTextSmoke(
     response_format: "text",
     selection: {
       model_id: environment.model,
+      profile_id: profile.profile_id,
       provider_id: model.provider_id,
     },
     task_id: "task_01j00000000000000000000000",

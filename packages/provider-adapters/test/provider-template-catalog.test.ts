@@ -3,13 +3,11 @@ import { describe, expect, it } from "vitest";
 import type {
   ProviderProfileId,
   ProviderProfileV3,
-  SafeProviderProfile,
   SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   migrateProviderSnapshotBody,
   providerProfileDraftSchema,
-  safeProviderProfileSchema,
   safeProviderProfileV4Schema,
 } from "@onepix/model-ports";
 
@@ -42,10 +40,8 @@ function legacyProfile(profile: SafeProviderProfileV4): ProviderProfileV3 {
     .parse(legacy) as ProviderProfileV3;
 }
 
-function adapterProfile(profile: SafeProviderProfileV4): SafeProviderProfile {
-  return safeProviderProfileSchema.parse(
-    legacyProfile(profile),
-  ) as SafeProviderProfile;
+function adapterProfile(profile: SafeProviderProfileV4): SafeProviderProfileV4 {
+  return safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
 }
 
 function migrateLegacyProfile(

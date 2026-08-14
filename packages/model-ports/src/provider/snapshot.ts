@@ -2,10 +2,8 @@ import { z } from "zod";
 
 import {
   capabilitySelectionSchema,
-  exactCapabilitySelectionSchema,
   resolveLegacyCapabilitySelection,
   type CapabilitySelection,
-  type ExactCapabilitySelection,
 } from "@onepix/application";
 
 import {
@@ -33,6 +31,12 @@ export {
 } from "./profile-id.js";
 
 const providerIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
+const legacyCapabilitySelectionSchema = z.object({
+  model_id: z.string().min(1).max(128),
+  provider_id: providerIdSchema,
+  workflow_id: z.string().min(1).max(256).optional(),
+}).strict();
+type LegacyCapabilitySelection = z.infer<typeof legacyCapabilitySelectionSchema>;
 const displayNameSchema = z.string().min(1).max(256);
 const providerTemplateIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 const providerAliasSchema = z.string().transform((value, context) => {
@@ -426,41 +430,41 @@ export interface ProviderProfileDraft extends Omit<SafeProviderProfile, "profile
 }
 
 const legacyProviderCapabilityDefaultsSchema = z.object({
+  image: legacyCapabilitySelectionSchema.optional(),
+  speech: legacyCapabilitySelectionSchema.optional(),
+  text: legacyCapabilitySelectionSchema.optional(),
+  video: legacyCapabilitySelectionSchema.optional(),
+  vision: legacyCapabilitySelectionSchema.optional(),
+  workflow: legacyCapabilitySelectionSchema.optional(),
+}).strict();
+
+export interface ProviderCapabilityDefaults {
+  readonly image?: LegacyCapabilitySelection;
+  readonly speech?: LegacyCapabilitySelection;
+  readonly text?: LegacyCapabilitySelection;
+  readonly video?: LegacyCapabilitySelection;
+  readonly vision?: LegacyCapabilitySelection;
+  readonly workflow?: LegacyCapabilitySelection;
+}
+
+export const providerCapabilityDefaultsSchema = legacyProviderCapabilityDefaultsSchema;
+
+export interface ExactProviderCapabilityDefaults {
+  readonly image?: CapabilitySelection | undefined;
+  readonly speech?: CapabilitySelection | undefined;
+  readonly text?: CapabilitySelection | undefined;
+  readonly video?: CapabilitySelection | undefined;
+  readonly vision?: CapabilitySelection | undefined;
+  readonly workflow?: CapabilitySelection | undefined;
+}
+
+const exactProviderCapabilityDefaultsSchema = z.object({
   image: capabilitySelectionSchema.optional(),
   speech: capabilitySelectionSchema.optional(),
   text: capabilitySelectionSchema.optional(),
   video: capabilitySelectionSchema.optional(),
   vision: capabilitySelectionSchema.optional(),
   workflow: capabilitySelectionSchema.optional(),
-}).strict();
-
-export interface ProviderCapabilityDefaults {
-  readonly image?: CapabilitySelection;
-  readonly speech?: CapabilitySelection;
-  readonly text?: CapabilitySelection;
-  readonly video?: CapabilitySelection;
-  readonly vision?: CapabilitySelection;
-  readonly workflow?: CapabilitySelection;
-}
-
-export const providerCapabilityDefaultsSchema = legacyProviderCapabilityDefaultsSchema;
-
-export interface ExactProviderCapabilityDefaults {
-  readonly image?: ExactCapabilitySelection | undefined;
-  readonly speech?: ExactCapabilitySelection | undefined;
-  readonly text?: ExactCapabilitySelection | undefined;
-  readonly video?: ExactCapabilitySelection | undefined;
-  readonly vision?: ExactCapabilitySelection | undefined;
-  readonly workflow?: ExactCapabilitySelection | undefined;
-}
-
-const exactProviderCapabilityDefaultsSchema = z.object({
-  image: exactCapabilitySelectionSchema.optional(),
-  speech: exactCapabilitySelectionSchema.optional(),
-  text: exactCapabilitySelectionSchema.optional(),
-  video: exactCapabilitySelectionSchema.optional(),
-  vision: exactCapabilitySelectionSchema.optional(),
-  workflow: exactCapabilitySelectionSchema.optional(),
 }).strict();
 
 export interface ProviderConfigSnapshotBody {
@@ -472,7 +476,7 @@ export interface ProviderConfigSnapshotBody {
 
 function validateDefault(
   capability: keyof ExactProviderCapabilityDefaults,
-  selection: ExactCapabilitySelection | undefined,
+  selection: CapabilitySelection | undefined,
   profiles: readonly {
     readonly enabled: boolean;
     readonly models: readonly ModelDescriptor[];
@@ -915,7 +919,7 @@ function migrateLegacyDefaults(
   defaults: LegacyProviderCapabilityDefaults,
   profiles: readonly SafeProviderProfileV4[],
 ): ExactProviderCapabilityDefaults {
-  const migrated: Record<string, ExactCapabilitySelection> = {};
+  const migrated: Record<string, CapabilitySelection> = {};
   for (const capability of [
     "image",
     "speech",
@@ -924,7 +928,7 @@ function migrateLegacyDefaults(
     "vision",
     "workflow",
   ] as const) {
-    const selection: CapabilitySelection | undefined = defaults[capability];
+    const selection = defaults[capability];
     if (selection !== undefined) {
       migrated[capability] = resolveLegacyCapabilitySelection(
         selection,

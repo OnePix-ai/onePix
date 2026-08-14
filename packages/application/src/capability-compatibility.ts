@@ -2,9 +2,9 @@ import type { ProviderProfileId } from "@onepix/domain";
 
 import {
   capabilitySelectionSchema,
-  exactCapabilitySelectionSchema,
-  type ExactCapabilitySelection,
+  type CapabilitySelection,
 } from "./capability.js";
+import { legacyCapabilitySelectionSchema } from "./capability-legacy.js";
 
 interface LegacySelectionModel {
   readonly capabilities: readonly string[];
@@ -27,8 +27,8 @@ export function resolveLegacyCapabilitySelection(
   value: unknown,
   snapshot: LegacySelectionSnapshot,
   capability: "image" | "speech" | "text" | "video" | "vision" | "workflow",
-): ExactCapabilitySelection {
-  const selection = capabilitySelectionSchema.parse(value);
+): CapabilitySelection {
+  const selection = legacyCapabilitySelectionSchema.parse(value);
   const matches = snapshot.profiles.flatMap((profile) =>
     profile.enabled && profile.provider_id === selection.provider_id
       ? profile.models
@@ -46,8 +46,8 @@ export function resolveLegacyCapabilitySelection(
   if (matches.length !== 1) {
     throw new Error("AMBIGUOUS_LEGACY_SELECTION");
   }
-  return Object.freeze(exactCapabilitySelectionSchema.parse({
+  return Object.freeze(capabilitySelectionSchema.parse({
     ...selection,
     profile_id: matches[0],
-  })) as ExactCapabilitySelection;
+  })) as CapabilitySelection;
 }

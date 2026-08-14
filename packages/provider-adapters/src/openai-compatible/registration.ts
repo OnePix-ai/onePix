@@ -1,8 +1,8 @@
 import type {
   ModelDescriptor,
-  SafeProviderProfile,
+  SafeProviderProfileV4,
 } from "@onepix/model-ports";
-import { safeProviderProfileSchema } from "@onepix/model-ports";
+import { safeProviderProfileV4Schema } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type {
@@ -19,7 +19,7 @@ const ADAPTER = { id: "openai-compatible", version: "1.0.0" } as const;
 export type OpenAiCompatibleRegistration = ProviderAdapterRegistration;
 
 export function createOpenAiCompatibleRegistration(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   dependencies: OpenAiCompatibleAdapterDependencies,
 ): OpenAiCompatibleRegistration {
   const pinnedProfile = pinProfile(profile);
@@ -47,26 +47,27 @@ export function createOpenAiCompatibleRegistration(
     }),
     dispose() {},
     models,
+    profile_id: pinnedProfile.profile_id,
   });
 }
 
-function pinProfile(profile: SafeProviderProfile): SafeProviderProfile {
+function pinProfile(profile: SafeProviderProfileV4): SafeProviderProfileV4 {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     assertCompatibleProfile(parsed);
-    return freezeValue(parsed) as SafeProviderProfile;
+    return freezeValue(parsed) as SafeProviderProfileV4;
   } catch {
     throw invalidRegistration();
   }
 }
 
 function assertOperationalProfile(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   model: ModelDescriptor,
   pinnedProfileJson: string,
 ): void {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     assertCompatibleProfile(parsed);
     if (canonicalProviderJson(parsed) !== pinnedProfileJson) throw invalidRegistration();
     const operationalModel = parsed.models.find(({ model_id }) => model_id === model.model_id);
@@ -81,7 +82,7 @@ function assertOperationalProfile(
   }
 }
 
-function assertCompatibleProfile(profile: SafeProviderProfile): void {
+function assertCompatibleProfile(profile: SafeProviderProfileV4): void {
   if (
     profile.adapter.id !== ADAPTER.id ||
     profile.adapter.version !== ADAPTER.version ||

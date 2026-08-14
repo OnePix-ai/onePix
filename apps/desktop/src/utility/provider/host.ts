@@ -20,7 +20,7 @@ import {
   type ProviderProfileId,
   type ProviderRegistryLease,
   type ProviderSnapshotId,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type SpeechArtifactWriterPort,
   type VerifiedEdgeSpeechProbePort,
   type WorkflowCatalogEntry,
@@ -73,7 +73,7 @@ export interface UtilityProviderHostDependencies {
   readonly speech?: {
     readonly artifactWriter: SpeechArtifactWriterPort;
     readonly createEdgeRuntime: (
-      profile: SafeProviderProfile,
+      profile: SafeProviderProfileV4,
     ) => UtilityEdgeSpeechRuntime;
     readonly probe: VerifiedEdgeSpeechProbePort;
     readonly workflowFinalizer: WorkflowSpeechArtifactFinalizerPort;
@@ -82,7 +82,7 @@ export interface UtilityProviderHostDependencies {
     readonly bindings: WorkflowTaskBindingStore;
     readonly catalog: import("./workflow-catalog.js").UtilityWorkflowCatalog;
     readonly clientId: () => string;
-    readonly createComfyUiRuntime: (profile: SafeProviderProfile) => {
+    readonly createComfyUiRuntime: (profile: SafeProviderProfileV4) => {
       readonly materializer: ComfyUiWorkflowResultMaterializer;
       readonly transport: ComfyUiTransportPort;
     };
@@ -98,7 +98,7 @@ export interface UtilityProviderHostDependencies {
 export interface UtilityDirectMediaRegistrationInput {
   readonly concurrency: ProviderConcurrencyRegistry;
   readonly http: ProviderHttpTransport;
-  readonly profile: SafeProviderProfile;
+  readonly profile: SafeProviderProfileV4;
   readonly recovery?: DirectMediaTaskRecovery;
   readonly snapshot: ProviderConfigSnapshot;
 }
@@ -112,7 +112,7 @@ export interface UtilityDirectMediaHostDependencies {
     snapshot: ProviderConfigSnapshot,
   ): Promise<DirectMediaTaskRecovery | undefined>;
   validate(
-    profile: SafeProviderProfile,
+    profile: SafeProviderProfileV4,
     snapshot: ProviderConfigSnapshot,
   ): void;
 }
@@ -191,7 +191,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     if (catalog === undefined || active === undefined) return Object.freeze([]);
 
     const activeDescriptors = new Map(
-      active.map((descriptor) => [workflowIdentity(descriptor), descriptor]),
+      active.map(({ workflow }) => [workflowIdentity(workflow), workflow]),
     );
     return Object.freeze(catalog.entries.flatMap((entry) => {
       const descriptor = activeDescriptors.get(workflowIdentity(entry.descriptor));
@@ -487,7 +487,7 @@ async function refreshCompleteRunningHubSourceSet(input: {
     string,
     WorkflowCatalogEntry["descriptor"]
   >;
-  readonly profile: SafeProviderProfile;
+  readonly profile: SafeProviderProfileV4;
   readonly signal: AbortSignal;
   readonly workflows: NonNullable<
     UtilityProviderHostDependencies["workflows"]
@@ -737,7 +737,7 @@ function oneShotRunningHubConnectionHttp(
 }
 
 function createDormantEdgeRegistration(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
 ): ProviderAdapterRegistration {
   return createEdgeSpeechRegistration(profile, {
     artifactWriter: {
@@ -761,7 +761,7 @@ function createDormantEdgeRegistration(
 }
 
 function createDormantProviderRegistration(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
 ): ProviderAdapterRegistration {
   const capabilities = Object.freeze(Array.from(new Set(
     profile.models.flatMap((model) => model.capabilities),
@@ -794,6 +794,7 @@ function createDormantProviderRegistration(
     } : {}),
     dispose() {},
     models: profile.models,
+    profile_id: profile.profile_id,
   });
 }
 
@@ -945,7 +946,7 @@ function emptySnapshot(): ProviderConfigSnapshot {
     defaults: {},
     profiles: [],
     revision: 0,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 

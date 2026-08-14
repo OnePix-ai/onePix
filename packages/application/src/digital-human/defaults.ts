@@ -1,7 +1,7 @@
 import {
-  capabilitySelectionSchema,
-  type CapabilitySelection,
-} from "../capability.js";
+  legacyCapabilitySelectionSchema,
+  type LegacyCapabilitySelection,
+} from "../capability-legacy.js";
 import { normalizeSpeechInput } from "../speech.js";
 import {
   digitalHumanDraftInputSchema,
@@ -10,8 +10,8 @@ import {
 } from "./contracts.js";
 
 export interface CreateDigitalHumanInputOptions {
-  readonly defaultPresenter: CapabilitySelection;
-  readonly defaultVideo: CapabilitySelection;
+  readonly defaultPresenter: LegacyCapabilitySelection;
+  readonly defaultVideo: LegacyCapabilitySelection;
 }
 
 function deepFreeze<T>(value: T): T {
@@ -26,8 +26,8 @@ export function createDigitalHumanInput(
   draftValue: unknown,
   options: CreateDigitalHumanInputOptions,
 ): DigitalHumanInputV1 {
-  const defaultPresenter = capabilitySelectionSchema.parse(options.defaultPresenter);
-  const defaultVideo = capabilitySelectionSchema.parse(options.defaultVideo);
+  const defaultPresenter = legacyCapabilitySelectionSchema.parse(options.defaultPresenter);
+  const defaultVideo = legacyCapabilitySelectionSchema.parse(options.defaultVideo);
   const draft = digitalHumanDraftInputSchema.parse(draftValue);
   const shared = {
     character: draft.character,

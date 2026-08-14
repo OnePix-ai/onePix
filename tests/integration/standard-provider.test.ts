@@ -233,10 +233,16 @@ function snapshot(
   const adapter = { id: "openai-compatible", version: "1.0.0" } as const;
   return createProviderConfigSnapshot({
     defaults: {
-      text: { model_id: modelId, provider_id: "fixture-provider" },
+      text: {
+        model_id: modelId,
+        profile_id: profileId,
+        provider_id: "fixture-provider",
+      },
     },
     profiles: [{
       adapter,
+      alias: `fixture-${modelId}`,
+      config: {},
       credential_kind: "bearer",
       credential_ref: credentialRef,
       display_name: `Fixture ${modelId}`,
@@ -266,9 +272,11 @@ function snapshot(
       profile_id: profileId,
       provider_id: "fixture-provider",
       result_origins: [origin],
+      template_id: "openai-compatible",
+      template_version: 1,
     }],
     revision,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -276,7 +284,7 @@ const snapshotWithoutCapability = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 103,
-  schema_version: 3,
+  schema_version: 4,
 });
 
 function taskRun(taskId: TaskId) {
@@ -381,7 +389,7 @@ describe("Standard Provider filesystem integration", () => {
     const workflowPort = {} as WorkflowExecutionPort;
     const lease = {
       catalog: [],
-      defaults: { text: { model_id: "text", provider_id: "text" } },
+      defaults: { text: { model_id: "text", profile_id: profileId, provider_id: "text" } },
       release() {},
       resolveImage() { throw new Error("unused"); },
       resolveSpeech() { throw new Error("unused"); },
@@ -392,6 +400,7 @@ describe("Standard Provider filesystem integration", () => {
       resolveWorkflow(selection, workflowId) {
         expect(selection).toEqual({
           model_id: "workflow-runtime",
+          profile_id: profileId,
           provider_id: "comfyui.local",
           workflow_id: "image-lease",
         });
@@ -401,7 +410,7 @@ describe("Standard Provider filesystem integration", () => {
       retain() { return this; },
       snapshot: snapshotWithoutCapability,
       snapshot_id: snapshotWithoutCapability.snapshot_id,
-      workflow_catalog: [workflow],
+      workflow_catalog: [{ alias: "local-comfyui", profile_id: profileId, workflow }],
     } satisfies ProviderRegistryLease;
 
     const task = assembly.taskServices.create(lease);
@@ -458,6 +467,7 @@ describe("Standard Provider filesystem integration", () => {
     });
     const speechSelection = {
       model_id: "speech-exact",
+      profile_id: profileId,
       provider_id: "speech-provider",
     };
     const resolvedSelections: unknown[] = [];
@@ -494,7 +504,7 @@ describe("Standard Provider filesystem integration", () => {
       catalog: [],
       defaults: {
         speech: speechSelection,
-        text: { model_id: "text", provider_id: "text" },
+        text: { model_id: "text", profile_id: profileId, provider_id: "text" },
       },
       release() {},
       resolveImage: unsupported,

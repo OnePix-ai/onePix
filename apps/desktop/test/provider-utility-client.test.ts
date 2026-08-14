@@ -12,13 +12,13 @@ const SNAPSHOT = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 1,
-  schema_version: 3,
+  schema_version: 4,
 });
 const SNAPSHOT_B = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 2,
-  schema_version: 3,
+  schema_version: 4,
 });
 const PREPARED_ID = "provider_prepared_01j00000000000000000000000";
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
@@ -45,12 +45,20 @@ const WORKFLOW_CATALOG = [{
 }];
 const I2V_CATALOG = [{
   display_name: "wan2.7-i2v (DashScope)",
-  selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+  selection: {
+    model_id: "wan2.7-i2v",
+    profile_id: PROFILE_ID,
+    provider_id: "dashscope",
+  },
   source: "direct" as const,
 }];
 const ACTION_TRANSFER_CATALOG = [{
   display_name: "wan2.7-videoedit (DashScope)",
-  selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+  selection: {
+    model_id: "wan2.7-videoedit",
+    profile_id: PROFILE_ID,
+    provider_id: "dashscope",
+  },
   source: "direct" as const,
 }];
 

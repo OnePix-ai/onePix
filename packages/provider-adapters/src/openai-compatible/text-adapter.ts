@@ -5,7 +5,7 @@ import {
   type ModelDescriptor,
   type ProviderFailureCode,
   type ProviderSnapshotId,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type TextGenerationPort,
   type TextGenerationRequest,
   type TextGenerationResult,
@@ -40,10 +40,10 @@ export interface OpenAiCompatibleAdapterDependencies {
 export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
   readonly #dependencies: OpenAiCompatibleAdapterDependencies;
   readonly #model: ModelDescriptor;
-  readonly #profile: SafeProviderProfile;
+  readonly #profile: SafeProviderProfileV4;
 
   constructor(
-    profile: SafeProviderProfile,
+    profile: SafeProviderProfileV4,
     model: ModelDescriptor,
     dependencies: OpenAiCompatibleAdapterDependencies,
   ) {
@@ -115,6 +115,7 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
 
   #assertSelection(request: TextGenerationRequest): void {
     if (
+      request.selection.profile_id !== this.#profile.profile_id ||
       request.selection.provider_id !== this.#profile.provider_id ||
       request.selection.model_id !== this.#model.model_id ||
       this.#model.provider_id !== this.#profile.provider_id ||
@@ -395,7 +396,7 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
   }
 
   #concurrencyKey(): `${ProviderSnapshotId}:${string}:text` {
-    return `${this.#dependencies.snapshot_id}:${this.#profile.provider_id}:text`;
+    return `${this.#dependencies.snapshot_id}:${this.#profile.profile_id}:text`;
   }
 }
 

@@ -1,4 +1,4 @@
-import { safeProviderProfileSchema, type ModelDescriptor, type SafeProviderProfile } from "@onepix/model-ports";
+import { safeProviderProfileV4Schema, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type { ProviderAdapterContext, ProviderAdapterRegistration } from "../core/registry.js";
@@ -37,10 +37,10 @@ export type DashScopeRegistrationDependencies = Omit<DashScopeVisionAdapterDepen
 };
 
 export function createDashScopeBindings(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
 ): readonly DirectMediaModelBinding[] {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (
       parsed.adapter.id !== ADAPTER.id ||
       parsed.adapter.version !== ADAPTER.version ||
@@ -64,13 +64,13 @@ export function createDashScopeBindings(
 
     return Object.freeze(expectedModels
       .filter((model) => selected.has(model.model_id))
-      .map(createDashScopeBinding));
+      .map((model) => createDashScopeBinding(parsed.profile_id, model)));
   } catch {
     throw invalidCatalog();
   }
 }
 
-export function createDashScopeRegistration(profile: SafeProviderProfile, bindings: readonly DirectMediaModelBinding[], dependencies: DashScopeRegistrationDependencies): DashScopeRegistration {
+export function createDashScopeRegistration(profile: SafeProviderProfileV4, bindings: readonly DirectMediaModelBinding[], dependencies: DashScopeRegistrationDependencies): DashScopeRegistration {
   const pinnedBindings = pinBindings(bindings);
   const pinned = pinProfile(profile, pinnedBindings);
   const capabilities = capabilitiesFor(pinned);
@@ -115,6 +115,7 @@ export function createDashScopeRegistration(profile: SafeProviderProfile, bindin
     directMediaBindings: pinnedBindings,
     dispose() {},
     models: pinned.models,
+    profile_id: pinned.profile_id,
   });
 }
 
@@ -127,21 +128,28 @@ function pinBindings(bindings: readonly DirectMediaModelBinding[]): readonly Dir
   } catch { throw invalidRegistration(); }
 }
 
-function pinProfile(profile: SafeProviderProfile, bindings: readonly DirectMediaModelBinding[]): SafeProviderProfile {
+function pinProfile(profile: SafeProviderProfileV4, bindings: readonly DirectMediaModelBinding[]): SafeProviderProfileV4 {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (parsed.adapter.id !== ADAPTER.id || parsed.adapter.version !== ADAPTER.version || parsed.provider_id !== "dashscope" || parsed.endpoint.kind !== "https" || parsed.credential_kind !== "bearer" || parsed.credential_ref === undefined || parsed.models.length === 0 || parsed.models.some((model) => !validModel(parsed, model, bindings))) throw invalidRegistration();
     if (bindings.length !== parsed.models.length) throw invalidRegistration();
-    return freezeValue(parsed) as SafeProviderProfile;
+    return freezeValue(parsed) as SafeProviderProfileV4;
   } catch { throw invalidRegistration(); }
 }
 
-function validModel(profile: SafeProviderProfile, model: ModelDescriptor, bindings: readonly DirectMediaModelBinding[]): boolean {
+function validModel(profile: SafeProviderProfileV4, model: ModelDescriptor, bindings: readonly DirectMediaModelBinding[]): boolean {
   const capability = model.capabilities.length === 1 ? model.capabilities[0] : undefined;
   const binding = capability === "vision" || capability === "image" || capability === "video"
     ? bindingFor(bindings, model, capability)
     : undefined;
-  if (model.adapter.id !== ADAPTER.id || model.adapter.version !== ADAPTER.version || model.provider_id !== profile.provider_id || !model.verified || binding === undefined || !directMediaModelBindingMatchesModel(binding, model)) return false;
+  if (
+    model.adapter.id !== ADAPTER.id ||
+    model.adapter.version !== ADAPTER.version ||
+    model.provider_id !== profile.provider_id ||
+    !model.verified ||
+    binding === undefined ||
+    !directMediaModelBindingMatchesModel(binding, profile.profile_id, model)
+  ) return false;
   if (capability === "vision") {
     return model.model_id === VISION_MODEL_ID && model.version === VISION_MODEL_VERSION && binding.protocol.operation === "dashscope-vision" && binding.protocol.protocol === "dashscope-vl-sync" && binding.protocol.output_policy === "none" && binding.protocol.submission === "synchronous" && !binding.protocol.supports_cancel;
   }
@@ -166,9 +174,9 @@ function validModel(profile: SafeProviderProfile, model: ModelDescriptor, bindin
   }
 }
 
-function assertOperational(profile: SafeProviderProfile, model: ModelDescriptor, pinned: SafeProviderProfile, bindings: readonly DirectMediaModelBinding[], profileJson: string, capability: "image" | "video" | "vision"): void {
+function assertOperational(profile: SafeProviderProfileV4, model: ModelDescriptor, pinned: SafeProviderProfileV4, bindings: readonly DirectMediaModelBinding[], profileJson: string, capability: "image" | "video" | "vision"): void {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (model.capabilities.length !== 1 || model.capabilities[0] !== capability || canonicalProviderJson(parsed) !== profileJson || !pinned.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(model)) || !validModel(parsed, model, bindings)) throw invalidRegistration();
   } catch { throw invalidRegistration(); }
 }
@@ -221,7 +229,7 @@ function videoProtocol(modelId: string): {
   }
 }
 
-function capabilitiesFor(profile: SafeProviderProfile): readonly ("vision" | "image" | "video")[] {
+function capabilitiesFor(profile: SafeProviderProfileV4): readonly ("vision" | "image" | "video")[] {
   const values: Array<"vision" | "image" | "video"> = [];
   if (profile.models.some((model) => model.capabilities.includes("vision"))) values.push("vision");
   if (profile.models.some((model) => model.capabilities.includes("image"))) values.push("image");
@@ -232,7 +240,10 @@ function capabilitiesFor(profile: SafeProviderProfile): readonly ("vision" | "im
 function invalidRegistration(): TypeError { return new TypeError("DashScope registration configuration is invalid"); }
 function invalidCatalog(): TypeError { return new TypeError("DashScope binding catalog is invalid"); }
 
-function createDashScopeBinding(model: ModelDescriptor): DirectMediaModelBinding {
+function createDashScopeBinding(
+  profileId: SafeProviderProfileV4["profile_id"],
+  model: ModelDescriptor,
+): DirectMediaModelBinding {
   const capability = model.capabilities[0];
   if (capability === "vision") {
     const parameters = dashScopeVisionParameterValidator(model.model_id);
@@ -240,6 +251,7 @@ function createDashScopeBinding(model: ModelDescriptor): DirectMediaModelBinding
     return createDirectMediaModelBinding({
       model,
       parameters,
+      profile_id: profileId,
       protocol: createDirectMediaProtocolBinding({
         adapter: ADAPTER,
         capability: "vision",
@@ -263,6 +275,7 @@ function createDashScopeBinding(model: ModelDescriptor): DirectMediaModelBinding
     return createDirectMediaModelBinding({
       model,
       parameters,
+      profile_id: profileId,
       protocol: createDirectMediaProtocolBinding({
         adapter: ADAPTER,
         capability: "image",
@@ -286,6 +299,7 @@ function createDashScopeBinding(model: ModelDescriptor): DirectMediaModelBinding
     return createDirectMediaModelBinding({
       model,
       parameters,
+      profile_id: profileId,
       protocol: createDirectMediaProtocolBinding({
         adapter: ADAPTER,
         capability: "video",

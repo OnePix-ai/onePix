@@ -19,7 +19,12 @@ const REFERENCE_VIDEO = resourceRefSchema.parse({
 });
 const SELECTION = Object.freeze({
   model_id: "wan2.2-animate-move",
+  profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "dashscope",
+});
+const LEGACY_SELECTION = Object.freeze({
+  model_id: SELECTION.model_id,
+  provider_id: SELECTION.provider_id,
 });
 
 describe("createActionTransferPipelineRequest", () => {
@@ -38,12 +43,13 @@ describe("createActionTransferPipelineRequest", () => {
         prompt: "Match the reference dance",
         reference_video: REFERENCE_VIDEO,
         schema_version: 1,
-        selection: SELECTION,
+        selection: LEGACY_SELECTION,
       }),
       pipeline_id: "action-transfer",
       pipeline_version: "1.0.0",
       schema_version: 1,
     });
+    expect(request.input).not.toHaveProperty("selection.profile_id");
   });
 
   it.each([

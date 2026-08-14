@@ -5,7 +5,7 @@ import {
   videoGenerationRequestSchema,
   type ModelDescriptor,
   type ProviderConfigSnapshot,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   createDashScopeBindings as dashScopeCatalog,
@@ -144,10 +144,12 @@ function model(modelId: VideoModelId = T2V_MODEL_ID): ModelDescriptor {
   };
 }
 
-function profile(selected: ModelDescriptor | readonly ModelDescriptor[]): SafeProviderProfile {
+function profile(selected: ModelDescriptor | readonly ModelDescriptor[]): SafeProviderProfileV4 {
   const selectedModels = Array.isArray(selected) ? selected : [selected];
   return {
     adapter: ADAPTER,
+    alias: "dashscope",
+    config: {},
     credential_kind: "bearer",
     credential_ref: CREDENTIAL_REF,
     display_name: "DashScope",
@@ -167,16 +169,22 @@ function profile(selected: ModelDescriptor | readonly ModelDescriptor[]): SafePr
     profile_id: PROFILE_ID,
     provider_id: "dashscope",
     result_origins: ["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com"],
+    template_id: "dashscope-media",
+    template_version: 1,
   };
 }
 
-function snapshot(selectedProfile: SafeProviderProfile): ProviderConfigSnapshot {
+function snapshot(selectedProfile: SafeProviderProfileV4): ProviderConfigSnapshot {
   const selectedModel = selectedProfile.models[0]!;
   return createProviderConfigSnapshot({
-    defaults: { video: { model_id: selectedModel.model_id, provider_id: "dashscope" } },
+    defaults: { video: {
+      model_id: selectedModel.model_id,
+      profile_id: selectedProfile.profile_id,
+      provider_id: "dashscope",
+    } },
     profiles: [selectedProfile],
     revision: 13,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -208,6 +216,7 @@ function binding(
   return createDirectMediaModelBinding({
     model: { ...selectedModel, parameter_schema: validator.parameter_schema },
     parameters: validator,
+    profile_id: PROFILE_ID,
     protocol: createDirectMediaProtocolBinding({
       adapter: ADAPTER,
       capability: "video",
@@ -232,7 +241,11 @@ function request(selectedModel: ModelDescriptor, overrides: Record<string, unkno
     inputs: [],
     parameters: {},
     prompt: "motion",
-    selection: { model_id: selectedModel.model_id, provider_id: selectedModel.provider_id },
+    selection: {
+      model_id: selectedModel.model_id,
+      profile_id: PROFILE_ID,
+      provider_id: selectedModel.provider_id,
+    },
     task_id: TASK_ID,
     width: 1280,
     ...overrides,
@@ -811,6 +824,7 @@ describe("DashScope Video adapter", () => {
     const selectedBinding = createDirectMediaModelBinding({
       model: selectedModel,
       parameters: validator,
+      profile_id: PROFILE_ID,
       protocol: createDirectMediaProtocolBinding({
         adapter: ADAPTER,
         capability: "video",
@@ -841,6 +855,7 @@ describe("DashScope Video adapter", () => {
     const syntheticBinding = createDirectMediaModelBinding({
       model: syntheticModel,
       parameters: validator,
+      profile_id: PROFILE_ID,
       protocol: createDirectMediaProtocolBinding({
         adapter: exactProtocol.adapter,
         capability: exactProtocol.capability,
@@ -872,7 +887,11 @@ describe("DashScope Video adapter", () => {
 
     await failure(adapter.generate(request(selectedModel, {
       inputs: [input("reference_image", "i")],
-      selection: { model_id: "wan2.7-r2v", provider_id: "dashscope" },
+      selection: {
+        model_id: "wan2.7-r2v",
+        profile_id: PROFILE_ID,
+        provider_id: "dashscope",
+      },
     }), new AbortController().signal), "CONFIG_INVALID");
 
     expect(resolver.resolve).not.toHaveBeenCalled();

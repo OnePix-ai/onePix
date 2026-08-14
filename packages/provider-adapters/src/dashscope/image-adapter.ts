@@ -3,7 +3,7 @@ import {
   imageGenerationResultSchema,
   modelDescriptorSchema,
   ProviderOperationError,
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   type ImageGenerationPort,
   type ImageGenerationRequest,
   type ImageGenerationResult,
@@ -12,7 +12,7 @@ import {
   type ProviderFailure,
   type ProviderFailureCode,
   type ProviderFailurePhase,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type StrictJsonRecord,
 } from "@onepix/model-ports";
 
@@ -102,17 +102,17 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
   readonly #binding: DirectMediaModelBinding;
   readonly #dependencies: DashScopeImageAdapterDependencies;
   readonly #model: ModelDescriptor;
-  readonly #profile: SafeProviderProfile;
+  readonly #profile: SafeProviderProfileV4;
   readonly #snapshot: ProviderConfigSnapshot;
 
   constructor(
-    profile: SafeProviderProfile,
+    profile: SafeProviderProfileV4,
     model: ModelDescriptor,
     binding: DirectMediaModelBinding,
     dependencies: DashScopeImageAdapterDependencies,
   ) {
     try {
-      this.#profile = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+      this.#profile = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
       this.#model = modelDescriptorSchema.parse(model) as ModelDescriptor;
       this.#binding = binding;
       this.#dependencies = dependencies;
@@ -142,7 +142,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     const deadlineAtMs = this.#deadlineAtMs(request.correlation_id);
     try {
       return await this.#dependencies.concurrency.run(
-        `${this.#snapshot.snapshot_id}:${this.#profile.provider_id}:image`,
+        `${this.#snapshot.snapshot_id}:${this.#profile.profile_id}:image`,
         this.#profile.limits.concurrency,
         { deadline_at_ms: deadlineAtMs, signal },
         () => this.#generate(request, parameters, signal, deadlineAtMs),
@@ -604,7 +604,11 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
       this.#model.capabilities[0] !== "image" ||
       !this.#model.verified ||
       expected === undefined ||
-      !directMediaModelBindingMatchesModel(this.#binding, this.#model) ||
+      !directMediaModelBindingMatchesModel(
+        this.#binding,
+        this.#profile.profile_id,
+        this.#model,
+      ) ||
       this.#binding.protocol.capability !== "image" ||
       this.#binding.protocol.operation !== "dashscope-image" ||
       this.#binding.protocol.output_policy !== "dashscope-managed" ||
@@ -625,6 +629,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
 
   #assertSelection(request: ImageGenerationRequest): void {
     if (
+      request.selection.profile_id !== this.#profile.profile_id ||
       request.selection.provider_id !== this.#profile.provider_id ||
       request.selection.model_id !== this.#model.model_id
     ) throw new TypeError();
@@ -772,7 +777,7 @@ function expectedProtocol(modelId: string): {
 
 function snapshotContainsProfile(
   snapshot: ProviderConfigSnapshot,
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
 ): boolean {
   const matches = snapshot.profiles.filter((candidate) => candidate.profile_id === profile.profile_id);
   return matches.length === 1 && canonicalProviderJson(matches[0]) === canonicalProviderJson(profile);

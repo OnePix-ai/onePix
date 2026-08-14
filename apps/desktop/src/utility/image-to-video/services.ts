@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 
-import type { ArtifactStore, PipelineStepRuntime } from "@onepix/application";
+import type {
+  ArtifactStore,
+  CapabilitySelection,
+  PipelineStepRuntime,
+} from "@onepix/application";
 import { imageToVideoInputSchema } from "@onepix/application";
 import {
   artifactRecordSchema,
@@ -33,7 +37,6 @@ import {
   type ImageToVideoDefinition,
   type ImageToVideoGenerationRequest,
   type ImageToVideoMeasuredPublishedVideo,
-  type ImageToVideoResolvedCapability,
   type ImageToVideoServices,
   type StandardCapabilityDescriptor,
   type StandardServices,
@@ -100,14 +103,15 @@ export function createUtilityImageToVideoTaskServiceFactory(
       ) {
         throw new TypeError("Image-to-Video Provider task context is invalid");
       }
-      const capabilities = createCapabilities(
+      const catalog = createImageToVideoCapabilityCatalog(
         lease,
         dependencies.workflows,
       );
+      const capabilities = createCapabilities(catalog);
       const services: ImageToVideoServices = Object.freeze({
         capabilities,
         clock: standard.services.clock,
-        generation: createGeneration(capabilities, standard.services),
+        generation: createGeneration(catalog, standard.services),
         media: createMedia(dependencies),
         persistence: standard.services.persistence,
         workspace: standard.services.workspace,
@@ -125,43 +129,57 @@ export function createUtilityImageToVideoTaskServiceFactory(
 }
 
 function createCapabilities(
-  lease: ProviderRegistryLease,
-  workflows: UtilityWorkflowCatalog | undefined,
+  catalog: ReturnType<typeof createImageToVideoCapabilityCatalog>,
 ): ImageToVideoServices["capabilities"] {
-  const catalog = createImageToVideoCapabilityCatalog(lease, workflows);
   return Object.freeze({
     async resolve(request, signal) {
       throwIfAborted(signal);
       taskIdSchema.parse(request.task_id);
-      const entry = catalog.find((candidate) =>
+      const matches = catalog.filter((candidate) =>
         sameSelection(candidate.selection, request.selection)
       );
-      if (entry === undefined) throw capabilityMissing;
+      if (matches.length !== 1) throw capabilityMissing;
+      const entry = matches[0]!;
       return imageToVideoResolvedCapabilitySchema.parse({
-        selection: entry.selection,
+        selection: legacySelection(entry.selection),
         source: entry.source,
       });
     },
   });
 }
 
+function legacySelection(selection: CapabilitySelection) {
+  return {
+    model_id: selection.model_id,
+    provider_id: selection.provider_id,
+    ...(selection.workflow_id === undefined
+      ? {}
+      : { workflow_id: selection.workflow_id }),
+  };
+}
+
 function createGeneration(
-  capabilities: ImageToVideoServices["capabilities"],
+  catalog: ReturnType<typeof createImageToVideoCapabilityCatalog>,
   standard: StandardServices,
 ): ImageToVideoServices["generation"] {
   return Object.freeze({
     async generate(requestValue, signal, runtime) {
       const request = parseGenerationRequest(requestValue);
       throwIfAborted(signal);
-      const resolved = await capabilities.resolve({
-        selection: request.selection,
-        task_id: request.task_id,
-      }, signal);
-      if (resolved.source !== request.source) throw productionFailure;
+      const matches = catalog.filter((entry) =>
+        sameSelection(entry.selection, request.selection) &&
+        entry.source === request.source
+      );
+      if (matches.length !== 1) throw productionFailure;
+      const capability = matches[0]!;
+      const boundRequest: BoundImageToVideoGenerationRequest = Object.freeze({
+        ...request,
+        selection: capability.selection,
+      });
       try {
         const artifact = request.source === "direct"
-          ? await generateDirect(request, standard, signal)
-          : await generateWorkflow(request, standard, signal, runtime);
+          ? await generateDirect(boundRequest, standard, signal)
+          : await generateWorkflow(boundRequest, standard, signal, runtime);
         throwIfAborted(signal);
         return assertCandidate(artifact, request.task_id);
       } catch (error) {
@@ -177,8 +195,13 @@ function createGeneration(
   });
 }
 
+type BoundImageToVideoGenerationRequest = Omit<
+  ImageToVideoGenerationRequest,
+  "selection"
+> & { readonly selection: CapabilitySelection };
+
 async function generateDirect(
-  request: ImageToVideoGenerationRequest,
+  request: BoundImageToVideoGenerationRequest,
   standard: StandardServices,
   signal: AbortSignal,
 ): Promise<ArtifactRef> {
@@ -199,7 +222,7 @@ async function generateDirect(
 }
 
 async function generateWorkflow(
-  request: ImageToVideoGenerationRequest,
+  request: BoundImageToVideoGenerationRequest,
   standard: StandardServices,
   signal: AbortSignal,
   runtime: PipelineStepRuntime,
@@ -236,7 +259,7 @@ async function generateWorkflow(
 }
 
 async function workflowDescriptor(
-  selection: ImageToVideoGenerationRequest["selection"],
+  selection: CapabilitySelection,
   standard: StandardServices,
   signal: AbortSignal,
 ): Promise<Extract<StandardCapabilityDescriptor, { readonly execution: "workflow" }>> {
@@ -244,7 +267,7 @@ async function workflowDescriptor(
   const request = parseStandardCapabilityResolveRequest({
     media_kind: "video",
     registry_identity: selection.workflow_id,
-    selection,
+    selection: legacySelection(selection),
   });
   const descriptor = parseStandardCapabilityResolution(
     request,
@@ -562,8 +585,16 @@ function recordMatchesFinal(
 }
 
 function sameSelection(
-  left: ImageToVideoResolvedCapability["selection"],
-  right: ImageToVideoResolvedCapability["selection"],
+  left: {
+    readonly model_id: string;
+    readonly provider_id: string;
+    readonly workflow_id?: string | undefined;
+  },
+  right: {
+    readonly model_id: string;
+    readonly provider_id: string;
+    readonly workflow_id?: string | undefined;
+  },
 ): boolean {
   return left.model_id === right.model_id &&
     left.provider_id === right.provider_id &&

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { SafeProviderProfile } from "@onepix/model-ports";
+import type { SafeProviderProfileV4 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type { CompiledRunningHubWorkflowSource } from "../workflow/contracts.js";
@@ -27,7 +27,7 @@ export function runningHubMappingDigest(bundle: RunningHubWorkflowBundle): strin
   })}`);
 }
 
-export function runningHubProviderDigest(profile: SafeProviderProfile): string {
+export function runningHubProviderDigest(profile: SafeProviderProfileV4): string {
   const { enabled, ...mappingProfile } = profile;
   void enabled;
   return sha256(

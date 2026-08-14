@@ -211,7 +211,11 @@ function fixtureLease(): ProviderRegistryLease {
 }
 
 function sameSelection(
-  left: ImageToVideoCapabilityEntry["selection"],
+  left: {
+    readonly model_id: string;
+    readonly provider_id: string;
+    readonly workflow_id?: string | undefined;
+  },
   right: ImageToVideoCapabilityEntry["selection"],
 ): boolean {
   return left.model_id === right.model_id &&

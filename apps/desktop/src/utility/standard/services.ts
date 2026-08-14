@@ -70,6 +70,7 @@ import {
 } from "./content-service.js";
 import {
   createDeterministicStandardCapabilities,
+  deterministicProviderProfileId,
 } from "./deterministic-capabilities.js";
 import {
   StandardArtifactManifestRegistry,
@@ -206,6 +207,9 @@ export function createUtilityStandardServices(
     ids: dependencies.ids,
     selection: dependencies.textSelection ?? {
       model_id: dependencies.fixtureCapabilities ? "fixture" : "configured",
+      profile_id: dependencies.fixtureCapabilities
+        ? deterministicProviderProfileId
+        : "provider_profile_00000000000000000000000001",
       provider_id: dependencies.fixtureCapabilities
         ? "deterministic"
         : "configured",
@@ -393,10 +397,11 @@ function directMediaRegistrations(
 ): readonly UtilityStandardCapabilityRegistration[] {
   const registrations: UtilityStandardCapabilityRegistration[] = [];
   for (const mediaKind of ["image", "video"] as const) {
-    for (const model of lease.catalog) {
+    for (const { model, profile_id } of lease.catalog) {
       if (!model.capabilities.includes(mediaKind)) continue;
       const selection = {
         model_id: model.model_id,
+        profile_id,
         provider_id: model.provider_id,
       };
       try {
@@ -406,17 +411,19 @@ function directMediaRegistrations(
           media_kind: mediaKind,
           registry_identity: null,
           runninghub_eligible: false,
-          selection,
+          selection: legacyCapabilitySelection(selection),
           supports_cancel: false,
         };
         if (mediaKind === "image") {
           registrations.push(Object.freeze({
             descriptor,
             image: lease.resolveImage(selection),
+            profile_id,
           }));
         } else {
           registrations.push(Object.freeze({
             descriptor,
+            profile_id,
             video: lease.resolveVideo(selection),
           }));
         }
@@ -457,9 +464,10 @@ function workflowRegistrations(
 ): readonly UtilityStandardCapabilityRegistration[] {
   const registrations: UtilityStandardCapabilityRegistration[] = [];
   for (const value of lease.workflow_catalog) {
-    const workflow = workflowDescriptorSchema.parse(value);
+    const workflow = workflowDescriptorSchema.parse(value.workflow);
     const selection = Object.freeze({
       model_id: workflow.model_id,
+      profile_id: value.profile_id,
       provider_id: workflow.provider_id,
       workflow_id: workflow.workflow_id,
     });
@@ -479,11 +487,16 @@ function workflowRegistrations(
         media_kind: capability === "speech" ? "audio" : capability,
         registry_identity: workflow.workflow_id,
         runninghub_eligible: workflow.adapter.id === "runninghub",
-        selection,
+        selection: Object.freeze({
+          model_id: selection.model_id,
+          provider_id: selection.provider_id,
+          workflow_id: selection.workflow_id,
+        }),
         supports_cancel: workflow.supports_cancel,
       };
       registrations.push(Object.freeze({
         descriptor,
+        profile_id: value.profile_id,
         workflow: port,
         workflow_identity: Object.freeze({
           adapter: workflow.adapter,
@@ -798,7 +811,18 @@ function taskSpeechRegistration(): UtilityStandardCapabilityRegistration {
       selection: null,
       supports_cancel: false,
     },
+    profile_id: null,
   };
+}
+
+function legacyCapabilitySelection(selection: CapabilitySelection) {
+  return Object.freeze({
+    model_id: selection.model_id,
+    provider_id: selection.provider_id,
+    ...(selection.workflow_id === undefined
+      ? {}
+      : { workflow_id: selection.workflow_id }),
+  });
 }
 
 function unavailableSpeech(): SpeechSynthesisPort {

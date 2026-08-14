@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 
-import type {
-  ArtifactStore,
-  PipelineStepRuntime,
+import {
+  resolveLegacyCapabilitySelection,
+  type ArtifactStore,
+  type PipelineStepRuntime,
 } from "@onepix/application";
 import {
   artifactRecordSchema,
@@ -106,7 +107,7 @@ export function createUtilityDigitalHumanTaskServiceFactory(
         },
       });
       const services: DigitalHumanServices = Object.freeze({
-        assets: createAssets(dependencies, standard.services),
+        assets: createAssets(dependencies, lease, standard.services),
         clock: standard.services.clock,
         content: createContent(lease, dependencies.ids),
         media,
@@ -179,6 +180,7 @@ function createContent(
 
 function createAssets(
   dependencies: UtilityDigitalHumanTaskServiceDependencies,
+  lease: ProviderRegistryLease,
   standard: StandardServices,
 ): DigitalHumanServices["assets"] {
   return Object.freeze({
@@ -207,8 +209,13 @@ function createAssets(
 
     async composePresenter(request, signal, runtime) {
       assertOutput(request.output, request.task_id, "image");
+      const selection = resolveLegacyCapabilitySelection(
+        request.selection,
+        lease.snapshot,
+        "image",
+      );
       let publication;
-      if (request.selection.workflow_id === undefined) {
+      if (selection.workflow_id === undefined) {
         publication = await standard.assets.generateImage(
           imageGenerationRequestSchema.parse({
             correlation_id: dependencies.ids.nextCorrelationId(),
@@ -219,7 +226,7 @@ function createAssets(
             ],
             parameters: request.parameters,
             prompt: presenterPrompt(request.script, request.user_direction),
-            selection: request.selection,
+            selection,
             task_id: request.task_id,
             width: 1_080,
           }),
@@ -237,13 +244,13 @@ function createAssets(
             width: 1_080,
           },
           resources: [request.character, request.product],
-          selection: request.selection,
+          selection,
           task_id: request.task_id,
         });
         publication = await collectWorkflow(
           "digital-human.presenter",
           workflow,
-          await workflowDescriptor("image", request.selection, standard, signal),
+          await workflowDescriptor("image", selection, standard, signal),
           standard,
           signal,
           runtime,
@@ -276,6 +283,11 @@ function createAssets(
         );
         source = publication.artifact;
       } else {
+        const selection = resolveLegacyCapabilitySelection(
+          request.speech.selection,
+          lease.snapshot,
+          "speech",
+        );
         const workflow = workflowSubmitRequestSchema.parse({
           artifacts: [],
           correlation_id: dependencies.ids.nextCorrelationId(),
@@ -289,7 +301,7 @@ function createAssets(
           resources: request.speech.reference_audio === null
             ? []
             : [request.speech.reference_audio],
-          selection: request.speech.selection,
+          selection,
           task_id: request.task_id,
         });
         source = (await collectWorkflow(
@@ -297,7 +309,7 @@ function createAssets(
           workflow,
           await workflowDescriptor(
             "audio",
-            request.speech.selection,
+            selection,
             standard,
             signal,
           ),
@@ -321,8 +333,13 @@ function createAssets(
 
     async generateTalkingVideo(request, signal, runtime) {
       assertOutput(request.output, request.task_id, "video");
+      const selection = resolveLegacyCapabilitySelection(
+        request.selection,
+        lease.snapshot,
+        "video",
+      );
       let source: ArtifactRef;
-      if (request.selection.workflow_id === undefined) {
+      if (selection.workflow_id === undefined) {
         const publication = await standard.assets.generateVideo(
           videoGenerationRequestSchema.parse({
             correlation_id: dependencies.ids.nextCorrelationId(),
@@ -333,7 +350,7 @@ function createAssets(
             ],
             parameters: request.parameters,
             prompt: videoPrompt(request.user_direction),
-            selection: request.selection,
+            selection,
             task_id: request.task_id,
             width: 1_080,
           }),
@@ -352,13 +369,13 @@ function createAssets(
             width: 1_080,
           },
           resources: [],
-          selection: request.selection,
+          selection,
           task_id: request.task_id,
         });
         source = (await collectWorkflow(
           "digital-human.video",
           workflow,
-          await workflowDescriptor("video", request.selection, standard, signal),
+          await workflowDescriptor("video", selection, standard, signal),
           standard,
           signal,
           runtime,
@@ -393,7 +410,11 @@ async function workflowDescriptor(
   const request = parseStandardCapabilityResolveRequest({
     media_kind: mediaKind,
     registry_identity: selection.workflow_id,
-    selection,
+    selection: {
+      model_id: selection.model_id,
+      provider_id: selection.provider_id,
+      workflow_id: selection.workflow_id,
+    },
   });
   const descriptor = parseStandardCapabilityResolution(
     request,

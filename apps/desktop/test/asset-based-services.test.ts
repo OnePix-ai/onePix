@@ -8,7 +8,13 @@ import {
   type ArtifactRecord,
 } from "@onepix/domain";
 import { normalizeProbe } from "@onepix/media";
+import type {
+  ModelDescriptor,
+  ProviderCapability,
+  SafeProviderProfileV4,
+} from "@onepix/model-ports";
 import type { StandardServices } from "@onepix/pipelines";
+import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 
 import {
   createUtilityAssetBasedTaskServiceFactory,
@@ -17,13 +23,59 @@ import {
 import { StandardArtifactManifestRegistry } from "../src/utility/standard/media-service.js";
 
 const taskId = "task_01k00000000000000000000000" as const;
-const snapshotId = `provider_snapshot_${"a".repeat(64)}`;
 const signal = new AbortController().signal;
+const profileId = "provider_profile_01j00000000000000000000000";
 const template = templateBundleRefSchema.parse({
   digest: "b".repeat(64),
   id: "onepix.1080x1920.asset-default",
   version: "1.0.0",
 });
+
+function providerModel(
+  modelId: string,
+  capabilities: readonly ProviderCapability[],
+): ModelDescriptor {
+  return {
+    adapter: { id: "fixture", version: "1.0.0" },
+    capabilities,
+    input_modalities: ["text"],
+    model_id: modelId,
+    output_modalities: ["text"],
+    parameter_schema: {},
+    provider_id: "fixture",
+    verified: true,
+    version: "1.0.0",
+  };
+}
+
+function providerProfile(models: readonly ModelDescriptor[]): SafeProviderProfileV4 {
+  return {
+    adapter: { id: "fixture", version: "1.0.0" },
+    alias: "Fixture Production",
+    config: {},
+    credential_kind: "bearer",
+    credential_ref: "credential_01j00000000000000000000000",
+    display_name: "Fixture",
+    enabled: true,
+    endpoint: { kind: "https", origin: "https://fixture.example", proxy: null },
+    limits: {
+      concurrency: 1,
+      connect_timeout_ms: 1_000,
+      first_byte_timeout_ms: 1_000,
+      idle_timeout_ms: 1_000,
+      max_attempts: 1,
+      retry_base_delay_ms: 1,
+      retry_max_delay_ms: 1,
+      total_timeout_ms: 1_000,
+    },
+    models,
+    profile_id: profileId,
+    provider_id: "fixture",
+    result_origins: ["https://fixture.example"],
+    template_id: "fixture-provider",
+    template_version: 1,
+  };
+}
 
 function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -113,7 +165,10 @@ describe("Utility AssetBased services", () => {
       max_output_tokens: 128,
       prompt: "Describe",
       response_format: "text",
-      selection: { model_id: "fixture", provider_id: "deterministic" },
+      selection: {
+        model_id: "fixture",
+        provider_id: "deterministic",
+      },
       task_id: taskId,
       temperature: 0,
     }, signal)).resolves.toMatchObject({
@@ -161,6 +216,22 @@ describe("Utility AssetBased services", () => {
   });
 
   it("binds planning and production to one snapshot and publishes deterministic outputs", async () => {
+    const snapshot = createProviderConfigSnapshot({
+      defaults: {
+        text: {
+          model_id: "text-model",
+          profile_id: profileId,
+          provider_id: "fixture",
+        },
+      },
+      profiles: [providerProfile([
+        providerModel("text-model", ["text"]),
+        providerModel("vision-model", ["vision"]),
+        providerModel("video-model", ["video"]),
+      ])],
+      revision: 1,
+      schema_version: 4,
+    });
     const sourceBytes = new Uint8Array([1, 2, 3]);
     const providerBytes = new Uint8Array([4, 5, 6]);
     const source = resourceRefSchema.parse({
@@ -267,12 +338,16 @@ describe("Utility AssetBased services", () => {
     };
     const lease = {
       defaults: {
-        text: { model_id: "text-model", provider_id: "fixture" },
+        text: {
+          model_id: "text-model",
+          profile_id: profileId,
+          provider_id: "fixture",
+        },
       },
       resolveText: vi.fn(() => ({ generate: generateText })),
       resolveVision: vi.fn(() => ({ analyze })),
-      snapshot: { snapshot_id: snapshotId },
-      snapshot_id: snapshotId,
+      snapshot,
+      snapshot_id: snapshot.snapshot_id,
     };
     const factory = createUtilityAssetBasedTaskServiceFactory({
       artifactManifest,
@@ -316,7 +391,10 @@ describe("Utility AssetBased services", () => {
       max_output_tokens: 128,
       prompt: "Describe",
       response_format: "json",
-      selection: { model_id: "vision-model", provider_id: "fixture" },
+      selection: {
+        model_id: "vision-model",
+        provider_id: "fixture",
+      },
       task_id: taskId,
       temperature: 0,
     }, signal);
@@ -373,7 +451,11 @@ describe("Utility AssetBased services", () => {
     }, signal);
 
     expect(context.definition).toMatchObject({ id: "asset-based", version: "1.0.0" });
-    expect(lease.resolveVision).toHaveBeenCalledWith({ model_id: "vision-model", provider_id: "fixture" });
+    expect(lease.resolveVision).toHaveBeenCalledWith({
+      model_id: "vision-model",
+      profile_id: profileId,
+      provider_id: "fixture",
+    });
     expect(generateText).toHaveBeenCalledWith(expect.objectContaining({ task_id: taskId }), signal);
     expect(generateVideo).toHaveBeenCalledWith(expect.objectContaining({
       inputs: [{ kind: "first_frame", resource: materialized.artifact }],

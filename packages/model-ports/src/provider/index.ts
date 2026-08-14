@@ -77,6 +77,7 @@ export {
   safeProviderProxySchema,
   migrateProviderSnapshotBody,
   type ProviderCapabilityDefaults,
+  type ExactProviderCapabilityDefaults,
   type ProviderConfigSnapshot,
   type ProviderConfigSnapshotBody,
   type ProviderEndpoint,

@@ -3,7 +3,7 @@ import {
   generationArtifactRefSchema,
   modelDescriptorSchema,
   ProviderOperationError,
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   workflowCancelRequestSchema,
   workflowCollectRequestSchema,
   workflowExecutionResultSchema,
@@ -14,7 +14,7 @@ import {
   type ModelDescriptor,
   type ProviderFailureCode,
   type ProviderSnapshotId,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type WorkflowCancelRequest,
   type WorkflowCollectRequest,
   type WorkflowExecutionPort,
@@ -119,16 +119,16 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
   readonly #bundle: ComfyUiWorkflowBundle;
   readonly #dependencies: ComfyUiAdapterDependencies;
   readonly #model: ModelDescriptor;
-  readonly #profile: SafeProviderProfile;
+  readonly #profile: SafeProviderProfileV4;
   readonly #tasks: ComfyUiTaskStateStore;
 
   constructor(
-    profile: SafeProviderProfile,
+    profile: SafeProviderProfileV4,
     model: ModelDescriptor,
     bundle: ComfyUiWorkflowBundle,
     dependencies: ComfyUiAdapterDependencies,
   ) {
-    this.#profile = freezeValue(safeProviderProfileSchema.parse(profile)) as SafeProviderProfile;
+    this.#profile = freezeValue(safeProviderProfileV4Schema.parse(profile)) as SafeProviderProfileV4;
     this.#model = freezeValue(modelDescriptorSchema.parse(model)) as ModelDescriptor;
     this.#bundle = freezeValue(comfyUiWorkflowBundleSchema.parse(bundle)) as ComfyUiWorkflowBundle;
     this.#dependencies = dependencies;
@@ -461,6 +461,7 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
       this.#profile.endpoint.kind !== "comfyui-local" ||
       this.#profile.credential_ref !== undefined ||
       this.#profile.provider_id !== "comfyui.local" ||
+      request.selection.profile_id !== this.#profile.profile_id ||
       request.selection.provider_id !== this.#profile.provider_id ||
       request.selection.model_id !== this.#model.model_id ||
       request.selection.workflow_id !== this.#bundle.descriptor.workflow_id ||
@@ -573,7 +574,7 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
   }
 
   #concurrencyKey(): `${ProviderSnapshotId}:${string}:workflow` {
-    return `${this.#dependencies.snapshot_id}:${this.#profile.provider_id}:workflow`;
+    return `${this.#dependencies.snapshot_id}:${this.#profile.profile_id}:workflow`;
   }
 }
 

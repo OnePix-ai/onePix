@@ -1,7 +1,7 @@
 import type {
   ModelDescriptor,
   ProviderConfigSnapshot,
-  SafeProviderProfile,
+  SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   createDirectMediaParameterValidator,
@@ -39,9 +39,11 @@ function model(): ModelDescriptor {
   };
 }
 
-function profile(selectedModel: ModelDescriptor): SafeProviderProfile {
+function profile(selectedModel: ModelDescriptor): SafeProviderProfileV4 {
   return {
     adapter: ADAPTER,
+    alias: "Retired DashScope",
+    config: {},
     credential_kind: "bearer",
     credential_ref: CREDENTIAL_REF,
     display_name: "Retired DashScope",
@@ -65,20 +67,23 @@ function profile(selectedModel: ModelDescriptor): SafeProviderProfile {
     profile_id: PROFILE_ID,
     provider_id: "dashscope",
     result_origins: ["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com"],
+    template_id: "dashscope-media",
+    template_version: 1,
   };
 }
 
-function snapshot(selectedProfile: SafeProviderProfile): ProviderConfigSnapshot {
+function snapshot(selectedProfile: SafeProviderProfileV4): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
     defaults: {
       image: {
         model_id: selectedProfile.models[0]!.model_id,
+        profile_id: selectedProfile.profile_id,
         provider_id: selectedProfile.provider_id,
       },
     },
     profiles: [selectedProfile],
     revision: 7,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -153,22 +158,28 @@ function klingRecovery(
     verified: true,
     version: "2.6",
   };
-  const selectedProfile = profile(selectedModel) as SafeProviderProfile;
-  const klingProfile: SafeProviderProfile = {
+  const selectedProfile = profile(selectedModel);
+  const klingProfile: SafeProviderProfileV4 = {
     ...selectedProfile,
     adapter,
+    alias: "Retired Kling",
     display_name: "Retired Kling",
     models: [selectedModel],
     provider_id: "kling",
     result_origins: ["https://storage.klingai.com"],
+    template_id: "kling-video",
   };
   const oldSnapshot = createProviderConfigSnapshot({
     defaults: {
-      video: { model_id: selectedModel.model_id, provider_id: "kling" },
+      video: {
+        model_id: selectedModel.model_id,
+        profile_id: klingProfile.profile_id,
+        provider_id: "kling",
+      },
     },
     profiles: [klingProfile],
     revision: 4,
-    schema_version: 3,
+    schema_version: 4,
   });
   return createDirectMediaTaskRecovery({
     credential_ref: CREDENTIAL_REF,
@@ -271,11 +282,15 @@ describe("UtilityDirectMediaRecoveryService", () => {
     const otherProfile = profile(otherModel);
     const otherSnapshot = createProviderConfigSnapshot({
       defaults: {
-        image: { model_id: otherModel.model_id, provider_id: "dashscope" },
+        image: {
+          model_id: otherModel.model_id,
+          profile_id: otherProfile.profile_id,
+          provider_id: "dashscope",
+        },
       },
       profiles: [{ ...otherProfile, display_name: "Different snapshot" }],
       revision: 8,
-      schema_version: 3,
+      schema_version: 4,
     });
 
     for (const [candidate, oldSnapshot] of [
@@ -330,12 +345,13 @@ describe("UtilityDirectMediaRecoveryService", () => {
       defaults: {
         video: {
           model_id: exact.model.value.model_id,
+          profile_id: exact.profile.value.profile_id,
           provider_id: exact.profile.value.provider_id,
         },
       },
       profiles: [exact.profile.value],
       revision: 4,
-      schema_version: 3,
+      schema_version: 4,
     });
 
     await expect(discoveryService([missing]).discoverForTaskSnapshot({

@@ -7,7 +7,7 @@ import {
   type CredentialRef,
   type ModelDescriptor,
   type ProviderConfigSnapshot,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   createDirectMediaModelBinding,
@@ -247,7 +247,7 @@ describe("Kling binding catalog", () => {
   it("rejects schema, version, modality, unknown, duplicate, adapter, and provider drift", () => {
     const exact = model("kling-v3");
     const base = profile(exact);
-    const invalidProfiles: SafeProviderProfile[] = [
+    const invalidProfiles: SafeProviderProfileV4[] = [
       { ...base, models: [{ ...exact, parameter_schema: {} }] },
       { ...base, models: [{ ...exact, version: "2026-01-02" }] },
       { ...base, models: [{ ...exact, input_modalities: ["text"] }] },
@@ -1346,6 +1346,7 @@ describe("Kling Video protocol", () => {
     const alternateBinding = createDirectMediaModelBinding({
       model: alternateModel,
       parameters: alternateParameters,
+      profile_id: PROFILE_ID,
       protocol: selectedBinding.protocol,
     });
     const alternateProfile = profile(alternateModel);
@@ -1369,6 +1370,7 @@ describe("Kling Video protocol", () => {
     const wrongVersionBinding = createDirectMediaModelBinding({
       model: selectedModel,
       parameters: klingVideoParameterValidator,
+      profile_id: PROFILE_ID,
       protocol: createDirectMediaProtocolBinding({
         ...protocolBody,
         version: "1.0.1",
@@ -1396,9 +1398,11 @@ function model(modelId: KlingModelId): ModelDescriptor {
   };
 }
 
-function profile(selectedModel: ModelDescriptor): SafeProviderProfile {
+function profile(selectedModel: ModelDescriptor): SafeProviderProfileV4 {
   return {
     adapter: ADAPTER,
+    alias: "kling",
+    config: {},
     credential_kind: "kling-access-secret",
     credential_ref: CREDENTIAL_REF,
     display_name: "Kling Video",
@@ -1422,20 +1426,23 @@ function profile(selectedModel: ModelDescriptor): SafeProviderProfile {
     profile_id: PROFILE_ID,
     provider_id: "kling",
     result_origins: ["https://cdn.klingai.com"],
+    template_id: "kling-video",
+    template_version: 1,
   };
 }
 
-function snapshot(selectedProfile: SafeProviderProfile): ProviderConfigSnapshot {
+function snapshot(selectedProfile: SafeProviderProfileV4): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
     defaults: {
       video: {
         model_id: selectedProfile.models[0]!.model_id,
+        profile_id: selectedProfile.profile_id,
         provider_id: selectedProfile.provider_id,
       },
     },
     profiles: [selectedProfile],
     revision: 15,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -1444,6 +1451,7 @@ function binding(selectedModel: ModelDescriptor) {
   return createDirectMediaModelBinding({
     model: selectedModel,
     parameters: klingVideoParameterValidator,
+    profile_id: PROFILE_ID,
     protocol: createDirectMediaProtocolBinding({
       adapter: ADAPTER,
       capability: "video",
@@ -1474,6 +1482,7 @@ function request(selectedModel: ModelDescriptor, overrides: Record<string, unkno
     prompt: "camera move",
     selection: {
       model_id: selectedModel.model_id,
+      profile_id: PROFILE_ID,
       provider_id: selectedModel.provider_id,
     },
     task_id: TASK_ID,

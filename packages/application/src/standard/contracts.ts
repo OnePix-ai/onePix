@@ -5,7 +5,7 @@ import {
 } from "@onepix/domain";
 import { z } from "zod";
 
-import { capabilitySelectionSchema } from "../capability.js";
+import { legacyCapabilitySelectionSchema } from "../capability-legacy.js";
 import { draftSpeechSchema, normalizedSpeechSchema } from "../speech.js";
 import { standardSafeJsonRecordSchema } from "./safety.js";
 
@@ -25,7 +25,7 @@ function boundedNonBlankText(maximum: number) {
 
 const optionalResourceRefSchema = resourceRefSchema.nullable().optional();
 const capabilityWithPromptBoundsSchema = z.union([
-  capabilitySelectionSchema.extend({
+  legacyCapabilitySelectionSchema.extend({
     max_prompt_words: z.number().int().min(0).max(10_000).optional(),
     min_prompt_words: z.number().int().min(0).max(10_000).optional(),
   }).strict(),

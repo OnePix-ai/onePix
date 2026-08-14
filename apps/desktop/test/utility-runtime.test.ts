@@ -362,7 +362,7 @@ describe("createUtilityRuntime", () => {
     defaults: {},
     profiles: [],
     revision: 1,
-    schema_version: 3,
+    schema_version: 4,
   });
 
   it("routes Provider controls, ignores completed duplicate IDs, and emits sanitized strict events", async () => {
@@ -384,12 +384,20 @@ describe("createUtilityRuntime", () => {
         }],
         listActionTransferCapabilities: async () => [{
           display_name: "wan2.7-videoedit (DashScope)",
-          selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+          selection: {
+            model_id: "wan2.7-videoedit",
+            profile_id: "provider_profile_01j00000000000000000000000",
+            provider_id: "dashscope",
+          },
           source: "direct" as const,
         }],
         listImageToVideoCapabilities: async () => [{
           display_name: "wan2.7-i2v (DashScope)",
-          selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+          selection: {
+            model_id: "wan2.7-i2v",
+            profile_id: "provider_profile_01j00000000000000000000000",
+            provider_id: "dashscope",
+          },
           source: "direct" as const,
         }],
         listWorkflowCatalog: async () => [{
@@ -466,7 +474,11 @@ describe("createUtilityRuntime", () => {
     expect(port.posted.at(-1)).toEqual({
       capabilities: [{
         display_name: "wan2.7-i2v (DashScope)",
-        selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+        selection: {
+          model_id: "wan2.7-i2v",
+          profile_id: "provider_profile_01j00000000000000000000000",
+          provider_id: "dashscope",
+        },
         source: "direct",
       }],
       request_id: "provider_request_01j00000000000000000000006",
@@ -485,7 +497,11 @@ describe("createUtilityRuntime", () => {
     expect(port.posted.at(-1)).toEqual({
       capabilities: [{
         display_name: "wan2.7-videoedit (DashScope)",
-        selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+        selection: {
+          model_id: "wan2.7-videoedit",
+          profile_id: "provider_profile_01j00000000000000000000000",
+          provider_id: "dashscope",
+        },
         source: "direct",
       }],
       request_id: "provider_request_01j00000000000000000000007",
@@ -2454,6 +2470,7 @@ describe("UtilityPipelineExecutionAdapter", () => {
     const snapshot = providerTaskSnapshot(11);
     const speechSelection = {
       model_id: "speech-snapshot-11",
+      profile_id: "provider_profile_01j00000000000000000000011",
       provider_id: "speech-provider-11",
     };
     const lease = providerTaskLease(snapshot, lifecycle, {
@@ -3221,7 +3238,7 @@ function providerTaskSnapshot(revision: number): ProviderConfigSnapshot {
     defaults: {},
     profiles: [],
     revision,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 

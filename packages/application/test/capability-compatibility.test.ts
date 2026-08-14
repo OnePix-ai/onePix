@@ -31,16 +31,17 @@ function snapshotWithProfiles(
 }
 
 describe("capability selection compatibility", () => {
-  it("rejects an exact selection without profile_id while preserving the legacy contract", () => {
+  it("promotes exact profile identity to the public capability contract", () => {
     const legacy = {
       model_id: "gpt-compatible",
       provider_id: "openai-compatible",
     };
+    const exact = { ...legacy, profile_id: PROFILE_ID };
 
-    expect(capabilitySelectionSchema.parse(legacy)).toEqual(legacy);
+    expect(capabilitySelectionSchema.safeParse(legacy).success).toBe(false);
+    expect(capabilitySelectionSchema.parse(exact)).toEqual(exact);
     expect(exactCapabilitySelectionSchema.safeParse(legacy).success).toBe(false);
-    expect(capabilitySelectionSchema.safeParse({ ...legacy, profile_id: PROFILE_ID }).success)
-      .toBe(false);
+    expect(exactCapabilitySelectionSchema).toBe(capabilitySelectionSchema);
   });
 
   it("resolves one enabled verified legacy profile to a frozen exact selection", () => {

@@ -20,6 +20,7 @@ const CORRELATION_ID = "correlation_01j00000000000000000000000";
 const EXTERNAL_REF = "prompt_01";
 const SELECTION: CapabilitySelection = {
   model_id: "workflow-runtime",
+  profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "comfyui.local",
   workflow_id: "tts-edge",
 };

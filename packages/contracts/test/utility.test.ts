@@ -23,7 +23,7 @@ const SNAPSHOT = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 1,
-  schema_version: 3,
+  schema_version: 4,
 });
 const ENVELOPE = {
   request_id: "provider_request_01j00000000000000000000000",
@@ -108,7 +108,11 @@ describe("provider Utility contracts", () => {
       ...ENVELOPE,
       capabilities: [{
         display_name: "wan2.7-videoedit (DashScope)",
-        selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+        selection: {
+          model_id: "wan2.7-videoedit",
+          profile_id: PROFILE_ID,
+          provider_id: "dashscope",
+        },
         source: "direct",
       }],
       type: "provider.action-transfer-cataloged",
@@ -117,7 +121,11 @@ describe("provider Utility contracts", () => {
       ...ENVELOPE,
       capabilities: [{
         display_name: "wan2.7-i2v (DashScope)",
-        selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+        selection: {
+          model_id: "wan2.7-i2v",
+          profile_id: PROFILE_ID,
+          provider_id: "dashscope",
+        },
         source: "direct",
       }],
       type: "provider.i2v-cataloged",
