@@ -402,3 +402,35 @@ Rust was untouched in this round and was not rerun, as authorized by the round-2
 - `.superpowers/sdd/2026-08-13-native-project-output-publication/task-5a-report.md`
 
 No stronger pipe guarantee is claimed: the test proves loss after a later output event is actually observed, not knowledge of future bytes.
+
+## Controller verification stabilization
+
+The controller's fresh full native gate supplied the RED for the existing test `fs_guard::tests::timeout_after_mkdir_before_open_is_retained_and_preserves_the_slot`:
+
+```text
+PATH=... cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+FAIL fs_guard::tests::timeout_after_mkdir_before_open_is_retained_and_preserves_the_slot
+assertion `left == right` failed: child exit left 2, right 1
+```
+
+An immediate isolated rerun passed, confirming scheduling sensitivity. Root-cause tracing showed that the test watchdog guessed with a 40 ms sleep, while `LifecycleState::begin_slot_create()` and the slot mkdir run on the reserve thread. Under full-suite load, `claim_timeout()` could run before `begin_slot_create()` and correctly return `Failed`; the Unix test hook blocks for 30 seconds only after mkdir.
+
+Test-only stabilization replaces the guessed delay with a bounded condition wait for the actual `slot-00` path. Path visibility proves `begin_slot_create()` has run and mkdir has completed, placing the reserve thread inside the intended post-mkdir/pre-open hook. The loop polls every 10 ms and exits the child with distinct status 3 if the condition is absent after 10 seconds, so failure remains bounded and diagnostic. Production behavior and the original retained/slot-preserved assertions are unchanged.
+
+GREEN evidence:
+
+```text
+PATH=... cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml fs_guard::tests::timeout_after_mkdir_before_open_is_retained_and_preserves_the_slot -- --exact --nocapture
+test result: ok. 1 passed; 0 failed; finished in 0.01s
+
+PATH=... cargo fmt --manifest-path native/onepix-fs-guard/Cargo.toml -- --check
+PASS (exit 0, no output)
+
+PATH=... cargo clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+PASS (exit 0)
+
+PATH=... cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+98 passed; 0 failed
+```
+
+Changed files are limited to test code in `native/onepix-fs-guard/src/fs_guard.rs` and this report.
