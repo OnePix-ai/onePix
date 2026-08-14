@@ -263,7 +263,13 @@ Expected: PASS, including byte-stable repeated migration and digest verification
 
 Run: `pnpm typecheck`
 
-Expected: PASS.
+Expected during this approved atomic checkpoint: FAIL only where current Main,
+Registry, and their directly typed fixtures still construct or accept V3
+profiles/snapshots. Record the complete file/error set in the Task 2 report.
+There must be no local Task 2 schema/resolver type errors, and no temporary
+permissive V3-or-V4 union or Main/Registry compatibility shim may be added just
+to make this intermediate commit green. Task 3 closes Main/settings producers;
+Task 4 closes Registry/runtime consumers and must return root typecheck to PASS.
 
 - [ ] **Step 5: Commit the exact-identity compatibility preparation**
 
