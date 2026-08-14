@@ -6,8 +6,8 @@ fn spec(i: u32, p: &str, n: u64) -> ArtifactSpec {
 #[test]
 fn parser_and_path_matrix() {
     for s in [
-        r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.0","x":1}"#,
-        r#"{"frame_sequence":0,"frame_sequence":1,"type":"hello","protocol_version":"1.0"}"#,
+        r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.1","x":1}"#,
+        r#"{"frame_sequence":0,"frame_sequence":1,"type":"hello","protocol_version":"1.1"}"#,
     ] {
         assert!(parse_input_line(s).is_err())
     }
@@ -39,7 +39,7 @@ fn protocol_rejection_matrix_closes() {
     ));
     assert!(matches!(
         m.accept(
-            parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.0"}"#)
+            parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.1"}"#)
                 .unwrap()
         ),
         Err(GuardError::TerminalFrame)
@@ -65,7 +65,7 @@ fn limits_and_sequences_are_checked() {
     assert!(m.accept_raw_len(MAX_WIRE_BYTES as usize).is_err());
     assert!(matches!(
         m.accept(
-            parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.0"}"#)
+            parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.1"}"#)
                 .unwrap()
         ),
         Err(GuardError::TerminalFrame)
@@ -75,7 +75,7 @@ fn limits_and_sequences_are_checked() {
 fn wire_sha_and_compatibility_ideograph_rejections_close() {
     let mut m = ProtocolMachine::new();
     m.accept(
-        parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.0"}"#)
+        parse_input_line(r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.1"}"#)
             .unwrap(),
     )
     .unwrap();
@@ -114,7 +114,7 @@ fn derived_wire_budget_accepts_exact_counter_and_closes_at_plus_one() {
 fn fixed_metadata_envelopes_fit_the_derived_allowance() {
     let id = "a".repeat(255);
     let hello =
-        r#"{"frame_sequence":18446744073709551615,"type":"hello","protocol_version":"1.0"}\n"#;
+        r#"{"frame_sequence":18446744073709551615,"type":"hello","protocol_version":"1.1"}\n"#;
     let publish = format!(
         "{{\"frame_sequence\":{},\"type\":\"publish\",\"project_id\":\"{}\",\"task_id\":\"{}\",\"attempt_id\":\"{}\",\"expected_revision\":{},\"slot\":31,\"manifest_sha256\":\"{}\"}}\n",
         u64::MAX,

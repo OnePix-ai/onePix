@@ -10,12 +10,37 @@ let attemptId = "";
 let manifestSha256 = "";
 let artifactIndex = 0;
 const wrongReadyVersion = process.argv.includes("wrong-ready-version");
+const leaseIdleTimeout = process.argv.includes("lease-idle-timeout");
+const delayedKeepalive = process.argv.includes("delayed-keepalive");
+let keepaliveCount = 0;
+let keepaliveInFlight = false;
+let leaseIdleTimer;
+
+function clearLeaseIdleTimer() {
+  if (leaseIdleTimer !== undefined) clearTimeout(leaseIdleTimer);
+  leaseIdleTimer = undefined;
+}
+
+function closeInput() {
+  lines.close();
+  process.stdin.destroy();
+}
+
+function scheduleLeaseIdleTimeout() {
+  clearLeaseIdleTimer();
+  if (!leaseIdleTimeout) return;
+  leaseIdleTimer = setTimeout(() => {
+    process.exitCode = 1;
+    closeInput();
+  }, 700);
+}
 
 function write(frame) {
   process.stdout.write(`${JSON.stringify({ ...frame, frame_sequence: outputSequence++ })}\n`);
 }
 
 function fail() {
+  clearLeaseIdleTimer();
   write({ type: "failed", code: "PROTOCOL" });
   process.exitCode = 1;
 }
@@ -25,17 +50,48 @@ lines.on("line", (line) => {
   try { frame = JSON.parse(line); } catch { fail(); return; }
   if (frame.frame_sequence !== inputSequence++) { fail(); return; }
   if (frame.type === "hello") {
-    write({ type: "ready", protocol_version: wrongReadyVersion ? "2.0" : "1.0" });
+    write({ type: "ready", protocol_version: wrongReadyVersion ? "2.0" : "1.1" });
     return;
   }
   if (frame.type === "lease") {
     projectId = frame.project_id;
     write({ type: "lease-acquired", root_identity: "opaque-lease-identity" });
+    scheduleLeaseIdleTimeout();
+    return;
+  }
+  if (frame.type === "keepalive") {
+    if (keepaliveInFlight) { fail(); return; }
+    if (projectId === "lease-forced-exit") {
+      clearLeaseIdleTimer();
+      process.exitCode = 1;
+      closeInput();
+      return;
+    }
+    if (projectId === "lease-missing-ack") return;
+    keepaliveInFlight = true;
+    const acknowledge = () => {
+      keepaliveInFlight = false;
+      keepaliveCount += 1;
+      if (projectId === "lease-wrong-ack") write({ type: "released" });
+      else {
+        write({ type: "lease-alive" });
+        if (projectId === "lease-trailing-ack") write({ type: "lease-alive" });
+      }
+      scheduleLeaseIdleTimeout();
+    };
+    if (delayedKeepalive) setTimeout(acknowledge, 150);
+    else acknowledge();
     return;
   }
   if (frame.type === "release") {
+    if (keepaliveInFlight || (leaseIdleTimeout && keepaliveCount === 0)) {
+      fail();
+      return;
+    }
+    clearLeaseIdleTimer();
     write({ type: "released" });
-    lines.close();
+    if (projectId === "lease-delayed-exit") setTimeout(closeInput, 150);
+    else closeInput();
     return;
   }
   if (frame.type === "publish") {
@@ -66,7 +122,7 @@ lines.on("line", (line) => {
       attempt_id: attemptId,
       manifest_sha256: manifestSha256,
     });
-    lines.close();
+    closeInput();
     return;
   }
   if (frame.type === "chunk") {
@@ -92,12 +148,12 @@ lines.on("line", (line) => {
       return;
     }
     if (projectId === "missing-terminal") {
-      lines.close();
+      closeInput();
       return;
     }
     if (projectId === "native-retained") {
       write({ type: "retained", code: "TIMEOUT" });
-      lines.close();
+      closeInput();
       return;
     }
     const terminal = {
@@ -106,18 +162,20 @@ lines.on("line", (line) => {
       manifest_sha256: manifestSha256,
     };
     write(terminal);
-    if (projectId === "trailing-frame") write({ type: "ready", protocol_version: "1.0" });
+    if (projectId === "trailing-frame") write({ type: "ready", protocol_version: "1.1" });
     if (projectId === "duplicate-terminal") write(terminal);
-    if (projectId === "delayed-exit") setTimeout(() => lines.close(), 100);
-    else lines.close();
+    if (projectId === "delayed-exit") setTimeout(closeInput, 100);
+    else closeInput();
     return;
   }
   if (frame.type === "abort") {
     if (projectId !== "idle-timeout" && projectId !== "total-timeout") {
       write({ type: "failed", code: "ABORTED" });
-      lines.close();
+      closeInput();
     }
     return;
   }
   fail();
 });
+
+process.once("exit", clearLeaseIdleTimer);

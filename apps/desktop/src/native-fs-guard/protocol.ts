@@ -105,6 +105,10 @@ const outputFrameSchema = z.discriminatedUnion("type", [
     type: z.literal("released"),
   }),
   z.strictObject({
+    frame_sequence: sequenceSchema,
+    type: z.literal("lease-alive"),
+  }),
+  z.strictObject({
     code: nativeCodeSchema,
     frame_sequence: sequenceSchema,
     type: z.literal("retained"),

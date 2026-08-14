@@ -45,7 +45,7 @@ fn publishes_multi_chunk_multi_artifact_and_zero_byte_with_exact_actions() {
     let mut m = ProtocolMachine::new();
     assert!(matches!(
         output(
-            m.accept(frame(0, r#""type":"hello","protocol_version":"1.0""#))
+            m.accept(frame(0, r#""type":"hello","protocol_version":"1.1""#))
                 .unwrap()
         ),
         OutputFrame::Ready {
@@ -199,7 +199,7 @@ fn duplicate_terminal_input_and_ack_close() {
         let arts = [artifact(0, "x", &[])];
         let digest = canonical_manifest_sha256(&arts);
         let mut m = ProtocolMachine::new();
-        m.accept(frame(0, r#""type":"hello","protocol_version":"1.0""#))
+        m.accept(frame(0, r#""type":"hello","protocol_version":"1.1""#))
             .unwrap();
         let l=m.accept(frame(1,&format!(r#""type":"publish","project_id":"p","task_id":"t","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"{digest}""#))).unwrap();
         m.ack(ActionResult::LeaseAcquired {
@@ -249,7 +249,7 @@ fn exact_committed_probe_is_a_read_only_terminal_protocol_action() {
     let mut machine = ProtocolMachine::new();
     output(
         machine
-            .accept(frame(0, r#""type":"hello","protocol_version":"1.0""#))
+            .accept(frame(0, r#""type":"hello","protocol_version":"1.1""#))
             .unwrap(),
     );
     let lease = machine

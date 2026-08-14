@@ -446,6 +446,7 @@ fn frame_sequence(frame: &OutputFrame) -> u64 {
         | OutputFrame::Committed { frame_sequence, .. }
         | OutputFrame::AlreadyCommittedExact { frame_sequence, .. }
         | OutputFrame::Released { frame_sequence }
+        | OutputFrame::LeaseAlive { frame_sequence }
         | OutputFrame::Retained { frame_sequence, .. }
         | OutputFrame::Failed { frame_sequence, .. } => *frame_sequence,
     }
@@ -567,7 +568,7 @@ mod binary_deadline_tests {
             let mut output = DeadlineOutput::new(pipe[1] as isize, deadline, lifecycle);
             let _ = output.frame(OutputFrame::Ready {
                 frame_sequence: 0,
-                protocol_version: "1.0".into(),
+                protocol_version: "1.1".into(),
             });
             unsafe { libc::_exit(9) };
         }
@@ -607,7 +608,7 @@ mod binary_deadline_tests {
             let mut output = DeadlineOutput::new(pipe[1] as isize, deadline, lifecycle);
             let _ = output.frame(OutputFrame::Ready {
                 frame_sequence: 0,
-                protocol_version: "1.0".into(),
+                protocol_version: "1.1".into(),
             });
             unsafe { libc::_exit(9) };
         }
@@ -640,7 +641,7 @@ mod binary_deadline_tests {
             let mut output = DeadlineOutput::new(pipe[1] as isize, deadline, lifecycle);
             let _ = output.frame(OutputFrame::Ready {
                 frame_sequence: 0,
-                protocol_version: "1.0".into(),
+                protocol_version: "1.1".into(),
             });
             std::thread::sleep(Duration::from_secs(30));
             unsafe { libc::_exit(9) };

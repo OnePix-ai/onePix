@@ -2,7 +2,7 @@ import { posix as posixPath, win32 as windowsPath } from "node:path";
 
 import { z } from "zod";
 
-export const NATIVE_FS_GUARD_PROTOCOL_VERSION = "1.0" as const;
+export const NATIVE_FS_GUARD_PROTOCOL_VERSION = "1.1" as const;
 export const NATIVE_FS_GUARD_MANIFEST_RELATIVE_PATH =
   "native/onepix-fs-guard/manifest.json" as const;
 

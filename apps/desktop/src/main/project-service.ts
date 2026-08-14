@@ -209,16 +209,21 @@ export class ProjectService {
     try {
       const projectId = projectIdSchema.parse(projectIdValue);
       validateExpectedRevision(expectedRevision);
-      return await this.#mutationLease.withLease(projectId, async () => {
-        throwIfProjectRequestAborted(signal);
+      return await this.#mutationLease.withLease(projectId, async (guard) => {
+        throwIfProjectRequestAborted(signal, guard.signal);
         const selected = await this.#selectFolder();
-        throwIfProjectRequestAborted(signal);
+        throwIfProjectRequestAborted(signal, guard.signal);
+        await guard.verifyActive();
         if (selected === undefined) return undefined;
         const root = await canonicalDirectory(selected);
-        throwIfProjectRequestAborted(signal);
+        throwIfProjectRequestAborted(signal, guard.signal);
+        await guard.verifyActive();
         const timestamp = new Date(this.#now()).toISOString();
         await this.#requireRevision(projectId, expectedRevision);
-        throwIfProjectRequestAborted(signal);
+        throwIfProjectRequestAborted(signal, guard.signal);
+        await guard.verifyActive();
+        throwIfProjectRequestAborted(signal, guard.signal);
+        await guard.verifyActive();
         let relocated: StoredProjectV1;
         try {
           relocated = await this.#projects.relocate(
@@ -246,10 +251,13 @@ export class ProjectService {
     try {
       const projectId = projectIdSchema.parse(projectIdValue);
       validateExpectedRevision(expectedRevision);
-      return await this.#mutationLease.withLease(projectId, async () => {
-        throwIfProjectRequestAborted(signal);
+      return await this.#mutationLease.withLease(projectId, async (guard) => {
+        throwIfProjectRequestAborted(signal, guard.signal);
         await this.#requireRevision(projectId, expectedRevision);
-        throwIfProjectRequestAborted(signal);
+        throwIfProjectRequestAborted(signal, guard.signal);
+        await guard.verifyActive();
+        throwIfProjectRequestAborted(signal, guard.signal);
+        await guard.verifyActive();
         let removed: boolean;
         try {
           removed = await this.#projects.remove(projectId, expectedRevision);
@@ -615,8 +623,8 @@ function validateExpectedRevision(expectedRevision: number): void {
   }
 }
 
-function throwIfProjectRequestAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) throw unavailable();
+function throwIfProjectRequestAborted(...signals: Array<AbortSignal | undefined>): void {
+  if (signals.some((signal) => signal?.aborted)) throw unavailable();
 }
 
 function unavailable(): ProjectServiceError {

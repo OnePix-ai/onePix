@@ -179,7 +179,7 @@ function preparedIntent(
     manifest_sha256: manifest(records),
     prepared_at: NOW,
     project_id: PROJECT_ID,
-    protocol_version: "1.0",
+    protocol_version: "1.1",
     schema_version: 1,
     slot: 11,
     state,

@@ -5,7 +5,9 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   NativeProjectMutationLease,
+  type ProjectMutationLeaseGuard,
 } from "../src/main/project-mutation-lease.js";
+import type { ProjectMutationLease } from "../src/native-fs-guard/client.js";
 import {
   deriveProjectLeaseRoot,
   nativeFsGuardTarget,
@@ -13,13 +15,26 @@ import {
 
 const PROJECT_ID = `project_${"a".repeat(26)}` as ProjectId;
 
+function nativeLease(options: {
+  readonly controller?: AbortController;
+  readonly release?: () => Promise<void>;
+  readonly verifyActive?: () => Promise<void>;
+} = {}): ProjectMutationLease {
+  const controller = options.controller ?? new AbortController();
+  return Object.freeze({
+    release: options.release ?? (async () => undefined),
+    signal: controller.signal,
+    verifyActive: options.verifyActive ?? (async () => undefined),
+  });
+}
+
 describe("NativeProjectMutationLease", () => {
   it("keeps native authority private and awaits helper exit before resolving", async () => {
     const release = Promise.withResolvers<void>();
     const operation = vi.fn(async () => "mutated");
     const releaseLease = vi.fn(() => release.promise);
     const target = new NativeProjectMutationLease({
-      acquireLease: vi.fn(async () => Object.freeze({ release: releaseLease })),
+      acquireLease: vi.fn(async () => nativeLease({ release: releaseLease })),
     });
 
     let status: "pending" | "settled" = "pending";
@@ -27,7 +42,7 @@ describe("NativeProjectMutationLease", () => {
     void pending.finally(() => { status = "settled"; });
     await vi.waitFor(() => expect(releaseLease).toHaveBeenCalledTimes(1));
 
-    expect(operation).toHaveBeenCalledWith();
+    expect(operation).toHaveBeenCalledOnce();
     expect(status).toBe("pending");
     release.resolve();
     await expect(pending).resolves.toBe("mutated");
@@ -42,7 +57,7 @@ describe("NativeProjectMutationLease", () => {
       throw new Error("native stderr secret");
     });
     const target = new NativeProjectMutationLease({
-      acquireLease: vi.fn(async () => Object.freeze({ release: releaseLease })),
+      acquireLease: vi.fn(async () => nativeLease({ release: releaseLease })),
     });
 
     const failure = await captureFailure(target.withLease(PROJECT_ID, async () => {
@@ -74,7 +89,7 @@ describe("NativeProjectMutationLease", () => {
       throw new Error("native stderr secret");
     });
     const target = new NativeProjectMutationLease({
-      acquireLease: vi.fn(async () => Object.freeze({ release: releaseLease })),
+      acquireLease: vi.fn(async () => nativeLease({ release: releaseLease })),
     });
 
     const failure = await captureFailure(
@@ -84,6 +99,57 @@ describe("NativeProjectMutationLease", () => {
     expect(failure).toMatchObject({ message: "Project mutation lease failed" });
     expect(String(failure)).not.toContain("native stderr secret");
     expect(releaseLease).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes only a Main liveness guard and delegates a fresh native fence", async () => {
+    const controller = new AbortController();
+    const verifyActive = vi.fn(async () => undefined);
+    const release = vi.fn(async () => undefined);
+    const target = new NativeProjectMutationLease({
+      acquireLease: vi.fn(async () => nativeLease({ controller, release, verifyActive })),
+    });
+    let observed: ProjectMutationLeaseGuard | undefined;
+
+    await expect(target.withLease(PROJECT_ID, async (guard) => {
+      observed = guard;
+      await guard.verifyActive();
+      return "mutated";
+    })).resolves.toBe("mutated");
+
+    expect(Object.keys(observed!).sort()).toEqual(["signal", "verifyActive"]);
+    expect(observed!.signal).toBe(controller.signal);
+    expect(Reflect.has(observed!, "release")).toBe(false);
+    expect(verifyActive).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("awaits an operation after lease-signal abort instead of abandoning it", async () => {
+    const controller = new AbortController();
+    const finish = Promise.withResolvers<string>();
+    const entered = Promise.withResolvers<void>();
+    const release = vi.fn(async () => undefined);
+    const target = new NativeProjectMutationLease({
+      acquireLease: vi.fn(async () => nativeLease({ controller, release })),
+    });
+    let settled = false;
+    let observed: ProjectMutationLeaseGuard | undefined;
+    const pending = target.withLease(PROJECT_ID, async (guard) => {
+      observed = guard;
+      entered.resolve();
+      return await finish.promise;
+    });
+    void pending.finally(() => { settled = true; });
+    await entered.promise;
+
+    controller.abort();
+    await Promise.resolve();
+
+    expect(settled).toBe(false);
+    expect(release).not.toHaveBeenCalled();
+    finish.resolve("finished");
+    await expect(pending).resolves.toBe("finished");
+    expect(observed!.signal).toBe(controller.signal);
+    expect(release).toHaveBeenCalledOnce();
   });
 });
 

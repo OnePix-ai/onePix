@@ -3713,7 +3713,10 @@ describe("registerIpcHandlers", () => {
           referenceForAgent: vi.fn(),
         },
         mutationLease: {
-          withLease: async (_projectId, operation) => await operation(),
+          withLease: async (_projectId, operation) => await operation({
+            signal: new AbortController().signal,
+            verifyActive: async () => undefined,
+          }),
         },
         nextProjectId: () => PROJECT_ID,
         nextSelectionId: () => `project_selection_${"s".repeat(26)}`,

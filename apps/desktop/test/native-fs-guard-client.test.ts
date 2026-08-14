@@ -22,6 +22,7 @@ import {
 import {
   NATIVE_FS_GUARD_MAX_PUBLICATION_BYTES,
   canonicalNativeManifestSha256,
+  parseNativeFsGuardOutputFrame,
 } from "../src/native-fs-guard/protocol.js";
 
 interface TestSpawnCall {
@@ -105,7 +106,7 @@ async function client(options: {
       binary_version: "0.1.0",
       byte_size: packagedHelper.byteLength,
       path: helperRelativePath,
-      protocol_version: "1.0",
+      protocol_version: "1.1",
       sha256: createHash("sha256").update(packagedHelper).digest("hex"),
       target,
     }],
@@ -164,6 +165,15 @@ afterEach(async () => {
 });
 
 describe("native filesystem guard protocol", () => {
+  it("accepts only the exact lease-alive acknowledgment shape", () => {
+    expect(parseNativeFsGuardOutputFrame(
+      '{"frame_sequence":2,"type":"lease-alive"}',
+    )).toEqual({ frame_sequence: 2, type: "lease-alive" });
+    expect(() => parseNativeFsGuardOutputFrame(
+      '{"frame_sequence":2,"type":"lease-alive","unexpected":true}',
+    )).toThrow("Native filesystem guard protocol failed");
+  });
+
   it("uses Rust-compatible canonical manifest hashing", () => {
     expect(canonicalNativeManifestSha256([{
       byte_count: 18,
@@ -527,6 +537,133 @@ describe("global permit and acknowledgment", () => {
 });
 
 describe("project mutation lease authority", () => {
+  it("automatically keeps one lease alive past the helper idle deadline", async () => {
+    const target = await client({ modeArgv: ["lease-idle-timeout"] });
+    const lease = await target.acquireLease({ projectId: "project-a" });
+
+    await new Promise((resolve) => setTimeout(resolve, 900));
+
+    expect(lease.signal.aborted).toBe(false);
+    await expect(lease.release()).resolves.toBeUndefined();
+  });
+
+  it("serializes a fresh liveness fence before release", async () => {
+    const target = await client({ modeArgv: ["delayed-keepalive"] });
+    const lease = await target.acquireLease({ projectId: "project-a" });
+
+    const verification = lease.verifyActive();
+    const release = lease.release();
+    const afterRelease = lease.verifyActive();
+    const afterReleaseExpectation = expect(afterRelease).rejects.toMatchObject({
+      code: "NATIVE_FS_GUARD_FAILED",
+    });
+
+    await expect(verification).resolves.toBeUndefined();
+    await afterReleaseExpectation;
+    await expect(release).resolves.toBeUndefined();
+    expect(lease.signal.aborted).toBe(false);
+  });
+
+  it("does not let the exit observer settle a successful release before actual exit", async () => {
+    const target = await client();
+    const lease = await target.acquireLease({ projectId: "lease-delayed-exit" });
+    const startedAt = Date.now();
+
+    await lease.release();
+
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(100);
+    expect(lease.signal.aborted).toBe(false);
+  });
+
+  it("publishes loss cleanup before abort listeners can release authority", async () => {
+    const target = await client();
+    const lease = await target.acquireLease({ projectId: "lease-wrong-ack" });
+    const aborted = Promise.withResolvers<void>();
+    let releaseSettled = false;
+    let release: Promise<void> | undefined;
+    lease.signal.addEventListener("abort", () => {
+      release = lease.release();
+      void release.then(
+        () => { releaseSettled = true; },
+        () => { releaseSettled = true; },
+      );
+      aborted.resolve();
+    }, { once: true });
+
+    const verification = lease.verifyActive();
+    await aborted.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(releaseSettled).toBe(false);
+    await expect(verification).rejects.toMatchObject({ code: "NATIVE_FS_GUARD_FAILED" });
+    await expect(release!).rejects.toMatchObject({
+      code: "NATIVE_FS_GUARD_FAILED",
+      message: "Native filesystem guard failed",
+    });
+  });
+
+  it("releases the global permit exactly once after observed lease loss", async () => {
+    const lostClient = await client();
+    const lost = await lostClient.acquireLease({ projectId: "lease-wrong-ack" });
+    await expect(lost.verifyActive()).rejects.toMatchObject({
+      code: "NATIVE_FS_GUARD_FAILED",
+    });
+    await expect(lost.release()).rejects.toMatchObject({
+      code: "NATIVE_FS_GUARD_FAILED",
+    });
+
+    const active = await Promise.all([client(), client(), client(), client()]);
+    const leases = await Promise.all(active.map((target, index) =>
+      target.acquireLease({ projectId: `replacement-${index}` })
+    ));
+    const fifth = await client();
+    await expect(fifth.acquireLease({ projectId: "replacement-fifth" }))
+      .rejects.toMatchObject({ code: "NATIVE_FS_GUARD_BUSY" });
+    await Promise.all(leases.map((lease) => lease.release()));
+  });
+
+  it.each([
+    "lease-forced-exit",
+    "lease-missing-ack",
+    "lease-trailing-ack",
+    "lease-wrong-ack",
+  ])("marks %s as permanently lost and aborts its signal", async (projectId) => {
+    const target = await client();
+    const lease = await target.acquireLease({ projectId });
+
+    const verification = lease.verifyActive();
+
+    await expect(verification).rejects.toMatchObject({
+      code: "NATIVE_FS_GUARD_FAILED",
+      message: "Native filesystem guard failed",
+    });
+    expect(lease.signal.aborted).toBe(true);
+    await expect(lease.verifyActive()).rejects.toMatchObject({
+      code: "NATIVE_FS_GUARD_FAILED",
+    });
+  });
+
+  it("does not extend the whole-process deadline with successful keepalives", async () => {
+    const realNow = Date.now.bind(Date);
+    let offsetMs = 0;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + offsetMs);
+    try {
+      const target = await client();
+      const lease = await target.acquireLease({ projectId: "project-a" });
+      await expect(lease.verifyActive()).resolves.toBeUndefined();
+
+      offsetMs = 10 * 60 * 1_000 + 1;
+
+      await expect(lease.verifyActive()).rejects.toMatchObject({
+        code: "NATIVE_FS_GUARD_FAILED",
+      });
+      expect(lease.signal.aborted).toBe(true);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("is opaque, client-bound, single-use, and releases only after helper exit", async () => {
     const owner = await client();
     const foreign = await client();

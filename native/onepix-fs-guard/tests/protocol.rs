@@ -6,7 +6,7 @@ fn i(n: u64, b: &str) -> InputFrame {
 fn token_ack_is_required_and_mismatch_closes() {
     let mut m = ProtocolMachine::new();
     assert!(matches!(
-        m.accept(i(0, r#""type":"hello","protocol_version":"1.0""#)),
+        m.accept(i(0, r#""type":"hello","protocol_version":"1.1""#)),
         Ok(Action::Emit(_))
     ));
     let digest = "a".repeat(64);
@@ -33,7 +33,7 @@ fn token_ack_is_required_and_mismatch_closes() {
 #[test]
 fn rejects_duplicate_and_unsafe_paths() {
     assert!(parse_input_line(
-        r#"{"frame_sequence":0,"frame_sequence":1,"type":"hello","protocol_version":"1.0"}"#
+        r#"{"frame_sequence":0,"frame_sequence":1,"type":"hello","protocol_version":"1.1"}"#
     )
     .is_err());
     let h = "a".repeat(64);
@@ -61,7 +61,7 @@ fn raw_line_counts_newline_and_eof_exactly() {
 }
 #[test]
 fn output_budget_is_fallible_and_terminal() {
-    let hello = i(0, r#""type":"hello","protocol_version":"1.0""#);
+    let hello = i(0, r#""type":"hello","protocol_version":"1.1""#);
     let mut probe = ProtocolMachine::new();
     let size = match probe.accept(hello.clone()).unwrap() {
         Action::Emit(frame) => serde_json::to_vec(&frame).unwrap().len() as u64 + 1,
@@ -75,7 +75,105 @@ fn output_budget_is_fallible_and_terminal() {
         Err(GuardError::OutputBudgetExceeded)
     ));
     assert!(matches!(
-        small.accept(i(0, r#""type":"hello","protocol_version":"1.0""#)),
+        small.accept(i(0, r#""type":"hello","protocol_version":"1.1""#)),
         Err(GuardError::TerminalFrame)
     ));
+}
+
+#[test]
+fn mutation_lease_keepalive_is_strictly_sequenced_and_acknowledged() {
+    let mut machine = ProtocolMachine::new_lease();
+    assert!(matches!(
+        machine.accept(i(0, r#""type":"hello","protocol_version":"1.1""#)),
+        Ok(Action::Emit(OutputFrame::Ready {
+            frame_sequence: 0,
+            protocol_version,
+        })) if protocol_version == "1.1"
+    ));
+    let Action::AcquireMutationLease { token, .. } = machine
+        .accept(i(1, r#""type":"lease","project_id":"project-a""#))
+        .unwrap()
+    else {
+        panic!("expected mutation lease acquisition");
+    };
+    assert!(matches!(
+        machine
+            .ack(ActionResult::MutationLeaseAcquired {
+                token,
+                lease_identity: "opaque".into(),
+            })
+            .unwrap(),
+        Action::Emit(OutputFrame::LeaseAcquired {
+            frame_sequence: 1,
+            ..
+        })
+    ));
+
+    let Action::KeepAlive { token } = machine.accept(i(2, r#""type":"keepalive""#)).unwrap() else {
+        panic!("expected keepalive action");
+    };
+    assert!(matches!(
+        machine.ack(ActionResult::LeaseAlive { token }).unwrap(),
+        Action::Emit(OutputFrame::LeaseAlive { frame_sequence: 2 })
+    ));
+    let Action::KeepAlive { token } = machine.accept(i(3, r#""type":"keepalive""#)).unwrap() else {
+        panic!("expected second keepalive action");
+    };
+    assert!(matches!(
+        machine.ack(ActionResult::LeaseAlive { token }).unwrap(),
+        Action::Emit(OutputFrame::LeaseAlive { frame_sequence: 3 })
+    ));
+}
+
+#[test]
+fn mutation_lease_keepalive_rejects_wrong_state_order_duplicates_and_extra_keys() {
+    assert!(
+        parse_input_line(r#"{"frame_sequence":2,"type":"keepalive","unexpected":true}"#).is_err()
+    );
+
+    let mut before_lease = ProtocolMachine::new_lease();
+    before_lease
+        .accept(i(0, r#""type":"hello","protocol_version":"1.1""#))
+        .unwrap();
+    assert!(matches!(
+        before_lease.accept(i(1, r#""type":"keepalive""#)),
+        Err(GuardError::UnexpectedFrame)
+    ));
+
+    let mut out_of_order = held_mutation_lease();
+    assert!(matches!(
+        out_of_order.accept(i(3, r#""type":"keepalive""#)),
+        Err(GuardError::UnexpectedFrame)
+    ));
+
+    let mut duplicate = held_mutation_lease();
+    let Action::KeepAlive { token } = duplicate.accept(i(2, r#""type":"keepalive""#)).unwrap()
+    else {
+        panic!("expected keepalive action");
+    };
+    duplicate.ack(ActionResult::LeaseAlive { token }).unwrap();
+    assert!(matches!(
+        duplicate.accept(i(2, r#""type":"keepalive""#)),
+        Err(GuardError::UnexpectedFrame)
+    ));
+}
+
+fn held_mutation_lease() -> ProtocolMachine {
+    let mut machine = ProtocolMachine::new_lease();
+    machine
+        .accept(i(0, r#""type":"hello","protocol_version":"1.1""#))
+        .unwrap();
+    let Action::AcquireMutationLease { token, .. } = machine
+        .accept(i(1, r#""type":"lease","project_id":"project-a""#))
+        .unwrap()
+    else {
+        panic!("expected mutation lease acquisition");
+    };
+    machine
+        .ack(ActionResult::MutationLeaseAcquired {
+            token,
+            lease_identity: "opaque".into(),
+        })
+        .unwrap();
+    machine
 }

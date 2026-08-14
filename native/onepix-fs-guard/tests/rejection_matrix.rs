@@ -35,7 +35,7 @@ fn token(x: &Action) -> u64 {
 }
 fn manifest_phase(_artifacts: &[ArtifactSpec], digest: &str) -> ProtocolMachine {
     let mut m = ProtocolMachine::new();
-    m.accept(f(0, r#""type":"hello","protocol_version":"1.0""#))
+    m.accept(f(0, r#""type":"hello","protocol_version":"1.1""#))
         .unwrap();
     let lease = m.accept(publish(1, digest)).unwrap();
     m.ack(ActionResult::LeaseAcquired {
@@ -62,7 +62,7 @@ fn wrong_protocol_and_input_sequence_close() {
     assert_closed(&mut m, 0);
     let mut m = ProtocolMachine::new();
     assert!(matches!(
-        m.accept(f(1, r#""type":"hello","protocol_version":"1.0""#)),
+        m.accept(f(1, r#""type":"hello","protocol_version":"1.1""#)),
         Err(GuardError::UnexpectedFrame)
     ));
     assert_closed(&mut m, 0);
@@ -75,7 +75,7 @@ fn publish_metadata_ids_slot_and_sha_close() {
         r#"{"frame_sequence":1,"type":"publish","project_id":"p","task_id":"t","attempt_id":"a","expected_revision":0,"slot":0,"manifest_sha256":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}"#,
     ] {
         let mut m = ProtocolMachine::new();
-        m.accept(f(0, r#""type":"hello","protocol_version":"1.0""#))
+        m.accept(f(0, r#""type":"hello","protocol_version":"1.1""#))
             .unwrap();
         assert!(matches!(
             m.accept(parse_input_line(wire).unwrap()),
@@ -335,7 +335,7 @@ fn input_while_pending_closes() {
 #[test]
 fn wrong_token_on_open_machine_closes() {
     let mut m = ProtocolMachine::new();
-    m.accept(f(0, r#""type":"hello","protocol_version":"1.0""#))
+    m.accept(f(0, r#""type":"hello","protocol_version":"1.1""#))
         .unwrap();
     let a = m.accept(publish(1, EMPTY)).unwrap();
     assert!(matches!(
@@ -350,7 +350,7 @@ fn wrong_token_on_open_machine_closes() {
 #[test]
 fn wrong_kind_on_open_machine_closes() {
     let mut m = ProtocolMachine::new();
-    m.accept(f(0, r#""type":"hello","protocol_version":"1.0""#))
+    m.accept(f(0, r#""type":"hello","protocol_version":"1.1""#))
         .unwrap();
     let a = m.accept(publish(1, EMPTY)).unwrap();
     assert!(matches!(
@@ -362,7 +362,7 @@ fn wrong_kind_on_open_machine_closes() {
 #[test]
 fn stale_or_replayed_ack_closes() {
     let mut m = ProtocolMachine::new();
-    m.accept(f(0, r#""type":"hello","protocol_version":"1.0""#))
+    m.accept(f(0, r#""type":"hello","protocol_version":"1.1""#))
         .unwrap();
     let a = m.accept(publish(1, EMPTY)).unwrap();
     let t = token(&a);
@@ -383,7 +383,7 @@ fn stale_or_replayed_ack_closes() {
 #[test]
 fn recursive_unknown_and_duplicate_json_keys_reject_before_machine() {
     for wire in [
-        r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.0","x":1}"#,
+        r#"{"frame_sequence":0,"type":"hello","protocol_version":"1.1","x":1}"#,
         r#"{"frame_sequence":0,"type":"manifest","artifacts":[{"index":0,"index":1,"relative_path":"x","byte_count":0,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}"#,
     ] {
         assert!(matches!(
@@ -411,7 +411,7 @@ fn input_sequence_overflow_closes() {
 fn later_ack_output_budget_failure_returns_error_without_nested_action() {
     let mut probe = ProtocolMachine::new();
     let ready = probe
-        .accept(f(0, r#""type":"hello","protocol_version":"1.0""#))
+        .accept(f(0, r#""type":"hello","protocol_version":"1.1""#))
         .unwrap();
     let ready_size = match ready {
         Action::Emit(x) => serde_json::to_vec(&x).unwrap().len() as u64 + 1,
@@ -431,7 +431,7 @@ fn later_ack_output_budget_failure_returns_error_without_nested_action() {
     let arts = [a(0, "x", b"")];
     let digest = canonical_manifest_sha256(&arts);
     let mut m = ProtocolMachine::with_limits(1000, ready_size + lease_size);
-    m.accept(f(0, r#""type":"hello","protocol_version":"1.0""#))
+    m.accept(f(0, r#""type":"hello","protocol_version":"1.1""#))
         .unwrap();
     let lease = m.accept(publish(1, &digest)).unwrap();
     m.ack(ActionResult::LeaseAcquired {

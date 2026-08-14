@@ -26,7 +26,7 @@ function entry(runtimeTarget: NativeFsGuardRuntimeTarget = target) {
     binary_version: "0.1.0",
     byte_size: helperBytes.byteLength,
     path: "native/onepix-fs-guard/onepix-fs-guard",
-    protocol_version: "1.0",
+    protocol_version: "1.1",
     sha256: helperSha256,
     target: runtimeTarget,
   };

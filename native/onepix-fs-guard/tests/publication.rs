@@ -52,7 +52,7 @@ fn artifact(index: u32, path: &str, bytes: &[u8]) -> ArtifactSpec {
 
 fn request(slot: u8, task_id: &str, artifacts: &[ArtifactSpec]) -> PublicationRequest {
     PublicationRequest {
-        protocol_version: "1.0".to_owned(),
+        protocol_version: "1.1".to_owned(),
         project_id: "project-a".to_owned(),
         task_id: task_id.to_owned(),
         attempt_id: format!("attempt-{slot}"),
@@ -246,7 +246,7 @@ fn exact_publish_process_streams_multiple_artifacts_and_commits() {
     let digest = canonical_manifest_sha256(&specs);
     let manifest = serde_json::to_string(&specs).unwrap();
     let frames = format!(
-        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}}\n\
+        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
          {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"attempt_id\":\"attempt-a\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
          {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":{manifest}}}\n\
          {{\"frame_sequence\":3,\"type\":\"chunk\",\"index\":0,\"chunk_sequence\":0,\"base64\":\"{}\"}}\n\
@@ -294,7 +294,7 @@ fn eof_after_reservation_emits_one_retained_terminal_and_preserves_slot() {
     let spec = [artifact(0, "x.txt", b"")];
     let digest = canonical_manifest_sha256(&spec);
     let frames = format!(
-        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}}\n\
+        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
          {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"attempt_id\":\"attempt-a\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
          {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":[{{\"index\":0,\"relative_path\":\"x.txt\",\"byte_count\":0,\"sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}}]}}\n"
     );
@@ -349,7 +349,7 @@ fn thirty_two_processes_reserve_all_slots_and_process_thirty_three_fails_pre_chu
             .spawn()
             .unwrap();
         let frames = format!(
-            "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}}\n\
+            "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
              {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-{slot}\",\"task_id\":\"task-{slot}\",\"attempt_id\":\"attempt-{slot}\",\"expected_revision\":1,\"slot\":{slot},\"manifest_sha256\":\"{digest}\"}}\n\
              {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":{manifest}}}\n"
         );
@@ -376,7 +376,7 @@ fn thirty_two_processes_reserve_all_slots_and_process_thirty_three_fails_pre_chu
         .spawn()
         .unwrap();
     let frames = format!(
-        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}}\n\
+        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
          {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-33\",\"task_id\":\"task-33\",\"attempt_id\":\"attempt-33\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
          {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":{manifest}}}\n"
     );
@@ -472,7 +472,7 @@ fn abort_after_reservation_is_single_terminal_retained_and_keeps_slot() {
     let digest = canonical_manifest_sha256(&spec);
     let manifest = serde_json::to_string(&spec).unwrap();
     let frames = format!(
-        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}}\n\
+        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
          {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"attempt_id\":\"attempt-a\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
          {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":{manifest}}}\n\
          {{\"frame_sequence\":3,\"type\":\"abort\"}}\n"
@@ -537,7 +537,7 @@ fn malformed_input_before_and_after_reservation_has_one_sanitized_terminal() {
         let manifest = serde_json::to_string(&spec).unwrap();
         let frames = if after_reservation {
             format!(
-                "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}}\n\
+                "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
                  {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"attempt_id\":\"attempt-a\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
                  {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":{manifest}}}\n{{bad}}\n"
             )
@@ -587,7 +587,7 @@ fn process_terminal_codes_are_closed_and_phase_appropriate() {
     let manifest = serde_json::to_string(&spec).unwrap();
     let frames = |slot: u8, tail: &str| {
         format!(
-            "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}}\n\
+            "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
              {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-{slot}\",\"task_id\":\"task-{slot}\",\"attempt_id\":\"attempt-{slot}\",\"expected_revision\":1,\"slot\":{slot},\"manifest_sha256\":\"{digest}\"}}\n\
              {{\"frame_sequence\":2,\"type\":\"manifest\",\"artifacts\":{manifest}}}\n{tail}"
         )
@@ -634,7 +634,7 @@ fn process_exact_probe_returns_receipt_without_modifying_the_final_tree() {
     let digest = canonical_manifest_sha256(&spec);
     let manifest = serde_json::to_string(&spec).unwrap();
     let probe = format!(
-        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}}\n\
+        "{{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}}\n\
          {{\"frame_sequence\":1,\"type\":\"publish\",\"project_id\":\"project-a\",\"task_id\":\"task-a\",\"attempt_id\":\"attempt-0\",\"expected_revision\":1,\"slot\":0,\"manifest_sha256\":\"{digest}\"}}\n\
          {{\"frame_sequence\":2,\"type\":\"probe\",\"artifacts\":{manifest}}}\n"
     );

@@ -18,7 +18,7 @@ fn trusted_modes_emit_only_ready_then_fail_closed_without_executor() {
     for args in [&["publish"][..], &["lease"][..]] {
         let output = run(
             args,
-            b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}\n",
+            b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}\n",
         );
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());

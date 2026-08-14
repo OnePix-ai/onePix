@@ -90,7 +90,7 @@ it("rejects same-inode manifest growth without a grow-to-EOF allocation", async 
       binary_version: "0.1.0",
       byte_size: helper.byteLength,
       path: helperRelativePath,
-      protocol_version: "1.0",
+      protocol_version: "1.1",
       sha256: createHash("sha256").update(helper).digest("hex"),
       target,
     }],

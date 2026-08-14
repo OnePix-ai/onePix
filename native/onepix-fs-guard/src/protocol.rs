@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, fmt};
 
-pub const PROTOCOL_VERSION: &str = "1.0";
+pub const PROTOCOL_VERSION: &str = "1.1";
 pub const MAX_ARTIFACTS: usize = 16_384;
 pub const MAX_CHUNK_BYTES: usize = 256 * 1024;
 pub const MAX_PUBLICATION_BYTES: u64 = 512 * 1024 * 1024;
@@ -195,6 +195,8 @@ pub enum InputFrame {
     Commit { frame_sequence: u64 },
     #[serde(rename = "release")]
     Release { frame_sequence: u64 },
+    #[serde(rename = "keepalive")]
+    KeepAlive { frame_sequence: u64 },
     #[serde(rename = "abort")]
     Abort { frame_sequence: u64 },
 }
@@ -209,6 +211,7 @@ impl InputFrame {
             | Self::Chunk { frame_sequence, .. }
             | Self::Commit { frame_sequence }
             | Self::Release { frame_sequence }
+            | Self::KeepAlive { frame_sequence }
             | Self::Abort { frame_sequence } => *frame_sequence,
         }
     }
@@ -301,6 +304,9 @@ pub enum Action {
     ReleaseLease {
         token: u64,
     },
+    KeepAlive {
+        token: u64,
+    },
     Abort {
         token: u64,
     },
@@ -317,6 +323,7 @@ pub enum ActionResult {
     CommittedConflict { token: u64 },
     MutationLeaseAcquired { token: u64, lease_identity: String },
     LeaseReleased { token: u64 },
+    LeaseAlive { token: u64 },
     Aborted { token: u64 },
 }
 impl ActionResult {
@@ -331,6 +338,7 @@ impl ActionResult {
             | Self::CommittedConflict { token }
             | Self::MutationLeaseAcquired { token, .. }
             | Self::LeaseReleased { token }
+            | Self::LeaseAlive { token }
             | Self::Aborted { token } => *token,
         }
     }
@@ -344,6 +352,7 @@ impl ActionResult {
             Self::AlreadyCommittedExact { .. } | Self::CommittedConflict { .. } => Kind::Probe,
             Self::MutationLeaseAcquired { .. } => Kind::MutationLease,
             Self::LeaseReleased { .. } => Kind::Release,
+            Self::LeaseAlive { .. } => Kind::KeepAlive,
             Self::Aborted { .. } => Kind::Abort,
         }
     }
@@ -358,6 +367,7 @@ enum Kind {
     Probe,
     MutationLease,
     Release,
+    KeepAlive,
     Abort,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -390,6 +400,9 @@ pub enum OutputFrame {
         manifest_sha256: String,
     },
     Released {
+        frame_sequence: u64,
+    },
+    LeaseAlive {
         frame_sequence: u64,
     },
     Retained {
@@ -649,6 +662,10 @@ impl ProtocolMachine {
                 let token = self.token(Kind::Release)?;
                 Ok(Action::ReleaseLease { token })
             }
+            (State::LeaseHeld, InputFrame::KeepAlive { .. }) => {
+                let token = self.token(Kind::KeepAlive)?;
+                Ok(Action::KeepAlive { token })
+            }
             (state, InputFrame::Abort { .. })
                 if !matches!(state, State::Hello(_) | State::Done | State::Closed) =>
             {
@@ -805,6 +822,9 @@ impl ProtocolMachine {
                 self.state = State::Done;
                 self.emit(OutputFrame::Released { frame_sequence: 0 })
             }
+            (State::LeaseHeld, ActionResult::LeaseAlive { .. }) => {
+                self.emit(OutputFrame::LeaseAlive { frame_sequence: 0 })
+            }
             (State::Aborting, ActionResult::Aborted { .. }) => {
                 self.state = State::Done;
                 self.emit(OutputFrame::Failed {
@@ -879,6 +899,7 @@ impl ProtocolMachine {
             | OutputFrame::Committed { frame_sequence, .. }
             | OutputFrame::AlreadyCommittedExact { frame_sequence, .. }
             | OutputFrame::Released { frame_sequence }
+            | OutputFrame::LeaseAlive { frame_sequence }
             | OutputFrame::Retained { frame_sequence, .. }
             | OutputFrame::Failed { frame_sequence, .. } => *frame_sequence = n,
         };

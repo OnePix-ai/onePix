@@ -312,7 +312,7 @@ impl PublishExecutor {
                     let reserved = PublicationSession::reserve_supervised(
                         project,
                         PublicationRequest {
-                            protocol_version: "1.0".into(),
+                            protocol_version: PROTOCOL_VERSION.into(),
                             project_id: request.project_id.clone(),
                             task_id: request.task_id.clone(),
                             attempt_id: request.attempt_id.clone(),
@@ -429,10 +429,7 @@ fn run_publish(
     let mut stdout = DeadlineOutput::new(output_handle, total_deadline, lifecycle.clone());
     loop {
         let raw = match reader.next_line() {
-            Ok(Some(raw)) => {
-                reader.reader_mut().mark_frame();
-                raw
-            }
+            Ok(Some(raw)) => raw,
             Ok(None) => {
                 let frame = if executor.has_reserved_slot() {
                     machine.terminal_retained(NativeCode::ParentClosed)
@@ -452,7 +449,10 @@ fn run_publish(
             }
         };
         let action = match decode(&mut machine, raw) {
-            Ok(action) => action,
+            Ok(action) => {
+                reader.reader_mut().mark_frame();
+                action
+            }
             Err(()) => {
                 return terminal_error(
                     &mut stdout,
@@ -516,10 +516,7 @@ fn run_lease(
     let mut stdout = DeadlineOutput::new(output_handle, total_deadline, lifecycle.clone());
     loop {
         let raw = match reader.next_line() {
-            Ok(Some(raw)) => {
-                reader.reader_mut().mark_frame();
-                raw
-            }
+            Ok(Some(raw)) => raw,
             Ok(None) => {
                 lease.take();
                 return lease_terminal(&mut stdout, &mut machine, NativeCode::ParentClosed);
@@ -535,7 +532,10 @@ fn run_lease(
             }
         };
         let action = match decode(&mut machine, raw) {
-            Ok(action) => action,
+            Ok(action) => {
+                reader.reader_mut().mark_frame();
+                action
+            }
             Err(()) => {
                 lease.take();
                 return lease_terminal(&mut stdout, &mut machine, NativeCode::Protocol);
@@ -574,6 +574,10 @@ fn run_lease(
                     .map(Some)
                     .map_err(|_| ())
             }
+            Action::KeepAlive { token } if lease.is_some() => machine
+                .ack(ActionResult::LeaseAlive { token })
+                .map(Some)
+                .map_err(|_| ()),
             Action::Abort { .. } => {
                 lease.take();
                 return lease_terminal(&mut stdout, &mut machine, NativeCode::Aborted);

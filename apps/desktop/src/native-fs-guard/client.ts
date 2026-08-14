@@ -25,6 +25,7 @@ import {
 
 const DEFAULT_PERMIT_LIMIT = 4;
 const DEFAULT_IDLE_TIMEOUT_MS = 2_000;
+const DEFAULT_KEEPALIVE_INTERVAL_MS = 500;
 const DEFAULT_TOTAL_TIMEOUT_MS = 10 * 60 * 1_000;
 const DEFAULT_SHUTDOWN_GRACE_MS = 1_000;
 const DEFAULT_MAX_STDERR_BYTES = 64 * 1_024;
@@ -87,7 +88,9 @@ export interface NativeFsGuardAcquireLeaseRequest {
 }
 
 export interface ProjectMutationLease {
+  readonly signal: AbortSignal;
   release(): Promise<void>;
+  verifyActive(): Promise<void>;
 }
 
 interface ProductionOptions {
@@ -114,9 +117,17 @@ type NativeFsGuardChild = ResolvedNativeFsGuardChild;
 
 interface LeaseRecord {
   consumed: boolean;
+  readonly controller: AbortController;
+  lane: Promise<void>;
+  loss: Promise<void> | undefined;
+  nextInputSequence: number;
+  nextOutputSequence: number;
   readonly owner: NativeFsGuardClient;
+  permitReleased: boolean;
+  phase: "active" | "lost" | "released" | "releasing";
   readonly process: RunningNativeProcess;
   readonly releasePermit: () => void;
+  timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 const leaseRecords = new WeakMap<object, LeaseRecord>();
@@ -222,13 +233,46 @@ export class NativeFsGuardClient {
       assertReady(await process.nextFrame(), 0);
       await process.send({ frame_sequence: 1, project_id: request.projectId, type: "lease" });
       assertFrameType(await process.nextFrame(), "lease-acquired", 1);
+      if (process.hasUnexpectedOutput()) throw failed();
+      const controller = new AbortController();
       const lease = Object.create(null) as ProjectMutationLease;
-      Object.defineProperty(lease, "release", {
-        enumerable: false,
-        value: () => this.releaseLease(lease),
+      Object.defineProperties(lease, {
+        release: {
+          enumerable: false,
+          value: () => this.releaseLease(lease),
+        },
+        signal: {
+          enumerable: false,
+          value: controller.signal,
+        },
+        verifyActive: {
+          enumerable: false,
+          value: () => this.#verifyLease(lease),
+        },
       });
       Object.freeze(lease);
-      leaseRecords.set(lease, { consumed: false, owner: this, process, releasePermit });
+      const record: LeaseRecord = {
+        consumed: false,
+        controller,
+        lane: Promise.resolve(),
+        loss: undefined,
+        nextInputSequence: 2,
+        nextOutputSequence: 2,
+        owner: this,
+        permitReleased: false,
+        phase: "active",
+        process,
+        releasePermit,
+        timer: undefined,
+      };
+      leaseRecords.set(lease, record);
+      process.watchUnexpectedOutput(() => {
+        if (record.phase === "active" || record.phase === "releasing") {
+          void markLeaseLost(record);
+        }
+      });
+      scheduleLeaseKeepalive(record);
+      observeLeaseExit(record);
       process = undefined;
       return lease;
     } catch (error) {
@@ -245,16 +289,50 @@ export class NativeFsGuardClient {
       throw new NativeFsGuardClientError("NATIVE_FS_GUARD_AUTHORITY_INVALID");
     }
     record.consumed = true;
-    try {
-      await record.process.send({ frame_sequence: 2, type: "release" });
-      assertFrameType(await record.process.nextFrame(), "released", 2);
-      await record.process.waitForCleanExit(true);
-    } catch {
-      await record.process.abortAndWait();
+    stopLeaseScheduling(record);
+    if (record.phase === "lost") {
+      await record.loss;
       throw failed();
-    } finally {
-      record.releasePermit();
     }
+    record.phase = "releasing";
+    try {
+      await record.lane;
+      if (leaseIsLost(record)) throw failed();
+      const inputSequence = record.nextInputSequence++;
+      const acknowledgment = record.process.nextFrame();
+      try {
+        await record.process.send({ frame_sequence: inputSequence, type: "release" });
+      } catch (error) {
+        void acknowledgment.catch(() => undefined);
+        throw error;
+      }
+      const outputSequence = record.nextOutputSequence++;
+      assertFrameType(await acknowledgment, "released", outputSequence);
+      await record.process.waitForCleanExit(true);
+      record.phase = "released";
+      finalizeLeasePermit(record);
+    } catch {
+      await markLeaseLost(record);
+      throw failed();
+    }
+  }
+
+  async #verifyLease(lease: ProjectMutationLease): Promise<void> {
+    const record = leaseRecords.get(lease as object);
+    if (record === undefined || record.owner !== this) {
+      throw new NativeFsGuardClientError("NATIVE_FS_GUARD_AUTHORITY_INVALID");
+    }
+    if (record.phase !== "active") {
+      await record.loss;
+      throw failed();
+    }
+    clearLeaseTimer(record);
+    const verification = enqueueLeaseKeepalive(record);
+    void verification.then(
+      () => scheduleLeaseKeepalive(record),
+      () => undefined,
+    );
+    return await verification;
   }
 
   #configuration(): ClientSettings {
@@ -271,6 +349,92 @@ export class NativeFsGuardClient {
       settings,
     });
   }
+}
+
+function scheduleLeaseKeepalive(record: LeaseRecord): void {
+  if (record.phase !== "active" || record.timer !== undefined) return;
+  record.timer = setTimeout(() => {
+    record.timer = undefined;
+    if (record.phase !== "active") return;
+    void enqueueLeaseKeepalive(record).then(
+      () => scheduleLeaseKeepalive(record),
+      () => undefined,
+    );
+  }, DEFAULT_KEEPALIVE_INTERVAL_MS);
+  record.timer.unref();
+}
+
+function enqueueLeaseKeepalive(record: LeaseRecord): Promise<void> {
+  const command = record.lane.then(async () => {
+    if (record.phase !== "active" && record.phase !== "releasing") throw failed();
+    const inputSequence = record.nextInputSequence++;
+    const acknowledgment = record.process.nextFrame();
+    try {
+      await record.process.send({ frame_sequence: inputSequence, type: "keepalive" });
+    } catch (error) {
+      void acknowledgment.catch(() => undefined);
+      throw error;
+    }
+    const outputSequence = record.nextOutputSequence++;
+    assertFrameType(await acknowledgment, "lease-alive", outputSequence);
+    if (leaseIsLost(record) || record.process.hasUnexpectedOutput()) throw failed();
+  });
+  const observed = command.catch(async () => {
+    await markLeaseLost(record);
+    throw failed();
+  });
+  record.lane = observed.catch(() => undefined);
+  return observed;
+}
+
+function observeLeaseExit(record: LeaseRecord): void {
+  void record.process.observeExit().then(
+    () => {
+      if (record.phase === "active") void markLeaseLost(record);
+    },
+    () => {
+      if (record.phase === "active") void markLeaseLost(record);
+    },
+  );
+}
+
+function stopLeaseScheduling(record: LeaseRecord): void {
+  clearLeaseTimer(record);
+}
+
+function clearLeaseTimer(record: LeaseRecord): void {
+  if (record.timer === undefined) return;
+  clearTimeout(record.timer);
+  record.timer = undefined;
+}
+
+function markLeaseLost(record: LeaseRecord): Promise<void> {
+  if (record.loss !== undefined) return record.loss;
+  if (record.phase === "released") return Promise.resolve();
+  record.phase = "lost";
+  stopLeaseScheduling(record);
+  const loss = Promise.resolve().then(async () => {
+    try {
+      await record.process.abortAndWait();
+    } catch {
+      // Loss cleanup is deliberately non-rejecting; callers receive one fixed error.
+    } finally {
+      finalizeLeasePermit(record);
+    }
+  });
+  record.loss = loss;
+  record.controller.abort();
+  return loss;
+}
+
+function finalizeLeasePermit(record: LeaseRecord): void {
+  if (record.permitReleased) return;
+  record.permitReleased = true;
+  record.releasePermit();
+}
+
+function leaseIsLost(record: LeaseRecord): boolean {
+  return record.phase === "lost";
 }
 
 async function streamPublication(
@@ -393,6 +557,18 @@ class RunningNativeProcess {
     return parseNativeFsGuardOutputFrame(line);
   }
 
+  hasUnexpectedOutput(): boolean {
+    return this.#frames.hasTrailingData();
+  }
+
+  observeExit(): Promise<Readonly<{ code: number | null; signal: NodeJS.Signals | null }>> {
+    return this.#child.waitForExit();
+  }
+
+  watchUnexpectedOutput(observer: () => void): void {
+    this.#frames.watchUnexpectedData(observer);
+  }
+
   boundHook<Value>(hook: (() => Promise<Value> | Value) | undefined): Promise<Value | undefined> {
     if (hook === undefined) return Promise.resolve(undefined);
     return this.#bounded(Promise.resolve().then(hook));
@@ -491,6 +667,7 @@ class FrameChannel {
   readonly #finishedPromise: Promise<void>;
   #finish!: () => void;
   readonly #settings: ClientSettings;
+  #unexpectedData: (() => void) | undefined;
 
   constructor(output: Readable, stderr: Readable, settings: ClientSettings) {
     this.#settings = settings;
@@ -527,6 +704,11 @@ class FrameChannel {
     return this.#error !== undefined || this.#lines.length !== 0 || this.#buffer.byteLength !== 0;
   }
 
+  watchUnexpectedData(observer: () => void): void {
+    this.#unexpectedData = observer;
+    if (this.hasTrailingData()) observer();
+  }
+
   #receive(chunk: Buffer): void {
     if (this.#error !== undefined) return;
     this.#outputBytes += chunk.byteLength;
@@ -552,10 +734,17 @@ class FrameChannel {
         return;
       }
       const waiter = this.#waiters.shift();
-      if (waiter === undefined) this.#lines.push(line);
-      else waiter.resolve(line);
+      if (waiter === undefined) {
+        this.#lines.push(line);
+        this.#unexpectedData?.();
+      } else {
+        waiter.resolve(line);
+      }
     }
     if (this.#buffer.byteLength > this.#settings.maxLineBytes) this.#fail();
+    else if (this.#buffer.byteLength > 0 && this.#waiters.length === 0) {
+      this.#unexpectedData?.();
+    }
   }
 
   #fail(): void {

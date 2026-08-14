@@ -71,7 +71,7 @@ function preparation(
     expected_project_revision: 7,
     manifest_sha256: "a".repeat(64),
     project_id: PROJECT_ID,
-    protocol_version: "1.0",
+    protocol_version: "1.1",
     schema_version: 1,
     slot: 9,
     task_id: TASK_ID,
@@ -139,6 +139,49 @@ describe("FsProjectOutputIntentStore", () => {
     expect(source).toBe(`${JSON.stringify(prepared, Object.keys(prepared).sort())}\n`);
     expect(source).not.toContain(tasksRoot);
     expect((await stat(intentPath)).mode & 0o777).toBe(0o600);
+  });
+
+  it("binds new durable intents to protocol 1.1", async () => {
+    const store = new FsProjectOutputIntentStore(tasksRoot, clock(PREPARED_AT));
+
+    await expect(store.prepare({
+      ...preparation(),
+      protocol_version: "1.1",
+    } as never)).resolves.toMatchObject({ protocol_version: "1.1" });
+  });
+
+  it("fails closed on a pre-existing protocol 1.0 intent", async () => {
+    const taskDirectory = join(tasksRoot, TASK_ID);
+    await mkdir(taskDirectory);
+    await writeFile(
+      join(taskDirectory, PREPARED_FILE),
+      `${JSON.stringify({
+        ...preparation(),
+        protocol_version: "1.0",
+        prepared_at: PREPARED_AT,
+        state: "prepared",
+        updated_at: PREPARED_AT,
+      }, [
+        "artifact_count",
+        "attempt_id",
+        "expected_project_revision",
+        "manifest_sha256",
+        "prepared_at",
+        "project_id",
+        "protocol_version",
+        "schema_version",
+        "slot",
+        "state",
+        "task_id",
+        "total_bytes",
+        "updated_at",
+      ])}\n`,
+      "utf8",
+    );
+
+    expectStorageFailure(await captureFailure(
+      new FsProjectOutputIntentStore(tasksRoot, clock(PREPARED_AT)).load(TASK_ID),
+    ));
   });
 
   it("round-trips across store instances and commits the exact immutable binding", async () => {

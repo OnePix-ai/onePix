@@ -6,7 +6,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 struct TestDir(PathBuf);
 
@@ -95,7 +95,7 @@ fn lease_command_holds_until_release_and_then_another_process_acquires() {
         .unwrap();
     let input = child.stdin.as_mut().unwrap();
     input
-        .write_all(b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n")
+        .write_all(b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n")
         .unwrap();
     input.flush().unwrap();
 
@@ -136,7 +136,7 @@ fn killing_the_lease_process_releases_the_kernel_lock() {
         .unwrap();
     let input = child.stdin.as_mut().unwrap();
     input
-        .write_all(b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n")
+        .write_all(b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n")
         .unwrap();
     input.flush().unwrap();
     let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
@@ -160,7 +160,7 @@ fn lease_busy_abort_eof_and_malformed_each_emit_one_terminal_and_release() {
     let held = ProjectLease::acquire(root.path(), "project-a").unwrap();
     let busy = run_lease_frames(
         root.path(),
-        b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n",
+        b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n",
     );
     assert_terminal(&busy, "LEASE_BUSY");
     drop(held);
@@ -170,9 +170,67 @@ fn lease_busy_abort_eof_and_malformed_each_emit_one_terminal_and_release() {
 
     let abort = run_lease_frames(
         root.path(),
-        b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.0\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n{\"frame_sequence\":2,\"type\":\"abort\"}\n",
+        b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n{\"frame_sequence\":2,\"type\":\"abort\"}\n",
     );
     assert_terminal(&abort, "ABORTED");
+    ProjectLease::acquire(root.path(), "project-a").unwrap();
+}
+
+#[test]
+fn keepalives_hold_the_real_process_lease_beyond_the_idle_deadline() {
+    let root = TestDir::new("lease-keepalive");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_onepix-fs-guard"))
+        .args(["lease", "--lease-root"])
+        .arg(root.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"{\"frame_sequence\":0,\"type\":\"hello\",\"protocol_version\":\"1.1\"}\n{\"frame_sequence\":1,\"type\":\"lease\",\"project_id\":\"project-a\"}\n")
+        .unwrap();
+    child.stdin.as_mut().unwrap().flush().unwrap();
+
+    let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+    assert!(line.contains("\"type\":\"ready\""));
+    line.clear();
+    std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+    assert!(line.contains("\"type\":\"lease-acquired\""));
+
+    for sequence in 2..=4 {
+        std::thread::sleep(Duration::from_millis(900));
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(
+                format!("{{\"frame_sequence\":{sequence},\"type\":\"keepalive\"}}\n").as_bytes(),
+            )
+            .unwrap();
+        child.stdin.as_mut().unwrap().flush().unwrap();
+        line.clear();
+        std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+        assert!(line.contains("\"type\":\"lease-alive\""));
+        assert!(matches!(
+            ProjectLease::acquire(root.path(), "project-a"),
+            Err(LeaseError::Busy)
+        ));
+    }
+
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"{\"frame_sequence\":5,\"type\":\"release\"}\n")
+        .unwrap();
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
     ProjectLease::acquire(root.path(), "project-a").unwrap();
 }
 

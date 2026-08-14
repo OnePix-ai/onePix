@@ -6,7 +6,15 @@ import type {
 } from "../native-fs-guard/client.js";
 
 export interface ProjectMutationLeasePort {
-  withLease<T>(projectId: ProjectId, operation: () => Promise<T>): Promise<T>;
+  withLease<T>(
+    projectId: ProjectId,
+    operation: (guard: ProjectMutationLeaseGuard) => Promise<T>,
+  ): Promise<T>;
+}
+
+export interface ProjectMutationLeaseGuard {
+  readonly signal: AbortSignal;
+  verifyActive(): Promise<void>;
 }
 
 type NativeLeaseClient = Pick<NativeFsGuardClient, "acquireLease">;
@@ -20,7 +28,7 @@ export class NativeProjectMutationLease implements ProjectMutationLeasePort {
 
   async withLease<T>(
     projectIdValue: ProjectId,
-    operation: () => Promise<T>,
+    operation: (guard: ProjectMutationLeaseGuard) => Promise<T>,
   ): Promise<T> {
     let lease: ProjectMutationLease;
     try {
@@ -33,7 +41,17 @@ export class NativeProjectMutationLease implements ProjectMutationLeasePort {
 
     let operationFailed = false;
     try {
-      return await operation();
+      const guard: ProjectMutationLeaseGuard = Object.freeze({
+        signal: lease.signal,
+        verifyActive: async () => {
+          try {
+            await lease.verifyActive();
+          } catch {
+            throw leaseFailure();
+          }
+        },
+      });
+      return await operation(guard);
     } catch (error) {
       operationFailed = true;
       throw error;
