@@ -56,7 +56,20 @@ export interface AgentPlanValidatorPort {
   ): Promise<ValidatedAgentPlanBundleV1>;
 }
 
+export class AgentExecutionStartRetryableError extends Error {
+  constructor() {
+    super("agent_execution_start_retryable");
+    Object.defineProperty(this, "name", {
+      configurable: true,
+      value: "AgentExecutionStartRetryableError",
+    });
+    this.stack = `${this.name}: ${this.message}`;
+    Object.freeze(this);
+  }
+}
+
 export interface AgentExecutionStartPort {
+  retryPending(options: { readonly idempotency_key: string }): Promise<void>;
   start(
     request: AgentExecutionRequestV1,
     options: { readonly idempotency_key: string },

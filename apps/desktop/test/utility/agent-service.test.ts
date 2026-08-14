@@ -16,7 +16,10 @@ import {
   templateBundleRefSchema,
   type TaskWorkspaceRecordV1,
 } from "@onepix/domain";
-import type { TaskWorkspaceOwnership } from "@onepix/persistence";
+import {
+  TaskWorkspaceRetryableDeleteError,
+  type TaskWorkspaceOwnership,
+} from "@onepix/persistence";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -133,6 +136,40 @@ function plannedSession() {
     revision: 3,
     status: "awaiting_approval",
   });
+}
+
+function batchPlannedSession(
+  bundleDigest: string,
+  topics: readonly string[] = ["first", "second"],
+) {
+  return agentSessionSchema.parse({
+    ...plannedSession(),
+    bundle: {
+      ...plannedSession().bundle!,
+      bundle_digest: bundleDigest,
+      execution_request: {
+        input: {
+          configuration: {
+            n_scenes: 3,
+            visual: { max_prompt_words: 60, min_prompt_words: 30 },
+          },
+          schema_version: 1,
+          topics,
+        },
+        kind: "batch",
+      },
+    },
+  });
+}
+
+async function captureFailure(promise: Promise<unknown>): Promise<Error> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof Error) return error;
+    throw new Error("expected Error rejection");
+  }
+  throw new Error("expected promise rejection");
 }
 
 describe("Agent runtime factory", () => {
@@ -356,10 +393,287 @@ describe("DesktopAgentExecutionStartPort", () => {
     });
 
     await expect(workspace.bindBeforeStart(key, `task_${"2".repeat(26)}`))
-      .rejects.toThrow("workspace_write_failed");
+      .rejects.toThrow("agent_workspace_binding_failed");
 
     expect(created).toHaveLength(3);
     expect(deleted).toEqual([...receipts].reverse());
+  });
+
+  it.each([0, 1, 2] as const)(
+    "sanitizes a Batch workspace failure at index %i and rolls back through that index",
+    async (failureIndex) => {
+      const key = (failureIndex + 1).toString().repeat(64);
+      const session = batchPlannedSession(key);
+      const primary = new Error(`/private/tasks/child-${failureIndex}/workspace.json failed`);
+      const ownershipLabels = new Map<TaskWorkspaceOwnership, string>();
+      const createdTaskIds: string[] = [];
+      const deleted: string[] = [];
+      const workspace = new AgentWorkspaceBindingStore({
+        clock: { now: () => NOW },
+        sessions: { async get() { return session; } },
+        workspaces: {
+          async createOwned(record) {
+            createdTaskIds.push(record.task_id);
+            const ownership = Object.freeze({}) as TaskWorkspaceOwnership;
+            ownershipLabels.set(ownership, record.task_id);
+            return createdTaskIds.length - 1 === failureIndex
+              ? { error: primary, ownership, status: "failed" as const }
+              : { ownership, status: "created" as const };
+          },
+          async deleteIfOwned(ownership) {
+            deleted.push(ownershipLabels.get(ownership)!);
+            return true;
+          },
+        },
+      });
+      workspace.capturePlan({
+        agent_session_id: SESSION_ID,
+        bundle_digest: key,
+        workspace: { display_title: "批量短片", output_policy: "global" },
+      });
+
+      const failure = await captureFailure(
+        workspace.bindBeforeStart(key, `task_${"2".repeat(26)}`),
+      );
+
+      expect(failure).toMatchObject({
+        cause: primary,
+        message: "agent_workspace_binding_failed",
+      });
+      expect(failure.message).not.toContain("/private/tasks");
+      expect(failure.stack).toBe("Error: agent_workspace_binding_failed");
+      expect(JSON.stringify(failure)).not.toContain("/private/tasks");
+      expect(createdTaskIds).toHaveLength(failureIndex + 1);
+      expect(deleted).toEqual(createdTaskIds.slice().reverse());
+      expect(workspace.ownsRollback(failure)).toBe(false);
+    },
+  );
+
+  it("rolls back earlier ownerships when a later child fails without ownership", async () => {
+    const key = "a".repeat(64);
+    const session = batchPlannedSession(key);
+    const primary = new Error("preexisting child workspace");
+    const labels = new Map<TaskWorkspaceOwnership, string>();
+    const attempts: string[] = [];
+    const ownedTaskIds: string[] = [];
+    let created = 0;
+    const workspace = new AgentWorkspaceBindingStore({
+      clock: { now: () => NOW },
+      sessions: { async get() { return session; } },
+      workspaces: {
+        async createOwned(record) {
+          created += 1;
+          if (created === 3) {
+            return { error: primary, status: "failed" as const };
+          }
+          const ownership = Object.freeze({}) as TaskWorkspaceOwnership;
+          labels.set(ownership, record.task_id);
+          ownedTaskIds.push(record.task_id);
+          return { ownership, status: "created" as const };
+        },
+        async deleteIfOwned(ownership) {
+          attempts.push(labels.get(ownership)!);
+          return true;
+        },
+      },
+    });
+    workspace.capturePlan({
+      agent_session_id: SESSION_ID,
+      bundle_digest: key,
+      workspace: { display_title: "批量短片", output_policy: "global" },
+    });
+
+    const failure = await captureFailure(
+      workspace.bindBeforeStart(key, `task_${"2".repeat(26)}`),
+    );
+
+    expect(failure).toMatchObject({
+      cause: primary,
+      message: "agent_workspace_binding_failed",
+    });
+    expect(attempts).toHaveLength(2);
+    expect(attempts).toEqual(ownedTaskIds.slice().reverse());
+    expect(workspace.ownsRollback(failure)).toBe(false);
+  });
+
+  it("retains only retryable cleanup failures and retries the reduced aggregate in reverse", async () => {
+    const key = "7".repeat(64);
+    const session = batchPlannedSession(key);
+    const primary = new Error("workspace create failed");
+    const labels = new Map<TaskWorkspaceOwnership, string>();
+    const attempts: string[] = [];
+    const failures = new Map<string, number>([
+      ["root", 1],
+      ["child", 2],
+      ["leaf", 1],
+    ]);
+    let created = 0;
+    const workspace = new AgentWorkspaceBindingStore({
+      clock: { now: () => NOW },
+      sessions: { async get() { return session; } },
+      workspaces: {
+        async createOwned() {
+          const label = ["root", "child", "leaf"][created]!;
+          created += 1;
+          const ownership = Object.freeze({}) as TaskWorkspaceOwnership;
+          labels.set(ownership, label);
+          return label === "leaf"
+            ? { error: primary, ownership, status: "failed" as const }
+            : { ownership, status: "created" as const };
+        },
+        async deleteIfOwned(ownership) {
+          const label = labels.get(ownership)!;
+          attempts.push(label);
+          const remaining = failures.get(label) ?? 0;
+          if (remaining === 0) return true;
+          failures.set(label, remaining - 1);
+          if (label === "leaf") throw new Error("terminal store failure");
+          throw new TaskWorkspaceRetryableDeleteError();
+        },
+      },
+    });
+    workspace.capturePlan({
+      agent_session_id: SESSION_ID,
+      bundle_digest: key,
+      workspace: { display_title: "批量短片", output_policy: "global" },
+    });
+
+    const rollback = await captureFailure(
+      workspace.bindBeforeStart(key, `task_${"2".repeat(26)}`),
+    );
+
+    expect(rollback).toMatchObject({
+      cause: primary,
+      message: "agent_workspace_rollback_failed",
+    });
+    expect(workspace.ownsRollback(rollback)).toBe(true);
+    expect(attempts).toEqual(["leaf", "child", "root"]);
+
+    await expect(workspace.retryRollback(rollback)).rejects.toBe(rollback);
+    expect(workspace.ownsRollback(rollback)).toBe(true);
+    expect(attempts).toEqual(["leaf", "child", "root", "child", "root"]);
+
+    await expect(workspace.retryRollback(rollback)).resolves.toBeUndefined();
+    expect(workspace.ownsRollback(rollback)).toBe(false);
+    expect(attempts).toEqual([
+      "leaf",
+      "child",
+      "root",
+      "child",
+      "root",
+      "child",
+    ]);
+    await expect(workspace.retryRollback(rollback))
+      .rejects.toThrow("agent_workspace_rollback_unavailable");
+  });
+
+  it("rejects cloned, forged, foreign, and overlapping aggregate rollback use", async () => {
+    const key = "6".repeat(64);
+    const session = batchPlannedSession(key, ["only"]);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const ownership = Object.freeze({}) as TaskWorkspaceOwnership;
+    let deletion = 0;
+    let pauseRetry = false;
+    const dependencies = {
+      clock: { now: () => NOW },
+      sessions: { async get() { return session; } },
+      workspaces: {
+        async createOwned() {
+          return {
+            error: new Error("create failed"),
+            ownership,
+            status: "failed" as const,
+          };
+        },
+        async deleteIfOwned() {
+          deletion += 1;
+          if (deletion === 1) throw new TaskWorkspaceRetryableDeleteError();
+          if (pauseRetry) {
+            entered.resolve();
+            await release.promise;
+          }
+          return true;
+        },
+      },
+    };
+    const workspace = new AgentWorkspaceBindingStore(dependencies);
+    const foreign = new AgentWorkspaceBindingStore(dependencies);
+    workspace.capturePlan({
+      agent_session_id: SESSION_ID,
+      bundle_digest: key,
+      workspace: { display_title: "批量短片", output_policy: "global" },
+    });
+    const rollback = await captureFailure(
+      workspace.bindBeforeStart(key, `task_${"2".repeat(26)}`),
+    );
+
+    await expect(workspace.retryRollback(structuredClone(rollback)))
+      .rejects.toThrow("agent_workspace_rollback_unavailable");
+    await expect(workspace.retryRollback(new Error("forged")))
+      .rejects.toThrow("agent_workspace_rollback_unavailable");
+    await expect(foreign.retryRollback(rollback))
+      .rejects.toThrow("agent_workspace_rollback_unavailable");
+
+    pauseRetry = true;
+    const first = workspace.retryRollback(rollback);
+    await entered.promise;
+    let overlapStatus: "pending" | "fulfilled" | "rejected" = "pending";
+    const overlap = workspace.retryRollback(rollback);
+    void overlap.then(
+      () => { overlapStatus = "fulfilled"; },
+      () => { overlapStatus = "rejected"; },
+    );
+    try {
+      await Promise.resolve();
+      expect(overlapStatus).toBe("rejected");
+      expect(deletion).toBe(2);
+    } finally {
+      release.resolve();
+    }
+
+    await expect(first).resolves.toBeUndefined();
+    await expect(overlap).rejects.toThrow("agent_workspace_rollback_unavailable");
+    await expect(workspace.retryRollback(rollback))
+      .rejects.toThrow("agent_workspace_rollback_unavailable");
+    expect(deletion).toBe(2);
+  });
+
+  it("discards deletion authority after a binding is fully accepted", async () => {
+    const key = "5".repeat(64);
+    const session = batchPlannedSession(key, ["only"]);
+    const ownership = Object.freeze({}) as TaskWorkspaceOwnership;
+    let creates = 0;
+    let deletes = 0;
+    const workspace = new AgentWorkspaceBindingStore({
+      clock: { now: () => NOW },
+      sessions: { async get() { return session; } },
+      workspaces: {
+        async createOwned() {
+          creates += 1;
+          return { ownership, status: "created" as const };
+        },
+        async deleteIfOwned() {
+          deletes += 1;
+          return true;
+        },
+      },
+    });
+    workspace.capturePlan({
+      agent_session_id: SESSION_ID,
+      bundle_digest: key,
+      workspace: { display_title: "批量短片", output_policy: "global" },
+    });
+    const taskId = `task_${"2".repeat(26)}` as const;
+
+    await workspace.bindBeforeStart(key, taskId);
+    await workspace.bindBeforeStart(key, taskId);
+
+    expect(creates).toBe(2);
+    expect(deletes).toBe(0);
+    expect(workspace.ownsRollback(ownership)).toBe(false);
+    await expect(workspace.retryRollback(ownership))
+      .rejects.toThrow("agent_workspace_rollback_unavailable");
   });
 
   it("binds the captured workspace to the deterministic task before execution", async () => {
@@ -371,12 +685,12 @@ describe("DesktopAgentExecutionStartPort", () => {
         async cancel() {},
         async start(taskId) { effects.push(`task:start:${taskId}`); },
       },
-      workspace: {
-        async bindBeforeStart(key, taskId) {
+      workspace: executionWorkspace(
+        async (key, taskId) => {
           bound.push({ key, taskId });
           effects.push(`workspace:bind:${taskId}`);
         },
-      },
+      ),
     });
     const input = createStandardInput({
       mode: "fixed",
@@ -415,7 +729,7 @@ describe("DesktopAgentExecutionStartPort", () => {
         async cancel() {},
         async start(taskId, request) { taskCalls.push({ request, taskId }); },
       },
-      workspace: { async bindBeforeStart() {} },
+      workspace: executionWorkspace(),
     });
     const input = createStandardInput({
       mode: "fixed",
@@ -454,7 +768,7 @@ describe("DesktopAgentExecutionStartPort", () => {
         async cancel() {},
         async start(taskId, request) { taskCalls.push({ request, taskId }); },
       },
-      workspace: { async bindBeforeStart() {} },
+      workspace: executionWorkspace(),
     });
     const request = {
       input: {
@@ -494,7 +808,7 @@ describe("DesktopAgentExecutionStartPort", () => {
         async cancel(taskId) { cancelledTaskIds.push(taskId); },
         start() { return pending; },
       },
-      workspace: { async bindBeforeStart() {} },
+      workspace: executionWorkspace(),
     });
     const standard = createStandardInput({
       mode: "fixed",
@@ -855,6 +1169,21 @@ function unavailableProviderHost() {
         release() {},
         snapshot: { profiles: [] },
       } as never;
+    },
+  };
+}
+
+function executionWorkspace(
+  bindBeforeStart: (idempotencyKey: string, taskId: string) => Promise<void> =
+    async () => undefined,
+) {
+  return {
+    bindBeforeStart,
+    ownsRollback(_value: unknown): _value is object {
+      return false;
+    },
+    retryRollback(): Promise<void> {
+      return Promise.reject(new Error("unexpected rollback"));
     },
   };
 }

@@ -39,10 +39,10 @@ import {
   type TaskId,
   type TaskWorkspaceRecordV1,
 } from "@onepix/domain";
-import type {
-  TaskWorkspaceOwnership,
+import {
+  TaskWorkspaceRetryableDeleteError,
+  type TaskWorkspaceOwnership,
 } from "@onepix/persistence";
-
 import {
   recoverAgentSessions,
   type AgentRecoveryResult,
@@ -99,9 +99,16 @@ type AgentWorkspaceCreateOutcome =
       readonly status: "failed";
     };
 
+interface AgentWorkspaceRollbackState {
+  readonly pending: TaskWorkspaceOwnership[];
+  readonly primary: Error;
+  status: "available" | "consumed" | "in_flight";
+}
+
 export class AgentWorkspaceBindingStore {
   readonly #clock: { now(): string };
   readonly #plans = new Map<string, CapturedAgentWorkspacePlan>();
+  readonly #rollbacks = new WeakMap<object, AgentWorkspaceRollbackState>();
   readonly #sessions: Pick<AgentUtilitySessionRepository, "get">;
   readonly #workspaces: {
     createOwned(record: TaskWorkspaceRecordV1): Promise<AgentWorkspaceCreateOutcome>;
@@ -178,14 +185,82 @@ export class AgentWorkspaceBindingStore {
         if (outcome.status === "failed") throw outcome.error;
       }
     } catch (error) {
-      for (const ownership of ownerships.reverse()) {
-        await this.#workspaces.deleteIfOwned(ownership).catch(() => undefined);
+      const primary = error instanceof Error
+        ? error
+        : new Error("agent_workspace_creation_failed");
+      if (ownerships.length === 0) {
+        throw sanitizedWorkspaceFailure("agent_workspace_binding_failed", primary);
       }
-      throw error;
+      const rollback = sanitizedWorkspaceFailure(
+        "agent_workspace_rollback_failed",
+        primary,
+      );
+      this.#rollbacks.set(rollback, {
+        pending: [...ownerships],
+        primary,
+        status: "available",
+      });
+      try {
+        await this.retryRollback(rollback);
+      } catch (cleanupError) {
+        throw cleanupError;
+      }
+      throw sanitizedWorkspaceFailure("agent_workspace_binding_failed", primary);
     }
     binding.status = "bound";
     binding.task_id = taskId;
   }
+
+  ownsRollback(value: unknown): value is object {
+    if ((typeof value !== "object" && typeof value !== "function") || value === null) {
+      return false;
+    }
+    return this.#rollbacks.get(value)?.status === "available";
+  }
+
+  retryRollback(rollback: object): Promise<void> {
+    const state = this.#rollbacks.get(rollback);
+    if (state === undefined || state.status !== "available") {
+      return Promise.reject(new Error("agent_workspace_rollback_unavailable"));
+    }
+    state.status = "in_flight";
+    return this.#retryRollback(rollback, state);
+  }
+
+  async #retryRollback(
+    rollback: object,
+    state: AgentWorkspaceRollbackState,
+  ): Promise<void> {
+    let failed = false;
+    for (let index = state.pending.length - 1; index >= 0; index -= 1) {
+      try {
+        await this.#workspaces.deleteIfOwned(state.pending[index]!);
+        state.pending.splice(index, 1);
+      } catch (error) {
+        if (!(error instanceof TaskWorkspaceRetryableDeleteError)) {
+          state.pending.splice(index, 1);
+        }
+        failed = true;
+      }
+    }
+    if (failed) {
+      if (state.pending.length === 0) {
+        state.status = "consumed";
+        this.#rollbacks.delete(rollback);
+      } else {
+        state.status = "available";
+      }
+      throw rollback;
+    }
+    state.status = "consumed";
+    this.#rollbacks.delete(rollback);
+  }
+}
+
+function sanitizedWorkspaceFailure(message: string, cause: Error): Error {
+  const failure = new Error(message, { cause });
+  failure.stack = `Error: ${message}`;
+  return Object.freeze(failure);
 }
 
 function stableAgentTaskId(key: string, scope: string): TaskId {

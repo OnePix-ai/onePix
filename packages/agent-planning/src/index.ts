@@ -34,6 +34,7 @@ export {
   FixtureAgentRuntime,
   type AgentFixtureEntryV1,
 } from "./fixture-runtime.js";
+export { AgentExecutionStartRetryableError } from "./ports.js";
 export type {
   AgentClock,
   AgentCurrentValidationPort,

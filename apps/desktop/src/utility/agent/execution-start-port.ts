@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  AgentExecutionStartRetryableError,
   parseAgentExecutionRequest,
   type AgentExecutionRequestV1,
   type AgentExecutionStartPort,
@@ -29,6 +30,8 @@ export interface DesktopAgentExecutionStartDependencies {
   };
   readonly workspace: {
     bindBeforeStart(idempotencyKey: string, taskId: TaskId): Promise<void>;
+    ownsRollback(value: unknown): value is object;
+    retryRollback(rollback: object): Promise<void>;
   };
 }
 
@@ -36,6 +39,12 @@ export class DesktopAgentExecutionStartPort implements AgentExecutionStartPort {
   readonly #activeBatches = new Map<TaskId, AbortController>();
   readonly #activeTasks = new Set<TaskId>();
   readonly #dependencies: DesktopAgentExecutionStartDependencies;
+  readonly #disposedRollbackRetries = new Map<
+    string,
+    Promise<{ readonly pipeline_task_id: string }>
+  >();
+  readonly #rollbackRetries = new Map<string, Promise<void>>();
+  readonly #rollbacks = new Map<string, object>();
   readonly #starts = new Map<string, Promise<{ readonly pipeline_task_id: string }>>();
   #disposed = false;
 
@@ -43,17 +52,52 @@ export class DesktopAgentExecutionStartPort implements AgentExecutionStartPort {
     this.#dependencies = dependencies;
   }
 
+  retryPending(options: { readonly idempotency_key: string }): Promise<void> {
+    const key = parseIdempotencyKey(options.idempotency_key);
+    const rollback = this.#rollbacks.get(key);
+    if (rollback === undefined) return Promise.resolve();
+    const current = this.#rollbackRetries.get(key);
+    if (current !== undefined) return current;
+    const retry = this.#retryRetained(key, rollback).finally(() => {
+      this.#rollbackRetries.delete(key);
+    });
+    this.#rollbackRetries.set(key, retry);
+    return retry;
+  }
+
   start(
     rawRequest: AgentExecutionRequestV1,
     options: { readonly idempotency_key: string },
   ): Promise<{ readonly pipeline_task_id: string }> {
-    if (this.#disposed) return Promise.reject(new Error("agent_start_disposed"));
+    if (this.#disposed) {
+      let key: string;
+      try {
+        key = parseIdempotencyKey(options.idempotency_key);
+      } catch {
+        return Promise.reject(new Error("agent_start_disposed"));
+      }
+      const rollback = this.#rollbacks.get(key);
+      if (rollback === undefined) {
+        return Promise.reject(new Error("agent_start_disposed"));
+      }
+      const current = this.#disposedRollbackRetries.get(key);
+      if (current !== undefined) return current;
+      const retry = this.#retryAfterDispose(key).finally(() => {
+        this.#disposedRollbackRetries.delete(key);
+      });
+      this.#disposedRollbackRetries.set(key, retry);
+      return retry;
+    }
     const request = parseAgentExecutionRequest(rawRequest);
     const key = parseIdempotencyKey(options.idempotency_key);
     const current = this.#starts.get(key);
     if (current !== undefined) return current;
     const started = this.#start(request, key).catch((error) => {
       this.#starts.delete(key);
+      if (this.#dependencies.workspace.ownsRollback(error)) {
+        this.#rollbacks.set(key, error);
+        throw new AgentExecutionStartRetryableError();
+      }
       throw error;
     });
     this.#starts.set(key, started);
@@ -77,7 +121,12 @@ export class DesktopAgentExecutionStartPort implements AgentExecutionStartPort {
     idempotencyKey: string,
   ): Promise<{ readonly pipeline_task_id: string }> {
     const taskId = stableTaskId(idempotencyKey, "root");
+    if (this.#rollbacks.has(idempotencyKey)) {
+      await this.retryPending({ idempotency_key: idempotencyKey });
+      if (this.#disposed) throw new Error("agent_start_disposed");
+    }
     await this.#dependencies.workspace.bindBeforeStart(idempotencyKey, taskId);
+    if (this.#disposed) throw new Error("agent_start_disposed");
     if (request.kind === "batch") {
       const childTaskIds = Object.freeze(request.input.topics.map((_, index) =>
         stableTaskId(idempotencyKey, `child-${index}`)
@@ -109,6 +158,35 @@ export class DesktopAgentExecutionStartPort implements AgentExecutionStartPort {
     }
     return Object.freeze({ pipeline_task_id: taskId });
   }
+
+  async #retryAfterDispose(
+    idempotencyKey: string,
+  ): Promise<{ readonly pipeline_task_id: string }> {
+    await this.retryPending({ idempotency_key: idempotencyKey });
+    throw new Error("agent_start_disposed");
+  }
+
+  async #retryRetained(
+    idempotencyKey: string,
+    rollback: object,
+  ): Promise<void> {
+    try {
+      await this.#dependencies.workspace.retryRollback(rollback);
+    } catch (error) {
+      if (this.#dependencies.workspace.ownsRollback(rollback)) {
+        throw new AgentExecutionStartRetryableError();
+      }
+      this.#rollbacks.delete(idempotencyKey);
+      throw createExecutionRollbackFailure();
+    }
+    this.#rollbacks.delete(idempotencyKey);
+  }
+}
+
+function createExecutionRollbackFailure(): Error {
+  const error = new Error("agent_execution_start_rollback_failed");
+  error.stack = "Error: agent_execution_start_rollback_failed";
+  return Object.freeze(error);
 }
 
 function parseIdempotencyKey(value: unknown): string {
