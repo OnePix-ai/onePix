@@ -68,11 +68,9 @@ import {
   standardOutputSchema,
 } from "@onepix/pipelines";
 import {
-  safeProviderProfileSchema,
   type CredentialRef,
   type ProviderConfigSnapshot,
   type ProviderProfileId,
-  type SafeProviderProfile,
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
@@ -231,6 +229,7 @@ export interface IpcHandlerDependencies {
     revoke(previewId: string): void;
   };
   providerCatalog: { list(): Promise<unknown> | unknown };
+  providerTemplateCatalog: { list(): Promise<unknown> | unknown };
   providerConfiguration: {
     attachCredential(
       profileId: ProviderProfileId,
@@ -927,6 +926,11 @@ class HandlerRegistration implements Registration {
       case ipcChannels.providerCatalog:
         this.#requireActive();
         return { providers: await this.#dependencies.providerCatalog.list() };
+      case ipcChannels.providerTemplateList:
+        this.#requireActive();
+        return {
+          templates: await this.#dependencies.providerTemplateCatalog.list(),
+        };
       case ipcChannels.providerActionTransferCatalog:
         this.#requireUtilityReady();
         return {
@@ -974,7 +978,7 @@ class HandlerRegistration implements Registration {
         return {
           profiles: this.#dependencies.providerSettings.list().map(
             (profile) => sanitizeProviderProfileForRenderer(
-              legacyProviderProfile(profile),
+              profile,
               connectionModes.get(profile.profile_id),
             ),
           ),
@@ -2766,19 +2770,6 @@ function credentialForProfile(
     return credential;
   }
   throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
-}
-
-function legacyProviderProfile(
-  profile: SafeProviderProfileV4,
-): SafeProviderProfile {
-  const {
-    alias: _alias,
-    config: _config,
-    template_id: _templateId,
-    template_version: _templateVersion,
-    ...legacy
-  } = profile;
-  return safeProviderProfileSchema.parse(legacy) as SafeProviderProfile;
 }
 
 function terminalKind(

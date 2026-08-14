@@ -110,6 +110,7 @@ describe("desktop IPC contract exports", () => {
       | "refreshWorkflows"
       | "setCredential"
       | "setDefault"
+      | "templates"
       | "test"
       | "update"
       | "workflowCatalog"

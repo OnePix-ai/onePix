@@ -35,6 +35,7 @@ function profile(
   const providerId = overrides.provider_id;
   return {
     adapter: { id: providerId, version: "1.0.0" },
+    alias: overrides.display_name,
     connection_mode: "local-validation",
     credential_configured: false,
     credential_kind: "bearer",
@@ -66,6 +67,8 @@ function profile(
       version: "1.0.0",
     }],
     result_origins: [],
+    template_id: providerId,
+    template_version: 1,
     ...overrides,
   };
 }
@@ -273,6 +276,7 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
           ...command,
           provider_id: "fixture-provider",
         }),
+        templates: async () => [],
         test,
         update: upsert,
         workflowCatalog: async () => [],

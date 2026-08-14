@@ -3,7 +3,7 @@ import {
   rendererProviderProfileSchema,
   type RendererProviderProfile,
 } from "@onepix/contracts";
-import type { SafeProviderProfile } from "@onepix/model-ports";
+import type { SafeProviderProfileV4 } from "@onepix/model-ports";
 
 export function sanitizeSettingsForRenderer(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -23,10 +23,14 @@ export function sanitizeSettingsForRenderer(value: unknown): unknown {
 export { isSensitiveSettingKey };
 
 export function sanitizeProviderProfileForRenderer(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   connectionMode?: "local-validation" | "remote-safe",
 ): RendererProviderProfile {
-  const { credential_ref: credentialRef, ...safeFields } = profile;
+  const {
+    config: _config,
+    credential_ref: credentialRef,
+    ...safeFields
+  } = profile;
   return rendererProviderProfileSchema.parse({
     ...safeFields,
     ...(connectionMode === undefined ? {} : { connection_mode: connectionMode }),

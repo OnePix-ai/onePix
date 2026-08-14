@@ -158,6 +158,7 @@ const HISTORY_VIDEO_SAVE_RESULT = historyVideoSaveResultSchema.parse({
 const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const PROVIDER_PROFILE = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  alias: "OpenAI-compatible Text",
   connection_mode: "local-validation" as const,
   credential_kind: "bearer" as const,
   credential_configured: true,
@@ -188,6 +189,25 @@ const PROVIDER_PROFILE = {
   profile_id: PROVIDER_PROFILE_ID,
   provider_id: "openai-compatible",
   result_origins: ["https://api.openai.com"],
+  template_id: "openai-compatible",
+  template_version: 1,
+};
+const PROVIDER_TEMPLATE = {
+  capabilities: ["text" as const],
+  display_name: "OpenAI-compatible Text",
+  editable_fields: [{ kind: "origin" as const, name: "origin" }],
+  profile_defaults: {
+    adapter: { id: "openai-compatible", version: "1.0.0" },
+    credential_kind: "bearer" as const,
+    enabled: false,
+    endpoint: { kind: "https" as const, origin: "https://api.openai.com", proxy: null },
+    limits: PROVIDER_PROFILE.limits,
+    models: PROVIDER_PROFILE.models,
+    result_origins: ["https://api.openai.com"],
+  },
+  provider_id: "openai-compatible",
+  template_id: "openai-compatible",
+  template_version: 1,
 };
 const PROVIDER_DESCRIPTOR = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
@@ -331,6 +351,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: HISTORY_VIDEO_SAVE_RESULT };
     case ipcChannels.providerCatalog:
       return { ok: true, value: { providers: [PROVIDER_DESCRIPTOR] } };
+    case ipcChannels.providerTemplateList:
+      return { ok: true, value: { templates: [PROVIDER_TEMPLATE] } };
     case ipcChannels.providerActionTransferCatalog:
       return { ok: true, value: { capabilities: ACTION_TRANSFER_CATALOG } };
     case ipcChannels.providerI2vCatalog:
@@ -595,6 +617,7 @@ describe("createOnePixApi", () => {
       "remove",
       "setCredential",
       "setDefault",
+      "templates",
       "test",
       "update",
       "workflowCatalog",
@@ -674,6 +697,7 @@ describe("createOnePixApi", () => {
       "remove",
       "setCredential",
       "setDefault",
+      "templates",
       "test",
       "update",
       "workflowCatalog",
@@ -721,6 +745,17 @@ describe("createOnePixApi", () => {
         request: { profile_id: PROVIDER_PROFILE_ID },
       },
     ]);
+  });
+
+  it("lists safe provider templates through the fixed channel", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    await expect(api.providers.templates()).resolves.toEqual([PROVIDER_TEMPLATE]);
+    expect(port.invocations.at(-1)).toEqual({
+      channel: ipcChannels.providerTemplateList,
+      request: {},
+    });
   });
 
   it("maps every public operation to exactly one fixed channel with ergonomic values", async () => {

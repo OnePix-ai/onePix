@@ -14,6 +14,7 @@ import {
   providerExecutionLimitsSchema,
   providerProfileIdSchema,
   providerTemplateIdSchema,
+  providerTemplateSchema,
   safeProviderProfileSchema,
   strictJsonRecordSchema,
   workflowIdSchema,
@@ -80,6 +81,7 @@ export const ipcChannels = {
   providerList: "provider:list",
   providerRemove: "provider:remove",
   providerSetDefault: "provider:set-default",
+  providerTemplateList: "provider:template-list",
   providerTest: "provider:test",
   providerUpdate: "provider:update",
   providerWorkflowCatalog: "provider:workflow-catalog",
@@ -182,6 +184,7 @@ const settingsRequestSchema = z.object({ settings: settingsUpdateSchema }).stric
 const settingsValueSchema = z.object({ settings: settingsSchema }).strict();
 const providerProfileFields = {
   adapter: safeProviderProfileSchema.shape.adapter,
+  alias: providerAliasSchema,
   credential_kind: safeProviderProfileSchema.shape.credential_kind,
   display_name: safeProviderProfileSchema.shape.display_name,
   enabled: safeProviderProfileSchema.shape.enabled,
@@ -190,6 +193,8 @@ const providerProfileFields = {
   endpoint: safeProviderProfileSchema.shape.endpoint,
   provider_id: safeProviderProfileSchema.shape.provider_id,
   result_origins: safeProviderProfileSchema.shape.result_origins,
+  template_id: providerTemplateIdSchema,
+  template_version: z.number().int().safe().positive(),
 };
 
 function refineRendererProviderProfile(
@@ -270,6 +275,49 @@ export const rendererProviderProfileSchema = z.object({
     });
   }
 });
+
+function hasUnsafeRendererTemplateMetadata(value: unknown): boolean {
+  if (typeof value === "string") {
+    return /^(?:\/|[A-Za-z]:[\\/]|\\\\)/u.test(value) ||
+      /^task_[a-z0-9]{8,}$/iu.test(value) ||
+      /^(?:sk-[a-z0-9_-]{16,}|AIza[a-z0-9_-]{20,}|xox[baprs]-[a-z0-9-]+|eyJ[a-z0-9_-]{10,}\.)/iu.test(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some(hasUnsafeRendererTemplateMetadata);
+  }
+  if (value === null || typeof value !== "object") {
+    return false;
+  }
+  return Object.entries(value).some(([key, nested]) => {
+    const normalized = key.toLowerCase().replace(/[^a-z0-9]/gu, "");
+    return normalized.includes("authorization") ||
+      normalized.includes("apikey") ||
+      normalized.includes("accesskey") ||
+      normalized.includes("privatekey") ||
+      normalized.includes("password") ||
+      normalized.includes("secret") ||
+      normalized.includes("credential") ||
+      normalized.includes("taskid") ||
+      normalized.includes("path") ||
+      normalized.includes("directory") ||
+      hasUnsafeRendererTemplateMetadata(nested);
+  });
+}
+
+/** Catalog-authored templates have no mutable config or credential reference. */
+export const rendererProviderTemplateSchema = providerTemplateSchema.superRefine(
+  (template, context) => {
+    if (hasUnsafeRendererTemplateMetadata(
+      template.profile_defaults.models.map(({ parameter_schema }) => parameter_schema),
+    )) {
+      context.addIssue({
+        code: "custom",
+        message: "Provider template metadata is not Renderer-safe",
+        path: ["profile_defaults", "models"],
+      });
+    }
+  },
+);
 
 const providerProfileIdRequestSchema = z.object({
   profile_id: providerProfileIdSchema,
@@ -698,6 +746,12 @@ export const ipcContract = {
     request: providerSetDefaultRequestSchema,
     response: responseSchema(providerSetDefaultValueSchema),
   },
+  [ipcChannels.providerTemplateList]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({ templates: z.array(rendererProviderTemplateSchema) }).strict(),
+    ),
+  },
   [ipcChannels.providerTest]: {
     request: providerProfileIdRequestSchema,
     response: responseSchema(providerConnectionTestValueSchema),
@@ -802,6 +856,9 @@ export type TemplateParameterSummary = z.infer<
 export type TemplateSummary = z.infer<typeof templateSummarySchema>;
 export type RendererProviderProfile = z.infer<
   typeof rendererProviderProfileSchema
+>;
+export type RendererProviderTemplate = z.infer<
+  typeof rendererProviderTemplateSchema
 >;
 export type ProviderCredentialInput = z.infer<
   typeof providerCredentialInputSchema

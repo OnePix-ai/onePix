@@ -223,6 +223,7 @@ describe("ipcContract", () => {
   const preparedTaskId = "task_quick_create";
   const providerProfile = {
     adapter: { id: "openai-compatible", version: "1.0.0" },
+    alias: "Production",
     connection_mode: "local-validation" as const,
     credential_kind: "bearer",
     credential_configured: true,
@@ -257,6 +258,8 @@ describe("ipcContract", () => {
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "openai-compatible",
     result_origins: ["https://api.openai.com"],
+    template_id: "openai-compatible",
+    template_version: 1,
   } as const;
   const providerDraft = (({
     connection_mode: _connectionMode,
@@ -265,6 +268,7 @@ describe("ipcContract", () => {
   }) => draft)(providerProfile);
   const edgeSpeechProfile = {
     adapter: { id: "edge-speech", version: "1.0.0" },
+    alias: "Edge Speech",
     connection_mode: "remote-safe" as const,
     credential_configured: false,
     credential_kind: "none" as const,
@@ -299,6 +303,8 @@ describe("ipcContract", () => {
     profile_id: "provider_profile_01j00000000000000000000008",
     provider_id: "edge-speech",
     result_origins: [],
+    template_id: "edge-speech",
+    template_version: 1,
   } as const;
   const resource = {
     digest: "b".repeat(64),
@@ -515,6 +521,7 @@ describe("ipcContract", () => {
       providerList: "provider:list",
       providerRemove: "provider:remove",
       providerSetDefault: "provider:set-default",
+      providerTemplateList: "provider:template-list",
       providerTest: "provider:test",
       providerUpdate: "provider:update",
       providerWorkflowCatalog: "provider:workflow-catalog",
@@ -592,6 +599,7 @@ describe("ipcContract", () => {
     expect(ipcChannels.providerCredentialSet).toBe("provider:credential-set");
     expect(ipcChannels.providerTest).toBe("provider:test");
     expect(ipcChannels.providerCatalog).toBe("provider:catalog");
+    expect(ipcChannels.providerTemplateList).toBe("provider:template-list");
     expect(ipcChannels.providerActionTransferCatalog).toBe(
       "provider:action-transfer-catalog",
     );
@@ -702,6 +710,76 @@ describe("ipcContract", () => {
         enabled: true,
         profile_id: providerProfile.profile_id,
         ...authority,
+      }).success).toBe(false);
+    }
+  });
+
+  it("projects full safe provider template defaults without credentials or paths", () => {
+    const template = {
+      capabilities: ["text"],
+      display_name: "OpenAI-compatible Text",
+      editable_fields: [{ kind: "origin", name: "origin" }],
+      profile_defaults: {
+        adapter: { id: "openai-compatible", version: "1.0.0" },
+        credential_kind: "bearer",
+        enabled: false,
+        endpoint: {
+          kind: "https",
+          origin: "https://api.openai.com",
+          proxy: null,
+        },
+        limits: providerProfile.limits,
+        models: providerProfile.models,
+        result_origins: ["https://api.openai.com"],
+      },
+      provider_id: "openai-compatible",
+      template_id: "openai-compatible",
+      template_version: 1,
+    };
+    const response = ipcContract[ipcChannels.providerTemplateList].response;
+
+    expect(response.safeParse({
+      ok: true,
+      value: { templates: [template] },
+    }).success).toBe(true);
+    for (const unsafeTemplate of [
+      { ...template, credential_ref: "credential_01j00000000000000000000000" },
+      { ...template, secret: "provider-secret" },
+      { ...template, profile_defaults: { ...template.profile_defaults, path: "/private/provider.json" } },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: { api_key: "provider-secret" },
+          }],
+        },
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: { task_id: "task_01j00000000000000000000000" },
+          }],
+        },
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: { output_path: "/private/provider.json" },
+          }],
+        },
+      },
+    ]) {
+      expect(response.safeParse({
+        ok: true,
+        value: { templates: [unsafeTemplate] },
       }).success).toBe(false);
     }
   });

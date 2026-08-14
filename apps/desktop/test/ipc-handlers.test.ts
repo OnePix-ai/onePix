@@ -546,17 +546,31 @@ const PROVIDER_PROFILE = {
   template_version: 1,
 } satisfies SafeProviderProfileV4;
 const {
-  alias: _providerAlias,
   config: _providerConfig,
   credential_ref: _providerCredentialRef,
-  template_id: _providerTemplateId,
-  template_version: _providerTemplateVersion,
-  ...LEGACY_PROVIDER_PROFILE
+  ...SAFE_PROVIDER_RENDERER_FIELDS
 } = PROVIDER_PROFILE;
 const PROVIDER_RENDERER_PROFILE = {
-  ...LEGACY_PROVIDER_PROFILE,
+  ...SAFE_PROVIDER_RENDERER_FIELDS,
   connection_mode: "local-validation" as const,
   credential_configured: true,
+};
+const PROVIDER_TEMPLATE = {
+  capabilities: ["text" as const],
+  display_name: "OpenAI-compatible Text",
+  editable_fields: [{ kind: "origin" as const, name: "origin" }],
+  profile_defaults: {
+    adapter: { id: "openai-compatible", version: "1.0.0" },
+    credential_kind: "bearer" as const,
+    enabled: false,
+    endpoint: { kind: "https" as const, origin: "https://api.openai.com", proxy: null },
+    limits: PROVIDER_PROFILE.limits,
+    models: PROVIDER_PROFILE.models,
+    result_origins: ["https://api.openai.com"],
+  },
+  provider_id: "openai-compatible",
+  template_id: "openai-compatible",
+  template_version: 1,
 };
 const PROVIDER_DESCRIPTOR = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
@@ -1159,6 +1173,9 @@ function createHarness(options: {
     },
     providerCatalog: {
       list: () => [PROVIDER_DESCRIPTOR],
+    },
+    providerTemplateCatalog: {
+      list: () => [PROVIDER_TEMPLATE],
     },
     providerConfiguration: {
       attachCredential: async (...values: unknown[]) => {
@@ -1907,7 +1924,7 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify(response)).not.toContain("onepix-media://");
   });
 
-  it("lists and catalogs only strict renderer-safe provider values", async () => {
+  it("lists only safe provider profiles and template defaults", async () => {
     const harness = createHarness();
     registerIpcHandlers(harness.dependencies);
 
@@ -1916,6 +1933,10 @@ describe("registerIpcHandlers", () => {
       {},
     );
     const catalog = await handlerFor(harness, ipcChannels.providerCatalog)(
+      harness.event,
+      {},
+    );
+    const templates = await handlerFor(harness, ipcChannels.providerTemplateList)(
       harness.event,
       {},
     );
@@ -1928,8 +1949,12 @@ describe("registerIpcHandlers", () => {
       ok: true,
       value: { providers: [PROVIDER_DESCRIPTOR] },
     });
-    expect(JSON.stringify({ catalog, listed })).not.toMatch(
-      /credential_ref|provider-secret|snapshot_id|MessagePort/,
+    expect(templates).toEqual({
+      ok: true,
+      value: { templates: [PROVIDER_TEMPLATE] },
+    });
+    expect(JSON.stringify({ catalog, listed, templates })).not.toMatch(
+      /credential_ref|provider-secret|snapshot_id|MessagePort|\/private/,
     );
     expect(harness.effects.providerCapabilities).toBe(1);
   });

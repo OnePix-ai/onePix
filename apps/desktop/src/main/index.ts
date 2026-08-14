@@ -10,7 +10,10 @@ import {
   imageToVideoInputSchema,
   standardInputSchema,
 } from "@onepix/application";
-import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
+import {
+  createProviderConfigSnapshot,
+  listProviderTemplates,
+} from "@onepix/provider-adapters";
 import {
   productIdentity,
   utilityCommandSchema,
@@ -159,6 +162,9 @@ const providerCatalog = Object.freeze({
     provider_id: "openai-compatible",
     transport_kinds: Object.freeze(["https"] as const),
   })]),
+});
+const providerTemplateCatalog = Object.freeze({
+  list: () => listProviderTemplates(),
 });
 
 const e2eNavigationState = {
@@ -908,6 +914,7 @@ async function bootstrap(): Promise<void> {
     playbackAccess,
     previewAccess,
     providerCatalog,
+    providerTemplateCatalog,
     providerConfiguration,
     providerCredentials,
     providerSettings,

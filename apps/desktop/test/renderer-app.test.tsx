@@ -233,6 +233,7 @@ const PLAYBACK = playbackRefSchema.parse({
 });
 const PROVIDER_PROFILE: RendererProviderProfile = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  alias: "OpenAI-compatible Text",
   connection_mode: "local-validation",
   credential_kind: "bearer",
   credential_configured: false,
@@ -263,6 +264,8 @@ const PROVIDER_PROFILE: RendererProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "openai-compatible",
   result_origins: ["https://api.openai.com"],
+  template_id: "openai-compatible",
+  template_version: 1,
 };
 const CONFIGURED_PROVIDER_PROFILE: RendererProviderProfile = {
   ...PROVIDER_PROFILE,
@@ -592,6 +595,7 @@ function createApiHarness(
         ...command,
         provider_id: "openai-compatible",
       }),
+      templates: async () => [],
       test: providerTest,
       update: providerUpsert,
       workflowCatalog,
