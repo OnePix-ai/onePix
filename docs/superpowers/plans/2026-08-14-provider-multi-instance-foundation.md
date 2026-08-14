@@ -137,7 +137,24 @@ git commit -m "feat: define provider template contracts"
 
 ---
 
-### Task 2: Advance capability selections and provider snapshots to exact profile identity
+## Approved atomic exact-identity checkpoint (Tasks 2–4)
+
+Tasks 2–4 form one compatibility checkpoint. Their intermediate commits are
+reviewable implementation units, but the repository is not release-ready until
+Task 4 passes its focused tests and root typecheck. This ordering prevents the
+shared capability schema from silently redefining historical V1 task JSON.
+
+- Task 2 adds a transitional exact selection contract and snapshot V4 without
+  changing the existing public `capabilitySelectionSchema` used by V1 artifacts.
+- Task 3 supplies the production migration catalog and injects it in Main before
+  any production read migrates V1–V3 settings; new installs start at empty V4.
+- Task 4 profile-scopes Registry/runtime catalogs, promotes the exact contract to
+  the public capability name, and moves frozen V1 schemas to non-root, local
+  compatibility compositions. It may mechanically advance typed fixtures and
+  internal callers, but it must not rewrite stored task JSON or implement the V2
+  recovery orchestration owned by Tasks 8–9.
+
+### Task 2: Prepare exact profile identity and provider snapshot V4 compatibility
 
 **Files:**
 - Modify: `packages/application/src/capability.ts`
@@ -155,9 +172,12 @@ git commit -m "feat: define provider template contracts"
 - Test: `packages/provider-adapters/test/snapshot.test.ts`
 
 **Interfaces:**
-- Produces required `CapabilitySelection = { profile_id; provider_id; model_id; workflow_id? }`.
-- Keeps `legacyCapabilitySelectionSchema` private to compatibility parsing.
-- Produces `resolveLegacyCapabilitySelection(value, snapshot, capability): CapabilitySelection`.
+- Produces transitional required `ExactCapabilitySelection = { profile_id; provider_id; model_id; workflow_id? }`
+  and `exactCapabilitySelectionSchema`; neither replaces the existing public
+  `CapabilitySelection` during this task.
+- Keeps the existing `capabilitySelectionSchema` and `CapabilitySelection`
+  unchanged for historical V1 task and pipeline artifacts through Task 3.
+- Produces `resolveLegacyCapabilitySelection(value, snapshot, capability): ExactCapabilitySelection`.
 - Advances `ProviderConfigSnapshotBody.schema_version` from `3` to `4` and adds `template_id`, `template_version`, `alias`, and `config` to every profile.
 - Produces `ProviderSnapshotMigrationCatalog` and accepts it in `migrateProviderSnapshotBody(value, catalog?)`, keeping model-ports independent of concrete adapter templates. Version 1-3 input fails with `MIGRATION_CATALOG_REQUIRED` when it is absent; already-version-4 input remains idempotently readable without it.
 - Adds endpoint kind `{ kind: "local-http"; origin: string; proxy: null }`, exact loopback only.
@@ -167,7 +187,7 @@ git commit -m "feat: define provider template contracts"
 
 ```ts
 it("rejects a selection without profile_id", () => {
-  expect(capabilitySelectionSchema.safeParse({
+  expect(exactCapabilitySelectionSchema.safeParse({
     provider_id: "openai-compatible",
     model_id: "gpt-compatible",
   }).success).toBe(false);
@@ -196,16 +216,23 @@ Run: `pnpm vitest run packages/application/test/capability-compatibility.test.ts
 
 Expected: FAIL because selections lack `profile_id` and schema version 4 is absent.
 
-- [ ] **Step 3: Implement version-4 schemas and deterministic migration**
+- [ ] **Step 3: Implement transitional exact selection, version-4 schemas, and deterministic migration**
 
 ```ts
-export const capabilitySelectionSchema = z.object({
+export const exactCapabilitySelectionSchema = z.object({
   model_id: z.string().min(1).max(128),
   profile_id: providerProfileIdSchema,
   provider_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
   workflow_id: z.string().min(1).max(256).optional(),
 }).strict();
+
+export type ExactCapabilitySelection = z.infer<typeof exactCapabilitySelectionSchema>;
 ```
+
+Do not change the existing public `capabilitySelectionSchema` or any V1 task or
+pipeline schema in this task. New snapshot-V4 code and compatibility resolution
+use only the transitional exact type. No new production emitter may start using
+the legacy shape.
 
 Because `@onepix/application` cannot depend on `@onepix/model-ports`, move
 `providerProfileIdSchema` to `@onepix/domain` as the single low-level identity
@@ -238,11 +265,11 @@ Run: `pnpm typecheck`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit the exact identity schema**
+- [ ] **Step 5: Commit the exact-identity compatibility preparation**
 
 ```bash
 git add packages/domain packages/application packages/model-ports packages/provider-adapters/src/core/snapshot.ts packages/application/test packages/model-ports/test packages/provider-adapters/test/snapshot.test.ts packages/persistence/test/provider-snapshot-store.test.ts
-git commit -m "feat: version provider profiles by instance"
+git commit -m "feat: prepare exact provider identity schemas"
 ```
 
 ---
@@ -302,6 +329,10 @@ Change new-install settings to an empty version-4 profile list and empty
 defaults. Migration retains all existing starter profiles as configured
 profiles; it does not delete user state.
 
+Every Main settings read that can observe schema versions 1–3 must receive
+`providerSnapshotMigrationCatalog`. Absence remains a fail-closed programmer
+error; do not add a permissive production fallback.
+
 ```ts
 export function createProfileFromTemplate(input: CreateProfileFromTemplateInput): SafeProviderProfile {
   const template = providerTemplateById(input.template_id);
@@ -334,22 +365,35 @@ git commit -m "feat: add repository provider templates"
 
 ---
 
-### Task 4: Key the immutable Registry and runtime catalogs by profile
+### Task 4: Key Registry/runtime catalogs by profile and complete the exact-identity flip
 
 **Files:**
 - Modify: `packages/model-ports/src/provider/registry.ts`
+- Modify: `packages/model-ports/src/generation/common.ts`
 - Modify: `packages/provider-adapters/src/core/registry.ts`
 - Modify: `packages/provider-adapters/src/core/semaphore.ts`
 - Modify: `packages/provider-adapters/src/direct-media/model-binding.ts`
 - Modify: `apps/desktop/src/utility/provider/action-transfer-catalog.ts`
 - Modify: `apps/desktop/src/utility/provider/image-to-video-catalog.ts`
 - Modify: `apps/desktop/src/utility/standard/services.ts`
+- Modify: frozen V1 application/pipeline contract modules that currently import
+  the shared capability schema (local compatibility composition only)
+- Modify: `packages/agent-runtime/src/model-bridge.ts`
+- Modify: `apps/desktop/src/utility/agent/runtime-factory.ts`
 - Test: `packages/provider-adapters/test/registry.test.ts`
 - Test: `packages/provider-adapters/test/semaphore.test.ts`
 - Test: `apps/desktop/test/action-transfer-catalog.test.ts`
 - Test: `apps/desktop/test/image-to-video-catalog.test.ts`
 
 **Interfaces:**
+- Promotes `exactCapabilitySelectionSchema` / `ExactCapabilitySelection` to the
+  public `capabilitySelectionSchema` / `CapabilitySelection` names.
+- Frozen application and pipeline V1 schemas parse their historical
+  `{ provider_id, model_id, workflow_id? }` shape through non-root local
+  compatibility schemas. Do not export that legacy shape from package roots.
+- All current generation requests and Agent model-bridge calls carry required
+  `profile_id`; Tasks 8–9 still own V2 task schemas and retained-snapshot V1
+  recovery, so this task does not rewrite task JSON or add recovery flows.
 - `ProviderAdapterRegistration` gains required `profile_id`.
 - `ProviderRegistrySnapshot.catalog` becomes `readonly ConfiguredModelCatalogEntry[]`.
 - `ProviderRegistrySnapshot.workflow_catalog` becomes `readonly ConfiguredWorkflowCatalogEntry[]`.
@@ -395,11 +439,21 @@ descriptor/adapter/models exactly match that profile. Duplicate provider IDs
 are valid; duplicate profile IDs are invalid. Update direct-media binding and
 catalog consumers to carry the selected `profile_id` through their safe entries.
 
+Before promoting the public schema, rewire every historical V1 application and
+pipeline contract to its local legacy compatibility schema. Then mechanically
+advance internal runtime callers and typed V3 fixtures to exact selections and
+snapshot V4. Root typecheck is part of this atomic checkpoint and must prove
+that no current runtime producer still omits `profile_id`.
+
 - [ ] **Step 4: Run Registry, direct-media catalog, and standard-service tests**
 
-Run: `pnpm vitest run packages/provider-adapters/test/registry.test.ts packages/provider-adapters/test/semaphore.test.ts apps/desktop/test/action-transfer-catalog.test.ts apps/desktop/test/image-to-video-catalog.test.ts apps/desktop/test/standard-services.test.ts`
+Run: `pnpm vitest run packages/provider-adapters/test/registry.test.ts packages/provider-adapters/test/semaphore.test.ts apps/desktop/test/action-transfer-catalog.test.ts apps/desktop/test/image-to-video-catalog.test.ts apps/desktop/test/standard-services.test.ts packages/agent-runtime/test/model-bridge.test.ts`
 
 Expected: PASS and prove no profile cross-talk.
+
+Run: `pnpm typecheck`
+
+Expected: PASS and prove the Tasks 2–4 exact-identity checkpoint is closed.
 
 - [ ] **Step 5: Commit profile-scoped Registry behavior**
 
