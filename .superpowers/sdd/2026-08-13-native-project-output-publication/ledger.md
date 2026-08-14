@@ -18,7 +18,10 @@ Task 2: fix round 5/5 (slot uncertainty and Windows pending-I/O lifetime closed;
 Task 2: BLOCKED after round 5 adjudication (partial-Started fixed in commit 32f0d72; one load-bearing Important remains — writer cleanup can overwrite watchdog-owned Prepared→Stolen state and erase the in-flight sequence, producing a non-contiguous timeout terminal; SDD breaker tripped, no Task 3 dispatch without human direction)
 Task 2: human-authorized one-time exception (2026-08-14 — one bounded TDD fix for the Prepared→Stolen cleanup race, followed by fresh read-only spec and quality gates; no other scope and no reset of the five-round breaker)
 Task 2: exception PASS / complete (Prepared→Stolen cleanup is ownership-conditional and preserves the stolen sequence; deterministic barrier regression; independent Spec PASS and Quality Approved with no Critical/Important; controller fresh fmt, clippy, focused 30/30, full native 95/95, supply-chain 262, and diff-check PASS; commit 454127d)
-- [ ] Task 3: Packaged-helper manifest, resolver, and supervised TypeScript client
+- [x] Task 3: Packaged-helper manifest, resolver, and supervised TypeScript client
+Task 3: implementation dispatched (base a806d3a; brief task-3-brief.md; consumes reviewed native protocol/lease/publication from Tasks 1–2; report task-3-report.md)
+Task 3: fix round 1/5 (3 Important open — production-callable test factory bypasses verified helper authority, publish/probe accept each other's success terminal, and kill/error can release the global permit without an observed child exit; commit e0e8504)
+Task 3: fix round 1/5 PASS / complete (test bypass removed from production surface, success terminals operation-bound, permit release requires observed exit, manifest reads are preallocation-bounded; independent Spec PASS and Quality Approved with no Critical/Important; controller fresh focused 63/63, typecheck, desktop build, supply-chain 262, and diff-check PASS; commit 4a648ab)
 - [ ] Task 4: Durable publication intents and native ProjectOutputPublisher
 - [ ] Task 5: Lease project relocation/removal and preserve project invariants
 - [ ] Task 6: Retryable Agent Batch workspace rollback
