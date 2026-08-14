@@ -199,6 +199,66 @@ describe("ProviderRetainedReferenceIndex", () => {
     release();
   });
 
+  it("expires but does not reopen a protected destructive-operation gate", async () => {
+    const timer = new ManualTimer();
+    const barrier = new ProviderRemovalReservationBarrier({
+      nextReservationId: () =>
+        "provider_removal_01j00000000000000000000000",
+      references: {
+        hasCredentialReferences: async () => false,
+        hasProfileReferences: async () => false,
+      },
+      reservationTimeoutMs: 3,
+      timer,
+    });
+    const reserved = await barrier.reserveProfile(PROFILE_ID, []);
+    barrier.protect(reserved.reservation_id!);
+    expect(() => barrier.assertProtected(reserved.reservation_id!)).not.toThrow();
+
+    timer.fire(1);
+    expect(() => barrier.renew(reserved.reservation_id!)).toThrowError(
+      expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVATION_INVALID" }),
+    );
+    expect(() => barrier.protect(reserved.reservation_id!)).toThrowError(
+      expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVATION_INVALID" }),
+    );
+    expect(() => barrier.assertProtected(reserved.reservation_id!)).toThrowError(
+      expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVATION_INVALID" }),
+    );
+    expect(() => barrier.trackSnapshot(SNAPSHOT)).toThrowError(
+      expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVED" }),
+    );
+
+    barrier.release(reserved.reservation_id!);
+    expect(() => barrier.release(reserved.reservation_id!)).toThrowError(
+      expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVATION_INVALID" }),
+    );
+    const release = barrier.trackSnapshot(SNAPSHOT);
+    release();
+  });
+
+  it("cleans a protected reservation when its Utility owner epoch is disposed", async () => {
+    const timer = new ManualTimer();
+    const barrier = new ProviderRemovalReservationBarrier({
+      nextReservationId: () =>
+        "provider_removal_01j00000000000000000000000",
+      references: {
+        hasCredentialReferences: async () => false,
+        hasProfileReferences: async () => false,
+      },
+      reservationTimeoutMs: 3,
+      timer,
+    });
+    const reserved = await barrier.reserveProfile(PROFILE_ID, []);
+    barrier.protect(reserved.reservation_id!);
+
+    barrier.dispose();
+    expect(timer.callbacks.size).toBe(0);
+    expect(() => barrier.release(reserved.reservation_id!)).toThrowError(
+      expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVATION_INVALID" }),
+    );
+  });
+
   it("closes the retain/credential gate before checking and holds it until release", async () => {
     const checking = Promise.withResolvers<boolean>();
     const barrier = new ProviderRemovalReservationBarrier({

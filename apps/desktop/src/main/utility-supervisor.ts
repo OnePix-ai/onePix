@@ -1,9 +1,11 @@
 import {
+  providerRemovalReservationIdSchema,
   utilityCommandSchema,
   utilityEventSchema,
   utilityStartupRequestId,
   type UtilityCommand,
   type UtilityEvent,
+  type ProviderRemovalReservationId,
 } from "@onepix/contracts";
 
 import { credentialBridgeCommandSchema } from "../shared/provider-credential-bridge.js";
@@ -78,6 +80,10 @@ export class UtilitySupervisor {
   readonly #generationDisposedListeners = new Set<() => void>();
   readonly #generationReadyListeners = new Set<() => void>();
   readonly #listeners = new Set<UtilityEventListener>();
+  #deferredCredentialTransfer:
+    | { readonly command: CredentialBridgeCommand; readonly port: UtilityTransferPort }
+    | undefined;
+  #providerRemovalFence: ProviderRemovalReservationId | undefined;
   #child: UtilityChild | undefined;
   #currentExitDisposer: (() => void) | undefined;
   #currentMessageDisposer: (() => void) | undefined;
@@ -138,6 +144,12 @@ export class UtilitySupervisor {
 
   request(command: UtilityCommand): void {
     const parsed = utilityCommandSchema.parse(command);
+    if (
+      this.#providerRemovalFence !== undefined &&
+      isProviderReferenceAdmission(parsed)
+    ) {
+      throw new Error("Provider removal is protected");
+    }
     if (
       parsed.type === "render.bridge" ||
       parsed.type === "credential.bridge"
@@ -221,6 +233,13 @@ export class UtilitySupervisor {
     ) {
       throw new Error("Utility process is not ready");
     }
+    if (this.#providerRemovalFence !== undefined) {
+      if (this.#deferredCredentialTransfer !== undefined) {
+        throw new Error("Credential bridge registration is already pending");
+      }
+      this.#deferredCredentialTransfer = { command: parsed, port };
+      return;
+    }
     child.transferCredentialPort(parsed, port);
     if (
       this.#state !== "running" ||
@@ -241,6 +260,46 @@ export class UtilitySupervisor {
     return () => this.#generationDisposedListeners.delete(listener);
   }
 
+  protectProviderRemoval(reservationIdValue: ProviderRemovalReservationId): void {
+    const reservationId = providerRemovalReservationIdSchema.parse(
+      reservationIdValue,
+    );
+    if (this.#providerRemovalFence !== undefined) {
+      throw new Error("Provider removal fence is invalid");
+    }
+    this.#providerRemovalFence = reservationId;
+  }
+
+  releaseProviderRemoval(reservationIdValue: ProviderRemovalReservationId): void {
+    const reservationId = providerRemovalReservationIdSchema.parse(
+      reservationIdValue,
+    );
+    if (this.#providerRemovalFence !== reservationId) {
+      throw new Error("Provider removal fence is invalid");
+    }
+    const deferred = this.#deferredCredentialTransfer;
+    if (deferred !== undefined) {
+      const child = this.#child;
+      if (
+        this.#state !== "running" ||
+        !this.#ready ||
+        child === undefined
+      ) {
+        throw new Error("Utility process is not ready");
+      }
+      child.transferCredentialPort(deferred.command, deferred.port);
+      if (
+        this.#state !== "running" ||
+        !this.#ready ||
+        this.#child !== child
+      ) {
+        throw new Error("Utility generation changed during credential transfer");
+      }
+      this.#deferredCredentialTransfer = undefined;
+    }
+    this.#providerRemovalFence = undefined;
+  }
+
   shutdown(): void {
     this.#lifecycleGeneration += 1;
     this.#cancelRestart();
@@ -248,6 +307,8 @@ export class UtilitySupervisor {
     this.#healthProbeId = undefined;
     this.#state = "stopped";
     this.#activeRequests.clear();
+    this.#deferredCredentialTransfer = undefined;
+    this.#providerRemovalFence = undefined;
     this.#notifyGenerationDisposed();
     this.#abandonResourcesForProcessExit();
     this.#settleShutdownWaiter();
@@ -472,6 +533,7 @@ export class UtilitySupervisor {
     if (this.#generationDisposalNotified) return;
     this.#generationDisposalNotified = true;
     this.#generationReadyNotified = false;
+    this.#deferredCredentialTransfer = undefined;
     for (const listener of [...this.#generationDisposedListeners]) {
       try {
         listener();
@@ -785,6 +847,16 @@ export class UtilitySupervisor {
     this.#state = "failed";
     this.#activeRequests.clear();
   }
+}
+
+function isProviderReferenceAdmission(command: UtilityCommand): boolean {
+  return command.type === "task.start" ||
+    command.type === "task.resume" ||
+    command.type === "batch.start" ||
+    command.type === "agent.plan" ||
+    command.type === "agent.approve-and-start" ||
+    command.type === "provider.test" ||
+    command.type === "provider.workflow-refresh";
 }
 
 function isPreviewTerminalEvent(event: UtilityEvent): event is Extract<

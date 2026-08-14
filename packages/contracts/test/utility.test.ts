@@ -57,6 +57,12 @@ describe("provider Utility contracts", () => {
   it.each([
     { ...ENVELOPE, snapshot: SNAPSHOT, type: "provider.prepare" },
     { ...ENVELOPE, prepared_id: PREPARED_ID, type: "provider.activate" },
+    {
+      ...ENVELOPE,
+      prepared_id: PREPARED_ID,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-activate",
+    },
     { ...ENVELOPE, prepared_id: PREPARED_ID, type: "provider.discard" },
     {
       ...ENVELOPE,
@@ -77,6 +83,11 @@ describe("provider Utility contracts", () => {
       ...ENVELOPE,
       credential_ref: CREDENTIAL_REF,
       type: "provider.credential-removal-reserve",
+    },
+    {
+      ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-protect",
     },
     {
       ...ENVELOPE,
@@ -138,6 +149,11 @@ describe("provider Utility contracts", () => {
       ...ENVELOPE,
       reservation_id: REMOVAL_ID,
       type: "provider.removal-reserved",
+    },
+    {
+      ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-protected",
     },
     {
       ...ENVELOPE,

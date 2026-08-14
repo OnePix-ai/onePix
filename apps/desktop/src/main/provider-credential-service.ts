@@ -8,7 +8,10 @@ import {
 import type { ProviderRemovalReservationId } from "@onepix/contracts";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 
-import { withProviderRemovalLease } from "./provider-removal-lease.js";
+import {
+  withProviderRemovalLease,
+  type ProviderRemovalLeaseOptions,
+} from "./provider-removal-lease.js";
 
 const MAX_SECRET_BYTES = 65_536;
 const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9.-]{0,63}$/u;
@@ -20,6 +23,9 @@ interface CredentialStore {
 }
 
 interface ProviderCredentialRetainedReferences {
+  protectRemovalReservation(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void>;
   releaseRemovalReservation(
     reservationId: ProviderRemovalReservationId,
   ): Promise<void>;
@@ -74,6 +80,9 @@ export class PersistentProviderCredentialService {
   readonly #credentials: CredentialStore;
   readonly #nextCredentialRef: () => string;
   readonly #retainedReferences: ProviderCredentialRetainedReferences;
+  readonly #removalLeaseOptions:
+    | Omit<ProviderRemovalLeaseOptions, "onLeaseLost">
+    | undefined;
   readonly #knownRefs = new Set<CredentialRef>();
   #bundleExpected = false;
   #writes: Promise<void> = Promise.resolve();
@@ -82,6 +91,9 @@ export class PersistentProviderCredentialService {
     credentials: CredentialStore,
     nextCredentialRef: () => string,
     retainedReferences: ProviderCredentialRetainedReferences = {
+      async protectRemovalReservation() {
+        throw new TypeError("Provider credential removal is unavailable");
+      },
       async releaseRemovalReservation() {},
       async renewRemovalReservation() {
         throw new TypeError("Provider credential removal is unavailable");
@@ -90,10 +102,12 @@ export class PersistentProviderCredentialService {
         throw new TypeError("Provider credential removal is unavailable");
       },
     },
+    removalLeaseOptions?: Omit<ProviderRemovalLeaseOptions, "onLeaseLost">,
   ) {
     this.#credentials = credentials;
     this.#nextCredentialRef = nextCredentialRef;
     this.#retainedReferences = retainedReferences;
+    this.#removalLeaseOptions = removalLeaseOptions;
   }
 
   set(
@@ -233,32 +247,51 @@ export class PersistentProviderCredentialService {
       return false;
     }
     try {
+      let originalBundle: ProviderCredentialBundleV1 | undefined;
+      let deletionPersisted = false;
       return await withProviderRemovalLease(
         this.#retainedReferences,
         reservationId,
-        async () => {
+        async (signal) => {
           let bundle: ProviderCredentialBundleV1;
           try {
             bundle = await this.#loadBundle(reference);
           } catch {
             return false;
           }
+          originalBundle = bundle;
+          signal.throwIfAborted();
           if (bundle.records[reference] === undefined) return false;
           const records: Record<CredentialRef, ProviderCredentialRecordV1> = {
             ...bundle.records,
           };
           delete records[reference];
           try {
+            await this.#retainedReferences.renewRemovalReservation(
+              reservationId,
+            );
+            signal.throwIfAborted();
             await this.#credentials.save(JSON.stringify({
               records,
               schema_version: 1,
             } satisfies ProviderCredentialBundleV1));
+            deletionPersisted = true;
+            signal.throwIfAborted();
           } catch {
             return false;
           }
           this.#knownRefs.delete(reference);
           this.#bundleExpected = true;
           return true;
+        },
+        {
+          ...this.#removalLeaseOptions,
+          onLeaseLost: async () => {
+            if (!deletionPersisted || originalBundle === undefined) return;
+            await this.#credentials.save(JSON.stringify(originalBundle));
+            this.#knownRefs.add(reference);
+            this.#bundleExpected = true;
+          },
         },
       );
     } catch {

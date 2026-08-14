@@ -432,6 +432,29 @@ describe("PersistentProviderSettingsService", () => {
     expect(reconstructed.current()).toEqual(prepared.snapshot);
   });
 
+  it("atomically restores an exact trusted snapshot after a fenced removal abort", async () => {
+    const file = new GateFile();
+    const credentials = new CredentialIndex();
+    const service = await createService(credentials, file);
+    const oldSnapshot = service.current();
+    const created = await service.prepareCreate({
+      alias: "Production",
+      template_id: "openai-compatible",
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+
+    await service.restoreSnapshot(oldSnapshot);
+    expect(service.current()).toEqual(oldSnapshot);
+    const reopened = await PersistentProviderSettingsService.create({
+      createSnapshot: createProviderConfigSnapshot,
+      credentials,
+      file,
+      nextPreparedSettingsId: () => "prepared_provider_settings_reopened",
+      nextProfileId: () => PROFILE_ID,
+    });
+    expect(reopened.current()).toEqual(oldSnapshot);
+  });
+
   it("deeply freezes current, list, and prepared settings surfaces against mutation and secret injection", async () => {
     const service = await createService();
     const current = service.current();

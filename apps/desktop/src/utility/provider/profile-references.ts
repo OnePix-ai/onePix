@@ -59,7 +59,9 @@ export interface ProviderRemovalReservationResult {
 
 interface RemovalReservationState {
   expirationGeneration: number;
+  expired: boolean;
   readonly marker: symbol;
+  protected: boolean;
   reservationId?: string;
   timeout?: unknown;
 }
@@ -89,6 +91,13 @@ export class ProviderRemovalReservationBarrier {
       throw new TypeError("Provider removal reservation timeout is invalid");
     }
     this.#dependencies = dependencies;
+  }
+
+  dispose(): void {
+    const state = this.#reservation;
+    if (state !== undefined) this.#clearReservation(state);
+    this.#activeCredentials.clear();
+    this.#activeSnapshots.clear();
   }
 
   reserveProfile(
@@ -132,10 +141,39 @@ export class ProviderRemovalReservationBarrier {
     this.#clearReservation(state);
   }
 
+  protect(reservationIdValue: string): void {
+    const reservationId = removalReservationIdSchema.parse(reservationIdValue);
+    const state = this.#reservation;
+    if (
+      state?.reservationId !== reservationId ||
+      state.expired ||
+      state.protected
+    ) {
+      throw new ProviderRemovalReservationError(
+        "PROVIDER_REMOVAL_RESERVATION_INVALID",
+      );
+    }
+    state.protected = true;
+  }
+
+  assertProtected(reservationIdValue: string): void {
+    const reservationId = removalReservationIdSchema.parse(reservationIdValue);
+    const state = this.#reservation;
+    if (
+      state?.reservationId !== reservationId ||
+      state.expired ||
+      !state.protected
+    ) {
+      throw new ProviderRemovalReservationError(
+        "PROVIDER_REMOVAL_RESERVATION_INVALID",
+      );
+    }
+  }
+
   renew(reservationIdValue: string): void {
     const reservationId = removalReservationIdSchema.parse(reservationIdValue);
     const state = this.#reservation;
-    if (state?.reservationId !== reservationId) {
+    if (state?.reservationId !== reservationId || state.expired) {
       throw new ProviderRemovalReservationError(
         "PROVIDER_REMOVAL_RESERVATION_INVALID",
       );
@@ -187,7 +225,9 @@ export class ProviderRemovalReservationBarrier {
     }
     const state: RemovalReservationState = {
       expirationGeneration: 0,
+      expired: false,
       marker: Symbol("removal"),
+      protected: false,
     };
     this.#reservation = state;
     let referenced = true;
@@ -245,7 +285,9 @@ export class ProviderRemovalReservationBarrier {
         this.#reservation === state &&
         state.expirationGeneration === expirationGeneration
       ) {
-        this.#clearReservation(state);
+        state.timeout = undefined;
+        state.expired = true;
+        if (!state.protected) this.#clearReservation(state);
       }
     }, this.#dependencies.reservationTimeoutMs);
     state.expirationGeneration = expirationGeneration;

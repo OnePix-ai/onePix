@@ -624,3 +624,202 @@ provider/model fallback, no reference-project linkage or dependency, and no
 Python. The changes do not alter exact profile/credential isolation, trusted
 template authority, V1 compatibility, or task snapshot recovery. No known
 round-2 correctness concern remains.
+
+## Fix round 3 — fenced removal completion and compensation
+
+Base: `0bda9be44484802af8a568d7f5a1bfdf2cc201ea`.
+
+### Root cause and protocol
+
+The round-2 heartbeat recorded renewal failure but did not revoke or fence the
+writer. The destructive promise could therefore persist or delete after the
+Utility TTL reopened `retainCurrent`/`restore`/credential admission. A
+post-operation error did not undo the completed side effect.
+
+The correction adds a strict one-use protected phase. Main synchronously renews
+the exact opaque reservation and sends `provider.removal-protect` before work.
+Ordinary, unprotected reservations still expire and reopen normally. A
+protected expiry becomes terminal/lost and rejects renew and exact fenced
+activation, but keeps Utility admission closed until compensation settles and
+the exact reservation is released. The Main supervisor holds the same opaque
+fence across Utility child generations, blocks direct/Agent/Batch/provider-test
+admission, and defers a new generation's credential bridge registration until
+release. Utility runtime disposal clears its dead owner epoch; Main client
+disposal clears the corresponding supervisor owner fence.
+
+`withProviderRemovalLease` now passes an `AbortSignal`, performs the initial
+renew/protect synchronously, stops and awaits the heartbeat, never races a
+detached operation, and invokes compensation while exclusion is still held.
+If compensation fails, it deliberately does not release the fence. Settings
+and credential writes renew once more immediately before the irreversible
+write. Removal activation uses the strict
+`provider.removal-activate(prepared_id, reservation_id)` command; Utility
+authorizes the exact still-live protected reservation before activation.
+
+Profile compensation atomically writes the old trusted snapshot, prepares and
+activates that exact snapshot in Utility, and restores readiness before
+release. It runs for any failed removal after preparation, including an
+expired activation fence observed before the next heartbeat. Credential
+compensation retains the exact parsed bundle, waits for an in-flight save to
+settle, rewrites the original bundle, restores the exact reference, and only
+then releases; queued `resolve` calls remain serialized behind the credential
+write lane.
+
+### RED evidence
+
+Initial renew/protected-expiry behavior:
+
+```text
+pnpm exec vitest run apps/desktop/test/provider-removal-lease.test.ts apps/desktop/test/provider-profile-references.test.ts
+```
+
+Exit 1; 3 failed, 14 passed, with one expected unhandled error from the absent
+AbortSignal. The tests caught all three old mutations: destructive work began
+without a synchronous renew, `protect` did not exist, and TTL immediately
+reopened the gate.
+
+Main owner fencing across a Utility generation crash:
+
+```text
+pnpm exec vitest run apps/desktop/test/utility-supervisor.test.ts -t "keeps provider-reference admission fenced"
+```
+
+First exit 1; 1 failed, 39 skipped because the supervisor had no owner fence.
+After adding the owner fence, extending the same regression to credential
+registration produced a second exit 1; the restarted generation had already
+received a bridge transfer instead of deferring it.
+
+Removal activation correlation:
+
+```text
+pnpm exec vitest run apps/desktop/test/provider-configuration-coordinator.test.ts -t "holds the Utility profile-removal reservation"
+```
+
+Exit 1; 1 failed, 21 skipped. The coordinator called ordinary
+`utility.activate` rather than the reservation-correlated activation command.
+
+Paused profile operations:
+
+```text
+pnpm exec vitest run apps/desktop/test/provider-configuration-coordinator.test.ts -t "aborts before settings commit|compensates a settings commit|holds the Utility profile-removal"
+```
+
+The first run exited 1; 2 failed, 1 passed, 21 skipped because lease loss leaked
+`ProviderRemovalLeaseError` instead of the sanitized profile mutation error.
+The behavior regressions force loss before commit and while commit is in
+flight; they assert no commit in the first case and exact settings, Utility,
+and readiness restoration before release in the second.
+
+An additional audit found a separate pre-heartbeat window. Exact RED:
+
+```text
+pnpm exec vitest run apps/desktop/test/provider-configuration-coordinator.test.ts -t "expired activation fence"
+```
+
+Exit 1; 1 failed, 24 skipped. Settings remained on the new removal snapshot
+after Utility correctly rejected an expired activation fence. The fix routes
+every failed removal through old-snapshot compensation, independent of whether
+the heartbeat callback has observed expiry.
+
+The credential save/resolve regression was constructed against the shared
+protected-phase seam and its first isolated execution occurred after that seam
+was present:
+
+```text
+pnpm exec vitest run apps/desktop/test/provider-credential-service.test.ts -t "restores an exact credential"
+```
+
+It passed 1 selected test (13 skipped). This is a TDD evidence deviation: the
+earlier shared RED proved gate reopening and missing abort delivery, but a
+credential-specific failing run was not captured before the compensation code.
+The regression deterministically pauses deletion save, expires the Utility
+lease, fails renewal, attempts concurrent credential tracking and resolution,
+then proves the original secret is restored before admission and that exactly
+one compensating write occurred.
+
+### GREEN evidence
+
+Focused concurrency, contract, runtime, coordinator, and credential matrix:
+
+```text
+pnpm exec vitest run apps/desktop/test/provider-removal-lease.test.ts apps/desktop/test/provider-profile-references.test.ts apps/desktop/test/provider-configuration-coordinator.test.ts apps/desktop/test/provider-credential-service.test.ts apps/desktop/test/provider-utility-client.test.ts apps/desktop/test/utility-runtime.test.ts apps/desktop/test/utility-supervisor.test.ts packages/contracts/test/utility.test.ts
+```
+
+Exit 0; 8/8 files and 226/226 tests passed.
+
+Exact Task 5 Step 4 matrix:
+
+```text
+pnpm vitest run apps/desktop/test/provider-profile-mutations.test.ts apps/desktop/test/provider-settings-service.test.ts apps/desktop/test/provider-configuration-coordinator.test.ts apps/desktop/test/provider-credential-service.test.ts apps/desktop/test/provider-profile-references.test.ts apps/desktop/test/provider-utility-client.test.ts apps/desktop/test/utility-runtime.test.ts packages/persistence/test/provider-snapshot-store.test.ts packages/persistence/test/task-index.test.ts
+```
+
+Exit 0; 9/9 files and 181/181 tests passed.
+
+Contracts, IPC, credential bridge, Utility host, preload, Renderer, task
+persistence, lease, and supervisor:
+
+```text
+pnpm vitest run packages/contracts/test/ipc.test.ts packages/contracts/test/utility.test.ts tests/contract/ipc.contract.test.ts apps/desktop/test/provider-credential-bridge.test.ts apps/desktop/test/utility-provider-host.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts apps/desktop/test/provider-settings.test.tsx apps/desktop/test/renderer-app.test.tsx apps/desktop/test/renderer-localization.test.tsx packages/persistence/test/task-store.test.ts apps/desktop/test/provider-removal-lease.test.ts apps/desktop/test/utility-supervisor.test.ts
+```
+
+Exit 0; 13/13 files and 468/468 tests passed.
+
+Ordinary, Agent, and Batch:
+
+```text
+pnpm vitest run packages/application/test/task-coordinator.test.ts apps/desktop/test/utility/agent-service.test.ts apps/desktop/test/utility-batch-service.test.ts
+```
+
+Exit 0; 3/3 files and 23/23 tests passed.
+
+`apps/desktop/test/provider-workflow-host.test.ts` first hit the expected
+loopback sandbox `listen EPERM` in 2 cases; the permitted rerun passed 31/31.
+
+```text
+pnpm test:provider-core
+```
+
+Final permitted run exited 0; 35/35 files and 1023/1023 tests passed, with 372
+loopback connections, 0 external connections, and 36 guard-ready processes.
+
+```text
+pnpm typecheck
+git diff --check
+```
+
+Both final commands exited 0.
+
+### Round-3 files and self-review
+
+Production changes are confined to strict Utility contracts/runtime, the
+Utility reservation barrier, Provider Utility client, Main supervisor, removal
+lease helper, configuration coordinator, settings compensation, credential
+compensation, and their desktop wiring. Tests cover strict schemas and payloads,
+initial-renew failure, heartbeat scheduling failure, stale callbacks/tokens,
+protected expiry, owner disposal, Utility generation crash, deferred bridge
+registration, pre-commit abort, commit-in-flight compensation, activation-fence
+rejection, atomic settings restore/reopen, credential delete/restore, concurrent
+resolve, and absence of late background effects.
+
+Lifecycle audit: no `Promise.race` or detached destructive promise remains.
+Main waits for the operation and any in-flight heartbeat; compensation executes
+under both the Utility gate and cross-generation Main fence. Success/error paths
+release once; expired protected state is released only after compensation;
+failed compensation stays fail-closed until owner disposal. Stale/expired IDs
+cannot renew, protect, activate, or release another reservation. Supervisor
+fencing covers direct, Agent, Batch, provider-test/workflow-refresh, and pending
+credential bridge generation registration.
+
+Boundary audit: the new commands carry only strict opaque `reservation_id` and,
+for activation, strict opaque `prepared_id`; acknowledgments contain no task
+IDs, paths, snapshots, reference inventories, credentials, or secrets. The
+existing Boolean reference query boundary is unchanged. No legacy Renderer
+upsert reachability, reference-project linkage, forbidden dependency/file, or
+Python was introduced. Strict template authority, V1 compatibility, exact
+profile/credential isolation, and default behavior remain unchanged.
+
+Residual operational risk: a permanent persistence failure during
+compensation intentionally leaves admission fenced and readiness unavailable;
+it does not reopen the race or report success. Recovery then requires the owner
+lifecycle/app restart and existing atomic-file recovery. No known correctness
+concern remains for a completed compensation path.

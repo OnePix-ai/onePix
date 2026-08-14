@@ -30,6 +30,8 @@ export interface ProviderUtilityClientTimer {
 export interface ProviderUtilityClientSupervisor {
   onGenerationDisposed(listener: () => void): () => void;
   onGenerationReady(listener: () => void): () => void;
+  protectProviderRemoval?(reservationId: ProviderRemovalReservationId): void;
+  releaseProviderRemoval?(reservationId: ProviderRemovalReservationId): void;
   request(command: UtilityCommand): void;
   restart(): void;
   subscribe(listener: (event: UtilityEvent) => void): () => void;
@@ -81,6 +83,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
   #activeSnapshotId: ProviderSnapshotId | null = null;
   #disposed = false;
   #generationApply: Promise<ProviderActivationResult> | undefined;
+  #protectedRemoval: ProviderRemovalReservationId | undefined;
   #readinessError: ProviderUtilityClientError | undefined;
   #readySnapshotId: ProviderSnapshotId | null = null;
   #restartSnapshot: ProviderConfigSnapshot | undefined;
@@ -163,6 +166,25 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     return Object.freeze({ snapshot_id: event.snapshot_id });
   }
 
+  async activateRemovalPrepared(
+    preparedId: string,
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<ProviderActivationResult> {
+    const event = await this.#request(
+      "provider.activated",
+      (metadata) => ({
+        ...metadata,
+        prepared_id: preparedId,
+        reservation_id: reservationId,
+        type: "provider.removal-activate",
+      }),
+    );
+    if (event.type !== "provider.activated") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return Object.freeze({ snapshot_id: event.snapshot_id });
+  }
+
   async discardPrepared(preparedId: string): Promise<void> {
     const event = await this.#request(
       "provider.discarded",
@@ -238,15 +260,46 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
   async releaseRemovalReservation(
     reservationId: ProviderRemovalReservationId,
   ): Promise<void> {
+    try {
+      const event = await this.#request(
+        "provider.removal-released",
+        (metadata) => ({
+          ...metadata,
+          reservation_id: reservationId,
+          type: "provider.removal-release",
+        }),
+      );
+      if (event.type !== "provider.removal-released") {
+        throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+      }
+    } finally {
+      let localReleased = false;
+      try {
+        this.#dependencies.supervisor.releaseProviderRemoval?.(reservationId);
+        localReleased = true;
+      } catch {
+        // A failed local release remains fail-closed until owner disposal.
+      }
+      if (localReleased && this.#protectedRemoval === reservationId) {
+        this.#protectedRemoval = undefined;
+      }
+    }
+  }
+
+  async protectRemovalReservation(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void> {
+    this.#dependencies.supervisor.protectProviderRemoval?.(reservationId);
+    this.#protectedRemoval = reservationId;
     const event = await this.#request(
-      "provider.removal-released",
+      "provider.removal-protected",
       (metadata) => ({
         ...metadata,
         reservation_id: reservationId,
-        type: "provider.removal-release",
+        type: "provider.removal-protect",
       }),
     );
-    if (event.type !== "provider.removal-released") {
+    if (event.type !== "provider.removal-protected") {
       throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
     }
   }
@@ -411,6 +464,15 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    const protectedRemoval = this.#protectedRemoval;
+    this.#protectedRemoval = undefined;
+    if (protectedRemoval !== undefined) {
+      try {
+        this.#dependencies.supervisor.releaseProviderRemoval?.(protectedRemoval);
+      } catch {
+        // The owning client epoch is ending; local admission must still unlock.
+      }
+    }
     this.#removeReadyListener();
     this.#removeDisposedListener();
     this.#removeEventListener();

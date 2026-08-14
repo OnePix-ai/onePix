@@ -488,6 +488,12 @@ async function bootstrap(): Promise<void> {
     ),
     () => `credential_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
     {
+      protectRemovalReservation: (reservationId) => {
+        if (providerRemovalControl === undefined) {
+          return Promise.reject(new Error("Provider Utility is unavailable"));
+        }
+        return providerRemovalControl.protectRemovalReservation(reservationId);
+      },
       releaseRemovalReservation: (reservationId) => {
         if (providerRemovalControl === undefined) return Promise.resolve();
         return providerRemovalControl.releaseRemovalReservation(reservationId);
@@ -582,6 +588,10 @@ async function bootstrap(): Promise<void> {
       onGenerationDisposed: (listener) =>
         supervisor.onGenerationDisposed(listener),
       onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+      protectProviderRemoval: (reservationId) =>
+        supervisor.protectProviderRemoval(reservationId),
+      releaseProviderRemoval: (reservationId) =>
+        supervisor.releaseProviderRemoval(reservationId),
       request: (command) => supervisor.request(command),
       restart() {
         if (!supervisor.crashCurrentChild()) {

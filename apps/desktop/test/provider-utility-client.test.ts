@@ -90,6 +90,7 @@ class FakeSupervisor implements ProviderUtilityClientSupervisor {
   readonly eventListeners = new Set<(event: UtilityEvent) => void>();
   readonly readyListeners = new Set<() => void>();
   restarts = 0;
+  readonly removalFences: string[] = [];
 
   emit(event: UtilityEvent): void {
     for (const listener of [...this.eventListeners]) listener(event);
@@ -107,6 +108,12 @@ class FakeSupervisor implements ProviderUtilityClientSupervisor {
   onGenerationReady(listener: () => void): () => void {
     this.readyListeners.add(listener);
     return () => this.readyListeners.delete(listener);
+  }
+  protectProviderRemoval(reservationId: string): void {
+    this.removalFences.push(`protect:${reservationId}`);
+  }
+  releaseProviderRemoval(reservationId: string): void {
+    this.removalFences.push(`release:${reservationId}`);
   }
   request(command: UtilityCommand): void {
     this.commands.push(command);
@@ -127,6 +134,8 @@ function harness(ids: readonly string[] = [
   "provider_request_01j00000000000000000000001",
   "provider_request_01j00000000000000000000002",
   "provider_request_01j00000000000000000000003",
+  "provider_request_01j00000000000000000000004",
+  "provider_request_01j00000000000000000000005",
 ]) {
   const supervisor = new FakeSupervisor();
   const timer = new ManualTimer();
@@ -308,6 +317,47 @@ describe("ProviderUtilityClient", () => {
     });
     await expect(renewed).resolves.toBeUndefined();
 
+    const protectedLease = client.protectRemovalReservation(
+      "provider_removal_01j00000000000000000000000",
+    );
+    const protectCommand = supervisor.commands.at(-1)!;
+    expect(protectCommand).toMatchObject({
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-protect",
+    });
+    supervisor.emit({
+      request_id: protectCommand.request_id,
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-protected",
+    });
+    await expect(protectedLease).resolves.toBeUndefined();
+    expect(supervisor.removalFences).toEqual([
+      "protect:provider_removal_01j00000000000000000000000",
+    ]);
+
+    const activated = client.activateRemovalPrepared(
+      PREPARED_ID,
+      "provider_removal_01j00000000000000000000000",
+    );
+    const activateCommand = supervisor.commands.at(-1)!;
+    expect(activateCommand).toMatchObject({
+      prepared_id: PREPARED_ID,
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-activate",
+    });
+    supervisor.emit({
+      request_id: activateCommand.request_id,
+      schema_version: 1,
+      snapshot_id: SNAPSHOT.snapshot_id,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.activated",
+    });
+    await expect(activated).resolves.toEqual({
+      snapshot_id: SNAPSHOT.snapshot_id,
+    });
+
     const released = client.releaseRemovalReservation(
       "provider_removal_01j00000000000000000000000",
     );
@@ -324,9 +374,41 @@ describe("ProviderUtilityClient", () => {
       type: "provider.removal-released",
     });
     await expect(released).resolves.toBeUndefined();
-    expect(JSON.stringify([reserveCommand, renewCommand, releaseCommand])).not.toMatch(
+    expect(supervisor.removalFences).toEqual([
+      "protect:provider_removal_01j00000000000000000000000",
+      "release:provider_removal_01j00000000000000000000000",
+    ]);
+    expect(JSON.stringify([
+      reserveCommand,
+      renewCommand,
+      protectCommand,
+      activateCommand,
+      releaseCommand,
+    ])).not.toMatch(
       /task_ids|snapshot|path|secret/u,
     );
+  });
+
+  it("releases the Main generation fence when its owner is disposed", async () => {
+    const { client, supervisor } = harness();
+    const protecting = client.protectRemovalReservation(
+      "provider_removal_01j00000000000000000000000",
+    );
+    const command = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      request_id: command.request_id,
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-protected",
+    });
+    await protecting;
+
+    client.dispose();
+    expect(supervisor.removalFences).toEqual([
+      "protect:provider_removal_01j00000000000000000000000",
+      "release:provider_removal_01j00000000000000000000000",
+    ]);
   });
 
   it("lists only safe connection capability metadata", async () => {

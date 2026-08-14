@@ -215,6 +215,14 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     .object({
       ...providerUtilityEnvelope,
       prepared_id: preparedProviderRegistryIdSchema,
+      reservation_id: providerRemovalReservationIdSchema,
+      type: z.literal("provider.removal-activate"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      prepared_id: preparedProviderRegistryIdSchema,
       type: z.literal("provider.discard"),
     })
     .strict(),
@@ -237,6 +245,11 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     ...providerUtilityEnvelope,
     profile_id: providerProfileIdSchema,
     type: z.literal("provider.profile-removal-reserve"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-protect"),
   }).strict(),
   z.object({
     ...providerUtilityEnvelope,
@@ -468,6 +481,11 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   z.object({
     ...providerUtilityEnvelope,
     reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-protected"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
     type: z.literal("provider.removal-released"),
   }).strict(),
   z.object({
@@ -601,8 +619,15 @@ export interface ProviderUtilityControl {
 }
 
 export interface ProviderUtilityClient extends ProviderUtilityControl {
+  activateRemovalPrepared(
+    prepared_id: string,
+    reservation_id: ProviderRemovalReservationId,
+  ): Promise<ProviderActivationResult>;
   hasCredentialReferences(credential_ref: CredentialRef): Promise<boolean>;
   hasProfileReferences(profile_id: ProviderProfileId): Promise<boolean>;
+  protectRemovalReservation(
+    reservation_id: ProviderRemovalReservationId,
+  ): Promise<void>;
   releaseRemovalReservation(
     reservation_id: ProviderRemovalReservationId,
   ): Promise<void>;

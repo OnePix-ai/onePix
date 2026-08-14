@@ -121,7 +121,7 @@ export interface UtilityRuntimeOptions {
   providerReferences?: ProviderRetainedReferenceQueries;
   providerRemovals?: Pick<
     ProviderRemovalReservationBarrier,
-    "release" | "renew" | "reserveCredential" | "reserveProfile"
+    "assertProtected" | "dispose" | "protect" | "release" | "renew" | "reserveCredential" | "reserveProfile"
   >;
   renderBridge?: {
     attach(command: UtilityCommand, port: UtilityBridgeMessagePort): void;
@@ -801,6 +801,7 @@ export function createUtilityRuntime(
       activePreviews.clear();
       options.credentialBridge?.dispose();
       options.agentService?.dispose();
+      options.providerRemovals?.dispose();
       options.providerHost?.dispose?.();
       options.renderBridge?.dispose();
     }
@@ -1216,6 +1217,7 @@ export function createUtilityRuntime(
     if (
       command.type === "provider.profile-removal-reserve" ||
       command.type === "provider.credential-removal-reserve" ||
+      command.type === "provider.removal-protect" ||
       command.type === "provider.removal-release" ||
       command.type === "provider.removal-renew"
     ) {
@@ -1238,6 +1240,25 @@ export function createUtilityRuntime(
               schema_version: 1,
               timestamp: clock.now().toISOString(),
               type: "provider.removal-released",
+            });
+          });
+        } catch (error) {
+          finishProviderRequest(state, () =>
+            postProviderFailure(command.request_id, error)
+          );
+        }
+        return;
+      }
+      if (command.type === "provider.removal-protect") {
+        try {
+          removals.protect(command.reservation_id);
+          finishProviderRequest(state, () => {
+            post({
+              request_id: command.request_id,
+              reservation_id: command.reservation_id,
+              schema_version: 1,
+              timestamp: clock.now().toISOString(),
+              type: "provider.removal-protected",
             });
           });
         } catch (error) {
@@ -1367,6 +1388,24 @@ export function createUtilityRuntime(
             return;
           }
           case "provider.activate": {
+            const activated = await host.activatePrepared(command.prepared_id);
+            finishProviderRequest(state, () => {
+              post({
+                ...activated,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.activated",
+              });
+            });
+            return;
+          }
+          case "provider.removal-activate": {
+            const removals = options.providerRemovals;
+            if (removals === undefined) {
+              throw { code: "PROVIDER_REMOVAL_UNAVAILABLE" };
+            }
+            removals.assertProtected(command.reservation_id);
             const activated = await host.activatePrepared(command.prepared_id);
             finishProviderRequest(state, () => {
               post({
@@ -1630,11 +1669,13 @@ export function createUtilityRuntime(
         return;
       case "provider.prepare":
       case "provider.activate":
+      case "provider.removal-activate":
       case "provider.discard":
       case "provider.profile-references":
       case "provider.credential-references":
       case "provider.profile-removal-reserve":
       case "provider.credential-removal-reserve":
+      case "provider.removal-protect":
       case "provider.removal-release":
       case "provider.removal-renew":
       case "provider.test":

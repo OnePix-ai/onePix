@@ -20,6 +20,8 @@ import {
   PersistentProviderCredentialService,
   ProviderCredentialServiceError,
 } from "../src/main/provider-credential-service.js";
+import { ProviderRemovalReservationBarrier } from
+  "../src/utility/provider/profile-references.js";
 
 const PROFILE_ID =
   "provider_profile_01j00000000000000000000000" as ProviderProfileId;
@@ -89,6 +91,29 @@ class GateFile implements AtomicFileAdapter {
   }
 }
 
+class ManualRemovalTimer {
+  readonly callbacks = new Map<number, () => void>();
+  #next = 0;
+
+  clearTimeout(handle: unknown): void {
+    this.callbacks.delete(Number(handle));
+  }
+
+  fireNext(): void {
+    const entry = this.callbacks.entries().next().value;
+    if (entry === undefined) throw new Error("No timer scheduled");
+    const [handle, callback] = entry;
+    this.callbacks.delete(handle);
+    callback();
+  }
+
+  setTimeout(callback: () => void): number {
+    const handle = ++this.#next;
+    this.callbacks.set(handle, callback);
+    return handle;
+  }
+}
+
 describe("PersistentProviderCredentialService", () => {
   let root = "";
 
@@ -119,6 +144,7 @@ describe("PersistentProviderCredentialService", () => {
       credentials,
       () => ids.shift() ?? "credential_01j00000000000000000000009",
       {
+        async protectRemovalReservation() {},
         async releaseRemovalReservation() {},
         async renewRemovalReservation() {},
         async reserveCredentialRemoval(reference) {
@@ -504,6 +530,9 @@ describe("PersistentProviderCredentialService", () => {
       credentials,
       () => "credential_01j00000000000000000000000",
       {
+        async protectRemovalReservation(value) {
+          events.push(`protect:${value}`);
+        },
         async releaseRemovalReservation(value) {
           events.push(`release:${value}`);
         },
@@ -532,9 +561,81 @@ describe("PersistentProviderCredentialService", () => {
       .resolves.toBe(true);
     expect(events).toEqual([
       `reserve:${reference}`,
+      `renew:${REMOVAL_RESERVATION_ID}`,
+      `protect:${REMOVAL_RESERVATION_ID}`,
+      `renew:${REMOVAL_RESERVATION_ID}`,
       "credential.persist",
       `release:${REMOVAL_RESERVATION_ID}`,
     ]);
+  });
+
+  it("restores an exact credential before releasing a lease lost during save", async () => {
+    const storage = new FakeSafeStorage();
+    const file = new GateFile();
+    const utilityTimer = new ManualRemovalTimer();
+    const mainTimer = new ManualRemovalTimer();
+    const barrier = new ProviderRemovalReservationBarrier({
+      nextReservationId: () => REMOVAL_RESERVATION_ID,
+      references: {
+        hasCredentialReferences: async () => false,
+        hasProfileReferences: async () => false,
+      },
+      reservationTimeoutMs: 3,
+      timer: utilityTimer,
+    });
+    const service = new PersistentProviderCredentialService(
+      new CredentialService(storage, file),
+      () => "credential_01j00000000000000000000000",
+      {
+        async protectRemovalReservation(value) {
+          barrier.protect(value);
+        },
+        async releaseRemovalReservation(value) {
+          barrier.release(value);
+        },
+        async renewRemovalReservation(value) {
+          barrier.renew(value);
+        },
+        async reserveCredentialRemoval(reference) {
+          const result = await barrier.reserveCredential(reference, []);
+          if (result.reservation_id === undefined) throw new Error("retained");
+          return result.reservation_id as typeof REMOVAL_RESERVATION_ID;
+        },
+      },
+      { renewalIntervalMs: 1, timer: mainTimer },
+    );
+    const reference = await service.set(
+      PROFILE_ID,
+      PROVIDER_ID,
+      "provider-secret",
+    );
+    const saveGate = Promise.withResolvers<void>();
+    file.writeGate = saveGate.promise;
+
+    const removing = service.removeUnreferenced(reference, []);
+    while (file.writes.length < 2) await Promise.resolve();
+    utilityTimer.fireNext();
+    mainTimer.fireNext();
+    await Promise.resolve();
+    expect(() => barrier.trackCredential(reference)).toThrowError(
+      expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVED" }),
+    );
+    const resolving = service.resolve(reference, PURPOSE);
+    let resolved = false;
+    void resolving.then(() => {
+      resolved = true;
+    });
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+
+    saveGate.resolve();
+    await expect(removing).resolves.toBe(false);
+    await expect(resolving).resolves.toEqual(
+      new TextEncoder().encode("provider-secret"),
+    );
+    const release = barrier.trackCredential(reference);
+    release();
+    expect(file.writes).toHaveLength(3);
   });
 
   it("fails closed when the retained-reference query or credential bundle is corrupt", async () => {

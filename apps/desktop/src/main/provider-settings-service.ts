@@ -83,6 +83,7 @@ export interface PersistentProviderSettingsServiceContract {
   prepareUpsert(
     draft: ProviderProfileDraft,
   ): Promise<PreparedProviderSettingsUpdate>;
+  restoreSnapshot?(snapshot: ProviderConfigSnapshot): Promise<void>;
 }
 
 type PreparedMutationKind = "attach-credential" | "create" | "defaults" | "remove" | "update" |
@@ -241,6 +242,34 @@ implements PersistentProviderSettingsServiceContract {
       () => undefined,
     );
     return operation;
+  }
+
+  restoreSnapshot(snapshot: ProviderConfigSnapshot): Promise<void> {
+    return this.#enqueue(async () => {
+      let canonicalSnapshot: ProviderConfigSnapshot;
+      try {
+        const parsedBody = providerConfigSnapshotBodySchema.parse(
+          snapshotBody(snapshot),
+        ) as ProviderConfigSnapshotBody;
+        const strictBody = providerConfigSnapshotBodySchema.parse({
+          ...parsedBody,
+          profiles: parsedBody.profiles.map(assertProfileMatchesTemplate),
+        }) as ProviderConfigSnapshotBody;
+        canonicalSnapshot = deepFreeze(this.#createSnapshot(strictBody));
+        if (canonicalSnapshot.snapshot_id !== snapshot.snapshot_id) {
+          throw invalidSettings();
+        }
+      } catch {
+        throw invalidSettings();
+      }
+      try {
+        await this.#file.writeAtomic(encodeSnapshotBody(canonicalSnapshot));
+      } catch {
+        throw persistenceFailure();
+      }
+      this.#candidate = undefined;
+      this.#current = canonicalSnapshot;
+    });
   }
 
   #enqueue<T>(operation: () => Promise<T>): Promise<T> {

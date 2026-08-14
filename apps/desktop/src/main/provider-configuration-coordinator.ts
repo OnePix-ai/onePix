@@ -32,12 +32,22 @@ import {
   type ProviderProfileRemovedResult,
   type ProviderProfileUpdateCommand,
 } from "./provider-profile-mutations.js";
-import { withProviderRemovalLease } from "./provider-removal-lease.js";
+import {
+  withProviderRemovalLease,
+  type ProviderRemovalLeaseOptions,
+} from "./provider-removal-lease.js";
 
 interface ProviderConfigurationUtility {
   activeSnapshotId(): ProviderSnapshotId | null;
   activatePrepared(preparedId: string): Promise<ProviderActivationResult>;
+  activateRemovalPrepared?(
+    preparedId: string,
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<ProviderActivationResult>;
   discardPrepared(preparedId: string): Promise<void>;
+  protectRemovalReservation?(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void>;
   releaseRemovalReservation?(
     reservationId: ProviderRemovalReservationId,
   ): Promise<void>;
@@ -69,6 +79,7 @@ interface ProviderCredentialGarbageCollector {
 export interface ProviderConfigurationCoordinatorDependencies {
   readonly credentials?: ProviderCredentialGarbageCollector;
   readonly initialSnapshotId: ProviderSnapshotId;
+  readonly removalLeaseOptions?: Omit<ProviderRemovalLeaseOptions, "onLeaseLost">;
   readonly settings: PersistentProviderSettingsServiceContract;
   readonly utility: ProviderConfigurationUtility;
 }
@@ -77,6 +88,9 @@ export class ProviderConfigurationCoordinator {
   readonly #credentials: ProviderCredentialGarbageCollector | undefined;
   readonly #settings: PersistentProviderSettingsServiceContract;
   readonly #utility: ProviderConfigurationUtility;
+  readonly #removalLeaseOptions:
+    | Omit<ProviderRemovalLeaseOptions, "onLeaseLost">
+    | undefined;
   #lane: Promise<void> = Promise.resolve();
   #readySnapshotId: ProviderSnapshotId | null;
 
@@ -84,6 +98,7 @@ export class ProviderConfigurationCoordinator {
     this.#credentials = dependencies.credentials;
     this.#settings = dependencies.settings;
     this.#utility = dependencies.utility;
+    this.#removalLeaseOptions = dependencies.removalLeaseOptions;
     this.#readySnapshotId = dependencies.initialSnapshotId;
   }
 
@@ -165,7 +180,8 @@ export class ProviderConfigurationCoordinator {
     command: ProviderProfileRemoveCommand,
   ): Promise<ProviderProfileRemovedResult> {
     return this.#enqueue(async () => {
-      const profile = this.#settings.current().profiles.find(
+      const oldSnapshot = this.#settings.current();
+      const profile = oldSnapshot.profiles.find(
         ({ profile_id }) => profile_id === command.profile_id,
       );
       if (profile === undefined) {
@@ -174,11 +190,13 @@ export class ProviderConfigurationCoordinator {
       let reservationId: ProviderRemovalReservationId;
       const reserveRemoval = this.#utility.reserveProfileRemoval;
       const releaseRemoval = this.#utility.releaseRemovalReservation;
+      const protectRemoval = this.#utility.protectRemovalReservation;
       const renewRemoval = this.#utility.renewRemovalReservation;
       try {
         if (
           reserveRemoval === undefined ||
           releaseRemoval === undefined ||
+          protectRemoval === undefined ||
           renewRemoval === undefined
         ) {
           throw new TypeError("Provider removal reservation is unavailable");
@@ -190,22 +208,42 @@ export class ProviderConfigurationCoordinator {
       } catch {
         throw new ProviderProfileMutationError("PROVIDER_PROFILE_REFERENCED");
       }
-      await withProviderRemovalLease(
-        {
-          releaseRemovalReservation: (value) =>
-            releaseRemoval.call(this.#utility, value),
-          renewRemovalReservation: (value) =>
-            renewRemoval.call(this.#utility, value),
-        },
-        reservationId,
-        () => this.#performMutation(
-          () => this.#settings.prepareRemove?.(command) ??
-            Promise.reject(new ProviderProfileMutationError(
+      let restored = false;
+      const restore = async (): Promise<void> => {
+        if (restored) return;
+        await this.#restoreRemovalSnapshot(oldSnapshot);
+        restored = true;
+      };
+      try {
+        await withProviderRemovalLease(
+          {
+            protectRemovalReservation: (value) =>
+              protectRemoval.call(this.#utility, value),
+            releaseRemovalReservation: (value) =>
+              releaseRemoval.call(this.#utility, value),
+            renewRemovalReservation: (value) =>
+              renewRemoval.call(this.#utility, value),
+          },
+          reservationId,
+          (signal) => {
+            this.#readySnapshotId = null;
+            return this.#performMutation(
+              () => this.#settings.prepareRemove?.(command) ??
+                Promise.reject(new ProviderProfileMutationError(
+                  "PROVIDER_CONFIGURATION_FAILED",
+                )),
               "PROVIDER_CONFIGURATION_FAILED",
-            )),
-          "PROVIDER_CONFIGURATION_FAILED",
-        ),
-      );
+              { reservationId, restore, signal },
+            );
+          },
+          {
+            ...this.#removalLeaseOptions,
+            onLeaseLost: restore,
+          },
+        );
+      } catch {
+        throw new ProviderProfileMutationError("PROVIDER_CONFIGURATION_FAILED");
+      }
       if (profile.credential_ref !== undefined && this.#credentials !== undefined) {
         const liveReferences = this.#settings.current().profiles.flatMap(
           ({ credential_ref }) => credential_ref === undefined
@@ -249,33 +287,64 @@ export class ProviderConfigurationCoordinator {
   async #performMutation(
     prepare: () => Promise<PreparedProviderSettingsUpdate>,
     failureCode: string,
+    removal?: {
+      readonly reservationId: ProviderRemovalReservationId;
+      readonly restore: () => Promise<void>;
+      readonly signal: AbortSignal;
+    },
   ): Promise<PreparedProviderSettingsUpdate> {
     let settingsCandidate: PreparedProviderSettingsUpdate | undefined;
     let utilityCandidate: PreparedProviderRegistry | undefined;
     let persisted = false;
     try {
+      removal?.signal.throwIfAborted();
       settingsCandidate = await prepare();
+      removal?.signal.throwIfAborted();
       utilityCandidate = await this.#utility.prepareSnapshot(
         settingsCandidate.snapshot,
       );
+      removal?.signal.throwIfAborted();
       if (
         utilityCandidate.snapshot_id !== settingsCandidate.snapshot.snapshot_id
       ) {
         throw new ProviderProfileMutationError(failureCode);
       }
+      if (removal !== undefined) {
+        const renewRemoval = this.#utility.renewRemovalReservation;
+        if (renewRemoval === undefined) {
+          throw new ProviderProfileMutationError(failureCode);
+        }
+        await renewRemoval.call(this.#utility, removal.reservationId);
+        removal.signal.throwIfAborted();
+      }
       await this.#settings.commitPrepared(
         settingsCandidate.prepared_settings_id,
       );
       persisted = true;
-      const active = await this.#utility.activatePrepared(
-        utilityCandidate.prepared_id,
-      );
+      removal?.signal.throwIfAborted();
+      const active = removal === undefined
+        ? await this.#utility.activatePrepared(utilityCandidate.prepared_id)
+        : await (this.#utility.activateRemovalPrepared?.(
+          utilityCandidate.prepared_id,
+          removal.reservationId,
+        ) ?? Promise.reject(new TypeError(
+          "Provider removal activation is unavailable",
+        )));
+      removal?.signal.throwIfAborted();
       this.#assertMatching(settingsCandidate.snapshot.snapshot_id, active);
       this.#readySnapshotId = active.snapshot_id;
       return settingsCandidate;
     } catch (error) {
       if (settingsCandidate !== undefined) {
-        if (!persisted) {
+        if (removal !== undefined) {
+          if (!persisted) {
+            await this.#discardBeforePersistence(
+              settingsCandidate,
+              utilityCandidate,
+            );
+          }
+          await removal.restore();
+        } else if (!persisted) {
           await this.#discardBeforePersistence(
             settingsCandidate,
             utilityCandidate,
@@ -445,6 +514,25 @@ export class ProviderConfigurationCoordinator {
     } catch {
       this.#readySnapshotId = null;
     }
+  }
+
+  async #restoreRemovalSnapshot(snapshot: ProviderConfigSnapshot): Promise<void> {
+    this.#readySnapshotId = null;
+    const restoreSettings = this.#settings.restoreSnapshot;
+    if (restoreSettings === undefined) {
+      throw new ProviderProfileMutationError("PROVIDER_CONFIGURATION_FAILED");
+    }
+    await restoreSettings.call(this.#settings, snapshot);
+    const prepared = await this.#utility.prepareSnapshot(snapshot);
+    if (prepared.snapshot_id !== snapshot.snapshot_id) {
+      await this.#utility.discardPrepared(prepared.prepared_id).catch(
+        () => undefined,
+      );
+      throw new ProviderProfileMutationError("PROVIDER_CONFIGURATION_FAILED");
+    }
+    const active = await this.#utility.activatePrepared(prepared.prepared_id);
+    this.#assertMatching(snapshot.snapshot_id, active);
+    this.#readySnapshotId = active.snapshot_id;
   }
 }
 

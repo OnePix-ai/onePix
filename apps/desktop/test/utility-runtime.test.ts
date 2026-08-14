@@ -637,6 +637,13 @@ describe("createUtilityRuntime", () => {
     const calls: unknown[] = [];
     createUtilityRuntime(port, clock, {
       providerRemovals: {
+        assertProtected(reservationId) {
+          calls.push(["assert-protected", reservationId]);
+        },
+        dispose() {},
+        protect(reservationId) {
+          calls.push(["protect", reservationId]);
+        },
         release(reservationId) {
           calls.push(["release", reservationId]);
         },
@@ -689,6 +696,19 @@ describe("createUtilityRuntime", () => {
       reservation_id: "provider_removal_01j00000000000000000000000",
       schema_version: 1,
       timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-protect",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-protected",
+    });
+
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000023",
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
       type: "provider.removal-release",
     });
     await settleBackground();
@@ -699,10 +719,74 @@ describe("createUtilityRuntime", () => {
     expect(calls).toEqual([
       ["reserve", "provider_profile_01j00000000000000000000000", []],
       ["renew", "provider_removal_01j00000000000000000000000"],
+      ["protect", "provider_removal_01j00000000000000000000000"],
       ["release", "provider_removal_01j00000000000000000000000"],
     ]);
-    expect(JSON.stringify(port.posted.slice(-3))).not.toMatch(
+    expect(JSON.stringify(port.posted.slice(-4))).not.toMatch(
       /task_ids|snapshot|path|credential_ref|profile_id/u,
+    );
+  });
+
+  it("rejects removal activation when its exact reservation fence is lost", async () => {
+    const port = new FakeUtilityPort();
+    let activations = 0;
+    createUtilityRuntime(port, clock, {
+      providerHost: {
+        activatePrepared: async () => {
+          activations += 1;
+          return { snapshot_id: providerSnapshot.snapshot_id };
+        },
+        applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        discardPrepared: async () => undefined,
+        listActionTransferCapabilities: async () => [],
+        listConnectionCapabilities: async () => [],
+        listImageToVideoCapabilities: async () => [],
+        listWorkflowCatalog: async () => [],
+        prepareWorkflowRefresh: unusedWorkflowRefresh,
+        prepareSnapshot: async () => ({
+          prepared_id: "provider_prepared_01j00000000000000000000000",
+          snapshot_id: providerSnapshot.snapshot_id,
+        }),
+        testConnection: async () => ({
+          mode: "local-validation",
+          model_id: "unused",
+          provider_id: "unused",
+        }),
+      },
+      providerRemovals: {
+        assertProtected() {
+          throw { code: "PROVIDER_REMOVAL_RESERVATION_INVALID" };
+        },
+        dispose() {},
+        protect() {},
+        release() {},
+        renew() {},
+        async reserveCredential() {
+          return { referenced: true };
+        },
+        async reserveProfile() {
+          return { referenced: true };
+        },
+      },
+    });
+    await settleBackground();
+    port.emit({
+      prepared_id: "provider_prepared_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000024",
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-activate",
+    });
+    await settleBackground();
+
+    expect(activations).toBe(0);
+    expect(port.posted.at(-1)).toMatchObject({
+      error: { code: "PROVIDER_REMOVAL_RESERVATION_INVALID" },
+      type: "provider.failed",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toMatch(
+      /task_ids|snapshot|path|secret/u,
     );
   });
 
