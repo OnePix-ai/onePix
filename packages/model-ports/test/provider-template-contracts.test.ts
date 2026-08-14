@@ -169,6 +169,23 @@ describe("provider template contracts", () => {
     })).toThrow(),
   );
 
+  it.each([
+    { default: "ordinary-value", kind: "single-line", name: "session_token" },
+    { default: "ordinary-value", kind: "single-line", name: "id_token" },
+    { default: "value", kind: "enum", name: "session_token", options: ["value"] },
+    { default: "value", kind: "enum", name: "id_token", options: ["value"] },
+  ])("rejects credential-oriented token field %# when it can carry text", (field) => {
+    expect(() => providerTemplateSchema.parse({
+      capabilities: ["text"],
+      display_name: "OpenAI-compatible Text",
+      editable_fields: [field],
+      profile_defaults: profileDefaults,
+      provider_id: "openai-compatible",
+      template_id: "openai-compatible",
+      template_version: 1,
+    })).toThrow();
+  });
+
   it("rejects a credential-shaped enum default", () => {
     expect(() => providerTemplateSchema.parse({
       capabilities: ["text"],
@@ -195,6 +212,7 @@ describe("provider template contracts", () => {
     { default: "/v1", kind: "single-line", name: "base_path" },
     { default: true, kind: "boolean", name: "enabled" },
     { default: 1, kind: "integer", name: "concurrency" },
+    { default: 8_192, kind: "integer", name: "max_tokens" },
   ])("accepts ordinary editable field name $name", (field) => {
     expect(providerTemplateSchema.parse({
       capabilities: ["text"],

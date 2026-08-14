@@ -38,15 +38,7 @@ export function normalizeProviderAlias(value: string): string {
 }
 
 export const providerEditableFieldNameSchema = z.string()
-  .regex(/^[a-z][a-z0-9_]{0,63}$/u)
-  .superRefine((value, context) => {
-    if (hasCredentialBearingFieldSemantics(value)) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Provider editable field name must not identify a credential",
-      });
-    }
-  });
+  .regex(/^[a-z][a-z0-9_]{0,63}$/u);
 export type ProviderEditableFieldName = z.infer<typeof providerEditableFieldNameSchema>;
 
 const credentialBearingSegments = new Set([
@@ -56,16 +48,29 @@ const credentialBearingSegments = new Set([
   "password",
   "secret",
 ]);
-const tokenPrefixSegments = new Set(["access", "api", "auth", "bearer", "refresh"]);
 const keyPrefixSegments = new Set(["api", "private", "secret"]);
 
-function hasCredentialBearingFieldSemantics(value: string): boolean {
+// Token names are safe only for numeric budgets; text and enum fields could carry credentials.
+function hasCredentialBearingTextFieldSemantics(value: string): boolean {
   const segments = value.split("_");
   return value === "apikey" || segments.some((segment, index) =>
     credentialBearingSegments.has(segment) ||
-    (segment === "token" && (segments.length === 1 || tokenPrefixSegments.has(segments[index - 1] ?? ""))) ||
+    segment === "token" ||
     (segment === "key" && keyPrefixSegments.has(segments[index - 1] ?? ""))
   );
+}
+
+function rejectCredentialBearingTextFieldName(
+  value: { readonly name: string },
+  context: z.RefinementCtx,
+): void {
+  if (hasCredentialBearingTextFieldSemantics(value.name)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Provider editable field name must not identify a credential",
+      path: ["name"],
+    });
+  }
 }
 
 function isCredentialLikeValue(value: string): boolean {
@@ -155,6 +160,7 @@ const singleLineEditableFieldSchema = editableFieldBaseSchema.extend({
   maximum: z.number().int().safe().positive().optional(),
   minimum: z.number().int().safe().nonnegative().optional(),
 }).strict().superRefine((value, context) => {
+  rejectCredentialBearingTextFieldName(value, context);
   if (value.minimum !== undefined && value.maximum !== undefined && value.minimum > value.maximum) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
@@ -183,6 +189,7 @@ const enumEditableFieldSchema = editableFieldBaseSchema.extend({
   kind: z.literal("enum"),
   options: z.array(safeEditableTextSchema.min(1)).min(1),
 }).strict().superRefine((value, context) => {
+  rejectCredentialBearingTextFieldName(value, context);
   if (new Set(value.options).size !== value.options.length) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
