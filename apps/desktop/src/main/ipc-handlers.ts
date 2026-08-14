@@ -318,12 +318,14 @@ export interface IpcHandlerDependencies {
 
 interface Registration {
   readonly routes: ReadonlyMap<IpcChannel, IpcHandler>;
+  closeAndDrainProviderWrites(): Promise<void>;
   debugSnapshot(): {
     activeAgentSubscriptions: number;
     activeBatchSubscriptions: number;
     activeSenders: number;
     activeTaskSubscriptions: number;
   };
+  drainProviderWrites(): Promise<void>;
   dispose(): void;
   revokeHistoryTask(taskId: string): void;
   retireAfterReplacement(): void;
@@ -579,6 +581,14 @@ class HandlerRegistration implements Registration {
     });
   }
 
+  async closeAndDrainProviderWrites(): Promise<void> {
+    try {
+      this.dispose();
+    } finally {
+      await this.drainProviderWrites();
+    }
+  }
+
   dispose(): void {
     this.#deactivate();
     this.#releaseOwnedRoutes();
@@ -587,6 +597,10 @@ class HandlerRegistration implements Registration {
     }
     this.#retryDeferredCleanup();
     this.#retainPendingCleanup();
+  }
+
+  drainProviderWrites(): Promise<void> {
+    return this.#providerWriteLane;
   }
 
   revokeHistoryTask(taskId: string): void {

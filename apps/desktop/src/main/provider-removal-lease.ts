@@ -21,10 +21,14 @@ export interface ProviderRemovalLeaseTimer {
 }
 
 export interface ProviderRemovalLeaseOptions {
-  readonly onLeaseLost?: () => Promise<void>;
   readonly renewalIntervalMs?: number;
+  readonly settleFailure?: () => Promise<ProviderRemovalLeaseFailureDisposition>;
   readonly timer?: ProviderRemovalLeaseTimer;
 }
+
+export type ProviderRemovalLeaseFailureDisposition =
+  | "safe-to-release"
+  | "unsafe-to-release";
 
 const DEFAULT_TIMER: ProviderRemovalLeaseTimer = {
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
@@ -52,30 +56,30 @@ export async function withProviderRemovalLease<Value>(
   const timer = options.timer ?? DEFAULT_TIMER;
   const controller = new AbortController();
   let active = true;
-  let renewalFailure: unknown;
+  let renewalFailed = false;
   let scheduled: unknown;
   let renewal: Promise<void> | undefined;
   let releaseReservation = true;
 
   const schedule = (): void => {
-    if (!active || renewalFailure !== undefined) return;
+    if (!active || renewalFailed) return;
     try {
       scheduled = timer.setTimeout(() => {
         scheduled = undefined;
-        if (!active || renewalFailure !== undefined) return;
+        if (!active || renewalFailed) return;
         const current = Promise.resolve().then(() =>
           control.renewRemovalReservation(reservationId)
-        ).catch((error: unknown) => {
-          renewalFailure = error;
+        ).catch(() => {
+          renewalFailed = true;
           controller.abort();
         }).then(() => {
           if (renewal === current) renewal = undefined;
-          if (active && renewalFailure === undefined) schedule();
+          if (active && !renewalFailed) schedule();
         });
         renewal = current;
       }, renewalIntervalMs);
-    } catch (error) {
-      renewalFailure = error;
+    } catch {
+      renewalFailed = true;
     }
   };
 
@@ -87,15 +91,17 @@ export async function withProviderRemovalLease<Value>(
       throw new ProviderRemovalLeaseError();
     }
     schedule();
-    if (renewalFailure !== undefined) {
+    if (renewalFailed) {
       controller.abort();
       throw new ProviderRemovalLeaseError();
     }
     let result: Value | undefined;
+    let operationFailed = false;
     let operationFailure: unknown;
     try {
       result = await operation(controller.signal);
     } catch (error) {
+      operationFailed = true;
       operationFailure = error;
     }
     active = false;
@@ -108,16 +114,18 @@ export async function withProviderRemovalLease<Value>(
       scheduled = undefined;
     }
     await renewal?.catch(() => undefined);
-    if (renewalFailure !== undefined) {
+    if (renewalFailed || operationFailed) {
       controller.abort();
+      releaseReservation = false;
       try {
-        await options.onLeaseLost?.();
+        releaseReservation = await options.settleFailure?.() ===
+          "safe-to-release";
       } catch {
-        releaseReservation = false;
+        // Unknown recovery status remains fail-closed for the owner lifetime.
       }
-      throw new ProviderRemovalLeaseError();
+      if (renewalFailed) throw new ProviderRemovalLeaseError();
+      throw operationFailure;
     }
-    if (operationFailure !== undefined) throw operationFailure;
     return result as Value;
   } finally {
     active = false;

@@ -7,14 +7,28 @@ import {
   type ProviderSnapshotId,
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
-import type { PreparedProviderWorkflowRefresh } from "@onepix/contracts";
-import { createProfileFromTemplate } from "@onepix/provider-adapters";
+import {
+  utilityCommandSchema,
+  type PreparedProviderWorkflowRefresh,
+} from "@onepix/contracts";
+import {
+  createProfileFromTemplate,
+  createProviderConfigSnapshot,
+} from "@onepix/provider-adapters";
 import { describe, expect, it } from "vitest";
 
 import { ProviderConfigurationCoordinator } from
   "../src/main/provider-configuration-coordinator.js";
-import type { PreparedProviderSettingsUpdate } from
+import type { AtomicFileAdapter } from
+  "../src/main/credential-service.js";
+import {
+  PersistentProviderSettingsService,
+  type PreparedProviderSettingsUpdate,
+} from
   "../src/main/provider-settings-service.js";
+import { UtilitySupervisor } from "../src/main/utility-supervisor.js";
+import { ProviderRemovalReservationBarrier } from
+  "../src/utility/provider/profile-references.js";
 
 const OLD_SNAPSHOT_ID = `provider_snapshot_${"a".repeat(64)}` as ProviderSnapshotId;
 const NEW_SNAPSHOT_ID = `provider_snapshot_${"b".repeat(64)}` as ProviderSnapshotId;
@@ -22,6 +36,18 @@ const PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
 const REMOVAL_RESERVATION_ID =
   "provider_removal_01j00000000000000000000000" as const;
+
+class MemoryFile implements AtomicFileAdapter {
+  value: Uint8Array | undefined;
+
+  async readAtomic(): Promise<Uint8Array | undefined> {
+    return this.value === undefined ? undefined : new Uint8Array(this.value);
+  }
+
+  async writeAtomic(value: Uint8Array): Promise<void> {
+    this.value = new Uint8Array(value);
+  }
+}
 
 const PROFILE: SafeProviderProfileV4 = {
   ...createProfileFromTemplate({
@@ -131,6 +157,8 @@ function createHarness(removalLeaseOptions?: {
     commitGate: undefined as Promise<void> | undefined,
     prepareRemoveGate: undefined as Promise<void> | undefined,
     commitFailure: undefined as Error | undefined,
+    prepareRemoveFailure: undefined as Error | undefined,
+    restoreFailure: undefined as Error | undefined,
     async commitPrepared() {
       events.push("settings.commit");
       if (this.commitFailure !== undefined) throw this.commitFailure;
@@ -165,6 +193,9 @@ function createHarness(removalLeaseOptions?: {
     async prepareRemove() {
       events.push("settings.prepare-remove");
       await this.prepareRemoveGate;
+      if (this.prepareRemoveFailure !== undefined) {
+        throw this.prepareRemoveFailure;
+      }
       return {
         prepared_settings_id: "settings-candidate",
         profile: PROFILE,
@@ -173,6 +204,7 @@ function createHarness(removalLeaseOptions?: {
     },
     async restoreSnapshot(value: ProviderConfigSnapshot) {
       events.push("settings.restore");
+      if (this.restoreFailure !== undefined) throw this.restoreFailure;
       current = value;
     },
     async prepareSetDefault() {
@@ -197,6 +229,8 @@ function createHarness(removalLeaseOptions?: {
     removalActivateFailure: undefined as Error | undefined,
     prepareFailure: undefined as Error | undefined,
     recoveryFailure: undefined as Error | undefined,
+    restoreActivationSnapshotId: undefined as ProviderSnapshotId | undefined,
+    restorePrepareFailure: undefined as Error | undefined,
     activeSnapshotId: () => activeSnapshotId,
     preparedSnapshotId: NEW_SNAPSHOT_ID as ProviderSnapshotId,
     setActiveSnapshotId(value: ProviderSnapshotId) {
@@ -205,8 +239,10 @@ function createHarness(removalLeaseOptions?: {
     async activatePrepared() {
       events.push("utility.activate");
       if (this.activateFailure !== undefined) throw this.activateFailure;
-      activeSnapshotId = this.preparedSnapshotId;
-      return { snapshot_id: this.preparedSnapshotId };
+      const activatedSnapshotId = this.restoreActivationSnapshotId ??
+        this.preparedSnapshotId;
+      activeSnapshotId = activatedSnapshotId;
+      return { snapshot_id: activatedSnapshotId };
     },
     async activateRemovalPrepared(_preparedId: string, reservationId: string) {
       events.push(`utility.activate-removal:${reservationId}`);
@@ -227,6 +263,12 @@ function createHarness(removalLeaseOptions?: {
     },
     async prepareSnapshot(value: ProviderConfigSnapshot) {
       events.push("utility.prepare");
+      if (
+        value.snapshot_id === OLD_SNAPSHOT_ID &&
+        this.restorePrepareFailure !== undefined
+      ) {
+        throw this.restorePrepareFailure;
+      }
       if (this.prepareFailure !== undefined) throw this.prepareFailure;
       this.preparedSnapshotId = value.snapshot_id;
       return {
@@ -280,6 +322,71 @@ function createHarness(removalLeaseOptions?: {
     utility,
   });
   return { coordinator, events, newSnapshot, settings, utility };
+}
+
+function installRealRemovalFences(harness: ReturnType<typeof createHarness>) {
+  const timer = new ManualTimer();
+  const barrier = new ProviderRemovalReservationBarrier({
+    nextReservationId: () => REMOVAL_RESERVATION_ID,
+    references: {
+      hasCredentialReferences: async () => false,
+      hasProfileReferences: async () => false,
+    },
+    reservationTimeoutMs: 5_000,
+    timer,
+  });
+  const supervisor = new UtilitySupervisor({
+    clock: { now: () => new Date("2026-08-15T00:00:00.000Z") },
+    createChild() {
+      throw new Error("The admission fence is checked before child access");
+    },
+    timer,
+  });
+  harness.utility.reserveProfileRemoval = async (profileId) => {
+    harness.events.push(`utility.reserve-profile:${profileId}`);
+    const reserved = await barrier.reserveProfile(profileId, []);
+    if (reserved.reservation_id === undefined) throw new Error("retained");
+    return REMOVAL_RESERVATION_ID;
+  };
+  harness.utility.protectRemovalReservation = async (reservationId) => {
+    harness.events.push(`utility.protect-removal:${reservationId}`);
+    supervisor.protectProviderRemoval(reservationId);
+    barrier.protect(reservationId);
+  };
+  harness.utility.renewRemovalReservation = async (reservationId) => {
+    harness.events.push(`utility.renew-removal:${reservationId}`);
+    barrier.renew(reservationId);
+  };
+  harness.utility.releaseRemovalReservation = async (reservationId) => {
+    harness.events.push(`utility.release-removal:${reservationId}`);
+    barrier.release(reservationId);
+    supervisor.releaseProviderRemoval(reservationId);
+  };
+  return { barrier, supervisor };
+}
+
+function blockedTaskAdmission(type: "task.resume" | "task.start") {
+  return utilityCommandSchema.parse(type === "task.start"
+    ? {
+        input: {
+          input: { source: "blocked.mov" },
+          pipeline_id: "asset-based",
+          pipeline_version: "1.0.0",
+          schema_version: 1,
+        },
+        request_id: "request_blocked_start",
+        schema_version: 1,
+        task_id: "task_blocked_start",
+        timestamp: "2026-08-15T00:00:00.000Z",
+        type,
+      }
+    : {
+        request_id: "request_blocked_resume",
+        schema_version: 1,
+        task_id: "task_blocked_resume",
+        timestamp: "2026-08-15T00:00:00.000Z",
+        type,
+      });
 }
 
 function refreshSnapshot(
@@ -483,6 +590,92 @@ describe("ProviderConfigurationCoordinator", () => {
     expect(removedCredentials).toEqual([]);
   });
 
+  it("preserves exact prior readiness when generic prepareRemove rejects before a candidate exists", async () => {
+    const harness = createHarness();
+    harness.settings.prepareRemoveFailure = new Error(
+      "generic prepare rejection with /private/provider-secret",
+    );
+
+    await expect(harness.coordinator.remove({ profile_id: PROFILE_ID }))
+      .rejects.toMatchObject({
+        code: "PROVIDER_CONFIGURATION_FAILED",
+        message: "Provider profile mutation failed",
+      });
+
+    expect(harness.settings.current().snapshot_id).toBe(OLD_SNAPSHOT_ID);
+    expect(harness.utility.activeSnapshotId()).toBe(OLD_SNAPSHOT_ID);
+    expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
+    expect(harness.events).toEqual([
+      `utility.reserve-profile:${PROFILE_ID}`,
+      `utility.renew-removal:${REMOVAL_RESERVATION_ID}`,
+      `utility.protect-removal:${REMOVAL_RESERVATION_ID}`,
+      "settings.prepare-remove",
+      `utility.release-removal:${REMOVAL_RESERVATION_ID}`,
+    ]);
+  });
+
+  it("preserves readiness when the real settings service rejects removal of a current default", async () => {
+    let preparedSequence = 0;
+    const settings = await PersistentProviderSettingsService.create({
+      createSnapshot: createProviderConfigSnapshot,
+      credentials: { async configured() { return true; } },
+      file: new MemoryFile(),
+      nextPreparedSettingsId: () =>
+        `prepared_provider_settings_default_${++preparedSequence}`,
+      nextProfileId: () => PROFILE_ID,
+    });
+    const created = await settings.prepareCreate({
+      alias: "Production",
+      template_id: "dashscope-media",
+    });
+    await settings.commitPrepared(created.prepared_settings_id);
+    const {
+      alias: _createdAlias,
+      config: _createdConfig,
+      template_id: _createdTemplateId,
+      template_version: _createdTemplateVersion,
+      ...createdLegacy
+    } = created.profile;
+    const credentialed = await settings.prepareUpsert(
+      providerProfileDraftSchema.parse({
+        ...createdLegacy,
+        credential_ref: CREDENTIAL_REF,
+        enabled: true,
+      }) as ProviderProfileDraft,
+    );
+    await settings.commitPrepared(credentialed.prepared_settings_id);
+    const selected = await settings.prepareSetDefault({
+      capability: "image",
+      model_id: "wan2.6-t2i",
+      profile_id: PROFILE_ID,
+    });
+    await settings.commitPrepared(selected.prepared_settings_id);
+    const oldSnapshot = settings.current();
+    const harness = createHarness();
+    harness.utility.setActiveSnapshotId(oldSnapshot.snapshot_id);
+    const coordinator = new ProviderConfigurationCoordinator({
+      initialSnapshotId: oldSnapshot.snapshot_id,
+      settings,
+      utility: harness.utility,
+    });
+
+    await expect(coordinator.remove({ profile_id: PROFILE_ID }))
+      .rejects.toMatchObject({
+        code: "PROVIDER_CONFIGURATION_FAILED",
+        message: "Provider profile mutation failed",
+      });
+
+    expect(settings.current()).toBe(oldSnapshot);
+    expect(harness.utility.activeSnapshotId()).toBe(oldSnapshot.snapshot_id);
+    expect(coordinator.isReady(oldSnapshot.snapshot_id)).toBe(true);
+    expect(harness.events).toEqual([
+      `utility.reserve-profile:${PROFILE_ID}`,
+      `utility.renew-removal:${REMOVAL_RESERVATION_ID}`,
+      `utility.protect-removal:${REMOVAL_RESERVATION_ID}`,
+      `utility.release-removal:${REMOVAL_RESERVATION_ID}`,
+    ]);
+  });
+
   it("holds the Utility profile-removal reservation through persistence and activation", async () => {
     const harness = createHarness();
 
@@ -576,6 +769,69 @@ describe("ProviderConfigurationCoordinator", () => {
       `utility.release-removal:${REMOVAL_RESERVATION_ID}`,
     ]);
   });
+
+  it.each([
+    "settings-restore",
+    "utility-restore-prepare",
+    "utility-restore-activate",
+    "utility-restore-coherence",
+  ] as const)(
+    "keeps Utility and Main admission fenced when %s fails after stale removal activation rejection",
+    async (failureStage) => {
+      const harness = createHarness();
+      const { barrier, supervisor } = installRealRemovalFences(harness);
+      harness.utility.removalActivateFailure = new Error(
+        "stale fenced activation /private/provider-secret",
+      );
+      switch (failureStage) {
+        case "settings-restore":
+          harness.settings.restoreFailure = new Error(
+            "settings restore failed /private/provider-secret",
+          );
+          break;
+        case "utility-restore-prepare":
+          harness.utility.restorePrepareFailure = new Error(
+            "Utility restore prepare failed /private/provider-secret",
+          );
+          break;
+        case "utility-restore-activate":
+          harness.utility.activateFailure = new Error(
+            "Utility restore activation failed /private/provider-secret",
+          );
+          break;
+        case "utility-restore-coherence":
+          harness.utility.restoreActivationSnapshotId = NEW_SNAPSHOT_ID;
+          break;
+      }
+
+      await expect(harness.coordinator.remove({ profile_id: PROFILE_ID }))
+        .rejects.toMatchObject({
+          code: "PROVIDER_CONFIGURATION_FAILED",
+          message: "Provider profile mutation failed",
+        });
+
+      expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(false);
+      expect(harness.coordinator.isReady(NEW_SNAPSHOT_ID)).toBe(false);
+      expect(harness.events).not.toContain(
+        `utility.release-removal:${REMOVAL_RESERVATION_ID}`,
+      );
+      expect(() => barrier.trackSnapshot(snapshot(OLD_SNAPSHOT_ID))).toThrowError(
+        expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVED" }),
+      );
+      expect(() => supervisor.request(blockedTaskAdmission("task.start")))
+        .toThrow("Provider removal is protected");
+      expect(() => supervisor.request(blockedTaskAdmission("task.resume")))
+        .toThrow("Provider removal is protected");
+
+      const settingsAfterFailure = harness.settings.current();
+      barrier.dispose();
+      supervisor.shutdown();
+      const release = barrier.trackSnapshot(snapshot(OLD_SNAPSHOT_ID));
+      release();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(harness.settings.current()).toBe(settingsAfterFailure);
+    },
+  );
 
   it("prepares settings and Utility before persistence and responds after activation", async () => {
     const harness = createHarness();

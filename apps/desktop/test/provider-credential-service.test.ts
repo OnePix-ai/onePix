@@ -22,6 +22,12 @@ import {
 } from "../src/main/provider-credential-service.js";
 import { ProviderRemovalReservationBarrier } from
   "../src/utility/provider/profile-references.js";
+import { ProviderCredentialBridgeClient } from
+  "../src/utility/provider/credential-bridge-client.js";
+import {
+  createCredentialBridgeCommand,
+  type CredentialBridgeMessagePort,
+} from "../src/shared/provider-credential-bridge.js";
 
 const PROFILE_ID =
   "provider_profile_01j00000000000000000000000" as ProviderProfileId;
@@ -35,6 +41,10 @@ const PURPOSE: CredentialPurpose = {
   kind: "provider-http",
   profile_id: PROFILE_ID,
   provider_id: PROVIDER_ID,
+};
+const OTHER_PURPOSE: CredentialPurpose = {
+  ...PURPOSE,
+  profile_id: OTHER_PROFILE_ID,
 };
 const KLING_PURPOSE: CredentialPurpose = {
   authorization: "bearer",
@@ -77,6 +87,7 @@ class FakeSafeStorage implements SafeStorageAdapter {
 
 class GateFile implements AtomicFileAdapter {
   readonly writes: Uint8Array[] = [];
+  failWriteAt: number | undefined;
   value: Uint8Array | undefined;
   writeGate: Promise<void> | undefined;
 
@@ -85,10 +96,42 @@ class GateFile implements AtomicFileAdapter {
   }
 
   async writeAtomic(value: Uint8Array): Promise<void> {
+    const writeNumber = this.writes.length + 1;
     this.writes.push(new Uint8Array(value));
     await this.writeGate;
+    if (writeNumber === this.failWriteAt) {
+      throw new Error("credential restore persistence failed");
+    }
     this.value = new Uint8Array(value);
   }
+}
+
+type PortListener = (...args: unknown[]) => void;
+
+class PassiveCredentialPort implements CredentialBridgeMessagePort {
+  readonly listeners = {
+    close: new Set<PortListener>(),
+    message: new Set<PortListener>(),
+  };
+  readonly posted: unknown[] = [];
+
+  close(): void {
+    for (const listener of [...this.listeners.close]) listener();
+  }
+
+  off(event: "close" | "message", listener: PortListener): void {
+    this.listeners[event].delete(listener);
+  }
+
+  on(event: "close" | "message", listener: PortListener): void {
+    this.listeners[event].add(listener);
+  }
+
+  postMessage(value: unknown): void {
+    this.posted.push(value);
+  }
+
+  start(): void {}
 }
 
 class ManualRemovalTimer {
@@ -585,7 +628,13 @@ describe("PersistentProviderCredentialService", () => {
     });
     const service = new PersistentProviderCredentialService(
       new CredentialService(storage, file),
-      () => "credential_01j00000000000000000000000",
+      (() => {
+        const references = [
+          "credential_01j00000000000000000000000",
+          "credential_01j00000000000000000000001",
+        ];
+        return () => references.shift()!;
+      })(),
       {
         async protectRemovalReservation(value) {
           barrier.protect(value);
@@ -609,11 +658,16 @@ describe("PersistentProviderCredentialService", () => {
       PROVIDER_ID,
       "provider-secret",
     );
+    const unrelatedReference = await service.set(
+      OTHER_PROFILE_ID,
+      PROVIDER_ID,
+      "unrelated-secret",
+    );
     const saveGate = Promise.withResolvers<void>();
     file.writeGate = saveGate.promise;
 
     const removing = service.removeUnreferenced(reference, []);
-    while (file.writes.length < 2) await Promise.resolve();
+    while (file.writes.length < 3) await Promise.resolve();
     utilityTimer.fireNext();
     mainTimer.fireNext();
     await Promise.resolve();
@@ -633,9 +687,117 @@ describe("PersistentProviderCredentialService", () => {
     await expect(resolving).resolves.toEqual(
       new TextEncoder().encode("provider-secret"),
     );
+    await expect(service.resolve(unrelatedReference, OTHER_PURPOSE)).resolves
+      .toEqual(new TextEncoder().encode("unrelated-secret"));
+    await expect(service.summary()).resolves.toEqual({
+      records: [
+        {
+          credential_ref: reference,
+          profile_id: PROFILE_ID,
+          provider_id: PROVIDER_ID,
+        },
+        {
+          credential_ref: unrelatedReference,
+          profile_id: OTHER_PROFILE_ID,
+          provider_id: PROVIDER_ID,
+        },
+      ],
+      schema_version: 1,
+    });
     const release = barrier.trackCredential(reference);
     release();
-    expect(file.writes).toHaveLength(3);
+    expect(file.writes).toHaveLength(4);
+  });
+
+  it("keeps credential bridge resolution unregistered when exact-bundle restoration save fails", async () => {
+    const storage = new FakeSafeStorage();
+    const file = new GateFile();
+    const utilityTimer = new ManualRemovalTimer();
+    const mainTimer = new ManualRemovalTimer();
+    const barrier = new ProviderRemovalReservationBarrier({
+      nextReservationId: () => REMOVAL_RESERVATION_ID,
+      references: {
+        hasCredentialReferences: async () => false,
+        hasProfileReferences: async () => false,
+      },
+      reservationTimeoutMs: 3,
+      timer: utilityTimer,
+    });
+    const references = [
+      "credential_01j00000000000000000000000",
+      "credential_01j00000000000000000000001",
+    ];
+    const service = new PersistentProviderCredentialService(
+      new CredentialService(storage, file),
+      () => references.shift()!,
+      {
+        async protectRemovalReservation(value) {
+          barrier.protect(value);
+        },
+        async releaseRemovalReservation(value) {
+          barrier.release(value);
+        },
+        async renewRemovalReservation(value) {
+          barrier.renew(value);
+        },
+        async reserveCredentialRemoval(reference) {
+          const result = await barrier.reserveCredential(reference, []);
+          if (result.reservation_id === undefined) throw new Error("retained");
+          return result.reservation_id as typeof REMOVAL_RESERVATION_ID;
+        },
+      },
+      { renewalIntervalMs: 1, timer: mainTimer },
+    );
+    const reference = await service.set(
+      PROFILE_ID,
+      PROVIDER_ID,
+      "provider-secret",
+    );
+    const unrelatedReference = await service.set(
+      OTHER_PROFILE_ID,
+      PROVIDER_ID,
+      "unrelated-secret",
+    );
+    const saveGate = Promise.withResolvers<void>();
+    file.writeGate = saveGate.promise;
+    file.failWriteAt = 4;
+
+    const removing = service.removeUnreferenced(reference, []);
+    while (file.writes.length < 3) await Promise.resolve();
+    utilityTimer.fireNext();
+    mainTimer.fireNext();
+    await Promise.resolve();
+    saveGate.resolve();
+
+    await expect(removing).resolves.toBe(false);
+    expect(file.writes).toHaveLength(4);
+    await expect(service.resolve(unrelatedReference, OTHER_PURPOSE)).resolves
+      .toEqual(new TextEncoder().encode("unrelated-secret"));
+    expect(() => barrier.trackCredential(reference)).toThrowError(
+      expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVED" }),
+    );
+
+    const port = new PassiveCredentialPort();
+    const client = new ProviderCredentialBridgeClient({
+      nextRequestId: () =>
+        "credential_request_01j00000000000000000000000",
+      removalReservations: barrier,
+      requestTimeoutMs: 5_000,
+      timer: mainTimer,
+    });
+    client.attach(createCredentialBridgeCommand(
+      "credential_bridge_01j00000000000000000000000",
+      { now: () => new Date("2026-08-15T00:00:00.000Z") },
+    ), port);
+    await expect(client.resolve(
+      reference,
+      PURPOSE,
+      new AbortController().signal,
+    )).rejects.toMatchObject({ code: "CREDENTIAL_REMOVAL_RESERVED" });
+    expect(port.posted).toEqual([]);
+
+    client.dispose();
+    barrier.dispose();
   });
 
   it("fails closed when the retained-reference query or credential bundle is corrupt", async () => {

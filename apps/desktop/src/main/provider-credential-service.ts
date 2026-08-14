@@ -81,7 +81,7 @@ export class PersistentProviderCredentialService {
   readonly #nextCredentialRef: () => string;
   readonly #retainedReferences: ProviderCredentialRetainedReferences;
   readonly #removalLeaseOptions:
-    | Omit<ProviderRemovalLeaseOptions, "onLeaseLost">
+    | Omit<ProviderRemovalLeaseOptions, "settleFailure">
     | undefined;
   readonly #knownRefs = new Set<CredentialRef>();
   #bundleExpected = false;
@@ -102,7 +102,7 @@ export class PersistentProviderCredentialService {
         throw new TypeError("Provider credential removal is unavailable");
       },
     },
-    removalLeaseOptions?: Omit<ProviderRemovalLeaseOptions, "onLeaseLost">,
+    removalLeaseOptions?: Omit<ProviderRemovalLeaseOptions, "settleFailure">,
   ) {
     this.#credentials = credentials;
     this.#nextCredentialRef = nextCredentialRef;
@@ -248,7 +248,33 @@ export class PersistentProviderCredentialService {
     }
     try {
       let originalBundle: ProviderCredentialBundleV1 | undefined;
-      let deletionPersisted = false;
+      let deletionAttempted = false;
+      let recoveryState:
+        | "coherent"
+        | "incoherent"
+        | "not-needed"
+        | "restoring" = "not-needed";
+      const settleFailure = async (): Promise<
+        "safe-to-release" | "unsafe-to-release"
+      > => {
+        if (recoveryState === "incoherent" || recoveryState === "restoring") {
+          return "unsafe-to-release";
+        }
+        if (recoveryState === "coherent") return "safe-to-release";
+        if (!deletionAttempted) return "safe-to-release";
+        if (originalBundle === undefined) return "unsafe-to-release";
+        recoveryState = "restoring";
+        try {
+          await this.#credentials.save(JSON.stringify(originalBundle));
+          this.#knownRefs.add(reference);
+          this.#bundleExpected = true;
+          recoveryState = "coherent";
+          return "safe-to-release";
+        } catch {
+          recoveryState = "incoherent";
+          return "unsafe-to-release";
+        }
+      };
       return await withProviderRemovalLease(
         this.#retainedReferences,
         reservationId,
@@ -266,32 +292,23 @@ export class PersistentProviderCredentialService {
             ...bundle.records,
           };
           delete records[reference];
-          try {
-            await this.#retainedReferences.renewRemovalReservation(
-              reservationId,
-            );
-            signal.throwIfAborted();
-            await this.#credentials.save(JSON.stringify({
-              records,
-              schema_version: 1,
-            } satisfies ProviderCredentialBundleV1));
-            deletionPersisted = true;
-            signal.throwIfAborted();
-          } catch {
-            return false;
-          }
+          await this.#retainedReferences.renewRemovalReservation(
+            reservationId,
+          );
+          signal.throwIfAborted();
+          deletionAttempted = true;
+          await this.#credentials.save(JSON.stringify({
+            records,
+            schema_version: 1,
+          } satisfies ProviderCredentialBundleV1));
+          signal.throwIfAborted();
           this.#knownRefs.delete(reference);
           this.#bundleExpected = true;
           return true;
         },
         {
           ...this.#removalLeaseOptions,
-          onLeaseLost: async () => {
-            if (!deletionPersisted || originalBundle === undefined) return;
-            await this.#credentials.save(JSON.stringify(originalBundle));
-            this.#knownRefs.add(reference);
-            this.#bundleExpected = true;
-          },
+          settleFailure,
         },
       );
     } catch {

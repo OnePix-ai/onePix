@@ -464,15 +464,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
-    const protectedRemoval = this.#protectedRemoval;
     this.#protectedRemoval = undefined;
-    if (protectedRemoval !== undefined) {
-      try {
-        this.#dependencies.supervisor.releaseProviderRemoval?.(protectedRemoval);
-      } catch {
-        // The owning client epoch is ending; local admission must still unlock.
-      }
-    }
     this.#removeReadyListener();
     this.#removeDisposedListener();
     this.#removeEventListener();

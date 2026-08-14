@@ -1030,7 +1030,7 @@ async function shutdownDesktop(): Promise<void> {
   const ipc = ownership.ipc;
   ownership.ipc = undefined;
   try {
-    ipc?.dispose();
+    await ipc?.closeAndDrainProviderWrites();
   } catch {
     logger.error("desktop.ipc_cleanup_failed");
   }

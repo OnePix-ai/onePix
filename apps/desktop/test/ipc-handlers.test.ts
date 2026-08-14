@@ -2213,6 +2213,80 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.providerMutations).toHaveLength(1);
   });
 
+  it("drains an in-flight provider write after closing IPC admission and before owner teardown", async () => {
+    const harness = createHarness();
+    const writeStarted = Promise.withResolvers<void>();
+    const writeGate = Promise.withResolvers<void>();
+    harness.dependencies.providerConfiguration.remove = async (command) => {
+      writeStarted.resolve();
+      await writeGate.promise;
+      return command;
+    };
+    const registration = registerIpcHandlers(harness.dependencies);
+    const removing = handlerFor(harness, ipcChannels.providerRemove)(
+      harness.event,
+      { profile_id: PROVIDER_PROFILE_ID },
+    );
+    await writeStarted.promise;
+
+    registration.dispose();
+    let drained = false;
+    const draining = registration.drainProviderWrites().then(() => {
+      drained = true;
+    });
+    await Promise.resolve();
+    expect(drained).toBe(false);
+
+    writeGate.resolve();
+    await expect(removing).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    await draining;
+    expect(drained).toBe(true);
+  });
+
+  it("still drains the provider lane when synchronous IPC disposal cleanup throws", async () => {
+    const harness = createHarness();
+    const writeStarted = Promise.withResolvers<void>();
+    const writeGate = Promise.withResolvers<void>();
+    harness.dependencies.providerConfiguration.remove = async (command) => {
+      writeStarted.resolve();
+      await writeGate.promise;
+      return command;
+    };
+    const registration = registerIpcHandlers(harness.dependencies);
+    const removing = handlerFor(harness, ipcChannels.providerRemove)(
+      harness.event,
+      { profile_id: PROVIDER_PROFILE_ID },
+    );
+    await writeStarted.promise;
+    const dispose = registration.dispose.bind(registration);
+    Object.defineProperty(registration, "dispose", {
+      value: () => {
+        dispose();
+        throw new Error("IPC cleanup failed after admission closed");
+      },
+    });
+
+    let closeSettled = false;
+    const closing = registration.closeAndDrainProviderWrites().finally(() => {
+      closeSettled = true;
+    });
+    await Promise.resolve();
+    expect(closeSettled).toBe(false);
+
+    writeGate.resolve();
+    await expect(removing).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    await expect(closing).rejects.toThrow(
+      "IPC cleanup failed after admission closed",
+    );
+    expect(closeSettled).toBe(true);
+  });
+
   it("saves a built-in through Renderer, preload, IPC, and the real settings service", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-renderer-provider-save-"));
     try {

@@ -389,7 +389,7 @@ describe("ProviderUtilityClient", () => {
     );
   });
 
-  it("releases the Main generation fence when its owner is disposed", async () => {
+  it("does not reopen the Main fence when the client is disposed without an owner drain", async () => {
     const { client, supervisor } = harness();
     const protecting = client.protectRemovalReservation(
       "provider_removal_01j00000000000000000000000",
@@ -407,7 +407,6 @@ describe("ProviderUtilityClient", () => {
     client.dispose();
     expect(supervisor.removalFences).toEqual([
       "protect:provider_removal_01j00000000000000000000000",
-      "release:provider_removal_01j00000000000000000000000",
     ]);
   });
 

@@ -79,7 +79,7 @@ interface ProviderCredentialGarbageCollector {
 export interface ProviderConfigurationCoordinatorDependencies {
   readonly credentials?: ProviderCredentialGarbageCollector;
   readonly initialSnapshotId: ProviderSnapshotId;
-  readonly removalLeaseOptions?: Omit<ProviderRemovalLeaseOptions, "onLeaseLost">;
+  readonly removalLeaseOptions?: Omit<ProviderRemovalLeaseOptions, "settleFailure">;
   readonly settings: PersistentProviderSettingsServiceContract;
   readonly utility: ProviderConfigurationUtility;
 }
@@ -89,7 +89,7 @@ export class ProviderConfigurationCoordinator {
   readonly #settings: PersistentProviderSettingsServiceContract;
   readonly #utility: ProviderConfigurationUtility;
   readonly #removalLeaseOptions:
-    | Omit<ProviderRemovalLeaseOptions, "onLeaseLost">
+    | Omit<ProviderRemovalLeaseOptions, "settleFailure">
     | undefined;
   #lane: Promise<void> = Promise.resolve();
   #readySnapshotId: ProviderSnapshotId | null;
@@ -208,11 +208,57 @@ export class ProviderConfigurationCoordinator {
       } catch {
         throw new ProviderProfileMutationError("PROVIDER_PROFILE_REFERENCED");
       }
-      let restored = false;
+      const previousReadySnapshotId = this.#readySnapshotId;
+      let settingsPrepared = false;
+      let recoveryState:
+        | "coherent"
+        | "incoherent"
+        | "not-needed"
+        | "restoring" = "not-needed";
       const restore = async (): Promise<void> => {
-        if (restored) return;
-        await this.#restoreRemovalSnapshot(oldSnapshot);
-        restored = true;
+        if (recoveryState === "coherent") return;
+        if (
+          recoveryState === "incoherent" ||
+          recoveryState === "restoring"
+        ) {
+          throw new ProviderProfileMutationError(
+            "PROVIDER_CONFIGURATION_FAILED",
+          );
+        }
+        recoveryState = "restoring";
+        try {
+          await this.#restoreRemovalSnapshot(oldSnapshot);
+          recoveryState = "coherent";
+        } catch (error) {
+          recoveryState = "incoherent";
+          throw error;
+        }
+      };
+      const settleFailure = async (): Promise<
+        "safe-to-release" | "unsafe-to-release"
+      > => {
+        if (recoveryState === "incoherent" || recoveryState === "restoring") {
+          return "unsafe-to-release";
+        }
+        if (recoveryState === "coherent") return "safe-to-release";
+        if (!settingsPrepared) {
+          try {
+            return this.#settings.current().snapshot_id ===
+                oldSnapshot.snapshot_id &&
+                this.#utility.activeSnapshotId() === oldSnapshot.snapshot_id &&
+                this.#readySnapshotId === previousReadySnapshotId
+              ? "safe-to-release"
+              : "unsafe-to-release";
+          } catch {
+            return "unsafe-to-release";
+          }
+        }
+        try {
+          await restore();
+          return "safe-to-release";
+        } catch {
+          return "unsafe-to-release";
+        }
       };
       try {
         await withProviderRemovalLease(
@@ -225,20 +271,25 @@ export class ProviderConfigurationCoordinator {
               renewRemoval.call(this.#utility, value),
           },
           reservationId,
-          (signal) => {
-            this.#readySnapshotId = null;
-            return this.#performMutation(
+          (signal) =>
+            this.#performMutation(
               () => this.#settings.prepareRemove?.(command) ??
                 Promise.reject(new ProviderProfileMutationError(
                   "PROVIDER_CONFIGURATION_FAILED",
                 )),
               "PROVIDER_CONFIGURATION_FAILED",
-              { reservationId, restore, signal },
-            );
-          },
+              {
+                markSettingsPrepared: () => {
+                  settingsPrepared = true;
+                },
+                reservationId,
+                restore,
+                signal,
+              },
+            ),
           {
             ...this.#removalLeaseOptions,
-            onLeaseLost: restore,
+            settleFailure,
           },
         );
       } catch {
@@ -288,6 +339,7 @@ export class ProviderConfigurationCoordinator {
     prepare: () => Promise<PreparedProviderSettingsUpdate>,
     failureCode: string,
     removal?: {
+      readonly markSettingsPrepared: () => void;
       readonly reservationId: ProviderRemovalReservationId;
       readonly restore: () => Promise<void>;
       readonly signal: AbortSignal;
@@ -299,6 +351,7 @@ export class ProviderConfigurationCoordinator {
     try {
       removal?.signal.throwIfAborted();
       settingsCandidate = await prepare();
+      removal?.markSettingsPrepared();
       removal?.signal.throwIfAborted();
       utilityCandidate = await this.#utility.prepareSnapshot(
         settingsCandidate.snapshot,
@@ -316,6 +369,7 @@ export class ProviderConfigurationCoordinator {
         }
         await renewRemoval.call(this.#utility, removal.reservationId);
         removal.signal.throwIfAborted();
+        this.#readySnapshotId = null;
       }
       await this.#settings.commitPrepared(
         settingsCandidate.prepared_settings_id,

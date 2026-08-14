@@ -145,9 +145,10 @@ describe("withProviderRemovalLease", () => {
         operationSettled.resolve();
       },
       {
-        onLeaseLost: async () => {
+        settleFailure: async () => {
           events.push("rollback");
           expect(() => barrier.trackSnapshot(SNAPSHOT)).toThrow();
+          return "safe-to-release" as const;
         },
         renewalIntervalMs: 1,
         timer: mainTimer,
@@ -165,6 +166,51 @@ describe("withProviderRemovalLease", () => {
     expect(events).toEqual(["rollback", "release"]);
     const release = barrier.trackSnapshot(SNAPSHOT);
     release();
+  });
+
+  it("keeps the protected fence when operation-failure settlement reports incoherent recovery", async () => {
+    const timer = new ManualTimer();
+    const events: string[] = [];
+    const barrier = new ProviderRemovalReservationBarrier({
+      nextReservationId: () => RESERVATION_ID,
+      references: {
+        hasCredentialReferences: async () => false,
+        hasProfileReferences: async () => false,
+      },
+      reservationTimeoutMs: 3,
+      timer,
+    });
+    const reserved = await barrier.reserveProfile(PROFILE_ID, []);
+
+    await expect(withProviderRemovalLease(
+      {
+        async protectRemovalReservation(reservationId) {
+          barrier.protect(reservationId);
+        },
+        async releaseRemovalReservation(reservationId) {
+          events.push("release");
+          barrier.release(reservationId);
+        },
+        async renewRemovalReservation(reservationId) {
+          barrier.renew(reservationId);
+        },
+      },
+      reserved.reservation_id as ProviderRemovalReservationId,
+      async () => {
+        throw new Error("protected operation failed");
+      },
+      {
+        settleFailure: async () => {
+          events.push("settle-unsafe");
+          return "unsafe-to-release" as const;
+        },
+      },
+    )).rejects.toThrow("protected operation failed");
+
+    expect(events).toEqual(["settle-unsafe"]);
+    expect(() => barrier.trackSnapshot(SNAPSHOT)).toThrowError(
+      expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVED" }),
+    );
   });
 
   it("keeps an over-TTL operation gated while Main renewals are live", async () => {
@@ -240,7 +286,14 @@ describe("withProviderRemovalLease", () => {
       },
       RESERVATION_ID,
       () => operation.promise,
-      { renewalIntervalMs: 1, timer },
+      {
+        renewalIntervalMs: 1,
+        settleFailure: async () => {
+          events.push("settle-safe");
+          return "safe-to-release" as const;
+        },
+        timer,
+      },
     );
 
     timer.fire(1);
@@ -250,9 +303,21 @@ describe("withProviderRemovalLease", () => {
     expect(events).toEqual(["renew-start"]);
     renewal.resolve();
     await expect(protectedOperation).rejects.toThrow("rollback");
-    expect(events).toEqual(["renew-start", "renew-end", "protect", "release"]);
+    expect(events).toEqual([
+      "renew-start",
+      "renew-end",
+      "protect",
+      "settle-safe",
+      "release",
+    ]);
     for (const handle of [...timer.callbacks.keys()]) timer.fire(handle);
     await settle();
-    expect(events).toEqual(["renew-start", "renew-end", "protect", "release"]);
+    expect(events).toEqual([
+      "renew-start",
+      "renew-end",
+      "protect",
+      "settle-safe",
+      "release",
+    ]);
   });
 });

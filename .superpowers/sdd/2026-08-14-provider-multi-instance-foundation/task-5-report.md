@@ -823,3 +823,230 @@ compensation intentionally leaves admission fenced and readiness unavailable;
 it does not reopen the race or report success. Recovery then requires the owner
 lifecycle/app restart and existing atomic-file recovery. No known correctness
 concern remains for a completed compensation path.
+
+## Fix round 4 — explicit recovery disposition and owner drain
+
+Base: `233bb6b822dc4482fc992d81fa0d3e608b4185de`.
+
+### Root cause and recovery protocol
+
+The protected phase and activation correlation from round 3 were sound, but
+the lease helper distinguished only heartbeat loss from an ordinary operation
+failure. `releaseReservation` stayed true when fenced activation rejected
+before the next heartbeat. Coordinator compensation then ran on the ordinary
+failure path, and the helper's generic `finally` released both exclusion layers
+even when settings restoration, Utility restoration, coherence validation, or
+credential restoration failed. Recovery status was implicit and therefore
+unsafe by default.
+
+The second defect was earlier in the state machine: profile removal cleared
+`readySnapshotId` before `prepareRemove`. A rejection with no candidate and no
+side effect consequently returned with unchanged settings and Utility state but
+false readiness.
+
+The corrected helper requires every failure after destructive work starts to
+settle to the explicit closed union `safe-to-release | unsafe-to-release`.
+Missing, throwing, or unknown settlement remains fail-closed. Heartbeat and
+operation failures share this seam; successful settlement releases exactly
+once, and the helper cancels its timer and awaits its single in-flight renewal
+before settling. Pre-operation renew/protect/scheduling failures remain safe to
+release because destructive work never started.
+
+Profile removal captures exact prior readiness and uses a sticky recovery state.
+A pre-candidate failure releases only after settings ID, active Utility ID, and
+the prior readiness value are all demonstrably unchanged. Once settings prepare
+succeeds, every failure restores the old settings snapshot, prepares and
+activates it in Utility, validates exact active coherence, and restores readiness
+before reporting safe. Any failed compensation step permanently marks that
+operation incoherent and keeps both fences. Readiness is now cleared only at the
+prepared/fenced commit boundary immediately before persistence, never before
+`prepareRemove`.
+
+Credential removal captures the exact parsed original bundle. Once a deletion
+save is attempted, any operation or heartbeat failure must durably save that
+entire bundle before release, including the ambiguous case where the deletion
+save rejects after starting. A restore failure stays incoherent and fenced; a
+successful restore preserves unrelated records byte-for-byte through the same
+serialized credential lane.
+
+The owner lifecycle previously provided a separate reopening path:
+`ProviderUtilityClient.dispose()` released the Main supervisor fence even though
+an IPC provider write could still be running. Client disposal no longer releases
+that fence. Desktop shutdown first deactivates/unregisters IPC admission, then
+awaits the existing provider-write lane, then disposes the client and ultimately
+shuts down the supervisor. Thus owner cleanup cannot reopen admission until the
+old profile mutation and credential garbage-collection/compensation promise has
+fully settled; a hung old write keeps shutdown fail-closed.
+
+### Round-4 RED evidence
+
+The first combined run, before production edits, was:
+
+```text
+pnpm exec vitest run apps/desktop/test/provider-removal-lease.test.ts apps/desktop/test/provider-configuration-coordinator.test.ts apps/desktop/test/provider-credential-service.test.ts apps/desktop/test/provider-utility-client.test.ts apps/desktop/test/ipc-handlers.test.ts
+```
+
+Exit 1; 4/5 files failed, with 11 failed and 147 passed tests. One failure was a
+test-construction error in the real current-default fixture; that fixture was
+corrected before any production edit. The valid failures caught these exact
+mutations: ordinary operation failure bypassed settlement and released from
+`finally`; an unsafe disposition still reopened the real Utility barrier;
+client disposal released the Main fence; and IPC registration had no owner
+drain.
+
+After correcting only the fixture, the coordinator-specific RED was:
+
+```text
+pnpm exec vitest run apps/desktop/test/provider-configuration-coordinator.test.ts
+```
+
+Exit 1; 6 failed and 25 passed. Generic `prepareRemove` rejection and real
+current-default rejection both lost prior readiness. Deterministic stale fenced
+activation rejection followed by settings restore failure, Utility restore
+prepare failure, Utility restore activation failure, or Utility restore
+coherence mismatch released the reservation in all four cases.
+
+Independent lifecycle review found that the first owner-drain implementation
+placed synchronous `dispose()` and the awaited drain in one `try`. A disposal
+cleanup exception could therefore skip the mandatory drain. The targeted RED
+was:
+
+```text
+pnpm exec vitest run apps/desktop/test/ipc-handlers.test.ts -t "still drains the provider lane when synchronous IPC disposal cleanup throws"
+```
+
+Exit 1; 1 selected test failed and 90 were skipped because
+`closeAndDrainProviderWrites` did not exist. The minimal wrapper closes
+admission in `try` and awaits the normalized provider lane in `finally`, so a
+cleanup error is propagated only after draining. The same command then exited
+0 with 1 selected test passed and 90 skipped.
+
+The credential regressions extend the round-3 save-in-flight case from one
+record to a target plus an unrelated record. They use real encrypted bundle
+saves, the real Utility reservation barrier, and the real credential bridge
+client. The restoration-failure case makes write 3 the real deletion and write
+4 the failed exact-bundle restoration, then proves reference tracking and bridge
+resolution remain blocked with no request posted. These credential assertions
+already passed the round-3 heartbeat-loss implementation; they are an explicit
+coverage extension rather than a falsely claimed credential-specific RED. The
+new shared operation-failure RED above is what required the round-4 settlement
+seam.
+
+### Round-4 GREEN evidence
+
+The same five-file command passed after the minimal implementation:
+
+```text
+Test Files  5 passed (5)
+Tests       159 passed (159)
+```
+
+The lease test proves an unsafe operation settlement invokes compensation once,
+does not release, and leaves the real reservation barrier closed. The safe path
+proves the in-flight renewal is awaited, settlement precedes one release, and no
+timer callback produces a later effect. Profile tests exercise the real
+settings-service default rejection and real Utility/Main admission fences;
+failed compensation reports only the sanitized public error, keeps old and new
+readiness false, and blocks both `task.start` and `task.resume`. Successful
+credential compensation restores both exact records and releases; failed
+restoration retains the fence. Owner tests close IPC admission, pause a real
+serialized provider write, and prove both the direct drain and the
+disposal-error wrapper cannot finish until that write settles.
+
+Exact Task 5 Step 4 matrix:
+
+```text
+pnpm vitest run apps/desktop/test/provider-profile-mutations.test.ts apps/desktop/test/provider-settings-service.test.ts apps/desktop/test/provider-configuration-coordinator.test.ts apps/desktop/test/provider-credential-service.test.ts apps/desktop/test/provider-profile-references.test.ts apps/desktop/test/provider-utility-client.test.ts apps/desktop/test/utility-runtime.test.ts packages/persistence/test/provider-snapshot-store.test.ts packages/persistence/test/task-index.test.ts
+```
+
+Exit 0; 9/9 files and 188/188 tests passed.
+
+Round-3 focused concurrency matrix:
+
+```text
+pnpm exec vitest run apps/desktop/test/provider-removal-lease.test.ts apps/desktop/test/provider-profile-references.test.ts apps/desktop/test/provider-configuration-coordinator.test.ts apps/desktop/test/provider-credential-service.test.ts apps/desktop/test/provider-utility-client.test.ts apps/desktop/test/utility-runtime.test.ts apps/desktop/test/utility-supervisor.test.ts packages/contracts/test/utility.test.ts
+```
+
+Exit 0; 8/8 files and 234/234 tests passed.
+
+Contracts, IPC, credential bridge, Utility host, preload, Renderer, task
+persistence, lease, and supervisor extended matrix:
+
+```text
+pnpm vitest run packages/contracts/test/ipc.test.ts packages/contracts/test/utility.test.ts tests/contract/ipc.contract.test.ts apps/desktop/test/provider-credential-bridge.test.ts apps/desktop/test/utility-provider-host.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts apps/desktop/test/provider-settings.test.tsx apps/desktop/test/renderer-app.test.tsx apps/desktop/test/renderer-localization.test.tsx packages/persistence/test/task-store.test.ts apps/desktop/test/provider-removal-lease.test.ts apps/desktop/test/utility-supervisor.test.ts
+```
+
+Exit 0; 13/13 files and 471/471 tests passed.
+
+Ordinary, Agent, and Batch:
+
+```text
+pnpm vitest run packages/application/test/task-coordinator.test.ts apps/desktop/test/utility/agent-service.test.ts apps/desktop/test/utility-batch-service.test.ts
+```
+
+Exit 0; 3/3 files and 23/23 tests passed.
+
+Workflow host with loopback permission:
+
+```text
+pnpm vitest run apps/desktop/test/provider-workflow-host.test.ts
+```
+
+Exit 0; 1/1 file and 31/31 tests passed.
+
+```text
+pnpm test:provider-core
+```
+
+Exit 0 with loopback permission; 35/35 files and 1032/1032 tests passed, with
+372 loopback connections, 0 external connections, and 36 guard-ready processes.
+
+```text
+pnpm typecheck
+git diff --check
+```
+
+Both exited 0.
+
+### Round-4 files, audits, and self-review
+
+Production changes are confined to the removal lease helper, profile and
+credential compensation coordinators, Provider Utility client ownership, IPC
+provider-write draining, and desktop shutdown ordering. Tests are confined to
+those exact behaviors. No schema, package export, Renderer API, persistence
+format, provider template, or unrelated cleanup changed.
+
+Recovery review: the disposition is explicit on every post-start failure and
+unknown status cannot release. Recovery state is sticky, so a failed step cannot
+be retried into a misleading coherent result. Old readiness is published only
+after exact settings and Utility restoration. Both successful compensation and
+the ordinary success path release exactly once. The helper awaits operation and
+renewal completion; there is no detached promise that can write after owner
+drain or fence reopening.
+
+Lifecycle review: IPC disposal closes admission before its provider lane is
+observed. The lane absorbs success and rejection only after each operation has
+settled, so awaiting it covers profile writes and credential garbage collection.
+Client disposal does not reopen the cross-generation fence; final supervisor
+shutdown happens after the drain and clears only a quiescent owner. Utility child
+crash/restart continues to retain the Main fence and defer credential bridge
+transfer.
+
+Boundary and scope audits found no added task IDs, paths, snapshots,
+inventories, reference details, credentials, or secrets in the 38 added
+cross-boundary lifecycle lines. The new outcome is process-local and no contract
+payload changed. Repository searches found no legacy Renderer provider upsert,
+reference-project name/path/dependency/file linkage, forbidden dependency, or
+Python in the changed scope. Exact profile/credential isolation, trusted
+template authority, strict schemas, narrow exports, and frozen default behavior
+remain unchanged.
+
+Residual operational behavior is intentional: if durable compensation cannot
+prove coherence, provider task admission and credential resolution/registration
+remain unavailable until the fully drained owner lifecycle is disposed and a
+fresh process starts. No known round-4 correctness concern remains.
+
+An independent read-only review, including a separate compensation subreview,
+reported no Critical or Important findings after the close-and-drain correction
+and assessed the round ready. Its only Minor finding was the obsolete focused
+test count, corrected above.
