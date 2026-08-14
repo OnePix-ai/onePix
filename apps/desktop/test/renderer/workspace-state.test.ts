@@ -85,6 +85,12 @@ describe("workspace state", () => {
       project_id: undefined,
       reconfirmOutput: true,
     });
+
+    const reconfirmed = reduceWorkspaceState(removed, {
+      output_policy: "global",
+      type: "new-task.output-selected",
+    });
+    expect(reconfirmed.newTask.reconfirmOutput).toBe(false);
   });
 
   test("does not reset an unrelated selected draft when another project is removed", () => {

@@ -42,11 +42,12 @@ export function AgentPlanningWorkspace({
   const goalBytes = new TextEncoder().encode(goal.trim()).byteLength;
   const goalValid = goalBytes > 0 && goalBytes <= MAX_DESKTOP_AGENT_GOAL_BYTES;
   const busy = controller.operation !== undefined;
+  const creationActive = controller.active && controller.operation !== "loading";
   const available = utilityReady && controller.availability?.available === true;
 
   useEffect(() => {
-    onActiveChange?.(controller.active);
-  }, [controller.active, onActiveChange]);
+    onActiveChange?.(creationActive);
+  }, [creationActive, onActiveChange]);
 
   useEffect(() => () => onActiveChange?.(false), [onActiveChange]);
 

@@ -2265,7 +2265,7 @@ describe("registerIpcHandlers", () => {
           },
         },
       };
-      await api.task.start(prepared.task_id, request);
+      await api.task.start(prepared.task_id, request, DEFAULT_WORKSPACE);
       const started = harness.utility.commands.find(({ type }) => type === "task.start");
       expect(started).toMatchObject({ input: request, type: "task.start" });
 

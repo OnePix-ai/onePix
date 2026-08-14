@@ -92,6 +92,11 @@ const EMPTY_HISTORY_PAGE = historyPageSchema.parse({
   total: 0,
   total_pages: 0,
 });
+const PROJECT_WORKSPACE_ID = `project_${"a".repeat(26)}`;
+const GLOBAL_WORKSPACE = Object.freeze({
+  display_title: "新任务",
+  output_policy: "global" as const,
+});
 
 const TEMPLATE = templateSummarySchema.parse({
   agentMetadata: {
@@ -422,6 +427,7 @@ interface ApiHarness {
     readonly dispose: ReturnType<typeof vi.fn>;
     readonly listener: (activity: BatchActivity) => void;
   }>;
+  readonly historyList: ReturnType<typeof vi.fn<OnePixApi["history"]["list"]>>;
   readonly listTemplates: ReturnType<typeof vi.fn<OnePixApi["templates"]["list"]>>;
   readonly i2vCatalog: ReturnType<
     typeof vi.fn<OnePixApi["providers"]["i2vCatalog"]>
@@ -509,6 +515,8 @@ function createApiHarness(
   >().mockResolvedValue([]);
   const workflowCatalog = vi.fn<OnePixApi["providers"]["workflowCatalog"]>()
     .mockResolvedValue(workflows);
+  const historyList = vi.fn<OnePixApi["history"]["list"]>()
+    .mockResolvedValue(EMPTY_HISTORY_PAGE);
   const providerRefresh = vi.fn<OnePixApi["providers"]["refreshWorkflows"]>()
     .mockResolvedValue({
       profile_id: RUNNINGHUB_PROFILE.profile_id,
@@ -553,7 +561,26 @@ function createApiHarness(
       },
     },
     health: { get: async () => ({}) },
-    project: {} as OnePixApi["project"],
+    project: {
+      create: vi.fn(),
+      list: vi.fn(async () => [{
+        availability: "available" as const,
+        display_name: "Spring launch",
+        project_id: PROJECT_WORKSPACE_ID,
+        revision: 1,
+        schema_version: 1 as const,
+      }]),
+      listFiles: vi.fn(),
+      openFolder: vi.fn(),
+      pickFolder: vi.fn(async () => undefined),
+      previewFile: vi.fn(),
+      referenceFile: vi.fn(),
+      referenceFileForAgent: vi.fn(),
+      relocate: vi.fn(),
+      remove: vi.fn(),
+      rename: vi.fn(),
+      renameTask: vi.fn(),
+    },
     history: {
       deleteTask: async () => {
         throw new Error("Quick Create does not delete history");
@@ -564,7 +591,7 @@ function createApiHarness(
       get: async () => {
         throw new Error("Quick Create does not read history");
       },
-      list: async () => EMPTY_HISTORY_PAGE,
+      list: historyList,
       resourceUsage: async () => {
         throw new Error("Quick Create does not read task resource usage");
       },
@@ -632,6 +659,7 @@ function createApiHarness(
     batchSubscriptions,
     cancel,
     i2vCatalog,
+    historyList,
     listTemplates,
     prepare,
     providerList,
@@ -675,6 +703,11 @@ function renderWorkbench(harness = createApiHarness()) {
 
 async function readyForm(): Promise<void> {
   await screen.findByText("Utility ready");
+  if (screen.queryByRole("combobox", { name: "Template" }) === null) {
+    const manual = screen.getByRole("radio", { name: "Manual" });
+    await waitFor(() => expect(manual).not.toHaveProperty("disabled", true));
+    await userEvent.click(manual);
+  }
   const template = await screen.findByRole("combobox", { name: "Template" });
   await waitFor(() => expect(
     [...(template as HTMLSelectElement).options]
@@ -818,6 +851,7 @@ describe("Batch Quick Create", () => {
 
     await waitFor(() => expect(workbench.harness.batchStart).toHaveBeenCalledTimes(1));
     const submitted = workbench.harness.batchStart.mock.calls[0]?.[0];
+    expect(workbench.harness.batchStart.mock.calls[0]?.[1]).toEqual(GLOBAL_WORKSPACE);
     expect(submitted?.topics).toEqual(["Alpha", "Beta"]);
     expect(Object.isFrozen(submitted)).toBe(true);
     expect(Object.isFrozen(submitted?.topics)).toBe(true);
@@ -846,7 +880,8 @@ describe("Batch Quick Create", () => {
       screen.getByRole("list", { name: "Batch items" }).querySelectorAll("li"),
     ).toHaveLength(2);
     expect(document.querySelector(".batch-progress-list article")).toBeNull();
-    expect(document.body.textContent).not.toMatch(/task_child_alpha|output|\/private/iu);
+    expect(screen.getByLabelText("Batch activity").textContent)
+      .not.toMatch(/task_child_alpha|output|\/private/iu);
 
     await userEvent.click(screen.getByRole("button", { name: "Cancel batch" }));
     expect(workbench.harness.batchCancel).toHaveBeenCalledWith("task_batch_a");
@@ -918,8 +953,7 @@ describe("Standard Quick Create", () => {
       .getAttribute("data-height")).toBe("48");
     expect(screen.getByRole("navigation", { name: "Project navigation" }))
       .toBeDefined();
-    expect(screen.getByRole("group", { name: "Workbench navigation" }))
-      .toBeDefined();
+    expect(screen.getByTestId("project-sidebar")).toBeDefined();
     expect(screen.getByRole("complementary", { name: "Workspace context" }))
       .toBeDefined();
     expect(screen.getAllByRole("separator")).toHaveLength(2);
@@ -932,6 +966,49 @@ describe("Standard Quick Create", () => {
       .toBeDefined();
     expect(within(main).getByRole("heading", { name: "Providers" }))
       .toBeDefined();
+    workbench.unmount();
+  });
+
+  it("integrates the real project sidebar and project-aware New Task without replacing the resizable shell", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
+    const harness = createApiHarness();
+    const workbench = renderWorkbench(harness);
+    const user = userEvent.setup();
+
+    expect(await screen.findByText("Projects")).toBeDefined();
+    expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
+    expect(screen.getByText("Other")).toBeDefined();
+    expect(screen.getByTestId("configuration-nav").textContent)
+      .toContain("MemoryKnowledgeSkill librarySettings");
+    expect(screen.getAllByRole("separator")).toHaveLength(2);
+
+    const taskTitle = screen.getByRole("textbox", { name: "Task title" });
+    await user.clear(taskTitle);
+    await user.type(taskTitle, "Spring campaign short");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Project (optional)" }),
+      PROJECT_WORKSPACE_ID,
+    );
+    await user.click(screen.getByRole("radio", { name: "Manual" }));
+    await readyForm();
+    await user.type(screen.getByRole("textbox", { name: "Script" }), "A focused launch story.");
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Launch story");
+    await user.click(screen.getByRole("button", { name: "Create video" }));
+
+    await waitFor(() => expect(harness.start).toHaveBeenCalledWith(
+      "task_quick_a",
+      expect.objectContaining({ pipeline_id: "standard" }),
+      {
+        display_title: "Spring campaign short",
+        output_policy: "project",
+        project_id: PROJECT_WORKSPACE_ID,
+      },
+    ));
+    expect(screen.getByRole("combobox", { name: "Project (optional)" }))
+      .toHaveProperty("disabled", true);
+    expect(document.querySelector("#templates")).not.toBeNull();
+    expect(document.querySelector("#history")).not.toBeNull();
+    expect(document.querySelector("#settings")).not.toBeNull();
     workbench.unmount();
   });
 
@@ -1022,7 +1099,7 @@ describe("Standard Quick Create", () => {
         pipeline_id: "standard",
         pipeline_version: "1.0.0",
         schema_version: 1,
-      }),
+      }, GLOBAL_WORKSPACE),
     );
     expect(workbench.harness.start).toHaveBeenCalledTimes(1);
     expect(workbench.harness.subscriptions[0]?.taskId).toBe("task_quick_a");
@@ -1073,6 +1150,7 @@ describe("Standard Quick Create", () => {
         pipeline_version: "1.0.0",
         schema_version: 1,
       },
+      GLOBAL_WORKSPACE,
     ));
     expect(workbench.harness.resourceSelectAssets).toHaveBeenCalledWith("task_quick_b");
     expect(document.querySelector("dialog")).toBeNull();
@@ -1124,6 +1202,7 @@ describe("Standard Quick Create", () => {
         pipeline_version: "1.0.0",
         schema_version: 1,
       },
+      GLOBAL_WORKSPACE,
     ));
     expect(workbench.harness.resourceSelect.mock.calls).toEqual([
       ["task_quick_b", "image"],
@@ -1182,6 +1261,7 @@ describe("Standard Quick Create", () => {
         pipeline_version: "1.0.0",
         schema_version: 1,
       },
+      GLOBAL_WORKSPACE,
     ));
     expect(harness.resourceSelectImages).toHaveBeenCalledWith("task_quick_b");
     expect(document.querySelector("dialog")).toBeNull();
@@ -1298,7 +1378,7 @@ describe("Standard Quick Create", () => {
       pipeline_id: "action-transfer",
       pipeline_version: "1.0.0",
       schema_version: 1,
-    });
+    }, GLOBAL_WORKSPACE);
     expect(harness.resourceSelect.mock.calls).toEqual([
       ["task_quick_b", "image"],
       ["task_quick_b", "video"],
@@ -1371,6 +1451,7 @@ describe("Standard Quick Create", () => {
           reference_video: ASSET_VIDEO,
         }),
       }),
+      GLOBAL_WORKSPACE,
     ));
     expect(document.body.textContent).not.toMatch(
       /character\.png|reference\.mp4|replacement\.webp/,
@@ -1662,7 +1743,7 @@ describe("Standard Quick Create", () => {
         pipeline_id: "standard",
         pipeline_version: "1.0.0",
         schema_version: 1,
-      }),
+      }, GLOBAL_WORKSPACE),
     );
     workbench.unmount();
   });
@@ -1737,7 +1818,7 @@ describe("Standard Quick Create", () => {
       SECOND_VISUAL_WORKFLOW,
       VIDEO_WORKFLOW,
     ]);
-    harness.listTemplates.mockResolvedValueOnce([
+    harness.listTemplates.mockResolvedValue([
       TEMPLATE,
       VIDEO_TEMPLATE,
       STATIC_TEMPLATE,
@@ -2063,6 +2144,8 @@ describe("Standard Quick Create", () => {
     expect(screen.getByRole("alert").textContent).toContain("Task execution failed");
     await userEvent.click(screen.getByRole("button", { name: "Resume task" }));
     expect(workbench.harness.resume).toHaveBeenCalledWith("task_quick_a");
+    const otherHistoryCallsBeforeCompletion = workbench.harness.historyList.mock.calls
+      .filter(([query]) => query.group?.kind === "other").length;
 
     emit(workbench.harness, {
       action: "Pipeline completed",
@@ -2097,6 +2180,10 @@ describe("Standard Quick Create", () => {
       PLAYBACK.url,
     );
     expect(workbench.harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(
+      workbench.harness.historyList.mock.calls
+        .filter(([query]) => query.group?.kind === "other"),
+    ).toHaveLength(otherHistoryCallsBeforeCompletion + 1));
     await waitFor(() => expect(
       screen.getByRole("button", { name: "Use in Quick Create" }),
     ).not.toHaveProperty("disabled", true));
@@ -3234,8 +3321,8 @@ describe("Standard Quick Create", () => {
       "templates",
       "updates",
     ]);
-    expect(screen.getByRole("link", { name: "History" }).getAttribute("href"))
-      .toBe("#history");
+    expect(screen.getByRole("button", { name: "Other" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Settings" })).toBeDefined();
     const tasks = document.querySelector("#tasks");
     const templates = document.querySelector("#templates");
     const history = document.querySelector("#history");
@@ -3290,6 +3377,7 @@ describe("Standard Quick Create", () => {
     expect(appCss).toMatch(/\.batch-progress-list\s*\{[^}]*max-height:\s*20rem[^}]*overflow:\s*auto/s);
     expect(appCss).toMatch(/\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\) auto/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.quick-create-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.new-task-context-controls\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.digital-human-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.image-to-video-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);

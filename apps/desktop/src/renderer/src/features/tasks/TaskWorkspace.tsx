@@ -31,11 +31,14 @@ import {
   type TaskActivityState,
   type TaskPhase,
 } from "./TaskActivity.js";
+import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
 
-type Api = Window["onePix"];
+type Api = WorkspaceScopedOnePixApi;
 
 interface TaskWorkspaceProps {
   readonly api: Api;
+  readonly contextControls?: React.ReactNode;
+  readonly defaultCreationSurface?: "agent" | "direct";
   readonly onActiveChange?: (active: boolean) => void;
   readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
@@ -63,6 +66,8 @@ type SubscriptionOwner = BatchSubscriptionOwner | TaskSubscriptionOwner;
 
 export function TaskWorkspace({
   api,
+  contextControls,
+  defaultCreationSurface = "direct",
   onActiveChange,
   templateEntry,
   utilityReady,
@@ -72,7 +77,9 @@ export function TaskWorkspace({
   const [activity, setActivity] = useState<TaskActivityState>();
   const [batchActivity, setBatchActivity] = useState<BatchActivityState>();
   const [agentActive, setAgentActive] = useState(false);
-  const [creationSurface, setCreationSurface] = useState<"agent" | "direct">("direct");
+  const [creationSurface, setCreationSurface] = useState<"agent" | "direct">(
+    defaultCreationSurface,
+  );
   const [creationKind, setCreationKind] = useState<
     "assets" | "avatar" | "batch" | "motion" | "script" | "transfer"
   >("script");
@@ -474,7 +481,7 @@ export function TaskWorkspace({
   }, [active, templateEntry]);
 
   return (
-    <section aria-labelledby="tasks-heading" className="workbench-band" id="tasks">
+    <section aria-labelledby="tasks-heading" className="workbench-band">
       <div className="band-content task-content quick-create-flow">
         <div className="task-workspace-heading">
           <div className="task-heading-copy">
@@ -509,8 +516,10 @@ export function TaskWorkspace({
               </button>
             </div>
           </div>
-          {creationSurface === "direct" ? (
-            <div aria-label={t("tasks.sourceGroup")} className="segmented-control source-type-control" role="group">
+        </div>
+        {contextControls}
+        {creationSurface === "direct" ? (
+          <div aria-label={t("tasks.sourceGroup")} className="segmented-control source-type-control" role="group">
             <button
               aria-label={t("tasks.source.script")}
               aria-pressed={creationKind === "script"}
@@ -577,9 +586,8 @@ export function TaskWorkspace({
               <ListVideo aria-hidden="true" size={15} />
               <span>{t("tasks.source.batch")}</span>
             </button>
-            </div>
-          ) : null}
-        </div>
+          </div>
+        ) : null}
         {creationSurface === "agent" ? (
           <AgentPlanningWorkspace
             api={api.agent}

@@ -631,27 +631,15 @@ describe("createOnePixApi", () => {
     expect(port.invocations).toEqual([]);
   });
 
-  it("defaults temporary task and batch workspace arguments inside Preload", async () => {
+  it("rejects task and batch starts that omit an explicit workspace", async () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);
 
-    await api.task.start("task_1", PIPELINE_REQUEST);
-    await api.batch.start(BATCH_INPUT);
-
-    expect(port.invocations).toEqual([
-      {
-        channel: ipcChannels.taskStart,
-        request: {
-          input: PIPELINE_REQUEST,
-          task_id: "task_1",
-          workspace: DEFAULT_WORKSPACE,
-        },
-      },
-      {
-        channel: ipcChannels.batchStart,
-        request: { input: BATCH_INPUT, workspace: DEFAULT_WORKSPACE },
-      },
-    ]);
+    await expect(Reflect.apply(api.task.start, api.task, ["task_1", PIPELINE_REQUEST]))
+      .rejects.toMatchObject({ code: "M1_PRELOAD_INVALID_REQUEST" });
+    await expect(Reflect.apply(api.batch.start, api.batch, [BATCH_INPUT]))
+      .rejects.toMatchObject({ code: "M1_PRELOAD_INVALID_REQUEST" });
+    expect(port.invocations).toEqual([]);
   });
 
   it("maps prepared Quick Create and opaque resource selection to fixed channels", async () => {
@@ -663,7 +651,7 @@ describe("createOnePixApi", () => {
     await api.resource.select(prepared.task_id, "video");
     const selectedAssets = await api.resource.selectAssets(prepared.task_id);
     const selectedImages = await api.resource.selectImages(prepared.task_id);
-    await api.task.start(prepared.task_id, PIPELINE_REQUEST);
+    await api.task.start(prepared.task_id, PIPELINE_REQUEST, DEFAULT_WORKSPACE);
 
     expect(prepared).toEqual({ task_id: "task_1" });
     expect(selected).toEqual({
@@ -909,7 +897,8 @@ describe("createOnePixApi", () => {
       },
     });
     await expect(api.task.prepare()).resolves.toEqual({ task_id: "task_1" });
-    await expect(api.task.start("task_1", PIPELINE_REQUEST)).resolves.toEqual({ task_id: "task_1" });
+    await expect(api.task.start("task_1", PIPELINE_REQUEST, DEFAULT_WORKSPACE))
+      .resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.cancel("task_1")).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.resume("task_1")).resolves.toEqual({ task_id: "task_1" });
     await expect(api.resource.selectAssets("task_1")).resolves.toMatchObject({
@@ -1146,11 +1135,19 @@ describe("createOnePixApi", () => {
       ]);
       return true;
     });
-    await expect(api.task.start("task_1", { source: "clip.mov" } as never)).rejects.toSatisfy((error: unknown) => {
+    await expect(api.task.start(
+      "task_1",
+      { source: "clip.mov" } as never,
+      DEFAULT_WORKSPACE,
+    )).rejects.toSatisfy((error: unknown) => {
       expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
       return true;
     });
-    await expect(api.task.start("Task_1" as never, PIPELINE_REQUEST)).rejects.toSatisfy((error: unknown) => {
+    await expect(api.task.start(
+      "Task_1" as never,
+      PIPELINE_REQUEST,
+      DEFAULT_WORKSPACE,
+    )).rejects.toSatisfy((error: unknown) => {
       expectFailure(error, "M1_PRELOAD_INVALID_REQUEST", "Invalid request");
       return true;
     });
@@ -1177,7 +1174,11 @@ describe("createOnePixApi", () => {
       error: { code: "M1_UTILITY_NOT_READY", message: "/private/provider-secret" },
       ok: false,
     };
-    await expect(api.task.start("task_1", PIPELINE_REQUEST)).rejects.toSatisfy((error: unknown) => {
+    await expect(api.task.start(
+      "task_1",
+      PIPELINE_REQUEST,
+      DEFAULT_WORKSPACE,
+    )).rejects.toSatisfy((error: unknown) => {
       expectFailure(error, "M1_UTILITY_NOT_READY", "Service unavailable", [
         "/private",
         "provider-secret",
@@ -1655,7 +1656,7 @@ describe("createOnePixApi", () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);
 
-    await expect(api.batch.start(BATCH_INPUT)).resolves.toEqual({
+    await expect(api.batch.start(BATCH_INPUT, DEFAULT_WORKSPACE)).resolves.toEqual({
       batch_id: "task_batch",
     });
     await expect(api.batch.cancel("task_batch")).resolves.toEqual({
@@ -1668,7 +1669,7 @@ describe("createOnePixApi", () => {
       },
       { channel: ipcChannels.batchCancel, request: { batch_id: "task_batch" } },
     ]);
-    expect(JSON.stringify(await api.batch.start(BATCH_INPUT))).not.toMatch(
+    expect(JSON.stringify(await api.batch.start(BATCH_INPUT, DEFAULT_WORKSPACE))).not.toMatch(
       /child_task_ids|output|path/iu,
     );
   });

@@ -1,21 +1,20 @@
-import {
-  History,
-  LayoutTemplate,
-  ListTodo,
-  Settings,
-} from "lucide-react";
-import type { TemplateSummary } from "@onepix/contracts";
+import type {
+  RendererProjectSummaryV1,
+  TemplateSummary,
+} from "@onepix/contracts";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
 import { HistoryWorkbench } from "./features/history/HistoryWorkbench.js";
+import { ProjectSidebar } from "./features/projects/ProjectSidebar.js";
 import { SettingsPanel } from "./features/settings/SettingsPanel.js";
 import { SystemStatus, type HealthState } from "./features/system/SystemStatus.js";
-import { TaskWorkspace } from "./features/tasks/TaskWorkspace.js";
+import { NewTaskWorkspace } from "./features/tasks/NewTaskWorkspace.js";
 import { TemplatePreview } from "./features/templates/TemplatePreview.js";
 import { WorkspaceShell } from "./features/workspace/WorkspaceShell.js";
 import {
   initialWorkspaceState,
   reduceWorkspaceState,
+  type WorkspaceDestination,
 } from "./features/workspace/workspace-state.js";
 import {
   templateEntryRequest,
@@ -34,11 +33,14 @@ function Workbench(): React.JSX.Element {
     initialWorkspaceState,
   );
   const [templateEntry, setTemplateEntry] = useState<TemplateEntryRequest>();
+  const [projects, setProjects] = useState<readonly RendererProjectSummaryV1[]>([]);
+  const [historyRefreshRevision, setHistoryRefreshRevision] = useState(0);
   const [workflowActive, setWorkflowActive] = useState(false);
   const [workflowCatalogRevision, setWorkflowCatalogRevision] = useState(0);
   const healthGeneration = useRef(0);
   const mounted = useRef(false);
   const templateEntryCounter = useRef(0);
+  const workflowWasActive = useRef(false);
 
   const refreshHealth = useCallback(async () => {
     const generation = ++healthGeneration.current;
@@ -90,30 +92,80 @@ function Workbench(): React.JSX.Element {
     window.location.hash = "tasks";
   }, [workflowActive]);
 
+  const navigate = useCallback((destination: WorkspaceDestination) => {
+    dispatchWorkspace({ destination, type: "destination.navigate" });
+    switch (destination.kind) {
+      case "new-task":
+        window.location.hash = "tasks";
+        break;
+      case "configuration":
+        if (destination.section === "settings") window.location.hash = "settings";
+        break;
+      case "other":
+      case "project":
+      case "task":
+        window.location.hash = "history";
+        break;
+      case "templates":
+        window.location.hash = "templates";
+        break;
+    }
+  }, []);
+
+  const resetNewTask = useCallback(() => {
+    dispatchWorkspace({ type: "new-task.reset" });
+    window.location.hash = "tasks";
+  }, []);
+
+  const workflowActiveChanged = useCallback((active: boolean) => {
+    setWorkflowActive(active);
+    if (workflowWasActive.current && !active) {
+      setHistoryRefreshRevision((revision) => revision + 1);
+    }
+    workflowWasActive.current = active;
+  }, []);
+
   const navigation = (
-    <div aria-label={t("app.navigation")} className="app-nav" role="group">
-      <a aria-label={t("nav.tasks")} href="#tasks" title={t("nav.tasks")}>
-        <ListTodo aria-hidden="true" size={18} />
-      </a>
-      <a aria-label={t("nav.templates")} href="#templates" title={t("nav.templates")}>
-        <LayoutTemplate aria-hidden="true" size={18} />
-      </a>
-      <a aria-label={t("nav.history")} href="#history" title={t("nav.history")}>
-        <History aria-hidden="true" size={18} />
-      </a>
-      <a aria-label={t("nav.settings")} href="#settings" title={t("nav.settings")}>
-        <Settings aria-hidden="true" size={18} />
-      </a>
-    </div>
+    <ProjectSidebar
+      api={api}
+      destination={workspace.destination}
+      historyRefreshRevision={historyRefreshRevision}
+      newTaskDisabled={workflowActive}
+      onNavigate={navigate}
+      onNewTask={resetNewTask}
+      onProjectRemoved={(projectId) => dispatchWorkspace({
+        project_id: projectId,
+        type: "project.removed",
+      })}
+      onProjectsChanged={setProjects}
+    />
   );
   const currentSurfaces = (
     <>
       {workspace.viewport === "wide" ? null : (
         <SystemStatus onRetry={() => void refreshHealth()} state={health} />
       )}
-      <TaskWorkspace
+      <NewTaskWorkspace
         api={api}
-        onActiveChange={setWorkflowActive}
+        onActiveChange={workflowActiveChanged}
+        onOutputSelected={(outputPolicy) => dispatchWorkspace({
+          output_policy: outputPolicy,
+          type: "new-task.output-selected",
+        })}
+        onProjectCleared={() => dispatchWorkspace({
+          type: "new-task.project-cleared",
+        })}
+        onProjectSelected={(projectId) => dispatchWorkspace({
+          project_id: projectId,
+          type: "new-task.project-selected",
+        })}
+        onTitleChanged={(title) => dispatchWorkspace({
+          display_title: title,
+          type: "new-task.title-changed",
+        })}
+        onWorkspaceLocked={() => dispatchWorkspace({ type: "draft.locked" })}
+        projects={projects}
+        selection={workspace.newTask}
         {...(templateEntry === undefined ? {} : { templateEntry })}
         utilityReady={health === "ready"}
         workflowCatalogRevision={workflowCatalogRevision}

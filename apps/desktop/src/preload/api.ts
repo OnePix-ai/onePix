@@ -71,7 +71,7 @@ export interface OnePixApi {
   batch: {
     start(
       input: IpcRequest<typeof ipcChannels.batchStart>["input"],
-      workspace?: TaskWorkspaceSelectionV1,
+      workspace: TaskWorkspaceSelectionV1,
     ): Promise<IpcSuccessValue<typeof ipcChannels.batchStart>>;
     cancel(
       batchId: IpcRequest<typeof ipcChannels.batchCancel>["batch_id"],
@@ -189,7 +189,7 @@ export interface OnePixApi {
     start(
       taskId: IpcRequest<typeof ipcChannels.taskStart>["task_id"],
       input: IpcRequest<typeof ipcChannels.taskStart>["input"],
-      workspace?: TaskWorkspaceSelectionV1,
+      workspace: TaskWorkspaceSelectionV1,
     ): Promise<IpcSuccessValue<typeof ipcChannels.taskStart>>;
     cancel(
       taskId: IpcRequest<typeof ipcChannels.taskCancel>["task_id"],
@@ -380,15 +380,11 @@ function notifyListener<Event>(listener: EventListener<Event>, event: Event): vo
 }
 
 export function createOnePixApi(port: IpcRendererPort): OnePixApi {
-  const defaultWorkspace = Object.freeze({
-    display_title: "新任务",
-    output_policy: "global" as const,
-  });
-  const workspaceOrDefault = (
-    workspace: TaskWorkspaceSelectionV1 | undefined,
+  const requiredWorkspace = (
+    workspace: TaskWorkspaceSelectionV1,
   ): TaskWorkspaceSelectionV1 => {
     try {
-      return taskWorkspaceSelectionSchema.parse(workspace ?? defaultWorkspace);
+      return taskWorkspaceSelectionSchema.parse(workspace);
     } catch {
       throw invalidRequest();
     }
@@ -584,10 +580,10 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
     batch: Object.freeze({
       start: async (
         input: IpcRequest<typeof ipcChannels.batchStart>["input"],
-        workspace?: TaskWorkspaceSelectionV1,
+        workspace: TaskWorkspaceSelectionV1,
       ) => invoke(ipcChannels.batchStart, {
         input,
-        workspace: workspaceOrDefault(workspace),
+        workspace: requiredWorkspace(workspace),
       }),
       cancel: (
         batchId: IpcRequest<typeof ipcChannels.batchCancel>["batch_id"],
@@ -742,11 +738,11 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       start: async (
         taskId: IpcRequest<typeof ipcChannels.taskStart>["task_id"],
         input: IpcRequest<typeof ipcChannels.taskStart>["input"],
-        workspace?: TaskWorkspaceSelectionV1,
+        workspace: TaskWorkspaceSelectionV1,
       ) => invoke(ipcChannels.taskStart, {
         input,
         task_id: taskId,
-        workspace: workspaceOrDefault(workspace),
+        workspace: requiredWorkspace(workspace),
       }),
       cancel: (
         taskId: IpcRequest<typeof ipcChannels.taskCancel>["task_id"],

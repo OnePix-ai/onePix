@@ -56,6 +56,7 @@ const longProviderModelId = `model_${"x".repeat(120)}`;
 const viewports = [
   { height: 844, layout: "compact", width: 320 },
   { height: 844, layout: "compact", width: 390 },
+  { height: 900, layout: "medium", width: 800 },
   { height: 800, layout: "wide", width: 1280 },
   { height: 1200, layout: "wide", width: 3840 },
 ] as const;
@@ -352,6 +353,7 @@ async function localizedLayoutGeometry(
 ): Promise<{
   readonly clipped: readonly string[];
   readonly documentOverflow: boolean;
+  readonly ellipsized: readonly string[];
   readonly lang: string;
   readonly listOverflow: readonly string[];
   readonly order: readonly string[];
@@ -384,13 +386,19 @@ async function localizedLayoutGeometry(
     const sections = [
       ...document.querySelectorAll<HTMLElement>("main > .workbench-band"),
     ].filter(visible);
+    const overflowed = candidates.filter(
+      (element) => element.scrollWidth > element.clientWidth + 1,
+    );
     return {
-      clipped: candidates
-        .filter((element) => element.scrollWidth > element.clientWidth + 1)
+      clipped: overflowed
+        .filter((element) => getComputedStyle(element).textOverflow !== "ellipsis")
         .map(named),
       documentOverflow:
         document.documentElement.scrollWidth >
           document.documentElement.clientWidth,
+      ellipsized: overflowed
+        .filter((element) => getComputedStyle(element).textOverflow === "ellipsis")
+        .map(named),
       lang: document.documentElement.lang,
       listOverflow: lists
         .filter((element) => element.scrollWidth > element.clientWidth + 1)
@@ -492,6 +500,7 @@ describe("onePix renderer Electron layout fixture", () => {
         await expect.poll(() => page.evaluate(() => document.documentElement.lang))
           .toBe("en-US");
         await page.getByText("Utility ready").waitFor();
+        await page.getByRole("radio", { exact: true, name: "Manual" }).click();
         await page.getByRole("combobox", { exact: true, name: "Template" }).waitFor();
         await page.getByRole("button", { exact: true, name: "Batch" }).click();
         const layoutTopics = Array.from(
@@ -806,9 +815,11 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(runtimeIdentity.electronVersion).toBe(electronPackageVersion);
         expect(realpathSync(runtimeIdentity.executablePath)).toBe(electronExecutable);
         expect(geometry.apiKeys).toEqual([
+          "agent",
           "batch",
           "health",
           "history",
+          "project",
           "providers",
           "resource",
           "settings",
@@ -836,6 +847,8 @@ describe("onePix renderer Electron layout fixture", () => {
         );
         if (layout === "compact") {
           expect(geometry.main?.width).toBe(geometry.bodyWidth);
+        } else if (layout === "medium") {
+          expect(geometry.main?.width).toBe(geometry.bodyWidth - 220);
         } else {
           expect(geometry.main?.width).toBe(geometry.bodyWidth - 480);
         }
@@ -894,6 +907,7 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(await localizedLayoutGeometry(page, width)).toEqual({
           clipped: [],
           documentOverflow: false,
+          ellipsized: layout === "compact" ? [] : ["project-task-label"],
           lang: "en-US",
           listOverflow: [],
           order: ["tasks", "templates", "history", "settings"],
@@ -911,6 +925,7 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(await localizedLayoutGeometry(page, width)).toEqual({
           clipped: [],
           documentOverflow: false,
+          ellipsized: layout === "compact" ? [] : ["project-task-label"],
           lang: "zh-CN",
           listOverflow: [],
           order: ["tasks", "templates", "history", "settings"],

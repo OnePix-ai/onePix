@@ -83,6 +83,29 @@ function cancelledBatchActivity() {
 }
 
 contextBridge.exposeInMainWorld("onePix", {
+  agent: {
+    approveAndStart: async () => {
+      throw new Error("Agent unavailable in layout fixture");
+    },
+    cancel: async () => {
+      throw new Error("Agent unavailable in layout fixture");
+    },
+    current: async () => ({
+      availability: { available: false, reason: "provider_unavailable" },
+      session: null,
+    }),
+    importDocument: async () => {
+      throw new Error("Agent unavailable in layout fixture");
+    },
+    plan: async () => {
+      throw new Error("Agent unavailable in layout fixture");
+    },
+    reject: async () => {
+      throw new Error("Agent unavailable in layout fixture");
+    },
+    removeDocument: async () => undefined,
+    subscribe: () => () => undefined,
+  },
   batch: {
     cancel: async (batchId) => {
       batchActivityListener?.(cancelledBatchActivity());
@@ -162,6 +185,10 @@ contextBridge.exposeInMainWorld("onePix", {
     workflowCatalog: async () => ipcRenderer.invoke(providerFixtureChannel, {
       operation: "workflowCatalog",
     }),
+  },
+  project: {
+    list: async () => [],
+    pickFolder: async () => undefined,
   },
   resource: {
     select: async (taskId) => ({

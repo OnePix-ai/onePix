@@ -6,8 +6,9 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
 import { createDigitalHumanPipelineRequest } from
   "./digital-human-request.js";
+import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
 
-type Api = Window["onePix"];
+type Api = WorkspaceScopedOnePixApi;
 type ImageRole = "character" | "product";
 
 export interface DigitalHumanFormProps {

@@ -16,8 +16,9 @@ import {
   matchesTemplateEntry,
   type TemplateEntryRequest,
 } from "../templates/template-entry.js";
+import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
 
-type Api = Window["onePix"];
+type Api = WorkspaceScopedOnePixApi;
 type WorkflowCatalogEntry = Awaited<
   ReturnType<Api["providers"]["workflowCatalog"]>
 >[number];

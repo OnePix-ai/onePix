@@ -80,7 +80,10 @@ function localizedApi(): OnePixApi {
       subscribe: () => () => undefined,
     },
     health: { get: async () => ({}) },
-    project: {} as OnePixApi["project"],
+    project: {
+      list: async () => [],
+      pickFolder: async () => undefined,
+    } as unknown as OnePixApi["project"],
     history: {
       deleteTask: async () => ({
         schema_version: 1,
@@ -177,8 +180,10 @@ describe("Renderer task localization", () => {
     render(<App />);
 
     expect(await screen.findByRole("main", { name: "onePix 工作台" })).toBeDefined();
-    expect(screen.getByRole("group", { name: "工作台导航" })).toBeDefined();
-    expect(screen.getByRole("link", { name: "模板" })).toBeDefined();
+    expect(screen.getByTestId("project-sidebar")).toBeDefined();
+    expect(screen.getByText("项目")).toBeDefined();
+    expect(screen.getByRole("button", { name: "新任务" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "记忆" })).toBeDefined();
     expect(await screen.findByRole("heading", { name: "执行服务" })).toBeDefined();
     expect(await screen.findByText("执行服务已就绪")).toBeDefined();
 
@@ -209,6 +214,9 @@ describe("Renderer task localization", () => {
     const taskBand = document.querySelector("#tasks");
     if (!(taskBand instanceof HTMLElement)) throw new Error("Tasks band missing");
     const tasks = within(taskBand);
+    const manual = await tasks.findByRole("radio", { name: "手动" });
+    await waitFor(() => expect(manual).not.toHaveProperty("disabled", true));
+    await userEvent.click(manual);
     expect(await tasks.findByRole("heading", { name: "快速创作" })).toBeDefined();
     await waitFor(() => expect(document.documentElement.lang).toBe("zh-CN"));
     expect(tasks.getByRole("group", { name: "创作来源" })).toBeDefined();

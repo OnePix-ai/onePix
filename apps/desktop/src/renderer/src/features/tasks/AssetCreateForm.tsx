@@ -9,8 +9,9 @@ import {
   assetCreateTemplateId,
   createAssetPipelineRequest,
 } from "./asset-create-request.js";
+import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
 
-type Api = Window["onePix"];
+type Api = WorkspaceScopedOnePixApi;
 
 export interface AssetCreateFormProps {
   readonly active: boolean;

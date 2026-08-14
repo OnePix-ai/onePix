@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi } from "../../src/preload/api.js";
+import { scopedOnePixApi } from "../../src/renderer/src/features/tasks/NewTaskWorkspace.js";
 import { TaskWorkspace } from "../../src/renderer/src/features/tasks/TaskWorkspace.js";
 
 const NOW = "2026-08-05T09:00:00.000Z";
@@ -123,7 +124,10 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
   } as unknown as OnePixApi;
   return {
     agent,
-    api,
+    api: scopedOnePixApi(api, {
+      display_title: "新任务",
+      output_policy: "global",
+    }),
     disposeAgent,
     emit(session: AgentSessionViewV1, sequence: number) {
       act(() => agentListener?.({ schema_version: 1, sequence, session, timestamp: NOW }));
@@ -146,8 +150,8 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    expect(screen.getByRole("radio", { name: "Direct" })).toBeDefined();
-    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    expect(screen.getByRole("radio", { name: "Manual" })).toBeDefined();
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
     const goal = await screen.findByRole("textbox", {
       name: "Describe what you want to create",
     });
@@ -202,7 +206,7 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
     await user.click(screen.getByRole("button", { name: "Revise" }));
     const goal = screen.getByRole("textbox", { name: "Describe what you want to create" });
@@ -210,7 +214,7 @@ describe("inline Agent planning workspace", () => {
     expect(screen.queryByRole("button", { name: "Approve and run" })).toBeNull();
   });
 
-  it("keeps Direct usable when Agent planning is unavailable", async () => {
+  it("keeps Manual usable when Agent planning is unavailable", async () => {
     const harness = createWorkspaceApi();
     harness.agent.current.mockResolvedValue({
       availability: { available: false, reason: "provider_unavailable" },
@@ -225,10 +229,10 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
     expect(await screen.findByText("Agent planning unavailable")).toBeDefined();
     expect(screen.getByRole("button", { name: "Plan" })).toHaveProperty("disabled", true);
-    await user.click(screen.getByRole("radio", { name: "Direct" }));
+    await user.click(screen.getByRole("radio", { name: "Manual" }));
     expect(screen.getByRole("group", { name: "Source type" })).toBeDefined();
   });
 
@@ -243,7 +247,7 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
     await user.click(await screen.findByRole("button", { name: "Reject" }));
 
     expect(harness.agent.reject).toHaveBeenCalledWith({
@@ -265,7 +269,7 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
     await user.type(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a short product video.",
