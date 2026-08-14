@@ -22,7 +22,10 @@ Task 2: exception PASS / complete (Prepared→Stolen cleanup is ownership-condit
 Task 3: implementation dispatched (base a806d3a; brief task-3-brief.md; consumes reviewed native protocol/lease/publication from Tasks 1–2; report task-3-report.md)
 Task 3: fix round 1/5 (3 Important open — production-callable test factory bypasses verified helper authority, publish/probe accept each other's success terminal, and kill/error can release the global permit without an observed child exit; commit e0e8504)
 Task 3: fix round 1/5 PASS / complete (test bypass removed from production surface, success terminals operation-bound, permit release requires observed exit, manifest reads are preallocation-bounded; independent Spec PASS and Quality Approved with no Critical/Important; controller fresh focused 63/63, typecheck, desktop build, supply-chain 262, and diff-check PASS; commit 4a648ab)
-- [ ] Task 4: Durable publication intents and native ProjectOutputPublisher
+- [x] Task 4: Durable publication intents and native ProjectOutputPublisher
+Task 4: implementation dispatched (base 330daf2; brief task-4-brief.md; consumes Task3 mandatory durable acknowledgment callback and reviewed native outcome semantics; report task-4-report.md)
+Task 4: fix round 1/5 (2 Important open — low-to-high marker reads can hide a concurrently inserted corrupt committed authority behind retained precedence, and create-only recovery enumerates the unbounded task directory instead of probing 32 fixed slots; commit 831ace2)
+Task 4: fix round 1/5 PASS / complete (high-to-low stable append-only snapshot; authority-namespaced fixed 32-slot recovery with no directory enumeration; test-only timeout cascade fixed without production changes; independent Spec PASS and Quality Approved with no Critical/Important; controller fresh core+atomic 108/108, typecheck, desktop build, supply-chain 262, and diff-check PASS; commits 4560ad4, fd4295a)
 - [ ] Task 5: Lease project relocation/removal and preserve project invariants
 - [ ] Task 6: Retryable Agent Batch workspace rollback
 - [ ] Task 7: Native build, target manifest, packaging, signing, and Linux lane
