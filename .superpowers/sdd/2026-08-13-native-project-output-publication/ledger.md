@@ -35,6 +35,9 @@ Task 5A: fix round 2/5 (1 addressed, 0 open — later independent pipe event now
 Task 5A: controller verification stabilization (arbitrary 40ms slot-boundary sleep replaced by explicit cfg(test) post-mkdir/pre-open synchronization; scoped review Approved; commits 07fd2e5, 5543bcc)
 Task 5A: minor (deferred): report preserves the superseded slot-path condition claim in chronological RED/GREEN history; the appended correction explicitly retracts it.
 Task 5: PASS / complete (human-authorized liveness repair independently reviewed with no open Critical/Important; controller fresh native full 98/98, desktop Task5A 203/203, typecheck, desktop build, and diff-check PASS; commits df7e3ca..5543bcc)
-- [ ] Task 6: Retryable Agent Batch workspace rollback
+- [x] Task 6: Retryable Agent Batch workspace rollback
+Task 6: implementation dispatched (base 7ead93f; brief task-6-brief.md; consumes store-bound TaskWorkspaceOwnership retry semantics; report task-6-report.md)
+Task 6: user-authorized lifecycle expansion (2026-08-14 — add a cause-free agent-planning retry classification, cleanup-only continuation, exact approval coalescing, and cancellation serialization so process-local rollback authority is reachable in production without exposing it)
+Task 6: PASS / complete (aggregate rollback claims before await, deletes every exact ownership in reverse, retains only retryable receipts, sanitizes all outer errors, retries before validation/start, fences disposal/cancellation, and emits one execution/trace; independent rereview READY with no Critical/Important; controller fresh Agent+persistence 84/84, coordinator+session 17/17, typecheck, desktop build, and diff-check PASS; commit abf8d56)
 - [ ] Task 7: Native build, target manifest, packaging, signing, and Linux lane
 - [ ] Task 8: Foundation security gate and plan reconciliation
