@@ -119,11 +119,20 @@ export class NativeFsGuardResolver {
         record.manifestRecord,
         this.#options,
       );
-      if (this.#options.platform === "win32") throw failure();
+      const windows = this.#options.platform === "win32";
+      const argv = windows
+        ? windowsControlArguments(request.argv)
+        : request.argv;
+      const options = windows
+        ? Object.freeze({
+            ...request.options,
+            stdio: Object.freeze(["overlapped", "overlapped", "pipe"] as const),
+          })
+        : request.options;
       const child = nodeSpawn(
         record.executablePath,
-        request.argv,
-        request.options as unknown as SpawnOptions,
+        argv,
+        options as unknown as SpawnOptions,
       ) as ChildProcessWithoutNullStreams;
       return wrapChild(child);
     } catch {
@@ -132,9 +141,26 @@ export class NativeFsGuardResolver {
   }
 }
 
+function windowsControlArguments(argv: readonly string[]): readonly string[] {
+  if (
+    argv.includes("--control-input-handle") ||
+    argv.includes("--control-output-handle") ||
+    argv.includes("stdio-input") ||
+    argv.includes("stdio-output")
+  ) throw failure();
+  return Object.freeze([
+    ...argv,
+    "--control-input-handle",
+    "stdio-input",
+    "--control-output-handle",
+    "stdio-output",
+  ]);
+}
+
 async function readBoundedRegularFile(path: string, maximumBytes: number): Promise<Buffer> {
   const before = await lstat(path, { bigint: true });
-  if (!before.isFile() || before.size <= 0n || before.size > BigInt(maximumBytes)) throw failure();
+  if (!before.isFile() || before.nlink !== 1n ||
+      before.size <= 0n || before.size > BigInt(maximumBytes)) throw failure();
   const handle = await open(path, constants.O_RDONLY | noFollowFlag());
   try {
     const openedBefore = await handle.stat({ bigint: true });
@@ -158,23 +184,35 @@ async function verifyExecutable(
   record: NativeFsGuardTargetRecord,
   options: NativeFsGuardResolverOptions,
 ): Promise<void> {
+  await verifyExecutableBytes(root, executablePath, record, options);
+  if (options.platform !== "win32") return;
+  const inspection = options.inspectWindowsBinary === undefined
+    ? await runWindowsNativeFsGuardSelfVerification(executablePath)
+    : await inspectWindowsTestHandle(executablePath, options.inspectWindowsBinary);
+  if (inspection.reparsePoint || !inspection.aclSafe || !inspection.executableType) {
+    throw failure();
+  }
+  await verifyExecutableBytes(root, executablePath, record, options);
+}
+
+async function verifyExecutableBytes(
+  root: string,
+  executablePath: string,
+  record: NativeFsGuardTargetRecord,
+  options: NativeFsGuardResolverOptions,
+): Promise<void> {
   await assertUnlinkedPath(root, executablePath);
   const before = await lstat(executablePath, { bigint: true });
-  if (!before.isFile() || before.size !== BigInt(record.byte_size)) throw failure();
+  if (!before.isFile() || before.nlink !== 1n ||
+      before.size !== BigInt(record.byte_size)) throw failure();
   const handle = await open(executablePath, constants.O_RDONLY | noFollowFlag());
   try {
     const openedBefore = await handle.stat({ bigint: true });
     if (!openedBefore.isFile() || !sameFile(before, openedBefore)) throw failure();
-    if (options.platform === "win32") {
-      if (options.inspectWindowsBinary === undefined) throw failure();
-      const inspection = await options.inspectWindowsBinary(handle);
-      if (inspection.reparsePoint || !inspection.aclSafe || !inspection.executableType) {
-        throw failure();
-      }
-    } else if (
+    if (options.platform !== "win32" && (
       (Number(openedBefore.mode) & 0o022) !== 0 ||
       (Number(openedBefore.mode) & 0o111) === 0
-    ) {
+    )) {
       throw failure();
     }
     const digest = await hashExactBytes(handle, record.byte_size);
@@ -186,6 +224,122 @@ async function verifyExecutable(
   } finally {
     await handle.close().catch(() => undefined);
   }
+}
+
+async function inspectWindowsTestHandle(
+  executablePath: string,
+  inspect: NonNullable<NativeFsGuardResolverOptions["inspectWindowsBinary"]>,
+): Promise<WindowsNativeFsGuardFileInspection> {
+  const handle = await open(executablePath, constants.O_RDONLY | noFollowFlag());
+  try {
+    return await inspect(handle);
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+export async function runWindowsNativeFsGuardSelfVerification(
+  executablePath: string,
+  timeoutMs = 2_000,
+): Promise<WindowsNativeFsGuardFileInspection> {
+  if (!isAbsolute(executablePath) || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 ||
+      timeoutMs > 2_000) throw failure();
+  const result = await new Promise<Readonly<{
+    code: number | null;
+    signal: NodeJS.Signals | null;
+    stderr: Buffer;
+    stdout: Buffer;
+  }>>((resolveRun, reject) => {
+    const child = nodeSpawn(executablePath, ["verify-self"], {
+      detached: false,
+      env: { LANG: "C.UTF-8", LC_ALL: "C.UTF-8" },
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let bytes = 0;
+    let settled = false;
+    let spawned = false;
+    let unsafeLifecycle = false;
+    let overflow = false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const requestTermination = () => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ownership remains with this verifier until the child actually exits.
+      }
+    };
+    const collect = (chunks: Buffer[]) => (chunk: Buffer | string) => {
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > 4 * 1_024) {
+        overflow = true;
+        unsafeLifecycle = true;
+        requestTermination();
+      } else chunks.push(Buffer.from(chunk));
+    };
+    child.stdout?.on("data", collect(stdout));
+    child.stderr?.on("data", collect(stderr));
+    child.once("spawn", () => { spawned = true; });
+    child.on("error", () => {
+      if (settled) return;
+      if (!spawned) {
+        settled = true;
+        if (timeout !== undefined) clearTimeout(timeout);
+        reject(failure());
+        return;
+      }
+      unsafeLifecycle = true;
+      requestTermination();
+    });
+    timeout = setTimeout(() => {
+      unsafeLifecycle = true;
+      requestTermination();
+    }, timeoutMs);
+    timeout.unref();
+    child.once("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
+      if (timeout !== undefined) clearTimeout(timeout);
+      if (overflow || unsafeLifecycle) {
+        reject(failure());
+        return;
+      }
+      resolveRun(Object.freeze({
+        code,
+        signal,
+        stderr: Buffer.concat(stderr),
+        stdout: Buffer.concat(stdout),
+      }));
+    });
+  });
+  if (result.code !== 0 || result.signal !== null || result.stderr.byteLength !== 0 ||
+      result.stdout.byteLength === 0 || result.stdout.byteLength > 4 * 1_024) {
+    throw failure();
+  }
+  const source = result.stdout.toString("utf8");
+  let value;
+  try {
+    value = parseWithoutDuplicateKeys(source.trimEnd(), false);
+  } catch {
+    throw failure();
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw failure();
+  const inspection = value as Record<string, unknown>;
+  if (
+    source !== `${JSON.stringify(inspection)}\n` ||
+    Object.keys(inspection).sort().join("\n") !== [
+      "acl_safe",
+      "executable_type",
+      "reparse_point",
+      "schema_version",
+    ].join("\n") ||
+    inspection.schema_version !== 1 || inspection.acl_safe !== true ||
+    inspection.executable_type !== true || inspection.reparse_point !== false
+  ) throw failure();
+  return Object.freeze({ aclSafe: true, executableType: true, reparsePoint: false });
 }
 
 async function readExactBytes(
@@ -259,11 +413,12 @@ function targetMatchesHost(
 }
 
 function sameFile(
-  left: Readonly<{ dev: bigint; ino: bigint; mode: bigint; size: bigint }>,
-  right: Readonly<{ dev: bigint; ino: bigint; mode: bigint; size: bigint }>,
+  left: Readonly<{ dev: bigint; ino: bigint; mode: bigint; nlink: bigint; size: bigint }>,
+  right: Readonly<{ dev: bigint; ino: bigint; mode: bigint; nlink: bigint; size: bigint }>,
 ): boolean {
   return left.dev === right.dev && left.ino === right.ino &&
-    left.mode === right.mode && left.size === right.size;
+    left.mode === right.mode && left.nlink === 1n && right.nlink === 1n &&
+    left.size === right.size;
 }
 
 function noFollowFlag(): number {

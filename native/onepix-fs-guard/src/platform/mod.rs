@@ -62,9 +62,9 @@ pub(crate) use macos::{block_next_rename_inside_adapter, fail_next_rename_unsupp
 
 #[cfg(windows)]
 pub use windows::{
-    create_dir_exclusive, create_file_exclusive, identity, open_dir_at, open_or_create_dir,
-    open_or_create_regular, open_regular_at, open_root, rename_no_replace, revalidate_at, sync_dir,
-    tree_contains_exactly, verify_regular,
+    create_dir_exclusive, create_file_exclusive, identity, inspect_current_executable, open_dir_at,
+    open_or_create_dir, open_or_create_regular, open_regular_at, open_root, rename_no_replace,
+    revalidate_at, sync_dir, tree_contains_exactly, verify_regular,
 };
 
 pub fn opaque(identity: FileIdentity) -> String {

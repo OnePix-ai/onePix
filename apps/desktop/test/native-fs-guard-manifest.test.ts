@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,6 +12,7 @@ import {
 } from "../src/native-fs-guard/manifest.js";
 import {
   NativeFsGuardResolver,
+  runWindowsNativeFsGuardSelfVerification,
   type WindowsNativeFsGuardFileInspection,
 } from "../src/native-fs-guard/resolver.js";
 import { NativeFsGuardClient } from "../src/native-fs-guard/client.js";
@@ -252,6 +253,17 @@ describe("native filesystem guard resolver", () => {
     }).resolveForClient({})).rejects.toThrowError("Native filesystem guard unavailable");
   });
 
+  it("rejects a hardlinked helper", async () => {
+    const harness = await resourceHarness();
+    await link(harness.helperPath, join(harness.root, "hardlinked-helper"));
+
+    await expect(new NativeFsGuardResolver({
+      platform: "darwin",
+      resourcesRoot: harness.root,
+      target,
+    }).resolveForClient({})).rejects.toThrowError("Native filesystem guard unavailable");
+  });
+
   it("rejects a directory in place of the executable", async () => {
     const harness = await resourceHarness();
     await rm(harness.helperPath);
@@ -307,6 +319,68 @@ describe("native filesystem guard resolver", () => {
       resourcesRoot: harness.root,
       target: "win32-x64",
     }).resolveForClient({})).rejects.toThrowError("Native filesystem guard unavailable");
+  });
+
+  it.each([
+    ["malformed", "process.stdout.write('{bad}\\n')", 0],
+    [
+      "trailing output",
+      "process.stdout.write('{\"acl_safe\":true,\"executable_type\":true,\"reparse_point\":false,\"schema_version\":1}\\ntrailing\\n')",
+      0,
+    ],
+    [
+      "unsafe ACL",
+      "process.stdout.write('{\"acl_safe\":false,\"executable_type\":true,\"reparse_point\":false,\"schema_version\":1}\\n')",
+      0,
+    ],
+    [
+      "reparse point",
+      "process.stdout.write('{\"acl_safe\":true,\"executable_type\":true,\"reparse_point\":true,\"schema_version\":1}\\n')",
+      0,
+    ],
+    [
+      "nonzero exit",
+      "process.stdout.write('{\"acl_safe\":true,\"executable_type\":true,\"reparse_point\":false,\"schema_version\":1}\\n')",
+      2,
+    ],
+  ] as const)("rejects Windows self-verifier %s", async (_case, body, exitCode) => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-windows-self-"));
+    roots.push(root);
+    const executable = join(root, "self-verifier");
+    await writeFile(executable, `#!${process.execPath}\n${body};process.exit(${exitCode});\n`, {
+      mode: 0o500,
+    });
+
+    await expect(runWindowsNativeFsGuardSelfVerification(executable, 250))
+      .rejects.toThrowError("Native filesystem guard unavailable");
+  });
+
+  it("bounds a timed-out Windows self-verifier", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-windows-self-"));
+    roots.push(root);
+    const executable = join(root, "self-verifier");
+    await writeFile(executable, `#!${process.execPath}\nsetInterval(() => {}, 1000);\n`, { mode: 0o500 });
+
+    await expect(runWindowsNativeFsGuardSelfVerification(executable, 25))
+      .rejects.toThrowError("Native filesystem guard unavailable");
+  });
+
+  it("rejects replacement during Windows self-verification", async () => {
+    const harness = await resourceHarness({ manifestValue: manifest([entry("win32-x64")]) });
+    const resolver = new NativeFsGuardResolver({
+      inspectWindowsBinary: async () => {
+        await writeFile(harness.helperPath, Buffer.alloc(helperBytes.byteLength, 0x78), {
+          mode: 0o500,
+        });
+        return { aclSafe: true, executableType: true, reparsePoint: false };
+      },
+      platform: "win32",
+      resourcesRoot: harness.root,
+      target: "win32-x64",
+    });
+
+    await expect(resolver.resolveForClient({}))
+      .rejects.toThrowError("Native filesystem guard unavailable");
   });
 
   it("rejects production path and dependency injection", () => {

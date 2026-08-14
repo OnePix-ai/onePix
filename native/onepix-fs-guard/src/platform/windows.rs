@@ -7,16 +7,25 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Component, Path, Prefix};
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, HANDLE, INVALID_HANDLE_VALUE,
+    CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_SUCCESS, GENERIC_ALL,
+    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+use windows_sys::Win32::Security::{
+    CreateWellKnownSid, GetAce, WinAuthenticatedUserSid, WinBuiltinUsersSid, WinWorldSid,
+    ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    SECURITY_MAX_SID_SIZE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FileAttributeTagInfo, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
-    FileIdInfo, FileRenameInfo, FileStandardInfo, GetFileInformationByHandleEx,
+    FileIdInfo, FileRenameInfo, FileStandardInfo, GetFileInformationByHandleEx, GetFileType,
     SetFileInformationByHandle, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO,
-    FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
-    OPEN_EXISTING,
+    FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_WRITE, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_RENAME_INFO, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TYPE_DISK, OPEN_EXISTING,
+    READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 
 const STATUS_SUCCESS: i32 = 0;
 const STATUS_OBJECT_NAME_COLLISION: i32 = 0xC000_0035_u32 as i32;
@@ -39,6 +48,176 @@ const FILE_APPEND_DATA: u32 = 0x4;
 const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
 const FILE_LIST_DIRECTORY: u32 = 0x1;
 const DELETE: u32 = 0x0001_0000;
+const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+const ACCESS_ALLOWED_COMPOUND_ACE_TYPE: u8 = 4;
+const ACCESS_ALLOWED_OBJECT_ACE_TYPE: u8 = 5;
+const ACCESS_ALLOWED_CALLBACK_ACE_TYPE: u8 = 9;
+const ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: u8 = 11;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecutableInspection {
+    pub acl_safe: bool,
+    pub executable_type: bool,
+    pub reparse_point: bool,
+}
+
+pub fn inspect_current_executable() -> Result<ExecutableInspection, NativeError> {
+    let mut path = vec![0_u16; 32_768];
+    let length = unsafe { GetModuleFileNameW(std::ptr::null_mut(), path.as_mut_ptr(), 32_768) };
+    if length == 0 || length as usize >= path.len() {
+        return Err(NativeError::Io);
+    }
+    path.truncate(length as usize);
+    path.push(0);
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            READ_CONTROL | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(NativeError::Io);
+    }
+    let result = inspect_executable_handle(handle);
+    unsafe {
+        CloseHandle(handle);
+    }
+    result
+}
+
+fn inspect_executable_handle(handle: HANDLE) -> Result<ExecutableInspection, NativeError> {
+    let executable_type = unsafe { GetFileType(handle) } == FILE_TYPE_DISK;
+    let mut attributes = FILE_ATTRIBUTE_TAG_INFO::default();
+    if unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileAttributeTagInfo,
+            (&mut attributes as *mut FILE_ATTRIBUTE_TAG_INFO).cast(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(NativeError::Io);
+    }
+    let reparse_point = attributes.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    let acl_safe = executable_acl_is_safe(handle)?;
+    Ok(ExecutableInspection {
+        acl_safe,
+        executable_type,
+        reparse_point,
+    })
+}
+
+fn executable_acl_is_safe(handle: HANDLE) -> Result<bool, NativeError> {
+    let broad_sids = [
+        well_known_sid(WinWorldSid)?,
+        well_known_sid(WinAuthenticatedUserSid)?,
+        well_known_sid(WinBuiltinUsersSid)?,
+    ];
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let status = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != ERROR_SUCCESS || descriptor.is_null() {
+        return Err(NativeError::Io);
+    }
+    let result = if dacl.is_null() {
+        false
+    } else {
+        let dangerous = FILE_GENERIC_WRITE
+            | GENERIC_ALL
+            | GENERIC_WRITE
+            | DELETE
+            | FILE_DELETE_CHILD
+            | WRITE_DAC
+            | WRITE_OWNER;
+        let mut safe = true;
+        for index in 0..unsafe { (*dacl).AceCount } as u32 {
+            let mut raw = std::ptr::null_mut();
+            if unsafe { GetAce(dacl, index, &mut raw) } == 0 || raw.is_null() {
+                safe = false;
+                break;
+            }
+            let header = unsafe { &*(raw as *const windows_sys::Win32::Security::ACE_HEADER) };
+            if matches!(
+                header.AceType,
+                ACCESS_ALLOWED_COMPOUND_ACE_TYPE
+                    | ACCESS_ALLOWED_OBJECT_ACE_TYPE
+                    | ACCESS_ALLOWED_CALLBACK_ACE_TYPE
+                    | ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE
+            ) {
+                safe = false;
+                break;
+            }
+            if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+                continue;
+            }
+            let sid_offset = size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>();
+            let ace_bytes = usize::from(header.AceSize);
+            if ace_bytes < sid_offset + 8 {
+                safe = false;
+                break;
+            }
+            let ace = unsafe { &*(raw as *const ACCESS_ALLOWED_ACE) };
+            let sid = (&ace.SidStart as *const u32).cast::<u8>();
+            let available_sid_bytes = ace_bytes - sid_offset;
+            let sub_authority_count = unsafe { *sid.add(1) } as usize;
+            let sid_length = 8 + sub_authority_count * size_of::<u32>();
+            if unsafe { *sid } != 1
+                || sid_length > available_sid_bytes
+                || sid_length > SECURITY_MAX_SID_SIZE as usize
+            {
+                safe = false;
+                break;
+            }
+            let sid_bytes = unsafe { std::slice::from_raw_parts(sid, sid_length) };
+            if ace.Mask & dangerous != 0
+                && broad_sids.iter().any(|broad| broad.as_slice() == sid_bytes)
+            {
+                safe = false;
+                break;
+            }
+        }
+        safe
+    };
+    unsafe {
+        LocalFree(descriptor);
+    }
+    Ok(result)
+}
+
+fn well_known_sid(kind: i32) -> Result<Vec<u8>, NativeError> {
+    let mut bytes = vec![0_u8; SECURITY_MAX_SID_SIZE as usize];
+    let mut length = bytes.len() as u32;
+    if unsafe {
+        CreateWellKnownSid(
+            kind,
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr().cast(),
+            &mut length,
+        )
+    } == 0
+    {
+        return Err(NativeError::Io);
+    }
+    bytes.truncate(length as usize);
+    Ok(bytes)
+}
 
 #[repr(C)]
 struct UnicodeString {

@@ -87,7 +87,7 @@ describe("release artifact contracts", () => {
     }).artifacts).toHaveLength(2);
   });
 
-  it.each(["darwin-x64", "darwin-arm64", "win32-x64"] as const)(
+  it.each(["darwin-x64", "darwin-arm64", "win32-x64", "linux-x64"] as const)(
     "accepts the supported runtime target %s",
     (runtimeTarget) => {
       expect(releaseArtifactManifestV1Schema.parse({

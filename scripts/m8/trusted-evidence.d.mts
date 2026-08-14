@@ -8,6 +8,7 @@ export const m8TrustedTargets: readonly [
   "darwin-x64",
   "darwin-arm64",
   "win32-x64",
+  "linux-x64",
 ];
 
 export interface M8GitHubEvidence {
@@ -22,6 +23,17 @@ export interface M8GitHubEvidence {
   workflow_ref: "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main";
 }
 
+export interface M8NativeFsGuardEvidence {
+  byte_size: number;
+  helper_file: string;
+  manifest_file: string;
+  manifest_sha256: string;
+  protocol_version: "1.1";
+  sha256: string;
+  state: "verified";
+  target: ReleaseRuntimeTarget;
+}
+
 export interface M8TrustedTargetRecord {
   artifact_manifest: ReleaseArtifactManifestV1;
   artifact_manifest_sha256: string;
@@ -33,14 +45,17 @@ export interface M8TrustedTargetRecord {
   notarization:
     | { schema_version: 1; state: "not_applicable" }
     | { authority: "apple_notary"; schema_version: 1; state: "verified" };
+  native_fs_guard: M8NativeFsGuardEvidence;
   release_identity_sha256: string;
-  reports: {
-    lifecycle_sha256: string;
-    performance_sha256: string;
-    stability_sha256: string;
-    startup_sha256: string;
-    update_sha256: string;
-  };
+  reports:
+    | { native_smoke_sha256: string }
+    | {
+        lifecycle_sha256: string;
+        performance_sha256: string;
+        stability_sha256: string;
+        startup_sha256: string;
+        update_sha256: string;
+      };
   runtime_target: ReleaseRuntimeTarget;
   schema_version: 1;
   status: "PASS";
@@ -60,6 +75,7 @@ export function createM8TrustedTargetRecord(input: {
   created_at: string;
   github: M8GitHubEvidence;
   notarization: M8TrustedTargetRecord["notarization"];
+  native_fs_guard: M8NativeFsGuardEvidence;
   reports: M8TrustedTargetRecord["reports"];
   target_verification_sha256: string;
 }): M8TrustedTargetRecord;
@@ -69,16 +85,19 @@ export function createM8TargetEvidenceBundle(input: {
   created_at: string;
   github: M8GitHubEvidence;
   inventory_sha256: string;
+  native_fs_guard: M8NativeFsGuardEvidence;
   notarization: M8TrustedTargetRecord["notarization"];
   output_root: string;
   release_root: string;
-  report_paths: {
-    lifecycle_path: string;
-    performance_path: string;
-    stability_path: string;
-    startup_path: string;
-    update_path: string;
-  };
+  report_paths:
+    | { native_smoke_path: string }
+    | {
+        lifecycle_path: string;
+        performance_path: string;
+        stability_path: string;
+        startup_path: string;
+        update_path: string;
+      };
   runtime_target: ReleaseRuntimeTarget;
   signatures: Readonly<Record<string, ReleaseArtifactManifestV1["artifacts"][number]["signature"]>>;
   target_verification_sha256: string;

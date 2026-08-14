@@ -23,13 +23,13 @@ describe("release evidence state", () => {
     }).success).toBe(false);
   });
 
-  it("requires trusted completion to include all three exact targets", () => {
+  it("requires trusted completion to include all four exact targets", () => {
     expect(trustedReleaseEvidenceStateV1Schema.parse({
       local_status: "LOCAL_PASS",
       schema_version: 1,
-      targets: ["darwin-x64", "darwin-arm64", "win32-x64"],
+      targets: ["darwin-x64", "darwin-arm64", "win32-x64", "linux-x64"],
       trusted_status: "TRUSTED_PASS",
-    }).targets).toEqual(["darwin-x64", "darwin-arm64", "win32-x64"]);
+    }).targets).toEqual(["darwin-x64", "darwin-arm64", "win32-x64", "linux-x64"]);
     expect(trustedReleaseEvidenceStateV1Schema.safeParse({
       local_status: "LOCAL_PASS",
       schema_version: 1,
@@ -39,7 +39,7 @@ describe("release evidence state", () => {
     expect(trustedReleaseEvidenceStateV1Schema.safeParse({
       local_status: "LOCAL_PASS",
       schema_version: 1,
-      targets: ["darwin-arm64", "darwin-x64", "win32-x64"],
+      targets: ["darwin-arm64", "darwin-x64", "win32-x64", "linux-x64"],
       trusted_status: "TRUSTED_PASS",
     }).success).toBe(false);
   });

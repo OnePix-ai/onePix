@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { createReadStream } from "node:fs";
-import { lstat, readFile, realpath } from "node:fs/promises";
+import { constants, createReadStream } from "node:fs";
+import { lstat, open, readFile, readdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -10,6 +10,8 @@ import { sha256Schema } from "@onepix/release/identity";
 import { assertReleaseObservationSafe } from "./release-environment.mjs";
 import { runMacSignatureVerification } from "./verify-macos-signature.mjs";
 import { canonicalJson, writeCanonicalJsonAtomic } from "./canonical-json.mjs";
+import { canonicalNativeFsGuardManifest } from "../native-fs-guard/manifest.mjs";
+import { assertReleaseFileSize } from "./package-policy.mjs";
 
 const maximumOutputBytes = 1024 * 1024;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -17,8 +19,11 @@ const targetHostPlatforms = Object.freeze({
   "darwin-arm64": "darwin",
   "darwin-x64": "darwin",
   "win32-x64": "win32",
+  "linux-x64": "linux",
 });
 const digestPattern = /^[a-f0-9]{64}$/u;
+const maximumNativeFsGuardBytes = 16 * 1024 * 1024;
+const maximumNativeFsGuardManifestBytes = 128 * 1024;
 
 function fail(message) {
   throw new TypeError(message);
@@ -76,6 +81,72 @@ async function hashFile(path) {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   return hash.digest("hex");
+}
+
+function nativeFsGuardReleasePaths(target) {
+  const prefix = {
+    "darwin-arm64": "mac-arm64/onePix.app/Contents/Resources",
+    "darwin-x64": "mac/onePix.app/Contents/Resources",
+    "linux-x64": "linux-unpacked/resources",
+    "win32-x64": "win-unpacked/resources",
+  }[target];
+  if (prefix === undefined) fail("Native filesystem guard target is invalid");
+  const directory = `${prefix}/native/onepix-fs-guard`;
+  return Object.freeze({
+    directory,
+    helper: `${directory}/${target === "win32-x64" ? "onepix-fs-guard.exe" : "onepix-fs-guard"}`,
+    manifest: `${directory}/manifest.json`,
+  });
+}
+
+async function assertNoLinkedReleaseComponents(releaseRoot, relativePath, label) {
+  const path = resolve(releaseRoot, relativePath);
+  if (!contained(releaseRoot, path)) fail(`Native filesystem guard ${label} path escapes release root`);
+  const segments = relativePath.split("/");
+  let current = releaseRoot;
+  for (const [index, segment] of segments.entries()) {
+    current = join(current, segment);
+    const metadata = await lstat(current);
+    if (metadata.isSymbolicLink() || (index < segments.length - 1 && !metadata.isDirectory())) {
+      fail(`Native filesystem guard ${label} path contains a link or non-directory ancestor`);
+    }
+  }
+  return path;
+}
+
+async function readBoundedNativeReleaseFile(releaseRoot, relativePath, maximumBytes, label) {
+  const path = await assertNoLinkedReleaseComponents(releaseRoot, relativePath, label);
+  const before = await lstat(path, { bigint: true });
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n ||
+      before.size <= 0n || before.size > BigInt(maximumBytes)) {
+    fail(`Native filesystem guard ${label} is not a bounded single-link regular file`);
+  }
+  const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino ||
+        opened.mode !== before.mode || opened.size !== before.size || opened.nlink !== 1n) {
+      fail(`Native filesystem guard ${label} identity changed`);
+    }
+    const bytes = Buffer.allocUnsafe(Number(opened.size));
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+      const result = await handle.read(bytes, offset, bytes.byteLength - offset, offset);
+      if (result.bytesRead <= 0) fail(`Native filesystem guard ${label} read was truncated`);
+      offset += result.bytesRead;
+    }
+    if ((await handle.read(Buffer.allocUnsafe(1), 0, 1, offset)).bytesRead !== 0) {
+      fail(`Native filesystem guard ${label} grew while it was read`);
+    }
+    const after = await handle.stat({ bigint: true });
+    if (after.dev !== opened.dev || after.ino !== opened.ino || after.mode !== opened.mode ||
+        after.size !== opened.size || after.nlink !== 1n) {
+      fail(`Native filesystem guard ${label} identity changed`);
+    }
+    return Object.freeze({ bytes, mode: Number(after.mode), path });
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
 }
 
 function signatureObservation(authority, identity) {
@@ -164,9 +235,121 @@ function parseWindowsVerificationRecord(value, artifactDigests) {
   }
 }
 
+function parseLinuxVerificationRecord(value, artifactDigests) {
+  const observation = value.native_observation;
+  const artifactPaths = Object.keys(artifactDigests);
+  const appImagePath = artifactPaths.find((path) => path.endsWith(".AppImage"));
+  if (
+    appImagePath === undefined || artifactPaths.length !== 1 ||
+    !exactKeys(observation, [
+      "architecture",
+      "artifact_sha256",
+      "checked_at",
+      "schema_version",
+      "target",
+    ]) ||
+    observation.architecture !== "x64" ||
+    observation.artifact_sha256 !== artifactDigests[appImagePath] ||
+    observation.schema_version !== 1 ||
+    observation.target !== "linux-x64" ||
+    typeof observation.checked_at !== "string" ||
+    !Number.isFinite(Date.parse(observation.checked_at)) ||
+    canonicalJson(value.notarization) !== canonicalJson({
+      schema_version: 1,
+      state: "not_applicable",
+    }) ||
+    canonicalJson(value.signatures?.[appImagePath]) !== canonicalJson(
+      signatureObservation("linux_package_digest", "sha256"),
+    )
+  ) {
+    fail("Linux release target digest verification is invalid");
+  }
+}
+
+async function validateNativeFsGuardObservation(value, releaseRoot, target) {
+  if (!exactKeys(value, [
+    "byte_size",
+    "helper_file",
+    "manifest_file",
+    "manifest_sha256",
+    "protocol_version",
+    "sha256",
+    "state",
+    "target",
+  ]) || value.target !== target || value.state !== "verified" ||
+      value.protocol_version !== "1.1" || !Number.isSafeInteger(value.byte_size) ||
+      value.byte_size <= 0 || !digestPattern.test(value.sha256) ||
+      !digestPattern.test(value.manifest_sha256)) {
+    fail("native filesystem guard verification observation is invalid");
+  }
+  const observed = await createNativeFsGuardObservation(releaseRoot, target);
+  if (canonicalJson(value) !== canonicalJson(observed)) {
+    fail("native filesystem guard bytes, manifest, digest, or location changed");
+  }
+}
+
+async function createNativeFsGuardObservation(releaseRoot, target) {
+  const paths = nativeFsGuardReleasePaths(target);
+  await assertNoLinkedReleaseComponents(releaseRoot, paths.directory, "directory");
+  const inventory = (await readdir(resolve(releaseRoot, paths.directory))).sort();
+  const expectedInventory = ["manifest.json", target === "win32-x64"
+    ? "onepix-fs-guard.exe"
+    : "onepix-fs-guard"].sort();
+  if (inventory.join("\n") !== expectedInventory.join("\n")) {
+    fail("native filesystem guard directory inventory is invalid");
+  }
+  const [helper, manifestFile] = await Promise.all([
+    readBoundedNativeReleaseFile(
+      releaseRoot,
+      paths.helper,
+      maximumNativeFsGuardBytes,
+      "helper",
+    ),
+    readBoundedNativeReleaseFile(
+      releaseRoot,
+      paths.manifest,
+      maximumNativeFsGuardManifestBytes,
+      "manifest",
+    ),
+  ]);
+  const helperSha256 = createHash("sha256").update(helper.bytes).digest("hex");
+  const manifestSha256 = createHash("sha256").update(manifestFile.bytes).digest("hex");
+  const manifestSource = manifestFile.bytes.toString("utf8");
+  let manifest;
+  try {
+    manifest = JSON.parse(manifestSource);
+  } catch {
+    fail("native filesystem guard manifest is invalid");
+  }
+  if (
+    manifestSource !== canonicalNativeFsGuardManifest(manifest) ||
+    manifest.targets[0]?.target !== target ||
+    manifest.targets[0]?.byte_size !== helper.bytes.byteLength ||
+    manifest.targets[0]?.sha256 !== helperSha256 ||
+    manifest.targets[0]?.protocol_version !== "1.1"
+  ) {
+    fail("native filesystem guard manifest does not bind target bytes");
+  }
+  assertReleaseFileSize("native_fs_guard", helper.bytes.byteLength);
+  if (target !== "win32-x64" && ((helper.mode & 0o022) !== 0 || (helper.mode & 0o100) === 0)) {
+    fail("native filesystem guard permissions are unsafe");
+  }
+  return Object.freeze({
+    byte_size: helper.bytes.byteLength,
+    helper_file: paths.helper,
+    manifest_file: paths.manifest,
+    manifest_sha256: manifestSha256,
+    protocol_version: "1.1",
+    sha256: helperSha256,
+    state: "verified",
+    target,
+  });
+}
+
 export async function validateReleaseTargetVerification(value, options) {
   if (!exactKeys(value, [
     "artifact_sha256",
+    "native_fs_guard",
     "native_observation",
     "notarization",
     "schema_version",
@@ -199,9 +382,12 @@ export async function validateReleaseTargetVerification(value, options) {
   }
   if (value.target.startsWith("darwin-")) {
     parseMacVerificationRecord(value, artifactDigests);
-  } else {
+  } else if (value.target === "win32-x64") {
     parseWindowsVerificationRecord(value, artifactDigests);
+  } else {
+    parseLinuxVerificationRecord(value, artifactDigests);
   }
+  await validateNativeFsGuardObservation(value.native_fs_guard, releaseRoot, value.target);
   assertReleaseObservationSafe(value);
   return Object.freeze(structuredClone(value));
 }
@@ -230,11 +416,12 @@ async function createWindowsTargetVerification(value, dependencies) {
     fail("Windows release target verification request is incomplete");
   }
   const releaseRoot = await realpath(resolve(value.release_root));
-  const [applicationPath, ffmpegPath, ffprobePath, installerPath] = await Promise.all([
+  const [applicationPath, ffmpegPath, ffprobePath, installerPath, nativeFsGuard] = await Promise.all([
     confinedReleasePath(releaseRoot, value.application_path, "application executable"),
     confinedReleasePath(releaseRoot, value.ffmpeg_path, "FFmpeg executable"),
     confinedReleasePath(releaseRoot, value.ffprobe_path, "FFprobe executable"),
     confinedReleasePath(releaseRoot, value.installer_path, "artifact"),
+    createNativeFsGuardObservation(releaseRoot, value.target),
   ]);
   const artifacts = (await Promise.all(value.artifact_paths.map(async (path) => {
     const exact = await confinedReleasePath(releaseRoot, path, "artifact");
@@ -249,6 +436,7 @@ async function createWindowsTargetVerification(value, dependencies) {
     ffmpegPath,
     ffprobePath,
     installerPath,
+    nativeFsGuardPath: resolve(releaseRoot, nativeFsGuard.helper_file),
     now: dependencies.now,
     target: value.target,
     verifierPath: dependencies.verifierPath,
@@ -262,6 +450,7 @@ async function createWindowsTargetVerification(value, dependencies) {
   ])));
   const record = Object.freeze({
     artifact_sha256: artifactSha256,
+    native_fs_guard: nativeFsGuard,
     native_observation: observation,
     notarization: Object.freeze({ schema_version: 1, state: "not_applicable" }),
     schema_version: 1,
@@ -278,6 +467,46 @@ async function createWindowsTargetVerification(value, dependencies) {
 export async function createReleaseTargetVerificationFromRequest(value, dependencies = {}) {
   if (value?.target === "win32-x64") {
     return createWindowsTargetVerification(value, dependencies);
+  }
+  if (value?.target === "linux-x64") {
+    if (!exactKeys(value, [
+      "artifact_paths",
+      "output_path",
+      "release_root",
+      "target",
+    ]) || !Array.isArray(value.artifact_paths) || value.artifact_paths.length !== 1 ||
+        typeof value.output_path !== "string" || value.output_path.length === 0) {
+      fail("Linux release target verification request is invalid");
+    }
+    const releaseRoot = await realpath(resolve(value.release_root));
+    const artifactPath = value.artifact_paths[0];
+    const artifact = await confinedReleasePath(releaseRoot, artifactPath, "artifact");
+    const artifactSha256 = await hashFile(artifact);
+    const nativeFsGuard = await createNativeFsGuardObservation(releaseRoot, value.target);
+    const observation = await verifyReleaseTarget({
+      artifactSha256,
+      now: dependencies.now,
+      target: value.target,
+    }, dependencies);
+    if (observation.state === "TRUSTED_DEFERRED") {
+      fail("Release target verification cannot defer on the protected target host");
+    }
+    const record = Object.freeze({
+      artifact_sha256: Object.freeze({ [artifactPath]: artifactSha256 }),
+      native_fs_guard: nativeFsGuard,
+      native_observation: observation,
+      notarization: Object.freeze({ schema_version: 1, state: "not_applicable" }),
+      schema_version: 1,
+      signatures: Object.freeze({
+        [artifactPath]: signatureObservation("linux_package_digest", "sha256"),
+      }),
+      target: value.target,
+    });
+    await validateReleaseTargetVerification(record, { releaseRoot });
+    await writeCanonicalJsonAtomic(value.output_path, record, {
+      prefix: ".onepix-release-target-verification-",
+    });
+    return record;
   }
   if (!exactKeys(value, [
     "app_path",
@@ -302,13 +531,14 @@ export async function createReleaseTargetVerificationFromRequest(value, dependen
     fail("macOS release target verification request is incomplete");
   }
   const releaseRoot = await realpath(resolve(value.release_root));
-  const [appPath, dmgPath, executablePaths, entitlementBytes] = await Promise.all([
+  const [appPath, dmgPath, executablePaths, entitlementBytes, nativeFsGuard] = await Promise.all([
     confinedReleasePath(releaseRoot, value.app_path, "application"),
     confinedReleasePath(releaseRoot, value.dmg_path, "artifact"),
     Promise.all(value.executable_paths.map((path) =>
       confinedReleasePath(releaseRoot, path, "executable")
     )),
     readFile(dependencies.entitlementsPath),
+    createNativeFsGuardObservation(releaseRoot, value.target),
   ]);
   const artifacts = (await Promise.all(value.artifact_paths.map(async (path) => {
     const exact = await confinedReleasePath(releaseRoot, path, "artifact");
@@ -321,7 +551,10 @@ export async function createReleaseTargetVerificationFromRequest(value, dependen
     certificateIdentity: value.certificate_identity,
     dmgPath,
     entitlementsSha256: createHash("sha256").update(entitlementBytes).digest("hex"),
-    executablePaths,
+    executablePaths: [
+      ...executablePaths,
+      resolve(releaseRoot, nativeFsGuard.helper_file),
+    ],
     now: dependencies.now,
     target: value.target,
     teamId: value.team_id,
@@ -335,6 +568,7 @@ export async function createReleaseTargetVerificationFromRequest(value, dependen
   ])));
   const record = Object.freeze({
     artifact_sha256: artifactSha256,
+    native_fs_guard: nativeFsGuard,
     native_observation: observation,
     notarization: Object.freeze({
       authority: "apple_notary",
@@ -415,6 +649,7 @@ function exactWindowsObservation(value, input) {
       "application",
       "ffmpeg",
       "ffprobe",
+      "native_fs_guard",
     ]) ||
     value.schema_version !== 1
   ) {
@@ -452,6 +687,8 @@ export async function runWindowsSignatureVerification(input, dependencies) {
       input.ffmpegPath,
       "-Ffprobe",
       input.ffprobePath,
+      "-NativeFsGuard",
+      input.nativeFsGuardPath,
       "-ExpectedSubject",
       input.certificateSubject,
       "-ExpectedThumbprint",
@@ -541,6 +778,15 @@ export async function verifyReleaseTarget(input, dependencies = {}) {
   const run = dependencies.run ?? createNativeSignatureRunner({
     environment: dependencies.environment,
   });
+  if (input.target === "linux-x64") {
+    return assertReleaseObservationSafe(Object.freeze({
+      architecture: "x64",
+      artifact_sha256: sha256Schema.parse(input.artifactSha256),
+      checked_at: (input.now?.() ?? new Date()).toISOString(),
+      schema_version: 1,
+      target: "linux-x64",
+    }));
+  }
   return input.target === "win32-x64"
     ? runWindowsSignatureVerification(input, { run })
     : runMacSignatureVerification(input, { run });

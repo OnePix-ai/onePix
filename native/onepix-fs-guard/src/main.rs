@@ -27,6 +27,8 @@ fn run() -> i32 {
         Err(()) => return 1,
     };
     match cli {
+        #[cfg(windows)]
+        Cli::VerifySelf => run_verify_self(),
         Cli::Publish {
             lease_root,
             project_root,
@@ -53,6 +55,8 @@ fn run() -> i32 {
 }
 
 enum Cli {
+    #[cfg(windows)]
+    VerifySelf,
     Publish {
         lease_root: PathBuf,
         project_root: PathBuf,
@@ -70,6 +74,8 @@ impl Cli {
     fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Self, ()> {
         let args = arguments.collect::<Vec<_>>();
         match args.first().and_then(|value| value.to_str()) {
+            #[cfg(windows)]
+            Some("verify-self") if args.len() == 1 => Ok(Self::VerifySelf),
             Some("publish") if args.len() == publish_argument_count() => {
                 let (lease_root, project_root, control_input_handle, control_output_handle) =
                     parse_publish_arguments(&args)?;
@@ -91,6 +97,28 @@ impl Cli {
             }
             _ => Err(()),
         }
+    }
+}
+
+#[cfg(windows)]
+fn run_verify_self() -> i32 {
+    use std::io::Write as _;
+
+    let inspection = match onepix_fs_guard::platform::inspect_current_executable() {
+        Ok(inspection) => inspection,
+        Err(_) => return 1,
+    };
+    let wire = format!(
+        "{{\"acl_safe\":{},\"executable_type\":{},\"reparse_point\":{},\"schema_version\":1}}\n",
+        inspection.acl_safe, inspection.executable_type, inspection.reparse_point,
+    );
+    if std::io::stdout().write_all(wire.as_bytes()).is_err() {
+        return 1;
+    }
+    if inspection.acl_safe && inspection.executable_type && !inspection.reparse_point {
+        0
+    } else {
+        1
     }
 }
 
@@ -166,10 +194,10 @@ fn parse_publish_arguments(
                 project_root = Some(PathBuf::from(&pair[1]))
             }
             Some("--control-input-handle") if input.is_none() => {
-                input = Some(parse_control_handle(&pair[1])?)
+                input = Some(parse_control_handle(&pair[1], "stdio-input", true)?)
             }
             Some("--control-output-handle") if output.is_none() => {
-                output = Some(parse_control_handle(&pair[1])?)
+                output = Some(parse_control_handle(&pair[1], "stdio-output", false)?)
             }
             _ => return Err(()),
         }
@@ -195,10 +223,10 @@ fn parse_lease_arguments(
                 lease_root = Some(PathBuf::from(&pair[1]))
             }
             Some("--control-input-handle") if input.is_none() => {
-                input = Some(parse_control_handle(&pair[1])?)
+                input = Some(parse_control_handle(&pair[1], "stdio-input", true)?)
             }
             Some("--control-output-handle") if output.is_none() => {
-                output = Some(parse_control_handle(&pair[1])?)
+                output = Some(parse_control_handle(&pair[1], "stdio-output", false)?)
             }
             _ => return Err(()),
         }
@@ -211,10 +239,27 @@ fn parse_lease_arguments(
 }
 
 #[cfg(windows)]
-fn parse_control_handle(value: &std::ffi::OsString) -> Result<isize, ()> {
-    let value = value.to_str().ok_or(())?.parse::<usize>().map_err(|_| ())?;
-    let handle = isize::try_from(value).map_err(|_| ())?;
-    (handle != 0).then_some(handle).ok_or(())
+fn parse_control_handle(
+    value: &std::ffi::OsString,
+    expected: &str,
+    input: bool,
+) -> Result<isize, ()> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+
+    if value.to_str() != Some(expected) {
+        return Err(());
+    }
+    let identifier = if input {
+        STD_INPUT_HANDLE
+    } else {
+        STD_OUTPUT_HANDLE
+    };
+    let handle = unsafe { GetStdHandle(identifier) };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return Err(());
+    }
+    Ok(handle as isize)
 }
 
 struct PublishExecutor {

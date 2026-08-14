@@ -743,6 +743,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz
 - SHA-256: 8e07f6bc1512395b4447b6407442a1dea6b2c9ea29f72ff97cb4d2c7970a5db6
 
+## onepix-fs-guard 0.1.0
+
+- License: Apache-2.0
+- Identity: pkg:generic/onepix-fs-guard@0.1.0
+- SHA-256: 3f3eb20cc8ba5feba69eb85807f3f2556010dac60bd591be869584c71dcef8ce
+
 ## @hono/node-server 2.0.12
 
 - License: MIT

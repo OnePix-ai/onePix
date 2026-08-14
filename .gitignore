@@ -33,3 +33,4 @@ test-results/
 
 # Native filesystem guard build output
 /native/onepix-fs-guard/target/
+/.cache/native-fs-guard/

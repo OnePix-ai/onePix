@@ -2,6 +2,13 @@
 
 import readline from "node:readline";
 
+if (process.argv[2] === "verify-self") {
+  process.stdout.write(
+    '{"acl_safe":true,"executable_type":true,"reparse_point":false,"schema_version":1}\n',
+  );
+  process.exit(0);
+}
+
 const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 let inputSequence = 0;
 let outputSequence = 0;

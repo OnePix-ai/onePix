@@ -459,18 +459,20 @@ describe("M8 protected desktop workflow", () => {
     }
   });
 
-  it("requires the exact three-target matrix and protected environment", async () => {
+  it("requires the exact four-target matrix and protected environment", async () => {
     const parsed = validWorkflow();
     const missing = clone(parsed);
     missing.jobs["package-target"].strategy.matrix.include.pop();
-    expect(() => assertM8WorkflowPolicy(missing)).toThrow(/three|target|matrix/iu);
+    expect(() => assertM8WorkflowPolicy(missing)).toThrow(/four|target|matrix/iu);
 
     const extra = clone(parsed);
     extra.jobs["package-target"].strategy.matrix.include.push({
-      runner: "ubuntu-24.04",
-      runtime_target: "linux-x64",
+      package_script: "linux:arm64",
+      runner: "ubuntu-24.04-arm",
+      runtime_target: "linux-arm64",
+      rust_target: "aarch64-unknown-linux-gnu",
     });
-    expect(() => assertM8WorkflowPolicy(extra)).toThrow(/three|target|matrix/iu);
+    expect(() => assertM8WorkflowPolicy(extra)).toThrow(/four|target|matrix/iu);
 
     const unprotected = clone(parsed);
     delete unprotected.jobs["package-target"].environment;
@@ -641,10 +643,10 @@ describe("M8 protected desktop workflow", () => {
     const missingVerifierStep = namedStep(
       missingVerifier,
       "package-target",
-      "Verify target and collect lifecycle evidence",
+      "Verify release target",
     );
     missingVerifierStep.run = missingVerifierStep.run.replace(
-      /node --import \.\/scripts\/register-typescript-relative-loader\.mjs scripts\/release\/verify-target\.mjs[^\n]*\n/u,
+      /node --import \.\/scripts\/register-typescript-relative-loader\.mjs scripts\/release\/verify-target\.mjs[^\n]*/u,
       "",
     );
     expect(() => assertM8WorkflowPolicy(missingVerifier)).toThrow(
@@ -669,7 +671,7 @@ describe("M8 protected desktop workflow", () => {
     const steps = collectionBeforeVerification.jobs["package-target"].steps;
     const verificationIndex = steps.findIndex(
       (step: Record<string, any>) =>
-        step.name === "Verify target and collect lifecycle evidence",
+        step.name === "Verify release target",
     );
     const collectionIndex = steps.findIndex(
       (step: Record<string, any>) => step.name === "Collect target evidence",

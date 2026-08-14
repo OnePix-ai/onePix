@@ -359,6 +359,31 @@ async function ffmpegComponents(repositoryRoot) {
   return components;
 }
 
+async function nativeFsGuardComponent(repositoryRoot) {
+  const policy = await readJson(join(
+    repositoryRoot,
+    "resources/native/onepix-fs-guard/policy.json",
+  ));
+  if (
+    policy.binary_version !== "0.1.0" ||
+    policy.protocol_version !== "1.1" ||
+    !/^[a-f0-9]{64}$/u.test(policy.reviewed_source_sha256)
+  ) {
+    throw new TypeError("Supply chain native filesystem guard policy is invalid");
+  }
+  return {
+    bom_ref: `pkg:generic/onepix-fs-guard@${policy.binary_version}`,
+    hashes: [{ algorithm: "SHA-256", value: policy.reviewed_source_sha256 }],
+    integrity: null,
+    kind: "native-fs-guard",
+    license: "Apache-2.0",
+    name: "onepix-fs-guard",
+    reviewed: true,
+    source: null,
+    version: policy.binary_version,
+  };
+}
+
 async function fontComponents(repositoryRoot) {
   const manifest = await readJson(join(repositoryRoot, "resources/fonts/LICENSE.json"));
   const components = [];
@@ -494,6 +519,7 @@ export async function generateSupplyChainArtifacts(repositoryRoot) {
     ),
     await electronComponent(lockfile, metadata, licenseOverrides),
     ...await cargoComponents(root),
+    await nativeFsGuardComponent(root),
     ...await ffmpegComponents(root),
     ...await fontComponents(root),
     ...await templateComponents(root),

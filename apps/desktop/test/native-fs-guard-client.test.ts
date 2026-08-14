@@ -15,6 +15,7 @@ import {
   type NativeFsGuardArtifact,
   type NativeFsGuardOutcome,
 } from "../src/native-fs-guard/client.js";
+import { runWindowsNativeFsGuardSelfVerification } from "../src/native-fs-guard/resolver.js";
 import {
   NATIVE_FS_GUARD_MANIFEST_RELATIVE_PATH,
   type NativeFsGuardRuntimeTarget,
@@ -97,10 +98,12 @@ async function client(options: {
   roots.push(resourcesRoot);
   const leaseRoot = join(resourcesRoot, "leases");
   const manifestPath = join(resourcesRoot, NATIVE_FS_GUARD_MANIFEST_RELATIVE_PATH);
-  const helperRelativePath = "native/onepix-fs-guard/onepix-fs-guard";
+  const target = hostTarget();
+  const helperRelativePath = target === "win32-x64"
+    ? "native/onepix-fs-guard/onepix-fs-guard.exe"
+    : "native/onepix-fs-guard/onepix-fs-guard";
   const helperPath = join(resourcesRoot, helperRelativePath);
   const packagedHelper = Buffer.from("verified fake native helper");
-  const target = hostTarget();
   await mkdir(leaseRoot, { recursive: true });
   await mkdir(dirname(manifestPath), { recursive: true });
   await writeFile(helperPath, packagedHelper, { mode: 0o500 });
@@ -241,6 +244,32 @@ class ObservableLeaseChild extends EventEmitter {
   }
 }
 
+class StubbornSelfVerifierChild extends EventEmitter {
+  readonly stderr = new PassThrough();
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  readonly killSignals: NodeJS.Signals[] = [];
+  readonly #killThrows: boolean;
+
+  constructor(killThrows: boolean) {
+    super();
+    this.#killThrows = killThrows;
+    queueMicrotask(() => this.emit("spawn"));
+  }
+
+  kill(signal: NodeJS.Signals): boolean {
+    this.killSignals.push(signal);
+    if (this.#killThrows) throw new Error("kill failed");
+    return false;
+  }
+
+  exit(): void {
+    this.stdout.end();
+    this.stderr.end();
+    this.emit("close", 1, "SIGKILL");
+  }
+}
+
 afterEach(async () => {
   testSpawn.calls.splice(0);
   testSpawn.children.splice(0);
@@ -252,6 +281,36 @@ afterEach(async () => {
 });
 
 describe("native filesystem guard protocol", () => {
+  it.each([
+    ["timeout with false kill", false, "timeout"],
+    ["post-spawn error with throwing kill", true, "error"],
+    ["output overflow with false kill", false, "overflow"],
+  ] as const)("retains Windows self-verifier ownership through %s until actual exit", async (
+    _case,
+    killThrows,
+    event,
+  ) => {
+    let child: StubbornSelfVerifierChild | undefined;
+    testSpawn.factory = () => {
+      child = new StubbornSelfVerifierChild(killThrows);
+      return child as unknown as ChildProcessWithoutNullStreams;
+    };
+    let settled = false;
+    const operation = runWindowsNativeFsGuardSelfVerification("/trusted/helper.exe", 25)
+      .finally(() => { settled = true; });
+    await Promise.resolve();
+    await Promise.resolve();
+    if (event === "error") child!.emit("error", new Error("post-spawn error"));
+    if (event === "overflow") child!.stdout.write(Buffer.alloc(4 * 1024 + 1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(child!.killSignals).toContain("SIGKILL");
+    expect(settled).toBe(false);
+    child!.exit();
+    await expect(operation).rejects.toThrowError("Native filesystem guard unavailable");
+    expect(settled).toBe(true);
+  });
+
   it("accepts only the exact lease-alive acknowledgment shape", () => {
     expect(parseNativeFsGuardOutputFrame(
       '{"frame_sequence":2,"type":"lease-alive"}',
@@ -302,6 +361,51 @@ describe("native filesystem guard protocol", () => {
     });
     expect(invocations[0]!.options.env).toEqual({ LANG: "C.UTF-8", LC_ALL: "C.UTF-8" });
     expect(invocations[0]!.command).not.toBe(fixture);
+  });
+
+  it("uses the production Windows self-verifier before public overlapped stdio launch", async () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { ...originalPlatform, value: "win32" });
+    try {
+      const target = await client();
+      await expect(target.publish(
+        publishRequest(),
+        artifacts(),
+        async () => undefined,
+      )).resolves.toMatchObject({ status: "committed" });
+
+      expect(testSpawn.calls).toHaveLength(3);
+      expect(testSpawn.calls[0]).toMatchObject({
+        args: ["verify-self"],
+        options: {
+          detached: false,
+          env: { LANG: "C.UTF-8", LC_ALL: "C.UTF-8" },
+          shell: false,
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        },
+      });
+      expect(testSpawn.calls[1]).toMatchObject({ args: ["verify-self"] });
+      expect(testSpawn.calls[2]).toMatchObject({
+        args: [
+          "publish",
+          "--lease-root",
+          expect.any(String),
+          "--project-root",
+          "/trusted/project",
+          "--control-input-handle",
+          "stdio-input",
+          "--control-output-handle",
+          "stdio-output",
+        ],
+        options: {
+          shell: false,
+          stdio: ["overlapped", "overlapped", "pipe"],
+        },
+      });
+    } finally {
+      Object.defineProperty(process, "platform", originalPlatform);
+    }
   });
 
   it("does not acknowledge a validated terminal until the helper has exited", async () => {
