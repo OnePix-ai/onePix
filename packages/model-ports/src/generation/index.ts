@@ -6,6 +6,7 @@ export {
   generationDiagnosticSchema,
   generationResourceRefSchema,
   generationTaskIdSchema,
+  isRendererSafeMetadataValue,
   opaqueExternalTaskRefSchema,
   redactGenerationDetail,
   safeGenerationDetailSchema,

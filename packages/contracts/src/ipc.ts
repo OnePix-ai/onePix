@@ -15,6 +15,7 @@ import {
   providerProfileIdSchema,
   providerTemplateIdSchema,
   providerTemplateSchema,
+  isRendererSafeMetadataValue,
   safeProviderProfileSchema,
   strictJsonRecordSchema,
   workflowIdSchema,
@@ -276,44 +277,13 @@ export const rendererProviderProfileSchema = z.object({
   }
 });
 
-function hasUnsafeRendererTemplateMetadata(value: unknown): boolean {
-  if (typeof value === "string") {
-    return /^(?:\/|[A-Za-z]:[\\/]|\\\\)/u.test(value) ||
-      /^task_[a-z0-9]{8,}$/iu.test(value) ||
-      /^(?:sk-[a-z0-9_-]{16,}|AIza[a-z0-9_-]{20,}|xox[baprs]-[a-z0-9-]+|eyJ[a-z0-9_-]{10,}\.)/iu.test(value);
-  }
-  if (Array.isArray(value)) {
-    return value.some(hasUnsafeRendererTemplateMetadata);
-  }
-  if (value === null || typeof value !== "object") {
-    return false;
-  }
-  return Object.entries(value).some(([key, nested]) => {
-    const normalized = key.toLowerCase().replace(/[^a-z0-9]/gu, "");
-    return normalized.includes("authorization") ||
-      normalized.includes("apikey") ||
-      normalized.includes("accesskey") ||
-      normalized.includes("privatekey") ||
-      normalized.includes("password") ||
-      normalized.includes("secret") ||
-      normalized.includes("credential") ||
-      normalized.includes("taskid") ||
-      normalized.includes("path") ||
-      normalized.includes("directory") ||
-      hasUnsafeRendererTemplateMetadata(nested);
-  });
-}
-
 /** Catalog-authored templates have no mutable config or credential reference. */
 export const rendererProviderTemplateSchema = providerTemplateSchema.superRefine(
   (template, context) => {
-    if (hasUnsafeRendererTemplateMetadata(
-      template.profile_defaults.models.map(({ parameter_schema }) => parameter_schema),
-    )) {
+    if (!isRendererSafeMetadataValue(template)) {
       context.addIssue({
         code: "custom",
         message: "Provider template metadata is not Renderer-safe",
-        path: ["profile_defaults", "models"],
       });
     }
   },

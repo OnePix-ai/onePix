@@ -35,6 +35,7 @@ const relativePathPattern =
   /(^|[\s'"(=]|:)(?:\.\.?[\\/]|(?:[A-Za-z0-9][A-Za-z0-9._-]*[\\/])+[A-Za-z0-9][A-Za-z0-9._-]*)/u;
 const timestampedTaskIdPattern = /^[0-9]{8}_[0-9]{6}_[a-z0-9]+$/u;
 const legacyTaskIdPattern = /^task[_-]+[a-z0-9][a-z0-9_-]*$/u;
+const providerSnapshotIdPattern = /(?:^|\W)provider_snapshot_[a-z0-9]{64}(?:$|\W)/iu;
 const secretKeySuffixes = [
   "authorization",
   "apikey",
@@ -68,6 +69,23 @@ function isDirectMediaParameterKey(key: string): boolean {
   return segments.some((segment) =>
     ["task", "model", "provider", "route", "url", "path", "resource"].includes(segment)
   );
+}
+
+function isRendererUnsafeMetadataKey(key: string): boolean {
+  const normalized = key.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
+  return isCredentialKey(key) ||
+    normalized === "task" ||
+    normalized === "taskid" ||
+    normalized === "snapshot" ||
+    normalized === "snapshotid" ||
+    normalized === "snapshotbody" ||
+    normalized === "path" ||
+    normalized === "directory" ||
+    normalized.endsWith("taskid") ||
+    normalized.endsWith("snapshot") ||
+    normalized.endsWith("snapshotid") ||
+    normalized.endsWith("path") ||
+    normalized.endsWith("directory");
 }
 
 function isResourceShapedObject(value: object): boolean {
@@ -186,6 +204,30 @@ function isDirectMediaParameterValue(value: unknown): value is StrictJsonValue {
       !isDirectMediaParameterKey(key) &&
       isDirectMediaParameterValue(nested),
   );
+}
+
+/**
+ * Accepts only plain, Renderer-safe metadata. It deliberately permits ordinary
+ * model labels and numeric metadata while rejecting credentials, task/snapshot
+ * identities, filesystem paths, and non-data objects such as MessagePorts.
+ */
+export function isRendererSafeMetadataValue(value: unknown): boolean {
+  if (value === null || typeof value === "boolean") return true;
+  if (typeof value === "number") return Number.isFinite(value);
+  if (typeof value === "string") {
+    return !isUnsafeContractString(value) &&
+      !legacyTaskIdPattern.test(value) &&
+      !timestampedTaskIdPattern.test(value) &&
+      !providerSnapshotIdPattern.test(value);
+  }
+  if (Array.isArray(value)) return value.every(isRendererSafeMetadataValue);
+  if (typeof value !== "object") return false;
+  const prototype = Object.getPrototypeOf(value);
+  return (prototype === Object.prototype || prototype === null) &&
+    Object.entries(value).every(
+      ([key, nested]) =>
+        !isRendererUnsafeMetadataKey(key) && isRendererSafeMetadataValue(nested),
+    );
 }
 
 export const strictJsonValueSchema = z.custom<StrictJsonValue>(isStrictJsonValue, {

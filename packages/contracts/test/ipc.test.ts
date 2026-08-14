@@ -714,7 +714,7 @@ describe("ipcContract", () => {
     }
   });
 
-  it("projects full safe provider template defaults without credentials or paths", () => {
+  it("projects only complete Renderer-safe provider template values", () => {
     const template = {
       capabilities: ["text"],
       display_name: "OpenAI-compatible Text",
@@ -742,17 +742,69 @@ describe("ipcContract", () => {
       ok: true,
       value: { templates: [template] },
     }).success).toBe(true);
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        templates: [{
+          ...template,
+          display_name: "OpenAI-compatible Empathy Text",
+          editable_fields: [
+            { default: "gpt-4.1-mini", kind: "single-line", name: "model_label" },
+            {
+              default: "websocket",
+              kind: "enum",
+              name: "progress",
+              options: ["http", "websocket"],
+            },
+          ],
+        }],
+      },
+    }).success).toBe(true);
+    const snapshotId = `provider_snapshot_${"a".repeat(64)}`;
+    const snapshotBody = {
+      profiles: [{ credential_ref: "credential_01j00000000000000000000000" }],
+      snapshot_id: snapshotId,
+    };
     for (const unsafeTemplate of [
       { ...template, credential_ref: "credential_01j00000000000000000000000" },
       { ...template, secret: "provider-secret" },
       { ...template, profile_defaults: { ...template.profile_defaults, path: "/private/provider.json" } },
+      { ...template, display_name: "/private/provider.json" },
+      { ...template, display_name: `snapshot ${snapshotId}` },
+      { ...template, display_name: "sk-this-is-a-recognizable-secret-value" },
+      {
+        ...template,
+        editable_fields: [{
+          default: "/private/provider.json",
+          kind: "single-line",
+          name: "label",
+        }],
+      },
+      {
+        ...template,
+        editable_fields: [{
+          default: snapshotId,
+          kind: "enum",
+          name: "progress",
+          options: ["http", snapshotId],
+        }],
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          snapshot: snapshotBody,
+        },
+      },
       {
         ...template,
         profile_defaults: {
           ...template.profile_defaults,
           models: [{
             ...template.profile_defaults.models[0]!,
-            parameter_schema: { api_key: "provider-secret" },
+            parameter_schema: {
+              metadata: { api_key: "provider-secret" },
+            },
           }],
         },
       },
@@ -762,7 +814,21 @@ describe("ipcContract", () => {
           ...template.profile_defaults,
           models: [{
             ...template.profile_defaults.models[0]!,
-            parameter_schema: { task_id: "task_01j00000000000000000000000" },
+            parameter_schema: {
+              metadata: { access_token: "provider-secret" },
+            },
+          }],
+        },
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: {
+              metadata: { task_id: "task_01j00000000000000000000000" },
+            },
           }],
         },
       },
@@ -773,6 +839,16 @@ describe("ipcContract", () => {
           models: [{
             ...template.profile_defaults.models[0]!,
             parameter_schema: { output_path: "/private/provider.json" },
+          }],
+        },
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: { snapshot: snapshotBody },
           }],
         },
       },
