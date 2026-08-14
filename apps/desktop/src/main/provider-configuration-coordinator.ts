@@ -2,6 +2,7 @@ import type {
   PreparedProviderRegistry,
   PreparedProviderWorkflowRefresh,
   ProviderActivationResult,
+  ProviderRemovalReservationId,
   WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
 import {
@@ -36,8 +37,12 @@ interface ProviderConfigurationUtility {
   activeSnapshotId(): ProviderSnapshotId | null;
   activatePrepared(preparedId: string): Promise<ProviderActivationResult>;
   discardPrepared(preparedId: string): Promise<void>;
-  hasCredentialReferences?(reference: CredentialRef): Promise<boolean>;
-  hasProfileReferences?(profileId: ProviderProfileId): Promise<boolean>;
+  releaseRemovalReservation?(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void>;
+  reserveProfileRemoval?(
+    profileId: ProviderProfileId,
+  ): Promise<ProviderRemovalReservationId>;
   prepareSnapshot(
     snapshot: ProviderConfigSnapshot,
   ): Promise<PreparedProviderRegistry>;
@@ -85,6 +90,23 @@ export class ProviderConfigurationCoordinator {
       () => undefined,
     );
     return result;
+  }
+
+  attachCredential(
+    profileId: ProviderProfileId,
+    credentialRef: CredentialRef,
+  ): Promise<void> {
+    return this.#enqueue(async () => {
+      await this.#performMutation(
+        () => this.#settings.prepareAttachCredential?.(
+          profileId,
+          credentialRef,
+        ) ?? Promise.reject(new ProviderProfileMutationError(
+          "PROVIDER_CONFIGURATION_FAILED",
+        )),
+        "PROVIDER_CONFIGURATION_FAILED",
+      );
+    });
   }
 
   create(
@@ -145,17 +167,32 @@ export class ProviderConfigurationCoordinator {
       if (profile === undefined) {
         throw new ProviderProfileMutationError("PROVIDER_PROFILE_NOT_FOUND");
       }
-      const referenced = await this.#profileReferenced(profile.profile_id);
-      if (referenced) {
+      let reservationId: ProviderRemovalReservationId;
+      const reserveRemoval = this.#utility.reserveProfileRemoval;
+      const releaseRemoval = this.#utility.releaseRemovalReservation;
+      try {
+        if (reserveRemoval === undefined || releaseRemoval === undefined) {
+          throw new TypeError("Provider removal reservation is unavailable");
+        }
+        reservationId = await reserveRemoval.call(
+          this.#utility,
+          profile.profile_id,
+        );
+      } catch {
         throw new ProviderProfileMutationError("PROVIDER_PROFILE_REFERENCED");
       }
-      await this.#performMutation(
-        () => this.#settings.prepareRemove?.(command) ??
-          Promise.reject(new ProviderProfileMutationError(
-            "PROVIDER_CONFIGURATION_FAILED",
-          )),
-        "PROVIDER_CONFIGURATION_FAILED",
-      );
+      try {
+        await this.#performMutation(
+          () => this.#settings.prepareRemove?.(command) ??
+            Promise.reject(new ProviderProfileMutationError(
+              "PROVIDER_CONFIGURATION_FAILED",
+            )),
+          "PROVIDER_CONFIGURATION_FAILED",
+        );
+      } finally {
+        await releaseRemoval.call(this.#utility, reservationId)
+          .catch(() => undefined);
+      }
       if (profile.credential_ref !== undefined && this.#credentials !== undefined) {
         const liveReferences = this.#settings.current().profiles.flatMap(
           ({ credential_ref }) => credential_ref === undefined
@@ -196,15 +233,6 @@ export class ProviderConfigurationCoordinator {
     return result;
   }
 
-  async #profileReferenced(profileId: ProviderProfileId): Promise<boolean> {
-    try {
-      return this.#utility.hasProfileReferences === undefined ||
-        await this.#utility.hasProfileReferences(profileId);
-    } catch {
-      return true;
-    }
-  }
-
   async #performMutation(
     prepare: () => Promise<PreparedProviderSettingsUpdate>,
     failureCode: string,
@@ -217,6 +245,11 @@ export class ProviderConfigurationCoordinator {
       utilityCandidate = await this.#utility.prepareSnapshot(
         settingsCandidate.snapshot,
       );
+      if (
+        utilityCandidate.snapshot_id !== settingsCandidate.snapshot.snapshot_id
+      ) {
+        throw new ProviderProfileMutationError(failureCode);
+      }
       await this.#settings.commitPrepared(
         settingsCandidate.prepared_settings_id,
       );
@@ -254,6 +287,11 @@ export class ProviderConfigurationCoordinator {
       utilityCandidate = await this.#utility.prepareSnapshot(
         settingsCandidate.snapshot,
       );
+      if (
+        utilityCandidate.snapshot_id !== settingsCandidate.snapshot.snapshot_id
+      ) {
+        throw providerConfigurationFailure();
+      }
       await this.#settings.commitPrepared(
         settingsCandidate.prepared_settings_id,
       );

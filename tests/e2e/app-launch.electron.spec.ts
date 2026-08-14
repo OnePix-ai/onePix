@@ -555,15 +555,10 @@ test("persists provider settings and encrypted credentials without echo", async 
         profile.profile_id,
         { kind: "bearer", secret: apiKey },
       );
-      const {
-        connection_mode: _connectionMode,
-        credential_configured: _credentialConfigured,
-        ...draft
-      } = profile;
-      const updated = await window.onePix.providers.upsert({
-        ...draft,
+      const updated = await window.onePix.providers.update({
         enabled: true,
-        endpoint: { kind: "https", origin: url, proxy: null },
+        endpoint: { origin: url },
+        profile_id: profile.profile_id,
       });
       return {
         credential,

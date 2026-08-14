@@ -5,6 +5,7 @@ import {
   type CredentialRef,
   type ProviderProfileId,
 } from "@onepix/model-ports";
+import type { ProviderRemovalReservationId } from "@onepix/contracts";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 
 const MAX_SECRET_BYTES = 65_536;
@@ -17,7 +18,12 @@ interface CredentialStore {
 }
 
 interface ProviderCredentialRetainedReferences {
-  hasCredentialReferences(reference: CredentialRef): Promise<boolean>;
+  releaseRemovalReservation(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void>;
+  reserveCredentialRemoval(
+    reference: CredentialRef,
+  ): Promise<ProviderRemovalReservationId>;
 }
 
 interface ProviderCredentialRecordV1 {
@@ -71,8 +77,9 @@ export class PersistentProviderCredentialService {
     credentials: CredentialStore,
     nextCredentialRef: () => string,
     retainedReferences: ProviderCredentialRetainedReferences = {
-      async hasCredentialReferences() {
-        return true;
+      async releaseRemovalReservation() {},
+      async reserveCredentialRemoval() {
+        throw new TypeError("Provider credential removal is unavailable");
       },
     },
   ) {
@@ -209,36 +216,41 @@ export class PersistentProviderCredentialService {
       return false;
     }
     if (liveReferences.includes(reference)) return false;
+    let reservationId: ProviderRemovalReservationId;
     try {
-      if (await this.#retainedReferences.hasCredentialReferences(reference)) {
+      reservationId = await this.#retainedReferences.reserveCredentialRemoval(
+        reference,
+      );
+    } catch {
+      return false;
+    }
+    try {
+      let bundle: ProviderCredentialBundleV1;
+      try {
+        bundle = await this.#loadBundle(reference);
+      } catch {
         return false;
       }
-    } catch {
-      return false;
+      if (bundle.records[reference] === undefined) return false;
+      const records: Record<CredentialRef, ProviderCredentialRecordV1> = {
+        ...bundle.records,
+      };
+      delete records[reference];
+      try {
+        await this.#credentials.save(JSON.stringify({
+          records,
+          schema_version: 1,
+        } satisfies ProviderCredentialBundleV1));
+      } catch {
+        return false;
+      }
+      this.#knownRefs.delete(reference);
+      this.#bundleExpected = true;
+      return true;
+    } finally {
+      await this.#retainedReferences.releaseRemovalReservation(reservationId)
+        .catch(() => undefined);
     }
-
-    let bundle: ProviderCredentialBundleV1;
-    try {
-      bundle = await this.#loadBundle(reference);
-    } catch {
-      return false;
-    }
-    if (bundle.records[reference] === undefined) return false;
-    const records: Record<CredentialRef, ProviderCredentialRecordV1> = {
-      ...bundle.records,
-    };
-    delete records[reference];
-    try {
-      await this.#credentials.save(JSON.stringify({
-        records,
-        schema_version: 1,
-      } satisfies ProviderCredentialBundleV1));
-    } catch {
-      return false;
-    }
-    this.#knownRefs.delete(reference);
-    this.#bundleExpected = true;
-    return true;
   }
 
   async #loadBundle(

@@ -51,7 +51,6 @@ import {
   LegacyHistoryImporter,
   FsProviderSnapshotStore,
   FsTaskStore,
-  FsTaskIndex,
   FsWorkflowTaskBindingPersistence,
   TaskResourceStore,
 } from "@onepix/persistence";
@@ -91,7 +90,10 @@ import {
   UtilityRenderBridgeClient,
   type UtilityBridgeMessagePort,
 } from "./media/preview-service.js";
-import { ProviderRetainedReferenceIndex } from
+import {
+  ProviderRemovalReservationBarrier,
+  ProviderRetainedReferenceIndex,
+} from
   "./provider/profile-references.js";
 import { TemplateRenderService } from "./media/template-render-service.js";
 import {
@@ -251,7 +253,16 @@ const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
 });
 const providerReferences = new ProviderRetainedReferenceIndex({
   snapshots: providerSnapshotStore,
-  tasks: new FsTaskIndex(tasksRoot),
+  taskRuns: taskStore,
+});
+const providerRemovals = new ProviderRemovalReservationBarrier({
+  nextReservationId: () => nextOpaqueId("provider_removal"),
+  references: providerReferences,
+  reservationTimeoutMs: 30_000,
+  timer: {
+    clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  },
 });
 const artifactStore = new FsArtifactStore(tasksRoot, clock);
 const taskResourceStore = new TaskResourceStore(tasksRoot);
@@ -269,6 +280,7 @@ const renderBridge = new UtilityRenderBridgeClient({
 });
 const credentialBridge = new ProviderCredentialBridgeClient({
   nextRequestId: () => nextOpaqueId("credential_request"),
+  removalReservations: providerRemovals,
   requestTimeoutMs: 5_000,
   timer: {
     clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
@@ -409,6 +421,7 @@ const providerHost = new UtilityProviderHost({
   ids: {
     preparedProviderRegistryId: () => nextOpaqueId("provider_prepared"),
   },
+  removalReservations: providerRemovals,
   speech: {
     artifactWriter: speechArtifactWriter,
     createEdgeRuntime(profile) {
@@ -929,6 +942,7 @@ createUtilityRuntime(utilityPort, clock, {
   onShutdown: () => process.exit(0),
   previewService,
   providerHost: runtimeProviderHost,
+  providerRemovals,
   providerReferences,
   renderBridge,
 });
@@ -1015,6 +1029,7 @@ function nextOpaqueId(
     | "correlation"
     | "credential_request"
     | "preview"
+    | "provider_removal"
     | "provider_prepared"
     | "render",
 ): string {

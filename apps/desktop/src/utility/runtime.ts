@@ -72,6 +72,7 @@ import type {
   UtilityBatchService,
 } from "./batch/service.js";
 import type {
+  ProviderRemovalReservationBarrier,
   ProviderRetainedReferenceQueries,
 } from "./provider/profile-references.js";
 
@@ -118,6 +119,10 @@ export interface UtilityRuntimeOptions {
     dispose?(): void;
   };
   providerReferences?: ProviderRetainedReferenceQueries;
+  providerRemovals?: Pick<
+    ProviderRemovalReservationBarrier,
+    "release" | "reserveCredential" | "reserveProfile"
+  >;
   renderBridge?: {
     attach(command: UtilityCommand, port: UtilityBridgeMessagePort): void;
     dispose(): void;
@@ -1209,6 +1214,70 @@ export function createUtilityRuntime(
     };
     providerRequests.set(command.request_id, state);
     if (
+      command.type === "provider.profile-removal-reserve" ||
+      command.type === "provider.credential-removal-reserve" ||
+      command.type === "provider.removal-release"
+    ) {
+      const removals = options.providerRemovals;
+      if (removals === undefined) {
+        finishProviderRequest(state, () => {
+          postProviderFailure(command.request_id, {
+            code: "PROVIDER_REMOVAL_UNAVAILABLE",
+          });
+        });
+        return;
+      }
+      if (command.type === "provider.removal-release") {
+        try {
+          removals.release(command.reservation_id);
+          finishProviderRequest(state, () => {
+            post({
+              request_id: command.request_id,
+              reservation_id: command.reservation_id,
+              schema_version: 1,
+              timestamp: clock.now().toISOString(),
+              type: "provider.removal-released",
+            });
+          });
+        } catch (error) {
+          finishProviderRequest(state, () =>
+            postProviderFailure(command.request_id, error)
+          );
+        }
+        return;
+      }
+      const activeTaskIds = Object.freeze([...activeTasks.keys()].sort());
+      void Promise.resolve().then(async () => {
+        const result = command.type === "provider.profile-removal-reserve"
+          ? await removals.reserveProfile(command.profile_id, activeTaskIds)
+          : await removals.reserveCredential(
+              command.credential_ref,
+              activeTaskIds,
+            );
+        if (result.referenced || result.reservation_id === undefined) {
+          throw {
+            code: command.type === "provider.profile-removal-reserve"
+              ? "PROVIDER_PROFILE_REFERENCED"
+              : "PROVIDER_CREDENTIAL_REFERENCED",
+          };
+        }
+        finishProviderRequest(state, () => {
+          post({
+            request_id: command.request_id,
+            reservation_id: result.reservation_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "provider.removal-reserved",
+          });
+        });
+      }).catch((error: unknown) => {
+        finishProviderRequest(state, () =>
+          postProviderFailure(command.request_id, error)
+        );
+      });
+      return;
+    }
+    if (
       command.type === "provider.profile-references" ||
       command.type === "provider.credential-references"
     ) {
@@ -1544,6 +1613,9 @@ export function createUtilityRuntime(
       case "provider.discard":
       case "provider.profile-references":
       case "provider.credential-references":
+      case "provider.profile-removal-reserve":
+      case "provider.credential-removal-reserve":
+      case "provider.removal-release":
       case "provider.test":
       case "provider.connection-capabilities":
       case "provider.action-transfer-catalog":

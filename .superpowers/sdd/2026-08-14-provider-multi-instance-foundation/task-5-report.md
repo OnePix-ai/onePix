@@ -150,3 +150,290 @@ Result: exit 0.
 
 `feat: manage provider instances atomically` (this report is included in the
 commit).
+
+---
+
+## Fix round 1 (2026-08-15)
+
+Fix base: `25faae99a3621a39c859d5a99ea789fdf74676ca`.
+
+### Finding 1 — authoritative retained-task discovery
+
+Root cause: `ProviderRetainedReferenceIndex` treated the derived `FsTaskIndex`
+as the task universe even though ordinary `DefaultTaskCoordinator` transitions
+persist through `FsTaskStore.saveRun`. Agent and Batch starts could likewise be
+absent from that index in the live Utility generation. A retained provider
+snapshot could therefore be invisible until restart reconciliation.
+
+Behavior test/mutation caught: three real before-restart integrations start an
+ordinary, Agent, and Batch task using a provider snapshot, then query the exact
+profile and credential without relying on a restart or index reconciliation.
+
+RED:
+
+```text
+pnpm vitest run apps/desktop/test/provider-profile-references.test.ts -t "discovers a retained"
+```
+
+Result: exit 1; 3/3 selected tests failed because both exact references were
+reported absent.
+
+Implementation: `FsTaskStore.listTaskIds()` now securely enumerates the
+repository-owned task artifact directories. The Utility reference index loads
+the authoritative run artifact for each discovered task, retains
+pending/running/failed/interrupted plus runtime-active task IDs, excludes only
+completed/cancelled, and loads only the corresponding retained snapshots.
+Missing, corrupt, unreadable, duplicate, mismatched, or unknown state remains
+fail-closed. The Utility composition injects the shared `FsTaskStore`; the
+derived index is no longer authoritative for removal safety.
+
+GREEN:
+
+```text
+pnpm vitest run apps/desktop/test/provider-profile-references.test.ts -t "discovers a retained"
+```
+
+Result: exit 0; 3/3 selected tests passed.
+
+```text
+pnpm vitest run apps/desktop/test/provider-profile-references.test.ts packages/persistence/test/task-store.test.ts packages/persistence/test/provider-snapshot-store.test.ts
+```
+
+Result: exit 0; 73/73 tests passed.
+
+### Finding 2 — Utility-owned removal reservation
+
+Root cause: the prior Boolean reference response ended before settings
+prepare/persist/activation or credential deletion. A new direct, Agent, Batch,
+restore, connection-test, or pending credential-bridge reference could begin in
+that interval.
+
+Behavior tests/mutations caught:
+
+- The barrier unit test closes the gate before the asynchronous retained query,
+  holds it after issuing the opaque ID, rejects new snapshot and credential
+  trackers, and reopens only for the exact release.
+- Utility contract/client/runtime tests require strict reserve/release commands,
+  an opaque response only, and no task ID, path, snapshot, reference inventory,
+  or secret in Main-visible events.
+- Host tests prove retained and restored registry leases block removal and that
+  retain/restore cannot cross an active reservation.
+- Credential bridge tests prove pending resolution and the returned one-use
+  lease remain tracked through abort/timeout/failure/use/revoke/dispose.
+- Main coordinator and credential-service tests prove the opaque reservation is
+  held through prepare, persistence, activation/recovery, or atomic deletion and
+  released in `finally`.
+
+RED commands/results:
+
+```text
+pnpm vitest run apps/desktop/test/provider-profile-references.test.ts -t "closes the retain"
+```
+
+Exit 1; 1 failed because `ProviderRemovalReservationBarrier` did not exist.
+
+```text
+pnpm vitest run packages/contracts/test/utility.test.ts apps/desktop/test/provider-utility-client.test.ts apps/desktop/test/utility-runtime.test.ts -t "removal reservation|safe command|safe event"
+```
+
+Exit 1; 7 failed: five strict discriminator rejections, one missing client
+method, and one Utility runtime failure.
+
+```text
+pnpm vitest run apps/desktop/test/utility-provider-host.test.ts -t "tracks every retained"
+pnpm vitest run apps/desktop/test/provider-credential-bridge.test.ts -t "serializes pending"
+```
+
+Each exited 1 with one failure because its active reference was invisible and a
+reservation was wrongly issued.
+
+```text
+pnpm vitest run apps/desktop/test/provider-configuration-coordinator.test.ts -t "holds the Utility profile-removal"
+pnpm vitest run apps/desktop/test/provider-credential-service.test.ts -t "holds a Utility credential-removal"
+```
+
+Each exited 1 with one failure: Main never reserved profile removal, and
+credential GC still called the point-in-time Boolean seam.
+
+Implementation: Utility owns one shared `ProviderRemovalReservationBarrier`.
+Its strict `provider_removal_[a-z0-9]{26}` IDs are bounded, non-reissued, and
+one-use. The gate closes before authoritative reference validation and remains
+closed through exact release or bounded orphan cleanup. `UtilityProviderHost`
+tracks every `retainCurrent`, `restore`, connection-test, and nested retained
+lease; `ProviderCredentialBridgeClient` tracks before pending registration and
+through the resulting credential lease. Main holds only the opaque reservation
+ID across mutation/GC and releases it on success, discard, rollback, and error.
+The original strict reference queries still return only `{referenced:boolean}`.
+
+GREEN: all focused commands above passed. The combined reference, contract,
+client, runtime, host, bridge, coordinator, and credential matrix passed
+194/194 tests.
+
+Lifecycle/deadlock review: the gate rejects new ownership rather than waiting,
+so it introduces no lock-order cycle. A restore overlapping an already-issued
+reservation fails at lease handoff and releases its raw registry lease. Pending
+credential abort, timeout, post failure, failed response, client dispose, lease
+use, and lease revoke each release exactly once. Utility-generation shutdown
+destroys the in-process gate, while its bounded timeout prevents an orphaned
+request ID from blocking the next live operation indefinitely.
+
+### Finding 3 — remove Renderer whole-profile authority
+
+Root cause: `provider:upsert` accepted a Renderer-authored V3 profile, including
+create identity and template-controlled adapter/model/result-origin authority.
+Credential attachment also rebuilt a whole draft, and trusted upsert silently
+reselected defaults.
+
+Behavior tests/mutations caught:
+
+- IPC contracts require only strict create/update/set-default/remove requests;
+  create rejects caller `profile_id`, update rejects adapter, provider,
+  template, credential placement, and result-origin authority.
+- IPC handler tests prove valid narrow update routing, strict rejection before
+  coordinator invocation, and dedicated credential attachment without whole
+  `apply`.
+- Preload tests prove no `upsert` method remains and each new operation maps to
+  its fixed strict channel.
+- Settings tests prove an update cannot silently clear a current default and a
+  credential attachment leaves defaults byte-for-byte unchanged.
+
+RED commands/results:
+
+```text
+pnpm vitest run packages/contracts/test/ipc.test.ts -t "exposes only narrow provider mutation"
+```
+
+Exit 1; legacy `providerUpsert` was still present.
+
+```text
+pnpm vitest run apps/desktop/test/ipc-handlers.test.ts -t "routes only strict narrow provider mutations|stores a credential once"
+```
+
+Exit 1; 2/2 failed because update was unrouted and credential attachment called
+whole-profile `apply`.
+
+```text
+pnpm vitest run apps/desktop/test/preload-api.test.ts -t "exposes strict narrow provider mutation"
+```
+
+Exit 1; public `upsert` was still exposed.
+
+```text
+pnpm vitest run apps/desktop/test/provider-settings-service.test.ts -t "leaves defaults unchanged"
+```
+
+Exit 1; update silently changed defaults from the exact prior selections to
+`{}`.
+
+Implementation: `provider:upsert` and the Renderer draft schema/export were
+removed. Fixed strict Renderer channels are now `provider:create`,
+`provider:update`, `provider:set-default`, and `provider:remove`. Their responses
+contain only mutation/default summaries. The preload re-reads the already-safe
+list after an update for UI display; it never sends that profile back as write
+authority. Credential set calls a trusted `prepareAttachCredential` lane that
+changes only the exact credential reference after repository/template and
+credential validation. Normal create, update, and attachment preserve defaults;
+an edit that would invalidate a default is rejected until an explicit
+set-default/removal decision. Trusted `prepareUpsert` remains reachable only by
+the existing migration/workflow-refresh compatibility code, not IPC/preload.
+
+GREEN: all four focused commands passed. Full IPC contracts, IPC handlers,
+preload, provider settings, Renderer settings, and Renderer workbench suites
+passed in the later 417/417 matrix.
+
+Source audit:
+
+```text
+rg -n "provider:upsert|providerUpsert|providers\.upsert" apps/desktop/src packages/contracts/src tests/contract
+```
+
+Result: no matches.
+
+### Finding 4 — reject Utility candidate digest before persistence
+
+Root cause: the coordinator trusted `provider.prepared.snapshot_id`, committed
+settings, and compared identity only after Utility activation. An adversarial or
+corrupt Utility response could therefore persist the settings candidate first.
+
+Behavior test/mutation caught: Utility prepares a different exact snapshot ID;
+the test requires both candidates to be discarded, no settings commit or
+restart, and the old persisted/current readiness to remain intact.
+
+RED:
+
+```text
+pnpm vitest run apps/desktop/test/provider-configuration-coordinator.test.ts -t "mismatched snapshot"
+```
+
+Exit 1; the create unexpectedly resolved after settings persistence.
+
+Implementation: both the narrow mutation lane and trusted compatibility apply
+lane compare `utilityCandidate.snapshot_id` with the settings candidate's exact
+`snapshot_id` immediately after Utility prepare. A mismatch enters the shared
+pre-persistence discard path for both opaque candidates.
+
+GREEN: the same command exited 0; 1/1 selected test passed.
+
+### Final verification
+
+Exact Task 5 Step 4 command:
+
+```text
+pnpm vitest run apps/desktop/test/provider-profile-mutations.test.ts apps/desktop/test/provider-settings-service.test.ts apps/desktop/test/provider-configuration-coordinator.test.ts apps/desktop/test/provider-credential-service.test.ts apps/desktop/test/provider-profile-references.test.ts apps/desktop/test/provider-utility-client.test.ts apps/desktop/test/utility-runtime.test.ts packages/persistence/test/provider-snapshot-store.test.ts packages/persistence/test/task-index.test.ts
+```
+
+Result: exit 0; 9/9 files, 170/170 tests.
+
+Directly affected contracts, IPC, credential bridge, provider host, preload,
+Renderer settings/workbench, and task-store persistence:
+
+```text
+pnpm vitest run packages/contracts/test/ipc.test.ts packages/contracts/test/utility.test.ts tests/contract/ipc.contract.test.ts apps/desktop/test/provider-credential-bridge.test.ts apps/desktop/test/utility-provider-host.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts apps/desktop/test/provider-settings.test.tsx apps/desktop/test/renderer-app.test.tsx apps/desktop/test/renderer-localization.test.tsx packages/persistence/test/task-store.test.ts
+```
+
+Result: exit 0; 11/11 files, 417/417 tests.
+
+Ordinary, Agent, and Batch affected suites:
+
+```text
+pnpm vitest run packages/application/test/task-coordinator.test.ts apps/desktop/test/utility/agent-service.test.ts apps/desktop/test/utility-batch-service.test.ts
+```
+
+Result: exit 0; 3/3 files, 23/23 tests.
+
+The workflow-host suite initially hit sandbox `listen EPERM` on
+`127.0.0.1`; the required loopback-permitted rerun passed 31/31 tests.
+
+Provider core (loopback-permitted):
+
+```text
+pnpm test:provider-core
+```
+
+Result: exit 0; 35/35 files, 1009/1009 tests, 372 loopback connections,
+0 external connections, and 36 guard-ready processes.
+
+Final static/audit gates:
+
+```text
+pnpm typecheck
+git diff --check
+```
+
+Both exited 0. The changed-file audit found no forbidden legacy-project name,
+path/dependency/file linkage, or Python, and no secret/reference inventory was
+added to Renderer or Main-visible Utility events.
+
+### Fix-round files and self-review
+
+Production changes cover authoritative task enumeration, Utility reference and
+reservation ownership, provider host/credential bridge tracking, strict Utility
+contracts/client/runtime, Main mutation/credential/settings coordination, strict
+IPC/preload/Renderer routing, and contract exports. Tests cover each boundary,
+the real ordinary/Agent/Batch origins, rollback/restart, and renderer authority.
+
+Self-review confirms exact profile/credential equality (never provider/model
+fallback), one shared Utility gate, fail-closed corrupt/unreadable state,
+candidate identity comparison before persistence, sanitized error boundaries,
+no Main-visible task IDs/paths/snapshots/inventories/secrets, and no unrelated
+profile or credential deletion. No known fix-round correctness concern remains.

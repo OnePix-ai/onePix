@@ -632,6 +632,63 @@ describe("createUtilityRuntime", () => {
     releaseTask();
   });
 
+  it("holds an opaque removal reservation across Utility control commands", async () => {
+    const port = new FakeUtilityPort();
+    const calls: unknown[] = [];
+    createUtilityRuntime(port, clock, {
+      providerRemovals: {
+        release(reservationId) {
+          calls.push(["release", reservationId]);
+        },
+        async reserveCredential() {
+          throw new Error("credential reservation is not used");
+        },
+        async reserveProfile(profileId, activeTaskIds) {
+          calls.push(["reserve", profileId, activeTaskIds]);
+          return {
+            referenced: false,
+            reservation_id:
+              "provider_removal_01j00000000000000000000000",
+          };
+        },
+      },
+    });
+    await settleBackground();
+
+    port.emit({
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000020",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.profile-removal-reserve",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-reserved",
+    });
+
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000021",
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-release",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-released",
+    });
+    expect(calls).toEqual([
+      ["reserve", "provider_profile_01j00000000000000000000000", []],
+      ["release", "provider_removal_01j00000000000000000000000"],
+    ]);
+    expect(JSON.stringify(port.posted.slice(-2))).not.toMatch(
+      /task_ids|snapshot|path|credential_ref|profile_id/u,
+    );
+  });
+
   it("emits exactly one sanitized terminal event for an in-flight duplicate Provider request", async () => {
     const port = new FakeUtilityPort();
     let rejectPrepare!: (error: unknown) => void;

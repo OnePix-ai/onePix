@@ -26,6 +26,8 @@ import {
   UtilityProviderHost,
   type UtilityProviderHostDependencies,
 } from "../src/utility/provider/host.js";
+import { ProviderRemovalReservationBarrier } from
+  "../src/utility/provider/profile-references.js";
 
 const ADAPTER = { id: "openai-compatible", version: "1.0.0" } as const;
 const PROFILE_ID =
@@ -237,7 +239,11 @@ const credentialResolver: CredentialResolverPort = {
   },
 };
 
-function hostHarness(options: { clock?: ManualClock; http?: ScriptedHttp } = {}) {
+function hostHarness(options: {
+  clock?: ManualClock;
+  http?: ScriptedHttp;
+  removalReservations?: ProviderRemovalReservationBarrier;
+} = {}) {
   const clock = options.clock ?? new ManualClock();
   const http = options.http ?? new ScriptedHttp();
   let idIndex = 0;
@@ -252,6 +258,9 @@ function hostHarness(options: { clock?: ManualClock; http?: ScriptedHttp } = {})
     ids: {
       preparedProviderRegistryId: () => PREPARED_IDS[idIndex++]!,
     },
+    ...(options.removalReservations === undefined
+      ? {}
+      : { removalReservations: options.removalReservations }),
   };
   return {
     clock,
@@ -314,6 +323,38 @@ function directHostHarness() {
 }
 
 describe("UtilityProviderHost", () => {
+  it("tracks every retained/restored lease against a removal reservation", async () => {
+    const reservations = new ProviderRemovalReservationBarrier({
+      nextReservationId: () =>
+        "provider_removal_01j00000000000000000000000",
+      references: {
+        async hasCredentialReferences() { return false; },
+        async hasProfileReferences() { return false; },
+      },
+      reservationTimeoutMs: 5_000,
+      timer: {
+        clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+        setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+      },
+    });
+    const { host } = hostHarness({ removalReservations: reservations });
+    await host.applyStartupSnapshot(SNAPSHOT_A);
+
+    const active = host.retainCurrent();
+    await expect(reservations.reserveProfile(PROFILE_ID, []))
+      .resolves.toEqual({ referenced: true });
+    active.release();
+
+    const reserved = await reservations.reserveProfile(PROFILE_ID, []);
+    expect(reserved.referenced).toBe(false);
+    expect(() => host.retainCurrent()).toThrow();
+    await expect(host.restore(SNAPSHOT_A)).rejects.toThrow();
+
+    reservations.release(reserved.reservation_id!);
+    const restored = await host.restore(SNAPSHOT_A);
+    restored.release();
+  });
+
   it("prepares without activation and activates only the selected token", async () => {
     const { host } = hostHarness();
     const prepared = await host.prepareSnapshot(SNAPSHOT_A);

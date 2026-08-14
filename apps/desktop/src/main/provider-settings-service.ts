@@ -1,4 +1,5 @@
 import {
+  credentialRefSchema,
   providerConfigSnapshotBodySchema,
   providerAliasSchema,
   providerProfileDraftSchema,
@@ -66,6 +67,10 @@ export interface PersistentProviderSettingsServiceContract {
   prepareCreate?(
     command: ProviderProfileCreateCommand,
   ): Promise<PreparedProviderSettingsUpdate>;
+  prepareAttachCredential?(
+    profileId: ProviderProfileId,
+    credentialRef: CredentialRef,
+  ): Promise<PreparedProviderSettingsUpdate>;
   prepareRemove?(
     command: ProviderProfileRemoveCommand,
   ): Promise<PreparedProviderSettingsUpdate>;
@@ -80,7 +85,7 @@ export interface PersistentProviderSettingsServiceContract {
   ): Promise<PreparedProviderSettingsUpdate>;
 }
 
-type PreparedMutationKind = "create" | "defaults" | "remove" | "update" |
+type PreparedMutationKind = "attach-credential" | "create" | "defaults" | "remove" | "update" |
   "upsert";
 
 interface StoredPreparedProviderSettingsUpdate {
@@ -187,6 +192,15 @@ implements PersistentProviderSettingsServiceContract {
     command: ProviderProfileCreateCommand,
   ): Promise<PreparedProviderSettingsUpdate> {
     return this.#enqueue(() => this.#performPrepareCreate(command));
+  }
+
+  prepareAttachCredential(
+    profileId: ProviderProfileId,
+    credentialRef: CredentialRef,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    return this.#enqueue(() =>
+      this.#performPrepareAttachCredential(profileId, credentialRef)
+    );
   }
 
   prepareUpdate(
@@ -327,6 +341,48 @@ implements PersistentProviderSettingsServiceContract {
     }
   }
 
+  async #performPrepareAttachCredential(
+    profileIdValue: ProviderProfileId,
+    credentialRefValue: CredentialRef,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    try {
+      const profileId = providerProfileIdSchema.parse(profileIdValue);
+      const credentialRef = credentialRefSchema.parse(credentialRefValue);
+      const existingIndex = this.#current.profiles.findIndex(
+        ({ profile_id }) => profile_id === profileId,
+      );
+      const current = this.#current.profiles[existingIndex];
+      if (current === undefined) throw profileNotFound();
+      if (
+        current.credential_kind === "none" ||
+        !(await this.#credentials.configured(credentialRef))
+      ) {
+        throw new ProviderSettingsServiceError(
+          "PROVIDER_CREDENTIAL_INVALID",
+          "Provider credential is not configured",
+        );
+      }
+      const profile = assertProfileMatchesTemplate({
+        ...current,
+        credential_ref: credentialRef,
+      });
+      const profiles = [...this.#current.profiles];
+      profiles[existingIndex] = profile;
+      return this.#prepareCandidate(profile, {
+        defaults: this.#current.defaults,
+        profiles,
+        revision: this.#current.revision + 1,
+        schema_version: 4,
+      }, "attach-credential");
+    } catch (error) {
+      if (error instanceof ProviderSettingsServiceError) throw error;
+      throw new ProviderSettingsServiceError(
+        "PROVIDER_CREDENTIAL_INVALID",
+        "Provider credential is not configured",
+      );
+    }
+  }
+
   async #performPrepareUpdate(
     commandValue: ProviderProfileUpdateCommand,
   ): Promise<PreparedProviderSettingsUpdate> {
@@ -357,7 +413,7 @@ implements PersistentProviderSettingsServiceContract {
       const profiles = [...this.#current.profiles];
       profiles[existingIndex] = profile;
       return this.#prepareCandidate(profile, {
-        defaults: clearInvalidDefaults(this.#current.defaults, profile),
+        defaults: this.#current.defaults,
         profiles,
         revision: this.#current.revision + 1,
         schema_version: 4,
@@ -783,39 +839,6 @@ function allocateLowestUnusedAlias(
     "PROVIDER_ALIAS_EXHAUSTED",
     "Provider alias allocation is exhausted",
   );
-}
-
-function clearInvalidDefaults(
-  current: ProviderConfigSnapshotBody["defaults"],
-  profile: SafeProviderProfileV4,
-): ProviderConfigSnapshotBody["defaults"] {
-  const defaults: {
-    -readonly [Key in keyof ProviderConfigSnapshotBody["defaults"]]:
-      ProviderConfigSnapshotBody["defaults"][Key];
-  } = { ...current };
-  for (const capability of [
-    "image",
-    "speech",
-    "text",
-    "video",
-    "vision",
-    "workflow",
-  ] as const) {
-    const selection = defaults[capability];
-    if (selection?.profile_id !== profile.profile_id) continue;
-    const model = profile.models.find(({ model_id }) =>
-      model_id === selection.model_id
-    );
-    if (
-      !profile.enabled ||
-      model === undefined ||
-      !model.verified ||
-      !model.capabilities.includes(capability)
-    ) {
-      delete defaults[capability];
-    }
-  }
-  return defaults;
 }
 
 function profileNotFound(): ProviderSettingsServiceError {

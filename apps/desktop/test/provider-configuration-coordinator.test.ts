@@ -20,6 +20,8 @@ const OLD_SNAPSHOT_ID = `provider_snapshot_${"a".repeat(64)}` as ProviderSnapsho
 const NEW_SNAPSHOT_ID = `provider_snapshot_${"b".repeat(64)}` as ProviderSnapshotId;
 const PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
+const REMOVAL_RESERVATION_ID =
+  "provider_removal_01j00000000000000000000000" as const;
 
 const PROFILE: SafeProviderProfileV4 = {
   ...createProfileFromTemplate({
@@ -184,6 +186,13 @@ function createHarness() {
       if (this.prepareFailure !== undefined) throw this.prepareFailure;
       return { prepared_id: "utility-candidate", snapshot_id: NEW_SNAPSHOT_ID };
     },
+    async releaseRemovalReservation(value: string) {
+      events.push(`utility.release-removal:${value}`);
+    },
+    async reserveProfileRemoval(value: string) {
+      events.push(`utility.reserve-profile:${value}`);
+      return REMOVAL_RESERVATION_ID;
+    },
     async prepareWorkflowRefresh() {
       return {
         prepared_id: "utility-candidate",
@@ -281,6 +290,10 @@ function createRefreshHarness() {
     async prepareSnapshot() {
       throw new Error("Refresh does not use generic snapshot preparation");
     },
+    async releaseRemovalReservation() {},
+    async reserveProfileRemoval() {
+      return REMOVAL_RESERVATION_ID;
+    },
     async prepareWorkflowRefresh() {
       events.push("utility.prepare-refresh");
       return this.candidate;
@@ -343,6 +356,29 @@ describe("ProviderConfigurationCoordinator", () => {
     expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
   });
 
+  it("discards both candidates before persistence when Utility prepares a mismatched snapshot", async () => {
+    const harness = createHarness();
+    harness.utility.prepareSnapshot = async () => {
+      harness.events.push("utility.prepare");
+      return {
+        prepared_id: "utility-candidate",
+        snapshot_id: OLD_SNAPSHOT_ID,
+      };
+    };
+
+    await expect(harness.coordinator.create({
+      template_id: "openai-compatible",
+    })).rejects.toMatchObject({ code: "PROVIDER_CONFIGURATION_FAILED" });
+    expect(harness.events).toEqual([
+      "settings.prepare-create",
+      "utility.prepare",
+      "settings.discard",
+      "utility.discard",
+    ]);
+    expect(harness.settings.current().snapshot_id).toBe(OLD_SNAPSHOT_ID);
+    expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
+  });
+
   it("restarts onto the persisted narrow mutation snapshot after activation failure", async () => {
     const harness = createHarness();
     harness.utility.activateFailure = new Error("activation failed");
@@ -363,7 +399,9 @@ describe("ProviderConfigurationCoordinator", () => {
   it("fails closed before removing a profile or credential retained by Utility", async () => {
     const harness = createHarness();
     const removedCredentials: CredentialRef[] = [];
-    harness.utility.hasProfileReferences = async () => true;
+    harness.utility.reserveProfileRemoval = async () => {
+      throw new Error("profile retained");
+    };
     const coordinator = new ProviderConfigurationCoordinator({
       credentials: {
         async removeUnreferenced(reference) {
@@ -381,6 +419,21 @@ describe("ProviderConfigurationCoordinator", () => {
     expect(harness.events).toEqual([]);
     expect(harness.settings.current().profiles).toEqual([PROFILE]);
     expect(removedCredentials).toEqual([]);
+  });
+
+  it("holds the Utility profile-removal reservation through persistence and activation", async () => {
+    const harness = createHarness();
+
+    await expect(harness.coordinator.remove({ profile_id: PROFILE_ID }))
+      .resolves.toEqual({ profile_id: PROFILE_ID });
+    expect(harness.events).toEqual([
+      `utility.reserve-profile:${PROFILE_ID}`,
+      "settings.prepare-remove",
+      "utility.prepare",
+      "settings.commit",
+      "utility.activate",
+      `utility.release-removal:${REMOVAL_RESERVATION_ID}`,
+    ]);
   });
 
   it("prepares settings and Utility before persistence and responds after activation", async () => {

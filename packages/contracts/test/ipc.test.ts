@@ -509,11 +509,14 @@ describe("ipcContract", () => {
       historySaveVideo: "history:save-video",
       providerActionTransferCatalog: "provider:action-transfer-catalog",
       providerCatalog: "provider:catalog",
+      providerCreate: "provider:create",
       providerCredentialSet: "provider:credential-set",
       providerI2vCatalog: "provider:i2v-catalog",
       providerList: "provider:list",
+      providerRemove: "provider:remove",
+      providerSetDefault: "provider:set-default",
       providerTest: "provider:test",
-      providerUpsert: "provider:upsert",
+      providerUpdate: "provider:update",
       providerWorkflowCatalog: "provider:workflow-catalog",
       providerWorkflowRefresh: "provider:workflow-refresh",
       resourceSelect: "resource:select",
@@ -585,7 +588,7 @@ describe("ipcContract", () => {
 
   it("defines strict provider setup channels without credential references", () => {
     expect(ipcChannels.providerList).toBe("provider:list");
-    expect(ipcChannels.providerUpsert).toBe("provider:upsert");
+    expect(ipcChannels.providerUpdate).toBe("provider:update");
     expect(ipcChannels.providerCredentialSet).toBe("provider:credential-set");
     expect(ipcChannels.providerTest).toBe("provider:test");
     expect(ipcChannels.providerCatalog).toBe("provider:catalog");
@@ -610,8 +613,9 @@ describe("ipcContract", () => {
       credential_kind: "bearer",
       result_origins: ["https://api.openai.com"],
     });
-    expect(ipcContract[ipcChannels.providerUpsert].request.safeParse({
-      profile: providerDraft,
+    expect(ipcContract[ipcChannels.providerUpdate].request.safeParse({
+      enabled: true,
+      profile_id: providerProfile.profile_id,
     }).success).toBe(true);
     expect(ipcContract[ipcChannels.providerCredentialSet].request.safeParse({
       credential: { kind: "bearer", secret: "provider-secret" },
@@ -661,6 +665,45 @@ describe("ipcContract", () => {
         },
       },
     }).success).toBe(true);
+  });
+
+  it("exposes only narrow provider mutation commands to Renderer", () => {
+    expect(Reflect.has(ipcChannels, "providerUpsert")).toBe(false);
+    expect(ipcContract[ipcChannels.providerCreate].request.parse({
+      template_id: "openai-compatible",
+    })).toEqual({ template_id: "openai-compatible" });
+    expect(ipcContract[ipcChannels.providerCreate].request.safeParse({
+      profile_id: providerProfile.profile_id,
+      template_id: "openai-compatible",
+    }).success).toBe(false);
+    expect(ipcContract[ipcChannels.providerUpdate].request.parse({
+      enabled: true,
+      profile_id: providerProfile.profile_id,
+    })).toEqual({
+      enabled: true,
+      profile_id: providerProfile.profile_id,
+    });
+    expect(ipcContract[ipcChannels.providerSetDefault].request.safeParse({
+      capability: "text",
+      model_id: "gpt-4.1-mini",
+      profile_id: providerProfile.profile_id,
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerRemove].request.safeParse({
+      profile_id: providerProfile.profile_id,
+    }).success).toBe(true);
+    for (const authority of [
+      { adapter: providerProfile.adapter },
+      { credential_ref: "credential_01j00000000000000000000000" },
+      { provider_id: providerProfile.provider_id },
+      { result_origins: providerProfile.result_origins },
+      { template_id: "runninghub" },
+    ]) {
+      expect(ipcContract[ipcChannels.providerUpdate].request.safeParse({
+        enabled: true,
+        profile_id: providerProfile.profile_id,
+        ...authority,
+      }).success).toBe(false);
+    }
   });
 
   it("allows enabled Edge Speech without credentials and keeps HTTPS credential-bound", () => {
@@ -828,11 +871,11 @@ describe("ipcContract", () => {
     const credentialRef = "credential_01j00000000000000000000000";
     const unsafeValues = [
       {
-        schema: ipcContract[ipcChannels.providerUpsert].request,
+        schema: ipcContract[ipcChannels.providerUpdate].request,
         value: { profile: { ...providerDraft, credential_ref: credentialRef } },
       },
       {
-        schema: ipcContract[ipcChannels.providerUpsert].request,
+        schema: ipcContract[ipcChannels.providerUpdate].request,
         value: { profile: { ...providerDraft, connection_mode: "remote-safe" } },
       },
       {
@@ -846,7 +889,7 @@ describe("ipcContract", () => {
         },
       },
       {
-        schema: ipcContract[ipcChannels.providerUpsert].request,
+        schema: ipcContract[ipcChannels.providerUpdate].request,
         value: {
           profile: {
             ...providerDraft,
@@ -865,22 +908,22 @@ describe("ipcContract", () => {
         },
       },
       {
-        schema: ipcContract[ipcChannels.providerUpsert].response,
+        schema: ipcContract[ipcChannels.providerUpdate].response,
         value: {
           ok: true,
           value: { profile: { ...providerProfile, secret: "provider-secret" } },
         },
       },
       {
-        schema: ipcContract[ipcChannels.providerUpsert].request,
+        schema: ipcContract[ipcChannels.providerUpdate].request,
       value: { profile: { ...providerDraft, origin: "https://user:pass@example.com" } },
       },
       {
-        schema: ipcContract[ipcChannels.providerUpsert].request,
+        schema: ipcContract[ipcChannels.providerUpdate].request,
       value: { profile: { ...providerDraft, origin: "https://example.com/v1" } },
       },
       {
-        schema: ipcContract[ipcChannels.providerUpsert].request,
+        schema: ipcContract[ipcChannels.providerUpdate].request,
         value: {
           profile: {
             ...providerDraft,
@@ -904,7 +947,7 @@ describe("ipcContract", () => {
       ipcChannels.providerCatalog,
       ipcChannels.providerList,
       ipcChannels.providerTest,
-      ipcChannels.providerUpsert,
+      ipcChannels.providerUpdate,
       ipcChannels.providerWorkflowCatalog,
       ipcChannels.providerWorkflowRefresh,
     ] as const) {
@@ -1111,8 +1154,8 @@ describe("ipcContract", () => {
       request: { profile_id: providerProfile.profile_id },
     },
     {
-      channel: ipcChannels.providerUpsert,
-      request: { profile: providerDraft },
+      channel: ipcChannels.providerUpdate,
+      request: { enabled: true, profile_id: providerProfile.profile_id },
     },
     { channel: ipcChannels.providerWorkflowCatalog, request: {} },
     {

@@ -16,7 +16,7 @@ import type {
 type Api = Window["onePix"];
 type RendererProviderProfile =
   Awaited<ReturnType<Api["providers"]["list"]>>[number];
-type RendererProviderDraft = Parameters<Api["providers"]["upsert"]>[0];
+type RendererProviderUpdate = Parameters<Api["providers"]["update"]>[0];
 type WorkflowAvailability = Awaited<
   ReturnType<Api["providers"]["refreshWorkflows"]>
 >["workflow_availability"];
@@ -225,59 +225,30 @@ function validationError(
   return undefined;
 }
 
-function providerDraft(
+function providerUpdate(
   profile: RendererProviderProfile,
   editable: EditableProvider,
   enabled: boolean,
-): RendererProviderDraft {
-  const model = profile.models[0]!;
-  const outputModalities = !isOpenAi(profile)
-    ? model.output_modalities
-    : editable.supportsJson
-      ? [...new Set([...model.output_modalities, "json" as const])]
-      : model.output_modalities.filter((modality) => modality !== "json");
+): RendererProviderUpdate {
   return {
-    adapter: profile.adapter,
-    credential_kind: profile.credential_kind,
-    display_name: profile.display_name,
     enabled,
     limits: {
       ...profile.limits,
       concurrency: positiveInteger(editable.concurrency)!,
       total_timeout_ms: positiveInteger(editable.timeoutMs)!,
     },
-    models: [
-      {
-        ...model,
-        model_id: isOpenAi(profile) ? editable.modelId : model.model_id,
-        output_modalities: outputModalities,
-        verified: (isComfyUi(profile) || isRunningHub(profile)) && enabled
-          ? true
-          : model.verified,
-      },
-      ...profile.models.slice(1),
-    ],
-    endpoint: profile.endpoint.kind === "edge-speech"
-      ? profile.endpoint
+    ...(isOpenAi(profile) ? { model_ids: [editable.modelId] } : {}),
+    ...(profile.endpoint.kind === "edge-speech"
+      ? {}
       : isComfyUi(profile)
-      ? {
-          kind: "comfyui-local",
+      ? { endpoint: {
           origin: editable.origin,
           progress: editable.progress,
-          proxy: null,
-        }
-      : {
-          kind: "https",
+        } }
+      : { endpoint: {
           origin: editable.origin,
-          proxy: editable.proxyOrigin.length === 0
-            ? null
-            : { origin: editable.proxyOrigin },
-        },
+        } }),
     profile_id: profile.profile_id,
-    provider_id: profile.provider_id,
-    result_origins: isComfyUi(profile) || isEdgeSpeech(profile)
-      ? []
-      : parsedResultOrigins(editable.resultOrigins)!,
   };
 }
 
@@ -417,7 +388,7 @@ function ProviderEditor({
       return;
     }
 
-    const capturedDraft = providerDraft(
+    const capturedUpdate = providerUpdate(
       profile,
       capturedEditable,
       enabled,
@@ -440,7 +411,7 @@ function ProviderEditor({
           }
         }
       }
-      const committedProfile = await api.providers.upsert(capturedDraft);
+      const committedProfile = await api.providers.update(capturedUpdate);
       onProfileCommitted(profile.profile_id, token, committedProfile);
       if (
         mounted.current &&

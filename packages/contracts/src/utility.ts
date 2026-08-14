@@ -73,6 +73,12 @@ export const utilityStartupRequestId = "utility_startup";
 export const preparedProviderRegistryIdSchema = z.string().regex(
   /^provider_prepared_[a-z0-9]{26}$/u,
 );
+export const providerRemovalReservationIdSchema = z.string().regex(
+  /^provider_removal_[a-z0-9]{26}$/u,
+);
+export type ProviderRemovalReservationId = z.infer<
+  typeof providerRemovalReservationIdSchema
+>;
 const providerUtilityRequestIdSchema = z.string().regex(
   /^provider_request_[a-z0-9]{26}$/u,
 );
@@ -219,6 +225,21 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     ...providerUtilityEnvelope,
     profile_id: providerProfileIdSchema,
     type: z.literal("provider.profile-references"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    credential_ref: credentialRefSchema,
+    type: z.literal("provider.credential-removal-reserve"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.profile-removal-reserve"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-release"),
   }).strict(),
   z
     .object({
@@ -432,6 +453,16 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
     referenced: z.boolean(),
     type: z.literal("provider.profile-referenced"),
   }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-reserved"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-released"),
+  }).strict(),
   z
     .object({
       ...providerUtilityEnvelope,
@@ -560,6 +591,15 @@ export interface ProviderUtilityControl {
 export interface ProviderUtilityClient extends ProviderUtilityControl {
   hasCredentialReferences(credential_ref: CredentialRef): Promise<boolean>;
   hasProfileReferences(profile_id: ProviderProfileId): Promise<boolean>;
+  releaseRemovalReservation(
+    reservation_id: ProviderRemovalReservationId,
+  ): Promise<void>;
+  reserveCredentialRemoval(
+    credential_ref: CredentialRef,
+  ): Promise<ProviderRemovalReservationId>;
+  reserveProfileRemoval(
+    profile_id: ProviderProfileId,
+  ): Promise<ProviderRemovalReservationId>;
   restartAndApply(
     snapshot: ProviderConfigSnapshot,
   ): Promise<ProviderActivationResult>;

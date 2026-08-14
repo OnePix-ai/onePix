@@ -1,4 +1,3 @@
-import type { TaskIndex } from "@onepix/application";
 import {
   taskIdSchema,
   taskRunSchema,
@@ -12,6 +11,11 @@ import {
   type ProviderConfigSnapshot,
   type ProviderProfileId,
 } from "@onepix/model-ports";
+import { z } from "zod";
+
+const removalReservationIdSchema = z.string()
+  .regex(/^provider_removal_[a-z0-9]{26}$/u);
+const MAX_ISSUED_REMOVAL_RESERVATIONS = 4_096;
 
 interface ProviderSnapshotReferenceStore {
   loadForTask(taskId: TaskId): Promise<ProviderConfigSnapshot | undefined>;
@@ -19,7 +23,12 @@ interface ProviderSnapshotReferenceStore {
 
 export interface ProviderRetainedReferenceIndexDependencies {
   readonly snapshots: ProviderSnapshotReferenceStore;
-  readonly tasks: TaskIndex;
+  readonly taskRuns: ProviderRetainedTaskRunStore;
+}
+
+interface ProviderRetainedTaskRunStore {
+  listTaskIds(): Promise<readonly TaskId[]>;
+  loadRun(taskId: TaskId): Promise<unknown>;
 }
 
 export interface ProviderRetainedReferenceQueries {
@@ -33,14 +42,208 @@ export interface ProviderRetainedReferenceQueries {
   ): Promise<boolean>;
 }
 
+export interface ProviderRemovalReservationBarrierDependencies {
+  readonly nextReservationId: () => string;
+  readonly references: ProviderRetainedReferenceQueries;
+  readonly reservationTimeoutMs: number;
+  readonly timer: {
+    clearTimeout(handle: unknown): void;
+    setTimeout(callback: () => void, delayMs: number): unknown;
+  };
+}
+
+export interface ProviderRemovalReservationResult {
+  readonly referenced: boolean;
+  readonly reservation_id?: string;
+}
+
+interface RemovalReservationState {
+  readonly marker: symbol;
+  reservationId?: string;
+  timeout?: unknown;
+}
+
+export class ProviderRemovalReservationError extends Error {
+  readonly code: string;
+
+  constructor(code: string) {
+    super("Provider removal reservation failed");
+    this.code = code;
+    this.name = "ProviderRemovalReservationError";
+  }
+}
+
+export class ProviderRemovalReservationBarrier {
+  readonly #activeCredentials = new Map<CredentialRef, number>();
+  readonly #activeSnapshots = new Set<ProviderConfigSnapshot>();
+  readonly #dependencies: ProviderRemovalReservationBarrierDependencies;
+  readonly #issuedReservationIds = new Set<string>();
+  #reservation: RemovalReservationState | undefined;
+
+  constructor(dependencies: ProviderRemovalReservationBarrierDependencies) {
+    if (
+      !Number.isSafeInteger(dependencies.reservationTimeoutMs) ||
+      dependencies.reservationTimeoutMs <= 0
+    ) {
+      throw new TypeError("Provider removal reservation timeout is invalid");
+    }
+    this.#dependencies = dependencies;
+  }
+
+  reserveProfile(
+    profileId: ProviderProfileId,
+    activeTaskIds: readonly TaskId[],
+  ): Promise<ProviderRemovalReservationResult> {
+    const parsed = providerProfileIdSchema.parse(profileId);
+    return this.#reserve(
+      () => this.#activeSnapshotReferencesProfile(parsed),
+      () => this.#dependencies.references.hasProfileReferences(
+        parsed,
+        activeTaskIds,
+      ),
+    );
+  }
+
+  reserveCredential(
+    credentialRef: CredentialRef,
+    activeTaskIds: readonly TaskId[],
+  ): Promise<ProviderRemovalReservationResult> {
+    const parsed = credentialRefSchema.parse(credentialRef);
+    return this.#reserve(
+      () =>
+        (this.#activeCredentials.get(parsed) ?? 0) > 0 ||
+        this.#activeSnapshotReferencesCredential(parsed),
+      () => this.#dependencies.references.hasCredentialReferences(
+        parsed,
+        activeTaskIds,
+      ),
+    );
+  }
+
+  release(reservationIdValue: string): void {
+    const reservationId = removalReservationIdSchema.parse(reservationIdValue);
+    const state = this.#reservation;
+    if (state?.reservationId !== reservationId) {
+      throw new ProviderRemovalReservationError(
+        "PROVIDER_REMOVAL_RESERVATION_INVALID",
+      );
+    }
+    this.#clearReservation(state);
+  }
+
+  trackSnapshot(snapshotValue: ProviderConfigSnapshot): () => void {
+    this.#assertGateOpen();
+    const snapshot = providerConfigSnapshotSchema.parse(snapshotValue);
+    this.#activeSnapshots.add(snapshot);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.#activeSnapshots.delete(snapshot);
+    };
+  }
+
+  trackCredential(referenceValue: CredentialRef): () => void {
+    this.#assertGateOpen();
+    const reference = credentialRefSchema.parse(referenceValue);
+    this.#activeCredentials.set(
+      reference,
+      (this.#activeCredentials.get(reference) ?? 0) + 1,
+    );
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const remaining = (this.#activeCredentials.get(reference) ?? 1) - 1;
+      if (remaining === 0) {
+        this.#activeCredentials.delete(reference);
+      } else {
+        this.#activeCredentials.set(reference, remaining);
+      }
+    };
+  }
+
+  async #reserve(
+    activeReference: () => boolean,
+    retainedReference: () => Promise<boolean>,
+  ): Promise<ProviderRemovalReservationResult> {
+    if (
+      this.#reservation !== undefined ||
+      this.#issuedReservationIds.size >= MAX_ISSUED_REMOVAL_RESERVATIONS
+    ) {
+      return Object.freeze({ referenced: true });
+    }
+    const state: RemovalReservationState = { marker: Symbol("removal") };
+    this.#reservation = state;
+    let referenced = true;
+    try {
+      referenced = activeReference() || await retainedReference();
+    } catch {
+      referenced = true;
+    }
+    if (this.#reservation !== state || referenced) {
+      if (this.#reservation === state) this.#clearReservation(state);
+      return Object.freeze({ referenced: true });
+    }
+
+    let reservationId: string;
+    try {
+      reservationId = removalReservationIdSchema.parse(
+        this.#dependencies.nextReservationId(),
+      );
+      if (this.#issuedReservationIds.has(reservationId)) throw new TypeError();
+      this.#issuedReservationIds.add(reservationId);
+      state.reservationId = reservationId;
+      state.timeout = this.#dependencies.timer.setTimeout(() => {
+        if (this.#reservation === state) this.#clearReservation(state);
+      }, this.#dependencies.reservationTimeoutMs);
+    } catch {
+      if (this.#reservation === state) this.#clearReservation(state);
+      return Object.freeze({ referenced: true });
+    }
+    return Object.freeze({ referenced: false, reservation_id: reservationId });
+  }
+
+  #activeSnapshotReferencesProfile(profileId: ProviderProfileId): boolean {
+    return [...this.#activeSnapshots].some((snapshot) =>
+      snapshot.profiles.some(({ profile_id }) => profile_id === profileId)
+    );
+  }
+
+  #activeSnapshotReferencesCredential(reference: CredentialRef): boolean {
+    return [...this.#activeSnapshots].some((snapshot) =>
+      snapshot.profiles.some(
+        ({ credential_ref }) => credential_ref === reference,
+      )
+    );
+  }
+
+  #assertGateOpen(): void {
+    if (this.#reservation !== undefined) {
+      throw new ProviderRemovalReservationError("PROVIDER_REMOVAL_RESERVED");
+    }
+  }
+
+  #clearReservation(state: RemovalReservationState): void {
+    if (state.timeout !== undefined) {
+      try {
+        this.#dependencies.timer.clearTimeout(state.timeout);
+      } catch {
+        // Reservation release remains authoritative after timer cleanup failure.
+      }
+    }
+    if (this.#reservation === state) this.#reservation = undefined;
+  }
+}
+
 export class ProviderRetainedReferenceIndex
 implements ProviderRetainedReferenceQueries {
   readonly #snapshots: ProviderSnapshotReferenceStore;
-  readonly #tasks: TaskIndex;
+  readonly #taskRuns: ProviderRetainedTaskRunStore;
 
   constructor(dependencies: ProviderRetainedReferenceIndexDependencies) {
     this.#snapshots = dependencies.snapshots;
-    this.#tasks = dependencies.tasks;
+    this.#taskRuns = dependencies.taskRuns;
   }
 
   async hasProfileReferences(
@@ -77,21 +280,28 @@ implements ProviderRetainedReferenceQueries {
         taskIdSchema.parse(value)
       );
       if (new Set(activeTaskIds).size !== activeTaskIds.length) return true;
-      const runs = (await this.#tasks.list()).map((value) =>
-        taskRunSchema.parse(value)
+      const discoveredTaskIds = (await this.#taskRuns.listTaskIds()).map(
+        (value) => taskIdSchema.parse(value),
       );
-      const indexedTaskIds = new Set<TaskId>();
+      if (new Set(discoveredTaskIds).size !== discoveredTaskIds.length) {
+        return true;
+      }
       const retainedTaskIds = new Set<TaskId>(activeTaskIds);
-      for (const run of runs) {
-        if (indexedTaskIds.has(run.task_id)) return true;
-        indexedTaskIds.add(run.task_id);
+      for (const taskId of discoveredTaskIds) {
+        const runValue = await this.#taskRuns.loadRun(taskId);
+        if (runValue === undefined) {
+          if (await this.#snapshots.loadForTask(taskId) !== undefined) return true;
+          continue;
+        }
+        const run = taskRunSchema.parse(runValue);
+        if (run.task_id !== taskId) return true;
         if (
           run.status === "pending" ||
           run.status === "running" ||
           run.status === "failed" ||
           run.status === "interrupted"
         ) {
-          retainedTaskIds.add(run.task_id);
+          retainedTaskIds.add(taskId);
         }
       }
       for (const taskId of [...retainedTaskIds].sort()) {

@@ -39,6 +39,8 @@ const PROFILE_IDS = [
 ] as const;
 const CREDENTIAL_REF =
   "credential_01j00000000000000000000000" as CredentialRef;
+const SECOND_CREDENTIAL_REF =
+  "credential_01j00000000000000000000001" as CredentialRef;
 const LIMITS = {
   concurrency: 2,
   connect_timeout_ms: 5_000,
@@ -781,6 +783,41 @@ describe("PersistentProviderSettingsService", () => {
     await expect(service.prepareRemove({
       profile_id: created.profile.profile_id,
     })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_DEFAULT" });
+  });
+
+  it("leaves defaults unchanged for narrow updates and credential attachment", async () => {
+    const credentials = new CredentialIndex();
+    credentials.configuredRefs.add(SECOND_CREDENTIAL_REF);
+    const service = await createService(credentials);
+    const created = await service.prepareCreate({
+      alias: "Production",
+      template_id: "dashscope-media",
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+    const credentialed = await service.prepareUpsert(legacyDraft(created.profile, {
+      credential_ref: CREDENTIAL_REF,
+      enabled: true,
+    }));
+    await service.commitPrepared(credentialed.prepared_settings_id);
+    const selected = await service.prepareSetDefault({
+      capability: "image",
+      model_id: "wan2.6-t2i",
+      profile_id: created.profile.profile_id,
+    });
+    await service.commitPrepared(selected.prepared_settings_id);
+
+    await expect(service.prepareUpdate({
+      enabled: false,
+      profile_id: created.profile.profile_id,
+    })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_UPDATE_INVALID" });
+    expect(service.current().defaults).toEqual(selected.snapshot.defaults);
+
+    const attached = await service.prepareAttachCredential(
+      created.profile.profile_id,
+      SECOND_CREDENTIAL_REF,
+    );
+    expect(attached.profile.credential_ref).toBe(SECOND_CREDENTIAL_REF);
+    expect(attached.snapshot.defaults).toEqual(service.current().defaults);
   });
 
   it("never reissues or consumes one prepared settings ID twice", async () => {

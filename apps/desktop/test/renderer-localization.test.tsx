@@ -97,16 +97,19 @@ function localizedApi(): OnePixApi {
     providers: {
       actionTransferCatalog: async () => [],
       catalog: async () => [],
+      create: async () => { throw new Error("No provider"); },
       i2vCatalog: async () => [],
       list: async () => [],
+      remove: async () => { throw new Error("No provider"); },
       refreshWorkflows: async () => {
         throw new Error("No provider");
       },
       setCredential: async () => ({ credential_configured: true }),
+      setDefault: async () => { throw new Error("No provider"); },
       test: async () => {
         throw new Error("No provider");
       },
-      upsert: async () => {
+      update: async () => {
         throw new Error("No provider");
       },
       workflowCatalog: async () => [],

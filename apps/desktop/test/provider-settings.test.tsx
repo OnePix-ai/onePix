@@ -180,7 +180,7 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
   api: OnePixApi;
   setCredential: ReturnType<typeof vi.fn<OnePixApi["providers"]["setCredential"]>>;
   test: ReturnType<typeof vi.fn<OnePixApi["providers"]["test"]>>;
-  upsert: ReturnType<typeof vi.fn<OnePixApi["providers"]["upsert"]>>;
+  upsert: ReturnType<typeof vi.fn<OnePixApi["providers"]["update"]>>;
 } {
   const setCredential = vi.fn<OnePixApi["providers"]["setCredential"]>()
     .mockResolvedValue({ credential_configured: true });
@@ -195,16 +195,16 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
         provider_id: selected.provider_id,
       };
     });
-  const upsert = vi.fn<OnePixApi["providers"]["upsert"]>()
+  const upsert = vi.fn<OnePixApi["providers"]["update"]>()
     .mockImplementation(async (draft) => {
-      if (draft.profile_id === undefined) throw new Error("Missing profile ID");
+      const current = profiles.find(
+        (candidate) => candidate.profile_id === draft.profile_id,
+      );
+      if (current === undefined) throw new Error("Missing profile ID");
       return {
-        ...draft,
-        connection_mode: profiles.find(
-          (candidate) => candidate.profile_id === draft.profile_id,
-        )?.connection_mode,
+        ...current,
+        enabled: draft.enabled ?? current.enabled,
         credential_configured: true,
-        profile_id: draft.profile_id,
       };
     });
   return {
@@ -251,8 +251,14 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
       providers: {
         actionTransferCatalog: async () => [],
         catalog: async () => [],
+        create: async () => ({
+          alias: "fixture",
+          enabled: false,
+          profile_id: PROFILE_ID,
+        }),
         i2vCatalog: async () => [],
         list: async () => profiles,
+        remove: async ({ profile_id }) => ({ profile_id }),
         refreshWorkflows: async (profileId) => ({
           profile_id: profileId,
           workflow_availability: {
@@ -263,8 +269,12 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
           },
         }),
         setCredential,
+        setDefault: async (command) => ({
+          ...command,
+          provider_id: "fixture-provider",
+        }),
         test,
-        upsert,
+        update: upsert,
         workflowCatalog: async () => [],
       },
       resource: {
@@ -418,10 +428,8 @@ describe("ProviderSettings direct media profiles", () => {
       },
     );
     const draft = fixture.upsert.mock.calls[0]![0];
-    expect(draft.result_origins).toEqual([
-      "https://cdn.klingai.com",
-      "https://media.example",
-    ]);
+    expect(draft).not.toHaveProperty("result_origins");
+    expect(draft).not.toHaveProperty("adapter");
     expect(draft).not.toHaveProperty("connection_mode");
     await waitFor(() => {
       expect(screen.getByLabelText("Access Key")).toHaveProperty("value", "");
@@ -490,13 +498,10 @@ describe("ProviderSettings direct media profiles", () => {
     expect(fixture.setCredential).not.toHaveBeenCalled();
     expect(fixture.upsert).toHaveBeenCalledWith(expect.objectContaining({
       enabled: true,
-      endpoint: {
-        kind: "edge-speech",
-        origin: "https://speech.platform.bing.com",
-        proxy: null,
-      },
-      result_origins: [],
+      profile_id: PROFILES[7]!.profile_id,
     }));
+    expect(fixture.upsert.mock.calls[0]![0]).not.toHaveProperty("endpoint");
+    expect(fixture.upsert.mock.calls[0]![0]).not.toHaveProperty("result_origins");
     expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty(
       "value",
       "75000",

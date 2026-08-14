@@ -550,11 +550,6 @@ const PROVIDER_RENDERER_PROFILE = {
   connection_mode: "local-validation" as const,
   credential_configured: true,
 };
-const {
-  connection_mode: _providerConnectionMode,
-  credential_configured: _providerCredentialConfigured,
-  ...PROVIDER_DRAFT
-} = PROVIDER_RENDERER_PROFILE;
 const PROVIDER_DESCRIPTOR = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
   capabilities: ["text" as const],
@@ -1009,10 +1004,11 @@ function createHarness(options: {
     playbackAccess: [] as unknown[],
     playbackRevocations: [] as unknown[],
     previewAccess: [] as unknown[],
-    providerApply: [] as unknown[],
+    providerAttachCredential: [] as unknown[],
     providerCapabilities: 0,
     providerActionTransferCatalog: 0,
     providerCredentialSet: [] as unknown[],
+    providerMutations: [] as unknown[],
     providerI2vCatalog: 0,
     providerRefresh: [] as string[],
     providerTest: [] as Array<{ profileId: string; signal: AbortSignal }>,
@@ -1157,15 +1153,32 @@ function createHarness(options: {
       list: () => [PROVIDER_DESCRIPTOR],
     },
     providerConfiguration: {
-      apply: async (draft: ProviderProfileDraft) => {
-        effects.providerApply.push(draft);
-        currentProviderProfile = {
-          ...currentProviderProfile,
-          ...draft,
-          alias: draft.display_name,
-          profile_id: draft.profile_id ?? PROVIDER_PROFILE_ID,
+      attachCredential: async (...values: unknown[]) => {
+        effects.providerAttachCredential.push(values);
+      },
+      create: async (command: unknown) => {
+        effects.providerMutations.push({ command, type: "create" });
+        return {
+          alias: currentProviderProfile.alias,
+          enabled: currentProviderProfile.enabled,
+          profile_id: currentProviderProfile.profile_id,
         };
-        return currentProviderProfile;
+      },
+      remove: async (command: unknown) => {
+        effects.providerMutations.push({ command, type: "remove" });
+        return command as { profile_id: typeof PROVIDER_PROFILE_ID };
+      },
+      setDefault: async (command) => {
+        effects.providerMutations.push({ command, type: "set-default" });
+        return { ...command, provider_id: currentProviderProfile.provider_id };
+      },
+      update: async (command) => {
+        effects.providerMutations.push({ command, type: "update" });
+        return {
+          alias: currentProviderProfile.alias,
+          enabled: command.enabled ?? currentProviderProfile.enabled,
+          profile_id: currentProviderProfile.profile_id,
+        };
       },
       refreshWorkflows: async (profileId) => {
         effects.providerRefresh.push(profileId);
@@ -2157,27 +2170,39 @@ describe("registerIpcHandlers", () => {
     }
   });
 
-  it("merges only the current credential reference for a strict provider upsert", async () => {
+  it("routes only strict narrow provider mutations and rejects Renderer authority", async () => {
     const harness = createHarness();
     registerIpcHandlers(harness.dependencies);
 
-    const response = await handlerFor(harness, ipcChannels.providerUpsert)(
+    const response = await handlerFor(harness, ipcChannels.providerUpdate)(
       harness.event,
-      { profile: { ...PROVIDER_DRAFT, display_name: "Updated Text" } },
+      { enabled: false, profile_id: PROVIDER_PROFILE_ID },
     );
 
-    expect(harness.effects.providerApply).toEqual([{
-      ...PROVIDER_DRAFT,
-      credential_ref: PROVIDER_CREDENTIAL_REF,
-      display_name: "Updated Text",
+    expect(harness.effects.providerMutations).toEqual([{
+      command: { enabled: false, profile_id: PROVIDER_PROFILE_ID },
+      type: "update",
     }]);
     expect(response).toEqual({
       ok: true,
       value: {
-        profile: { ...PROVIDER_RENDERER_PROFILE, display_name: "Updated Text" },
+        alias: "OpenAI-compatible Text",
+        enabled: false,
+        profile_id: PROVIDER_PROFILE_ID,
       },
     });
-    expect(JSON.stringify(response)).not.toMatch(/credential_[a-z0-9]{26}/);
+    await expect(handlerFor(harness, ipcChannels.providerUpdate)(
+      harness.event,
+      {
+        adapter: { id: "attacker", version: "9.9.9" },
+        enabled: true,
+        profile_id: PROVIDER_PROFILE_ID,
+      },
+    )).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(harness.effects.providerMutations).toHaveLength(1);
   });
 
   it("stores a credential once, applies its immutable reference, and never echoes it", async () => {
@@ -2197,10 +2222,10 @@ describe("registerIpcHandlers", () => {
       "openai-compatible",
       "provider-secret",
     ]]);
-    expect(harness.effects.providerApply).toEqual([{
-      ...PROVIDER_DRAFT,
-      credential_ref: "credential_01j00000000000000000000001",
-    }]);
+    expect(harness.effects.providerAttachCredential).toEqual([[
+      PROVIDER_PROFILE_ID,
+      "credential_01j00000000000000000000001",
+    ]]);
     expect(response).toEqual({
       ok: true,
       value: { credential_configured: true },
@@ -2449,7 +2474,7 @@ describe("registerIpcHandlers", () => {
       ok: false,
     });
     expect(harness.effects.providerCredentialSet).toEqual([]);
-    expect(harness.effects.providerApply).toEqual([]);
+    expect(harness.effects.providerAttachCredential).toEqual([]);
   });
   it("binds a five-minute prepared task to one sender/frame and consumes it once", async () => {
     const harness = createHarness({ ready: true });

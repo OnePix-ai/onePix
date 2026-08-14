@@ -442,7 +442,7 @@ interface ApiHarness {
     typeof vi.fn<OnePixApi["providers"]["setCredential"]>
   >;
   readonly providerTest: ReturnType<typeof vi.fn<OnePixApi["providers"]["test"]>>;
-  readonly providerUpsert: ReturnType<typeof vi.fn<OnePixApi["providers"]["upsert"]>>;
+  readonly providerUpsert: ReturnType<typeof vi.fn<OnePixApi["providers"]["update"]>>;
   readonly resourceSelect: ReturnType<typeof vi.fn<OnePixApi["resource"]["select"]>>;
   readonly resourceSelectAssets: ReturnType<
     typeof vi.fn<OnePixApi["resource"]["selectAssets"]>
@@ -531,7 +531,7 @@ function createApiHarness(
       model_id: "gpt-4.1-mini",
       provider_id: "openai-compatible",
     });
-  const providerUpsert = vi.fn<OnePixApi["providers"]["upsert"]>()
+  const providerUpsert = vi.fn<OnePixApi["providers"]["update"]>()
     .mockResolvedValue(CONFIGURED_PROVIDER_PROFILE);
   const api: OnePixApi = {
     agent: {
@@ -578,12 +578,22 @@ function createApiHarness(
     providers: {
       actionTransferCatalog,
       catalog: async () => [],
+      create: async () => ({
+        alias: "fixture",
+        enabled: false,
+        profile_id: CONFIGURED_PROVIDER_PROFILE.profile_id,
+      }),
       i2vCatalog,
       list: providerList,
+      remove: async ({ profile_id }) => ({ profile_id }),
       refreshWorkflows: providerRefresh,
       setCredential: providerSetCredential,
+      setDefault: async (command) => ({
+        ...command,
+        provider_id: "openai-compatible",
+      }),
       test: providerTest,
-      upsert: providerUpsert,
+      update: providerUpsert,
       workflowCatalog,
     },
     resource: {
@@ -2247,23 +2257,18 @@ describe("Standard Quick Create", () => {
     expect(workbench.harness.providerUpsert).toHaveBeenCalledTimes(1);
     const savedDraft = workbench.harness.providerUpsert.mock.calls[0]![0];
     expect(savedDraft).toMatchObject({
-      adapter: PROVIDER_PROFILE.adapter,
-      display_name: PROVIDER_PROFILE.display_name,
       enabled: true,
       limits: {
         ...PROVIDER_PROFILE.limits,
         concurrency: 3,
         total_timeout_ms: 90_000,
       },
-      endpoint: { kind: "https", origin: "https://api.openai.com", proxy: { origin: "https://proxy.example" } },
+      endpoint: { origin: "https://api.openai.com" },
+      model_ids: ["gpt-4.1-nano"],
       profile_id: PROVIDER_PROFILE.profile_id,
-      provider_id: PROVIDER_PROFILE.provider_id,
     });
-    expect(savedDraft.models).toEqual([{
-      ...PROVIDER_PROFILE.models[0],
-      model_id: "gpt-4.1-nano",
-      output_modalities: ["text"],
-    }]);
+    expect(savedDraft).not.toHaveProperty("models");
+    expect(savedDraft).not.toHaveProperty("result_origins");
     expect(savedDraft).not.toHaveProperty("credential_configured");
     expect(workbench.harness.providerSetCredential.mock.invocationCallOrder[0])
       .toBeLessThan(workbench.harness.providerUpsert.mock.invocationCallOrder[0]!);
@@ -2300,10 +2305,8 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
-    expect(harness.providerUpsert.mock.calls[0]![0].result_origins).toEqual([
-      "https://api.openai.com",
-      "https://results.example",
-    ]);
+    expect(harness.providerUpsert.mock.calls[0]![0])
+      .not.toHaveProperty("result_origins");
     workbench.unmount();
   });
 
@@ -2337,9 +2340,8 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
-    expect(harness.providerUpsert.mock.calls[0]![0].result_origins).toEqual([
-      "https://new-api.example",
-    ]);
+    expect(harness.providerUpsert.mock.calls[0]![0])
+      .not.toHaveProperty("result_origins");
     workbench.unmount();
   });
 
@@ -2363,8 +2365,9 @@ describe("Standard Quick Create", () => {
     await screen.findByText("Provider saved");
     expect(harness.providerUpsert.mock.calls[0]![0]).toMatchObject({
       limits: { concurrency: 4 },
-      result_origins: ["https://api.openai.com", "https://results.example"],
     });
+    expect(harness.providerUpsert.mock.calls[0]![0])
+      .not.toHaveProperty("result_origins");
     workbench.unmount();
   });
 
@@ -2633,8 +2636,8 @@ describe("Standard Quick Create", () => {
     await screen.findByText("Provider saved");
     expect(harness.providerUpsert.mock.calls[0]![0]).toMatchObject({
       enabled: false,
-      models: [expect.objectContaining({ verified: false })],
     });
+    expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("models");
     expect(screen.getByRole("button", { name: "Validate RunningHub Workflows" }))
       .toHaveProperty("disabled", true);
 
@@ -2646,8 +2649,8 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
     expect(harness.providerUpsert.mock.calls[1]![0]).toMatchObject({
       enabled: true,
-      models: [expect.objectContaining({ verified: true })],
     });
+    expect(harness.providerUpsert.mock.calls[1]![0]).not.toHaveProperty("models");
     expect(screen.getByRole("button", { name: "Validate RunningHub Workflows" }))
       .toHaveProperty("disabled", false);
     workbench.unmount();
@@ -2774,13 +2777,11 @@ describe("Standard Quick Create", () => {
     expect(harness.providerUpsert).toHaveBeenCalledWith(expect.objectContaining({
       enabled: true,
       endpoint: {
-        kind: "comfyui-local",
         origin: "http://127.0.0.1:8188",
         progress: "http",
-        proxy: null,
       },
-      models: [expect.objectContaining({ verified: true })],
     }));
+    expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("models");
     workbench.unmount();
   });
 

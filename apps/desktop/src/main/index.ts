@@ -19,7 +19,6 @@ import {
   type UtilityCommand,
 } from "@onepix/contracts";
 import type { ArtifactRef, PlaybackRef, PreviewRef } from "@onepix/domain";
-import type { CredentialRef } from "@onepix/model-ports";
 import {
   BrowserWindow,
   MessageChannelMain,
@@ -481,9 +480,7 @@ async function bootstrap(): Promise<void> {
     safeStorageAdapter,
     createAtomicFileAdapter(userDataRoot, "credentials.bin"),
   );
-  let providerCredentialReferenceQuery:
-    | ((reference: CredentialRef) => Promise<boolean>)
-    | undefined;
+  let providerRemovalControl: ProviderUtilityClient | undefined;
   const providerCredentials = new PersistentProviderCredentialService(
     new CredentialService(
       safeStorageAdapter,
@@ -491,8 +488,16 @@ async function bootstrap(): Promise<void> {
     ),
     () => `credential_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
     {
-      hasCredentialReferences: (reference) =>
-        providerCredentialReferenceQuery?.(reference) ?? Promise.resolve(true),
+      releaseRemovalReservation: (reservationId) => {
+        if (providerRemovalControl === undefined) return Promise.resolve();
+        return providerRemovalControl.releaseRemovalReservation(reservationId);
+      },
+      reserveCredentialRemoval: (reference) => {
+        if (providerRemovalControl === undefined) {
+          return Promise.reject(new Error("Provider Utility is unavailable"));
+        }
+        return providerRemovalControl.reserveCredentialRemoval(reference);
+      },
     },
   );
   const ordinarySettings = new PersistentSettingsService(
@@ -584,11 +589,7 @@ async function bootstrap(): Promise<void> {
       setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
     },
   });
-  providerCredentialReferenceQuery = (reference) =>
-    providerUtility.hasCredentialReferences(reference).then((retained) =>
-      retained ||
-      (ownership.credentialBridgeHost?.hasPendingReference(reference) ?? false)
-    );
+  providerRemovalControl = providerUtility;
   ownership.providerUtility = providerUtility;
   const historyUtility = new HistoryUtilityClient({
     clock: { now: () => new Date() },

@@ -116,7 +116,6 @@ export {
   ipcContract,
   ipcErrorSchema,
   isSensitiveSettingKey,
-  rendererProviderProfileDraftSchema,
   rendererProviderProfileSchema,
   templateParameterSummarySchema,
   templatePreviewRequestSchema,
@@ -126,7 +125,6 @@ export {
   type IpcRequest,
   type IpcResponse,
   type RendererProviderProfile,
-  type RendererProviderProfileDraft,
   type TemplateParameterSummary,
   type TemplateSummary,
   type WorkflowAvailabilitySummary,
@@ -166,6 +164,7 @@ export {
 } from "./render-bridge.js";
 export {
   preparedProviderRegistryIdSchema,
+  providerRemovalReservationIdSchema,
   providerConnectionCapabilitySummarySchema,
   utilityCommandSchema,
   utilityEventSchema,
@@ -175,6 +174,7 @@ export {
   type ProviderActivationResult,
   type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
+  type ProviderRemovalReservationId,
   type ProviderUtilityClient,
   type ProviderUtilityControl,
   type UtilityCommand,

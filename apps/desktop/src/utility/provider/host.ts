@@ -70,6 +70,9 @@ export interface UtilityProviderHostDependencies {
   readonly ids: {
     preparedProviderRegistryId(): string;
   };
+  readonly removalReservations?: {
+    trackSnapshot(snapshot: ProviderConfigSnapshot): () => void;
+  };
   readonly speech?: {
     readonly artifactWriter: SpeechArtifactWriterPort;
     readonly createEdgeRuntime: (
@@ -406,7 +409,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     }
     let lease: ProviderRegistryLease | undefined;
     try {
-      lease = active.registry.retain();
+      lease = this.#trackLease(active.registry.retain());
       const registration = active.connectionTests.get(profileId);
       const profile = lease.snapshot.profiles.find(
         ({ profile_id }) => profile_id === profileId,
@@ -439,7 +442,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
 
   retainCurrent(): ProviderRegistryLease {
     this.#assertAvailable();
-    return this.#manager.retainCurrent();
+    return this.#trackLease(this.#manager.retainCurrent());
   }
 
   async restore(
@@ -482,9 +485,9 @@ export class UtilityProviderHost implements ProviderUtilityControl {
         candidate.registry.snapshot_id === this.currentSnapshotId()
       ) {
         candidate.registry.retire();
-        return this.#manager.retainCurrent();
+        return this.#trackLease(this.#manager.retainCurrent());
       }
-      return this.#manager.restore(candidate.registry);
+      return this.#trackLease(this.#manager.restore(candidate.registry));
     } catch (error) {
       candidate?.registry.retire();
       throw normalizeHostError(error, "CONFIG_INVALID");
@@ -502,6 +505,35 @@ export class UtilityProviderHost implements ProviderUtilityControl {
 
   #assertAvailable(): void {
     if (this.#disposed) throw new UtilityProviderHostError("PROVIDER_UNAVAILABLE");
+  }
+
+  #trackLease(lease: ProviderRegistryLease): ProviderRegistryLease {
+    const reservations = this.#dependencies.removalReservations;
+    if (reservations === undefined) return lease;
+    let releaseReference: (() => void) | undefined;
+    try {
+      releaseReference = reservations.trackSnapshot(lease.snapshot);
+    } catch (error) {
+      lease.release();
+      throw error;
+    }
+    let released = false;
+    return Object.freeze({
+      ...lease,
+      retain: () => {
+        if (released) throw new UtilityProviderHostError("PROVIDER_UNAVAILABLE");
+        return this.#trackLease(lease.retain());
+      },
+      release: () => {
+        if (released) return;
+        released = true;
+        try {
+          lease.release();
+        } finally {
+          releaseReference?.();
+        }
+      },
+    });
   }
 }
 

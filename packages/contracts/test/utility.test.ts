@@ -31,6 +31,7 @@ const ENVELOPE = {
   timestamp: "2026-07-29T00:00:00.000Z",
 };
 const PREPARED_ID = "provider_prepared_01j00000000000000000000000";
+const REMOVAL_ID = "provider_removal_01j00000000000000000000000";
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
 const CREDENTIAL_REF = "credential_01j00000000000000000000000";
 const WORKFLOW_AVAILABILITY = {
@@ -66,6 +67,21 @@ describe("provider Utility contracts", () => {
       ...ENVELOPE,
       profile_id: PROFILE_ID,
       type: "provider.profile-references",
+    },
+    {
+      ...ENVELOPE,
+      profile_id: PROFILE_ID,
+      type: "provider.profile-removal-reserve",
+    },
+    {
+      ...ENVELOPE,
+      credential_ref: CREDENTIAL_REF,
+      type: "provider.credential-removal-reserve",
+    },
+    {
+      ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-release",
     },
     {
       ...ENVELOPE,
@@ -112,6 +128,16 @@ describe("provider Utility contracts", () => {
       ...ENVELOPE,
       referenced: false,
       type: "provider.profile-referenced",
+    },
+    {
+      ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-reserved",
+    },
+    {
+      ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-released",
     },
     {
       ...ENVELOPE,

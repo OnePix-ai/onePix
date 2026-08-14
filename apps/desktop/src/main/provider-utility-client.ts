@@ -5,6 +5,7 @@ import {
   type ProviderActivationResult,
   type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
+  type ProviderRemovalReservationId,
   type PreparedProviderRegistry,
   type PreparedProviderWorkflowRefresh,
   type ProviderUtilityClient as ProviderUtilityClientContract,
@@ -198,6 +199,56 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
       throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
     }
     return event.referenced;
+  }
+
+  async reserveProfileRemoval(
+    profileId: ProviderProfileId,
+  ): Promise<ProviderRemovalReservationId> {
+    const event = await this.#request(
+      "provider.removal-reserved",
+      (metadata) => ({
+        ...metadata,
+        profile_id: profileId,
+        type: "provider.profile-removal-reserve",
+      }),
+    );
+    if (event.type !== "provider.removal-reserved") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return event.reservation_id;
+  }
+
+  async reserveCredentialRemoval(
+    reference: CredentialRef,
+  ): Promise<ProviderRemovalReservationId> {
+    const event = await this.#request(
+      "provider.removal-reserved",
+      (metadata) => ({
+        ...metadata,
+        credential_ref: reference,
+        type: "provider.credential-removal-reserve",
+      }),
+    );
+    if (event.type !== "provider.removal-reserved") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return event.reservation_id;
+  }
+
+  async releaseRemovalReservation(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void> {
+    const event = await this.#request(
+      "provider.removal-released",
+      (metadata) => ({
+        ...metadata,
+        reservation_id: reservationId,
+        type: "provider.removal-release",
+      }),
+    );
+    if (event.type !== "provider.removal-released") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
   }
 
   async applyStartupSnapshot(

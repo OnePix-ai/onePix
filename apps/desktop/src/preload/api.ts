@@ -98,12 +98,18 @@ export interface OnePixApi {
     catalog(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerCatalog>["providers"]
     >;
+    create(
+      command: IpcRequest<typeof ipcChannels.providerCreate>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerCreate>>;
     i2vCatalog(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerI2vCatalog>["capabilities"]
     >;
     list(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerList>["profiles"]
     >;
+    remove(
+      command: IpcRequest<typeof ipcChannels.providerRemove>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerRemove>>;
     setCredential(
       profileId: IpcRequest<
         typeof ipcChannels.providerCredentialSet
@@ -112,12 +118,15 @@ export interface OnePixApi {
         typeof ipcChannels.providerCredentialSet
       >["credential"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerCredentialSet>>;
+    setDefault(
+      command: IpcRequest<typeof ipcChannels.providerSetDefault>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerSetDefault>>;
     test(
       profileId: IpcRequest<typeof ipcChannels.providerTest>["profile_id"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerTest>>;
-    upsert(
-      profile: IpcRequest<typeof ipcChannels.providerUpsert>["profile"],
-    ): Promise<IpcSuccessValue<typeof ipcChannels.providerUpsert>["profile"]>;
+    update(
+      command: IpcRequest<typeof ipcChannels.providerUpdate>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerList>["profiles"][number]>;
     workflowCatalog(): Promise<readonly WorkflowCatalogEntry[]>;
     refreshWorkflows(
       profileId: IpcRequest<
@@ -538,9 +547,13 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         )).capabilities,
       catalog: async () =>
         (await invoke(ipcChannels.providerCatalog, {})).providers,
+      create: (command: IpcRequest<typeof ipcChannels.providerCreate>) =>
+        invoke(ipcChannels.providerCreate, command),
       i2vCatalog: async () =>
         (await invoke(ipcChannels.providerI2vCatalog, {})).capabilities,
       list: async () => (await invoke(ipcChannels.providerList, {})).profiles,
+      remove: (command: IpcRequest<typeof ipcChannels.providerRemove>) =>
+        invoke(ipcChannels.providerRemove, command),
       setCredential: (
         profileId: IpcRequest<
           typeof ipcChannels.providerCredentialSet
@@ -552,12 +565,21 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         credential,
         profile_id: profileId,
       }),
+      setDefault: (
+        command: IpcRequest<typeof ipcChannels.providerSetDefault>,
+      ) => invoke(ipcChannels.providerSetDefault, command),
       test: (
         profileId: IpcRequest<typeof ipcChannels.providerTest>["profile_id"],
       ) => invoke(ipcChannels.providerTest, { profile_id: profileId }),
-      upsert: async (
-        profile: IpcRequest<typeof ipcChannels.providerUpsert>["profile"],
-      ) => (await invoke(ipcChannels.providerUpsert, { profile })).profile,
+      update: async (command: IpcRequest<typeof ipcChannels.providerUpdate>) => {
+        const updated = await invoke(ipcChannels.providerUpdate, command);
+        const profiles = (await invoke(ipcChannels.providerList, {})).profiles;
+        const profile = profiles.find(({ profile_id }) =>
+          profile_id === updated.profile_id
+        );
+        if (profile === undefined) throw invalidResponse();
+        return profile;
+      },
       workflowCatalog: async () =>
         (await invoke(ipcChannels.providerWorkflowCatalog, {})).workflows,
       refreshWorkflows: (

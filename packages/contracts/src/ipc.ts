@@ -8,9 +8,15 @@ import {
 } from "@onepix/domain";
 import { renderCanvasSchema } from "@onepix/media";
 import {
+  providerAliasSchema,
+  providerCapabilitySchema,
   providerDescriptorSchema,
+  providerExecutionLimitsSchema,
   providerProfileIdSchema,
+  providerTemplateIdSchema,
   safeProviderProfileSchema,
+  strictJsonRecordSchema,
+  workflowIdSchema,
   workflowCatalogEntrySchema,
 } from "@onepix/model-ports";
 
@@ -68,11 +74,14 @@ export const ipcChannels = {
   historySaveVideo: "history:save-video",
   providerActionTransferCatalog: "provider:action-transfer-catalog",
   providerCatalog: "provider:catalog",
+  providerCreate: "provider:create",
   providerCredentialSet: "provider:credential-set",
   providerI2vCatalog: "provider:i2v-catalog",
   providerList: "provider:list",
+  providerRemove: "provider:remove",
+  providerSetDefault: "provider:set-default",
   providerTest: "provider:test",
-  providerUpsert: "provider:upsert",
+  providerUpdate: "provider:update",
   providerWorkflowCatalog: "provider:workflow-catalog",
   providerWorkflowRefresh: "provider:workflow-refresh",
   resourceSelect: "resource:select",
@@ -262,19 +271,54 @@ export const rendererProviderProfileSchema = z.object({
   }
 });
 
-export const rendererProviderProfileDraftSchema = z.object({
-  ...providerProfileFields,
-  profile_id: providerProfileIdSchema.optional(),
-}).strict().superRefine(refineRendererProviderProfile);
-
-const providerProfileRequestSchema = z.object({
-  profile: rendererProviderProfileDraftSchema,
-}).strict();
-const providerProfileValueSchema = z.object({
-  profile: rendererProviderProfileSchema,
-}).strict();
 const providerProfileIdRequestSchema = z.object({
   profile_id: providerProfileIdSchema,
+}).strict();
+const providerMutationResultSchema = z.object({
+  alias: providerAliasSchema,
+  enabled: z.boolean(),
+  profile_id: providerProfileIdSchema,
+}).strict();
+const providerCreateRequestSchema = z.object({
+  alias: providerAliasSchema.optional(),
+  template_id: providerTemplateIdSchema,
+}).strict();
+const providerEditableEndpointSchema = z.object({
+  origin: z.string().min(1).max(2_048).optional(),
+  progress: z.enum(["http", "websocket"]).optional(),
+}).strict().superRefine((value, context) => {
+  if (value.origin === undefined && value.progress === undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "At least one editable endpoint field is required",
+    });
+  }
+});
+const providerUpdateRequestSchema = z.object({
+  alias: providerAliasSchema.optional(),
+  config: strictJsonRecordSchema.optional(),
+  enabled: z.boolean().optional(),
+  endpoint: providerEditableEndpointSchema.optional(),
+  limits: providerExecutionLimitsSchema.optional(),
+  model_ids: z.array(z.string().min(1).max(128)).min(1).max(64).optional(),
+  profile_id: providerProfileIdSchema,
+}).strict();
+const providerSetDefaultRequestSchema = z.object({
+  capability: providerCapabilitySchema,
+  model_id: z.string().min(1).max(128),
+  profile_id: providerProfileIdSchema,
+  workflow_id: workflowIdSchema.optional(),
+}).strict().superRefine((value, context) => {
+  if ((value.capability === "workflow") !== (value.workflow_id !== undefined)) {
+    context.addIssue({
+      code: "custom",
+      message: "Workflow defaults require exactly one workflow identity",
+      path: ["workflow_id"],
+    });
+  }
+});
+const providerSetDefaultValueSchema = providerSetDefaultRequestSchema.extend({
+  provider_id: safeProviderProfileSchema.shape.provider_id,
 }).strict();
 const providerCredentialInputSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -622,6 +666,10 @@ export const ipcContract = {
       z.object({ providers: z.array(providerDescriptorSchema) }).strict(),
     ),
   },
+  [ipcChannels.providerCreate]: {
+    request: providerCreateRequestSchema,
+    response: responseSchema(providerMutationResultSchema),
+  },
   [ipcChannels.providerCredentialSet]: {
     request: providerCredentialSetRequestSchema,
     response: responseSchema(
@@ -642,13 +690,21 @@ export const ipcContract = {
       z.object({ profiles: z.array(rendererProviderProfileSchema) }).strict(),
     ),
   },
+  [ipcChannels.providerRemove]: {
+    request: providerProfileIdRequestSchema,
+    response: responseSchema(providerProfileIdRequestSchema),
+  },
+  [ipcChannels.providerSetDefault]: {
+    request: providerSetDefaultRequestSchema,
+    response: responseSchema(providerSetDefaultValueSchema),
+  },
   [ipcChannels.providerTest]: {
     request: providerProfileIdRequestSchema,
     response: responseSchema(providerConnectionTestValueSchema),
   },
-  [ipcChannels.providerUpsert]: {
-    request: providerProfileRequestSchema,
-    response: responseSchema(providerProfileValueSchema),
+  [ipcChannels.providerUpdate]: {
+    request: providerUpdateRequestSchema,
+    response: responseSchema(providerMutationResultSchema),
   },
   [ipcChannels.providerWorkflowCatalog]: {
     request: emptyRequestSchema,
@@ -746,9 +802,6 @@ export type TemplateParameterSummary = z.infer<
 export type TemplateSummary = z.infer<typeof templateSummarySchema>;
 export type RendererProviderProfile = z.infer<
   typeof rendererProviderProfileSchema
->;
-export type RendererProviderProfileDraft = z.infer<
-  typeof rendererProviderProfileDraftSchema
 >;
 export type ProviderCredentialInput = z.infer<
   typeof providerCredentialInputSchema

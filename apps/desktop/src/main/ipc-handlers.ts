@@ -41,7 +41,6 @@ import {
   type LegacyImportGrantV1,
   type ProviderConnectionTestResult,
   type ProviderUtilityClient,
-  type RendererProviderProfileDraft,
   type BatchActivityV1,
   type TaskActivity,
   type TemplateSummary,
@@ -72,7 +71,6 @@ import {
   safeProviderProfileSchema,
   type CredentialRef,
   type ProviderConfigSnapshot,
-  type ProviderProfileDraft,
   type ProviderProfileId,
   type SafeProviderProfile,
   type SafeProviderProfileV4,
@@ -92,6 +90,15 @@ import {
   type AgentIpcHandlerDependencies,
 } from "./agent-ipc-handlers.js";
 import type { ProviderCredentialInput } from "./provider-credential-service.js";
+import type {
+  ProviderDefaultSetCommand,
+  ProviderDefaultSetResult,
+  ProviderProfileCreateCommand,
+  ProviderProfileMutationResult,
+  ProviderProfileRemoveCommand,
+  ProviderProfileRemovedResult,
+  ProviderProfileUpdateCommand,
+} from "./provider-profile-mutations.js";
 import {
   sanitizeProviderProfileForRenderer,
   sanitizeSettingsForRenderer,
@@ -225,13 +232,20 @@ export interface IpcHandlerDependencies {
   };
   providerCatalog: { list(): Promise<unknown> | unknown };
   providerConfiguration: {
-    apply(draft: ProviderProfileDraft): Promise<SafeProviderProfileV4>;
+    attachCredential(
+      profileId: ProviderProfileId,
+      credentialRef: CredentialRef,
+    ): Promise<void>;
+    create(command: ProviderProfileCreateCommand): Promise<ProviderProfileMutationResult>;
     refreshWorkflows(
       profileId: ProviderProfileId,
     ): Promise<{
       readonly profile_id: ProviderProfileId;
       readonly workflow_availability: WorkflowAvailabilitySummary;
     }>;
+    remove(command: ProviderProfileRemoveCommand): Promise<ProviderProfileRemovedResult>;
+    setDefault(command: ProviderDefaultSetCommand): Promise<ProviderDefaultSetResult>;
+    update(command: ProviderProfileUpdateCommand): Promise<ProviderProfileMutationResult>;
   };
   providerCredentials: {
     set(
@@ -933,11 +947,10 @@ class HandlerRegistration implements Registration {
             credential,
           );
           this.#requireLiveEntry(entry);
-          const latest = this.#findProviderProfile(providerRequest.profile_id);
-          await this.#dependencies.providerConfiguration.apply({
-            ...legacyProviderProfile(latest),
-            credential_ref: credentialRef,
-          });
+          await this.#dependencies.providerConfiguration.attachCredential(
+            current.profile_id,
+            credentialRef,
+          );
           this.#requireLiveEntry(entry);
           return { credential_configured: true };
         });
@@ -952,6 +965,24 @@ class HandlerRegistration implements Registration {
             ),
           ),
         };
+      case ipcChannels.providerCreate:
+        return this.#serializeProviderWrite(() =>
+          this.#dependencies.providerConfiguration.create(
+            request as IpcRequest<typeof ipcChannels.providerCreate>,
+          )
+        );
+      case ipcChannels.providerRemove:
+        return this.#serializeProviderWrite(() =>
+          this.#dependencies.providerConfiguration.remove(
+            request as IpcRequest<typeof ipcChannels.providerRemove>,
+          )
+        );
+      case ipcChannels.providerSetDefault:
+        return this.#serializeProviderWrite(() =>
+          this.#dependencies.providerConfiguration.setDefault(
+            request as IpcRequest<typeof ipcChannels.providerSetDefault>,
+          )
+        );
       case ipcChannels.providerTest:
         return this.#testProviderConnection(
           request as IpcRequest<typeof ipcChannels.providerTest>,
@@ -959,26 +990,12 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
-      case ipcChannels.providerUpsert:
-        return this.#serializeProviderWrite(async () => {
-          const entry = this.#getOrCreateEntry(sender, frame, send);
-          const rendererDraft = (
-            request as IpcRequest<typeof ipcChannels.providerUpsert>
-          ).profile;
-          const internalDraft = this.#mergeCurrentCredential(rendererDraft);
-          const profile = await this.#dependencies.providerConfiguration.apply(
-            internalDraft,
-          );
-          this.#requireLiveEntry(entry);
-          const modes = await this.#connectionModes();
-          this.#requireLiveEntry(entry);
-          return {
-            profile: sanitizeProviderProfileForRenderer(
-              legacyProviderProfile(profile),
-              modes.get(profile.profile_id),
-            ),
-          };
-        });
+      case ipcChannels.providerUpdate:
+        return this.#serializeProviderWrite(() =>
+          this.#dependencies.providerConfiguration.update(
+            request as IpcRequest<typeof ipcChannels.providerUpdate>,
+          )
+        );
       case ipcChannels.providerWorkflowRefresh:
         return this.#serializeProviderWrite(async () => {
           this.#requireUtilityReady();
@@ -1564,21 +1581,6 @@ class HandlerRegistration implements Registration {
       throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
     return profile;
-  }
-
-  #mergeCurrentCredential(
-    draft: RendererProviderProfileDraft,
-  ): ProviderProfileDraft {
-    const { profile_id: profileId, ...fields } = draft;
-    if (profileId === undefined) return fields;
-    const current = this.#findProviderProfile(profileId);
-    const identifiedDraft: ProviderProfileDraft = {
-      ...fields,
-      profile_id: profileId,
-    };
-    return current.credential_ref === undefined
-      ? identifiedDraft
-      : { ...identifiedDraft, credential_ref: current.credential_ref };
   }
 
   async #connectionModes(): Promise<ReadonlyMap<ProviderProfileId, "local-validation" | "remote-safe">> {

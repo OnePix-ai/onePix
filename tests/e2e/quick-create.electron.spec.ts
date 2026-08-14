@@ -299,12 +299,10 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
         ({ provider_id: providerId }) => providerId === "edge-speech",
       );
       if (edge === undefined) throw new Error("Edge Speech profile is missing");
-      const {
-        connection_mode: _connectionMode,
-        credential_configured: _credentialConfigured,
-        ...draft
-      } = edge;
-      return window.onePix.providers.upsert({ ...draft, enabled: true });
+      return window.onePix.providers.update({
+        enabled: true,
+        profile_id: edge.profile_id,
+      });
     });
     expect(configuredSpeech).toMatchObject({
       enabled: true,

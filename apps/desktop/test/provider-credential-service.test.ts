@@ -26,6 +26,8 @@ const PROFILE_ID =
 const OTHER_PROFILE_ID =
   "provider_profile_01j00000000000000000000001" as ProviderProfileId;
 const PROVIDER_ID = "openai-compatible";
+const REMOVAL_RESERVATION_ID =
+  "provider_removal_01j00000000000000000000000" as const;
 const PURPOSE: CredentialPurpose = {
   authorization: "bearer",
   kind: "provider-http",
@@ -116,7 +118,15 @@ describe("PersistentProviderCredentialService", () => {
     return new PersistentProviderCredentialService(
       credentials,
       () => ids.shift() ?? "credential_01j00000000000000000000009",
-      { hasCredentialReferences },
+      {
+        async releaseRemovalReservation() {},
+        async reserveCredentialRemoval(reference) {
+          if (await hasCredentialReferences(reference)) {
+            throw new Error("credential retained");
+          }
+          return REMOVAL_RESERVATION_ID;
+        },
+      },
     );
   }
 
@@ -482,6 +492,45 @@ describe("PersistentProviderCredentialService", () => {
     await expect(service.removeUnreferenced(first, [])).resolves.toBe(true);
     expect(await service.configured(first)).toBe(false);
     expect(await service.configured(second)).toBe(true);
+  });
+
+  it("holds a Utility credential-removal reservation through atomic deletion", async () => {
+    const storage = new FakeSafeStorage();
+    const file = new GateFile();
+    const events: string[] = [];
+    const credentials = new CredentialService(storage, file);
+    const service = new PersistentProviderCredentialService(
+      credentials,
+      () => "credential_01j00000000000000000000000",
+      {
+        async releaseRemovalReservation(value) {
+          events.push(`release:${value}`);
+        },
+        async reserveCredentialRemoval(reference) {
+          events.push(`reserve:${reference}`);
+          return REMOVAL_RESERVATION_ID;
+        },
+      },
+    );
+    const reference = await service.set(
+      PROFILE_ID,
+      PROVIDER_ID,
+      "provider-secret",
+    );
+    events.length = 0;
+    const originalWrite = file.writeAtomic.bind(file);
+    file.writeAtomic = async (value) => {
+      events.push("credential.persist");
+      await originalWrite(value);
+    };
+
+    await expect(service.removeUnreferenced(reference, []))
+      .resolves.toBe(true);
+    expect(events).toEqual([
+      `reserve:${reference}`,
+      "credential.persist",
+      `release:${REMOVAL_RESERVATION_ID}`,
+    ]);
   });
 
   it("fails closed when the retained-reference query or credential bundle is corrupt", async () => {

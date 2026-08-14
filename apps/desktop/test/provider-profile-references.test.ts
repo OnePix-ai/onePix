@@ -1,6 +1,17 @@
-import type { TaskIndex } from "@onepix/application";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import {
+  createStandardInput,
+  DefaultTaskCoordinator,
+  type PipelineExecutionOutcome,
+} from "@onepix/application";
+import type { BatchSummaryStore } from "@onepix/application/batch";
+import {
+  pipelineRequestSchema,
   taskRunSchema,
+  templateBundleRefSchema,
   type TaskId,
   type TaskRunV1,
 } from "@onepix/domain";
@@ -12,10 +23,24 @@ import type {
 import {
   createProfileFromTemplate,
   createProviderConfigSnapshot,
+  verifyProviderConfigSnapshot,
 } from "@onepix/provider-adapters";
+import {
+  FsProviderSnapshotStore,
+  FsTaskStore,
+} from "@onepix/persistence";
 import { describe, expect, it } from "vitest";
 
-import { ProviderRetainedReferenceIndex } from
+import { DesktopAgentExecutionStartPort } from
+  "../src/utility/agent/execution-start-port.js";
+import {
+  createUtilityBatchService,
+  type UtilityBatchProgressObserver,
+} from "../src/utility/batch/service.js";
+import {
+  ProviderRemovalReservationBarrier,
+  ProviderRetainedReferenceIndex,
+} from
   "../src/utility/provider/profile-references.js";
 
 const PROFILE_ID =
@@ -41,6 +66,11 @@ const SNAPSHOT = createProviderConfigSnapshot({
   revision: 1,
   schema_version: 4,
 });
+const DEFAULT_TEMPLATE = templateBundleRefSchema.parse({
+  digest: "d".repeat(64),
+  id: "onepix.1080x1920.reference-test",
+  version: "1.0.0",
+});
 
 function run(taskId: TaskId, status: TaskRunV1["status"]): TaskRunV1 {
   return taskRunSchema.parse({
@@ -59,12 +89,14 @@ function indexHarness(options: {
   readonly runs?: readonly TaskRunV1[];
 }) {
   const loaded: TaskId[] = [];
-  const tasks: TaskIndex = {
-    async list() {
-      return options.runs ?? [];
+  const runs = new Map((options.runs ?? []).map((value) => [value.task_id, value]));
+  const taskRuns = {
+    async listTaskIds() {
+      return [...runs.keys()];
     },
-    async put() {},
-    async remove() {},
+    async loadRun(taskId: TaskId) {
+      return runs.get(taskId);
+    },
   };
   const references = new ProviderRetainedReferenceIndex({
     snapshots: {
@@ -73,12 +105,173 @@ function indexHarness(options: {
         return options.load?.(taskId) ?? SNAPSHOT;
       },
     },
-    tasks,
+    taskRuns,
   });
   return { loaded, references };
 }
 
 describe("ProviderRetainedReferenceIndex", () => {
+  it("closes the retain/credential gate before checking and holds it until release", async () => {
+    const checking = Promise.withResolvers<boolean>();
+    const barrier = new ProviderRemovalReservationBarrier({
+      nextReservationId: () =>
+        "provider_removal_01j00000000000000000000000",
+      references: {
+        hasCredentialReferences: async () => false,
+        hasProfileReferences: async () => checking.promise,
+      },
+      reservationTimeoutMs: 5_000,
+      timer: {
+        clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+        setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+      },
+    });
+
+    const reserving = barrier.reserveProfile(PROFILE_ID, []);
+    await Promise.resolve();
+    expect(() => barrier.trackSnapshot(SNAPSHOT)).toThrowError(
+      expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVED" }),
+    );
+    expect(() => barrier.trackCredential(CREDENTIAL_REF)).toThrowError(
+      expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVED" }),
+    );
+
+    checking.resolve(false);
+    const reservation = await reserving;
+    expect(reservation).toEqual({
+      referenced: false,
+      reservation_id: "provider_removal_01j00000000000000000000000",
+    });
+    expect(() => barrier.trackSnapshot(SNAPSHOT)).toThrow();
+
+    barrier.release(reservation.reservation_id!);
+    const releaseSnapshot = barrier.trackSnapshot(SNAPSHOT);
+    const releaseCredential = barrier.trackCredential(CREDENTIAL_REF);
+    releaseSnapshot();
+    releaseCredential();
+  });
+
+  it.each(["ordinary", "agent", "batch"] as const)(
+    "discovers a retained %s task from authoritative artifacts before restart",
+    async (origin) => {
+      const root = await mkdtemp(join(tmpdir(), "onepix-provider-references-"));
+      try {
+        const tasks = new FsTaskStore(root);
+        const snapshots = new FsProviderSnapshotStore(root, {
+          verify: verifyProviderConfigSnapshot,
+        });
+        let startedTaskId: TaskId | undefined;
+        let releaseExecution: (() => void) | undefined;
+        const started = Promise.withResolvers<void>();
+        const coordinator = new DefaultTaskCoordinator({
+          clock: { now: () => new Date("2026-08-15T00:00:00.000Z") },
+          eventJournal: {
+            async append() {
+              throw new Error("The fixture execution emits no events");
+            },
+            async read() { return []; },
+          },
+          execution: {
+            async cancel() {},
+            async resume() {
+              throw new Error("The fixture does not resume");
+            },
+            async start(taskId): Promise<PipelineExecutionOutcome> {
+              startedTaskId = taskId;
+              await snapshots.saveForTask(taskId, SNAPSHOT);
+              started.resolve();
+              await new Promise<void>((resolve) => {
+                releaseExecution = resolve;
+              });
+              return {
+                error: {
+                  code: "WORKFLOW_FAILED",
+                  message: "Task failed",
+                  retryable: false,
+                },
+                status: "failed",
+              };
+            },
+          },
+          publisher: { async publish() {} },
+          taskStore: tasks,
+        });
+        const standard = createStandardInput({
+          mode: "fixed",
+          schema_version: 1,
+          text: "Retain the exact provider snapshot.",
+        }, { defaultTemplate: DEFAULT_TEMPLATE });
+        const request = pipelineRequestSchema.parse({
+          input: standard,
+          pipeline_id: "standard",
+          pipeline_version: "1.0.0",
+          schema_version: 1,
+        });
+        let completion: Promise<unknown>;
+
+        if (origin === "ordinary") {
+          completion = coordinator.start("task_ordinary_retained" as TaskId, request);
+        } else if (origin === "agent") {
+          const agent = new DesktopAgentExecutionStartPort({
+            batches: { async start() {} },
+            tasks: coordinator,
+          });
+          await agent.start({ input: standard, kind: "standard" }, {
+            idempotency_key: "a".repeat(64),
+          });
+          completion = Promise.resolve();
+        } else {
+          const summaries: BatchSummaryStore = { async save() {} };
+          const observer: UtilityBatchProgressObserver = {
+            itemSettled() {},
+            itemStarted() {},
+            summaryReady() {},
+          };
+          const batch = createUtilityBatchService({
+            coordinator,
+            defaultTemplate: DEFAULT_TEMPLATE,
+            runIndex: { async put() {} },
+            summaries,
+            taskStore: tasks,
+          });
+          completion = batch.execute({
+            batchId: "task_batch_retained" as TaskId,
+            childTaskIds: ["task_batch_child_retained" as TaskId],
+            input: {
+              configuration: {
+                n_scenes: 3,
+                visual: { max_prompt_words: 60, min_prompt_words: 30 },
+              },
+              schema_version: 1,
+              topics: ["retained child"],
+            },
+          }, new AbortController().signal, observer);
+        }
+
+        await started.promise;
+        if (origin === "ordinary") {
+          releaseExecution?.();
+          await completion;
+        }
+
+        const references = new ProviderRetainedReferenceIndex({
+          snapshots,
+          taskRuns: tasks,
+        });
+        await expect(references.hasProfileReferences(PROFILE_ID, []))
+          .resolves.toBe(true);
+        await expect(references.hasCredentialReferences(CREDENTIAL_REF, []))
+          .resolves.toBe(true);
+
+        releaseExecution?.();
+        await completion;
+        expect(startedTaskId).toBeDefined();
+      } finally {
+        await rm(root, { force: true, recursive: true });
+      }
+    },
+  );
+
   it("unions runtime-active and recoverable tasks and stops on exact references", async () => {
     const harness = indexHarness({
       runs: [
@@ -118,10 +311,9 @@ describe("ProviderRetainedReferenceIndex", () => {
   it("fails closed on corrupt index, missing snapshots, and unreadable snapshots", async () => {
     const corruptIndex = new ProviderRetainedReferenceIndex({
       snapshots: { async loadForTask() { return SNAPSHOT; } },
-      tasks: {
-        async list() { throw new Error("/private/tasks/index.json"); },
-        async put() {},
-        async remove() {},
+      taskRuns: {
+        async listTaskIds() { throw new Error("/private/tasks/index.json"); },
+        async loadRun() { return undefined; },
       },
     });
     await expect(corruptIndex.hasProfileReferences(OTHER_PROFILE_ID, []))
