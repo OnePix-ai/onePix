@@ -185,6 +185,7 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
                 adapter: ADAPTER,
                 client_id: clientId,
                 external_task_ref: promptId.data,
+                profile_id: this.#profile.profile_id,
                 snapshot_id: this.#dependencies.snapshot_id,
                 submitted_at: submittedAt,
                 task_id: request.task_id,
@@ -474,11 +475,22 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
     ) throw new TypeError("ComfyUI workflow selection is invalid");
   }
 
-  async #owned(request: { readonly external_task_ref: string; readonly task_id: string }) {
+  async #owned(request: {
+    readonly external_task_ref: string;
+    readonly profile_id?: string;
+    readonly task_id: string;
+  }) {
+    if (
+      request.profile_id !== undefined &&
+      request.profile_id !== this.#profile.profile_id
+    ) {
+      throw this.#failure("CONFIG_INVALID", "correlation_00000000000000000000000000", "configure", false);
+    }
     const binding = await this.#dependencies.bindings.require(this.#ownership(request));
     if (
       binding.adapter.id !== ADAPTER.id ||
       binding.adapter.version !== ADAPTER.version ||
+      binding.profile_id !== this.#profile.profile_id ||
       binding.snapshot_id !== this.#dependencies.snapshot_id ||
       binding.workflow_digest !== this.#bundle.descriptor.digest
     ) throw this.#failure("CONFIG_INVALID", "correlation_00000000000000000000000000", "configure", false);
@@ -491,6 +503,7 @@ export class ComfyUiWorkflowAdapter implements WorkflowExecutionPort {
     return {
       adapter: ADAPTER,
       external_task_ref: request.external_task_ref,
+      profile_id: this.#profile.profile_id,
       snapshot_id: this.#dependencies.snapshot_id,
       task_id: request.task_id,
       workflow_digest: this.#bundle.descriptor.digest,

@@ -304,6 +304,27 @@ function snapshot(
   });
 }
 
+function workflowSnapshot(
+  profiles: readonly SafeProviderProfileV4[],
+  revision = 1,
+): ProviderConfigSnapshot {
+  const profile = profiles[0];
+  if (profile === undefined) throw new Error("Workflow snapshot needs one profile");
+  return createProviderConfigSnapshot({
+    defaults: {
+      workflow: {
+        model_id: "workflow-runtime",
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+        workflow_id: "image-flux",
+      },
+    },
+    profiles,
+    revision,
+    schema_version: 4,
+  });
+}
+
 function edgeSnapshot(
   profile: SafeProviderProfileV4,
   revision = 1,
@@ -801,6 +822,7 @@ describe("Utility workflow provider composition", () => {
     await expect(workflowRestored.collect({
       correlation_id: "correlation_01j00000000000000000000001",
       external_task_ref: submission.external_task_ref,
+      profile_id: selection.profile_id,
       task_id: taskId,
     }, new AbortController().signal)).resolves.toMatchObject({
       artifacts: [expect.objectContaining({ task_id: taskId })],
@@ -946,6 +968,79 @@ describe("Utility workflow provider composition", () => {
       .toEqual(["image-flux"]);
     newLease.release();
     oldLease.release();
+    host.dispose();
+  });
+
+  it("isolates identical RunningHub workflow mappings across prepare, activation, refresh, and restore", async () => {
+    const profileA = runningHubProfile();
+    const profileB: SafeProviderProfileV4 = {
+      ...profileA,
+      alias: "RunningHub Secondary",
+      credential_ref: "credential_01j00000000000000000000001",
+      profile_id: "provider_profile_01j00000000000000000000001",
+    };
+    const refreshedA: SafeProviderProfileV4 = {
+      ...profileA,
+      credential_ref: "credential_01j00000000000000000000002",
+    };
+    const currentA = await runningHubFixture("image-flux", profileA);
+    const currentB = await runningHubFixture("image-flux", profileB);
+    const refreshed = await completeRunningHubFixtures(refreshedA);
+    const refreshedByWorkflow = new Map(refreshed.mappings.map((mapping) => [
+      mapping.descriptor.workflow_id,
+      mapping,
+    ]));
+    const published: Array<readonly RunningHubWorkflowBundle[]> = [];
+    const host = createRunningHubRefreshHost({
+      catalog: {
+        ...refreshed.catalog,
+        runningHubMappings: [currentA.mapping, currentB.mapping],
+      },
+      profile: profileA,
+      publish: async (mappings) => { published.push(mappings); },
+      refresh: async (_profile, source) => {
+        const mapping = refreshedByWorkflow.get(source.workflow_id);
+        if (mapping === undefined) throw new Error("Refreshed mapping is missing");
+        return mapping;
+      },
+    });
+    const currentSnapshot = workflowSnapshot([profileA, profileB]);
+    const candidateSnapshot = workflowSnapshot([refreshedA, profileB], 2);
+
+    await host.applyStartupSnapshot(currentSnapshot);
+    const initial = host.retainCurrent();
+    expect(initial.workflow_catalog.filter(({ profile_id }) =>
+      profile_id === profileA.profile_id || profile_id === profileB.profile_id
+    )).toHaveLength(2);
+    initial.release();
+
+    const prepared = await host.prepareWorkflowRefresh(
+      profileA.profile_id,
+      candidateSnapshot,
+      new AbortController().signal,
+    );
+    await host.activatePrepared(prepared.prepared_id);
+
+    expect(published).toHaveLength(1);
+    expect(published[0]?.some(({ provider_digest }) =>
+      provider_digest === currentB.mapping.provider_digest
+    )).toBe(true);
+    expect(published[0]?.some(({ provider_digest }) =>
+      provider_digest === currentA.mapping.provider_digest
+    )).toBe(false);
+    const active = host.retainCurrent();
+    expect(active.workflow_catalog.filter(({ profile_id, workflow }) =>
+      (profile_id === refreshedA.profile_id || profile_id === profileB.profile_id) &&
+      workflow.workflow_id === "image-flux"
+    )).toHaveLength(2);
+    active.release();
+
+    const restored = await host.restore(candidateSnapshot, otherTaskId);
+    expect(restored.workflow_catalog.filter(({ profile_id, workflow }) =>
+      (profile_id === refreshedA.profile_id || profile_id === profileB.profile_id) &&
+      workflow.workflow_id === "image-flux"
+    )).toHaveLength(2);
+    restored.release();
     host.dispose();
   });
 
@@ -2290,6 +2385,7 @@ describe("Utility workflow provider composition", () => {
     const failure = await workflow.collect({
       correlation_id: "correlation_01j00000000000000000000001",
       external_task_ref: submission.external_task_ref,
+      profile_id: selection.profile_id,
       task_id: taskId,
     }, new AbortController().signal).catch((error: unknown) => error);
 

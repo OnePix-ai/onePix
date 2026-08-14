@@ -170,6 +170,7 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
               {
                 adapter: ADAPTER,
                 external_task_ref: externalTaskRef,
+                profile_id: this.#profile.profile_id,
                 snapshot_id: this.#dependencies.snapshot_id,
                 submitted_at: submittedAt,
                 task_id: request.task_id,
@@ -623,15 +624,26 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
   }
 
   async #owned(
-    request: { readonly external_task_ref: string; readonly task_id: string },
+    request: {
+      readonly external_task_ref: string;
+      readonly profile_id?: string;
+      readonly task_id: string;
+    },
     correlationId: string,
   ) {
+    if (
+      request.profile_id !== undefined &&
+      request.profile_id !== this.#profile.profile_id
+    ) {
+      throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
+    }
     const taskId = runningHubTaskIdSchema.safeParse(request.external_task_ref);
     if (!taskId.success) throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
     const binding = await this.#dependencies.bindings.require(this.#ownership(request));
     if (
       binding.adapter.id !== ADAPTER.id ||
       binding.adapter.version !== ADAPTER.version ||
+      binding.profile_id !== this.#profile.profile_id ||
       binding.snapshot_id !== this.#dependencies.snapshot_id ||
       binding.workflow_digest !== this.#bundle.descriptor.digest
     ) {
@@ -646,6 +658,7 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
     return {
       adapter: ADAPTER,
       external_task_ref: request.external_task_ref,
+      profile_id: this.#profile.profile_id,
       snapshot_id: this.#dependencies.snapshot_id,
       task_id: request.task_id,
       workflow_digest: this.#bundle.descriptor.digest,

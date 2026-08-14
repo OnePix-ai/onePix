@@ -196,6 +196,7 @@ function workflowRegistration(
     profile_id: workflowSelection.profile_id,
     workflow_identity: {
       adapter: { id: "provider", version: "1.0.0" },
+      profile_id: workflowSelection.profile_id,
       snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
       workflow_digest: "b".repeat(64),
     },
@@ -1016,18 +1017,19 @@ describe("Standard visual publication adversaries", () => {
     expect(calls).toEqual(["submit", "collect", "submit", "cancel"]);
   });
 
-  it("tracks identical raw workflow refs from two exact provider identities independently", async () => {
+  it("tracks identical raw workflow refs from two profiles in one snapshot independently", async () => {
     const artifacts = memoryArtifacts();
     const sharedRef = "provider.shared.ref";
+    const lifecycleProfiles: string[] = [];
     const firstRequest = workflowRequest();
     const secondRequest: WorkflowSubmitRequest = {
       ...workflowRequest(),
       correlation_id: "correlation_01k00000000000000000000002",
       selection: {
-        model_id: "model-other",
+        model_id: firstRequest.selection.model_id,
         profile_id: "provider_profile_01j00000000000000000000002",
-        provider_id: "provider-other",
-        workflow_id: "workflow.image.other",
+        provider_id: firstRequest.selection.provider_id,
+        workflow_id: firstRequest.selection.workflow_id,
       },
       task_id: otherTaskId,
     };
@@ -1053,8 +1055,9 @@ describe("Standard visual publication adversaries", () => {
       },
       profile_id: request.selection.profile_id,
       workflow: {
-        async cancel() {},
+        async cancel(input) { lifecycleProfiles.push(`cancel:${input.profile_id}`); },
         async collect(input) {
+          lifecycleProfiles.push(`collect:${input.profile_id}`);
           const record = await artifacts.store.put({
             bytes,
             kind: "image",
@@ -1086,6 +1089,7 @@ describe("Standard visual publication adversaries", () => {
       },
       workflow_identity: {
         adapter: { id: adapterId, version: "1.0.0" },
+        profile_id: request.selection.profile_id,
         snapshot_id: `provider_snapshot_${snapshotByte.repeat(64)}`,
         workflow_digest: snapshotByte.repeat(64),
       },
@@ -1102,9 +1106,9 @@ describe("Standard visual publication adversaries", () => {
           new Uint8Array([1, 2, 3]),
         ),
         registration(
-          "provider-other",
+          "provider",
           secondRequest,
-          "b",
+          "a",
           "art_00000000000000000000000011",
           new Uint8Array([4, 5, 6]),
         ),
@@ -1127,6 +1131,22 @@ describe("Standard visual publication adversaries", () => {
     }, new AbortController().signal)).resolves.toMatchObject({
       artifact: { task_id: otherTaskId },
     });
+    await service.submitWorkflow(firstRequest, new AbortController().signal);
+    await service.submitWorkflow(secondRequest, new AbortController().signal);
+    await service.cancelWorkflow({
+      external_task_ref: sharedRef,
+      request: firstRequest,
+    }, new AbortController().signal);
+    await service.cancelWorkflow({
+      external_task_ref: sharedRef,
+      request: secondRequest,
+    }, new AbortController().signal);
+    expect(lifecycleProfiles).toEqual([
+      `collect:${firstRequest.selection.profile_id}`,
+      `collect:${secondRequest.selection.profile_id}`,
+      `cancel:${firstRequest.selection.profile_id}`,
+      `cancel:${secondRequest.selection.profile_id}`,
+    ]);
   });
 });
 

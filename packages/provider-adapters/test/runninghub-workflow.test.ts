@@ -297,6 +297,7 @@ function collectRequest(overrides: Partial<WorkflowCollectRequest> = {}): Workfl
   return {
     correlation_id: CORRELATION_ID,
     external_task_ref: REMOTE_TASK_ID,
+    profile_id: PROFILE.profile_id,
     task_id: TASK_ID,
     ...overrides,
   };
@@ -306,6 +307,7 @@ function cancelRequest(overrides: Partial<WorkflowCancelRequest> = {}): Workflow
   return {
     correlation_id: CORRELATION_ID,
     external_task_ref: REMOTE_TASK_ID,
+    profile_id: PROFILE.profile_id,
     task_id: TASK_ID,
     ...overrides,
   };
@@ -970,6 +972,7 @@ describe("RunningHub workflow execution", () => {
     await bindings.bind({
       adapter: ADAPTER,
       external_task_ref: REMOTE_TASK_ID,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       submitted_at: new Date(1_752_000_000_000).toISOString(),
       task_id: TASK_ID,
@@ -1019,7 +1022,7 @@ describe("RunningHub workflow execution", () => {
           mapping: { descriptor: { digest: bundle.descriptor.digest } },
         },
       }],
-      schema_version: 2,
+      schema_version: 3,
     });
     expect(JSON.stringify(value)).not.toMatch(
       /api.?key|authorization|credential_ref|secret/iu,
@@ -1053,6 +1056,7 @@ describe("RunningHub workflow execution", () => {
     await bindings.bind({
       adapter: ADAPTER,
       external_task_ref: REMOTE_TASK_ID,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       submitted_at: new Date(clock.now()).toISOString(),
       task_id: TASK_ID,
@@ -1097,6 +1101,7 @@ describe("RunningHub workflow execution", () => {
     await bindings.bind({
       adapter: ADAPTER,
       external_task_ref: secondExternalTaskRef,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       submitted_at: new Date(clock.now()).toISOString(),
       task_id: OTHER_TASK_ID,
@@ -1149,6 +1154,7 @@ describe("RunningHub workflow execution", () => {
     await bindings.bind({
       adapter: ADAPTER,
       external_task_ref: REMOTE_TASK_ID,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       submitted_at: new Date(1_752_000_000_000).toISOString(),
       task_id: OTHER_TASK_ID,

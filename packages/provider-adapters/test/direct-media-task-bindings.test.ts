@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+
 import { describe, expect, it } from "vitest";
 
 import type {
@@ -151,7 +153,7 @@ function identity(value: DirectMediaTaskRecovery = recovery()): DirectMediaTaskI
 }
 
 describe("direct media task recovery records", () => {
-  it("creates one canonical schema-version-1 submitted record and deeply freezes it", () => {
+  it("creates one canonical schema-version-2 submitted record and deeply freezes it", () => {
     const value = recovery();
 
     expect(value).toMatchObject({
@@ -164,7 +166,7 @@ describe("direct media task recovery records", () => {
         provider_id: "dashscope",
         task_id: TASK_ID,
       },
-      schema_version: 1,
+      schema_version: 2,
       state: "submitted",
     });
     expect(value.registry_snapshot.digest).toBe(
@@ -300,7 +302,7 @@ describe("direct media task binding documents and ownership", () => {
     }));
     const document = createDirectMediaTaskBindingDocument([second, first]);
 
-    expect(document.schema_version).toBe(1);
+    expect(document.schema_version).toBe(2);
     expect(document.bindings.map(directMediaTaskIdentityKey)).toEqual([
       directMediaTaskIdentityKey(first),
       directMediaTaskIdentityKey(second),
@@ -309,11 +311,11 @@ describe("direct media task binding documents and ownership", () => {
     expect(Object.isFrozen(document.bindings)).toBe(true);
     expect(() => verifyDirectMediaTaskBindingDocument({
       bindings: [first, clone(first)],
-      schema_version: 1,
+      schema_version: 2,
     })).toThrow();
     expect(() => verifyDirectMediaTaskBindingDocument({
       bindings: [first],
-      schema_version: 2,
+      schema_version: 1,
     })).toThrow();
   });
 
@@ -344,17 +346,101 @@ describe("direct media task binding documents and ownership", () => {
     const value = recovery();
     expect(() => verifyDirectMediaTaskBindingDocument({
       bindings: [value],
-      schema_version: 1,
+      schema_version: 2,
       legacy: true,
     })).toThrow();
     expect(() => verifyDirectMediaTaskBindingDocument({
       bindings: [new Proxy(clone(value), {})],
-      schema_version: 1,
+      schema_version: 2,
     })).toThrow();
   });
 });
 
 describe("direct media task state and store port", () => {
+  it("migrates a frozen BASE V1 binding through its exact retained V4 profile", async () => {
+    const fixture = JSON.parse(await readFile(
+      new URL("./fixtures/direct-media-task-binding-v1.json", import.meta.url),
+      "utf8",
+    )) as unknown;
+    class FixturePersistence implements DirectMediaTaskBindingPersistence {
+      document = structuredClone(fixture);
+
+      async load(): Promise<unknown> {
+        return structuredClone(this.document);
+      }
+
+      async update(transform: (current: unknown) => unknown): Promise<void> {
+        this.document = structuredClone(transform(structuredClone(this.document)));
+      }
+    }
+    const persistence = new FixturePersistence();
+    const store = new DefaultDirectMediaTaskBindingStore(
+      persistence,
+      { isDurable: async () => true },
+    );
+    const retainedSnapshot = snapshot();
+    const [migrated] = await store.findRecoverableByTaskSnapshot({
+      snapshot: retainedSnapshot,
+      task_id: TASK_ID,
+    });
+
+    expect(migrated).toMatchObject({
+      identity: {
+        profile_id: PROFILE_ID,
+        snapshot_id: retainedSnapshot.snapshot_id,
+      },
+      profile: { value: profile() },
+      schema_version: 2,
+      state: "submitted",
+    });
+    expect(persistence.document).toMatchObject({ schema_version: 2 });
+    const polling = await store.transition({
+      expected_state: "submitted",
+      identity: migrated!.identity,
+      next_state: "polling",
+    });
+    await expect(store.complete({
+      expected_state: "polling",
+      identity: polling.identity,
+      observation: {
+        digest: "f".repeat(64),
+        kind: "safe-failure",
+        task_id: TASK_ID,
+      },
+    })).resolves.toMatchObject({ state: "polling" });
+
+    persistence.document = structuredClone(fixture);
+    const [cancelCandidate] = await store.findRecoverableByTaskSnapshot({
+      snapshot: retainedSnapshot,
+      task_id: TASK_ID,
+    });
+    const detached = await store.transition({
+      expected_state: "submitted",
+      identity: cancelCandidate!.identity,
+      next_state: "detached",
+    });
+    await expect(store.complete({
+      expected_state: "detached",
+      identity: detached.identity,
+      observation: {
+        digest: "e".repeat(64),
+        kind: "safe-failure",
+        task_id: TASK_ID,
+      },
+    })).resolves.toMatchObject({ state: "detached" });
+
+    const substitute = profile(model(), {
+      profile_id: "provider_profile_01j00000000000000000000001",
+    });
+    persistence.document = structuredClone(fixture);
+    await expect(store.findRecoverableByTaskSnapshot({
+      snapshot: snapshot(substitute),
+      task_id: TASK_ID,
+    })).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+  });
+
   it("allows only submitted to polling/detached and polling to detached transitions", () => {
     const value = recovery();
     const submittedToPolling: DirectMediaTaskTransition = {
@@ -574,11 +660,13 @@ describe("direct media task state and store port", () => {
     ];
     let loads = 0;
     const store = new DefaultDirectMediaTaskBindingStore({
-      load: async () => structuredClone(documents[Math.min(loads++, 1)]),
-      update: async () => undefined,
+      load: async () => undefined,
+      update: async (transform) => {
+        transform(structuredClone(documents[Math.min(loads++, 1)]));
+      },
     }, { isDurable: async () => true });
     const query: DirectMediaTaskRecoveryQuery = {
-      snapshot_id: submitted.identity.snapshot_id,
+      snapshot: bindInput().snapshot,
       task_id: TASK_ID,
     };
 
@@ -609,22 +697,22 @@ describe("direct media task state and store port", () => {
       },
     });
     const malformedDocuments: unknown[] = [
-      { bindings: [accessor], schema_version: 1 },
-      { bindings: [new Proxy(structuredClone(value), {})], schema_version: 1 },
-      Object.assign({ bindings: [value], schema_version: 1 }, {
+      { bindings: [accessor], schema_version: 2 },
+      { bindings: [new Proxy(structuredClone(value), {})], schema_version: 2 },
+      Object.assign({ bindings: [value], schema_version: 2 }, {
         [Symbol("hidden")]: true,
       }),
-      { bindings: [value, structuredClone(value)], schema_version: 1 },
+      { bindings: [value, structuredClone(value)], schema_version: 2 },
     ];
     const query = {
-      snapshot_id: value.identity.snapshot_id,
+      snapshot: bindInput().snapshot,
       task_id: TASK_ID,
     };
 
     for (const document of malformedDocuments) {
       const store = new DefaultDirectMediaTaskBindingStore({
-        load: async () => document,
-        update: async () => undefined,
+        load: async () => undefined,
+        update: async (transform) => { transform(document); },
       }, { isDurable: async () => true });
       await expect(
         store.findRecoverableByTaskSnapshot(query),

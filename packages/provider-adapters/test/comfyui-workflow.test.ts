@@ -328,6 +328,7 @@ function collectRequest(overrides: Partial<WorkflowCollectRequest> = {}): Workfl
   return {
     correlation_id: CORRELATION_ID,
     external_task_ref: PROMPT_ID,
+    profile_id: PROFILE.profile_id,
     task_id: TASK_ID,
     ...overrides,
   };
@@ -337,6 +338,7 @@ function cancelRequest(overrides: Partial<WorkflowCancelRequest> = {}): Workflow
   return {
     correlation_id: CORRELATION_ID,
     external_task_ref: PROMPT_ID,
+    profile_id: PROFILE.profile_id,
     task_id: TASK_ID,
     ...overrides,
   };
@@ -662,12 +664,14 @@ describe("ComfyUI workflow adapter", () => {
     await expect(bindings.require({
       adapter: ADAPTER,
       external_task_ref: PROMPT_ID,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       task_id: TASK_ID,
       workflow_digest: BUNDLE.descriptor.digest,
     })).resolves.toMatchObject({
       client_id: CLIENT_ID,
       external_task_ref: PROMPT_ID,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       task_id: TASK_ID,
       workflow_digest: BUNDLE.descriptor.digest,
@@ -1131,6 +1135,7 @@ describe("ComfyUI workflow adapter", () => {
       adapter: ADAPTER,
       client_id: "existing_client",
       external_task_ref: PROMPT_ID,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       submitted_at: new Date(1_752_000_000_000).toISOString(),
       task_id: OTHER_TASK_ID,

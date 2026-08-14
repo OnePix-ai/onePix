@@ -142,12 +142,13 @@ export async function publishUtilityWorkflowMappings(
     bundles: mappings,
     schema_version: 1,
   });
-  const workflowIds = new Set<string>();
+  const identities = new Set<string>();
   for (const mapping of parsed.bundles) {
-    if (workflowIds.has(mapping.descriptor.workflow_id)) {
+    const identity = mappingIdentity(mapping);
+    if (identities.has(identity)) {
       throw new TypeError("Duplicate RunningHub mapping");
     }
-    workflowIds.add(mapping.descriptor.workflow_id);
+    identities.add(identity);
   }
   const encoded = new TextEncoder().encode(canonicalProviderJson(parsed));
   if (encoded.byteLength === 0 || encoded.byteLength > MAX_MAPPING_BYTES) {
@@ -300,8 +301,9 @@ async function loadCurrentMappings(
     const mappings: RunningHubWorkflowBundle[] = [];
     for (const mapping of stored.bundles) {
       const workflowId = mapping.descriptor.workflow_id;
-      if (seen.has(workflowId)) throw new TypeError("Duplicate RunningHub mapping");
-      seen.add(workflowId);
+      const identity = mappingIdentity(mapping);
+      if (seen.has(identity)) throw new TypeError("Duplicate RunningHub mapping");
+      seen.add(identity);
       const source = sources.find((candidate) => candidate.workflow_id === workflowId);
       const entry = entries.find((candidate) =>
         candidate.availability === "mapping-required" &&
@@ -317,6 +319,13 @@ async function loadCurrentMappings(
   } catch {
     return Object.freeze([]);
   }
+}
+
+function mappingIdentity(mapping: RunningHubWorkflowBundle): string {
+  return JSON.stringify([
+    mapping.provider_digest,
+    mapping.descriptor.workflow_id,
+  ]);
 }
 
 function mappingMatches(

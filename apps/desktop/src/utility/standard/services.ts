@@ -500,6 +500,7 @@ function workflowRegistrations(
         workflow: port,
         workflow_identity: Object.freeze({
           adapter: workflow.adapter,
+          profile_id: value.profile_id,
           snapshot_id: lease.snapshot_id,
           workflow_digest: workflow.digest,
         }),

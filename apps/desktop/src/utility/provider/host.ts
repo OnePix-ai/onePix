@@ -285,20 +285,37 @@ export class UtilityProviderHost implements ProviderUtilityControl {
       ) {
         throw new TypeError("RunningHub workflow source set is incomplete");
       }
-      const mappings = await refreshCompleteRunningHubSourceSet({
+      const refreshedMappings = await refreshCompleteRunningHubSourceSet({
         dependencies: this.#dependencies,
         descriptors,
         profile,
         signal,
         workflows,
       });
+      const replacedDigests = new Set([runningHubProviderDigest(profile)]);
+      const currentProfile = this.#active?.registry.snapshot.profiles.find(
+        (candidate) => candidate.profile_id === profile.profile_id,
+      );
+      if (
+        currentProfile?.provider_id === "runninghub" &&
+        currentProfile.adapter.id === "runninghub" &&
+        currentProfile.adapter.version === "1.0.0"
+      ) {
+        replacedDigests.add(runningHubProviderDigest(currentProfile));
+      }
+      const mappings = mergeRunningHubMappings(
+        this.#currentMappings.filter((mapping) =>
+          !replacedDigests.has(mapping.provider_digest)
+        ),
+        refreshedMappings,
+      );
       candidate = buildRegistry(verified, this.#dependencies, mappings);
       const preparedId = preparedProviderRegistryIdSchema.parse(
         this.#dependencies.ids.preparedProviderRegistryId(),
       );
       const summary = availabilitySummary(
         workflows.catalog.entries,
-        mappings,
+        refreshedMappings,
       );
       const previous = this.#prepared;
       this.#prepared = {
@@ -433,6 +450,13 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     let candidate: RegistryBundle | undefined;
     try {
       const verifiedSnapshot = verifyProviderConfigSnapshot(snapshot);
+      if (taskId !== undefined && this.#dependencies.workflows !== undefined) {
+        await this.#dependencies.workflows.bindings.migrateLegacyBindings(
+          verifiedSnapshot,
+          this.#dependencies.workflows.catalog.entries.map(({ descriptor }) => descriptor),
+          taskId,
+        );
+      }
       const recoveredMappings = taskId === undefined || this.#dependencies.workflows === undefined
         ? Object.freeze([])
         : await this.#dependencies.workflows.bindings.runningHubMappingsForTask(
@@ -563,6 +587,17 @@ function buildRegistry(
   const concurrency = new ProviderConcurrencyRegistry(dependencies.clock);
   const http = createHttpTransport(dependencies);
   const connectionTests = new Map<string, ProviderConnectionCapability>();
+  const runningHubProviderDigests = new Set(snapshot.profiles.filter((profile) =>
+    profile.enabled &&
+    profile.provider_id === "runninghub" &&
+    profile.adapter.id === "runninghub" &&
+    profile.adapter.version === "1.0.0"
+  ).map(runningHubProviderDigest));
+  if (runningHubProviderDigests.size > 0 && runningHubMappings.some((mapping) =>
+    !runningHubProviderDigests.has(mapping.provider_digest)
+  )) {
+    throw new TypeError("RunningHub workflow mapping provider digest is stale");
+  }
   const ordered = snapshot.profiles.map((profile) => {
     let registration: ProviderAdapterRegistration;
     const identity = `${profile.adapter.id}@${profile.adapter.version}`;
@@ -623,10 +658,9 @@ function buildRegistry(
     } else if (identity === "runninghub@1.0.0") {
       const workflows = requiredWorkflows(dependencies);
       const providerDigest = runningHubProviderDigest(profile);
-      const mappings = runningHubMappings;
-      if (mappings.some((mapping) => mapping.provider_digest !== providerDigest)) {
-        throw new TypeError("RunningHub workflow mapping provider digest is stale");
-      }
+      const mappings = runningHubMappings.filter(
+        (mapping) => mapping.provider_digest === providerDigest,
+      );
       const workflowIds = new Set(
         mappings.map((mapping) => mapping.descriptor.workflow_id),
       );
@@ -830,13 +864,13 @@ function mergeRunningHubMappings(
   recovered: readonly RunningHubWorkflowBundle[],
 ): readonly RunningHubWorkflowBundle[] {
   const mappings = new Map(
-    current.map((mapping) => [mapping.descriptor.workflow_id, mapping]),
+    current.map((mapping) => [runningHubMappingIdentity(mapping), mapping]),
   );
   for (const mapping of recovered) {
-    mappings.set(mapping.descriptor.workflow_id, mapping);
+    mappings.set(runningHubMappingIdentity(mapping), mapping);
   }
   return Object.freeze([...mappings.values()].sort((left, right) =>
-    left.descriptor.workflow_id.localeCompare(right.descriptor.workflow_id)
+    runningHubMappingIdentity(left).localeCompare(runningHubMappingIdentity(right))
   ));
 }
 
@@ -844,16 +878,21 @@ function compatibleRunningHubMappings(
   snapshot: ProviderConfigSnapshot,
   current: readonly RunningHubWorkflowBundle[],
 ): readonly RunningHubWorkflowBundle[] {
-  const profile = snapshot.profiles.find(({ adapter, provider_id }) =>
+  const providerDigests = new Set(snapshot.profiles.filter(({ adapter, provider_id }) =>
     adapter.id === "runninghub" &&
     adapter.version === "1.0.0" &&
     provider_id === "runninghub"
-  );
-  if (profile === undefined) return Object.freeze([]);
-  const providerDigest = runningHubProviderDigest(profile);
+  ).map(runningHubProviderDigest));
   return Object.freeze(current.filter((mapping) =>
-    mapping.provider_digest === providerDigest
+    providerDigests.has(mapping.provider_digest)
   ));
+}
+
+function runningHubMappingIdentity(mapping: RunningHubWorkflowBundle): string {
+  return JSON.stringify([
+    mapping.provider_digest,
+    mapping.descriptor.workflow_id,
+  ]);
 }
 
 function runningHubSourcesForMappings(

@@ -56,7 +56,7 @@ export class UtilityDirectMediaRecoveryService {
         throw new TypeError("Direct media recovery discovery is unavailable");
       }
       const candidates = ownRecoveryValues(await discover.call(this.#bindings, {
-        snapshot_id: snapshot.snapshot_id,
+        snapshot,
         task_id: taskId,
       }));
       if (candidates.length === 0) return undefined;

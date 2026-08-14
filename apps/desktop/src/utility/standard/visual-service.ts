@@ -293,6 +293,7 @@ export class StandardVisualService {
       await registration.workflow!.collect({
         correlation_id: boundRequest.correlation_id,
         external_task_ref: input.external_task_ref,
+        profile_id: registration.profile_id,
         task_id: boundRequest.task_id,
       }, signal),
     );
@@ -345,6 +346,7 @@ export class StandardVisualService {
     await registration.workflow!.cancel({
       correlation_id: boundRequest.correlation_id,
       external_task_ref: input.external_task_ref,
+      profile_id: registration.profile_id,
       task_id: boundRequest.task_id,
     }, signal);
     this.#workflowPublications.delete(identityKey);
@@ -353,6 +355,7 @@ export class StandardVisualService {
   #workflowRegistration(
     request: Parameters<StandardAssetPort["submitWorkflow"]>[0],
   ): UtilityStandardCapabilityRegistration & {
+    readonly profile_id: string;
     readonly workflow: WorkflowExecutionPort;
   } {
     const workflowId = request.selection.workflow_id;
@@ -364,11 +367,13 @@ export class StandardVisualService {
     });
     if (
       registration.descriptor.execution !== "workflow" ||
+      registration.profile_id === null ||
       registration.workflow === undefined
     ) {
       throw capabilityMissing;
     }
     return registration as UtilityStandardCapabilityRegistration & {
+      readonly profile_id: string;
       readonly workflow: WorkflowExecutionPort;
     };
   }

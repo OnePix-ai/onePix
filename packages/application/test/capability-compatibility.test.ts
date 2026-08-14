@@ -100,6 +100,33 @@ describe("capability selection compatibility", () => {
     });
   });
 
+  it.each(["image", "speech", "video"] as const)(
+    "resolves a legacy %s workflow through the workflow runtime capability",
+    (capability) => {
+      const snapshot = {
+        profiles: [{
+          enabled: true,
+          models: [{
+            capabilities: ["workflow"],
+            model_id: "workflow-runtime",
+            verified: true,
+          }],
+          profile_id: PROFILE_ID,
+          provider_id: "runninghub",
+        }],
+      };
+
+      expect(resolveLegacyCapabilitySelection({
+        model_id: "workflow-runtime",
+        provider_id: "runninghub",
+        workflow_id: `${capability}-workflow`,
+      }, snapshot, capability)).toMatchObject({
+        profile_id: PROFILE_ID,
+        workflow_id: `${capability}-workflow`,
+      });
+    },
+  );
+
   it("fails closed when no enabled verified legacy profile matches", () => {
     expect(() => resolveLegacyCapabilitySelection(
       { model_id: "gpt-compatible", provider_id: "openai-compatible" },

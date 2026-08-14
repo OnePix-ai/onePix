@@ -576,6 +576,7 @@ describe("Speech providers offline runtime integration", () => {
     await workflow.cancel({
       correlation_id: correlation,
       external_task_ref: submission.external_task_ref,
+      profile_id: "provider_profile_01j00000000000000000000002",
       task_id: taskCancel,
     }, new AbortController().signal);
     expect(transport.deleted).toEqual([submission.external_task_ref]);

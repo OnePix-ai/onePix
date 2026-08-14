@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { providerProfileIdSchema } from "@onepix/domain";
 
 import {
   adapterIdentitySchema,
@@ -46,6 +47,7 @@ export type WorkflowSubmission = z.infer<typeof workflowSubmissionSchema>;
 export const workflowCollectRequestSchema = z.object({
   correlation_id: correlationIdSchema,
   external_task_ref: opaqueExternalTaskRefSchema,
+  profile_id: providerProfileIdSchema,
   task_id: generationTaskIdSchema,
 }).strict();
 export type WorkflowCollectRequest = z.infer<typeof workflowCollectRequestSchema>;
@@ -53,6 +55,7 @@ export type WorkflowCollectRequest = z.infer<typeof workflowCollectRequestSchema
 export const workflowCancelRequestSchema = z.object({
   correlation_id: correlationIdSchema,
   external_task_ref: opaqueExternalTaskRefSchema,
+  profile_id: providerProfileIdSchema,
   task_id: generationTaskIdSchema,
 }).strict();
 export type WorkflowCancelRequest = z.infer<typeof workflowCancelRequestSchema>;

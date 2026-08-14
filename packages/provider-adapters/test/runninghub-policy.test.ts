@@ -220,6 +220,7 @@ describe("RunningHub runtime boundary helpers", () => {
     const task = {
       adapter: { id: "runninghub", version: "1.0.0" },
       external_task_ref: "1910246754753896450",
+      profile_id: PROFILE.profile_id,
       snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
       task_id: "task-a",
       workflow_digest: "b".repeat(64),

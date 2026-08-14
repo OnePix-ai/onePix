@@ -87,6 +87,7 @@ export function createDeterministicStandardCapabilities(
     workflow,
     workflow_identity: {
       adapter: workflowAdapter,
+      profile_id: deterministicProviderProfileId,
       snapshot_id: `provider_snapshot_${"0".repeat(64)}`,
       workflow_digest: createHash("sha256").update(workflowId).digest("hex"),
     },
@@ -375,6 +376,7 @@ class DeterministicWorkflowPort implements WorkflowExecutionPort {
     if (
       submitted === undefined ||
       submitted.task_id !== request.task_id ||
+      submitted.selection.profile_id !== request.profile_id ||
       submitted.correlation_id !== request.correlation_id
     ) {
       throw new TypeError("Deterministic workflow correlation failed");

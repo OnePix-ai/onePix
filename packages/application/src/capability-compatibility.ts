@@ -29,13 +29,16 @@ export function resolveLegacyCapabilitySelection(
   capability: "image" | "speech" | "text" | "video" | "vision" | "workflow",
 ): CapabilitySelection {
   const selection = legacyCapabilitySelectionSchema.parse(value);
+  const requiredCapability = selection.workflow_id === undefined
+    ? capability
+    : "workflow";
   const matches = snapshot.profiles.flatMap((profile) =>
     profile.enabled && profile.provider_id === selection.provider_id
       ? profile.models
         .filter((model) =>
           model.model_id === selection.model_id &&
           model.verified &&
-          model.capabilities.includes(capability)
+          model.capabilities.includes(requiredCapability)
         )
         .map(() => profile.profile_id)
       : []

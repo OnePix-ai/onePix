@@ -122,6 +122,7 @@ export class WorkflowSpeechAdapter implements SpeechSynthesisPort {
       const rawResult = await this.#port.collect({
         correlation_id: request.correlation_id,
         external_task_ref: submission.external_task_ref,
+        profile_id: this.#selection.profile_id,
         task_id: request.task_id,
       }, signal);
       terminal = true;
@@ -208,6 +209,7 @@ export class WorkflowSpeechAdapter implements SpeechSynthesisPort {
       await this.#port.cancel({
         correlation_id: request.correlation_id,
         external_task_ref: submission.external_task_ref,
+        profile_id: this.#selection.profile_id,
         task_id: request.task_id,
       }, AbortSignal.timeout(5_000));
     } catch {

@@ -194,7 +194,7 @@ function runningHubProfile(): SafeProviderProfileV4 {
   };
 }
 
-async function currentMapping() {
+async function currentMapping(profile = runningHubProfile()) {
   const catalog = workflowCatalogSchema.parse(JSON.parse(
     await import("node:fs/promises").then(({ readFile }) =>
       readFile(join(resourcesRoot, "workflows", "compiled", "catalog.json"), "utf8")
@@ -222,7 +222,7 @@ async function currentMapping() {
     ),
   )).graph;
   return refreshRunningHubWorkflow(
-    runningHubProfile(),
+    profile,
     source,
     descriptor,
     {
@@ -398,6 +398,31 @@ describe("Utility workflow mapping filesystem policy", () => {
 
     await expect(mappingIds(root)).resolves.toEqual(["image-flux"]);
     await expect(publicationArtifactFiles(root)).resolves.toEqual([]);
+  });
+
+  it("persists identical workflow IDs for two exact RunningHub profiles", async () => {
+    const root = await tempRoot("onepix-mapping-multi-profile-");
+    const firstProfile = runningHubProfile();
+    const secondProfile: SafeProviderProfileV4 = {
+      ...firstProfile,
+      alias: "RunningHub Secondary",
+      credential_ref: "credential_01j00000000000000000000001",
+      profile_id: "provider_profile_01j00000000000000000000001",
+    };
+    const mappings = await Promise.all([
+      currentMapping(firstProfile),
+      currentMapping(secondProfile),
+    ]);
+    const { loadUtilityWorkflowCatalog, publishUtilityWorkflowMappings } = await import(
+      "../src/utility/provider/workflow-catalog.js"
+    );
+
+    await publishUtilityWorkflowMappings(root, mappings);
+    const reloaded = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot: root });
+
+    expect(reloaded.runningHubMappings).toHaveLength(2);
+    expect(new Set(reloaded.runningHubMappings.map(({ provider_digest }) => provider_digest)))
+      .toEqual(new Set(mappings.map(({ provider_digest }) => provider_digest)));
   });
 
   it("fails closed and cleans staging when the publication parent becomes a symlink", async () => {

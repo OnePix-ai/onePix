@@ -3249,6 +3249,7 @@ function providerTaskBinding(
   return {
     adapter: { id: "comfyui", version: "1.0.0" },
     external_task_ref: externalTaskRef,
+    profile_id: "provider_profile_01j00000000000000000000000",
     snapshot_id: providerTaskSnapshot(14).snapshot_id,
     submitted_at: "2026-08-01T00:00:00.000Z",
     task_id: taskId,
@@ -3260,6 +3261,7 @@ function providerTaskOwnership(binding: WorkflowTaskBinding): WorkflowTaskOwners
   return {
     adapter: binding.adapter,
     external_task_ref: binding.external_task_ref,
+    profile_id: binding.profile_id,
     snapshot_id: binding.snapshot_id,
     task_id: binding.task_id,
     workflow_digest: binding.workflow_digest,

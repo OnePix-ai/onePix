@@ -134,12 +134,14 @@ const validWorkflowSubmission = {
 const validWorkflowCollectRequest = {
   correlation_id: correlationId,
   external_task_ref: "job_fixture_01",
+  profile_id: selection.profile_id,
   task_id: taskId,
 };
 
 const validWorkflowCancelRequest = {
   correlation_id: correlationId,
   external_task_ref: "job_fixture_01",
+  profile_id: selection.profile_id,
   task_id: taskId,
 };
 
@@ -771,6 +773,16 @@ describe("provider-neutral generation contracts", () => {
 });
 
 describe("workflow lifecycle contract", () => {
+  it("requires exact profile identity for collect and cancel", () => {
+    for (const schema of [workflowCollectRequestSchema, workflowCancelRequestSchema]) {
+      const { profile_id: _profileId, ...legacy } = validWorkflowCollectRequest;
+      expect(schema.safeParse(legacy).success).toBe(false);
+      expect(schema.parse(validWorkflowCollectRequest)).toMatchObject({
+        profile_id: selection.profile_id,
+      });
+    }
+  });
+
   it("preserves the submission ref for collect without provider client state", () => {
     const submission = workflowSubmissionSchema.parse(validWorkflowSubmission);
     expect(submission.external_task_ref).toBe("job_fixture_01");
@@ -778,11 +790,13 @@ describe("workflow lifecycle contract", () => {
     expect(workflowCollectRequestSchema.parse({
       correlation_id: correlationId,
       external_task_ref: submission.external_task_ref,
+      profile_id: selection.profile_id,
       task_id: taskId,
     })).toMatchObject({ external_task_ref: "job_fixture_01" });
     expect(() => workflowCollectRequestSchema.parse({
       correlation_id: correlationId,
       external_task_ref: submission.external_task_ref,
+      profile_id: selection.profile_id,
       task_id: taskId,
       client: { apiKey: "must-not-cross" },
     })).toThrow();
