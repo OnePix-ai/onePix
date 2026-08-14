@@ -155,4 +155,55 @@ describe("provider template contracts", () => {
       template_version: 1,
     })).toThrow();
   });
+
+  it.each(["refresh_token", "secret_key", "private_key"])(
+    "rejects credential-bearing editable field name %s",
+    (name) => expect(() => providerTemplateSchema.parse({
+      capabilities: ["text"],
+      display_name: "OpenAI-compatible Text",
+      editable_fields: [{ default: "ordinary-value", kind: "single-line", name }],
+      profile_defaults: profileDefaults,
+      provider_id: "openai-compatible",
+      template_id: "openai-compatible",
+      template_version: 1,
+    })).toThrow(),
+  );
+
+  it("rejects a credential-shaped enum default", () => {
+    expect(() => providerTemplateSchema.parse({
+      capabilities: ["text"],
+      display_name: "OpenAI-compatible Text",
+      editable_fields: [{
+        default: "sk-...",
+        kind: "enum",
+        name: "region",
+        options: ["sk-..."],
+      }],
+      profile_defaults: profileDefaults,
+      provider_id: "openai-compatible",
+      template_id: "openai-compatible",
+      template_version: 1,
+    })).toThrow();
+  });
+
+  it.each([
+    { kind: "model-id", name: "model_id" },
+    { kind: "origin", name: "origin" },
+    { default: "us", kind: "enum", name: "region", options: ["us"] },
+    { default: "team-a", kind: "single-line", name: "group" },
+    { default: "production", kind: "single-line", name: "deployment" },
+    { default: "/v1", kind: "single-line", name: "base_path" },
+    { default: true, kind: "boolean", name: "enabled" },
+    { default: 1, kind: "integer", name: "concurrency" },
+  ])("accepts ordinary editable field name $name", (field) => {
+    expect(providerTemplateSchema.parse({
+      capabilities: ["text"],
+      display_name: "OpenAI-compatible Text",
+      editable_fields: [field],
+      profile_defaults: profileDefaults,
+      provider_id: "openai-compatible",
+      template_id: "openai-compatible",
+      template_version: 1,
+    })).toBeDefined();
+  });
 });

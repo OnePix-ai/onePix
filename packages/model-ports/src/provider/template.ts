@@ -40,7 +40,7 @@ export function normalizeProviderAlias(value: string): string {
 export const providerEditableFieldNameSchema = z.string()
   .regex(/^[a-z][a-z0-9_]{0,63}$/u)
   .superRefine((value, context) => {
-    if (credentialFieldNames.has(value)) {
+    if (hasCredentialBearingFieldSemantics(value)) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         message: "Provider editable field name must not identify a credential",
@@ -49,20 +49,24 @@ export const providerEditableFieldNameSchema = z.string()
   });
 export type ProviderEditableFieldName = z.infer<typeof providerEditableFieldNameSchema>;
 
-const credentialFieldNames = new Set([
-  "access_token",
-  "api_key",
-  "api_token",
-  "apikey",
-  "auth_token",
-  "bearer_token",
-  "client_secret",
+const credentialBearingSegments = new Set([
+  "auth",
+  "authorization",
   "credential",
-  "credential_ref",
   "password",
   "secret",
-  "token",
 ]);
+const tokenPrefixSegments = new Set(["access", "api", "auth", "bearer", "refresh"]);
+const keyPrefixSegments = new Set(["api", "private", "secret"]);
+
+function hasCredentialBearingFieldSemantics(value: string): boolean {
+  const segments = value.split("_");
+  return value === "apikey" || segments.some((segment, index) =>
+    credentialBearingSegments.has(segment) ||
+    (segment === "token" && (segments.length === 1 || tokenPrefixSegments.has(segments[index - 1] ?? ""))) ||
+    (segment === "key" && keyPrefixSegments.has(segments[index - 1] ?? ""))
+  );
+}
 
 function isCredentialLikeValue(value: string): boolean {
   return /^(?:sk-(?:[a-z0-9_-]{16,}|\.{3,})|AIza[a-z0-9_-]{20,}|xox[baprs]-[a-z0-9-]+)$/iu.test(value) ||
