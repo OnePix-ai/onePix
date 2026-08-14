@@ -607,6 +607,66 @@ describe("ProjectService", () => {
     expect(invalidated).toEqual([]);
   });
 
+  it.each([
+    ["relocation", 4],
+    ["removal", 2],
+  ] as const)("rechecks IPC abort after the final %s fence", async (kind, finalFence) => {
+    pickerResults.push({ canceled: false, filePaths: [selectedRoot] });
+    if (kind === "relocation") {
+      pickerResults.push({ canceled: false, filePaths: [relocatedRoot] });
+    }
+    const initial = service();
+    const selection = await initial.pickFolder();
+    await initial.create(selection!.selection_id, "项目");
+    const repository = new FsProjectRepository(projectsRoot);
+    const projects = {
+      create: repository.create.bind(repository),
+      get: repository.get.bind(repository),
+      list: repository.list.bind(repository),
+      relocate: vi.fn(repository.relocate.bind(repository)),
+      remove: vi.fn(repository.remove.bind(repository)),
+      rename: repository.rename.bind(repository),
+    };
+    const finalFenceEntered = Promise.withResolvers<void>();
+    const finishFinalFence = Promise.withResolvers<void>();
+    let verifications = 0;
+    const verifyActive = vi.fn(async () => {
+      verifications += 1;
+      if (verifications !== finalFence) return;
+      finalFenceEntered.resolve();
+      await finishFinalFence.promise;
+    });
+    mutationLease = {
+      async withLease(_projectId, operation) {
+        return await operation(activeMutationGuard(verifyActive));
+      },
+    };
+    const guarded = new ProjectService({
+      clock: { now: () => new Date(now) },
+      files: filePort(),
+      mutationLease,
+      nextProjectId: () => SECOND_PROJECT_ID,
+      nextSelectionId: () => SELECTION_IDS[1],
+      picker: { showOpenDialog: picker },
+      projects,
+      workspaces: new FsTaskWorkspaceStore(tasksRoot),
+    });
+    const ipc = new AbortController();
+    const pending = kind === "relocation"
+      ? guarded.relocate(PROJECT_ID, 0, ipc.signal)
+      : guarded.remove(PROJECT_ID, 0, ipc.signal);
+    await finalFenceEntered.promise;
+
+    ipc.abort();
+    finishFinalFence.resolve();
+
+    await expect(pending).rejects.toMatchObject({ code: "PROJECT_UNAVAILABLE" });
+    expect(projects.relocate).not.toHaveBeenCalled();
+    expect(projects.remove).not.toHaveBeenCalled();
+    expect(await repository.get(PROJECT_ID)).toMatchObject({ revision: 0 });
+    expect(invalidated).toEqual([]);
+  });
+
   it("awaits an open picker after lease-signal abort and then performs no mutation", async () => {
     pickerResults.push({ canceled: false, filePaths: [selectedRoot] });
     const initial = service();

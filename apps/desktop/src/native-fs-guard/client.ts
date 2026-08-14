@@ -116,8 +116,10 @@ interface ClientSettings {
 type NativeFsGuardChild = ResolvedNativeFsGuardChild;
 
 interface LeaseRecord {
+  readonly authority: object;
   consumed: boolean;
   readonly controller: AbortController;
+  disposed: boolean;
   lane: Promise<void>;
   loss: Promise<void> | undefined;
   nextInputSequence: number;
@@ -252,8 +254,10 @@ export class NativeFsGuardClient {
       });
       Object.freeze(lease);
       const record: LeaseRecord = {
+        authority: lease as object,
         consumed: false,
         controller,
+        disposed: false,
         lane: Promise.resolve(),
         loss: undefined,
         nextInputSequence: 2,
@@ -267,9 +271,7 @@ export class NativeFsGuardClient {
       };
       leaseRecords.set(lease, record);
       process.watchUnexpectedOutput(() => {
-        if (record.phase === "active" || record.phase === "releasing") {
-          void markLeaseLost(record);
-        }
+        if (record.phase === "active") void markLeaseLost(record);
       });
       scheduleLeaseKeepalive(record);
       observeLeaseExit(record);
@@ -310,7 +312,7 @@ export class NativeFsGuardClient {
       assertFrameType(await acknowledgment, "released", outputSequence);
       await record.process.waitForCleanExit(true);
       record.phase = "released";
-      finalizeLeasePermit(record);
+      finalizeLease(record);
     } catch {
       await markLeaseLost(record);
       throw failed();
@@ -419,12 +421,21 @@ function markLeaseLost(record: LeaseRecord): Promise<void> {
     } catch {
       // Loss cleanup is deliberately non-rejecting; callers receive one fixed error.
     } finally {
-      finalizeLeasePermit(record);
+      finalizeLease(record);
     }
   });
   record.loss = loss;
   record.controller.abort();
   return loss;
+}
+
+function finalizeLease(record: LeaseRecord): void {
+  if (record.disposed) return;
+  record.disposed = true;
+  stopLeaseScheduling(record);
+  record.process.dispose();
+  leaseRecords.delete(record.authority);
+  finalizeLeasePermit(record);
 }
 
 function finalizeLeasePermit(record: LeaseRecord): void {
@@ -558,7 +569,7 @@ class RunningNativeProcess {
   }
 
   hasUnexpectedOutput(): boolean {
-    return this.#frames.hasTrailingData();
+    return this.#frames.hasUnexpectedData();
   }
 
   observeExit(): Promise<Readonly<{ code: number | null; signal: NodeJS.Signals | null }>> {
@@ -567,6 +578,10 @@ class RunningNativeProcess {
 
   watchUnexpectedOutput(observer: () => void): void {
     this.#frames.watchUnexpectedData(observer);
+  }
+
+  dispose(): void {
+    this.#frames.dispose();
   }
 
   boundHook<Value>(hook: (() => Promise<Value> | Value) | undefined): Promise<Value | undefined> {
@@ -666,25 +681,40 @@ class FrameChannel {
   #stderrBytes = 0;
   readonly #finishedPromise: Promise<void>;
   #finish!: () => void;
+  readonly #onOutputData: (raw: Buffer | string) => void;
+  readonly #onOutputEnd: () => void;
+  readonly #onOutputError: () => void;
+  readonly #onStderrData: (raw: Buffer | string) => void;
+  readonly #onStderrError: () => void;
+  readonly #output: Readable;
   readonly #settings: ClientSettings;
+  readonly #stderr: Readable;
   #unexpectedData: (() => void) | undefined;
 
   constructor(output: Readable, stderr: Readable, settings: ClientSettings) {
+    this.#output = output;
     this.#settings = settings;
+    this.#stderr = stderr;
     this.#finishedPromise = new Promise((resolve) => { this.#finish = resolve; });
-    output.on("data", (raw: Buffer | string) => this.#receive(Buffer.from(raw)));
-    stderr.on("data", (raw: Buffer | string) => {
+    this.#onOutputData = (raw) => this.#receive(Buffer.from(raw));
+    this.#onStderrData = (raw) => {
       this.#stderrBytes += Buffer.byteLength(raw);
       if (this.#stderrBytes > settings.maxStderrBytes) this.#fail();
-    });
-    output.once("end", () => {
+    };
+    this.#onOutputEnd = () => {
       this.#finished = true;
       if (this.#buffer.byteLength !== 0) this.#fail();
       this.#rejectWaiters();
+      this.#unexpectedData?.();
       this.#finish();
-    });
-    output.once("error", () => this.#fail());
-    stderr.once("error", () => this.#fail());
+    };
+    this.#onOutputError = () => this.#fail();
+    this.#onStderrError = () => this.#fail();
+    output.on("data", this.#onOutputData);
+    stderr.on("data", this.#onStderrData);
+    output.once("end", this.#onOutputEnd);
+    output.once("error", this.#onOutputError);
+    stderr.once("error", this.#onStderrError);
   }
 
   next(idleTimeoutMs: number): Promise<string> {
@@ -704,9 +734,29 @@ class FrameChannel {
     return this.#error !== undefined || this.#lines.length !== 0 || this.#buffer.byteLength !== 0;
   }
 
+  hasUnexpectedData(): boolean {
+    return this.#finished || this.hasTrailingData();
+  }
+
   watchUnexpectedData(observer: () => void): void {
     this.#unexpectedData = observer;
-    if (this.hasTrailingData()) observer();
+    if (this.hasUnexpectedData()) observer();
+  }
+
+  dispose(): void {
+    this.#unexpectedData = undefined;
+    this.#output.off("data", this.#onOutputData);
+    this.#output.off("end", this.#onOutputEnd);
+    this.#output.off("error", this.#onOutputError);
+    this.#stderr.off("data", this.#onStderrData);
+    this.#stderr.off("error", this.#onStderrError);
+    this.#rejectWaiters();
+    this.#lines.splice(0);
+    this.#buffer = Buffer.alloc(0);
+    if (!this.#finished) {
+      this.#finished = true;
+      this.#finish();
+    }
   }
 
   #receive(chunk: Buffer): void {
@@ -751,6 +801,7 @@ class FrameChannel {
     if (this.#error !== undefined) return;
     this.#error = failed();
     this.#rejectWaiters();
+    this.#unexpectedData?.();
   }
 
   #rejectWaiters(): void {

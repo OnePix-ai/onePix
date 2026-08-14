@@ -189,3 +189,138 @@ The controller-owned `.superpowers/sdd/2026-08-13-native-project-output-publicat
 
 - Runtime verification was performed on `darwin-x64`. Rust Windows control-contract tests pass, but live Windows/Linux helper execution was not available in this workspace.
 - The approved liveness fence narrows the stale-lease window but is not an OS transaction; no stronger guarantee is claimed.
+
+## Fix round 1: lease lifecycle review findings
+
+Independent review identified three lifecycle gaps. Each was reproduced through a consumer-visible RED before its production change.
+
+### Finding 1: publish pipe closure/error as lease loss
+
+Root cause: `FrameChannel` tracked buffered/error data but not finished stdout as unexpected lease output. Its stdout `end` path and `#fail()` also did not notify the installed lease observer. An ACK could therefore resolve, stdout could end before the verification continuation, and the continuation could still succeed.
+
+RED:
+
+```text
+pnpm vitest run apps/desktop/test/native-fs-guard-client.test.ts -t 'stdout EOF|stdout error' --no-file-parallelism --reporter=verbose
+Test Files  1 failed (1)
+Tests  2 failed | 39 skipped (41)
+EOF: promise resolved "undefined" instead of rejecting
+error: expected lease.signal.aborted true, received false
+```
+
+The error assertion waits for the real stdout `error` event and one microtask, so a later 500 ms heartbeat cannot make the test pass indirectly.
+
+GREEN:
+
+```text
+pnpm vitest run apps/desktop/test/native-fs-guard-client.test.ts -t 'stdout EOF|stdout error' --no-file-parallelism --reporter=verbose
+Test Files  1 passed (1)
+Tests  2 passed | 39 skipped (41)
+```
+
+Implementation: finished stdout is now unexpected while a lease is active; both EOF and stream failure notify the observer. The observer itself owns only `active` loss publication. A release in `releasing` remains governed by its already-queued command and `waitForCleanExit`, avoiding a false loss on the expected release EOF.
+
+### Finding 2: close the final IPC-abort await window
+
+Root cause: relocation and removal checked IPC/lease signals before the final awaited `verifyActive()`, but not after it. IPC abort during that acknowledgment wait was therefore invisible before the repository call.
+
+RED:
+
+```text
+pnpm vitest run apps/desktop/test/project-service.test.ts -t 'rechecks IPC abort after the final' --no-file-parallelism --reporter=verbose
+Test Files  1 failed (1)
+Tests  2 failed | 39 skipped (41)
+relocation: resolved revision 1 instead of rejecting
+removal: resolved { removed: true } instead of rejecting
+```
+
+GREEN:
+
+```text
+pnpm vitest run apps/desktop/test/project-service.test.ts -t 'rechecks IPC abort after the final' --no-file-parallelism --reporter=verbose
+Test Files  1 passed (1)
+Tests  2 passed | 39 skipped (41)
+```
+
+Implementation: both signals are synchronously rechecked after the final verification and immediately before `projects.relocate` / `projects.remove`. The real filesystem repository tests hold the final verification pending, abort IPC, then release the ACK and prove zero repository calls, unchanged revision, and zero grant invalidations.
+
+### Finding 3: dispose stream/listener and authority ownership
+
+Root cause: successful release and loss cleanup finalized only the global permit. The consumed WeakMap record retained the process, stream listeners, and unexpected-output callback.
+
+RED:
+
+```text
+pnpm vitest run apps/desktop/test/native-fs-guard-client.test.ts -t 'disposes lease stream ownership' --no-file-parallelism --reporter=verbose
+Test Files  1 failed (1)
+Tests  2 failed | 41 skipped (43)
+successful release: stdout data listenerCount was 1, expected 0
+observed loss: stdout data listenerCount was 1, expected 0
+```
+
+GREEN:
+
+```text
+pnpm vitest run apps/desktop/test/native-fs-guard-client.test.ts -t 'disposes lease stream ownership' --no-file-parallelism --reporter=verbose
+Test Files  1 passed (1)
+Tests  2 passed | 41 skipped (43)
+```
+
+Implementation: one idempotent finalizer is shared by clean release and loss. It runs only after clean exit or `abortAndWait`, stops scheduling, clears the unexpected callback, detaches owned stdout `data/end/error` and stderr `data/error` listeners, rejects/clears retained frame state, deletes the WeakMap authority, and finally releases the permit exactly once. After cleanup, both `verifyActive()` and `release()` reject as `NATIVE_FS_GUARD_AUTHORITY_INVALID`. Reentrant abort-listener release remains fixed and still waits the shared loss cleanup.
+
+### Focused and complete fix-round verification
+
+Focused amended suites:
+
+```text
+pnpm vitest run apps/desktop/test/native-fs-guard-client.test.ts apps/desktop/test/project-service.test.ts --no-file-parallelism
+Test Files  2 passed (2)
+Tests  84 passed (84)
+```
+
+The first four-file run exposed one fixture timing issue rather than a production semantic gap:
+
+```text
+Test Files  1 failed | 3 passed (4)
+Tests  1 failed | 201 passed (202)
+FAIL marks lease-trailing-ack as permanently lost and aborts its signal
+```
+
+The fixture wrote its duplicate ACK through two separate stdout writes, permitting the verification continuation to complete before the future second pipe event existed. Because the protocol can fail closed only after an observation, the behaviorally complete fixture now emits both ACK lines in one stdout write. This deterministically exercises an ACK plus already-observed trailing frame without inventing a delay or claiming knowledge of future output. The focused trailing test then passed (`1 passed | 42 skipped`).
+
+Fresh complete Task 5A gates after all fix-round changes:
+
+```text
+PATH=.../1.85.1-x86_64-apple-darwin/bin:... cargo fmt --manifest-path native/onepix-fs-guard/Cargo.toml -- --check
+PASS (exit 0, no output)
+
+PATH=... cargo clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+PASS (exit 0)
+
+PATH=... cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+98 passed; 0 failed
+
+pnpm vitest run apps/desktop/test/native-fs-guard-client.test.ts apps/desktop/test/project-mutation-lease.test.ts apps/desktop/test/project-service.test.ts apps/desktop/test/ipc-handlers.test.ts
+Test Files  4 passed (4)
+Tests  202 passed (202)
+
+pnpm typecheck
+$ tsc -p tsconfig.json --noEmit --pretty false
+PASS
+
+pnpm --filter @onepix/desktop build
+electron-vite main/preload/renderer builds PASS
+```
+
+No amended test or gate reported an unhandled rejection, open handle, or timer leak. The existing informational Vite mixed static/dynamic import warning remains unchanged.
+
+Fix-round changed files:
+
+- `apps/desktop/src/native-fs-guard/client.ts`
+- `apps/desktop/src/main/project-service.ts`
+- `apps/desktop/test/native-fs-guard-client.test.ts`
+- `apps/desktop/test/project-service.test.ts`
+- `apps/desktop/test/fixtures/fake-native-fs-guard.mjs`
+- `.superpowers/sdd/2026-08-13-native-project-output-publication/task-5a-report.md`
+
+The section 4.4 boundary is unchanged: a successful final liveness observation and the subsequent OS filesystem mutation are not one transaction.

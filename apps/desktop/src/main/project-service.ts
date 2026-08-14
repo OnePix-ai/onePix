@@ -224,6 +224,7 @@ export class ProjectService {
         await guard.verifyActive();
         throwIfProjectRequestAborted(signal, guard.signal);
         await guard.verifyActive();
+        throwIfProjectRequestAborted(signal, guard.signal);
         let relocated: StoredProjectV1;
         try {
           relocated = await this.#projects.relocate(
@@ -258,6 +259,7 @@ export class ProjectService {
         await guard.verifyActive();
         throwIfProjectRequestAborted(signal, guard.signal);
         await guard.verifyActive();
+        throwIfProjectRequestAborted(signal, guard.signal);
         let removed: boolean;
         try {
           removed = await this.#projects.remove(projectId, expectedRevision);

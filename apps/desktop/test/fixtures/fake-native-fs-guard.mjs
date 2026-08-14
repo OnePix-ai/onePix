@@ -35,8 +35,12 @@ function scheduleLeaseIdleTimeout() {
   }, 700);
 }
 
+function wire(frame) {
+  return JSON.stringify({ ...frame, frame_sequence: outputSequence++ });
+}
+
 function write(frame) {
-  process.stdout.write(`${JSON.stringify({ ...frame, frame_sequence: outputSequence++ })}\n`);
+  process.stdout.write(`${wire(frame)}\n`);
 }
 
 function fail() {
@@ -73,9 +77,11 @@ lines.on("line", (line) => {
       keepaliveInFlight = false;
       keepaliveCount += 1;
       if (projectId === "lease-wrong-ack") write({ type: "released" });
+      else if (projectId === "lease-trailing-ack") {
+        process.stdout.write(`${wire({ type: "lease-alive" })}\n${wire({ type: "lease-alive" })}\n`);
+      }
       else {
         write({ type: "lease-alive" });
-        if (projectId === "lease-trailing-ack") write({ type: "lease-alive" });
       }
       scheduleLeaseIdleTimeout();
     };

@@ -155,6 +155,88 @@ class ErrorBeforeExitChild extends EventEmitter {
   }
 }
 
+class ObservableLeaseChild extends EventEmitter {
+  readonly stderr = new PassThrough();
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  #exited = false;
+  #input = "";
+  #outputSequence = 0;
+  readonly #acknowledgmentClosesOutput: boolean;
+  readonly #wrongAcknowledgment: boolean;
+
+  constructor(options: {
+    readonly acknowledgmentClosesOutput?: boolean;
+    readonly wrongAcknowledgment?: boolean;
+  } = {}) {
+    super();
+    this.#acknowledgmentClosesOutput = options.acknowledgmentClosesOutput ?? false;
+    this.#wrongAcknowledgment = options.wrongAcknowledgment ?? false;
+    this.stdin.setEncoding("utf8");
+    this.stdin.on("data", (raw: string) => this.#receive(raw));
+    queueMicrotask(() => this.emit("spawn"));
+  }
+
+  failOutput(): void {
+    this.stdout.destroy(new Error("observable stdout failure"));
+  }
+
+  forceExit(code = 1, signal: NodeJS.Signals | null = "SIGKILL"): void {
+    if (this.#exited) return;
+    this.#exited = true;
+    if (!this.stdout.destroyed) this.stdout.end();
+    if (!this.stderr.destroyed) this.stderr.end();
+    this.emit("exit", code, signal);
+  }
+
+  kill(signal: NodeJS.Signals): boolean {
+    this.forceExit(1, signal);
+    return true;
+  }
+
+  #receive(raw: string): void {
+    this.#input += raw;
+    for (;;) {
+      const newline = this.#input.indexOf("\n");
+      if (newline < 0) return;
+      const line = this.#input.slice(0, newline);
+      this.#input = this.#input.slice(newline + 1);
+      this.#frame(JSON.parse(line) as { readonly type: string });
+    }
+  }
+
+  #frame(frame: { readonly type: string }): void {
+    if (frame.type === "hello") {
+      this.#write({ protocol_version: "1.1", type: "ready" });
+      return;
+    }
+    if (frame.type === "lease") {
+      this.#write({ root_identity: "observable-lease", type: "lease-acquired" });
+      return;
+    }
+    if (frame.type === "keepalive") {
+      const wire = this.#wire({ type: this.#wrongAcknowledgment ? "released" : "lease-alive" });
+      if (this.#acknowledgmentClosesOutput) this.stdout.end(wire);
+      else this.stdout.write(wire);
+      return;
+    }
+    if (frame.type === "release") {
+      this.#write({ type: "released" });
+      queueMicrotask(() => this.forceExit(0, null));
+      return;
+    }
+    if (frame.type === "abort") this.forceExit();
+  }
+
+  #write(frame: Readonly<Record<string, unknown>>): void {
+    this.stdout.write(this.#wire(frame));
+  }
+
+  #wire(frame: Readonly<Record<string, unknown>>): string {
+    return `${JSON.stringify({ ...frame, frame_sequence: this.#outputSequence++ })}\n`;
+  }
+}
+
 afterEach(async () => {
   testSpawn.calls.splice(0);
   testSpawn.factory = undefined;
@@ -537,6 +619,94 @@ describe("global permit and acknowledgment", () => {
 });
 
 describe("project mutation lease authority", () => {
+  it("rejects a verification whose acknowledgment is immediately followed by stdout EOF", async () => {
+    const children: ObservableLeaseChild[] = [];
+    testSpawn.factory = () => {
+      const child = new ObservableLeaseChild({ acknowledgmentClosesOutput: true });
+      children.push(child);
+      return child as unknown as ChildProcessWithoutNullStreams;
+    };
+    const target = await client();
+    const lease = await target.acquireLease({ projectId: "project-a" });
+
+    try {
+      await expect(lease.verifyActive()).rejects.toMatchObject({
+        code: "NATIVE_FS_GUARD_FAILED",
+        message: "Native filesystem guard failed",
+      });
+      expect(lease.signal.aborted).toBe(true);
+    } finally {
+      for (const child of children) child.forceExit();
+    }
+  });
+
+  it("publishes a stdout error as lease loss while no frame waiter is active", async () => {
+    const children: ObservableLeaseChild[] = [];
+    testSpawn.factory = () => {
+      const child = new ObservableLeaseChild();
+      children.push(child);
+      return child as unknown as ChildProcessWithoutNullStreams;
+    };
+    const target = await client();
+    const lease = await target.acquireLease({ projectId: "project-a" });
+    await expect(lease.verifyActive()).resolves.toBeUndefined();
+
+    try {
+      const outputFailed = Promise.withResolvers<void>();
+      children[0]!.stdout.once("error", () => outputFailed.resolve());
+      children[0]!.failOutput();
+      await outputFailed.promise;
+      await Promise.resolve();
+      expect(lease.signal.aborted).toBe(true);
+      await expect(lease.verifyActive()).rejects.toMatchObject({
+        code: "NATIVE_FS_GUARD_FAILED",
+      });
+    } finally {
+      for (const child of children) child.forceExit();
+    }
+  });
+
+  it.each([
+    ["successful release", false],
+    ["observed loss", true],
+  ] as const)("disposes lease stream ownership and authority after %s", async (
+    _outcome,
+    loseLease,
+  ) => {
+    const children: ObservableLeaseChild[] = [];
+    testSpawn.factory = () => {
+      const child = new ObservableLeaseChild({ wrongAcknowledgment: loseLease });
+      children.push(child);
+      return child as unknown as ChildProcessWithoutNullStreams;
+    };
+    const target = await client();
+    const lease = await target.acquireLease({ projectId: "project-a" });
+    const child = children[0]!;
+
+    expect(child.stdout.listenerCount("data")).toBeGreaterThan(0);
+    expect(child.stderr.listenerCount("data")).toBeGreaterThan(0);
+    if (loseLease) {
+      await expect(lease.verifyActive()).rejects.toMatchObject({
+        code: "NATIVE_FS_GUARD_FAILED",
+      });
+      expect(lease.signal.aborted).toBe(true);
+    } else {
+      await expect(lease.release()).resolves.toBeUndefined();
+    }
+
+    expect(child.stdout.listenerCount("data")).toBe(0);
+    expect(child.stdout.listenerCount("end")).toBe(0);
+    expect(child.stdout.listenerCount("error")).toBe(0);
+    expect(child.stderr.listenerCount("data")).toBe(0);
+    expect(child.stderr.listenerCount("error")).toBe(0);
+    await expect(lease.verifyActive()).rejects.toMatchObject({
+      code: "NATIVE_FS_GUARD_AUTHORITY_INVALID",
+    });
+    await expect(lease.release()).rejects.toMatchObject({
+      code: "NATIVE_FS_GUARD_AUTHORITY_INVALID",
+    });
+  });
+
   it("automatically keeps one lease alive past the helper idle deadline", async () => {
     const target = await client({ modeArgv: ["lease-idle-timeout"] });
     const lease = await target.acquireLease({ projectId: "project-a" });
@@ -610,7 +780,7 @@ describe("project mutation lease authority", () => {
       code: "NATIVE_FS_GUARD_FAILED",
     });
     await expect(lost.release()).rejects.toMatchObject({
-      code: "NATIVE_FS_GUARD_FAILED",
+      code: "NATIVE_FS_GUARD_AUTHORITY_INVALID",
     });
 
     const active = await Promise.all([client(), client(), client(), client()]);
@@ -640,7 +810,7 @@ describe("project mutation lease authority", () => {
     });
     expect(lease.signal.aborted).toBe(true);
     await expect(lease.verifyActive()).rejects.toMatchObject({
-      code: "NATIVE_FS_GUARD_FAILED",
+      code: "NATIVE_FS_GUARD_AUTHORITY_INVALID",
     });
   });
 
