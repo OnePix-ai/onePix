@@ -434,3 +434,35 @@ PATH=... cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
 ```
 
 Changed files are limited to test code in `native/onepix-fs-guard/src/fs_guard.rs` and this report.
+
+## Test stabilization scoped fix round 1
+
+Re-review correctly identified that the prior condition was still too early: `slot-00` path visibility proves mkdir returned successfully, but does not prove `create_dir_exclusive()` has evaluated the test hook and entered its post-mkdir/pre-open block. The watchdog could claim in that remaining window, so the test could pass from `slot_owned` without exercising the intended adapter boundary.
+
+TDD RED changed the watchdog to wait for the exact wished-for hook acknowledgment before that acknowledgment existed:
+
+```text
+PATH=... cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml fs_guard::tests::timeout_after_mkdir_before_open_is_retained_and_preserves_the_slot -- --exact --nocapture
+error[E0425]: cannot find function `created_directory_block_entered` in module `crate::platform`
+could not compile `onepix-fs-guard` (lib test)
+```
+
+The Unix hook now has a second `cfg(test)` atomic signal. Arming the one-shot block resets the signal; the hook publishes it immediately before the 30-second post-mkdir/pre-open sleep; a test-only platform re-export exposes the query. The watchdog condition-waits on that exact signal, retaining the 10 ms polling interval, 10-second bounded exit 3, retained exit 1, and final slot-preserved assertion. No non-test build contains the synchronization state or API.
+
+Fresh GREEN evidence:
+
+```text
+PATH=... cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml fs_guard::tests::timeout_after_mkdir_before_open_is_retained_and_preserves_the_slot -- --exact --nocapture
+test result: ok. 1 passed; 0 failed; finished in 0.01s
+
+PATH=... cargo fmt --manifest-path native/onepix-fs-guard/Cargo.toml -- --check
+PASS (exit 0, no output)
+
+PATH=... cargo clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+PASS (exit 0)
+
+PATH=... cargo test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+98 passed; 0 failed
+```
+
+Scoped changed files: test-only sections of `native/onepix-fs-guard/src/fs_guard.rs`, `native/onepix-fs-guard/src/platform/unix.rs`, the test-only re-export in `native/onepix-fs-guard/src/platform/mod.rs`, and this report.

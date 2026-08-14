@@ -64,6 +64,7 @@ pub fn create_dir_exclusive(parent: &File, name: &CStr) -> Result<File, NativeEr
     }
     #[cfg(test)]
     if TEST_BLOCK_AFTER_SLOT_MKDIR.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        TEST_BLOCK_AFTER_SLOT_MKDIR_ENTERED.store(true, std::sync::atomic::Ordering::SeqCst);
         std::thread::sleep(std::time::Duration::from_secs(30));
     }
     #[cfg(test)]
@@ -116,10 +117,19 @@ pub(crate) fn fail_next_created_directory_open() {
 #[cfg(test)]
 static TEST_BLOCK_AFTER_SLOT_MKDIR: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static TEST_BLOCK_AFTER_SLOT_MKDIR_ENTERED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(test)]
 pub(crate) fn block_after_next_created_directory() {
+    TEST_BLOCK_AFTER_SLOT_MKDIR_ENTERED.store(false, std::sync::atomic::Ordering::SeqCst);
     TEST_BLOCK_AFTER_SLOT_MKDIR.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+pub(crate) fn created_directory_block_entered() -> bool {
+    TEST_BLOCK_AFTER_SLOT_MKDIR_ENTERED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 pub fn open_dir_at(parent: &File, name: &CStr) -> Result<File, NativeError> {

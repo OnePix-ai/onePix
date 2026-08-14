@@ -40,7 +40,10 @@ impl fmt::Display for NativeError {
 impl std::error::Error for NativeError {}
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-pub(crate) use unix::{block_after_next_created_directory, fail_next_created_directory_open};
+pub(crate) use unix::{
+    block_after_next_created_directory, created_directory_block_entered,
+    fail_next_created_directory_open,
+};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use unix::{
     create_dir_exclusive, create_file_exclusive, identity, open_dir_at, open_or_create_dir,

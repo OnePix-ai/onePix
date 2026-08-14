@@ -1437,10 +1437,9 @@ mod tests {
             let lifecycle = std::sync::Arc::new(crate::supervisor::LifecycleState::default());
             crate::platform::block_after_next_created_directory();
             let watchdog = lifecycle.clone();
-            let created_slot = slot.clone();
             std::thread::spawn(move || {
                 let wait_started = std::time::Instant::now();
-                while !created_slot.exists() {
+                while !crate::platform::created_directory_block_entered() {
                     if wait_started.elapsed() >= std::time::Duration::from_secs(10) {
                         unsafe { libc::_exit(3) };
                     }
