@@ -26,7 +26,15 @@ Task 3: fix round 1/5 PASS / complete (test bypass removed from production surfa
 Task 4: implementation dispatched (base 330daf2; brief task-4-brief.md; consumes Task3 mandatory durable acknowledgment callback and reviewed native outcome semantics; report task-4-report.md)
 Task 4: fix round 1/5 (2 Important open — low-to-high marker reads can hide a concurrently inserted corrupt committed authority behind retained precedence, and create-only recovery enumerates the unbounded task directory instead of probing 32 fixed slots; commit 831ace2)
 Task 4: fix round 1/5 PASS / complete (high-to-low stable append-only snapshot; authority-namespaced fixed 32-slot recovery with no directory enumeration; test-only timeout cascade fixed without production changes; independent Spec PASS and Quality Approved with no Critical/Important; controller fresh core+atomic 108/108, typecheck, desktop build, supply-chain 262, and diff-check PASS; commits 4560ad4, fd4295a)
-- [ ] Task 5: Lease project relocation/removal and preserve project invariants
+- [x] Task 5: Lease project relocation/removal and preserve project invariants
+Task 5: implementation dispatched (base 92a518b; brief task-5-brief.md; consumes the same reviewed NativeFsGuardClient/lease root used by Utility publication; report task-5-report.md)
+Task 5: fix round 1/5 BLOCKED pending human architecture ruling (1 Critical — native lease deterministically drops after the 2-second idle-frame deadline while relocation picker/operation is open; Main has no liveness signal and may mutate after OS lock release; compliant fix reopens reviewed Tasks 2/3 lease protocol/client, while picker-before-lease conflicts with the approved Task 5 order; commit 5239ecb)
+Task 5: human-authorized cross-task repair (2026-08-14 — reopen Tasks 2/3/5 for protocol 1.1 lease keepalive, observed lease-loss signal, and a fresh pre-mutation liveness fence; preserve picker-under-lease ordering and all prior native safety gates)
+Task 5A: fix round 1/5 (3 addressed, 1 open — restore late separate-pipe-event trailing-frame coverage; commits 08cdd60..d15bd38)
+Task 5A: fix round 2/5 (1 addressed, 0 open — later independent pipe event now proves observed asynchronous loss and cleanup; commit 988dac6)
+Task 5A: controller verification stabilization (arbitrary 40ms slot-boundary sleep replaced by explicit cfg(test) post-mkdir/pre-open synchronization; scoped review Approved; commits 07fd2e5, 5543bcc)
+Task 5A: minor (deferred): report preserves the superseded slot-path condition claim in chronological RED/GREEN history; the appended correction explicitly retracts it.
+Task 5: PASS / complete (human-authorized liveness repair independently reviewed with no open Critical/Important; controller fresh native full 98/98, desktop Task5A 203/203, typecheck, desktop build, and diff-check PASS; commits df7e3ca..5543bcc)
 - [ ] Task 6: Retryable Agent Batch workspace rollback
 - [ ] Task 7: Native build, target manifest, packaging, signing, and Linux lane
 - [ ] Task 8: Foundation security gate and plan reconciliation
