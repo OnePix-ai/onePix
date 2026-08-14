@@ -44,6 +44,27 @@ export {
   type ProviderProfileId,
 } from "./profile-id.js";
 export {
+  providerAliasSchema,
+  providerEditableFieldNameSchema,
+  providerEditableFieldSchema,
+  providerTemplateIdSchema,
+  providerTemplateProfileDefaultsSchema,
+  providerTemplateSchema,
+  normalizeProviderAlias,
+  type ProviderAlias,
+  type ProviderEditableField,
+  type ProviderEditableFieldName,
+  type ProviderTemplate,
+  type ProviderTemplateId,
+  type ProviderTemplateProfileDefaults,
+} from "./template.js";
+export {
+  configuredModelCatalogEntrySchema,
+  configuredWorkflowCatalogEntrySchema,
+  type ConfiguredModelCatalogEntry,
+  type ConfiguredWorkflowCatalogEntry,
+} from "./catalog-entry.js";
+export {
   providerCapabilityDefaultsSchema,
   providerConfigSnapshotBodySchema,
   providerConfigSnapshotSchema,

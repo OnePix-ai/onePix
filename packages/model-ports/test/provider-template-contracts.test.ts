@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  configuredModelCatalogEntrySchema,
+  configuredWorkflowCatalogEntrySchema,
+  normalizeProviderAlias,
+  providerAliasSchema,
+  providerTemplateSchema,
+} from "@onepix/model-ports";
+
+const PROFILE_A = "provider_profile_01j00000000000000000000000";
+
+const textModel = {
+  adapter: { id: "openai-compatible", version: "1.0.0" },
+  capabilities: ["text"],
+  input_modalities: ["text"],
+  model_id: "gpt-4.1-mini",
+  output_modalities: ["text", "json"],
+  parameter_schema: {},
+  provider_id: "openai-compatible",
+  verified: true,
+  version: "2025-04-14",
+};
+
+const imageWorkflow = {
+  adapter: { id: "comfyui", version: "1.0.0" },
+  capabilities: ["image"],
+  digest: "a".repeat(64),
+  display_name: "Image workflow",
+  model_id: "workflow-runtime",
+  parameter_schema: {},
+  provider_id: "comfyui.local",
+  supports_cancel: true,
+  version: "1.0.0",
+  workflow_id: "image-workflow",
+};
+
+const profileDefaults = {
+  adapter: textModel.adapter,
+  credential_kind: "bearer",
+  enabled: false,
+  endpoint: { kind: "https", origin: "https://api.example", proxy: null },
+  limits: {
+    concurrency: 1,
+    connect_timeout_ms: 5_000,
+    first_byte_timeout_ms: 30_000,
+    idle_timeout_ms: 30_000,
+    max_attempts: 1,
+    retry_base_delay_ms: 250,
+    retry_max_delay_ms: 250,
+    total_timeout_ms: 60_000,
+  },
+  models: [textModel],
+  result_origins: ["https://api.example"],
+};
+
+describe("provider template contracts", () => {
+  it("normalizes aliases without merging different provider types", () => {
+    expect(normalizeProviderAlias("  Production\u3000API  ")).toBe("production api");
+    expect(providerAliasSchema.parse("  Production\u3000API  ")).toBe("Production API");
+  });
+
+  it.each(["", " ", "bad\u0000name", "bad\u200Ename", "x".repeat(65)])(
+    "rejects an unsafe provider alias %j",
+    (alias) => expect(() => providerAliasSchema.parse(alias)).toThrow(),
+  );
+
+  it("requires profile identity on configured model and workflow entries", () => {
+    expect(configuredModelCatalogEntrySchema.parse({
+      alias: "Production",
+      model: textModel,
+      profile_id: PROFILE_A,
+    }).profile_id).toBe(PROFILE_A);
+    expect(configuredWorkflowCatalogEntrySchema.parse({
+      alias: "Production",
+      profile_id: PROFILE_A,
+      workflow: imageWorkflow,
+    }).profile_id).toBe(PROFILE_A);
+    expect(() => configuredModelCatalogEntrySchema.parse({
+      alias: "Production",
+      model: textModel,
+    })).toThrow();
+    expect(() => configuredWorkflowCatalogEntrySchema.parse({
+      alias: "Production",
+      workflow: imageWorkflow,
+    })).toThrow();
+  });
+
+  it("accepts only safe, uniquely named editable fields and credential-free defaults", () => {
+    const template = providerTemplateSchema.parse({
+      capabilities: ["text"],
+      display_name: "OpenAI-compatible Text",
+      editable_fields: [
+        { kind: "origin", name: "origin" },
+        { kind: "model-id", name: "model_id" },
+        { default: true, kind: "boolean", name: "enabled" },
+        { default: 1, kind: "integer", maximum: 8, minimum: 1, name: "concurrency" },
+        { default: "team-a", kind: "single-line", maximum: 32, minimum: 1, name: "group" },
+        { default: "us", kind: "enum", name: "region", options: ["eu", "us"] },
+      ],
+      profile_defaults: profileDefaults,
+      provider_id: "openai-compatible",
+      template_id: "openai-compatible",
+      template_version: 1,
+    });
+
+    expect(Object.isFrozen(template)).toBe(true);
+    expect(Object.isFrozen(template.profile_defaults)).toBe(true);
+    expect(Object.isFrozen(template.editable_fields)).toBe(true);
+    expect(() => providerTemplateSchema.parse({
+      ...template,
+      capabilities: ["text", "text"],
+    })).toThrow();
+    expect(() => providerTemplateSchema.parse({
+      ...template,
+      editable_fields: [
+        { kind: "boolean", name: "enabled" },
+        { kind: "boolean", name: "enabled" },
+      ],
+    })).toThrow();
+    expect(() => providerTemplateSchema.parse({
+      ...template,
+      editable_fields: [{ kind: "single-line", name: "unsafe-name" }],
+    })).toThrow();
+    expect(() => providerTemplateSchema.parse({
+      ...template,
+      profile_defaults: {
+        ...profileDefaults,
+        credential_ref: "credential_01j00000000000000000000000",
+      },
+    })).toThrow();
+  });
+});
