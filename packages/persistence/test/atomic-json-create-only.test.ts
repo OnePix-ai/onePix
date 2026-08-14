@@ -13,7 +13,27 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const fsAudit = vi.hoisted(() => ({
+  authorityLstatCalls: 0,
+  opendirCalls: 0,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    lstat: async (...args: Parameters<typeof actual.lstat>) => {
+      if (String(args[0]).includes("authority.json")) fsAudit.authorityLstatCalls += 1;
+      return await actual.lstat(...args);
+    },
+    opendir: async (...args: Parameters<typeof actual.opendir>) => {
+      fsAudit.opendirCalls += 1;
+      return await actual.opendir(...args);
+    },
+  };
+});
 
 import {
   readCreateOnlyAtomicJson,
@@ -24,6 +44,8 @@ describe("create-only atomic JSON", () => {
   let directory = "";
 
   beforeEach(async () => {
+    fsAudit.authorityLstatCalls = 0;
+    fsAudit.opendirCalls = 0;
     directory = await realpath(await mkdtemp(join(tmpdir(), "onepix-create-only-")));
   });
 
@@ -83,6 +105,63 @@ describe("create-only atomic JSON", () => {
     await expect(readFile(temporary, "utf8")).resolves.toBe('{"authority":"foreign"}\n');
   });
 
+  it("recovers one exact link without deleting a foreign occupied slot", async () => {
+    const target = join(directory, "authority.json");
+    const exact = join(directory, ".authority.json.create-00.tmp");
+    const foreign = join(directory, ".authority.json.create-01.tmp");
+    await writeFile(target, '{"authority":"prepared"}\n', { mode: 0o600 });
+    await link(target, exact);
+    await writeFile(foreign, "foreign", { mode: 0o600 });
+
+    await expect(readCreateOnlyAtomicJson(
+      directory,
+      "authority.json",
+      (value) => value as { readonly authority: string },
+    )).resolves.toEqual({ authority: "prepared" });
+    expect((await lstat(target)).nlink).toBe(1);
+    await expect(lstat(exact)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(foreign, "utf8")).resolves.toBe("foreign");
+  });
+
+  it("uses a fixed probe bound independent of unrelated directory entries", async () => {
+    for (let index = 0; index < 2_000; index += 1) {
+      await writeFile(join(directory, `unrelated-${index}.json`), "unrelated", { mode: 0o600 });
+    }
+    fsAudit.authorityLstatCalls = 0;
+    fsAudit.opendirCalls = 0;
+
+    await expect(readCreateOnlyAtomicJson(
+      directory,
+      "authority.json",
+      (value) => value,
+    )).resolves.toBeUndefined();
+
+    expect(fsAudit.opendirCalls).toBe(0);
+    expect(fsAudit.authorityLstatCalls).toBe(34);
+  });
+
+  it("recovers simultaneous crash-boundary creates in separate authority namespaces", async () => {
+    const authorities = [
+      ["project-output-intent.committed.json", { state: "committed" }],
+      ["project-output-intent.retained.json", { state: "retained" }],
+    ] as const;
+    const workers = authorities.map(([fileName, record]) =>
+      startCreateBoundaryWorker("atomic-create-boundary", directory, record, fileName)
+    );
+    await Promise.all(workers.map((worker) => waitForWorkerMessage(worker, "linked")));
+    for (const worker of workers) worker.kill("SIGKILL");
+    await Promise.all(workers.map((worker) => waitForWorkerExit(worker)));
+
+    for (const [fileName, record] of authorities) {
+      await expect(readCreateOnlyAtomicJson(
+        directory,
+        fileName,
+        (value) => value as typeof record,
+      )).resolves.toEqual(record);
+      expect((await lstat(join(directory, fileName))).nlink).toBe(1);
+    }
+  }, 10_000);
+
   it("bounds orphan slots and fails closed when all slots are occupied", async () => {
     for (let slot = 0; slot < 31; slot += 1) {
       await writeFile(
@@ -114,7 +193,7 @@ describe("create-only atomic JSON", () => {
     await expect(lstat(join(full, "authority.json"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("fails closed for a foreign or multiply-linked recovery name", async () => {
+  it("fails closed for a multiply-linked canonical recovery name", async () => {
     const target = join(directory, "authority.json");
     await writeFile(target, '{"authority":"prepared"}\n', { mode: 0o600 });
     await link(target, join(directory, ".authority.json.create-00.tmp"));
@@ -125,7 +204,9 @@ describe("create-only atomic JSON", () => {
       "authority.json",
       (value) => value,
     )).rejects.toMatchObject({ code: "STORAGE_FAILED" });
+  });
 
+  it("ignores noncanonical private-looking entries as nonauthority", async () => {
     const malformed = join(directory, "malformed");
     await mkdir(malformed, { mode: 0o700 });
     await writeFile(
@@ -137,7 +218,11 @@ describe("create-only atomic JSON", () => {
       malformed,
       "authority.json",
       (value) => value,
-    )).rejects.toMatchObject({ code: "STORAGE_FAILED" });
+    )).resolves.toBeUndefined();
+    await expect(readFile(
+      join(malformed, ".authority.json.create-32.tmp"),
+      "utf8",
+    )).resolves.toBe("foreign");
   });
 });
 
@@ -145,10 +230,11 @@ function startCreateBoundaryWorker(
   mode: string,
   directory: string,
   record: unknown,
+  fileName = "authority.json",
 ): ChildProcess {
   return fork(
     new URL("./fixtures/project-output-intent-worker.ts", import.meta.url),
-    [mode, directory, JSON.stringify(record)],
+    [mode, directory, JSON.stringify(record), fileName],
     {
       execArgv: [
         "--import",

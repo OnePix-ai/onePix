@@ -24,6 +24,7 @@ import { withProcessTaskLock } from "./task-lock.js";
 const PREPARED_FILE = "project-output-intent.prepared.json";
 const COMMITTED_FILE = "project-output-intent.committed.json";
 const RETAINED_FILE = "project-output-intent.retained.json";
+const MAX_AUTHORITY_COLLECTS = 4;
 const PROTOCOL_VERSION = "1.0" as const;
 const MAX_ARTIFACT_COUNT = 16_384;
 const INTENT_BINDING_KEYS = [
@@ -198,9 +199,31 @@ async function loadAuthority(
   directory: TaskDirectoryReference,
   taskId: TaskId,
 ): Promise<ProjectOutputIntentRecordV1 | undefined> {
-  const prepared = await readCreateOnlyAtomicJson(
+  let previous = await collectAuthority(directory);
+  for (let index = 1; index < MAX_AUTHORITY_COLLECTS; index += 1) {
+    const current = await collectAuthority(directory);
+    if (sameAuthoritySnapshot(previous, current)) {
+      return resolveAuthoritySnapshot(current, taskId);
+    }
+    previous = current;
+  }
+  throw new StorageFailure();
+}
+
+interface AuthoritySnapshot {
+  readonly committed: ProjectOutputIntentRecordV1 | undefined;
+  readonly prepared: ProjectOutputIntentRecordV1 | undefined;
+  readonly retained: ProjectOutputIntentRecordV1 | undefined;
+}
+
+async function collectAuthority(
+  directory: TaskDirectoryReference,
+): Promise<AuthoritySnapshot> {
+  // Highest-to-lowest collection plus an identical subsequent collection
+  // provides a linearizable cut of these append-only, create-once markers.
+  const retained = await readCreateOnlyAtomicJson(
     directory.path,
-    PREPARED_FILE,
+    RETAINED_FILE,
     parseRecord,
     directory.identity,
   );
@@ -210,12 +233,20 @@ async function loadAuthority(
     parseRecord,
     directory.identity,
   );
-  const retained = await readCreateOnlyAtomicJson(
+  const prepared = await readCreateOnlyAtomicJson(
     directory.path,
-    RETAINED_FILE,
+    PREPARED_FILE,
     parseRecord,
     directory.identity,
   );
+  return Object.freeze({ committed, prepared, retained });
+}
+
+function resolveAuthoritySnapshot(
+  snapshot: AuthoritySnapshot,
+  taskId: TaskId,
+): ProjectOutputIntentRecordV1 | undefined {
+  const { committed, prepared, retained } = snapshot;
   if (prepared === undefined) {
     if (committed !== undefined || retained !== undefined) throw new StorageFailure();
     return undefined;
@@ -237,6 +268,20 @@ async function loadAuthority(
     }
   }
   return retained ?? committed ?? prepared;
+}
+
+function sameAuthoritySnapshot(left: AuthoritySnapshot, right: AuthoritySnapshot): boolean {
+  return sameOptionalRecord(left.retained, right.retained) &&
+    sameOptionalRecord(left.committed, right.committed) &&
+    sameOptionalRecord(left.prepared, right.prepared);
+}
+
+function sameOptionalRecord(
+  left: ProjectOutputIntentRecordV1 | undefined,
+  right: ProjectOutputIntentRecordV1 | undefined,
+): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  return INTENT_RECORD_KEYS.every((key) => left[key] === right[key]);
 }
 
 function parseBinding(value: unknown): ProjectOutputIntentPreparation {

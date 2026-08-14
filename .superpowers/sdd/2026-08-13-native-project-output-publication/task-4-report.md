@@ -176,7 +176,7 @@ pnpm vitest run packages/persistence/test/project-output-intent-store.test.ts \
   apps/desktop/test/project-output-publisher.test.ts \
   packages/application/test/task-coordinator.test.ts \
   packages/persistence/test/artifact-store.test.ts
-PASS: 4 files, 93 tests
+PASS: 4 files, 98 tests
 
 pnpm vitest run packages/persistence/test/atomic-json-create-only.test.ts \
   packages/persistence/test/project-output-intent-store.test.ts \
@@ -184,7 +184,7 @@ pnpm vitest run packages/persistence/test/atomic-json-create-only.test.ts \
   packages/application/test/task-coordinator.test.ts \
   packages/persistence/test/artifact-store.test.ts \
   --no-file-parallelism --reporter=dot
-PASS: 5 files, 99 tests
+PASS: 5 files, 108 tests
 
 pnpm typecheck
 PASS
@@ -216,6 +216,63 @@ report update and is rerun as the final commit gate.
 
 Independent rereview after the cross-process amendment reported `READY` with no
 Critical or Important finding.
+
+## Review fix round 1/5
+
+Two later Important findings were reproduced and fixed test-first:
+
+1. The first append-only loader collected `prepared -> committed -> retained` once.
+   A barrier proved that it could observe committed absent, then miss a newly inserted
+   corrupt/foreign committed marker, observe a valid retained marker, and return
+   retained even though no valid snapshot ever contained that state. Symmetrically it
+   could return committed after a corrupt/foreign or valid retained marker appeared
+   just after retained was observed absent.
+2. Create-only recovery used `opendir`, so its memory/work scan still grew with all
+   unrelated task-directory entries despite the 32-slot authority namespace.
+
+Observed RED evidence:
+
+```text
+pnpm vitest run packages/persistence/test/atomic-json-create-only.test.ts --reporter=dot
+FAIL: 2 failed, 6 passed of 8
+- 2,000 unrelated files caused one opendir scan (expected zero)
+- noncanonical .create-32.tmp was treated as authority (expected ignored)
+
+pnpm vitest run packages/persistence/test/project-output-intent-store.test.ts --reporter=dot
+FAIL: 6 failed, 22 passed of 28
+- five deterministic new barrier failures covered corrupt/foreign lower markers,
+  corrupt/foreign higher markers, and a valid higher-marker interleaving
+- one pre-existing fork race was timing-sensitive in that run; its targeted rerun
+  passed, and the stable-collection implementation subsequently passed the full file
+```
+
+The loader now collects markers highest-to-lowest as
+`retained -> committed -> prepared` and resolves only after two consecutive complete
+collections have identical presence and exact record fields. At most four collections
+are attempted: with a valid prepared authority already present, committed and retained
+can each append only once; anything still unstable fails closed. Parse failures remain
+immediate. Therefore a returned collection has a linearization point before any
+unobserved later higher marker, and an already-existing corrupt/foreign lower marker
+cannot be hidden by retained precedence. Restart repeats the same validation.
+
+Create-only recovery now probes exactly the current authority filename's 32 canonical
+private slots; it never enumerates the task directory. A stable missing target performs
+34 authority-path `lstat` probes total (32 slots, recovery target, bounded read target),
+independent of 2,000 unrelated entries. Noncanonical/private-looking entries and other
+authority namespaces are nonauthority and ignored. Canonical foreign occupied slots
+consume only that authority's bounded capacity; one exact same-inode recovery link can
+still be removed without touching a foreign occupied slot. Simultaneous committed and
+retained namespace writers killed after the durable-link boundary both recovered their
+own exact target with link count one.
+
+Round-1 GREEN evidence before the full gates:
+
+```text
+pnpm vitest run packages/persistence/test/atomic-json-create-only.test.ts \
+  packages/persistence/test/project-output-intent-store.test.ts \
+  --no-file-parallelism --reporter=dot
+PASS: 2 files, 38 tests
+```
 
 ## Concerns and handoff
 

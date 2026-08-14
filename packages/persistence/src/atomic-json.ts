@@ -10,7 +10,6 @@ import {
   lstat,
   mkdir,
   open,
-  opendir,
   readdir,
   realpath,
   rename,
@@ -1775,28 +1774,17 @@ async function listCreateOnlyTemps(
   fileName: string,
   guard: DirectoryGuard,
 ): Promise<string[]> {
-  const prefix = `.${fileName}.create-`;
-  const pattern = new RegExp(
-    `^\\.${fileName.replaceAll(".", "\\.")}\\.create-(?:0[0-9]|1[0-9]|2[0-9]|3[01])\\.tmp$`,
-    "u",
-  );
   const names: string[] = [];
   await guard.assertStable(true);
-  const directoryHandle = await opendir(directory);
-  try {
-    for await (const entry of directoryHandle) {
-      if (!entry.name.startsWith(prefix)) continue;
-      if (!pattern.test(entry.name) || names.length >= CREATE_ONLY_TEMP_SLOTS) {
-        throw new StorageFailure();
-      }
-      const metadata = await lstat(join(directory, entry.name));
+  for (let slot = 0; slot < CREATE_ONLY_TEMP_SLOTS; slot += 1) {
+    const name = `.${fileName}.create-${slot.toString().padStart(2, "0")}.tmp`;
+    try {
+      const metadata = await lstat(join(directory, name));
       if (metadata.isSymbolicLink() || !metadata.isFile()) throw new StorageFailure();
-      names.push(entry.name);
+      names.push(name);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
     }
-  } finally {
-    await directoryHandle.close().catch((error) => {
-      if (errorCode(error) !== "ERR_DIR_CLOSED") throw error;
-    });
   }
   await guard.assertStable(true);
   return names;

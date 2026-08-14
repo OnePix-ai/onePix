@@ -8,7 +8,7 @@ if (mode === "atomic-create-boundary" || mode === "atomic-create-boundary-before
   if (first === undefined || second === undefined) process.exit(2);
   await writeAtomicCanonicalJsonIfAbsent(
     first,
-    "authority.json",
+    third ?? "authority.json",
     JSON.parse(second),
     undefined,
     { [mode === "atomic-create-boundary" ? "afterLink" : "afterLinkBeforeSync"]: async () => {

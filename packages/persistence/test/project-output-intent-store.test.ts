@@ -22,6 +22,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fsAudit = vi.hoisted(() => ({
   afterLstat: undefined as ((path: string) => Promise<void> | void) | undefined,
+  afterLstatAttempt: undefined as (
+    ((path: string, error: unknown) => Promise<void> | void) | undefined
+  ),
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -30,13 +33,19 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     lstat: async (...args: Parameters<typeof actual.lstat>) => {
       const path = String(args[0]);
-      const result = await actual.lstat(...args);
-      const hook = fsAudit.afterLstat;
-      if (hook !== undefined) {
-        fsAudit.afterLstat = undefined;
-        await hook(path);
+      try {
+        const result = await actual.lstat(...args);
+        const hook = fsAudit.afterLstat;
+        if (hook !== undefined) {
+          fsAudit.afterLstat = undefined;
+          await hook(path);
+        }
+        await fsAudit.afterLstatAttempt?.(path, undefined);
+        return result;
+      } catch (error) {
+        await fsAudit.afterLstatAttempt?.(path, error);
+        throw error;
       }
-      return result;
     },
   };
 });
@@ -100,10 +109,12 @@ describe("FsProjectOutputIntentStore", () => {
 
   beforeEach(async () => {
     fsAudit.afterLstat = undefined;
+    fsAudit.afterLstatAttempt = undefined;
     tasksRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-output-intent-")));
   });
 
   afterEach(async () => {
+    fsAudit.afterLstatAttempt = undefined;
     await chmod(tasksRoot, 0o700).catch(() => undefined);
     await rm(tasksRoot, { force: true, recursive: true });
   });
@@ -279,6 +290,80 @@ describe("FsProjectOutputIntentStore", () => {
   }, 10_000);
 
   it.each([
+    ["corrupt", "{not-json\n"],
+    ["foreign", canonicalRecord("committed", {
+      attempt_id: "attempt_foreign_committed",
+    })],
+  ])("does not let a valid retained marker hide a %s committed marker", async (
+    _label,
+    committedSource,
+  ) => {
+    const store = new FsProjectOutputIntentStore(tasksRoot, clock(PREPARED_AT));
+    await store.prepare(preparation());
+    installAfterMissingProbe(join(tasksRoot, TASK_ID, COMMITTED_FILE), async () => {
+      await writeFile(join(tasksRoot, TASK_ID, COMMITTED_FILE), committedSource, "utf8");
+      await writeFile(
+        join(tasksRoot, TASK_ID, RETAINED_FILE),
+        canonicalRecord("retained"),
+        "utf8",
+      );
+    });
+
+    expectStorageFailure(await captureFailure(store.load(TASK_ID)));
+    fsAudit.afterLstatAttempt = undefined;
+    expectStorageFailure(await captureFailure(
+      new FsProjectOutputIntentStore(tasksRoot, clock(RETAINED_AT)).load(TASK_ID),
+    ));
+  });
+
+  it.each([
+    ["corrupt", "{not-json\n"],
+    ["foreign", canonicalRecord("retained", {
+      attempt_id: "attempt_foreign_retained",
+    })],
+  ])("does not return committed when a %s retained marker appears after its absence", async (
+    _label,
+    retainedSource,
+  ) => {
+    const store = new FsProjectOutputIntentStore(
+      tasksRoot,
+      clock(PREPARED_AT, COMMITTED_AT),
+    );
+    await store.prepare(preparation());
+    await store.markCommitted(preparation());
+    installAfterMissingProbe(join(tasksRoot, TASK_ID, RETAINED_FILE), async () => {
+      await writeFile(join(tasksRoot, TASK_ID, RETAINED_FILE), retainedSource, "utf8");
+    });
+
+    expectStorageFailure(await captureFailure(store.load(TASK_ID)));
+  });
+
+  it("recollects when a valid retained marker appears after its observed absence", async () => {
+    const store = new FsProjectOutputIntentStore(
+      tasksRoot,
+      clock(PREPARED_AT, COMMITTED_AT),
+    );
+    await store.prepare(preparation());
+    const committed = await store.markCommitted(preparation());
+    installAfterMissingProbe(join(tasksRoot, TASK_ID, RETAINED_FILE), async () => {
+      await writeFile(
+        join(tasksRoot, TASK_ID, RETAINED_FILE),
+        canonicalRecord("retained"),
+        "utf8",
+      );
+    });
+
+    await expect(store.load(TASK_ID)).resolves.toEqual({
+      ...committed,
+      state: "retained",
+      updated_at: RETAINED_AT,
+    });
+    fsAudit.afterLstatAttempt = undefined;
+    await expect(new FsProjectOutputIntentStore(tasksRoot, clock(RETAINED_AT)).load(TASK_ID))
+      .resolves.toMatchObject({ state: "retained" });
+  });
+
+  it.each([
     ["unknown key", `${JSON.stringify({ ...preparation(), prepared_at: PREPARED_AT,
       state: "prepared", updated_at: PREPARED_AT, extra: true })}\n`],
     ["duplicate key", `{"artifact_count":2,"artifact_count":3}\n`],
@@ -434,4 +519,31 @@ async function waitForWorkerResult(worker: ChildProcess): Promise<StoreWorkerRes
 async function waitForWorkerExit(worker: ChildProcess): Promise<void> {
   if (worker.exitCode !== null || worker.signalCode !== null) return;
   await new Promise<void>((resolve) => worker.once("exit", () => resolve()));
+}
+
+function canonicalRecord(
+  state: "committed" | "retained",
+  overrides: Partial<ProjectOutputIntentPreparation> = {},
+): string {
+  const value = {
+    ...preparation(overrides),
+    prepared_at: PREPARED_AT,
+    state,
+    updated_at: state === "committed" ? COMMITTED_AT : RETAINED_AT,
+  };
+  return `${JSON.stringify(value, Object.keys(value).sort())}\n`;
+}
+
+function installAfterMissingProbe(path: string, action: () => Promise<void>): void {
+  let misses = 0;
+  fsAudit.afterLstatAttempt = async (candidate, error) => {
+    const code = error !== null && typeof error === "object"
+      ? Reflect.get(error, "code")
+      : undefined;
+    if (candidate !== path || code !== "ENOENT") return;
+    misses += 1;
+    if (misses !== 2) return;
+    fsAudit.afterLstatAttempt = undefined;
+    await action();
+  };
 }
