@@ -1,0 +1,344 @@
+import {
+  isoDateTimeSchema,
+  projectIdSchema,
+  taskIdSchema,
+  type ProjectId,
+  type TaskId,
+} from "@onepix/domain";
+
+import type { Clock } from "@onepix/application";
+
+import {
+  asStorageFailure,
+  ensureTaskDirectory,
+  getExistingTaskDirectory,
+  readCreateOnlyAtomicJson,
+  StorageFailure,
+  type TaskDirectoryReference,
+  validateTasksRoot,
+  writeAtomicCanonicalJsonIfAbsent,
+} from "./atomic-json.js";
+import { MAX_ARTIFACT_BYTES } from "./artifact-store.js";
+import { withProcessTaskLock } from "./task-lock.js";
+
+const PREPARED_FILE = "project-output-intent.prepared.json";
+const COMMITTED_FILE = "project-output-intent.committed.json";
+const RETAINED_FILE = "project-output-intent.retained.json";
+const PROTOCOL_VERSION = "1.0" as const;
+const MAX_ARTIFACT_COUNT = 16_384;
+const INTENT_BINDING_KEYS = [
+  "artifact_count",
+  "attempt_id",
+  "expected_project_revision",
+  "manifest_sha256",
+  "project_id",
+  "protocol_version",
+  "schema_version",
+  "slot",
+  "task_id",
+  "total_bytes",
+] as const;
+const INTENT_RECORD_KEYS = [
+  ...INTENT_BINDING_KEYS,
+  "prepared_at",
+  "state",
+  "updated_at",
+] as const;
+
+export interface ProjectOutputIntentPreparation {
+  readonly artifact_count: number;
+  readonly attempt_id: string;
+  readonly expected_project_revision: number;
+  readonly manifest_sha256: string;
+  readonly project_id: ProjectId;
+  readonly protocol_version: typeof PROTOCOL_VERSION;
+  readonly schema_version: 1;
+  readonly slot: number;
+  readonly task_id: TaskId;
+  readonly total_bytes: number;
+}
+
+export type ProjectOutputIntentState = "committed" | "prepared" | "retained";
+
+export interface ProjectOutputIntentRecordV1 extends ProjectOutputIntentPreparation {
+  readonly prepared_at: string;
+  readonly state: ProjectOutputIntentState;
+  readonly updated_at: string;
+}
+
+export interface ProjectOutputIntentStore {
+  load(taskId: TaskId): Promise<ProjectOutputIntentRecordV1 | undefined>;
+  markCommitted(
+    outcome: ProjectOutputIntentPreparation,
+  ): Promise<ProjectOutputIntentRecordV1>;
+  markRetained(
+    outcome: ProjectOutputIntentPreparation,
+  ): Promise<ProjectOutputIntentRecordV1>;
+  prepare(intent: ProjectOutputIntentPreparation): Promise<ProjectOutputIntentRecordV1>;
+}
+
+export class FsProjectOutputIntentStore implements ProjectOutputIntentStore {
+  readonly #clock: Pick<Clock, "now">;
+  readonly #tasksRoot: string;
+
+  constructor(tasksRoot: string, clock: Pick<Clock, "now">) {
+    this.#tasksRoot = validateTasksRoot(tasksRoot);
+    if (!isPlainObject(clock) || typeof clock.now !== "function") throw new StorageFailure();
+    this.#clock = clock;
+  }
+
+  async load(taskId: TaskId): Promise<ProjectOutputIntentRecordV1 | undefined> {
+    try {
+      const parsedTaskId = parseTaskId(taskId);
+      return await withProcessTaskLock(this.#tasksRoot, parsedTaskId, async () => {
+        const directory = await getExistingTaskDirectory(this.#tasksRoot, parsedTaskId);
+        if (directory === undefined) return undefined;
+        return await loadAuthority(directory, parsedTaskId);
+      });
+    } catch (error) {
+      throw asStorageFailure(error);
+    }
+  }
+
+  async prepare(
+    intent: ProjectOutputIntentPreparation,
+  ): Promise<ProjectOutputIntentRecordV1> {
+    try {
+      const binding = parseBinding(intent);
+      return await withProcessTaskLock(this.#tasksRoot, binding.task_id, async () => {
+        const directory = await ensureTaskDirectory(this.#tasksRoot, binding.task_id);
+        if (await loadAuthority(directory, binding.task_id) !== undefined) {
+          throw new StorageFailure();
+        }
+        const timestamp = this.#timestamp();
+        const record = freezeRecord({
+          ...binding,
+          prepared_at: timestamp,
+          state: "prepared",
+          updated_at: timestamp,
+        });
+        const outcome = await writeAtomicCanonicalJsonIfAbsent(
+          directory.path,
+          PREPARED_FILE,
+          record,
+          directory.identity,
+        );
+        if (outcome.status !== "created") throw new StorageFailure();
+        return record;
+      });
+    } catch (error) {
+      throw asStorageFailure(error);
+    }
+  }
+
+  async markCommitted(
+    outcome: ProjectOutputIntentPreparation,
+  ): Promise<ProjectOutputIntentRecordV1> {
+    return this.#transition(outcome, "committed");
+  }
+
+  async markRetained(
+    outcome: ProjectOutputIntentPreparation,
+  ): Promise<ProjectOutputIntentRecordV1> {
+    return this.#transition(outcome, "retained");
+  }
+
+  async #transition(
+    outcome: ProjectOutputIntentPreparation,
+    state: Exclude<ProjectOutputIntentState, "prepared">,
+  ): Promise<ProjectOutputIntentRecordV1> {
+    try {
+      const binding = parseBinding(outcome);
+      return await withProcessTaskLock(this.#tasksRoot, binding.task_id, async () => {
+        const directory = await getExistingTaskDirectory(this.#tasksRoot, binding.task_id);
+        if (directory === undefined) throw new StorageFailure();
+        const current = await loadAuthority(directory, binding.task_id);
+        if (current === undefined || !sameBinding(current, binding)) throw new StorageFailure();
+        if (current.state === state) return current;
+        if (
+          current.state !== "prepared" &&
+          !(current.state === "committed" && state === "retained")
+        ) {
+          throw new StorageFailure();
+        }
+        const timestamp = this.#timestamp();
+        if (Date.parse(timestamp) < Date.parse(current.updated_at)) throw new StorageFailure();
+        const transitioned = freezeRecord({ ...current, state, updated_at: timestamp });
+        await writeAtomicCanonicalJsonIfAbsent(
+          directory.path,
+          state === "committed" ? COMMITTED_FILE : RETAINED_FILE,
+          transitioned,
+          directory.identity,
+        );
+        const final = await loadAuthority(directory, binding.task_id);
+        if (final === undefined || !sameBinding(final, binding)) throw new StorageFailure();
+        if (state === "committed" && final.state !== "committed") {
+          throw new StorageFailure();
+        }
+        if (state === "retained" && final.state !== "retained") {
+          throw new StorageFailure();
+        }
+        return final;
+      });
+    } catch (error) {
+      throw asStorageFailure(error);
+    }
+  }
+
+  #timestamp(): string {
+    try {
+      return isoDateTimeSchema.parse(this.#clock.now().toISOString());
+    } catch (error) {
+      throw asStorageFailure(error);
+    }
+  }
+}
+
+async function loadAuthority(
+  directory: TaskDirectoryReference,
+  taskId: TaskId,
+): Promise<ProjectOutputIntentRecordV1 | undefined> {
+  const prepared = await readCreateOnlyAtomicJson(
+    directory.path,
+    PREPARED_FILE,
+    parseRecord,
+    directory.identity,
+  );
+  const committed = await readCreateOnlyAtomicJson(
+    directory.path,
+    COMMITTED_FILE,
+    parseRecord,
+    directory.identity,
+  );
+  const retained = await readCreateOnlyAtomicJson(
+    directory.path,
+    RETAINED_FILE,
+    parseRecord,
+    directory.identity,
+  );
+  if (prepared === undefined) {
+    if (committed !== undefined || retained !== undefined) throw new StorageFailure();
+    return undefined;
+  }
+  if (prepared.task_id !== taskId || prepared.state !== "prepared") {
+    throw new StorageFailure();
+  }
+  for (const [record, state] of [
+    [committed, "committed"],
+    [retained, "retained"],
+  ] as const) {
+    if (
+      record !== undefined &&
+      (record.state !== state ||
+        record.prepared_at !== prepared.prepared_at ||
+        !sameBinding(record, prepared))
+    ) {
+      throw new StorageFailure();
+    }
+  }
+  return retained ?? committed ?? prepared;
+}
+
+function parseBinding(value: unknown): ProjectOutputIntentPreparation {
+  if (!isPlainObject(value) || !hasExactKeys(value, INTENT_BINDING_KEYS)) {
+    throw new StorageFailure();
+  }
+  if (
+    value.schema_version !== 1 ||
+    value.protocol_version !== PROTOCOL_VERSION ||
+    typeof value.expected_project_revision !== "number" ||
+    !Number.isSafeInteger(value.expected_project_revision) ||
+    value.expected_project_revision < 0 ||
+    typeof value.attempt_id !== "string" ||
+    !/^[A-Za-z0-9_-]{1,255}$/u.test(value.attempt_id) ||
+    typeof value.manifest_sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.manifest_sha256) ||
+    typeof value.artifact_count !== "number" ||
+    !Number.isSafeInteger(value.artifact_count) ||
+    value.artifact_count < 1 ||
+    value.artifact_count > MAX_ARTIFACT_COUNT ||
+    typeof value.total_bytes !== "number" ||
+    !Number.isSafeInteger(value.total_bytes) ||
+    value.total_bytes < 0 ||
+    value.total_bytes > MAX_ARTIFACT_BYTES ||
+    typeof value.slot !== "number" ||
+    !Number.isInteger(value.slot) ||
+    value.slot < 0 ||
+    value.slot >= 32
+  ) {
+    throw new StorageFailure();
+  }
+  const taskId = taskIdSchema.safeParse(value.task_id);
+  const projectId = projectIdSchema.safeParse(value.project_id);
+  if (!taskId.success || !projectId.success) throw new StorageFailure();
+  return Object.freeze({
+    artifact_count: value.artifact_count,
+    attempt_id: value.attempt_id,
+    expected_project_revision: value.expected_project_revision,
+    manifest_sha256: value.manifest_sha256,
+    project_id: projectId.data,
+    protocol_version: PROTOCOL_VERSION,
+    schema_version: 1,
+    slot: value.slot,
+    task_id: taskId.data,
+    total_bytes: value.total_bytes,
+  });
+}
+
+function parseRecord(value: unknown): ProjectOutputIntentRecordV1 {
+  if (!isPlainObject(value) || !hasExactKeys(value, INTENT_RECORD_KEYS)) {
+    throw new StorageFailure();
+  }
+  const binding = parseBinding(Object.fromEntries(
+    INTENT_BINDING_KEYS.map((key) => [key, value[key]]),
+  ));
+  const preparedAt = isoDateTimeSchema.safeParse(value.prepared_at);
+  const updatedAt = isoDateTimeSchema.safeParse(value.updated_at);
+  if (
+    !preparedAt.success ||
+    !updatedAt.success ||
+    Date.parse(updatedAt.data) < Date.parse(preparedAt.data) ||
+    (value.state !== "prepared" && value.state !== "committed" && value.state !== "retained")
+  ) {
+    throw new StorageFailure();
+  }
+  return freezeRecord({
+    ...binding,
+    prepared_at: preparedAt.data,
+    state: value.state,
+    updated_at: updatedAt.data,
+  });
+}
+
+function freezeRecord(value: ProjectOutputIntentRecordV1): ProjectOutputIntentRecordV1 {
+  return Object.freeze({ ...value });
+}
+
+function sameBinding(
+  left: ProjectOutputIntentPreparation,
+  right: ProjectOutputIntentPreparation,
+): boolean {
+  return INTENT_BINDING_KEYS.every((key) => left[key] === right[key]);
+}
+
+function parseTaskId(value: unknown): TaskId {
+  const parsed = taskIdSchema.safeParse(value);
+  if (!parsed.success) throw new StorageFailure();
+  return parsed.data;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
+  const actual = Object.keys(value).sort(compareText);
+  const keys = [...expected].sort(compareText);
+  return actual.length === keys.length && actual.every((key, index) => key === keys[index]);
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}

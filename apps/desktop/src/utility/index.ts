@@ -48,6 +48,7 @@ import {
   FileMemoryStore,
   FsHistoryRepository,
   FsHistoryDeletion,
+  FsProjectOutputIntentStore,
   FsProjectRepository,
   LegacyHistoryImporter,
   FsProviderSnapshotStore,
@@ -179,6 +180,8 @@ import { DesktopAgentExecutionStartPort } from
 import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
 import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
 import { ProjectOutputPublisher } from "./project-output-publisher.js";
+import { NativeFsGuardClient } from "../native-fs-guard/client.js";
+import type { NativeFsGuardRuntimeTarget } from "../native-fs-guard/manifest.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -234,9 +237,13 @@ void prewarmWindowsMediaLauncher();
 const clock = { now: () => new Date() };
 const tasksRoot = join(userDataRoot, "onepix", "tasks");
 const projectsRoot = join(userDataRoot, "onepix", "projects");
+const projectLeaseRoot = join(userDataRoot, "onepix", "project-leases");
 const batchesRoot = join(userDataRoot, "onepix", "batches");
 const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
-await mkdir(mediaRoot, { mode: 0o700, recursive: true });
+await Promise.all([
+  mkdir(mediaRoot, { mode: 0o700, recursive: true }),
+  mkdir(projectLeaseRoot, { mode: 0o700, recursive: true }),
+]);
 const taskStore = new FsTaskStore(tasksRoot);
 const historyRepository = new FsHistoryRepository(tasksRoot);
 const historyService = createDesktopHistoryService(
@@ -254,8 +261,16 @@ const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
 const artifactStore = new FsArtifactStore(tasksRoot, clock);
 const taskWorkspaceStore = new FsTaskWorkspaceStore(tasksRoot);
 const projectRepository = new FsProjectRepository(projectsRoot);
+const projectOutputIntentStore = new FsProjectOutputIntentStore(tasksRoot, clock);
+const nativeFsGuardClient = new NativeFsGuardClient({
+  leaseRoot: projectLeaseRoot,
+  resourcesRoot,
+  target: nativeFsGuardTarget(process.platform, process.arch),
+});
 const projectOutputPublisher = new ProjectOutputPublisher({
   artifacts: artifactStore,
+  intents: projectOutputIntentStore,
+  nativeClient: nativeFsGuardClient,
   projects: projectRepository,
   warning: (warning) => process.stderr.write(`${JSON.stringify({
     event: "project.output_unavailable",
@@ -1023,6 +1038,22 @@ function isTrustedAbsoluteRoot(value: string | undefined): value is string {
     normalize(value) === value &&
     !value.includes("\u0000")
   );
+}
+
+function nativeFsGuardTarget(
+  platform: NodeJS.Platform,
+  architecture: string,
+): NativeFsGuardRuntimeTarget {
+  const target = `${platform}-${architecture}`;
+  if (
+    target === "darwin-x64" ||
+    target === "darwin-arm64" ||
+    target === "win32-x64" ||
+    target === "linux-x64"
+  ) {
+    return target;
+  }
+  throw new Error("Native filesystem guard unavailable");
 }
 
 function nextOpaqueId(

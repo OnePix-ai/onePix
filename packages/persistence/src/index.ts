@@ -30,6 +30,13 @@ export {
   type StoredProjectV1,
 } from "./project-repository.js";
 export {
+  FsProjectOutputIntentStore,
+  type ProjectOutputIntentPreparation,
+  type ProjectOutputIntentRecordV1,
+  type ProjectOutputIntentState,
+  type ProjectOutputIntentStore,
+} from "./project-output-intent-store.js";
+export {
   FsTaskWorkspaceStore,
   TaskWorkspaceRetryableDeleteError,
   type TaskWorkspaceOwnership,

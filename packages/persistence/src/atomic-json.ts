@@ -10,6 +10,7 @@ import {
   lstat,
   mkdir,
   open,
+  opendir,
   readdir,
   realpath,
   rename,
@@ -41,6 +42,7 @@ export const STORAGE_FAILURE_MESSAGE = "Storage operation failed";
 
 const SAFE_FILE_NAME = /^[a-z][a-z0-9.-]{0,63}$/u;
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const CREATE_ONLY_TEMP_SLOTS = 32;
 
 export interface DirectoryIdentityToken {
   readonly dev: number;
@@ -120,6 +122,20 @@ export type AtomicJsonOwnedWriteOutcome =
       readonly ownership?: AtomicJsonOwnership;
       readonly status: "failed";
     };
+
+export interface AtomicJsonCreateOnlyHooks {
+  readonly afterLink?: (paths: AtomicJsonCreateOnlyPaths) => Promise<void>;
+  readonly afterLinkBeforeSync?: (paths: AtomicJsonCreateOnlyPaths) => Promise<void>;
+}
+
+export interface AtomicJsonCreateOnlyPaths {
+  readonly target: string;
+  readonly temporary: string;
+}
+
+export type AtomicJsonCreateOnlyOutcome = Readonly<{
+  status: "created" | "exists";
+}>;
 
 type AtomicJsonWriteOutcome =
   | {
@@ -641,6 +657,29 @@ export async function readAtomicJson<T>(
   return readAtomicJsonFile(directory, fileName, parse, expectedDirectory, false);
 }
 
+/**
+ * Reads a create-only JSON authority and recovers the sole private hard link
+ * left when its writer exited after publishing the target but before removing
+ * the temporary name. A temporary file is never adopted when the target is
+ * absent.
+ */
+export async function readCreateOnlyAtomicJson<T>(
+  directory: string,
+  fileName: string,
+  parse: (value: unknown) => T,
+  expectedDirectory?: DirectoryIdentityToken,
+): Promise<T | undefined> {
+  assertFileName(fileName);
+  try {
+    await withDirectoryGuard(directory, async (guard) => {
+      await recoverCreateOnlyLink(directory, fileName, guard);
+    }, expectedDirectory);
+    return await readAtomicJsonFile(directory, fileName, parse, expectedDirectory, false);
+  } catch (error) {
+    throw asStorageFailure(error);
+  }
+}
+
 export async function readAtomicRootIndexJson<T>(
   directory: string,
   parse: (value: unknown) => T,
@@ -720,6 +759,123 @@ export async function writeAtomicCanonicalJson(
     false,
   );
   if (outcome.status === "failed") throw outcome.error;
+}
+
+/**
+ * Publishes canonical JSON at a fixed name exactly once. The hard-link step is
+ * the portable create-if-absent linearization point; unlike rename it cannot
+ * replace an authority concurrently created by another onePix process.
+ */
+export async function writeAtomicCanonicalJsonIfAbsent(
+  directory: string,
+  fileName: string,
+  value: unknown,
+  expectedDirectory?: DirectoryIdentityToken,
+  hooks: AtomicJsonCreateOnlyHooks = {},
+): Promise<AtomicJsonCreateOnlyOutcome> {
+  assertFileName(fileName);
+  const target = join(directory, fileName);
+  let temporary: string | undefined;
+  let handle: FileHandle | undefined;
+  let temporaryCreated = false;
+  let temporaryIdentity: FileIdentity | undefined;
+  try {
+    return await withDirectoryGuard(directory, async (guard) => {
+      if (await recoverCreateOnlyLink(directory, fileName, guard)) {
+        return Object.freeze({ status: "exists" as const });
+      }
+      const serialized = canonicalJson(value);
+      const encoded = Buffer.from(`${serialized}\n`, "utf8");
+      if (encoded.byteLength > MAX_JSON_BYTES) throw new StorageFailure();
+
+      await guard.assertStable();
+      for (let slot = 0; slot < CREATE_ONLY_TEMP_SLOTS; slot += 1) {
+        const candidate = join(
+          directory,
+          `.${fileName}.create-${slot.toString().padStart(2, "0")}.tmp`,
+        );
+        try {
+          handle = await open(
+            candidate,
+            constants.O_CREAT |
+              constants.O_EXCL |
+              constants.O_WRONLY |
+              noFollowFlag(),
+            0o600,
+          );
+          temporary = candidate;
+          break;
+        } catch (error) {
+          if (errorCode(error) !== "EEXIST") throw error;
+        }
+      }
+      if (handle === undefined || temporary === undefined) throw new StorageFailure();
+      temporaryCreated = true;
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.nlink !== 1) throw new StorageFailure();
+      temporaryIdentity = { dev: opened.dev, ino: opened.ino };
+      await guard.assertStable();
+      await assertOpenRegularFile(temporary, handle, temporaryIdentity);
+      await handle.writeFile(encoded);
+      await guard.assertStable();
+      await assertOpenRegularFile(temporary, handle, temporaryIdentity);
+      await handle.sync();
+      await assertOpenRegularFile(temporary, handle, temporaryIdentity);
+      await handle.close();
+      handle = undefined;
+      await guard.assertStable();
+
+      let linked = false;
+      try {
+        await link(temporary, target);
+        linked = true;
+      } catch (error) {
+        if (await exactHardLinkPair(target, temporary, temporaryIdentity)) {
+          linked = true;
+        } else if (errorCode(error) === "EEXIST") {
+          await cleanupOwnedTemp(temporary, temporaryIdentity);
+          temporaryCreated = false;
+          if (!await recoverCreateOnlyLink(directory, fileName, guard)) {
+            throw new StorageFailure();
+          }
+          await guard.sync(true);
+          return Object.freeze({ status: "exists" as const });
+        } else {
+          throw error;
+        }
+      }
+      if (
+        !linked ||
+        (!await exactHardLinkPair(target, temporary, temporaryIdentity) &&
+          !await exactSingleLink(target, temporaryIdentity))
+      ) {
+        throw new StorageFailure();
+      }
+
+      // The target now names complete, fsynced bytes. Tests may stop before or
+      // after the directory sync; both leave the exact target as authority and
+      // the private hard link as bounded, recoverable cleanup state.
+      const paths = Object.freeze({ target, temporary });
+      await hooks.afterLinkBeforeSync?.(paths);
+      await guard.sync(true);
+      await hooks.afterLink?.(paths);
+      try {
+        await unlink(temporary);
+      } catch (error) {
+        if (errorCode(error) !== "ENOENT") throw error;
+      }
+      temporaryCreated = false;
+      await ownedRegularPath(target, temporaryIdentity);
+      await guard.sync(true);
+      return Object.freeze({ status: "created" as const });
+    }, expectedDirectory);
+  } catch (error) {
+    await handle?.close().catch(() => undefined);
+    if (temporaryCreated && temporary !== undefined) {
+      await cleanupOwnedTemp(temporary, temporaryIdentity);
+    }
+    throw asStorageFailure(error);
+  }
 }
 
 export async function writeAtomicCanonicalJsonOwned(
@@ -1522,6 +1678,128 @@ async function cleanupOwnedTemp(path: string, expected: FileIdentity | undefined
     }
     await unlink(path);
   } catch {}
+}
+
+async function exactHardLinkPair(
+  target: string,
+  temporary: string,
+  expected: FileIdentity,
+): Promise<boolean> {
+  try {
+    const [targetMetadata, temporaryMetadata] = await Promise.all([
+      lstat(target),
+      lstat(temporary),
+    ]);
+    return targetMetadata.isFile() &&
+      !targetMetadata.isSymbolicLink() &&
+      temporaryMetadata.isFile() &&
+      !temporaryMetadata.isSymbolicLink() &&
+      targetMetadata.nlink === 2 &&
+      temporaryMetadata.nlink === 2 &&
+      targetMetadata.dev === expected.dev &&
+      targetMetadata.ino === expected.ino &&
+      temporaryMetadata.dev === expected.dev &&
+      temporaryMetadata.ino === expected.ino;
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function exactSingleLink(path: string, expected: FileIdentity): Promise<boolean> {
+  try {
+    const metadata = await lstat(path);
+    return metadata.isFile() &&
+      !metadata.isSymbolicLink() &&
+      metadata.nlink === 1 &&
+      metadata.dev === expected.dev &&
+      metadata.ino === expected.ino;
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function recoverCreateOnlyLink(
+  directory: string,
+  fileName: string,
+  guard: DirectoryGuard,
+): Promise<boolean> {
+  const target = join(directory, fileName);
+  const candidates = await listCreateOnlyTemps(directory, fileName, guard);
+  let targetMetadata;
+  try {
+    targetMetadata = await lstat(target);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return false;
+    throw error;
+  }
+  if (targetMetadata.isSymbolicLink() || !targetMetadata.isFile()) {
+    throw new StorageFailure();
+  }
+  if (targetMetadata.nlink === 1) return true;
+  if (targetMetadata.nlink !== 2) throw new StorageFailure();
+
+  const matching: string[] = [];
+  for (const name of candidates) {
+    const path = join(directory, name);
+    const metadata = await lstat(path);
+    if (
+      metadata.isFile() &&
+      !metadata.isSymbolicLink() &&
+      metadata.nlink === 2 &&
+      metadata.dev === targetMetadata.dev &&
+      metadata.ino === targetMetadata.ino
+    ) {
+      matching.push(path);
+    }
+  }
+  if (matching.length !== 1) throw new StorageFailure();
+
+  await guard.assertStable(true);
+  try {
+    await unlink(matching[0]!);
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+  }
+  await ownedRegularPath(target, {
+    dev: targetMetadata.dev,
+    ino: targetMetadata.ino,
+  });
+  await guard.sync(true);
+  return true;
+}
+
+async function listCreateOnlyTemps(
+  directory: string,
+  fileName: string,
+  guard: DirectoryGuard,
+): Promise<string[]> {
+  const prefix = `.${fileName}.create-`;
+  const pattern = new RegExp(
+    `^\\.${fileName.replaceAll(".", "\\.")}\\.create-(?:0[0-9]|1[0-9]|2[0-9]|3[01])\\.tmp$`,
+    "u",
+  );
+  const names: string[] = [];
+  await guard.assertStable(true);
+  const directoryHandle = await opendir(directory);
+  try {
+    for await (const entry of directoryHandle) {
+      if (!entry.name.startsWith(prefix)) continue;
+      if (!pattern.test(entry.name) || names.length >= CREATE_ONLY_TEMP_SLOTS) {
+        throw new StorageFailure();
+      }
+      const metadata = await lstat(join(directory, entry.name));
+      if (metadata.isSymbolicLink() || !metadata.isFile()) throw new StorageFailure();
+      names.push(entry.name);
+    }
+  } finally {
+    await directoryHandle.close().catch((error) => {
+      if (errorCode(error) !== "ERR_DIR_CLOSED") throw error;
+    });
+  }
+  await guard.assertStable(true);
+  return names;
 }
 
 function directoryOpenFlags(): number {
