@@ -15,7 +15,7 @@ import {
   providerProfileIdSchema,
   providerTemplateIdSchema,
   providerTemplateSchema,
-  isRendererSafeMetadataValue,
+  cloneRendererSafeMetadataValue,
   safeProviderProfileSchema,
   strictJsonRecordSchema,
   workflowIdSchema,
@@ -277,16 +277,12 @@ export const rendererProviderProfileSchema = z.object({
   }
 });
 
+const invalidRendererProviderTemplateInput = Object.freeze({ invalid: true });
+
 /** Catalog-authored templates have no mutable config or credential reference. */
-export const rendererProviderTemplateSchema = providerTemplateSchema.superRefine(
-  (template, context) => {
-    if (!isRendererSafeMetadataValue(template)) {
-      context.addIssue({
-        code: "custom",
-        message: "Provider template metadata is not Renderer-safe",
-      });
-    }
-  },
+export const rendererProviderTemplateSchema = z.preprocess(
+  (value) => cloneRendererSafeMetadataValue(value) ?? invalidRendererProviderTemplateInput,
+  providerTemplateSchema,
 );
 
 const providerProfileIdRequestSchema = z.object({

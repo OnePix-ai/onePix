@@ -18,7 +18,7 @@ const secretQueryParameterPattern =
 const standaloneCredentialPattern =
   /\b(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]+/iu;
 const compactJwtPattern =
-  /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/u;
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/u;
 const providerCredentialPattern =
   /\b(?:sk-proj-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b/u;
 const uriUserinfoCredentialPattern =
@@ -36,6 +36,8 @@ const relativePathPattern =
 const timestampedTaskIdPattern = /^[0-9]{8}_[0-9]{6}_[a-z0-9]+$/u;
 const legacyTaskIdPattern = /^task[_-]+[a-z0-9][a-z0-9_-]*$/u;
 const providerSnapshotIdPattern = /(?:^|\W)provider_snapshot_[a-z0-9]{64}(?:$|\W)/iu;
+const rendererRelativeEndpointPathPattern =
+  /^\/v[1-9][0-9]*(?:\/[A-Za-z0-9._~-]+)*$/u;
 const secretKeySuffixes = [
   "authorization",
   "apikey",
@@ -73,7 +75,26 @@ function isDirectMediaParameterKey(key: string): boolean {
 
 function isRendererUnsafeMetadataKey(key: string): boolean {
   const normalized = key.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
+  if (normalized === "credentialkind") return false;
+  const segments = key
+    .replaceAll(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/u)
+    .filter((segment) => segment.length > 0);
   return isCredentialKey(key) ||
+    ["credentialref", "credentialreference"].includes(normalized) ||
+    segments.some((segment) =>
+      [
+        "credential",
+        "credentials",
+        "secret",
+        "password",
+        "task",
+        "snapshot",
+        "path",
+        "directory",
+      ].includes(segment)
+    ) ||
     normalized === "task" ||
     normalized === "taskid" ||
     normalized === "snapshot" ||
@@ -206,28 +227,107 @@ function isDirectMediaParameterValue(value: unknown): value is StrictJsonValue {
   );
 }
 
+function cloneRendererSafeMetadataArray(
+  value: readonly unknown[],
+): readonly StrictJsonValue[] | undefined {
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  if (Reflect.ownKeys(value).some((key) => typeof key === "symbol")) {
+    return undefined;
+  }
+  const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
+  if (
+    lengthDescriptor === undefined ||
+    !("value" in lengthDescriptor) ||
+    lengthDescriptor.value !== value.length ||
+    lengthDescriptor.enumerable
+  ) {
+    return undefined;
+  }
+  const clone: StrictJsonValue[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const descriptor = descriptors[String(index)];
+    if (
+      descriptor === undefined ||
+      !("value" in descriptor) ||
+      !descriptor.enumerable
+    ) {
+      return undefined;
+    }
+    const nested = cloneRendererSafeMetadataValue(descriptor.value);
+    if (nested === undefined) return undefined;
+    clone.push(nested);
+  }
+  if (
+    Object.keys(descriptors).some((key) =>
+      key !== "length" && (!/^(?:0|[1-9][0-9]*)$/u.test(key) || Number(key) >= value.length)
+    )
+  ) {
+    return undefined;
+  }
+  return clone;
+}
+
+function cloneRendererSafeMetadataRecord(
+  value: object,
+): { readonly [key: string]: StrictJsonValue } | undefined {
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return undefined;
+  if (Reflect.ownKeys(value).some((key) => typeof key === "symbol")) {
+    return undefined;
+  }
+  const clone: Record<string, StrictJsonValue> = Object.create(null) as Record<
+    string,
+    StrictJsonValue
+  >;
+  for (const key of Object.getOwnPropertyNames(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (
+      descriptor === undefined ||
+      !("value" in descriptor) ||
+      !descriptor.enumerable ||
+      isRendererUnsafeMetadataKey(key)
+    ) {
+      return undefined;
+    }
+    const nested = cloneRendererSafeMetadataValue(descriptor.value);
+    if (nested === undefined) return undefined;
+    Object.defineProperty(clone, key, {
+      configurable: true,
+      enumerable: true,
+      value: nested,
+      writable: true,
+    });
+  }
+  return clone;
+}
+
 /**
- * Accepts only plain, Renderer-safe metadata. It deliberately permits ordinary
- * model labels and numeric metadata while rejecting credentials, task/snapshot
- * identities, filesystem paths, and non-data objects such as MessagePorts.
+ * Copies only plain Renderer-safe JSON metadata. Descriptor inspection rejects
+ * accessors, symbols, non-enumerables, custom prototypes, and MessagePorts
+ * without evaluating caller-owned getters.
  */
-export function isRendererSafeMetadataValue(value: unknown): boolean {
-  if (value === null || typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isFinite(value);
+export function cloneRendererSafeMetadataValue(
+  value: unknown,
+): StrictJsonValue | undefined {
+  if (value === null) return null;
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
   if (typeof value === "string") {
-    return !isUnsafeContractString(value) &&
+    return (rendererRelativeEndpointPathPattern.test(value) ||
+      !isUnsafeContractString(value)) &&
       !legacyTaskIdPattern.test(value) &&
       !timestampedTaskIdPattern.test(value) &&
-      !providerSnapshotIdPattern.test(value);
+      !providerSnapshotIdPattern.test(value)
+      ? value
+      : undefined;
   }
-  if (Array.isArray(value)) return value.every(isRendererSafeMetadataValue);
-  if (typeof value !== "object") return false;
-  const prototype = Object.getPrototypeOf(value);
-  return (prototype === Object.prototype || prototype === null) &&
-    Object.entries(value).every(
-      ([key, nested]) =>
-        !isRendererUnsafeMetadataKey(key) && isRendererSafeMetadataValue(nested),
-    );
+  if (Array.isArray(value)) return cloneRendererSafeMetadataArray(value);
+  if (typeof value !== "object") return undefined;
+  return cloneRendererSafeMetadataRecord(value);
+}
+
+export function isRendererSafeMetadataValue(value: unknown): boolean {
+  return cloneRendererSafeMetadataValue(value) !== undefined;
 }
 
 export const strictJsonValueSchema = z.custom<StrictJsonValue>(isStrictJsonValue, {

@@ -6,6 +6,7 @@ import type {
   SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
+  cloneRendererSafeMetadataValue,
   migrateProviderSnapshotBody,
   providerProfileDraftSchema,
   safeProviderProfileV4Schema,
@@ -125,6 +126,13 @@ describe("provider template catalog", () => {
       "runninghub",
       "volcengine-ark-media",
     ]);
+  });
+
+  it("keeps every shipped template eligible for the Renderer-safe projection", () => {
+    for (const template of listProviderTemplates()) {
+      expect(cloneRendererSafeMetadataValue(template), template.template_id)
+        .toBeDefined();
+    }
   });
 
   it("pins the shipped adapter, provider, endpoint, credential, limits, and models", () => {

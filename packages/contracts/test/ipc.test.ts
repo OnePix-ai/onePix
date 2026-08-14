@@ -266,6 +266,23 @@ describe("ipcContract", () => {
     credential_configured: _credentialConfigured,
     ...draft
   }) => draft)(providerProfile);
+  const rendererTemplate = (parameterSchema: Record<string, unknown>) => ({
+    capabilities: ["text"],
+    display_name: "OpenAI-compatible Text",
+    editable_fields: [{ kind: "origin", name: "origin" }],
+    profile_defaults: {
+      adapter: providerProfile.adapter,
+      credential_kind: "bearer",
+      enabled: false,
+      endpoint: providerProfile.endpoint,
+      limits: providerProfile.limits,
+      models: [{ ...providerProfile.models[0], parameter_schema: parameterSchema }],
+      result_origins: providerProfile.result_origins,
+    },
+    provider_id: "openai-compatible",
+    template_id: "openai-compatible",
+    template_version: 1,
+  });
   const edgeSpeechProfile = {
     adapter: { id: "edge-speech", version: "1.0.0" },
     alias: "Edge Speech",
@@ -756,6 +773,11 @@ describe("ipcContract", () => {
               name: "progress",
               options: ["http", "websocket"],
             },
+            {
+              default: "/v1",
+              kind: "single-line",
+              name: "base_path",
+            },
           ],
         }],
       },
@@ -815,6 +837,32 @@ describe("ipcContract", () => {
           models: [{
             ...template.profile_defaults.models[0]!,
             parameter_schema: {
+              metadata: { credentialRef: "credential_01j00000000000000000000000" },
+            },
+          }],
+        },
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: {
+              metadata: {
+                credential_ref: "credential_01j00000000000000000000000",
+              },
+            },
+          }],
+        },
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: {
               metadata: { access_token: "provider-secret" },
             },
           }],
@@ -858,6 +906,70 @@ describe("ipcContract", () => {
         value: { templates: [unsafeTemplate] },
       }).success).toBe(false);
     }
+  });
+
+  it("clones Renderer template metadata before freezing the parsed projection", () => {
+    const nested = {
+      description: "Authentication guidance is ordinary prose.",
+      max_tokens: 8_192,
+      schema: { type: "object" },
+    };
+    const input = rendererTemplate({ metadata: nested });
+    const response = ipcContract[ipcChannels.providerTemplateList].response.parse({
+      ok: true,
+      value: { templates: [input] },
+    });
+    if (!response.ok) throw new Error("Expected Renderer template response");
+    const outputMetadata = response.value.templates[0]!.profile_defaults.models[0]!
+      .parameter_schema.metadata as { readonly schema: object };
+
+    expect(outputMetadata).not.toBe(nested);
+    expect(outputMetadata.schema).not.toBe(nested.schema);
+    expect(Object.isFrozen(input)).toBe(false);
+    expect(Object.isFrozen(nested)).toBe(false);
+    expect(Object.isFrozen(nested.schema)).toBe(false);
+    expect(Object.isFrozen(outputMetadata)).toBe(true);
+    expect(Object.isFrozen(outputMetadata.schema)).toBe(true);
+  });
+
+  it("rejects unsafe Renderer template descriptors without evaluating getters", () => {
+    const response = ipcContract[ipcChannels.providerTemplateList].response;
+    let getterReads = 0;
+    const accessorMetadata = {} as Record<string, unknown>;
+    Object.defineProperty(accessorMetadata, "description", {
+      enumerable: true,
+      get() {
+        getterReads += 1;
+        return "getter executed";
+      },
+    });
+
+    expect(response.safeParse({
+      ok: true,
+      value: { templates: [rendererTemplate(accessorMetadata)] },
+    }).success).toBe(false);
+    expect(getterReads).toBe(0);
+  });
+
+  it.each([
+    ["symbol", Object.assign({ metadata: { type: "object" } }, {
+      [Symbol("hidden")]: "unsafe",
+    })],
+    ["non-enumerable", (() => {
+      const metadata = { type: "object" } as Record<string, unknown>;
+      Object.defineProperty(metadata, "hidden", {
+        enumerable: false,
+        value: "unsafe",
+      });
+      return { metadata };
+    })()],
+    ["custom prototype", { metadata: Object.create({ inherited: "unsafe" }) }],
+  ])("rejects %s Renderer template metadata", (_label, parameterSchema) => {
+    const response = ipcContract[ipcChannels.providerTemplateList].response;
+    expect(response.safeParse({
+      ok: true,
+      value: { templates: [rendererTemplate(parameterSchema)] },
+    }).success).toBe(false);
   });
 
   it("allows enabled Edge Speech without credentials and keeps HTTPS credential-bound", () => {

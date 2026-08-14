@@ -1,5 +1,6 @@
 export {
   adapterIdentitySchema,
+  cloneRendererSafeMetadataValue,
   correlationIdSchema,
   generationArtifactRefSchema,
   generationCapabilitySelectionSchema,

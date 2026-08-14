@@ -223,3 +223,146 @@ Result: exit 0 with test-only loopback permission.
 - `packages/model-ports/src/generation/index.ts`
 - `packages/contracts/src/ipc.ts`
 - `packages/contracts/test/ipc.test.ts`
+
+---
+
+## Fix round 2: descriptor-safe Renderer template cloning
+
+### Finding, scope, and final seam
+
+Receiving review found three remaining Renderer-boundary defects: normalized
+`credential_ref` escaped the suffix-only sensitive-key matcher; the free-form
+metadata value reached `deepFreeze` by identity and froze caller-owned input;
+and recursive `Object.entries` could invoke a caller-owned getter.
+
+The fix deliberately does **not** change global `providerTemplateSchema`
+semantics. `rendererProviderTemplateSchema` now preprocesses an untrusted
+complete template with `cloneRendererSafeMetadataValue`, then supplies that
+fresh value to the existing `providerTemplateSchema` parser/freezer. Thus the
+catalog/Main contract remains authoritative and unchanged; only the Renderer
+projection obtains descriptor-safe cloning and the stricter safety boundary.
+
+The helper checks property descriptors before reading values. It fail-closes on
+accessors, symbols, non-enumerables, holes/extra array properties, custom
+prototypes, and non-JSON values, then creates fresh arrays/null-prototype
+records. It rejects credential/reference, token/auth/bearer, task/snapshot,
+path/directory keys and recognizable secret/path/task/snapshot values without
+using JSON stringify/parse or structured cloning. `credential_kind`, numeric
+token budgets, ordinary authentication prose, standard JSON Schema metadata,
+and the reviewed `/vN` relative endpoint form remain safe.
+
+### RED evidence
+
+Direct red tests, before production changes:
+
+```text
+pnpm vitest run packages/model-ports/test/provider-template-contracts.test.ts packages/contracts/test/ipc.test.ts
+
+Test Files  2 failed (2)
+Tests  5 failed | 127 passed (132)
+```
+
+They proved that nested `credential_ref` was accepted, output metadata shared
+identity with caller input and froze it, and accessor/symbol/non-enumerable
+descriptor shapes were accepted. (The pre-existing custom-prototype check was
+already red-free and remains explicitly covered.)
+
+The complete shipped-catalog proof then exposed one real compatibility red:
+
+```text
+pnpm vitest run packages/provider-adapters/test/provider-template-catalog.test.ts
+
+Test Files  1 failed (1)
+Tests  1 failed | 34 passed (35)
+```
+
+The DashScope result origin
+`https://dashscope-result.oss-cn-hangzhou.aliyuncs.com` matched the former
+overbroad generic three-dot-segment JWT pattern. The matcher now recognizes a
+standard JWT (`eyJ...`) instead, retaining secret detection while avoiding a
+hostname false positive.
+
+### GREEN evidence
+
+Focused safety, IPC, and shipped catalog:
+
+```text
+pnpm vitest run packages/model-ports/test/provider-template-contracts.test.ts packages/contracts/test/ipc.test.ts packages/provider-adapters/test/provider-template-catalog.test.ts
+
+Test Files  3 passed (3)
+Tests  167 passed (167)
+```
+
+Desktop IPC/preload/settings suite:
+
+```text
+pnpm vitest run apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts apps/desktop/test/provider-configuration-coordinator.test.ts apps/desktop/test/provider-settings-catalog.test.ts apps/desktop/test/provider-settings-migration.test.ts apps/desktop/test/provider-settings-service.test.ts apps/desktop/test/settings-service.test.ts
+
+Test Files  7 passed (7)
+Tests  192 passed (192)
+```
+
+Renderer/settings-focused suite:
+
+```text
+pnpm vitest run apps/desktop/test/provider-settings.test.tsx apps/desktop/test/renderer-app.test.tsx apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts
+
+Test Files  4 passed (4)
+Tests  193 passed (193)
+```
+
+Final combined affected suite after the `/v1` safe-endpoint positive coverage:
+
+```text
+pnpm vitest run packages/model-ports/test/provider-template-contracts.test.ts packages/contracts/test/ipc.test.ts packages/provider-adapters/test/provider-template-catalog.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts apps/desktop/test/provider-settings.test.tsx apps/desktop/test/renderer-app.test.tsx
+
+Test Files  7 passed (7)
+Tests  360 passed (360)
+```
+
+Fresh root typecheck:
+
+```text
+pnpm typecheck
+$ tsc -p tsconfig.json --noEmit --pretty false
+```
+
+Provider-core initially received the expected sandbox-only loopback denial
+(`listen EPERM: operation not permitted 127.0.0.1`); rerunning the unchanged
+suite with its test-only loopback permission produced:
+
+```text
+pnpm test:provider-core
+
+Test Files  35 passed (35)
+Tests  1039 passed (1039)
+PROVIDER_CORE loopback connections: 372
+PROVIDER_CORE external connections: 0
+PROVIDER_CORE guard ready processes: 36
+```
+
+### Self-review and audits
+
+- `rendererProviderTemplateSchema` is the sole new clone/preprocess seam;
+  global provider template parsing and its catalog authority were restored
+  unchanged after review.
+- Direct contract tests prove nested `credential_ref` and camel-case
+  `credentialRef` rejection; safe cloned JSON Schema metadata has distinct
+  identity, unfrozen inputs, and deeply frozen output.
+- Getter tests prove no accessor evaluation; symbol, non-enumerable, and custom
+  prototype tests prove fail-closed descriptor handling. The catalog test runs
+  every shipped template through the Renderer-safe projection.
+- Renderer `ProviderSettings` has no `credential_ref`, config, snapshot ID,
+  filesystem-path, or `MessagePort` linkage. The production/public-contract
+  upsert audit has zero matches for `provider:upsert`, `providerUpsert`,
+  `providers.upsert`, and `.upsert(`. No generic Renderer invoke was added.
+- Task 5 mutation/remove lease/fence/drain code was untouched. `git diff
+  --check` is clean.
+
+### Fix-round files
+
+- `packages/model-ports/src/generation/common.ts`
+- `packages/model-ports/src/generation/index.ts`
+- `packages/contracts/src/ipc.ts`
+- `packages/contracts/test/ipc.test.ts`
+- `packages/provider-adapters/test/provider-template-catalog.test.ts`
