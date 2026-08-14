@@ -35,6 +35,7 @@ const relativePathPattern =
   /(^|[\s'"(=]|:)(?:\.\.?[\\/]|(?:[A-Za-z0-9][A-Za-z0-9._-]*[\\/])+[A-Za-z0-9][A-Za-z0-9._-]*)/u;
 const timestampedTaskIdPattern = /^[0-9]{8}_[0-9]{6}_[a-z0-9]+$/u;
 const legacyTaskIdPattern = /^task[_-]+[a-z0-9][a-z0-9_-]*$/u;
+const credentialRefValuePattern = /^credential_[a-z0-9]{26}$/u;
 const providerSnapshotIdPattern = /(?:^|\W)provider_snapshot_[a-z0-9]{64}(?:$|\W)/iu;
 const rendererRelativeEndpointPathPattern =
   /^\/v[1-9][0-9]*(?:\/[A-Za-z0-9._~-]+)*$/u;
@@ -138,7 +139,7 @@ function containsDisallowedUriShape(value: string): boolean {
   return false;
 }
 
-function isUnsafeContractString(value: string): boolean {
+function hasUnsafeNonPathContractString(value: string): boolean {
   return (
     standaloneCredentialPattern.test(value) ||
     compactJwtPattern.test(value) ||
@@ -146,9 +147,22 @@ function isUnsafeContractString(value: string): boolean {
     containsCredentialAssignment(value) ||
     secretQueryParameterPattern.test(value) ||
     uriUserinfoCredentialPattern.test(value) ||
-    containsDisallowedUriShape(value) ||
+    containsDisallowedUriShape(value)
+  );
+}
+
+function isUnsafeContractString(value: string): boolean {
+  return hasUnsafeNonPathContractString(value) ||
     posixAbsolutePathPattern.test(value) ||
-    windowsAbsolutePathPattern.test(value)
+    windowsAbsolutePathPattern.test(value);
+}
+
+function hasRendererSensitivePathSegment(value: string): boolean {
+  return value.split("/").some((segment) =>
+    legacyTaskIdPattern.test(segment) ||
+    timestampedTaskIdPattern.test(segment) ||
+    credentialRefValuePattern.test(segment) ||
+    providerSnapshotIdPattern.test(segment)
   );
 }
 
@@ -313,8 +327,10 @@ export function cloneRendererSafeMetadataValue(
   if (typeof value === "boolean") return value;
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
   if (typeof value === "string") {
-    return (rendererRelativeEndpointPathPattern.test(value) ||
-      !isUnsafeContractString(value)) &&
+    const isRelativeEndpointPath = rendererRelativeEndpointPathPattern.test(value);
+    return !(isRelativeEndpointPath
+      ? hasUnsafeNonPathContractString(value) || hasRendererSensitivePathSegment(value)
+      : isUnsafeContractString(value)) &&
       !legacyTaskIdPattern.test(value) &&
       !timestampedTaskIdPattern.test(value) &&
       !providerSnapshotIdPattern.test(value)

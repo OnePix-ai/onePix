@@ -366,3 +366,104 @@ PROVIDER_CORE guard ready processes: 36
 - `packages/contracts/src/ipc.ts`
 - `packages/contracts/test/ipc.test.ts`
 - `packages/provider-adapters/test/provider-template-catalog.test.ts`
+
+---
+
+## Fix round 3: contain hostile reflection and relative-path value bypasses
+
+### Finding and implementation
+
+Two review probes remained valid. A hostile `Proxy` can throw from reflection
+operations, which previously escaped the `rendererProviderTemplateSchema`
+preprocessor and therefore escaped `safeParse`. Also, the reviewed `/vN`
+relative endpoint form bypassed the complete unsafe-string predicate, allowing
+recognizable secret and task value segments.
+
+The narrow IPC seam now catches all clone/reflection exceptions and returns the
+existing invalid sentinel, making the result an ordinary Zod failure. It does
+not attempt to inspect a Proxy without triggering its traps; it contains those
+trap failures and remains fail-closed. Getter behavior is unchanged: ordinary
+accessors are rejected by descriptor inspection without getter execution.
+
+The shared safety helper now separates non-path secret/credential/URI
+recognition from absolute-path recognition. `/vN` values still avoid a false
+filesystem-path classification, but first pass non-path secret detection and
+exact path-segment checks for task, timestamped task, credential reference, and
+provider snapshot identities. Safe `/v1/chat/completions`, safe HTTPS origins,
+and all shipped templates remain accepted.
+
+### RED evidence
+
+```text
+pnpm vitest run packages/contracts/test/ipc.test.ts
+
+Test Files  1 failed (1)
+Tests  4 failed | 102 passed (106)
+```
+
+The four failures were the intended regressions: a `/v1/sk-proj-...` template
+value was accepted, while `getPrototypeOf`, `ownKeys`, and
+`getOwnPropertyDescriptor` traps escaped `safeParse`. Each Proxy case exercised
+both root and nested template positions.
+
+### GREEN evidence
+
+```text
+pnpm vitest run packages/contracts/test/ipc.test.ts
+
+Test Files  1 passed (1)
+Tests  106 passed (106)
+```
+
+```text
+pnpm vitest run packages/model-ports/test/provider-template-contracts.test.ts packages/contracts/test/ipc.test.ts packages/provider-adapters/test/provider-template-catalog.test.ts
+
+Test Files  3 passed (3)
+Tests  170 passed (170)
+
+pnpm typecheck
+$ tsc -p tsconfig.json --noEmit --pretty false
+```
+
+```text
+pnpm vitest run apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts apps/desktop/test/provider-settings.test.tsx apps/desktop/test/renderer-app.test.tsx apps/desktop/test/provider-configuration-coordinator.test.ts apps/desktop/test/provider-settings-catalog.test.ts apps/desktop/test/provider-settings-migration.test.ts apps/desktop/test/provider-settings-service.test.ts apps/desktop/test/settings-service.test.ts
+
+Test Files  9 passed (9)
+Tests  258 passed (258)
+```
+
+```text
+pnpm test:provider-core
+
+Test Files  35 passed (35)
+Tests  1042 passed (1042)
+PROVIDER_CORE loopback connections: 372
+PROVIDER_CORE external connections: 0
+PROVIDER_CORE guard ready processes: 36
+```
+
+The provider-core command was run with its required test-only loopback
+permission.
+
+### Self-review and audits
+
+- The exception boundary is limited to `rendererProviderTemplateSchema`; global
+  `providerTemplateSchema` remains unchanged and never becomes a Proxy
+  containment API.
+- The relative-path carve-out uses the same non-path secret recognition used by
+  the complete contract-safety matcher; it cannot bypass recognizable secret,
+  credential, task, or snapshot values. Tests reject `/v1/sk-proj-...`,
+  `/v1/task_render_job`, and a valid 64-hex provider snapshot ID, while
+  accepting `/v1/chat/completions`.
+- Round 2 clone/isolation and descriptor guarantees remain covered by the IPC
+  contract suite, and the shipped catalog remains Renderer-projection eligible.
+- `git diff --check` is clean. Production/public contracts contain no
+  `provider:upsert`, `providerUpsert`, `providers.upsert`, or `.upsert(` match;
+  `ProviderSettings.tsx` contains no provider credential/config/snapshot/path/
+  `MessagePort` linkage. Task 5 mutation/removal code is untouched.
+
+### Fix-round files
+
+- `packages/model-ports/src/generation/common.ts`
+- `packages/contracts/src/ipc.ts`
+- `packages/contracts/test/ipc.test.ts`

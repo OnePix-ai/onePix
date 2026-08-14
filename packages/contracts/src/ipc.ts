@@ -279,9 +279,17 @@ export const rendererProviderProfileSchema = z.object({
 
 const invalidRendererProviderTemplateInput = Object.freeze({ invalid: true });
 
+function cloneRendererProviderTemplateInput(value: unknown): unknown {
+  try {
+    return cloneRendererSafeMetadataValue(value) ?? invalidRendererProviderTemplateInput;
+  } catch {
+    return invalidRendererProviderTemplateInput;
+  }
+}
+
 /** Catalog-authored templates have no mutable config or credential reference. */
 export const rendererProviderTemplateSchema = z.preprocess(
-  (value) => cloneRendererSafeMetadataValue(value) ?? invalidRendererProviderTemplateInput,
+  cloneRendererProviderTemplateInput,
   providerTemplateSchema,
 );
 

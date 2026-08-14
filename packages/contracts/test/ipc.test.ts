@@ -10,6 +10,7 @@ import {
   ipcContract,
   projectTaskActivity,
   progressEventSchema,
+  rendererProviderTemplateSchema,
   taskActivitySchema,
   type IpcRequest,
   type IpcResponse,
@@ -778,6 +779,11 @@ describe("ipcContract", () => {
               kind: "single-line",
               name: "base_path",
             },
+            {
+              default: "/v1/chat/completions",
+              kind: "single-line",
+              name: "chat_path",
+            },
           ],
         }],
       },
@@ -794,6 +800,9 @@ describe("ipcContract", () => {
       { ...template, display_name: "/private/provider.json" },
       { ...template, display_name: `snapshot ${snapshotId}` },
       { ...template, display_name: "sk-this-is-a-recognizable-secret-value" },
+      { ...template, display_name: "/v1/sk-proj-1234567890abcdef" },
+      { ...template, display_name: "/v1/task_render_job" },
+      { ...template, display_name: `/v1/${snapshotId}` },
       {
         ...template,
         editable_fields: [{
@@ -949,6 +958,35 @@ describe("ipcContract", () => {
       value: { templates: [rendererTemplate(accessorMetadata)] },
     }).success).toBe(false);
     expect(getterReads).toBe(0);
+  });
+
+  it.each([
+    ["getPrototypeOf", {
+      getPrototypeOf() {
+        throw new Error("prototype trap executed");
+      },
+    }],
+    ["ownKeys", {
+      ownKeys() {
+        throw new Error("own keys trap executed");
+      },
+    }],
+    ["getOwnPropertyDescriptor", {
+      getOwnPropertyDescriptor() {
+        throw new Error("descriptor trap executed");
+      },
+    }],
+  ] as const)("contains hostile %s Proxy traps at the Renderer template boundary", (
+    _trap,
+    handler,
+  ) => {
+    const rootProxy = new Proxy(rendererTemplate({ metadata: { type: "object" } }), handler);
+    const nestedProxy = new Proxy({ metadata: { type: "object" } }, handler);
+
+    for (const input of [rootProxy, rendererTemplate(nestedProxy)]) {
+      expect(() => rendererProviderTemplateSchema.safeParse(input)).not.toThrow();
+      expect(rendererProviderTemplateSchema.safeParse(input).success).toBe(false);
+    }
   });
 
   it.each([
