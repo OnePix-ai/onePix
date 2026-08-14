@@ -1,8 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
   type ProviderRegistrySnapshot,
+  type ProviderCapabilityDefaults,
+  type ProviderProfileDraft,
   type ProviderSnapshotMigrationCatalog,
+  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type WorkflowDescriptor,
   type WorkflowExecutionPort,
   modelDescriptorSchema,
@@ -13,7 +17,8 @@ import {
   providerEndpointSchema,
   providerFailureSchema,
   ProviderOperationError,
-  safeProviderProfileV4Schema as safeProviderProfileSchema,
+  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   workflowIdSchema,
   workflowDescriptorSchema,
 } from "@onepix/model-ports";
@@ -111,6 +116,27 @@ function legacyV3Profile(input: {
 }
 
 describe("provider contracts", () => {
+  it("preserves the exact optional fields of legacy public provider types", () => {
+    expectTypeOf<{ readonly credential_ref: undefined }>()
+      .not.toMatchTypeOf<Pick<SafeProviderProfile, "credential_ref">>();
+    expectTypeOf<{ readonly profile_id: undefined }>()
+      .not.toMatchTypeOf<Pick<ProviderProfileDraft, "profile_id">>();
+    expectTypeOf<{ readonly text: undefined }>()
+      .not.toMatchTypeOf<Pick<ProviderCapabilityDefaults, "text">>();
+    expectTypeOf<{ readonly credential_ref: undefined }>()
+      .toMatchTypeOf<Pick<SafeProviderProfileV4, "credential_ref">>();
+  });
+
+  it("keeps the legacy profile schema distinct from the strict V4 schema", () => {
+    const legacyProfile = legacyV3Profile({
+      display_name: "Legacy Text",
+      profile_id: "provider_profile_01j00000000000000000000000",
+    });
+
+    expect(safeProviderProfileSchema.parse(legacyProfile)).toEqual(legacyProfile);
+    expect(safeProviderProfileV4Schema.safeParse(legacyProfile).success).toBe(false);
+  });
+
   it("shares provider profile identity with the domain contract", async () => {
     const [domain, root, identity] = await Promise.all([
       import("@onepix/domain"),
@@ -481,7 +507,7 @@ describe("provider contracts", () => {
       provider_id: "comfyui.local",
       result_origins: [],
     };
-    expect(safeProviderProfileSchema.parse(localProfile)).toMatchObject({
+    expect(safeProviderProfileV4Schema.parse(localProfile)).toMatchObject({
       endpoint: { kind: "comfyui-local" },
     });
     expect(() => providerEndpointSchema.parse({
@@ -492,7 +518,7 @@ describe("provider contracts", () => {
       ...localProfile.endpoint,
       origin: "http://localhost:8188",
     })).toThrow();
-    expect(() => safeProviderProfileSchema.parse({
+    expect(() => safeProviderProfileV4Schema.parse({
       ...localProfile,
       endpoint: {
         kind: "https",
@@ -542,7 +568,7 @@ describe("provider contracts", () => {
     } as const;
 
     expect(providerEndpointSchema.parse(endpoint)).toEqual(endpoint);
-    expect(safeProviderProfileSchema.parse(profile)).toMatchObject({
+    expect(safeProviderProfileV4Schema.parse(profile)).toMatchObject({
       credential_kind: "none",
       enabled: true,
       endpoint,
@@ -565,9 +591,9 @@ describe("provider contracts", () => {
       },
       { ...profile, result_origins: ["https://speech.platform.bing.com"] },
     ]) {
-      expect(() => safeProviderProfileSchema.parse(candidate)).toThrow();
+      expect(() => safeProviderProfileV4Schema.parse(candidate)).toThrow();
     }
-    expect(() => safeProviderProfileSchema.parse({
+    expect(() => safeProviderProfileV4Schema.parse({
       ...profile,
       credential_kind: "none",
       endpoint: {
@@ -602,7 +628,7 @@ describe("provider contracts", () => {
       result_origins: ["https://a.example", "https://b.example"],
     };
 
-    expect(safeProviderProfileSchema.parse(profile).result_origins).toEqual([
+    expect(safeProviderProfileV4Schema.parse(profile).result_origins).toEqual([
       "https://a.example",
       "https://b.example",
     ]);
@@ -613,9 +639,9 @@ describe("provider contracts", () => {
       ["https://*.example"],
       Array.from({ length: 9 }, (_, index) => `https://${index}.example`),
     ]) {
-      expect(() => safeProviderProfileSchema.parse({ ...profile, result_origins })).toThrow();
+      expect(() => safeProviderProfileV4Schema.parse({ ...profile, result_origins })).toThrow();
     }
-    expect(() => safeProviderProfileSchema.parse({
+    expect(() => safeProviderProfileV4Schema.parse({
       ...profile,
       connection_mode: "direct",
     })).toThrow();
@@ -673,7 +699,7 @@ describe("provider contracts", () => {
         origin,
         proxy: null,
       })).toThrow();
-      expect(() => safeProviderProfileSchema.parse({
+      expect(() => safeProviderProfileV4Schema.parse({
         ...profile,
         result_origins: [origin],
       })).toThrow();
@@ -685,7 +711,7 @@ describe("provider contracts", () => {
         origin,
         proxy: null,
       })).toMatchObject({ origin });
-      expect(safeProviderProfileSchema.parse({
+      expect(safeProviderProfileV4Schema.parse({
         ...profile,
         endpoint: { ...profile.endpoint, origin },
         result_origins: [origin],
@@ -718,23 +744,23 @@ describe("provider contracts", () => {
       result_origins: [],
     };
 
-    expect(safeProviderProfileSchema.parse(httpsProfile).credential_kind)
+    expect(safeProviderProfileV4Schema.parse(httpsProfile).credential_kind)
       .toBe("kling-access-secret");
-    expect(safeProviderProfileSchema.parse({
+    expect(safeProviderProfileV4Schema.parse({
       ...httpsProfile,
       credential_kind: "bearer",
       credential_ref: undefined,
       enabled: false,
     }).credential_kind).toBe("bearer");
-    expect(() => safeProviderProfileSchema.parse({
+    expect(() => safeProviderProfileV4Schema.parse({
       ...httpsProfile,
       credential_kind: "none",
     })).toThrow();
-    expect(() => safeProviderProfileSchema.parse({
+    expect(() => safeProviderProfileV4Schema.parse({
       ...httpsProfile,
       credential_ref: undefined,
     })).toThrow();
-    expect(() => safeProviderProfileSchema.parse({
+    expect(() => safeProviderProfileV4Schema.parse({
       ...httpsProfile,
       credential_kind: "none",
       credential_ref: undefined,
@@ -745,7 +771,7 @@ describe("provider contracts", () => {
         proxy: null,
       },
     })).not.toThrow();
-    expect(() => safeProviderProfileSchema.parse({
+    expect(() => safeProviderProfileV4Schema.parse({
       ...httpsProfile,
       credential_kind: "none",
       endpoint: {
@@ -923,7 +949,7 @@ describe("provider contracts", () => {
   });
 
   it("parses one safe provider snapshot and rejects secrets or unresolved defaults", () => {
-    const profile = safeProviderProfileSchema.parse({
+    const profile = safeProviderProfileV4Schema.parse({
       ...v4ProfileIdentity("Text", "openai-compatible"),
       adapter: { id: "openai-compatible", version: "1.0.0" },
       credential_kind: "bearer",
@@ -958,7 +984,7 @@ describe("provider contracts", () => {
       revision: 1,
       schema_version: 4,
     }).profiles).toHaveLength(1);
-    expect(() => safeProviderProfileSchema.parse({
+    expect(() => safeProviderProfileV4Schema.parse({
       ...profile,
       api_key: "must-not-cross",
     })).toThrow();
@@ -1000,8 +1026,8 @@ describe("provider contracts", () => {
       result_origins: ["https://provider.example"],
     };
 
-    expect(safeProviderProfileSchema.parse(disabledProfile).enabled).toBe(false);
-    expect(() => safeProviderProfileSchema.parse({ ...disabledProfile, enabled: true })).toThrow();
+    expect(safeProviderProfileV4Schema.parse(disabledProfile).enabled).toBe(false);
+    expect(() => safeProviderProfileV4Schema.parse({ ...disabledProfile, enabled: true })).toThrow();
     expect(() => providerConfigSnapshotBodySchema.parse({
       defaults: {
         text: {
@@ -1082,7 +1108,7 @@ describe("provider contracts", () => {
   });
 
   it("resolves same-provider defaults through the exact profile identity", () => {
-    const firstProfile = safeProviderProfileSchema.parse({
+    const firstProfile = safeProviderProfileV4Schema.parse({
       ...v4ProfileIdentity("First Text", "openai-compatible"),
       adapter: { id: "openai-compatible", version: "1.0.0" },
       credential_kind: "bearer",
@@ -1105,7 +1131,7 @@ describe("provider contracts", () => {
       provider_id: "openai-compatible",
       result_origins: ["https://first.example"],
     });
-    const secondProfile = safeProviderProfileSchema.parse({
+    const secondProfile = safeProviderProfileV4Schema.parse({
       ...firstProfile,
       alias: "Second Text",
       credential_ref: "credential_01j00000000000000000000001",
@@ -1142,7 +1168,7 @@ describe("provider contracts", () => {
   });
 
   it("rejects duplicate profile IDs in a snapshot body", () => {
-    const profile = safeProviderProfileSchema.parse({
+    const profile = safeProviderProfileV4Schema.parse({
       ...v4ProfileIdentity("Text", "openai-compatible"),
       adapter: { id: "openai-compatible", version: "1.0.0" },
       credential_kind: "bearer",
@@ -1199,7 +1225,7 @@ describe("provider contracts", () => {
   });
 
   it("accepts full snapshots only with a deterministic snapshot identifier", () => {
-    const profile = safeProviderProfileSchema.parse({
+    const profile = safeProviderProfileV4Schema.parse({
       ...v4ProfileIdentity("Text", "openai-compatible"),
       adapter: { id: "openai-compatible", version: "1.0.0" },
       credential_kind: "bearer",

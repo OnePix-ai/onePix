@@ -244,7 +244,7 @@ const legacyProviderEndpointSchema = z.discriminatedUnion("kind", [
 export interface SafeProviderProfile {
   readonly adapter: AdapterIdentity;
   readonly credential_kind: z.infer<typeof providerProfileDraftCredentialKindSchema>;
-  readonly credential_ref?: CredentialRef | undefined;
+  readonly credential_ref?: CredentialRef;
   readonly display_name: string;
   readonly endpoint: z.infer<typeof providerProfileDraftEndpointSchema>;
   readonly enabled: boolean;
@@ -391,11 +391,12 @@ export const safeProviderProfileSchema = safeProviderProfileObjectSchema
 
 export interface SafeProviderProfileV4 extends Omit<
   SafeProviderProfile,
-  "credential_kind" | "endpoint"
+  "credential_kind" | "credential_ref" | "endpoint"
 > {
   readonly alias: string;
   readonly config: StrictJsonRecord;
   readonly credential_kind: ProviderCredentialKind;
+  readonly credential_ref?: CredentialRef | undefined;
   readonly endpoint: ProviderEndpoint;
   readonly template_id: ProviderTemplateId;
   readonly template_version: number;
@@ -421,7 +422,7 @@ export const providerProfileDraftSchema = safeProviderProfileObjectSchema
   .extend({ profile_id: providerProfileIdSchema.optional() })
   .superRefine(refineSafeProviderProfile);
 export interface ProviderProfileDraft extends Omit<SafeProviderProfile, "profile_id"> {
-  readonly profile_id?: ProviderProfileId | undefined;
+  readonly profile_id?: ProviderProfileId;
 }
 
 const legacyProviderCapabilityDefaultsSchema = z.object({
@@ -434,12 +435,12 @@ const legacyProviderCapabilityDefaultsSchema = z.object({
 }).strict();
 
 export interface ProviderCapabilityDefaults {
-  readonly image?: CapabilitySelection | undefined;
-  readonly speech?: CapabilitySelection | undefined;
-  readonly text?: CapabilitySelection | undefined;
-  readonly video?: CapabilitySelection | undefined;
-  readonly vision?: CapabilitySelection | undefined;
-  readonly workflow?: CapabilitySelection | undefined;
+  readonly image?: CapabilitySelection;
+  readonly speech?: CapabilitySelection;
+  readonly text?: CapabilitySelection;
+  readonly video?: CapabilitySelection;
+  readonly vision?: CapabilitySelection;
+  readonly workflow?: CapabilitySelection;
 }
 
 export const providerCapabilityDefaultsSchema = legacyProviderCapabilityDefaultsSchema;

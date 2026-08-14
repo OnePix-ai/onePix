@@ -16,7 +16,7 @@ export function createProviderConfigSnapshot(
   const digest = createHash("sha256")
     .update(canonicalProviderJson(body), "utf8")
     .digest("hex");
-  return freezeValue(providerConfigSnapshotSchema.parse({
+  return cloneAndFreezeValue(providerConfigSnapshotSchema.parse({
     ...body,
     snapshot_id: `provider_snapshot_${digest}`,
   })) as ProviderConfigSnapshot;
@@ -36,8 +36,12 @@ export function verifyProviderConfigSnapshot(value: unknown): ProviderConfigSnap
   return canonical;
 }
 
-function freezeValue<Value>(value: Value): Value {
-  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return value;
-  for (const nested of Object.values(value)) freezeValue(nested);
-  return Object.freeze(value);
+function cloneAndFreezeValue<Value>(value: Value): Value {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return Object.freeze(value.map(cloneAndFreezeValue)) as Value;
+  }
+  return Object.freeze(Object.fromEntries(
+    Object.entries(value).map(([key, nested]) => [key, cloneAndFreezeValue(nested)]),
+  )) as Value;
 }
