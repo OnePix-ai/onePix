@@ -160,6 +160,46 @@ Project relocation and removal acquire `lease`, then re-read the record before
 applying their expected-revision mutation. A parent crash closes the control
 pipe; the helper exits and the operating system releases the lock.
 
+### 4.4 Lease liveness and mutation fence
+
+The `lease` command uses protocol `1.1`. After `lease-acquired`, the TypeScript
+client sends one strictly sequenced `keepalive` frame every 500 milliseconds and
+waits for the matching `lease-alive` frame before scheduling the next one. There
+is never more than one keepalive in flight. Publication remains on the same
+protocol version but does not emit keepalive frames because its existing frame
+stream already proves parent liveness.
+
+Keepalive traffic resets only the helper's two-second idle-frame deadline. It
+does not reset the ten-minute whole-process deadline. Pipe closure, a malformed
+or missing acknowledgment, an idle or total timeout, or helper exit permanently
+marks the opaque lease authority lost. The client stops its timer, aborts a
+lease-bound signal, waits for the actual child exit, and releases the global
+permit exactly once. It never reports a lost lease as released.
+
+Durable publication intents record protocol `1.1`. A pre-existing `1.0`
+development intent is treated as a foreign binding and fails closed; it is not
+rewritten, adopted, or used to infer filesystem ownership.
+
+The Main wrapper receives a runtime-opaque lease guard containing only the
+aborted signal and an asynchronous `verifyActive()` fence. `verifyActive()` is
+serialized with the automatic keepalive loop and succeeds only after a fresh
+native `lease-alive` acknowledgment. Relocation verifies the guard after the
+folder picker, after canonicalization, after the repository re-read, and
+immediately before the repository mutation. Removal verifies after the
+repository re-read and immediately before its mutation. A lost guard causes a
+sanitized failure with zero new repository mutations or file-grant
+invalidations. The operation is still awaited; lease loss is never implemented
+as `Promise.race`, so an abandoned picker or mutation cannot continue outside
+the wrapper's ownership.
+
+This is a liveness fence, not an operating-system transactional fence around the
+TypeScript repository call. It proves that the native helper held the lock when
+the final acknowledgment was produced and closes all deterministic timeout and
+observed-exit paths. An unobservable process failure in the instruction window
+after that acknowledgment and before the repository mutation remains outside
+the cross-process protocol's guarantee; moving the repository mutation into the
+native helper would be a separate architecture change.
+
 ## 5. Native Filesystem Protocol
 
 ### 5.1 Transport
@@ -171,7 +211,7 @@ shell configuration.
 
 Communication uses newline-delimited JSON with:
 
-- an exact `protocol_version` of `1.0`;
+- an exact `protocol_version` of `1.1`;
 - exact key allowlists for every frame;
 - monotonically increasing frame sequence numbers;
 - exact artifact index, relative path, byte count, and digest binding;
@@ -374,7 +414,7 @@ Each release target verifies:
 - exactly one correct helper is packaged outside ASAR;
 - the packaged bytes match the signed release manifest;
 - the executable starts with an empty/minimal environment and reports protocol
-  `1.0`;
+  `1.1`;
 - a smoke publication succeeds on the runner filesystem;
 - an existing target remains unchanged;
 - license, SBOM, signing, and target evidence include the helper.

@@ -22,6 +22,7 @@
 - The explicit threat model and same-user limitation in `docs/superpowers/specs/2026-08-13-native-project-output-publication-design.md` must be preserved verbatim in security-facing documentation and tests.
 - Ambiguous, timed-out, identity-mismatched, or failed staging is retained; later runs never adopt or recursively delete a directory by prefix or manifest content.
 - Native dependencies and the Rust toolchain are pinned; the helper is hashed, target-bound, packaged outside ASAR, and included in signing, licenses, SBOM, and release evidence.
+- The native protocol version is `1.1`; lease keepalive is fixed at 500 ms, the helper idle-frame deadline remains 2 seconds, and the whole-process deadline remains 10 minutes.
 - Use test-first development, strict TypeScript, narrow exports, strict protocol allowlists, bounded resources, and sanitized errors.
 
 ---
@@ -61,7 +62,7 @@
 - Modify: `resources/third-party/release/third-party.cdx.json`
 
 **Interfaces:**
-- Consumes: trusted command-line values `publish | lease`, repository-owned lease root, canonical project root, validated `project_id`, `task_id`, `attempt_id`, expected revision, slot number, manifest digest, and protocol `1.0`.
+- Consumes: trusted command-line values `publish | lease`, repository-owned lease root, canonical project root, validated `project_id`, `task_id`, `attempt_id`, expected revision, slot number, manifest digest, and protocol `1.1`.
 - Produces: strict stdin/stdout NDJSON frames represented by `InputFrame` and `OutputFrame`; `ProtocolMachine::accept(InputFrame) -> Result<Action, GuardError>`; bounded `ArtifactSpec` values.
 
 - [ ] **Step 1: Provision and verify the pinned Rust toolchain**
@@ -84,7 +85,7 @@ Expected: both version commands report exactly `1.85.1`.
 Add table-driven Rust tests that assert only these exact sequences are accepted:
 
 ```rust
-hello(1.0) -> ready(1.0)
+hello(1.1) -> ready(1.1)
 publish(meta) -> lease_acquired(root_identity)
 manifest([artifact...]) -> artifact_ready(index)
 chunk(index, sequence, base64) ... -> artifact_verified(index)
@@ -304,7 +305,7 @@ Expected: FAIL because the resolver and client do not exist.
 - [ ] **Step 3: Implement narrow manifest and protocol parsers**
 
 Use strict Zod objects with exact target enum
-`darwin-x64 | darwin-arm64 | win32-x64 | linux-x64`, protocol literal `1.0`,
+`darwin-x64 | darwin-arm64 | win32-x64 | linux-x64`, protocol literal `1.1`,
 SHA-256, byte size, relative packaged path, and binary version. Do not export an
 absolute path. Resolve and hash the binary from the trusted resources root,
 reject symlinks, verify containment and target, then return a WeakMap-backed
@@ -361,7 +362,7 @@ git commit -m "feat: supervise native filesystem guard"
 
 - [ ] **Step 1: Add intent-store RED tests**
 
-Define a strict record with `schema_version: 1`, protocol `1.0`, task/project IDs,
+Define a strict record with `schema_version: 1`, protocol `1.1`, task/project IDs,
 expected project revision, random attempt ID, manifest digest, artifact count,
 total bytes, slot `0..31`, timestamps, and state
 `prepared | committed | retained`.
@@ -498,6 +499,157 @@ git add apps/desktop/src/main/project-mutation-lease.ts apps/desktop/src/main/pr
 git commit -m "fix: lease project root mutations"
 ```
 
+## Task 5A: Keep native leases alive and fence root mutations
+
+**Files:**
+- Modify: `native/onepix-fs-guard/src/protocol.rs`
+- Modify: `native/onepix-fs-guard/src/main.rs`
+- Modify: `native/onepix-fs-guard/tests/protocol.rs`
+- Modify: `native/onepix-fs-guard/tests/lease.rs`
+- Modify: `apps/desktop/src/native-fs-guard/manifest.ts`
+- Modify: `apps/desktop/src/native-fs-guard/protocol.ts`
+- Modify: `apps/desktop/src/native-fs-guard/client.ts`
+- Modify: `packages/persistence/src/project-output-intent-store.ts`
+- Modify: `packages/persistence/test/project-output-intent-store.test.ts`
+- Modify: `apps/desktop/src/main/project-mutation-lease.ts`
+- Modify: `apps/desktop/src/main/project-service.ts`
+- Modify: `apps/desktop/test/native-fs-guard-client.test.ts`
+- Modify: `apps/desktop/test/project-mutation-lease.test.ts`
+- Modify: `apps/desktop/test/project-service.test.ts`
+
+**Interfaces:**
+- Consumes: the reviewed opaque lease authority, native process supervisor,
+  project picker, project repository, and exact protocol schemas from Tasks 2,
+  3, and 5.
+- Produces: protocol `1.1` frames `keepalive` and `lease-alive`; a
+  `ProjectMutationLease.verifyActive(): Promise<void>` liveness fence and
+  `signal: AbortSignal`; and
+  `ProjectMutationLeasePort.withLease(projectId, operation)` where `operation`
+  receives a Main-only `ProjectMutationLeaseGuard` with the same two narrow
+  capabilities.
+
+- [ ] **Step 1: Add native lease-liveness RED tests**
+
+Add literal protocol tests proving that `keepalive` is accepted only in
+`LeaseHeld`, consumes the next exact input sequence, emits `lease-alive` at the
+next exact output sequence, rejects duplicates/out-of-order/extra keys, and does
+not reset the ten-minute total deadline. Add a real process test that acquires a
+lease, exchanges keepalives for more than the two-second idle deadline, and
+proves a second process cannot acquire the same project until the first releases
+or exits.
+
+- [ ] **Step 2: Run native RED tests**
+
+Run:
+
+```bash
+cargo +1.85.1 test --manifest-path native/onepix-fs-guard/Cargo.toml --test protocol --test lease
+```
+
+Expected: FAIL because protocol `1.1`, `keepalive`, and `lease-alive` do not
+exist and the current helper drops the lease after two idle seconds.
+
+- [ ] **Step 3: Implement the native heartbeat state**
+
+Add strict `KeepAlive` input/output/action/result variants. In `run_lease`,
+acknowledge keepalive only while the `ProjectLease` value is still owned. Keep
+the two-second `DeadlineReader` idle limit and ten-minute `TotalDeadline`
+unchanged; only a successfully decoded next frame resets idle. Preserve the
+single terminal/output-sequence and bounded input/output rules.
+
+- [ ] **Step 4: Add supervised-client RED tests**
+
+Using the real packaged-helper resolver boundary or the existing behaviorally
+complete helper fixture, prove: automatic 500 ms keepalive holds the same
+project lease beyond two seconds; one keepalive is in flight; release waits for
+an in-flight acknowledgment; wrong/missing/trailing acknowledgments and forced
+helper exit abort `signal`, make `verifyActive()` reject with a sanitized code,
+wait for actual exit, and release the module-global permit once; total timeout
+is not extended by keepalive; clone/foreign/double release remain rejected.
+
+- [ ] **Step 5: Run TypeScript client RED tests**
+
+Run:
+
+```bash
+pnpm vitest run apps/desktop/test/native-fs-guard-client.test.ts
+```
+
+Expected: FAIL because the current client sends no keepalive and exposes only
+`release()`.
+
+- [ ] **Step 6: Implement serialized client liveness**
+
+Bump `NATIVE_FS_GUARD_PROTOCOL_VERSION` to `1.1`. Extend the strict Zod output
+schema with `lease-alive`. Give each WeakMap lease record a single serialized
+command lane, a 500 ms unref'ed timer, an `AbortController`, and exact next
+sequence state. `verifyActive()` enqueues an immediate keepalive and waits for
+its acknowledgment. `release()` closes scheduling, waits for the current lane,
+sends the next exact release frame, waits for actual exit, and disposes timer,
+listeners, controller, and permit exactly once. A loss path aborts the signal,
+stops scheduling, waits for actual exit, and never fabricates `released`.
+Update the durable project-output intent protocol literal to `1.1`; an existing
+`1.0` intent is a foreign binding and remains fail-closed rather than being
+silently upgraded or adopted.
+
+- [ ] **Step 7: Add Main mutation-fence RED tests**
+
+Add real-boundary tests in which relocation's picker stays open for more than
+two seconds while a competing same-project lease remains excluded. Add
+deterministic helper-loss tests before picker return and immediately before the
+repository mutation; both must yield zero repository mutations and zero grant
+invalidations. Verify distinct projects still proceed, picker cancellation
+releases cleanly, and the operation remains awaited after signal abort rather
+than being abandoned through `Promise.race`.
+
+- [ ] **Step 8: Implement the Main-only guard**
+
+Change the port to:
+
+```ts
+interface ProjectMutationLeaseGuard {
+  readonly signal: AbortSignal;
+  verifyActive(): Promise<void>;
+}
+
+interface ProjectMutationLeasePort {
+  withLease<T>(
+    projectId: ProjectId,
+    operation: (guard: ProjectMutationLeaseGuard) => Promise<T>,
+  ): Promise<T>;
+}
+```
+
+Keep the native authority private to the wrapper. In relocate, call
+`verifyActive()` after picker return, after canonicalization, after project
+revision re-read, and directly before `projects.relocate`. In remove, call it
+after revision re-read and directly before `projects.remove`. Merge the IPC
+abort signal with the lease signal only for checks; do not race or abandon the
+operation. Preserve the original operation error over cleanup errors and keep
+success invalidation after the repository mutation.
+
+- [ ] **Step 9: Run GREEN and regression gates**
+
+Run:
+
+```bash
+cargo +1.85.1 fmt --manifest-path native/onepix-fs-guard/Cargo.toml -- --check
+cargo +1.85.1 clippy --locked --manifest-path native/onepix-fs-guard/Cargo.toml --all-targets -- -D warnings
+cargo +1.85.1 test --locked --manifest-path native/onepix-fs-guard/Cargo.toml
+pnpm vitest run apps/desktop/test/native-fs-guard-client.test.ts apps/desktop/test/project-mutation-lease.test.ts apps/desktop/test/project-service.test.ts apps/desktop/test/ipc-handlers.test.ts
+pnpm typecheck
+pnpm --filter @onepix/desktop build
+```
+
+Expected: PASS with no unhandled process, timer, listener, or open-handle output.
+
+- [ ] **Step 10: Commit the cross-task repair**
+
+```bash
+git add native/onepix-fs-guard apps/desktop/src/native-fs-guard packages/persistence/src/project-output-intent-store.ts packages/persistence/test/project-output-intent-store.test.ts apps/desktop/src/main/project-mutation-lease.ts apps/desktop/src/main/project-service.ts apps/desktop/test/native-fs-guard-client.test.ts apps/desktop/test/project-mutation-lease.test.ts apps/desktop/test/project-service.test.ts docs/superpowers/specs/2026-08-13-native-project-output-publication-design.md docs/superpowers/plans/2026-08-13-native-project-output-publication.md
+git commit -m "fix: keep project mutation leases alive"
+```
+
 ## Task 6: Retryable Agent Batch workspace rollback
 
 **Files:**
@@ -619,7 +771,7 @@ It copies only the exact executable into `.cache/native-fs-guard/<runtime-target
 `manifest.mjs` hashes bytes and writes a canonical target record beside the
 exact built binary in `.cache/native-fs-guard/<runtime-target>/`; neither binary
 nor generated target manifest is committed. The committed `policy.json` fixes
-protocol `1.0`, allowed runtime targets, binary names, and target-manifest schema
+protocol `1.1`, allowed runtime targets, binary names, and target-manifest schema
 without foreign-platform hashes. `verify.mjs` checks target, version, digest,
 size, type, safe platform permissions/ACL, and protocol self-test.
 `smoke.mjs` publishes one two-file tree, proves existing-target no-overwrite, and
