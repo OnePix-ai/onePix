@@ -107,6 +107,14 @@ describe("provider template contracts", () => {
     expect(Object.isFrozen(template)).toBe(true);
     expect(Object.isFrozen(template.profile_defaults)).toBe(true);
     expect(Object.isFrozen(template.editable_fields)).toBe(true);
+    if (false) {
+      // @ts-expect-error Parsed templates expose a readonly field collection.
+      template.editable_fields.push({ kind: "origin", name: "origin" });
+      // @ts-expect-error Parsed template field descriptors are readonly.
+      template.editable_fields[0]!.name = "replacement";
+      // @ts-expect-error Parsed profile defaults expose readonly models.
+      template.profile_defaults.models.push(textModel);
+    }
     expect(() => providerTemplateSchema.parse({
       ...template,
       capabilities: ["text", "text"],
@@ -128,6 +136,23 @@ describe("provider template contracts", () => {
         ...profileDefaults,
         credential_ref: "credential_01j00000000000000000000000",
       },
+    })).toThrow();
+  });
+
+  it.each([
+    { default: "sk-...", kind: "single-line", name: "api_key" },
+    { default: "sk-providers-secret-value", kind: "single-line", name: "group" },
+    { default: "us", kind: "enum", name: "region", options: ["sk-...", "us"] },
+    { default: "us\nwest", kind: "enum", name: "region", options: ["us\nwest"] },
+  ])("rejects credential-shaped or unsafe editable field data %#", (field) => {
+    expect(() => providerTemplateSchema.parse({
+      capabilities: ["text"],
+      display_name: "OpenAI-compatible Text",
+      editable_fields: [field],
+      profile_defaults: profileDefaults,
+      provider_id: "openai-compatible",
+      template_id: "openai-compatible",
+      template_version: 1,
     })).toThrow();
   });
 });

@@ -38,8 +38,79 @@ export function normalizeProviderAlias(value: string): string {
 }
 
 export const providerEditableFieldNameSchema = z.string()
-  .regex(/^[a-z][a-z0-9_]{0,63}$/u);
+  .regex(/^[a-z][a-z0-9_]{0,63}$/u)
+  .superRefine((value, context) => {
+    if (credentialFieldNames.has(value)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Provider editable field name must not identify a credential",
+      });
+    }
+  });
 export type ProviderEditableFieldName = z.infer<typeof providerEditableFieldNameSchema>;
+
+const credentialFieldNames = new Set([
+  "access_token",
+  "api_key",
+  "api_token",
+  "apikey",
+  "auth_token",
+  "bearer_token",
+  "client_secret",
+  "credential",
+  "credential_ref",
+  "password",
+  "secret",
+  "token",
+]);
+
+function isCredentialLikeValue(value: string): boolean {
+  return /^(?:sk-(?:[a-z0-9_-]{16,}|\.{3,})|AIza[a-z0-9_-]{20,}|xox[baprs]-[a-z0-9-]+)$/iu.test(value) ||
+    /^(?:Bearer|Basic)\s+\S+$/iu.test(value) ||
+    /(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|credential|password)\s*[:=]\s*\S+/iu.test(value) ||
+    /^eyJ[a-z0-9_-]{10,}\.[a-z0-9_-]+\.[a-z0-9_-]+$/iu.test(value);
+}
+
+const safeEditableTextSchema = z.string().max(128).superRefine((value, context) => {
+  if (/[\r\n\p{Cc}\p{Cf}]/u.test(value)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Editable text is invalid",
+    });
+  }
+  if (isCredentialLikeValue(value)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Editable text must not contain a credential",
+    });
+  }
+});
+
+interface ProviderEditableFieldBase {
+  readonly name: ProviderEditableFieldName;
+}
+
+export type ProviderEditableField =
+  | (ProviderEditableFieldBase & Readonly<{ kind: "origin" }>)
+  | (ProviderEditableFieldBase & Readonly<{ kind: "model-id" }>)
+  | (ProviderEditableFieldBase & Readonly<{ default?: boolean; kind: "boolean" }>)
+  | (ProviderEditableFieldBase & Readonly<{
+      default?: number;
+      kind: "integer";
+      maximum?: number;
+      minimum?: number;
+    }>)
+  | (ProviderEditableFieldBase & Readonly<{
+      default?: string;
+      kind: "single-line";
+      maximum?: number;
+      minimum?: number;
+    }>)
+  | (ProviderEditableFieldBase & Readonly<{
+      default?: string;
+      kind: "enum";
+      options: readonly string[];
+    }>);
 
 const editableFieldBaseSchema = z.object({
   name: providerEditableFieldNameSchema,
@@ -75,7 +146,7 @@ const integerEditableFieldSchema = editableFieldBaseSchema.extend({
 });
 
 const singleLineEditableFieldSchema = editableFieldBaseSchema.extend({
-  default: z.string().optional(),
+  default: safeEditableTextSchema.optional(),
   kind: z.literal("single-line"),
   maximum: z.number().int().safe().positive().optional(),
   minimum: z.number().int().safe().nonnegative().optional(),
@@ -85,13 +156,6 @@ const singleLineEditableFieldSchema = editableFieldBaseSchema.extend({
       code: z.ZodIssueCode.custom,
       message: "Editable single-line maximum must not be less than minimum",
       path: ["maximum"],
-    });
-  }
-  if (value.default !== undefined && /[\r\n\p{Cc}\p{Cf}]/u.test(value.default)) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Editable single-line default is invalid",
-      path: ["default"],
     });
   }
   if (value.default !== undefined && value.minimum !== undefined && [...value.default].length < value.minimum) {
@@ -111,9 +175,9 @@ const singleLineEditableFieldSchema = editableFieldBaseSchema.extend({
 });
 
 const enumEditableFieldSchema = editableFieldBaseSchema.extend({
-  default: z.string().optional(),
+  default: safeEditableTextSchema.optional(),
   kind: z.literal("enum"),
-  options: z.array(z.string().min(1).max(128)).min(1),
+  options: z.array(safeEditableTextSchema.min(1)).min(1),
 }).strict().superRefine((value, context) => {
   if (new Set(value.options).size !== value.options.length) {
     context.addIssue({
@@ -131,7 +195,7 @@ const enumEditableFieldSchema = editableFieldBaseSchema.extend({
   }
 });
 
-export const providerEditableFieldSchema = z.discriminatedUnion("kind", [
+export const providerEditableFieldSchema: z.ZodType<ProviderEditableField> = z.discriminatedUnion("kind", [
   editableFieldBaseSchema.extend({ kind: z.literal("origin") }).strict(),
   editableFieldBaseSchema.extend({ kind: z.literal("model-id") }).strict(),
   editableFieldBaseSchema.extend({
@@ -141,8 +205,7 @@ export const providerEditableFieldSchema = z.discriminatedUnion("kind", [
   integerEditableFieldSchema,
   singleLineEditableFieldSchema,
   enumEditableFieldSchema,
-]);
-export type ProviderEditableField = z.infer<typeof providerEditableFieldSchema>;
+]) as z.ZodType<ProviderEditableField>;
 
 function isExactHttpsOrigin(value: string): boolean {
   try {
@@ -170,7 +233,7 @@ export interface ProviderTemplateProfileDefaults {
   readonly result_origins: readonly string[];
 }
 
-export const providerTemplateProfileDefaultsSchema = z.object({
+export const providerTemplateProfileDefaultsSchema: z.ZodType<ProviderTemplateProfileDefaults> = z.object({
   adapter: adapterIdentitySchema,
   credential_kind: providerCredentialKindSchema,
   enabled: z.boolean(),
@@ -214,7 +277,7 @@ export const providerTemplateProfileDefaultsSchema = z.object({
       path: ["result_origins"],
     });
   }
-});
+}) as z.ZodType<ProviderTemplateProfileDefaults>;
 
 function deepFreeze<Value>(value: Value): Value {
   if (value === null || typeof value !== "object" || Object.isFrozen(value)) return value;
@@ -282,4 +345,5 @@ export interface ProviderTemplate {
   readonly template_version: number;
 }
 
-export const providerTemplateSchema = providerTemplateObjectSchema.transform(deepFreeze);
+export const providerTemplateSchema: z.ZodType<ProviderTemplate> = providerTemplateObjectSchema
+  .transform((value) => deepFreeze(value) as ProviderTemplate) as z.ZodType<ProviderTemplate>;
