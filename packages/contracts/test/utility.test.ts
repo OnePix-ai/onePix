@@ -85,6 +85,11 @@ describe("provider Utility contracts", () => {
     },
     {
       ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-renew",
+    },
+    {
+      ...ENVELOPE,
       profile_id: PROFILE_ID,
       type: "provider.test",
     },
@@ -138,6 +143,11 @@ describe("provider Utility contracts", () => {
       ...ENVELOPE,
       reservation_id: REMOVAL_ID,
       type: "provider.removal-released",
+    },
+    {
+      ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-renewed",
     },
     {
       ...ENVELOPE,
@@ -210,6 +220,12 @@ describe("provider Utility contracts", () => {
         path: "/private/tasks/provider-snapshot.json",
         referenced: true,
         type: "provider.profile-referenced",
+      },
+      {
+        ...ENVELOPE,
+        reservation_id: REMOVAL_ID,
+        task_ids: ["task_secret_inventory"],
+        type: "provider.removal-renew",
       },
       {
         ...ENVELOPE,

@@ -120,6 +120,7 @@ describe("PersistentProviderCredentialService", () => {
       () => ids.shift() ?? "credential_01j00000000000000000000009",
       {
         async releaseRemovalReservation() {},
+        async renewRemovalReservation() {},
         async reserveCredentialRemoval(reference) {
           if (await hasCredentialReferences(reference)) {
             throw new Error("credential retained");
@@ -505,6 +506,9 @@ describe("PersistentProviderCredentialService", () => {
       {
         async releaseRemovalReservation(value) {
           events.push(`release:${value}`);
+        },
+        async renewRemovalReservation(value) {
+          events.push(`renew:${value}`);
         },
         async reserveCredentialRemoval(reference) {
           events.push(`reserve:${reference}`);

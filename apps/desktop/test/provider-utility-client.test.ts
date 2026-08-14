@@ -269,7 +269,7 @@ describe("ProviderUtilityClient", () => {
     expect(credentialCommand).not.toHaveProperty("secret");
   });
 
-  it("holds and releases an opaque Utility removal reservation", async () => {
+  it("holds, renews, and releases an opaque Utility removal reservation", async () => {
     const { client, supervisor } = harness();
     const reserved = client.reserveProfileRemoval(PROFILE_ID);
     const reserveCommand = supervisor.commands.at(-1)!;
@@ -291,6 +291,23 @@ describe("ProviderUtilityClient", () => {
       "provider_removal_01j00000000000000000000000",
     );
 
+    const renewed = client.renewRemovalReservation(
+      "provider_removal_01j00000000000000000000000",
+    );
+    const renewCommand = supervisor.commands.at(-1)!;
+    expect(renewCommand).toMatchObject({
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-renew",
+    });
+    supervisor.emit({
+      request_id: renewCommand.request_id,
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-renewed",
+    });
+    await expect(renewed).resolves.toBeUndefined();
+
     const released = client.releaseRemovalReservation(
       "provider_removal_01j00000000000000000000000",
     );
@@ -307,7 +324,7 @@ describe("ProviderUtilityClient", () => {
       type: "provider.removal-released",
     });
     await expect(released).resolves.toBeUndefined();
-    expect(JSON.stringify([reserveCommand, releaseCommand])).not.toMatch(
+    expect(JSON.stringify([reserveCommand, renewCommand, releaseCommand])).not.toMatch(
       /task_ids|snapshot|path|secret/u,
     );
   });

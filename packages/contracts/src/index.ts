@@ -175,6 +175,8 @@ export {
   type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
   type ProviderRemovalReservationId,
+  providerRemovalReservationLeaseTimeoutMs,
+  providerRemovalReservationRenewIntervalMs,
   type ProviderUtilityClient,
   type ProviderUtilityControl,
   type UtilityCommand,

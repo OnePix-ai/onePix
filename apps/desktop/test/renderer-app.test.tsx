@@ -2237,10 +2237,8 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("checkbox", {
       name: "JSON response support",
     }));
-    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
-    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "90000");
-    await userEvent.clear(screen.getByLabelText("Concurrency"));
-    await userEvent.type(screen.getByLabelText("Concurrency"), "3");
+    expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("readOnly", true);
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", true);
     await userEvent.type(
       screen.getByLabelText("Proxy URL (optional)"),
       "https://proxy.example",
@@ -2258,16 +2256,12 @@ describe("Standard Quick Create", () => {
     const savedDraft = workbench.harness.providerUpsert.mock.calls[0]![0];
     expect(savedDraft).toMatchObject({
       enabled: true,
-      limits: {
-        ...PROVIDER_PROFILE.limits,
-        concurrency: 3,
-        total_timeout_ms: 90_000,
-      },
       endpoint: { origin: "https://api.openai.com" },
       model_ids: ["gpt-4.1-nano"],
       profile_id: PROVIDER_PROFILE.profile_id,
     });
     expect(savedDraft).not.toHaveProperty("models");
+    expect(savedDraft).not.toHaveProperty("limits");
     expect(savedDraft).not.toHaveProperty("result_origins");
     expect(savedDraft).not.toHaveProperty("credential_configured");
     expect(workbench.harness.providerSetCredential.mock.invocationCallOrder[0])
@@ -2358,14 +2352,11 @@ describe("Standard Quick Create", () => {
     await userEvent.click(await screen.findByRole("button", {
       name: policyProfile.display_name,
     }));
-    await userEvent.clear(screen.getByLabelText("Concurrency"));
-    await userEvent.type(screen.getByLabelText("Concurrency"), "4");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
-    expect(harness.providerUpsert.mock.calls[0]![0]).toMatchObject({
-      limits: { concurrency: 4 },
-    });
+    expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("limits");
     expect(harness.providerUpsert.mock.calls[0]![0])
       .not.toHaveProperty("result_origins");
     workbench.unmount();
@@ -2515,10 +2506,6 @@ describe("Standard Quick Create", () => {
       screen.getByLabelText("Base URL"),
       "https://api.runninghub.example",
     );
-    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
-    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "75000");
-    await userEvent.clear(screen.getByLabelText("Concurrency"));
-    await userEvent.type(screen.getByLabelText("Concurrency"), "4");
     await userEvent.clear(screen.getByLabelText("Proxy URL (optional)"));
     await userEvent.type(
       screen.getByLabelText("Proxy URL (optional)"),
@@ -2682,7 +2669,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("validates provider URL, model, timeout, concurrency, and optional proxy", async () => {
+  it("validates provider URL, model, and optional proxy with fixed limits", async () => {
     const workbench = renderWorkbench();
     await userEvent.click(await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
@@ -2701,20 +2688,8 @@ describe("Standard Quick Create", () => {
     await screen.findByText("Enter a model ID.");
 
     await userEvent.type(screen.getByLabelText("Model ID"), "gpt-4.1-mini");
-    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
-    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "0");
-    await userEvent.click(save);
-    await screen.findByText("Timeout must be a positive integer.");
-
-    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
-    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "60000");
-    await userEvent.clear(screen.getByLabelText("Concurrency"));
-    await userEvent.type(screen.getByLabelText("Concurrency"), "0");
-    await userEvent.click(save);
-    await screen.findByText("Concurrency must be a positive integer.");
-
-    await userEvent.clear(screen.getByLabelText("Concurrency"));
-    await userEvent.type(screen.getByLabelText("Concurrency"), "2");
+    expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("readOnly", true);
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", true);
     await userEvent.type(
       screen.getByLabelText("Proxy URL (optional)"),
       "https://proxy.example/path",

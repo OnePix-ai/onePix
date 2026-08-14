@@ -43,6 +43,27 @@ import {
 } from
   "../src/utility/provider/profile-references.js";
 
+class ManualTimer {
+  readonly callbacks = new Map<number, () => void>();
+  #sequence = 0;
+
+  clearTimeout(handle: unknown): void {
+    this.callbacks.delete(Number(handle));
+  }
+
+  setTimeout(callback: () => void): number {
+    const handle = ++this.#sequence;
+    this.callbacks.set(handle, callback);
+    return handle;
+  }
+
+  fire(handle: number): void {
+    const callback = this.callbacks.get(handle);
+    this.callbacks.delete(handle);
+    callback?.();
+  }
+}
+
 const PROFILE_ID =
   "provider_profile_01j00000000000000000000000" as ProviderProfileId;
 const OTHER_PROFILE_ID =
@@ -111,6 +132,73 @@ function indexHarness(options: {
 }
 
 describe("ProviderRetainedReferenceIndex", () => {
+  it("renews only the matching live lease and ignores a queued stale expiry", async () => {
+    const timer = new ManualTimer();
+    const reservationIds = [
+      "provider_removal_01j00000000000000000000000",
+      "provider_removal_01j00000000000000000000001",
+    ];
+    const barrier = new ProviderRemovalReservationBarrier({
+      nextReservationId: () => reservationIds.shift()!,
+      references: {
+        hasCredentialReferences: async () => false,
+        hasProfileReferences: async () => false,
+      },
+      reservationTimeoutMs: 3,
+      timer,
+    });
+
+    const first = await barrier.reserveProfile(PROFILE_ID, []);
+    const firstExpiry = timer.callbacks.get(1)!;
+    barrier.renew(first.reservation_id!);
+    firstExpiry();
+    expect(() => barrier.trackSnapshot(SNAPSHOT)).toThrowError(
+      expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVED" }),
+    );
+
+    barrier.release(first.reservation_id!);
+    expect(() => barrier.renew(first.reservation_id!)).toThrowError(
+      expect.objectContaining({
+        code: "PROVIDER_REMOVAL_RESERVATION_INVALID",
+      }),
+    );
+    const second = await barrier.reserveProfile(PROFILE_ID, []);
+    expect(second.reservation_id).toBe(
+      "provider_removal_01j00000000000000000000001",
+    );
+    expect(() => barrier.renew(first.reservation_id!)).toThrowError(
+      expect.objectContaining({
+        code: "PROVIDER_REMOVAL_RESERVATION_INVALID",
+      }),
+    );
+    barrier.release(second.reservation_id!);
+  });
+
+  it("expires a live lease after the heartbeat stops", async () => {
+    const timer = new ManualTimer();
+    const barrier = new ProviderRemovalReservationBarrier({
+      nextReservationId: () =>
+        "provider_removal_01j00000000000000000000000",
+      references: {
+        hasCredentialReferences: async () => false,
+        hasProfileReferences: async () => false,
+      },
+      reservationTimeoutMs: 3,
+      timer,
+    });
+
+    await barrier.reserveProfile(PROFILE_ID, []);
+    expect(() => barrier.trackSnapshot(SNAPSHOT)).toThrow();
+    timer.fire(1);
+    expect(() => barrier.renew(
+      "provider_removal_01j00000000000000000000000",
+    )).toThrowError(expect.objectContaining({
+      code: "PROVIDER_REMOVAL_RESERVATION_INVALID",
+    }));
+    const release = barrier.trackSnapshot(SNAPSHOT);
+    release();
+  });
+
   it("closes the retain/credential gate before checking and holds it until release", async () => {
     const checking = Promise.withResolvers<boolean>();
     const barrier = new ProviderRemovalReservationBarrier({

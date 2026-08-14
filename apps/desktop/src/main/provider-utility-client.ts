@@ -251,6 +251,22 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     }
   }
 
+  async renewRemovalReservation(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void> {
+    const event = await this.#request(
+      "provider.removal-renewed",
+      (metadata) => ({
+        ...metadata,
+        reservation_id: reservationId,
+        type: "provider.removal-renew",
+      }),
+    );
+    if (event.type !== "provider.removal-renewed") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+  }
+
   async applyStartupSnapshot(
     snapshot: ProviderConfigSnapshot,
   ): Promise<ProviderActivationResult> {

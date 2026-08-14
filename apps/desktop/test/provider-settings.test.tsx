@@ -470,17 +470,12 @@ describe("ProviderSettings direct media profiles", () => {
     expect(document.querySelector("[data-provider-editor] details")).toBeNull();
   });
 
-  it("enables, saves, tests, and adopts the canonical Edge profile without credentials", async () => {
+  it("enables, saves, and tests Edge without editing template-owned limits", async () => {
     const fixture = harness([EDGE_PROFILE]);
     const testResult = deferred<Awaited<ReturnType<OnePixApi["providers"]["test"]>>>();
     const canonical: RendererProviderProfile = {
       ...EDGE_PROFILE,
       enabled: true,
-      limits: {
-        ...EDGE_PROFILE.limits,
-        concurrency: 4,
-        total_timeout_ms: 75_000,
-      },
     };
     fixture.upsert.mockResolvedValueOnce(canonical);
     fixture.test.mockReturnValueOnce(testResult.promise);
@@ -488,10 +483,8 @@ describe("ProviderSettings direct media profiles", () => {
 
     await userEvent.click(await screen.findByRole("button", { name: "Edge Speech" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
-    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
-    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "70000");
-    await userEvent.clear(screen.getByLabelText("Concurrency"));
-    await userEvent.type(screen.getByLabelText("Concurrency"), "3");
+    expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("readOnly", true);
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", true);
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
@@ -501,12 +494,13 @@ describe("ProviderSettings direct media profiles", () => {
       profile_id: PROFILES[7]!.profile_id,
     }));
     expect(fixture.upsert.mock.calls[0]![0]).not.toHaveProperty("endpoint");
+    expect(fixture.upsert.mock.calls[0]![0]).not.toHaveProperty("limits");
     expect(fixture.upsert.mock.calls[0]![0]).not.toHaveProperty("result_origins");
     expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty(
       "value",
-      "75000",
+      "60000",
     );
-    expect(screen.getByLabelText("Concurrency")).toHaveProperty("value", "4");
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("value", "2");
 
     const testButton = screen.getByRole("button", { name: "Test Edge Speech" });
     await userEvent.click(testButton);

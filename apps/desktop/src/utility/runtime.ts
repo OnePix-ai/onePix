@@ -121,7 +121,7 @@ export interface UtilityRuntimeOptions {
   providerReferences?: ProviderRetainedReferenceQueries;
   providerRemovals?: Pick<
     ProviderRemovalReservationBarrier,
-    "release" | "reserveCredential" | "reserveProfile"
+    "release" | "renew" | "reserveCredential" | "reserveProfile"
   >;
   renderBridge?: {
     attach(command: UtilityCommand, port: UtilityBridgeMessagePort): void;
@@ -1216,7 +1216,8 @@ export function createUtilityRuntime(
     if (
       command.type === "provider.profile-removal-reserve" ||
       command.type === "provider.credential-removal-reserve" ||
-      command.type === "provider.removal-release"
+      command.type === "provider.removal-release" ||
+      command.type === "provider.removal-renew"
     ) {
       const removals = options.providerRemovals;
       if (removals === undefined) {
@@ -1237,6 +1238,25 @@ export function createUtilityRuntime(
               schema_version: 1,
               timestamp: clock.now().toISOString(),
               type: "provider.removal-released",
+            });
+          });
+        } catch (error) {
+          finishProviderRequest(state, () =>
+            postProviderFailure(command.request_id, error)
+          );
+        }
+        return;
+      }
+      if (command.type === "provider.removal-renew") {
+        try {
+          removals.renew(command.reservation_id);
+          finishProviderRequest(state, () => {
+            post({
+              request_id: command.request_id,
+              reservation_id: command.reservation_id,
+              schema_version: 1,
+              timestamp: clock.now().toISOString(),
+              type: "provider.removal-renewed",
             });
           });
         } catch (error) {
@@ -1616,6 +1636,7 @@ export function createUtilityRuntime(
       case "provider.profile-removal-reserve":
       case "provider.credential-removal-reserve":
       case "provider.removal-release":
+      case "provider.removal-renew":
       case "provider.test":
       case "provider.connection-capabilities":
       case "provider.action-transfer-catalog":

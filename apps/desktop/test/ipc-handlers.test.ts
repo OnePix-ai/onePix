@@ -58,6 +58,10 @@ import { resolveHistoryVideoSaveSelection } from
   "../src/main/history-video-save-selection.js";
 import { ProviderConfigurationCoordinator } from
   "../src/main/provider-configuration-coordinator.js";
+import { createAtomicFileAdapter } from
+  "../src/main/atomic-file-adapter.js";
+import { PersistentProviderSettingsService } from
+  "../src/main/provider-settings-service.js";
 import {
   ProviderUtilityClient,
   type ProviderUtilityClientSupervisor,
@@ -74,6 +78,10 @@ import {
   createUtilityRuntime,
   type UtilityPort,
 } from "../src/utility/runtime.js";
+import {
+  editableProvider,
+  providerUpdate,
+} from "../src/renderer/src/features/settings/ProviderSettings.js";
 import type { CurrentFrameResolver, ResolvedFrame } from "../src/main/sender-policy.js";
 
 class FakeFrame implements ResolvedFrame {
@@ -2203,6 +2211,76 @@ describe("registerIpcHandlers", () => {
       ok: false,
     });
     expect(harness.effects.providerMutations).toHaveLength(1);
+  });
+
+  it("saves a built-in through Renderer, preload, IPC, and the real settings service", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-renderer-provider-save-"));
+    try {
+      let preparedSequence = 0;
+      const settings = await PersistentProviderSettingsService.create({
+        createSnapshot: createProviderConfigSnapshot,
+        credentials: { async configured() { return false; } },
+        file: createAtomicFileAdapter(root, "providers.json"),
+        nextPreparedSettingsId: () =>
+          `prepared_provider_settings_renderer_save_${++preparedSequence}`,
+        nextProfileId: () => PROVIDER_PROFILE_ID,
+      });
+      const created = await settings.prepareCreate({
+        template_id: "openai-compatible",
+      });
+      await settings.commitPrepared(created.prepared_settings_id);
+      const originalDefaults = settings.current().defaults;
+      const originalLimits = settings.current().profiles[0]!.limits;
+      let activeSnapshotId = settings.current().snapshot_id;
+      let utilityCandidate: ProviderConfigSnapshot | undefined;
+      const utility = {
+        activeSnapshotId: () => activeSnapshotId,
+        async activatePrepared() {
+          activeSnapshotId = utilityCandidate!.snapshot_id;
+          return { snapshot_id: activeSnapshotId };
+        },
+        async discardPrepared() {},
+        async prepareSnapshot(snapshot: ProviderConfigSnapshot) {
+          utilityCandidate = snapshot;
+          return {
+            prepared_id: "provider_prepared_01j00000000000000000000000",
+            snapshot_id: snapshot.snapshot_id,
+          };
+        },
+        async prepareWorkflowRefresh() {
+          throw new Error("Workflow refresh is outside this regression");
+        },
+        async restartAndApply(snapshot: ProviderConfigSnapshot) {
+          activeSnapshotId = snapshot.snapshot_id;
+          return { snapshot_id: activeSnapshotId };
+        },
+      };
+      const coordinator = new ProviderConfigurationCoordinator({
+        initialSnapshotId: activeSnapshotId,
+        settings,
+        utility,
+      });
+      const harness = createHarness({ profile: created.profile, ready: true });
+      harness.dependencies.providerConfiguration = coordinator;
+      harness.dependencies.providerSettings = settings;
+      registerIpcHandlers(harness.dependencies);
+      const api = createOnePixApi({
+        invoke: (channel, request) =>
+          handlerFor(harness, channel)(harness.event, request),
+        subscribe: () => () => undefined,
+      });
+      const profile = (await api.providers.list())[0]!;
+
+      await expect(api.providers.update(providerUpdate(
+        profile,
+        editableProvider(profile),
+        profile.enabled,
+      ))).resolves.toMatchObject({ profile_id: PROVIDER_PROFILE_ID });
+      expect(settings.current().profiles[0]!.limits).toEqual(originalLimits);
+      expect(settings.current().defaults).toEqual(originalDefaults);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 
   it("stores a credential once, applies its immutable reference, and never echoes it", async () => {

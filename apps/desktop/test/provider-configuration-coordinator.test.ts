@@ -189,6 +189,9 @@ function createHarness() {
     async releaseRemovalReservation(value: string) {
       events.push(`utility.release-removal:${value}`);
     },
+    async renewRemovalReservation(value: string) {
+      events.push(`utility.renew-removal:${value}`);
+    },
     async reserveProfileRemoval(value: string) {
       events.push(`utility.reserve-profile:${value}`);
       return REMOVAL_RESERVATION_ID;
@@ -291,6 +294,7 @@ function createRefreshHarness() {
       throw new Error("Refresh does not use generic snapshot preparation");
     },
     async releaseRemovalReservation() {},
+    async renewRemovalReservation() {},
     async reserveProfileRemoval() {
       return REMOVAL_RESERVATION_ID;
     },

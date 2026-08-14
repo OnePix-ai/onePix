@@ -58,6 +58,7 @@ export interface ProviderRemovalReservationResult {
 }
 
 interface RemovalReservationState {
+  expirationGeneration: number;
   readonly marker: symbol;
   reservationId?: string;
   timeout?: unknown;
@@ -131,6 +132,17 @@ export class ProviderRemovalReservationBarrier {
     this.#clearReservation(state);
   }
 
+  renew(reservationIdValue: string): void {
+    const reservationId = removalReservationIdSchema.parse(reservationIdValue);
+    const state = this.#reservation;
+    if (state?.reservationId !== reservationId) {
+      throw new ProviderRemovalReservationError(
+        "PROVIDER_REMOVAL_RESERVATION_INVALID",
+      );
+    }
+    this.#armExpiration(state);
+  }
+
   trackSnapshot(snapshotValue: ProviderConfigSnapshot): () => void {
     this.#assertGateOpen();
     const snapshot = providerConfigSnapshotSchema.parse(snapshotValue);
@@ -173,7 +185,10 @@ export class ProviderRemovalReservationBarrier {
     ) {
       return Object.freeze({ referenced: true });
     }
-    const state: RemovalReservationState = { marker: Symbol("removal") };
+    const state: RemovalReservationState = {
+      expirationGeneration: 0,
+      marker: Symbol("removal"),
+    };
     this.#reservation = state;
     let referenced = true;
     try {
@@ -194,9 +209,7 @@ export class ProviderRemovalReservationBarrier {
       if (this.#issuedReservationIds.has(reservationId)) throw new TypeError();
       this.#issuedReservationIds.add(reservationId);
       state.reservationId = reservationId;
-      state.timeout = this.#dependencies.timer.setTimeout(() => {
-        if (this.#reservation === state) this.#clearReservation(state);
-      }, this.#dependencies.reservationTimeoutMs);
+      this.#armExpiration(state);
     } catch {
       if (this.#reservation === state) this.#clearReservation(state);
       return Object.freeze({ referenced: true });
@@ -221,6 +234,28 @@ export class ProviderRemovalReservationBarrier {
   #assertGateOpen(): void {
     if (this.#reservation !== undefined) {
       throw new ProviderRemovalReservationError("PROVIDER_REMOVAL_RESERVED");
+    }
+  }
+
+  #armExpiration(state: RemovalReservationState): void {
+    const previousTimeout = state.timeout;
+    const expirationGeneration = state.expirationGeneration + 1;
+    const timeout = this.#dependencies.timer.setTimeout(() => {
+      if (
+        this.#reservation === state &&
+        state.expirationGeneration === expirationGeneration
+      ) {
+        this.#clearReservation(state);
+      }
+    }, this.#dependencies.reservationTimeoutMs);
+    state.expirationGeneration = expirationGeneration;
+    state.timeout = timeout;
+    if (previousTimeout !== undefined) {
+      try {
+        this.#dependencies.timer.clearTimeout(previousTimeout);
+      } catch {
+        // The generation guard makes a queued stale expiry harmless.
+      }
     }
   }
 

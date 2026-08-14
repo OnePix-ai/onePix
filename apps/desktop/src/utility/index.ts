@@ -21,6 +21,7 @@ import {
   type JsonValue,
 } from "@onepix/application";
 import {
+  providerRemovalReservationLeaseTimeoutMs,
   utilityEventSchema,
   type ProviderUtilityControl,
   type UtilityEvent,
@@ -258,7 +259,7 @@ const providerReferences = new ProviderRetainedReferenceIndex({
 const providerRemovals = new ProviderRemovalReservationBarrier({
   nextReservationId: () => nextOpaqueId("provider_removal"),
   references: providerReferences,
-  reservationTimeoutMs: 30_000,
+  reservationTimeoutMs: providerRemovalReservationLeaseTimeoutMs,
   timer: {
     clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
     setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),

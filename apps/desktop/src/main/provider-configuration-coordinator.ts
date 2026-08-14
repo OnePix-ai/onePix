@@ -32,12 +32,16 @@ import {
   type ProviderProfileRemovedResult,
   type ProviderProfileUpdateCommand,
 } from "./provider-profile-mutations.js";
+import { withProviderRemovalLease } from "./provider-removal-lease.js";
 
 interface ProviderConfigurationUtility {
   activeSnapshotId(): ProviderSnapshotId | null;
   activatePrepared(preparedId: string): Promise<ProviderActivationResult>;
   discardPrepared(preparedId: string): Promise<void>;
   releaseRemovalReservation?(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void>;
+  renewRemovalReservation?(
     reservationId: ProviderRemovalReservationId,
   ): Promise<void>;
   reserveProfileRemoval?(
@@ -170,8 +174,13 @@ export class ProviderConfigurationCoordinator {
       let reservationId: ProviderRemovalReservationId;
       const reserveRemoval = this.#utility.reserveProfileRemoval;
       const releaseRemoval = this.#utility.releaseRemovalReservation;
+      const renewRemoval = this.#utility.renewRemovalReservation;
       try {
-        if (reserveRemoval === undefined || releaseRemoval === undefined) {
+        if (
+          reserveRemoval === undefined ||
+          releaseRemoval === undefined ||
+          renewRemoval === undefined
+        ) {
           throw new TypeError("Provider removal reservation is unavailable");
         }
         reservationId = await reserveRemoval.call(
@@ -181,18 +190,22 @@ export class ProviderConfigurationCoordinator {
       } catch {
         throw new ProviderProfileMutationError("PROVIDER_PROFILE_REFERENCED");
       }
-      try {
-        await this.#performMutation(
+      await withProviderRemovalLease(
+        {
+          releaseRemovalReservation: (value) =>
+            releaseRemoval.call(this.#utility, value),
+          renewRemovalReservation: (value) =>
+            renewRemoval.call(this.#utility, value),
+        },
+        reservationId,
+        () => this.#performMutation(
           () => this.#settings.prepareRemove?.(command) ??
             Promise.reject(new ProviderProfileMutationError(
               "PROVIDER_CONFIGURATION_FAILED",
             )),
           "PROVIDER_CONFIGURATION_FAILED",
-        );
-      } finally {
-        await releaseRemoval.call(this.#utility, reservationId)
-          .catch(() => undefined);
-      }
+        ),
+      );
       if (profile.credential_ref !== undefined && this.#credentials !== undefined) {
         const liveReferences = this.#settings.current().profiles.flatMap(
           ({ credential_ref }) => credential_ref === undefined

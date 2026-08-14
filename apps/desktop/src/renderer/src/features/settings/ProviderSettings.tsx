@@ -47,7 +47,7 @@ interface ProviderEditorProps {
   profileResultToken: number | undefined;
 }
 
-interface EditableProvider {
+export interface EditableProvider {
   concurrency: string;
   modelId: string;
   origin: string;
@@ -110,7 +110,9 @@ function isRemoteSafe(profile: RendererProviderProfile): boolean {
   return profile.connection_mode === "remote-safe";
 }
 
-function editableProvider(profile: RendererProviderProfile): EditableProvider {
+export function editableProvider(
+  profile: RendererProviderProfile,
+): EditableProvider {
   const model = profile.models[0]!;
   return {
     concurrency: String(profile.limits.concurrency),
@@ -225,18 +227,13 @@ function validationError(
   return undefined;
 }
 
-function providerUpdate(
+export function providerUpdate(
   profile: RendererProviderProfile,
   editable: EditableProvider,
   enabled: boolean,
 ): RendererProviderUpdate {
   return {
     enabled,
-    limits: {
-      ...profile.limits,
-      concurrency: positiveInteger(editable.concurrency)!,
-      total_timeout_ms: positiveInteger(editable.timeoutMs)!,
-    },
     ...(isOpenAi(profile) ? { model_ids: [editable.modelId] } : {}),
     ...(profile.endpoint.kind === "edge-speech"
       ? {}
@@ -633,12 +630,7 @@ function ProviderEditor({
             inputMode="numeric"
             min="1"
             name="timeout_ms"
-            onChange={(event) => {
-              updateEditable((current) => ({
-                ...current,
-                timeoutMs: event.target.value,
-              }));
-            }}
+            readOnly
             step="1"
             type="number"
             value={editable.timeoutMs}
@@ -650,12 +642,7 @@ function ProviderEditor({
             inputMode="numeric"
             min="1"
             name="concurrency"
-            onChange={(event) => {
-              updateEditable((current) => ({
-                ...current,
-                concurrency: event.target.value,
-              }));
-            }}
+            readOnly
             step="1"
             type="number"
             value={editable.concurrency}

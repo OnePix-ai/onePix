@@ -640,6 +640,9 @@ describe("createUtilityRuntime", () => {
         release(reservationId) {
           calls.push(["release", reservationId]);
         },
+        renew(reservationId) {
+          calls.push(["renew", reservationId]);
+        },
         async reserveCredential() {
           throw new Error("credential reservation is not used");
         },
@@ -673,6 +676,19 @@ describe("createUtilityRuntime", () => {
       reservation_id: "provider_removal_01j00000000000000000000000",
       schema_version: 1,
       timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-renew",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-renewed",
+    });
+
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000022",
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
       type: "provider.removal-release",
     });
     await settleBackground();
@@ -682,9 +698,10 @@ describe("createUtilityRuntime", () => {
     });
     expect(calls).toEqual([
       ["reserve", "provider_profile_01j00000000000000000000000", []],
+      ["renew", "provider_removal_01j00000000000000000000000"],
       ["release", "provider_removal_01j00000000000000000000000"],
     ]);
-    expect(JSON.stringify(port.posted.slice(-2))).not.toMatch(
+    expect(JSON.stringify(port.posted.slice(-3))).not.toMatch(
       /task_ids|snapshot|path|credential_ref|profile_id/u,
     );
   });

@@ -437,3 +437,190 @@ fallback), one shared Utility gate, fail-closed corrupt/unreadable state,
 candidate identity comparison before persistence, sanitized error boundaries,
 no Main-visible task IDs/paths/snapshots/inventories/secrets, and no unrelated
 profile or credential deletion. No known fix-round correctness concern remains.
+
+## Fix round 2 — renewable removal leases and safe Renderer updates
+
+Fix base: `c56df9e4d286ce8627455a6351c199440768be79`.
+
+### Finding 1 — keep the removal reservation live for the full operation
+
+Root cause: Utility issued a reservation with an unconditional 30-second
+timeout. Main held the opaque ID through profile persistence/activation or
+credential persistence, but it had no renewal command. An operation that
+outlived the timeout therefore lost the retain/restore/credential-registration
+barrier before its destructive work finished.
+
+Behavior tests and production mutation caught:
+
+- a short three-unit Utility lease is renewed twice by Main while the protected
+  operation remains pending beyond the original expiry;
+- queued expiry callbacks from both pre-renewal lease generations cannot open
+  the gate;
+- only the exact live reservation can renew, and neither release nor expiry can
+  be resurrected;
+- stopping the heartbeat on an operation failure waits for an in-flight renewal,
+  releases exactly once, and leaves queued Main callbacks inert;
+- a stopped/crashed heartbeat expires without an explicit release.
+
+RED:
+
+```text
+pnpm exec vitest run apps/desktop/test/provider-profile-references.test.ts apps/desktop/test/provider-removal-lease.test.ts
+```
+
+Exit 1; 2/2 files failed. The barrier test failed because `renew` did not exist;
+the Main lifecycle suite could not load because the lease keeper did not exist.
+The existing reference suite otherwise had 11 passing tests.
+
+Implementation:
+
+- strict V1 Utility control messages add only
+  `provider.removal-renew { reservation_id }` and
+  `provider.removal-renewed { reservation_id }`;
+- Utility renews only the matching live reservation and re-arms its bounded
+  timeout. Each arm has a monotonically increasing in-memory generation, so an
+  already queued stale timeout cannot clear the renewed lease;
+- Main uses a recursive timeout heartbeat at 10 seconds against Utility's
+  shared 30-second lease duration. It runs only while the protected operation
+  is active, stops scheduling before cleanup, awaits any in-flight renewal, and
+  then releases. Timer cleanup failure is safe because queued callbacks check
+  the inactive flag;
+- profile removal and credential garbage collection both use this lifecycle
+  helper. Their existing prepare/persist/activate, rollback, and fail-closed
+  behavior is unchanged;
+- request failure stays sanitized, and a lost Main heartbeat or crash still
+  permits bounded Utility cleanup.
+
+GREEN:
+
+```text
+pnpm exec vitest run apps/desktop/test/provider-profile-references.test.ts apps/desktop/test/provider-removal-lease.test.ts
+```
+
+Exit 0; 2/2 files, 14/14 tests passed.
+
+The directly affected lease, contracts, client/runtime, coordinator, credential,
+and Renderer settings selection later passed 8/8 files and 179/179 tests.
+
+### Finding 2 — omit template-owned limits from Renderer updates
+
+Root cause: the Renderer constructed every update with the complete sanitized
+`profile.limits` object. The strict settings service correctly rejects fields
+not declared editable by the trusted template; the built-in
+`openai-compatible` template declares origin and model ID, not execution
+limits. An ordinary save therefore failed before persistence.
+
+Behavior test and production mutation caught: a production Renderer update
+builder is sent through the real preload API, a registered IPC handler,
+`ProviderConfigurationCoordinator`, and `PersistentProviderSettingsService`.
+It must save the built-in successfully while preserving exact limits and
+defaults. The fixture uses unique prepared IDs so the observed rejection is the
+undeclared limits behavior, not a prepared-ID collision.
+
+RED:
+
+```text
+pnpm exec vitest run apps/desktop/test/ipc-handlers.test.ts -t "saves a built-in through Renderer, preload, IPC, and the real settings service"
+```
+
+Exit 1; 1 selected test failed and 88 were skipped. The preload received the
+sanitized IPC failure because Main rejected the complete undeclared limits
+object.
+
+Implementation: the Renderer update omits `limits`. Timeout and concurrency
+remain visible as canonical template-owned values but are read-only, so the UI
+does not imply that an ignored edit will persist. Main's strict template
+authority and `ProviderProfileUpdateCommand` validation are unchanged; no
+additional limits became editable. Normal saves continue to send only the
+narrow enabled state, this built-in's permitted endpoint/model edits, and the
+exact profile identity.
+
+GREEN:
+
+```text
+pnpm exec vitest run apps/desktop/test/ipc-handlers.test.ts -t "saves a built-in through Renderer, preload, IPC, and the real settings service"
+```
+
+Exit 0; 1 selected test passed and 88 were skipped. Renderer component and
+workbench regressions additionally assert read-only limits and no `limits`
+property in update payloads.
+
+### Round-2 final verification
+
+Exact Task 5 Step 4 matrix:
+
+```text
+pnpm vitest run apps/desktop/test/provider-profile-mutations.test.ts apps/desktop/test/provider-settings-service.test.ts apps/desktop/test/provider-configuration-coordinator.test.ts apps/desktop/test/provider-credential-service.test.ts apps/desktop/test/provider-profile-references.test.ts apps/desktop/test/provider-utility-client.test.ts apps/desktop/test/utility-runtime.test.ts packages/persistence/test/provider-snapshot-store.test.ts packages/persistence/test/task-index.test.ts
+```
+
+Exit 0; 9/9 files, 172/172 tests passed.
+
+Contracts, IPC, credential bridge, Utility host, preload, Renderer, persistence,
+and the new lease lifecycle:
+
+```text
+pnpm vitest run packages/contracts/test/ipc.test.ts packages/contracts/test/utility.test.ts tests/contract/ipc.contract.test.ts apps/desktop/test/provider-credential-bridge.test.ts apps/desktop/test/utility-provider-host.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts apps/desktop/test/provider-settings.test.tsx apps/desktop/test/renderer-app.test.tsx apps/desktop/test/renderer-localization.test.tsx packages/persistence/test/task-store.test.ts apps/desktop/test/provider-removal-lease.test.ts
+```
+
+Exit 0; 12/12 files, 422/422 tests passed.
+
+Ordinary, Agent, and Batch:
+
+```text
+pnpm vitest run packages/application/test/task-coordinator.test.ts apps/desktop/test/utility/agent-service.test.ts apps/desktop/test/utility-batch-service.test.ts
+```
+
+Exit 0; 3/3 files, 23/23 tests passed.
+
+The combined run's workflow-host tests hit the expected sandbox
+`listen EPERM` on `127.0.0.1`; the permitted rerun passed 31/31 tests.
+
+```text
+pnpm test:provider-core
+```
+
+Exit 0 with loopback permission; 35/35 files and 1012/1012 tests passed,
+with 372 loopback connections, 0 external connections, and 36 guard-ready
+processes.
+
+```text
+pnpm typecheck
+git diff --check
+```
+
+Both exited 0.
+
+### Round-2 files and self-review
+
+Production files:
+
+- `packages/contracts/src/utility.ts`
+- `packages/contracts/src/index.ts`
+- `apps/desktop/src/utility/provider/profile-references.ts`
+- `apps/desktop/src/utility/runtime.ts`
+- `apps/desktop/src/utility/index.ts`
+- `apps/desktop/src/main/provider-removal-lease.ts`
+- `apps/desktop/src/main/provider-utility-client.ts`
+- `apps/desktop/src/main/provider-configuration-coordinator.ts`
+- `apps/desktop/src/main/provider-credential-service.ts`
+- `apps/desktop/src/main/index.ts`
+- `apps/desktop/src/renderer/src/features/settings/ProviderSettings.tsx`
+
+Tests cover strict renew schemas, sanitized client/runtime payloads, stale
+expiry races, stop/await/release ordering, crash expiry, profile and credential
+integration, the real Renderer-to-service path, read-only template limits, and
+the unchanged default snapshot.
+
+Lifecycle audit: renewal and release serialize in Main; Utility operations are
+synchronous per message and compare the exact live ID; stale callbacks carry a
+generation and cannot clear a later arm; release/expiry cannot be renewed; all
+success, failure, rollback, and corrupt-bundle returns pass through cleanup;
+lost heartbeat cleanup remains bounded. The renewal command contains only an
+opaque reservation ID, and its response adds no task IDs, paths, snapshots,
+inventories, credentials, or secrets. Main receives none of those details.
+
+Scope audit found no legacy whole-profile Renderer upsert reachability, no
+provider/model fallback, no reference-project linkage or dependency, and no
+Python. The changes do not alter exact profile/credential isolation, trusted
+template authority, V1 compatibility, or task snapshot recovery. No known
+round-2 correctness concern remains.

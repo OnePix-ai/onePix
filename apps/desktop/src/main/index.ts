@@ -492,6 +492,12 @@ async function bootstrap(): Promise<void> {
         if (providerRemovalControl === undefined) return Promise.resolve();
         return providerRemovalControl.releaseRemovalReservation(reservationId);
       },
+      renewRemovalReservation: (reservationId) => {
+        if (providerRemovalControl === undefined) {
+          return Promise.reject(new Error("Provider Utility is unavailable"));
+        }
+        return providerRemovalControl.renewRemovalReservation(reservationId);
+      },
       reserveCredentialRemoval: (reference) => {
         if (providerRemovalControl === undefined) {
           return Promise.reject(new Error("Provider Utility is unavailable"));

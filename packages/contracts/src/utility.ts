@@ -76,6 +76,8 @@ export const preparedProviderRegistryIdSchema = z.string().regex(
 export const providerRemovalReservationIdSchema = z.string().regex(
   /^provider_removal_[a-z0-9]{26}$/u,
 );
+export const providerRemovalReservationLeaseTimeoutMs = 30_000;
+export const providerRemovalReservationRenewIntervalMs = 10_000;
 export type ProviderRemovalReservationId = z.infer<
   typeof providerRemovalReservationIdSchema
 >;
@@ -240,6 +242,11 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     ...providerUtilityEnvelope,
     reservation_id: providerRemovalReservationIdSchema,
     type: z.literal("provider.removal-release"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-renew"),
   }).strict(),
   z
     .object({
@@ -463,6 +470,11 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
     reservation_id: providerRemovalReservationIdSchema,
     type: z.literal("provider.removal-released"),
   }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-renewed"),
+  }).strict(),
   z
     .object({
       ...providerUtilityEnvelope,
@@ -592,6 +604,9 @@ export interface ProviderUtilityClient extends ProviderUtilityControl {
   hasCredentialReferences(credential_ref: CredentialRef): Promise<boolean>;
   hasProfileReferences(profile_id: ProviderProfileId): Promise<boolean>;
   releaseRemovalReservation(
+    reservation_id: ProviderRemovalReservationId,
+  ): Promise<void>;
+  renewRemovalReservation(
     reservation_id: ProviderRemovalReservationId,
   ): Promise<void>;
   reserveCredentialRemoval(
