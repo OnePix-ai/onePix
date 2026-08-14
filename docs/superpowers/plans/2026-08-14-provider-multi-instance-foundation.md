@@ -297,8 +297,8 @@ git commit -m "feat: prepare exact provider identity schemas"
 - Produces `listProviderTemplates(): readonly ProviderTemplate[]` sorted by `template_id`.
 - Produces `providerTemplateById(templateId): ProviderTemplate`.
 - Produces `providerSnapshotMigrationCatalog: ProviderSnapshotMigrationCatalog`; Main injects it into every settings-file migration.
-- Produces `createProfileFromTemplate({ alias, profile_id, template_id }): SafeProviderProfile`.
-- Produces `assertProfileMatchesTemplate(profile): SafeProviderProfile`.
+- Produces `createProfileFromTemplate({ alias, profile_id, template_id }): SafeProviderProfileV4`.
+- Produces `assertProfileMatchesTemplate(profile): SafeProviderProfileV4`.
 
 - [ ] **Step 1: Write failing template-catalog tests**
 
@@ -340,9 +340,9 @@ Every Main settings read that can observe schema versions 1–3 must receive
 error; do not add a permissive production fallback.
 
 ```ts
-export function createProfileFromTemplate(input: CreateProfileFromTemplateInput): SafeProviderProfile {
+export function createProfileFromTemplate(input: CreateProfileFromTemplateInput): SafeProviderProfileV4 {
   const template = providerTemplateById(input.template_id);
-  return safeProviderProfileSchema.parse({
+  return safeProviderProfileV4Schema.parse({
     ...template.profile_defaults,
     alias: providerAliasSchema.parse(input.alias),
     config: {},
@@ -361,6 +361,13 @@ Run: `pnpm vitest run packages/provider-adapters/test/provider-template-catalog.
 
 Expected: PASS; a new install has zero profiles, a migrated install preserves
 all prior profile IDs, and a second startup writes nothing.
+
+Run: `pnpm typecheck`
+
+Expected during the approved atomic checkpoint: Task 3's catalog and Main/settings
+files have zero errors. Record the reduced downstream error file set; only the
+Registry/runtime consumers and fixtures owned by Task 4 may remain. Do not add a
+permissive type seam to make this intermediate checkpoint green.
 
 - [ ] **Step 5: Commit the base catalog**
 
