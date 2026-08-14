@@ -38,6 +38,7 @@ import {
   type ContractVersion,
   type OnePixErrorRecord,
   type PipelineRequestV1,
+  type PipelineEventV1,
   type PreviewRef,
   type TaskEventPayloadV1,
   type TaskEventRecordV1,
@@ -185,6 +186,9 @@ export interface UtilityPipelineExecutionDependencies {
   } | undefined;
   readonly registry: {
     get(id: string, version: ContractVersion): unknown;
+  };
+  readonly resourceUsage?: {
+    observePipelineEvent(taskId: TaskId, event: PipelineEventV1): Promise<void>;
   };
   readonly providerTasks?: UtilityProviderTaskExecutionDependencies | undefined;
   readonly services: object;
@@ -402,7 +406,12 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     const controller = new AbortController();
     this.#active.set(taskId, controller);
     const state: ExecutionObserverState = { nextPipelineSequence: 0, terminalSeen: false };
-    const trackingObserver = trackExecutionObserver(observer, state);
+    const trackingObserver = trackExecutionObserver(
+      observer,
+      state,
+      taskId,
+      this.#dependencies.resourceUsage,
+    );
     const providerTasks = this.#dependencies.providerTasks;
     let lease: ProviderRegistryLease | undefined;
     let leasedSnapshot: ProviderConfigSnapshot | undefined;
@@ -602,6 +611,8 @@ function normalizePipelineFailure(error: unknown, signal: AbortSignal): OnePixEr
 function trackExecutionObserver(
   observer: PipelineExecutionObserver,
   state: ExecutionObserverState,
+  taskId: TaskId,
+  resourceUsage: UtilityPipelineExecutionDependencies["resourceUsage"],
 ): PipelineExecutionObserver {
   return {
     onEvent: async (payload) => {
@@ -610,6 +621,7 @@ function trackExecutionObserver(
           state.nextPipelineSequence,
           payload.event.sequence + 1,
         );
+        await resourceUsage?.observePipelineEvent(taskId, payload.event);
       }
       await observer.onEvent(payload);
       if (payload.kind === "pipeline") {

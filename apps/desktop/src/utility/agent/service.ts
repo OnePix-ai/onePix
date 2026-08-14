@@ -73,6 +73,12 @@ export interface AgentUtilityServiceDependencies {
   readonly execution: { dispose(): void };
   readonly nextOwnerToken: () => string;
   readonly publish: (event: UtilityEvent) => void;
+  readonly resourceUsage?: {
+    capturePlan(agentSessionId: string, bundleDigest: string): void;
+    discard(agentSessionId: string): void;
+    dispose(): void;
+    finishPlanning(agentSessionId: string): void;
+  };
   readonly runtime: { availability(): Promise<AgentAvailabilityV1> };
   readonly sessions: AgentUtilitySessionRepository;
   readonly workspace: {
@@ -275,6 +281,10 @@ export interface DesktopAgentPlanningPreparerDependencies {
     readonly version: ContractVersion;
   }[];
   readonly promptDigest: string;
+  readonly resourceUsage?: {
+    beginPlanning(agentSessionId: string): void;
+    finishPlanning(agentSessionId: string): void;
+  };
   readonly runtime: Pick<AgentRuntimeFactory, "selection">;
   readonly toolMetadata: readonly AgentToolMetadataV1[];
 }
@@ -323,26 +333,32 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort {
         path: `agent/${agentSessionId}/output-${String(index + 1).padStart(2, "0")}.${artifactExtension(kind)}`,
       })),
     });
-    const selection = await this.#dependencies.runtime.selection();
-    if (selection === undefined) throw new Error("agent_provider_unavailable");
-    const assembled = await this.#dependencies.context.assemble({
-      available_pipelines: pipelines,
-      max_context_bytes: MAX_DESKTOP_AGENT_CONTEXT_BYTES,
-      prompt_digest: this.#dependencies.promptDigest,
-      request,
-      selected_skills: [selectedSkill],
-      tool_metadata: [...this.#dependencies.toolMetadata],
-    });
-    return Object.freeze({
-      context: assembled.context,
-      expected_model_digest: selection.model_digest,
-      request,
-      validation: Object.freeze({
+    this.#dependencies.resourceUsage?.beginPlanning(agentSessionId);
+    try {
+      const selection = await this.#dependencies.runtime.selection();
+      if (selection === undefined) throw new Error("agent_provider_unavailable");
+      const assembled = await this.#dependencies.context.assemble({
+        available_pipelines: pipelines,
+        max_context_bytes: MAX_DESKTOP_AGENT_CONTEXT_BYTES,
+        prompt_digest: this.#dependencies.promptDigest,
+        request,
+        selected_skills: [selectedSkill],
+        tool_metadata: [...this.#dependencies.toolMetadata],
+      });
+      return Object.freeze({
         context: assembled.context,
         expected_model_digest: selection.model_digest,
         request,
-      }),
-    });
+        validation: Object.freeze({
+          context: assembled.context,
+          expected_model_digest: selection.model_digest,
+          request,
+        }),
+      });
+    } catch (error) {
+      this.#dependencies.resourceUsage?.finishPlanning(agentSessionId);
+      throw error;
+    }
   }
 }
 
@@ -382,6 +398,12 @@ export class AgentUtilityService {
 
   publishTransition(session: AgentSessionV1): void {
     if (this.#disposed) return;
+    if (session.status === "awaiting_approval") {
+      this.#dependencies.resourceUsage?.finishPlanning(session.agent_session_id);
+    } else if (["cancelled", "failed", "rejected", "stale"].includes(session.status)) {
+      this.#dependencies.resourceUsage?.finishPlanning(session.agent_session_id);
+      this.#dependencies.resourceUsage?.discard(session.agent_session_id);
+    }
     this.#setCurrent(session);
     this.#postStatus(`transition_${session.agent_session_id}`, session);
   }
@@ -415,13 +437,23 @@ export class AgentUtilityService {
           }
           const session = await this.#dependencies.coordinator.plan(command.request.request);
           if (session.bundle === undefined || session.status !== "awaiting_approval") {
+            this.#dependencies.resourceUsage?.discard(session.agent_session_id);
             throw new Error("agent_workspace_bundle_unavailable");
           }
-          this.#dependencies.workspace.capturePlan(Object.freeze({
-            agent_session_id: session.agent_session_id,
-            bundle_digest: session.bundle.bundle_digest,
-            workspace: command.request.workspace,
-          }));
+          this.#dependencies.resourceUsage?.capturePlan(
+            session.agent_session_id,
+            session.bundle.bundle_digest,
+          );
+          try {
+            this.#dependencies.workspace.capturePlan(Object.freeze({
+              agent_session_id: session.agent_session_id,
+              bundle_digest: session.bundle.bundle_digest,
+              workspace: command.request.workspace,
+            }));
+          } catch (error) {
+            this.#dependencies.resourceUsage?.discard(session.agent_session_id);
+            throw error;
+          }
           this.#setCurrent(session);
           this.#postStatus(command.request_id, session);
           return;
@@ -445,6 +477,7 @@ export class AgentUtilityService {
         case "agent.cancel": {
           this.#assertOwner(command.agent_session_id, command.owner_token);
           const session = await this.#dependencies.coordinator.cancel(command.agent_session_id);
+          this.#dependencies.resourceUsage?.discard(session.agent_session_id);
           this.#setCurrent(session);
           this.#postStatus(command.request_id, session);
           return;
@@ -454,6 +487,7 @@ export class AgentUtilityService {
           const session = await this.#dependencies.coordinator.reject(
             command.request.agent_session_id,
           );
+          this.#dependencies.resourceUsage?.discard(session.agent_session_id);
           this.#setCurrent(session);
           this.#postStatus(command.request_id, session);
           return;
@@ -497,6 +531,7 @@ export class AgentUtilityService {
     this.#disposed = true;
     this.#dependencies.coordinator.dispose();
     this.#dependencies.execution.dispose();
+    this.#dependencies.resourceUsage?.dispose();
     const sessionId = this.#currentSessionId;
     if (sessionId !== undefined) {
       void this.#dependencies.coordinator.cancel(sessionId).catch(() => undefined);

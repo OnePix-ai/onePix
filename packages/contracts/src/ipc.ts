@@ -26,6 +26,7 @@ import {
   historyImportResultSchema,
   historyListQuerySchema,
   historyPageSchema,
+  taskResourceUsageSchema,
   historyVideoSaveResultSchema,
 } from "./history.js";
 import {
@@ -105,6 +106,7 @@ export const ipcChannels = {
   settingsUpdate: "settings:update",
   taskCancel: "task:cancel",
   taskPrepare: "task:prepare",
+  taskResourceUsage: "task:resource-usage",
   taskRename: "task:rename",
   taskResume: "task:resume",
   taskStart: "task:start",
@@ -792,6 +794,10 @@ export const ipcContract = {
   [ipcChannels.taskPrepare]: {
     request: emptyRequestSchema,
     response: responseSchema(taskValueSchema),
+  },
+  [ipcChannels.taskResourceUsage]: {
+    request: taskRequestSchema,
+    response: responseSchema(taskResourceUsageSchema),
   },
   [ipcChannels.taskRename]: {
     request: taskRenameRequestSchema,

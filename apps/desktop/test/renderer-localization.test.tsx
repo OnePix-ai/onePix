@@ -93,6 +93,17 @@ function localizedApi(): OnePixApi {
       },
       importLegacy: async () => ({ schema_version: 1, status: "cancelled" }),
       list: async () => EMPTY_HISTORY,
+      resourceUsage: async () => ({
+        active_execution_ms: 0,
+        cache_eligible_lookups: null,
+        cache_hits: null,
+        first_response_ms: null,
+        generation_requests: 0,
+        input_tokens: null,
+        output_tokens: null,
+        schema_version: 1,
+        token_reporting: "not_applicable",
+      }),
       saveVideo: async () => ({ schema_version: 1, status: "cancelled" }),
     },
     providers: {

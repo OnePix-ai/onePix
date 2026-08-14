@@ -20,6 +20,7 @@ import {
   ipcContract,
   legacyImportGrantSchema,
   projectTaskActivity,
+  taskResourceUsageSchema,
   taskActivitySchema,
   utilityCommandSchema,
   utilityEventSchema,
@@ -45,6 +46,7 @@ import {
   type RendererProviderProfileDraft,
   type BatchActivityV1,
   type TaskActivity,
+  type TaskResourceUsageV1,
   type TemplateSummary,
   type UtilityCommand,
   type UtilityEvent,
@@ -177,6 +179,12 @@ export interface IpcHandlerDependencies {
       grant: HistoryVideoSaveGrantV1,
       signal?: AbortSignal,
     ): Promise<HistoryVideoSaveResultV1>;
+  };
+  resourceUsage: {
+    load(
+      taskId: TaskId,
+      signal?: AbortSignal,
+    ): Promise<TaskResourceUsageV1 | undefined>;
   };
   historyImport: {
     select(signal: AbortSignal): Promise<string | undefined>;
@@ -951,6 +959,13 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
+      case ipcChannels.taskResourceUsage:
+        return this.#readTaskResourceUsage(
+          (request as IpcRequest<typeof ipcChannels.taskResourceUsage>).task_id,
+          sender,
+          frame,
+          send,
+        );
       case ipcChannels.historyImportLegacy:
         return this.#importLegacy(sender, frame, send);
       case ipcChannels.historyExportTask:
@@ -1569,6 +1584,35 @@ class HandlerRegistration implements Registration {
           for (const access of accesses) this.#revokeHistoryMedia(access);
           throw error;
         }
+      },
+    );
+  }
+
+  async #readTaskResourceUsage(
+    taskId: TaskId,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<TaskResourceUsageV1> {
+    return this.#runHistoryRequest(
+      taskId,
+      sender,
+      frame,
+      send,
+      async (entry, signal) => {
+        const usage = await this.#dependencies.resourceUsage.load(taskId, signal);
+        this.#requireLiveEntry(entry);
+        return taskResourceUsageSchema.parse(usage ?? {
+          active_execution_ms: 0,
+          cache_eligible_lookups: null,
+          cache_hits: null,
+          first_response_ms: null,
+          generation_requests: 0,
+          input_tokens: null,
+          output_tokens: null,
+          schema_version: 1,
+          token_reporting: "not_applicable",
+        });
       },
     );
   }

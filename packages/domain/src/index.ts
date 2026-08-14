@@ -89,3 +89,7 @@ export {
   type TaskRunV1,
   type TaskStatus,
 } from "./task.js";
+export {
+  taskResourceUsageSchema,
+  type TaskResourceUsageV1,
+} from "./task-resource-usage.js";

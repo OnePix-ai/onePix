@@ -65,6 +65,7 @@ export {
   historyPageSchema,
   historyStatusCountsSchema,
   historyTaskSummarySchema,
+  taskResourceUsageSchema,
   historyVideoSaveResultSchema,
   normalizedRendererTextSchema,
   type HistoryDeleteResultV1,
@@ -78,6 +79,7 @@ export {
   type HistoryPageV1,
   type HistoryStatusCountsV1,
   type HistoryTaskSummaryV1,
+  type TaskResourceUsageV1,
   type HistoryVideoSaveResultV1,
 } from "./history.js";
 export {

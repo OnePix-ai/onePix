@@ -241,6 +241,9 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
         list: async () => {
           throw new Error("not used");
         },
+        resourceUsage: async () => {
+          throw new Error("not used");
+        },
         importLegacy: async () => {
           throw new Error("not used");
         },

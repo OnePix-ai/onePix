@@ -43,6 +43,11 @@ export {
   type TaskWorkspaceStore,
 } from "./task-workspace-store.js";
 export {
+  FsTaskResourceUsageStore,
+  type TaskResourceUsageMutationV1,
+  type TaskResourceUsageStore,
+} from "./task-resource-usage-store.js";
+export {
   LayeredResourceResolver,
   MAX_RESOURCE_BYTES,
   type LayeredResourceRoots,
@@ -64,6 +69,7 @@ export {
   type HistoryDeletionFileSystem,
   type HistoryDeletionIndex,
   type HistoryDeletionOptions,
+  type HistoryDeletionRepositoryCleanup,
   type HistoryTrashCleanupResult,
 } from "./history-deletion.js";
 export {

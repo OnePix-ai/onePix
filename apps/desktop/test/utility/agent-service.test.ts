@@ -236,6 +236,66 @@ describe("Agent runtime factory", () => {
     });
     expect(fixtureCalls).toHaveLength(0);
   });
+
+  it("wraps the selected planning model by Agent session and closes planning", async () => {
+    const effects: string[] = [];
+    const rawText = { async generate() { throw new Error("not used"); } };
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainCurrent() {
+          return {
+            defaults: {
+              text: { model_id: "agent-model", provider_id: "fixture-provider" },
+            },
+            release() { effects.push("lease:release"); },
+            resolveText() { return rawText; },
+            snapshot: {
+              profiles: [{
+                enabled: true,
+                models: [{
+                  capabilities: ["text"],
+                  model_id: "agent-model",
+                  verified: true,
+                }],
+                profile_id: "provider_profile_01j00000000000000000000000",
+                provider_id: "fixture-provider",
+              }],
+            },
+            snapshot_id: "provider_snapshot_fixture",
+          } as never;
+        },
+      },
+      resourceUsage: {
+        wrapText(sessionId, text) {
+          expect(text).toBe(rawText);
+          effects.push(`usage:wrap:${sessionId}`);
+          return text;
+        },
+      },
+      runtimeBuilder() {
+        return {
+          async plan() {
+            effects.push("runtime:plan");
+            return { reason: "agent_disabled", status: "disabled" };
+          },
+        };
+      },
+    });
+
+    await expect(factory.runtime.plan({
+      agent_session_id: SESSION_ID,
+      prompt_version: "1.0.0",
+    } as never, {} as never, {
+      signal: new AbortController().signal,
+    } as never)).resolves.toEqual({ reason: "agent_disabled", status: "disabled" });
+
+    expect(effects).toEqual([
+      `usage:wrap:${SESSION_ID}`,
+      "runtime:plan",
+      "lease:release",
+    ]);
+  });
 });
 
 describe("DesktopAgentExecutionStartPort", () => {
@@ -685,6 +745,12 @@ describe("DesktopAgentExecutionStartPort", () => {
         async cancel() {},
         async start(taskId) { effects.push(`task:start:${taskId}`); },
       },
+      resourceUsage: {
+        async bindBeforeStart(key, taskId) {
+          bound.push({ key, taskId });
+          effects.push(`usage:bind:${taskId}`);
+        },
+      },
       workspace: executionWorkspace(
         async (key, taskId) => {
           bound.push({ key, taskId });
@@ -713,9 +779,13 @@ describe("DesktopAgentExecutionStartPort", () => {
     });
 
     expect(replay).toEqual(first);
-    expect(bound).toEqual([{ key, taskId: first.pipeline_task_id }]);
+    expect(bound).toEqual([
+      { key, taskId: first.pipeline_task_id },
+      { key, taskId: first.pipeline_task_id },
+    ]);
     expect(effects).toEqual([
       `workspace:bind:${first.pipeline_task_id}`,
+      `usage:bind:${first.pipeline_task_id}`,
       `task:start:${first.pipeline_task_id}`,
     ]);
   });
@@ -852,6 +922,8 @@ describe("DesktopAgentExecutionStartPort", () => {
 describe("AgentUtilityService", () => {
   it("captures the immutable workspace beside the successful plan bundle", async () => {
     const captures: unknown[] = [];
+    const usageCaptures: unknown[] = [];
+    const usageEffects: string[] = [];
     const events: UtilityEvent[] = [];
     const session = plannedSession();
     const workspace = {
@@ -859,7 +931,8 @@ describe("AgentUtilityService", () => {
       output_policy: "project" as const,
       project_id: `project_${"a".repeat(26)}`,
     };
-    const service = new AgentUtilityService({
+    let service: AgentUtilityService;
+    service = new AgentUtilityService({
       clock: { now: () => NOW },
       coordinator: {
         async approveAndStart() { return session; },
@@ -867,6 +940,7 @@ describe("AgentUtilityService", () => {
         dispose() {},
         async plan(request) {
           expect(request).toEqual(GOAL);
+          service.publishTransition(session);
           return session;
         },
         async reject() { return internalSession("rejected"); },
@@ -876,6 +950,18 @@ describe("AgentUtilityService", () => {
       execution: { dispose() {} },
       nextOwnerToken: () => OWNER_TOKEN,
       publish(event) { events.push(utilityEventSchema.parse(event)); },
+      resourceUsage: {
+        capturePlan(agentSessionId, bundleDigest) {
+          usageEffects.push("capture");
+          usageCaptures.push({ agentSessionId, bundleDigest });
+        },
+        discard() {},
+        dispose() {},
+        finishPlanning(agentSessionId) {
+          expect(agentSessionId).toBe(SESSION_ID);
+          usageEffects.push("finish");
+        },
+      },
       runtime: {
         async availability() {
           return {
@@ -907,6 +993,11 @@ describe("AgentUtilityService", () => {
       bundle_digest: "d".repeat(64),
       workspace,
     }]);
+    expect(usageCaptures).toEqual([{
+      agentSessionId: SESSION_ID,
+      bundleDigest: "d".repeat(64),
+    }]);
+    expect(usageEffects).toEqual(["finish", "capture"]);
     expect(events.at(-1)).toMatchObject({ type: "agent.status" });
   });
 
@@ -1069,6 +1160,7 @@ describe("AgentUtilityService", () => {
 describe("DesktopAgentPlanningPreparer", () => {
   it("allocates confined targets and binds the selected Pipeline, Skill, and model digest", async () => {
     const assemblyInputs: unknown[] = [];
+    const planningSessions: string[] = [];
     const preparer = new DesktopAgentPlanningPreparer({
       context: {
         async assemble(input) {
@@ -1084,6 +1176,10 @@ describe("DesktopAgentPlanningPreparer", () => {
         { id: "image-to-video", version: "1.0.0" },
       ],
       promptDigest: "c".repeat(64),
+      resourceUsage: {
+        beginPlanning(sessionId) { planningSessions.push(sessionId); },
+        finishPlanning() {},
+      },
       runtime: {
         async selection() {
           return {
@@ -1113,6 +1209,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       }],
     });
     expect(prepared.expected_model_digest).toBe("d".repeat(64));
+    expect(planningSessions).toEqual([SESSION_ID]);
     expect(assemblyInputs).toEqual([expect.objectContaining({
       selected_skills: [{ id: "image-to-video", version: "1.0.0" }],
     })]);

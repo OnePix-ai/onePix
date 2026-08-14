@@ -23,6 +23,7 @@ import {
   type UtilityCommand,
   type UtilityEvent,
   type HistoryMediaDescriptorV1,
+  type TaskResourceUsageV1,
 } from "@onepix/contracts";
 import {
   playbackRefSchema,
@@ -801,6 +802,17 @@ const PLAYBACK_REF = playbackRefSchema.parse({
   url: `onepix-media://playback_01j00000000000000000000000/${FINAL_VIDEO.digest}.mp4`,
 });
 const HISTORY_TASK_ID = "task_history_ipc";
+const TASK_RESOURCE_USAGE: TaskResourceUsageV1 = {
+  active_execution_ms: 125,
+  cache_eligible_lookups: 4,
+  cache_hits: 3,
+  first_response_ms: 42,
+  generation_requests: 2,
+  input_tokens: 120,
+  output_tokens: 48,
+  schema_version: 1,
+  token_reporting: "complete",
+};
 const HISTORY_SUMMARY = {
   completed_at: "2026-07-12T00:00:00.000Z",
   created_at: "2026-07-12T00:00:00.000Z",
@@ -1001,6 +1013,7 @@ function createHarness(options: {
     historyExportSelections: 0,
     historyImports: [] as Array<{ grant: unknown; signal: AbortSignal }>,
     historyLists: [] as Array<{ query: unknown; signal: AbortSignal }>,
+    resourceUsageReads: [] as Array<{ signal: AbortSignal; taskId: string }>,
     historyPickerSelections: 0,
     historyVideoSaves: [] as Array<{ grant: unknown; signal: AbortSignal }>,
     historyVideoSaveSelections: 0,
@@ -1102,6 +1115,12 @@ function createHarness(options: {
       async saveVideo(grant: unknown, signal?: AbortSignal) {
         effects.historyVideoSaves.push({ grant, signal: signal! });
         return HISTORY_VIDEO_SAVE_RESULT;
+      },
+    },
+    resourceUsage: {
+      async load(taskId: string, signal?: AbortSignal) {
+        effects.resourceUsageReads.push({ signal: signal!, taskId });
+        return TASK_RESOURCE_USAGE;
       },
     },
     historyImport: {
@@ -1630,6 +1649,54 @@ describe("resolveHistoryVideoSaveSelection", () => {
 });
 
 describe("registerIpcHandlers", () => {
+  it("reads one strict task resource aggregate through the closed task channel", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    await expect(handlerFor(harness, ipcChannels.taskResourceUsage)(
+      harness.event,
+      { task_id: HISTORY_TASK_ID },
+    )).resolves.toEqual({ ok: true, value: TASK_RESOURCE_USAGE });
+    expect(harness.effects.resourceUsageReads).toEqual([{
+      signal: expect.any(AbortSignal),
+      taskId: HISTORY_TASK_ID,
+    }]);
+  });
+
+  it.each(["navigation", "destroy"] as const)(
+    "suppresses a deferred resource aggregate after sender %s",
+    async (lifecycle) => {
+      const harness = createHarness({ ready: true });
+      const read = deferred<TaskResourceUsageV1 | undefined>();
+      let signal: AbortSignal | undefined;
+      harness.dependencies.resourceUsage.load = (_taskId, requestSignal) => {
+        signal = requestSignal;
+        return read.promise;
+      };
+      registerIpcHandlers(harness.dependencies);
+
+      const pending = handlerFor(harness, ipcChannels.taskResourceUsage)(
+        harness.event,
+        { task_id: HISTORY_TASK_ID },
+      );
+      await Promise.resolve();
+      if (lifecycle === "navigation") {
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      expect(signal?.aborted).toBe(true);
+      read.resolve(TASK_RESOURCE_USAGE);
+
+      const result = await pending;
+      expect(result).toEqual({
+        error: { code: "M1_IPC_UNAVAILABLE", message: "Service unavailable" },
+        ok: false,
+      });
+      expect(JSON.stringify(result)).not.toContain("active_execution_ms");
+    },
+  );
+
   it("lists history and atomically authorizes every detail media descriptor", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);

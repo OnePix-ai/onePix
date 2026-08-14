@@ -51,9 +51,15 @@ export interface HistoryDeletionFileSystem {
 }
 
 export interface HistoryDeletionOptions {
+  readonly cleanup?: HistoryDeletionRepositoryCleanup;
   readonly filesystem?: Partial<HistoryDeletionFileSystem>;
   readonly index?: HistoryDeletionIndex;
   readonly nextTrashId?: () => string;
+}
+
+export interface HistoryDeletionRepositoryCleanup {
+  deleteResourceUsage(taskId: TaskId): Promise<unknown>;
+  deleteWorkspace(taskId: TaskId): Promise<unknown>;
 }
 
 export interface HistoryTrashCleanupResult {
@@ -62,6 +68,7 @@ export interface HistoryTrashCleanupResult {
 }
 
 export interface HistoryDeletedResult {
+  readonly persistence_warning?: true;
   readonly schema_version: 1;
   readonly status: "deleted";
   readonly task_id: TaskId;
@@ -77,7 +84,9 @@ const nodeFileSystem: HistoryDeletionFileSystem = {
 };
 
 export class FsHistoryDeletion {
+  readonly #cleanup: HistoryDeletionRepositoryCleanup | undefined;
   readonly #deleted = new Set<TaskId>();
+  readonly #deletionWarnings = new Set<TaskId>();
   readonly #filesystem: HistoryDeletionFileSystem;
   readonly #index: HistoryDeletionIndex;
   readonly #legacy: LegacyHistoryReader;
@@ -88,6 +97,7 @@ export class FsHistoryDeletion {
 
   constructor(tasksRoot: string, options: HistoryDeletionOptions = {}) {
     this.#tasksRoot = validateTasksRoot(tasksRoot);
+    this.#cleanup = options.cleanup;
     this.#filesystem = { ...nodeFileSystem, ...options.filesystem };
     this.#index = options.index ?? new FsHistoryRepository(this.#tasksRoot);
     this.#nextTrashId = options.nextTrashId ?? (() => randomBytes(16).toString("hex"));
@@ -100,7 +110,9 @@ export class FsHistoryDeletion {
     try {
       const taskId = taskIdSchema.parse(taskIdValue);
       signal.throwIfAborted();
-      if (this.#deleted.has(taskId)) return deletedResult(taskId);
+      if (this.#deleted.has(taskId)) {
+        return deletedResult(taskId, this.#deletionWarnings.has(taskId));
+      }
       let committedTrash: string | undefined;
       await withProcessRootLock(this.#tasksRoot, DELETE_LOCK_SCOPE, () =>
         withProcessTaskLock(this.#tasksRoot, taskId, async () => {
@@ -138,13 +150,31 @@ export class FsHistoryDeletion {
         })
       );
       if (committedTrash !== undefined) {
+        const cleanupWarning = await this.#cleanupRepositoryRecords(taskId);
+        if (cleanupWarning) this.#deletionWarnings.add(taskId);
         await this.#filesystem.removeTree(committedTrash).catch(() => undefined);
       }
-      return deletedResult(taskId);
+      return deletedResult(taskId, this.#deletionWarnings.has(taskId));
     } catch (error) {
       if (signal.aborted) signal.throwIfAborted();
       throw asStorageFailure(error);
     }
+  }
+
+  async #cleanupRepositoryRecords(taskId: TaskId): Promise<boolean> {
+    if (this.#cleanup === undefined) return false;
+    let warning = false;
+    try {
+      await this.#cleanup.deleteWorkspace(taskId);
+    } catch {
+      warning = true;
+    }
+    try {
+      await this.#cleanup.deleteResourceUsage(taskId);
+    } catch {
+      warning = true;
+    }
+    return warning;
   }
 
   async cleanupTrash(signal: AbortSignal): Promise<HistoryTrashCleanupResult> {
@@ -230,8 +260,13 @@ async function assertMissing(
   }
 }
 
-function deletedResult(taskId: TaskId): HistoryDeletedResult {
-  return Object.freeze({ schema_version: 1, status: "deleted", task_id: taskId });
+function deletedResult(taskId: TaskId, warning = false): HistoryDeletedResult {
+  return Object.freeze({
+    ...(warning ? { persistence_warning: true as const } : {}),
+    schema_version: 1,
+    status: "deleted",
+    task_id: taskId,
+  });
 }
 
 function compareText(left: string, right: string): number {

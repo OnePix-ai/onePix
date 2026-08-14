@@ -53,6 +53,7 @@ import {
   LegacyHistoryImporter,
   FsProviderSnapshotStore,
   FsTaskStore,
+  FsTaskResourceUsageStore,
   FsTaskWorkspaceStore,
   FsWorkflowTaskBindingPersistence,
   TaskResourceStore,
@@ -180,6 +181,11 @@ import { DesktopAgentExecutionStartPort } from
 import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
 import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
 import { ProjectOutputPublisher } from "./project-output-publisher.js";
+import {
+  AgentTaskResourceUsageRecorder,
+  TaskResourceUsageRecorder,
+  createTaskResourceUsageProviderHost,
+} from "./task-resource-usage.js";
 import { NativeFsGuardClient } from "../native-fs-guard/client.js";
 import {
   deriveProjectLeaseRoot,
@@ -249,13 +255,6 @@ await Promise.all([
 ]);
 const taskStore = new FsTaskStore(tasksRoot);
 const historyRepository = new FsHistoryRepository(tasksRoot);
-const historyService = createDesktopHistoryService(
-  historyRepository,
-  new LegacyHistoryImporter(tasksRoot),
-  new HistoryExportService(tasksRoot, historyRepository),
-  new FsHistoryDeletion(tasksRoot),
-  new HistoryVideoSaveService(tasksRoot, historyRepository),
-);
 const checkpointStore = new FsCheckpointStore(tasksRoot);
 const eventJournal = new FsEventStore(tasksRoot);
 const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
@@ -264,6 +263,36 @@ const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
 const artifactStore = new FsArtifactStore(tasksRoot, clock);
 const taskWorkspaceStore = new FsTaskWorkspaceStore(tasksRoot);
 const projectRepository = new FsProjectRepository(projectsRoot);
+const taskResourceUsageStore = new FsTaskResourceUsageStore(tasksRoot);
+const taskResourceUsageClock = { now: () => Math.floor(performance.now()) };
+const taskResourceUsageEpochId = `task_usage_epoch_${randomBytes(13).toString("hex")}`;
+const taskResourceUsageRecorder = new TaskResourceUsageRecorder({
+  clock: taskResourceUsageClock,
+  epoch_id: taskResourceUsageEpochId,
+  store: taskResourceUsageStore,
+});
+const agentTaskResourceUsageRecorder = new AgentTaskResourceUsageRecorder({
+  clock: taskResourceUsageClock,
+  epoch_id: taskResourceUsageEpochId,
+  store: taskResourceUsageStore,
+});
+const historyService = createDesktopHistoryService(
+  historyRepository,
+  new LegacyHistoryImporter(tasksRoot),
+  new HistoryExportService(tasksRoot, historyRepository),
+  new FsHistoryDeletion(tasksRoot, {
+    cleanup: {
+      deleteResourceUsage: (taskId) => taskResourceUsageStore.delete(taskId),
+      deleteWorkspace: (taskId) => taskWorkspaceStore.delete(taskId),
+    },
+  }),
+  new HistoryVideoSaveService(tasksRoot, historyRepository),
+  {
+    projects: projectRepository,
+    resourceUsage: taskResourceUsageStore,
+    workspaces: taskWorkspaceStore,
+  },
+);
 const projectOutputIntentStore = new FsProjectOutputIntentStore(tasksRoot, clock);
 const nativeFsGuardClient = new NativeFsGuardClient({
   leaseRoot: projectLeaseRoot,
@@ -485,6 +514,10 @@ const providerHost = new UtilityProviderHost({
     publishRunningHubMappings: (mappings) =>
       publishUtilityWorkflowMappings(userDataRoot, mappings),
   },
+});
+const taskResourceUsageProviderHost = createTaskResourceUsageProviderHost({
+  host: providerHost,
+  recorder: taskResourceUsageRecorder,
 });
 const renderResourceResolver = {
   async resolve(reference: Parameters<TaskResourceStore["resolve"]>[0], signal: AbortSignal) {
@@ -771,11 +804,12 @@ const execution = new UtilityPipelineExecutionAdapter({
             })) !== undefined;
           },
         },
-        providers: providerHost,
+        providers: taskResourceUsageProviderHost,
         snapshots: providerSnapshotStore,
         standardTaskServices: standard.taskServices,
       },
   registry,
+  resourceUsage: taskResourceUsageRecorder,
   services: standard.services,
   taskRuns: taskStore,
 });
@@ -872,6 +906,7 @@ const agentRuntime = createAgentRuntimeFactory({
       }
     : {}),
   providerHost,
+  resourceUsage: agentTaskResourceUsageRecorder,
 });
 const agentPreparer = new DesktopAgentPlanningPreparer({
   context: agentContext,
@@ -887,6 +922,7 @@ const agentPreparer = new DesktopAgentPlanningPreparer({
     prompt_version: "1.0.0",
     schema_version: 1,
   }),
+  resourceUsage: agentTaskResourceUsageRecorder,
   runtime: agentRuntime,
   toolMetadata: agentToolMetadata,
 });
@@ -909,6 +945,7 @@ const agentStart = new DesktopAgentExecutionStartPort({
       });
     },
   },
+  resourceUsage: agentTaskResourceUsageRecorder,
   tasks: {
     async cancel(taskId) {
       await coordinator.cancel(taskId);
@@ -949,6 +986,7 @@ const agentService = new AgentUtilityService({
   execution: agentStart,
   nextOwnerToken: () => `agt_owner_${randomBytes(32).toString("hex")}`,
   publish: (event) => utilityPort.postMessage(utilityEventSchema.parse(event)),
+  resourceUsage: agentTaskResourceUsageRecorder,
   runtime: agentRuntime,
   sessions: agentSessions,
   workspace: agentWorkspaceBindings,

@@ -535,6 +535,7 @@ describe("ipcContract", () => {
       settingsUpdate: "settings:update",
       taskCancel: "task:cancel",
       taskPrepare: "task:prepare",
+      taskResourceUsage: "task:resource-usage",
       taskRename: "task:rename",
       taskResume: "task:resume",
       taskStart: "task:start",

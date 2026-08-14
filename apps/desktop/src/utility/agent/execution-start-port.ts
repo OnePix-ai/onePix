@@ -28,6 +28,9 @@ export interface DesktopAgentExecutionStartDependencies {
     cancel(taskId: TaskId): Promise<void>;
     start(taskId: TaskId, request: PipelineRequestV1): Promise<void>;
   };
+  readonly resourceUsage?: {
+    bindBeforeStart(idempotencyKey: string, taskId: TaskId): Promise<void>;
+  };
   readonly workspace: {
     bindBeforeStart(idempotencyKey: string, taskId: TaskId): Promise<void>;
     ownsRollback(value: unknown): value is object;
@@ -127,6 +130,10 @@ export class DesktopAgentExecutionStartPort implements AgentExecutionStartPort {
     }
     await this.#dependencies.workspace.bindBeforeStart(idempotencyKey, taskId);
     if (this.#disposed) throw new Error("agent_start_disposed");
+    if (this.#dependencies.resourceUsage !== undefined) {
+      await this.#dependencies.resourceUsage.bindBeforeStart(idempotencyKey, taskId);
+      if (this.#disposed) throw new Error("agent_start_disposed");
+    }
     if (request.kind === "batch") {
       const childTaskIds = Object.freeze(request.input.topics.map((_, index) =>
         stableTaskId(idempotencyKey, `child-${index}`)

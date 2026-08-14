@@ -44,6 +44,7 @@ import {
 import {
   FileDocumentStore,
   FsProjectRepository,
+  FsTaskResourceUsageStore,
   FsTaskWorkspaceStore,
   TaskResourceStore,
   type DocumentCreationReceipt,
@@ -345,6 +346,7 @@ async function bootstrap(): Promise<void> {
     mkdir(projectLeaseRoot, { mode: 0o700, recursive: true }),
   ]);
   const taskResourceStore = new TaskResourceStore(tasksRoot);
+  const taskResourceUsage = new FsTaskResourceUsageStore(tasksRoot);
   const taskWorkspaces = new FsTaskWorkspaceStore(tasksRoot);
   const projects = new FsProjectRepository(join(userDataRoot, "onepix", "projects"));
   const agentDocuments = new FileDocumentStore(join(userDataRoot, "onepix", "agent"));
@@ -939,6 +941,14 @@ async function bootstrap(): Promise<void> {
       },
     },
     historyUtility,
+    resourceUsage: {
+      async load(taskId, signal) {
+        signal?.throwIfAborted();
+        const usage = await taskResourceUsage.load(taskId);
+        signal?.throwIfAborted();
+        return usage;
+      },
+    },
     nextHistoryExportGrantId: () =>
       `history_grant_${randomUUID().replaceAll("-", "")}`,
     nextHistoryImportGrantId: () =>

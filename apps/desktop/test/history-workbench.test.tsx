@@ -212,6 +212,18 @@ function createHistoryApiHarness(): HistoryApiHarness {
       status: "completed",
     });
   const list = vi.fn<OnePixApi["history"]["list"]>().mockResolvedValue(page());
+  const resourceUsage = vi.fn<OnePixApi["history"]["resourceUsage"]>()
+    .mockResolvedValue({
+      active_execution_ms: 0,
+      cache_eligible_lookups: null,
+      cache_hits: null,
+      first_response_ms: null,
+      generation_requests: 0,
+      input_tokens: null,
+      output_tokens: null,
+      schema_version: 1,
+      token_reporting: "not_applicable",
+    });
   const saveVideo = vi.fn<OnePixApi["history"]["saveVideo"]>()
     .mockResolvedValue({
       display_name: "launch-reel.mp4",
@@ -219,7 +231,7 @@ function createHistoryApiHarness(): HistoryApiHarness {
       status: "saved",
     });
   return {
-    api: { deleteTask, exportTask, get, importLegacy, list, saveVideo },
+    api: { deleteTask, exportTask, get, importLegacy, list, resourceUsage, saveVideo },
     deleteTask,
     exportTask,
     get,

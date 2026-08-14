@@ -565,6 +565,9 @@ function createApiHarness(
         throw new Error("Quick Create does not read history");
       },
       list: async () => EMPTY_HISTORY_PAGE,
+      resourceUsage: async () => {
+        throw new Error("Quick Create does not read task resource usage");
+      },
       importLegacy: async () => {
         throw new Error("Quick Create does not import history");
       },

@@ -7,6 +7,7 @@ import {
   projectIdSchema,
   sha256Schema,
   taskIdSchema,
+  taskResourceUsageSchema,
   taskStatusSchema,
 } from "@onepix/domain";
 import { historyProjectGroupSchema } from "./project.js";
@@ -237,6 +238,7 @@ export const historyDetailSchema = z.object({
   facts: z.array(historyFactSchema).max(64),
   final_media: historyMediaRefSchema.optional(),
   frames: z.array(historyFrameSummarySchema).max(10_000),
+  resource_usage: taskResourceUsageSchema.optional(),
   schema_version: z.literal(1),
   summary: historyTaskSummarySchema,
   terminal_diagnostic: onePixErrorRecordSchema.nullable(),
@@ -374,6 +376,7 @@ export const historyDeleteResultSchema = z.discriminatedUnion("status", [
     task_id: taskIdSchema,
   }).strict(),
   z.object({
+    persistence_warning: z.literal(true).optional(),
     schema_version: z.literal(1),
     status: z.literal("deleted"),
     task_id: taskIdSchema,
@@ -394,3 +397,5 @@ export type HistoryVideoSaveResultV1 = z.output<
   typeof historyVideoSaveResultSchema
 >;
 export type HistoryDeleteResultV1 = z.output<typeof historyDeleteResultSchema>;
+export { taskResourceUsageSchema } from "@onepix/domain";
+export type { TaskResourceUsageV1 } from "@onepix/domain";
