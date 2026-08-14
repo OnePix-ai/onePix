@@ -150,7 +150,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
 
   constructor(dependencies: UtilityProviderHostDependencies) {
     this.#dependencies = dependencies;
-    this.#initial = buildRegistry(emptySnapshot(), dependencies);
+    this.#initial = buildRegistry(emptySnapshot(), dependencies, Object.freeze([]));
     this.#manager = new ProviderRegistryManager(this.#initial.registry);
     this.#currentMappings =
       dependencies.workflows?.catalog.runningHubMappings ?? Object.freeze([]);
@@ -588,12 +588,11 @@ function buildRegistry(
   const http = createHttpTransport(dependencies);
   const connectionTests = new Map<string, ProviderConnectionCapability>();
   const runningHubProviderDigests = new Set(snapshot.profiles.filter((profile) =>
-    profile.enabled &&
     profile.provider_id === "runninghub" &&
     profile.adapter.id === "runninghub" &&
     profile.adapter.version === "1.0.0"
   ).map(runningHubProviderDigest));
-  if (runningHubProviderDigests.size > 0 && runningHubMappings.some((mapping) =>
+  if (runningHubMappings.some((mapping) =>
     !runningHubProviderDigests.has(mapping.provider_digest)
   )) {
     throw new TypeError("RunningHub workflow mapping provider digest is stale");

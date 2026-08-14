@@ -308,10 +308,9 @@ function workflowSnapshot(
   profiles: readonly SafeProviderProfileV4[],
   revision = 1,
 ): ProviderConfigSnapshot {
-  const profile = profiles[0];
-  if (profile === undefined) throw new Error("Workflow snapshot needs one profile");
+  const profile = profiles.find(({ enabled }) => enabled);
   return createProviderConfigSnapshot({
-    defaults: {
+    defaults: profile === undefined ? {} : {
       workflow: {
         model_id: "workflow-runtime",
         profile_id: profile.profile_id,
@@ -1044,6 +1043,115 @@ describe("Utility workflow provider composition", () => {
     host.dispose();
   });
 
+  it("accepts exact mappings for enabled and disabled configured RunningHub profiles", async () => {
+    const profileA = runningHubProfile();
+    const profileB: SafeProviderProfileV4 = {
+      ...profileA,
+      alias: "RunningHub Dormant",
+      credential_ref: "credential_01j00000000000000000000001",
+      enabled: false,
+      profile_id: "provider_profile_01j00000000000000000000001",
+    };
+    const fixtureA = await runningHubFixture("image-flux", profileA);
+    const fixtureB = await runningHubFixture("image-flux", profileB);
+    const host = createRunningHubRefreshHost({
+      catalog: {
+        comfyUiBundles: [],
+        entries: [{ availability: "mapping-required", descriptor: fixtureA.descriptor }],
+        runningHubMappings: [fixtureA.mapping, fixtureB.mapping],
+        runningHubSources: [fixtureA.source],
+      },
+      profile: profileA,
+      publish: async () => undefined,
+      refresh: refreshRunningHubWorkflow,
+    });
+
+    await host.applyStartupSnapshot(workflowSnapshot([profileA, profileB]));
+    const current = host.retainCurrent();
+    expect(current.workflow_catalog.map(({ profile_id }) => profile_id))
+      .toEqual([profileA.profile_id]);
+    current.release();
+
+    const enabledB = { ...profileB, enabled: true };
+    const disabledA = { ...profileA, enabled: false };
+    const prepared = await host.prepareSnapshot(
+      workflowSnapshot([disabledA, enabledB], 2),
+    );
+    await host.activatePrepared(prepared.prepared_id);
+    const activated = host.retainCurrent();
+    expect(activated.workflow_catalog.map(({ profile_id }) => profile_id))
+      .toEqual([profileB.profile_id]);
+    activated.release();
+    host.dispose();
+  });
+
+  it("retains exact mappings while all configured RunningHub profiles are disabled", async () => {
+    const profileA = { ...runningHubProfile(), enabled: false };
+    const profileB: SafeProviderProfileV4 = {
+      ...profileA,
+      alias: "RunningHub Dormant",
+      credential_ref: "credential_01j00000000000000000000001",
+      profile_id: "provider_profile_01j00000000000000000000001",
+    };
+    const fixtureA = await runningHubFixture("image-flux", profileA);
+    const fixtureB = await runningHubFixture("image-flux", profileB);
+    const host = createRunningHubRefreshHost({
+      catalog: {
+        comfyUiBundles: [],
+        entries: [{ availability: "mapping-required", descriptor: fixtureA.descriptor }],
+        runningHubMappings: [fixtureA.mapping, fixtureB.mapping],
+        runningHubSources: [fixtureA.source],
+      },
+      profile: profileA,
+      publish: async () => undefined,
+      refresh: refreshRunningHubWorkflow,
+    });
+
+    await host.applyStartupSnapshot(workflowSnapshot([profileA, profileB]));
+    const enabledA = { ...profileA, enabled: true };
+    const prepared = await host.prepareSnapshot(
+      workflowSnapshot([enabledA, profileB], 2),
+    );
+    await host.activatePrepared(prepared.prepared_id);
+    const activated = host.retainCurrent();
+    expect(activated.workflow_catalog.map(({ profile_id }) => profile_id))
+      .toEqual([profileA.profile_id]);
+    activated.release();
+    host.dispose();
+  });
+
+  it("rejects an unconfigured RunningHub mapping when all profiles are disabled", async () => {
+    const profileA = { ...runningHubProfile(), enabled: false };
+    const profileB: SafeProviderProfileV4 = {
+      ...profileA,
+      alias: "RunningHub Dormant",
+      credential_ref: "credential_01j00000000000000000000001",
+      profile_id: "provider_profile_01j00000000000000000000001",
+    };
+    const unconfiguredProfile: SafeProviderProfileV4 = {
+      ...profileA,
+      alias: "RunningHub Unconfigured",
+      credential_ref: "credential_01j00000000000000000000002",
+      profile_id: "provider_profile_01j00000000000000000000002",
+    };
+    const fixture = await runningHubFixture("image-flux", unconfiguredProfile);
+    const host = createRunningHubRefreshHost({
+      catalog: {
+        comfyUiBundles: [],
+        entries: [{ availability: "mapping-required", descriptor: fixture.descriptor }],
+        runningHubMappings: [fixture.mapping],
+        runningHubSources: [fixture.source],
+      },
+      profile: profileA,
+      publish: async () => undefined,
+      refresh: refreshRunningHubWorkflow,
+    });
+
+    await expect(host.applyStartupSnapshot(workflowSnapshot([profileA, profileB])))
+      .rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    host.dispose();
+  });
+
   it("reuses mappings refreshed while disabled when coordinator apply enables the profile", async () => {
     const configuredProfile = { ...runningHubProfile(), enabled: false };
     const { credential_ref: _configuredCredential, ...starterProfile } =
@@ -1055,7 +1163,7 @@ describe("Utility workflow provider composition", () => {
       mapping,
     ]));
     const host = createRunningHubRefreshHost({
-      catalog: fixtures.catalog,
+      catalog: { ...fixtures.catalog, runningHubMappings: [] },
       profile: configuredProfile,
       publish: async () => undefined,
       refresh: async (_profile, source) =>
