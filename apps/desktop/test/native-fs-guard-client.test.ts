@@ -33,6 +33,7 @@ interface TestSpawnCall {
 
 const testSpawn = vi.hoisted(() => ({
   calls: [] as TestSpawnCall[],
+  children: [] as ChildProcessWithoutNullStreams[],
   factory: undefined as ((call: TestSpawnCall) => ChildProcessWithoutNullStreams) | undefined,
   fixture: "",
   modeArgv: [] as string[],
@@ -47,12 +48,15 @@ vi.mock("node:child_process", async (importOriginal) => {
       const call = Object.freeze({ args: Object.freeze([...args]), command, options });
       testSpawn.calls.push(call);
       testSpawn.onSpawn?.(call);
-      if (testSpawn.factory !== undefined) return testSpawn.factory(call);
-      return actual.spawn(
-        process.execPath,
-        [testSpawn.fixture, ...args, ...testSpawn.modeArgv],
-        options,
-      );
+      const child = testSpawn.factory !== undefined
+        ? testSpawn.factory(call)
+        : actual.spawn(
+            process.execPath,
+            [testSpawn.fixture, ...args, ...testSpawn.modeArgv],
+            options,
+          ) as ChildProcessWithoutNullStreams;
+      testSpawn.children.push(child);
+      return child;
     },
   };
 });
@@ -239,6 +243,7 @@ class ObservableLeaseChild extends EventEmitter {
 
 afterEach(async () => {
   testSpawn.calls.splice(0);
+  testSpawn.children.splice(0);
   testSpawn.factory = undefined;
   testSpawn.modeArgv = [];
   testSpawn.onSpawn = undefined;
@@ -791,6 +796,49 @@ describe("project mutation lease authority", () => {
     await expect(fifth.acquireLease({ projectId: "replacement-fifth" }))
       .rejects.toMatchObject({ code: "NATIVE_FS_GUARD_BUSY" });
     await Promise.all(leases.map((lease) => lease.release()));
+  });
+
+  it("asynchronously loses an active lease on a later unsolicited acknowledgment", async () => {
+    const target = await client();
+    const lease = await target.acquireLease({ projectId: "lease-late-trailing-ack" });
+    const child = testSpawn.children[0]!;
+    const cleanupObserved = Promise.withResolvers<unknown>();
+    let abortObserved = false;
+    lease.signal.addEventListener("abort", () => {
+      abortObserved = true;
+      void lease.verifyActive().then(
+        () => cleanupObserved.reject(new Error("lost authority unexpectedly verified")),
+        (error: unknown) => cleanupObserved.resolve(error),
+      );
+    }, { once: true });
+
+    try {
+      await expect(lease.verifyActive()).resolves.toBeUndefined();
+      expect(lease.signal.aborted).toBe(false);
+
+      await vi.waitFor(() => expect(abortObserved).toBe(true), { interval: 10, timeout: 1_000 });
+      await expect(cleanupObserved.promise).resolves.toMatchObject({
+        code: "NATIVE_FS_GUARD_FAILED",
+      });
+      await expect(lease.verifyActive()).rejects.toMatchObject({
+        code: "NATIVE_FS_GUARD_AUTHORITY_INVALID",
+      });
+      expect(child.stdout.listenerCount("data")).toBe(0);
+      expect(child.stdout.listenerCount("error")).toBe(0);
+      expect(child.stderr.listenerCount("data")).toBe(0);
+      expect(child.stderr.listenerCount("error")).toBe(0);
+
+      const replacementClients = await Promise.all([client(), client(), client(), client()]);
+      const replacements = await Promise.all(replacementClients.map((replacement, index) =>
+        replacement.acquireLease({ projectId: `late-replacement-${index}` })
+      ));
+      const fifth = await client();
+      await expect(fifth.acquireLease({ projectId: "late-replacement-fifth" }))
+        .rejects.toMatchObject({ code: "NATIVE_FS_GUARD_BUSY" });
+      await Promise.all(replacements.map((replacement) => replacement.release()));
+    } finally {
+      if (!lease.signal.aborted) await lease.release().catch(() => undefined);
+    }
   });
 
   it.each([

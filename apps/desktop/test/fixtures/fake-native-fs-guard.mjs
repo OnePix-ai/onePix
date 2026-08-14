@@ -82,6 +82,9 @@ lines.on("line", (line) => {
       }
       else {
         write({ type: "lease-alive" });
+        if (projectId === "lease-late-trailing-ack" && keepaliveCount === 1) {
+          setTimeout(() => write({ type: "lease-alive" }), 100);
+        }
       }
       scheduleLeaseIdleTimeout();
     };

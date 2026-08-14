@@ -324,3 +324,81 @@ Fix-round changed files:
 - `.superpowers/sdd/2026-08-13-native-project-output-publication/task-5a-report.md`
 
 The section 4.4 boundary is unchanged: a successful final liveness observation and the subsequent OS filesystem mutation are not one transaction.
+
+## Fix round 2: late unsolicited lease output
+
+Scoped re-review found that round 1 had made the existing trailing-ACK fixture deterministic by placing both frames in one stdout write, but that same-chunk branch did not prove the separate later-event behavior. The same-chunk test remains because it exercises trailing data already observed before the verification continuation. Round 2 adds the distinct temporal case without asking an already-completed verification to reject retroactively.
+
+### TDD evidence
+
+The client test was added before the late-output fixture behavior. It first acquires a lease, awaits a successful `verifyActive()`, confirms the signal is still active, and then waits for a real later abort event.
+
+RED:
+
+```text
+pnpm vitest run apps/desktop/test/native-fs-guard-client.test.ts -t 'later unsolicited acknowledgment' --no-file-parallelism --reporter=verbose
+Test Files  1 failed (1)
+Tests  1 failed | 43 skipped (44)
+AssertionError: expected false to be true (`abortObserved` after 1,000 ms)
+```
+
+The failure proves the test did not pass from the same-chunk branch, automatic heartbeat, or an assertion on the already-resolved verification.
+
+The fixture then gained a separate behavior for `lease-late-trailing-ack`: its first expected `lease-alive` is written immediately, and only after an independent 100 ms timer event does a second stdout write emit the unsolicited ACK. The client production implementation was unchanged.
+
+GREEN:
+
+```text
+pnpm vitest run apps/desktop/test/native-fs-guard-client.test.ts -t 'later unsolicited acknowledgment' --no-file-parallelism --reporter=verbose
+Test Files  1 passed (1)
+Tests  1 passed | 43 skipped (44)
+```
+
+The test observes these consumer-visible boundaries:
+
+- the first `verifyActive()` resolves before loss and is not retroactively reinterpreted;
+- the later independent output event fires the lease abort signal;
+- an abort-listener verification waits the shared actual-exit cleanup and returns the fixed failure;
+- after cleanup, the authority is absent and rejects as `NATIVE_FS_GUARD_AUTHORITY_INVALID`;
+- owned stdout/stderr listeners are detached;
+- four replacement leases consume exactly four restored permits while a fifth remains busy, and all four release cleanly.
+
+### Round-2 verification
+
+Focused client suite:
+
+```text
+pnpm vitest run apps/desktop/test/native-fs-guard-client.test.ts --no-file-parallelism
+Test Files  1 passed (1)
+Tests  44 passed (44)
+```
+
+The first typecheck exposed only a test-wrapper inference issue after capturing the real spawned child for listener inspection:
+
+```text
+pnpm typecheck
+apps/desktop/test/native-fs-guard-client.test.ts(58,31): error TS2379
+ChildProcess is not assignable to ChildProcessWithoutNullStreams
+```
+
+The mock spawn path uses the production client's fixed three-pipe stdio options, so the captured child is now explicitly narrowed to `ChildProcessWithoutNullStreams`.
+
+Fresh final TS gates:
+
+```text
+pnpm typecheck
+$ tsc -p tsconfig.json --noEmit --pretty false
+PASS
+
+pnpm vitest run apps/desktop/test/native-fs-guard-client.test.ts apps/desktop/test/project-mutation-lease.test.ts apps/desktop/test/project-service.test.ts apps/desktop/test/ipc-handlers.test.ts
+Test Files  4 passed (4)
+Tests  203 passed (203)
+```
+
+Rust was untouched in this round and was not rerun, as authorized by the round-2 brief. Round-2 changed files are limited to:
+
+- `apps/desktop/test/fixtures/fake-native-fs-guard.mjs`
+- `apps/desktop/test/native-fs-guard-client.test.ts`
+- `.superpowers/sdd/2026-08-13-native-project-output-publication/task-5a-report.md`
+
+No stronger pipe guarantee is claimed: the test proves loss after a later output event is actually observed, not knowledge of future bytes.
