@@ -181,7 +181,10 @@ import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
 import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
 import { ProjectOutputPublisher } from "./project-output-publisher.js";
 import { NativeFsGuardClient } from "../native-fs-guard/client.js";
-import type { NativeFsGuardRuntimeTarget } from "../native-fs-guard/manifest.js";
+import {
+  deriveProjectLeaseRoot,
+  nativeFsGuardTarget,
+} from "../native-fs-guard/startup.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -237,7 +240,7 @@ void prewarmWindowsMediaLauncher();
 const clock = { now: () => new Date() };
 const tasksRoot = join(userDataRoot, "onepix", "tasks");
 const projectsRoot = join(userDataRoot, "onepix", "projects");
-const projectLeaseRoot = join(userDataRoot, "onepix", "project-leases");
+const projectLeaseRoot = deriveProjectLeaseRoot(userDataRoot);
 const batchesRoot = join(userDataRoot, "onepix", "batches");
 const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
 await Promise.all([
@@ -1038,22 +1041,6 @@ function isTrustedAbsoluteRoot(value: string | undefined): value is string {
     normalize(value) === value &&
     !value.includes("\u0000")
   );
-}
-
-function nativeFsGuardTarget(
-  platform: NodeJS.Platform,
-  architecture: string,
-): NativeFsGuardRuntimeTarget {
-  const target = `${platform}-${architecture}`;
-  if (
-    target === "darwin-x64" ||
-    target === "darwin-arm64" ||
-    target === "win32-x64" ||
-    target === "linux-x64"
-  ) {
-    return target;
-  }
-  throw new Error("Native filesystem guard unavailable");
 }
 
 function nextOpaqueId(

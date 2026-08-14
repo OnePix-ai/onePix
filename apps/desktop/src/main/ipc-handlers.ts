@@ -345,6 +345,7 @@ interface SenderEntry {
   readonly pendingBatchEvents: Map<string, unknown[]>;
   pendingPreview: PendingPreview | undefined;
   readonly playbackAccesses: Map<string, ActivePlaybackAccess>;
+  readonly projectRequests: Set<AbortController>;
   readonly providerTests: Set<AbortController>;
   readonly preparedTasks: Map<string, PreparedTask>;
   readonly pendingTaskEvents: Map<string, unknown[]>;
@@ -728,6 +729,7 @@ class HandlerRegistration implements Registration {
       pendingPreview: undefined,
       pendingTaskEvents: new Map(),
       playbackAccesses: new Map(),
+      projectRequests: new Set(),
       providerTests: new Set(),
       preparedTasks: new Map(),
       readyBatches: new Set(),
@@ -995,10 +997,11 @@ class HandlerRegistration implements Registration {
         const projectRequest = request as IpcRequest<
           typeof ipcChannels.projectRelocate
         >;
-        return this.#runProjectRequest(sender, frame, send, async () =>
+        return this.#runProjectRequest(sender, frame, send, async (signal) =>
           await this.#dependencies.project.relocate(
             projectRequest.project_id,
             projectRequest.expected_revision,
+            signal,
           ) ?? {}
         );
       }
@@ -1006,10 +1009,11 @@ class HandlerRegistration implements Registration {
         const projectRequest = request as IpcRequest<
           typeof ipcChannels.projectRemove
         >;
-        return this.#runProjectRequest(sender, frame, send, () =>
+        return this.#runProjectRequest(sender, frame, send, (signal) =>
           this.#dependencies.project.remove(
             projectRequest.project_id,
             projectRequest.expected_revision,
+            signal,
           )
         );
       }
@@ -1424,6 +1428,12 @@ class HandlerRegistration implements Registration {
       }
     }
     entry.providerTests.clear();
+    for (const controller of entry.projectRequests) {
+      if (!controller.signal.aborted) {
+        controller.abort(new DOMException("Project request revoked", "AbortError"));
+      }
+    }
+    entry.projectRequests.clear();
     for (const controller of entry.historyRequests.keys()) {
       if (!controller.signal.aborted) {
         controller.abort(new DOMException("History request revoked", "AbortError"));
@@ -1945,13 +1955,22 @@ class HandlerRegistration implements Registration {
     sender: IpcSender,
     frame: TrustedSenderSnapshot,
     send: (channel: string, value: unknown) => void,
-    operation: () => Promise<T>,
+    operation: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     this.#requireActive();
     const entry = this.#getOrCreateEntry(sender, frame, send);
-    const result = await operation();
-    this.#requireLiveEntry(entry);
-    return result;
+    const controller = new AbortController();
+    entry.projectRequests.add(controller);
+    try {
+      const result = await operation(controller.signal);
+      this.#requireLiveEntry(entry);
+      return result;
+    } catch (error) {
+      this.#requireLiveEntry(entry);
+      throw error;
+    } finally {
+      entry.projectRequests.delete(controller);
+    }
   }
 
   async #referenceProjectFile(

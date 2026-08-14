@@ -3712,6 +3712,9 @@ describe("registerIpcHandlers", () => {
           reference: vi.fn(),
           referenceForAgent: vi.fn(),
         },
+        mutationLease: {
+          withLease: async (_projectId, operation) => await operation(),
+        },
         nextProjectId: () => PROJECT_ID,
         nextSelectionId: () => `project_selection_${"s".repeat(26)}`,
         picker: { showOpenDialog: vi.fn() },
@@ -3787,6 +3790,140 @@ describe("registerIpcHandlers", () => {
       expect(harness.sender.sent).toEqual([]);
     },
   );
+
+  it("cancels relocation after sender destruction while its folder picker is pending", async () => {
+    const harness = createHarness();
+    const pickerEntered = deferred<void>();
+    const pickerReturned = deferred<void>();
+    let mutations = 0;
+    let releases = 0;
+    let observedSignal: AbortSignal | undefined;
+    harness.dependencies.project.relocate = async (
+      _projectId,
+      _expectedRevision,
+      signal,
+    ) => {
+      observedSignal = signal;
+      try {
+        pickerEntered.resolve();
+        await pickerReturned.promise;
+        if (signal?.aborted) throw signal.reason;
+        mutations += 1;
+        return { ...PROJECT_SUMMARY, revision: 1 };
+      } finally {
+        releases += 1;
+      }
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const pending = handlerFor(harness, ipcChannels.projectRelocate)(
+      harness.event,
+      { expected_revision: 0, project_id: PROJECT_ID },
+    );
+    await pickerEntered.promise;
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+    pickerReturned.resolve();
+
+    await expect(pending).resolves.toMatchObject({
+      error: { code: "M1_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(mutations).toBe(0);
+    expect(releases).toBe(1);
+    expect(harness.sender.sent).toEqual([]);
+  });
+
+  it("cancels relocation after sender destruction while native lease acquisition waits", async () => {
+    const harness = createHarness();
+    const leaseWaiting = deferred<void>();
+    const leaseAcquired = deferred<void>();
+    let mutations = 0;
+    let releases = 0;
+    let observedSignal: AbortSignal | undefined;
+    harness.dependencies.project.relocate = async (
+      _projectId,
+      _expectedRevision,
+      signal,
+    ) => {
+      observedSignal = signal;
+      leaseWaiting.resolve();
+      await leaseAcquired.promise;
+      try {
+        if (signal?.aborted) throw signal.reason;
+        mutations += 1;
+        return { ...PROJECT_SUMMARY, revision: 1 };
+      } finally {
+        releases += 1;
+      }
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const pending = handlerFor(harness, ipcChannels.projectRelocate)(
+      harness.event,
+      { expected_revision: 0, project_id: PROJECT_ID },
+    );
+    await leaseWaiting.promise;
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+    await settleIpc();
+    expect(mutations).toBe(0);
+    expect(releases).toBe(0);
+    leaseAcquired.resolve();
+
+    await expect(pending).resolves.toMatchObject({
+      error: { code: "M1_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(mutations).toBe(0);
+    expect(releases).toBe(1);
+    expect(harness.sender.sent).toEqual([]);
+  });
+
+  it("does not undo a linearized removal when destruction occurs before response", async () => {
+    const harness = createHarness();
+    const mutated = deferred<void>();
+    const respond = deferred<void>();
+    let invalidations = 0;
+    let mutations = 0;
+    let releases = 0;
+    let observedSignal: AbortSignal | undefined;
+    harness.dependencies.project.remove = async (
+      _projectId,
+      _expectedRevision,
+      signal,
+    ) => {
+      observedSignal = signal;
+      try {
+        mutations += 1;
+        invalidations += 1;
+        mutated.resolve();
+        await respond.promise;
+        return { removed: true };
+      } finally {
+        releases += 1;
+      }
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const pending = handlerFor(harness, ipcChannels.projectRemove)(
+      harness.event,
+      { expected_revision: 0, project_id: PROJECT_ID },
+    );
+    await mutated.promise;
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+    respond.resolve();
+
+    await expect(pending).resolves.toMatchObject({
+      error: { code: "M1_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(mutations).toBe(1);
+    expect(invalidations).toBe(1);
+    expect(releases).toBe(1);
+    expect(harness.sender.sent).toEqual([]);
+  });
 
   it.each(["navigation", "destroy"] as const)(
     "rejects a stale %s sender after deferred project resource forwarding",

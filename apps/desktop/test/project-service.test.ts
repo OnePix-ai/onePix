@@ -24,6 +24,8 @@ import {
   ProjectServiceError,
   type ProjectServiceFilePort,
 } from "../src/main/project-service.js";
+import type { ProjectMutationLeasePort } from
+  "../src/main/project-mutation-lease.js";
 
 const PROJECT_ID = `project_${"a".repeat(26)}` as const;
 const SECOND_PROJECT_ID = `project_${"b".repeat(26)}` as const;
@@ -49,6 +51,7 @@ describe("ProjectService", () => {
     filePaths: [],
   });
   const invalidated: WorkspaceFileScopeV1[] = [];
+  let mutationLease: ProjectMutationLeasePort;
 
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "onepix-project-service-"));
@@ -66,6 +69,9 @@ describe("ProjectService", () => {
     pickerResults = [];
     picker.mockClear();
     invalidated.length = 0;
+    mutationLease = {
+      withLease: async (_projectId, operation) => await operation(),
+    };
   });
 
   afterEach(async () => {
@@ -117,6 +123,7 @@ describe("ProjectService", () => {
       files,
       nextProjectId: () => [PROJECT_ID, SECOND_PROJECT_ID][nextProject++]!,
       nextSelectionId: () => SELECTION_IDS[nextSelection++]!,
+      mutationLease,
       picker: { showOpenDialog: picker },
       projects: new FsProjectRepository(projectsRoot),
       workspaces: new FsTaskWorkspaceStore(tasksRoot),
@@ -266,6 +273,367 @@ describe("ProjectService", () => {
     expect(invalidated).toContainEqual({ kind: "project", project_id: PROJECT_ID });
   });
 
+  it.each(["relocate", "remove"] as const)(
+    "blocks %s behind the project mutation lease before picker or repository work",
+    async (kind) => {
+      pickerResults.push(
+        { canceled: false, filePaths: [selectedRoot] },
+        { canceled: false, filePaths: [relocatedRoot] },
+      );
+      const target = service();
+      const selection = await target.pickFolder();
+      await target.create(selection!.selection_id, "项目");
+      const entered = Promise.withResolvers<void>();
+      const acquired = Promise.withResolvers<void>();
+      mutationLease = {
+        async withLease(_projectId, operation) {
+          entered.resolve();
+          await acquired.promise;
+          return await operation();
+        },
+      };
+      const guarded = service();
+
+      const pending = kind === "relocate"
+        ? guarded.relocate(PROJECT_ID, 0)
+        : guarded.remove(PROJECT_ID, 0);
+      await entered.promise;
+      expect(picker).toHaveBeenCalledTimes(1);
+      expect(await new FsProjectRepository(projectsRoot).get(PROJECT_ID))
+        .toMatchObject({ revision: 0, root_path: await realpath(selectedRoot) });
+      acquired.resolve();
+
+      await expect(pending).resolves.toMatchObject(
+        kind === "relocate" ? { revision: 1 } : { removed: true },
+      );
+    },
+  );
+
+  it("releases the lease when relocation folder selection is cancelled", async () => {
+    pickerResults.push(
+      { canceled: false, filePaths: [selectedRoot] },
+      { canceled: true, filePaths: [] },
+    );
+    const target = service();
+    const selection = await target.pickFolder();
+    await target.create(selection!.selection_id, "项目");
+    const trace: string[] = [];
+    mutationLease = {
+      async withLease(_projectId, operation) {
+        trace.push("lease:acquired");
+        try {
+          return await operation();
+        } finally {
+          trace.push("lease:released");
+        }
+      },
+    };
+
+    await expect(service().relocate(PROJECT_ID, 0)).resolves.toBeUndefined();
+
+    expect(trace).toEqual(["lease:acquired", "lease:released"]);
+    expect((await new FsProjectRepository(projectsRoot).get(PROJECT_ID))?.revision)
+      .toBe(0);
+    expect(invalidated).toEqual([]);
+  });
+
+  it("rejects revision drift that occurs while waiting for the lease", async () => {
+    pickerResults.push(
+      { canceled: false, filePaths: [selectedRoot] },
+      { canceled: false, filePaths: [relocatedRoot] },
+    );
+    const target = service();
+    const selection = await target.pickFolder();
+    await target.create(selection!.selection_id, "项目");
+    const waiting = Promise.withResolvers<void>();
+    const acquired = Promise.withResolvers<void>();
+    mutationLease = {
+      async withLease(_projectId, operation) {
+        waiting.resolve();
+        await acquired.promise;
+        return await operation();
+      },
+    };
+    const pending = service().relocate(PROJECT_ID, 0);
+    await waiting.promise;
+    await new FsProjectRepository(projectsRoot).rename(
+      PROJECT_ID,
+      "新名称",
+      0,
+      "2026-08-12T09:01:00.000Z",
+    );
+    acquired.resolve();
+
+    await expect(pending).rejects.toMatchObject({ code: "PROJECT_CONFLICT" });
+    expect((await new FsProjectRepository(projectsRoot).get(PROJECT_ID)))
+      .toMatchObject({ revision: 1, root_path: await realpath(selectedRoot) });
+    expect(invalidated).toEqual([]);
+  });
+
+  it("fails closed when the native lease fails before calling the picker", async () => {
+    pickerResults.push(
+      { canceled: false, filePaths: [selectedRoot] },
+      { canceled: false, filePaths: [relocatedRoot] },
+    );
+    const target = service();
+    const selection = await target.pickFolder();
+    await target.create(selection!.selection_id, "项目");
+    mutationLease = {
+      async withLease() {
+        throw new Error("/private/native-helper timeout");
+      },
+    };
+
+    const failure = await captureFailure(service().relocate(PROJECT_ID, 0));
+
+    expect(failure).toMatchObject({
+      code: "PROJECT_UNAVAILABLE",
+      message: "Project operation failed",
+    });
+    expect(String(failure)).not.toContain("/private/native-helper");
+    expect(picker).toHaveBeenCalledTimes(1);
+    expect(invalidated).toEqual([]);
+  });
+
+  it("validates public project identity and revision before requesting a lease", async () => {
+    let leaseRequests = 0;
+    mutationLease = {
+      async withLease(_projectId, operation) {
+        leaseRequests += 1;
+        return await operation();
+      },
+    };
+    const target = service();
+
+    await expect(target.relocate("../foreign" as typeof PROJECT_ID, 0))
+      .rejects.toMatchObject({ code: "PROJECT_UNAVAILABLE" });
+    await expect(target.remove(PROJECT_ID, -1))
+      .rejects.toMatchObject({ code: "PROJECT_CONFLICT" });
+
+    expect(leaseRequests).toBe(0);
+    expect(picker).not.toHaveBeenCalled();
+  });
+
+  it("releases the lease and rejects a project missing at its under-lease reread", async () => {
+    const trace: string[] = [];
+    mutationLease = {
+      async withLease(_projectId, operation) {
+        trace.push("lease:acquired");
+        try {
+          return await operation();
+        } finally {
+          trace.push("lease:released");
+        }
+      },
+    };
+
+    await expect(service().remove(PROJECT_ID, 0)).rejects.toMatchObject({
+      code: "PROJECT_CONFLICT",
+    });
+
+    expect(trace).toEqual(["lease:acquired", "lease:released"]);
+    expect(invalidated).toEqual([]);
+  });
+
+  it("releases the lease and sanitizes a picker failure", async () => {
+    pickerResults.push({ canceled: false, filePaths: [selectedRoot] });
+    const initial = service();
+    const selection = await initial.pickFolder();
+    await initial.create(selection!.selection_id, "项目");
+    picker.mockRejectedValueOnce(new Error("/private/picker-detail"));
+    const trace: string[] = [];
+    mutationLease = {
+      async withLease(_projectId, operation) {
+        trace.push("lease:acquired");
+        try {
+          return await operation();
+        } finally {
+          trace.push("lease:released");
+        }
+      },
+    };
+
+    const failure = await captureFailure(service().relocate(PROJECT_ID, 0));
+
+    expect(failure).toMatchObject({ code: "PROJECT_UNAVAILABLE" });
+    expect(String(failure)).not.toContain("/private/picker-detail");
+    expect(trace).toEqual(["lease:acquired", "lease:released"]);
+    expect(invalidated).toEqual([]);
+  });
+
+  it("cancels without mutation after a sender aborts while waiting for the lease", async () => {
+    pickerResults.push(
+      { canceled: false, filePaths: [selectedRoot] },
+      { canceled: false, filePaths: [relocatedRoot] },
+    );
+    const initial = service();
+    const selection = await initial.pickFolder();
+    await initial.create(selection!.selection_id, "项目");
+    const waiting = Promise.withResolvers<void>();
+    const acquired = Promise.withResolvers<void>();
+    const trace: string[] = [];
+    mutationLease = {
+      async withLease(_projectId, operation) {
+        waiting.resolve();
+        await acquired.promise;
+        trace.push("lease:acquired");
+        try {
+          return await operation();
+        } finally {
+          trace.push("lease:released");
+        }
+      },
+    };
+    const controller = new AbortController();
+    const pending = service().relocate(PROJECT_ID, 0, controller.signal);
+    await waiting.promise;
+    controller.abort();
+    acquired.resolve();
+
+    await expect(pending).rejects.toMatchObject({ code: "PROJECT_UNAVAILABLE" });
+    expect(trace).toEqual(["lease:acquired", "lease:released"]);
+    expect(picker).toHaveBeenCalledTimes(1);
+    expect((await new FsProjectRepository(projectsRoot).get(PROJECT_ID)))
+      .toMatchObject({ revision: 0, root_path: await realpath(selectedRoot) });
+    expect(invalidated).toEqual([]);
+  });
+
+  it("treats a false repository removal as a conflict without invalidation", async () => {
+    pickerResults.push({ canceled: false, filePaths: [selectedRoot] });
+    const initial = service();
+    const selection = await initial.pickFolder();
+    await initial.create(selection!.selection_id, "项目");
+    const repository = new FsProjectRepository(projectsRoot);
+    const projects = {
+      create: repository.create.bind(repository),
+      get: repository.get.bind(repository),
+      list: repository.list.bind(repository),
+      relocate: repository.relocate.bind(repository),
+      remove: vi.fn(async () => false),
+      rename: repository.rename.bind(repository),
+    };
+    const target = new ProjectService({
+      clock: { now: () => new Date(now) },
+      files: filePort(),
+      mutationLease,
+      nextProjectId: () => SECOND_PROJECT_ID,
+      nextSelectionId: () => SELECTION_IDS[1],
+      picker: { showOpenDialog: picker },
+      projects,
+      workspaces: new FsTaskWorkspaceStore(tasksRoot),
+    });
+
+    await expect(target.remove(PROJECT_ID, 0)).rejects.toMatchObject({
+      code: "PROJECT_CONFLICT",
+    });
+    expect(projects.remove).toHaveBeenCalledTimes(1);
+    expect(invalidated).toEqual([]);
+  });
+
+  it("invalidates only after one successful mutation even when lease release fails", async () => {
+    pickerResults.push({ canceled: false, filePaths: [selectedRoot] });
+    const target = service();
+    const selection = await target.pickFolder();
+    await target.create(selection!.selection_id, "项目");
+    const repository = new FsProjectRepository(projectsRoot);
+    let mutations = 0;
+    mutationLease = {
+      async withLease(_projectId, operation) {
+        await operation();
+        throw new Error("release failed");
+      },
+    };
+    const projects = {
+      create: repository.create.bind(repository),
+      get: repository.get.bind(repository),
+      list: repository.list.bind(repository),
+      relocate: repository.relocate.bind(repository),
+      async remove(...values: Parameters<typeof repository.remove>) {
+        mutations += 1;
+        return await repository.remove(...values);
+      },
+      rename: repository.rename.bind(repository),
+    };
+    const guarded = new ProjectService({
+      clock: { now: () => new Date(now) },
+      files: filePort(),
+      mutationLease,
+      nextProjectId: () => SECOND_PROJECT_ID,
+      nextSelectionId: () => SELECTION_IDS[1],
+      picker: { showOpenDialog: picker },
+      projects,
+      workspaces: new FsTaskWorkspaceStore(tasksRoot),
+    });
+
+    await expect(guarded.remove(PROJECT_ID, 0)).rejects.toMatchObject({
+      code: "PROJECT_UNAVAILABLE",
+    });
+    expect(mutations).toBe(1);
+    expect(await repository.get(PROJECT_ID)).toBeUndefined();
+    expect(invalidated).toEqual([{ kind: "project", project_id: PROJECT_ID }]);
+  });
+
+  it("does not take the root-mutation lease for rename or folder open", async () => {
+    pickerResults.push({ canceled: false, filePaths: [selectedRoot] });
+    const files = filePort();
+    const openFolder = vi.spyOn(files, "openFolder");
+    const target = service(files);
+    const selection = await target.pickFolder();
+    await target.create(selection!.selection_id, "项目");
+    mutationLease = { withLease: vi.fn(async (_projectId, operation) => operation()) };
+    const guarded = service(files);
+
+    await guarded.rename(PROJECT_ID, "新名称", 0);
+    await guarded.openFolder({ kind: "project", project_id: PROJECT_ID });
+    await guarded.list();
+    await guarded.listFiles({ kind: "project", project_id: PROJECT_ID }, null, null);
+    pickerResults.push({ canceled: true, filePaths: [] });
+    await guarded.pickFolder();
+
+    expect(mutationLease.withLease).not.toHaveBeenCalled();
+    expect(openFolder).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows distinct project mutations to overlap at the native client boundary", async () => {
+    pickerResults.push(
+      { canceled: false, filePaths: [selectedRoot] },
+      { canceled: false, filePaths: [relocatedRoot] },
+    );
+    const initial = service();
+    const firstSelection = await initial.pickFolder();
+    await initial.create(firstSelection!.selection_id, "第一项目");
+    const secondSelection = await initial.pickFolder();
+    await initial.create(secondSelection!.selection_id, "第二项目");
+    const bothEntered = Promise.withResolvers<void>();
+    const proceed = Promise.withResolvers<void>();
+    const active = new Set<string>();
+    let maxActive = 0;
+    mutationLease = {
+      async withLease(projectId, operation) {
+        active.add(projectId);
+        maxActive = Math.max(maxActive, active.size);
+        if (active.size === 2) bothEntered.resolve();
+        await proceed.promise;
+        try {
+          return await operation();
+        } finally {
+          active.delete(projectId);
+        }
+      },
+    };
+    const target = service();
+
+    const first = target.remove(PROJECT_ID, 0);
+    const second = target.remove(SECOND_PROJECT_ID, 0);
+    await bothEntered.promise;
+    expect(maxActive).toBe(2);
+    proceed.resolve();
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { removed: true },
+      { removed: true },
+    ]);
+  });
+
   it("renames only repository metadata and reports stale revisions as PROJECT_CONFLICT", async () => {
     pickerResults.push({ canceled: false, filePaths: [selectedRoot] });
     const target = service();
@@ -365,6 +733,7 @@ describe("ProjectService", () => {
       files: filePort(),
       nextProjectId: () => PROJECT_ID,
       nextSelectionId: () => SELECTION_IDS[0],
+      mutationLease,
       picker: { showOpenDialog: picker },
       projects: new FsProjectRepository(projectsRoot),
       workspaces,
@@ -754,6 +1123,7 @@ describe("ProjectService", () => {
       files: filePort(),
       nextProjectId: () => PROJECT_ID,
       nextSelectionId: () => SELECTION_IDS[0],
+      mutationLease,
       picker: { showOpenDialog: picker },
       projects: new FsProjectRepository(projectsRoot),
       workspaces,
@@ -766,9 +1136,19 @@ describe("ProjectService", () => {
       files: filePort(),
       nextProjectId: () => PROJECT_ID,
       nextSelectionId,
+      mutationLease,
       picker: { showOpenDialog: picker },
       projects: new FsProjectRepository(projectsRoot),
       workspaces: new FsTaskWorkspaceStore(tasksRoot),
     });
   }
 });
+
+async function captureFailure(operation: Promise<unknown>): Promise<unknown> {
+  try {
+    await operation;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected operation to fail");
+}

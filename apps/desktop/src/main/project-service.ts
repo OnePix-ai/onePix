@@ -33,6 +33,7 @@ import type {
   AgentDocumentOwnership,
   ProjectAgentReference,
 } from "./project-file-service.js";
+import type { ProjectMutationLeasePort } from "./project-mutation-lease.js";
 
 const FOLDER_SELECTION_TTL_MS = 5 * 60_000;
 const MAX_SELECTION_ID_ATTEMPTS = 16;
@@ -104,6 +105,7 @@ export interface ProjectServiceFilePort {
 interface ProjectServiceDependencies {
   readonly clock: { now(): Date };
   readonly files: ProjectServiceFilePort;
+  readonly mutationLease: ProjectMutationLeasePort;
   readonly nextProjectId: () => string;
   readonly nextSelectionId: () => string;
   readonly picker: {
@@ -122,6 +124,7 @@ export class ProjectService {
   #lastNow = 0;
   readonly #nextProjectId: () => string;
   readonly #nextSelectionId: () => string;
+  readonly #mutationLease: ProjectMutationLeasePort;
   readonly #picker: ProjectServiceDependencies["picker"];
   readonly #projects: ProjectRepository;
   readonly #selectionQuarantine = new Map<string, SelectionQuarantine>();
@@ -131,6 +134,7 @@ export class ProjectService {
   constructor(dependencies: ProjectServiceDependencies) {
     this.#clock = dependencies.clock;
     this.#files = dependencies.files;
+    this.#mutationLease = dependencies.mutationLease;
     this.#nextProjectId = dependencies.nextProjectId;
     this.#nextSelectionId = dependencies.nextSelectionId;
     this.#picker = dependencies.picker;
@@ -200,26 +204,35 @@ export class ProjectService {
   async relocate(
     projectIdValue: ProjectId,
     expectedRevision: number,
+    signal?: AbortSignal,
   ): Promise<RendererProjectSummaryV1 | undefined> {
     try {
       const projectId = projectIdSchema.parse(projectIdValue);
-      await this.#requireRevision(projectId, expectedRevision);
-      const selected = await this.#selectFolder();
-      if (selected === undefined) return undefined;
-      const root = await canonicalDirectory(selected);
-      let relocated: StoredProjectV1;
-      try {
-        relocated = await this.#projects.relocate(
-          projectId,
-          root,
-          expectedRevision,
-          new Date(this.#now()).toISOString(),
-        );
-      } catch {
-        throw conflict();
-      }
-      this.#files.invalidateScope({ kind: "project", project_id: projectId });
-      return await this.#summary(relocated);
+      validateExpectedRevision(expectedRevision);
+      return await this.#mutationLease.withLease(projectId, async () => {
+        throwIfProjectRequestAborted(signal);
+        const selected = await this.#selectFolder();
+        throwIfProjectRequestAborted(signal);
+        if (selected === undefined) return undefined;
+        const root = await canonicalDirectory(selected);
+        throwIfProjectRequestAborted(signal);
+        const timestamp = new Date(this.#now()).toISOString();
+        await this.#requireRevision(projectId, expectedRevision);
+        throwIfProjectRequestAborted(signal);
+        let relocated: StoredProjectV1;
+        try {
+          relocated = await this.#projects.relocate(
+            projectId,
+            root,
+            expectedRevision,
+            timestamp,
+          );
+        } catch {
+          throw conflict();
+        }
+        this.#files.invalidateScope({ kind: "project", project_id: projectId });
+        return await this.#summary(relocated);
+      });
     } catch (error) {
       throw closed(error);
     }
@@ -228,18 +241,25 @@ export class ProjectService {
   async remove(
     projectIdValue: ProjectId,
     expectedRevision: number,
+    signal?: AbortSignal,
   ): Promise<{ readonly removed: boolean }> {
     try {
       const projectId = projectIdSchema.parse(projectIdValue);
-      await this.#requireRevision(projectId, expectedRevision);
-      let removed: boolean;
-      try {
-        removed = await this.#projects.remove(projectId, expectedRevision);
-      } catch {
-        throw conflict();
-      }
-      this.#files.invalidateScope({ kind: "project", project_id: projectId });
-      return Object.freeze({ removed });
+      validateExpectedRevision(expectedRevision);
+      return await this.#mutationLease.withLease(projectId, async () => {
+        throwIfProjectRequestAborted(signal);
+        await this.#requireRevision(projectId, expectedRevision);
+        throwIfProjectRequestAborted(signal);
+        let removed: boolean;
+        try {
+          removed = await this.#projects.remove(projectId, expectedRevision);
+        } catch {
+          throw conflict();
+        }
+        if (!removed) throw conflict();
+        this.#files.invalidateScope({ kind: "project", project_id: projectId });
+        return Object.freeze({ removed });
+      });
     } catch (error) {
       throw closed(error);
     }
@@ -474,9 +494,7 @@ export class ProjectService {
     projectId: ProjectId,
     expectedRevision: number,
   ): Promise<StoredProjectV1> {
-    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
-      throw conflict();
-    }
+    validateExpectedRevision(expectedRevision);
     const current = await this.#projects.get(projectId);
     if (current === undefined || current.revision !== expectedRevision) {
       throw conflict();
@@ -589,6 +607,16 @@ function invalidSelection(): ProjectServiceError {
 
 function conflict(): ProjectServiceError {
   return new ProjectServiceError("PROJECT_CONFLICT");
+}
+
+function validateExpectedRevision(expectedRevision: number): void {
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+    throw conflict();
+  }
+}
+
+function throwIfProjectRequestAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw unavailable();
 }
 
 function unavailable(): ProjectServiceError {

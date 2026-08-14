@@ -135,6 +135,7 @@ import {
 import { ProjectFileService } from "./project-file-service.js";
 import { ProjectPreviewProtocol } from "./project-preview-protocol.js";
 import { ProjectService } from "./project-service.js";
+import { NativeProjectMutationLease } from "./project-mutation-lease.js";
 import { resolveHistoryVideoSaveSelection } from
   "./history-video-save-selection.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
@@ -155,6 +156,11 @@ import {
   type CredentialBridgeMessagePort,
 } from "../shared/provider-credential-bridge.js";
 import { readUtilityFixtureCapabilitySetting } from "../utility-execution-mode.js";
+import { NativeFsGuardClient } from "../native-fs-guard/client.js";
+import {
+  deriveProjectLeaseRoot,
+  nativeFsGuardTarget,
+} from "../native-fs-guard/startup.js";
 
 declare const __ONEPIX_UPDATE_SIGNATURE_POLICY__: UpdateSignaturePolicy;
 
@@ -332,9 +338,11 @@ async function bootstrap(): Promise<void> {
   const userDataRoot = normalize(app.getPath("userData"));
   const tasksRoot = join(userDataRoot, "onepix", "tasks");
   const globalWorkspaceRoot = join(userDataRoot, "onepix", "workspace");
+  const projectLeaseRoot = deriveProjectLeaseRoot(userDataRoot);
   await Promise.all([
     mkdir(tasksRoot, { recursive: true }),
     mkdir(globalWorkspaceRoot, { recursive: true }),
+    mkdir(projectLeaseRoot, { mode: 0o700, recursive: true }),
   ]);
   const taskResourceStore = new TaskResourceStore(tasksRoot);
   const taskWorkspaces = new FsTaskWorkspaceStore(tasksRoot);
@@ -361,6 +369,13 @@ async function bootstrap(): Promise<void> {
       openPath: (path) => shell.openPath(path),
     },
   });
+  const projectMutationLease = new NativeProjectMutationLease(
+    new NativeFsGuardClient({
+      leaseRoot: projectLeaseRoot,
+      resourcesRoot,
+      target: nativeFsGuardTarget(process.platform, process.arch),
+    }),
+  );
   const projectService = new ProjectService({
     clock: { now: () => new Date() },
     files: projectFiles,
@@ -368,6 +383,7 @@ async function bootstrap(): Promise<void> {
       `project_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
     nextSelectionId: () =>
       `project_selection_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    mutationLease: projectMutationLease,
     picker: {
       async showOpenDialog() {
         const result = await dialog.showOpenDialog({
