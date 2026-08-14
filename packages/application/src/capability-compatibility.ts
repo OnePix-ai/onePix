@@ -1,0 +1,53 @@
+import type { ProviderProfileId } from "@onepix/domain";
+
+import {
+  capabilitySelectionSchema,
+  exactCapabilitySelectionSchema,
+  type ExactCapabilitySelection,
+} from "./capability.js";
+
+interface LegacySelectionModel {
+  readonly capabilities: readonly string[];
+  readonly model_id: string;
+  readonly verified: boolean;
+}
+
+interface LegacySelectionProfile {
+  readonly enabled: boolean;
+  readonly models: readonly LegacySelectionModel[];
+  readonly profile_id: ProviderProfileId;
+  readonly provider_id: string;
+}
+
+interface LegacySelectionSnapshot {
+  readonly profiles: readonly LegacySelectionProfile[];
+}
+
+export function resolveLegacyCapabilitySelection(
+  value: unknown,
+  snapshot: LegacySelectionSnapshot,
+  capability: "image" | "speech" | "text" | "video" | "vision" | "workflow",
+): ExactCapabilitySelection {
+  const selection = capabilitySelectionSchema.parse(value);
+  const matches = snapshot.profiles.flatMap((profile) =>
+    profile.enabled && profile.provider_id === selection.provider_id
+      ? profile.models
+        .filter((model) =>
+          model.model_id === selection.model_id &&
+          model.verified &&
+          model.capabilities.includes(capability)
+        )
+        .map(() => profile.profile_id)
+      : []
+  );
+  if (matches.length === 0) {
+    throw new Error("UNRESOLVED_LEGACY_SELECTION");
+  }
+  if (matches.length !== 1) {
+    throw new Error("AMBIGUOUS_LEGACY_SELECTION");
+  }
+  return Object.freeze(exactCapabilitySelectionSchema.parse({
+    ...selection,
+    profile_id: matches[0],
+  })) as ExactCapabilitySelection;
+}

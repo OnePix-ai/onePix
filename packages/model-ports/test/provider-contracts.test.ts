@@ -2,16 +2,18 @@ import { describe, expect, it } from "vitest";
 
 import {
   type ProviderRegistrySnapshot,
+  type ProviderSnapshotMigrationCatalog,
   type WorkflowDescriptor,
   type WorkflowExecutionPort,
   modelDescriptorSchema,
   migrateProviderSnapshotBody,
   providerConfigSnapshotBodySchema,
   providerConfigSnapshotSchema,
+  providerCredentialKindSchema,
   providerEndpointSchema,
   providerFailureSchema,
   ProviderOperationError,
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema as safeProviderProfileSchema,
   workflowIdSchema,
   workflowDescriptorSchema,
 } from "@onepix/model-ports";
@@ -28,7 +30,251 @@ const textModel = {
   version: "2025-04-14",
 };
 
+const localModel = {
+  adapter: { id: "comfyui", version: "1.0.0" },
+  capabilities: ["image"],
+  input_modalities: ["text"],
+  model_id: "workflow-runtime",
+  output_modalities: ["image"],
+  parameter_schema: {},
+  provider_id: "comfyui.local",
+  verified: true,
+  version: "1.0.0",
+};
+
+const TEST_MIGRATION_CATALOG: ProviderSnapshotMigrationCatalog = {
+  resolve(profile) {
+    if (profile.provider_id === "comfyui.local") {
+      return {
+        display_name: "Local ComfyUI",
+        template_id: "comfyui-local",
+        template_version: 1,
+      };
+    }
+    return {
+      display_name: "OpenAI-compatible Text",
+      template_id: "openai-compatible",
+      template_version: 1,
+    };
+  },
+};
+
+const limits = {
+  concurrency: 1,
+  connect_timeout_ms: 5_000,
+  first_byte_timeout_ms: 30_000,
+  idle_timeout_ms: 30_000,
+  max_attempts: 1,
+  retry_base_delay_ms: 250,
+  retry_max_delay_ms: 250,
+  total_timeout_ms: 60_000,
+};
+
+function v4ProfileIdentity(alias: string, template_id = "existing-provider") {
+  return {
+    alias,
+    config: {},
+    template_id,
+    template_version: 1,
+  } as const;
+}
+
+function legacyV3Profile(input: {
+  readonly display_name: string;
+  readonly profile_id: string;
+  readonly provider_id?: "comfyui.local" | "openai-compatible";
+  readonly verified?: boolean;
+}) {
+  const providerId = input.provider_id ?? "openai-compatible";
+  const local = providerId === "comfyui.local";
+  const model = local ? localModel : { ...textModel, verified: input.verified ?? true };
+  return {
+    adapter: model.adapter,
+    credential_kind: local ? "none" : "bearer",
+    ...(local ? {} : { credential_ref: "credential_01j00000000000000000000000" }),
+    display_name: input.display_name,
+    enabled: true,
+    endpoint: local
+      ? {
+          kind: "comfyui-local",
+          origin: "http://127.0.0.1:8188",
+          progress: "http",
+          proxy: null,
+        }
+      : { kind: "https", origin: "https://provider.example", proxy: null },
+    limits,
+    models: [model],
+    profile_id: input.profile_id,
+    provider_id: providerId,
+    result_origins: local ? [] : ["https://provider.example"],
+  };
+}
+
 describe("provider contracts", () => {
+  it("shares provider profile identity with the domain contract", async () => {
+    const [domain, root, identity] = await Promise.all([
+      import("@onepix/domain"),
+      import("@onepix/model-ports"),
+      import("@onepix/model-ports/provider-profile-id"),
+    ]);
+
+    expect(identity.providerProfileIdSchema).toBe(domain.providerProfileIdSchema);
+    expect(root.providerProfileIdSchema).toBe(domain.providerProfileIdSchema);
+  });
+
+  it("migrates v3 aliases deterministically and injects exact defaults", () => {
+    const body = {
+      defaults: {
+        text: { model_id: textModel.model_id, provider_id: textModel.provider_id },
+      },
+      profiles: [
+        legacyV3Profile({
+          display_name: "OpenAI-compatible Text",
+          profile_id: "provider_profile_01j00000000000000000000000",
+        }),
+        legacyV3Profile({
+          display_name: "Local ComfyUI",
+          profile_id: "provider_profile_01j00000000000000000000001",
+          provider_id: "comfyui.local",
+        }),
+      ],
+      revision: 3,
+      schema_version: 3,
+    } as const;
+
+    const migrated = migrateProviderSnapshotBody(body, TEST_MIGRATION_CATALOG);
+
+    expect(migrated.schema_version).toBe(4);
+    expect(migrated.profiles.map(({ alias }) => alias)).toEqual([
+      "OpenAI-compatible Text",
+      "Local ComfyUI",
+    ]);
+    expect(migrated.profiles).toMatchObject([
+      {
+        config: {},
+        display_name: "OpenAI-compatible Text",
+        template_id: "openai-compatible",
+        template_version: 1,
+      },
+      {
+        config: {},
+        display_name: "Local ComfyUI",
+        template_id: "comfyui-local",
+        template_version: 1,
+      },
+    ]);
+    expect(migrated.defaults.text?.profile_id)
+      .toBe("provider_profile_01j00000000000000000000000");
+    expect(migrateProviderSnapshotBody(migrated)).toEqual(migrated);
+    expect(JSON.stringify(migrateProviderSnapshotBody(migrated)))
+      .toBe(JSON.stringify(migrated));
+  });
+
+  it("allocates colliding aliases by profile ID while preserving emitted order", () => {
+    const body = {
+      defaults: {},
+      profiles: [
+        legacyV3Profile({
+          display_name: "Shared",
+          profile_id: "provider_profile_01j00000000000000000000002",
+        }),
+        legacyV3Profile({
+          display_name: "Shared",
+          profile_id: "provider_profile_01j00000000000000000000000",
+        }),
+        legacyV3Profile({
+          display_name: "OpenAI-compatible Text 1",
+          profile_id: "provider_profile_01j00000000000000000000001",
+        }),
+      ],
+      revision: 3,
+      schema_version: 3,
+    } as const;
+
+    expect(migrateProviderSnapshotBody(body, TEST_MIGRATION_CATALOG).profiles.map(
+      ({ profile_id, alias }) => ({ profile_id, alias }),
+    )).toEqual([
+      {
+        alias: "OpenAI-compatible Text 2",
+        profile_id: "provider_profile_01j00000000000000000000002",
+      },
+      {
+        alias: "Shared",
+        profile_id: "provider_profile_01j00000000000000000000000",
+      },
+      {
+        alias: "OpenAI-compatible Text 1",
+        profile_id: "provider_profile_01j00000000000000000000001",
+      },
+    ]);
+  });
+
+  it.each([1, 2, 3] as const)(
+    "requires a migration catalog for a v%i snapshot",
+    (schema_version) => {
+      expect(() => migrateProviderSnapshotBody({
+        defaults: {},
+        profiles: [],
+        revision: 3,
+        schema_version,
+      })).toThrowError(/MIGRATION_CATALOG_REQUIRED/u);
+    },
+  );
+
+  it("fails closed when a legacy default matches two profiles", () => {
+    const body = {
+      defaults: {
+        text: { model_id: textModel.model_id, provider_id: textModel.provider_id },
+      },
+      profiles: [
+        legacyV3Profile({
+          display_name: "First",
+          profile_id: "provider_profile_01j00000000000000000000000",
+        }),
+        legacyV3Profile({
+          display_name: "Second",
+          profile_id: "provider_profile_01j00000000000000000000001",
+        }),
+      ],
+      revision: 3,
+      schema_version: 3,
+    } as const;
+
+    expect(() => migrateProviderSnapshotBody(body, TEST_MIGRATION_CATALOG))
+      .toThrowError(/AMBIGUOUS_LEGACY_SELECTION/u);
+  });
+
+  it("accepts only exact loopback local HTTP endpoints", () => {
+    expect(providerEndpointSchema.parse({
+      kind: "local-http",
+      origin: "http://127.0.0.1:11434",
+      proxy: null,
+    })).toEqual({
+      kind: "local-http",
+      origin: "http://127.0.0.1:11434",
+      proxy: null,
+    });
+
+    for (const origin of [
+      "http://127.0.0.1",
+      "http://localhost:11434",
+      "http://0.0.0.0:11434",
+      "http://127.0.0.1:11434/",
+      "http://127.0.0.1:11434?key=value",
+      "https://127.0.0.1:11434",
+    ]) {
+      expect(() => providerEndpointSchema.parse({
+        kind: "local-http",
+        origin,
+        proxy: null,
+      })).toThrow();
+    }
+  });
+
+  it("accepts API-key credentials as a closed credential kind", () => {
+    expect(providerCredentialKindSchema.parse("api-key")).toBe("api-key");
+  });
+
   it("keeps the narrow provider profile identity export compatible with the root", async () => {
     const [root, identity] = await Promise.all([
       import("@onepix/model-ports"),
@@ -40,7 +286,7 @@ describe("provider contracts", () => {
     )).toBe("provider_profile_01j00000000000000000000000");
   });
 
-  it("migrates v1 through the endpoint shape to canonical v3 HTTPS policy", () => {
+  it("migrates v1 through the endpoint shape to canonical v4 HTTPS policy", () => {
     const v1Body = {
       defaults: {},
       profiles: [{
@@ -68,13 +314,15 @@ describe("provider contracts", () => {
       schema_version: 1,
     };
 
-    expect(migrateProviderSnapshotBody(v1Body)).toEqual({
+    expect(migrateProviderSnapshotBody(v1Body, TEST_MIGRATION_CATALOG)).toEqual({
       defaults: v1Body.defaults,
       profiles: [{
         adapter: v1Body.profiles[0]!.adapter,
+        alias: v1Body.profiles[0]!.display_name,
+        config: {},
         credential_kind: "bearer",
         credential_ref: v1Body.profiles[0]!.credential_ref,
-        display_name: v1Body.profiles[0]!.display_name,
+        display_name: "OpenAI-compatible Text",
         enabled: v1Body.profiles[0]!.enabled,
         limits: v1Body.profiles[0]!.limits,
         models: v1Body.profiles[0]!.models,
@@ -86,34 +334,15 @@ describe("provider contracts", () => {
         profile_id: v1Body.profiles[0]!.profile_id,
         provider_id: v1Body.profiles[0]!.provider_id,
         result_origins: ["https://provider.example"],
+        template_id: "openai-compatible",
+        template_version: 1,
       }],
       revision: 7,
-      schema_version: 3,
+      schema_version: 4,
     });
   });
 
-  it("migrates v2 HTTPS and local profiles to deterministic v3 policy", () => {
-    const limits = {
-      concurrency: 1,
-      connect_timeout_ms: 5_000,
-      first_byte_timeout_ms: 30_000,
-      idle_timeout_ms: 30_000,
-      max_attempts: 1,
-      retry_base_delay_ms: 250,
-      retry_max_delay_ms: 250,
-      total_timeout_ms: 60_000,
-    };
-    const localModel = {
-      adapter: { id: "comfyui", version: "1.0.0" },
-      capabilities: ["image"],
-      input_modalities: ["text"],
-      model_id: "workflow-runtime",
-      output_modalities: ["image"],
-      parameter_schema: {},
-      provider_id: "comfyui.local",
-      verified: true,
-      version: "1.0.0",
-    };
+  it("migrates v2 HTTPS and local profiles to deterministic v4 policy", () => {
     const migrated = migrateProviderSnapshotBody({
       defaults: {},
       profiles: [{
@@ -144,7 +373,7 @@ describe("provider contracts", () => {
       }],
       revision: 2,
       schema_version: 2,
-    });
+    }, TEST_MIGRATION_CATALOG);
 
     expect(migrated).toMatchObject({
       profiles: [{
@@ -154,7 +383,7 @@ describe("provider contracts", () => {
         credential_kind: "none",
         result_origins: [],
       }],
-      schema_version: 3,
+      schema_version: 4,
     });
     expect(migrated.profiles[1]).not.toHaveProperty("credential_ref");
   });
@@ -196,7 +425,7 @@ describe("provider contracts", () => {
       }],
       revision: 2,
       schema_version: 2,
-    });
+    }, TEST_MIGRATION_CATALOG);
 
     expect(migrated.profiles[0]).toMatchObject({
       endpoint: {
@@ -216,6 +445,7 @@ describe("provider contracts", () => {
     })).toBeDefined();
 
     const localProfile = {
+      ...v4ProfileIdentity("Local ComfyUI", "comfyui-local"),
       adapter: { id: "comfyui", version: "1.0.0" },
       credential_kind: "none" as const,
       display_name: "Local ComfyUI",
@@ -279,6 +509,7 @@ describe("provider contracts", () => {
       proxy: null,
     };
     const profile = {
+      ...v4ProfileIdentity("Edge Speech", "edge-speech"),
       adapter: { id: "edge-speech", version: "1.0.0" },
       credential_kind: "none" as const,
       display_name: "Edge Speech",
@@ -347,8 +578,9 @@ describe("provider contracts", () => {
     })).toThrow();
   });
 
-  it("strictly validates v3 result origins and rejects runtime registration metadata", () => {
+  it("strictly validates v4 result origins and rejects runtime registration metadata", () => {
     const profile = {
+      ...v4ProfileIdentity("Remote", "openai-compatible"),
       adapter: { id: "openai-compatible", version: "1.0.0" },
       credential_kind: "bearer",
       display_name: "Remote",
@@ -390,16 +622,20 @@ describe("provider contracts", () => {
     expect(() => migrateProviderSnapshotBody({
       defaults: {},
       profiles: [{
-        ...profile,
+        ...legacyV3Profile({
+          display_name: "Remote",
+          profile_id: "provider_profile_01j00000000000000000000000",
+        }),
         result_origins: ["https://b.example", "https://a.example"],
       }],
       revision: 1,
       schema_version: 3,
-    })).toThrow();
+    }, TEST_MIGRATION_CATALOG)).toThrow();
   });
 
   it("requires canonical URL serialization for current HTTPS endpoints and result origins", () => {
     const profile = {
+      ...v4ProfileIdentity("Remote", "openai-compatible"),
       adapter: { id: "openai-compatible", version: "1.0.0" },
       credential_kind: "bearer" as const,
       display_name: "Remote",
@@ -459,6 +695,7 @@ describe("provider contracts", () => {
 
   it("enforces HTTPS and local credential-kind invariants", () => {
     const httpsProfile = {
+      ...v4ProfileIdentity("Remote", "openai-compatible"),
       adapter: { id: "openai-compatible", version: "1.0.0" },
       credential_kind: "kling-access-secret" as const,
       credential_ref: "credential_01j00000000000000000000000",
@@ -687,6 +924,7 @@ describe("provider contracts", () => {
 
   it("parses one safe provider snapshot and rejects secrets or unresolved defaults", () => {
     const profile = safeProviderProfileSchema.parse({
+      ...v4ProfileIdentity("Text", "openai-compatible"),
       adapter: { id: "openai-compatible", version: "1.0.0" },
       credential_kind: "bearer",
       credential_ref: "credential_01j00000000000000000000000",
@@ -710,26 +948,37 @@ describe("provider contracts", () => {
     });
     expect(providerConfigSnapshotBodySchema.parse({
       defaults: {
-        text: { model_id: textModel.model_id, provider_id: profile.provider_id },
+        text: {
+          model_id: textModel.model_id,
+          profile_id: profile.profile_id,
+          provider_id: profile.provider_id,
+        },
       },
       profiles: [profile],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
     }).profiles).toHaveLength(1);
     expect(() => safeProviderProfileSchema.parse({
       ...profile,
       api_key: "must-not-cross",
     })).toThrow();
     expect(() => providerConfigSnapshotBodySchema.parse({
-      defaults: { text: { model_id: "missing", provider_id: profile.provider_id } },
+      defaults: {
+        text: {
+          model_id: "missing",
+          profile_id: profile.profile_id,
+          provider_id: profile.provider_id,
+        },
+      },
       profiles: [profile],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
     })).toThrow();
   });
 
   it("requires a credential reference for enabled profiles and default selections", () => {
     const disabledProfile = {
+      ...v4ProfileIdentity("Disabled Text", "openai-compatible"),
       adapter: { id: "openai-compatible", version: "1.0.0" },
       credential_kind: "bearer",
       display_name: "Disabled Text",
@@ -754,10 +1003,16 @@ describe("provider contracts", () => {
     expect(safeProviderProfileSchema.parse(disabledProfile).enabled).toBe(false);
     expect(() => safeProviderProfileSchema.parse({ ...disabledProfile, enabled: true })).toThrow();
     expect(() => providerConfigSnapshotBodySchema.parse({
-      defaults: { text: { model_id: textModel.model_id, provider_id: textModel.provider_id } },
+      defaults: {
+        text: {
+          model_id: textModel.model_id,
+          profile_id: disabledProfile.profile_id,
+          provider_id: textModel.provider_id,
+        },
+      },
       profiles: [disabledProfile],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
     })).toThrow();
   });
 
@@ -765,6 +1020,7 @@ describe("provider contracts", () => {
     const otherTextModel = { ...textModel, verified: false };
     const profiles = [
       {
+        ...v4ProfileIdentity("Alternate Text", "openai-compatible"),
         adapter: { id: "openai-compatible", version: "1.0.0" },
         credential_kind: "bearer",
         credential_ref: "credential_01j00000000000000000000000",
@@ -787,6 +1043,7 @@ describe("provider contracts", () => {
         result_origins: ["https://alternate.example"],
       },
       {
+        ...v4ProfileIdentity("Selected Text", "openai-compatible"),
         adapter: { id: "openai-compatible", version: "1.0.0" },
         credential_kind: "bearer",
         credential_ref: "credential_01j00000000000000000000001",
@@ -811,15 +1068,22 @@ describe("provider contracts", () => {
     ];
 
     expect(providerConfigSnapshotBodySchema.parse({
-      defaults: { text: { model_id: textModel.model_id, provider_id: textModel.provider_id } },
+      defaults: {
+        text: {
+          model_id: textModel.model_id,
+          profile_id: "provider_profile_01j00000000000000000000001",
+          provider_id: textModel.provider_id,
+        },
+      },
       profiles,
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
     }).profiles).toHaveLength(2);
   });
 
-  it("rejects defaults that resolve to multiple enabled verified models", () => {
+  it("resolves same-provider defaults through the exact profile identity", () => {
     const firstProfile = safeProviderProfileSchema.parse({
+      ...v4ProfileIdentity("First Text", "openai-compatible"),
       adapter: { id: "openai-compatible", version: "1.0.0" },
       credential_kind: "bearer",
       credential_ref: "credential_01j00000000000000000000000",
@@ -843,6 +1107,7 @@ describe("provider contracts", () => {
     });
     const secondProfile = safeProviderProfileSchema.parse({
       ...firstProfile,
+      alias: "Second Text",
       credential_ref: "credential_01j00000000000000000000001",
       display_name: "Second Text",
       endpoint: { kind: "https", origin: "https://second.example", proxy: null },
@@ -850,16 +1115,35 @@ describe("provider contracts", () => {
       result_origins: ["https://second.example"],
     });
 
-    expect(() => providerConfigSnapshotBodySchema.parse({
-      defaults: { text: { model_id: textModel.model_id, provider_id: textModel.provider_id } },
+    expect(providerConfigSnapshotBodySchema.parse({
+      defaults: {
+        text: {
+          model_id: textModel.model_id,
+          profile_id: firstProfile.profile_id,
+          provider_id: textModel.provider_id,
+        },
+      },
       profiles: [firstProfile, secondProfile],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
+    }).defaults.text?.profile_id).toBe(firstProfile.profile_id);
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      defaults: {
+        text: {
+          model_id: textModel.model_id,
+          profile_id: firstProfile.profile_id,
+          provider_id: "different-provider",
+        },
+      },
+      profiles: [firstProfile, secondProfile],
+      revision: 1,
+      schema_version: 4,
     })).toThrow();
   });
 
   it("rejects duplicate profile IDs in a snapshot body", () => {
     const profile = safeProviderProfileSchema.parse({
+      ...v4ProfileIdentity("Text", "openai-compatible"),
       adapter: { id: "openai-compatible", version: "1.0.0" },
       credential_kind: "bearer",
       credential_ref: "credential_01j00000000000000000000000",
@@ -886,7 +1170,7 @@ describe("provider contracts", () => {
       defaults: {},
       profiles: [profile, { ...profile, display_name: "Duplicate Text" }],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
     })).toThrow();
   });
 
@@ -916,6 +1200,7 @@ describe("provider contracts", () => {
 
   it("accepts full snapshots only with a deterministic snapshot identifier", () => {
     const profile = safeProviderProfileSchema.parse({
+      ...v4ProfileIdentity("Text", "openai-compatible"),
       adapter: { id: "openai-compatible", version: "1.0.0" },
       credential_kind: "bearer",
       credential_ref: "credential_01j00000000000000000000000",
@@ -939,10 +1224,16 @@ describe("provider contracts", () => {
     });
 
     expect(providerConfigSnapshotSchema.parse({
-      defaults: { text: { model_id: textModel.model_id, provider_id: textModel.provider_id } },
+      defaults: {
+        text: {
+          model_id: textModel.model_id,
+          profile_id: profile.profile_id,
+          provider_id: textModel.provider_id,
+        },
+      },
       profiles: [profile],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
       snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
     }).snapshot_id).toHaveLength("provider_snapshot_".length + 64);
   });

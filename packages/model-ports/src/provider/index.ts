@@ -73,6 +73,7 @@ export {
   providerProfileDraftSchema,
   providerSnapshotIdSchema,
   safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   safeProviderProxySchema,
   migrateProviderSnapshotBody,
   type ProviderCapabilityDefaults,
@@ -81,8 +82,11 @@ export {
   type ProviderEndpoint,
   type ProviderExecutionLimits,
   type ProviderProfileDraft,
+  type ProviderProfileV3,
+  type ProviderSnapshotMigrationCatalog,
   type ProviderSnapshotId,
   type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type SafeProviderProxy,
 } from "./snapshot.js";
 export {

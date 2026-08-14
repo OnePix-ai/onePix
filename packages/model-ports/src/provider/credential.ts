@@ -9,6 +9,7 @@ export type CredentialRef = z.infer<typeof credentialRefSchema>;
 export const providerCredentialKindSchema = z.enum([
   "none",
   "bearer",
+  "api-key",
   "kling-access-secret",
 ]);
 export type ProviderCredentialKind = z.infer<

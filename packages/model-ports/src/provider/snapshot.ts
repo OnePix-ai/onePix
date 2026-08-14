@@ -1,8 +1,19 @@
 import { z } from "zod";
 
-import { capabilitySelectionSchema, type CapabilitySelection } from "@onepix/application";
+import {
+  capabilitySelectionSchema,
+  exactCapabilitySelectionSchema,
+  resolveLegacyCapabilitySelection,
+  type CapabilitySelection,
+  type ExactCapabilitySelection,
+} from "@onepix/application";
 
-import { adapterIdentitySchema, type AdapterIdentity } from "../generation/common.js";
+import {
+  adapterIdentitySchema,
+  strictJsonRecordSchema,
+  type AdapterIdentity,
+  type StrictJsonRecord,
+} from "../generation/common.js";
 import {
   credentialRefSchema,
   providerCredentialKindSchema,
@@ -14,6 +25,7 @@ import {
   providerProfileIdSchema,
   type ProviderProfileId,
 } from "./profile-id.js";
+import type { ProviderTemplateId } from "./template.js";
 
 export {
   providerProfileIdSchema,
@@ -22,7 +34,20 @@ export {
 
 const providerIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 const displayNameSchema = z.string().min(1).max(256);
+const providerTemplateIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
+const providerAliasSchema = z.string().transform((value, context) => {
+  const alias = value.trim().replace(/[\p{White_Space}]+/gu, " ");
+  if ([...alias].length < 1 || [...alias].length > 64 || /[\p{Cc}\p{Cf}]/gu.test(alias)) {
+    context.addIssue({ code: "custom", message: "Provider alias is invalid" });
+    return z.NEVER;
+  }
+  return alias;
+});
 const durationSchema = z.number().int().safe().positive();
+
+function normalizeProviderAlias(value: string): string {
+  return providerAliasSchema.parse(value).normalize("NFKC").toLowerCase();
+}
 
 function isExactHttpsOrigin(value: string): boolean {
   try {
@@ -71,7 +96,7 @@ const resultOriginsSchema = z.array(exactHttpsOriginSchema).max(8)
     "Result origins must be unique and sorted",
   );
 
-function isExactLocalComfyUiOrigin(value: string): boolean {
+function isExactLoopbackHttpOrigin(value: string): boolean {
   const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(value);
   if (match === null) return false;
   const port = Number(match[1]);
@@ -79,8 +104,12 @@ function isExactLocalComfyUiOrigin(value: string): boolean {
 }
 
 const exactLocalComfyUiOriginSchema = z.string().refine(
-  isExactLocalComfyUiOrigin,
+  isExactLoopbackHttpOrigin,
   "Expected an exact local ComfyUI origin",
+);
+const exactLoopbackHttpOriginSchema = z.string().refine(
+  isExactLoopbackHttpOrigin,
+  "Expected an exact loopback HTTP origin",
 );
 const edgeSpeechOrigin = "https://speech.platform.bing.com" as const;
 
@@ -139,6 +168,11 @@ export type ProviderEndpoint =
       readonly proxy: null;
     }
   | {
+      readonly kind: "local-http";
+      readonly origin: string;
+      readonly proxy: null;
+    }
+  | {
       readonly kind: "edge-speech";
       readonly origin: typeof edgeSpeechOrigin;
       readonly proxy: null;
@@ -157,10 +191,40 @@ export const providerEndpointSchema = z.discriminatedUnion("kind", [
     proxy: z.null(),
   }).strict(),
   z.object({
+    kind: z.literal("local-http"),
+    origin: exactLoopbackHttpOriginSchema,
+    proxy: z.null(),
+  }).strict(),
+  z.object({
     kind: z.literal("edge-speech"),
     origin: z.literal(edgeSpeechOrigin),
     proxy: z.null(),
   }).strict(),
+]);
+
+const providerProfileDraftEndpointSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("https"),
+    origin: exactHttpsOriginSchema,
+    proxy: safeProviderProxySchema.nullable(),
+  }).strict(),
+  z.object({
+    kind: z.literal("comfyui-local"),
+    origin: exactLocalComfyUiOriginSchema,
+    progress: z.enum(["http", "websocket"]),
+    proxy: z.null(),
+  }).strict(),
+  z.object({
+    kind: z.literal("edge-speech"),
+    origin: z.literal(edgeSpeechOrigin),
+    proxy: z.null(),
+  }).strict(),
+]);
+
+const providerProfileDraftCredentialKindSchema = z.enum([
+  "none",
+  "bearer",
+  "kling-access-secret",
 ]);
 
 const legacyProviderEndpointSchema = z.discriminatedUnion("kind", [
@@ -179,10 +243,10 @@ const legacyProviderEndpointSchema = z.discriminatedUnion("kind", [
 
 export interface SafeProviderProfile {
   readonly adapter: AdapterIdentity;
-  readonly credential_kind: ProviderCredentialKind;
-  readonly credential_ref?: CredentialRef;
+  readonly credential_kind: z.infer<typeof providerProfileDraftCredentialKindSchema>;
+  readonly credential_ref?: CredentialRef | undefined;
   readonly display_name: string;
-  readonly endpoint: ProviderEndpoint;
+  readonly endpoint: z.infer<typeof providerProfileDraftEndpointSchema>;
   readonly enabled: boolean;
   readonly limits: ProviderExecutionLimits;
   readonly models: readonly ModelDescriptor[];
@@ -193,10 +257,10 @@ export interface SafeProviderProfile {
 
 const safeProviderProfileObjectSchema = z.object({
   adapter: adapterIdentitySchema,
-  credential_kind: providerCredentialKindSchema,
+  credential_kind: providerProfileDraftCredentialKindSchema,
   credential_ref: credentialRefSchema.optional(),
   display_name: displayNameSchema,
-  endpoint: providerEndpointSchema,
+  endpoint: providerProfileDraftEndpointSchema,
   enabled: z.boolean(),
   limits: providerExecutionLimitsSchema,
   models: z.array(modelDescriptorSchema).min(1),
@@ -206,7 +270,16 @@ const safeProviderProfileObjectSchema = z.object({
 }).strict();
 
 function refineSafeProviderProfile(
-  profile: Omit<z.infer<typeof safeProviderProfileObjectSchema>, "profile_id">,
+  profile: {
+    readonly adapter: AdapterIdentity;
+    readonly credential_kind: ProviderCredentialKind;
+    readonly credential_ref?: CredentialRef | undefined;
+    readonly enabled: boolean;
+    readonly endpoint: ProviderEndpoint;
+    readonly models: readonly ModelDescriptor[];
+    readonly provider_id: string;
+    readonly result_origins: readonly string[];
+  },
   context: z.RefinementCtx,
 ): void {
   if (profile.endpoint.kind === "https") {
@@ -222,6 +295,32 @@ function refineSafeProviderProfile(
         code: z.ZodIssueCode.custom,
         message: "Enabled provider profiles require a credential reference",
         path: ["credential_ref"],
+      });
+    }
+  } else if (profile.endpoint.kind === "local-http") {
+    if (profile.credential_kind === "none" && profile.credential_ref !== undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Credential-free local profiles reject credential references",
+        path: ["credential_ref"],
+      });
+    }
+    if (
+      profile.enabled &&
+      profile.credential_kind !== "none" &&
+      profile.credential_ref === undefined
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Enabled credential-bearing local profiles require a credential reference",
+        path: ["credential_ref"],
+      });
+    }
+    if (profile.result_origins.length !== 0) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Local provider profiles reject result origins",
+        path: ["result_origins"],
       });
     }
   } else if (profile.endpoint.kind === "comfyui-local") {
@@ -290,25 +389,42 @@ function refineSafeProviderProfile(
 export const safeProviderProfileSchema = safeProviderProfileObjectSchema
   .superRefine(refineSafeProviderProfile);
 
-export interface ProviderProfileDraft extends Omit<SafeProviderProfile, "profile_id"> {
-  readonly profile_id?: ProviderProfileId;
+export interface SafeProviderProfileV4 extends Omit<
+  SafeProviderProfile,
+  "credential_kind" | "endpoint"
+> {
+  readonly alias: string;
+  readonly config: StrictJsonRecord;
+  readonly credential_kind: ProviderCredentialKind;
+  readonly endpoint: ProviderEndpoint;
+  readonly template_id: ProviderTemplateId;
+  readonly template_version: number;
 }
+
+const safeProviderProfileV4ObjectSchema = safeProviderProfileObjectSchema.omit({
+  credential_kind: true,
+  endpoint: true,
+}).extend({
+  alias: providerAliasSchema,
+  config: strictJsonRecordSchema,
+  credential_kind: providerCredentialKindSchema,
+  endpoint: providerEndpointSchema,
+  template_id: providerTemplateIdSchema,
+  template_version: z.number().int().safe().positive(),
+}).strict();
+
+export const safeProviderProfileV4Schema = safeProviderProfileV4ObjectSchema
+  .superRefine(refineSafeProviderProfile);
 
 export const providerProfileDraftSchema = safeProviderProfileObjectSchema
   .omit({ profile_id: true })
   .extend({ profile_id: providerProfileIdSchema.optional() })
   .superRefine(refineSafeProviderProfile);
-
-export interface ProviderCapabilityDefaults {
-  readonly image?: CapabilitySelection;
-  readonly speech?: CapabilitySelection;
-  readonly text?: CapabilitySelection;
-  readonly video?: CapabilitySelection;
-  readonly vision?: CapabilitySelection;
-  readonly workflow?: CapabilitySelection;
+export interface ProviderProfileDraft extends Omit<SafeProviderProfile, "profile_id"> {
+  readonly profile_id?: ProviderProfileId | undefined;
 }
 
-export const providerCapabilityDefaultsSchema = z.object({
+const legacyProviderCapabilityDefaultsSchema = z.object({
   image: capabilitySelectionSchema.optional(),
   speech: capabilitySelectionSchema.optional(),
   text: capabilitySelectionSchema.optional(),
@@ -317,26 +433,58 @@ export const providerCapabilityDefaultsSchema = z.object({
   workflow: capabilitySelectionSchema.optional(),
 }).strict();
 
+export interface ProviderCapabilityDefaults {
+  readonly image?: CapabilitySelection | undefined;
+  readonly speech?: CapabilitySelection | undefined;
+  readonly text?: CapabilitySelection | undefined;
+  readonly video?: CapabilitySelection | undefined;
+  readonly vision?: CapabilitySelection | undefined;
+  readonly workflow?: CapabilitySelection | undefined;
+}
+
+export const providerCapabilityDefaultsSchema = legacyProviderCapabilityDefaultsSchema;
+
+export interface ExactProviderCapabilityDefaults {
+  readonly image?: ExactCapabilitySelection | undefined;
+  readonly speech?: ExactCapabilitySelection | undefined;
+  readonly text?: ExactCapabilitySelection | undefined;
+  readonly video?: ExactCapabilitySelection | undefined;
+  readonly vision?: ExactCapabilitySelection | undefined;
+  readonly workflow?: ExactCapabilitySelection | undefined;
+}
+
+const exactProviderCapabilityDefaultsSchema = z.object({
+  image: exactCapabilitySelectionSchema.optional(),
+  speech: exactCapabilitySelectionSchema.optional(),
+  text: exactCapabilitySelectionSchema.optional(),
+  video: exactCapabilitySelectionSchema.optional(),
+  vision: exactCapabilitySelectionSchema.optional(),
+  workflow: exactCapabilitySelectionSchema.optional(),
+}).strict();
+
 export interface ProviderConfigSnapshotBody {
-  readonly defaults: ProviderCapabilityDefaults;
-  readonly profiles: readonly SafeProviderProfile[];
+  readonly defaults: ExactProviderCapabilityDefaults;
+  readonly profiles: readonly SafeProviderProfileV4[];
   readonly revision: number;
-  readonly schema_version: 3;
+  readonly schema_version: 4;
 }
 
 function validateDefault(
-  capability: keyof ProviderCapabilityDefaults,
-  selection: CapabilitySelection | undefined,
+  capability: keyof ExactProviderCapabilityDefaults,
+  selection: ExactCapabilitySelection | undefined,
   profiles: readonly {
     readonly enabled: boolean;
     readonly models: readonly ModelDescriptor[];
+    readonly profile_id: string;
     readonly provider_id: string;
   }[],
   context: z.RefinementCtx,
 ): void {
   if (selection === undefined) return;
   const matchingModels = profiles.flatMap((profile) =>
-    profile.provider_id === selection.provider_id && profile.enabled
+    profile.profile_id === selection.profile_id &&
+      profile.provider_id === selection.provider_id &&
+      profile.enabled
       ? profile.models.filter((model) =>
         model.model_id === selection.model_id &&
         model.verified &&
@@ -356,11 +504,12 @@ function validateDefault(
 function refineProviderSnapshot(
   snapshot: {
     readonly defaults: {
-      readonly [Key in keyof ProviderCapabilityDefaults]?:
-        ProviderCapabilityDefaults[Key] | undefined;
+      readonly [Key in keyof ExactProviderCapabilityDefaults]?:
+        ExactProviderCapabilityDefaults[Key] | undefined;
     };
     readonly profiles: readonly {
       readonly enabled: boolean;
+      readonly alias: string;
       readonly models: readonly ModelDescriptor[];
       readonly profile_id: string;
       readonly provider_id: string;
@@ -369,6 +518,7 @@ function refineProviderSnapshot(
   context: z.RefinementCtx,
 ): void {
   const profileIds = new Set<string>();
+  const aliasesByProvider = new Map<string, Set<string>>();
   for (const [index, profile] of snapshot.profiles.entries()) {
     if (profileIds.has(profile.profile_id)) {
       context.addIssue({
@@ -378,6 +528,17 @@ function refineProviderSnapshot(
       });
     }
     profileIds.add(profile.profile_id);
+    const normalizedAlias = normalizeProviderAlias(profile.alias);
+    const aliases = aliasesByProvider.get(profile.provider_id) ?? new Set<string>();
+    if (aliases.has(normalizedAlias)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Provider aliases must be unique within a provider",
+        path: ["profiles", index, "alias"],
+      });
+    }
+    aliases.add(normalizedAlias);
+    aliasesByProvider.set(profile.provider_id, aliases);
   }
   validateDefault("image", snapshot.defaults.image, snapshot.profiles, context);
   validateDefault("speech", snapshot.defaults.speech, snapshot.profiles, context);
@@ -388,10 +549,10 @@ function refineProviderSnapshot(
 }
 
 export const providerConfigSnapshotBodySchema = z.object({
-  defaults: providerCapabilityDefaultsSchema,
-  profiles: z.array(safeProviderProfileSchema),
+  defaults: exactProviderCapabilityDefaultsSchema,
+  profiles: z.array(safeProviderProfileV4Schema),
   revision: z.number().int().safe().nonnegative(),
-  schema_version: z.literal(3),
+  schema_version: z.literal(4),
 }).strict().superRefine(refineProviderSnapshot);
 
 export interface ProviderConfigSnapshot extends ProviderConfigSnapshotBody {
@@ -485,11 +646,11 @@ const legacyV2SafeProviderProfileSchema = legacyV2SafeProviderProfileObjectSchem
   .superRefine(refineLegacyV2ProviderProfile);
 
 const legacyV2ProviderConfigSnapshotBodySchema = z.object({
-  defaults: providerCapabilityDefaultsSchema,
+  defaults: legacyProviderCapabilityDefaultsSchema,
   profiles: z.array(legacyV2SafeProviderProfileSchema),
   revision: z.number().int().safe().nonnegative(),
   schema_version: z.literal(2),
-}).strict().superRefine(refineProviderSnapshot);
+}).strict().superRefine(refineLegacySnapshotProfileIds);
 
 const legacyV1SafeProviderProfileSchema = z.object({
   adapter: adapterIdentitySchema,
@@ -505,11 +666,63 @@ const legacyV1SafeProviderProfileSchema = z.object({
 }).strict().superRefine(refineLegacyProviderProfile);
 
 const legacyV1ProviderConfigSnapshotBodySchema = z.object({
-  defaults: providerCapabilityDefaultsSchema,
+  defaults: legacyProviderCapabilityDefaultsSchema,
   profiles: z.array(legacyV1SafeProviderProfileSchema),
   revision: z.number().int().safe().nonnegative(),
   schema_version: z.literal(1),
-}).strict().superRefine((snapshot, context) => {
+}).strict().superRefine(refineLegacySnapshotProfileIds);
+
+const legacyV3SafeProviderProfileObjectSchema = z.object({
+  adapter: adapterIdentitySchema,
+  credential_kind: providerProfileDraftCredentialKindSchema,
+  credential_ref: credentialRefSchema.optional(),
+  display_name: displayNameSchema,
+  endpoint: providerProfileDraftEndpointSchema,
+  enabled: z.boolean(),
+  limits: providerExecutionLimitsSchema,
+  models: z.array(modelDescriptorSchema).min(1),
+  profile_id: providerProfileIdSchema,
+  provider_id: providerIdSchema,
+  result_origins: resultOriginsSchema,
+}).strict();
+
+const legacyV3SafeProviderProfileSchema = legacyV3SafeProviderProfileObjectSchema
+  .superRefine(refineSafeProviderProfile);
+
+export type ProviderProfileV3 = z.infer<typeof legacyV3SafeProviderProfileSchema>;
+
+const legacyV3ProviderConfigSnapshotBodySchema = z.object({
+  defaults: legacyProviderCapabilityDefaultsSchema,
+  profiles: z.array(legacyV3SafeProviderProfileSchema),
+  revision: z.number().int().safe().nonnegative(),
+  schema_version: z.literal(3),
+}).strict().superRefine(refineLegacySnapshotProfileIds);
+
+type LegacyProviderCapabilityDefaults = z.infer<
+  typeof legacyProviderCapabilityDefaultsSchema
+>;
+type LegacyProviderConfigSnapshotBodyV3 = z.infer<
+  typeof legacyV3ProviderConfigSnapshotBodySchema
+>;
+
+export interface ProviderSnapshotMigrationCatalog {
+  resolve(profile: ProviderProfileV3): Readonly<{
+    display_name: string;
+    template_id: ProviderTemplateId;
+    template_version: number;
+  }>;
+}
+
+const migrationIdentitySchema = z.object({
+  display_name: displayNameSchema,
+  template_id: providerTemplateIdSchema,
+  template_version: z.number().int().safe().positive(),
+}).strict();
+
+function refineLegacySnapshotProfileIds(
+  snapshot: { readonly profiles: readonly { readonly profile_id: string }[] },
+  context: z.RefinementCtx,
+): void {
   const profileIds = new Set<string>();
   for (const [index, profile] of snapshot.profiles.entries()) {
     if (profileIds.has(profile.profile_id)) {
@@ -521,17 +734,42 @@ const legacyV1ProviderConfigSnapshotBodySchema = z.object({
     }
     profileIds.add(profile.profile_id);
   }
-});
+}
 
-export function migrateProviderSnapshotBody(value: unknown): ProviderConfigSnapshotBody {
+export function migrateProviderSnapshotBody(
+  value: unknown,
+  catalog?: ProviderSnapshotMigrationCatalog,
+): ProviderConfigSnapshotBody {
   const canonical = providerConfigSnapshotBodySchema.safeParse(value);
   if (canonical.success) return canonical.data as ProviderConfigSnapshotBody;
 
-  const v2 = legacyV2ProviderConfigSnapshotBodySchema.safeParse(value);
-  if (v2.success) return migrateV2ProviderSnapshotBody(v2.data);
+  const version = readLegacySnapshotVersion(value);
+  if (version === undefined) {
+    return providerConfigSnapshotBodySchema.parse(value) as ProviderConfigSnapshotBody;
+  }
+  if (catalog === undefined) throw new Error("MIGRATION_CATALOG_REQUIRED");
 
+  const legacyV3 = version === 3
+    ? legacyV3ProviderConfigSnapshotBodySchema.parse(value)
+    : version === 2
+    ? migrateV2ProviderSnapshotBody(legacyV2ProviderConfigSnapshotBodySchema.parse(value))
+    : migrateV2ProviderSnapshotBody(migrateV1ProviderSnapshotBody(value));
+  return migrateV3ProviderSnapshotBody(legacyV3, catalog);
+}
+
+function readLegacySnapshotVersion(value: unknown): 1 | 2 | 3 | undefined {
+  if (value === null || typeof value !== "object" || !("schema_version" in value)) {
+    return undefined;
+  }
+  const version = value.schema_version;
+  return version === 1 || version === 2 || version === 3 ? version : undefined;
+}
+
+function migrateV1ProviderSnapshotBody(
+  value: unknown,
+): z.infer<typeof legacyV2ProviderConfigSnapshotBodySchema> {
   const v1 = legacyV1ProviderConfigSnapshotBodySchema.parse(value);
-  const migratedV2 = legacyV2ProviderConfigSnapshotBodySchema.parse({
+  return legacyV2ProviderConfigSnapshotBodySchema.parse({
     defaults: v1.defaults,
     profiles: v1.profiles.map(({ origin, proxy, ...profile }) => ({
       ...profile,
@@ -540,13 +778,12 @@ export function migrateProviderSnapshotBody(value: unknown): ProviderConfigSnaps
     revision: v1.revision,
     schema_version: 2,
   });
-  return migrateV2ProviderSnapshotBody(migratedV2);
 }
 
 function migrateV2ProviderSnapshotBody(
   legacy: z.infer<typeof legacyV2ProviderConfigSnapshotBodySchema>,
-): ProviderConfigSnapshotBody {
-  return providerConfigSnapshotBodySchema.parse({
+): LegacyProviderConfigSnapshotBodyV3 {
+  return legacyV3ProviderConfigSnapshotBodySchema.parse({
     defaults: legacy.defaults,
     profiles: legacy.profiles.map((profile) => {
       if (profile.endpoint.kind === "https") {
@@ -573,5 +810,95 @@ function migrateV2ProviderSnapshotBody(
     }),
     revision: legacy.revision,
     schema_version: 3,
+  });
+}
+
+function migrateV3ProviderSnapshotBody(
+  legacy: LegacyProviderConfigSnapshotBodyV3,
+  catalog: ProviderSnapshotMigrationCatalog,
+): ProviderConfigSnapshotBody {
+  const identities = new Map(legacy.profiles.map((profile) => [
+    profile.profile_id,
+    migrationIdentitySchema.parse(catalog.resolve(profile)),
+  ]));
+  const aliases = allocateMigratedAliases(legacy.profiles, identities);
+  const profiles = z.array(safeProviderProfileV4Schema).parse(legacy.profiles.map((profile) => {
+    const identity = identities.get(profile.profile_id);
+    const alias = aliases.get(profile.profile_id);
+    if (identity === undefined || alias === undefined) {
+      throw new Error("PROVIDER_PROFILE_MIGRATION_FAILED");
+    }
+    return {
+      ...profile,
+      alias,
+      config: {},
+      display_name: identity.display_name,
+      template_id: identity.template_id,
+      template_version: identity.template_version,
+    };
+  })) as SafeProviderProfileV4[];
+  return providerConfigSnapshotBodySchema.parse({
+    defaults: migrateLegacyDefaults(legacy.defaults, profiles),
+    profiles,
+    revision: legacy.revision,
+    schema_version: 4,
   }) as ProviderConfigSnapshotBody;
+}
+
+function allocateMigratedAliases(
+  profiles: readonly ProviderProfileV3[],
+  identities: ReadonlyMap<ProviderProfileId, z.infer<typeof migrationIdentitySchema>>,
+): ReadonlyMap<ProviderProfileId, string> {
+  const aliases = new Map<ProviderProfileId, string>();
+  const usedByProvider = new Map<string, Set<string>>();
+  const orderedProfiles = [...profiles].sort((left, right) =>
+    left.profile_id < right.profile_id ? -1 : left.profile_id > right.profile_id ? 1 : 0
+  );
+  for (const profile of orderedProfiles) {
+    const identity = identities.get(profile.profile_id);
+    if (identity === undefined) throw new Error("PROVIDER_PROFILE_MIGRATION_FAILED");
+    const used = usedByProvider.get(profile.provider_id) ?? new Set<string>();
+    const candidate = providerAliasSchema.safeParse(profile.display_name);
+    let alias = candidate.success ? candidate.data : undefined;
+    if (alias === undefined || used.has(normalizeProviderAlias(alias))) {
+      alias = allocateOrdinalAlias(identity.display_name, used);
+    }
+    used.add(normalizeProviderAlias(alias));
+    usedByProvider.set(profile.provider_id, used);
+    aliases.set(profile.profile_id, alias);
+  }
+  return aliases;
+}
+
+function allocateOrdinalAlias(displayName: string, used: ReadonlySet<string>): string {
+  for (let ordinal = 1; ordinal <= Number.MAX_SAFE_INTEGER; ordinal += 1) {
+    const candidate = providerAliasSchema.parse(`${displayName} ${ordinal}`);
+    if (!used.has(normalizeProviderAlias(candidate))) return candidate;
+  }
+  throw new Error("PROVIDER_ALIAS_EXHAUSTED");
+}
+
+function migrateLegacyDefaults(
+  defaults: LegacyProviderCapabilityDefaults,
+  profiles: readonly SafeProviderProfileV4[],
+): ExactProviderCapabilityDefaults {
+  const migrated: Record<string, ExactCapabilitySelection> = {};
+  for (const capability of [
+    "image",
+    "speech",
+    "text",
+    "video",
+    "vision",
+    "workflow",
+  ] as const) {
+    const selection: CapabilitySelection | undefined = defaults[capability];
+    if (selection !== undefined) {
+      migrated[capability] = resolveLegacyCapabilitySelection(
+        selection,
+        { profiles },
+        capability,
+      );
+    }
+  }
+  return migrated;
 }

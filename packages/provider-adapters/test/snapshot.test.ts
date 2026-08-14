@@ -10,7 +10,7 @@ const BODY = {
   defaults: {},
   profiles: [],
   revision: 1,
-  schema_version: 3,
+  schema_version: 4,
 } as const;
 
 describe("provider configuration snapshots", () => {
@@ -20,19 +20,23 @@ describe("provider configuration snapshots", () => {
       profiles: [...BODY.profiles],
       defaults: { ...BODY.defaults },
       revision: BODY.revision,
-      schema_version: 3,
+      schema_version: 4,
     });
 
     expect(first).toEqual(second);
     expect(first.snapshot_id).toBe(
-      "provider_snapshot_7f8c6c0dd0e5196d1bdfc16314f784b2b96fae842c27238c8dff04809f51655f",
+      "provider_snapshot_ad530365ca32f9ef4497e193e2a7ceacc05214da949aa69442a4f1bd3918173b",
     );
     expect(first.snapshot_id).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+    expect(Object.isFrozen(first.defaults)).toBe(true);
+    expect(Object.isFrozen(first.profiles)).toBe(true);
   });
 
-  it("includes credential kind and exact result origins in snapshot identity", () => {
+  it("includes every new V4 profile identity field in snapshot identity", () => {
     const profile = {
       adapter: { id: "openai-compatible", version: "1.0.0" },
+      alias: "Remote",
+      config: {},
       credential_kind: "bearer" as const,
       display_name: "Remote",
       enabled: false,
@@ -61,6 +65,8 @@ describe("provider configuration snapshots", () => {
       profile_id: "provider_profile_01j00000000000000000000000",
       provider_id: "openai-compatible",
       result_origins: ["https://api.example"],
+      template_id: "openai-compatible",
+      template_version: 1,
     };
     const first = createProviderConfigSnapshot({
       ...BODY,
@@ -74,12 +80,27 @@ describe("provider configuration snapshots", () => {
       ...BODY,
       profiles: [{ ...profile, result_origins: ["https://results.example"] }],
     });
+    const differentAlias = createProviderConfigSnapshot({
+      ...BODY,
+      profiles: [{ ...profile, alias: "Staging" }],
+    });
+    const differentTemplate = createProviderConfigSnapshot({
+      ...BODY,
+      profiles: [{ ...profile, template_id: "another-template" }],
+    });
+    const differentConfig = createProviderConfigSnapshot({
+      ...BODY,
+      profiles: [{ ...profile, config: { region: "us-east" } }],
+    });
 
     expect(new Set([
       first.snapshot_id,
       differentKind.snapshot_id,
       differentOrigins.snapshot_id,
-    ])).toHaveLength(3);
+      differentAlias.snapshot_id,
+      differentTemplate.snapshot_id,
+      differentConfig.snapshot_id,
+    ])).toHaveLength(6);
   });
 
   it("verifies a canonical safe snapshot and rejects unknown keys or a mismatched digest", () => {

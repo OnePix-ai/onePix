@@ -16,7 +16,7 @@ export function createProviderConfigSnapshot(
   const digest = createHash("sha256")
     .update(canonicalProviderJson(body), "utf8")
     .digest("hex");
-  return Object.freeze(providerConfigSnapshotSchema.parse({
+  return freezeValue(providerConfigSnapshotSchema.parse({
     ...body,
     snapshot_id: `provider_snapshot_${digest}`,
   })) as ProviderConfigSnapshot;
@@ -34,4 +34,10 @@ export function verifyProviderConfigSnapshot(value: unknown): ProviderConfigSnap
     throw new Error("Provider snapshot digest mismatch");
   }
   return canonical;
+}
+
+function freezeValue<Value>(value: Value): Value {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return value;
+  for (const nested of Object.values(value)) freezeValue(nested);
+  return Object.freeze(value);
 }

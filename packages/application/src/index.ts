@@ -34,8 +34,11 @@ export {
 export { sanitizeJsonObject, sanitizeJsonValue } from "./sanitize.js";
 export {
   capabilitySelectionSchema,
+  exactCapabilitySelectionSchema,
   type CapabilitySelection,
+  type ExactCapabilitySelection,
 } from "./capability.js";
+export { resolveLegacyCapabilitySelection } from "./capability-compatibility.js";
 export {
   draftSpeechSchema,
   normalizeSpeechInput,
