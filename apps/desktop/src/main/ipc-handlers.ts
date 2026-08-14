@@ -68,12 +68,14 @@ import {
   imageToVideoOutputSchema,
   standardOutputSchema,
 } from "@onepix/pipelines";
-import type {
-  CredentialRef,
-  ProviderConfigSnapshot,
-  ProviderProfileDraft,
-  ProviderProfileId,
-  SafeProviderProfile,
+import {
+  safeProviderProfileSchema,
+  type CredentialRef,
+  type ProviderConfigSnapshot,
+  type ProviderProfileDraft,
+  type ProviderProfileId,
+  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   validateTemplateParameters,
@@ -223,7 +225,7 @@ export interface IpcHandlerDependencies {
   };
   providerCatalog: { list(): Promise<unknown> | unknown };
   providerConfiguration: {
-    apply(draft: ProviderProfileDraft): Promise<SafeProviderProfile>;
+    apply(draft: ProviderProfileDraft): Promise<SafeProviderProfileV4>;
     refreshWorkflows(
       profileId: ProviderProfileId,
     ): Promise<{
@@ -240,7 +242,7 @@ export interface IpcHandlerDependencies {
   };
   providerSettings: {
     current(): ProviderConfigSnapshot;
-    list(): readonly SafeProviderProfile[];
+    list(): readonly SafeProviderProfileV4[];
   };
   providerUtility: Pick<
     ProviderUtilityClient,
@@ -933,7 +935,7 @@ class HandlerRegistration implements Registration {
           this.#requireLiveEntry(entry);
           const latest = this.#findProviderProfile(providerRequest.profile_id);
           await this.#dependencies.providerConfiguration.apply({
-            ...latest,
+            ...legacyProviderProfile(latest),
             credential_ref: credentialRef,
           });
           this.#requireLiveEntry(entry);
@@ -945,7 +947,7 @@ class HandlerRegistration implements Registration {
         return {
           profiles: this.#dependencies.providerSettings.list().map(
             (profile) => sanitizeProviderProfileForRenderer(
-              profile,
+              legacyProviderProfile(profile),
               connectionModes.get(profile.profile_id),
             ),
           ),
@@ -972,7 +974,7 @@ class HandlerRegistration implements Registration {
           this.#requireLiveEntry(entry);
           return {
             profile: sanitizeProviderProfileForRenderer(
-              profile,
+              legacyProviderProfile(profile),
               modes.get(profile.profile_id),
             ),
           };
@@ -1554,7 +1556,7 @@ class HandlerRegistration implements Registration {
     return result;
   }
 
-  #findProviderProfile(profileId: ProviderProfileId): SafeProviderProfile {
+  #findProviderProfile(profileId: ProviderProfileId): SafeProviderProfileV4 {
     const profile = this.#dependencies.providerSettings.current().profiles.find(
       (candidate) => candidate.profile_id === profileId,
     );
@@ -2730,7 +2732,7 @@ class HandlerRegistration implements Registration {
 }
 
 function credentialForProfile(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   credential: IpcRequest<
     typeof ipcChannels.providerCredentialSet
   >["credential"],
@@ -2748,6 +2750,19 @@ function credentialForProfile(
     return credential;
   }
   throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
+}
+
+function legacyProviderProfile(
+  profile: SafeProviderProfileV4,
+): SafeProviderProfile {
+  const {
+    alias: _alias,
+    config: _config,
+    template_id: _templateId,
+    template_version: _templateVersion,
+    ...legacy
+  } = profile;
+  return safeProviderProfileSchema.parse(legacy) as SafeProviderProfile;
 }
 
 function terminalKind(

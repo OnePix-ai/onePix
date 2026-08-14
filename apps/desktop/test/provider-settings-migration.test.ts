@@ -4,14 +4,18 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import type {
-  CredentialPurpose,
-  CredentialRef,
-  ProviderProfileDraft,
-  ProviderProfileId,
-  SafeProviderProfile,
+import {
+  providerProfileDraftSchema,
+  type CredentialPurpose,
+  type CredentialRef,
+  type ProviderProfileDraft,
+  type ProviderProfileId,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
-import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
+import {
+  createProfileFromTemplate,
+  createProviderConfigSnapshot,
+} from "@onepix/provider-adapters";
 
 import { createAtomicFileAdapter } from "../src/main/atomic-file-adapter.js";
 import {
@@ -51,46 +55,22 @@ const PURPOSE: CredentialPurpose = {
   profile_id: PROFILE_ID,
   provider_id: "openai-compatible",
 };
-const STARTER_PROFILE: SafeProviderProfile = {
-  adapter: { id: "openai-compatible", version: "1.0.0" },
-  credential_kind: "bearer",
-  display_name: "OpenAI-compatible Text",
-  enabled: false,
-  limits: {
-    concurrency: 2,
-    connect_timeout_ms: 5_000,
-    first_byte_timeout_ms: 30_000,
-    idle_timeout_ms: 30_000,
-    max_attempts: 3,
-    retry_base_delay_ms: 250,
-    retry_max_delay_ms: 5_000,
-    total_timeout_ms: 60_000,
-  },
-  models: [
-    {
-      adapter: { id: "openai-compatible", version: "1.0.0" },
-      capabilities: ["text"],
-      input_modalities: ["text"],
-      model_id: "gpt-4.1-mini",
-      output_modalities: ["text", "json"],
-      parameter_schema: {},
-      provider_id: "openai-compatible",
-      verified: false,
-      version: "2025-04-14",
-    },
-  ],
+const STARTER_PROFILE: SafeProviderProfileV4 = {
+  ...createProfileFromTemplate({
+    alias: "OpenAI-compatible Text",
+    profile_id: PROFILE_ID,
+    template_id: "openai-compatible",
+  }),
   endpoint: { kind: "https", origin: "https://starter.example", proxy: null },
-  profile_id: PROFILE_ID,
-  provider_id: "openai-compatible",
   result_origins: ["https://starter.example"],
 };
 const INITIAL_SNAPSHOT = createProviderConfigSnapshot({
   defaults: {},
   profiles: [STARTER_PROFILE],
   revision: 0,
-  schema_version: 3,
+  schema_version: 4,
 });
-const MIGRATED_PROFILE: SafeProviderProfile = {
+const MIGRATED_PROFILE: SafeProviderProfileV4 = {
   ...STARTER_PROFILE,
   credential_ref:
     "credential_01j00000000000000000000000" as CredentialRef,
@@ -101,8 +81,25 @@ const MIGRATED_SNAPSHOT = createProviderConfigSnapshot({
   defaults: {},
   profiles: [MIGRATED_PROFILE],
   revision: 1,
-  schema_version: 3,
+  schema_version: 4,
 });
+
+function legacyDraft(
+  profile: SafeProviderProfileV4,
+  overrides: Partial<ProviderProfileDraft> = {},
+): ProviderProfileDraft {
+  const {
+    alias: _alias,
+    config: _config,
+    template_id: _templateId,
+    template_version: _templateVersion,
+    ...legacy
+  } = profile;
+  return providerProfileDraftSchema.parse({
+    ...legacy,
+    ...overrides,
+  }) as ProviderProfileDraft;
+}
 
 class FakeSafeStorage implements SafeStorageAdapter {
   readonly plaintextInputs: string[] = [];
@@ -247,13 +244,17 @@ describe("migrateLegacyProviderSettings", () => {
   async function addLegacyTargetProfile(
     providers: PersistentProviderSettingsService,
   ): Promise<void> {
-    const starter = providers.current().profiles[0]!;
-    const prepared = await providers.prepareUpsert({
-      ...starter,
+    let starter = providers.current().profiles[0];
+    if (starter === undefined) {
+      const initial = await providers.prepareUpsert(legacyDraft(STARTER_PROFILE));
+      await providers.commitPrepared(initial.prepared_settings_id);
+      starter = initial.profile;
+    }
+    const prepared = await providers.prepareUpsert(legacyDraft(starter, {
       display_name: "Legacy target",
       endpoint: { kind: "https", origin: "https://legacy.example", proxy: null },
       profile_id: OTHER_PROFILE_ID,
-    });
+    }));
     await providers.commitPrepared(prepared.prepared_settings_id);
   }
 
@@ -389,12 +390,12 @@ describe("migrateLegacyProviderSettings", () => {
       "credential_01j00000000000000000000000" as CredentialRef;
     const bearerCredentialRef =
       "credential_01j00000000000000000000001" as CredentialRef;
-    const mismatchedProfile: SafeProviderProfile = {
+    const mismatchedProfile: SafeProviderProfileV4 = {
       ...MIGRATED_PROFILE,
       credential_kind: "kling-access-secret",
       credential_ref: oldCredentialRef,
     };
-    const correctedProfile: SafeProviderProfile = {
+    const correctedProfile: SafeProviderProfileV4 = {
       ...mismatchedProfile,
       credential_kind: "bearer",
       credential_ref: bearerCredentialRef,
@@ -403,13 +404,13 @@ describe("migrateLegacyProviderSettings", () => {
       defaults: {},
       profiles: [mismatchedProfile],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
     });
     const correctedSnapshot = createProviderConfigSnapshot({
       defaults: {},
       profiles: [correctedProfile],
       revision: 2,
-      schema_version: 3,
+      schema_version: 4,
     });
     const events: string[] = [];
     let currentSnapshot = mismatchedSnapshot;
@@ -601,7 +602,7 @@ describe("migrateLegacyProviderSettings", () => {
     ).rejects.toMatchObject({
       message: "Provider settings migration failed",
     });
-    expect(fixture.providers.current().profiles).toHaveLength(9);
+    expect(fixture.providers.current().profiles).toHaveLength(2);
     const migratedBeforeRetry = fixture.providers.current().profiles.find(
       (profile) => profile.profile_id === OTHER_PROFILE_ID,
     );
@@ -618,7 +619,7 @@ describe("migrateLegacyProviderSettings", () => {
       ordinarySettings: new PersistentSettingsService(baseOrdinaryFile),
     });
     expect(resumed).toMatchObject({ migrated: true });
-    expect(fixture.providers.current().profiles).toHaveLength(9);
+    expect(fixture.providers.current().profiles).toHaveLength(2);
     expect(await fixture.legacyCredentials.load()).toBe("{}");
     expect((await fixture.credentials.summary()).records).toHaveLength(1);
     expect(
@@ -640,7 +641,7 @@ describe("migrateLegacyProviderSettings", () => {
       migrated: false,
       snapshot: fixture.providers.current(),
     });
-    expect(fixture.providers.current().profiles).toHaveLength(9);
+    expect(fixture.providers.current().profiles).toHaveLength(2);
   });
 
   it("leaves ordinary settings and the legacy blob intact when provider commit fails", async () => {

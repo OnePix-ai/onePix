@@ -5,18 +5,17 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  providerProfileDraftSchema,
   type CredentialRef,
   type ProviderConfigSnapshot,
   type ProviderConfigSnapshotBody,
   type ProviderProfileDraft,
   type ProviderProfileId,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
-  createDashScopeBindings,
-  createKlingBindings,
-  createOpenAiImageBindings,
+  createProfileFromTemplate,
   createProviderConfigSnapshot,
-  createVolcengineArkBindings,
 } from "@onepix/provider-adapters";
 
 import { createAtomicFileAdapter } from "../src/main/atomic-file-adapter.js";
@@ -25,7 +24,6 @@ import {
   PersistentProviderSettingsService,
   ProviderSettingsServiceError,
 } from "../src/main/provider-settings-service.js";
-import { sanitizeProviderProfileForRenderer } from "../src/shared/settings-sanitizer.js";
 
 const PROFILE_ID =
   "provider_profile_01j00000000000000000000000" as ProviderProfileId;
@@ -127,6 +125,23 @@ describe("PersistentProviderSettingsService", () => {
     };
   }
 
+  function legacyDraft(
+    profile: SafeProviderProfileV4,
+    overrides: Partial<ProviderProfileDraft> = {},
+  ): ProviderProfileDraft {
+    const {
+      alias: _alias,
+      config: _config,
+      template_id: _templateId,
+      template_version: _templateVersion,
+      ...legacy
+    } = profile;
+    return providerProfileDraftSchema.parse({
+      ...legacy,
+      ...overrides,
+    }) as ProviderProfileDraft;
+  }
+
   async function createService(
     credentials = new CredentialIndex(),
     file: AtomicFileAdapter = createAtomicFileAdapter(root, "providers.json"),
@@ -146,7 +161,7 @@ describe("PersistentProviderSettingsService", () => {
     });
   }
 
-  it("creates and reopens exactly eight deterministic disabled starter profiles", async () => {
+  it("creates and reopens a strict empty version-4 snapshot", async () => {
     const credentials = new CredentialIndex();
     const file = createAtomicFileAdapter(root, "providers.json");
     let profileSequence = 0;
@@ -160,160 +175,12 @@ describe("PersistentProviderSettingsService", () => {
 
     expect(service.current()).toMatchObject({
       defaults: {},
-      profiles: [
-        {
-          credential_kind: "bearer",
-          display_name: "OpenAI-compatible Text",
-          enabled: false,
-          profile_id: PROFILE_ID,
-          provider_id: "openai-compatible",
-          result_origins: ["https://api.openai.com"],
-        },
-        {
-          adapter: { id: "comfyui", version: "1.0.0" },
-          credential_kind: "none",
-          display_name: "Local ComfyUI",
-          enabled: false,
-          endpoint: {
-            kind: "comfyui-local",
-            origin: "http://127.0.0.1:8188",
-            progress: "http",
-            proxy: null,
-          },
-          profile_id: PROFILE_IDS[1],
-          provider_id: "comfyui.local",
-          result_origins: [],
-        },
-        {
-          adapter: { id: "runninghub", version: "1.0.0" },
-          credential_kind: "bearer",
-          display_name: "RunningHub Workflows",
-          enabled: false,
-          endpoint: {
-            kind: "https",
-            origin: "https://www.runninghub.cn",
-            proxy: null,
-          },
-          profile_id: PROFILE_IDS[2],
-          provider_id: "runninghub",
-          result_origins: ["https://www.runninghub.cn"],
-        },
-        {
-          adapter: { id: "dashscope-media", version: "1.0.0" },
-          credential_kind: "bearer",
-          display_name: "DashScope Direct Media",
-          enabled: false,
-          profile_id: PROFILE_IDS[3],
-          provider_id: "dashscope",
-        },
-        {
-          adapter: { id: "openai-image", version: "1.0.0" },
-          credential_kind: "bearer",
-          display_name: "OpenAI Image",
-          enabled: false,
-          profile_id: PROFILE_IDS[4],
-          provider_id: "openai-image",
-          result_origins: [],
-        },
-        {
-          adapter: { id: "volcengine-ark-media", version: "1.0.0" },
-          credential_kind: "bearer",
-          display_name: "Volcengine Ark",
-          enabled: false,
-          profile_id: PROFILE_IDS[5],
-          provider_id: "volcengine-ark",
-        },
-        {
-          adapter: { id: "kling-video", version: "1.0.0" },
-          credential_kind: "kling-access-secret",
-          display_name: "Kling Video",
-          enabled: false,
-          profile_id: PROFILE_IDS[6],
-          provider_id: "kling",
-        },
-        {
-          adapter: { id: "edge-speech", version: "1.0.0" },
-          credential_kind: "none",
-          display_name: "Edge Speech",
-          enabled: false,
-          endpoint: {
-            kind: "edge-speech",
-            origin: "https://speech.platform.bing.com",
-            proxy: null,
-          },
-          profile_id: PROFILE_IDS[7],
-          provider_id: "edge-speech",
-          result_origins: [],
-        },
-      ],
+      profiles: [],
       revision: 0,
-      schema_version: 3,
+      schema_version: 4,
     });
-    expect(service.current().profiles).toHaveLength(8);
-    expect(new Set(service.current().profiles.map(({ profile_id }) => profile_id)))
-      .toHaveLength(8);
-    expect(service.current().profiles.every((profile) => !profile.enabled)).toBe(true);
-    expect(service.current().profiles.every(
-      (profile) => profile.credential_ref === undefined,
-    )).toBe(true);
-    expect(service.current().profiles.slice(1, 3).every(
-      (profile) => profile.models.every((model) => !model.verified),
-    )).toBe(true);
-    expect(service.current().profiles[1]?.models[0]?.capabilities).toEqual([
-      "speech",
-      "workflow",
-    ]);
-    expect(service.current().profiles.slice(3).every(
-      (profile) => profile.models.every((model) => model.verified),
-    )).toBe(true);
-    expect(service.current().profiles.slice(3).map((profile) =>
-      profile.models.map(({ model_id }) => model_id)
-    )).toEqual([
-      [
-        "qwen3.5-plus-2026-02-15",
-        "wan2.6-t2i",
-        "wan2.7-image",
-        "wan2.7-image-pro",
-        "wan2.6-i2v",
-        "wan2.7-i2v-2026-04-25",
-        "wan2.7-r2v-2026-06-12",
-        "wan2.7-t2v-2026-06-12",
-        "wan2.7-videoedit",
-      ],
-      ["gpt-image-2"],
-      ["doubao-seedream-5-0-260128", "doubao-seedance-2-0-260128"],
-      ["kling-v3"],
-      ["edge-read-aloud"],
-    ]);
-    const [dashScope, openAiImage, ark, kling] =
-      service.current().profiles.slice(3);
-    expect(createDashScopeBindings(dashScope!)).toHaveLength(9);
-    expect(createOpenAiImageBindings(openAiImage!)).toHaveLength(1);
-    expect(createVolcengineArkBindings(ark!)).toHaveLength(2);
-    expect(createKlingBindings(kling!)).toHaveLength(1);
-    expect(profileSequence).toBe(8);
+    expect(profileSequence).toBe(0);
     expect(credentials.checks).toEqual([]);
-    expect(sanitizeProviderProfileForRenderer(service.current().profiles[0]!))
-      .toMatchObject({
-        credential_configured: false,
-        credential_kind: "bearer",
-        result_origins: ["https://api.openai.com"],
-      });
-    expect(sanitizeProviderProfileForRenderer(service.current().profiles[0]!))
-      .not.toHaveProperty("credential_ref");
-    expect(sanitizeProviderProfileForRenderer(service.current().profiles[1]!))
-      .toMatchObject({
-        credential_configured: false,
-        credential_kind: "none",
-        result_origins: [],
-      });
-    expect(sanitizeProviderProfileForRenderer(service.current().profiles[7]!))
-      .toMatchObject({
-        credential_configured: false,
-        credential_kind: "none",
-        enabled: false,
-        endpoint: { kind: "edge-speech" },
-      });
     const persistedBytes = await readFile(join(root, "providers.json"));
     const persisted = JSON.parse(persistedBytes.toString("utf8")) as ProviderConfigSnapshotBody;
     expect(persisted).not.toHaveProperty("snapshot_id");
@@ -325,7 +192,7 @@ describe("PersistentProviderSettingsService", () => {
       file,
       nextPreparedSettingsId: () => "prepared_provider_settings_unused",
       nextProfileId: () => {
-        throw new Error("Persisted snapshots must not allocate starter IDs");
+        throw new Error("Persisted snapshots must not allocate profile IDs");
       },
     });
     expect(reopened.current()).toEqual(service.current());
@@ -334,35 +201,38 @@ describe("PersistentProviderSettingsService", () => {
 
   it("selects and clears deterministic direct-media defaults when a profile is toggled", async () => {
     const service = await createService();
-    const dashScope = service.current().profiles.find(
-      (profile) => profile.provider_id === "dashscope",
-    )!;
+    const dashScope = createProfileFromTemplate({
+      alias: "Production",
+      profile_id: PROFILE_ID,
+      template_id: "dashscope-media",
+    });
 
-    const enabled = await service.prepareUpsert({
-      ...dashScope,
+    const enabled = await service.prepareUpsert(legacyDraft(dashScope, {
       credential_ref: CREDENTIAL_REF,
       enabled: true,
-    });
+    }));
     expect(enabled.snapshot.defaults).toEqual({
       image: {
         model_id: "wan2.6-t2i",
+        profile_id: PROFILE_ID,
         provider_id: "dashscope",
       },
       video: {
         model_id: "wan2.6-i2v",
+        profile_id: PROFILE_ID,
         provider_id: "dashscope",
       },
       vision: {
         model_id: "qwen3.5-plus-2026-02-15",
+        profile_id: PROFILE_ID,
         provider_id: "dashscope",
       },
     });
     await service.commitPrepared(enabled.prepared_settings_id);
 
-    const disabled = await service.prepareUpsert({
-      ...enabled.profile,
+    const disabled = await service.prepareUpsert(legacyDraft(enabled.profile, {
       enabled: false,
-    });
+    }));
     expect(disabled.snapshot.defaults).toEqual({});
   });
 
@@ -395,35 +265,43 @@ describe("PersistentProviderSettingsService", () => {
 
     expect(service.current()).toMatchObject({
       profiles: [{
+        alias: "Migrated Text",
         credential_kind: "bearer",
+        display_name: "OpenAI-compatible Text",
         endpoint: { kind: "https", origin: "https://api.example", proxy: null },
         result_origins: ["https://api.example"],
-      }, {
-        credential_kind: "none",
-        enabled: false,
-        provider_id: "edge-speech",
+        template_id: "openai-compatible",
+        template_version: 1,
       }],
-      revision: 8,
-      schema_version: 3,
+      revision: 7,
+      schema_version: 4,
     });
     expect(JSON.parse(await readFile(join(root, "providers.json"), "utf8"))).toMatchObject({
-      profiles: [{ provider_id: "openai-compatible" }, { provider_id: "edge-speech" }],
-      revision: 8,
-      schema_version: 3,
+      profiles: [{
+        alias: "Migrated Text",
+        provider_id: "openai-compatible",
+        template_id: "openai-compatible",
+      }],
+      revision: 7,
+      schema_version: 4,
     });
 
-    const prepared = await service.prepareUpsert({
-      ...service.current().profiles[0]!,
-      display_name: "Migrated Text v3",
-    });
+    const prepared = await service.prepareUpsert(legacyDraft(
+      service.current().profiles[0]!,
+      { display_name: "Migrated Text v3" },
+    ));
     await service.commitPrepared(prepared.prepared_settings_id);
 
     expect(JSON.parse(await readFile(join(root, "providers.json"), "utf8"))).toMatchObject({
-      schema_version: 3,
+      profiles: [{
+        alias: "Migrated Text",
+        display_name: "OpenAI-compatible Text",
+      }],
+      schema_version: 4,
     });
   });
 
-  it("writes one existing-catalog upgrade and no restart rewrite", async () => {
+  it("writes one legacy catalog migration and no restart rewrite", async () => {
     const file = new GateFile();
     file.value = new TextEncoder().encode(JSON.stringify({
       defaults: {},
@@ -479,13 +357,18 @@ describe("PersistentProviderSettingsService", () => {
 
     expect(upgraded.current()).toEqual(reopened.current());
     expect(upgraded.current()).toMatchObject({
-      profiles: [{ models: [{ capabilities: ["speech", "workflow"] }] }, {
-        provider_id: "edge-speech",
+      profiles: [{
+        alias: "Local ComfyUI",
+        models: [{ capabilities: ["workflow"] }],
+        profile_id: PROFILE_ID,
+        provider_id: "comfyui.local",
+        template_id: "comfyui-local",
       }],
-      revision: 5,
+      revision: 4,
+      schema_version: 4,
     });
     expect(file.writes).toHaveLength(1);
-    expect(allocations).toBe(1);
+    expect(allocations).toBe(0);
   });
 
   it("prepares a canonical monotonic snapshot without persisting or publishing it", async () => {
@@ -507,12 +390,13 @@ describe("PersistentProviderSettingsService", () => {
         defaults: {
           text: {
             model_id: MODEL.model_id,
+            profile_id: PROFILE_ID,
             provider_id: MODEL.provider_id,
           },
         },
         profiles: [prepared.profile, ...dormantProfiles],
         revision: 1,
-        schema_version: 3,
+        schema_version: 4,
       }),
     );
   });
@@ -560,26 +444,16 @@ describe("PersistentProviderSettingsService", () => {
     expect(Object.isFrozen(current)).toBe(true);
     expect(Object.isFrozen(current.defaults)).toBe(true);
     expect(Object.isFrozen(current.profiles)).toBe(true);
-    expect(Object.isFrozen(current.profiles[0])).toBe(true);
-    expect(Object.isFrozen(current.profiles[0]?.adapter)).toBe(true);
-    expect(Object.isFrozen(current.profiles[0]?.limits)).toBe(true);
-    expect(Object.isFrozen(current.profiles[0]?.result_origins)).toBe(true);
-    expect(Object.isFrozen(current.profiles[0]?.models)).toBe(true);
-    expect(Object.isFrozen(current.profiles[0]?.models[0])).toBe(true);
-    expect(Object.isFrozen(current.profiles[0]?.models[0]?.parameter_schema))
-      .toBe(true);
     expect(Object.isFrozen(listed)).toBe(true);
-    expect(Reflect.set(current.profiles[0]!, "display_name", "Mutated"))
-      .toBe(false);
-    expect(Reflect.set(
-      current.profiles[0]!.models[0]!.parameter_schema,
-      "api_key",
-      "injected-secret",
-    )).toBe(false);
+    expect(current.profiles).toEqual([]);
 
     const prepared = await service.prepareUpsert(draft());
     expect(Object.isFrozen(prepared)).toBe(true);
     expect(Object.isFrozen(prepared.profile)).toBe(true);
+    expect(Object.isFrozen(prepared.profile.adapter)).toBe(true);
+    expect(Object.isFrozen(prepared.profile.config)).toBe(true);
+    expect(Object.isFrozen(prepared.profile.limits)).toBe(true);
+    expect(Object.isFrozen(prepared.profile.result_origins)).toBe(true);
     expect(Object.isFrozen(prepared.profile.models)).toBe(true);
     expect(Object.isFrozen(prepared.profile.models[0]?.parameter_schema))
       .toBe(true);
@@ -678,9 +552,7 @@ describe("PersistentProviderSettingsService", () => {
     ).rejects.toEqual(
       new ProviderSettingsServiceError("CONFIG_INVALID", "Provider settings are invalid"),
     );
-    expect(service.current().profiles[0]?.display_name).toBe(
-      "OpenAI-compatible Text",
-    );
+    expect(service.current().profiles).toEqual([]);
 
     const superseded = await service.prepareUpsert(
       draft({ display_name: "Superseded" }),

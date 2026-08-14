@@ -1,11 +1,13 @@
-import type {
-  ProviderConfigSnapshot,
-  ProviderProfileDraft,
-  ProviderProfileId,
-  ProviderSnapshotId,
-  SafeProviderProfile,
+import {
+  providerProfileDraftSchema,
+  type ProviderConfigSnapshot,
+  type ProviderProfileDraft,
+  type ProviderProfileId,
+  type ProviderSnapshotId,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import type { PreparedProviderWorkflowRefresh } from "@onepix/contracts";
+import { createProfileFromTemplate } from "@onepix/provider-adapters";
 import { describe, expect, it } from "vitest";
 
 import { ProviderConfigurationCoordinator } from
@@ -18,76 +20,58 @@ const NEW_SNAPSHOT_ID = `provider_snapshot_${"b".repeat(64)}` as ProviderSnapsho
 const PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
 
-const PROFILE: SafeProviderProfile = {
-  adapter: { id: "openai-compatible", version: "1.0.0" },
-  credential_kind: "bearer",
+const PROFILE: SafeProviderProfileV4 = {
+  ...createProfileFromTemplate({
+    alias: "Production",
+    profile_id: PROFILE_ID,
+    template_id: "openai-compatible",
+  }),
   credential_ref: CREDENTIAL_REF,
-  display_name: "OpenAI-compatible Text",
   enabled: true,
-  limits: {
-    concurrency: 2,
-    connect_timeout_ms: 5_000,
-    first_byte_timeout_ms: 30_000,
-    idle_timeout_ms: 30_000,
-    max_attempts: 3,
-    retry_base_delay_ms: 250,
-    retry_max_delay_ms: 5_000,
-    total_timeout_ms: 60_000,
-  },
   models: [{
-    adapter: { id: "openai-compatible", version: "1.0.0" },
-    capabilities: ["text"],
-    input_modalities: ["text"],
-    model_id: "gpt-4.1-mini",
-    output_modalities: ["text", "json"],
-    parameter_schema: {},
-    provider_id: "openai-compatible",
+    ...createProfileFromTemplate({
+      alias: "Production",
+      profile_id: PROFILE_ID,
+      template_id: "openai-compatible",
+    }).models[0]!,
     verified: true,
-    version: "2025-04-14",
   }],
-  endpoint: { kind: "https", origin: "https://api.openai.com", proxy: null },
-  profile_id: PROFILE_ID,
-  provider_id: "openai-compatible",
-  result_origins: ["https://api.openai.com"],
 };
 
-const DRAFT: ProviderProfileDraft = { ...PROFILE };
+const {
+  alias: _alias,
+  config: _config,
+  template_id: _templateId,
+  template_version: _templateVersion,
+  ...LEGACY_PROFILE
+} = PROFILE;
+const DRAFT = providerProfileDraftSchema.parse(LEGACY_PROFILE) as ProviderProfileDraft;
 
-const RUNNINGHUB_PROFILE: SafeProviderProfile = {
-  ...PROFILE,
-  adapter: { id: "runninghub", version: "1.0.0" },
-  display_name: "RunningHub Workflows",
+const RUNNINGHUB_PROFILE: SafeProviderProfileV4 = {
+  ...createProfileFromTemplate({
+    alias: "Production",
+    profile_id: PROFILE_ID,
+    template_id: "runninghub",
+  }),
+  credential_ref: CREDENTIAL_REF,
   enabled: false,
-  endpoint: {
-    kind: "https",
-    origin: "https://www.runninghub.cn",
-    proxy: null,
-  },
-  models: [{
-    ...PROFILE.models[0]!,
-    adapter: { id: "runninghub", version: "1.0.0" },
-    capabilities: ["workflow"],
-    input_modalities: ["text", "image", "audio", "video"],
-    model_id: "runninghub-workflows",
-    output_modalities: ["image", "audio", "video"],
-    provider_id: "runninghub",
-    version: "1.0.0",
-  }],
-  provider_id: "runninghub",
-  result_origins: ["https://www.runninghub.cn"],
 };
 
 function snapshot(
   snapshotId: ProviderSnapshotId,
-  profile: SafeProviderProfile = PROFILE,
+  profile: SafeProviderProfileV4 = PROFILE,
 ): ProviderConfigSnapshot {
   return {
     defaults: {
-      text: { model_id: "gpt-4.1-mini", provider_id: "openai-compatible" },
+      text: {
+        model_id: "gpt-4.1-mini",
+        profile_id: PROFILE_ID,
+        provider_id: "openai-compatible",
+      },
     },
     profiles: [profile],
     revision: snapshotId === OLD_SNAPSHOT_ID ? 1 : 2,
-    schema_version: 3,
+    schema_version: 4,
     snapshot_id: snapshotId,
   };
 }
@@ -192,13 +176,13 @@ function createHarness() {
 function refreshSnapshot(
   snapshotId: ProviderSnapshotId,
   revision: number,
-  profile: SafeProviderProfile = RUNNINGHUB_PROFILE,
+  profile: SafeProviderProfileV4 = RUNNINGHUB_PROFILE,
 ): ProviderConfigSnapshot {
   return {
     defaults: {},
     profiles: [profile],
     revision,
-    schema_version: 3,
+    schema_version: 4,
     snapshot_id: snapshotId,
   };
 }

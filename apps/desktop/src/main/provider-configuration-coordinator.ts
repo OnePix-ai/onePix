@@ -4,12 +4,13 @@ import type {
   ProviderActivationResult,
   WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
-import type {
-  ProviderConfigSnapshot,
-  ProviderProfileDraft,
-  ProviderProfileId,
-  ProviderSnapshotId,
-  SafeProviderProfile,
+import {
+  providerProfileDraftSchema,
+  type ProviderConfigSnapshot,
+  type ProviderProfileDraft,
+  type ProviderProfileId,
+  type ProviderSnapshotId,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import { canonicalProviderJson } from "@onepix/provider-adapters";
 
@@ -52,7 +53,7 @@ export class ProviderConfigurationCoordinator {
     this.#readySnapshotId = dependencies.initialSnapshotId;
   }
 
-  apply(draft: ProviderProfileDraft): Promise<SafeProviderProfile> {
+  apply(draft: ProviderProfileDraft): Promise<SafeProviderProfileV4> {
     const result = this.#lane.then(() => this.#performApply(draft));
     this.#lane = result.then(
       () => undefined,
@@ -79,7 +80,7 @@ export class ProviderConfigurationCoordinator {
 
   async #performApply(
     draft: ProviderProfileDraft,
-  ): Promise<SafeProviderProfile> {
+  ): Promise<SafeProviderProfileV4> {
     let settingsCandidate: PreparedProviderSettingsUpdate | undefined;
     let utilityCandidate: PreparedProviderRegistry | undefined;
     let persisted = false;
@@ -135,7 +136,16 @@ export class ProviderConfigurationCoordinator {
       ) {
         throw providerConfigurationFailure();
       }
-      settingsCandidate = await this.#settings.prepareUpsert({ ...profile });
+      const {
+        alias: _alias,
+        config: _config,
+        template_id: _templateId,
+        template_version: _templateVersion,
+        ...legacyProfile
+      } = profile;
+      settingsCandidate = await this.#settings.prepareUpsert(
+        providerProfileDraftSchema.parse(legacyProfile) as ProviderProfileDraft,
+      );
       if (
         settingsCandidate.snapshot.revision !== current.revision + 1 ||
         settingsCandidate.snapshot.snapshot_id === current.snapshot_id ||
@@ -228,7 +238,7 @@ function providerConfigurationFailure(): Error {
 
 function isUnchangedRefreshCandidate(
   current: ProviderConfigSnapshot,
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   candidate: PreparedProviderSettingsUpdate,
 ): boolean {
   const currentBody = {

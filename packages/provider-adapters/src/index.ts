@@ -1,4 +1,5 @@
 export * from "./core/index.js";
+export * from "./catalog/index.js";
 export * from "./comfyui/index.js";
 export * from "./dashscope/index.js";
 export * from "./direct-media/index.js";

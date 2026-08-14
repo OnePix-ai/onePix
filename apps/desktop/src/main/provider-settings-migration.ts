@@ -1,9 +1,11 @@
-import type {
-  CredentialRef,
-  ProviderConfigSnapshot,
-  ProviderProfileDraft,
-  SafeProviderProfile,
+import {
+  providerProfileDraftSchema,
+  type CredentialRef,
+  type ProviderConfigSnapshot,
+  type ProviderProfileDraft,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
+import { providerTemplateById } from "@onepix/provider-adapters";
 
 import type {
   PreparedProviderSettingsUpdate,
@@ -16,7 +18,7 @@ const MAX_SECRET_BYTES = 65_536;
 
 interface ProviderCredentialWriter {
   set(
-    profileId: SafeProviderProfile["profile_id"],
+    profileId: SafeProviderProfileV4["profile_id"],
     providerId: string,
     secret: string,
   ): Promise<CredentialRef>;
@@ -38,7 +40,7 @@ interface ProviderSettingsStore {
     preparedSettingsId: string,
   ): Promise<PreparedProviderSettingsUpdate>;
   current(): ProviderConfigSnapshot;
-  discardPrepared(preparedSettingsId: string): void;
+  discardPrepared(preparedSettingsId: string): Promise<void> | void;
   prepareUpsert(
     draft: ProviderProfileDraft,
   ): Promise<PreparedProviderSettingsUpdate>;
@@ -84,7 +86,8 @@ export async function migrateLegacyProviderSettings(
     }
 
     let snapshot = dependencies.providers.current();
-    const target = selectTargetProfile(snapshot, legacyOrigin);
+    const target = selectTargetProfile(snapshot, legacyOrigin) ??
+      await prepareInitialMigrationTarget(dependencies.providers);
     const durableMigration = snapshot.profiles.find((profile) =>
       profile.provider_id === PROVIDER_ID &&
       profile.profile_id === target.profile_id &&
@@ -107,8 +110,15 @@ export async function migrateLegacyProviderSettings(
           legacySecret,
         );
       }
-      const draft: ProviderProfileDraft = {
-        ...target,
+      const {
+        alias: _alias,
+        config: _config,
+        template_id: _templateId,
+        template_version: _templateVersion,
+        ...legacyTarget
+      } = target;
+      const draft = providerProfileDraftSchema.parse({
+        ...legacyTarget,
         credential_kind: "bearer",
         enabled: false,
         endpoint: target.endpoint.kind === "https"
@@ -123,7 +133,7 @@ export async function migrateLegacyProviderSettings(
         result_origins: legacyOrigin === undefined
           ? target.result_origins
           : [legacyOrigin],
-      };
+      }) as ProviderProfileDraft;
       const prepared = await dependencies.providers.prepareUpsert(draft);
       try {
         const committed = await dependencies.providers.commitPrepared(
@@ -155,7 +165,7 @@ export async function migrateLegacyProviderSettings(
 function selectTargetProfile(
   snapshot: ProviderConfigSnapshot,
   legacyOrigin: string | undefined,
-): SafeProviderProfile {
+): SafeProviderProfileV4 | undefined {
   const exact = legacyOrigin === undefined
     ? undefined
     : snapshot.profiles.find((profile) =>
@@ -165,10 +175,22 @@ function selectTargetProfile(
   const target = exact ?? snapshot.profiles.find(
     (profile) => profile.provider_id === PROVIDER_ID,
   );
-  if (target === undefined) {
-    throw new ProviderSettingsMigrationError();
-  }
   return target;
+}
+
+async function prepareInitialMigrationTarget(
+  providers: ProviderSettingsStore,
+): Promise<SafeProviderProfileV4> {
+  const template = providerTemplateById("openai-compatible");
+  const prepared = await providers.prepareUpsert(
+    providerProfileDraftSchema.parse({
+      ...template.profile_defaults,
+      display_name: template.display_name,
+      provider_id: template.provider_id,
+    }) as ProviderProfileDraft,
+  );
+  await providers.discardPrepared(prepared.prepared_settings_id);
+  return prepared.profile;
 }
 
 function parseLegacySecret(serialized: string | undefined): string | undefined {
