@@ -139,7 +139,7 @@ async function readBoundedRegularFile(path: string, maximumBytes: number): Promi
   try {
     const openedBefore = await handle.stat({ bigint: true });
     if (!openedBefore.isFile() || !sameFile(before, openedBefore)) throw failure();
-    const bytes = await handle.readFile();
+    const bytes = await readExactBytes(handle, Number(openedBefore.size), maximumBytes);
     const openedAfter = await handle.stat({ bigint: true });
     if (
       bytes.byteLength !== Number(openedBefore.size) ||
@@ -177,16 +177,58 @@ async function verifyExecutable(
     ) {
       throw failure();
     }
-    const bytes = await handle.readFile();
+    const digest = await hashExactBytes(handle, record.byte_size);
     const openedAfter = await handle.stat({ bigint: true });
     if (
       !sameFile(openedBefore, openedAfter) ||
-      bytes.byteLength !== record.byte_size ||
-      createHash("sha256").update(bytes).digest("hex") !== record.sha256
+      digest !== record.sha256
     ) throw failure();
   } finally {
     await handle.close().catch(() => undefined);
   }
+}
+
+async function readExactBytes(
+  handle: FileHandle,
+  expectedBytes: number,
+  maximumBytes: number,
+): Promise<Buffer> {
+  if (
+    !Number.isSafeInteger(expectedBytes) || expectedBytes <= 0 || expectedBytes > maximumBytes
+  ) throw failure();
+  const bytes = Buffer.allocUnsafe(expectedBytes);
+  let offset = 0;
+  while (offset < expectedBytes) {
+    const result = await handle.read(bytes, offset, expectedBytes - offset, offset);
+    if (result.bytesRead <= 0) throw failure();
+    offset += result.bytesRead;
+  }
+  if ((await handle.read(Buffer.allocUnsafe(1), 0, 1, expectedBytes)).bytesRead !== 0) {
+    throw failure();
+  }
+  return bytes;
+}
+
+async function hashExactBytes(handle: FileHandle, expectedBytes: number): Promise<string> {
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes <= 0) throw failure();
+  const hash = createHash("sha256");
+  const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, expectedBytes));
+  let offset = 0;
+  while (offset < expectedBytes) {
+    const result = await handle.read(
+      chunk,
+      0,
+      Math.min(chunk.byteLength, expectedBytes - offset),
+      offset,
+    );
+    if (result.bytesRead <= 0) throw failure();
+    hash.update(chunk.subarray(0, result.bytesRead));
+    offset += result.bytesRead;
+  }
+  if ((await handle.read(Buffer.allocUnsafe(1), 0, 1, expectedBytes)).bytesRead !== 0) {
+    throw failure();
+  }
+  return hash.digest("hex");
 }
 
 async function assertUnlinkedPath(root: string, path: string): Promise<void> {
@@ -229,16 +271,34 @@ function noFollowFlag(): number {
 }
 
 function wrapChild(child: ChildProcessWithoutNullStreams): ResolvedNativeFsGuardChild {
+  let spawned = false;
+  let settled = false;
   const exit = new Promise<Readonly<{ code: number | null; signal: NodeJS.Signals | null }>>(
     (resolve, reject) => {
-      child.once("error", reject);
-      child.once("exit", (code, signal) => resolve(Object.freeze({ code, signal })));
+      child.once("spawn", () => { spawned = true; });
+      child.on("error", (error) => {
+        if (!spawned && !settled) {
+          settled = true;
+          reject(error);
+        }
+      });
+      child.once("exit", (code, signal) => {
+        if (settled) return;
+        settled = true;
+        resolve(Object.freeze({ code, signal }));
+      });
     },
   );
   child.stdin.on("error", () => undefined);
   return Object.freeze({
     input: child.stdin,
-    kill: (signal: NodeJS.Signals) => child.kill(signal),
+    kill: (signal: NodeJS.Signals) => {
+      try {
+        return child.kill(signal);
+      } catch {
+        return false;
+      }
+    },
     output: child.stdout,
     stderr: child.stderr,
     waitForExit: () => exit,

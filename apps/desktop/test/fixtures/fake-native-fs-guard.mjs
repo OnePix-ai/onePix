@@ -61,7 +61,11 @@ lines.on("line", (line) => {
     return;
   }
   if (frame.type === "probe") {
-    write({ type: "already-committed-exact", attempt_id: attemptId, manifest_sha256: manifestSha256 });
+    write({
+      type: projectId === "probe-swapped-terminal" ? "committed" : "already-committed-exact",
+      attempt_id: attemptId,
+      manifest_sha256: manifestSha256,
+    });
     lines.close();
     return;
   }
@@ -76,11 +80,11 @@ lines.on("line", (line) => {
       return;
     }
     if (projectId === "oversized-stdout") {
-      process.stdout.write("x".repeat(1024));
+      process.stdout.write(Buffer.alloc(4 * 1024 * 1024 + 1, 0x78));
       return;
     }
     if (projectId === "oversized-stderr") {
-      process.stderr.write(`secret-native-detail${"x".repeat(1024)}`);
+      process.stderr.write(`secret-native-detail${"x".repeat(64 * 1024)}`);
       return;
     }
     if (projectId === "malformed") {
@@ -97,7 +101,7 @@ lines.on("line", (line) => {
       return;
     }
     const terminal = {
-      type: "committed",
+      type: projectId === "publish-swapped-terminal" ? "already-committed-exact" : "committed",
       attempt_id: projectId === "wrong-attempt-binding" ? "wrong-attempt" : attemptId,
       manifest_sha256: manifestSha256,
     };

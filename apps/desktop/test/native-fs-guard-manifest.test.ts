@@ -310,6 +310,7 @@ describe("native filesystem guard resolver", () => {
   });
 
   it("rejects production path and dependency injection", () => {
+    expect("createForTests" in NativeFsGuardClient).toBe(false);
     expect(() => new NativeFsGuardClient({
       helperPath: "/tmp/untrusted",
       leaseRoot: "/trusted/leases",
@@ -317,10 +318,6 @@ describe("native filesystem guard resolver", () => {
       resourcesRoot: "/trusted/resources",
       target,
     } as never)).toThrowError("Native filesystem guard unavailable");
-    expect(() => new NativeFsGuardClient({
-      leaseRoot: "/trusted/leases",
-      resourcesRoot: "/trusted/resources",
-      target,
-    }, {} as never)).toThrowError("Native filesystem guard unavailable");
+    expect(NativeFsGuardClient).toHaveLength(1);
   });
 });

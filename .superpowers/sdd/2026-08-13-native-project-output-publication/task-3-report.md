@@ -5,8 +5,9 @@
 Implemented the desktop-side packaged-helper manifest parser, exact Rust 1.0 protocol
 binding, filesystem resolver, and supervised native client. The production surface
 accepts only trusted absolute resource/lease roots plus an exact target. Tests use a
-static factory whose private constructor path requires a module-owned runtime token;
-production request data cannot select a helper, spawn adapter, platform, limit, or
+Vitest-module-local spawn interception after exercising the production resolver and
+verified packaged helper path. No production constructor, factory, return type, or
+branch accepts an arbitrary executable, spawn dependency, platform, limit, or test
 resource path.
 
 ## Genuine RED evidence
@@ -89,10 +90,10 @@ The fixes followed each failing run. The final focused suite contains 63 tests.
 - `ProjectMutationLease` is frozen, non-serializing, WeakMap-backed, client-bound, and
   single-use. A held lease deliberately retains its global permit until its explicit
   opaque release completes or the process exits.
-- POSIX production launch is implemented. Windows demands explicit positive numeric
-  `--control-input-handle`/`--control-output-handle` values from the narrow spawn
-  adapter, verifies the exact augmented argv, and fails closed without it. Real Windows
-  overlapped-pipe execution remains a Task 7 runtime gate and is not claimed here.
+- POSIX production launch is implemented. Windows production resolution and launch
+  currently fail closed. Task 7 must add the required inherited overlapped-pipe handles
+  as a trusted startup-owned capability derived from verified packaging; there is no
+  request-selectable or test-constructor adapter in the production module.
 
 ## Security self-review
 
@@ -119,9 +120,10 @@ The fixes followed each failing run. The final focused suite contains 63 tests.
 Fresh final commands:
 
 ```text
-pnpm vitest run apps/desktop/test/native-fs-guard-manifest.test.ts \
-  apps/desktop/test/native-fs-guard-client.test.ts
-PASS: 2 files, 63 tests
+pnpm vitest run apps/desktop/test/native-fs-guard-manifest-bounds.test.ts \
+  apps/desktop/test/native-fs-guard-manifest.test.ts \
+  apps/desktop/test/native-fs-guard-client.test.ts --no-file-parallelism
+PASS: 3 files, 63 tests
 
 pnpm typecheck
 PASS
@@ -139,11 +141,13 @@ PASS
 Adjacent desktop evidence:
 
 ```text
-pnpm vitest run apps/desktop/test
-95/97 files and 1385/1388 tests passed.
-Two provider redirect cases failed only because sandbox listen(127.0.0.1) returned
-EPERM; isolated rerun reproduced the same EPERM. One project-file-service case hit its
-5-second timeout; isolated with --testTimeout=15000 passed in 4.70 seconds.
+pnpm vitest run apps/desktop/test/project-file-service.test.ts --testTimeout=15000
+PASS: 1 file, 29 tests
+
+pnpm vitest run apps/desktop/test/provider-workflow-host.test.ts \
+  -t 'rejects RunningHub connection-test redirect'
+SANDBOX LIMITATION: both selected cases fail only because
+listen(127.0.0.1) returns EPERM; no network escalation was requested.
 ```
 
 No package manifest, lockfile, or dependency changed. The controller-owned ledger was
@@ -159,3 +163,105 @@ not edited, staged, or committed by this task.
 - Task 7 packaging must generate the concrete signed manifest records and run target
   smoke tests; this task defines and verifies the schema but does not commit release
   binary hashes.
+
+## Receiving-review fix round 1
+
+### Review adjudication and RED evidence
+
+All three Important findings were reproduced before production fixes:
+
+- Public/test bypass and operation binding: the first focused review run passed 62 and
+  failed 3 of 65. `createForTests` was present on the runtime class, publish accepted an
+  `already-committed-exact` terminal, and probe accepted a `committed` terminal.
+- Exit observation: the deterministic four-child test made every force kill return
+  `false` and emit a post-spawn `error`. Before the fix all four operations settled
+  before an actual `exit` (`settledBeforeExit` was 4, expected 0), allowing capacity to
+  be released from an error event rather than observed process exit.
+- Manifest growth: the bounded-read RED exercised the same manifest inode growing by
+  2 MiB after the first handle stat. The old `FileHandle.readFile()` grow-to-EOF path
+  was invoked and could allocate beyond the validated 1 MiB size. This concern was
+  therefore real even though it was not repeated in the final reviewer list.
+
+The review test migration also exposed a fixture-only timing defect under load: the
+N+1 test polled for only 500 ms, then resolved only acknowledgment callbacks already
+registered and stranded later callbacks. A targeted run timed out even with a 15-second
+test timeout; downstream cases then correctly observed the deliberately retained
+permits as busy. The test now uses an explicit all-callbacks barrier with no polling or
+sleep. No production timeout or lifecycle behavior changed for that diagnosis. The
+targeted N+1 test then passed three consecutive runs (777 ms, 816 ms, and 756 ms).
+
+### Round 1 implementation
+
+- Removed `NativeFsGuardClient.createForTests`, its token/private-constructor branch,
+  exported spawn/child/Windows test contracts, arbitrary executable path, injected
+  limits/platform, and test spawn dependencies from production `client.ts`. The only
+  constructor is the exact trusted `{ leaseRoot, resourcesRoot, target }` production
+  constructor. Tests mock `node:child_process` only inside the Vitest module, construct
+  an exact manifest and packaged helper, and pass through production resolver
+  verification before redirecting the already-verified spawn call to the fixture.
+- Bound successful receipts to the requested operation: publish accepts only
+  `committed`, and probe accepts only `already-committed-exact`. Swapped terminals are
+  rejected without acknowledgment or durable callback invocation.
+- Separated pre-spawn spawn failure from observed exit. Only an `error` before `spawn`
+  rejects launch; post-spawn `error`, failed/throwing kill, and protocol failure cannot
+  settle `waitForExit`. The error listener remains installed to prevent an unhandled
+  event, while the global permit stays occupied until the actual `exit` event.
+- Replaced manifest `readFile()` with a positioned exact-size loop, a one-byte overflow
+  probe, and the existing post-read identity/type/size check. The helper digest now uses
+  the same exact-length rule with a fixed 64 KiB hashing buffer. The manifest allocation
+  is bounded by the independently checked 1 MiB limit even if the inode grows.
+
+### Round 1 public/bundle boundary evidence
+
+The runtime surface test asserts that `createForTests` is absent, the constructor has
+one argument, and unexpected production options are rejected. After a fresh production
+desktop build, explicit source and bundle scans for `createForTests`, the old test token,
+test fixture/helper markers, mode injection, and POSIX/Windows injected spawn names
+reported:
+
+```text
+NATIVE_FS_GUARD_SOURCE_SURFACE_PASS
+NATIVE_FS_GUARD_BUNDLE_SURFACE_PASS
+```
+
+No absolute executable path appears in a public/exported type, outcome, fixed error,
+JSON/serialization value, Renderer/IPC value, or caller callback. The resolver retains
+the executable path only in module-private WeakMap launch authority state.
+
+### Round 1 final verification
+
+```text
+pnpm vitest run apps/desktop/test/native-fs-guard-manifest-bounds.test.ts \
+  apps/desktop/test/native-fs-guard-manifest.test.ts \
+  apps/desktop/test/native-fs-guard-client.test.ts --no-file-parallelism
+PASS: 3 files, 63 tests
+
+pnpm typecheck
+PASS
+
+pnpm --filter @onepix/desktop build
+PASS (existing Vite dynamic/static import warning only)
+
+pnpm supply-chain:check
+PASS: SUPPLY_CHAIN_CHECK_PASS components=262
+
+pnpm vitest run apps/desktop/test/project-file-service.test.ts --testTimeout=15000
+PASS: 1 file, 29 tests
+
+pnpm vitest run apps/desktop/test/provider-workflow-host.test.ts \
+  -t 'rejects RunningHub connection-test redirect'
+EXPECTED SANDBOX LIMITATION: 2 selected cases fail at listen(127.0.0.1) with EPERM
+```
+
+### Round 1 concerns and handoff
+
+- Task 7 must introduce the Windows overlapped-pipe launch adapter only as a trusted,
+  startup-owned capability tied to verified packaging. Current Windows production
+  remains deliberately unavailable; arbitrary constructor/request/test injection must
+  not be reintroduced.
+- The verify-to-exec pathname replacement gap remains accepted only under the approved
+  signed packaging/owner-writable resource threat boundary. Immediate pre-spawn
+  revalidation remains in place; this task makes no continuously malicious same-user
+  race-resistance claim.
+- The provider redirect adjacent failures are an unchanged sandbox networking
+  limitation, not a Task 3 import, process, or global-permit regression.

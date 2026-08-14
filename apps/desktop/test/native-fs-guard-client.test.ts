@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, rm } from "node:fs/promises";
+import type { ChildProcessWithoutNullStreams, SpawnOptions } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,9 +14,47 @@ import {
   NativeFsGuardClientError,
   type NativeFsGuardArtifact,
   type NativeFsGuardOutcome,
-  type NativeFsGuardSpawnInvocation,
 } from "../src/native-fs-guard/client.js";
-import { canonicalNativeManifestSha256 } from "../src/native-fs-guard/protocol.js";
+import {
+  NATIVE_FS_GUARD_MANIFEST_RELATIVE_PATH,
+  type NativeFsGuardRuntimeTarget,
+} from "../src/native-fs-guard/manifest.js";
+import {
+  NATIVE_FS_GUARD_MAX_PUBLICATION_BYTES,
+  canonicalNativeManifestSha256,
+} from "../src/native-fs-guard/protocol.js";
+
+interface TestSpawnCall {
+  readonly args: readonly string[];
+  readonly command: string;
+  readonly options: SpawnOptions;
+}
+
+const testSpawn = vi.hoisted(() => ({
+  calls: [] as TestSpawnCall[],
+  factory: undefined as ((call: TestSpawnCall) => ChildProcessWithoutNullStreams) | undefined,
+  fixture: "",
+  modeArgv: [] as string[],
+  onSpawn: undefined as ((call: TestSpawnCall) => void) | undefined,
+}));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    spawn(command: string, args: readonly string[] = [], options: SpawnOptions = {}) {
+      const call = Object.freeze({ args: Object.freeze([...args]), command, options });
+      testSpawn.calls.push(call);
+      testSpawn.onSpawn?.(call);
+      if (testSpawn.factory !== undefined) return testSpawn.factory(call);
+      return actual.spawn(
+        process.execPath,
+        [testSpawn.fixture, ...args, ...testSpawn.modeArgv],
+        options,
+      );
+    },
+  };
+});
 
 const fixture = join(dirname(fileURLToPath(import.meta.url)), "fixtures/fake-native-fs-guard.mjs");
 const roots: string[] = [];
@@ -44,44 +85,81 @@ function publishRequest(projectId = "project-a") {
 }
 
 async function client(options: {
-  readonly idleTimeoutMs?: number;
-  readonly maxInputBytes?: number;
-  readonly maxInputLineBytes?: number;
-  readonly maxLineBytes?: number;
-  readonly maxOutputBytes?: number;
-  readonly maxStderrBytes?: number;
   readonly modeArgv?: readonly string[];
-  readonly permitLimit?: number;
-  readonly shutdownGraceMs?: number;
-  readonly totalTimeoutMs?: number;
-  readonly invocation?: (value: NativeFsGuardSpawnInvocation) => void;
-  readonly platform?: NodeJS.Platform;
-  readonly windowsSpawn?: Parameters<typeof NativeFsGuardClient.createForTests>[0]["windowsSpawn"];
+  readonly invocation?: (value: TestSpawnCall) => void;
 } = {}) {
-  const leaseRoot = await mkdtemp(join(tmpdir(), "onepix-native-client-"));
-  roots.push(leaseRoot);
+  const resourcesRoot = await mkdtemp(join(tmpdir(), "onepix-native-client-"));
+  roots.push(resourcesRoot);
+  const leaseRoot = join(resourcesRoot, "leases");
+  const manifestPath = join(resourcesRoot, NATIVE_FS_GUARD_MANIFEST_RELATIVE_PATH);
+  const helperRelativePath = "native/onepix-fs-guard/onepix-fs-guard";
+  const helperPath = join(resourcesRoot, helperRelativePath);
+  const packagedHelper = Buffer.from("verified fake native helper");
+  const target = hostTarget();
+  await mkdir(leaseRoot, { recursive: true });
+  await mkdir(dirname(manifestPath), { recursive: true });
+  await writeFile(helperPath, packagedHelper, { mode: 0o500 });
+  await writeFile(manifestPath, JSON.stringify({
+    schema_version: 1,
+    targets: [{
+      binary_version: "0.1.0",
+      byte_size: packagedHelper.byteLength,
+      path: helperRelativePath,
+      protocol_version: "1.0",
+      sha256: createHash("sha256").update(packagedHelper).digest("hex"),
+      target,
+    }],
+  }));
   await chmod(fixture, 0o500);
-  return NativeFsGuardClient.createForTests({
-    executablePath: fixture,
-    idleTimeoutMs: options.idleTimeoutMs ?? 250,
+  testSpawn.fixture = fixture;
+  testSpawn.modeArgv = [...(options.modeArgv ?? [])];
+  testSpawn.onSpawn = options.invocation;
+  return new NativeFsGuardClient({
     leaseRoot,
-    maxInputBytes: options.maxInputBytes ?? 1024 * 1024 * 1024,
-    maxInputLineBytes: options.maxInputLineBytes ?? 128 * 1024 * 1024,
-    maxLineBytes: options.maxLineBytes ?? 16 * 1024,
-    maxOutputBytes: options.maxOutputBytes ?? 128 * 1024,
-    maxStderrBytes: options.maxStderrBytes ?? 8 * 1024,
-    modeArgv: options.modeArgv ?? [],
-    permitLimit: options.permitLimit ?? 4,
-    platform: options.platform ?? "darwin",
-    shutdownGraceMs: options.shutdownGraceMs ?? 40,
-    target: options.platform === "win32" ? "win32-x64" : "darwin-x64",
-    totalTimeoutMs: options.totalTimeoutMs ?? 2_000,
-    ...(options.invocation === undefined ? {} : { invocation: options.invocation }),
-    ...(options.windowsSpawn === undefined ? {} : { windowsSpawn: options.windowsSpawn }),
+    resourcesRoot,
+    target,
   });
 }
 
+function hostTarget(): NativeFsGuardRuntimeTarget {
+  const target = `${process.platform}-${process.arch}`;
+  if (
+    target !== "darwin-x64" && target !== "darwin-arm64" &&
+    target !== "win32-x64" && target !== "linux-x64"
+  ) throw new Error("unsupported native guard test host");
+  return target;
+}
+
+class ErrorBeforeExitChild extends EventEmitter {
+  readonly stderr = new PassThrough();
+  readonly stdin = new PassThrough();
+  readonly stdout = new PassThrough();
+  readonly killSignals: NodeJS.Signals[] = [];
+
+  kill(signal: NodeJS.Signals): boolean {
+    this.killSignals.push(signal);
+    this.emit("error", new Error("post-spawn kill error"));
+    return false;
+  }
+
+  startMalformed(): void {
+    this.emit("spawn");
+    this.stdout.write("{malformed}\n");
+  }
+
+  exit(): void {
+    this.stdout.end();
+    this.stderr.end();
+    this.emit("exit", 1, "SIGKILL");
+  }
+}
+
 afterEach(async () => {
+  testSpawn.calls.splice(0);
+  testSpawn.factory = undefined;
+  testSpawn.modeArgv = [];
+  testSpawn.onSpawn = undefined;
+  vi.useRealTimers();
   await Promise.all(roots.splice(0).map(async (root) => rm(root, { force: true, recursive: true })));
 });
 
@@ -96,7 +174,7 @@ describe("native filesystem guard protocol", () => {
   });
 
   it("streams the exact publish frame sequence and acknowledges only after exit", async () => {
-    const invocations: NativeFsGuardSpawnInvocation[] = [];
+    const invocations: TestSpawnCall[] = [];
     const target = await client({ invocation: (value) => invocations.push(value) });
     const acknowledge = vi.fn(async (_outcome: NativeFsGuardOutcome) => undefined);
     const afterLeaseAcquired = vi.fn(async () => undefined);
@@ -116,7 +194,8 @@ describe("native filesystem guard protocol", () => {
     expect(acknowledge).toHaveBeenCalledOnce();
     expect(invocations).toHaveLength(1);
     expect(invocations[0]).toMatchObject({
-      argv: ["publish", "--lease-root", expect.any(String), "--project-root", "/trusted/project"],
+      args: ["publish", "--lease-root", expect.any(String), "--project-root", "/trusted/project"],
+      command: expect.stringContaining("native/onepix-fs-guard/onepix-fs-guard"),
       options: {
         detached: false,
         shell: false,
@@ -125,7 +204,7 @@ describe("native filesystem guard protocol", () => {
       },
     });
     expect(invocations[0]!.options.env).toEqual({ LANG: "C.UTF-8", LC_ALL: "C.UTF-8" });
-    expect(JSON.stringify(invocations[0])).not.toContain(fixture);
+    expect(invocations[0]!.command).not.toBe(fixture);
   });
 
   it("does not acknowledge a validated terminal until the helper has exited", async () => {
@@ -167,6 +246,26 @@ describe("native filesystem guard protocol", () => {
       status: "already-committed-exact",
     });
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["publish", "publish-swapped-terminal"],
+    ["probe", "probe-swapped-terminal"],
+  ] as const)("rejects a success terminal for the wrong %s operation without acknowledgment", async (
+    operation,
+    projectId,
+  ) => {
+    const target = await client();
+    const acknowledge = vi.fn(async () => undefined);
+
+    await expect(target.publish(
+      { ...publishRequest(projectId), operation },
+      artifacts(),
+      acknowledge,
+    )).rejects.toMatchObject({
+      code: operation === "publish" ? "NATIVE_FS_GUARD_RETAINED" : "NATIVE_FS_GUARD_FAILED",
+    });
+    expect(acknowledge).not.toHaveBeenCalled();
   });
 
   it("scrubs task, provider, Node, PATH, and shell environment", async () => {
@@ -239,12 +338,10 @@ describe("native filesystem guard protocol", () => {
     expect(acknowledge).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["oversized-line", { maxLineBytes: 128 }],
-    ["oversized-stdout", { maxOutputBytes: 256 }],
-    ["oversized-stderr", { maxStderrBytes: 64 }],
-  ] as const)("bounds %s and returns only a sanitized error", async (projectId, limits) => {
-    const target = await client(limits);
+  it.each(["oversized-stdout", "oversized-stderr"] as const)(
+    "bounds %s and returns only a sanitized error",
+    async (projectId) => {
+    const target = await client();
 
     const operation = target.publish(publishRequest(projectId), artifacts(), async () => undefined);
     await expect(operation).rejects.toMatchObject({
@@ -252,27 +349,21 @@ describe("native filesystem guard protocol", () => {
       message: "Native filesystem guard retained",
     });
     await expect(operation).rejects.not.toThrow("secret-native-detail");
-  });
+    },
+  );
 
-  it.each([
-    ["idle-timeout", { idleTimeoutMs: 20, totalTimeoutMs: 1_000 }, "NATIVE_FS_GUARD_FAILED"],
-    ["total-timeout", { idleTimeoutMs: 1_000, totalTimeoutMs: 250 }, "NATIVE_FS_GUARD_RETAINED"],
-  ] as const)("cooperatively aborts, force-kills, and waits for exit on %s", async (
-    projectId,
-    limits,
-    code,
-  ) => {
+  it("cooperatively aborts, force-kills, and waits for exit on idle timeout", async () => {
     const events: string[] = [];
-    const target = await client({ ...limits, invocation: () => events.push("spawned") });
+    const target = await client({ invocation: () => events.push("spawned") });
 
     await expect(target.publish(
-      publishRequest(projectId),
+      publishRequest("idle-timeout"),
       artifacts(),
       async () => { events.push("acknowledged"); },
-    )).rejects.toMatchObject({ code });
+    )).rejects.toMatchObject({ code: "NATIVE_FS_GUARD_FAILED" });
     expect(events).toEqual(["spawned"]);
 
-    const recovered = await client({ permitLimit: 4 });
+    const recovered = await client();
     await expect(recovered.publish(
       publishRequest(),
       artifacts(),
@@ -280,63 +371,149 @@ describe("native filesystem guard protocol", () => {
     )).resolves.toMatchObject({ status: "committed" });
   });
 
-  it.each([
-    ["raw line", { maxInputLineBytes: 16 }],
-    ["aggregate wire", { maxInputBytes: 16 }],
-  ] as const)("enforces the %s stdin budget before bytes exceed it", async (_case, limits) => {
-    const target = await client(limits);
-    const acknowledge = vi.fn(async () => undefined);
+  it("applies the total deadline after lease acquisition as retained", async () => {
+    const realNow = Date.now.bind(Date);
+    let offsetMs = 0;
+    const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + offsetMs);
+    const target = await client();
+    const read = vi.fn(async () => {
+      offsetMs = 10 * 60 * 1_000 - 100;
+      return bytes;
+    });
+    try {
+      await expect(target.publish(
+        publishRequest("total-timeout"),
+        artifacts(read),
+        async () => undefined,
+      )).rejects.toMatchObject({ code: "NATIVE_FS_GUARD_RETAINED" });
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      now.mockRestore();
+    }
+  });
 
-    await expect(target.publish(publishRequest(), artifacts(), acknowledge)).rejects.toMatchObject({
+  it("enforces decoded publication input bounds before spawn or artifact reads", async () => {
+    const target = await client();
+    const read = vi.fn(async () => bytes);
+    const acknowledge = vi.fn(async () => undefined);
+    const overBudget = [{
+      byteCount: NATIVE_FS_GUARD_MAX_PUBLICATION_BYTES + 1,
+      index: 0,
+      read,
+      relativePath: "视频/final.mp4",
+      sha256: digest,
+    }];
+
+    await expect(target.publish(publishRequest(), overBudget, acknowledge)).rejects.toMatchObject({
       code: "NATIVE_FS_GUARD_FAILED",
     });
+    expect(testSpawn.calls).toHaveLength(0);
+    expect(read).not.toHaveBeenCalled();
     expect(acknowledge).not.toHaveBeenCalled();
   });
 });
 
 describe("global permit and acknowledgment", () => {
-  it("denies N+1 across clients before resolution or artifact reads and never queues", async () => {
-    const first = await client({ permitLimit: 1 });
-    const second = await client({ permitLimit: 1 });
-    let finishAcknowledgment: (() => void) | undefined;
-    const readSecond = vi.fn(async () => bytes);
-    const publishing = first.publish(
+  it("keeps N+1 busy after kill failure and post-spawn error until actual exit", async () => {
+    const children: ErrorBeforeExitChild[] = [];
+    testSpawn.factory = () => {
+      const child = new ErrorBeforeExitChild();
+      children.push(child);
+      queueMicrotask(() => child.startMalformed());
+      return child as unknown as ChildProcessWithoutNullStreams;
+    };
+    const targets = await Promise.all([client(), client(), client(), client()]);
+    let settled = 0;
+    const operations = targets.map((target) => target.publish(
       publishRequest(),
       artifacts(),
-      () => new Promise<void>((resolve) => { finishAcknowledgment = resolve; }),
-    );
-    for (let attempts = 0; finishAcknowledgment === undefined && attempts < 100; attempts += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      async () => undefined,
+    ).catch((error: unknown) => {
+      settled += 1;
+      return error;
+    }));
+    for (
+      let attempts = 0;
+      (children.length < 4 || children.some((child) => child.killSignals.length === 0)) && attempts < 200;
+      attempts += 1
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
     }
 
-    await expect(second.publish(
+    const fifthTarget = await client();
+    const fifth = fifthTarget.publish(publishRequest(), artifacts(), async () => undefined);
+    const fifthCode = await Promise.race([
+      fifth.then(
+        () => "resolved",
+        (error: unknown) => error instanceof NativeFsGuardClientError ? error.code : "unknown",
+      ),
+      new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), 100)),
+    ]);
+    const settledBeforeExit = settled;
+    for (const child of children) child.exit();
+    await Promise.allSettled([...operations, fifth]);
+
+    expect(children.slice(0, 4).every((child) => child.killSignals.includes("SIGKILL"))).toBe(true);
+    expect(settledBeforeExit).toBe(0);
+    expect(fifthCode).toBe("NATIVE_FS_GUARD_BUSY");
+  });
+
+  it("denies N+1 across clients before resolution or artifact reads and never queues", async () => {
+    const active = await Promise.all([client(), client(), client(), client()]);
+    const finishAcknowledgments: Array<() => void> = [];
+    let allAcknowledgmentsStarted: (() => void) | undefined;
+    const acknowledgmentsStarted = new Promise<void>((resolve) => {
+      allAcknowledgmentsStarted = resolve;
+    });
+    const publishing = active.map((target) => target.publish(
       publishRequest(),
-      artifacts(readSecond),
+      artifacts(),
+      () => new Promise<void>((resolve) => {
+        finishAcknowledgments.push(resolve);
+        if (finishAcknowledgments.length === active.length) allAcknowledgmentsStarted!();
+      }),
+    ));
+    await acknowledgmentsStarted;
+
+    const fifth = await client();
+    const readFifth = vi.fn(async () => bytes);
+    await expect(fifth.publish(
+      publishRequest(),
+      artifacts(readFifth),
       async () => undefined,
     )).rejects.toMatchObject({ code: "NATIVE_FS_GUARD_BUSY" });
-    expect(readSecond).not.toHaveBeenCalled();
-    finishAcknowledgment!();
-    await expect(publishing).resolves.toMatchObject({ status: "committed" });
+    expect(readFifth).not.toHaveBeenCalled();
+    for (const finish of finishAcknowledgments) finish();
+    await expect(Promise.all(publishing)).resolves.toHaveLength(4);
   });
 
   it("holds capacity while acknowledgment is pending and invokes it exactly once", async () => {
-    const target = await client({ permitLimit: 1 });
+    const leaseClients = await Promise.all([client(), client(), client()]);
+    const leases = await Promise.all(leaseClients.map((target, index) =>
+      target.acquireLease({ projectId: `project-${index}` })
+    ));
+    const target = await client();
     let finish: (() => void) | undefined;
-    const acknowledge = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    let acknowledgmentStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => { acknowledgmentStarted = resolve; });
+    const acknowledge = vi.fn(() => new Promise<void>((resolve) => {
+      finish = resolve;
+      acknowledgmentStarted!();
+    }));
     const publishing = target.publish(publishRequest(), artifacts(), acknowledge);
-    for (let attempts = 0; finish === undefined && attempts < 100; attempts += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    await started;
 
-    await expect(target.publish(publishRequest(), artifacts(), async () => undefined))
+    const fifth = await client();
+    await expect(fifth.publish(publishRequest(), artifacts(), async () => undefined))
       .rejects.toMatchObject({ code: "NATIVE_FS_GUARD_BUSY" });
     expect(acknowledge).toHaveBeenCalledOnce();
     finish!();
     await publishing;
+    await Promise.all(leases.map((lease) => lease.release()));
   });
 
   it("sanitizes callback rejection and releases capacity after helper exit", async () => {
-    const target = await client({ permitLimit: 1 });
+    const target = await client();
 
     await expect(target.publish(publishRequest(), artifacts(), async () => {
       throw new Error("durable store /private/customer leaked");
@@ -351,8 +528,8 @@ describe("global permit and acknowledgment", () => {
 
 describe("project mutation lease authority", () => {
   it("is opaque, client-bound, single-use, and releases only after helper exit", async () => {
-    const owner = await client({ permitLimit: 1 });
-    const foreign = await client({ permitLimit: 1 });
+    const owner = await client();
+    const foreign = await client();
     const lease = await owner.acquireLease({ projectId: "project-a" });
 
     expect(Object.keys(lease)).toEqual([]);
@@ -367,7 +544,7 @@ describe("project mutation lease authority", () => {
   });
 
   it("rejects cloned and forged leases without consuming the real authority", async () => {
-    const target = await client({ permitLimit: 1 });
+    const target = await client();
     const lease = await target.acquireLease({ projectId: "project-a" });
 
     await expect(target.releaseLease({ ...lease } as never)).rejects.toMatchObject({
@@ -377,28 +554,5 @@ describe("project mutation lease authority", () => {
       code: "NATIVE_FS_GUARD_AUTHORITY_INVALID",
     });
     await expect(lease.release()).resolves.toBeUndefined();
-  });
-});
-
-describe("Windows control pipe contract", () => {
-  it("fails closed without an inherited overlapped-pipe spawn adapter", async () => {
-    const target = await client({ platform: "win32" });
-
-    await expect(target.publish(publishRequest(), artifacts(), async () => undefined))
-      .rejects.toMatchObject({ code: "NATIVE_FS_GUARD_FAILED" });
-  });
-
-  it("rejects invalid handles and requires exact numeric control arguments", async () => {
-    const windowsSpawn = vi.fn(async () => ({
-      argv: ["publish"],
-      child: undefined as never,
-      controlInputHandle: 0,
-      controlOutputHandle: Number.NaN,
-    }));
-    const target = await client({ platform: "win32", windowsSpawn });
-
-    await expect(target.publish(publishRequest(), artifacts(), async () => undefined))
-      .rejects.toMatchObject({ code: "NATIVE_FS_GUARD_FAILED" });
-    expect(windowsSpawn).toHaveBeenCalledOnce();
   });
 });

@@ -1,8 +1,3 @@
-import {
-  spawn as nodeSpawn,
-  type ChildProcessWithoutNullStreams,
-  type SpawnOptions,
-} from "node:child_process";
 import { isAbsolute } from "node:path";
 import type { Readable, Writable } from "node:stream";
 
@@ -25,6 +20,7 @@ import {
 import {
   NativeFsGuardResolver,
   type NativeFsGuardLaunchRequest,
+  type ResolvedNativeFsGuardChild,
 } from "./resolver.js";
 
 const DEFAULT_PERMIT_LIMIT = 4;
@@ -32,7 +28,6 @@ const DEFAULT_IDLE_TIMEOUT_MS = 2_000;
 const DEFAULT_TOTAL_TIMEOUT_MS = 10 * 60 * 1_000;
 const DEFAULT_SHUTDOWN_GRACE_MS = 1_000;
 const DEFAULT_MAX_STDERR_BYTES = 64 * 1_024;
-const TEST_SETTINGS_TOKEN = Object.freeze({});
 let activeNativeHelpers = 0;
 
 export type NativeFsGuardClientErrorCode =
@@ -95,83 +90,27 @@ export interface ProjectMutationLease {
   release(): Promise<void>;
 }
 
-export interface NativeFsGuardSpawnOptions {
-  readonly detached: false;
-  readonly env: Readonly<Record<string, string>>;
-  readonly shell: false;
-  readonly stdio: readonly ["pipe", "pipe", "pipe"];
-  readonly windowsHide: true;
-}
-
-export interface NativeFsGuardSpawnInvocation {
-  readonly argv: readonly string[];
-  readonly options: NativeFsGuardSpawnOptions;
-}
-
-export interface NativeFsGuardChild {
-  readonly input: Writable;
-  readonly output: Readable;
-  readonly stderr: Readable;
-  kill(signal: NodeJS.Signals): boolean;
-  waitForExit(): Promise<Readonly<{ code: number | null; signal: NodeJS.Signals | null }>>;
-}
-
-export interface WindowsNativeFsGuardSpawnResult {
-  readonly argv: readonly string[];
-  readonly child: NativeFsGuardChild;
-  readonly controlInputHandle: number;
-  readonly controlOutputHandle: number;
-}
-
-export type WindowsNativeFsGuardSpawn = (
-  invocation: NativeFsGuardSpawnInvocation,
-) => Promise<WindowsNativeFsGuardSpawnResult>;
-
 interface ProductionOptions {
   readonly leaseRoot: string;
   readonly resourcesRoot: string;
   readonly target: NativeFsGuardRuntimeTarget;
 }
 
-interface TestOptions {
-  readonly executablePath: string;
+interface ClientSettings {
   readonly idleTimeoutMs: number;
-  readonly invocation?: (value: NativeFsGuardSpawnInvocation) => void;
   readonly leaseRoot: string;
   readonly maxInputBytes: number;
   readonly maxInputLineBytes: number;
   readonly maxLineBytes: number;
   readonly maxOutputBytes: number;
   readonly maxStderrBytes: number;
-  readonly modeArgv?: readonly string[];
   readonly permitLimit: number;
-  readonly platform: NodeJS.Platform;
+  readonly resolver: NativeFsGuardResolver;
   readonly shutdownGraceMs: number;
-  readonly target: NativeFsGuardRuntimeTarget;
   readonly totalTimeoutMs: number;
-  readonly windowsSpawn?: WindowsNativeFsGuardSpawn;
 }
 
-interface ClientSettings {
-  readonly executablePath?: string;
-  readonly idleTimeoutMs: number;
-  readonly invocation?: (value: NativeFsGuardSpawnInvocation) => void;
-  readonly leaseRoot: string;
-  readonly maxInputBytes: number;
-  readonly maxInputLineBytes: number;
-  readonly maxLineBytes: number;
-  readonly maxOutputBytes: number;
-  readonly maxStderrBytes: number;
-  readonly modeArgv?: readonly string[];
-  readonly permitLimit: number;
-  readonly platform: NodeJS.Platform;
-  readonly posixSpawn?: (invocation: NativeFsGuardSpawnInvocation) => NativeFsGuardChild;
-  readonly resolver?: NativeFsGuardResolver;
-  readonly shutdownGraceMs: number;
-  readonly target: NativeFsGuardRuntimeTarget;
-  readonly totalTimeoutMs: number;
-  readonly windowsSpawn?: WindowsNativeFsGuardSpawn;
-}
+type NativeFsGuardChild = ResolvedNativeFsGuardChild;
 
 interface LeaseRecord {
   consumed: boolean;
@@ -186,35 +125,10 @@ export class NativeFsGuardClient {
   readonly #identity = Object.freeze({});
   readonly #settings: ClientSettings;
 
-  constructor(
-    options: ProductionOptions,
-    testSettings?: ClientSettings,
-    testSettingsToken?: object,
-  ) {
-    if (testSettings !== undefined) {
-      if (testSettingsToken !== TEST_SETTINGS_TOKEN) throw unavailable();
-      this.#settings = testSettings;
-      return;
-    }
+  constructor(options: ProductionOptions) {
     if (!hasExactKeys(options, ["leaseRoot", "resourcesRoot", "target"])) throw unavailable();
     if (!isAbsolute(options.leaseRoot) || !isAbsolute(options.resourcesRoot)) throw unavailable();
     this.#settings = productionSettings(options);
-  }
-
-  static createForTests(options: TestOptions): NativeFsGuardClient {
-    return new NativeFsGuardClient(
-      { leaseRoot: options.leaseRoot, resourcesRoot: options.leaseRoot, target: options.target },
-      Object.freeze({
-        ...options,
-        modeArgv: Object.freeze([...(options.modeArgv ?? [])]),
-        posixSpawn: (invocation: NativeFsGuardSpawnInvocation) => wrapNodeChild(nodeSpawn(
-          process.execPath,
-          [options.executablePath, ...invocation.argv],
-          invocation.options as unknown as SpawnOptions,
-        ) as ChildProcessWithoutNullStreams),
-      }),
-      TEST_SETTINGS_TOKEN,
-    );
   }
 
   async publish(
@@ -349,11 +263,7 @@ export class NativeFsGuardClient {
 
   async #startProcess(argv: readonly string[]): Promise<RunningNativeProcess> {
     const settings = this.#configuration();
-    if (settings.executablePath !== undefined) {
-      return RunningNativeProcess.start({ argv, settings });
-    }
     const resolver = settings.resolver;
-    if (resolver === undefined) throw unavailable();
     const authority = await resolver.resolveForClient(this.#identity);
     return RunningNativeProcess.start({
       argv,
@@ -411,6 +321,10 @@ function parsePublishTerminal(
 ): NativeFsGuardOutcome {
   if (frame.frame_sequence !== sequence) throw failed();
   if (frame.type === "committed" || frame.type === "already-committed-exact") {
+    if (
+      (request.operation === "publish" && frame.type !== "committed") ||
+      (request.operation === "probe" && frame.type !== "already-committed-exact")
+    ) throw failed();
     if (frame.attempt_id !== request.attemptId || frame.manifest_sha256 !== request.manifestSha256) {
       throw failed();
     }
@@ -444,11 +358,11 @@ class RunningNativeProcess {
 
   static async start(input: {
     readonly argv: readonly string[];
-    readonly launch?: (request: NativeFsGuardLaunchRequest) => Promise<NativeFsGuardChild>;
+    readonly launch: (request: NativeFsGuardLaunchRequest) => Promise<NativeFsGuardChild>;
     readonly settings: ClientSettings;
   }): Promise<RunningNativeProcess> {
-    const baseInvocation: NativeFsGuardSpawnInvocation = Object.freeze({
-      argv: Object.freeze([...input.argv, ...(input.settings.modeArgv ?? [])]),
+    const baseInvocation: NativeFsGuardLaunchRequest = Object.freeze({
+      argv: Object.freeze([...input.argv]),
       options: Object.freeze({
         detached: false,
         env: Object.freeze({ LANG: "C.UTF-8", LC_ALL: "C.UTF-8" }),
@@ -457,26 +371,6 @@ class RunningNativeProcess {
         windowsHide: true,
       }),
     });
-    input.settings.invocation?.(baseInvocation);
-    if (input.settings.platform === "win32") {
-      if (input.settings.windowsSpawn === undefined) throw failed();
-      const result = await input.settings.windowsSpawn(baseInvocation);
-      if (!validControlHandle(result.controlInputHandle) || !validControlHandle(result.controlOutputHandle)) {
-        throw failed();
-      }
-      const suffix = [
-        "--control-input-handle",
-        String(result.controlInputHandle),
-        "--control-output-handle",
-        String(result.controlOutputHandle),
-      ];
-      if (!sameStrings(result.argv, [...baseInvocation.argv, ...suffix]) || result.child === undefined) throw failed();
-      return new RunningNativeProcess(result.child, input.settings);
-    }
-    if (input.settings.posixSpawn !== undefined) {
-      return new RunningNativeProcess(input.settings.posixSpawn(baseInvocation), input.settings);
-    }
-    if (input.launch === undefined) throw failed();
     return new RunningNativeProcess(await input.launch(baseInvocation), input.settings);
   }
 
@@ -676,23 +570,6 @@ class FrameChannel {
   }
 }
 
-function wrapNodeChild(child: ChildProcessWithoutNullStreams): NativeFsGuardChild {
-  const exit = new Promise<Readonly<{ code: number | null; signal: NodeJS.Signals | null }>>(
-    (resolve, reject) => {
-      child.once("error", reject);
-      child.once("exit", (code, signal) => resolve(Object.freeze({ code, signal })));
-    },
-  );
-  child.stdin.on("error", () => undefined);
-  return {
-    input: child.stdin,
-    kill: (signal) => child.kill(signal),
-    output: child.stdout,
-    stderr: child.stderr,
-    waitForExit: () => exit,
-  };
-}
-
 function assertReady(frame: NativeFsGuardOutputFrame, sequence: number): void {
   assertFrameType(frame, "ready", sequence);
   if (frame.protocol_version !== NATIVE_FS_GUARD_PROTOCOL_VERSION) throw failed();
@@ -743,10 +620,6 @@ function reservePermit(limit: number): () => void {
   };
 }
 
-function validControlHandle(value: number): boolean {
-  return Number.isSafeInteger(value) && value > 0;
-}
-
 function sameStrings(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
@@ -767,14 +640,12 @@ function productionSettings(options: ProductionOptions): ClientSettings {
     maxOutputBytes: NATIVE_FS_GUARD_MAX_OUTPUT_BYTES,
     maxStderrBytes: DEFAULT_MAX_STDERR_BYTES,
     permitLimit: DEFAULT_PERMIT_LIMIT,
-    platform: process.platform,
     resolver: new NativeFsGuardResolver({
       platform: process.platform,
       resourcesRoot: options.resourcesRoot,
       target: options.target,
     }),
     shutdownGraceMs: DEFAULT_SHUTDOWN_GRACE_MS,
-    target: options.target,
     totalTimeoutMs: DEFAULT_TOTAL_TIMEOUT_MS,
   });
 }
