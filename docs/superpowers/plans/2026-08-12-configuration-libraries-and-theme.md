@@ -846,7 +846,14 @@ git commit -m "feat: add memory knowledge and skill workbenches"
 
 - [ ] **Step 1: Write failing no-clobber and theme tests**
 
-Start with `{ ui_language: "zh-CN", ui_theme: "system", ordinary: true }`. Trigger a queued language change and theme change before the first save resolves; assert the second persisted object contains both latest preferences and `ordinary`. Test system dark/light change events, fixed Light/Dark ignoring later OS events, immediate `document.documentElement.dataset.theme` updates, persistence failure rolling back to last saved preference, and listener cleanup.
+Start with `{ ui_language: "zh-CN", ui_theme: "system",
+workspace_sidebar_width: 220, workspace_context_width: 260, ordinary: true }`.
+Trigger queued language, theme, and workspace-width changes before the first save
+resolves; assert the final persisted object contains every latest preference and
+`ordinary`. Test invalid/non-finite/out-of-range widths defaulting or clamping,
+system dark/light change events, fixed Light/Dark ignoring later OS events,
+immediate `document.documentElement.dataset.theme` updates, persistence failure
+rolling back to last saved preference, and listener cleanup.
 
 - [ ] **Step 2: Run settings and theme tests**
 
@@ -859,6 +866,10 @@ Expected: FAIL because language owns a private settings snapshot and no theme co
 ```ts
 export const themePreferenceSchema = z.enum(["system", "light", "dark"]);
 export type ThemePreference = z.infer<typeof themePreferenceSchema>;
+export const workspacePanelPreferencesSchema = z.object({
+  workspace_sidebar_width: z.number().int().min(184).max(360),
+  workspace_context_width: z.number().int().min(220).max(480),
+}).strict();
 
 export interface SettingsContextValue {
   readonly error: "load" | "save" | undefined;
@@ -871,6 +882,12 @@ export interface SettingsContextValue {
 ```
 
 `SettingsProvider` loads once, retains one current snapshot ref, serializes writes, and merges each queued patch against the latest successful or optimistic snapshot at execution time. On failure, restore the last persisted snapshot and expose one inline error. Refactor `LocaleProvider` to read `ui_language` and call `patch({ ui_language: next })`; remove its independent settings get/update queue.
+
+The workspace shell reads the two typed width preferences and writes them only
+after a drag/keyboard resize commits, not on every pointer move. It re-clamps
+them against the current viewport to preserve the central 640 px minimum. Panel
+widths are ordinary UI settings; they contain no path, task, project, or
+Provider data.
 
 - [ ] **Step 4: Implement effective theme and tokens**
 
@@ -945,7 +962,9 @@ Cover these exact flows:
 5. Skill draft with unknown Tool stays invalid, corrected draft validates, Agent activation waits for approval, approved activation enters the active catalog;
 6. built-in Skill disable/restore never changes packaged resource bytes;
 7. System follows OS dark/light, fixed Light/Dark remain fixed, and preference restores after application restart;
-8. configuration navigation stays pinned below a long scrolling project list at wide, medium, and compact widths.
+8. resized sidebar/context widths restore after restart, clamp safely on a
+   smaller display, and never clobber concurrent language/theme writes;
+9. configuration navigation stays pinned below a long scrolling project list at wide, medium, and compact widths.
 
 - [ ] **Step 3: Run focused library and theme suites**
 

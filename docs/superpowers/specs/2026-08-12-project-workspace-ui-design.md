@@ -14,7 +14,8 @@ workspace must make projects, tasks, creation controls, and relevant files easy
 to locate without turning buttons, fields, or navigation rows into oversized
 surfaces.
 
-The approved design uses three functional regions:
+The approved design uses three functional regions. On wide screens, the two
+region dividers are user-resizable without changing the central task flow:
 
 ```text
 fixed Project sidebar -> adaptive Task workspace -> adaptive File/context panel
@@ -136,7 +137,51 @@ The direct creation selector retains all six existing modes. Controls should be
 30-36 px high, use concise labels, and place infrequently changed values behind
 one `高级参数` disclosure.
 
-### 3.4 Right file/context panel
+When a task is selected, a compact sticky status row appears at the top of the
+central workspace. It shows the task title and its currently resolving project
+display name, or `其他` when the task has no resolving project. The same row
+shows a bounded resource-usage projection:
+
+- generation request count;
+- input and output tokens;
+- first-response latency;
+- cumulative active execution duration;
+- cache hit rate.
+
+Generation request count means model or media generation invocations and does
+not count transport retries or asynchronous status polling. First-response
+latency is measured from the first outbound generation request in the task to
+the first validated Provider response. Active execution duration is the sum of
+monotonic Agent and Pipeline running intervals; it pauses while awaiting a new
+user message, explicit approval, or another user decision, and never derives
+from wall-clock task age. Cache hit rate uses `hits / eligible lookups` only
+when the Provider or reviewed local cache reports both values. Missing or
+partially reported values render as `—` or an explicitly marked lower bound,
+never as a fabricated zero. Raw Provider payloads, model prompts, credentials,
+pricing, paths, and request identifiers are not part of the projection.
+
+The row uses concise value chips with accessible full labels and tooltips. It
+may wrap once on narrow central widths, but it must not turn into an oversized
+card or push the primary task content beyond the two-screen interaction goal.
+
+### 3.4 Resizable region boundaries
+
+At widths of 1100 px and above, the sidebar/central and central/File borders are
+interactive separators. Pointer drag, touch drag, and keyboard Arrow keys
+change the adjacent panel width while preserving a central minimum width of
+640 px. The sidebar is constrained to 184-360 px and the File panel to
+220-480 px. Holding Shift with an Arrow key uses a larger step. Each separator
+uses `role="separator"`, exposes its orientation and current/minimum/maximum
+values, has a visible focus style, and supports a reset to the default
+220/260 px widths.
+
+The two widths are stored as an ordinary local UI preference and restored after
+restart. Values are clamped again against the current viewport before use, so a
+saved large panel can never hide the central workspace or cause document-level
+horizontal overflow. Medium and compact layouts use their existing drawers;
+their in-flow separators are absent and do not create an invisible drag target.
+
+### 3.5 Right file/context panel
 
 The wide-screen panel is approximately 260 px and changes with the current
 workspace context:
@@ -335,7 +380,7 @@ runtime; Light and Dark remain fixed until the user changes the preference.
 The layout has three explicit states:
 
 - **1100 px and wider:** sidebar, central workspace, and File panel are all
-  visible.
+  visible, and both in-flow borders can be resized within their bounds.
 - **760-1099 px:** the sidebar remains visible; the File panel becomes a
   right-side drawer opened by a compact file button.
 - **Below 760 px:** the central workspace is primary; Projects and Files become
@@ -351,6 +396,8 @@ The implementation should introduce focused Renderer units rather than adding
 all state to `App.tsx`:
 
 - `WorkspaceShell`: responsive three-region layout and drawer ownership;
+- `WorkspaceResizeHandle`: accessible pointer, touch, and keyboard resizing;
+- `TaskResourceStatus`: selected task/project identity and bounded usage facts;
 - `ProjectSidebar`: fixed New Task entry, scroll ownership, and bottom nav;
 - `ProjectTree`: project and task grouping, including the virtual Other group;
 - `ProjectActionMenu` and `TaskActionMenu`: icon actions and confirmations;
@@ -405,6 +452,12 @@ The Renderer receives only bounded project summaries, relative file labels,
 opaque resource IDs, supported media metadata, and safe application URLs. It
 does not receive Node.js, generic IPC, raw directory handles, provider secrets,
 or unrestricted path operations.
+
+Task resource usage is persisted and projected as strict aggregate counters and
+durations. Token totals retain whether reporting is complete, partial, or not
+applicable. Cache counters retain an explicit eligible denominator. The
+Renderer never calculates these values from raw Provider responses and never
+receives transport request IDs or Provider diagnostics.
 
 The project index must:
 
@@ -520,6 +573,10 @@ Renderer component and layout tests cover:
 - existing Agent, six direct modes, template, history, and settings components
   mounted without behavioral regression;
 - wide, medium, and compact drawer behavior with no horizontal overflow;
+- both wide-layout separators under pointer, touch, keyboard, resize, restart,
+  minimum-central-width, and reset scenarios;
+- selected-task status identity, live and restored usage snapshots, partial or
+  unavailable token/cache reporting, and active-duration pause/resume rules;
 - pinned vertical `记忆`, `知识库`, `技能库`, `设置` order with no region title;
 - library list/detail CRUD, origin labels, validation, conflicts, and approvals;
 - immediate theme switching and compact controls in both Light and Dark themes.
@@ -541,12 +598,19 @@ Electron E2E covers:
 12. draft, validate, approve, activate, and disable a local Skill;
 13. switch System, Light, and Dark themes and restore the preference after
     restart.
+14. resize both wide-layout borders, restart, restore clamped widths, and prove
+    the 640 px central minimum plus medium/compact drawer fallback.
+15. select running and completed tasks and verify task/project identity,
+    request/token/latency/active-duration/cache metrics, including unavailable
+    and partial-reporting states without exposing raw Provider data.
 
 ## 15. Acceptance Criteria
 
 The design is implemented successfully when:
 
 - the main wide layout exposes Projects, one task surface, and Files at once;
+- both wide-layout borders can be dragged or keyboard-resized, persist their
+  clamped widths, and never reduce the central workspace below 640 px;
 - the project area receives remaining sidebar height and scrolls independently;
 - Memory, Knowledge, Skill library, and Settings appear exactly as `记忆`,
   `知识库`, `技能库`, `设置`, pinned as a vertical bottom list without a region
@@ -563,6 +627,9 @@ The design is implemented successfully when:
 - unassigned tasks appear under Other;
 - FolderOpen is icon-only and anchored in the File panel header;
 - project and task menus use MoreHorizontal plus icon-only Pencil and Trash2;
+- a selected task shows its task/project identity and accurate bounded resource
+  usage, with waiting-for-user time excluded and unsupported metrics shown as
+  unavailable rather than zero;
 - project removal never deletes the user's directory;
 - all existing onePix creation and management capabilities remain reachable
   within two screens or one drawer transition;

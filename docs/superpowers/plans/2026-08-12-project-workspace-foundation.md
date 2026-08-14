@@ -744,30 +744,72 @@ git add packages/application/src/task-completion.ts packages/application/src/tas
 git commit -m "feat: bind agent tasks and publish project output"
 ```
 
-## Task 7: Group-aware History and task lifecycle
+## Task 7: Group-aware History, task lifecycle, and resource usage
 
 **Files:**
 - Modify: `apps/desktop/src/utility/history/services.ts`
 - Modify: `apps/desktop/src/utility/history/project-history.ts`
+- Modify: `packages/contracts/src/history.ts`
+- Modify: `packages/contracts/src/ipc.ts`
+- Create: `packages/persistence/src/task-resource-usage-store.ts`
+- Create: `apps/desktop/src/utility/task-resource-usage.ts`
 - Modify: `packages/persistence/src/history-deletion.ts`
 - Modify: `apps/desktop/src/main/ipc-handlers.ts`
 - Test: `apps/desktop/test/history-services.test.ts`
 - Test: `apps/desktop/test/history-workbench.test.tsx`
 - Test: `packages/persistence/test/history-deletion.test.ts`
+- Test: `packages/persistence/test/task-resource-usage-store.test.ts`
+- Test: `apps/desktop/test/task-resource-usage.test.ts`
 
 **Interfaces:**
-- Consumes: `HistoryProjectGroupV1`, `TaskWorkspaceStore`, current project IDs from `ProjectRepository`, and existing History deletion behavior.
-- Produces: correctly paginated project/Other History pages, task display-title override, and workspace cleanup on deletion.
+- Consumes: `HistoryProjectGroupV1`, `TaskWorkspaceStore`, current project IDs
+  from `ProjectRepository`, normalized model/media usage observations, monotonic
+  Agent/Pipeline lifecycle intervals, and existing History deletion behavior.
+- Produces: correctly paginated project/Other History pages, task display-title
+  override, strict task resource-usage snapshots, and workspace/usage cleanup on
+  deletion.
 
 - [ ] **Step 1: Add failing group and unresolved-project tests**
 
 Build five History bundles: two in project A, one in project B, one with no workspace record, and one bound to a removed project. Assert project A returns two; Other returns the absent and unresolved records; statistics and `total_pages` are computed after group filtering. Assert a renamed workspace title overrides the projected metadata title without changing `task_id`. Assert deleting a task deletes its repository-owned `workspace.json` only after existing History deletion succeeds.
 
+Add strict resource-usage fixtures for a running task, a completed task, a
+multi-turn Agent task with a long user-wait gap, a Provider that omits token
+usage, and a cache-ineligible Provider. Assert generation requests exclude
+transport retries and asynchronous status polling; input/output tokens aggregate
+only normalized usage; first-response latency uses the first validated response;
+active duration sums monotonic active intervals while excluding
+awaiting-user/approval intervals; and cache hit rate has an explicit eligible
+denominator. Missing values must remain unavailable rather than becoming zero.
+
+Use a strict V1 Renderer projection equivalent to:
+
+```ts
+interface TaskResourceUsageV1 {
+  readonly schema_version: 1;
+  readonly generation_requests: number;
+  readonly input_tokens: number | null;
+  readonly output_tokens: number | null;
+  readonly token_reporting: "complete" | "partial" | "not_applicable";
+  readonly first_response_ms: number | null;
+  readonly active_execution_ms: number;
+  readonly cache_hits: number | null;
+  readonly cache_eligible_lookups: number | null;
+}
+```
+
+Require safe integers, `cache_hits <= cache_eligible_lookups`, both cache fields
+present or both null, and no unknown fields. `partial` means the displayed token
+totals are lower bounds because at least one counted invocation omitted usage.
+The projection contains no prompts, Provider payloads, prices, credentials,
+paths, or transport request identifiers.
+
 - [ ] **Step 2: Run the History tests**
 
-Run: `pnpm vitest run apps/desktop/test/history-services.test.ts packages/persistence/test/history-deletion.test.ts`
+Run: `pnpm vitest run apps/desktop/test/history-services.test.ts apps/desktop/test/task-resource-usage.test.ts packages/persistence/test/task-resource-usage-store.test.ts packages/persistence/test/history-deletion.test.ts`
 
-Expected: FAIL because History does not read workspace records or project resolution.
+Expected: FAIL because History does not read workspace records or project
+resolution and no durable resource-usage projection exists.
 
 - [ ] **Step 3: Filter before sorting and pagination**
 
@@ -785,21 +827,40 @@ interface HistoryProjectReader {
 
 Load workspace records for the bounded candidate set, project each summary with optional `project_id`, and apply the requested group before search, sort, statistics, offset, and page size. `other` matches a missing `project_id` or a `project_id` that no longer resolves. A project group matches only exact, currently resolving identity. Imported legacy History has no workspace artifact and therefore matches Other. Use `workspace.display_title` when present.
 
+Persist usage beneath the repository-owned task directory as strict canonical
+JSON through an atomic store. Feed it only normalized generation-port outcomes
+and reviewed lifecycle transitions. Use a monotonic clock for interval math;
+wall-clock timestamps are metadata only. Start or resume an active interval when
+Agent/Pipeline work begins, close it before awaiting a new user message,
+approval, cancellation, or terminal state, and make replay/idempotency keys
+prevent double counting after recovery. Cache observations are accepted only
+from reviewed adapters/local caches that report both eligibility and outcome.
+
+Expose one closed `task:resource-usage` request keyed only by `task_id`. History
+detail includes the same parsed snapshot so selected completed tasks restore it
+without a second authority. Main validates sender/liveness and suppresses stale
+responses; Renderer receives no generic metrics or Provider diagnostics API.
+
 - [ ] **Step 4: Preserve deletion ordering**
 
-Extend History deletion with an injected cleanup callback. Existing media/task deletion commits first; then remove `workspace.json`. If cleanup fails, return the existing bounded persistence warning semantics rather than restoring deleted media. Project removal performs no task deletion and leaves bindings unresolved so they project into Other.
+Extend History deletion with injected workspace and resource-usage cleanup
+callbacks. Existing media/task deletion commits first; then remove
+`workspace.json` and the usage snapshot. If cleanup fails, return the existing
+bounded persistence warning semantics rather than restoring deleted media.
+Project removal performs no task deletion and leaves bindings unresolved so
+they project into Other.
 
 - [ ] **Step 5: Run History and compatibility coverage**
 
-Run: `pnpm vitest run apps/desktop/test/history-services.test.ts packages/persistence/test/history-deletion.test.ts packages/persistence/test/legacy-history-importer.test.ts tests/contract/m2-golden.contract.test.ts`
+Run: `pnpm vitest run apps/desktop/test/history-services.test.ts apps/desktop/test/task-resource-usage.test.ts packages/persistence/test/task-resource-usage-store.test.ts packages/persistence/test/history-deletion.test.ts packages/persistence/test/legacy-history-importer.test.ts tests/contract/m2-golden.contract.test.ts`
 
 Expected: PASS; legacy History remains readable and appears in Other.
 
 - [ ] **Step 6: Commit group-aware History**
 
 ```bash
-git add apps/desktop/src/utility/history/services.ts apps/desktop/src/utility/history/project-history.ts packages/persistence/src/history-deletion.ts apps/desktop/src/main/ipc-handlers.ts apps/desktop/test/history-services.test.ts packages/persistence/test/history-deletion.test.ts
-git commit -m "feat: group history by project workspace"
+git add apps/desktop/src/utility/history/services.ts apps/desktop/src/utility/history/project-history.ts apps/desktop/src/utility/task-resource-usage.ts packages/contracts/src/history.ts packages/contracts/src/ipc.ts packages/persistence/src/task-resource-usage-store.ts packages/persistence/src/history-deletion.ts apps/desktop/src/main/ipc-handlers.ts apps/desktop/test/history-services.test.ts apps/desktop/test/task-resource-usage.test.ts packages/persistence/test/task-resource-usage-store.test.ts packages/persistence/test/history-deletion.test.ts
+git commit -m "feat: project task history and resource usage"
 ```
 
 ## Task 8: Foundation verification gate
@@ -823,11 +884,13 @@ pnpm vitest run \
   packages/contracts/test/ipc.test.ts \
   packages/persistence/test/project-repository.test.ts \
   packages/persistence/test/task-workspace-store.test.ts \
+  packages/persistence/test/task-resource-usage-store.test.ts \
   packages/application/test/task-coordinator.test.ts \
   apps/desktop/test/project-file-service.test.ts \
   apps/desktop/test/project-preview-protocol.test.ts \
   apps/desktop/test/project-service.test.ts \
   apps/desktop/test/project-output-publisher.test.ts \
+  apps/desktop/test/task-resource-usage.test.ts \
   apps/desktop/test/history-services.test.ts \
   apps/desktop/test/ipc-handlers.test.ts \
   apps/desktop/test/preload-api.test.ts

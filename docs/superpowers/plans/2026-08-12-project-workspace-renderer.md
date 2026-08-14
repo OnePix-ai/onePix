@@ -16,6 +16,9 @@
 - Existing Agent planning and six direct creation modes remain behaviorally intact and continue through the deterministic Pipeline.
 - JSON task artifacts remain the runtime source of truth.
 - Wide is `>= 1100px`, medium is `760-1099px`, and compact is `< 760px`.
+- Wide mode has two accessible resizable separators. Sidebar width is 184-360
+  px, context width is 220-480 px, and the central region remains at least 640
+  px after every pointer, touch, keyboard, restore, and viewport-resize event.
 - Ordinary controls are 30-36 px high; the top bar is 48 px high; one active surface exposes one visually primary action.
 - The project list receives remaining sidebar height and scrolls independently; bottom configuration navigation remains pinned vertically.
 - `打开文件夹`, rename, and delete actions are icon-only with `aria-label`, `title`, visible keyboard focus, and hover/focus tooltip.
@@ -33,6 +36,8 @@ This plan implements Projects, New Task, Files, grouped History, Template access
 - `apps/desktop/src/renderer/src/features/workspace/workspace-state.ts` — navigation, viewport, selection, and mutually exclusive drawer reducer.
 - `apps/desktop/src/renderer/src/features/workspace/WorkspaceShell.tsx` — top-level three-region semantic layout.
 - `apps/desktop/src/renderer/src/features/workspace/WorkspaceTopBar.tsx` — brand, location, Utility status, and drawer triggers.
+- `apps/desktop/src/renderer/src/features/workspace/WorkspaceResizeHandle.tsx` — accessible pointer, touch, and keyboard region resizing.
+- `apps/desktop/src/renderer/src/features/tasks/TaskResourceStatus.tsx` — selected task/project identity and bounded resource usage.
 - `apps/desktop/src/renderer/src/features/projects/ProjectSidebar.tsx` — fixed New Task, scrollable project region, pinned configuration navigation.
 - `apps/desktop/src/renderer/src/features/projects/ProjectTree.tsx` — real project groups plus the system Other group.
 - `apps/desktop/src/renderer/src/features/projects/RowActionMenu.tsx` — reusable MoreHorizontal, Pencil, Trash2 menu and focus behavior.
@@ -55,6 +60,8 @@ This plan implements Projects, New Task, Files, grouped History, Template access
 - `apps/desktop/src/renderer/src/features/templates/TemplatePreview.tsx` — controlled selection and context-panel preview projection.
 - `apps/desktop/src/renderer/src/features/settings/SettingsPanel.tsx` — render as a central workspace surface without an outer band.
 - `apps/desktop/src/renderer/src/localization/catalogs.ts` — exact Chinese and English workspace strings.
+- typed UI-preference and task-resource-usage API adapters from the reconciled
+  Foundation plan; no raw Provider response enters Renderer state.
 - Existing Renderer, layout, localization, and Electron test fixtures.
 
 ## Task 1: Workspace state model and explicit viewport modes
@@ -145,6 +152,10 @@ export interface WorkspaceState {
     readonly reconfirmOutput: boolean;
   };
   readonly viewport: WorkspaceViewport;
+  readonly panelWidths: {
+    readonly context: number;
+    readonly sidebar: number;
+  };
 }
 
 export function workspaceViewport(width: number): WorkspaceViewport {
@@ -153,7 +164,11 @@ export function workspaceViewport(width: number): WorkspaceViewport {
 }
 ```
 
-The reducer must be exhaustive through a `never` assertion. Changing from wide to medium closes no current central destination but converts the context panel to a closed drawer. Changing to compact closes the current drawer. Selecting a task or project closes an overlay drawer after navigation. Project selection defaults output to `project`; clearing it forces `global`. Once the parent reports `draft.locked` at Agent planning start or direct/batch start submission, project and output events are ignored until `new-task.reset`.
+The reducer must be exhaustive through a `never` assertion. Add explicit
+`panels.resize`, `panels.viewport-resized`, and `panels.reset` events. Clamp the
+sidebar to 184-360 px and context panel to 220-480 px while preserving a 640 px
+central minimum; defaults are 220/260 px. Invalid, stale, or oversized persisted
+values are clamped before first render. Changing from wide to medium closes no current central destination but converts the context panel to a closed drawer. Changing to compact closes the current drawer. Selecting a task or project closes an overlay drawer after navigation. Project selection defaults output to `project`; clearing it forces `global`. Once the parent reports `draft.locked` at Agent planning start or direct/batch start submission, project and output events are ignored until `new-task.reset`.
 
 - [ ] **Step 4: Run the reducer test and typecheck**
 
@@ -173,6 +188,7 @@ git commit -m "feat: add adaptive workspace state"
 **Files:**
 - Create: `apps/desktop/src/renderer/src/features/workspace/WorkspaceShell.tsx`
 - Create: `apps/desktop/src/renderer/src/features/workspace/WorkspaceTopBar.tsx`
+- Create: `apps/desktop/src/renderer/src/features/workspace/WorkspaceResizeHandle.tsx`
 - Modify: `apps/desktop/src/renderer/src/App.tsx`
 - Modify: `apps/desktop/src/renderer/src/app.css`
 - Test: `apps/desktop/test/renderer/workspace-shell.test.tsx`
@@ -203,7 +219,17 @@ expect(screen.getByRole("main")).toHaveTextContent("任务表单");
 expect(screen.getByRole("complementary", { name: "工作区上下文" })).toHaveTextContent("项目文件");
 ```
 
-Also read `app.css` and assert `.workspace-layout` uses `grid-template-columns: 220px minmax(640px, 1fr) 260px` in wide mode, `.workspace-main`, `.project-scroll-region`, and `.workspace-context` use `min-height: 0; overflow: auto`, and `body` has no horizontal overflow.
+Also read `app.css` and assert `.workspace-layout` uses bounded sidebar/context
+CSS variables around `minmax(640px, 1fr)` in wide mode,
+`.workspace-main`, `.project-scroll-region`, and `.workspace-context` use
+`min-height: 0; overflow: auto`, and `body` has no horizontal overflow.
+
+Add tests that both separators expose `role="separator"`, `aria-orientation`,
+`aria-valuenow`, `aria-valuemin`, and `aria-valuemax`; pointer and touch drag
+update CSS variables; Arrow keys use an 8 px step and Shift+Arrow a 32 px step;
+reset restores 220/260; focus remains on the separator; and extreme persisted
+values plus viewport shrink preserve the 640 px central minimum. Medium and
+compact modes must have no in-flow separator.
 
 - [ ] **Step 2: Run the shell and application tests**
 
@@ -249,7 +275,12 @@ export function WorkspaceShell(props: WorkspaceShellProps): React.JSX.Element {
 
 The top bar renders the onePix icon/name, a separator and current location, then the compact Utility status. It renders the Projects trigger only below 760 px and the Files trigger below 1100 px. Utility retry stays beside the failed status; File folder-open does not appear in the top bar.
 
-Set the root height to `100dvh`, rows to `48px minmax(0, 1fr)`, background to `var(--color-page)`, and region borders to theme tokens. Remove the old global max-width bands from the App composition while retaining feature-specific class rules used by existing tests.
+Set the root height to `100dvh`, rows to `48px minmax(0, 1fr)`, background to `var(--color-page)`, and region borders to theme tokens. Wide grid columns use
+`var(--workspace-sidebar-width, 220px) minmax(640px, 1fr)
+var(--workspace-context-width, 260px)`. Render the resize handles on the region
+borders rather than adding visible columns. Persist only the two bounded numeric
+preferences through the typed UI-preference adapter and re-clamp them against
+the live viewport. Remove the old global max-width bands from the App composition while retaining feature-specific class rules used by existing tests.
 
 - [ ] **Step 4: Run shell, current Renderer, and localization tests**
 
@@ -260,7 +291,7 @@ Expected: PASS; current creation controls remain present in the central region.
 - [ ] **Step 5: Commit the shell**
 
 ```bash
-git add apps/desktop/src/renderer/src/features/workspace/WorkspaceShell.tsx apps/desktop/src/renderer/src/features/workspace/WorkspaceTopBar.tsx apps/desktop/src/renderer/src/App.tsx apps/desktop/src/renderer/src/app.css apps/desktop/test/renderer/workspace-shell.test.tsx apps/desktop/test/renderer-app.test.tsx
+git add apps/desktop/src/renderer/src/features/workspace/WorkspaceShell.tsx apps/desktop/src/renderer/src/features/workspace/WorkspaceTopBar.tsx apps/desktop/src/renderer/src/features/workspace/WorkspaceResizeHandle.tsx apps/desktop/src/renderer/src/App.tsx apps/desktop/src/renderer/src/app.css apps/desktop/test/renderer/workspace-shell.test.tsx apps/desktop/test/renderer-app.test.tsx
 git commit -m "feat: add three-region workspace shell"
 ```
 
@@ -529,10 +560,12 @@ git commit -m "feat: add project file context panel"
 - Modify: `apps/desktop/src/renderer/src/features/history/HistoryWorkbench.tsx`
 - Modify: `apps/desktop/src/renderer/src/features/history/HistoryDetail.tsx`
 - Create: `apps/desktop/src/renderer/src/features/history/HistoryPreviewPanel.tsx`
+- Create: `apps/desktop/src/renderer/src/features/tasks/TaskResourceStatus.tsx`
 - Modify: `apps/desktop/src/renderer/src/features/templates/TemplatePreview.tsx`
 - Modify: `apps/desktop/src/renderer/src/features/settings/SettingsPanel.tsx`
 - Modify: `apps/desktop/src/renderer/src/App.tsx`
 - Test: `apps/desktop/test/history-workbench.test.tsx`
+- Test: `apps/desktop/test/renderer/task-resource-status.test.tsx`
 - Test: `apps/desktop/test/renderer/workspace-navigation.test.tsx`
 
 **Interfaces:**
@@ -565,6 +598,19 @@ export interface HistoryWorkbenchProps {
 ```
 
 Merge `group` into every list query and reset page to 1 when it changes. Keep search/status/Pipeline/sort, save, export, delete, pagination, and detail actions intact. Move only final media and frames into `HistoryPreviewPanel`; facts, warnings, diagnostics, and destructive actions remain central. After task delete, clear selection and refresh the current group.
+
+When a task is selected, mount `TaskResourceStatus` as the compact sticky first
+row of the central workspace. It renders task title, currently resolving project
+display name or Other, generation request count, input/output tokens,
+first-response latency, active execution duration, and cache hit rate from the
+strict Foundation projection. It must preserve `complete | partial |
+not_applicable` reporting: partial token totals use a localized lower-bound
+indicator; a missing first response or zero eligible cache lookups renders `—`.
+It must not infer zero from missing data or calculate duration from task age.
+Refresh the bounded snapshot after selected-task activity and when the selected
+History detail changes; discard stale responses by task ID and request
+generation. Use `aria-label`/tooltips for full metric names without making every
+counter an assertive live region.
 
 - [ ] **Step 4: Add Template route without global top navigation**
 
@@ -670,6 +716,12 @@ In `tests/e2e/project-workspace.electron.spec.ts`, cover:
 7. rename and remove the project while the temporary folder and sentinel file remain unchanged;
 8. rename and delete a completed task through icon-only menus;
 9. switch 1280, 900, and 390 px widths and verify region/drawer visibility, focus return, and no horizontal overflow.
+10. at 1280 px, drag and keyboard-resize both separators, assert the 640 px
+    central minimum, restart and restore the clamped widths, then confirm 900
+    and 390 px use drawers without invisible separators;
+11. select running and completed project/global tasks and verify task/project
+    identity plus complete, partial, unavailable, paused, resumed, and restored
+    resource-usage projections.
 
 - [ ] **Step 3: Run Renderer and Electron suites**
 
@@ -685,6 +737,7 @@ pnpm vitest run \
   apps/desktop/test/renderer/project-file-tree.test.tsx \
   apps/desktop/test/renderer/workspace-context-panel.test.tsx \
   apps/desktop/test/renderer/workspace-navigation.test.tsx \
+  apps/desktop/test/renderer/task-resource-status.test.tsx \
   apps/desktop/test/renderer/focus-drawer.test.tsx \
   apps/desktop/test/renderer-app.test.tsx \
   apps/desktop/test/history-workbench.test.tsx
