@@ -177,7 +177,7 @@ describe("Renderer task localization", () => {
     render(<App />);
 
     expect(await screen.findByRole("main", { name: "onePix 工作台" })).toBeDefined();
-    expect(screen.getByRole("navigation", { name: "工作台导航" })).toBeDefined();
+    expect(screen.getByRole("group", { name: "工作台导航" })).toBeDefined();
     expect(screen.getByRole("link", { name: "模板" })).toBeDefined();
     expect(await screen.findByRole("heading", { name: "执行服务" })).toBeDefined();
     expect(await screen.findByText("执行服务已就绪")).toBeDefined();

@@ -1,0 +1,114 @@
+import type { CSSProperties } from "react";
+
+import type { HealthState } from "../system/SystemStatus.js";
+import { useI18n } from "../../localization/LocaleProvider.js";
+import { WorkspaceResizeHandle } from "./WorkspaceResizeHandle.js";
+import { WorkspaceTopBar } from "./WorkspaceTopBar.js";
+import {
+  workspacePanelRange,
+  type WorkspacePanel,
+  type WorkspacePanelWidths,
+  type WorkspaceViewport,
+} from "./workspace-state.js";
+
+export interface WorkspaceShellProps {
+  readonly appLabel: string;
+  readonly context: React.ReactNode;
+  readonly location: string;
+  readonly main: React.ReactNode;
+  onOpenFiles(): void;
+  onOpenProjects(): void;
+  onPanelReset(): void;
+  onPanelResize(panel: WorkspacePanel, value: number): void;
+  onRetryUtility(): void;
+  readonly panelWidths: WorkspacePanelWidths;
+  readonly sidebar: React.ReactNode;
+  readonly utilityState: HealthState;
+  readonly viewport: WorkspaceViewport;
+  readonly viewportWidth: number;
+}
+
+type WorkspaceLayoutStyle = CSSProperties & {
+  readonly "--workspace-context-width": string;
+  readonly "--workspace-sidebar-width": string;
+};
+
+export function WorkspaceShell({
+  appLabel,
+  context,
+  location,
+  main,
+  onOpenFiles,
+  onOpenProjects,
+  onPanelReset,
+  onPanelResize,
+  onRetryUtility,
+  panelWidths,
+  sidebar,
+  utilityState,
+  viewport,
+  viewportWidth,
+}: WorkspaceShellProps): React.JSX.Element {
+  const { t } = useI18n();
+  const layoutStyle: WorkspaceLayoutStyle = {
+    "--workspace-context-width": `${panelWidths.context}px`,
+    "--workspace-sidebar-width": `${panelWidths.sidebar}px`,
+  };
+  const sidebarRange = workspacePanelRange(panelWidths, "sidebar", viewportWidth);
+  const contextRange = workspacePanelRange(panelWidths, "context", viewportWidth);
+
+  return (
+    <div className="workspace-root" data-viewport={viewport}>
+      <WorkspaceTopBar
+        location={location}
+        onOpenFiles={onOpenFiles}
+        onOpenProjects={onOpenProjects}
+        onRetryUtility={onRetryUtility}
+        utilityState={utilityState}
+        viewport={viewport}
+      />
+      <div className="workspace-layout" style={layoutStyle}>
+        {viewport !== "compact" ? (
+          <nav aria-label={t("workspace.projects.navigation")} className="workspace-sidebar">
+            {sidebar}
+          </nav>
+        ) : null}
+        <main
+          aria-label={appLabel}
+          className="app-shell workspace-main"
+          data-layout={viewport}
+          data-onepix-workbench="ready"
+        >
+          {main}
+        </main>
+        {viewport === "wide" ? (
+          <aside aria-label={t("workspace.context")} className="workspace-context">
+            {context}
+          </aside>
+        ) : null}
+        {viewport === "wide" ? (
+          <>
+            <WorkspaceResizeHandle
+              label={t("workspace.resize.sidebar")}
+              max={sidebarRange.max}
+              min={sidebarRange.min}
+              onChange={(value) => onPanelResize("sidebar", value)}
+              onReset={onPanelReset}
+              panel="sidebar"
+              value={panelWidths.sidebar}
+            />
+            <WorkspaceResizeHandle
+              label={t("workspace.resize.context")}
+              max={contextRange.max}
+              min={contextRange.min}
+              onChange={(value) => onPanelResize("context", value)}
+              onReset={onPanelReset}
+              panel="context"
+              value={panelWidths.context}
+            />
+          </>
+        ) : null}
+      </div>
+    </div>
+  );
+}

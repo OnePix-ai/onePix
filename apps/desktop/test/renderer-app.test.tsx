@@ -23,7 +23,7 @@ import {
   templateBundleRefSchema,
   type ResourceRef,
 } from "@onepix/domain";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -906,6 +906,32 @@ describe("Standard Quick Create", () => {
     expect(appCss).toMatch(
       /\.brand-icon\s*\{[^}]*height:\s*20px[^}]*width:\s*20px/s,
     );
+    workbench.unmount();
+  });
+
+  it("keeps every existing surface reachable inside the adaptive wide shell", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
+    const workbench = renderWorkbench();
+    await readyForm();
+
+    expect(screen.getByRole("banner", { name: "Workspace header" })
+      .getAttribute("data-height")).toBe("48");
+    expect(screen.getByRole("navigation", { name: "Project navigation" }))
+      .toBeDefined();
+    expect(screen.getByRole("group", { name: "Workbench navigation" }))
+      .toBeDefined();
+    expect(screen.getByRole("complementary", { name: "Workspace context" }))
+      .toBeDefined();
+    expect(screen.getAllByRole("separator")).toHaveLength(2);
+    const main = screen.getByRole("main", { name: "onePix workbench" });
+    expect(within(main).getByRole("heading", { name: "Quick Create" }))
+      .toBeDefined();
+    expect(within(main).getByRole("heading", { name: "Template preview" }))
+      .toBeDefined();
+    expect(within(main).getByRole("heading", { name: "History" }))
+      .toBeDefined();
+    expect(within(main).getByRole("heading", { name: "Providers" }))
+      .toBeDefined();
     workbench.unmount();
   });
 

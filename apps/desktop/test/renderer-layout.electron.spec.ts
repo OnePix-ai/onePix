@@ -699,7 +699,7 @@ describe("onePix renderer Electron layout fixture", () => {
             Math.min(first.right, second.right) - Math.max(first.left, second.left) > 0.5 &&
             Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top) > 0.5;
           const main = document.querySelector("main");
-          const headerContent = document.querySelector(".header-content");
+          const topBar = document.querySelector(".workspace-top-bar");
           const bandContents = [...document.querySelectorAll<HTMLElement>(".band-content")];
           const historyFrames = [...document.querySelectorAll(".history-frame")];
           const historyRequired = [
@@ -714,7 +714,7 @@ describe("onePix renderer Electron layout fixture", () => {
           ];
           const required = [
             main,
-            headerContent,
+            topBar,
             document.querySelector(".quick-create-form"),
             document.querySelector(".task-activity-card"),
             document.querySelector(".provider-editor__fields"),
@@ -730,7 +730,7 @@ describe("onePix renderer Electron layout fixture", () => {
             .map(({ name }) => name);
           const clipped = [
             main,
-            headerContent,
+            topBar,
             ...bandContents,
             ...historyRequired,
           ]
@@ -755,11 +755,10 @@ describe("onePix renderer Electron layout fixture", () => {
             .filter(([first, second]) => overlaps(box(first as Element | null), box(second as Element | null)))
             .map(([, , name]) => name as string);
           const mainBox = box(main);
-          const expectedContentWidth = Math.min(
-            (mainBox?.width ?? 0) - (viewportWidth < 640 ? 32 : 40),
-            1160,
-          );
-          const headerBox = box(headerContent);
+          const expectedContentWidth = mainBox?.width ?? 0;
+          const contentBox = box(document.querySelector(
+            ".workspace-main > .workbench-band .band-content",
+          ));
           const modelControl = document.querySelector<
             HTMLInputElement | HTMLTextAreaElement
           >('[name="model_id"]');
@@ -768,7 +767,7 @@ describe("onePix renderer Electron layout fixture", () => {
             bodyWidth: document.body.clientWidth,
             bodyText: document.body.innerText,
             clipped,
-            contentWidth: headerBox?.width ?? 0,
+            contentWidth: contentBox?.width ?? 0,
             documentWidth: document.documentElement.clientWidth,
             expectedContentWidth,
             hasProcess: Reflect.has(window, "process"),
@@ -835,7 +834,11 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(geometry.bodyWidth).toBeLessThanOrEqual(
           geometry.viewportWidth,
         );
-        expect(geometry.main?.width).toBe(geometry.bodyWidth);
+        if (layout === "compact") {
+          expect(geometry.main?.width).toBe(geometry.bodyWidth);
+        } else {
+          expect(geometry.main?.width).toBe(geometry.bodyWidth - 480);
+        }
         expect(geometry.main?.width).toBeLessThanOrEqual(
           geometry.viewportWidth,
         );

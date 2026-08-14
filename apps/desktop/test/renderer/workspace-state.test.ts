@@ -1,0 +1,234 @@
+import { describe, expect, test } from "vitest";
+
+import {
+  clampWorkspacePanelWidths,
+  initialWorkspaceState,
+  reduceWorkspaceState,
+  workspacePanelRange,
+  workspaceViewport,
+} from "../../src/renderer/src/features/workspace/workspace-state.js";
+
+const PROJECT_A = "project_01k00000000000000000000000";
+const PROJECT_B = "project_01k00000000000000000000001";
+
+describe("workspace state", () => {
+  test.each([
+    [1_280, "wide"],
+    [1_100, "wide"],
+    [1_099, "medium"],
+    [760, "medium"],
+    [759, "compact"],
+    [0, "compact"],
+  ] as const)("maps %d px to %s", (width, mode) => {
+    expect(workspaceViewport(width)).toBe(mode);
+  });
+
+  test.each([Number.NaN, Number.POSITIVE_INFINITY, -1])(
+    "rejects invalid viewport width %s",
+    (width) => {
+      expect(() => workspaceViewport(width)).toThrow(TypeError);
+    },
+  );
+
+  test("opens only valid mutually exclusive drawers for the current viewport", () => {
+    const compact = initialWorkspaceState({ viewportWidth: 759 });
+    const projects = reduceWorkspaceState(compact, {
+      drawer: "projects",
+      type: "drawer.open",
+    });
+    const files = reduceWorkspaceState(projects, {
+      drawer: "files",
+      type: "drawer.open",
+    });
+    expect(files.drawer).toBe("files");
+
+    const medium = reduceWorkspaceState(files, {
+      type: "panels.viewport-resized",
+      viewport_width: 900,
+    });
+    expect(medium).toMatchObject({ drawer: undefined, viewport: "medium" });
+    expect(reduceWorkspaceState(medium, {
+      drawer: "projects",
+      type: "drawer.open",
+    }).drawer).toBeUndefined();
+    expect(reduceWorkspaceState(medium, {
+      drawer: "files",
+      type: "drawer.open",
+    }).drawer).toBe("files");
+
+    const wide = reduceWorkspaceState(medium, {
+      type: "panels.viewport-resized",
+      viewport_width: 1_280,
+    });
+    expect(reduceWorkspaceState(wide, {
+      drawer: "files",
+      type: "drawer.open",
+    }).drawer).toBeUndefined();
+  });
+
+  test("resets a draft and selected project when that project is removed", () => {
+    const selected = reduceWorkspaceState(initialWorkspaceState(), {
+      project_id: PROJECT_A,
+      type: "new-task.project-selected",
+    });
+    const viewingProject = reduceWorkspaceState(selected, {
+      destination: { kind: "project", project_id: PROJECT_A },
+      type: "destination.navigate",
+    });
+    const removed = reduceWorkspaceState(viewingProject, {
+      project_id: PROJECT_A,
+      type: "project.removed",
+    });
+    expect(removed.destination).toEqual({ kind: "other" });
+    expect(removed.newTask).toMatchObject({
+      output_policy: "global",
+      project_id: undefined,
+      reconfirmOutput: true,
+    });
+  });
+
+  test("does not reset an unrelated selected draft when another project is removed", () => {
+    const selected = reduceWorkspaceState(initialWorkspaceState(), {
+      project_id: PROJECT_A,
+      type: "new-task.project-selected",
+    });
+    const removed = reduceWorkspaceState(selected, {
+      project_id: PROJECT_B,
+      type: "project.removed",
+    });
+    expect(removed.newTask).toMatchObject({
+      output_policy: "project",
+      project_id: PROJECT_A,
+      reconfirmOutput: false,
+    });
+  });
+
+  test("locks project and output mutations until a new-task reset", () => {
+    const selected = reduceWorkspaceState(initialWorkspaceState(), {
+      project_id: PROJECT_A,
+      type: "new-task.project-selected",
+    });
+    const locked = reduceWorkspaceState(selected, { type: "draft.locked" });
+    const ignoredProject = reduceWorkspaceState(locked, {
+      project_id: PROJECT_B,
+      type: "new-task.project-selected",
+    });
+    const ignoredOutput = reduceWorkspaceState(ignoredProject, {
+      output_policy: "global",
+      type: "new-task.output-selected",
+    });
+    expect(ignoredOutput.newTask).toMatchObject({
+      locked: true,
+      output_policy: "project",
+      project_id: PROJECT_A,
+    });
+
+    const reset = reduceWorkspaceState(ignoredOutput, { type: "new-task.reset" });
+    expect(reset.newTask).toMatchObject({
+      display_title: "新任务",
+      locked: false,
+      output_policy: "global",
+      project_id: undefined,
+      reconfirmOutput: false,
+    });
+  });
+
+  test("clamps invalid and oversized restored widths before first render", () => {
+    expect(initialWorkspaceState({
+      panelWidths: { context: Number.NaN, sidebar: -500 },
+      viewportWidth: 1_280,
+    }).panelWidths).toEqual({ context: 260, sidebar: 184 });
+
+    const oversized = initialWorkspaceState({
+      panelWidths: { context: 8_000, sidebar: 9_000 },
+      viewportWidth: 1_280,
+    });
+    expect(oversized.panelWidths).toEqual({ context: 278, sidebar: 360 });
+    expect(1_280 - 360 - 278 - 2).toBe(640);
+  });
+
+  test("simultaneously clamps default panels at 1100px around a 640px center", () => {
+    const state = initialWorkspaceState({ viewportWidth: 1_100 });
+    expect(state.panelWidths).toEqual({ context: 238, sidebar: 220 });
+    expect(1_100 - state.panelWidths.sidebar - state.panelWidths.context - 2)
+      .toBe(640);
+  });
+
+  test("re-clamps both widths after a viewport shrink", () => {
+    const restored = initialWorkspaceState({
+      panelWidths: { context: 480, sidebar: 360 },
+      viewportWidth: 1_280,
+    });
+    const shrunk = reduceWorkspaceState(restored, {
+      type: "panels.viewport-resized",
+      viewport_width: 1_100,
+    });
+    expect(shrunk.panelWidths).toEqual({ context: 220, sidebar: 238 });
+    expect(1_100 - shrunk.panelWidths.sidebar - shrunk.panelWidths.context - 2)
+      .toBe(640);
+  });
+
+  test("clamps the panel being resized while preserving its opposite panel", () => {
+    const state = initialWorkspaceState({ viewportWidth: 1_280 });
+    const sidebar = reduceWorkspaceState(state, {
+      panel: "sidebar",
+      type: "panels.resize",
+      value: 900,
+      viewport_width: 1_280,
+    });
+    expect(sidebar.panelWidths).toEqual({ context: 260, sidebar: 360 });
+
+    const context = reduceWorkspaceState(sidebar, {
+      panel: "context",
+      type: "panels.resize",
+      value: 900,
+      viewport_width: 1_280,
+    });
+    expect(context.panelWidths).toEqual({ context: 278, sidebar: 360 });
+    expect(workspacePanelRange(context.panelWidths, "context", 1_280))
+      .toEqual({ max: 278, min: 220 });
+  });
+
+  test("re-clamps a stale opposite panel during an explicit resize", () => {
+    const sidebarResize = clampWorkspacePanelWidths(
+      { context: 480, sidebar: 360 },
+      1_100,
+      "sidebar",
+    );
+    expect(sidebarResize).toEqual({ context: 274, sidebar: 184 });
+    expect(1_100 - sidebarResize.sidebar - sidebarResize.context - 2).toBe(640);
+
+    const contextResize = clampWorkspacePanelWidths(
+      { context: 480, sidebar: 360 },
+      1_100,
+      "context",
+    );
+    expect(contextResize).toEqual({ context: 220, sidebar: 238 });
+    expect(1_100 - contextResize.sidebar - contextResize.context - 2).toBe(640);
+  });
+
+  test("reset restores defaults when the viewport can preserve the center", () => {
+    const resized = initialWorkspaceState({
+      panelWidths: { context: 310, sidebar: 300 },
+      viewportWidth: 1_280,
+    });
+    const reset = reduceWorkspaceState(resized, {
+      type: "panels.reset",
+      viewport_width: 1_280,
+    });
+    expect(reset.panelWidths).toEqual({ context: 260, sidebar: 220 });
+  });
+
+  test("navigation closes an active overlay drawer without changing the destination shape", () => {
+    const open = reduceWorkspaceState(initialWorkspaceState({ viewportWidth: 759 }), {
+      drawer: "projects",
+      type: "drawer.open",
+    });
+    const task = reduceWorkspaceState(open, {
+      destination: { kind: "task", task_id: "task_workspace_a" },
+      type: "destination.navigate",
+    });
+    expect(task.drawer).toBeUndefined();
+    expect(task.destination).toEqual({ kind: "task", task_id: "task_workspace_a" });
+  });
+});

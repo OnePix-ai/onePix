@@ -5,29 +5,34 @@ import {
   Settings,
 } from "lucide-react";
 import type { TemplateSummary } from "@onepix/contracts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 
 import { HistoryWorkbench } from "./features/history/HistoryWorkbench.js";
 import { SettingsPanel } from "./features/settings/SettingsPanel.js";
 import { SystemStatus, type HealthState } from "./features/system/SystemStatus.js";
 import { TaskWorkspace } from "./features/tasks/TaskWorkspace.js";
 import { TemplatePreview } from "./features/templates/TemplatePreview.js";
+import { WorkspaceShell } from "./features/workspace/WorkspaceShell.js";
+import {
+  initialWorkspaceState,
+  reduceWorkspaceState,
+} from "./features/workspace/workspace-state.js";
 import {
   templateEntryRequest,
   type TemplateEntryRequest,
 } from "./features/templates/template-entry.js";
 import { LocaleProvider, useI18n } from "./localization/LocaleProvider.js";
-import brandIconUrl from "../../../../../resources/brand/onepix-icon.svg";
-
-function layoutFor(width: number): "compact" | "wide" {
-  return width < 640 ? "compact" : "wide";
-}
 
 function Workbench(): React.JSX.Element {
   const api = window.onePix;
   const { t } = useI18n();
   const [health, setHealth] = useState<HealthState>("loading");
-  const [layout, setLayout] = useState(() => layoutFor(window.innerWidth));
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+  const [workspace, dispatchWorkspace] = useReducer(
+    reduceWorkspaceState,
+    { viewportWidth: window.innerWidth },
+    initialWorkspaceState,
+  );
   const [templateEntry, setTemplateEntry] = useState<TemplateEntryRequest>();
   const [workflowActive, setWorkflowActive] = useState(false);
   const [workflowCatalogRevision, setWorkflowCatalogRevision] = useState(0);
@@ -62,7 +67,14 @@ function Workbench(): React.JSX.Element {
   }, [refreshHealth]);
 
   useEffect(() => {
-    const updateLayout = (): void => setLayout(layoutFor(window.innerWidth));
+    const updateLayout = (): void => {
+      const width = window.innerWidth;
+      setViewportWidth(width);
+      dispatchWorkspace({
+        type: "panels.viewport-resized",
+        viewport_width: width,
+      });
+    };
     window.addEventListener("resize", updateLayout);
     return () => window.removeEventListener("resize", updateLayout);
   }, []);
@@ -78,36 +90,27 @@ function Workbench(): React.JSX.Element {
     window.location.hash = "tasks";
   }, [workflowActive]);
 
-  return (
-    <main
-      aria-label={t("app.label")}
-      className="app-shell"
-      data-layout={layout}
-      data-onepix-workbench="ready"
-    >
-      <header className="app-header">
-        <div className="header-content">
-          <a className="brand" href="#tasks">
-            <img alt="" aria-hidden="true" className="brand-icon" src={brandIconUrl} />
-            <h1>{t("app.brand")}</h1>
-          </a>
-          <nav aria-label={t("app.navigation")} className="app-nav">
-            <a aria-label={t("nav.tasks")} href="#tasks" title={t("nav.tasks")}>
-              <ListTodo aria-hidden="true" size={18} />
-            </a>
-            <a aria-label={t("nav.templates")} href="#templates" title={t("nav.templates")}>
-              <LayoutTemplate aria-hidden="true" size={18} />
-            </a>
-            <a aria-label={t("nav.history")} href="#history" title={t("nav.history")}>
-              <History aria-hidden="true" size={18} />
-            </a>
-            <a aria-label={t("nav.settings")} href="#settings" title={t("nav.settings")}>
-              <Settings aria-hidden="true" size={18} />
-            </a>
-          </nav>
-        </div>
-      </header>
-      <SystemStatus onRetry={() => void refreshHealth()} state={health} />
+  const navigation = (
+    <div aria-label={t("app.navigation")} className="app-nav" role="group">
+      <a aria-label={t("nav.tasks")} href="#tasks" title={t("nav.tasks")}>
+        <ListTodo aria-hidden="true" size={18} />
+      </a>
+      <a aria-label={t("nav.templates")} href="#templates" title={t("nav.templates")}>
+        <LayoutTemplate aria-hidden="true" size={18} />
+      </a>
+      <a aria-label={t("nav.history")} href="#history" title={t("nav.history")}>
+        <History aria-hidden="true" size={18} />
+      </a>
+      <a aria-label={t("nav.settings")} href="#settings" title={t("nav.settings")}>
+        <Settings aria-hidden="true" size={18} />
+      </a>
+    </div>
+  );
+  const currentSurfaces = (
+    <>
+      {workspace.viewport === "wide" ? null : (
+        <SystemStatus onRetry={() => void refreshHealth()} state={health} />
+      )}
       <TaskWorkspace
         api={api}
         onActiveChange={setWorkflowActive}
@@ -126,7 +129,34 @@ function Workbench(): React.JSX.Element {
         api={api}
         onWorkflowCatalogChanged={workflowCatalogChanged}
       />
-    </main>
+    </>
+  );
+
+  return (
+    <WorkspaceShell
+      appLabel={t("app.label")}
+      context={<SystemStatus onRetry={() => void refreshHealth()} state={health} />}
+      location={t("workspace.newTask")}
+      main={currentSurfaces}
+      onOpenFiles={() => dispatchWorkspace({ drawer: "files", type: "drawer.open" })}
+      onOpenProjects={() => dispatchWorkspace({ drawer: "projects", type: "drawer.open" })}
+      onPanelReset={() => dispatchWorkspace({
+        type: "panels.reset",
+        viewport_width: viewportWidth,
+      })}
+      onPanelResize={(panel, value) => dispatchWorkspace({
+        panel,
+        type: "panels.resize",
+        value,
+        viewport_width: viewportWidth,
+      })}
+      onRetryUtility={() => void refreshHealth()}
+      panelWidths={workspace.panelWidths}
+      sidebar={navigation}
+      utilityState={health}
+      viewport={workspace.viewport}
+      viewportWidth={viewportWidth}
+    />
   );
 }
 
