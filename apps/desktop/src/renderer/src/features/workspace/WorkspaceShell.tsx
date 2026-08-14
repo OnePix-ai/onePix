@@ -1,21 +1,26 @@
 import type { CSSProperties } from "react";
+import { useRef } from "react";
 
 import type { HealthState } from "../system/SystemStatus.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { WorkspaceResizeHandle } from "./WorkspaceResizeHandle.js";
 import { WorkspaceTopBar } from "./WorkspaceTopBar.js";
+import { FocusDrawer } from "./FocusDrawer.js";
 import {
   workspacePanelRange,
   type WorkspacePanel,
   type WorkspacePanelWidths,
+  type WorkspaceDrawer,
   type WorkspaceViewport,
 } from "./workspace-state.js";
 
 export interface WorkspaceShellProps {
   readonly appLabel: string;
   readonly context: React.ReactNode;
+  readonly drawer: WorkspaceDrawer | undefined;
   readonly location: string;
   readonly main: React.ReactNode;
+  onDrawerClose(): void;
   onOpenFiles(): void;
   onOpenProjects(): void;
   onPanelReset(): void;
@@ -36,8 +41,10 @@ type WorkspaceLayoutStyle = CSSProperties & {
 export function WorkspaceShell({
   appLabel,
   context,
+  drawer,
   location,
   main,
+  onDrawerClose,
   onOpenFiles,
   onOpenProjects,
   onPanelReset,
@@ -50,6 +57,8 @@ export function WorkspaceShell({
   viewportWidth,
 }: WorkspaceShellProps): React.JSX.Element {
   const { t } = useI18n();
+  const filesTriggerRef = useRef<HTMLButtonElement>(null);
+  const projectsTriggerRef = useRef<HTMLButtonElement>(null);
   const layoutStyle: WorkspaceLayoutStyle = {
     "--workspace-context-width": `${panelWidths.context}px`,
     "--workspace-sidebar-width": `${panelWidths.sidebar}px`,
@@ -64,6 +73,8 @@ export function WorkspaceShell({
         onOpenFiles={onOpenFiles}
         onOpenProjects={onOpenProjects}
         onRetryUtility={onRetryUtility}
+        filesTriggerRef={filesTriggerRef}
+        projectsTriggerRef={projectsTriggerRef}
         utilityState={utilityState}
         viewport={viewport}
       />
@@ -109,6 +120,28 @@ export function WorkspaceShell({
           </>
         ) : null}
       </div>
+      <FocusDrawer
+        label={t("workspace.projects.navigation")}
+        onClose={onDrawerClose}
+        open={viewport === "compact" && drawer === "projects"}
+        restoreFocusRef={projectsTriggerRef}
+        side="left"
+      >
+        <nav aria-label={t("workspace.projects.navigation")} className="workspace-drawer-content">
+          {sidebar}
+        </nav>
+      </FocusDrawer>
+      <FocusDrawer
+        label={t("workspace.files.projectTitle")}
+        onClose={onDrawerClose}
+        open={viewport !== "wide" && drawer === "files"}
+        restoreFocusRef={filesTriggerRef}
+        side="right"
+      >
+        <aside aria-label={t("workspace.context")} className="workspace-drawer-content">
+          {context}
+        </aside>
+      </FocusDrawer>
     </div>
   );
 }

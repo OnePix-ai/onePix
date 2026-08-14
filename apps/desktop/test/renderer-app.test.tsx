@@ -1365,7 +1365,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("enters Quick Create from one exact preview template", async () => {
+  it("immediately enters Quick Create from one exact preview template", async () => {
     const workbench = renderWorkbench();
     await readyForm();
 

@@ -885,6 +885,77 @@ button:disabled {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.workspace-drawer-backdrop {
+  background: rgb(32 40 45 / 28%);
+  bottom: 0;
+  display: flex;
+  left: 0;
+  position: fixed;
+  right: 0;
+  top: 48px;
+  z-index: 20;
+}
+
+.workspace-drawer-panel {
+  background: var(--color-surface);
+  box-shadow: 0 8px 24px rgb(32 40 45 / 20%);
+  height: 100%;
+  min-width: 0;
+  overflow: auto;
+}
+
+.workspace-drawer-panel--left {
+  width: min(88vw, 320px);
+}
+
+.workspace-drawer-panel--right {
+  margin-left: auto;
+  width: min(90vw, 360px);
+}
+
+.workspace-drawer-content {
+  min-height: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 1099px) {
+  .workspace-layout {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+
+  .workspace-context {
+    display: none;
+  }
+}
+
+@media (max-width: 759px) {
+  .workspace-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workspace-sidebar {
+    display: none;
+  }
+}
+
+@media (min-width: 760px) and (max-width: 1099px) {
+  .workspace-main .history-query-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .workspace-main .history-search {
+    grid-column: 1 / -1;
+  }
+
+  .workspace-main .history-query-controls > .icon-button {
+    justify-self: start;
+  }
+
+  .workspace-main .history-query-controls > .secondary-button {
+    justify-self: end;
+  }
+}
+
 .app-header {
   background: #ffffff;
   border-bottom: 1px solid #d8dddf;

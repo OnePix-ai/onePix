@@ -116,13 +116,16 @@ export function QuickCreateForm({
           return;
         }
         const visible = candidates.filter((template) => !template.hidden);
+        const requested = templateEntry === undefined
+          ? undefined
+          : visible.find((template) => matchesTemplateEntry(template, templateEntry));
         setTemplates(visible);
         setSelectionKey((current) =>
-          visible.some((template) => templateKey(template) === current)
+          requested === undefined && visible.some((template) => templateKey(template) === current)
             ? current
-            : visible[0] === undefined
+            : requested === undefined && visible[0] === undefined
               ? ""
-              : templateKey(visible[0])
+              : templateKey(requested ?? visible[0]!)
         );
       },
       () => {
@@ -132,7 +135,7 @@ export function QuickCreateForm({
         }
       },
     );
-  }, [api]);
+  }, [api, templateEntry]);
 
   useEffect(() => {
     const generation = ++prepareGeneration.current;

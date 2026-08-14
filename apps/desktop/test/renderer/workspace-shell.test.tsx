@@ -41,6 +41,7 @@ function ShellHarness({
   const [widths, setWidths] = useState(() =>
     clampWorkspacePanelWidths(initialWidths, viewportWidth)
   );
+  const [drawer, setDrawer] = useState<"files" | "projects">();
   const resize = (panel: WorkspacePanel, value: number): void => {
     setWidths((current) =>
       clampWorkspacePanelWidths(
@@ -54,10 +55,12 @@ function ShellHarness({
     <WorkspaceShell
       appLabel="onePix workbench"
       context={<div>Project files</div>}
+      drawer={drawer}
       location="New task"
       main={<div>Task form</div>}
-      onOpenFiles={() => undefined}
-      onOpenProjects={() => undefined}
+      onDrawerClose={() => setDrawer(undefined)}
+      onOpenFiles={() => setDrawer("files")}
+      onOpenProjects={() => setDrawer("projects")}
       onPanelReset={() => {
         setWidths(clampWorkspacePanelWidths(WORKSPACE_PANEL_DEFAULTS, viewportWidth));
       }}
@@ -239,6 +242,9 @@ describe("WorkspaceShell", () => {
     expect(screen.queryAllByRole("separator")).toHaveLength(0);
     expect(screen.getByRole("button", { name: "Open files" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Open projects" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open files" }));
+    expect(screen.getByRole("dialog", { name: "Project files" }).textContent)
+      .toContain("Project files");
   });
 
   test("exposes both drawer triggers and no invisible side regions in compact", () => {
@@ -248,6 +254,19 @@ describe("WorkspaceShell", () => {
     expect(screen.queryAllByRole("separator")).toHaveLength(0);
     expect(screen.getByRole("button", { name: "Open projects" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Open files" })).toBeDefined();
+
+    const projects = screen.getByRole("button", { name: "Open projects" });
+    const files = screen.getByRole("button", { name: "Open files" });
+    fireEvent.click(projects);
+    const projectDrawer = screen.getByRole("dialog", { name: "Project navigation" });
+    expect(projectDrawer.textContent).toContain("Projects");
+    fireEvent.click(files);
+    expect(screen.queryByRole("dialog", { name: "Project navigation" })).toBeNull();
+    const fileDrawer = screen.getByRole("dialog", { name: "Project files" });
+    expect(fileDrawer.textContent).toContain("Project files");
+    fireEvent.keyDown(fileDrawer, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(files);
   });
 
   test("keeps Utility retry reachable in the top bar", () => {
@@ -256,8 +275,10 @@ describe("WorkspaceShell", () => {
       <WorkspaceShell
         appLabel="onePix workbench"
         context={<div />}
+        drawer={undefined}
         location="New task"
         main={<div />}
+        onDrawerClose={() => undefined}
         onOpenFiles={() => undefined}
         onOpenProjects={() => undefined}
         onPanelReset={() => undefined}

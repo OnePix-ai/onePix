@@ -359,8 +359,10 @@ function Workbench(): React.JSX.Element {
     <WorkspaceShell
       appLabel={t("app.label")}
       context={currentContext}
+      drawer={workspace.drawer}
       location={location}
       main={currentSurfaces}
+      onDrawerClose={() => dispatchWorkspace({ type: "drawer.close" })}
       onOpenFiles={() => dispatchWorkspace({ drawer: "files", type: "drawer.open" })}
       onOpenProjects={() => dispatchWorkspace({ drawer: "projects", type: "drawer.open" })}
       onPanelReset={() => dispatchWorkspace({

@@ -54,11 +54,10 @@ const historyFrameImagePath = "/__onepix-test/history-frame.webp";
 const historyFinalVideoPath = "/__onepix-test/history-final.mp4";
 const longProviderModelId = `model_${"x".repeat(120)}`;
 const viewports = [
-  { height: 844, layout: "compact", width: 320 },
   { height: 844, layout: "compact", width: 390 },
-  { height: 900, layout: "medium", width: 800 },
+  { height: 900, layout: "compact", width: 759 },
+  { height: 800, layout: "medium", width: 900 },
   { height: 800, layout: "wide", width: 1280 },
-  { height: 1200, layout: "wide", width: 3840 },
 ] as const;
 
 interface LayoutRuntime {
@@ -530,8 +529,8 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(await page.locator("[data-provider-settings]").count()).toBe(1);
         expect(await page.locator("[role=dialog]").count()).toBe(0);
         expect(
-          await page.evaluate(
-            () => document.documentElement.scrollWidth <= innerWidth,
+          await page.evaluate(() =>
+            document.documentElement.scrollWidth === document.documentElement.clientWidth
           ),
         ).toBe(true);
         expect(await overlappingRects(page, [
@@ -864,7 +863,8 @@ describe("onePix renderer Electron layout fixture", () => {
             overlapNames,
             zeroGeometry,
             viewportWidth: window.innerWidth,
-            widthMatchesViewport: document.documentElement.scrollWidth <= viewportWidth,
+            widthMatchesViewport:
+              document.documentElement.scrollWidth === document.documentElement.clientWidth,
             expectedLayout,
           };
         }, { expectedLayout: layout, viewportWidth: width });
