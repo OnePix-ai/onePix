@@ -6,10 +6,12 @@ import {
 } from "@onepix/domain";
 import {
   providerConfigSnapshotSchema,
+  credentialRefSchema,
   providerProfileIdSchema,
   providerSnapshotIdSchema,
   workflowCatalogEntrySchema,
   type ProviderConfigSnapshot,
+  type CredentialRef,
   type ProviderProfileId,
   type ProviderSnapshotId,
   type WorkflowCatalogEntry,
@@ -208,6 +210,16 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
       type: z.literal("provider.discard"),
     })
     .strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    credential_ref: credentialRefSchema,
+    type: z.literal("provider.credential-references"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.profile-references"),
+  }).strict(),
   z
     .object({
       ...providerUtilityEnvelope,
@@ -410,6 +422,16 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
       type: z.literal("provider.discarded"),
     })
     .strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    referenced: z.boolean(),
+    type: z.literal("provider.credential-referenced"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    referenced: z.boolean(),
+    type: z.literal("provider.profile-referenced"),
+  }).strict(),
   z
     .object({
       ...providerUtilityEnvelope,
@@ -536,6 +558,8 @@ export interface ProviderUtilityControl {
 }
 
 export interface ProviderUtilityClient extends ProviderUtilityControl {
+  hasCredentialReferences(credential_ref: CredentialRef): Promise<boolean>;
+  hasProfileReferences(profile_id: ProviderProfileId): Promise<boolean>;
   restartAndApply(
     snapshot: ProviderConfigSnapshot,
   ): Promise<ProviderActivationResult>;

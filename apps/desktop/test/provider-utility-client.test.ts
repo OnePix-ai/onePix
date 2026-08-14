@@ -22,6 +22,7 @@ const SNAPSHOT_B = createProviderConfigSnapshot({
 });
 const PREPARED_ID = "provider_prepared_01j00000000000000000000000";
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const CREDENTIAL_REF = "credential_01j00000000000000000000000";
 const WORKFLOW_AVAILABILITY = {
   mapping_required: 2,
   ready: 18,
@@ -226,6 +227,46 @@ describe("ProviderUtilityClient", () => {
       model_id: "fixture-model",
       provider_id: "fixture-provider",
     });
+  });
+
+  it("queries one opaque retained reference and returns only the boolean", async () => {
+    const { client, supervisor } = harness();
+    const profileReferenced = client.hasProfileReferences(PROFILE_ID);
+    const profileCommand = supervisor.commands.at(-1)!;
+    expect(profileCommand).toEqual({
+      profile_id: PROFILE_ID,
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.profile-references",
+    });
+    supervisor.emit({
+      referenced: true,
+      request_id: profileCommand.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.profile-referenced",
+    });
+    await expect(profileReferenced).resolves.toBe(true);
+
+    const credentialReferenced = client.hasCredentialReferences(CREDENTIAL_REF);
+    const credentialCommand = supervisor.commands.at(-1)!;
+    expect(credentialCommand).toMatchObject({
+      credential_ref: CREDENTIAL_REF,
+      type: "provider.credential-references",
+    });
+    supervisor.emit({
+      referenced: false,
+      request_id: credentialCommand.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.credential-referenced",
+    });
+    await expect(credentialReferenced).resolves.toBe(false);
+
+    expect(profileCommand).not.toHaveProperty("task_ids");
+    expect(credentialCommand).not.toHaveProperty("path");
+    expect(credentialCommand).not.toHaveProperty("secret");
   });
 
   it("lists only safe connection capability metadata", async () => {

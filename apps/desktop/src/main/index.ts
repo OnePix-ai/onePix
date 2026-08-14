@@ -19,6 +19,7 @@ import {
   type UtilityCommand,
 } from "@onepix/contracts";
 import type { ArtifactRef, PlaybackRef, PreviewRef } from "@onepix/domain";
+import type { CredentialRef } from "@onepix/model-ports";
 import {
   BrowserWindow,
   MessageChannelMain,
@@ -480,12 +481,19 @@ async function bootstrap(): Promise<void> {
     safeStorageAdapter,
     createAtomicFileAdapter(userDataRoot, "credentials.bin"),
   );
+  let providerCredentialReferenceQuery:
+    | ((reference: CredentialRef) => Promise<boolean>)
+    | undefined;
   const providerCredentials = new PersistentProviderCredentialService(
     new CredentialService(
       safeStorageAdapter,
       createAtomicFileAdapter(userDataRoot, "provider-credentials.bin"),
     ),
     () => `credential_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    {
+      hasCredentialReferences: (reference) =>
+        providerCredentialReferenceQuery?.(reference) ?? Promise.resolve(true),
+    },
   );
   const ordinarySettings = new PersistentSettingsService(
     createAtomicFileAdapter(userDataRoot, "settings.json"),
@@ -576,6 +584,11 @@ async function bootstrap(): Promise<void> {
       setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
     },
   });
+  providerCredentialReferenceQuery = (reference) =>
+    providerUtility.hasCredentialReferences(reference).then((retained) =>
+      retained ||
+      (ownership.credentialBridgeHost?.hasPendingReference(reference) ?? false)
+    );
   ownership.providerUtility = providerUtility;
   const historyUtility = new HistoryUtilityClient({
     clock: { now: () => new Date() },
@@ -646,6 +659,7 @@ async function bootstrap(): Promise<void> {
   );
   await providerUtility.waitUntilReady(providerSettings.current().snapshot_id);
   const providerConfiguration = new ProviderConfigurationCoordinator({
+    credentials: providerCredentials,
     initialSnapshotId: providerSettings.current().snapshot_id,
     settings: providerSettings,
     utility: providerUtility,

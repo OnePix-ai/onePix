@@ -666,4 +666,141 @@ describe("PersistentProviderSettingsService", () => {
     await service.commitPrepared(secondPrepared.prepared_settings_id);
     expect(service.current().revision).toBe(1);
   });
+
+  it("allocates the lowest unused alias and rejects normalized collisions", async () => {
+    const service = await createService();
+    const first = await service.prepareCreate({
+      alias: "OpenAI-compatible Text",
+      template_id: "openai-compatible",
+    });
+    await service.commitPrepared(first.prepared_settings_id);
+    const production = await service.prepareCreate({
+      alias: "Production",
+      template_id: "openai-compatible",
+    });
+    await service.commitPrepared(production.prepared_settings_id);
+
+    const allocated = await service.prepareCreate({
+      template_id: "openai-compatible",
+    });
+    expect(allocated.profile.alias).toBe("OpenAI-compatible Text 2");
+    await service.discardPrepared(allocated.prepared_settings_id);
+
+    await expect(service.prepareCreate({
+      alias: "  production  ",
+      template_id: "openai-compatible",
+    })).rejects.toMatchObject({ code: "PROVIDER_ALIAS_CONFLICT" });
+
+    await expect(service.prepareUpdate({
+      alias: "ＰＲＯＤＵＣＴＩＯＮ",
+      profile_id: first.profile.profile_id,
+    })).rejects.toMatchObject({ code: "PROVIDER_ALIAS_CONFLICT" });
+    expect(service.current().profiles).toHaveLength(2);
+
+    const removed = await service.prepareRemove({
+      profile_id: first.profile.profile_id,
+    });
+    expect(removed.profile.profile_id).toBe(first.profile.profile_id);
+    expect(removed.snapshot.profiles).toEqual([production.profile]);
+    await service.commitPrepared(removed.prepared_settings_id);
+    expect(service.current().profiles).toEqual([production.profile]);
+  });
+
+  it("reconstructs updates from template authority and rejects undeclared edits", async () => {
+    const service = await createService();
+    const created = await service.prepareCreate({
+      alias: "Production",
+      template_id: "openai-compatible",
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+
+    const updated = await service.prepareUpdate({
+      endpoint: { origin: "https://api.example" },
+      model_ids: ["fixture-model"],
+      profile_id: created.profile.profile_id,
+    });
+    expect(updated.profile).toMatchObject({
+      adapter: { id: "openai-compatible", version: "1.0.0" },
+      endpoint: { kind: "https", origin: "https://api.example", proxy: null },
+      models: [{
+        adapter: { id: "openai-compatible", version: "1.0.0" },
+        model_id: "fixture-model",
+        provider_id: "openai-compatible",
+      }],
+      profile_id: created.profile.profile_id,
+      provider_id: "openai-compatible",
+      result_origins: ["https://api.example"],
+      template_id: "openai-compatible",
+      template_version: 1,
+    });
+    await service.discardPrepared(updated.prepared_settings_id);
+
+    await expect(service.prepareUpdate({
+      config: { undeclared: true },
+      profile_id: created.profile.profile_id,
+    })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_UPDATE_INVALID" });
+    await expect(service.prepareUpdate({
+      limits: LIMITS,
+      profile_id: created.profile.profile_id,
+    })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_UPDATE_INVALID" });
+    await expect(service.prepareUpdate({
+      profile_id: created.profile.profile_id,
+      provider_id: "attacker",
+    } as never)).rejects.toMatchObject({ code: "PROVIDER_PROFILE_UPDATE_INVALID" });
+  });
+
+  it("sets only an enabled verified exact default and refuses removal while default", async () => {
+    const service = await createService();
+    const created = await service.prepareCreate({
+      alias: "Production",
+      template_id: "dashscope-media",
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+    const credentialed = await service.prepareUpsert(legacyDraft(created.profile, {
+      credential_ref: CREDENTIAL_REF,
+      enabled: true,
+    }));
+    await service.commitPrepared(credentialed.prepared_settings_id);
+
+    const selected = await service.prepareSetDefault({
+      capability: "image",
+      model_id: "wan2.6-t2i",
+      profile_id: created.profile.profile_id,
+    });
+    expect(selected.snapshot.defaults.image).toEqual({
+      model_id: "wan2.6-t2i",
+      profile_id: created.profile.profile_id,
+      provider_id: "dashscope",
+    });
+    await service.commitPrepared(selected.prepared_settings_id);
+    await expect(service.prepareSetDefault({
+      capability: "image",
+      model_id: "wrong-model",
+      profile_id: created.profile.profile_id,
+    })).rejects.toMatchObject({ code: "PROVIDER_DEFAULT_INVALID" });
+    await expect(service.prepareRemove({
+      profile_id: created.profile.profile_id,
+    })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_DEFAULT" });
+  });
+
+  it("never reissues or consumes one prepared settings ID twice", async () => {
+    const file = new GateFile();
+    const service = await PersistentProviderSettingsService.create({
+      createSnapshot: createProviderConfigSnapshot,
+      credentials: new CredentialIndex(),
+      file,
+      nextPreparedSettingsId: () => "prepared_provider_settings_reused",
+      nextProfileId: () => PROFILE_ID,
+    });
+    const created = await service.prepareCreate({
+      template_id: "openai-compatible",
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+    await expect(service.commitPrepared(created.prepared_settings_id))
+      .rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    await expect(service.prepareUpdate({
+      alias: "Renamed",
+      profile_id: PROFILE_ID,
+    })).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+  });
 });

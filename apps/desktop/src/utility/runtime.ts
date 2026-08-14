@@ -71,6 +71,9 @@ import type {
   UtilityBatchProgressObserver,
   UtilityBatchService,
 } from "./batch/service.js";
+import type {
+  ProviderRetainedReferenceQueries,
+} from "./provider/profile-references.js";
 
 export interface UtilityClock {
   now(): Date;
@@ -114,6 +117,7 @@ export interface UtilityRuntimeOptions {
   providerHost?: ProviderUtilityControl & {
     dispose?(): void;
   };
+  providerReferences?: ProviderRetainedReferenceQueries;
   renderBridge?: {
     attach(command: UtilityCommand, port: UtilityBridgeMessagePort): void;
     dispose(): void;
@@ -1204,6 +1208,48 @@ export function createUtilityRuntime(
       terminal: false,
     };
     providerRequests.set(command.request_id, state);
+    if (
+      command.type === "provider.profile-references" ||
+      command.type === "provider.credential-references"
+    ) {
+      const references = options.providerReferences;
+      if (references === undefined) {
+        finishProviderRequest(state, () => {
+          postProviderFailure(command.request_id, {
+            code: "PROVIDER_REFERENCES_UNAVAILABLE",
+          });
+        });
+        return;
+      }
+      const activeTaskIds = Object.freeze([...activeTasks.keys()].sort());
+      void Promise.resolve().then(async () => {
+        const referenced = command.type === "provider.profile-references"
+          ? await references.hasProfileReferences(
+              command.profile_id,
+              activeTaskIds,
+            )
+          : await references.hasCredentialReferences(
+              command.credential_ref,
+              activeTaskIds,
+            );
+        finishProviderRequest(state, () => {
+          post({
+            referenced,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: command.type === "provider.profile-references"
+              ? "provider.profile-referenced"
+              : "provider.credential-referenced",
+          });
+        });
+      }).catch((error: unknown) => {
+        finishProviderRequest(state, () =>
+          postProviderFailure(command.request_id, error)
+        );
+      });
+      return;
+    }
     const host = options.providerHost;
     if (host === undefined) {
       finishProviderRequest(state, () => {
@@ -1496,6 +1542,8 @@ export function createUtilityRuntime(
       case "provider.prepare":
       case "provider.activate":
       case "provider.discard":
+      case "provider.profile-references":
+      case "provider.credential-references":
       case "provider.test":
       case "provider.connection-capabilities":
       case "provider.action-transfer-catalog":

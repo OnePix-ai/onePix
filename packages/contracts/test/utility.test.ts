@@ -32,6 +32,7 @@ const ENVELOPE = {
 };
 const PREPARED_ID = "provider_prepared_01j00000000000000000000000";
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const CREDENTIAL_REF = "credential_01j00000000000000000000000";
 const WORKFLOW_AVAILABILITY = {
   mapping_required: 2,
   ready: 18,
@@ -56,6 +57,16 @@ describe("provider Utility contracts", () => {
     { ...ENVELOPE, snapshot: SNAPSHOT, type: "provider.prepare" },
     { ...ENVELOPE, prepared_id: PREPARED_ID, type: "provider.activate" },
     { ...ENVELOPE, prepared_id: PREPARED_ID, type: "provider.discard" },
+    {
+      ...ENVELOPE,
+      credential_ref: CREDENTIAL_REF,
+      type: "provider.credential-references",
+    },
+    {
+      ...ENVELOPE,
+      profile_id: PROFILE_ID,
+      type: "provider.profile-references",
+    },
     {
       ...ENVELOPE,
       profile_id: PROFILE_ID,
@@ -92,6 +103,16 @@ describe("provider Utility contracts", () => {
     },
     { ...ENVELOPE, snapshot_id: SNAPSHOT.snapshot_id, type: "provider.activated" },
     { ...ENVELOPE, prepared_id: PREPARED_ID, type: "provider.discarded" },
+    {
+      ...ENVELOPE,
+      referenced: true,
+      type: "provider.credential-referenced",
+    },
+    {
+      ...ENVELOPE,
+      referenced: false,
+      type: "provider.profile-referenced",
+    },
     {
       ...ENVELOPE,
       mode: "local-validation",
@@ -154,6 +175,18 @@ describe("provider Utility contracts", () => {
       { ...ENVELOPE, prepared_id: PREPARED_ID, response_body: {}, type: "provider.discarded" },
       {
         ...ENVELOPE,
+        credential_ref: CREDENTIAL_REF,
+        task_ids: ["task_secret_inventory"],
+        type: "provider.credential-references",
+      },
+      {
+        ...ENVELOPE,
+        path: "/private/tasks/provider-snapshot.json",
+        referenced: true,
+        type: "provider.profile-referenced",
+      },
+      {
+        ...ENVELOPE,
         endpoint: "https://provider.example/v1/models",
         model_id: "fixture-text-model",
         provider_id: "fixture-provider",
@@ -190,10 +223,12 @@ describe("provider Utility contracts", () => {
     expect(utilityCommandSchema.safeParse(values[0]).success).toBe(false);
     expect(utilityCommandSchema.safeParse(values[1]).success).toBe(false);
     expect(utilityEventSchema.safeParse(values[2]).success).toBe(false);
-    expect(utilityEventSchema.safeParse(values[3]).success).toBe(false);
-    expect(utilityCommandSchema.safeParse(values[4]).success).toBe(false);
+    expect(utilityCommandSchema.safeParse(values[3]).success).toBe(false);
+    expect(utilityEventSchema.safeParse(values[4]).success).toBe(false);
     expect(utilityEventSchema.safeParse(values[5]).success).toBe(false);
-    expect(utilityEventSchema.safeParse(values[6]).success).toBe(false);
+    expect(utilityCommandSchema.safeParse(values[6]).success).toBe(false);
+    expect(utilityEventSchema.safeParse(values[7]).success).toBe(false);
+    expect(utilityEventSchema.safeParse(values[8]).success).toBe(false);
   });
 
   it("exports the promised result shapes", () => {

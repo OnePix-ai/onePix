@@ -1,23 +1,41 @@
 import {
   providerConfigSnapshotBodySchema,
+  providerAliasSchema,
   providerProfileDraftSchema,
   providerProfileIdSchema,
+  normalizeProviderAlias,
   type CredentialRef,
   type ProviderConfigSnapshot,
   type ProviderConfigSnapshotBody,
   type ProviderProfileDraft,
   type ProviderProfileId,
+  type ProviderTemplate,
   type ProviderProfileV3,
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   assertProfileMatchesTemplate,
+  canonicalProviderJson,
+  createProfileFromTemplate,
+  providerTemplateById,
 } from "@onepix/provider-adapters";
 
 import type { AtomicFileAdapter } from "./credential-service.js";
 import {
   loadProviderSettingsCatalog,
 } from "./provider-settings-catalog.js";
+import {
+  providerDefaultSetCommandSchema,
+  providerProfileCreateCommandSchema,
+  providerProfileRemoveCommandSchema,
+  providerProfileUpdateCommandSchema,
+  type ProviderDefaultSetCommand,
+  type ProviderProfileCreateCommand,
+  type ProviderProfileRemoveCommand,
+  type ProviderProfileUpdateCommand,
+} from "./provider-profile-mutations.js";
+
+const MAX_ISSUED_PREPARED_SETTINGS_IDS = 4_096;
 
 interface CredentialIndex {
   configured(reference: CredentialRef): Promise<boolean>;
@@ -45,9 +63,29 @@ export interface PersistentProviderSettingsServiceContract {
   ): Promise<PreparedProviderSettingsUpdate>;
   current(): ProviderConfigSnapshot;
   discardPrepared(preparedSettingsId: string): Promise<void>;
+  prepareCreate?(
+    command: ProviderProfileCreateCommand,
+  ): Promise<PreparedProviderSettingsUpdate>;
+  prepareRemove?(
+    command: ProviderProfileRemoveCommand,
+  ): Promise<PreparedProviderSettingsUpdate>;
+  prepareSetDefault?(
+    command: ProviderDefaultSetCommand,
+  ): Promise<PreparedProviderSettingsUpdate>;
+  prepareUpdate?(
+    command: ProviderProfileUpdateCommand,
+  ): Promise<PreparedProviderSettingsUpdate>;
   prepareUpsert(
     draft: ProviderProfileDraft,
   ): Promise<PreparedProviderSettingsUpdate>;
+}
+
+type PreparedMutationKind = "create" | "defaults" | "remove" | "update" |
+  "upsert";
+
+interface StoredPreparedProviderSettingsUpdate {
+  readonly kind: PreparedMutationKind;
+  readonly prepared: PreparedProviderSettingsUpdate;
 }
 
 export class ProviderSettingsServiceError extends Error {
@@ -67,7 +105,8 @@ implements PersistentProviderSettingsServiceContract {
   readonly #file: AtomicFileAdapter;
   readonly #nextPreparedSettingsId: () => string;
   readonly #nextProfileId: () => ProviderProfileId;
-  #candidate: PreparedProviderSettingsUpdate | undefined;
+  readonly #issuedPreparedSettingsIds = new Set<string>();
+  #candidate: StoredPreparedProviderSettingsUpdate | undefined;
   #current: ProviderConfigSnapshot;
   #lane: Promise<void> = Promise.resolve();
 
@@ -141,7 +180,31 @@ implements PersistentProviderSettingsServiceContract {
   prepareUpsert(
     draft: ProviderProfileDraft,
   ): Promise<PreparedProviderSettingsUpdate> {
-    return this.#enqueue(() => this.#performPrepare(draft));
+    return this.#enqueue(() => this.#performPrepareUpsert(draft));
+  }
+
+  prepareCreate(
+    command: ProviderProfileCreateCommand,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    return this.#enqueue(() => this.#performPrepareCreate(command));
+  }
+
+  prepareUpdate(
+    command: ProviderProfileUpdateCommand,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    return this.#enqueue(() => this.#performPrepareUpdate(command));
+  }
+
+  prepareSetDefault(
+    command: ProviderDefaultSetCommand,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    return this.#enqueue(() => this.#performPrepareSetDefault(command));
+  }
+
+  prepareRemove(
+    command: ProviderProfileRemoveCommand,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    return this.#enqueue(() => this.#performPrepareRemove(command));
   }
 
   commitPrepared(
@@ -154,7 +217,7 @@ implements PersistentProviderSettingsServiceContract {
     const operation = this.#lane.then(() => {
       if (
         this.#candidate !== undefined &&
-        this.#candidate.prepared_settings_id === preparedSettingsId
+        this.#candidate.prepared.prepared_settings_id === preparedSettingsId
       ) {
         this.#candidate = undefined;
       }
@@ -175,7 +238,7 @@ implements PersistentProviderSettingsServiceContract {
     return result;
   }
 
-  async #performPrepare(
+  async #performPrepareUpsert(
     draft: ProviderProfileDraft,
   ): Promise<PreparedProviderSettingsUpdate> {
     try {
@@ -212,49 +275,239 @@ implements PersistentProviderSettingsServiceContract {
       } else {
         profiles[existingIndex] = profile;
       }
-      const snapshot = deepFreeze(this.#createSnapshot({
+      return this.#prepareCandidate(profile, {
         defaults: updateDefaults(this.#current.defaults, profile),
         profiles,
         revision: this.#current.revision + 1,
         schema_version: 4,
-      }));
-      const canonicalProfile = snapshot.profiles.find(
-        (candidate) => candidate.profile_id === profile.profile_id,
-      );
-      if (canonicalProfile === undefined) {
-        throw invalidSettings();
-      }
-      const preparedSettingsId = this.#nextPreparedSettingsId();
-      if (
-        typeof preparedSettingsId !== "string" ||
-        preparedSettingsId.length === 0 ||
-        preparedSettingsId.length > 256
-      ) {
-        throw invalidSettings();
-      }
-      const prepared = Object.freeze({
-        prepared_settings_id: preparedSettingsId,
-        profile: canonicalProfile,
-        snapshot,
-      });
-      this.#candidate = prepared;
-      return prepared;
+      }, "upsert");
     } catch {
       throw invalidSettings();
     }
   }
 
+  async #performPrepareCreate(
+    commandValue: ProviderProfileCreateCommand,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    try {
+      const command = providerProfileCreateCommandSchema.parse(commandValue);
+      const template = providerTemplateById(command.template_id);
+      const profileId = providerProfileIdSchema.parse(this.#nextProfileId());
+      if (this.#current.profiles.some(({ profile_id }) => profile_id === profileId)) {
+        throw invalidSettings();
+      }
+      const alias = command.alias === undefined
+        ? allocateLowestUnusedAlias(
+            template.display_name,
+            this.#current.profiles,
+            template.provider_id,
+          )
+        : assertAliasAvailable(
+            command.alias,
+            this.#current.profiles,
+            template.provider_id,
+          );
+      const profile = createProfileFromTemplate({
+        alias,
+        profile_id: profileId,
+        template_id: template.template_id,
+      });
+      return this.#prepareCandidate(profile, {
+        defaults: this.#current.defaults,
+        profiles: [...this.#current.profiles, profile],
+        revision: this.#current.revision + 1,
+        schema_version: 4,
+      }, "create");
+    } catch (error) {
+      if (error instanceof ProviderSettingsServiceError) throw error;
+      throw new ProviderSettingsServiceError(
+        "PROVIDER_PROFILE_CREATE_INVALID",
+        "Provider profile create command is invalid",
+      );
+    }
+  }
+
+  async #performPrepareUpdate(
+    commandValue: ProviderProfileUpdateCommand,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    try {
+      const command = providerProfileUpdateCommandSchema.parse(commandValue);
+      const existingIndex = this.#current.profiles.findIndex(
+        ({ profile_id }) => profile_id === command.profile_id,
+      );
+      const current = this.#current.profiles[existingIndex];
+      if (current === undefined) throw profileNotFound();
+      const template = providerTemplateById(current.template_id);
+      const profile = reconstructEditableProfile(current, template, command);
+      assertAliasAvailable(
+        profile.alias,
+        this.#current.profiles,
+        profile.provider_id,
+        profile.profile_id,
+      );
+      if (
+        profile.credential_ref !== undefined &&
+        !(await this.#credentials.configured(profile.credential_ref))
+      ) {
+        throw new ProviderSettingsServiceError(
+          "PROVIDER_CREDENTIAL_INVALID",
+          "Provider credential is not configured",
+        );
+      }
+      const profiles = [...this.#current.profiles];
+      profiles[existingIndex] = profile;
+      return this.#prepareCandidate(profile, {
+        defaults: clearInvalidDefaults(this.#current.defaults, profile),
+        profiles,
+        revision: this.#current.revision + 1,
+        schema_version: 4,
+      }, "update");
+    } catch (error) {
+      if (error instanceof ProviderSettingsServiceError) throw error;
+      throw new ProviderSettingsServiceError(
+        "PROVIDER_PROFILE_UPDATE_INVALID",
+        "Provider profile update command is invalid",
+      );
+    }
+  }
+
+  async #performPrepareSetDefault(
+    commandValue: ProviderDefaultSetCommand,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    try {
+      const command = providerDefaultSetCommandSchema.parse(commandValue);
+      const profile = this.#current.profiles.find(
+        ({ profile_id }) => profile_id === command.profile_id,
+      );
+      if (profile === undefined) throw profileNotFound();
+      const models = profile.models.filter(({ model_id }) =>
+        model_id === command.model_id
+      );
+      const model = models[0];
+      if (
+        models.length !== 1 ||
+        model === undefined ||
+        !profile.enabled ||
+        !model.verified ||
+        !model.capabilities.includes(command.capability)
+      ) {
+        throw new ProviderSettingsServiceError(
+          "PROVIDER_DEFAULT_INVALID",
+          "Provider default selection is invalid",
+        );
+      }
+      const selection = {
+        model_id: model.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+        ...(command.workflow_id === undefined
+          ? {}
+          : { workflow_id: command.workflow_id }),
+      };
+      return this.#prepareCandidate(profile, {
+        defaults: {
+          ...this.#current.defaults,
+          [command.capability]: selection,
+        },
+        profiles: this.#current.profiles,
+        revision: this.#current.revision + 1,
+        schema_version: 4,
+      }, "defaults");
+    } catch (error) {
+      if (error instanceof ProviderSettingsServiceError) throw error;
+      throw new ProviderSettingsServiceError(
+        "PROVIDER_DEFAULT_INVALID",
+        "Provider default selection is invalid",
+      );
+    }
+  }
+
+  async #performPrepareRemove(
+    commandValue: ProviderProfileRemoveCommand,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    try {
+      const command = providerProfileRemoveCommandSchema.parse(commandValue);
+      const profile = this.#current.profiles.find(
+        ({ profile_id }) => profile_id === command.profile_id,
+      );
+      if (profile === undefined) throw profileNotFound();
+      if (Object.values(this.#current.defaults).some(
+        (selection) => selection?.profile_id === profile.profile_id,
+      )) {
+        throw new ProviderSettingsServiceError(
+          "PROVIDER_PROFILE_DEFAULT",
+          "Provider profile is a current default",
+        );
+      }
+      return this.#prepareCandidate(profile, {
+        defaults: this.#current.defaults,
+        profiles: this.#current.profiles.filter(
+          ({ profile_id }) => profile_id !== profile.profile_id,
+        ),
+        revision: this.#current.revision + 1,
+        schema_version: 4,
+      }, "remove");
+    } catch (error) {
+      if (error instanceof ProviderSettingsServiceError) throw error;
+      throw new ProviderSettingsServiceError(
+        "PROVIDER_PROFILE_REMOVE_INVALID",
+        "Provider profile remove command is invalid",
+      );
+    }
+  }
+
+  #prepareCandidate(
+    profileValue: SafeProviderProfileV4,
+    body: ProviderConfigSnapshotBody,
+    kind: PreparedMutationKind,
+  ): PreparedProviderSettingsUpdate {
+    const profile = assertProfileMatchesTemplate(profileValue);
+    const snapshot = deepFreeze(this.#createSnapshot(body));
+    const canonicalProfile = kind === "remove"
+      ? profile
+      : snapshot.profiles.find(
+          (candidate) => candidate.profile_id === profile.profile_id,
+        );
+    if (
+      canonicalProfile === undefined ||
+      (kind === "remove" && snapshot.profiles.some(
+        ({ profile_id }) => profile_id === profile.profile_id,
+      ))
+    ) {
+      throw invalidSettings();
+    }
+    const preparedSettingsId = this.#nextPreparedSettingsId();
+    if (
+      typeof preparedSettingsId !== "string" ||
+      preparedSettingsId.length === 0 ||
+      preparedSettingsId.length > 256 ||
+      this.#issuedPreparedSettingsIds.size >= MAX_ISSUED_PREPARED_SETTINGS_IDS ||
+      this.#issuedPreparedSettingsIds.has(preparedSettingsId)
+    ) {
+      throw invalidSettings();
+    }
+    this.#issuedPreparedSettingsIds.add(preparedSettingsId);
+    const prepared = Object.freeze({
+      prepared_settings_id: preparedSettingsId,
+      profile: canonicalProfile,
+      snapshot,
+    });
+    this.#candidate = Object.freeze({ kind, prepared });
+    return prepared;
+  }
+
   async #performCommit(
     preparedSettingsId: string,
   ): Promise<PreparedProviderSettingsUpdate> {
-    const candidate = this.#candidate;
+    const stored = this.#candidate;
     if (
-      candidate === undefined ||
-      candidate.prepared_settings_id !== preparedSettingsId
+      stored === undefined ||
+      stored.prepared.prepared_settings_id !== preparedSettingsId
     ) {
       throw invalidSettings();
     }
     this.#candidate = undefined;
+    const candidate = stored.prepared;
     let canonicalSnapshot: ProviderConfigSnapshot;
     let canonicalProfile: SafeProviderProfileV4;
     try {
@@ -272,10 +525,16 @@ implements PersistentProviderSettingsServiceContract {
       const matchingProfile = canonicalSnapshot.profiles.find(
         (profile) => profile.profile_id === candidate.profile.profile_id,
       );
-      if (matchingProfile === undefined) {
+      if (
+        (stored.kind === "remove") === (matchingProfile !== undefined) ||
+        (matchingProfile !== undefined && canonicalProviderJson(matchingProfile) !==
+          canonicalProviderJson(candidate.profile))
+      ) {
         throw invalidSettings();
       }
-      canonicalProfile = matchingProfile;
+      canonicalProfile = stored.kind === "remove"
+        ? assertProfileMatchesTemplate(candidate.profile)
+        : matchingProfile!;
     } catch {
       throw invalidSettings();
     }
@@ -291,6 +550,279 @@ implements PersistentProviderSettingsServiceContract {
       snapshot: canonicalSnapshot,
     });
   }
+}
+
+function reconstructEditableProfile(
+  currentValue: SafeProviderProfileV4,
+  template: ProviderTemplate,
+  command: ProviderProfileUpdateCommand,
+): SafeProviderProfileV4 {
+  const current = assertProfileMatchesTemplate(currentValue);
+  if (
+    current.template_id !== template.template_id ||
+    current.template_version !== template.template_version ||
+    current.provider_id !== template.provider_id
+  ) {
+    throw new TypeError("Provider template identity changed");
+  }
+  const alias = providerAliasSchema.parse(command.alias ?? current.alias);
+  const base = createProfileFromTemplate({
+    alias,
+    profile_id: current.profile_id,
+    template_id: template.template_id,
+  });
+  let endpoint = base.endpoint;
+  if (hasEditableField(template, "origin", "origin")) {
+    endpoint = replaceEndpointOrigin(endpoint, current.endpoint.origin);
+  }
+  if (
+    hasEditableField(template, "enum", "progress") &&
+    endpoint.kind === "comfyui-local" &&
+    current.endpoint.kind === "comfyui-local"
+  ) {
+    endpoint = { ...endpoint, progress: current.endpoint.progress };
+  }
+  if (command.endpoint?.origin !== undefined) {
+    if (!hasEditableField(template, "origin", "origin")) {
+      throw new TypeError("Provider endpoint origin is not editable");
+    }
+    endpoint = replaceEndpointOrigin(endpoint, command.endpoint.origin);
+  }
+  if (command.endpoint?.progress !== undefined) {
+    if (
+      !hasEditableField(template, "enum", "progress") ||
+      endpoint.kind !== "comfyui-local"
+    ) {
+      throw new TypeError("Provider endpoint progress is not editable");
+    }
+    endpoint = { ...endpoint, progress: command.endpoint.progress };
+  }
+
+  const editableModelId = hasEditableField(template, "model-id", "model_id");
+  let modelIds = editableModelId
+    ? current.models.map(({ model_id }) => model_id)
+    : base.models.map(({ model_id }) => model_id);
+  if (command.model_ids !== undefined) {
+    if (!editableModelId || command.model_ids.length !== base.models.length) {
+      throw new TypeError("Provider model identity is not editable");
+    }
+    modelIds = [...command.model_ids];
+  }
+  const models = base.models.map((model, index) => ({
+    ...model,
+    model_id: modelIds[index]!,
+  }));
+
+  const config = command.config === undefined
+    ? copyEditableConfig(current.config, template)
+    : copyEditableConfig(command.config, template);
+  if (command.limits !== undefined) {
+    const editableLimitNames = new Set(template.editable_fields.filter(
+      ({ kind, name }) => kind === "integer" && isLimitName(name),
+    ).map(({ name }) => name));
+    if (
+      editableLimitNames.size !== Object.keys(command.limits).length ||
+      Object.keys(command.limits).some((name) => !editableLimitNames.has(name))
+    ) {
+      throw new TypeError("Provider execution limits are not editable");
+    }
+  }
+
+  return assertProfileMatchesTemplate({
+    ...base,
+    ...(current.credential_ref === undefined
+      ? {}
+      : { credential_ref: current.credential_ref }),
+    alias,
+    config,
+    enabled: command.enabled ?? current.enabled,
+    endpoint,
+    limits: command.limits ?? base.limits,
+    models,
+    result_origins: editableResultOrigins(endpoint, template),
+  });
+}
+
+function copyEditableConfig(
+  config: SafeProviderProfileV4["config"],
+  template: ProviderTemplate,
+): SafeProviderProfileV4["config"] {
+  const fields = new Map(template.editable_fields.filter((field) =>
+    field.kind !== "origin" &&
+    field.kind !== "model-id" &&
+    !(field.kind === "enum" && field.name === "progress")
+  ).map((field) => [field.name, field]));
+  const copied: Record<string, SafeProviderProfileV4["config"][string]> = {};
+  for (const [name, value] of Object.entries(config)) {
+    const field = fields.get(name);
+    if (field === undefined || !editableValueMatches(field, value)) {
+      throw new TypeError("Provider config field is not editable");
+    }
+    copied[name] = value;
+  }
+  return copied;
+}
+
+function editableValueMatches(
+  field: ProviderTemplate["editable_fields"][number],
+  value: unknown,
+): boolean {
+  switch (field.kind) {
+    case "boolean":
+      return typeof value === "boolean";
+    case "integer":
+      return typeof value === "number" &&
+        Number.isSafeInteger(value) &&
+        (field.minimum === undefined || value >= field.minimum) &&
+        (field.maximum === undefined || value <= field.maximum);
+    case "single-line":
+      return typeof value === "string" &&
+        !/[\r\n\p{Cc}\p{Cf}]/u.test(value) &&
+        (field.minimum === undefined || [...value].length >= field.minimum) &&
+        (field.maximum === undefined || [...value].length <= field.maximum);
+    case "enum":
+      return typeof value === "string" && field.options.includes(value);
+    case "model-id":
+    case "origin":
+      return false;
+  }
+}
+
+function replaceEndpointOrigin(
+  endpoint: SafeProviderProfileV4["endpoint"],
+  origin: string,
+): SafeProviderProfileV4["endpoint"] {
+  switch (endpoint.kind) {
+    case "https":
+    case "comfyui-local":
+    case "local-http":
+      return { ...endpoint, origin };
+    case "edge-speech":
+      throw new TypeError("Edge Speech origin is fixed");
+  }
+}
+
+function editableResultOrigins(
+  endpoint: SafeProviderProfileV4["endpoint"],
+  template: ProviderTemplate,
+): readonly string[] {
+  const canonical = template.profile_defaults;
+  if (
+    endpoint.kind === "https" &&
+    canonical.endpoint.kind === "https" &&
+    hasEditableField(template, "origin", "origin") &&
+    canonical.result_origins.length === 1 &&
+    canonical.result_origins[0] === canonical.endpoint.origin
+  ) {
+    return [endpoint.origin];
+  }
+  return canonical.result_origins;
+}
+
+function hasEditableField(
+  template: ProviderTemplate,
+  kind: ProviderTemplate["editable_fields"][number]["kind"],
+  name: string,
+): boolean {
+  return template.editable_fields.some(
+    (field) => field.kind === kind && field.name === name,
+  );
+}
+
+function isLimitName(
+  value: string,
+): value is keyof SafeProviderProfileV4["limits"] {
+  return [
+    "concurrency",
+    "connect_timeout_ms",
+    "first_byte_timeout_ms",
+    "idle_timeout_ms",
+    "max_attempts",
+    "retry_base_delay_ms",
+    "retry_max_delay_ms",
+    "total_timeout_ms",
+  ].includes(value);
+}
+
+function assertAliasAvailable(
+  aliasValue: string,
+  profiles: readonly SafeProviderProfileV4[],
+  providerId: string,
+  exceptProfileId?: ProviderProfileId,
+): string {
+  const alias = providerAliasSchema.parse(aliasValue);
+  const normalized = normalizeProviderAlias(alias);
+  if (profiles.some((profile) =>
+    profile.provider_id === providerId &&
+    profile.profile_id !== exceptProfileId &&
+    normalizeProviderAlias(profile.alias) === normalized
+  )) {
+    throw new ProviderSettingsServiceError(
+      "PROVIDER_ALIAS_CONFLICT",
+      "Provider alias is already in use",
+    );
+  }
+  return alias;
+}
+
+function allocateLowestUnusedAlias(
+  displayName: string,
+  profiles: readonly SafeProviderProfileV4[],
+  providerId: string,
+): string {
+  const base = providerAliasSchema.parse(displayName);
+  const used = new Set(profiles.filter(({ provider_id }) =>
+    provider_id === providerId
+  ).map(({ alias }) => normalizeProviderAlias(alias)));
+  if (!used.has(normalizeProviderAlias(base))) return base;
+  for (let ordinal = 2; ordinal <= profiles.length + 2; ordinal += 1) {
+    const candidate = providerAliasSchema.parse(`${base} ${ordinal}`);
+    if (!used.has(normalizeProviderAlias(candidate))) return candidate;
+  }
+  throw new ProviderSettingsServiceError(
+    "PROVIDER_ALIAS_EXHAUSTED",
+    "Provider alias allocation is exhausted",
+  );
+}
+
+function clearInvalidDefaults(
+  current: ProviderConfigSnapshotBody["defaults"],
+  profile: SafeProviderProfileV4,
+): ProviderConfigSnapshotBody["defaults"] {
+  const defaults: {
+    -readonly [Key in keyof ProviderConfigSnapshotBody["defaults"]]:
+      ProviderConfigSnapshotBody["defaults"][Key];
+  } = { ...current };
+  for (const capability of [
+    "image",
+    "speech",
+    "text",
+    "video",
+    "vision",
+    "workflow",
+  ] as const) {
+    const selection = defaults[capability];
+    if (selection?.profile_id !== profile.profile_id) continue;
+    const model = profile.models.find(({ model_id }) =>
+      model_id === selection.model_id
+    );
+    if (
+      !profile.enabled ||
+      model === undefined ||
+      !model.verified ||
+      !model.capabilities.includes(capability)
+    ) {
+      delete defaults[capability];
+    }
+  }
+  return defaults;
+}
+
+function profileNotFound(): ProviderSettingsServiceError {
+  return new ProviderSettingsServiceError(
+    "PROVIDER_PROFILE_NOT_FOUND",
+    "Provider profile was not found",
+  );
 }
 
 function updateDefaults(

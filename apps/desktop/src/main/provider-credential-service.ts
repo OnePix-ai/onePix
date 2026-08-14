@@ -16,6 +16,10 @@ interface CredentialStore {
   save(plaintext: string): Promise<void>;
 }
 
+interface ProviderCredentialRetainedReferences {
+  hasCredentialReferences(reference: CredentialRef): Promise<boolean>;
+}
+
 interface ProviderCredentialRecordV1 {
   readonly credential_kind?: "kling-access-secret";
   readonly profile_id: ProviderProfileId;
@@ -58,6 +62,7 @@ export class ProviderCredentialServiceError extends Error {
 export class PersistentProviderCredentialService {
   readonly #credentials: CredentialStore;
   readonly #nextCredentialRef: () => string;
+  readonly #retainedReferences: ProviderCredentialRetainedReferences;
   readonly #knownRefs = new Set<CredentialRef>();
   #bundleExpected = false;
   #writes: Promise<void> = Promise.resolve();
@@ -65,9 +70,15 @@ export class PersistentProviderCredentialService {
   constructor(
     credentials: CredentialStore,
     nextCredentialRef: () => string,
+    retainedReferences: ProviderCredentialRetainedReferences = {
+      async hasCredentialReferences() {
+        return true;
+      },
+    },
   ) {
     this.#credentials = credentials;
     this.#nextCredentialRef = nextCredentialRef;
+    this.#retainedReferences = retainedReferences;
   }
 
   set(
@@ -77,6 +88,20 @@ export class PersistentProviderCredentialService {
   ): Promise<CredentialRef> {
     const operation = this.#writes.then(() =>
       this.#performSet(profileId, providerId, credential)
+    );
+    this.#writes = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  removeUnreferenced(
+    reference: CredentialRef,
+    liveReferences: readonly CredentialRef[],
+  ): Promise<boolean> {
+    const operation = this.#writes.then(() =>
+      this.#performRemoveUnreferenced(reference, liveReferences)
     );
     this.#writes = operation.then(
       () => undefined,
@@ -166,6 +191,54 @@ export class PersistentProviderCredentialService {
     this.#knownRefs.add(reference);
     this.#bundleExpected = true;
     return reference;
+  }
+
+  async #performRemoveUnreferenced(
+    referenceValue: CredentialRef,
+    liveReferenceValues: readonly CredentialRef[],
+  ): Promise<boolean> {
+    let reference: CredentialRef;
+    let liveReferences: readonly CredentialRef[];
+    try {
+      reference = parseCredentialRef(referenceValue);
+      if (!Array.isArray(liveReferenceValues)) {
+        throw failure("CREDENTIAL_INVALID");
+      }
+      liveReferences = liveReferenceValues.map(parseCredentialRef);
+    } catch {
+      return false;
+    }
+    if (liveReferences.includes(reference)) return false;
+    try {
+      if (await this.#retainedReferences.hasCredentialReferences(reference)) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+
+    let bundle: ProviderCredentialBundleV1;
+    try {
+      bundle = await this.#loadBundle(reference);
+    } catch {
+      return false;
+    }
+    if (bundle.records[reference] === undefined) return false;
+    const records: Record<CredentialRef, ProviderCredentialRecordV1> = {
+      ...bundle.records,
+    };
+    delete records[reference];
+    try {
+      await this.#credentials.save(JSON.stringify({
+        records,
+        schema_version: 1,
+      } satisfies ProviderCredentialBundleV1));
+    } catch {
+      return false;
+    }
+    this.#knownRefs.delete(reference);
+    this.#bundleExpected = true;
+    return true;
   }
 
   async #loadBundle(

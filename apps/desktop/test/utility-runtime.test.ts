@@ -431,6 +431,7 @@ describe("createUtilityRuntime", () => {
         },
       },
     });
+    await settleBackground();
     port.emit({
       request_id: "provider_request_01j00000000000000000000000",
       schema_version: 1,
@@ -553,6 +554,82 @@ describe("createUtilityRuntime", () => {
     expect(port.posted).toHaveLength(postedBeforeDuplicate);
     expect(calls).toHaveLength(1);
     expect(port.posted.every((event) => utilityEventSchema.safeParse(event).success)).toBe(true);
+  });
+
+  it("reports active and retained references with a boolean-only payload", async () => {
+    const port = new FakeUtilityPort();
+    const calls: Array<{ active: readonly TaskId[]; value: string }> = [];
+    const coordinator = new FakeCoordinator();
+    let releaseTask!: () => void;
+    coordinator.startOperation = () => new Promise<void>((resolve) => {
+      releaseTask = resolve;
+    });
+    createUtilityRuntime(port, clock, {
+      coordinator,
+      providerReferences: {
+        async hasCredentialReferences(value, active) {
+          calls.push({ active, value });
+          return true;
+        },
+        async hasProfileReferences(value, active) {
+          calls.push({ active, value });
+          return true;
+        },
+      },
+    });
+    await settleBackground();
+    port.emit({
+      input: PIPELINE_REQUEST,
+      request_id: "request_active_reference",
+      schema_version: 1,
+      task_id: "task_active_reference",
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "task.start",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    port.emit({
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000010",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.profile-references",
+    });
+    port.emit({
+      credential_ref: "credential_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000011",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.credential-references",
+    });
+    await settleBackground();
+
+    const posted = port.posted.filter((event) =>
+      event.type === "provider.profile-referenced" ||
+      event.type === "provider.credential-referenced"
+    );
+    expect(posted).toEqual([
+      expect.objectContaining({ referenced: true, type: "provider.profile-referenced" }),
+      expect.objectContaining({ referenced: true, type: "provider.credential-referenced" }),
+    ]);
+    for (const event of posted) {
+      expect(event).not.toHaveProperty("task_ids");
+      expect(event).not.toHaveProperty("path");
+      expect(event).not.toHaveProperty("snapshot");
+      expect(event).not.toHaveProperty("credential_ref");
+      expect(event).not.toHaveProperty("profile_id");
+    }
+    expect(calls).toEqual([
+      {
+        active: ["task_active_reference"],
+        value: "provider_profile_01j00000000000000000000000",
+      },
+      {
+        active: ["task_active_reference"],
+        value: "credential_01j00000000000000000000000",
+      },
+    ]);
+    releaseTask();
   });
 
   it("emits exactly one sanitized terminal event for an in-flight duplicate Provider request", async () => {

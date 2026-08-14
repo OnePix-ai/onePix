@@ -109,11 +109,14 @@ describe("PersistentProviderCredentialService", () => {
       root,
       "provider-credentials.bin",
     ),
+    hasCredentialReferences: (reference: CredentialRef) => Promise<boolean> =
+      async () => false,
   ): PersistentProviderCredentialService {
     const credentials = new CredentialService(storage, file);
     return new PersistentProviderCredentialService(
       credentials,
       () => ids.shift() ?? "credential_01j00000000000000000000009",
+      { hasCredentialReferences },
     );
   }
 
@@ -457,5 +460,52 @@ describe("PersistentProviderCredentialService", () => {
       corrupt.set(PROFILE_ID, PROVIDER_ID, "replacement-secret"),
     ).rejects.not.toThrow(/private|retained-secret|replacement-secret/);
     expect(saves).toBe(0);
+  });
+
+  it("garbage-collects only credentials absent from live and retained references", async () => {
+    const storage = new FakeSafeStorage();
+    let retained = true;
+    const service = createService(
+      storage,
+      undefined,
+      undefined,
+      async () => retained,
+    );
+    const first = await service.set(PROFILE_ID, PROVIDER_ID, "first-secret");
+    const second = await service.set(PROFILE_ID, PROVIDER_ID, "second-secret");
+
+    await expect(service.removeUnreferenced(first, [first])).resolves.toBe(false);
+    await expect(service.removeUnreferenced(first, [])).resolves.toBe(false);
+    expect(await service.configured(first)).toBe(true);
+
+    retained = false;
+    await expect(service.removeUnreferenced(first, [])).resolves.toBe(true);
+    expect(await service.configured(first)).toBe(false);
+    expect(await service.configured(second)).toBe(true);
+  });
+
+  it("fails closed when the retained-reference query or credential bundle is corrupt", async () => {
+    const storage = new FakeSafeStorage();
+    let queryFails = true;
+    const service = createService(
+      storage,
+      undefined,
+      undefined,
+      async () => {
+        if (queryFails) throw new Error("/private/task retained-secret");
+        return false;
+      },
+    );
+    const reference = await service.set(PROFILE_ID, PROVIDER_ID, "provider-secret");
+
+    await expect(service.removeUnreferenced(reference, [])).resolves.toBe(false);
+    expect(await service.configured(reference)).toBe(true);
+
+    queryFails = false;
+    storage.corrupt = true;
+    await expect(service.removeUnreferenced(reference, []))
+      .resolves.toBe(false);
+    storage.corrupt = false;
+    expect(await service.configured(reference)).toBe(true);
   });
 });

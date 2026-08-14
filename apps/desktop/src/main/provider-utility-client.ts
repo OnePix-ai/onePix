@@ -12,6 +12,7 @@ import {
   type UtilityEvent,
 } from "@onepix/contracts";
 import type {
+  CredentialRef,
   ProviderConfigSnapshot,
   ProviderProfileId,
   ProviderSnapshotId,
@@ -167,6 +168,36 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
       (metadata) => ({ ...metadata, prepared_id: preparedId, type: "provider.discard" }),
     );
     if (event.type !== "provider.discarded") throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+  }
+
+  async hasProfileReferences(profileId: ProviderProfileId): Promise<boolean> {
+    const event = await this.#request(
+      "provider.profile-referenced",
+      (metadata) => ({
+        ...metadata,
+        profile_id: profileId,
+        type: "provider.profile-references",
+      }),
+    );
+    if (event.type !== "provider.profile-referenced") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return event.referenced;
+  }
+
+  async hasCredentialReferences(reference: CredentialRef): Promise<boolean> {
+    const event = await this.#request(
+      "provider.credential-referenced",
+      (metadata) => ({
+        ...metadata,
+        credential_ref: reference,
+        type: "provider.credential-references",
+      }),
+    );
+    if (event.type !== "provider.credential-referenced") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return event.referenced;
   }
 
   async applyStartupSnapshot(

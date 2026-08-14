@@ -1,5 +1,6 @@
 import {
   providerProfileDraftSchema,
+  type CredentialRef,
   type ProviderConfigSnapshot,
   type ProviderProfileDraft,
   type ProviderProfileId,
@@ -122,6 +123,38 @@ function createHarness() {
         snapshot: newSnapshot,
       };
     },
+    async prepareCreate() {
+      events.push("settings.prepare-create");
+      return {
+        prepared_settings_id: "settings-candidate",
+        profile: PROFILE,
+        snapshot: newSnapshot,
+      };
+    },
+    async prepareRemove() {
+      events.push("settings.prepare-remove");
+      return {
+        prepared_settings_id: "settings-candidate",
+        profile: PROFILE,
+        snapshot: newSnapshot,
+      };
+    },
+    async prepareSetDefault() {
+      events.push("settings.prepare-default");
+      return {
+        prepared_settings_id: "settings-candidate",
+        profile: PROFILE,
+        snapshot: newSnapshot,
+      };
+    },
+    async prepareUpdate() {
+      events.push("settings.prepare-update");
+      return {
+        prepared_settings_id: "settings-candidate",
+        profile: PROFILE,
+        snapshot: newSnapshot,
+      };
+    },
   };
   const utility = {
     activateFailure: undefined as Error | undefined,
@@ -139,6 +172,12 @@ function createHarness() {
     },
     async discardPrepared() {
       events.push("utility.discard");
+    },
+    async hasCredentialReferences() {
+      return false;
+    },
+    async hasProfileReferences() {
+      return false;
     },
     async prepareSnapshot() {
       events.push("utility.prepare");
@@ -262,6 +301,88 @@ function createRefreshHarness() {
 }
 
 describe("ProviderConfigurationCoordinator", () => {
+  it("runs narrow create through prepare, persistence, and activation without returning template authority", async () => {
+    const harness = createHarness();
+
+    await expect(harness.coordinator.create({
+      template_id: "openai-compatible",
+    })).resolves.toEqual({
+      alias: "Production",
+      enabled: true,
+      profile_id: PROFILE_ID,
+    });
+    expect(harness.events).toEqual([
+      "settings.prepare-create",
+      "utility.prepare",
+      "settings.commit",
+      "utility.activate",
+    ]);
+    const result = await harness.coordinator.update({
+      alias: "Production",
+      profile_id: PROFILE_ID,
+    });
+    expect(result).not.toHaveProperty("adapter");
+    expect(result).not.toHaveProperty("credential_ref");
+    expect(result).not.toHaveProperty("models");
+  });
+
+  it("rejects a default that Utility cannot resolve exactly and rolls back both candidates", async () => {
+    const harness = createHarness();
+    harness.utility.prepareFailure = new Error("workflow is not configured");
+
+    await expect(harness.coordinator.setDefault({
+      capability: "text",
+      model_id: "gpt-4.1-mini",
+      profile_id: PROFILE_ID,
+    })).rejects.toMatchObject({ code: "PROVIDER_DEFAULT_INVALID" });
+    expect(harness.events).toEqual([
+      "settings.prepare-default",
+      "utility.prepare",
+      "settings.discard",
+    ]);
+    expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
+  });
+
+  it("restarts onto the persisted narrow mutation snapshot after activation failure", async () => {
+    const harness = createHarness();
+    harness.utility.activateFailure = new Error("activation failed");
+
+    await expect(harness.coordinator.create({
+      template_id: "openai-compatible",
+    })).rejects.toMatchObject({ code: "PROVIDER_CONFIGURATION_FAILED" });
+    expect(harness.events).toEqual([
+      "settings.prepare-create",
+      "utility.prepare",
+      "settings.commit",
+      "utility.activate",
+      "utility.restart",
+    ]);
+    expect(harness.coordinator.isReady(NEW_SNAPSHOT_ID)).toBe(true);
+  });
+
+  it("fails closed before removing a profile or credential retained by Utility", async () => {
+    const harness = createHarness();
+    const removedCredentials: CredentialRef[] = [];
+    harness.utility.hasProfileReferences = async () => true;
+    const coordinator = new ProviderConfigurationCoordinator({
+      credentials: {
+        async removeUnreferenced(reference) {
+          removedCredentials.push(reference);
+          return true;
+        },
+      },
+      initialSnapshotId: OLD_SNAPSHOT_ID,
+      settings: harness.settings,
+      utility: harness.utility,
+    });
+
+    await expect(coordinator.remove({ profile_id: PROFILE_ID }))
+      .rejects.toMatchObject({ code: "PROVIDER_PROFILE_REFERENCED" });
+    expect(harness.events).toEqual([]);
+    expect(harness.settings.current().profiles).toEqual([PROFILE]);
+    expect(removedCredentials).toEqual([]);
+  });
+
   it("prepares settings and Utility before persistence and responds after activation", async () => {
     const harness = createHarness();
     const activation = deferred<{ snapshot_id: ProviderSnapshotId }>();

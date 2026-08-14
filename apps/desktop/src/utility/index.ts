@@ -51,6 +51,7 @@ import {
   LegacyHistoryImporter,
   FsProviderSnapshotStore,
   FsTaskStore,
+  FsTaskIndex,
   FsWorkflowTaskBindingPersistence,
   TaskResourceStore,
 } from "@onepix/persistence";
@@ -90,6 +91,8 @@ import {
   UtilityRenderBridgeClient,
   type UtilityBridgeMessagePort,
 } from "./media/preview-service.js";
+import { ProviderRetainedReferenceIndex } from
+  "./provider/profile-references.js";
 import { TemplateRenderService } from "./media/template-render-service.js";
 import {
   DefaultMediaRecoveryArtifactVerifier,
@@ -245,6 +248,10 @@ const checkpointStore = new FsCheckpointStore(tasksRoot);
 const eventJournal = new FsEventStore(tasksRoot);
 const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
   verify: verifyProviderConfigSnapshot,
+});
+const providerReferences = new ProviderRetainedReferenceIndex({
+  snapshots: providerSnapshotStore,
+  tasks: new FsTaskIndex(tasksRoot),
 });
 const artifactStore = new FsArtifactStore(tasksRoot, clock);
 const taskResourceStore = new TaskResourceStore(tasksRoot);
@@ -922,6 +929,7 @@ createUtilityRuntime(utilityPort, clock, {
   onShutdown: () => process.exit(0),
   previewService,
   providerHost: runtimeProviderHost,
+  providerReferences,
   renderBridge,
 });
 

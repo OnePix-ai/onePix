@@ -243,6 +243,39 @@ describe("provider credential bridge protocol", () => {
     host.dispose();
   });
 
+  it("reports only the exact credential reference while a bridge resolution is pending", async () => {
+    let release: ((bytes: Uint8Array) => void) | undefined;
+    const ports = channel();
+    const host = new ProviderCredentialBridgeHost({
+      async resolve() {
+        return await new Promise<Uint8Array>((resolve) => {
+          release = resolve;
+        });
+      },
+    });
+    host.attach(ports.hostPort);
+    const client = createClient(ports.utilityPort);
+
+    const pendingLease = client.resolve(
+      CREDENTIAL_REF,
+      PURPOSE,
+      new AbortController().signal,
+    );
+    await settle();
+
+    expect(host.hasPendingReference(CREDENTIAL_REF)).toBe(true);
+    expect(host.hasPendingReference(
+      "credential_01j00000000000000000000999" as CredentialRef,
+    )).toBe(false);
+
+    release?.(new TextEncoder().encode("provider-secret"));
+    const lease = await pendingLease;
+    await lease.use(async () => undefined);
+    expect(host.hasPendingReference(CREDENTIAL_REF)).toBe(false);
+    client.dispose();
+    host.dispose();
+  });
+
   it("transfers a Kling envelope as opaque lease bytes and wipes every bridge copy", async () => {
     const envelope = new TextEncoder().encode(
       '{"access_key":"fixture-access","kind":"kling-access-secret","schema_version":1,"secret_key":"fixture-secret"}',

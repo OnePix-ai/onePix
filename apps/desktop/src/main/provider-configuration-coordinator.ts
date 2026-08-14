@@ -6,6 +6,7 @@ import type {
 } from "@onepix/contracts";
 import {
   providerProfileDraftSchema,
+  type CredentialRef,
   type ProviderConfigSnapshot,
   type ProviderProfileDraft,
   type ProviderProfileId,
@@ -18,11 +19,25 @@ import type {
   PersistentProviderSettingsServiceContract,
   PreparedProviderSettingsUpdate,
 } from "./provider-settings-service.js";
+import { ProviderSettingsServiceError } from
+  "./provider-settings-service.js";
+import {
+  ProviderProfileMutationError,
+  type ProviderDefaultSetCommand,
+  type ProviderDefaultSetResult,
+  type ProviderProfileCreateCommand,
+  type ProviderProfileMutationResult,
+  type ProviderProfileRemoveCommand,
+  type ProviderProfileRemovedResult,
+  type ProviderProfileUpdateCommand,
+} from "./provider-profile-mutations.js";
 
 interface ProviderConfigurationUtility {
   activeSnapshotId(): ProviderSnapshotId | null;
   activatePrepared(preparedId: string): Promise<ProviderActivationResult>;
   discardPrepared(preparedId: string): Promise<void>;
+  hasCredentialReferences?(reference: CredentialRef): Promise<boolean>;
+  hasProfileReferences?(profileId: ProviderProfileId): Promise<boolean>;
   prepareSnapshot(
     snapshot: ProviderConfigSnapshot,
   ): Promise<PreparedProviderRegistry>;
@@ -35,19 +50,29 @@ interface ProviderConfigurationUtility {
   ): Promise<ProviderActivationResult>;
 }
 
+interface ProviderCredentialGarbageCollector {
+  removeUnreferenced(
+    reference: CredentialRef,
+    liveReferences: readonly CredentialRef[],
+  ): Promise<boolean>;
+}
+
 export interface ProviderConfigurationCoordinatorDependencies {
+  readonly credentials?: ProviderCredentialGarbageCollector;
   readonly initialSnapshotId: ProviderSnapshotId;
   readonly settings: PersistentProviderSettingsServiceContract;
   readonly utility: ProviderConfigurationUtility;
 }
 
 export class ProviderConfigurationCoordinator {
+  readonly #credentials: ProviderCredentialGarbageCollector | undefined;
   readonly #settings: PersistentProviderSettingsServiceContract;
   readonly #utility: ProviderConfigurationUtility;
   #lane: Promise<void> = Promise.resolve();
   #readySnapshotId: ProviderSnapshotId | null;
 
   constructor(dependencies: ProviderConfigurationCoordinatorDependencies) {
+    this.#credentials = dependencies.credentials;
     this.#settings = dependencies.settings;
     this.#utility = dependencies.utility;
     this.#readySnapshotId = dependencies.initialSnapshotId;
@@ -60,6 +85,90 @@ export class ProviderConfigurationCoordinator {
       () => undefined,
     );
     return result;
+  }
+
+  create(
+    command: ProviderProfileCreateCommand,
+  ): Promise<ProviderProfileMutationResult> {
+    return this.#enqueue(async () => {
+      const prepared = await this.#performMutation(
+        () => this.#settings.prepareCreate?.(command) ??
+          Promise.reject(new ProviderProfileMutationError(
+            "PROVIDER_CONFIGURATION_FAILED",
+          )),
+        "PROVIDER_CONFIGURATION_FAILED",
+      );
+      return profileMutationResult(prepared.profile);
+    });
+  }
+
+  update(
+    command: ProviderProfileUpdateCommand,
+  ): Promise<ProviderProfileMutationResult> {
+    return this.#enqueue(async () => {
+      const prepared = await this.#performMutation(
+        () => this.#settings.prepareUpdate?.(command) ??
+          Promise.reject(new ProviderProfileMutationError(
+            "PROVIDER_CONFIGURATION_FAILED",
+          )),
+        "PROVIDER_CONFIGURATION_FAILED",
+      );
+      return profileMutationResult(prepared.profile);
+    });
+  }
+
+  setDefault(
+    command: ProviderDefaultSetCommand,
+  ): Promise<ProviderDefaultSetResult> {
+    return this.#enqueue(async () => {
+      const prepared = await this.#performMutation(
+        () => this.#settings.prepareSetDefault?.(command) ??
+          Promise.reject(new ProviderProfileMutationError(
+            "PROVIDER_DEFAULT_INVALID",
+          )),
+        "PROVIDER_DEFAULT_INVALID",
+      );
+      return Object.freeze({
+        ...command,
+        provider_id: prepared.profile.provider_id,
+      });
+    });
+  }
+
+  remove(
+    command: ProviderProfileRemoveCommand,
+  ): Promise<ProviderProfileRemovedResult> {
+    return this.#enqueue(async () => {
+      const profile = this.#settings.current().profiles.find(
+        ({ profile_id }) => profile_id === command.profile_id,
+      );
+      if (profile === undefined) {
+        throw new ProviderProfileMutationError("PROVIDER_PROFILE_NOT_FOUND");
+      }
+      const referenced = await this.#profileReferenced(profile.profile_id);
+      if (referenced) {
+        throw new ProviderProfileMutationError("PROVIDER_PROFILE_REFERENCED");
+      }
+      await this.#performMutation(
+        () => this.#settings.prepareRemove?.(command) ??
+          Promise.reject(new ProviderProfileMutationError(
+            "PROVIDER_CONFIGURATION_FAILED",
+          )),
+        "PROVIDER_CONFIGURATION_FAILED",
+      );
+      if (profile.credential_ref !== undefined && this.#credentials !== undefined) {
+        const liveReferences = this.#settings.current().profiles.flatMap(
+          ({ credential_ref }) => credential_ref === undefined
+            ? []
+            : [credential_ref],
+        );
+        await this.#credentials.removeUnreferenced(
+          profile.credential_ref,
+          liveReferences,
+        ).catch(() => false);
+      }
+      return Object.freeze({ profile_id: profile.profile_id });
+    });
   }
 
   refreshWorkflows(profileId: ProviderProfileId): Promise<{
@@ -76,6 +185,62 @@ export class ProviderConfigurationCoordinator {
 
   isReady(snapshotId: ProviderSnapshotId): boolean {
     return this.#readySnapshotId === snapshotId;
+  }
+
+  #enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.#lane.then(operation);
+    this.#lane = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  async #profileReferenced(profileId: ProviderProfileId): Promise<boolean> {
+    try {
+      return this.#utility.hasProfileReferences === undefined ||
+        await this.#utility.hasProfileReferences(profileId);
+    } catch {
+      return true;
+    }
+  }
+
+  async #performMutation(
+    prepare: () => Promise<PreparedProviderSettingsUpdate>,
+    failureCode: string,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    let settingsCandidate: PreparedProviderSettingsUpdate | undefined;
+    let utilityCandidate: PreparedProviderRegistry | undefined;
+    let persisted = false;
+    try {
+      settingsCandidate = await prepare();
+      utilityCandidate = await this.#utility.prepareSnapshot(
+        settingsCandidate.snapshot,
+      );
+      await this.#settings.commitPrepared(
+        settingsCandidate.prepared_settings_id,
+      );
+      persisted = true;
+      const active = await this.#utility.activatePrepared(
+        utilityCandidate.prepared_id,
+      );
+      this.#assertMatching(settingsCandidate.snapshot.snapshot_id, active);
+      this.#readySnapshotId = active.snapshot_id;
+      return settingsCandidate;
+    } catch (error) {
+      if (settingsCandidate !== undefined) {
+        if (!persisted) {
+          await this.#discardBeforePersistence(
+            settingsCandidate,
+            utilityCandidate,
+          );
+        } else {
+          await this.#recoverPersistedSnapshot();
+        }
+      }
+      if (error instanceof ProviderSettingsServiceError) throw error;
+      throw new ProviderProfileMutationError(failureCode);
+    }
   }
 
   async #performApply(
@@ -234,6 +399,16 @@ export class ProviderConfigurationCoordinator {
 
 function providerConfigurationFailure(): Error {
   return new Error("Provider configuration update failed");
+}
+
+function profileMutationResult(
+  profile: SafeProviderProfileV4,
+): ProviderProfileMutationResult {
+  return Object.freeze({
+    alias: profile.alias,
+    enabled: profile.enabled,
+    profile_id: profile.profile_id,
+  });
 }
 
 function isUnchangedRefreshCandidate(
