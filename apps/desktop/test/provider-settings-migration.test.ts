@@ -254,6 +254,7 @@ describe("migrateLegacyProviderSettings", () => {
       display_name: "Legacy target",
       endpoint: { kind: "https", origin: "https://legacy.example", proxy: null },
       profile_id: OTHER_PROFILE_ID,
+      result_origins: ["https://legacy.example"],
     }));
     await providers.commitPrepared(prepared.prepared_settings_id);
   }

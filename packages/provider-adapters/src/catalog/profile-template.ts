@@ -2,6 +2,7 @@ import {
   providerAliasSchema,
   providerProfileIdSchema,
   safeProviderProfileV4Schema,
+  type ProviderEndpoint,
   type ProviderProfileV3,
   type ProviderSnapshotMigrationCatalog,
   type ProviderTemplate,
@@ -43,7 +44,7 @@ export function assertProfileMatchesTemplate(
   try {
     const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     const template = providerTemplateById(parsed.template_id);
-    if (!matchesTemplateIdentity(parsed, template)) throw profileMismatch();
+    if (!matchesTemplateAuthority(parsed, template)) throw profileMismatch();
     return cloneAndFreeze(parsed);
   } catch {
     throw profileMismatch();
@@ -52,28 +53,22 @@ export function assertProfileMatchesTemplate(
 
 export const providerSnapshotMigrationCatalog: ProviderSnapshotMigrationCatalog =
   Object.freeze({
-    resolve(profile: ProviderProfileV3) {
-      const providerMatches = listProviderTemplates().filter(
-        (template) => template.provider_id === profile.provider_id,
-      );
-      const adapterMatches = listProviderTemplates().filter((template) =>
-        sameAdapter(template.profile_defaults.adapter, profile.adapter)
-      );
-      const matches = providerMatches.filter((template) =>
-        adapterMatches.includes(template) &&
-        template.profile_defaults.credential_kind === profile.credential_kind &&
-        template.profile_defaults.endpoint.kind === profile.endpoint.kind
-      );
-      if (matches.length === 1) return migrationIdentity(matches[0]!);
-      const partialMatches = new Set([...providerMatches, ...adapterMatches]);
-      if (partialMatches.size > 1) {
-        throw new TypeError("Ambiguous legacy provider identity");
+    resolve(
+      profile: ProviderProfileV3,
+      context: Readonly<{ source_version: 1 | 2 | 3 }>,
+    ) {
+      const template = resolveLegacyTemplate(profile);
+      const normalized = context.source_version === 3
+        ? profile
+        : normalizePreV3Authority(profile, template);
+      if (!matchesLegacyTemplateAuthority(normalized, template)) {
+        throw unknownLegacyIdentity();
       }
-      throw new TypeError("Unknown legacy provider identity");
+      return migrationIdentity(template, normalized);
     },
   });
 
-function matchesTemplateIdentity(
+function matchesTemplateAuthority(
   profile: SafeProviderProfileV4,
   template: ProviderTemplate,
 ): boolean {
@@ -82,7 +77,11 @@ function matchesTemplateIdentity(
     profile.display_name === template.display_name &&
     sameAdapter(profile.adapter, template.profile_defaults.adapter) &&
     profile.credential_kind === template.profile_defaults.credential_kind &&
-    profile.endpoint.kind === template.profile_defaults.endpoint.kind;
+    sameJson(profile.config, {}) &&
+    matchesTemplateEndpoint(profile.endpoint, template) &&
+    sameJson(profile.limits, template.profile_defaults.limits) &&
+    matchesTemplateModels(profile.models, template) &&
+    matchesTemplateResultOrigins(profile, template);
 }
 
 function sameAdapter(
@@ -92,16 +91,229 @@ function sameAdapter(
   return left.id === right.id && left.version === right.version;
 }
 
-function migrationIdentity(template: ProviderTemplate): Readonly<{
+function migrationIdentity(
+  template: ProviderTemplate,
+  profile: ProviderProfileV3,
+): Readonly<{
   display_name: string;
+  profile: ProviderProfileV3;
   template_id: ProviderTemplateId;
   template_version: number;
 }> {
-  return Object.freeze({
+  return cloneAndFreeze({
     display_name: template.display_name,
+    profile,
     template_id: template.template_id,
     template_version: template.template_version,
   });
+}
+
+function resolveLegacyTemplate(profile: ProviderProfileV3): ProviderTemplate {
+  const providerMatches = listProviderTemplates().filter(
+    (template) => template.provider_id === profile.provider_id,
+  );
+  const adapterMatches = listProviderTemplates().filter((template) =>
+    sameAdapter(template.profile_defaults.adapter, profile.adapter)
+  );
+  const matches = providerMatches.filter((template) =>
+    adapterMatches.includes(template)
+  );
+  if (matches.length === 1) return matches[0]!;
+  if (providerMatches.length > 0 && adapterMatches.length > 0) {
+    throw new TypeError("Ambiguous legacy provider identity");
+  }
+  throw unknownLegacyIdentity();
+}
+
+function normalizePreV3Authority(
+  profile: ProviderProfileV3,
+  template: ProviderTemplate,
+): ProviderProfileV3 {
+  if (
+    template.profile_defaults.credential_kind === "none" &&
+    profile.credential_ref !== undefined
+  ) {
+    throw unknownLegacyIdentity();
+  }
+  const endpoint = normalizePreV3Endpoint(profile.endpoint, template);
+  return {
+    ...profile,
+    credential_kind: template.profile_defaults.credential_kind === "api-key"
+      ? "bearer"
+      : template.profile_defaults.credential_kind,
+    endpoint,
+    result_origins: [...expectedResultOrigins(endpoint, template)],
+  };
+}
+
+function normalizePreV3Endpoint(
+  endpoint: ProviderProfileV3["endpoint"],
+  template: ProviderTemplate,
+): ProviderProfileV3["endpoint"] {
+  const canonical = template.profile_defaults.endpoint;
+  if (canonical.kind === "https") {
+    if (endpoint.kind !== "https") throw unknownLegacyIdentity();
+    return {
+      ...canonical,
+      origin: hasEditableField(template, "origin", "origin")
+        ? endpoint.origin
+        : canonical.origin,
+    };
+  }
+  if (canonical.kind === "comfyui-local") {
+    return endpoint.kind === "comfyui-local"
+      ? {
+          ...canonical,
+          origin: hasEditableField(template, "origin", "origin")
+            ? endpoint.origin
+            : canonical.origin,
+          progress: hasEditableField(template, "enum", "progress")
+            ? endpoint.progress
+            : canonical.progress,
+        }
+      : canonical;
+  }
+  if (canonical.kind === "edge-speech") return canonical;
+  throw unknownLegacyIdentity();
+}
+
+function matchesLegacyTemplateAuthority(
+  profile: ProviderProfileV3,
+  template: ProviderTemplate,
+): boolean {
+  return matchesTemplateAuthority({
+    ...profile,
+    alias: template.display_name,
+    config: {},
+    display_name: template.display_name,
+    template_id: template.template_id,
+    template_version: template.template_version,
+  }, template);
+}
+
+function matchesTemplateEndpoint(
+  endpoint: ProviderEndpoint,
+  template: ProviderTemplate,
+): boolean {
+  const canonical = template.profile_defaults.endpoint;
+  if (endpoint.kind !== canonical.kind) return false;
+  if (endpoint.kind === "https" && canonical.kind === "https") {
+    return (
+      endpoint.origin === canonical.origin ||
+      hasEditableField(template, "origin", "origin")
+    ) && sameJson(endpoint.proxy, canonical.proxy);
+  }
+  if (
+    endpoint.kind === "comfyui-local" &&
+    canonical.kind === "comfyui-local"
+  ) {
+    return (
+      endpoint.origin === canonical.origin ||
+      hasEditableField(template, "origin", "origin")
+    ) && (
+      endpoint.progress === canonical.progress ||
+      editableEnumIncludes(template, "progress", endpoint.progress)
+    ) && endpoint.proxy === canonical.proxy;
+  }
+  if (endpoint.kind === "local-http" && canonical.kind === "local-http") {
+    return (
+      endpoint.origin === canonical.origin ||
+      hasEditableField(template, "origin", "origin")
+    ) && endpoint.proxy === canonical.proxy;
+  }
+  return sameJson(endpoint, canonical);
+}
+
+function matchesTemplateModels(
+  models: SafeProviderProfileV4["models"],
+  template: ProviderTemplate,
+): boolean {
+  const canonical = template.profile_defaults.models;
+  if (models.length !== canonical.length) return false;
+  const editableModelId = hasEditableField(template, "model-id", "model_id");
+  if (editableModelId && canonical.length !== 1) return false;
+  return models.every((model, index) => {
+    const expected = canonical[index];
+    if (expected === undefined) return false;
+    return sameJson(
+      editableModelId ? { ...model, model_id: expected.model_id } : model,
+      expected,
+    );
+  });
+}
+
+function matchesTemplateResultOrigins(
+  profile: Pick<SafeProviderProfileV4, "endpoint" | "result_origins">,
+  template: ProviderTemplate,
+): boolean {
+  return sameJson(
+    profile.result_origins,
+    expectedResultOrigins(profile.endpoint, template),
+  );
+}
+
+function expectedResultOrigins(
+  endpoint: ProviderEndpoint,
+  template: ProviderTemplate,
+): readonly string[] {
+  const canonical = template.profile_defaults;
+  if (
+    endpoint.kind === "https" &&
+    canonical.endpoint.kind === "https" &&
+    hasEditableField(template, "origin", "origin") &&
+    canonical.result_origins.length === 1 &&
+    canonical.result_origins[0] === canonical.endpoint.origin
+  ) {
+    return [endpoint.origin];
+  }
+  return canonical.result_origins;
+}
+
+function hasEditableField(
+  template: ProviderTemplate,
+  kind: ProviderTemplate["editable_fields"][number]["kind"],
+  name: string,
+): boolean {
+  return template.editable_fields.some(
+    (field) => field.kind === kind && field.name === name,
+  );
+}
+
+function editableEnumIncludes(
+  template: ProviderTemplate,
+  name: string,
+  value: string,
+): boolean {
+  return template.editable_fields.some((field) =>
+    field.kind === "enum" &&
+    field.name === name &&
+    field.options.includes(value)
+  );
+}
+
+function sameJson(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) &&
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((value, index) => sameJson(value, right[index]));
+  }
+  if (
+    left === null ||
+    right === null ||
+    typeof left !== "object" ||
+    typeof right !== "object"
+  ) {
+    return false;
+  }
+  const leftRecord = left as Readonly<Record<string, unknown>>;
+  const rightRecord = right as Readonly<Record<string, unknown>>;
+  const leftKeys = Object.keys(leftRecord).sort();
+  const rightKeys = Object.keys(rightRecord).sort();
+  return sameJson(leftKeys, rightKeys) && leftKeys.every(
+    (key) => sameJson(leftRecord[key], rightRecord[key]),
+  );
 }
 
 function cloneAndFreeze<Value>(value: Value): Value {
@@ -118,4 +330,8 @@ function cloneAndFreeze<Value>(value: Value): Value {
 
 function profileMismatch(): TypeError {
   return new TypeError("Provider profile does not match its template");
+}
+
+function unknownLegacyIdentity(): TypeError {
+  return new TypeError("Unknown legacy provider identity");
 }

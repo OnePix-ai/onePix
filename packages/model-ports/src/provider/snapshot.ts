@@ -707,18 +707,25 @@ type LegacyProviderConfigSnapshotBodyV3 = z.infer<
 >;
 
 export interface ProviderSnapshotMigrationCatalog {
-  resolve(profile: ProviderProfileV3): Readonly<{
+  resolve(
+    profile: ProviderProfileV3,
+    context: Readonly<{ source_version: 1 | 2 | 3 }>,
+  ): Readonly<{
     display_name: string;
+    profile: ProviderProfileV3;
     template_id: ProviderTemplateId;
     template_version: number;
   }>;
 }
 
-const migrationIdentitySchema = z.object({
+const migrationResolutionSchema = z.object({
   display_name: displayNameSchema,
+  profile: legacyV3SafeProviderProfileSchema,
   template_id: providerTemplateIdSchema,
   template_version: z.number().int().safe().positive(),
 }).strict();
+
+type ProviderMigrationResolution = z.infer<typeof migrationResolutionSchema>;
 
 function refineLegacySnapshotProfileIds(
   snapshot: { readonly profiles: readonly { readonly profile_id: string }[] },
@@ -755,7 +762,7 @@ export function migrateProviderSnapshotBody(
     : version === 2
     ? migrateV2ProviderSnapshotBody(legacyV2ProviderConfigSnapshotBodySchema.parse(value))
     : migrateV2ProviderSnapshotBody(migrateV1ProviderSnapshotBody(value));
-  return migrateV3ProviderSnapshotBody(legacyV3, catalog);
+  return migrateV3ProviderSnapshotBody(legacyV3, catalog, version);
 }
 
 function readLegacySnapshotVersion(value: unknown): 1 | 2 | 3 | undefined {
@@ -817,14 +824,24 @@ function migrateV2ProviderSnapshotBody(
 function migrateV3ProviderSnapshotBody(
   legacy: LegacyProviderConfigSnapshotBodyV3,
   catalog: ProviderSnapshotMigrationCatalog,
+  sourceVersion: 1 | 2 | 3,
 ): ProviderConfigSnapshotBody {
-  const identities = new Map(legacy.profiles.map((profile) => [
-    profile.profile_id,
-    migrationIdentitySchema.parse(catalog.resolve(profile)),
-  ]));
-  const aliases = allocateMigratedAliases(legacy.profiles, identities);
-  const profiles = z.array(safeProviderProfileV4Schema).parse(legacy.profiles.map((profile) => {
-    const identity = identities.get(profile.profile_id);
+  const resolutions = new Map(legacy.profiles.map((profile) => {
+    const resolution = migrationResolutionSchema.parse(catalog.resolve(
+      profile,
+      { source_version: sourceVersion },
+    ));
+    assertPreservedMigrationState(profile, resolution.profile);
+    return [profile.profile_id, resolution] as const;
+  }));
+  const normalizedProfiles = legacy.profiles.map((profile) => {
+    const resolution = resolutions.get(profile.profile_id);
+    if (resolution === undefined) throw new Error("PROVIDER_PROFILE_MIGRATION_FAILED");
+    return resolution.profile;
+  });
+  const aliases = allocateMigratedAliases(normalizedProfiles, resolutions);
+  const profiles = z.array(safeProviderProfileV4Schema).parse(normalizedProfiles.map((profile) => {
+    const identity = resolutions.get(profile.profile_id);
     const alias = aliases.get(profile.profile_id);
     if (identity === undefined || alias === undefined) {
       throw new Error("PROVIDER_PROFILE_MIGRATION_FAILED");
@@ -848,7 +865,7 @@ function migrateV3ProviderSnapshotBody(
 
 function allocateMigratedAliases(
   profiles: readonly ProviderProfileV3[],
-  identities: ReadonlyMap<ProviderProfileId, z.infer<typeof migrationIdentitySchema>>,
+  identities: ReadonlyMap<ProviderProfileId, ProviderMigrationResolution>,
 ): ReadonlyMap<ProviderProfileId, string> {
   const aliases = new Map<ProviderProfileId, string>();
   const usedByProvider = new Map<string, Set<string>>();
@@ -869,6 +886,21 @@ function allocateMigratedAliases(
     aliases.set(profile.profile_id, alias);
   }
   return aliases;
+}
+
+function assertPreservedMigrationState(
+  source: ProviderProfileV3,
+  normalized: ProviderProfileV3,
+): void {
+  if (
+    normalized.profile_id !== source.profile_id ||
+    normalized.provider_id !== source.provider_id ||
+    normalized.display_name !== source.display_name ||
+    normalized.enabled !== source.enabled ||
+    normalized.credential_ref !== source.credential_ref
+  ) {
+    throw new Error("PROVIDER_PROFILE_MIGRATION_FAILED");
+  }
 }
 
 function allocateOrdinalAlias(displayName: string, used: ReadonlySet<string>): string {

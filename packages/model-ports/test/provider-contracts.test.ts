@@ -52,12 +52,14 @@ const TEST_MIGRATION_CATALOG: ProviderSnapshotMigrationCatalog = {
     if (profile.provider_id === "comfyui.local") {
       return {
         display_name: "Local ComfyUI",
+        profile,
         template_id: "comfyui-local",
         template_version: 1,
       };
     }
     return {
       display_name: "OpenAI-compatible Text",
+      profile,
       template_id: "openai-compatible",
       template_version: 1,
     };
@@ -246,6 +248,44 @@ describe("provider contracts", () => {
       })).toThrowError(/MIGRATION_CATALOG_REQUIRED/u);
     },
   );
+
+  it("passes the source version to generic catalog normalization", () => {
+    const observed: Array<1 | 2 | 3> = [];
+    const sourceAwareCatalog: ProviderSnapshotMigrationCatalog = {
+      resolve(profile, context) {
+        observed.push(context.source_version);
+        return {
+          display_name: "OpenAI-compatible Text",
+          profile: {
+            ...profile,
+            result_origins: ["https://normalized.example"],
+          },
+          template_id: "openai-compatible",
+          template_version: 1,
+        };
+      },
+    };
+    const migrated = migrateProviderSnapshotBody({
+      defaults: {},
+      profiles: [{
+        adapter: textModel.adapter,
+        display_name: "Remote",
+        enabled: false,
+        endpoint: { kind: "https", origin: "https://provider.example", proxy: null },
+        limits,
+        models: [textModel],
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "openai-compatible",
+      }],
+      revision: 2,
+      schema_version: 2,
+    }, sourceAwareCatalog);
+
+    expect(observed).toEqual([2]);
+    expect(migrated.profiles[0]?.result_origins).toEqual([
+      "https://normalized.example",
+    ]);
+  });
 
   it("fails closed when a legacy default matches two profiles", () => {
     const body = {

@@ -57,7 +57,7 @@ const MODEL = {
   output_modalities: ["text", "json"] as const,
   parameter_schema: {},
   provider_id: "openai-compatible",
-  verified: true,
+  verified: false,
   version: "2025-04-14",
 };
 
@@ -316,10 +316,10 @@ describe("PersistentProviderSettingsService", () => {
           progress: "http",
           proxy: null,
         },
-        limits: LIMITS,
+        limits: { ...LIMITS, concurrency: 1 },
         models: [{
           adapter: { id: "comfyui", version: "1.0.0" },
-          capabilities: ["workflow"],
+          capabilities: ["speech", "workflow"],
           input_modalities: ["text", "image", "audio", "video"],
           model_id: "workflow-runtime",
           output_modalities: ["image", "audio", "video"],
@@ -359,7 +359,7 @@ describe("PersistentProviderSettingsService", () => {
     expect(upgraded.current()).toMatchObject({
       profiles: [{
         alias: "Local ComfyUI",
-        models: [{ capabilities: ["workflow"] }],
+        models: [{ capabilities: ["speech", "workflow"] }],
         profile_id: PROFILE_ID,
         provider_id: "comfyui.local",
         template_id: "comfyui-local",
@@ -387,13 +387,7 @@ describe("PersistentProviderSettingsService", () => {
     });
     expect(prepared.snapshot).toEqual(
       createProviderConfigSnapshot({
-        defaults: {
-          text: {
-            model_id: MODEL.model_id,
-            profile_id: PROFILE_ID,
-            provider_id: MODEL.provider_id,
-          },
-        },
+        defaults: {},
         profiles: [prepared.profile, ...dormantProfiles],
         revision: 1,
         schema_version: 4,
@@ -458,7 +452,6 @@ describe("PersistentProviderSettingsService", () => {
     expect(Object.isFrozen(prepared.profile.models[0]?.parameter_schema))
       .toBe(true);
     expect(Object.isFrozen(prepared.snapshot.defaults)).toBe(true);
-    expect(Object.isFrozen(prepared.snapshot.defaults.text)).toBe(true);
     expect(Object.isFrozen(prepared.snapshot.profiles)).toBe(true);
     expect(Object.isFrozen(prepared.snapshot.profiles[0]?.models)).toBe(true);
     expect(Reflect.set(
@@ -466,17 +459,17 @@ describe("PersistentProviderSettingsService", () => {
       "authorization",
       "injected-secret",
     )).toBe(false);
-    expect(Reflect.set(
-      prepared.snapshot.defaults.text!,
-      "model_id",
-      "mutated-model",
-    )).toBe(false);
+    expect(Reflect.set(prepared.snapshot.defaults, "text", {
+      model_id: "mutated-model",
+      profile_id: PROFILE_ID,
+      provider_id: MODEL.provider_id,
+    })).toBe(false);
 
     await service.commitPrepared(prepared.prepared_settings_id);
     expect(service.current().profiles[0]?.display_name).toBe(
       "OpenAI-compatible Text",
     );
-    expect(service.current().defaults.text?.model_id).toBe(MODEL.model_id);
+    expect(service.current().defaults).toEqual({});
     expect(JSON.stringify(service.current())).not.toContain("injected-secret");
     expect(await readFile(join(root, "providers.json"), "utf8"))
       .not.toContain("injected-secret");
