@@ -49,6 +49,9 @@ async function expectedDesktopIdentity(): Promise<{
 }
 
 async function useEnglish(page: Page): Promise<void> {
+  await page.getByTestId("configuration-nav").getByRole("button", {
+    name: /^(?:Settings|设置)$/u,
+  }).click();
   await page.locator(".language-preference__control").waitFor();
   await page.getByRole("button", { exact: true, name: "English" }).click();
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
@@ -240,6 +243,8 @@ async function expectSecureLaunch(
       "batch",
       "health",
       "history",
+      "library",
+      "project",
       "providers",
       "resource",
       "settings",
@@ -259,6 +264,7 @@ async function expectSecureLaunch(
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: onepix-media: onepix-resource:; media-src 'self' onepix-media:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'",
   );
   expect(effectiveMetaPolicy).not.toContain("'unsafe-inline'");
+  const routedAppUrl = page.url();
   const frameIdentity = await electronApp.evaluate(
     ({ BrowserWindow, webFrameMain }, expectedUrl) => {
       const matchingWindows = BrowserWindow.getAllWindows().filter(
@@ -283,7 +289,7 @@ async function expectSecureLaunch(
         url: frame.url,
       } as const;
     },
-    trustedAppUrl,
+    routedAppUrl,
   );
   expect(frameIdentity).toEqual({
     constructorName: "WebFrameMain",
@@ -292,7 +298,7 @@ async function expectSecureLaunch(
     matchingWindows: 1,
     origin: "onepix://app",
     topMatches: true,
-    url: trustedAppUrl,
+    url: routedAppUrl,
     webFrameMainType: "object",
   });
   await expect
@@ -427,6 +433,8 @@ previewTest("renders a production template through Main, Utility, and the previe
   page,
 }) => {
   await expectSecureLaunch(electronApp, page);
+  await page.locator(".new-task-button").click();
+  await page.getByRole("radio", { exact: true, name: "Manual" }).click();
   const template = page.locator("#tasks").getByRole("combobox", {
     exact: true,
     name: "Template",
@@ -436,9 +444,15 @@ previewTest("renders a production template through Main, Utility, and the previe
     template.getByRole("option", { name: previewBundle.displayName }),
   ).toBeAttached();
 
+  await page.getByRole("button", { exact: true, name: "Templates" }).click();
+  await expect(page.getByRole("combobox", {
+    exact: true,
+    name: "Preview template",
+  })).toHaveValue(/onepix\.320x180\.static-e2e/u);
+
   const previewRegion = page.getByRole("region", {
     exact: true,
-    name: "Template preview",
+    name: "Template visual preview",
   });
   const image = previewRegion.getByAltText(previewBundle.displayName, {
     exact: true,
@@ -589,6 +603,7 @@ test("persists provider settings and encrypted credentials without echo", async 
   ]));
   expect(JSON.stringify(directUpdate)).not.toContain(secret);
 
+  await page.evaluate(() => window.history.replaceState(null, "", "/index.html"));
   await page.reload({ waitUntil: "domcontentloaded" });
   await expectSecureLaunch(electronApp, page);
   await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
@@ -663,6 +678,8 @@ previewTest("survives a Utility crash after a task failure", async ({
   page,
 }, testInfo) => {
   await expectSecureLaunch(electronApp, page);
+  await page.locator(".new-task-button").click();
+  await page.getByRole("radio", { exact: true, name: "Manual" }).click();
 
   await page.getByRole("textbox", { name: "Script" }).fill("Utility crash recovery");
   await page.getByRole("button", { name: "Create video" }).click();

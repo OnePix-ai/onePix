@@ -1699,6 +1699,8 @@ describe("desktop package configuration", () => {
         "batch",
         "health",
         "history",
+        "library",
+        "project",
         "providers",
         "resource",
         "settings",

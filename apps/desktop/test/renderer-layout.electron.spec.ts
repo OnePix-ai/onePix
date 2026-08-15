@@ -877,6 +877,7 @@ describe("onePix renderer Electron layout fixture", () => {
           "batch",
           "health",
           "history",
+          "library",
           "project",
           "providers",
           "resource",
