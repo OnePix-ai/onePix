@@ -17,6 +17,7 @@ import {
 export interface WorkspaceShellProps {
   readonly appLabel: string;
   readonly context: React.ReactNode;
+  readonly contextLabel?: string;
   readonly drawer: WorkspaceDrawer | undefined;
   readonly location: string;
   readonly main: React.ReactNode;
@@ -41,6 +42,7 @@ type WorkspaceLayoutStyle = CSSProperties & {
 export function WorkspaceShell({
   appLabel,
   context,
+  contextLabel,
   drawer,
   location,
   main,
@@ -132,7 +134,7 @@ export function WorkspaceShell({
         </nav>
       </FocusDrawer>
       <FocusDrawer
-        label={t("workspace.files.projectTitle")}
+        label={contextLabel ?? t("workspace.files.projectTitle")}
         onClose={onDrawerClose}
         open={viewport !== "wide" && drawer === "files"}
         restoreFocusRef={filesTriggerRef}

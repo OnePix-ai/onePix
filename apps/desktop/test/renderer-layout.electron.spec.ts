@@ -1101,4 +1101,51 @@ describe("onePix renderer Electron layout fixture", () => {
       await closeRuntime(runtime);
     }
   }, 20_000);
+
+  it("keeps both wide workspace separators keyboard-operable without consuming the 640px center", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1280, 800);
+      const sidebar = runtime.page.getByRole("separator", {
+        name: "Resize project sidebar",
+      });
+      const context = runtime.page.getByRole("separator", {
+        name: "Resize context panel",
+      });
+      await sidebar.focus();
+      await sidebar.press("Shift+ArrowRight");
+      await context.focus();
+      await context.press("Shift+ArrowLeft");
+      expect(await sidebar.getAttribute("aria-valuenow")).toBe("252");
+      expect(await context.getAttribute("aria-valuenow")).toBe("292");
+      expect(await runtime.page.evaluate(() => ({
+        center: document.querySelector("main")?.getBoundingClientRect().width ?? 0,
+        overflows: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      }))).toEqual({ center: 736, overflows: false });
+      await context.focus();
+      await context.press("End");
+      await sidebar.focus();
+      await sidebar.press("End");
+      await context.focus();
+      await context.press("Home");
+      expect(await sidebar.getAttribute("aria-valuenow")).toBe("360");
+      expect(await context.getAttribute("aria-valuenow")).toBe("278");
+      expect(await runtime.page.evaluate(() => {
+        const sidebarWidth = Number(document.querySelector(
+          "[aria-label='Resize project sidebar']",
+        )?.getAttribute("aria-valuenow"));
+        const contextWidth = Number(document.querySelector(
+          "[aria-label='Resize context panel']",
+        )?.getAttribute("aria-valuenow"));
+        return {
+          centralBudget: innerWidth - sidebarWidth - contextWidth - 2,
+          centerAtLeastMinimum:
+            (document.querySelector("main")?.getBoundingClientRect().width ?? 0) >= 640,
+          overflows: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      })).toEqual({ centralBudget: 640, centerAtLeastMinimum: true, overflows: false });
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
 });

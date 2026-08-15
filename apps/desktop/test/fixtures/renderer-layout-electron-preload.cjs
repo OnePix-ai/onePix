@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 const providerUrl = `https://${"long-host-segment".repeat(20)}.onepix.invalid`;
 const historyFixtureChannel = "onepix-test:history-fixture";
+const workspaceFixtureChannel = "onepix-test:project-workspace-fixture";
 const providerFixtureChannel = "onepix-test:provider-fixture";
 const taskEventChannel = "onepix-test:layout-task-event";
 const updateCheckChannel = "onepix-test:update-check";
@@ -39,6 +40,7 @@ const preview = Object.freeze({
 });
 let batchActivityListener;
 let batchTopics = [];
+let fixtureTaskSequence = 0;
 let uiLanguage = "en-US";
 const updateListeners = new Set();
 const receiveUpdateStatus = (_event, status) => {
@@ -111,8 +113,13 @@ contextBridge.exposeInMainWorld("onePix", {
       batchActivityListener?.(cancelledBatchActivity());
       return { batch_id: batchId };
     },
-    start: async (input) => {
+    start: async (input, workspace) => {
       batchTopics = [...input.topics];
+      await ipcRenderer.invoke(workspaceFixtureChannel, {
+        operation: "startTask",
+        taskId: `task_fixture_batch_${String(++fixtureTaskSequence)}`,
+        workspace,
+      });
       return { batch_id: "layout_batch" };
     },
     subscribe: (_batchId, listener) => {
@@ -151,16 +158,9 @@ contextBridge.exposeInMainWorld("onePix", {
       operation: "list",
       query,
     }),
-    resourceUsage: async () => ({
-      active_execution_ms: 65_432,
-      cache_eligible_lookups: 8,
-      cache_hits: 6,
-      first_response_ms: 842,
-      generation_requests: 12,
-      input_tokens: 12_345,
-      output_tokens: 6_789,
-      schema_version: 1,
-      token_reporting: "complete",
+    resourceUsage: async (taskId) => ipcRenderer.invoke(workspaceFixtureChannel, {
+      operation: "resourceUsage",
+      taskId,
     }),
     saveVideo: async (taskId) => ipcRenderer.invoke(historyFixtureChannel, {
       operation: "saveVideo",
@@ -168,6 +168,7 @@ contextBridge.exposeInMainWorld("onePix", {
     }),
   },
   providers: {
+    i2vCatalog: async () => [],
     catalog: async () => ipcRenderer.invoke(providerFixtureChannel, {
       operation: "catalog",
     }),
@@ -198,16 +199,60 @@ contextBridge.exposeInMainWorld("onePix", {
     }),
   },
   project: {
-    listFiles: async (scope) => ({
-      cursor: null,
-      items: [],
-      schema_version: 1,
-      scope,
-      scope_revision: scope.kind === "global" ? 0 : 1,
+    create: async (selectionId, displayName) => ipcRenderer.invoke(workspaceFixtureChannel, {
+      displayName,
+      operation: "create",
+      selectionId,
     }),
-    list: async () => [],
-    openFolder: async () => undefined,
-    pickFolder: async () => undefined,
+    listFiles: async (scope, parentNodeId, cursor) => ipcRenderer.invoke(workspaceFixtureChannel, {
+      cursor,
+      operation: "listFiles",
+      parentNodeId,
+      scope,
+    }),
+    list: async () => ipcRenderer.invoke(workspaceFixtureChannel, { operation: "list" }),
+    openFolder: async (scope) => ipcRenderer.invoke(workspaceFixtureChannel, {
+      operation: "openFolder",
+      scope,
+    }),
+    pickFolder: async () => ipcRenderer.invoke(workspaceFixtureChannel, { operation: "pickFolder" }),
+    previewFile: async (scope, nodeId) => ipcRenderer.invoke(workspaceFixtureChannel, {
+      nodeId,
+      operation: "previewFile",
+      scope,
+    }),
+    referenceFile: async (scope, nodeId, taskId) => ipcRenderer.invoke(workspaceFixtureChannel, {
+      nodeId,
+      operation: "referenceFile",
+      scope,
+      taskId,
+    }),
+    referenceFileForAgent: async (scope, nodeId) => ipcRenderer.invoke(workspaceFixtureChannel, {
+      nodeId,
+      operation: "referenceFileForAgent",
+      scope,
+    }),
+    relocate: async (projectId, expectedRevision) => ipcRenderer.invoke(workspaceFixtureChannel, {
+      expectedRevision,
+      operation: "relocate",
+      projectId,
+    }),
+    remove: async (projectId, expectedRevision) => ipcRenderer.invoke(workspaceFixtureChannel, {
+      expectedRevision,
+      operation: "remove",
+      projectId,
+    }),
+    rename: async (projectId, displayName, expectedRevision) => ipcRenderer.invoke(workspaceFixtureChannel, {
+      displayName,
+      expectedRevision,
+      operation: "rename",
+      projectId,
+    }),
+    renameTask: async (taskId, displayName) => ipcRenderer.invoke(workspaceFixtureChannel, {
+      displayName,
+      operation: "renameTask",
+      taskId,
+    }),
   },
   resource: {
     select: async (taskId) => ({
@@ -231,7 +276,11 @@ contextBridge.exposeInMainWorld("onePix", {
     cancel: async (taskId) => ({ task_id: taskId }),
     prepare: async () => ({ task_id: "layout_task" }),
     resume: async (taskId) => ({ task_id: taskId }),
-    start: async (taskId) => ({ task_id: taskId }),
+    start: async (taskId, _input, workspace) => ipcRenderer.invoke(workspaceFixtureChannel, {
+      operation: "startTask",
+      taskId,
+      workspace,
+    }),
     subscribe: (_taskId, listener) => {
       const receive = (_event, taskEvent) => listener(taskEvent);
       let active = true;

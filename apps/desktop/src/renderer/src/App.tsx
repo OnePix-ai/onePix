@@ -36,6 +36,24 @@ import {
 } from "./features/templates/template-entry.js";
 import { LocaleProvider, useI18n } from "./localization/LocaleProvider.js";
 
+const workspacePanelWidthsStorageKey = "onepix.workspace.panel-widths.v1";
+
+function restoredPanelWidths(): { readonly context?: number; readonly sidebar?: number } {
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(
+      workspacePanelWidthsStorageKey,
+    ) ?? "null");
+    if (value === null || typeof value !== "object") return {};
+    const candidate = value as Record<string, unknown>;
+    return {
+      ...(typeof candidate.context === "number" ? { context: candidate.context } : {}),
+      ...(typeof candidate.sidebar === "number" ? { sidebar: candidate.sidebar } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
 function Workbench(): React.JSX.Element {
   const api = window.onePix;
   const { t } = useI18n();
@@ -43,7 +61,7 @@ function Workbench(): React.JSX.Element {
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [workspace, dispatchWorkspace] = useReducer(
     reduceWorkspaceState,
-    { viewportWidth: window.innerWidth },
+    { panelWidths: restoredPanelWidths(), viewportWidth: window.innerWidth },
     initialWorkspaceState,
   );
   const [templateEntry, setTemplateEntry] = useState<TemplateEntryRequest>();
@@ -104,6 +122,17 @@ function Workbench(): React.JSX.Element {
     window.addEventListener("resize", updateLayout);
     return () => window.removeEventListener("resize", updateLayout);
   }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        workspacePanelWidthsStorageKey,
+        JSON.stringify(workspace.panelWidths),
+      );
+    } catch {
+      // A blocked browser storage area only loses this cosmetic preference.
+    }
+  }, [workspace.panelWidths]);
 
   const workflowCatalogChanged = useCallback(() => {
     setWorkflowCatalogRevision((revision) => revision + 1);
@@ -359,6 +388,9 @@ function Workbench(): React.JSX.Element {
     <WorkspaceShell
       appLabel={t("app.label")}
       context={currentContext}
+      contextLabel={fileProject === undefined
+        ? t("workspace.files.globalTitle")
+        : t("workspace.files.projectTitle")}
       drawer={workspace.drawer}
       location={location}
       main={currentSurfaces}
