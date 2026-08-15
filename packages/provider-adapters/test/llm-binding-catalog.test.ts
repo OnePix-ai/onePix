@@ -115,6 +115,7 @@ function bindingFacts(binding: ReturnType<typeof listLlmProtocolBindings>[number
     provider_id: _providerId,
     template_id: _templateId,
     template_version: _templateVersion,
+    redirect_policy: _redirectPolicy,
     ...facts
   } = binding;
   return facts;
@@ -173,7 +174,7 @@ describe("reviewed LLM protocol binding catalog", () => {
     expect(listLlmProtocolBindings()).toBe(first);
     expect(Object.isFrozen(first)).toBe(true);
     for (const binding of first) {
-      expect(Object.keys(binding).sort()).toEqual([
+      const expectedKeys = [
         "auth",
         "base_path",
         "chat_path",
@@ -182,10 +183,12 @@ describe("reviewed LLM protocol binding catalog", () => {
         "endpoint_policy",
         "models_path",
         "provider_id",
+        ...(binding.redirect_policy === undefined ? [] : ["redirect_policy"]),
         "stream",
         "template_id",
         "template_version",
-      ]);
+      ];
+      expect(Object.keys(binding).sort()).toEqual(expectedKeys.sort());
       expect(Object.isFrozen(binding)).toBe(true);
       if (binding.credential_placement !== null) {
         expect(Object.isFrozen(binding.credential_placement)).toBe(true);
@@ -215,6 +218,38 @@ describe("reviewed LLM protocol binding catalog", () => {
     expect(Object.isFrozen(parsed.credential_placement)).toBe(true);
     placement.kind = "mutated";
     expect(parsed.credential_placement).toEqual({ kind: "bearer" });
+  });
+
+  it("accepts only an absent or exact reject redirect policy without reading accessors", () => {
+    const ordinary = { ...listLlmProtocolBindings()[0] };
+    let getterReads = 0;
+    const accessor = { ...ordinary };
+    Object.defineProperty(accessor, "redirect_policy", {
+      enumerable: true,
+      get() {
+        getterReads += 1;
+        return "reject";
+      },
+    });
+    const nonEnumerable = { ...ordinary };
+    Object.defineProperty(nonEnumerable, "redirect_policy", {
+      enumerable: false,
+      value: "reject",
+    });
+    for (const candidate of [
+      { ...ordinary, redirect_policy: undefined },
+      { ...ordinary, redirect_policy: "same-origin-read" },
+      accessor,
+      nonEnumerable,
+      { ...ordinary, [Symbol("redirect_policy")]: "reject" },
+    ]) {
+      expect(llmProtocolBindingSchema.safeParse(candidate).success).toBe(false);
+    }
+    expect(getterReads).toBe(0);
+    expect(llmProtocolBindingSchema.parse({
+      ...ordinary,
+      redirect_policy: "reject",
+    }).redirect_policy).toBe("reject");
   });
 
   it("contains hostile reflection failures and never executes accessors", () => {

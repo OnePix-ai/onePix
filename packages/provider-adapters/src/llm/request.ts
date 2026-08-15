@@ -68,6 +68,9 @@ export function buildLlmChatRequest(
       }),
       method: "POST" as const,
       operation: "non-idempotent-submit" as const,
+      ...(authority.binding.redirect_policy === "reject"
+        ? { redirectPolicy: "reject" as const }
+        : {}),
       target: codecFor(authority.binding).chatTarget(
         authority.profile,
       ),
@@ -96,6 +99,9 @@ export function buildLlmModelsRequest(
       headers: Object.freeze({ accept: "application/json" }),
       method: "GET" as const,
       operation: "read" as const,
+      ...(authority.binding.redirect_policy === "reject"
+        ? { redirectPolicy: "reject" as const }
+        : {}),
       target: codecFor(authority.binding).modelsTarget(
         authority.profile,
       ),

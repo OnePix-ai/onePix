@@ -6,7 +6,7 @@ import {
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 
-const bindingFieldNames = Object.freeze([
+const requiredBindingFieldNames = Object.freeze([
   "auth",
   "base_path",
   "chat_path",
@@ -18,6 +18,9 @@ const bindingFieldNames = Object.freeze([
   "stream",
   "template_id",
   "template_version",
+] as const);
+const optionalBindingFieldNames = Object.freeze([
+  "redirect_policy",
 ] as const);
 
 const canonicalOperationPathSchema = z.string().refine(
@@ -67,6 +70,7 @@ const llmProtocolBindingObjectSchema = z.object({
   ]),
   models_path: canonicalOperationPathSchema.nullable(),
   provider_id: providerIdSchema,
+  redirect_policy: z.literal("reject").optional(),
   stream: z.literal(false),
   template_id: providerTemplateIdSchema,
   template_version: z.literal(1),
@@ -100,6 +104,7 @@ export interface LlmProtocolBinding {
     | "loopback";
   readonly models_path: string | null;
   readonly provider_id: string;
+  readonly redirect_policy?: "reject";
   readonly stream: false;
   readonly template_id: string;
   readonly template_version: 1;
@@ -143,10 +148,42 @@ export function snapshotLlmBindingProfileIdentity(
 
 function snapshotBindingInput(value: unknown): unknown {
   try {
-    return snapshotExactRecord(value, bindingFieldNames);
+    return snapshotBindingRecord(value);
   } catch {
     return null;
   }
+}
+
+function snapshotBindingRecord(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("LLM binding is invalid");
+  }
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError("LLM binding is invalid");
+  }
+  const keys = Reflect.ownKeys(value);
+  const allowedNames = [
+    ...requiredBindingFieldNames,
+    ...optionalBindingFieldNames,
+  ];
+  if (
+    keys.length < requiredBindingFieldNames.length ||
+    keys.length > allowedNames.length ||
+    keys.some((key) =>
+      typeof key !== "string" || !allowedNames.some((name) => name === key)
+    ) ||
+    requiredBindingFieldNames.some((name) => !keys.includes(name))
+  ) {
+    throw new TypeError("LLM binding is invalid");
+  }
+  if (
+    keys.includes("redirect_policy") &&
+    ownDataValue(value, "redirect_policy") === undefined
+  ) {
+    throw new TypeError("LLM binding is invalid");
+  }
+  return snapshotExactRecord(value, keys as string[]);
 }
 
 function snapshotExactRecord(

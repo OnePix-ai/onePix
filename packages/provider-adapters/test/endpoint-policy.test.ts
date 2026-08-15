@@ -21,6 +21,7 @@ describe("provider endpoint policy", () => {
 
   it.each([
     "http://provider.example",
+    "http://127.0.0.1:11434",
     "https://user:pass@provider.example",
     "https://provider.example/path",
     "https://127.0.0.1",

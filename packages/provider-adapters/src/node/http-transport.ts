@@ -24,7 +24,6 @@ import { createProviderFailure } from "../core/failure.js";
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type {
   AuthorizedOrigin,
-  CanonicalProviderHttpRequest,
   ProviderHttpMultipart,
   ProviderHttpRequest,
   ProviderHttpRequestInput,
@@ -36,6 +35,10 @@ import {
   snapshotComposedProviderRequestTarget,
 } from "../http/request-target.js";
 import { isAuthorizedProviderRedirect } from "../internal/provider-http-redirect.js";
+import {
+  authorizedLocalProviderOriginForRequest,
+  transferLocalProviderRequestAuthority,
+} from "../internal/provider-local-http-authority.js";
 import {
   observeProviderHttpTransportRequest,
   observeProviderHttpTransportSelection,
@@ -313,7 +316,9 @@ export class ProviderHttpTransportRuntime {
     input: ProviderHttpRequest,
     signal: AbortSignal,
   ): Promise<AuthorizedRoute> {
-    const target = await withPhaseTimeout(
+    const localTarget = authorizedLocalProviderOriginForRequest(input);
+    if (localTarget !== undefined && signal.aborted) throw new RequestAbortedError();
+    const target = localTarget ?? await withPhaseTimeout(
       this.#endpointPolicy.authorize(input.origin, signal),
       input.limits.connect_timeout_ms,
       signal,
@@ -335,43 +340,26 @@ interface AuthorizedRoute {
 }
 
 export function snapshotProviderHttpRequest(input: ProviderHttpRequestInput): ProviderHttpRequest {
-  if (hasOwnCanonicalProviderTarget(input)) {
-    if (
-      Reflect.has(input, "origin") ||
-      Reflect.has(input, "path") ||
-      Reflect.has(input, "query")
-    ) {
-      throw configInvalid();
-    }
-    const descriptor = Object.getOwnPropertyDescriptor(input, "target");
-    if (
-      descriptor === undefined ||
-      !("value" in descriptor) ||
-      !descriptor.enumerable
-    ) {
-      throw configInvalid();
-    }
-    const callerTarget = snapshotComposedProviderRequestTarget(descriptor.value);
-    if (callerTarget === undefined) throw configInvalid();
-    let target: URL;
-    try {
-      target = composeProviderRequestTarget(
-        callerTarget.origin,
-        "",
-        callerTarget.pathname,
-      );
-    } catch {
-      throw configInvalid();
-    }
-    if (target.href !== callerTarget.href) throw configInvalid();
-    const { target: _target, ...common } = input;
-    return snapshotProviderHttpRequest({
-      ...common,
-      origin: target.origin,
-      path: target.pathname,
-    });
+  let hasCanonicalTarget: boolean;
+  try {
+    hasCanonicalTarget = Object.prototype.hasOwnProperty.call(input, "target");
+  } catch {
+    throw configInvalid();
   }
-  if (Reflect.has(input, "target")) throw configInvalid();
+  if (hasCanonicalTarget) {
+    return snapshotCanonicalProviderHttpRequest(input);
+  }
+  try {
+    if (Reflect.has(input, "target")) throw configInvalid();
+  } catch {
+    throw configInvalid();
+  }
+  return snapshotLegacyProviderHttpRequest(input as ProviderHttpRequest);
+}
+
+function snapshotLegacyProviderHttpRequest(
+  input: ProviderHttpRequest,
+): ProviderHttpRequest {
   if (
     input.method !== "DELETE" &&
     input.method !== "GET" &&
@@ -470,10 +458,65 @@ export function snapshotProviderHttpRequest(input: ProviderHttpRequestInput): Pr
   });
 }
 
-function hasOwnCanonicalProviderTarget(
+function snapshotCanonicalProviderHttpRequest(
   input: ProviderHttpRequestInput,
-): input is CanonicalProviderHttpRequest {
-  return Object.prototype.hasOwnProperty.call(input, "target");
+): ProviderHttpRequest {
+  try {
+    if (input === null || typeof input !== "object") throw configInvalid();
+    const prototype = Object.getPrototypeOf(input);
+    if (prototype !== Object.prototype && prototype !== null) throw configInvalid();
+    if (
+      Reflect.has(input, "origin") ||
+      Reflect.has(input, "path") ||
+      Reflect.has(input, "query")
+    ) {
+      throw configInvalid();
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(input, "target");
+    if (
+      descriptor === undefined ||
+      !("value" in descriptor) ||
+      !descriptor.enumerable
+    ) {
+      throw configInvalid();
+    }
+    const callerTarget = snapshotComposedProviderRequestTarget(descriptor.value);
+    if (callerTarget === undefined) throw configInvalid();
+    let target: URL;
+    try {
+      target = composeProviderRequestTarget(
+        callerTarget.origin,
+        "",
+        callerTarget.pathname,
+      );
+    } catch {
+      throw configInvalid();
+    }
+    if (target.href !== callerTarget.href) throw configInvalid();
+    const common = Object.create(null) as Record<string, unknown>;
+    for (const key of Reflect.ownKeys(input)) {
+      if (key === "target") continue;
+      if (typeof key !== "string") throw configInvalid();
+      const commonDescriptor = Object.getOwnPropertyDescriptor(input, key);
+      if (
+        commonDescriptor === undefined ||
+        !("value" in commonDescriptor) ||
+        !commonDescriptor.enumerable
+      ) {
+        throw configInvalid();
+      }
+      common[key] = commonDescriptor.value;
+    }
+    const request = snapshotProviderHttpRequest({
+      ...common,
+      origin: target.origin,
+      path: target.pathname,
+    } as ProviderHttpRequestInput);
+    transferLocalProviderRequestAuthority(descriptor.value, request);
+    return request;
+  } catch {
+    throw configInvalid();
+  }
 }
 
 function snapshotProviderQuery(

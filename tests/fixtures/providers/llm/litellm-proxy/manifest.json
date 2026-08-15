@@ -1,0 +1,15 @@
+{
+  "authority": {
+    "binding": { "auth": "optional-bearer", "base_path": "/v1", "chat_path": "/chat/completions", "codec": "openai-chat", "credential_placement": { "kind": "bearer" }, "endpoint_policy": "https-or-loopback", "models_path": null, "redirect_policy": "reject", "stream": false },
+    "template": { "credential_kind": "bearer", "credential_required": false, "default_origin": "http://127.0.0.1:4000", "endpoint_kind": "local-http" }
+  },
+  "credential_modes": ["none", "bearer"],
+  "endpoint_origin": "http://127.0.0.1:4000",
+  "https_origin": "https://litellm.example",
+  "model_id": "litellm-fixture-model",
+  "protocol_source": { "reviewed_at": "2026-08-15", "url": "https://docs.litellm.ai/docs/proxy/user_keys" },
+  "request": { "body": "{\"max_tokens\":64,\"messages\":[{\"content\":\"Return one quiet city.\",\"role\":\"user\"}],\"model\":\"litellm-fixture-model\",\"n\":1,\"stream\":false,\"temperature\":0.25}", "credential_placement": { "kind": "bearer" }, "headers": { "accept": "application/json", "content-type": "application/json" }, "method": "POST", "target": "http://127.0.0.1:4000/v1/chat/completions" },
+  "response": { "body": "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Quiet city\",\"role\":\"assistant\"}}],\"model\":\"litellm-fixture-model\",\"usage\":{\"completion_tokens\":2,\"prompt_tokens\":4,\"total_tokens\":6}}", "expected": { "adapter": { "id": "llm-text", "version": "1.0.0" }, "diagnostics": [], "response": "Quiet city", "response_format": "text", "usage": { "input_tokens": 4, "output_tokens": 2, "total_tokens": 6 } }, "headers": {}, "status": 200 },
+  "template_id": "litellm-proxy",
+  "template_version": 1
+}
