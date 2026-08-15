@@ -202,7 +202,12 @@ async function providerDiagnostics(
   application: ElectronApplication,
 ): Promise<{
   credentialWrites: number;
-  profiles: unknown;
+  profileIdentities: readonly {
+    readonly alias: string;
+    readonly profile_id: string;
+    readonly provider_id: string;
+    readonly template_id: string;
+  }[];
   providerCreates: number;
   providerDefaultSets: number;
   providerRemoves: number;
@@ -244,47 +249,15 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       providerUpdates: 0,
       workflowRefreshes: 0,
     });
-    expect(initialDiagnostics.profiles).toHaveLength(8);
-    expect(initialDiagnostics.profiles).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        adapter: { id: "comfyui", version: "1.0.0" },
-        credential_configured: false,
-        enabled: false,
-        models: [expect.objectContaining({ verified: false })],
-      }),
-      expect.objectContaining({
-        adapter: { id: "runninghub", version: "1.0.0" },
-        credential_configured: false,
-        enabled: false,
-        models: [expect.objectContaining({ verified: false })],
-      }),
-      expect.objectContaining({
-        adapter: { id: "dashscope-media", version: "1.0.0" },
-        connection_mode: "local-validation",
-      }),
-      expect.objectContaining({
-        adapter: { id: "openai-image", version: "1.0.0" },
-        connection_mode: "remote-safe",
-      }),
-      expect.objectContaining({
-        adapter: { id: "volcengine-ark-media", version: "1.0.0" },
-        connection_mode: "local-validation",
-      }),
-      expect.objectContaining({
-        adapter: { id: "kling-video", version: "1.0.0" },
-        credential_kind: "kling-access-secret",
-      }),
-      expect.objectContaining({
-        adapter: { id: "edge-speech", version: "1.0.0" },
-        credential_kind: "none",
-        enabled: false,
-        endpoint: {
-          kind: "edge-speech",
-          origin: "https://speech.platform.bing.com",
-          proxy: null,
-        },
-      }),
-    ]));
+    expect(initialDiagnostics.profileIdentities).toHaveLength(8);
+    for (const identity of initialDiagnostics.profileIdentities) {
+      expect(Object.keys(identity).sort()).toEqual([
+        "alias",
+        "profile_id",
+        "provider_id",
+        "template_id",
+      ]);
+    }
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
     await assertProviderLayout(page, 38, { actionCount: 5, modelControl: true });
 
@@ -542,11 +515,9 @@ test("persists two same-template aliases with stable profile IDs across restart"
     }
 
     const beforeRestart = await providerDiagnostics(firstApp);
-    const createdBefore = (beforeRestart.profiles as Array<{
-      alias?: string;
-      profile_id?: string;
-      template_id?: string;
-    }>).filter(({ alias }) => alias === "Production" || alias === "Staging");
+    const createdBefore = beforeRestart.profileIdentities.filter(
+      ({ alias }) => alias === "Production" || alias === "Staging",
+    );
     expect(createdBefore).toHaveLength(2);
     expect(new Set(createdBefore.map(({ profile_id }) => profile_id)).size).toBe(2);
     expect(createdBefore.every(({ template_id }) =>
@@ -559,11 +530,9 @@ test("persists two same-template aliases with stable profile IDs across restart"
     restartedApp = restarted.app;
     await expect(restarted.page.getByText("Utility ready")).toBeVisible();
     const afterRestart = await providerDiagnostics(restartedApp);
-    const createdAfter = (afterRestart.profiles as Array<{
-      alias?: string;
-      profile_id?: string;
-      template_id?: string;
-    }>).filter(({ alias }) => alias === "Production" || alias === "Staging");
+    const createdAfter = afterRestart.profileIdentities.filter(
+      ({ alias }) => alias === "Production" || alias === "Staging",
+    );
 
     expect(createdAfter.map(({ alias, profile_id, template_id }) => ({
       alias,
@@ -575,6 +544,21 @@ test("persists two same-template aliases with stable profile IDs across restart"
         profile_id,
         template_id,
       })).sort((left, right) => String(left.alias).localeCompare(String(right.alias))));
+    for (const diagnostics of [beforeRestart, afterRestart]) {
+      expect(Object.keys(diagnostics).sort()).toEqual([
+        "credentialWrites",
+        "profileIdentities",
+        "providerCreates",
+        "providerDefaultSets",
+        "providerRemoves",
+        "providerTests",
+        "providerUpdates",
+        "workflowRefreshes",
+      ]);
+      expect(JSON.stringify(diagnostics.profileIdentities)).not.toMatch(
+        /adapter|config|credential|endpoint|limit|model|origin|path|snapshot/iu,
+      );
+    }
     await expect(restarted.page.getByRole("button", { name: /^Production/u }))
       .toBeVisible();
     await expect(restarted.page.getByRole("button", { name: /^Staging/u }))

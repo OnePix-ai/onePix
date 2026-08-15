@@ -21,6 +21,12 @@ const DETERMINISTIC_SELECTION = {
   profile_id: "provider_profile_00000000000000000000000000",
   provider_id: "deterministic",
 } as const;
+const DETERMINISTIC_SELECTION_KEY = JSON.stringify([
+  DETERMINISTIC_SELECTION.profile_id,
+  DETERMINISTIC_SELECTION.provider_id,
+  DETERMINISTIC_SELECTION.model_id,
+  null,
+]);
 
 async function useEnglish(page: Page): Promise<void> {
   await page.locator(".language-preference__control").waitFor();
@@ -36,6 +42,7 @@ interface MainDiagnostics {
     readonly mode: string;
     readonly pipelineId: string;
     readonly pipelineVersion: string;
+    readonly providerSnapshotId: string;
     readonly selections: readonly {
       readonly purpose: string;
       readonly selection: typeof DETERMINISTIC_SELECTION;
@@ -105,6 +112,11 @@ async function waitForAssetForm(page: Page): Promise<void> {
   const select = page.getByRole("button", { name: "Select assets" });
   await expect(select).toBeVisible();
   await expect(select).toBeEnabled();
+  for (const name of ["Assets analysis provider", "Direction provider", "Speech"]) {
+    const capability = page.getByRole("combobox", { name });
+    await capability.selectOption(DETERMINISTIC_SELECTION_KEY);
+    await expect(capability).toHaveValue(DETERMINISTIC_SELECTION_KEY);
+  }
 }
 
 async function selectAssetPair(page: Page): Promise<void> {
@@ -243,7 +255,12 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await page.getByRole("spinbutton", { name: "Duration (seconds)" }).fill("15");
     await page.getByRole("button", { name: "Create video" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
-    expect((await diagnostics(app)).taskStarts.at(-1)).toMatchObject({
+    const exactFirstStart = (await diagnostics(app)).taskStarts.at(-1)!;
+    expect(exactFirstStart.providerSnapshotId)
+      .toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+    expect(exactFirstStart.providerSnapshotId.slice("provider_snapshot_".length))
+      .toMatch(/^[a-f0-9]{64}$/u);
+    expect(exactFirstStart).toMatchObject({
       selections: [
         { purpose: "analysis", selection: DETERMINISTIC_SELECTION },
         { purpose: "text", selection: DETERMINISTIC_SELECTION },
@@ -306,6 +323,9 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     expect(snapshot.windowId).toBe(initialWindow);
     expect(snapshot.taskStarts).toHaveLength(3);
     for (const start of snapshot.taskStarts) {
+      expect(start.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+      expect(start.providerSnapshotId.slice("provider_snapshot_".length))
+        .toMatch(/^[a-f0-9]{64}$/u);
       expect(start).toMatchObject({
         mode: "asset-based",
         pipelineId: "asset-based",

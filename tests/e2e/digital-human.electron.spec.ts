@@ -31,6 +31,16 @@ const VIDEO_SELECTION = {
   profile_id: "provider_profile_00000000000000000000000002",
   provider_id: "dashscope",
 } as const;
+const optionKey = (selection: {
+  readonly model_id: string;
+  readonly profile_id: string;
+  readonly provider_id: string;
+}) => JSON.stringify([
+  selection.profile_id,
+  selection.provider_id,
+  selection.model_id,
+  null,
+]);
 
 async function useEnglish(page: Page): Promise<void> {
   await page.locator(".language-preference__control").waitFor();
@@ -46,6 +56,7 @@ interface MainDiagnostics {
     readonly mode: string;
     readonly pipelineId: string;
     readonly pipelineVersion: string;
+    readonly providerSnapshotId: string;
     readonly selections: readonly {
       readonly purpose: string;
       readonly selection: typeof DETERMINISTIC_SELECTION | typeof PRESENTER_SELECTION |
@@ -119,6 +130,15 @@ async function waitForAvatar(page: Page): Promise<void> {
   const selectCharacter = page.getByRole("button", { name: "Select character" });
   await expect(selectCharacter).toBeVisible();
   await expect(selectCharacter).toBeEnabled();
+  for (const [name, selection] of [
+    ["Narration provider", DETERMINISTIC_SELECTION],
+    ["Create video provider", VIDEO_SELECTION],
+    ["Speech", DETERMINISTIC_SELECTION],
+  ] as const) {
+    const capability = page.getByRole("combobox", { name });
+    await capability.selectOption(optionKey(selection));
+    await expect(capability).toHaveValue(optionKey(selection));
+  }
 }
 
 async function selectRole(page: Page, role: "character" | "product"): Promise<void> {
@@ -133,6 +153,11 @@ async function useMode(page: Page, mode: "Custom" | "Product"): Promise<void> {
   const button = page.getByRole("button", { name: mode, exact: true });
   await button.click();
   await expect(button).toHaveAttribute("aria-pressed", "true");
+  if (mode === "Product") {
+    const capability = page.getByRole("combobox", { name: "Character provider" });
+    await capability.selectOption(optionKey(PRESENTER_SELECTION));
+    await expect(capability).toHaveValue(optionKey(PRESENTER_SELECTION));
+  }
 }
 
 async function replaceText(page: Page, name: string, value: string): Promise<void> {
@@ -300,7 +325,12 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await replaceText(page, "Narration", "A supplied product narration.");
     await page.getByRole("button", { name: "Create video" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
-    expect((await diagnostics(app)).taskStarts.at(-1)).toMatchObject({
+    const exactFirstStart = (await diagnostics(app)).taskStarts.at(-1)!;
+    expect(exactFirstStart.providerSnapshotId)
+      .toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+    expect(exactFirstStart.providerSnapshotId.slice("provider_snapshot_".length))
+      .toMatch(/^[a-f0-9]{64}$/u);
+    expect(exactFirstStart).toMatchObject({
       selections: [
         { purpose: "text", selection: DETERMINISTIC_SELECTION },
         { purpose: "speech", selection: DETERMINISTIC_SELECTION },
@@ -411,6 +441,9 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
       "custom",
     ]);
     for (const start of snapshot.taskStarts) {
+      expect(start.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+      expect(start.providerSnapshotId.slice("provider_snapshot_".length))
+        .toMatch(/^[a-f0-9]{64}$/u);
       expect(start).toMatchObject({
         pipelineId: "digital-human",
         pipelineVersion: "1.0.0",

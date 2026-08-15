@@ -44,6 +44,7 @@ interface BatchSummary {
 interface MainDiagnostics {
   readonly activeBatchSubscriptions: number;
   readonly taskStarts: readonly {
+    readonly providerSnapshotId: string;
     readonly selections: readonly {
       readonly purpose: string;
       readonly selection: typeof DETERMINISTIC_SELECTION;
@@ -107,13 +108,13 @@ async function openBatch(page: Page): Promise<void> {
   await expect(page.getByText("Utility ready")).toBeVisible();
   await page.getByRole("button", { exact: true, name: "Batch" }).click();
   await expect(page.getByRole("textbox", { name: "Topics" })).toBeVisible();
-  await expect(page.getByRole("combobox", { name: "Topics provider" }))
-    .toHaveValue(DETERMINISTIC_SELECTION_KEY);
-  await expect(page.getByRole("combobox", { name: "Speech" }))
-    .toHaveValue(DETERMINISTIC_SELECTION_KEY);
+  const topics = page.getByRole("combobox", { name: "Topics provider" });
+  const speech = page.getByRole("combobox", { name: "Speech" });
   const visual = page.getByRole("combobox", { name: "Visual" });
-  await visual.selectOption(DETERMINISTIC_SELECTION_KEY);
-  await expect(visual).toHaveValue(DETERMINISTIC_SELECTION_KEY);
+  for (const capability of [topics, speech, visual]) {
+    await capability.selectOption(DETERMINISTIC_SELECTION_KEY);
+    await expect(capability).toHaveValue(DETERMINISTIC_SELECTION_KEY);
+  }
   await expect(page.getByRole("button", { name: "Create batch" })).toBeEnabled();
 }
 
@@ -302,6 +303,9 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
     const mainDiagnostics = await diagnostics(app);
     expect(mainDiagnostics.taskStarts).toHaveLength(4);
     for (const start of mainDiagnostics.taskStarts) {
+      expect(start.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+      expect(start.providerSnapshotId.slice("provider_snapshot_".length))
+        .toMatch(/^[a-f0-9]{64}$/u);
       expect(start.selections).toMatchObject([
         { purpose: "text", selection: DETERMINISTIC_SELECTION },
         { purpose: "speech", selection: DETERMINISTIC_SELECTION },

@@ -47,6 +47,7 @@ import { assertNoDirectMediaProvidersPackageMaterial } from "./quality/direct-me
 import { DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS } from "./quality/direct-media-providers/provider-source-paths.mjs";
 import { assertNoSpeechProvidersPackageMaterial } from "./quality/speech-providers/package-material.mjs";
 import { SPEECH_PROVIDERS_PROVIDER_SOURCE_PATHS } from "./quality/speech-providers/provider-source-paths.mjs";
+import { scanProviderExpansionBoundary } from "./quality/repository/provider-expansion-boundary.mjs";
 import { readExpectedDesktopPackageMetadata } from "./release/package-policy.mjs";
 
 const REQUIRED_ASAR_ENTRIES = [
@@ -647,6 +648,9 @@ function inspectAsar(archivePath, packageRoot, failures) {
     canonicalPath: normalizeArchiveEntry(lookupPath),
     lookupPath: archiveLookupPath(lookupPath),
   }));
+  const providerExpansionText = new Map(
+    entries.map(({ canonicalPath }) => [canonicalPath, ""]),
+  );
   const lookupPaths = new Map();
   for (const entry of entries) {
     if (lookupPaths.has(entry.canonicalPath)) {
@@ -693,6 +697,7 @@ function inspectAsar(archivePath, packageRoot, failures) {
       try {
         const entryBytes = extractFile(archivePath, lookupPath);
         const contents = entryBytes.toString("utf8");
+        providerExpansionText.set(entry, contents);
         if (entry !== "out/main/provider-core-build-inputs.json") {
           assertNoProviderTestMaterialWithSealedAsar(
             entry,
@@ -726,6 +731,22 @@ function inspectAsar(archivePath, packageRoot, failures) {
         );
       }
     }
+  }
+  try {
+    for (const finding of scanProviderExpansionBoundary(
+      [...providerExpansionText].map(([path, text]) => ({
+        path: `archive/app.asar/${path}`,
+        text,
+      })),
+    )) {
+      failures.push(
+        `${archiveLabel}: provider expansion boundary ${finding.code} at ${finding.path}`,
+      );
+    }
+  } catch (error) {
+    failures.push(
+      `${archiveLabel}: provider expansion archive inventory is invalid: ${errorMessage(error)}`,
+    );
   }
   return unpackedFiles;
 }

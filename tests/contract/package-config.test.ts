@@ -3939,6 +3939,31 @@ ${cleanupScript}
     }
   });
 
+  it("applies the provider expansion boundary to the sealed ASAR inventory", async () => {
+    const fixture = await createArchiveFixture();
+    try {
+      await writeFile(
+        join(fixture.archiveSource, "out", "main", "index.js"),
+        'import { spawn } from "node:child_process"; spawn("node", ["provider-sidecar.js"]);',
+        "utf8",
+      );
+      await rm(fixture.archivePath);
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(
+          /provider expansion boundary sidecar-command.*archive\/app\.asar\/out\/main\/index\.js/iu,
+        ),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  });
+
   it("requires bootable onePix metadata inside app.asar", async () => {
     const fixture = await createArchiveFixture("{}");
     try {

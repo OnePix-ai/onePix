@@ -849,6 +849,8 @@ const agentRuntime = createAgentRuntimeFactory({
   executionMode,
   ...(agentFixtureEnabled
     ? {
+        fixtureCatalogDrifted: () =>
+          process.env.ONEPIX_E2E_AGENT_CATALOG_DRIFT === "1",
         fixtureRuntime: createE2eAgentRuntime(templateBundleRefSchema.parse({
           digest: defaultBatchTemplateCandidate.digest,
           id: defaultBatchTemplateCandidate.id,

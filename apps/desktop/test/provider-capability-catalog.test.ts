@@ -32,7 +32,7 @@ describe("projectRendererCapabilityCatalog", () => {
   it("keeps reviewed offline capabilities exact and renderer-safe", () => {
     const catalog = createE2eRendererCapabilityCatalog();
 
-    expect(catalog.entries).toHaveLength(9);
+    expect(catalog.entries).toHaveLength(11);
     expect(new Set(catalog.entries.map(({ profile_id }) => profile_id))).toEqual(
       new Set([
         "provider_profile_00000000000000000000000000",
@@ -40,8 +40,23 @@ describe("projectRendererCapabilityCatalog", () => {
         "provider_profile_00000000000000000000000002",
         "provider_profile_00000000000000000000000003",
         "provider_profile_00000000000000000000000004",
+        "provider_profile_00000000000000000000000005",
       ]),
     );
+    expect(catalog.entries.filter(({ capability, model_id, provider_id }) =>
+      capability === "text" &&
+      model_id === "fixture" &&
+      provider_id === "deterministic"
+    ).map(({ alias, profile_id }) => ({ alias, profile_id }))).toEqual([
+      {
+        alias: "Production",
+        profile_id: "provider_profile_00000000000000000000000000",
+      },
+      {
+        alias: "Staging",
+        profile_id: "provider_profile_00000000000000000000000005",
+      },
+    ]);
     expect(catalog.defaults.text).toEqual({
       model_id: "fixture",
       profile_id: "provider_profile_00000000000000000000000000",

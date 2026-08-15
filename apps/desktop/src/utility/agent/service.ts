@@ -252,6 +252,19 @@ export class AgentUtilityService {
         }
         case "agent.approve-and-start": {
           this.#assertOwner(command.decision.agent_session_id, command.decision.owner_token);
+          const current = await this.#dependencies.sessions.get(
+            command.decision.agent_session_id,
+          );
+          if (
+            current === undefined ||
+            !reviewedSelectionsAreAvailable(
+              current,
+              await this.availability(),
+            )
+          ) {
+            this.#postFailure(command.request_id, "unavailable", true);
+            return;
+          }
           const { owner_token: _ownerToken, ...decision } = command.decision;
           const approved = agentApprovalDecisionV1Schema.parse(decision);
           if (approved.decision !== "approved") throw new Error("agent_decision_invalid");
@@ -473,6 +486,40 @@ function projectCapabilitySelections(execution: AgentExecutionRequestV1) {
     case "image-to-video":
     case "action-transfer":
       return [selection("video", execution.input.selection)];
+  }
+}
+
+function reviewedSelectionsAreAvailable(
+  rawSession: AgentSessionV1,
+  availability: AgentAvailabilityV1,
+): boolean {
+  const session = agentSessionSchema.parse(rawSession);
+  if (!availability.available || session.bundle === undefined) return false;
+  const reviewed = projectCapabilitySelections(
+    parseAgentExecutionRequest(session.bundle.execution_request),
+  );
+  return reviewed.every((selection) =>
+    availability.capability_catalog.some((entry) =>
+      entry.profile_id === selection.profile_id &&
+      entry.provider_id === selection.provider_id &&
+      entry.model_id === selection.model_id &&
+      entry.workflow?.workflow_id === selection.workflow_id &&
+      entry.capabilities.includes(capabilityForPurpose(selection.purpose))
+    )
+  );
+}
+
+function capabilityForPurpose(
+  purpose: PlannedCapabilityPurpose,
+): "image" | "speech" | "text" | "video" | "vision" {
+  switch (purpose) {
+    case "analysis": return "vision";
+    case "presenter":
+    case "visual": return "image";
+    case "animation":
+    case "video": return "video";
+    case "speech": return "speech";
+    case "text": return "text";
   }
 }
 

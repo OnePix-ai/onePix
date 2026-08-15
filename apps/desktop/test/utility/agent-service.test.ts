@@ -43,7 +43,7 @@ const FIXTURE_SELECTION = {
   provider_id: "deterministic",
 } as const;
 const FIXTURE_CAPABILITY_CATALOG = [{
-  alias: "Offline deterministic",
+  alias: "Production",
   capabilities: ["image", "speech", "text", "video", "vision"],
   model_display_name: "fixture",
   model_id: "fixture",
@@ -296,6 +296,45 @@ describe("Agent runtime factory", () => {
       reason: "provider_unavailable",
     });
     expect(fixtureCalls).toHaveLength(0);
+  });
+
+  it("projects a distinct exact fixture profile when the E2E catalog drifts", async () => {
+    let drifted = false;
+    const fixture: AgentRuntimePortV2 = {
+      async plan() {
+        return { reason: "agent_disabled", status: "disabled" };
+      },
+    };
+    const factory = createAgentRuntimeFactory({
+      executionMode: "development",
+      fixtureCatalogDrifted: () => drifted,
+      fixtureRuntime: fixture,
+      providerHost: unavailableProviderHost(),
+      useFixture: true,
+    });
+
+    await expect(factory.availability()).resolves.toEqual({
+      available: true,
+      capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+      provider_profile_id: "provider_profile_00000000000000000000000000",
+    });
+    const executionSelection = await factory.selection();
+
+    drifted = true;
+    await expect(factory.availability()).resolves.toEqual({
+      available: true,
+      capability_catalog: [{
+        alias: "Staging",
+        capabilities: ["image", "speech", "text", "video", "vision"],
+        model_display_name: "fixture",
+        model_id: "fixture",
+        profile_id: "provider_profile_00000000000000000000000005",
+        provider_display_name: "Deterministic",
+        provider_id: "deterministic",
+      }],
+      provider_profile_id: "provider_profile_00000000000000000000000005",
+    });
+    await expect(factory.selection()).resolves.toEqual(executionSelection);
   });
 
   it("projects every enabled verified model and workflow from one retained lease", async () => {
@@ -561,6 +600,70 @@ describe("AgentUtilityService", () => {
     }));
 
     expect(planCalls).toBe(0);
+    expect(events).toEqual([expect.objectContaining({
+      error: { code: "unavailable", retryable: true },
+      type: "agent.failed",
+    })]);
+  });
+
+  it("rejects approval server-side when the reviewed exact profiles leave the catalog", async () => {
+    const reviewed = reviewedSession("fixture");
+    const summary = projectAgentSessionView(reviewed, OWNER_TOKEN).plan!;
+    let approvalCalls = 0;
+    const events: UtilityEvent[] = [];
+    const service = new AgentUtilityService({
+      clock: { now: () => NOW },
+      coordinator: {
+        async approveAndStart() { approvalCalls += 1; return reviewed; },
+        async cancel() { return reviewed; },
+        dispose() {},
+        async plan() { return reviewed; },
+        async reject() { return reviewed; },
+        async replay() { throw new Error("not used"); },
+      },
+      documents: { async deleteDocument() { return true; } },
+      execution: { dispose() {} },
+      nextOwnerToken: () => OWNER_TOKEN,
+      publish(event) { events.push(utilityEventSchema.parse(event)); },
+      runtime: {
+        async availability() {
+          return {
+            available: true,
+            capability_catalog: [{
+              ...FIXTURE_CAPABILITY_CATALOG[0],
+              alias: "Staging",
+              profile_id: "provider_profile_00000000000000000000000005",
+            }],
+            provider_profile_id: "provider_profile_00000000000000000000000005",
+          } as const;
+        },
+      },
+      sessions: {
+        async get() { return reviewed; },
+        async list() { return [reviewed]; },
+        async save() { return true; },
+      },
+    });
+
+    await service.handle(utilityCommandSchema.parse({
+      decision: {
+        agent_session_id: reviewed.agent_session_id,
+        approval_id: `approval-${summary.plan_id}-${String(reviewed.revision)}`,
+        budget: summary.budget,
+        bundle_digest: summary.bundle_digest,
+        context_digest: summary.context_digest,
+        decision: "approved",
+        owner_token: OWNER_TOKEN,
+        plan_id: summary.plan_id,
+        schema_version: 1,
+      },
+      request_id: "agent_request_approve_drifted",
+      schema_version: 1,
+      timestamp: NOW,
+      type: "agent.approve-and-start",
+    }));
+
+    expect(approvalCalls).toBe(0);
     expect(events).toEqual([expect.objectContaining({
       error: { code: "unavailable", retryable: true },
       type: "agent.failed",

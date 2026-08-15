@@ -78,6 +78,80 @@ describe("repository self-contained policy", () => {
       ]);
   });
 
+  it("propagates generic provider-expansion findings in deterministic entry order", () => {
+    const unsupportedExecutable = ["provider-service", ".", "exe"].join("");
+    const violations = scanTrackedFiles([
+      {
+        path: "src/provider.ts",
+        bytes: Buffer.from('import runtime from "../../outside/runtime.js";'),
+      },
+      {
+        path: "scripts/bridge.mjs",
+        bytes: Buffer.from(
+          'import { spawn } from "node:child_process"; spawn("node", ["provider-sidecar.js"]);',
+        ),
+      },
+      {
+        path: `archive/app.asar.unpacked/bin/${unsupportedExecutable}`,
+        bytes: Buffer.from("package inventory entry"),
+      },
+    ]);
+
+    expect(violations.map(({ code, path }: { code: string; path: string }) => [code, path]))
+      .toEqual([
+        ["cross-repository-path", "src/provider.ts"],
+        ["sidecar-command", "scripts/bridge.mjs"],
+        ["unexpected-packaged-executable", `archive/app.asar.unpacked/bin/${unsupportedExecutable}`],
+      ]);
+  });
+
+  it("makes the enforce CLI fail on a generic provider-expansion finding", async () => {
+    const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-provider-boundary-enforce-"));
+    try {
+      await execFileAsync("git", ["init", "--quiet"], { cwd: temporaryRoot });
+      await mkdir(join(temporaryRoot, "src"));
+      await writeFile(
+        join(temporaryRoot, "src", "provider.ts"),
+        'import runtime from "../../outside/runtime.js";\n',
+      );
+      await execFileAsync("git", ["add", "src/provider.ts"], { cwd: temporaryRoot });
+
+      const policyPath = join(
+        repositoryRoot,
+        "scripts",
+        "quality",
+        "repository",
+        "self-contained-policy.mjs",
+      );
+      await expect(execFileAsync(process.execPath, [policyPath, "--enforce"], {
+        cwd: temporaryRoot,
+      })).rejects.toMatchObject({ code: 1 });
+    } finally {
+      await rm(temporaryRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("propagates semantic shell launchers without treating inert package prose as execution", () => {
+    expect(scanTrackedFiles([
+      {
+        path: "scripts/bridge.sh",
+        bytes: Buffer.from("bash provider-sidecar.sh\n"),
+      },
+      {
+        path: "package.json",
+        bytes: Buffer.from(JSON.stringify({
+          scripts: {
+            note: "echo sidecar risks are reviewed",
+            noteNode: 'node app.js --note "sidecar risks are reviewed"',
+            noteShell: 'bash -c "echo sidecar risks are reviewed"',
+          },
+        })),
+      },
+    ])).toEqual([
+      { code: "sidecar-command", path: "scripts/bridge.sh" },
+    ]);
+  });
+
   it("excludes only approved historical documents from repository reference checks", () => {
     const historicalLine = `- Do not modify or delete \`../${sourceName}\`; the packaged application must not bundle or invoke Python.`;
     const pythonCommand = `\`\`\`sh\n${directPython3} tool.py\n\`\`\`\n`;

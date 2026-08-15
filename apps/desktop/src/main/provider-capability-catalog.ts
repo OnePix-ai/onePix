@@ -80,6 +80,7 @@ export function createE2eRendererCapabilityCatalog() {
   const profile0 = "provider_profile_00000000000000000000000000";
   const profile1 = "provider_profile_00000000000000000000000001";
   const profile2 = "provider_profile_00000000000000000000000002";
+  const profile5 = "provider_profile_00000000000000000000000005";
   const selection = (
     model_id: string,
     profile_id: string,
@@ -112,15 +113,17 @@ export function createE2eRendererCapabilityCatalog() {
       vision: selection("fixture", profile0, "deterministic"),
     },
     entries: [
-      entry("Offline deterministic", "image", "fixture", profile0, "Deterministic", "deterministic"),
-      entry("Offline deterministic", "speech", "fixture", profile0, "Deterministic", "deterministic"),
-      entry("Offline deterministic", "text", "fixture", profile0, "Deterministic", "deterministic"),
-      entry("Offline deterministic", "video", "fixture", profile0, "Deterministic", "deterministic"),
-      entry("Offline deterministic", "vision", "fixture", profile0, "Deterministic", "deterministic"),
+      entry("Production", "image", "fixture", profile0, "Deterministic", "deterministic"),
+      entry("Production", "speech", "fixture", profile0, "Deterministic", "deterministic"),
+      entry("Production", "text", "fixture", profile0, "Deterministic", "deterministic"),
+      entry("Production", "video", "fixture", profile0, "Deterministic", "deterministic"),
+      entry("Production", "vision", "fixture", profile0, "Deterministic", "deterministic"),
       entry("Offline presenter", "image", "wan2.7-image", profile1, "DashScope", "dashscope"),
       entry("Offline animation", "video", "wan2.7-r2v-2026-06-12", profile2, "DashScope", "dashscope"),
       entry("Offline Image-to-Video", "video", "fixture-i2v", "provider_profile_00000000000000000000000003", "Fixture", "fixture"),
       entry("Offline Action Transfer", "video", "fixture-action-transfer", "provider_profile_00000000000000000000000004", "Fixture", "fixture"),
+      entry("Staging", "speech", "fixture", profile5, "Deterministic", "deterministic"),
+      entry("Staging", "text", "fixture", profile5, "Deterministic", "deterministic"),
     ],
   }));
 }

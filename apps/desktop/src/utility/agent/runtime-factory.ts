@@ -24,12 +24,22 @@ import type {
 import type { UtilityExecutionMode } from "../../utility-execution-mode.js";
 
 const fixtureProfileId = "provider_profile_00000000000000000000000000";
+const fixtureDriftProfileId = "provider_profile_00000000000000000000000005";
 const fixtureCapabilityCatalog = deepFreeze(agentCapabilityCatalogSchema.parse([{
-  alias: "Offline deterministic",
+  alias: "Production",
   capabilities: ["image", "speech", "text", "video", "vision"],
   model_display_name: "fixture",
   model_id: "fixture",
   profile_id: fixtureProfileId,
+  provider_display_name: "Deterministic",
+  provider_id: "deterministic",
+}]));
+const fixtureDriftCapabilityCatalog = deepFreeze(agentCapabilityCatalogSchema.parse([{
+  alias: "Staging",
+  capabilities: ["image", "speech", "text", "video", "vision"],
+  model_display_name: "fixture",
+  model_id: "fixture",
+  profile_id: fixtureDriftProfileId,
   provider_display_name: "Deterministic",
   provider_id: "deterministic",
 }]));
@@ -62,6 +72,7 @@ export interface AgentRuntimeFactory {
 
 export interface AgentRuntimeFactoryOptions {
   readonly executionMode: UtilityExecutionMode;
+  readonly fixtureCatalogDrifted?: (() => boolean) | undefined;
   readonly fixtureRuntime?: AgentRuntimePortV2;
   readonly providerHost: { retainCurrent(): ProviderRegistryLease };
   readonly runtimeBuilder?: (input: AgentRuntimeBuilderInput) => AgentRuntimePortV2;
@@ -75,16 +86,20 @@ export function createAgentRuntimeFactory(
     options.useFixture === true && options.fixtureRuntime !== undefined;
   const runtimeBuilder = options.runtimeBuilder ?? defaultRuntimeBuilder;
 
+  const fixtureSelection = (): AgentRuntimeSelectionV1 => {
+    return Object.freeze({
+      capability_catalog: fixtureCapabilityCatalog,
+      model_digest: fixtureModelDigest,
+      model_id: "fixture",
+      profile_id: fixtureProfileId,
+      provider_id: "deterministic",
+      snapshot_id: "fixture",
+    });
+  };
+
   const selection = async (): Promise<AgentRuntimeSelectionV1 | undefined> => {
     if (fixtureEnabled) {
-      return Object.freeze({
-        capability_catalog: fixtureCapabilityCatalog,
-        model_digest: fixtureModelDigest,
-        model_id: "fixture",
-        profile_id: fixtureProfileId,
-        provider_id: "deterministic",
-        snapshot_id: "fixture",
-      });
+      return fixtureSelection();
     }
     let lease: ProviderRegistryLease | undefined;
     try {
@@ -104,12 +119,13 @@ export function createAgentRuntimeFactory(
       runOptions: AgentRunOptionsV2,
     ): Promise<AgentPlanCandidateV2Result> {
       if (fixtureEnabled) {
+        const selected = fixtureSelection();
         const result = await options.fixtureRuntime!.plan(request, context, runOptions);
         if (result.status !== "candidate") return result;
         return Object.freeze({
           candidate: agentPlanCandidateV2Schema.parse({
             ...result.candidate,
-            model_digest: fixtureModelDigest,
+            model_digest: selected.model_digest,
           }),
           status: "candidate" as const,
         });
@@ -149,10 +165,13 @@ export function createAgentRuntimeFactory(
   return Object.freeze({
     async availability(): Promise<AgentAvailabilityV1> {
       if (fixtureEnabled) {
+        const drifted = options.fixtureCatalogDrifted?.() === true;
         return {
           available: true,
-          capability_catalog: fixtureCapabilityCatalog,
-          provider_profile_id: fixtureProfileId,
+          capability_catalog: drifted
+            ? fixtureDriftCapabilityCatalog
+            : fixtureCapabilityCatalog,
+          provider_profile_id: drifted ? fixtureDriftProfileId : fixtureProfileId,
         };
       }
       let lease: ProviderRegistryLease | undefined;

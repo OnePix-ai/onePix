@@ -26,6 +26,7 @@ interface MainDiagnostics {
   readonly activeAgentSubscriptions: number;
   readonly activeTaskSubscriptions: number;
   readonly taskStarts: readonly {
+    readonly providerSnapshotId: string;
     readonly selections: readonly {
       readonly purpose: string;
       readonly selection: typeof AGENT_SELECTION;
@@ -227,7 +228,13 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     const wideScreenshot = testInfo.outputPath("agent-planning-1280x800.png");
     await page.screenshot({ path: wideScreenshot, scale: "css" });
     await expectNonblankScreenshot(wideScreenshot, 1280, 800);
+    await expect(page.getByText(/^Production —/u)).toHaveCount(3);
+    await expect(page.getByText(AGENT_SELECTION.profile_id, { exact: true }))
+      .toHaveCount(3);
 
+    await app.evaluate(() => {
+      process.env.ONEPIX_E2E_AGENT_CATALOG_DRIFT = "1";
+    });
     await crashUtility(app);
     await expect.poll(async () => (await diagnostics(app)).utilityReady, {
       timeout: 20_000,
@@ -236,7 +243,56 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     await waitForReady(page);
     await expect.poll(async () => (await diagnostics(app)).activeAgentSubscriptions).toBe(0);
     await enterAgent(page);
+    await expect(page.getByRole("heading", { name: "Plan review" })).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(page.getByText("Exact provider profile unavailable"))
+      .toHaveCount(3);
+    await expect(page.getByRole("button", { name: "Approve and run" }))
+      .toBeDisabled();
+    const authoritativeRejection = await page.evaluate(async () => {
+      const current = await window.onePix.agent.current();
+      const session = current.session;
+      const summary = session?.plan;
+      if (session === null || summary === undefined) {
+        throw new Error("Reviewed Agent session is unavailable");
+      }
+      try {
+        await window.onePix.agent.approveAndStart({
+          agent_session_id: session.agent_session_id,
+          approval_id: `approval-${summary.plan_id}-${String(session.revision)}`,
+          budget: summary.budget,
+          bundle_digest: summary.bundle_digest,
+          context_digest: summary.context_digest,
+          decision: "approved",
+          owner_token: session.owner_token,
+          plan_id: summary.plan_id,
+          schema_version: 1,
+        });
+        return { accepted: true };
+      } catch {
+        return { accepted: false };
+      }
+    });
+    expect(authoritativeRejection).toEqual({ accepted: false });
+    await expect(page.getByText("Exact provider profile unavailable"))
+      .toHaveCount(3);
+    expect((await diagnostics(app)).taskStarts).toHaveLength(0);
+
+    await app.evaluate(() => {
+      delete process.env.ONEPIX_E2E_AGENT_CATALOG_DRIFT;
+    });
+    await crashUtility(app);
+    await expect.poll(async () => (await diagnostics(app)).utilityReady, {
+      timeout: 20_000,
+    }).toBe(true);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await waitForReady(page);
+    await enterAgent(page);
     await waitForReview(page);
+    await expect(page.getByText(/^Production —/u)).toHaveCount(3);
+    await expect(page.getByText(AGENT_SELECTION.profile_id, { exact: true }))
+      .toHaveCount(3);
     await expect.poll(async () => (await diagnostics(app)).activeAgentSubscriptions).toBe(1);
 
     await page.setViewportSize({ height: 844, width: 390 });
@@ -253,7 +309,11 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
 
     await page.getByRole("button", { name: "Approve and run" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
-    expect((await diagnostics(app)).taskStarts.at(-1)).toMatchObject({
+    const exactStart = (await diagnostics(app)).taskStarts.at(-1)!;
+    expect(exactStart.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+    expect(exactStart.providerSnapshotId.slice("provider_snapshot_".length))
+      .toMatch(/^[a-f0-9]{64}$/u);
+    expect(exactStart).toMatchObject({
       selections: [
         { purpose: "text", selection: AGENT_SELECTION },
         { purpose: "speech", selection: AGENT_SELECTION },

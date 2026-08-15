@@ -400,7 +400,12 @@ test("runs Transfer completion, cancellation, and recovery offline", async ({}, 
     await replacePrompt(page, "Match the reference dance.");
     await page.getByRole("button", { name: "Create video" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
-    expect((await diagnostics(app)).taskStarts.at(-1)).toMatchObject({
+    const exactFirstStart = (await diagnostics(app)).taskStarts.at(-1)!;
+    expect(exactFirstStart.providerSnapshotId)
+      .toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+    expect(exactFirstStart.providerSnapshotId.slice("provider_snapshot_".length))
+      .toMatch(/^[a-f0-9]{64}$/u);
+    expect(exactFirstStart).toMatchObject({
       selections: [{ purpose: "video", selection: ACTION_SELECTION }],
     });
     expect(await terminalStatus(page)).toBe("Completed");
@@ -494,6 +499,9 @@ test("runs Transfer completion, cancellation, and recovery offline", async ({}, 
     expect(snapshot.windowId).toBe(initialWindow);
     expect(snapshot.taskStarts).toHaveLength(3);
     for (const start of snapshot.taskStarts) {
+      expect(start.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+      expect(start.providerSnapshotId.slice("provider_snapshot_".length))
+        .toMatch(/^[a-f0-9]{64}$/u);
       expect(start).toMatchObject({
         mode: "action-transfer",
         pipelineId: "action-transfer",

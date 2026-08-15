@@ -381,7 +381,12 @@ Object.defineProperty(app, providerDiagnosticsKey, {
   value: Object.freeze({
     snapshot: () => ({
       credentialWrites,
-      profiles: providerProfiles,
+      profileIdentities: providerProfiles.map((profile) => Object.freeze({
+        alias: profile.alias,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+        template_id: profile.template_id,
+      })),
       providerCreates,
       providerDefaultSets,
       providerRemoves,

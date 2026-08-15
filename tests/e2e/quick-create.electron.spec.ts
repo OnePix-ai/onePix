@@ -22,6 +22,23 @@ const DETERMINISTIC_SELECTION = {
   profile_id: "provider_profile_00000000000000000000000000",
   provider_id: "deterministic",
 } as const;
+const DETERMINISTIC_SELECTION_KEY = JSON.stringify([
+  DETERMINISTIC_SELECTION.profile_id,
+  DETERMINISTIC_SELECTION.provider_id,
+  DETERMINISTIC_SELECTION.model_id,
+  null,
+]);
+const STAGING_SELECTION = {
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000005",
+  provider_id: "deterministic",
+} as const;
+const STAGING_SELECTION_KEY = JSON.stringify([
+  STAGING_SELECTION.profile_id,
+  STAGING_SELECTION.provider_id,
+  STAGING_SELECTION.model_id,
+  null,
+]);
 const IMAGE_SELECTION = {
   model_id: "wan2.7-image",
   profile_id: "provider_profile_00000000000000000000000001",
@@ -48,7 +65,8 @@ interface MainDiagnostics {
     readonly providerSnapshotId: string;
     readonly selections: readonly {
       readonly purpose: string;
-      readonly selection: typeof DETERMINISTIC_SELECTION | typeof IMAGE_SELECTION;
+      readonly selection: typeof DETERMINISTIC_SELECTION | typeof STAGING_SELECTION |
+        typeof IMAGE_SELECTION;
     }[];
     readonly speechMode: string;
     readonly taskId: string;
@@ -540,6 +558,107 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     expect(pipelineEventTypes.filter((type) => type === "pipeline.completed")).toHaveLength(3);
     for (const start of snapshot.taskStarts) {
       expect(pipelineEvents.some(({ task_id }) => task_id === start.taskId)).toBe(true);
+    }
+  } finally {
+    await electronApp?.close().catch(() => undefined);
+  }
+});
+
+test("retains exact same-provider profiles and task-owned snapshots after settings drift", async ({}, testInfo) => {
+  test.setTimeout(120_000);
+  let electronApp: ElectronApplication | undefined;
+  const profilePath = testInfo.outputPath("quick-create-provider-instances");
+  await rm(profilePath, { force: true, recursive: true });
+  await mkdir(profilePath, { recursive: true });
+  try {
+    const app = await _electron.launch({
+      args: [
+        "--force-color-profile=srgb",
+        "--lang=en-US",
+        desktopRoot,
+        `--user-data-dir=${profilePath}`,
+      ],
+      chromiumSandbox: true,
+      cwd: repositoryRoot,
+      executablePath: electronExecutable,
+      env: {
+        ...process.env,
+        ONEPIX_E2E_TEST_MODE: "1",
+        ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
+      },
+      timeout: 20_000,
+    });
+    electronApp = app;
+    const page = await app.firstWindow({ timeout: 20_000 });
+    await page.waitForLoadState("domcontentloaded");
+    await useEnglish(page);
+    await waitForReady(page);
+
+    const textProvider = page.getByRole("combobox", { name: "Script provider" });
+    const speechProvider = page.getByRole("combobox", { name: "Speech" });
+    await textProvider.selectOption(DETERMINISTIC_SELECTION_KEY);
+    await speechProvider.selectOption(DETERMINISTIC_SELECTION_KEY);
+    await expect(textProvider).toHaveValue(DETERMINISTIC_SELECTION_KEY);
+    await expect(speechProvider).toHaveValue(DETERMINISTIC_SELECTION_KEY);
+    await expect(textProvider.locator("option")).toContainText(["Production", "Staging"]);
+
+    await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
+    await page.getByRole("textbox", { name: "Script" }).fill("Exact Production selection.");
+    await page.getByRole("button", { name: "Create video" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
+    const firstAtStart = structuredClone((await diagnostics(app)).taskStarts[0]!);
+    expect(firstAtStart.selections).toMatchObject([
+      { purpose: "text", selection: DETERMINISTIC_SELECTION },
+      { purpose: "speech", selection: DETERMINISTIC_SELECTION },
+      { purpose: "visual", selection: IMAGE_SELECTION },
+    ]);
+    await terminalStatus(page);
+
+    await page.evaluate(async () => {
+      await window.onePix.providers.create({
+        alias: "Snapshot Drift",
+        template_id: "openai-compatible",
+      });
+    });
+    await waitForReady(page);
+    await textProvider.selectOption(STAGING_SELECTION_KEY);
+    await speechProvider.selectOption(STAGING_SELECTION_KEY);
+    await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
+    await page.getByRole("textbox", { name: "Script" }).fill("Exact Staging selection.");
+    await page.getByRole("button", { name: "Create video" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(2);
+
+    const afterDrift = await diagnostics(app);
+    expect(afterDrift.taskStarts[0]).toEqual(firstAtStart);
+    expect(afterDrift.taskStarts[1]?.selections).toMatchObject([
+      { purpose: "text", selection: STAGING_SELECTION },
+      { purpose: "speech", selection: STAGING_SELECTION },
+      { purpose: "visual", selection: IMAGE_SELECTION },
+    ]);
+    expect(afterDrift.taskStarts[1]?.providerSnapshotId)
+      .not.toBe(firstAtStart.providerSnapshotId);
+    for (const start of afterDrift.taskStarts) {
+      expect(start.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+      expect(start.providerSnapshotId.slice("provider_snapshot_".length))
+        .toMatch(/^[a-f0-9]{64}$/u);
+      expect(Object.keys(start).sort()).toEqual([
+        "mode",
+        "pipelineId",
+        "pipelineVersion",
+        "providerSnapshotId",
+        "selections",
+        "speechMode",
+        "taskId",
+        "visualProvider",
+      ]);
+      for (const selection of start.selections) {
+        expect(Object.keys(selection).sort()).toEqual(["purpose", "selection"]);
+        expect(Object.keys(selection.selection).sort()).toEqual([
+          "model_id",
+          "profile_id",
+          "provider_id",
+        ]);
+      }
     }
   } finally {
     await electronApp?.close().catch(() => undefined);
