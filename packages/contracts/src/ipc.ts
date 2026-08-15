@@ -301,10 +301,6 @@ const providerMutationResultSchema = z.object({
   enabled: z.boolean(),
   profile_id: providerProfileIdSchema,
 }).strict();
-const providerCreateRequestSchema = z.object({
-  alias: providerAliasSchema.optional(),
-  template_id: providerTemplateIdSchema,
-}).strict();
 const providerEditableEndpointSchema = z.object({
   origin: z.string().min(1).max(2_048).optional(),
   progress: z.enum(["http", "websocket"]).optional(),
@@ -316,12 +312,26 @@ const providerEditableEndpointSchema = z.object({
     });
   }
 });
+const providerEditableLimitsSchema = z.object(providerExecutionLimitsSchema.shape)
+  .partial()
+  .strict()
+  .refine((limits) => Object.keys(limits).length > 0, {
+    message: "At least one editable provider limit is required",
+  });
+const providerCreateRequestSchema = z.object({
+  alias: providerAliasSchema.optional(),
+  config: strictJsonRecordSchema.optional(),
+  endpoint: providerEditableEndpointSchema.optional(),
+  limits: providerEditableLimitsSchema.optional(),
+  model_ids: z.array(z.string().min(1).max(128)).min(1).max(64).optional(),
+  template_id: providerTemplateIdSchema,
+}).strict();
 const providerUpdateRequestSchema = z.object({
   alias: providerAliasSchema.optional(),
   config: strictJsonRecordSchema.optional(),
   enabled: z.boolean().optional(),
   endpoint: providerEditableEndpointSchema.optional(),
-  limits: providerExecutionLimitsSchema.optional(),
+  limits: providerEditableLimitsSchema.optional(),
   model_ids: z.array(z.string().min(1).max(128)).min(1).max(64).optional(),
   profile_id: providerProfileIdSchema,
 }).strict();

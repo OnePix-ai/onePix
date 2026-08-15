@@ -16,6 +16,7 @@ import {
 import {
   createProfileFromTemplate,
   createProviderConfigSnapshot,
+  providerTemplateById,
 } from "@onepix/provider-adapters";
 
 import { createAtomicFileAdapter } from "../src/main/atomic-file-adapter.js";
@@ -23,6 +24,7 @@ import type { AtomicFileAdapter } from "../src/main/credential-service.js";
 import {
   PersistentProviderSettingsService,
   ProviderSettingsServiceError,
+  reconstructEditableProfile,
 } from "../src/main/provider-settings-service.js";
 
 const PROFILE_ID =
@@ -729,6 +731,81 @@ describe("PersistentProviderSettingsService", () => {
     expect(removed.snapshot.profiles).toEqual([production.profile]);
     await service.commitPrepared(removed.prepared_settings_id);
     expect(service.current().profiles).toEqual([production.profile]);
+  });
+
+  it("atomically creates a disabled profile from only template-declared fields", async () => {
+    const service = await createService();
+
+    const created = await service.prepareCreate({
+      alias: "Production",
+      endpoint: { origin: "https://production.example" },
+      model_ids: ["production-model"],
+      template_id: "openai-compatible",
+    });
+
+    expect(created.profile).toMatchObject({
+      alias: "Production",
+      enabled: false,
+      endpoint: {
+        kind: "https",
+        origin: "https://production.example",
+        proxy: null,
+      },
+      models: [{ model_id: "production-model" }],
+      result_origins: ["https://production.example"],
+      template_id: "openai-compatible",
+    });
+    expect(service.current().profiles).toEqual([]);
+    await service.commitPrepared(created.prepared_settings_id);
+    expect(service.current().profiles).toEqual([created.profile]);
+
+    await expect(service.prepareCreate({
+      alias: "Closed fields stay closed",
+      config: { undeclared: "value" },
+      template_id: "openai-compatible",
+    })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_CREATE_INVALID" });
+  });
+
+  it("reconstructs only declared integer config and limit fields", () => {
+    const base = createProfileFromTemplate({
+      alias: "Production",
+      profile_id: PROFILE_ID,
+      template_id: "openai-compatible",
+    });
+    const template = {
+      ...providerTemplateById("openai-compatible"),
+      editable_fields: [
+        { kind: "integer" as const, maximum: 8, minimum: 1, name: "concurrency" },
+        {
+          kind: "integer" as const,
+          maximum: 120_000,
+          minimum: 1_000,
+          name: "total_timeout_ms",
+        },
+        { default: 7, kind: "integer" as const, maximum: 10, minimum: 0, name: "seed" },
+      ],
+    };
+
+    const reconstructed = reconstructEditableProfile(base, template, {
+      config: { seed: 9 },
+      limits: { concurrency: 4, total_timeout_ms: 90_000 },
+      profile_id: PROFILE_ID,
+    });
+
+    expect(reconstructed.config).toEqual({ seed: 9 });
+    expect(reconstructed.limits).toEqual({
+      ...LIMITS,
+      concurrency: 4,
+      total_timeout_ms: 90_000,
+    });
+    expect(() => reconstructEditableProfile(base, template, {
+      limits: { max_attempts: 4 },
+      profile_id: PROFILE_ID,
+    })).toThrow("Provider execution limit is not editable");
+    expect(() => reconstructEditableProfile(base, template, {
+      config: { concurrency: 4 },
+      profile_id: PROFILE_ID,
+    })).toThrow("Provider config field is not editable");
   });
 
   it("reconstructs updates from template authority and rejects undeclared edits", async () => {

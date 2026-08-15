@@ -10,7 +10,6 @@ import {
   workflowIdSchema,
   type ProviderAlias,
   type ProviderCapability,
-  type ProviderExecutionLimits,
   type ProviderProfileId,
   type ProviderTemplateId,
   type StrictJsonRecord,
@@ -34,8 +33,20 @@ export type ProviderEditableEndpoint = z.infer<
   typeof providerEditableEndpointSchema
 >;
 
+export const providerEditableLimitsSchema = z.object(providerExecutionLimitsSchema.shape)
+  .partial()
+  .strict()
+  .refine((limits) => Object.keys(limits).length > 0, {
+    message: "At least one editable provider limit is required",
+  });
+export type ProviderEditableLimits = z.infer<typeof providerEditableLimitsSchema>;
+
 export interface ProviderProfileCreateCommand {
   readonly alias?: ProviderAlias | undefined;
+  readonly config?: StrictJsonRecord | undefined;
+  readonly endpoint?: ProviderEditableEndpoint | undefined;
+  readonly limits?: ProviderEditableLimits | undefined;
+  readonly model_ids?: readonly string[] | undefined;
   readonly template_id: ProviderTemplateId;
 }
 
@@ -43,6 +54,10 @@ export const providerProfileCreateCommandSchema: z.ZodType<
   ProviderProfileCreateCommand
 > = z.object({
   alias: providerAliasSchema.optional(),
+  config: strictJsonRecordSchema.optional(),
+  endpoint: providerEditableEndpointSchema.optional(),
+  limits: providerEditableLimitsSchema.optional(),
+  model_ids: z.array(modelIdSchema).min(1).max(64).optional(),
   template_id: providerTemplateIdSchema,
 }).strict();
 
@@ -51,7 +66,7 @@ export interface ProviderProfileUpdateCommand {
   readonly config?: StrictJsonRecord | undefined;
   readonly enabled?: boolean | undefined;
   readonly endpoint?: ProviderEditableEndpoint | undefined;
-  readonly limits?: ProviderExecutionLimits | undefined;
+  readonly limits?: ProviderEditableLimits | undefined;
   readonly model_ids?: readonly string[] | undefined;
   readonly profile_id: ProviderProfileId;
 }
@@ -63,7 +78,7 @@ export const providerProfileUpdateCommandSchema: z.ZodType<
   config: strictJsonRecordSchema.optional(),
   enabled: z.boolean().optional(),
   endpoint: providerEditableEndpointSchema.optional(),
-  limits: providerExecutionLimitsSchema.optional(),
+  limits: providerEditableLimitsSchema.optional(),
   model_ids: z.array(modelIdSchema).min(1).max(64).optional(),
   profile_id: providerProfileIdSchema,
 }).strict();

@@ -78,10 +78,6 @@ import {
   createUtilityRuntime,
   type UtilityPort,
 } from "../src/utility/runtime.js";
-import {
-  editableProvider,
-  providerUpdate,
-} from "../src/renderer/src/features/settings/ProviderSettings.js";
 import type { CurrentFrameResolver, ResolvedFrame } from "../src/main/sender-policy.js";
 
 class FakeFrame implements ResolvedFrame {
@@ -2238,6 +2234,43 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.providerMutations).toHaveLength(1);
   });
 
+  it("preserves only normalized provider mutation codes across IPC", async () => {
+    const harness = createHarness();
+    harness.dependencies.providerConfiguration.create = async () => {
+      throw Object.assign(
+        new Error("/private/provider.json Authorization: Bearer secret"),
+        { code: "PROVIDER_ALIAS_CONFLICT" },
+      );
+    };
+    harness.dependencies.providerConfiguration.remove = async () => {
+      throw Object.assign(new Error("retained task task_private"), {
+        code: "PROVIDER_PROFILE_REFERENCED",
+      });
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const createResponse = await handlerFor(harness, ipcChannels.providerCreate)(
+      harness.event,
+      { alias: "Production", template_id: "openai-compatible" },
+    );
+    const removeResponse = await handlerFor(harness, ipcChannels.providerRemove)(
+      harness.event,
+      { profile_id: PROVIDER_PROFILE_ID },
+    );
+
+    expect(createResponse).toEqual({
+      error: { code: "PROVIDER_ALIAS_CONFLICT", message: "Provider mutation rejected" },
+      ok: false,
+    });
+    expect(removeResponse).toEqual({
+      error: { code: "PROVIDER_PROFILE_REFERENCED", message: "Provider mutation rejected" },
+      ok: false,
+    });
+    expect(JSON.stringify([createResponse, removeResponse])).not.toMatch(
+      /private|Authorization|secret|task_private/u,
+    );
+  });
+
   it("drains an in-flight provider write after closing IPC admission and before owner teardown", async () => {
     const harness = createHarness();
     const writeStarted = Promise.withResolvers<void>();
@@ -2370,11 +2403,12 @@ describe("registerIpcHandlers", () => {
       });
       const profile = (await api.providers.list())[0]!;
 
-      await expect(api.providers.update(providerUpdate(
-        profile,
-        editableProvider(profile),
-        profile.enabled,
-      ))).resolves.toMatchObject({ profile_id: PROVIDER_PROFILE_ID });
+      await expect(api.providers.update({
+        alias: profile.alias,
+        endpoint: { origin: profile.endpoint.origin },
+        model_ids: profile.models.map(({ model_id }) => model_id),
+        profile_id: profile.profile_id,
+      })).resolves.toMatchObject({ profile_id: PROVIDER_PROFILE_ID });
       expect(settings.current().profiles[0]!.limits).toEqual(originalLimits);
       expect(settings.current().defaults).toEqual(originalDefaults);
     } finally {

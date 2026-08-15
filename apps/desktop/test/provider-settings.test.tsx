@@ -2,6 +2,7 @@
 
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi } from "../src/preload/api.js";
@@ -12,6 +13,8 @@ import { LocaleProvider } from
 
 type RendererProviderProfile =
   Awaited<ReturnType<OnePixApi["providers"]["list"]>>[number];
+type RendererProviderTemplate =
+  Awaited<ReturnType<OnePixApi["providers"]["templates"]>>[number];
 
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
 
@@ -179,17 +182,59 @@ const PROFILES: RendererProviderProfile[] = [
   EDGE_PROFILE,
 ];
 
-function harness(profiles: RendererProviderProfile[] = PROFILES): {
+function providerTemplate(
+  source: RendererProviderProfile,
+  editableFields: RendererProviderTemplate["editable_fields"] = [],
+): RendererProviderTemplate {
+  const {
+    connection_mode: _connectionMode,
+    credential_configured: _credentialConfigured,
+    profile_id: _profileId,
+    alias: _alias,
+    display_name: displayName,
+    ...defaults
+  } = source;
+  return {
+    capabilities: [...new Set(source.models.flatMap(({ capabilities }) => capabilities))],
+    display_name: displayName,
+    editable_fields: editableFields,
+    profile_defaults: defaults,
+    provider_id: source.provider_id,
+    template_id: source.template_id,
+    template_version: source.template_version,
+  };
+}
+
+const PROVIDER_TEMPLATES: readonly RendererProviderTemplate[] = [
+  providerTemplate(PROFILES[0]!, [
+    { kind: "origin", name: "origin" },
+    { kind: "model-id", name: "model_id" },
+  ]),
+  providerTemplate(PROFILES[1]!, [
+    { kind: "origin", name: "origin" },
+    { default: "http", kind: "enum", name: "progress", options: ["http", "websocket"] },
+  ]),
+  ...PROFILES.slice(2).map((candidate) => providerTemplate(candidate)),
+];
+
+function harness(
+  profiles: RendererProviderProfile[] = PROFILES,
+  templates: readonly RendererProviderTemplate[] = PROVIDER_TEMPLATES,
+): {
   api: OnePixApi;
+  create: ReturnType<typeof vi.fn<OnePixApi["providers"]["create"]>>;
+  remove: ReturnType<typeof vi.fn<OnePixApi["providers"]["remove"]>>;
   setCredential: ReturnType<typeof vi.fn<OnePixApi["providers"]["setCredential"]>>;
+  setDefault: ReturnType<typeof vi.fn<OnePixApi["providers"]["setDefault"]>>;
   test: ReturnType<typeof vi.fn<OnePixApi["providers"]["test"]>>;
-  upsert: ReturnType<typeof vi.fn<OnePixApi["providers"]["update"]>>;
+  update: ReturnType<typeof vi.fn<OnePixApi["providers"]["update"]>>;
 } {
+  const storedProfiles = [...profiles];
   const setCredential = vi.fn<OnePixApi["providers"]["setCredential"]>()
     .mockResolvedValue({ credential_configured: true });
   const test = vi.fn<OnePixApi["providers"]["test"]>()
     .mockImplementation(async (profileId) => {
-      const selected = profiles.find((candidate) => candidate.profile_id === profileId)!;
+      const selected = storedProfiles.find((candidate) => candidate.profile_id === profileId)!;
       return {
         mode: selected.connection_mode === "remote-safe"
           ? "remote-safe"
@@ -198,18 +243,84 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
         provider_id: selected.provider_id,
       };
     });
-  const upsert = vi.fn<OnePixApi["providers"]["update"]>()
+  const update = vi.fn<OnePixApi["providers"]["update"]>()
     .mockImplementation(async (draft) => {
-      const current = profiles.find(
+      const index = storedProfiles.findIndex(
         (candidate) => candidate.profile_id === draft.profile_id,
       );
+      const current = storedProfiles[index];
       if (current === undefined) throw new Error("Missing profile ID");
-      return {
+      const committed = {
         ...current,
+        alias: draft.alias ?? current.alias,
         enabled: draft.enabled ?? current.enabled,
         credential_configured: true,
       };
+      storedProfiles[index] = committed;
+      return committed;
     });
+  const create = vi.fn<OnePixApi["providers"]["create"]>()
+    .mockImplementation(async (command) => {
+      const template = templates.find(({ template_id }) =>
+        template_id === command.template_id
+      );
+      if (template === undefined) throw new Error("Missing template");
+      if (template.profile_defaults.endpoint.kind === "local-http") {
+        throw new Error("Renderer fixture rejects local-http templates");
+      }
+      const credentialKind = template.profile_defaults.credential_kind;
+      if (credentialKind === "api-key") {
+        throw new Error("Renderer fixture rejects api-key templates");
+      }
+      const profileId = `provider_profile_01j00000000000000000000${String(
+        storedProfiles.length + 10,
+      ).padStart(3, "0")}`;
+      const profileValue: RendererProviderProfile = {
+        ...template.profile_defaults,
+        adapter: { ...template.profile_defaults.adapter },
+        alias: command.alias ?? template.display_name,
+        connection_mode: "local-validation",
+        credential_kind: credentialKind,
+        credential_configured: false,
+        display_name: template.display_name,
+        enabled: false,
+        endpoint: command.endpoint?.origin === undefined
+          ? template.profile_defaults.endpoint
+          : template.profile_defaults.endpoint.kind === "edge-speech"
+          ? template.profile_defaults.endpoint
+          : { ...template.profile_defaults.endpoint, origin: command.endpoint.origin },
+        models: template.profile_defaults.models.map((model, index) => ({
+          ...model,
+          capabilities: [...model.capabilities],
+          input_modalities: [...model.input_modalities],
+          model_id: command.model_ids?.[index] ?? model.model_id,
+          output_modalities: [...model.output_modalities],
+        })),
+        limits: { ...template.profile_defaults.limits },
+        profile_id: profileId,
+        provider_id: template.provider_id,
+        result_origins: [...template.profile_defaults.result_origins],
+        template_id: template.template_id,
+        template_version: template.template_version,
+      };
+      storedProfiles.push(profileValue);
+      return { alias: profileValue.alias, enabled: false, profile_id: profileId };
+    });
+  const remove = vi.fn<OnePixApi["providers"]["remove"]>()
+    .mockImplementation(async ({ profile_id }) => {
+      const index = storedProfiles.findIndex((candidate) =>
+        candidate.profile_id === profile_id
+      );
+      if (index >= 0) storedProfiles.splice(index, 1);
+      return { profile_id };
+    });
+  const setDefault = vi.fn<OnePixApi["providers"]["setDefault"]>()
+    .mockImplementation(async (command) => ({
+      ...command,
+      provider_id: storedProfiles.find(({ profile_id }) =>
+        profile_id === command.profile_id
+      )?.provider_id ?? "fixture-provider",
+    }));
   return {
     api: {
       agent: {
@@ -254,14 +365,10 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
       providers: {
         actionTransferCatalog: async () => [],
         catalog: async () => [],
-        create: async () => ({
-          alias: "fixture",
-          enabled: false,
-          profile_id: PROFILE_ID,
-        }),
+        create,
         i2vCatalog: async () => [],
-        list: async () => profiles,
-        remove: async ({ profile_id }) => ({ profile_id }),
+        list: async () => storedProfiles,
+        remove,
         refreshWorkflows: async (profileId) => ({
           profile_id: profileId,
           workflow_availability: {
@@ -272,13 +379,10 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
           },
         }),
         setCredential,
-        setDefault: async (command) => ({
-          ...command,
-          provider_id: "fixture-provider",
-        }),
-        templates: async () => [],
+        setDefault,
+        templates: async () => [...templates],
         test,
-        update: upsert,
+        update,
         workflowCatalog: async () => [],
       },
       resource: {
@@ -317,9 +421,12 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
         subscribe: () => () => undefined,
       },
     },
+    create,
+    remove,
     setCredential,
+    setDefault,
     test,
-    upsert,
+    update,
   };
 }
 
@@ -344,9 +451,10 @@ describe("ProviderSettings localization", () => {
       name: "OpenAI-compatible Text",
     }));
     expect(screen.getByLabelText("基础地址")).toBeDefined();
-    expect(screen.getByLabelText("启用")).toBeDefined();
+    expect(screen.getByRole("button", {
+      name: "启用 OpenAI-compatible Text",
+    })).toBeDefined();
     expect(screen.getByLabelText("模型 ID")).toBeDefined();
-    expect(screen.getByLabelText("支持 JSON 响应")).toBeDefined();
     expect(screen.getByLabelText("超时（毫秒）")).toBeDefined();
     expect(screen.getByLabelText("并发数")).toBeDefined();
     expect(screen.getByLabelText("代理地址（可选）")).toBeDefined();
@@ -415,11 +523,7 @@ describe("ProviderSettings direct media profiles", () => {
 
     await userEvent.type(screen.getByLabelText("Access Key"), "access-key");
     await userEvent.type(screen.getByLabelText("Secret Key"), "secret-key");
-    await userEvent.clear(screen.getByLabelText("Result origins"));
-    await userEvent.type(
-      screen.getByLabelText("Result origins"),
-      "https://media.example\nhttps://cdn.klingai.com",
-    );
+    expect(screen.getByLabelText("Result origins")).toHaveProperty("readOnly", true);
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
@@ -431,7 +535,7 @@ describe("ProviderSettings direct media profiles", () => {
         secret_key: "secret-key",
       },
     );
-    const draft = fixture.upsert.mock.calls[0]![0];
+    const draft = fixture.update.mock.calls[0]![0];
     expect(draft).not.toHaveProperty("result_origins");
     expect(draft).not.toHaveProperty("adapter");
     expect(draft).not.toHaveProperty("connection_mode");
@@ -449,10 +553,9 @@ describe("ProviderSettings direct media profiles", () => {
       await userEvent.click(await screen.findByRole("button", {
         name: candidate.display_name,
       }));
-      expect(screen.getByRole("checkbox", { name: "Enabled" })).toHaveProperty(
-        "checked",
-        candidate.enabled,
-      );
+      expect(screen.getByRole("button", {
+        name: `${candidate.enabled ? "Disable" : "Enable"} ${candidate.alias}`,
+      })).toBeDefined();
     }
 
     expect(screen.getByLabelText("Service")).toHaveProperty(
@@ -481,25 +584,23 @@ describe("ProviderSettings direct media profiles", () => {
       ...EDGE_PROFILE,
       enabled: true,
     };
-    fixture.upsert.mockResolvedValueOnce(canonical);
+    fixture.update.mockResolvedValueOnce(canonical);
     fixture.test.mockReturnValueOnce(testResult.promise);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
 
     await userEvent.click(await screen.findByRole("button", { name: "Edge Speech" }));
-    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
+    await userEvent.click(screen.getByRole("button", { name: "Enable Edge Speech" }));
     expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("readOnly", true);
     expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", true);
-    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
-
-    await screen.findByText("Provider saved");
+    await screen.findByText("Enabled");
     expect(fixture.setCredential).not.toHaveBeenCalled();
-    expect(fixture.upsert).toHaveBeenCalledWith(expect.objectContaining({
+    expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({
       enabled: true,
       profile_id: PROFILES[7]!.profile_id,
     }));
-    expect(fixture.upsert.mock.calls[0]![0]).not.toHaveProperty("endpoint");
-    expect(fixture.upsert.mock.calls[0]![0]).not.toHaveProperty("limits");
-    expect(fixture.upsert.mock.calls[0]![0]).not.toHaveProperty("result_origins");
+    expect(fixture.update.mock.calls[0]![0]).not.toHaveProperty("endpoint");
+    expect(fixture.update.mock.calls[0]![0]).not.toHaveProperty("limits");
+    expect(fixture.update.mock.calls[0]![0]).not.toHaveProperty("result_origins");
     expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty(
       "value",
       "60000",
@@ -524,7 +625,7 @@ describe("ProviderSettings direct media profiles", () => {
     const fixture = harness([enabledEdge, configuredText]);
     const testResult = deferred<Awaited<ReturnType<OnePixApi["providers"]["test"]>>>();
     fixture.test.mockReturnValueOnce(testResult.promise);
-    fixture.upsert.mockRejectedValueOnce(
+    fixture.update.mockRejectedValueOnce(
       new Error("/private/provider.json Authorization: Bearer secret"),
     );
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
@@ -538,7 +639,7 @@ describe("ProviderSettings direct media profiles", () => {
 
     await screen.findByText("Provider could not be saved.");
     expect(fixture.test).toHaveBeenCalledTimes(1);
-    expect(fixture.upsert).toHaveBeenCalledTimes(1);
+    expect(fixture.update).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).not.toMatch(/private|Authorization|secret/u);
 
     await userEvent.click(screen.getByRole("button", { name: "Edge Speech" }));
@@ -552,5 +653,232 @@ describe("ProviderSettings direct media profiles", () => {
       expect(screen.getByRole("button", { name: "Test Edge Speech" }))
         .toHaveProperty("disabled", false);
     });
+  });
+});
+
+describe("ProviderSettings aliased profiles", () => {
+  it("suggests a deterministic schema-valid alias for a long provider name", async () => {
+    const longName = `Provider ${"x".repeat(100)}`;
+    const longTemplate = {
+      ...PROVIDER_TEMPLATES[0]!,
+      display_name: longName,
+    };
+    const fixture = harness([], [longTemplate]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+
+    expect(screen.getByLabelText("Alias")).toHaveProperty(
+      "value",
+      [...longName].slice(0, 64).join(""),
+    );
+    expect(screen.getByRole("button", { name: "Create provider" }))
+      .toHaveProperty("disabled", false);
+  });
+
+  it("creates template-declared integer config and limit fields as numbers", async () => {
+    const integerTemplate: RendererProviderTemplate = {
+      ...PROVIDER_TEMPLATES[0]!,
+      editable_fields: [
+        { kind: "integer", maximum: 8, minimum: 1, name: "concurrency" },
+        { default: 7, kind: "integer", maximum: 10, minimum: 0, name: "seed" },
+      ],
+    };
+    const fixture = harness([], [integerTemplate]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "4");
+    await userEvent.clear(screen.getByLabelText("Seed"));
+    await userEvent.type(screen.getByLabelText("Seed"), "9");
+    await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
+
+    expect(fixture.create).toHaveBeenCalledWith({
+      alias: "OpenAI-compatible Text",
+      config: { seed: 9 },
+      limits: { concurrency: 4 },
+      template_id: "openai-compatible",
+    });
+  });
+
+  it("completes a profile save after the development StrictMode effect replay", async () => {
+    const configured = { ...PROFILES[0]!, credential_configured: true };
+    const fixture = harness([configured]);
+    render(
+      <StrictMode>
+        <ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />
+      </StrictMode>,
+    );
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    expect(await screen.findByText("Provider saved")).toBeDefined();
+    expect(fixture.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("creates the same template twice atomically with distinct aliases and suggested names", async () => {
+    const fixture = harness([], [PROVIDER_TEMPLATES[0]!]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    expect(screen.getByLabelText("Alias")).toHaveProperty(
+      "value",
+      "OpenAI-compatible Text",
+    );
+    await userEvent.clear(screen.getByLabelText("Base URL"));
+    await userEvent.type(screen.getByLabelText("Base URL"), "https://production.example");
+    await userEvent.clear(screen.getByLabelText("Model ID"));
+    await userEvent.type(screen.getByLabelText("Model ID"), "production-model");
+    await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
+
+    expect(fixture.create).toHaveBeenNthCalledWith(1, {
+      alias: "OpenAI-compatible Text",
+      endpoint: { origin: "https://production.example" },
+      model_ids: ["production-model"],
+      template_id: "openai-compatible",
+    });
+    expect(await screen.findByRole("button", { name: /^OpenAI-compatible Text/u }))
+      .toBeDefined();
+    await waitFor(() => {
+      expect(screen.queryByRole("form", { name: "Add provider" })).toBeNull();
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Add provider" }));
+    expect(screen.getByLabelText("Alias")).toHaveProperty(
+      "value",
+      "OpenAI-compatible Text 2",
+    );
+    await userEvent.clear(screen.getByLabelText("Alias"));
+    await userEvent.type(screen.getByLabelText("Alias"), "Staging");
+    await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
+
+    expect(fixture.create).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      alias: "Staging",
+      template_id: "openai-compatible",
+    }));
+    expect(fixture.create.mock.results[0]?.value).not.toBe(
+      fixture.create.mock.results[1]?.value,
+    );
+    expect(await screen.findByRole("button", { name: /^Staging/u })).toBeDefined();
+  });
+
+  it("rejects a normalized alias collision in one provider but allows it across providers", async () => {
+    const production = { ...PROFILES[0]!, alias: "Production" };
+    const fixture = harness(
+      [production],
+      [PROVIDER_TEMPLATES[0]!, PROVIDER_TEMPLATES[4]!],
+    );
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    await userEvent.clear(screen.getByLabelText("Alias"));
+    await userEvent.type(screen.getByLabelText("Alias"), " ＰＲＯＤＵＣＴＩＯＮ ");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "This alias is already used for this provider type.",
+    );
+    expect(screen.getByRole("button", { name: "Create provider" }))
+      .toHaveProperty("disabled", true);
+
+    await userEvent.selectOptions(screen.getByLabelText("Provider type"), "openai-image");
+    await userEvent.clear(screen.getByLabelText("Alias"));
+    await userEvent.type(screen.getByLabelText("Alias"), "Production");
+    await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
+    expect(fixture.create).toHaveBeenCalledWith(expect.objectContaining({
+      alias: "Production",
+      template_id: "openai-image",
+    }));
+  });
+
+  it("shows alias first, changes enablement explicitly, and sets an exact default", async () => {
+    const production = {
+      ...PROFILES[0]!,
+      alias: "Production",
+      credential_configured: true,
+    };
+    const fixture = harness([production]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    const trigger = await screen.findByRole("button", { name: /^Production/u });
+    expect(trigger.textContent).toMatch(/^Production/u);
+    expect(trigger.textContent).toContain("OpenAI-compatible Text");
+    await userEvent.click(trigger);
+    await userEvent.click(screen.getByRole("button", { name: "Enable Production" }));
+    expect(fixture.update).toHaveBeenCalledWith({
+      enabled: true,
+      profile_id: production.profile_id,
+    });
+    await userEvent.click(screen.getByRole("button", {
+      name: "Set Production / gpt-4.1-mini as default for text",
+    }));
+    expect(fixture.setDefault).toHaveBeenCalledWith({
+      capability: "text",
+      model_id: "gpt-4.1-mini",
+      profile_id: production.profile_id,
+    });
+  });
+
+  it("guards removal inline and localizes a referenced-profile rejection without leakage", async () => {
+    const production = { ...PROFILES[0]!, alias: "Production" };
+    const fixture = harness([production]);
+    fixture.remove.mockRejectedValueOnce(Object.assign(
+      new Error("/private/provider.json Authorization secret"),
+      { code: "PROVIDER_PROFILE_REFERENCED" },
+    ));
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /^Production/u }));
+    await userEvent.click(screen.getByRole("button", { name: "Remove Production" }));
+    expect(fixture.remove).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Confirm remove Production" }))
+      .toBeDefined();
+    await userEvent.click(screen.getByRole("button", {
+      name: "Confirm remove Production",
+    }));
+    expect(fixture.remove).toHaveBeenCalledWith({ profile_id: production.profile_id });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "This provider is still referenced. Disable it instead.",
+    );
+    expect(document.body.textContent).not.toMatch(/private|Authorization|secret/u);
+  });
+
+  it("explains that an exact default must move before profile removal", async () => {
+    const production = { ...PROFILES[0]!, alias: "Production" };
+    const fixture = harness([production]);
+    fixture.remove.mockRejectedValueOnce(Object.assign(
+      new Error("private default details"),
+      { code: "PROVIDER_PROFILE_DEFAULT" },
+    ));
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /^Production/u }));
+    await userEvent.click(screen.getByRole("button", { name: "Remove Production" }));
+    await userEvent.click(screen.getByRole("button", {
+      name: "Confirm remove Production",
+    }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Choose another default before removing this provider.",
+    );
+    expect(document.body.textContent).not.toContain("private default details");
+  });
+
+  it("keeps add and profile editors flat, labeled, and limited to one expanded row", async () => {
+    const fixture = harness(PROFILES.slice(0, 2));
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    expect(screen.getByRole("form", { name: "Add provider" }).classList)
+      .toContain("provider-add-form");
+    expect(document.querySelector("dialog")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(screen.getByRole("button", { name: /^OpenAI-compatible Text/u }));
+    await userEvent.click(screen.getByRole("button", { name: /^Local ComfyUI/u }));
+    expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
+    expect(document.querySelector("[data-provider-settings]")?.classList)
+      .toContain("provider-settings--responsive");
   });
 });

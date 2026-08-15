@@ -13,15 +13,38 @@ describe("provider profile mutation commands", () => {
   it("accepts only narrow create and remove authority", () => {
     expect(providerProfileCreateCommandSchema.parse({
       alias: "  Production  ",
+      endpoint: { origin: "https://production.example" },
+      limits: { concurrency: 4, total_timeout_ms: 90_000 },
+      model_ids: ["production-model"],
       template_id: "openai-compatible",
-    })).toEqual({ alias: "Production", template_id: "openai-compatible" });
+    })).toEqual({
+      alias: "Production",
+      endpoint: { origin: "https://production.example" },
+      limits: { concurrency: 4, total_timeout_ms: 90_000 },
+      model_ids: ["production-model"],
+      template_id: "openai-compatible",
+    });
+    expect(providerProfileCreateCommandSchema.safeParse({
+      limits: {},
+      template_id: "openai-compatible",
+    }).success).toBe(false);
     expect(providerProfileRemoveCommandSchema.parse({ profile_id: PROFILE_ID }))
       .toEqual({ profile_id: PROFILE_ID });
 
-    expect(providerProfileCreateCommandSchema.safeParse({
-      adapter: { id: "attacker", version: "1.0.0" },
-      template_id: "openai-compatible",
-    }).success).toBe(false);
+    for (const authority of [
+      { adapter: { id: "attacker", version: "1.0.0" } },
+      { credential_ref: "credential_01j00000000000000000000000" },
+      { enabled: true },
+      { profile_id: PROFILE_ID },
+      { provider_id: "attacker" },
+      { result_origins: ["https://attacker.example"] },
+      { template_version: 999 },
+    ]) {
+      expect(providerProfileCreateCommandSchema.safeParse({
+        ...authority,
+        template_id: "openai-compatible",
+      }).success).toBe(false);
+    }
     expect(providerProfileRemoveCommandSchema.safeParse({
       profile_id: PROFILE_ID,
       credential_ref: "credential_01j00000000000000000000000",

@@ -696,12 +696,36 @@ describe("ipcContract", () => {
   it("exposes only narrow provider mutation commands to Renderer", () => {
     expect(Reflect.has(ipcChannels, "providerUpsert")).toBe(false);
     expect(ipcContract[ipcChannels.providerCreate].request.parse({
+      alias: "Production",
+      endpoint: { origin: "https://production.example" },
+      limits: { concurrency: 4, total_timeout_ms: 90_000 },
+      model_ids: ["production-model"],
       template_id: "openai-compatible",
-    })).toEqual({ template_id: "openai-compatible" });
+    })).toEqual({
+      alias: "Production",
+      endpoint: { origin: "https://production.example" },
+      limits: { concurrency: 4, total_timeout_ms: 90_000 },
+      model_ids: ["production-model"],
+      template_id: "openai-compatible",
+    });
     expect(ipcContract[ipcChannels.providerCreate].request.safeParse({
-      profile_id: providerProfile.profile_id,
+      limits: {},
       template_id: "openai-compatible",
     }).success).toBe(false);
+    for (const authority of [
+      { adapter: providerProfile.adapter },
+      { credential_ref: "credential_01j00000000000000000000000" },
+      { enabled: true },
+      { profile_id: providerProfile.profile_id },
+      { provider_id: providerProfile.provider_id },
+      { result_origins: providerProfile.result_origins },
+      { template_version: 999 },
+    ]) {
+      expect(ipcContract[ipcChannels.providerCreate].request.safeParse({
+        ...authority,
+        template_id: "openai-compatible",
+      }).success).toBe(false);
+    }
     expect(ipcContract[ipcChannels.providerUpdate].request.parse({
       enabled: true,
       profile_id: providerProfile.profile_id,

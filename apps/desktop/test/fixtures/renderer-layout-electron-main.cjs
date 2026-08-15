@@ -1,4 +1,5 @@
 const { app, BrowserWindow, ipcMain } = require("electron");
+const fs = require("node:fs");
 const path = require("node:path");
 
 const [origin, userDataDirectory, widthValue, heightValue] = process.argv.slice(-4);
@@ -104,8 +105,11 @@ const historyDetail = Object.freeze({
 });
 const longProviderModelId = `model_${"x".repeat(120)}`;
 let credentialWrites = 0;
+let providerCreates = 0;
+let providerDefaultSets = 0;
+let providerRemoves = 0;
 let providerTests = 0;
-let providerUpserts = 0;
+let providerUpdates = 0;
 let workflowRefreshes = 0;
 const workflowProviderTestAttempts = new Map();
 const providerLimits = {
@@ -156,6 +160,7 @@ let providerProfiles = [{
   result_origins: ["https://api.openai.com"],
 }, {
   adapter: { id: "runninghub", version: "1.0.0" },
+  alias: "RunningHub Workflows",
   connection_mode: "remote-safe",
   credential_kind: "bearer",
   credential_configured: false,
@@ -302,6 +307,59 @@ let providerProfiles = [{
   provider_id: "edge-speech",
   result_origins: [],
 }];
+const providerStatePath = path.join(userDataDirectory, "provider-fixture-profiles.json");
+const providerTemplateIds = Object.freeze({
+  "comfyui.local": "comfyui-local",
+  dashscope: "dashscope-media",
+  "edge-speech": "edge-speech",
+  kling: "kling-video",
+  "openai-compatible": "openai-compatible",
+  "openai-image": "openai-image",
+  runninghub: "runninghub",
+  "volcengine-ark": "volcengine-ark-media",
+});
+providerProfiles = providerProfiles.map((profile) => ({
+  ...profile,
+  alias: profile.alias ?? profile.display_name,
+  template_id: providerTemplateIds[profile.provider_id],
+  template_version: 1,
+}));
+const providerTemplates = Object.freeze(providerProfiles.map((profile) => ({
+  capabilities: [...new Set(profile.models.flatMap(({ capabilities }) => capabilities))],
+  display_name: profile.display_name,
+  editable_fields: profile.template_id === "openai-compatible"
+    ? [{ kind: "origin", name: "origin" }, { kind: "model-id", name: "model_id" }]
+    : profile.template_id === "comfyui-local"
+    ? [
+        { kind: "origin", name: "origin" },
+        { default: "http", kind: "enum", name: "progress", options: ["http", "websocket"] },
+      ]
+    : [],
+  profile_defaults: {
+    adapter: profile.adapter,
+    credential_kind: profile.credential_kind,
+    enabled: false,
+    endpoint: profile.endpoint,
+    limits: profile.limits,
+    models: profile.models,
+    result_origins: profile.result_origins,
+  },
+  provider_id: profile.provider_id,
+  template_id: profile.template_id,
+  template_version: 1,
+})));
+try {
+  const persistedProfiles = JSON.parse(fs.readFileSync(providerStatePath, "utf8"));
+  if (Array.isArray(persistedProfiles)) providerProfiles = persistedProfiles;
+} catch {
+  // A new Playwright profile intentionally starts from the frozen fixture catalog.
+}
+
+function persistProviderProfiles() {
+  const temporaryPath = `${providerStatePath}.tmp`;
+  fs.writeFileSync(temporaryPath, JSON.stringify(providerProfiles), "utf8");
+  fs.renameSync(temporaryPath, providerStatePath);
+}
 const webPreferences = Object.freeze({
   backgroundThrottling: false,
   contextIsolation: true,
@@ -317,8 +375,11 @@ Object.defineProperty(app, providerDiagnosticsKey, {
     snapshot: () => ({
       credentialWrites,
       profiles: providerProfiles,
+      providerCreates,
+      providerDefaultSets,
+      providerRemoves,
       providerTests,
-      providerUpserts,
+      providerUpdates,
       workflowRefreshes,
     }),
   }),
@@ -410,6 +471,8 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
   switch (request?.operation) {
     case "catalog":
       return [];
+    case "templates":
+      return providerTemplates;
     case "list":
       return providerProfiles;
     case "workflowCatalog":
@@ -441,6 +504,7 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
             ? { ...profile, credential_configured: true }
             : profile
         );
+        persistProviderProfiles();
       }
       credentialWrites += 1;
       return { credential_configured: true };
@@ -451,7 +515,6 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
         );
         if (
           profile === undefined ||
-          !profile.enabled ||
           (profile.endpoint.kind === "https" && !profile.credential_configured)
         ) {
           throw new Error("Provider connection unavailable");
@@ -494,27 +557,115 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
         },
       };
     }
-    case "upsert": {
-      if (request.profile === null || typeof request.profile !== "object") {
+    case "create": {
+      const template = providerTemplates.find(({ template_id }) =>
+        template_id === request.command?.template_id
+      );
+      if (template === undefined || typeof request.command?.alias !== "string") {
+        throw new Error("Invalid provider create request");
+      }
+      const normalizedAlias = request.command.alias.trim().replace(/\s+/gu, " ");
+      if (
+        normalizedAlias.length === 0 ||
+        providerProfiles.some((profile) =>
+          profile.provider_id === template.provider_id &&
+          profile.alias.normalize("NFKC").toLowerCase() ===
+            normalizedAlias.normalize("NFKC").toLowerCase()
+        )
+      ) {
+        throw new Error("Invalid provider create request");
+      }
+      const profileId = `provider_profile_01j00000000000000000000${String(
+        providerProfiles.length,
+      ).padStart(3, "0")}`;
+      const defaultEndpoint = template.profile_defaults.endpoint;
+      const endpoint = request.command.endpoint?.origin === undefined ||
+          defaultEndpoint.kind === "edge-speech"
+        ? defaultEndpoint
+        : {
+            ...defaultEndpoint,
+            origin: request.command.endpoint.origin,
+            ...(request.command.endpoint.progress === undefined
+              ? {}
+              : { progress: request.command.endpoint.progress }),
+          };
+      const created = {
+        ...template.profile_defaults,
+        alias: normalizedAlias,
+        connection_mode: template.provider_id === "openai-image" ||
+            template.provider_id === "runninghub" ||
+            template.provider_id === "comfyui.local" ||
+            template.provider_id === "edge-speech"
+          ? "remote-safe"
+          : "local-validation",
+        credential_configured: false,
+        display_name: template.display_name,
+        enabled: false,
+        endpoint,
+        limits: request.command.limits ?? template.profile_defaults.limits,
+        models: template.profile_defaults.models.map((model, index) => ({
+          ...model,
+          model_id: request.command.model_ids?.[index] ?? model.model_id,
+        })),
+        profile_id: profileId,
+        provider_id: template.provider_id,
+        template_id: template.template_id,
+        template_version: template.template_version,
+      };
+      providerProfiles = [...providerProfiles, created];
+      providerCreates += 1;
+      persistProviderProfiles();
+      return { alias: created.alias, enabled: false, profile_id: profileId };
+    }
+    case "update": {
+      if (request.command === null || typeof request.command !== "object") {
         throw new Error("Invalid provider profile request");
       }
       const index = providerProfiles.findIndex(({ profile_id }) =>
-        profile_id === request.profile.profile_id
+        profile_id === request.command.profile_id
       );
       if (index < 0) {
         throw new Error("Invalid provider profile request");
       }
       const current = providerProfiles[index];
       const updated = {
-        ...request.profile,
-        connection_mode: current.connection_mode,
-        credential_configured: current.credential_configured,
+        ...current,
+        alias: request.command.alias ?? current.alias,
+        enabled: request.command.enabled ?? current.enabled,
+        endpoint: request.command.endpoint === undefined
+          ? current.endpoint
+          : { ...current.endpoint, ...request.command.endpoint },
+        models: request.command.model_ids === undefined
+          ? current.models
+          : current.models.map((model, modelIndex) => ({
+              ...model,
+              model_id: request.command.model_ids[modelIndex] ?? model.model_id,
+            })),
       };
-      providerUpserts += 1;
+      providerUpdates += 1;
       providerProfiles = providerProfiles.map((profile, profileIndex) =>
         profileIndex === index ? updated : profile
       );
+      persistProviderProfiles();
       return updated;
+    }
+    case "setDefault": {
+      const profile = providerProfiles.find(({ profile_id }) =>
+        profile_id === request.command?.profile_id
+      );
+      if (profile === undefined) throw new Error("Invalid provider default request");
+      providerDefaultSets += 1;
+      return { ...request.command, provider_id: profile.provider_id };
+    }
+    case "remove": {
+      const index = providerProfiles.findIndex(({ profile_id }) =>
+        profile_id === request.command?.profile_id
+      );
+      if (index < 0) throw new Error("Invalid provider remove request");
+      const [removed] = providerProfiles.splice(index, 1);
+      providerRemoves += 1;
+      persistProviderProfiles();
+      return { profile_id: removed.profile_id };
     }
     default:
       throw new Error("Unknown provider fixture operation");

@@ -3,6 +3,7 @@ export {
   providerTemplateById,
 } from "./provider-templates.js";
 export {
+  assertProfileMatchesProviderTemplate,
   assertProfileMatchesTemplate,
   createProfileFromTemplate,
   providerSnapshotMigrationCatalog,

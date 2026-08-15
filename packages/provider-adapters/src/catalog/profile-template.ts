@@ -44,6 +44,18 @@ export function assertProfileMatchesTemplate(
   try {
     const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     const template = providerTemplateById(parsed.template_id);
+    return assertProfileMatchesProviderTemplate(parsed, template);
+  } catch {
+    throw profileMismatch();
+  }
+}
+
+export function assertProfileMatchesProviderTemplate(
+  profile: SafeProviderProfileV4,
+  template: ProviderTemplate,
+): SafeProviderProfileV4 {
+  try {
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (!matchesTemplateAuthority(parsed, template)) throw profileMismatch();
     return cloneAndFreeze(parsed);
   } catch {
@@ -77,11 +89,78 @@ function matchesTemplateAuthority(
     profile.display_name === template.display_name &&
     sameAdapter(profile.adapter, template.profile_defaults.adapter) &&
     profile.credential_kind === template.profile_defaults.credential_kind &&
-    sameJson(profile.config, {}) &&
+    matchesTemplateConfig(profile.config, template) &&
     matchesTemplateEndpoint(profile.endpoint, template) &&
-    sameJson(profile.limits, template.profile_defaults.limits) &&
+    matchesTemplateLimits(profile.limits, template) &&
     matchesTemplateModels(profile.models, template) &&
     matchesTemplateResultOrigins(profile, template);
+}
+
+const executionLimitNames = new Set([
+  "concurrency",
+  "connect_timeout_ms",
+  "first_byte_timeout_ms",
+  "idle_timeout_ms",
+  "max_attempts",
+  "retry_base_delay_ms",
+  "retry_max_delay_ms",
+  "total_timeout_ms",
+]);
+
+function matchesTemplateConfig(
+  config: SafeProviderProfileV4["config"],
+  template: ProviderTemplate,
+): boolean {
+  const fields = new Map(template.editable_fields.filter((field) =>
+    field.kind !== "origin" &&
+    field.kind !== "model-id" &&
+    !(field.kind === "enum" && field.name === "progress") &&
+    !(field.kind === "integer" && executionLimitNames.has(field.name))
+  ).map((field) => [field.name, field]));
+  return Object.entries(config).every(([name, value]) => {
+    const field = fields.get(name);
+    return field !== undefined && editableValueMatches(field, value);
+  });
+}
+
+function matchesTemplateLimits(
+  limits: SafeProviderProfileV4["limits"],
+  template: ProviderTemplate,
+): boolean {
+  const canonical = template.profile_defaults.limits;
+  return Object.entries(limits).every(([name, value]) => {
+    const canonicalValue = canonical[name as keyof typeof canonical];
+    if (value === canonicalValue) return true;
+    const field = template.editable_fields.find((candidate) =>
+      candidate.kind === "integer" && candidate.name === name
+    );
+    return field !== undefined && editableValueMatches(field, value);
+  });
+}
+
+function editableValueMatches(
+  field: ProviderTemplate["editable_fields"][number],
+  value: unknown,
+): boolean {
+  switch (field.kind) {
+    case "boolean":
+      return typeof value === "boolean";
+    case "integer":
+      return typeof value === "number" &&
+        Number.isSafeInteger(value) &&
+        (field.minimum === undefined || value >= field.minimum) &&
+        (field.maximum === undefined || value <= field.maximum);
+    case "single-line":
+      return typeof value === "string" &&
+        !/[\r\n\p{Cc}\p{Cf}]/u.test(value) &&
+        (field.minimum === undefined || [...value].length >= field.minimum) &&
+        (field.maximum === undefined || [...value].length <= field.maximum);
+    case "enum":
+      return typeof value === "string" && field.options.includes(value);
+    case "model-id":
+    case "origin":
+      return false;
+  }
 }
 
 function sameAdapter(

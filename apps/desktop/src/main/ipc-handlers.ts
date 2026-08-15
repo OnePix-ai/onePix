@@ -379,6 +379,40 @@ class IpcFailure extends Error {
   }
 }
 
+const providerMutationChannels = new Set<IpcChannel>([
+  ipcChannels.providerCreate,
+  ipcChannels.providerCredentialSet,
+  ipcChannels.providerRemove,
+  ipcChannels.providerSetDefault,
+  ipcChannels.providerUpdate,
+]);
+const providerMutationErrorCodes = new Set([
+  "PROVIDER_ALIAS_CONFLICT",
+  "PROVIDER_ALIAS_EXHAUSTED",
+  "PROVIDER_CONFIGURATION_FAILED",
+  "PROVIDER_CREDENTIAL_INVALID",
+  "PROVIDER_DEFAULT_INVALID",
+  "PROVIDER_PROFILE_CREATE_INVALID",
+  "PROVIDER_PROFILE_DEFAULT",
+  "PROVIDER_PROFILE_NOT_FOUND",
+  "PROVIDER_PROFILE_REFERENCED",
+  "PROVIDER_PROFILE_REMOVE_INVALID",
+  "PROVIDER_PROFILE_UPDATE_INVALID",
+]);
+
+function providerMutationFailure(
+  channel: IpcChannel,
+  error: unknown,
+): IpcFailure | undefined {
+  if (!providerMutationChannels.has(channel) || error === null || typeof error !== "object") {
+    return undefined;
+  }
+  const code = "code" in error ? error.code : undefined;
+  return typeof code === "string" && providerMutationErrorCodes.has(code)
+    ? new IpcFailure(code, "Provider mutation rejected")
+    : undefined;
+}
+
 const registrations = new WeakMap<IpcMainAdapter, HandlerRegistration>();
 const pendingCleanup = new WeakMap<IpcMainAdapter, Set<Dispose>>();
 const invokeChannels = (Object.keys(ipcContract) as IpcChannel[]).filter(
@@ -1215,6 +1249,10 @@ class HandlerRegistration implements Registration {
       }
       if (error instanceof IpcFailure) {
         return failure(channel, error.code, error.message);
+      }
+      const providerFailure = providerMutationFailure(channel, error);
+      if (providerFailure !== undefined) {
+        return failure(channel, providerFailure.code, providerFailure.message);
       }
       return failure(channel, "DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
     }

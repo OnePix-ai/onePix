@@ -1106,6 +1106,29 @@ describe("createOnePixApi", () => {
     });
   });
 
+  it("retains safe provider mutation codes while discarding Main messages", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+    port.nextResponse = {
+      error: {
+        code: "PROVIDER_PROFILE_REFERENCED",
+        message: "/private/provider.json Authorization secret",
+      },
+      ok: false,
+    };
+
+    await expect(api.providers.remove({ profile_id: PROVIDER_PROFILE_ID }))
+      .rejects.toSatisfy((error: unknown) => {
+        expectFailure(
+          error,
+          "PROVIDER_PROFILE_REFERENCED",
+          "Provider mutation rejected",
+          ["/private", "Authorization", "secret"],
+        );
+        return true;
+      });
+  });
+
   it("does not expose provider secrets from schema-valid settings responses", async () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);

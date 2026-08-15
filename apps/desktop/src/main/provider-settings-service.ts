@@ -15,6 +15,7 @@ import {
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
+  assertProfileMatchesProviderTemplate,
   assertProfileMatchesTemplate,
   canonicalProviderJson,
   createProfileFromTemplate,
@@ -350,10 +351,20 @@ implements PersistentProviderSettingsServiceContract {
             this.#current.profiles,
             template.provider_id,
           );
-      const profile = createProfileFromTemplate({
+      const canonical = createProfileFromTemplate({
         alias,
         profile_id: profileId,
         template_id: template.template_id,
+      });
+      const profile = reconstructEditableProfile(canonical, template, {
+        ...(command.config === undefined ? {} : { config: command.config }),
+        ...(command.endpoint === undefined ? {} : { endpoint: command.endpoint }),
+        ...(command.limits === undefined ? {} : { limits: command.limits }),
+        ...(command.model_ids === undefined
+          ? {}
+          : { model_ids: command.model_ids }),
+        alias,
+        profile_id: profileId,
       });
       return this.#prepareCandidate(profile, {
         defaults: this.#current.defaults,
@@ -637,12 +648,12 @@ implements PersistentProviderSettingsServiceContract {
   }
 }
 
-function reconstructEditableProfile(
+export function reconstructEditableProfile(
   currentValue: SafeProviderProfileV4,
   template: ProviderTemplate,
   command: ProviderProfileUpdateCommand,
 ): SafeProviderProfileV4 {
-  const current = assertProfileMatchesTemplate(currentValue);
+  const current = assertProfileMatchesProviderTemplate(currentValue, template);
   if (
     current.template_id !== template.template_id ||
     current.template_version !== template.template_version ||
@@ -701,19 +712,9 @@ function reconstructEditableProfile(
   const config = command.config === undefined
     ? copyEditableConfig(current.config, template)
     : copyEditableConfig(command.config, template);
-  if (command.limits !== undefined) {
-    const editableLimitNames = new Set(template.editable_fields.filter(
-      ({ kind, name }) => kind === "integer" && isLimitName(name),
-    ).map(({ name }) => name));
-    if (
-      editableLimitNames.size !== Object.keys(command.limits).length ||
-      Object.keys(command.limits).some((name) => !editableLimitNames.has(name))
-    ) {
-      throw new TypeError("Provider execution limits are not editable");
-    }
-  }
+  const limits = mergeEditableLimits(base.limits, current.limits, template, command.limits);
 
-  return assertProfileMatchesTemplate({
+  return assertProfileMatchesProviderTemplate({
     ...base,
     ...(current.credential_ref === undefined
       ? {}
@@ -722,10 +723,45 @@ function reconstructEditableProfile(
     config,
     enabled: command.enabled ?? current.enabled,
     endpoint,
-    limits: command.limits ?? base.limits,
+    limits,
     models,
     result_origins: editableResultOrigins(endpoint, template),
-  });
+  }, template);
+}
+
+function mergeEditableLimits(
+  base: SafeProviderProfileV4["limits"],
+  current: SafeProviderProfileV4["limits"],
+  template: ProviderTemplate,
+  command: ProviderProfileUpdateCommand["limits"],
+): SafeProviderProfileV4["limits"] {
+  const fields = new Map<
+    keyof SafeProviderProfileV4["limits"],
+    ProviderTemplate["editable_fields"][number]
+  >();
+  for (const field of template.editable_fields) {
+    if (field.kind === "integer" && isLimitName(field.name)) {
+      fields.set(field.name, field);
+    }
+  }
+  const limits = { ...base };
+  for (const name of fields.keys()) limits[name] = current[name];
+  if (command === undefined) return limits;
+  for (const [name, value] of Object.entries(command)) {
+    if (!isLimitName(name)) {
+      throw new TypeError("Provider execution limit is not editable");
+    }
+    const field = fields.get(name);
+    if (
+      field === undefined ||
+      typeof value !== "number" ||
+      !editableValueMatches(field, value)
+    ) {
+      throw new TypeError("Provider execution limit is not editable");
+    }
+    limits[name] = value;
+  }
+  return limits;
 }
 
 function copyEditableConfig(
@@ -735,7 +771,8 @@ function copyEditableConfig(
   const fields = new Map(template.editable_fields.filter((field) =>
     field.kind !== "origin" &&
     field.kind !== "model-id" &&
-    !(field.kind === "enum" && field.name === "progress")
+    !(field.kind === "enum" && field.name === "progress") &&
+    !(field.kind === "integer" && isLimitName(field.name))
   ).map((field) => [field.name, field]));
   const copied: Record<string, SafeProviderProfileV4["config"][string]> = {};
   for (const [name, value] of Object.entries(config)) {

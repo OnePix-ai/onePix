@@ -97,7 +97,7 @@ async function assertProviderLayout(
     );
     const modelControl = document.querySelector<
       HTMLInputElement | HTMLTextAreaElement
-    >('[name="model_id"]');
+    >(".provider-model-control");
     const measuredControls = [
       ...document.querySelectorAll<HTMLElement>(
         ".provider-row__trigger, .provider-actions button, " +
@@ -209,8 +209,11 @@ async function providerDiagnostics(
 ): Promise<{
   credentialWrites: number;
   profiles: unknown;
+  providerCreates: number;
+  providerDefaultSets: number;
+  providerRemoves: number;
   providerTests: number;
-  providerUpserts: number;
+  providerUpdates: number;
   workflowRefreshes: number;
 }> {
   return application.evaluate(({ app: electronApp }) => {
@@ -240,8 +243,11 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     const initialDiagnostics = await providerDiagnostics(app);
     expect(initialDiagnostics).toMatchObject({
       credentialWrites: 0,
+      providerCreates: 0,
+      providerDefaultSets: 0,
+      providerRemoves: 0,
       providerTests: 0,
-      providerUpserts: 0,
+      providerUpdates: 0,
       workflowRefreshes: 0,
     });
     expect(initialDiagnostics.profiles).toHaveLength(8);
@@ -286,11 +292,10 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       }),
     ]));
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
-    await assertProviderLayout(page, 38, { actionCount: 2, modelControl: true });
+    await assertProviderLayout(page, 38, { actionCount: 5, modelControl: true });
 
     await page.getByLabel("Model ID").fill(longProviderModelId);
     await page.getByLabel("API key").fill(secret);
-    await page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
     await expect(page.getByLabel("API key")).toHaveValue("");
@@ -300,12 +305,14 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Configuration valid",
     );
+    await page.getByRole("button", { name: "Enable OpenAI-compatible Text" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText("Enabled");
 
     const runningHubRow = page.getByRole("button", {
       name: /^RunningHub Workflows/u,
     });
     await runningHubRow.click();
-    await assertProviderLayout(page, 38, { actionCount: 3, modelControl: false });
+    await assertProviderLayout(page, 38, { actionCount: 5, modelControl: false });
     await expect(page.getByLabel("Base URL")).toHaveValue("https://www.runninghub.cn");
     await expect(page.getByLabel("Proxy URL (optional)")).toHaveValue("");
     await expect(page.getByLabel("API key")).toHaveValue("");
@@ -323,7 +330,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.getByRole("button", { name: "Refresh workflows" })).toBeEnabled();
     await expect(page.getByRole("button", {
       name: /^Test RunningHub Workflows/u,
-    })).toBeDisabled();
+    })).toBeEnabled();
     await page.getByRole("button", { name: "Refresh workflows" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Workflows refreshed",
@@ -331,12 +338,6 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.locator("[data-provider-availability]")).toHaveText(
       "21 ready, 0 mapping required, 0 unsupported",
     );
-    await page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }).check();
-    await page.getByRole("button", { name: "Save Provider" }).click();
-    await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
-    await expect(page.getByRole("button", {
-      name: /^Test RunningHub Workflows/u,
-    })).toBeEnabled();
     await page.getByRole("button", {
       name: /^Test RunningHub Workflows/u,
     }).click();
@@ -349,9 +350,11 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Connection test failed.",
     );
+    await page.getByRole("button", { name: /^Enable RunningHub Workflows/u }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText("Enabled");
 
     await page.getByRole("button", { name: "Local ComfyUI" }).click();
-    await assertProviderLayout(page, 38, { actionCount: 2, modelControl: false });
+    await assertProviderLayout(page, 38, { actionCount: 4, modelControl: false });
     await expect(page.getByLabel("ComfyUI URL")).toHaveValue(
       "http://127.0.0.1:8188",
     );
@@ -363,7 +366,6 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.getByRole("button", { name: "Refresh workflows" })).toHaveCount(0);
     await expect(page.getByText("Local workflows are ready.")).toBeVisible();
     await page.getByLabel("Progress mode").selectOption("websocket");
-    await page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
     await page.getByRole("button", { name: "Test Local ComfyUI" }).click();
@@ -374,18 +376,18 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Connection test failed.",
     );
+    await page.getByRole("button", { name: "Enable Local ComfyUI" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText("Enabled");
 
     const edgeRow = page.getByRole("button", {
       exact: true,
       name: "Edge Speech",
     });
     await edgeRow.click();
-    await assertProviderLayout(page, 38, { actionCount: 2, modelControl: false });
+    await assertProviderLayout(page, 38, { actionCount: 5, modelControl: false });
     await expect(page.getByLabel("Service")).toHaveValue("Microsoft Edge Speech");
     await expect(page.getByLabel("Service")).toHaveAttribute("readonly", "");
-    await expect(
-      page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }),
-    ).not.toBeChecked();
+    await expect(page.getByRole("button", { name: "Enable Edge Speech" })).toBeEnabled();
     await expect(page.getByLabel("Base URL")).toHaveCount(0);
     await expect(page.getByLabel("Proxy URL (optional)")).toHaveCount(0);
     await expect(page.getByLabel("Result origins")).toHaveCount(0);
@@ -393,13 +395,14 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.getByLabel("Access Key")).toHaveCount(0);
     await expect(page.getByLabel("Secret Key")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Refresh workflows" })).toHaveCount(0);
-    await page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
     await page.getByRole("button", { name: "Test Edge Speech" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Connection successful",
     );
+    await page.getByRole("button", { name: "Enable Edge Speech" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText("Enabled");
     await edgeRow.click();
     await expect(page.locator("[data-provider-editor]")).toHaveCount(0);
 
@@ -419,7 +422,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     })).toBeEnabled();
 
     await page.getByRole("button", { name: "DashScope Direct Media" }).click();
-    await assertProviderLayout(page, 38, { actionCount: 2, modelControl: false });
+    await assertProviderLayout(page, 38, { actionCount: 13, modelControl: false });
     await expect(page.locator("[data-provider-models] li")).toHaveCount(9);
     await expect(page.getByText("wan2.7-t2v-2026-06-12")).toBeVisible();
 
@@ -430,19 +433,19 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await page.getByRole("button", { name: "OpenAI Image" }).click();
     await expect(page.getByText("gpt-image-2")).toBeVisible();
     await page.getByLabel("API key").fill(secret);
-    await page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.getByLabel("API key")).toHaveValue("");
     await page.getByRole("button", { name: "Test OpenAI Image" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Connection successful",
     );
+    await page.getByRole("button", { name: "Enable OpenAI Image" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText("Enabled");
 
     await page.getByRole("button", { name: "Kling Video" }).click();
     await expect(page.getByText("kling-v3")).toBeVisible();
     await page.getByLabel("Access Key").fill(klingAccessKey);
     await page.getByLabel("Secret Key").fill(klingSecretKey);
-    await page.locator("[data-provider-editor]").getByRole("checkbox", { name: "Enabled" }).check();
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.getByLabel("Access Key")).toHaveValue("");
     await expect(page.getByLabel("Secret Key")).toHaveValue("");
@@ -450,6 +453,8 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.locator("[data-provider-status]")).toHaveText(
       "Configuration valid",
     );
+    await page.getByRole("button", { name: "Enable Kling Video" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText("Enabled");
 
     const rendererVisible = await rendererSecrecySnapshot(page);
     expect(rendererVisible).not.toContain(secret);
@@ -463,7 +468,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     expect(mainDiagnostics).toMatchObject({
       credentialWrites: 4,
       providerTests: 8,
-      providerUpserts: 7,
+      providerUpdates: 12,
       workflowRefreshes: 1,
     });
 
@@ -493,7 +498,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     expect(reloadedDiagnostics).toMatchObject({
       credentialWrites: 4,
       providerTests: 9,
-      providerUpserts: 7,
+      providerUpdates: 12,
       workflowRefreshes: 1,
     });
 
@@ -507,17 +512,81 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       name: "Edge Speech",
     }).click();
     await page.locator("[data-provider-editor]").scrollIntoViewIfNeeded();
-    await assertProviderLayout(page, 38, { actionCount: 2, modelControl: false });
+    await assertProviderLayout(page, 38, { actionCount: 5, modelControl: false });
     const desktopScreenshot = testInfo.outputPath("provider-settings-1280x800.png");
     await page.screenshot({ path: desktopScreenshot, scale: "css" });
     await expectScreenshot(desktopScreenshot, 1280, 800);
     await page.setViewportSize({ height: 844, width: 390 });
     await page.locator("[data-provider-editor]").scrollIntoViewIfNeeded();
-    await assertProviderLayout(page, 44, { actionCount: 2, modelControl: false });
+    await assertProviderLayout(page, 44, { actionCount: 5, modelControl: false });
     const mobileScreenshot = testInfo.outputPath("provider-settings-390x844.png");
     await page.screenshot({ path: mobileScreenshot, scale: "css" });
     await expectScreenshot(mobileScreenshot, 390, 844);
   } finally {
     await app?.close().catch(() => undefined);
+  }
+});
+
+test("persists two same-template aliases with stable profile IDs across restart", async ({}, testInfo) => {
+  const profilePath = testInfo.outputPath("aliased-provider-profile");
+  let firstApp: ElectronApplication | undefined;
+  let restartedApp: ElectronApplication | undefined;
+  try {
+    const first = await launch(profilePath, 1280, 800);
+    firstApp = first.app;
+    await expect(first.page.getByText("Utility ready")).toBeVisible();
+
+    for (const alias of ["Production", "Staging"]) {
+      await first.page.getByRole("button", { name: "Add provider" }).click();
+      await first.page.getByLabel("Provider type").selectOption("openai-compatible");
+      await first.page.getByLabel("Alias").fill(alias);
+      await first.page.getByRole("button", { name: "Create provider" }).click();
+      await expect(first.page.getByRole("button", { name: new RegExp(`^${alias}`, "u") }))
+        .toBeVisible();
+      await expect(first.page.getByRole("form", { name: "Add provider" }))
+        .toHaveCount(0);
+    }
+
+    const beforeRestart = await providerDiagnostics(firstApp);
+    const createdBefore = (beforeRestart.profiles as Array<{
+      alias?: string;
+      profile_id?: string;
+      template_id?: string;
+    }>).filter(({ alias }) => alias === "Production" || alias === "Staging");
+    expect(createdBefore).toHaveLength(2);
+    expect(new Set(createdBefore.map(({ profile_id }) => profile_id)).size).toBe(2);
+    expect(createdBefore.every(({ template_id }) =>
+      template_id === "openai-compatible"
+    )).toBe(true);
+
+    await firstApp.close();
+    firstApp = undefined;
+    const restarted = await launch(profilePath, 1280, 800);
+    restartedApp = restarted.app;
+    await expect(restarted.page.getByText("Utility ready")).toBeVisible();
+    const afterRestart = await providerDiagnostics(restartedApp);
+    const createdAfter = (afterRestart.profiles as Array<{
+      alias?: string;
+      profile_id?: string;
+      template_id?: string;
+    }>).filter(({ alias }) => alias === "Production" || alias === "Staging");
+
+    expect(createdAfter.map(({ alias, profile_id, template_id }) => ({
+      alias,
+      profile_id,
+      template_id,
+    })).sort((left, right) => String(left.alias).localeCompare(String(right.alias))))
+      .toEqual(createdBefore.map(({ alias, profile_id, template_id }) => ({
+        alias,
+        profile_id,
+        template_id,
+      })).sort((left, right) => String(left.alias).localeCompare(String(right.alias))));
+    await expect(restarted.page.getByRole("button", { name: /^Production/u }))
+      .toBeVisible();
+    await expect(restarted.page.getByRole("button", { name: /^Staging/u }))
+      .toBeVisible();
+  } finally {
+    await firstApp?.close();
+    await restartedApp?.close();
   }
 });
