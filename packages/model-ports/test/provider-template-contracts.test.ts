@@ -139,6 +139,52 @@ describe("provider template contracts", () => {
     })).toThrow();
   });
 
+  it("keeps optional Bearer and HTTPS-or-loopback template metadata closed", () => {
+    const dual = providerTemplateSchema.parse({
+      capabilities: ["text"],
+      display_name: "Self-hosted Text",
+      editable_fields: [{
+        endpoint_policy: "https-or-loopback",
+        kind: "origin",
+        name: "origin",
+      }],
+      profile_defaults: {
+        ...profileDefaults,
+        credential_required: false,
+        endpoint: { kind: "local-http", origin: "http://127.0.0.1:4000", proxy: null },
+        result_origins: [],
+      },
+      provider_id: "openai-compatible",
+      template_id: "openai-compatible",
+      template_version: 1,
+    });
+    expect(dual.profile_defaults.credential_required).toBe(false);
+    expect(dual.editable_fields[0]).toMatchObject({
+      endpoint_policy: "https-or-loopback",
+    });
+    expect(() => providerTemplateSchema.parse({
+      ...dual,
+      profile_defaults: {
+        ...dual.profile_defaults,
+        credential_kind: "api-key",
+      },
+    })).toThrow();
+    expect(() => providerTemplateSchema.parse({
+      ...dual,
+      editable_fields: [{
+        endpoint_policy: "https-or-loopback",
+        kind: "origin",
+        name: "origin",
+      }],
+      profile_defaults: {
+        ...dual.profile_defaults,
+        endpoint: { kind: "local-http", origin: "http://127.0.0.1:4000", proxy: {
+          origin: "https://proxy.example",
+        } },
+      },
+    })).toThrow();
+  });
+
   it.each([
     { default: "sk-...", kind: "single-line", name: "api_key" },
     { default: "sk-providers-secret-value", kind: "single-line", name: "group" },

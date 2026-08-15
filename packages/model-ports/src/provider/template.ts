@@ -13,6 +13,7 @@ import {
   type ProviderCredentialKind,
 } from "./credential.js";
 import {
+  providerBasePathSchema,
   providerEndpointSchema,
   providerExecutionLimitsSchema,
   type ProviderEndpoint,
@@ -95,12 +96,21 @@ const safeEditableTextSchema = z.string().max(128).superRefine((value, context) 
   }
 });
 
+const closedResourceIdentifierNames = new Set(["account_id"]);
+
+function isClosedResourceIdentifier(value: string): boolean {
+  return /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}[A-Za-z0-9])?$/u.test(value);
+}
+
 interface ProviderEditableFieldBase {
   readonly name: ProviderEditableFieldName;
 }
 
 export type ProviderEditableField =
-  | (ProviderEditableFieldBase & Readonly<{ kind: "origin" }>)
+  | (ProviderEditableFieldBase & Readonly<{
+      endpoint_policy?: "https-or-loopback" | undefined;
+      kind: "origin";
+    }>)
   | (ProviderEditableFieldBase & Readonly<{ kind: "model-id" }>)
   | (ProviderEditableFieldBase & Readonly<{ default?: boolean; kind: "boolean" }>)
   | (ProviderEditableFieldBase & Readonly<{
@@ -161,6 +171,17 @@ const singleLineEditableFieldSchema = editableFieldBaseSchema.extend({
   minimum: z.number().int().safe().nonnegative().optional(),
 }).strict().superRefine((value, context) => {
   rejectCredentialBearingTextFieldName(value, context);
+  if (
+    value.default !== undefined &&
+    closedResourceIdentifierNames.has(value.name) &&
+    !isClosedResourceIdentifier(value.default)
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Provider resource identifier default is invalid",
+      path: ["default"],
+    });
+  }
   if (value.minimum !== undefined && value.maximum !== undefined && value.minimum > value.maximum) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
@@ -187,9 +208,27 @@ const singleLineEditableFieldSchema = editableFieldBaseSchema.extend({
 const enumEditableFieldSchema = editableFieldBaseSchema.extend({
   default: safeEditableTextSchema.optional(),
   kind: z.literal("enum"),
-  options: z.array(safeEditableTextSchema.min(1)).min(1),
+  options: z.array(safeEditableTextSchema).min(1),
 }).strict().superRefine((value, context) => {
   rejectCredentialBearingTextFieldName(value, context);
+  if (value.name === "base_path") {
+    for (const [index, option] of value.options.entries()) {
+      const parsed = providerBasePathSchema.safeParse(option);
+      if (!parsed.success || parsed.data !== option) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Provider base path option must be canonical",
+          path: ["options", index],
+        });
+      }
+    }
+  } else if (value.options.some((option) => option.length === 0)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Editable enum options must not be empty",
+      path: ["options"],
+    });
+  }
   if (new Set(value.options).size !== value.options.length) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
@@ -207,7 +246,10 @@ const enumEditableFieldSchema = editableFieldBaseSchema.extend({
 });
 
 export const providerEditableFieldSchema: z.ZodType<ProviderEditableField> = z.discriminatedUnion("kind", [
-  editableFieldBaseSchema.extend({ kind: z.literal("origin") }).strict(),
+  editableFieldBaseSchema.extend({
+    endpoint_policy: z.literal("https-or-loopback").optional(),
+    kind: z.literal("origin"),
+  }).strict(),
   editableFieldBaseSchema.extend({ kind: z.literal("model-id") }).strict(),
   editableFieldBaseSchema.extend({
     default: z.boolean().optional(),
@@ -237,6 +279,7 @@ const exactHttpsOriginSchema = z.string().refine(
 export interface ProviderTemplateProfileDefaults {
   readonly adapter: AdapterIdentity;
   readonly credential_kind: ProviderCredentialKind;
+  readonly credential_required?: false | undefined;
   readonly enabled: boolean;
   readonly endpoint: ProviderEndpoint;
   readonly limits: ProviderExecutionLimits;
@@ -247,12 +290,20 @@ export interface ProviderTemplateProfileDefaults {
 export const providerTemplateProfileDefaultsSchema: z.ZodType<ProviderTemplateProfileDefaults> = z.object({
   adapter: adapterIdentitySchema,
   credential_kind: providerCredentialKindSchema,
+  credential_required: z.literal(false).optional(),
   enabled: z.boolean(),
   endpoint: providerEndpointSchema,
   limits: providerExecutionLimitsSchema,
   models: z.array(modelDescriptorSchema).min(1),
   result_origins: z.array(exactHttpsOriginSchema).max(8),
 }).strict().superRefine((value, context) => {
+  if (value.credential_required === false && value.credential_kind !== "bearer") {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Only Bearer provider templates may make credentials optional",
+      path: ["credential_required"],
+    });
+  }
   if (new Set(value.result_origins).size !== value.result_origins.length) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
@@ -274,7 +325,11 @@ export const providerTemplateProfileDefaultsSchema: z.ZodType<ProviderTemplatePr
       path: ["credential_kind"],
     });
   }
-  if (value.endpoint.kind !== "https" && value.credential_kind !== "none") {
+  if (
+    value.endpoint.kind !== "https" &&
+    value.endpoint.kind !== "local-http" &&
+    value.credential_kind !== "none"
+  ) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
       message: "Credential-free provider templates must declare no credential kind",
@@ -319,6 +374,22 @@ const providerTemplateObjectSchema = z.object({
       message: "Provider template editable field names must be unique",
       path: ["editable_fields"],
     });
+  }
+  for (const [index, field] of value.editable_fields.entries()) {
+    if (
+      field.kind === "origin" &&
+      field.endpoint_policy === "https-or-loopback" &&
+      (value.profile_defaults.endpoint.kind !== "https" &&
+        value.profile_defaults.endpoint.kind !== "local-http" ||
+        value.profile_defaults.endpoint.proxy !== null ||
+        value.profile_defaults.result_origins.length !== 0)
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "HTTPS-or-loopback origins require a proxy-free self-hosted endpoint",
+        path: ["editable_fields", index, "endpoint_policy"],
+      });
+    }
   }
   for (const [index, model] of value.profile_defaults.models.entries()) {
     if (model.provider_id !== value.provider_id) {

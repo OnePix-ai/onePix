@@ -15,6 +15,7 @@ import {
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
+  createProfileFromProviderTemplate,
   createProfileFromTemplate,
   createProviderConfigSnapshot,
   providerTemplateById,
@@ -22,6 +23,7 @@ import {
 
 import { createAtomicFileAdapter } from "../src/main/atomic-file-adapter.js";
 import type { AtomicFileAdapter } from "../src/main/credential-service.js";
+import { sanitizeProviderProfileForRenderer } from "../src/shared/settings-sanitizer.js";
 import {
   PersistentProviderSettingsService,
   ProviderSettingsServiceError,
@@ -790,12 +792,69 @@ describe("PersistentProviderSettingsService", () => {
     expect(created.profile.enabled).toBe(false);
   });
 
+  it("projects named LLM profiles without exposing fixed base paths or rejecting local credentials", () => {
+    for (const templateId of [
+      "cloudflare-workers-ai",
+      "litellm-proxy",
+      "oneapi",
+    ]) {
+      const template = providerTemplateById(templateId);
+      const profile = createProfileFromTemplate({
+        alias: template.display_name,
+        profile_id: PROFILE_ID,
+        template_id: templateId,
+      });
+      const projected = sanitizeProviderProfileForRenderer(profile, template);
+      expect(projected.editable_config).not.toHaveProperty("base_path");
+      expect(projected).not.toHaveProperty("credential_ref");
+
+      if (templateId === "litellm-proxy" || templateId === "oneapi") {
+        const secretless = reconstructEditableProfile(profile, template, {
+          enabled: true,
+          endpoint: { origin: "https://llm.example.test" },
+          profile_id: PROFILE_ID,
+        });
+        expect(secretless.endpoint).toEqual({
+          kind: "https",
+          origin: "https://llm.example.test",
+          proxy: null,
+        });
+        expect(sanitizeProviderProfileForRenderer(secretless, template)).toMatchObject({
+          credential_configured: false,
+          credential_required: false,
+          enabled: true,
+        });
+        expect(reconstructEditableProfile(secretless, template, {
+          endpoint: { origin: "http://127.0.0.1:4312" },
+          profile_id: PROFILE_ID,
+        }).endpoint).toEqual({
+          kind: "local-http",
+          origin: "http://127.0.0.1:4312",
+          proxy: null,
+        });
+        for (const origin of [
+          "http://localhost:4312",
+          "http://127.0.0.1:4312/path",
+          "https://user:pass@llm.example.test",
+        ]) {
+          expect(() => reconstructEditableProfile(profile, template, {
+            endpoint: { origin },
+            profile_id: PROFILE_ID,
+          })).toThrow(TypeError);
+        }
+      }
+    }
+    expect(sanitizeProviderProfileForRenderer(
+      createProfileFromTemplate({
+        alias: "Cloudflare",
+        profile_id: PROFILE_ID,
+        template_id: "cloudflare-workers-ai",
+      }),
+      providerTemplateById("cloudflare-workers-ai"),
+    ).editable_config).toEqual({ account_id: "replace-with-account-id" });
+  });
+
   it("reconstructs only declared integer config and limit fields", () => {
-    const base = createProfileFromTemplate({
-      alias: "Production",
-      profile_id: PROFILE_ID,
-      template_id: "openai-compatible",
-    });
     const template = {
       ...providerTemplateById("openai-compatible"),
       editable_fields: [
@@ -809,6 +868,11 @@ describe("PersistentProviderSettingsService", () => {
         { default: 7, kind: "integer" as const, maximum: 10, minimum: 0, name: "seed" },
       ],
     };
+    const base = createProfileFromProviderTemplate({
+      alias: "Production",
+      profile_id: PROFILE_ID,
+      template_id: "openai-compatible",
+    }, template);
 
     const reconstructed = reconstructEditableProfile(base, template, {
       config: { seed: 9 },
@@ -830,20 +894,26 @@ describe("PersistentProviderSettingsService", () => {
       config: { concurrency: 4 },
       profile_id: PROFILE_ID,
     })).toThrow("Provider config field is not editable");
+    expect(() => reconstructEditableProfile({
+      ...base,
+      config: { ...base.config, undeclared: "closed" },
+    }, template, {
+      profile_id: PROFILE_ID,
+    })).toThrow("Provider config field is not editable");
   });
 
   it("rejects a reconstructed candidate that omits a required config field", () => {
-    const base = createProfileFromTemplate({
-      alias: "Production",
-      profile_id: PROFILE_ID,
-      template_id: "openai-compatible",
-    });
     const template: ProviderTemplate = {
       ...providerTemplateById("openai-compatible"),
       editable_fields: [
         { kind: "single-line", minimum: 1, name: "region" },
       ],
     };
+    const base = createProfileFromProviderTemplate({
+      alias: "Production",
+      profile_id: PROFILE_ID,
+      template_id: "openai-compatible",
+    }, template);
 
     expect(() => reconstructEditableProfile(base, template, {
       profile_id: PROFILE_ID,
@@ -851,11 +921,6 @@ describe("PersistentProviderSettingsService", () => {
   });
 
   it("materializes declared config defaults into the complete candidate", () => {
-    const base = createProfileFromTemplate({
-      alias: "Production",
-      profile_id: PROFILE_ID,
-      template_id: "openai-compatible",
-    });
     const template: ProviderTemplate = {
       ...providerTemplateById("openai-compatible"),
       editable_fields: [
@@ -863,6 +928,11 @@ describe("PersistentProviderSettingsService", () => {
         { default: 7, kind: "integer", maximum: 10, minimum: 0, name: "seed" },
       ],
     };
+    const base = createProfileFromProviderTemplate({
+      alias: "Production",
+      profile_id: PROFILE_ID,
+      template_id: "openai-compatible",
+    }, template);
 
     const reconstructed = reconstructEditableProfile(base, template, {
       config: { region: "east" },
@@ -880,11 +950,11 @@ describe("PersistentProviderSettingsService", () => {
         { default: 7, kind: "integer", maximum: 10, minimum: 0, name: "seed" },
       ],
     };
-    const base = createProfileFromTemplate({
+    const base = createProfileFromProviderTemplate({
       alias: "Production",
       profile_id: PROFILE_ID,
       template_id: "openai-compatible",
-    });
+    }, template);
     const current = reconstructEditableProfile(base, template, {
       config: { region: "east", seed: 8 },
       profile_id: PROFILE_ID,

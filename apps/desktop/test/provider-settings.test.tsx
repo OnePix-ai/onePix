@@ -620,6 +620,43 @@ describe("ProviderSettings direct media profiles", () => {
     });
   });
 
+  it("allows an optional-Bearer profile to validate and enable without a secret", async () => {
+    const optionalProfile = profile({
+      adapter: { id: "llm-text", version: "1.0.0" },
+      credential_required: false,
+      display_name: "LiteLLM Proxy",
+      endpoint: {
+        kind: "local-http",
+        origin: "http://127.0.0.1:4000",
+        proxy: null,
+      },
+      profile_id: `${PROFILE_ID.slice(0, -1)}8`,
+      provider_id: "litellm-proxy",
+      template_id: "litellm-proxy",
+    });
+    const fixture = harness([optionalProfile], [providerTemplate(optionalProfile, [{
+      endpoint_policy: "https-or-loopback",
+      kind: "origin",
+      name: "origin",
+    }])]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "LiteLLM Proxy" }));
+    const validate = screen.getByRole("button", { name: "Validate LiteLLM Proxy" });
+    const enable = screen.getByRole("button", { name: "Enable LiteLLM Proxy" });
+    expect(validate).toHaveProperty("disabled", false);
+    expect(enable).toHaveProperty("disabled", false);
+
+    await userEvent.click(validate);
+    expect(fixture.test).toHaveBeenCalledWith(optionalProfile.profile_id);
+    await userEvent.click(enable);
+    expect(fixture.update).toHaveBeenCalledWith({
+      enabled: true,
+      profile_id: optionalProfile.profile_id,
+    });
+    expect(fixture.setCredential).not.toHaveBeenCalled();
+  });
+
   it("renders Edge as one closed credential-free editor with an explicit enabled control", async () => {
     const fixture = harness();
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);

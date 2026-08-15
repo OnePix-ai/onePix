@@ -689,7 +689,7 @@ export function reconstructEditableProfile(
   }, template);
   let endpoint = base.endpoint;
   if (hasEditableField(template, "origin", "origin")) {
-    endpoint = replaceEndpointOrigin(endpoint, current.endpoint.origin);
+    endpoint = replaceEndpointOrigin(endpoint, current.endpoint.origin, template);
   }
   if (
     hasEditableField(template, "enum", "progress") &&
@@ -702,7 +702,7 @@ export function reconstructEditableProfile(
     if (!hasEditableField(template, "origin", "origin")) {
       throw new TypeError("Provider endpoint origin is not editable");
     }
-    endpoint = replaceEndpointOrigin(endpoint, command.endpoint.origin);
+    endpoint = replaceEndpointOrigin(endpoint, command.endpoint.origin, template);
   }
   if (command.endpoint?.progress !== undefined) {
     if (
@@ -829,6 +829,8 @@ function editableValueMatches(
     case "single-line":
       return typeof value === "string" &&
         !/[\r\n\p{Cc}\p{Cf}]/u.test(value) &&
+        (!closedResourceIdentifierNames.has(field.name) ||
+          isClosedResourceIdentifier(value)) &&
         (field.minimum === undefined || [...value].length >= field.minimum) &&
         (field.maximum === undefined || [...value].length <= field.maximum);
     case "enum":
@@ -839,10 +841,26 @@ function editableValueMatches(
   }
 }
 
+const closedResourceIdentifierNames = new Set(["account_id"]);
+
+function isClosedResourceIdentifier(value: string): boolean {
+  return /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}[A-Za-z0-9])?$/u.test(value);
+}
+
 function replaceEndpointOrigin(
   endpoint: SafeProviderProfileV4["endpoint"],
   origin: string,
+  template: ProviderTemplate,
 ): SafeProviderProfileV4["endpoint"] {
+  if (hasHttpsOrLoopbackOrigin(template)) {
+    if (isExactHttpsOrigin(origin)) {
+      return { kind: "https", origin, proxy: null };
+    }
+    if (isExactLoopbackOrigin(origin)) {
+      return { kind: "local-http", origin, proxy: null };
+    }
+    throw new TypeError("Provider endpoint origin is outside its closed policy");
+  }
   switch (endpoint.kind) {
     case "https":
     case "comfyui-local":
@@ -851,6 +869,30 @@ function replaceEndpointOrigin(
     case "edge-speech":
       throw new TypeError("Edge Speech origin is fixed");
   }
+}
+
+function hasHttpsOrLoopbackOrigin(template: ProviderTemplate): boolean {
+  return template.editable_fields.some((field) =>
+    field.kind === "origin" &&
+    field.name === "origin" &&
+    field.endpoint_policy === "https-or-loopback"
+  );
+}
+
+function isExactHttpsOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" &&
+      !url.hostname.includes("*") &&
+      value === url.origin;
+  } catch {
+    return false;
+  }
+}
+
+function isExactLoopbackOrigin(value: string): boolean {
+  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(value);
+  return match !== null && Number(match[1]) <= 65_535;
 }
 
 function editableResultOrigins(

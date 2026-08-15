@@ -792,6 +792,23 @@ describe("provider contracts", () => {
       credential_ref: undefined,
       enabled: false,
     }).credential_kind).toBe("bearer");
+    expect(safeProviderProfileV4Schema.parse({
+      ...httpsProfile,
+      credential_kind: "bearer",
+      credential_ref: undefined,
+      credential_required: false,
+    }).credential_required).toBe(false);
+    for (const credential_kind of ["none", "api-key", "kling-access-secret"] as const) {
+      expect(() => safeProviderProfileV4Schema.parse({
+        ...httpsProfile,
+        credential_kind,
+        credential_required: false,
+      })).toThrow();
+    }
+    expect(() => safeProviderProfileV4Schema.parse({
+      ...httpsProfile,
+      credential_required: true,
+    })).toThrow();
     expect(() => safeProviderProfileV4Schema.parse({
       ...httpsProfile,
       credential_kind: "none",

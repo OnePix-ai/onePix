@@ -139,14 +139,24 @@ export function initialProviderFieldValues(
   return Object.freeze(values);
 }
 
-function exactOrigin(value: string, template: RendererProviderTemplate): boolean {
+function exactOrigin(
+  value: string,
+  template: RendererProviderTemplate,
+  endpointPolicy: "https-or-loopback" | undefined,
+): boolean {
+  if (endpointPolicy === "https-or-loopback") {
+    return isExactLoopbackOrigin(value) || isExactHttpsOrigin(value);
+  }
   if (
     template.profile_defaults.endpoint.kind === "comfyui-local" ||
     template.profile_defaults.endpoint.kind === "local-http"
   ) {
-    const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(value);
-    return match !== null && Number(match[1]) <= 65_535;
+    return isExactLoopbackOrigin(value);
   }
+  return isExactHttpsOrigin(value);
+}
+
+function isExactHttpsOrigin(value: string): boolean {
   try {
     const url = new URL(value);
     return url.protocol === "https:" &&
@@ -155,6 +165,11 @@ function exactOrigin(value: string, template: RendererProviderTemplate): boolean
   } catch {
     return false;
   }
+}
+
+function isExactLoopbackOrigin(value: string): boolean {
+  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(value);
+  return match !== null && Number(match[1]) <= 65_535;
 }
 
 export function providerProfileFieldValues(
@@ -200,7 +215,11 @@ export function providerFieldsValid(
     const value = values[field.name];
     switch (field.kind) {
       case "origin":
-        return typeof value === "string" && exactOrigin(value, template);
+        return typeof value === "string" && exactOrigin(
+          value,
+          template,
+          field.endpoint_policy,
+        );
       case "model-id":
         return typeof value === "string" && value.length >= 1 && value.length <= 128;
       case "boolean":
@@ -216,10 +235,18 @@ export function providerFieldsValid(
       case "single-line":
         return typeof value === "string" &&
           !/[\r\n\p{Cc}\p{Cf}]/u.test(value) &&
+          (!closedResourceIdentifierNames.has(field.name) ||
+            isClosedResourceIdentifier(value)) &&
           (field.minimum === undefined || [...value].length >= field.minimum) &&
           (field.maximum === undefined || [...value].length <= field.maximum);
     }
   });
+}
+
+const closedResourceIdentifierNames = new Set(["account_id"]);
+
+function isClosedResourceIdentifier(value: string): boolean {
+  return /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}[A-Za-z0-9])?$/u.test(value);
 }
 
 export function providerCreateCommand(

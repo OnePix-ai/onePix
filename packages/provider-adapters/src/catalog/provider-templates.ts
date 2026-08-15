@@ -17,6 +17,10 @@ import {
   seedanceVideoParameterValidator,
   seedreamImageParameterValidator,
 } from "../volcengine-ark/schemas.js";
+import {
+  listLlmProtocolBindings,
+  type LlmProtocolBinding,
+} from "../llm/index.js";
 
 const BUILT_IN_VERSION = "1.0.0";
 const TEMPLATE_VERSION = 1;
@@ -272,6 +276,7 @@ function openAiCompatibleTemplate(): ProviderTemplate {
     display_name: "OpenAI-compatible Text",
     editable_fields: [
       { kind: "origin", name: "origin" },
+      { default: "/v1", kind: "enum", name: "base_path", options: ["/v1"] },
       { kind: "model-id", name: "model_id" },
     ],
     profile_defaults: {
@@ -300,6 +305,155 @@ function openAiCompatibleTemplate(): ProviderTemplate {
     provider_id: "openai-compatible",
     template_id: "openai-compatible",
     template_version: TEMPLATE_VERSION,
+  });
+}
+
+interface LlmTemplateMetadata {
+  readonly credentialKind: ProviderTemplate["profile_defaults"]["credential_kind"];
+  readonly credentialRequired?: false;
+  readonly displayName: string;
+  readonly endpoint: ProviderTemplate["profile_defaults"]["endpoint"];
+  readonly fields?: ProviderTemplate["editable_fields"];
+}
+
+const LLM_ADAPTER = { id: "llm-text", version: BUILT_IN_VERSION } as const;
+const llmTemplateMetadata: Readonly<Record<string, LlmTemplateMetadata>> = Object.freeze({
+  aihubmix: remoteLlm("AiHubMix", "https://aihubmix.com", "bearer"),
+  aimlapi: remoteLlm("AIMLAPI", "https://api.aimlapi.com", "bearer"),
+  "alibaba-qwen": remoteLlm("Alibaba Qwen", "https://dashscope-us.aliyuncs.com", "bearer"),
+  "azure-openai": remoteLlm(
+    "Azure OpenAI",
+    "https://resource.openai.azure.com",
+    "api-key",
+    [{ kind: "origin", name: "origin" }],
+  ),
+  "cloudflare-workers-ai": remoteLlm(
+    "Cloudflare Workers AI",
+    "https://api.cloudflare.com",
+    "bearer",
+    [{
+      default: "replace-with-account-id",
+      kind: "single-line",
+      maximum: 64,
+      minimum: 1,
+      name: "account_id",
+    }],
+  ),
+  deepseek: remoteLlm("DeepSeek", "https://api.deepseek.com", "bearer"),
+  evolink: remoteLlm("EvoLink", "https://direct.evolink.ai", "bearer"),
+  "google-gemini": remoteLlm(
+    "Google Gemini",
+    "https://generativelanguage.googleapis.com",
+    "api-key",
+  ),
+  groq: remoteLlm("Groq", "https://api.groq.com", "bearer"),
+  "litellm-proxy": localLlm(
+    "LiteLLM Proxy",
+    "http://127.0.0.1:4000",
+    "bearer",
+    "https-or-loopback",
+  ),
+  minimax: remoteLlm("MiniMax", "https://api.minimax.io", "bearer"),
+  modelscope: remoteLlm(
+    "ModelScope",
+    "https://api-inference.modelscope.cn",
+    "bearer",
+  ),
+  moonshot: remoteLlm("Moonshot AI", "https://api.moonshot.ai", "bearer"),
+  ollama: localLlm("Ollama", "http://127.0.0.1:11434", "none", "loopback"),
+  oneapi: localLlm(
+    "OneAPI",
+    "http://127.0.0.1:3000",
+    "bearer",
+    "https-or-loopback",
+  ),
+  openai: remoteLlm("OpenAI", "https://api.openai.com", "bearer"),
+  pollinations: remoteLlm("Pollinations", "https://gen.pollinations.ai", "bearer"),
+  "volcengine-ark": remoteLlm(
+    "Volcengine Ark Text",
+    "https://ark.cn-beijing.volces.com",
+    "bearer",
+  ),
+  xai: remoteLlm("xAI", "https://api.x.ai", "bearer"),
+  "xiaomi-mimo": remoteLlm("Xiaomi MiMo", "https://api.xiaomimimo.com", "api-key"),
+});
+
+function remoteLlm(
+  displayName: string,
+  origin: string,
+  credentialKind: LlmTemplateMetadata["credentialKind"],
+  fields: ProviderTemplate["editable_fields"] = [],
+): LlmTemplateMetadata {
+  return {
+    credentialKind,
+    displayName,
+    endpoint: { kind: "https", origin, proxy: null },
+    fields,
+  };
+}
+
+function localLlm(
+  displayName: string,
+  origin: string,
+  credentialKind: LlmTemplateMetadata["credentialKind"],
+  endpointPolicy: "https-or-loopback" | "loopback",
+): LlmTemplateMetadata {
+  return {
+    credentialKind,
+    ...(credentialKind === "bearer" ? { credentialRequired: false as const } : {}),
+    displayName,
+    endpoint: { kind: "local-http", origin, proxy: null },
+    fields: [{
+      ...(endpointPolicy === "https-or-loopback"
+        ? { endpoint_policy: "https-or-loopback" as const }
+        : {}),
+      kind: "origin",
+      name: "origin",
+    }],
+  };
+}
+
+function namedLlmTemplate(binding: LlmProtocolBinding): ProviderTemplate {
+  const metadata = llmTemplateMetadata[binding.provider_id];
+  if (metadata === undefined) throw new TypeError("Named LLM template metadata is unavailable");
+  return providerTemplateSchema.parse({
+    capabilities: ["text"],
+    display_name: metadata.displayName,
+    editable_fields: [
+      {
+        default: binding.base_path,
+        kind: "enum",
+        name: "base_path",
+        options: [binding.base_path],
+      },
+      ...(metadata.fields ?? []),
+      { kind: "model-id", name: "model_id" },
+    ],
+    profile_defaults: {
+      adapter: LLM_ADAPTER,
+      credential_kind: metadata.credentialKind,
+      ...(metadata.credentialRequired === false
+        ? { credential_required: false as const }
+        : {}),
+      enabled: false,
+      endpoint: metadata.endpoint,
+      limits: DEFAULT_LIMITS,
+      models: [model(
+        LLM_ADAPTER,
+        binding.provider_id,
+        "replace-with-provider-model-id",
+        "provider-managed",
+        "text",
+        ["text"],
+        ["text", "json"],
+        {},
+        false,
+      )],
+      result_origins: [],
+    },
+    provider_id: binding.provider_id,
+    template_id: binding.template_id,
+    template_version: binding.template_version,
   });
 }
 
@@ -433,6 +587,7 @@ const providerTemplates = Object.freeze([
   openAiImageTemplate(),
   runningHubTemplate(),
   volcengineArkTemplate(),
+  ...listLlmProtocolBindings().map(namedLlmTemplate),
 ].sort((left, right) =>
   left.template_id < right.template_id
     ? -1

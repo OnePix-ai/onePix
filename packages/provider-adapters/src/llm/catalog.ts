@@ -1,0 +1,87 @@
+import type { SafeProviderProfileV4 } from "@onepix/model-ports";
+
+import {
+  llmBindingKey,
+  llmProtocolBindingSchema,
+  snapshotLlmBindingProfileIdentity,
+  type LlmProtocolBinding,
+} from "./binding.js";
+
+const definitions = [
+  binding("aihubmix", "bearer", "/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", "/models"),
+  binding("aimlapi", "bearer", "/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", null),
+  binding("alibaba-qwen", "bearer", "/compatible-mode/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", null),
+  binding("azure-openai", "api-key", "/openai/v1", "/chat/completions", "azure-openai-v1", { kind: "header-api-key", name: "api-key" }, "resource-https", "/models"),
+  binding("cloudflare-workers-ai", "bearer", "/client/v4/accounts", "/ai/v1/chat/completions", "cloudflare-openai", { kind: "bearer" }, "resource-https", null),
+  binding("deepseek", "bearer", "", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", "/models"),
+  binding("evolink", "bearer", "/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", null),
+  binding("google-gemini", "api-key", "/v1beta/openai", "/chat/completions", "openai-chat", { kind: "header-api-key", name: "x-goog-api-key" }, "fixed-https", "/models"),
+  binding("groq", "bearer", "/openai/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", "/models"),
+  binding("litellm-proxy", "optional-bearer", "/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "https-or-loopback", null),
+  binding("minimax", "bearer", "/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", "/models"),
+  binding("modelscope", "bearer", "/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", null),
+  binding("moonshot", "bearer", "/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", "/models"),
+  binding("ollama", "none", "/v1", "/chat/completions", "openai-chat", null, "loopback", "/models"),
+  binding("oneapi", "optional-bearer", "/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "https-or-loopback", null),
+  binding("openai", "bearer", "/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", "/models"),
+  binding("pollinations", "bearer", "/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", "/models"),
+  binding("volcengine-ark", "bearer", "/api/v3", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", null),
+  binding("xai", "bearer", "/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", "/models"),
+  binding("xiaomi-mimo", "api-key", "/v1", "/chat/completions", "openai-chat", { kind: "header-api-key", name: "api-key" }, "fixed-https", "/models"),
+] as const;
+
+const bindings = Object.freeze(definitions.map((definition) =>
+  llmProtocolBindingSchema.parse(definition)
+));
+const bindingsByKey = new Map(bindings.map((binding) => [
+  llmBindingKey(binding.template_id, binding.template_version),
+  binding,
+]));
+
+export function listLlmProtocolBindings(): readonly LlmProtocolBinding[] {
+  return bindings;
+}
+
+export function llmProtocolBindingForProfile(
+  profile: Pick<SafeProviderProfileV4, "template_id" | "template_version">,
+): LlmProtocolBinding {
+  const identity = snapshotLlmBindingProfileIdentity(profile);
+  let key: string;
+  try {
+    key = llmBindingKey(identity.template_id, identity.template_version);
+  } catch {
+    throw unknownBinding();
+  }
+  const binding = bindingsByKey.get(key);
+  if (binding === undefined) throw unknownBinding();
+  return binding;
+}
+
+function binding(
+  providerId: string,
+  auth: LlmProtocolBinding["auth"],
+  basePath: string,
+  chatPath: string,
+  codec: LlmProtocolBinding["codec"],
+  credentialPlacement: LlmProtocolBinding["credential_placement"],
+  endpointPolicy: LlmProtocolBinding["endpoint_policy"],
+  modelsPath: string | null,
+): LlmProtocolBinding {
+  return {
+    auth,
+    base_path: basePath,
+    chat_path: chatPath,
+    codec,
+    credential_placement: credentialPlacement,
+    endpoint_policy: endpointPolicy,
+    models_path: modelsPath,
+    provider_id: providerId,
+    stream: false,
+    template_id: providerId,
+    template_version: 1,
+  };
+}
+
+function unknownBinding(): TypeError {
+  return new TypeError("Unknown LLM binding identity");
+}

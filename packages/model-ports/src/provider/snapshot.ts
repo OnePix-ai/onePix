@@ -441,6 +441,7 @@ function refineSafeProviderProfile(
     readonly adapter: AdapterIdentity;
     readonly credential_kind: ProviderCredentialKind;
     readonly credential_ref?: CredentialRef | undefined;
+    readonly credential_required?: false | undefined;
     readonly enabled: boolean;
     readonly endpoint: ProviderEndpoint;
     readonly models: readonly ModelDescriptor[];
@@ -449,6 +450,13 @@ function refineSafeProviderProfile(
   },
   context: z.RefinementCtx,
 ): void {
+  if (profile.credential_required === false && profile.credential_kind !== "bearer") {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Only Bearer provider profiles may make credentials optional",
+      path: ["credential_required"],
+    });
+  }
   if (profile.endpoint.kind === "https") {
     if (profile.credential_kind === "none") {
       context.addIssue({
@@ -457,7 +465,11 @@ function refineSafeProviderProfile(
         path: ["credential_kind"],
       });
     }
-    if (profile.enabled && profile.credential_ref === undefined) {
+    if (
+      profile.enabled &&
+      profile.credential_required !== false &&
+      profile.credential_ref === undefined
+    ) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         message: "Enabled provider profiles require a credential reference",
@@ -475,6 +487,7 @@ function refineSafeProviderProfile(
     if (
       profile.enabled &&
       profile.credential_kind !== "none" &&
+      profile.credential_required !== false &&
       profile.credential_ref === undefined
     ) {
       context.addIssue({
@@ -564,6 +577,7 @@ export interface SafeProviderProfileV4 extends Omit<
   readonly config: StrictJsonRecord;
   readonly credential_kind: ProviderCredentialKind;
   readonly credential_ref?: CredentialRef | undefined;
+  readonly credential_required?: false | undefined;
   readonly endpoint: ProviderEndpoint;
   readonly template_id: ProviderTemplateId;
   readonly template_version: number;
@@ -576,6 +590,7 @@ const safeProviderProfileV4ObjectSchema = safeProviderProfileObjectSchema.omit({
   alias: providerAliasSchema,
   config: providerProfileConfigSchema,
   credential_kind: providerCredentialKindSchema,
+  credential_required: z.literal(false).optional(),
   endpoint: providerEndpointSchema,
   template_id: providerTemplateIdSchema,
   template_version: z.number().int().safe().positive(),

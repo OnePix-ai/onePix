@@ -120,14 +120,34 @@ function legacySourceBody(
 describe("provider template catalog", () => {
   it("lists the existing provider types without creating disabled profiles", () => {
     expect(listProviderTemplates().map(({ template_id }) => template_id)).toEqual([
+      "aihubmix",
+      "aimlapi",
+      "alibaba-qwen",
+      "azure-openai",
+      "cloudflare-workers-ai",
       "comfyui-local",
       "dashscope-media",
+      "deepseek",
       "edge-speech",
+      "evolink",
+      "google-gemini",
+      "groq",
       "kling-video",
+      "litellm-proxy",
+      "minimax",
+      "modelscope",
+      "moonshot",
+      "ollama",
+      "oneapi",
+      "openai",
       "openai-compatible",
       "openai-image",
+      "pollinations",
       "runninghub",
+      "volcengine-ark",
       "volcengine-ark-media",
+      "xai",
+      "xiaomi-mimo",
     ]);
   });
 
@@ -573,7 +593,12 @@ describe("provider template catalog", () => {
   });
 
   it("maps every shipped legacy identity and rejects unknown or ambiguous identities", () => {
-    for (const [index, template] of listProviderTemplates().entries()) {
+    const legacyTemplateIds = new Set<string>(legacyMigrationCases.map(([, templateId]) =>
+      templateId
+    ));
+    for (const [index, template] of listProviderTemplates().filter(({ template_id }) =>
+      legacyTemplateIds.has(template_id)
+    ).entries()) {
       const profile = legacyProfile(createProfileFromTemplate({
         alias: `${template.display_name} ${index + 1}`,
         profile_id: `provider_profile_01j0000000000000000000000${index}` as ProviderProfileId,

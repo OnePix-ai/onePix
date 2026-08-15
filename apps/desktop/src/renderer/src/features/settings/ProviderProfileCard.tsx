@@ -100,6 +100,15 @@ function credentialForSave(
     : { kind: "bearer", secret };
 }
 
+function lacksRequiredCredential(
+  profile: RendererProviderProfile,
+  credentialConfigured: boolean,
+): boolean {
+  return profile.credential_kind !== "none" &&
+    profile.credential_required !== false &&
+    !credentialConfigured;
+}
+
 function errorMessage(error: unknown, fallback: MessageKey): MessageKey {
   switch (safeProviderErrorCode(error)) {
     case "PROVIDER_ALIAS_CONFLICT":
@@ -298,7 +307,7 @@ export function ProviderProfileCard({
   };
 
   const testProvider = async (): Promise<void> => {
-    if (busy || (profile.credential_kind !== "none" && !credentialConfigured)) return;
+    if (busy || lacksRequiredCredential(profile, credentialConfigured)) return;
     await run(
       "test",
       isRemoteSafe(profile) ? "providers.testing" : "providers.validating",
@@ -329,7 +338,7 @@ export function ProviderProfileCard({
 
   const changeEnablement = async (): Promise<void> => {
     const enabling = !profile.enabled;
-    if (busy || (enabling && profile.credential_kind !== "none" && !credentialConfigured)) {
+    if (busy || (enabling && lacksRequiredCredential(profile, credentialConfigured))) {
       return;
     }
     await run(enabling ? "enable" : "disable", enabling
@@ -593,7 +602,7 @@ export function ProviderProfileCard({
             <button
               aria-label={t(isRemoteSafe(profile) ? "providers.testNamed" : "providers.validateNamed", { provider: profile.alias })}
               className="secondary-button provider-test-button"
-              disabled={busy || (profile.credential_kind !== "none" && !credentialConfigured)}
+              disabled={busy || lacksRequiredCredential(profile, credentialConfigured)}
               onClick={() => void testProvider()}
               type="button"
             >
@@ -606,7 +615,10 @@ export function ProviderProfileCard({
             <button
               aria-label={t(profile.enabled ? "providers.disableNamed" : "providers.enableNamed", { provider: profile.alias })}
               className="secondary-button"
-              disabled={busy || (!profile.enabled && profile.credential_kind !== "none" && !credentialConfigured)}
+              disabled={busy || (!profile.enabled && lacksRequiredCredential(
+                profile,
+                credentialConfigured,
+              ))}
               onClick={() => void changeEnablement()}
               type="button"
             >

@@ -190,6 +190,7 @@ const providerProfileFields = {
   adapter: safeProviderProfileV4Schema.shape.adapter,
   alias: providerAliasSchema,
   credential_kind: safeProviderProfileV4Schema.shape.credential_kind,
+  credential_required: safeProviderProfileV4Schema.shape.credential_required,
   display_name: safeProviderProfileV4Schema.shape.display_name,
   enabled: safeProviderProfileV4Schema.shape.enabled,
   limits: safeProviderProfileV4Schema.shape.limits,
@@ -223,6 +224,7 @@ function refineRendererProviderProfile(
   profile: {
     readonly adapter: { readonly id: string; readonly version: string };
     readonly credential_kind: "none" | "bearer" | "api-key" | "kling-access-secret";
+    readonly credential_required?: false | undefined;
     readonly endpoint: {
       readonly kind: "https" | "comfyui-local" | "local-http" | "edge-speech";
     };
@@ -235,11 +237,20 @@ function refineRendererProviderProfile(
   },
   context: z.RefinementCtx,
 ): void {
+  if (profile.credential_required === false && profile.credential_kind !== "bearer") {
+    context.addIssue({
+      code: "custom",
+      message: "Only Bearer provider profiles may make credentials optional",
+      path: ["credential_required"],
+    });
+  }
   if (
     (profile.endpoint.kind === "https" && profile.credential_kind === "none") ||
-    (profile.endpoint.kind !== "https" && (
+    (profile.endpoint.kind !== "https" &&
+      profile.endpoint.kind !== "local-http" && (
       profile.credential_kind !== "none" || profile.result_origins.length !== 0
-    ))
+    )) ||
+    (profile.endpoint.kind === "local-http" && profile.result_origins.length !== 0)
   ) {
     context.addIssue({
       code: "custom",
@@ -279,7 +290,9 @@ export const rendererProviderProfileSchema = z.object({
   refineRendererProviderProfile(profile, context);
   if (
     profile.enabled &&
-    profile.endpoint.kind === "https" &&
+    profile.credential_required !== false &&
+    (profile.endpoint.kind === "https" ||
+      (profile.endpoint.kind === "local-http" && profile.credential_kind !== "none")) &&
     !profile.credential_configured
   ) {
     context.addIssue({
@@ -289,7 +302,7 @@ export const rendererProviderProfileSchema = z.object({
     });
   }
   if (
-    profile.endpoint.kind !== "https" &&
+    profile.credential_kind === "none" &&
     profile.credential_configured
   ) {
     context.addIssue({

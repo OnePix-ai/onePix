@@ -1104,6 +1104,37 @@ describe("ipcContract", () => {
       value: {
         profiles: [{
           ...localHttpProfile,
+          credential_kind: "bearer",
+          credential_required: false,
+          enabled: true,
+        }],
+      },
+    }).success).toBe(true);
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        profiles: [{
+          ...localHttpProfile,
+          credential_kind: "bearer",
+          enabled: true,
+        }],
+      },
+    }).success).toBe(false);
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        profiles: [{
+          ...localHttpProfile,
+          credential_kind: "api-key",
+          credential_required: false,
+        }],
+      },
+    }).success).toBe(false);
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        profiles: [{
+          ...localHttpProfile,
           editable_config: { authorization_token: "renderer-secret" },
         }],
       },

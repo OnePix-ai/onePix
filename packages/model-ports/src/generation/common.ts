@@ -76,7 +76,9 @@ function isDirectMediaParameterKey(key: string): boolean {
 
 function isRendererUnsafeMetadataKey(key: string): boolean {
   const normalized = key.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
-  if (normalized === "credentialkind") return false;
+  if (normalized === "credentialkind" || normalized === "credentialrequired") {
+    return false;
+  }
   const segments = key
     .replaceAll(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
@@ -289,6 +291,8 @@ function cloneRendererSafeMetadataRecord(
   if (Reflect.ownKeys(value).some((key) => typeof key === "symbol")) {
     return undefined;
   }
+  const basePathField = cloneClosedBasePathField(value);
+  if (basePathField !== undefined) return basePathField;
   const clone: Record<string, StrictJsonValue> = Object.create(null) as Record<
     string,
     StrictJsonValue
@@ -313,6 +317,55 @@ function cloneRendererSafeMetadataRecord(
     });
   }
   return clone;
+}
+
+function cloneClosedBasePathField(
+  value: object,
+): { readonly [key: string]: StrictJsonValue } | undefined {
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const keys = Object.keys(descriptors).sort();
+  if (
+    keys.length !== 4 ||
+    keys.join("\0") !== ["default", "kind", "name", "options"].sort().join("\0")
+  ) {
+    return undefined;
+  }
+  const data = (name: string): unknown => {
+    const descriptor = descriptors[name];
+    return descriptor !== undefined && "value" in descriptor && descriptor.enumerable
+      ? descriptor.value
+      : undefined;
+  };
+  const defaultValue = data("default");
+  const options = data("options");
+  if (
+    data("kind") !== "enum" ||
+    data("name") !== "base_path" ||
+    typeof defaultValue !== "string" ||
+    !Array.isArray(options) ||
+    options.length !== 1 ||
+    options[0] !== defaultValue ||
+    !isCanonicalProviderBasePath(defaultValue)
+  ) {
+    return undefined;
+  }
+  return {
+    default: defaultValue,
+    kind: "enum",
+    name: "base_path",
+    options: [defaultValue],
+  };
+}
+
+function isCanonicalProviderBasePath(value: string): boolean {
+  if (value === "") return true;
+  return value.startsWith("/") &&
+    !value.startsWith("//") &&
+    !value.includes("//") &&
+    !value.endsWith("/") &&
+    !/[%\\?#\p{White_Space}\p{Cc}\p{Cf}]/u.test(value) &&
+    /^\/(?:[A-Za-z0-9._~-]+\/)*[A-Za-z0-9._~-]+$/u.test(value) &&
+    !value.split("/").some((segment) => segment === "." || segment === "..");
 }
 
 /**

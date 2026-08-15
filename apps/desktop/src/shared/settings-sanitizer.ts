@@ -45,6 +45,7 @@ export function sanitizeProviderProfileForRenderer(
   const editableConfig = Object.fromEntries(template.editable_fields.flatMap((field) =>
     field.kind !== "origin" &&
       field.kind !== "model-id" &&
+      field.name !== "base_path" &&
       !(field.kind === "enum" && field.name === "progress") &&
       !(field.kind === "integer" && isLimitName(field.name)) &&
       Object.hasOwn(profile.config, field.name)

@@ -74,8 +74,9 @@ export function assertProfileMatchesProviderTemplate(
 ): SafeProviderProfileV4 {
   try {
     const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
-    if (!matchesTemplateAuthority(parsed, template)) throw profileMismatch();
-    return cloneAndFreeze(parsed);
+    const normalized = materializeMissingTemplateConfigDefaults(parsed, template);
+    if (!matchesTemplateAuthority(normalized, template)) throw profileMismatch();
+    return cloneAndFreeze(normalized);
   } catch {
     throw profileMismatch();
   }
@@ -107,6 +108,7 @@ function matchesTemplateAuthority(
     profile.display_name === template.display_name &&
     sameAdapter(profile.adapter, template.profile_defaults.adapter) &&
     profile.credential_kind === template.profile_defaults.credential_kind &&
+    profile.credential_required === template.profile_defaults.credential_required &&
     matchesTemplateConfig(profile.config, template) &&
     matchesTemplateEndpoint(profile.endpoint, template) &&
     matchesTemplateLimits(profile.limits, template) &&
@@ -172,6 +174,8 @@ function editableValueMatches(
     case "single-line":
       return typeof value === "string" &&
         !/[\r\n\p{Cc}\p{Cf}]/u.test(value) &&
+        (!closedResourceIdentifierNames.has(field.name) ||
+          isClosedResourceIdentifier(value)) &&
         (field.minimum === undefined || [...value].length >= field.minimum) &&
         (field.maximum === undefined || [...value].length <= field.maximum);
     case "enum":
@@ -180,6 +184,12 @@ function editableValueMatches(
     case "origin":
       return false;
   }
+}
+
+const closedResourceIdentifierNames = new Set(["account_id"]);
+
+function isClosedResourceIdentifier(value: string): boolean {
+  return /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}[A-Za-z0-9])?$/u.test(value);
 }
 
 function sameAdapter(
@@ -282,11 +292,42 @@ function matchesLegacyTemplateAuthority(
   return matchesTemplateAuthority({
     ...profile,
     alias: template.display_name,
-    config: {},
+    config: templateConfigDefaults(template),
     display_name: template.display_name,
     template_id: template.template_id,
     template_version: template.template_version,
   }, template);
+}
+
+function materializeMissingTemplateConfigDefaults(
+  profile: SafeProviderProfileV4,
+  template: ProviderTemplate,
+): SafeProviderProfileV4 {
+  const defaults = templateConfigDefaults(template);
+  const missing = Object.entries(defaults).filter(([name]) =>
+    template.template_id === "openai-compatible" &&
+    name === "base_path" &&
+    !Object.hasOwn(profile.config, name)
+  );
+  if (missing.length === 0) return profile;
+  return safeProviderProfileV4Schema.parse({
+    ...profile,
+    config: { ...profile.config, ...Object.fromEntries(missing) },
+  }) as SafeProviderProfileV4;
+}
+
+function templateConfigDefaults(
+  template: ProviderTemplate,
+): SafeProviderProfileV4["config"] {
+  return Object.fromEntries(template.editable_fields.flatMap((field) =>
+    field.kind !== "origin" &&
+      field.kind !== "model-id" &&
+      !(field.kind === "enum" && field.name === "progress") &&
+      !(field.kind === "integer" && executionLimitNames.has(field.name)) &&
+      field.default !== undefined
+      ? [[field.name, field.default] as const]
+      : []
+  ));
 }
 
 function matchesTemplateEndpoint(
@@ -294,6 +335,11 @@ function matchesTemplateEndpoint(
   template: ProviderTemplate,
 ): boolean {
   const canonical = template.profile_defaults.endpoint;
+  if (hasHttpsOrLoopbackOrigin(template)) {
+    return (
+      endpoint.kind === "https" || endpoint.kind === "local-http"
+    ) && endpoint.proxy === null;
+  }
   if (endpoint.kind !== canonical.kind) return false;
   if (endpoint.kind === "https" && canonical.kind === "https") {
     return (
@@ -320,6 +366,14 @@ function matchesTemplateEndpoint(
     ) && endpoint.proxy === canonical.proxy;
   }
   return sameJson(endpoint, canonical);
+}
+
+function hasHttpsOrLoopbackOrigin(template: ProviderTemplate): boolean {
+  return template.editable_fields.some((field) =>
+    field.kind === "origin" &&
+    field.name === "origin" &&
+    field.endpoint_policy === "https-or-loopback"
+  );
 }
 
 function matchesTemplateModels(
