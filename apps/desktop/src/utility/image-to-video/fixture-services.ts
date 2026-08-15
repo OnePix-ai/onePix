@@ -11,11 +11,12 @@ import {
   artifactRecordSchema,
   artifactRefSchema,
 } from "@onepix/domain";
-import type {
-  ProviderConfigSnapshot,
-  ProviderRegistryLease,
+import {
+  providerConfigSnapshotSchema,
+  providerSnapshotIdSchema,
+  type ProviderConfigSnapshot,
+  type ProviderRegistryLease,
 } from "@onepix/model-ports";
-import { providerSnapshotIdSchema } from "@onepix/model-ports";
 import {
   type ImageToVideoGenerationRequest,
   type ImageToVideoServices,
@@ -55,12 +56,14 @@ const fixtureSnapshotId = providerSnapshotIdSchema.parse(
 );
 const candidateId = `art_${"0".repeat(24)}ca`;
 const candidatePath = "fixture/image-to-video-candidate.mp4";
+const fixtureProfileId = "provider_profile_00000000000000000000000003";
 
 export const fixtureImageToVideoCapability: ImageToVideoCapabilityEntry =
   deepFreeze(imageToVideoCapabilityEntrySchema.parse({
     display_name: "Offline Image-to-Video",
     selection: {
       model_id: "fixture-i2v",
+      profile_id: fixtureProfileId,
       provider_id: "fixture",
     },
     source: "direct",
@@ -163,7 +166,7 @@ function parseGenerationRequest(
     images: [request.first_frame],
     parameters: request.parameters,
     prompt: request.prompt,
-    schema_version: 1,
+    schema_version: 2,
     selection: request.selection,
     width: request.width,
   });
@@ -184,41 +187,115 @@ function parseGenerationRequest(
 }
 
 function fixtureLease(): ProviderRegistryLease {
-  const snapshot = Object.freeze({
-    profiles: Object.freeze([Object.freeze({
-      display_name: "Offline Image-to-Video",
-      provider_id: fixtureImageToVideoCapability.selection.provider_id,
-    })]),
-    snapshot_id: fixtureSnapshotId,
-  }) as unknown as ProviderConfigSnapshot;
+  const snapshot: ProviderConfigSnapshot = deepFreeze(
+    providerConfigSnapshotSchema.parse({
+      defaults: {},
+      profiles: [fixtureProfile()],
+      revision: 1,
+      schema_version: 4,
+      snapshot_id: fixtureSnapshotId,
+    }),
+  );
+  const catalog: ProviderRegistryLease["catalog"] = Object.freeze(
+    snapshot.profiles.flatMap((profile) => profile.models.map((model) =>
+      Object.freeze({
+        alias: profile.alias,
+        model,
+        profile_id: profile.profile_id,
+      })
+    )),
+  );
+  let released = false;
+  const assertUsable = (): void => {
+    if (released) throw new TypeError("Fixture provider lease is unavailable");
+  };
+  const assertExact = (
+    selection: ImageToVideoCapabilityEntry["selection"],
+  ): void => {
+    assertUsable();
+    if (!sameSelection(selection, fixtureImageToVideoCapability.selection)) {
+      throw new TypeError("Fixture Image-to-Video selection is unavailable");
+    }
+  };
+  const capabilityUnavailable = (): never => {
+    assertUsable();
+    throw new TypeError("Fixture provider capability is unavailable");
+  };
   return Object.freeze({
-    catalog: Object.freeze([Object.freeze({
-      capabilities: Object.freeze(["video"]),
-      model_id: fixtureImageToVideoCapability.selection.model_id,
-      provider_id: fixtureImageToVideoCapability.selection.provider_id,
-    })]),
-    defaults: Object.freeze({}),
+    catalog,
+    defaults: snapshot.defaults,
+    release() {
+      released = true;
+    },
+    retain() {
+      assertUsable();
+      return fixtureLease();
+    },
+    resolveImage: capabilityUnavailable,
+    resolveSpeech: capabilityUnavailable,
+    resolveText: capabilityUnavailable,
+    resolveVideo: capabilityUnavailable,
+    resolveVision: capabilityUnavailable,
+    resolveWorkflow: capabilityUnavailable,
     snapshot,
     snapshot_id: fixtureSnapshotId,
     videoInputRoles(selection: ImageToVideoCapabilityEntry["selection"]) {
-      if (!sameSelection(selection, fixtureImageToVideoCapability.selection)) {
-        throw new TypeError("Fixture Image-to-Video selection is unavailable");
-      }
-      return Object.freeze(["first_frame"]);
+      assertExact(selection);
+      return Object.freeze(["first_frame"] as const);
     },
     workflow_catalog: Object.freeze([]),
-  }) as unknown as ProviderRegistryLease;
+  });
+}
+
+function fixtureProfile(): ProviderConfigSnapshot["profiles"][number] {
+  return {
+    adapter: { id: "fixture", version: "1.0.0" },
+    alias: "Offline Image-to-Video",
+    config: {},
+    credential_kind: "none",
+    display_name: "Offline Image-to-Video",
+    enabled: true,
+    endpoint: { kind: "local-http", origin: "http://127.0.0.1:1", proxy: null },
+    limits: {
+      concurrency: 1,
+      connect_timeout_ms: 1_000,
+      first_byte_timeout_ms: 1_000,
+      idle_timeout_ms: 1_000,
+      max_attempts: 1,
+      retry_base_delay_ms: 1,
+      retry_max_delay_ms: 1,
+      total_timeout_ms: 1_000,
+    },
+    models: [{
+      adapter: { id: "fixture", version: "1.0.0" },
+      capabilities: ["video"],
+      input_modalities: ["image", "text"],
+      model_id: fixtureImageToVideoCapability.selection.model_id,
+      output_modalities: ["video"],
+      parameter_schema: {},
+      provider_id: fixtureImageToVideoCapability.selection.provider_id,
+      verified: true,
+      version: "1.0.0",
+    }],
+    profile_id: fixtureProfileId,
+    provider_id: fixtureImageToVideoCapability.selection.provider_id,
+    result_origins: [],
+    template_id: "fixture-image-to-video",
+    template_version: 1,
+  };
 }
 
 function sameSelection(
   left: {
     readonly model_id: string;
+    readonly profile_id: string;
     readonly provider_id: string;
     readonly workflow_id?: string | undefined;
   },
   right: ImageToVideoCapabilityEntry["selection"],
 ): boolean {
   return left.model_id === right.model_id &&
+    left.profile_id === right.profile_id &&
     left.provider_id === right.provider_id &&
     left.workflow_id === right.workflow_id;
 }

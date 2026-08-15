@@ -22,15 +22,21 @@ const SELECTION = Object.freeze({
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "dashscope",
 });
-const LEGACY_SELECTION = Object.freeze({
-  model_id: SELECTION.model_id,
-  provider_id: SELECTION.provider_id,
-});
+const CATALOG = Object.freeze([Object.freeze({
+  alias: "Transfer Production",
+  capability: "video" as const,
+  enabled: true,
+  model_display_name: SELECTION.model_id,
+  ...SELECTION,
+  provider_display_name: "DashScope",
+  verified: true,
+})]);
 
 describe("createActionTransferPipelineRequest", () => {
   it("builds one exact normalized action-transfer@1.0.0 request", () => {
     const request = createActionTransferPipelineRequest({
       characterImage: CHARACTER_IMAGE,
+      catalog: CATALOG,
       prompt: "  Match the reference dance  ",
       referenceVideo: REFERENCE_VIDEO,
       selection: SELECTION,
@@ -42,14 +48,14 @@ describe("createActionTransferPipelineRequest", () => {
         parameters: {},
         prompt: "Match the reference dance",
         reference_video: REFERENCE_VIDEO,
-        schema_version: 1,
-        selection: LEGACY_SELECTION,
+        schema_version: 2,
+        selection: SELECTION,
       }),
       pipeline_id: "action-transfer",
       pipeline_version: "1.0.0",
       schema_version: 1,
     });
-    expect(request.input).not.toHaveProperty("selection.profile_id");
+    expect(request.input).toHaveProperty("selection.profile_id", SELECTION.profile_id);
   });
 
   it.each([
@@ -68,9 +74,20 @@ describe("createActionTransferPipelineRequest", () => {
   ])("rejects an invalid strict draft", ({ prompt, referenceVideo, selection }) => {
     expect(() => createActionTransferPipelineRequest({
       characterImage: CHARACTER_IMAGE,
+      catalog: CATALOG,
       prompt,
       referenceVideo,
       selection,
+    })).toThrow();
+  });
+
+  it("rejects a stale exact profile without using catalog order", () => {
+    expect(() => createActionTransferPipelineRequest({
+      catalog: [{ ...CATALOG[0]!, verified: false }],
+      characterImage: CHARACTER_IMAGE,
+      prompt: "Move",
+      referenceVideo: REFERENCE_VIDEO,
+      selection: SELECTION,
     })).toThrow();
   });
 });

@@ -608,6 +608,29 @@ h3 {
   overflow-wrap: anywhere;
 }
 
+.agent-profile-selection-list {
+  display: grid;
+  gap: 7px;
+  list-style: none;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.agent-profile-selection-list li {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.agent-profile-selection-list strong,
+.agent-profile-selection-list span,
+.agent-profile-selection-list small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .agent-citation-list,
 .agent-approval-list,
 .agent-review-warnings ul {

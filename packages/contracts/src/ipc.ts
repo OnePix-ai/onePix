@@ -77,6 +77,7 @@ export const ipcChannels = {
   historyList: "history:list",
   historySaveVideo: "history:save-video",
   providerActionTransferCatalog: "provider:action-transfer-catalog",
+  providerCapabilityCatalog: "provider:capability-catalog",
   providerCatalog: "provider:catalog",
   providerCreate: "provider:create",
   providerCredentialSet: "provider:credential-set",
@@ -396,6 +397,44 @@ const providerConnectionTestValueSchema = z.object({
   mode: z.enum(["local-validation", "remote-safe"]),
   model_id: z.string().min(1).max(128),
   provider_id: safeProviderProfileSchema.shape.provider_id,
+}).strict();
+const rendererCapabilitySelectionSchema = z.object({
+  model_id: safeProviderProfileV4Schema.shape.models.element.shape.model_id,
+  profile_id: providerProfileIdSchema,
+  provider_id: safeProviderProfileSchema.shape.provider_id,
+  workflow_id: workflowIdSchema.optional(),
+}).strict();
+export const rendererCapabilityCatalogEntrySchema = z.object({
+  alias: providerAliasSchema,
+  capability: providerCapabilitySchema,
+  enabled: z.boolean(),
+  model_display_name: z.string().min(1).max(256),
+  model_id: safeProviderProfileV4Schema.shape.models.element.shape.model_id,
+  profile_id: providerProfileIdSchema,
+  provider_display_name: z.string().min(1).max(256),
+  provider_id: safeProviderProfileSchema.shape.provider_id,
+  verified: z.boolean(),
+  workflow_display_name: z.string().min(1).max(256).optional(),
+  workflow_id: workflowIdSchema.optional(),
+}).strict().superRefine((entry, context) => {
+  if ((entry.workflow_id === undefined) !== (entry.workflow_display_name === undefined)) {
+    context.addIssue({
+      code: "custom",
+      message: "Workflow identity and display name must appear together",
+      path: ["workflow_id"],
+    });
+  }
+});
+export const rendererCapabilityCatalogValueSchema = z.object({
+  defaults: z.object({
+    image: rendererCapabilitySelectionSchema.optional(),
+    speech: rendererCapabilitySelectionSchema.optional(),
+    text: rendererCapabilitySelectionSchema.optional(),
+    video: rendererCapabilitySelectionSchema.optional(),
+    vision: rendererCapabilitySelectionSchema.optional(),
+    workflow: rendererCapabilitySelectionSchema.optional(),
+  }).strict(),
+  entries: z.array(rendererCapabilityCatalogEntrySchema).max(2_048),
 }).strict();
 export const workflowAvailabilitySummarySchema = z.object({
   mapping_required: z.number().int().safe().nonnegative(),
@@ -718,6 +757,10 @@ export const ipcContract = {
       }).strict(),
     ),
   },
+  [ipcChannels.providerCapabilityCatalog]: {
+    request: emptyRequestSchema,
+    response: responseSchema(rendererCapabilityCatalogValueSchema),
+  },
   [ipcChannels.providerCatalog]: {
     request: emptyRequestSchema,
     response: responseSchema(
@@ -869,6 +912,12 @@ export type RendererProviderProfile = z.infer<
 >;
 export type RendererProviderTemplate = z.infer<
   typeof rendererProviderTemplateSchema
+>;
+export type RendererCapabilityCatalogEntry = z.infer<
+  typeof rendererCapabilityCatalogEntrySchema
+>;
+export type RendererCapabilityCatalog = z.infer<
+  typeof rendererCapabilityCatalogValueSchema
 >;
 export type ProviderCredentialInput = z.infer<
   typeof providerCredentialInputSchema

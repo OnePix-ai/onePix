@@ -10,6 +10,10 @@ import {
   type AgentToolMetadataV1,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
+import {
+  parseAgentExecutionRequest,
+  type AgentExecutionRequestV1,
+} from "@onepix/agent-planning";
 import type {
   AgentPlanningCoordinator,
   AgentPlanningPreparerPort,
@@ -24,6 +28,7 @@ import {
   utilityCommandSchema,
   utilityEventSchema,
   type AgentAvailabilityV1,
+  type AgentPlanSummaryV1,
   type AgentSessionViewV1,
   type UtilityCommand,
   type UtilityEvent,
@@ -386,6 +391,9 @@ export function projectAgentSessionView(
             approval_points: bundle.plan.approval_points,
             budget: bundle.plan.budget,
             bundle_digest: bundle.bundle_digest,
+            capability_selections: projectCapabilitySelections(
+              parseAgentExecutionRequest(bundle.execution_request),
+            ),
             capability_requirements: bundle.plan.capability_requirements,
             citations: bundle.citations,
             context_digest: bundle.context_digest,
@@ -408,6 +416,64 @@ export function projectAgentSessionView(
     status: session.status,
     updated_at: session.updated_at,
   });
+}
+
+type PlannedCapabilityPurpose =
+  AgentPlanSummaryV1["capability_selections"][number]["purpose"];
+
+function projectCapabilitySelections(execution: AgentExecutionRequestV1) {
+  const selection = (
+    purpose: PlannedCapabilityPurpose,
+    value: {
+      readonly model_id: string;
+      readonly profile_id: string;
+      readonly provider_id: string;
+      readonly workflow_id?: string | undefined;
+    },
+  ) => ({
+    model_id: value.model_id,
+    profile_id: value.profile_id,
+    provider_id: value.provider_id,
+    purpose,
+    ...(value.workflow_id === undefined ? {} : { workflow_id: value.workflow_id }),
+  });
+  switch (execution.kind) {
+    case "standard":
+      return [
+        selection("text", execution.input.text_selection),
+        selection("speech", execution.input.speech.selection),
+        ...("mode" in execution.input.visual
+          ? []
+          : [selection("visual", execution.input.visual)]),
+      ];
+    case "batch":
+      return [
+        selection("text", execution.input.configuration.text_selection),
+        selection("speech", execution.input.configuration.speech.selection),
+        selection("visual", execution.input.configuration.visual),
+      ];
+    case "asset-based":
+      return [
+        selection("analysis", execution.input.analysis_selection),
+        selection("text", execution.input.text_selection),
+        selection("speech", execution.input.speech.selection),
+        ...(execution.input.animation.mode === "provider"
+          ? [selection("animation", execution.input.animation.selection)]
+          : []),
+      ];
+    case "digital-human":
+      return [
+        selection("text", execution.input.text_selection),
+        selection("speech", execution.input.speech.selection),
+        selection("video", execution.input.video.selection),
+        ...(execution.input.mode === "product"
+          ? [selection("presenter", execution.input.presenter.selection)]
+          : []),
+      ];
+    case "image-to-video":
+    case "action-transfer":
+      return [selection("video", execution.input.selection)];
+  }
 }
 
 function compareSessions(left: AgentSessionV1, right: AgentSessionV1): number {

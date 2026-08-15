@@ -9,6 +9,7 @@ import {
 } from "@onepix/contracts";
 import { artifactRecordSchema, artifactRefSchema } from "@onepix/domain";
 import {
+  providerConfigSnapshotSchema,
   providerSnapshotIdSchema,
   type ProviderConfigSnapshot,
   type ProviderRegistryLease,
@@ -52,12 +53,14 @@ const fixtureSnapshotId = providerSnapshotIdSchema.parse(
 );
 const candidateId = `art_${"0".repeat(24)}ca`;
 const candidatePath = "fixture/action-transfer-candidate.mp4";
+const fixtureProfileId = "provider_profile_00000000000000000000000004";
 
 export const fixtureActionTransferCapability: ActionTransferCapabilityEntry =
   deepFreeze(actionTransferCapabilityEntrySchema.parse({
     display_name: "Offline Action Transfer",
     selection: {
       model_id: "fixture-action-transfer",
+      profile_id: fixtureProfileId,
       provider_id: "fixture",
     },
     source: "direct",
@@ -168,7 +171,7 @@ function parseGenerationRequest(
     parameters: request.parameters,
     prompt: request.prompt,
     reference_video: request.reference_video,
-    schema_version: 1,
+    schema_version: 2,
     selection: request.selection,
     width: request.width,
   });
@@ -192,48 +195,117 @@ function parseGenerationRequest(
 }
 
 function fixtureLease(): ProviderRegistryLease {
-  const snapshot = Object.freeze({
-    profiles: Object.freeze([Object.freeze({
-      display_name: "Offline Action Transfer",
-      enabled: true,
-      provider_id: fixtureActionTransferCapability.selection.provider_id,
-    })]),
-    snapshot_id: fixtureSnapshotId,
-  }) as unknown as ProviderConfigSnapshot;
+  const snapshot: ProviderConfigSnapshot = deepFreeze(
+    providerConfigSnapshotSchema.parse({
+      defaults: {},
+      profiles: [fixtureProfile()],
+      revision: 1,
+      schema_version: 4,
+      snapshot_id: fixtureSnapshotId,
+    }),
+  );
+  const catalog: ProviderRegistryLease["catalog"] = Object.freeze(
+    snapshot.profiles.flatMap((profile) => profile.models.map((model) =>
+      Object.freeze({
+        alias: profile.alias,
+        model,
+        profile_id: profile.profile_id,
+      })
+    )),
+  );
+  let released = false;
+  const assertUsable = (): void => {
+    if (released) throw new TypeError("Fixture provider lease is unavailable");
+  };
+  const assertExact = (
+    selection: ActionTransferCapabilityEntry["selection"],
+  ): void => {
+    assertUsable();
+    if (!sameSelection(selection, fixtureActionTransferCapability.selection)) {
+      throw new TypeError("Fixture Action Transfer selection is unavailable");
+    }
+  };
+  const capabilityUnavailable = (): never => {
+    assertUsable();
+    throw new TypeError("Fixture provider capability is unavailable");
+  };
   return Object.freeze({
-    catalog: Object.freeze([Object.freeze({
-      capabilities: Object.freeze(["video"]),
-      model_id: fixtureActionTransferCapability.selection.model_id,
-      parameter_schema: Object.freeze({
-        properties: Object.freeze({
-          duration: Object.freeze({ enum: Object.freeze([10]) }),
-        }),
-      }),
-      provider_id: fixtureActionTransferCapability.selection.provider_id,
-      verified: true,
-    })]),
-    defaults: Object.freeze({}),
+    catalog,
+    defaults: snapshot.defaults,
+    release() {
+      released = true;
+    },
+    retain() {
+      assertUsable();
+      return fixtureLease();
+    },
+    resolveImage: capabilityUnavailable,
+    resolveSpeech: capabilityUnavailable,
+    resolveText: capabilityUnavailable,
+    resolveVideo: capabilityUnavailable,
+    resolveVision: capabilityUnavailable,
+    resolveWorkflow: capabilityUnavailable,
     snapshot,
     snapshot_id: fixtureSnapshotId,
     videoInputRoles(selection: ActionTransferCapabilityEntry["selection"]) {
-      if (!sameSelection(selection, fixtureActionTransferCapability.selection)) {
-        throw new TypeError("Fixture Action Transfer selection is unavailable");
-      }
-      return Object.freeze(["first_clip", "reference_image"]);
+      assertExact(selection);
+      return Object.freeze(["first_clip", "reference_image"] as const);
     },
     workflow_catalog: Object.freeze([]),
-  }) as unknown as ProviderRegistryLease;
+  });
+}
+
+function fixtureProfile(): ProviderConfigSnapshot["profiles"][number] {
+  return {
+    adapter: { id: "fixture", version: "1.0.0" },
+    alias: "Offline Action Transfer",
+    config: {},
+    credential_kind: "none",
+    display_name: "Offline Action Transfer",
+    enabled: true,
+    endpoint: { kind: "local-http", origin: "http://127.0.0.1:1", proxy: null },
+    limits: {
+      concurrency: 1,
+      connect_timeout_ms: 1_000,
+      first_byte_timeout_ms: 1_000,
+      idle_timeout_ms: 1_000,
+      max_attempts: 1,
+      retry_base_delay_ms: 1,
+      retry_max_delay_ms: 1,
+      total_timeout_ms: 1_000,
+    },
+    models: [{
+      adapter: { id: "fixture", version: "1.0.0" },
+      capabilities: ["video"],
+      input_modalities: ["image", "video", "text"],
+      model_id: fixtureActionTransferCapability.selection.model_id,
+      output_modalities: ["video"],
+      parameter_schema: {
+        properties: { duration: { enum: [10] } },
+      },
+      provider_id: fixtureActionTransferCapability.selection.provider_id,
+      verified: true,
+      version: "1.0.0",
+    }],
+    profile_id: fixtureProfileId,
+    provider_id: fixtureActionTransferCapability.selection.provider_id,
+    result_origins: [],
+    template_id: "fixture-action-transfer",
+    template_version: 1,
+  };
 }
 
 function sameSelection(
   left: {
     readonly model_id: string;
+    readonly profile_id: string;
     readonly provider_id: string;
     readonly workflow_id?: string | undefined;
   },
   right: ActionTransferCapabilityEntry["selection"],
 ): boolean {
   return left.model_id === right.model_id &&
+    left.profile_id === right.profile_id &&
     left.provider_id === right.provider_id &&
     left.workflow_id === right.workflow_id;
 }

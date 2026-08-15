@@ -16,6 +16,17 @@ const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const I2V_SELECTION = {
+  model_id: "fixture-i2v",
+  profile_id: "provider_profile_00000000000000000000000003",
+  provider_id: "fixture",
+} as const;
+const I2V_SELECTION_KEY = JSON.stringify([
+  I2V_SELECTION.profile_id,
+  I2V_SELECTION.provider_id,
+  I2V_SELECTION.model_id,
+  null,
+]);
 
 async function useEnglish(page: Page): Promise<void> {
   await page.locator(".language-preference__control").waitFor();
@@ -32,6 +43,10 @@ interface MainDiagnostics {
     readonly pipelineId: string;
     readonly pipelineVersion: string;
     readonly providerSnapshotId: string;
+    readonly selections: readonly {
+      readonly purpose: string;
+      readonly selection: typeof I2V_SELECTION;
+    }[];
     readonly speechMode: string;
     readonly taskId: string;
     readonly visualProvider: string | null;
@@ -93,8 +108,12 @@ async function waitForMotion(page: Page): Promise<void> {
   const select = page.getByRole("button", { name: "Select images" });
   await expect(select).toBeVisible();
   await expect(select).toBeEnabled();
-  await expect(page.getByRole("combobox", { name: "Image-to-Video capability" }))
-    .toHaveValue(JSON.stringify(["fixture", "fixture-i2v", null]));
+  const capability = page.getByRole("combobox", {
+    name: "Image-to-Video capability",
+  });
+  await expect(capability).toBeEnabled();
+  await capability.selectOption(I2V_SELECTION_KEY);
+  await expect(capability).toHaveValue(I2V_SELECTION_KEY);
 }
 
 async function selectTwoImages(page: Page): Promise<void> {
@@ -318,6 +337,10 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     await selectTwoImages(page);
     await replacePrompt(page, "A slow camera push-in.");
     await page.getByRole("button", { name: "Create video" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
+    expect((await diagnostics(app)).taskStarts.at(-1)).toMatchObject({
+      selections: [{ purpose: "video", selection: I2V_SELECTION }],
+    });
     expect(await terminalStatus(page)).toBe("Completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
     const firstTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
@@ -403,6 +426,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
         mode: "image-to-video",
         pipelineId: "image-to-video",
         pipelineVersion: "1.0.0",
+        selections: [{ purpose: "video", selection: I2V_SELECTION }],
         speechMode: "none",
         visualProvider: "fixture",
       });

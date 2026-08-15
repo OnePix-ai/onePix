@@ -25,18 +25,18 @@ import type { UtilityExecutionMode } from "../../utility-execution-mode.js";
 
 const fixtureProfileId = "provider_profile_00000000000000000000000000";
 const fixtureCapabilityCatalog = deepFreeze(agentCapabilityCatalogSchema.parse([{
-  alias: "Fixture",
+  alias: "Offline deterministic",
   capabilities: ["image", "speech", "text", "video", "vision"],
-  model_display_name: "Fixture Agent Model",
-  model_id: "fixture-agent-model",
+  model_display_name: "fixture",
+  model_id: "fixture",
   profile_id: fixtureProfileId,
-  provider_display_name: "Fixture",
-  provider_id: "fixture",
+  provider_display_name: "Deterministic",
+  provider_id: "deterministic",
 }]));
 const fixtureModelDigest = digestSelection(
   fixtureProfileId,
+  "deterministic",
   "fixture",
-  "fixture-agent-model",
   "fixture",
 );
 
@@ -80,9 +80,9 @@ export function createAgentRuntimeFactory(
       return Object.freeze({
         capability_catalog: fixtureCapabilityCatalog,
         model_digest: fixtureModelDigest,
-        model_id: "fixture-agent-model",
+        model_id: "fixture",
         profile_id: fixtureProfileId,
-        provider_id: "fixture",
+        provider_id: "deterministic",
         snapshot_id: "fixture",
       });
     }

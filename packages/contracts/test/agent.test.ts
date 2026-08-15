@@ -58,6 +58,12 @@ const sessionView = {
     approval_points: [],
     budget: BUDGET,
     bundle_digest: "d".repeat(64),
+    capability_selections: [{
+      model_id: "text-model",
+      profile_id: PROFILE_ID,
+      provider_id: "reviewed-provider",
+      purpose: "text",
+    }],
     capability_requirements: ["content.generate"],
     citations: [{
       chunk_id: "doc-one.chunk-0001",
@@ -126,6 +132,26 @@ describe("closed Agent desktop contracts", () => {
 
   it("publishes only redacted session and document views", () => {
     expect(agentSessionViewSchema.parse(sessionView)).toEqual(sessionView);
+    expect(agentSessionViewSchema.parse({
+      ...sessionView,
+      plan: {
+        ...sessionView.plan,
+        capability_selections: [{
+          ...sessionView.plan.capability_selections[0],
+          model_id: "org/model-name",
+        }],
+      },
+    }).plan?.capability_selections[0]?.model_id).toBe("org/model-name");
+    expect(() => agentSessionViewSchema.parse({
+      ...sessionView,
+      plan: {
+        ...sessionView.plan,
+        capability_selections: [{
+          ...sessionView.plan.capability_selections[0],
+          model_id: "/private/model-name",
+        }],
+      },
+    })).toThrow();
     for (const forbidden of [
       { raw_model_output: "secret" },
       { prompt: "hidden prompt" },

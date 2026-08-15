@@ -1,10 +1,18 @@
-import type { AssetBasedAssetInputV1 } from "@onepix/application";
-import type { TemplateSummary } from "@onepix/contracts";
+import type {
+  AssetBasedAssetInputV2,
+  CapabilitySelection,
+} from "@onepix/application";
+import type {
+  RendererCapabilityCatalog,
+  TemplateSummary,
+} from "@onepix/contracts";
 import { FileImage, Film, Images, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
+import { CapabilityProfileSelect } from
+  "../providers/CapabilityProfileSelect.js";
 import {
   assetCreateTemplateId,
   createAssetPipelineRequest,
@@ -15,6 +23,8 @@ type Api = Window["onePix"];
 export interface AssetCreateFormProps {
   readonly active: boolean;
   readonly api: Api;
+  readonly capabilityCatalog: RendererCapabilityCatalog;
+  readonly capabilityCatalogLoading: boolean;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -25,6 +35,8 @@ export interface AssetCreateFormProps {
 export function AssetCreateForm({
   active,
   api,
+  capabilityCatalog,
+  capabilityCatalogLoading,
   onStartFailed,
   onStarted,
   onStarting,
@@ -32,15 +44,20 @@ export function AssetCreateForm({
   utilityReady,
 }: AssetCreateFormProps): React.JSX.Element {
   const { t } = useI18n();
-  const [assets, setAssets] = useState<readonly AssetBasedAssetInputV1[]>([]);
+  const [analysisSelection, setAnalysisSelection] =
+    useState<CapabilitySelection>();
+  const [assets, setAssets] = useState<readonly AssetBasedAssetInputV2[]>([]);
   const [error, setError] = useState<MessageKey>();
   const [intent, setIntent] = useState("");
   const [loading, setLoading] = useState(true);
   const [preparedTaskId, setPreparedTaskId] = useState<string>();
   const [recoveryCycle, setRecoveryCycle] = useState(0);
   const [starting, setStarting] = useState(false);
+  const [speechSelection, setSpeechSelection] =
+    useState<CapabilitySelection>();
   const [targetDurationSeconds, setTargetDurationSeconds] = useState(30);
   const [template, setTemplate] = useState<TemplateSummary>();
+  const [textSelection, setTextSelection] = useState<CapabilitySelection>();
   const [title, setTitle] = useState("");
   const importGeneration = useRef(0);
   const mounted = useRef(false);
@@ -136,13 +153,27 @@ export function AssetCreateForm({
       setError("tasks.assets.error.required");
       return;
     }
+    if (
+      analysisSelection === undefined ||
+      speechSelection === undefined ||
+      textSelection === undefined
+    ) {
+      setError("tasks.error.workflowUnavailable");
+      return;
+    }
     let request;
     try {
       request = createAssetPipelineRequest({
+        analysisSelection,
         assets,
+        catalog: capabilityCatalog.entries,
         intent,
+        speech: speechSelection.workflow_id === undefined
+          ? { mode: "direct", selection: speechSelection }
+          : { mode: "workflow", selection: speechSelection },
         targetDurationSeconds,
         template,
+        textSelection,
         title,
       });
     } catch {
@@ -211,7 +242,9 @@ export function AssetCreateForm({
                     ? <FileImage aria-hidden="true" size={16} />
                     : <Film aria-hidden="true" size={16} />}
                   <span>{asset.display_name}</span>
-                  <span className="asset-kind">{t(`tasks.assets.kind.${asset.kind}`)}</span>
+                  <span className="asset-kind">{t(asset.kind === "image"
+                    ? "tasks.assets.kind.image"
+                    : "tasks.assets.kind.video")}</span>
                 </li>
               ))}
             </ul>
@@ -241,6 +274,33 @@ export function AssetCreateForm({
           onChange={setTargetDurationSeconds}
           value={targetDurationSeconds}
         />
+        <CapabilityProfileSelect
+          capability="vision"
+          defaultSelection={capabilityCatalog.defaults.vision}
+          disabled={controlsDisabled || capabilityCatalogLoading}
+          entries={capabilityCatalog.entries}
+          label={`${t("tasks.assets.label")} analysis provider`}
+          onChange={setAnalysisSelection}
+          value={analysisSelection}
+        />
+        <CapabilityProfileSelect
+          capability="text"
+          defaultSelection={capabilityCatalog.defaults.text}
+          disabled={controlsDisabled || capabilityCatalogLoading}
+          entries={capabilityCatalog.entries}
+          label={`${t("tasks.assets.direction")} provider`}
+          onChange={setTextSelection}
+          value={textSelection}
+        />
+        <CapabilityProfileSelect
+          capability="speech"
+          defaultSelection={capabilityCatalog.defaults.speech}
+          disabled={controlsDisabled || capabilityCatalogLoading}
+          entries={capabilityCatalog.entries}
+          label={t("tasks.speech")}
+          onChange={setSpeechSelection}
+          value={speechSelection}
+        />
       </div>
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
@@ -248,9 +308,13 @@ export function AssetCreateForm({
           className="action-button"
           disabled={
             !utilityReady ||
+            capabilityCatalogLoading ||
             loading ||
             preparedTaskId === undefined ||
             template === undefined ||
+            analysisSelection === undefined ||
+            speechSelection === undefined ||
+            textSelection === undefined ||
             controlsDisabled
           }
           type="submit"

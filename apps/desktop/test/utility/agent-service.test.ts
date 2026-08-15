@@ -1,5 +1,6 @@
 import {
   agentGoalRequestSchema,
+  agentPlanBundleSchema,
   agentSessionSchema,
   MAX_AGENT_CONTEXT_BYTES,
   type AgentRuntimePortV2,
@@ -37,18 +38,18 @@ const NOW = "2026-08-05T09:00:00.000Z";
 const SESSION_ID = `agt_${"a".repeat(32)}`;
 const OWNER_TOKEN = `agt_owner_${"b".repeat(64)}`;
 const FIXTURE_SELECTION = {
-  model_id: "fixture-agent-model",
+  model_id: "fixture",
   profile_id: "provider_profile_00000000000000000000000000",
-  provider_id: "fixture",
+  provider_id: "deterministic",
 } as const;
 const FIXTURE_CAPABILITY_CATALOG = [{
-  alias: "Fixture",
+  alias: "Offline deterministic",
   capabilities: ["image", "speech", "text", "video", "vision"],
-  model_display_name: "Fixture Agent Model",
-  model_id: "fixture-agent-model",
+  model_display_name: "fixture",
+  model_id: "fixture",
   profile_id: "provider_profile_00000000000000000000000000",
-  provider_display_name: "Fixture",
-  provider_id: "fixture",
+  provider_display_name: "Deterministic",
+  provider_id: "deterministic",
 }] as const;
 const BUDGET = {
   max_approval_points: 0,
@@ -77,6 +78,76 @@ function internalSession(status: AgentSessionV1["status"] = "planning") {
     revision: status === "idle" ? 0 : 1,
     schema_version: 1,
     status,
+    updated_at: NOW,
+  });
+}
+
+function reviewedSession(modelId: string): AgentSessionV1 {
+  const selection = { ...FIXTURE_SELECTION, model_id: modelId };
+  const input = createStandardInput({
+    mode: "fixed",
+    schema_version: 2,
+    speech: { mode: "direct", selection },
+    text: "Create one concise scene.",
+    text_selection: selection,
+    visual: selection,
+  }, {
+    defaultTemplate: templateBundleRefSchema.parse({
+      digest: "c".repeat(64),
+      id: "onepix.1080x1920.agent",
+      version: "1.0.0",
+    }),
+  });
+  const plan = {
+    approval_points: [],
+    budget: BUDGET,
+    capability_requirements: [],
+    constraints: {},
+    estimates: {
+      approval_points: 0,
+      cost_microunits: 0,
+      time_ms: 100,
+      tool_calls: 1,
+    },
+    max_steps: 1,
+    pipeline: { id: "standard", version: "1.0.0" },
+    schema_version: 1,
+    steps: [{
+      description: "Prepare the deterministic request.",
+      id: "prepare-request",
+      stage: "generate_content",
+      tools: [{ id: "content.generate", version: "1.0.0" }],
+      version: "1.0.0",
+    }],
+    target_artifacts: [{
+      kind: "video",
+      path: `agent/${SESSION_ID}/output.mp4`,
+    }],
+  } as const;
+  const bundle = agentPlanBundleSchema.parse({
+    agent_session_id: SESSION_ID,
+    bundle_digest: "c".repeat(64),
+    citations: [],
+    context_digest: "d".repeat(64),
+    execution_request: { input, kind: "standard" },
+    model_digest: "e".repeat(64),
+    plan,
+    plan_id: `pln_${"f".repeat(32)}`,
+    prompt_digest: "1".repeat(64),
+    registry_digest: "2".repeat(64),
+    schema_version: 1,
+    skill: { id: "script-to-video", version: "1.0.0" },
+    skill_set_digest: "3".repeat(64),
+    status: "awaiting_approval",
+  });
+  return agentSessionSchema.parse({
+    agent_session_id: SESSION_ID,
+    bundle,
+    created_at: NOW,
+    goal_request: GOAL,
+    revision: 2,
+    schema_version: 1,
+    status: "awaiting_approval",
     updated_at: NOW,
   });
 }
@@ -508,6 +579,17 @@ describe("AgentUtilityService", () => {
     expect(serialized).not.toContain("goal_request");
     expect(serialized).not.toContain("execution_request");
     expect(serialized).not.toContain("raw_model_output");
+  });
+
+  it("projects a reviewed slash-delimited model identity without exposing the request", () => {
+    const projected = projectAgentSessionView(reviewedSession("org/model-name"), OWNER_TOKEN);
+
+    expect(projected.plan?.capability_selections).toEqual([
+      { ...FIXTURE_SELECTION, model_id: "org/model-name", purpose: "text" },
+      { ...FIXTURE_SELECTION, model_id: "org/model-name", purpose: "speech" },
+      { ...FIXTURE_SELECTION, model_id: "org/model-name", purpose: "visual" },
+    ]);
+    expect(JSON.stringify(projected)).not.toContain("execution_request");
   });
 
   it("removes every chunk through the document-level store contract", async () => {

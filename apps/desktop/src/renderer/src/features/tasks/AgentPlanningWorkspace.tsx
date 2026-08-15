@@ -181,6 +181,9 @@ export function AgentPlanningWorkspace({
       {showReview && controller.session !== undefined ? (
         <AgentPlanReview
           busy={busy}
+          capabilityCatalog={controller.availability?.available === true
+            ? controller.availability.capability_catalog
+            : []}
           onApprove={() => void controller.approveAndStart()}
           onReject={() => void reject()}
           onRevise={revise}

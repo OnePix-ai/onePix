@@ -476,6 +476,27 @@ ipcMain.handle(historyFixtureChannel, (_event, request) => {
 
 ipcMain.handle(providerFixtureChannel, (_event, request) => {
   switch (request?.operation) {
+    case "capabilityCatalog":
+      return Object.freeze({
+        defaults: Object.freeze({}),
+        entries: Object.freeze(providerProfiles.flatMap((profile) =>
+          profile.models.flatMap((model) => model.capabilities.flatMap((capability) =>
+            capability === "workflow"
+              ? []
+              : [Object.freeze({
+                  alias: profile.alias,
+                  capability,
+                  enabled: profile.enabled,
+                  model_display_name: model.model_id,
+                  model_id: model.model_id,
+                  profile_id: profile.profile_id,
+                  provider_display_name: profile.display_name,
+                  provider_id: profile.provider_id,
+                  verified: model.verified,
+                })]
+          ))
+        )),
+      });
     case "catalog":
       return [];
     case "templates":

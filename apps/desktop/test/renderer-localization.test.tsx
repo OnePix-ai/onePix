@@ -96,6 +96,7 @@ function localizedApi(): OnePixApi {
     },
     providers: {
       actionTransferCatalog: async () => [],
+      capabilityCatalog: async () => ({ defaults: {}, entries: [] }),
       catalog: async () => [],
       create: async () => { throw new Error("No provider"); },
       i2vCatalog: async () => [],

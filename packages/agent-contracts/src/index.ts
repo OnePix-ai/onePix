@@ -69,6 +69,7 @@ export {
   agentApprovalDecisionV1Schema,
   agentCapabilityCatalogSchema,
   agentCapabilityCatalogEntrySchema,
+  agentCapabilityModelIdSchema,
   agentCitationSchema,
   agentContextScopeSchema,
   agentContextV2Schema,

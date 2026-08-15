@@ -43,6 +43,12 @@ const AWAITING = agentSessionViewSchema.parse({
     }],
     budget: BUDGET,
     bundle_digest: "d".repeat(64),
+    capability_selections: [{
+      model_id: "text-model",
+      profile_id: PROFILE_ID,
+      provider_id: "reviewed-provider",
+      purpose: "text",
+    }],
     capability_requirements: ["content.generate"],
     citations: [{
       chunk_id: "doc-one.chunk-0001",
@@ -123,7 +129,10 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
   } satisfies OnePixApi["agent"];
   const api = {
     agent,
-    providers: { workflowCatalog: async () => [] },
+    providers: {
+      capabilityCatalog: async () => ({ defaults: {}, entries: [] }),
+      workflowCatalog: async () => [],
+    },
     resource: { select: async () => ({}) },
     task: {
       cancel: async (taskId: string) => ({ task_id: taskId }),
@@ -172,6 +181,9 @@ describe("inline Agent planning workspace", () => {
     await user.click(screen.getByRole("button", { name: "Plan" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
     expect(screen.getByText("Generate the script.")).toBeDefined();
+    expect(screen.getByText("Production — Reviewed provider — Text model"))
+      .toBeDefined();
+    expect(screen.getByText(PROFILE_ID)).toBeDefined();
     expect(screen.getByText("brief.md", { selector: ".agent-citation-label" })).toBeDefined();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText(/chat history/iu)).toBeNull();
@@ -218,6 +230,79 @@ describe("inline Agent planning workspace", () => {
     const goal = screen.getByRole("textbox", { name: "Describe what you want to create" });
     expect(document.activeElement).toBe(goal);
     expect(screen.queryByRole("button", { name: "Approve and run" })).toBeNull();
+  });
+
+  it("shows the frozen exact profile and blocks approval when the catalog drifts", async () => {
+    const harness = createWorkspaceApi(AWAITING);
+    const alternateProfileId = "provider_profile_01j00000000000000000000001";
+    harness.agent.current.mockResolvedValue({
+      availability: {
+        available: true,
+        capability_catalog: [{
+          ...CAPABILITY_CATALOG[0],
+          alias: "Replacement",
+          profile_id: alternateProfileId,
+        }],
+        provider_profile_id: alternateProfileId,
+      },
+      session: AWAITING,
+    });
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    expect(await screen.findByText("Exact provider profile unavailable"))
+      .toBeDefined();
+    expect(screen.getByText(PROFILE_ID)).toBeDefined();
+    expect(screen.getByRole("button", { name: "Approve and run" }))
+      .toHaveProperty("disabled", true);
+  });
+
+  it("renders a reviewed slash-delimited model identity from the safe catalog", async () => {
+    const modelId = "org/model-name";
+    const session = agentSessionViewSchema.parse({
+      ...AWAITING,
+      plan: {
+        ...AWAITING.plan,
+        capability_selections: [{
+          ...AWAITING.plan?.capability_selections[0],
+          model_id: modelId,
+        }],
+      },
+    });
+    const harness = createWorkspaceApi(session);
+    harness.agent.current.mockResolvedValue({
+      availability: {
+        available: true,
+        capability_catalog: [{
+          ...CAPABILITY_CATALOG[0],
+          model_display_name: modelId,
+          model_id: modelId,
+        }],
+        provider_profile_id: PROFILE_ID,
+      },
+      session,
+    });
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    expect(await screen.findByText(
+      "Production — Reviewed provider — org/model-name",
+    )).toBeDefined();
+    expect(screen.queryByText("Exact provider profile unavailable")).toBeNull();
   });
 
   it("keeps Direct usable when Agent planning is unavailable", async () => {

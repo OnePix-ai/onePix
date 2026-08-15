@@ -2027,7 +2027,7 @@ describe("registerIpcHandlers", () => {
   });
 
   it("lists only safe provider profiles and template defaults", async () => {
-    const harness = createHarness();
+    const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
 
     const listed = await handlerFor(harness, ipcChannels.providerList)(
@@ -2038,6 +2038,10 @@ describe("registerIpcHandlers", () => {
       harness.event,
       {},
     );
+    const capabilityCatalog = await handlerFor(
+      harness,
+      ipcChannels.providerCapabilityCatalog,
+    )(harness.event, {});
     const templates = await handlerFor(harness, ipcChannels.providerTemplateList)(
       harness.event,
       {},
@@ -2051,11 +2055,34 @@ describe("registerIpcHandlers", () => {
       ok: true,
       value: { providers: [PROVIDER_DESCRIPTOR] },
     });
+    expect(capabilityCatalog).toEqual({
+      ok: true,
+      value: {
+        defaults: {
+          text: {
+            model_id: "gpt-4.1-mini",
+            profile_id: PROVIDER_PROFILE_ID,
+            provider_id: "openai-compatible",
+          },
+        },
+        entries: [{
+          alias: "OpenAI-compatible Text",
+          capability: "text",
+          enabled: true,
+          model_display_name: "gpt-4.1-mini",
+          model_id: "gpt-4.1-mini",
+          profile_id: PROVIDER_PROFILE_ID,
+          provider_display_name: "OpenAI-compatible Text",
+          provider_id: "openai-compatible",
+          verified: true,
+        }],
+      },
+    });
     expect(templates).toEqual({
       ok: true,
       value: { templates: [PROVIDER_TEMPLATE] },
     });
-    expect(JSON.stringify({ catalog, listed, templates })).not.toMatch(
+    expect(JSON.stringify({ capabilityCatalog, catalog, listed, templates })).not.toMatch(
       /credential_ref|provider-secret|snapshot_id|MessagePort|\/private/,
     );
     expect(harness.effects.providerCapabilities).toBe(1);

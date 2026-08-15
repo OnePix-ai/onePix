@@ -16,6 +16,17 @@ const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const ACTION_SELECTION = {
+  model_id: "fixture-action-transfer",
+  profile_id: "provider_profile_00000000000000000000000004",
+  provider_id: "fixture",
+} as const;
+const ACTION_SELECTION_KEY = JSON.stringify([
+  ACTION_SELECTION.profile_id,
+  ACTION_SELECTION.provider_id,
+  ACTION_SELECTION.model_id,
+  null,
+]);
 
 async function useEnglish(page: Page): Promise<void> {
   await page.locator(".language-preference__control").waitFor();
@@ -32,6 +43,10 @@ interface MainDiagnostics {
     readonly pipelineId: string;
     readonly pipelineVersion: string;
     readonly providerSnapshotId: string;
+    readonly selections: readonly {
+      readonly purpose: string;
+      readonly selection: typeof ACTION_SELECTION;
+    }[];
     readonly speechMode: string;
     readonly taskId: string;
     readonly visualProvider: string | null;
@@ -108,8 +123,12 @@ async function waitForTransfer(page: Page): Promise<void> {
   await expect(selectCharacter).toBeEnabled();
   await expect(selectReference).toBeVisible();
   await expect(selectReference).toBeEnabled();
-  await expect(page.getByRole("combobox", { name: "Action Transfer capability" }))
-    .toHaveValue(JSON.stringify(["fixture", "fixture-action-transfer", null]));
+  const capability = page.getByRole("combobox", {
+    name: "Action Transfer capability",
+  });
+  await expect(capability).toBeEnabled();
+  await capability.selectOption(ACTION_SELECTION_KEY);
+  await expect(capability).toHaveValue(ACTION_SELECTION_KEY);
 }
 
 async function selectResources(page: Page): Promise<void> {
@@ -380,6 +399,10 @@ test("runs Transfer completion, cancellation, and recovery offline", async ({}, 
     await selectResources(page);
     await replacePrompt(page, "Match the reference dance.");
     await page.getByRole("button", { name: "Create video" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
+    expect((await diagnostics(app)).taskStarts.at(-1)).toMatchObject({
+      selections: [{ purpose: "video", selection: ACTION_SELECTION }],
+    });
     expect(await terminalStatus(page)).toBe("Completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
     const firstTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
@@ -475,6 +498,7 @@ test("runs Transfer completion, cancellation, and recovery offline", async ({}, 
         mode: "action-transfer",
         pipelineId: "action-transfer",
         pipelineVersion: "1.0.0",
+        selections: [{ purpose: "video", selection: ACTION_SELECTION }],
         speechMode: "none",
         visualProvider: "fixture",
       });

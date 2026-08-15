@@ -115,7 +115,8 @@ function createHarness() {
       width: 1_080,
     }],
   });
-  const generateImage = vi.fn(async (_request: { readonly selection: typeof IMAGE_SELECTION }) => {
+  const generateImage = vi.fn(async (request: { readonly selection: typeof FIXTURE_SELECTION }) => {
+    expect(request.selection).toEqual(FIXTURE_SELECTION);
     operations.push("image.generate");
     return {
       artifact: publish(`art_${"0".repeat(24)}fi`, "image", new Uint8Array([7]), "fixture/image.png"),
@@ -123,7 +124,8 @@ function createHarness() {
       size: 1,
     };
   });
-  const generateVideo = vi.fn(async (_request: { readonly selection: typeof VIDEO_SELECTION }) => {
+  const generateVideo = vi.fn(async (request: { readonly selection: typeof FIXTURE_SELECTION }) => {
+    expect(request.selection).toEqual(FIXTURE_SELECTION);
     operations.push("video.generate");
     return {
       artifact: publish(`art_${"0".repeat(24)}fv`, "video", new Uint8Array([9]), "fixture/video.mp4"),
@@ -260,9 +262,9 @@ describe("Utility Digital Human fixture services", () => {
       "speech.synthesize",
       "video.generate",
     ]);
-    expect(harness.generateImage.mock.calls[0]?.[0].selection).toEqual(IMAGE_SELECTION);
+    expect(harness.generateImage.mock.calls[0]?.[0].selection).toEqual(FIXTURE_SELECTION);
     expect(harness.synthesizeSpeech.mock.calls[0]?.[0].selection).toEqual(FIXTURE_SELECTION);
-    expect(harness.generateVideo.mock.calls[0]?.[0].selection).toEqual(VIDEO_SELECTION);
+    expect(harness.generateVideo.mock.calls[0]?.[0].selection).toEqual(FIXTURE_SELECTION);
   });
 
   it("rejects an unavailable text profile before fixture provider execution", async () => {

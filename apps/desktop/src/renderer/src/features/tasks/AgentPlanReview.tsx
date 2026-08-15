@@ -1,4 +1,7 @@
-import type { AgentSessionViewV1 } from "@onepix/contracts";
+import type {
+  AgentAvailabilityV1,
+  AgentSessionViewV1,
+} from "@onepix/contracts";
 import {
   AlertTriangle,
   Check,
@@ -16,6 +19,10 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 
 interface AgentPlanReviewProps {
   readonly busy: boolean;
+  readonly capabilityCatalog: Extract<
+    AgentAvailabilityV1,
+    { readonly available: true }
+  >["capability_catalog"];
   readonly onApprove: () => void;
   readonly onReject: () => void;
   readonly onRevise: () => void;
@@ -24,6 +31,7 @@ interface AgentPlanReviewProps {
 
 export function AgentPlanReview({
   busy,
+  capabilityCatalog,
   onApprove,
   onReject,
   onRevise,
@@ -33,6 +41,16 @@ export function AgentPlanReview({
   const plan = session.plan;
   if (plan === undefined) return null;
   const estimatedSeconds = Math.ceil(plan.estimates.time_ms / 1_000);
+  const plannedProfiles = plan.capability_selections.map((selection) => ({
+    entry: capabilityCatalog.find((candidate) =>
+      candidate.profile_id === selection.profile_id &&
+      candidate.provider_id === selection.provider_id &&
+      candidate.model_id === selection.model_id &&
+      candidate.workflow?.workflow_id === selection.workflow_id
+    ),
+    selection,
+  }));
+  const catalogDrifted = plannedProfiles.some(({ entry }) => entry === undefined);
 
   return (
     <section aria-labelledby="agent-plan-heading" className="agent-plan-review">
@@ -75,6 +93,32 @@ export function AgentPlanReview({
             </li>
           ))}
         </ol>
+      </div>
+
+      <div className="agent-review-section">
+        <h4><ShieldCheck aria-hidden="true" size={16} />{t("agent.review.profiles")}</h4>
+        <ul className="agent-profile-selection-list">
+          {plannedProfiles.map(({ entry, selection }) => (
+            <li key={JSON.stringify([
+              selection.purpose,
+              selection.profile_id,
+              selection.provider_id,
+              selection.model_id,
+              selection.workflow_id ?? null,
+            ])}>
+              <strong>{selection.purpose}</strong>
+              <span>{entry === undefined
+                ? t("agent.review.profileUnavailable")
+                : [
+                    entry.alias,
+                    entry.provider_display_name,
+                    entry.model_display_name,
+                    entry.workflow?.display_name,
+                  ].filter((value): value is string => value !== undefined).join(" — ")}</span>
+              <small>{selection.profile_id}</small>
+            </li>
+          ))}
+        </ul>
       </div>
 
       <div className="agent-review-section">
@@ -163,7 +207,7 @@ export function AgentPlanReview({
         </button>
         <button
           className="action-button"
-          disabled={busy || session.status !== "awaiting_approval"}
+          disabled={busy || catalogDrifted || session.status !== "awaiting_approval"}
           onClick={onApprove}
           type="button"
         >

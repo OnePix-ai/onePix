@@ -1,5 +1,6 @@
 import {
   agentCapabilityCatalogSchema,
+  agentCapabilityModelIdSchema,
   agentCitationSchema,
   agentContextScopeSchema,
   agentGoalRequestSchema,
@@ -150,10 +151,47 @@ export const agentPlanStepViewSchema = z.object({
   tools: z.array(agentToolReferenceViewSchema).min(1).max(32),
 }).strict();
 
+const agentPlanCapabilitySelectionSchema = z.object({
+  model_id: agentCapabilityModelIdSchema,
+  profile_id: providerProfileIdSchema,
+  provider_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
+  purpose: z.enum([
+    "analysis",
+    "animation",
+    "presenter",
+    "speech",
+    "text",
+    "video",
+    "visual",
+  ]),
+  workflow_id: z.string().regex(/^[a-z][a-z0-9-]{0,127}$/u).optional(),
+}).strict();
+
 export const agentPlanSummarySchema = z.object({
   approval_points: z.array(approvalPointSchema).max(32),
   budget: budgetPolicySchema,
   bundle_digest: sha256Schema,
+  capability_selections: z.array(agentPlanCapabilitySelectionSchema).max(16)
+    .superRefine((selections, context) => {
+      const seen = new Set<string>();
+      for (const [index, selection] of selections.entries()) {
+        const key = JSON.stringify([
+          selection.purpose,
+          selection.profile_id,
+          selection.provider_id,
+          selection.model_id,
+          selection.workflow_id ?? null,
+        ]);
+        if (seen.has(key)) {
+          context.addIssue({
+            code: "custom",
+            message: "Planned capability selections must be unique",
+            path: [index],
+          });
+        }
+        seen.add(key);
+      }
+    }),
   capability_requirements: z.array(dottedIdentifierSchema).max(64),
   citations: z.array(agentCitationSchema).max(256),
   context_digest: sha256Schema,

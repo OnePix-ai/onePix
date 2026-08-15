@@ -16,6 +16,11 @@ const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const DETERMINISTIC_SELECTION = {
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+} as const;
 
 async function useEnglish(page: Page): Promise<void> {
   await page.locator(".language-preference__control").waitFor();
@@ -31,6 +36,10 @@ interface MainDiagnostics {
     readonly mode: string;
     readonly pipelineId: string;
     readonly pipelineVersion: string;
+    readonly selections: readonly {
+      readonly purpose: string;
+      readonly selection: typeof DETERMINISTIC_SELECTION;
+    }[];
     readonly speechMode: string;
     readonly taskId: string;
     readonly visualProvider: string | null;
@@ -233,6 +242,14 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await page.getByRole("textbox", { name: "Title" }).fill("Asset collection");
     await page.getByRole("spinbutton", { name: "Duration (seconds)" }).fill("15");
     await page.getByRole("button", { name: "Create video" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
+    expect((await diagnostics(app)).taskStarts.at(-1)).toMatchObject({
+      selections: [
+        { purpose: "analysis", selection: DETERMINISTIC_SELECTION },
+        { purpose: "text", selection: DETERMINISTIC_SELECTION },
+        { purpose: "speech", selection: DETERMINISTIC_SELECTION },
+      ],
+    });
     expect(await terminalStatus(page)).toBe("Completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
@@ -293,7 +310,12 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
         mode: "asset-based",
         pipelineId: "asset-based",
         pipelineVersion: "1.0.0",
-        speechMode: "local",
+        selections: [
+          { purpose: "analysis", selection: DETERMINISTIC_SELECTION },
+          { purpose: "text", selection: DETERMINISTIC_SELECTION },
+          { purpose: "speech", selection: DETERMINISTIC_SELECTION },
+        ],
+        speechMode: "direct",
         visualProvider: null,
       });
     }

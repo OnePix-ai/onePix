@@ -70,7 +70,7 @@ const capabilityCatalogDisplayNameSchema = secretSafeStringSchema(
   }),
   "Capability catalog display identity contains secret-bearing text",
 );
-const capabilityCatalogModelIdSchema = secretSafeStringSchema(
+export const agentCapabilityModelIdSchema = secretSafeStringSchema(
   z.string().min(1).max(128).superRefine((value, context) => {
     if (
       /[\p{Cc}\p{Cf}]/u.test(value) ||
@@ -124,7 +124,7 @@ const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogE
   alias: capabilityCatalogDisplayNameSchema,
   capabilities: agentCapabilityListSchema,
   model_display_name: capabilityCatalogDisplayNameSchema,
-  model_id: capabilityCatalogModelIdSchema,
+  model_id: agentCapabilityModelIdSchema,
   profile_id: providerProfileIdSchema,
   provider_display_name: capabilityCatalogDisplayNameSchema,
   provider_id: capabilityCatalogProviderIdSchema,

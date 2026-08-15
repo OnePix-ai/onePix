@@ -288,11 +288,17 @@ function fixtureStandardServices(
     ...standard.assets,
     generateImage: (request, signal) => {
       lease.resolveImage(request.selection);
-      return standard.assets.generateImage(request, signal);
+      return standard.assets.generateImage({
+        ...request,
+        selection: fixtureTextSelection,
+      }, signal);
     },
     generateVideo: (request, signal) => {
       lease.resolveVideo(request.selection);
-      return standard.assets.generateVideo(request, signal);
+      return standard.assets.generateVideo({
+        ...request,
+        selection: fixtureTextSelection,
+      }, signal);
     },
     synthesizeSpeech: (request, signal) => {
       if (request.selection === undefined) {

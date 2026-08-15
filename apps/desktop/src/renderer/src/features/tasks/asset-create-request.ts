@@ -1,6 +1,8 @@
 import {
   createAssetBasedInput,
-  type AssetBasedAssetInputV1,
+  type AssetBasedAssetInputV2,
+  type CapabilitySelection,
+  type DraftSpeechInput,
 } from "@onepix/application";
 import type { TemplateSummary } from "@onepix/contracts";
 import {
@@ -8,14 +10,22 @@ import {
   templateBundleRefSchema,
   type PipelineRequestV1,
 } from "@onepix/domain";
+import {
+  assertProviderSelectionAvailable,
+  type RendererCapabilityCatalogEntry,
+} from "../providers/provider-option.js";
 
 export const assetCreateTemplateId = "onepix.1080x1920.asset-default";
 
 export interface AssetPipelineRequestDraft {
-  readonly assets: readonly AssetBasedAssetInputV1[];
+  readonly analysisSelection: CapabilitySelection;
+  readonly assets: readonly AssetBasedAssetInputV2[];
+  readonly catalog: readonly RendererCapabilityCatalogEntry[];
   readonly intent: string;
+  readonly speech: DraftSpeechInput;
   readonly targetDurationSeconds: number;
   readonly template: TemplateSummary;
+  readonly textSelection: CapabilitySelection;
   readonly title: string;
 }
 
@@ -30,18 +40,32 @@ export function createAssetPipelineRequest(
     id: draft.template.id,
     version: draft.template.version,
   });
+  const analysisSelection = assertProviderSelectionAvailable(
+    draft.catalog,
+    draft.analysisSelection,
+    ["vision"],
+  );
+  const textSelection = assertProviderSelectionAvailable(
+    draft.catalog,
+    draft.textSelection,
+    ["text"],
+  );
+  const speechSelection = assertProviderSelectionAvailable(
+    draft.catalog,
+    draft.speech.selection,
+    ["speech"],
+  );
   const input = createAssetBasedInput({
+    analysis_selection: analysisSelection,
     assets: draft.assets,
     intent: draft.intent,
-    schema_version: 1,
+    schema_version: 2,
+    speech: { ...draft.speech, selection: speechSelection },
     target_duration_seconds: draft.targetDurationSeconds,
     template,
+    text_selection: textSelection,
     title: draft.title,
   }, {
-    defaultAnalysis: {
-      model_id: "qwen-vl-max",
-      provider_id: "dashscope",
-    },
     defaultTemplate: template,
   });
   return pipelineRequestSchema.parse({

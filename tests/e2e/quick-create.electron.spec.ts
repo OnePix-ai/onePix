@@ -12,12 +12,21 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
-import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const DETERMINISTIC_SELECTION = {
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+} as const;
+const IMAGE_SELECTION = {
+  model_id: "wan2.7-image",
+  profile_id: "provider_profile_00000000000000000000000001",
+  provider_id: "dashscope",
+} as const;
 
 interface LayoutSnapshot {
   readonly actionVisible: boolean;
@@ -37,6 +46,10 @@ interface MainDiagnostics {
     readonly pipelineId: string;
     readonly pipelineVersion: string;
     readonly providerSnapshotId: string;
+    readonly selections: readonly {
+      readonly purpose: string;
+      readonly selection: typeof DETERMINISTIC_SELECTION | typeof IMAGE_SELECTION;
+    }[];
     readonly speechMode: string;
     readonly taskId: string;
     readonly visualProvider: string | null;
@@ -294,30 +307,16 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     );
     await page.getByRole("button", { name: "Select BGM" }).click();
     await expect(page.getByText("bgm.wav")).toBeVisible();
-    const configuredSpeech = await page.evaluate(async () => {
-      const edge = (await window.onePix.providers.list()).find(
-        ({ provider_id: providerId }) => providerId === "edge-speech",
-      );
-      if (edge === undefined) throw new Error("Edge Speech profile is missing");
-      return window.onePix.providers.update({
-        enabled: true,
-        profile_id: edge.profile_id,
-      });
-    });
-    expect(configuredSpeech).toMatchObject({
-      enabled: true,
-      provider_id: "edge-speech",
-    });
-    const providerSettingsBody = JSON.parse(await readFile(
-      join(profilePath, "providers.json"),
-      "utf8",
-    ));
-    const configuredSnapshot = createProviderConfigSnapshot(providerSettingsBody);
-    expect(configuredSnapshot.defaults.speech).toEqual({
-      model_id: "edge-read-aloud",
-      provider_id: "edge-speech",
-    });
     await page.getByRole("button", { name: "Create video" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
+    expect((await diagnostics(app)).taskStarts.at(-1)).toMatchObject({
+      selections: [
+        { purpose: "text", selection: DETERMINISTIC_SELECTION },
+        { purpose: "speech", selection: DETERMINISTIC_SELECTION },
+        { purpose: "visual", selection: IMAGE_SELECTION },
+      ],
+      visualProvider: "dashscope",
+    });
     expect(await terminalStatus(page)).toBe("completed");
     await expect(page.getByRole("list", { name: "Task warnings" })).toContainText(
       "Task metadata could not be saved",
@@ -443,11 +442,21 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       expect(start).toMatchObject({
         pipelineId: "standard",
         pipelineVersion: "1.0.0",
-        providerSnapshotId: configuredSnapshot.snapshot_id,
-        speechMode: "local",
-        visualProvider: null,
+        selections: [
+          { purpose: "text", selection: DETERMINISTIC_SELECTION },
+          { purpose: "speech", selection: DETERMINISTIC_SELECTION },
+          { purpose: "visual", selection: IMAGE_SELECTION },
+        ],
+        speechMode: "direct",
+        visualProvider: "dashscope",
       });
     }
+    expect(new Set(snapshot.taskStarts.map(({ providerSnapshotId }) =>
+      providerSnapshotId
+    )).size).toBe(1);
+    expect(snapshot.taskStarts[0]?.providerSnapshotId).toMatch(
+      /^provider_snapshot_[a-f0-9]{64}$/u,
+    );
     expect(
       await app.evaluate(
         ({ BrowserWindow }) =>

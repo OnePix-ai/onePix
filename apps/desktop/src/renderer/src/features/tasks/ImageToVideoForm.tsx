@@ -1,10 +1,17 @@
-import type { ImageToVideoCapabilityEntry } from "@onepix/contracts";
+import type { CapabilitySelection } from "@onepix/application";
+import type {
+  ImageToVideoCapabilityEntry,
+  RendererCapabilityCatalog,
+} from "@onepix/contracts";
 import type { ResourceRef } from "@onepix/domain";
 import { Images, Play } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
+import { CapabilityProfileSelect } from
+  "../providers/CapabilityProfileSelect.js";
+import { providerOptionKey } from "../providers/provider-option.js";
 import { createImageToVideoPipelineRequest } from
   "./image-to-video-request.js";
 
@@ -13,6 +20,8 @@ type Api = Window["onePix"];
 export interface ImageToVideoFormProps {
   readonly active: boolean;
   readonly api: Api;
+  readonly capabilityCatalog: RendererCapabilityCatalog;
+  readonly capabilityCatalogLoading: boolean;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -24,6 +33,8 @@ export interface ImageToVideoFormProps {
 export function ImageToVideoForm({
   active,
   api,
+  capabilityCatalog,
+  capabilityCatalogLoading,
   onStartFailed,
   onStarted,
   onStarting,
@@ -42,7 +53,7 @@ export function ImageToVideoForm({
   const [preparedTaskId, setPreparedTaskId] = useState<string>();
   const [prompt, setPrompt] = useState("");
   const [recoveryCycle, setRecoveryCycle] = useState(0);
-  const [selectedCapabilityKey, setSelectedCapabilityKey] = useState("");
+  const [selection, setSelection] = useState<CapabilitySelection>();
   const [starting, setStarting] = useState(false);
   const catalogGeneration = useRef(0);
   const importGeneration = useRef(0);
@@ -74,21 +85,31 @@ export function ImageToVideoForm({
       (next) => {
         if (!mounted.current || generation !== catalogGeneration.current) return;
         setCapabilities(next);
-        setSelectedCapabilityKey(next[0] === undefined
-          ? ""
-          : capabilityKey(next[0]));
         setCatalogLoading(false);
       },
       () => {
         if (mounted.current && generation === catalogGeneration.current) {
           setCapabilities([]);
-          setSelectedCapabilityKey("");
           setCatalogLoading(false);
           setError("tasks.motion.error.capabilityUnavailable");
         }
       },
     );
   }, [active, api, workflowCatalogRevision]);
+
+  const eligibleCatalog = useMemo(() => {
+    const supported = new Set(capabilities.map(({ selection: candidate }) =>
+      providerOptionKey(candidate)
+    ));
+    return capabilityCatalog.entries.filter((entry) =>
+      entry.capability === "video" && supported.has(providerOptionKey({
+        model_id: entry.model_id,
+        profile_id: entry.profile_id,
+        provider_id: entry.provider_id,
+        ...(entry.workflow_id === undefined ? {} : { workflow_id: entry.workflow_id }),
+      }))
+    );
+  }, [capabilities, capabilityCatalog.entries]);
 
   useEffect(() => {
     const generation = ++prepareGeneration.current;
@@ -144,10 +165,7 @@ export function ImageToVideoForm({
     ) {
       return;
     }
-    const capability = capabilities.find(
-      (candidate) => capabilityKey(candidate) === selectedCapabilityKey,
-    );
-    if (capability === undefined) {
+    if (selection === undefined) {
       setError("tasks.motion.noCapability");
       return;
     }
@@ -162,9 +180,10 @@ export function ImageToVideoForm({
     let request;
     try {
       request = createImageToVideoPipelineRequest({
+        catalog: eligibleCatalog,
         images,
         prompt,
-        selection: capability.selection,
+        selection,
       });
     } catch {
       setError("tasks.error.formValues");
@@ -242,22 +261,15 @@ export function ImageToVideoForm({
             value={prompt}
           />
         </label>
-        <label className="field-label motion-capability-field">
-          <span>{t("tasks.motion.capability")}</span>
-          <select
-            disabled={catalogLoading || capabilities.length === 0 || controlsDisabled}
-            onChange={(event) => setSelectedCapabilityKey(event.currentTarget.value)}
-            value={selectedCapabilityKey}
-          >
-            {capabilities.length === 0 ? (
-              <option disabled value="">{t("tasks.motion.noCapability")}</option>
-            ) : capabilities.map((capability) => (
-              <option key={capabilityKey(capability)} value={capabilityKey(capability)}>
-                {capability.display_name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <CapabilityProfileSelect
+          capability="video"
+          defaultSelection={capabilityCatalog.defaults.video}
+          disabled={catalogLoading || capabilityCatalogLoading || controlsDisabled}
+          entries={eligibleCatalog}
+          label={t("tasks.motion.capability")}
+          onChange={setSelection}
+          value={selection}
+        />
       </div>
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
@@ -267,7 +279,8 @@ export function ImageToVideoForm({
             !utilityReady ||
             loading ||
             catalogLoading ||
-            capabilities.length === 0 ||
+            capabilityCatalogLoading ||
+            selection === undefined ||
             preparedTaskId === undefined ||
             controlsDisabled
           }
@@ -279,12 +292,4 @@ export function ImageToVideoForm({
       </div>
     </form>
   );
-}
-
-function capabilityKey(capability: ImageToVideoCapabilityEntry): string {
-  return JSON.stringify([
-    capability.selection.provider_id,
-    capability.selection.model_id,
-    capability.selection.workflow_id ?? null,
-  ]);
 }

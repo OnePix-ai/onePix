@@ -536,6 +536,7 @@ describe("ipcContract", () => {
       historyList: "history:list",
       historySaveVideo: "history:save-video",
       providerActionTransferCatalog: "provider:action-transfer-catalog",
+      providerCapabilityCatalog: "provider:capability-catalog",
       providerCatalog: "provider:catalog",
       providerCreate: "provider:create",
       providerCredentialSet: "provider:credential-set",
@@ -621,6 +622,9 @@ describe("ipcContract", () => {
     expect(ipcChannels.providerCredentialSet).toBe("provider:credential-set");
     expect(ipcChannels.providerTest).toBe("provider:test");
     expect(ipcChannels.providerCatalog).toBe("provider:catalog");
+    expect(ipcChannels.providerCapabilityCatalog).toBe(
+      "provider:capability-catalog",
+    );
     expect(ipcChannels.providerTemplateList).toBe("provider:template-list");
     expect(ipcChannels.providerActionTransferCatalog).toBe(
       "provider:action-transfer-catalog",

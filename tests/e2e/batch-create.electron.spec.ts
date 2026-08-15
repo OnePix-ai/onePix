@@ -15,6 +15,17 @@ const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const DETERMINISTIC_SELECTION = {
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+} as const;
+const DETERMINISTIC_SELECTION_KEY = JSON.stringify([
+  DETERMINISTIC_SELECTION.profile_id,
+  DETERMINISTIC_SELECTION.provider_id,
+  DETERMINISTIC_SELECTION.model_id,
+  null,
+]);
 
 interface BatchSummary {
   readonly counts: {
@@ -32,6 +43,12 @@ interface BatchSummary {
 
 interface MainDiagnostics {
   readonly activeBatchSubscriptions: number;
+  readonly taskStarts: readonly {
+    readonly selections: readonly {
+      readonly purpose: string;
+      readonly selection: typeof DETERMINISTIC_SELECTION;
+    }[];
+  }[];
 }
 
 async function diagnostics(app: ElectronApplication): Promise<MainDiagnostics> {
@@ -90,6 +107,13 @@ async function openBatch(page: Page): Promise<void> {
   await expect(page.getByText("Utility ready")).toBeVisible();
   await page.getByRole("button", { exact: true, name: "Batch" }).click();
   await expect(page.getByRole("textbox", { name: "Topics" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Topics provider" }))
+    .toHaveValue(DETERMINISTIC_SELECTION_KEY);
+  await expect(page.getByRole("combobox", { name: "Speech" }))
+    .toHaveValue(DETERMINISTIC_SELECTION_KEY);
+  const visual = page.getByRole("combobox", { name: "Visual" });
+  await visual.selectOption(DETERMINISTIC_SELECTION_KEY);
+  await expect(visual).toHaveValue(DETERMINISTIC_SELECTION_KEY);
   await expect(page.getByRole("button", { name: "Create batch" })).toBeEnabled();
 }
 
@@ -275,6 +299,15 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
       /\/(?:Users|private|tmp)\/|fixture-secret|provider-secret|unhandled(?:promise)?rejection/iu,
     );
     expect(rendererDiagnostics).toEqual([]);
+    const mainDiagnostics = await diagnostics(app);
+    expect(mainDiagnostics.taskStarts).toHaveLength(4);
+    for (const start of mainDiagnostics.taskStarts) {
+      expect(start.selections).toMatchObject([
+        { purpose: "text", selection: DETERMINISTIC_SELECTION },
+        { purpose: "speech", selection: DETERMINISTIC_SELECTION },
+        { purpose: "visual", selection: DETERMINISTIC_SELECTION },
+      ]);
+    }
   } finally {
     await electronApp?.close().catch(() => undefined);
   }

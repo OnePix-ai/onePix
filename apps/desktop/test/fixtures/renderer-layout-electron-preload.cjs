@@ -135,6 +135,9 @@ contextBridge.exposeInMainWorld("onePix", {
   },
   providers: {
     actionTransferCatalog: async () => [],
+    capabilityCatalog: async () => ipcRenderer.invoke(providerFixtureChannel, {
+      operation: "capabilityCatalog",
+    }),
     catalog: async () => ipcRenderer.invoke(providerFixtureChannel, {
       operation: "catalog",
     }),

@@ -98,6 +98,9 @@ export interface OnePixApi {
     catalog(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerCatalog>["providers"]
     >;
+    capabilityCatalog(): Promise<
+      IpcSuccessValue<typeof ipcChannels.providerCapabilityCatalog>
+    >;
     create(
       command: IpcRequest<typeof ipcChannels.providerCreate>,
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerCreate>>;
@@ -561,6 +564,8 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         )).capabilities,
       catalog: async () =>
         (await invoke(ipcChannels.providerCatalog, {})).providers,
+      capabilityCatalog: () =>
+        invoke(ipcChannels.providerCapabilityCatalog, {}),
       create: (command: IpcRequest<typeof ipcChannels.providerCreate>) =>
         invoke(ipcChannels.providerCreate, command),
       i2vCatalog: async () =>

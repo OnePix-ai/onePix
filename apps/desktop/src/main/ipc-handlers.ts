@@ -20,6 +20,7 @@ import {
   ipcContract,
   legacyImportGrantSchema,
   projectTaskActivity,
+  rendererCapabilityCatalogValueSchema,
   taskActivitySchema,
   utilityCommandSchema,
   utilityEventSchema,
@@ -105,6 +106,8 @@ import {
 import type { ActivePlaybackAccess } from "./protocols/playback-protocol.js";
 import type { ActiveHistoryMediaAccess } from
   "./protocols/history-media-protocol.js";
+import { projectRendererCapabilityCatalog } from
+  "./provider-capability-catalog.js";
 
 type Dispose = () => void;
 
@@ -230,6 +233,7 @@ export interface IpcHandlerDependencies {
     revoke(previewId: string): void;
   };
   providerCatalog: { list(): Promise<unknown> | unknown };
+  rendererCapabilityCatalog?: { current(): unknown } | undefined;
   providerTemplateCatalog: {
     list(): Promise<readonly ProviderTemplate[]> | readonly ProviderTemplate[];
   };
@@ -963,6 +967,17 @@ class HandlerRegistration implements Registration {
       case ipcChannels.providerCatalog:
         this.#requireActive();
         return { providers: await this.#dependencies.providerCatalog.list() };
+      case ipcChannels.providerCapabilityCatalog:
+        this.#requireUtilityReady();
+        if (this.#dependencies.rendererCapabilityCatalog !== undefined) {
+          return rendererCapabilityCatalogValueSchema.parse(
+            this.#dependencies.rendererCapabilityCatalog.current(),
+          );
+        }
+        return projectRendererCapabilityCatalog(
+          this.#dependencies.providerSettings.current(),
+          await this.#dependencies.providerUtility.listWorkflowCatalog(),
+        );
       case ipcChannels.providerTemplateList:
         this.#requireActive();
         return {

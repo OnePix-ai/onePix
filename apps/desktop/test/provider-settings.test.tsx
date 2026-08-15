@@ -415,6 +415,7 @@ function harness(
       },
       providers: {
         actionTransferCatalog: async () => [],
+        capabilityCatalog: async () => ({ defaults: {}, entries: [] }),
         catalog: async () => [],
         create,
         i2vCatalog: async () => [],
@@ -870,6 +871,41 @@ describe("ProviderSettings aliased profiles", () => {
 
     expect(await screen.findByText("Provider saved")).toBeDefined();
     expect(fixture.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves fields edited during save while synchronizing untouched committed fields", async () => {
+    const pending = deferred<RendererProviderProfile>();
+    const configured = { ...PROFILES[0]!, credential_configured: true };
+    const committed: RendererProviderProfile = {
+      ...configured,
+      endpoint: {
+        kind: "https",
+        origin: "https://canonical.example",
+        proxy: null,
+      },
+    };
+    const fixture = harness([configured]);
+    fixture.update.mockReturnValueOnce(pending.promise);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await userEvent.clear(screen.getByLabelText("Model ID"));
+    await userEvent.type(screen.getByLabelText("Model ID"), "newer-model");
+
+    pending.resolve(committed);
+    await screen.findByText("Provider saved");
+
+    expect(screen.getByLabelText("Model ID")).toHaveProperty(
+      "value",
+      "newer-model",
+    );
+    expect(screen.getByLabelText("Base URL")).toHaveProperty(
+      "value",
+      "https://canonical.example",
+    );
   });
 
   it("creates the same template twice atomically with distinct aliases and suggested names", async () => {

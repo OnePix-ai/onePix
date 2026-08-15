@@ -1,0 +1,102 @@
+import { describe, expect, it } from "vitest";
+import {
+  createProfileFromTemplate,
+  createProviderConfigSnapshot,
+} from "@onepix/provider-adapters";
+import type { ProviderProfileId } from "@onepix/model-ports";
+
+import {
+  createE2eRendererCapabilityCatalog,
+  projectRendererCapabilityCatalog,
+} from
+  "../src/main/provider-capability-catalog.js";
+
+const PROFILE_A = "provider_profile_01j00000000000000000000000" as ProviderProfileId;
+const PROFILE_B = "provider_profile_01j00000000000000000000001" as ProviderProfileId;
+
+function enabledProfile(profile_id: ProviderProfileId, alias: string) {
+  const profile = createProfileFromTemplate({
+    alias,
+    profile_id,
+    template_id: "openai-compatible",
+  });
+  return {
+    ...profile,
+    credential_ref: `credential_${profile_id.slice("provider_profile_".length)}`,
+    enabled: true,
+    models: profile.models.map((model) => ({ ...model, verified: true })),
+  };
+}
+
+describe("projectRendererCapabilityCatalog", () => {
+  it("keeps reviewed offline capabilities exact and renderer-safe", () => {
+    const catalog = createE2eRendererCapabilityCatalog();
+
+    expect(catalog.entries).toHaveLength(9);
+    expect(new Set(catalog.entries.map(({ profile_id }) => profile_id))).toEqual(
+      new Set([
+        "provider_profile_00000000000000000000000000",
+        "provider_profile_00000000000000000000000001",
+        "provider_profile_00000000000000000000000002",
+        "provider_profile_00000000000000000000000003",
+        "provider_profile_00000000000000000000000004",
+      ]),
+    );
+    expect(catalog.defaults.text).toEqual({
+      model_id: "fixture",
+      profile_id: "provider_profile_00000000000000000000000000",
+      provider_id: "deterministic",
+    });
+    expect(JSON.stringify(catalog)).not.toMatch(
+      /credential|config|endpoint|limits|origin|snapshot|result|path|secret|token/iu,
+    );
+    expect(Object.isFrozen(catalog)).toBe(true);
+    expect(Object.isFrozen(catalog.entries)).toBe(true);
+  });
+
+  it("projects duplicate provider instances and exact defaults without settings authority", () => {
+    const first = enabledProfile(PROFILE_A, "Production");
+    const second = enabledProfile(PROFILE_B, "Staging");
+    const selection = {
+      model_id: first.models[0]!.model_id,
+      profile_id: PROFILE_B,
+      provider_id: first.provider_id,
+    };
+    const snapshot = createProviderConfigSnapshot({
+      defaults: { text: selection },
+      profiles: [first, second],
+      revision: 2,
+      schema_version: 4,
+    });
+
+    const projected = projectRendererCapabilityCatalog(snapshot, []);
+
+    expect(projected).toEqual({
+      defaults: { text: selection },
+      entries: [{
+        alias: "Production",
+        capability: "text",
+        enabled: true,
+        model_display_name: "gpt-4.1-mini",
+        model_id: "gpt-4.1-mini",
+        profile_id: PROFILE_A,
+        provider_display_name: "OpenAI-compatible Text",
+        provider_id: "openai-compatible",
+        verified: true,
+      }, {
+        alias: "Staging",
+        capability: "text",
+        enabled: true,
+        model_display_name: "gpt-4.1-mini",
+        model_id: "gpt-4.1-mini",
+        profile_id: PROFILE_B,
+        provider_display_name: "OpenAI-compatible Text",
+        provider_id: "openai-compatible",
+        verified: true,
+      }],
+    });
+    expect(JSON.stringify(projected)).not.toMatch(
+      /credential|config|endpoint|limits|origin|snapshot|result|private|secret|token/i,
+    );
+  });
+});

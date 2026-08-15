@@ -16,10 +16,21 @@ const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const AGENT_SELECTION = {
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+} as const;
 
 interface MainDiagnostics {
   readonly activeAgentSubscriptions: number;
   readonly activeTaskSubscriptions: number;
+  readonly taskStarts: readonly {
+    readonly selections: readonly {
+      readonly purpose: string;
+      readonly selection: typeof AGENT_SELECTION;
+    }[];
+  }[];
   readonly utilityReady: boolean;
   readonly windowId: number | undefined;
 }
@@ -241,6 +252,14 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     await expectNonblankScreenshot(compactScreenshot, 390, 844);
 
     await page.getByRole("button", { name: "Approve and run" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
+    expect((await diagnostics(app)).taskStarts.at(-1)).toMatchObject({
+      selections: [
+        { purpose: "text", selection: AGENT_SELECTION },
+        { purpose: "speech", selection: AGENT_SELECTION },
+        { purpose: "visual", selection: AGENT_SELECTION },
+      ],
+    });
     await expect(page.getByLabel("Task activity")).toBeVisible({ timeout: 20_000 });
     await expect(page.locator(".task-activity-card--completed")).toBeVisible({ timeout: 75_000 });
     expect((await diagnostics(app)).windowId).toBe(initialWindow);

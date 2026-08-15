@@ -9,6 +9,7 @@ import {
   digitalHumanInputSchema,
   imageToVideoInputSchema,
   standardInputSchema,
+  type CapabilitySelection,
 } from "@onepix/application";
 import {
   createProviderConfigSnapshot,
@@ -20,6 +21,7 @@ import {
   type HistoryMediaDescriptorV1,
   type HistoryMediaRefV1,
   type UtilityCommand,
+  type UtilityEvent,
 } from "@onepix/contracts";
 import type { ArtifactRef, PlaybackRef, PreviewRef } from "@onepix/domain";
 import {
@@ -68,6 +70,8 @@ import {
   registerIpcHandlers,
   type IpcHandlerDependencies,
 } from "./ipc-handlers.js";
+import { createE2eRendererCapabilityCatalog } from
+  "./provider-capability-catalog.js";
 import {
   canonicalizeProtocolRoot,
   registerProtocolHandlers,
@@ -184,12 +188,17 @@ const e2eNavigationState = {
     pipelineId: string;
     pipelineVersion: string;
     providerSnapshotId: string;
+    selections: Array<{
+      purpose: string;
+      selection: CapabilitySelection;
+    }>;
     speechMode: string;
     taskId: string;
     visualProvider: string | null;
   }>,
   trustedDocumentGeneration: 0,
 };
+const e2eAgentTaskIds = new Set<string>();
 
 protocol.registerSchemesAsPrivileged(privilegedProtocolSchemes);
 
@@ -914,6 +923,13 @@ async function bootstrap(): Promise<void> {
     playbackAccess,
     previewAccess,
     providerCatalog,
+    ...(standardPipelineE2eFixtures
+      ? {
+          rendererCapabilityCatalog: {
+            current: createE2eRendererCapabilityCatalog,
+          },
+        }
+      : {}),
     providerTemplateCatalog,
     providerConfiguration,
     providerCredentials,
@@ -938,6 +954,7 @@ async function bootstrap(): Promise<void> {
                   pipelineId: command.input.pipeline_id,
                   pipelineVersion: command.input.pipeline_version,
                   providerSnapshotId: providerSettings.current().snapshot_id,
+                  selections: [diagnosticSelection("video", input.selection)],
                   speechMode: "none",
                   taskId: command.task_id,
                   visualProvider: input.selection.provider_id,
@@ -952,6 +969,7 @@ async function bootstrap(): Promise<void> {
                   pipelineId: command.input.pipeline_id,
                   pipelineVersion: command.input.pipeline_version,
                   providerSnapshotId: providerSettings.current().snapshot_id,
+                  selections: [diagnosticSelection("video", input.selection)],
                   speechMode: "none",
                   taskId: command.task_id,
                   visualProvider: input.selection.provider_id,
@@ -964,11 +982,34 @@ async function bootstrap(): Promise<void> {
                 : command.input.pipeline_id === "digital-human"
                   ? digitalHumanInputSchema.parse(command.input.input)
                   : standardInputSchema.parse(command.input.input);
+              const selections = "analysis_selection" in input
+                ? [
+                    diagnosticSelection("analysis", input.analysis_selection),
+                    diagnosticSelection("text", input.text_selection),
+                    diagnosticSelection("speech", input.speech.selection),
+                  ]
+                : "video" in input
+                ? [
+                    diagnosticSelection("text", input.text_selection),
+                    diagnosticSelection("speech", input.speech.selection),
+                    ...(input.mode === "product"
+                      ? [diagnosticSelection("presenter", input.presenter.selection)]
+                      : []),
+                    diagnosticSelection("video", input.video.selection),
+                  ]
+                : [
+                    diagnosticSelection("text", input.text_selection),
+                    diagnosticSelection("speech", input.speech.selection),
+                    ...("mode" in input.visual
+                      ? []
+                      : [diagnosticSelection("visual", input.visual)]),
+                  ];
               e2eNavigationState.taskStarts.push({
                 mode: "mode" in input ? input.mode : "asset-based",
                 pipelineId: command.input.pipeline_id,
                 pipelineVersion: command.input.pipeline_version,
                 providerSnapshotId: providerSettings.current().snapshot_id,
+                selections,
                 speechMode: input.speech.mode,
                 taskId: command.task_id,
                 visualProvider: "video" in input
@@ -984,7 +1025,13 @@ async function bootstrap(): Promise<void> {
             }
             supervisor.request(command);
           },
-          subscribe: (listener) => supervisor.subscribe(listener),
+          subscribe: (listener) => supervisor.subscribe((event) => {
+            recordE2eAgentTaskStart(
+              event,
+              providerSettings.current().snapshot_id,
+            );
+            listener(event);
+          }),
         }
       : supervisor,
     utilityHealth: {
@@ -1368,6 +1415,10 @@ function snapshotDesktopDiagnostics(): {
     pipelineId: string;
     pipelineVersion: string;
     providerSnapshotId: string;
+    selections: readonly {
+      purpose: string;
+      selection: CapabilitySelection;
+    }[];
     speechMode: string;
     taskId: string;
     visualProvider: string | null;
@@ -1397,12 +1448,74 @@ function snapshotDesktopDiagnostics(): {
       e2eNavigationState.historyVideoSaveFixtureCapabilities,
     historyVideoSaveSelections: e2eNavigationState.historyVideoSaveSelections,
     restoreFailures: e2eNavigationState.restoreFailures,
-    taskStarts: e2eNavigationState.taskStarts.map((start) => ({ ...start })),
+    taskStarts: e2eNavigationState.taskStarts.map((start) => ({
+      ...start,
+      selections: start.selections.map(({ purpose, selection }) => ({
+        purpose,
+        selection: { ...selection },
+      })),
+    })),
     trustedDocumentGeneration: e2eNavigationState.trustedDocumentGeneration,
     utilityReady: ownership.supervisor?.isReady() ?? false,
     webContentsId: window?.webContents.id,
     windowId: window?.id,
   };
+}
+
+function diagnosticSelection(
+  purpose: string,
+  selection: CapabilitySelection,
+): { purpose: string; selection: CapabilitySelection } {
+  return {
+    purpose,
+    selection: {
+      model_id: selection.model_id,
+      profile_id: selection.profile_id,
+      provider_id: selection.provider_id,
+      ...(selection.workflow_id === undefined
+        ? {}
+        : { workflow_id: selection.workflow_id }),
+    },
+  };
+}
+
+function recordE2eAgentTaskStart(
+  event: UtilityEvent,
+  providerSnapshotId: string,
+): void {
+  if (event.type !== "agent.status") return;
+  const session = event.event.session;
+  if (
+    session.status !== "started" ||
+    session.pipeline_task_id === undefined ||
+    session.plan === undefined ||
+    e2eAgentTaskIds.has(session.pipeline_task_id)
+  ) {
+    return;
+  }
+  e2eAgentTaskIds.add(session.pipeline_task_id);
+  const selections = session.plan.capability_selections.map((planned) => {
+    const { purpose, ...selection } = planned;
+    return diagnosticSelection(purpose, selection);
+  });
+  const speech = session.plan.capability_selections.find(
+    ({ purpose }) => purpose === "speech",
+  );
+  const visual = session.plan.capability_selections.find(({ purpose }) =>
+    purpose === "visual" || purpose === "video" || purpose === "animation"
+  );
+  e2eNavigationState.taskStarts.push({
+    mode: "agent",
+    pipelineId: session.plan.pipeline.id,
+    pipelineVersion: session.plan.pipeline.version,
+    providerSnapshotId,
+    selections,
+    speechMode: speech === undefined
+      ? "none"
+      : speech.workflow_id === undefined ? "direct" : "workflow",
+    taskId: session.pipeline_task_id,
+    visualProvider: visual?.provider_id ?? null,
+  });
 }
 
 async function canonicalE2eFixtureDirectory(value: unknown): Promise<string> {

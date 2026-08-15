@@ -140,10 +140,28 @@ describe("Utility Image-to-Video fixture services", () => {
   it("exposes one renderer-safe offline direct capability", () => {
     expect(fixtureImageToVideoCapability).toEqual({
       display_name: "Offline Image-to-Video",
-      selection: { model_id: "fixture-i2v", provider_id: "fixture" },
+      selection: {
+        model_id: "fixture-i2v",
+        profile_id: "provider_profile_00000000000000000000000003",
+        provider_id: "fixture",
+      },
       source: "direct",
     });
     expect(Object.isFrozen(fixtureImageToVideoCapability)).toBe(true);
+  });
+
+  it("rejects a different same-provider profile before fixture generation", async () => {
+    const harness = createHarness();
+
+    await expect(harness.services.capabilities.resolve({
+      selection: {
+        ...fixtureImageToVideoCapability.selection,
+        profile_id: "provider_profile_00000000000000000000000004",
+      },
+      task_id: TASK_ID,
+    }, SIGNAL)).rejects.toMatchObject({ code: "CONFIG_MISSING" });
+    expect(harness.audits).toEqual([]);
+    expect(harness.artifactStore.put).not.toHaveBeenCalled();
   });
 
   it("validates every selected image but generates and audits only the first", async () => {

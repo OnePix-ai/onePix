@@ -143,6 +143,10 @@ export function ProviderProfileCard({
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const mounted = useRef(true);
   const credentialRevision = useRef(0);
+  const aliasRevision = useRef(0);
+  const aliasDirty = useRef(false);
+  const fieldRevisions = useRef(new Map<string, number>());
+  const dirtyFields = useRef(new Set<string>());
 
   useEffect(() => {
     mounted.current = true;
@@ -152,8 +156,18 @@ export function ProviderProfileCard({
   }, []);
 
   useEffect(() => {
-    setAlias(profile.alias);
-    setValues(template === undefined ? {} : providerProfileFieldValues(template, profile));
+    setAlias((current) => aliasDirty.current ? current : profile.alias);
+    const incoming = template === undefined
+      ? {}
+      : providerProfileFieldValues(template, profile);
+    setValues((current) => Object.fromEntries(
+      Object.entries(incoming).map(([name, value]) => [
+        name,
+        dirtyFields.current.has(name) && current[name] !== undefined
+          ? current[name]
+          : value,
+      ]),
+    ));
     setCredentialConfigured(profile.credential_configured);
   }, [profile, template]);
 
@@ -168,7 +182,14 @@ export function ProviderProfileCard({
   const aliasValid = canonicalAlias !== undefined && !aliasConflict;
   const fieldsValid = template === undefined || providerFieldsValid(template, values);
   const updateValue = (name: string, value: ProviderFieldValue): void => {
+    fieldRevisions.current.set(name, (fieldRevisions.current.get(name) ?? 0) + 1);
+    dirtyFields.current.add(name);
     setValues((current) => ({ ...current, [name]: value }));
+  };
+  const updateAlias = (value: string): void => {
+    aliasRevision.current += 1;
+    aliasDirty.current = true;
+    setAlias(value);
   };
 
   const run = async (
@@ -216,6 +237,9 @@ export function ProviderProfileCard({
     const capturedAccessKey = accessKey;
     const capturedSecret = secret;
     const capturedCredentialRevision = credentialRevision.current;
+    const capturedAliasRevision = aliasRevision.current;
+    const capturedDirtyFields = new Set(dirtyFields.current);
+    const capturedFieldRevisions = new Map(fieldRevisions.current);
     await run("save", "providers.saving", async (token) => {
       try {
         const credential = credentialForSave(profile, capturedAccessKey, capturedSecret);
@@ -238,6 +262,29 @@ export function ProviderProfileCard({
               profile.profile_id,
             ));
         if (mounted.current && isOperationCurrent(token)) {
+          if (aliasRevision.current === capturedAliasRevision) {
+            aliasDirty.current = false;
+            setAlias(committed.alias);
+          }
+          const committedValues = template === undefined
+            ? {}
+            : providerProfileFieldValues(template, committed);
+          setValues((current) => Object.fromEntries(
+            Object.entries(committedValues).map(([name, value]) => [
+              name,
+              fieldRevisions.current.get(name) !== capturedFieldRevisions.get(name) &&
+                  current[name] !== undefined
+                ? current[name]
+                : value,
+            ]),
+          ));
+          for (const name of capturedDirtyFields) {
+            if (
+              fieldRevisions.current.get(name) === capturedFieldRevisions.get(name)
+            ) {
+              dirtyFields.current.delete(name);
+            }
+          }
           onChanged(committed, token);
           setCredentialConfigured(committed.credential_configured);
           setStatus({ kind: "success", message: "providers.saved" });
@@ -421,7 +468,7 @@ export function ProviderProfileCard({
               <input
                 autoComplete="off"
                 maxLength={64}
-                onChange={(event) => setAlias(event.currentTarget.value)}
+                onChange={(event) => updateAlias(event.currentTarget.value)}
                 value={alias}
               />
             </label>

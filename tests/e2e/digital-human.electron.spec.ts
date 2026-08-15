@@ -16,6 +16,21 @@ const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const DETERMINISTIC_SELECTION = {
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+} as const;
+const PRESENTER_SELECTION = {
+  model_id: "wan2.7-image",
+  profile_id: "provider_profile_00000000000000000000000001",
+  provider_id: "dashscope",
+} as const;
+const VIDEO_SELECTION = {
+  model_id: "wan2.7-r2v-2026-06-12",
+  profile_id: "provider_profile_00000000000000000000000002",
+  provider_id: "dashscope",
+} as const;
 
 async function useEnglish(page: Page): Promise<void> {
   await page.locator(".language-preference__control").waitFor();
@@ -31,6 +46,11 @@ interface MainDiagnostics {
     readonly mode: string;
     readonly pipelineId: string;
     readonly pipelineVersion: string;
+    readonly selections: readonly {
+      readonly purpose: string;
+      readonly selection: typeof DETERMINISTIC_SELECTION | typeof PRESENTER_SELECTION |
+        typeof VIDEO_SELECTION;
+    }[];
     readonly speechMode: string;
     readonly taskId: string;
     readonly visualProvider: string | null;
@@ -279,6 +299,15 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await replaceText(page, "Product name", "OnePix Camera");
     await replaceText(page, "Narration", "A supplied product narration.");
     await page.getByRole("button", { name: "Create video" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
+    expect((await diagnostics(app)).taskStarts.at(-1)).toMatchObject({
+      selections: [
+        { purpose: "text", selection: DETERMINISTIC_SELECTION },
+        { purpose: "speech", selection: DETERMINISTIC_SELECTION },
+        { purpose: "presenter", selection: PRESENTER_SELECTION },
+        { purpose: "video", selection: VIDEO_SELECTION },
+      ],
+    });
     expect(await terminalStatus(page)).toBe("Completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
@@ -385,7 +414,15 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
       expect(start).toMatchObject({
         pipelineId: "digital-human",
         pipelineVersion: "1.0.0",
-        speechMode: "local",
+        selections: [
+          { purpose: "text", selection: DETERMINISTIC_SELECTION },
+          { purpose: "speech", selection: DETERMINISTIC_SELECTION },
+          ...(start.mode === "product"
+            ? [{ purpose: "presenter", selection: PRESENTER_SELECTION }]
+            : []),
+          { purpose: "video", selection: VIDEO_SELECTION },
+        ],
+        speechMode: "direct",
         visualProvider: "dashscope",
       });
     }

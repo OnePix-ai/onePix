@@ -238,6 +238,26 @@ const PROVIDER_DESCRIPTOR = {
   provider_id: "openai-compatible",
   transport_kinds: ["https" as const],
 };
+const CAPABILITY_CATALOG = {
+  defaults: {
+    text: {
+      model_id: "gpt-4.1-mini",
+      profile_id: PROVIDER_PROFILE_ID,
+      provider_id: "openai-compatible",
+    },
+  },
+  entries: [{
+    alias: "OpenAI-compatible Text",
+    capability: "text" as const,
+    enabled: true,
+    model_display_name: "gpt-4.1-mini",
+    model_id: "gpt-4.1-mini",
+    profile_id: PROVIDER_PROFILE_ID,
+    provider_display_name: "OpenAI-compatible Text",
+    provider_id: "openai-compatible",
+    verified: true,
+  }],
+};
 const WORKFLOW_CATALOG = [{
   availability: "ready" as const,
   descriptor: {
@@ -372,6 +392,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: HISTORY_VIDEO_SAVE_RESULT };
     case ipcChannels.providerCatalog:
       return { ok: true, value: { providers: [PROVIDER_DESCRIPTOR] } };
+    case ipcChannels.providerCapabilityCatalog:
+      return { ok: true, value: CAPABILITY_CATALOG };
     case ipcChannels.providerTemplateList:
       return { ok: true, value: { templates: [PROVIDER_TEMPLATE] } };
     case ipcChannels.providerActionTransferCatalog:
@@ -632,6 +654,7 @@ describe("createOnePixApi", () => {
     expect(Object.keys(api.providers)).toEqual([
       "actionTransferCatalog",
       "catalog",
+      "capabilityCatalog",
       "create",
       "i2vCatalog",
       "list",
@@ -712,6 +735,7 @@ describe("createOnePixApi", () => {
     expect(Object.keys(api.providers)).toEqual([
       "actionTransferCatalog",
       "catalog",
+      "capabilityCatalog",
       "create",
       "i2vCatalog",
       "list",
@@ -807,6 +831,7 @@ describe("createOnePixApi", () => {
       ACTION_TRANSFER_CATALOG,
     );
     await expect(api.providers.catalog()).resolves.toEqual([PROVIDER_DESCRIPTOR]);
+    await expect(api.providers.capabilityCatalog()).resolves.toEqual(CAPABILITY_CATALOG);
     await expect(api.providers.i2vCatalog()).resolves.toEqual(I2V_CATALOG);
     await expect(api.providers.list()).resolves.toEqual([PROVIDER_PROFILE]);
     await expect(api.providers.setCredential(PROVIDER_PROFILE_ID, {
@@ -880,6 +905,7 @@ describe("createOnePixApi", () => {
       },
       { channel: ipcChannels.providerActionTransferCatalog, request: {} },
       { channel: ipcChannels.providerCatalog, request: {} },
+      { channel: ipcChannels.providerCapabilityCatalog, request: {} },
       { channel: ipcChannels.providerI2vCatalog, request: {} },
       { channel: ipcChannels.providerList, request: {} },
       {
