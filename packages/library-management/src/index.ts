@@ -45,3 +45,11 @@ export {
   type PackagedLibraryCatalog,
   type PendingLibraryApprovalV1,
 } from "./ports.js";
+export {
+  LibraryManagementService,
+  LibraryServiceError,
+  type LibraryClock,
+  type LibraryIdSource,
+  type LibraryManagementServiceDependencies,
+  type LibraryServiceErrorCode,
+} from "./service.js";
