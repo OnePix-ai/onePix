@@ -3,7 +3,7 @@ import { templateBundleRefSchema, type TemplateBundleRef } from "@onepix/domain"
 import {
   standardDraftInputSchema,
   standardInputSchema,
-  type StandardInputV1,
+  type StandardInputV2,
 } from "./contracts.js";
 import { normalizeSpeechInput } from "../speech.js";
 
@@ -24,7 +24,7 @@ function deepFreeze<T>(value: T): T {
 export function createStandardInput(
   draftValue: unknown,
   options: CreateStandardInputOptions,
-): StandardInputV1 {
+): StandardInputV2 {
   const defaultTemplate = templateBundleRefSchema.parse(options.defaultTemplate);
   const draft = standardDraftInputSchema.parse(draftValue);
   const music = draft.bgm?.music ?? null;
@@ -38,11 +38,12 @@ export function createStandardInput(
   const shared = {
     bgm,
     execution: { runninghub_concurrency: draft.execution?.runninghub_concurrency ?? 1 },
-    schema_version: 1 as const,
+    schema_version: 2 as const,
     speech: normalizeSpeechInput(draft.speech),
     template: draft.template ?? defaultTemplate,
     template_params: draft.template_params ?? null,
     text: draft.text,
+    text_selection: draft.text_selection,
     ...(draft.title === undefined ? {} : { title: draft.title }),
     video_fps: draft.video_fps ?? 30,
     visual: {

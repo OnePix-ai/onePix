@@ -267,9 +267,28 @@ const PIPELINE_REQUEST = {
 const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
   configuration: {
     n_scenes: 3,
-    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+    speech: {
+      mode: "direct",
+      selection: {
+        model_id: "speech-a",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "provider-a",
+      },
+    },
+    text_selection: {
+      model_id: "text-a",
+      profile_id: "provider_profile_01j00000000000000000000002",
+      provider_id: "provider-a",
+    },
+    visual: {
+      max_prompt_words: 60,
+      min_prompt_words: 30,
+      model_id: "visual-a",
+      profile_id: "provider_profile_01j00000000000000000000003",
+      provider_id: "provider-a",
+    },
   },
-  schema_version: 1,
+  schema_version: 2,
   topics: ["first", "second"],
 });
 const PREPARED_RESOURCE = resourceRefSchema.parse({
@@ -316,10 +335,15 @@ const STANDARD_PIPELINE_REQUEST = {
     n_scenes: 5,
     narration_max_words: 20,
     narration_min_words: 5,
-    schema_version: 1,
+    schema_version: 2,
     speech: {
-      mode: "local",
+      mode: "direct",
       reference_audio: null,
+      selection: {
+        model_id: "speech-a",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "provider-a",
+      },
       speed: 1.2,
       voice_id: "zh-CN-YunjianNeural",
     },
@@ -330,8 +354,19 @@ const STANDARD_PIPELINE_REQUEST = {
     },
     template_params: null,
     text: "A safe Quick Create request.",
+    text_selection: {
+      model_id: "text-a",
+      profile_id: "provider_profile_01j00000000000000000000002",
+      provider_id: "provider-a",
+    },
     video_fps: 30,
-    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+    visual: {
+      max_prompt_words: 60,
+      min_prompt_words: 30,
+      model_id: "visual-a",
+      profile_id: "provider_profile_01j00000000000000000000003",
+      provider_id: "provider-a",
+    },
   },
   pipeline_id: "standard",
   pipeline_version: "1.0.0",
@@ -462,11 +497,13 @@ function digitalHumanPipelineRequest(options: {
 
 function workflowTuple(descriptor: WorkflowDescriptor): {
   readonly model_id: string;
+  readonly profile_id: string;
   readonly provider_id: string;
   readonly workflow_id: string;
 } {
   return {
     model_id: descriptor.model_id,
+    profile_id: COMFYUI_PROFILE.profile_id,
     provider_id: descriptor.provider_id,
     workflow_id: descriptor.workflow_id,
   };

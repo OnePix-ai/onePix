@@ -166,6 +166,10 @@ export interface PipelineDefinition<
   readonly inputSchema: ParseSchema<Input>;
   readonly contextSchema: ParseSchema<Context>;
   readonly outputSchema: ParseSchema<Output>;
+  readonly projectCheckpointContext?: (
+    context: JsonObject,
+    sourceContext: JsonObject | undefined,
+  ) => JsonObject;
   createContext(input: Input, runtime: PipelineRuntime): Promise<Context>;
   buildResult(context: Context): Promise<Output>;
   readonly steps: readonly PipelineStep<Context, Services>[];

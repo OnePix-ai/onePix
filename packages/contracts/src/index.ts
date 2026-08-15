@@ -42,7 +42,7 @@ export {
   desktopBatchGenerateConfigurationSchema,
   type BatchActivityItemV1,
   type BatchActivityV1,
-  type DesktopBatchCreateInputV1,
+  type DesktopBatchCreateInputV2,
 } from "./batch.js";
 export {
   actionTransferCapabilityEntrySchema,

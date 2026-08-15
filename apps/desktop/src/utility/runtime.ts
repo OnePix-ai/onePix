@@ -296,9 +296,43 @@ interface ExecutionObserverState {
 export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
   readonly #active = new Map<TaskId, AbortController>();
   readonly #dependencies: UtilityPipelineExecutionDependencies;
+  readonly #pinnedProviderLeases = new Map<TaskId, ProviderRegistryLease>();
 
   constructor(dependencies: UtilityPipelineExecutionDependencies) {
     this.#dependencies = dependencies;
+  }
+
+  retainForTasks(taskIds: readonly TaskId[]): { release(): void } {
+    const providerTasks = this.#dependencies.providerTasks;
+    const uniqueTaskIds = new Set(taskIds);
+    if (
+      uniqueTaskIds.size !== taskIds.length ||
+      taskIds.some((taskId) =>
+        this.#active.has(taskId) || this.#pinnedProviderLeases.has(taskId)
+      )
+    ) {
+      throw pipelineFailure;
+    }
+    if (providerTasks === undefined) {
+      return Object.freeze({ release() {} });
+    }
+    const lease = providerTasks.providers.retainCurrent();
+    for (const taskId of taskIds) {
+      this.#pinnedProviderLeases.set(taskId, lease);
+    }
+    let released = false;
+    return Object.freeze({
+      release: () => {
+        if (released) return;
+        released = true;
+        for (const taskId of taskIds) {
+          if (this.#pinnedProviderLeases.get(taskId) === lease) {
+            this.#pinnedProviderLeases.delete(taskId);
+          }
+        }
+        lease.release();
+      },
+    });
   }
 
   async start(
@@ -431,7 +465,13 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
           lease = await providerTasks.providers.restore(snapshot, taskId);
           leasedSnapshot = lease.snapshot;
         } else {
-          lease = providerTasks.providers.retainCurrent();
+          const pinned = this.#pinnedProviderLeases.get(taskId);
+          if (pinned === undefined) {
+            lease = providerTasks.providers.retainCurrent();
+          } else {
+            this.#pinnedProviderLeases.delete(taskId);
+            lease = pinned.retain();
+          }
           leasedSnapshot = lease.snapshot;
           throwIfExecutionCancelled(controller.signal);
           await providerTasks.snapshots.saveForTask(taskId, lease.snapshot);

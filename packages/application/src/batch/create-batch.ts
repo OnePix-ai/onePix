@@ -8,7 +8,7 @@ import {
   parseBatchError,
   type BatchChildExecutionPort,
   type BatchChildOutcome,
-  type BatchCreateInputV1,
+  type BatchCreateInputV2,
   type BatchCreateOutputV1,
   type BatchExecutionObserver,
   type BatchItemV1,
@@ -145,7 +145,7 @@ function notify(
   }
 }
 
-function parseInput(value: unknown): BatchCreateInputV1 {
+function parseInput(value: unknown): BatchCreateInputV2 {
   const parsed = batchCreateInputSchema.safeParse(value);
   if (!parsed.success) throw inputError;
   return deepFreeze(parsed.data);
@@ -216,7 +216,7 @@ function normalizeBatchOutcome(
   throw workflowError;
 }
 
-function appendNotStarted(items: BatchItemV1[], input: BatchCreateInputV1, start: number): void {
+function appendNotStarted(items: BatchItemV1[], input: BatchCreateInputV2, start: number): void {
   for (let index = start; index < input.topics.length; index += 1) {
     const topic = input.topics[index];
     if (topic === undefined) continue;

@@ -248,6 +248,10 @@ export type StandardDefinition = Omit<
 
 export interface StandardDefinitionOptions {
   readonly provider_snapshot: StandardProviderSnapshotTrace;
+  readonly recover_legacy_input?: ((
+    value: unknown,
+    context: unknown,
+  ) => StandardInput) | undefined;
 }
 
 export function createStandardDefinition(
@@ -256,9 +260,13 @@ export function createStandardDefinition(
   const providerSnapshot = options === undefined
     ? null
     : standardProviderSnapshotTraceSchema.parse(options.provider_snapshot);
+  const recoverLegacyInput = options?.recover_legacy_input;
+  if (recoverLegacyInput !== undefined && providerSnapshot === null) {
+    throw new TypeError("Standard V1 recovery requires a retained Provider snapshot");
+  }
   const contextSchema = Object.freeze({
     parse(value: unknown): StandardJsonContext {
-      const context = jsonContext(value);
+      const context = jsonContext(recoverLegacyContext(value, recoverLegacyInput));
       const actual = context.provider_snapshot;
       const matches = providerSnapshot === null
         ? actual === null
@@ -290,6 +298,7 @@ export function createStandardDefinition(
     id: "standard",
     inputSchema: standardInputSchema,
     outputSchema: standardOutputJsonSchema,
+    projectCheckpointContext: projectStandardCheckpointContext,
     steps: Object.freeze([
       setupEnvironmentStep,
       generateContentStep,
@@ -303,4 +312,44 @@ export function createStandardDefinition(
     version: "1.0.0",
   } satisfies RunnerStandardDefinition;
   return Object.freeze(definition);
+}
+
+function projectStandardCheckpointContext(
+  context: JsonObject,
+  sourceContext: JsonObject | undefined,
+): JsonObject {
+  const sourceInput = sourceContext?.input;
+  if (
+    sourceInput === null ||
+    typeof sourceInput !== "object" ||
+    Array.isArray(sourceInput) ||
+    sourceInput.schema_version !== 1
+  ) {
+    return context;
+  }
+  return standardSafeJsonRecordSchema.parse({
+    ...context,
+    input: sourceInput,
+  });
+}
+
+function recoverLegacyContext(
+  value: unknown,
+  recover: ((input: unknown, context: unknown) => StandardInput) | undefined,
+): unknown {
+  if (standardContextSchema.safeParse(value).success || recover === undefined) {
+    return value;
+  }
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    !("input" in value)
+  ) {
+    return value;
+  }
+  return {
+    ...value,
+    input: recover(value.input, value),
+  };
 }

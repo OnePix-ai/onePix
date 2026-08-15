@@ -59,6 +59,7 @@ const directSelection = {
 } as const;
 const directDescriptorSelection = {
   model_id: directSelection.model_id,
+  profile_id: directSelection.profile_id,
   provider_id: directSelection.provider_id,
 } as const;
 const workflowSelection = {
@@ -69,6 +70,7 @@ const workflowSelection = {
 } as const;
 const workflowDescriptorSelection = {
   model_id: workflowSelection.model_id,
+  profile_id: workflowSelection.profile_id,
   provider_id: workflowSelection.provider_id,
   workflow_id: workflowSelection.workflow_id,
 } as const;
@@ -268,6 +270,7 @@ function providerBoundaryRunner(
         if (index === 0) {
           await services.content.title({
             narrations: ["Safe narration."],
+            selection: directSelection,
             source_text: "Safe source.",
             strategy: "automatic",
           }, signal);
@@ -357,6 +360,7 @@ describe("Standard content adversaries", () => {
 
       const error = await service.title({
         narrations: ["Safe narration."],
+        selection: directSelection,
         source_text: "Safe source.",
         strategy: "automatic",
       }, new AbortController().signal).catch((reason: unknown) => reason);
@@ -391,6 +395,7 @@ describe("Standard content adversaries", () => {
 
     const error = await service.title({
       narrations: ["Safe narration."],
+      selection: directSelection,
       source_text: "Safe source.",
       strategy: "automatic",
     }, new AbortController().signal).catch((reason: unknown) => reason);
@@ -466,6 +471,7 @@ describe("Standard content adversaries", () => {
       run(service: StandardContentService) {
         return service.title({
           narrations: ["Safe narration."],
+          selection: directSelection,
           source_text: "Safe source.",
           strategy: "automatic",
         }, new AbortController().signal);
@@ -480,6 +486,7 @@ describe("Standard content adversaries", () => {
           max_words: 20,
           min_words: 5,
           n_scenes: 1,
+          selection: directSelection,
           source_text: "Safe source.",
         }, new AbortController().signal);
       },
@@ -494,6 +501,7 @@ describe("Standard content adversaries", () => {
           max_words: 60,
           min_words: 30,
           narrations: ["Safe narration."],
+          selection: directSelection,
           source_text: "Safe source.",
         }, new AbortController().signal);
       },
@@ -547,6 +555,7 @@ describe("Standard content adversaries", () => {
 
     await expect(service.title({
       narrations: ["Safe narration."],
+      selection: directSelection,
       source_text: "Safe source.",
       strategy: "automatic",
     }, new AbortController().signal)).rejects.toEqual({
@@ -641,6 +650,7 @@ describe("Standard capability resolution adversaries", () => {
       registry_identity: workflowSelection.workflow_id,
       selection: {
         model_id: workflowSelection.model_id,
+        profile_id: workflowSelection.profile_id,
         provider_id: workflowSelection.provider_id,
       },
     }, new AbortController().signal)).resolves.toMatchObject({
@@ -658,13 +668,18 @@ describe("Standard capability resolution adversaries", () => {
     {
       media_kind: "image" as const,
       registry_identity: workflowSelection.workflow_id,
-      selection: { model_id: "other", provider_id: "provider" },
+      selection: {
+        model_id: "other",
+        profile_id: workflowSelection.profile_id,
+        provider_id: "provider",
+      },
     },
     {
       media_kind: "image" as const,
       registry_identity: "workflow.image.other",
       selection: {
         model_id: workflowSelection.model_id,
+        profile_id: workflowSelection.profile_id,
         provider_id: workflowSelection.provider_id,
       },
     },
@@ -1048,6 +1063,7 @@ describe("Standard visual publication adversaries", () => {
         runninghub_eligible: false,
         selection: {
           model_id: request.selection.model_id,
+          profile_id: request.selection.profile_id,
           provider_id: request.selection.provider_id,
           workflow_id: request.selection.workflow_id!,
         },
@@ -1438,8 +1454,11 @@ describe("Standard default template semver precedence", () => {
   ])("selects $name", async ({ entries, selected }) => {
     await expect(requests(entries).create({
       mode: "fixed",
-      schema_version: 1,
+      schema_version: 2,
+      speech: { mode: "direct", selection: directSelection },
       text: "Semver review.",
+      text_selection: directSelection,
+      visual: directSelection,
     })).resolves.toMatchObject({ template: selected });
   });
 
@@ -1451,9 +1470,12 @@ describe("Standard default template semver precedence", () => {
     };
     await expect(requests([]).create({
       mode: "fixed",
-      schema_version: 1,
+      schema_version: 2,
+      speech: { mode: "direct", selection: directSelection },
       template: explicit,
       text: "Explicit review.",
+      text_selection: directSelection,
+      visual: directSelection,
     })).resolves.toMatchObject({ template: explicit });
   });
 });

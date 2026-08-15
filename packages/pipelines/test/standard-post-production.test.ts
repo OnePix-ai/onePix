@@ -151,22 +151,32 @@ function producedContext(options: {
         },
       }),
     mode: "fixed",
-    schema_version: 1,
+    schema_version: 2,
+    speech: {
+      mode: "direct",
+      selection: {
+        model_id: "speech-reviewed",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "speech-provider",
+      },
+    },
     split_mode: "line",
     text: Array.from(
       { length: frameCount },
       (_, index) => `Narration ${index}`,
     ).join("\n"),
-    ...(category === "static"
-      ? {}
-      : {
-        visual: {
-          max_prompt_words: 60,
-          min_prompt_words: 30,
-          model_id: `${category}-reviewed`,
-          provider_id: "replicate",
-        },
-      }),
+    text_selection: {
+      model_id: "text-reviewed",
+      profile_id: "provider_profile_01j00000000000000000000001",
+      provider_id: "text-provider",
+    },
+    visual: {
+      max_prompt_words: 60,
+      min_prompt_words: 30,
+      model_id: `${category}-reviewed`,
+      profile_id: "provider_profile_01j00000000000000000000002",
+      provider_id: "replicate",
+    },
   }, { defaultTemplate: template });
   const descriptor = {
     bundle: template,
@@ -287,7 +297,7 @@ function producedContext(options: {
         ref_audio: null,
         task_id: TASK_ID,
         template_params: null,
-        tts_inference_mode: "local",
+        tts_inference_mode: "direct",
         tts_speed: 1.2,
         tts_workflow: null,
         video_fps: 30,

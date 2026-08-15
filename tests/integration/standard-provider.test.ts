@@ -419,6 +419,7 @@ describe("Standard Provider filesystem integration", () => {
       registry_identity: "image-lease",
       selection: {
         model_id: "workflow-runtime",
+        profile_id: profileId,
         provider_id: "comfyui.local",
         workflow_id: "image-lease",
       },
@@ -430,6 +431,7 @@ describe("Standard Provider filesystem integration", () => {
       runninghub_eligible: false,
       selection: {
         model_id: "workflow-runtime",
+        profile_id: profileId,
         provider_id: "comfyui.local",
         workflow_id: "image-lease",
       },
@@ -501,7 +503,21 @@ describe("Standard Provider filesystem integration", () => {
       throw new Error("Unexpected capability resolution");
     };
     const lease = {
-      catalog: [],
+      catalog: [{
+        alias: "Exact Speech",
+        model: {
+          adapter: { id: "fixture-speech", version: "1.0.0" },
+          capabilities: ["speech"],
+          input_modalities: ["text"],
+          model_id: speechSelection.model_id,
+          output_modalities: ["audio"],
+          parameter_schema: {},
+          provider_id: speechSelection.provider_id,
+          verified: true,
+          version: "2026-08-15",
+        },
+        profile_id: speechSelection.profile_id,
+      }],
       defaults: {
         speech: speechSelection,
         text: { model_id: "text", profile_id: profileId, provider_id: "text" },
@@ -532,6 +548,7 @@ describe("Standard Provider filesystem integration", () => {
       budget: { max_duration_seconds: 60, max_text_characters: 1_000 },
       correlation_id: "correlation_01k00000000000000000000031",
       format: "wav",
+      selection: speechSelection,
       speed: 1,
       task_id: taskA,
       text: "Exact retained Speech.",

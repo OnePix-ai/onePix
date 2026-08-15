@@ -195,9 +195,10 @@ function visualSelection(
   context: StandardSetupContext,
 ): StandardCapabilityResolveRequest["selection"] {
   const visual = context.input.visual;
-  if (!("provider_id" in visual)) return null;
+  if ("mode" in visual) throw frameProductionFailure;
   return {
     model_id: visual.model_id,
+    profile_id: visual.profile_id,
     provider_id: visual.provider_id,
     ...("workflow_id" in visual && visual.workflow_id !== undefined
       ? { workflow_id: visual.workflow_id }
@@ -227,9 +228,7 @@ async function resolveCapabilities(
   readonly speech: StandardCapabilityDescriptor;
   readonly visual: StandardCapabilityDescriptor | undefined;
 }> {
-  const speechSelection = context.input.speech.mode === "workflow"
-    ? context.input.speech.selection
-    : null;
+  const speechSelection = context.input.speech.selection;
   const speech = await resolveCapability({
     media_kind: "audio",
     registry_identity: speechSelection?.workflow_id ?? null,
@@ -361,6 +360,7 @@ async function speechForFrame(
   signal: AbortSignal,
   runtime: PipelineStepRuntime,
 ): Promise<MeasuredArtifact> {
+  if (descriptor.selection === null) throw frameProductionFailure;
   if (descriptor.execution === "workflow") {
     const request: Parameters<StandardAssetPort["submitWorkflow"]>[0] = Object.freeze({
       artifacts: [],
@@ -407,7 +407,10 @@ async function speechForFrame(
     voice: context.input.speech.voice_id,
   });
   return parseMeasured(
-    await services.assets.synthesizeSpeech(request, signal),
+    await services.assets.synthesizeSpeech({
+      ...request,
+      selection: descriptor.selection,
+    }, signal),
     context.task_id,
     ["audio"],
   );

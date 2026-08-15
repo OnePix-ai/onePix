@@ -21,6 +21,7 @@ import {
   workflowSubmitRequestSchema,
   type ImageGenerationPort,
   type ProviderProfileId,
+  type SpeechSynthesisPort,
   type VideoGenerationPort,
   type WorkflowExecutionPort,
   type WorkflowSubmitRequest,
@@ -51,6 +52,7 @@ export interface UtilityStandardCapabilityRegistration {
   readonly descriptor: StandardCapabilityDescriptor;
   readonly image?: ImageGenerationPort | undefined;
   readonly profile_id: ProviderProfileId | null;
+  readonly speech?: SpeechSynthesisPort | undefined;
   readonly video?: VideoGenerationPort | undefined;
   readonly workflow?: WorkflowExecutionPort | undefined;
   readonly workflow_identity?: Omit<WorkflowTaskIdentity, "external_task_ref"> | undefined;
@@ -81,7 +83,10 @@ export class UtilityStandardCapabilityRegistry
       const profileId = registration.profile_id === null
         ? null
         : providerProfileIdSchema.parse(registration.profile_id);
-      if ((descriptor.selection === null) !== (profileId === null)) {
+      if (
+        (descriptor.selection === null) !== (profileId === null) ||
+        (descriptor.selection !== null && descriptor.selection.profile_id !== profileId)
+      ) {
         throw new TypeError("Standard capability registration is invalid");
       }
       return Object.freeze({
@@ -115,18 +120,7 @@ export class UtilityStandardCapabilityRegistry
       ? capabilitySelectionSchema.safeParse(selection)
       : undefined;
     if (exact !== undefined && !exact.success) throw capabilityMissing;
-    const request = parseStandardCapabilityResolveRequest({
-      ...requestValue,
-      selection: selection === null
-        ? null
-        : {
-            model_id: selection.model_id,
-            provider_id: selection.provider_id,
-            ...(selection.workflow_id === undefined
-              ? {}
-              : { workflow_id: selection.workflow_id }),
-          },
-    });
+    const request = parseStandardCapabilityResolveRequest(requestValue);
     const matches = this.#registrations.filter(({ descriptor, profile_id }) => {
       if (exact?.success && exact.data.profile_id !== profile_id) return false;
       try {
@@ -443,10 +437,7 @@ function exactRegistrationSelection(
   if (selection === null || registration.profile_id === null) {
     throw capabilityMissing;
   }
-  return capabilitySelectionSchema.parse({
-    ...selection,
-    profile_id: registration.profile_id,
-  });
+  return capabilitySelectionSchema.parse(selection);
 }
 
 function bindWorkflowRequest(

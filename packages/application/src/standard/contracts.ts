@@ -5,12 +5,13 @@ import {
 } from "@onepix/domain";
 import { z } from "zod";
 
-import { legacyCapabilitySelectionSchema } from "../capability-legacy.js";
+import { capabilitySelectionSchema } from "../capability.js";
 import { draftSpeechSchema, normalizedSpeechSchema } from "../speech.js";
 import { standardSafeJsonRecordSchema } from "./safety.js";
 
-const maxTextCodePoints = 100_000;
-const maxTitleCodePoints = 200;
+const textSelectionSchema = capabilitySelectionSchema.omit({
+  workflow_id: true,
+}).strict();
 
 function boundedNonBlankText(maximum: number) {
   return z.string().superRefine((value, context) => {
@@ -24,16 +25,17 @@ function boundedNonBlankText(maximum: number) {
 }
 
 const optionalResourceRefSchema = resourceRefSchema.nullable().optional();
-const capabilityWithPromptBoundsSchema = z.union([
-  legacyCapabilitySelectionSchema.extend({
-    max_prompt_words: z.number().int().min(0).max(10_000).optional(),
-    min_prompt_words: z.number().int().min(0).max(10_000).optional(),
-  }).strict(),
-  z.object({
-    max_prompt_words: z.number().int().min(0).max(10_000).optional(),
-    min_prompt_words: z.number().int().min(0).max(10_000).optional(),
-  }).strict(),
-]).superRefine((value, context) => {
+const visualPromptFields = {
+  max_prompt_words: z.number().int().min(0).max(10_000).optional(),
+  min_prompt_words: z.number().int().min(0).max(10_000).optional(),
+};
+function refineVisualPromptBounds(
+  value: {
+    readonly max_prompt_words?: number | undefined;
+    readonly min_prompt_words?: number | undefined;
+  },
+  context: z.RefinementCtx,
+) {
   if (
     value.min_prompt_words !== undefined &&
     value.max_prompt_words !== undefined &&
@@ -41,14 +43,24 @@ const capabilityWithPromptBoundsSchema = z.union([
   ) {
     context.addIssue({ code: "custom", message: "Minimum prompt words cannot exceed maximum prompt words" });
   }
-});
+}
+const visualSelectionSchema = capabilitySelectionSchema.extend({
+  ...visualPromptFields,
+}).strict().superRefine(refineVisualPromptBounds);
+const noProviderVisualSchema = z.object({
+  mode: z.literal("none"),
+  ...visualPromptFields,
+}).strict().superRefine(refineVisualPromptBounds);
+const visualUseSchema = z.union([
+  visualSelectionSchema,
+  noProviderVisualSchema,
+]);
 
 const draftBgmSchema = z.object({
   mode: z.enum(["loop", "truncate", "none"]).optional(),
   music: optionalResourceRefSchema,
   volume: z.number().min(0).max(1).optional(),
 }).strict();
-
 const normalizedBgmSchema = z.object({
   mode: z.enum(["loop", "truncate", "none"]),
   music: resourceRefSchema.nullable(),
@@ -61,21 +73,17 @@ const normalizedBgmSchema = z.object({
     context.addIssue({ code: "custom", message: "BGM music requires an active mode" });
   }
 });
-
 const executionSchema = z.object({
   runninghub_concurrency: z.number().int().min(1).max(8).optional(),
 }).strict();
-
 const normalizedExecutionSchema = z.object({
   runninghub_concurrency: z.number().int().min(1).max(8),
 }).strict();
-
 const generateFields = {
   n_scenes: z.number().int().min(1).max(100).optional(),
   narration_max_words: z.number().int().min(0).max(10_000).optional(),
   narration_min_words: z.number().int().min(0).max(10_000).optional(),
 };
-
 const normalizedGenerateFields = {
   n_scenes: z.number().int().min(1).max(100),
   narration_max_words: z.number().int().min(0).max(10_000),
@@ -85,32 +93,35 @@ const normalizedGenerateFields = {
 const draftCommonFields = {
   bgm: draftBgmSchema.optional(),
   execution: executionSchema.optional(),
-  schema_version: z.literal(1),
-  speech: draftSpeechSchema.optional(),
+  schema_version: z.literal(2),
+  speech: draftSpeechSchema,
   template: templateBundleRefSchema.optional(),
   template_params: standardSafeJsonRecordSchema.optional(),
-  text: boundedNonBlankText(maxTextCodePoints),
-  title: boundedNonBlankText(maxTitleCodePoints).optional(),
+  text: boundedNonBlankText(100_000),
+  text_selection: textSelectionSchema,
+  title: boundedNonBlankText(200).optional(),
   video_fps: z.number().int().min(1).max(120).optional(),
-  visual: capabilityWithPromptBoundsSchema.optional(),
+  visual: visualUseSchema,
 };
-
 const normalizedCommonFields = {
   bgm: normalizedBgmSchema,
   execution: normalizedExecutionSchema,
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   speech: normalizedSpeechSchema,
   template: templateBundleRefSchema,
   template_params: standardSafeJsonRecordSchema.nullable(),
-  text: boundedNonBlankText(maxTextCodePoints),
-  title: boundedNonBlankText(maxTitleCodePoints).optional(),
+  text: boundedNonBlankText(100_000),
+  text_selection: textSelectionSchema,
+  title: boundedNonBlankText(200).optional(),
   video_fps: z.number().int().min(1).max(120),
-  visual: capabilityWithPromptBoundsSchema,
+  visual: visualUseSchema,
 };
 
 export const standardGenerateConfigurationSchema = z.object({
   ...generateFields,
-  visual: capabilityWithPromptBoundsSchema,
+  speech: draftSpeechSchema,
+  text_selection: textSelectionSchema,
+  visual: visualSelectionSchema,
 }).strict().superRefine((value, context) => {
   if (
     value.narration_min_words !== undefined &&
@@ -151,7 +162,6 @@ const generateInputSchema = z.object({
     context.addIssue({ code: "custom", message: "Minimum narration words cannot exceed maximum narration words" });
   }
 });
-
 const fixedInputSchema = z.object({
   ...normalizedCommonFields,
   mode: z.literal("fixed"),
@@ -163,7 +173,7 @@ export const standardInputSchema = z.discriminatedUnion("mode", [
   fixedInputSchema,
 ]);
 
-export type StandardDraftInputV1 = z.output<typeof standardDraftInputSchema>;
-export type StandardInputV1 = z.output<typeof standardInputSchema>;
-export type StandardGenerateInputV1 = z.output<typeof generateInputSchema>;
+export type StandardDraftInputV2 = z.output<typeof standardDraftInputSchema>;
+export type StandardInputV2 = z.output<typeof standardInputSchema>;
+export type StandardGenerateInputV2 = z.output<typeof generateInputSchema>;
 export type StandardTemplateRef = TemplateBundleRef;

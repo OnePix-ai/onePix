@@ -2,7 +2,10 @@ import { resourceRefSchema } from "@onepix/domain";
 import { z } from "zod";
 
 import { legacyCapabilitySelectionSchema } from "../capability-legacy.js";
-import { draftSpeechSchema, normalizedSpeechSchema } from "../speech.js";
+import {
+  legacyDraftSpeechSchema,
+  legacyNormalizedSpeechSchema,
+} from "../speech.js";
 import { standardSafeJsonRecordSchema } from "../standard/safety.js";
 
 const maxScriptCodePoints = 20_000;
@@ -41,7 +44,7 @@ const normalizedCapabilityUseSchema = z.object({
 const draftCommonFields = {
   character: resourceRefSchema,
   schema_version: z.literal(1),
-  speech: draftSpeechSchema.optional(),
+  speech: legacyDraftSpeechSchema.optional(),
   user_direction: boundedText(maxDirectionCodePoints).optional(),
   video: draftCapabilityUseSchema.optional(),
 };
@@ -49,7 +52,7 @@ const draftCommonFields = {
 const normalizedCommonFields = {
   character: resourceRefSchema,
   schema_version: z.literal(1),
-  speech: normalizedSpeechSchema,
+  speech: legacyNormalizedSpeechSchema,
   user_direction: boundedText(maxDirectionCodePoints),
   video: normalizedCapabilityUseSchema,
 };

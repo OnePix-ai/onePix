@@ -221,10 +221,19 @@ describe("Digital Human application contracts", () => {
 });
 
 describe("shared speech input", () => {
-  it("keeps the existing local defaults and exact workflow selection", () => {
-    expect(normalizeSpeechInput(undefined)).toEqual({
-      mode: "local",
+  it("requires and preserves an exact direct or workflow selection", () => {
+    const direct = draftSpeechSchema.parse({
+      mode: "direct",
+      selection: {
+        model_id: "speech-runtime",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "speech-provider",
+      },
+    });
+    expect(normalizeSpeechInput(direct)).toEqual({
+      mode: "direct",
       reference_audio: null,
+      selection: direct.selection,
       speed: 1.2,
       voice_id: "zh-CN-YunjianNeural",
     });
@@ -232,6 +241,7 @@ describe("shared speech input", () => {
       mode: "workflow",
       selection: {
         model_id: "workflow-runtime",
+        profile_id: "provider_profile_01j00000000000000000000001",
         provider_id: "runninghub",
         workflow_id: "tts-index2",
       },
@@ -243,6 +253,7 @@ describe("shared speech input", () => {
       reference_audio: null,
       selection: {
         model_id: "workflow-runtime",
+        profile_id: "provider_profile_01j00000000000000000000001",
         provider_id: "runninghub",
         workflow_id: "tts-index2",
       },

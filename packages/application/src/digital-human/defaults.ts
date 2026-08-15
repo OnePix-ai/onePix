@@ -2,7 +2,7 @@ import {
   legacyCapabilitySelectionSchema,
   type LegacyCapabilitySelection,
 } from "../capability-legacy.js";
-import { normalizeSpeechInput } from "../speech.js";
+import { normalizeLegacySpeechInput } from "../speech.js";
 import {
   digitalHumanDraftInputSchema,
   digitalHumanInputSchema,
@@ -32,7 +32,7 @@ export function createDigitalHumanInput(
   const shared = {
     character: draft.character,
     schema_version: 1 as const,
-    speech: normalizeSpeechInput(draft.speech),
+    speech: normalizeLegacySpeechInput(draft.speech),
     user_direction: draft.user_direction?.trim() ?? "",
     video: {
       parameters: draft.video?.parameters ?? {},

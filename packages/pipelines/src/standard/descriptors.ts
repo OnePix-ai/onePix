@@ -1,12 +1,11 @@
 import {
+  capabilitySelectionSchema,
   standardSafeJsonRecordSchema,
   standardSafeJsonValueSchema,
 } from "@onepix/application";
 import { templateBundleRefSchema } from "@onepix/domain";
 import { adapterIdentitySchema } from "@onepix/model-ports";
 import { z } from "zod";
-
-import { legacyCapabilitySelectionSchema } from "../capability-legacy.js";
 
 export const standardRegistryIdentitySchema = z.string()
   .max(256)
@@ -54,7 +53,7 @@ export const standardTemplateDescriptorSchema = z.object({
   }
 });
 
-const standardCapabilitySelectionSchema = legacyCapabilitySelectionSchema.extend({
+const standardCapabilitySelectionSchema = capabilitySelectionSchema.extend({
   workflow_id: standardRegistryIdentitySchema.optional(),
 }).strict();
 
@@ -197,6 +196,13 @@ const standardCapabilityResolutionSchema = z.object({
           code: "custom",
           message: "Resolved capability provider must match the request",
           path: ["descriptor", "selection", "provider_id"],
+        });
+      }
+      if (descriptor.selection.profile_id !== request.selection.profile_id) {
+        context.addIssue({
+          code: "custom",
+          message: "Resolved capability profile must match the request",
+          path: ["descriptor", "selection", "profile_id"],
         });
       }
       if (descriptor.selection.model_id !== request.selection.model_id) {

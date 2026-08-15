@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type {
   ArtifactPutRequest,
   ArtifactStore,
+  CapabilitySelection,
   Clock,
   TaskStore,
 } from "@onepix/application";
@@ -49,6 +50,45 @@ const defaultTemplate = {
   version: "1.0.0",
 } as const;
 const taskId = "task_01k00000000000000000000000" as TaskId;
+const fixtureProfileId =
+  "provider_profile_00000000000000000000000000";
+const fixtureTextSelection = Object.freeze({
+  model_id: "fixture",
+  profile_id: fixtureProfileId,
+  provider_id: "deterministic",
+}) satisfies CapabilitySelection;
+const fixtureSpeechSelection = Object.freeze({
+  model_id: "fixture",
+  profile_id: fixtureProfileId,
+  provider_id: "deterministic",
+}) satisfies CapabilitySelection;
+const fixtureVisualSelection = Object.freeze({
+  model_id: "fixture",
+  profile_id: fixtureProfileId,
+  provider_id: "deterministic",
+}) satisfies CapabilitySelection;
+
+function standardDraft(
+  text: string,
+  template?: {
+    readonly digest: string;
+    readonly id: string;
+    readonly version: string;
+  },
+) {
+  return {
+    mode: "fixed" as const,
+    schema_version: 2 as const,
+    speech: {
+      mode: "direct" as const,
+      selection: fixtureSpeechSelection,
+    },
+    ...(template === undefined ? {} : { template }),
+    text,
+    text_selection: fixtureTextSelection,
+    visual: fixtureVisualSelection,
+  };
+}
 
 function digest(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -186,12 +226,16 @@ function utilityStandardFixture(options: {
   };
 }
 
-function speechRequest(text: string): SpeechSynthesisRequest {
+function speechRequest(
+  text: string,
+  selection: CapabilitySelection = fixtureSpeechSelection,
+): SpeechSynthesisRequest & { readonly selection: CapabilitySelection } {
   return {
     budget: { max_duration_seconds: 60, max_text_characters: 1_000 },
     correlation_id: "correlation_01k00000000000000000000000",
     format: "wav",
     speed: 1,
+    selection,
     task_id: taskId,
     text,
     voice: "fixture-voice",
@@ -233,14 +277,83 @@ function publishingSpeech(
 }
 
 describe("Utility Standard service assembly", () => {
+  it("routes V2 Text through an exact profile and never reads retained defaults", async () => {
+    const fixture = utilityStandardFixture({ fixtureCapabilities: false });
+    const profileA = "provider_profile_01k00000000000000000000001";
+    const profileB = "provider_profile_01k00000000000000000000002";
+    const selected = {
+      model_id: "shared-text",
+      profile_id: profileB,
+      provider_id: "shared-provider",
+    };
+    const resolved: unknown[] = [];
+    const snapshot = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [],
+      revision: 81,
+      schema_version: 4,
+    });
+    const model = {
+      adapter: { id: "fixture-text", version: "1.0.0" },
+      capabilities: ["text" as const],
+      input_modalities: ["text" as const],
+      model_id: "shared-text",
+      output_modalities: ["text" as const],
+      parameter_schema: {},
+      provider_id: "shared-provider",
+      verified: true,
+      version: "2026-08-15",
+    };
+    const lease = {
+      catalog: [
+        { alias: "A", model, profile_id: profileA },
+        { alias: "B", model, profile_id: profileB },
+      ],
+      get defaults(): never {
+        throw new Error("V2 runtime read defaults");
+      },
+      release() {},
+      resolveImage() { throw new Error("Unexpected Image resolution"); },
+      resolveSpeech() { throw new Error("Unexpected Speech resolution"); },
+      resolveText(selection: unknown) {
+        resolved.push(selection);
+        return {
+          async generate(request: { readonly response_format: "json" | "text" }) {
+            return {
+              adapter: model.adapter,
+              diagnostics: [],
+              response: "Profile B",
+              response_format: request.response_format,
+            };
+          },
+        };
+      },
+      resolveVideo() { throw new Error("Unexpected Video resolution"); },
+      resolveVision() { throw new Error("Unexpected Vision resolution"); },
+      resolveWorkflow() { throw new Error("Unexpected Workflow resolution"); },
+      retain() { return lease; },
+      snapshot,
+      snapshot_id: snapshot.snapshot_id,
+      videoInputRoles() { throw new Error("Unexpected Video role resolution"); },
+      workflow_catalog: [],
+    } as unknown as ProviderRegistryLease;
+
+    const task = fixture.taskServices.create(lease);
+    await expect(task.services.content.title({
+      narrations: ["Exact"],
+      selection: selected,
+      source_text: "Exact",
+      strategy: "automatic",
+    }, new AbortController().signal)).resolves.toBe("Profile B");
+    expect(resolved).toEqual([selected]);
+  });
+
   it("registers Standard and resolves the reviewed default bundle exactly", async () => {
     const fixture = utilityStandardFixture({ fixtureCapabilities: true });
     expect(fixture.registry.get("standard", "1.0.0")).toBeDefined();
-    await expect(fixture.requests.create({
-      mode: "fixed",
-      schema_version: 1,
-      text: "Offline fixture.",
-    })).resolves.toMatchObject({
+    await expect(fixture.requests.create(
+      standardDraft("Offline fixture."),
+    )).resolves.toMatchObject({
       template: {
         id: "onepix.1080x1920.image-default",
       },
@@ -255,11 +368,9 @@ describe("Utility Standard service assembly", () => {
 
   it("selects the exact current default version and digest", async () => {
     const fixture = utilityStandardFixture();
-    await expect(fixture.requests.create({
-      mode: "fixed",
-      schema_version: 1,
-      text: "Current bundle.",
-    })).resolves.toMatchObject({ template: defaultTemplate });
+    await expect(fixture.requests.create(
+      standardDraft("Current bundle."),
+    )).resolves.toMatchObject({ template: defaultTemplate });
   });
 
   it("preserves an explicit exact template without consulting the default", async () => {
@@ -269,12 +380,9 @@ describe("Utility Standard service assembly", () => {
       id: "onepix.1920x1080.image-book",
       version: "2.0.0",
     };
-    await expect(fixture.requests.create({
-      mode: "fixed",
-      schema_version: 1,
-      template: explicit,
-      text: "Explicit bundle.",
-    })).resolves.toMatchObject({ template: explicit });
+    await expect(fixture.requests.create(
+      standardDraft("Explicit bundle.", explicit),
+    )).resolves.toMatchObject({ template: explicit });
   });
 
   it("fails with fixed CONFIG_MISSING when a real capability is absent", async () => {
@@ -284,6 +392,7 @@ describe("Utility Standard service assembly", () => {
       registry_identity: null,
       selection: {
         model_id: "unconfigured",
+        profile_id: "provider_profile_00000000000000000000000001",
         provider_id: "unconfigured",
       },
     }, new AbortController().signal)).rejects.toEqual({
@@ -304,6 +413,7 @@ describe("Utility Standard service assembly", () => {
       prompt: "A deterministic fixture image.",
       selection: {
         model_id: "fixture",
+        profile_id: fixtureProfileId,
         provider_id: "deterministic",
       },
       task_id: taskId,
@@ -338,6 +448,7 @@ describe("Utility Standard service assembly", () => {
 
     await expect(fixture.services.content.title({
       narrations: ["Safe narration."],
+      selection: fixtureTextSelection,
       source_text: "Safe source.",
       strategy: "automatic",
     }, new AbortController().signal)).resolves.toBe("Safe source.");
@@ -349,6 +460,7 @@ describe("Utility Standard service assembly", () => {
     const fixture = utilityStandardFixture();
     const request = {
       narrations: ["Safe narration."],
+      selection: fixtureTextSelection,
       source_text: "[onepix-fixture-fail-until-resume] Fixed failure.",
       strategy: "automatic" as const,
     };
@@ -372,6 +484,7 @@ describe("Utility Standard service assembly", () => {
     const controller = new AbortController();
     const pending = fixture.services.content.title({
       narrations: ["Safe narration."],
+      selection: fixtureTextSelection,
       source_text: "[onepix-fixture-delay-once] Cancel and resume.",
       strategy: "automatic",
     }, controller.signal);
@@ -416,6 +529,11 @@ describe("Utility Standard service assembly", () => {
     });
     const error = await fixture.services.content.title({
       narrations: ["Safe narration."],
+      selection: {
+        model_id: "configured",
+        profile_id: "provider_profile_00000000000000000000000001",
+        provider_id: "configured",
+      },
       source_text: "Safe source.",
       strategy: "automatic",
     }, new AbortController().signal).catch((reason: unknown) => reason);
@@ -427,7 +545,7 @@ describe("Utility Standard service assembly", () => {
     expect(JSON.stringify(error)).not.toContain(secret);
   });
 
-  it("creates a frozen task context whose content overlay resolves only its lease default", async () => {
+  it("creates a frozen task context whose content overlay resolves only the exact V2 selection", async () => {
     const fixture = utilityStandardFixture({ fixtureCapabilities: false });
     const first = providerLease(1, "Snapshot A");
     const second = providerLease(2, "Snapshot B");
@@ -439,20 +557,26 @@ describe("Utility Standard service assembly", () => {
     const [titleA, titleB] = await Promise.all([
       taskA.services.content.title({
         narrations: ["A"],
+        selection: first.selection,
         source_text: "Source A",
         strategy: "automatic",
       }, new AbortController().signal),
       taskB.services.content.title({
         narrations: ["B"],
+        selection: second.selection,
         source_text: "Source B",
         strategy: "automatic",
       }, new AbortController().signal),
     ]);
     const contextA = await taskA.definition.createContext(
       await fixture.requests.create({
-        mode: "fixed",
-        schema_version: 1,
-        text: "A",
+        ...standardDraft("A"),
+        speech: {
+          mode: "direct",
+          selection: first.speechSelection,
+        },
+        text_selection: first.selection,
+        visual: first.selection,
       }),
       { emitProgress: async () => undefined, taskId },
     );
@@ -505,11 +629,11 @@ describe("Utility Standard service assembly", () => {
 
     const [resultA, resultB] = await Promise.all([
       taskA.services.assets.synthesizeSpeech(
-        speechRequest("Task A"),
+        speechRequest("Task A", first.speechSelection),
         new AbortController().signal,
       ),
       taskB.services.assets.synthesizeSpeech(
-        speechRequest("Task B"),
+        speechRequest("Task B", second.speechSelection),
         new AbortController().signal,
       ),
     ]);
@@ -531,20 +655,15 @@ describe("Utility Standard service assembly", () => {
     expect(globalSpeech).not.toHaveBeenCalled();
   });
 
-  it("defers a missing direct Speech default until the first local Speech call", async () => {
+  it("fails closed when an exact direct Speech selection is not registered", async () => {
     const fixture = utilityStandardFixture({ fixtureCapabilities: false });
     const task = fixture.taskServices.create(providerLease(23, "Text only").lease);
-
-    await expect(task.services.capabilities.resolve({
-      media_kind: "audio",
-      registry_identity: null,
-      selection: null,
-    }, new AbortController().signal)).resolves.toMatchObject({
-      execution: "direct",
-      media_kind: "audio",
-    });
     await expect(task.services.assets.synthesizeSpeech(
-      speechRequest("No direct provider"),
+      speechRequest("No direct provider", {
+        model_id: "unconfigured",
+        profile_id: "provider_profile_0000000000000000000000000n",
+        provider_id: "unconfigured",
+      }),
       new AbortController().signal,
     )).rejects.toEqual({
       code: "CONFIG_MISSING",
@@ -599,7 +718,7 @@ describe("Utility Standard service assembly", () => {
     });
     const task = fixture.taskServices.create(operating.lease);
     const operationError = await task.services.assets.synthesizeSpeech(
-      speechRequest("Provider operation"),
+      speechRequest("Provider operation", operating.speechSelection),
       new AbortController().signal,
     ).catch((error: unknown) => error);
     expect(operationError).toMatchObject({
@@ -687,7 +806,7 @@ describe("Utility Standard service assembly", () => {
     expect(operations).toEqual(["speech.synthesize"]);
   });
 
-  it("routes direct image and video through the exact task lease defaults", async () => {
+  it("routes direct image and video through exact task selections", async () => {
     const fixture = utilityStandardFixture({ fixtureCapabilities: false });
     const text = providerLease(4, "Snapshot Direct");
     const imageSelection = {
@@ -781,7 +900,7 @@ describe("Utility Standard service assembly", () => {
           media_kind: "image",
           registry_identity: null,
           runninghub_eligible: false,
-          selection,
+          selection: { ...selection, profile_id: profileA },
           supports_cancel: false,
         },
         image: { async generate() { throw imageA; } },
@@ -794,7 +913,7 @@ describe("Utility Standard service assembly", () => {
           media_kind: "image",
           registry_identity: null,
           runninghub_eligible: false,
-          selection,
+          selection: { ...selection, profile_id: profileB },
           supports_cancel: false,
         },
         image: { async generate() { throw imageB; } },
@@ -807,7 +926,7 @@ describe("Utility Standard service assembly", () => {
           media_kind: "video",
           registry_identity: null,
           runninghub_eligible: false,
-          selection,
+          selection: { ...selection, profile_id: profileA },
           supports_cancel: false,
         },
         profile_id: profileA,
@@ -820,7 +939,7 @@ describe("Utility Standard service assembly", () => {
           media_kind: "video",
           registry_identity: null,
           runninghub_eligible: false,
-          selection,
+          selection: { ...selection, profile_id: profileB },
           supports_cancel: false,
         },
         profile_id: profileB,
@@ -951,7 +1070,7 @@ describe("Utility Standard service assembly", () => {
     expect(resolved).toEqual([defaultSelection, selected, disabled]);
   });
 
-  it("fails closed when a task lease has no Text default", () => {
+  it("creates task services without reading or requiring retained defaults", () => {
     const fixture = utilityStandardFixture({ fixtureCapabilities: false });
     const missing = providerLease(3, "Unused");
     const lease = {
@@ -959,17 +1078,7 @@ describe("Utility Standard service assembly", () => {
       defaults: {},
     } as ProviderRegistryLease;
 
-    let failure: unknown;
-    try {
-      fixture.taskServices.create(lease);
-    } catch (error) {
-      failure = error;
-    }
-    expect(failure).toEqual({
-      code: "CONFIG_MISSING",
-      message: "Text provider is not configured",
-      retryable: false,
-    });
+    expect(() => fixture.taskServices.create(lease)).not.toThrow();
     expect(missing.selections).toEqual([]);
   });
 
@@ -1039,7 +1148,9 @@ function providerLease(
   speech?: SpeechSynthesisPort,
 ): {
   readonly lease: ProviderRegistryLease;
+  readonly selection: CapabilitySelection;
   readonly selections: unknown[];
+  readonly speechSelection: CapabilitySelection;
   readonly speechSelections: unknown[];
 } {
   const snapshot = createProviderConfigSnapshot({
@@ -1066,8 +1177,27 @@ function providerLease(
   const unsupported = () => {
     throw new TypeError("Unexpected non-Text capability resolution");
   };
+  const model = (
+    capability: "speech" | "text",
+    modelId: string,
+  ) => ({
+    adapter: { id: `fixture-${capability}`, version: "1.0.0" },
+    capabilities: [capability],
+    input_modalities: ["text"],
+    model_id: modelId,
+    output_modalities: [capability === "speech" ? "audio" : "text"],
+    parameter_schema: {},
+    provider_id: `provider-${revision}`,
+    verified: true,
+    version: "2026-08-15",
+  });
   const lease = {
-    catalog: [],
+    catalog: [
+      { alias: title, model: model("text", selection.model_id), profile_id: profileId },
+      ...(speech === undefined
+        ? []
+        : [{ alias: title, model: model("speech", speechSelection.model_id), profile_id: profileId }]),
+    ],
     defaults: {
       text: selection,
       ...(speech === undefined ? {} : { speech: speechSelection }),
@@ -1103,5 +1233,11 @@ function providerLease(
     snapshot_id: snapshot.snapshot_id,
     workflow_catalog: [],
   } as ProviderRegistryLease;
-  return { lease, selections, speechSelections };
+  return {
+    lease,
+    selection,
+    selections,
+    speechSelection,
+    speechSelections,
+  };
 }

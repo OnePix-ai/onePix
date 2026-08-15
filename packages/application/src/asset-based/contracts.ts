@@ -5,7 +5,10 @@ import {
 import { z } from "zod";
 
 import { legacyCapabilitySelectionSchema } from "../capability-legacy.js";
-import { draftSpeechSchema, normalizedSpeechSchema } from "../speech.js";
+import {
+  legacyDraftSpeechSchema,
+  legacyNormalizedSpeechSchema,
+} from "../speech.js";
 import { standardSafeJsonRecordSchema } from "../standard/safety.js";
 
 const maxIntentCodePoints = 100_000;
@@ -121,7 +124,7 @@ export const assetBasedDraftInputSchema = z.object({
   execution: draftExecutionSchema.optional(),
   intent: boundedText(maxIntentCodePoints).optional(),
   schema_version: z.literal(1),
-  speech: draftSpeechSchema.optional(),
+  speech: legacyDraftSpeechSchema.optional(),
   target_duration_seconds: z.number().int().min(15).max(120).optional(),
   template: templateBundleRefSchema.optional(),
   template_params: standardSafeJsonRecordSchema.optional(),
@@ -137,7 +140,7 @@ const rawAssetBasedInputSchema = z.object({
   execution: normalizedExecutionSchema,
   intent: boundedText(maxIntentCodePoints),
   schema_version: z.literal(1),
-  speech: normalizedSpeechSchema,
+  speech: legacyNormalizedSpeechSchema,
   target_duration_seconds: z.number().int().min(15).max(120),
   template: templateBundleRefSchema,
   template_params: standardSafeJsonRecordSchema.nullable(),

@@ -12,7 +12,7 @@ import {
   assetBasedInputSchema,
   type AssetBasedInputV1,
 } from "./contracts.js";
-import { normalizeSpeechInput } from "../speech.js";
+import { normalizeLegacySpeechInput } from "../speech.js";
 
 export interface CreateAssetBasedInputOptions {
   readonly defaultAnalysis: LegacyCapabilitySelection;
@@ -60,7 +60,7 @@ export function createAssetBasedInput(
     },
     intent: draft.intent ?? title,
     schema_version: 1,
-    speech: normalizeSpeechInput(draft.speech),
+    speech: normalizeLegacySpeechInput(draft.speech),
     target_duration_seconds: draft.target_duration_seconds ?? 30,
     template: draft.template ?? defaultTemplate,
     template_params: draft.template_params ?? null,

@@ -786,6 +786,7 @@ const batchService = createUtilityBatchService({
     version: defaultBatchTemplateCandidate.version,
   }),
   ...(batchFixturePolicy === undefined ? {} : { fixturePolicy: batchFixturePolicy }),
+  providerSnapshots: execution,
   runIndex: {
     put: (run) => historyRepository.putDerivedRun(run),
   },

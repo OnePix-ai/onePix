@@ -86,8 +86,20 @@ export interface StandardContentServiceDependencies {
   readonly ids: {
     nextCorrelationId(): string;
   };
-  readonly selection: CapabilitySelection;
+  readonly resolveText?: ((selection: CapabilitySelection) => TextGenerationPort) | undefined;
+  readonly selection?: CapabilitySelection | undefined;
   readonly text?: TextGenerationPort | undefined;
+}
+
+function sameSelection(
+  left: CapabilitySelection | undefined,
+  right: CapabilitySelection,
+): boolean {
+  return left !== undefined &&
+    left.model_id === right.model_id &&
+    left.profile_id === right.profile_id &&
+    left.provider_id === right.provider_id &&
+    left.workflow_id === right.workflow_id;
 }
 
 export class StandardContentService implements StandardContentPort {
@@ -104,6 +116,7 @@ export class StandardContentService implements StandardContentPort {
     const response = await this.#generate(
       "json",
       prompt("STANDARD_NARRATIONS_V1", request),
+      request.selection,
       signal,
     );
     if (response.response_format !== "json") throw textFailure;
@@ -126,6 +139,7 @@ export class StandardContentService implements StandardContentPort {
     const response = await this.#generate(
       "text",
       prompt("STANDARD_TITLE_V1", request),
+      request.selection,
       signal,
     );
     if (response.response_format !== "text") throw textFailure;
@@ -142,6 +156,7 @@ export class StandardContentService implements StandardContentPort {
     const response = await this.#generate(
       "json",
       prompt("STANDARD_VISUAL_PROMPTS_V1", request),
+      request.selection,
       signal,
     );
     if (response.response_format !== "json") throw textFailure;
@@ -160,17 +175,25 @@ export class StandardContentService implements StandardContentPort {
   async #generate(
     responseFormat: TextGenerationRequest["response_format"],
     promptValue: string,
+    selection: CapabilitySelection,
     signal: AbortSignal,
   ) {
-    const text = this.#dependencies.text;
+    const text = this.#dependencies.resolveText?.(selection) ??
+      this.#dependencies.text;
     if (text === undefined) throw capabilityMissing;
+    if (
+      this.#dependencies.resolveText === undefined &&
+      !sameSelection(this.#dependencies.selection, selection)
+    ) {
+      throw capabilityMissing;
+    }
     throwIfAborted(signal);
     const request: TextGenerationRequest = {
       correlation_id: this.#dependencies.ids.nextCorrelationId(),
       max_output_tokens: 32_768,
       prompt: promptValue,
       response_format: responseFormat,
-      selection: this.#dependencies.selection,
+      selection,
       task_id: planningTaskId,
       temperature: 0,
     };

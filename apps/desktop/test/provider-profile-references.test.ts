@@ -346,8 +346,26 @@ describe("ProviderRetainedReferenceIndex", () => {
         });
         const standard = createStandardInput({
           mode: "fixed",
-          schema_version: 1,
+          schema_version: 2,
+          speech: {
+            mode: "direct",
+            selection: {
+              model_id: PROFILE.models[0]!.model_id,
+              profile_id: PROFILE_ID,
+              provider_id: PROFILE.provider_id,
+            },
+          },
           text: "Retain the exact provider snapshot.",
+          text_selection: {
+            model_id: PROFILE.models[0]!.model_id,
+            profile_id: PROFILE_ID,
+            provider_id: PROFILE.provider_id,
+          },
+          visual: {
+            model_id: PROFILE.models[0]!.model_id,
+            profile_id: PROFILE_ID,
+            provider_id: PROFILE.provider_id,
+          },
         }, { defaultTemplate: DEFAULT_TEMPLATE });
         const request = pipelineRequestSchema.parse({
           input: standard,
@@ -378,19 +396,31 @@ describe("ProviderRetainedReferenceIndex", () => {
           const batch = createUtilityBatchService({
             coordinator,
             defaultTemplate: DEFAULT_TEMPLATE,
+            providerSnapshots: {
+              retainForTasks: () => Object.freeze({ release() {} }),
+            },
             runIndex: { async put() {} },
             summaries,
             taskStore: tasks,
           });
+          if ("mode" in standard.visual) {
+            throw new TypeError("Expected an exact visual selection");
+          }
           completion = batch.execute({
             batchId: "task_batch_retained" as TaskId,
             childTaskIds: ["task_batch_child_retained" as TaskId],
             input: {
               configuration: {
                 n_scenes: 3,
-                visual: { max_prompt_words: 60, min_prompt_words: 30 },
+                speech: standard.speech,
+                text_selection: standard.text_selection,
+                visual: {
+                  ...standard.visual,
+                  max_prompt_words: 60,
+                  min_prompt_words: 30,
+                },
               },
-              schema_version: 1,
+              schema_version: 2,
               topics: ["retained child"],
             },
           }, new AbortController().signal, observer);

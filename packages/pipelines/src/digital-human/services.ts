@@ -2,7 +2,6 @@ import type {
   Clock,
   DigitalHumanInputV1,
   JsonObject,
-  NormalizedSpeechInput,
   PipelineStepRuntime,
 } from "@onepix/application";
 import type { ArtifactRef, ResourceRef, TaskId } from "@onepix/domain";
@@ -54,7 +53,7 @@ export interface ComposePresenterRequest {
 export interface DigitalHumanSpeechRequest {
   readonly output: DigitalHumanIntendedArtifact;
   readonly script: string;
-  readonly speech: NormalizedSpeechInput;
+  readonly speech: DigitalHumanInputV1["speech"];
   readonly task_id: TaskId;
 }
 

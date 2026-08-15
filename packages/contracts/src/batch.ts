@@ -2,6 +2,7 @@ import {
   onePixErrorRecordSchema,
   taskIdSchema,
 } from "@onepix/domain";
+import { providerProfileIdSchema } from "@onepix/model-ports";
 import { z } from "zod";
 
 const MAX_BATCH_TOPICS = 100;
@@ -22,21 +23,53 @@ function boundedNonBlankText(maximum: number) {
   });
 }
 
-const capabilitySelectionFields = {
+const directSelectionFields = {
   model_id: z.string().min(1).max(128),
+  profile_id: providerProfileIdSchema,
   provider_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
+};
+const capabilitySelectionFields = {
+  ...directSelectionFields,
   workflow_id: z.string().min(1).max(256).optional(),
 };
+
+const exactSelectionSchema = z.object(capabilitySelectionFields).strict();
+const directSelectionSchema = z.object(directSelectionFields).strict();
+const workflowSpeechSelectionSchema = exactSelectionSchema.superRefine(
+  (selection, context) => {
+    if (selection.workflow_id === undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "Workflow Speech requires an exact workflow",
+        path: ["workflow_id"],
+      });
+    }
+  },
+);
+const desktopBatchSpeechSchema = z.discriminatedUnion("mode", [
+  z.object({
+    mode: z.literal("direct"),
+    selection: directSelectionSchema,
+    speed: z.number().min(0.5).max(2).optional(),
+    voice_id: z.string().min(1).max(256).optional(),
+  }).strict(),
+  z.object({
+    mode: z.literal("workflow"),
+    selection: workflowSpeechSelectionSchema,
+    speed: z.number().min(0.5).max(2).optional(),
+    voice_id: z.string().min(1).max(256).optional(),
+  }).strict(),
+]);
 
 const visualPromptFields = {
   max_prompt_words: z.number().int().min(0).max(10_000).optional(),
   min_prompt_words: z.number().int().min(0).max(10_000).optional(),
 };
 
-const desktopBatchVisualSchema = z.union([
-  z.object({ ...capabilitySelectionFields, ...visualPromptFields }).strict(),
-  z.object(visualPromptFields).strict(),
-]).superRefine((value, context) => {
+const desktopBatchVisualSchema = z.object({
+  ...capabilitySelectionFields,
+  ...visualPromptFields,
+}).strict().superRefine((value, context) => {
   if (
     value.min_prompt_words !== undefined &&
     value.max_prompt_words !== undefined &&
@@ -53,6 +86,8 @@ export const desktopBatchGenerateConfigurationSchema = z.object({
   n_scenes: z.number().int().min(1).max(100).optional(),
   narration_max_words: z.number().int().min(0).max(10_000).optional(),
   narration_min_words: z.number().int().min(0).max(10_000).optional(),
+  speech: desktopBatchSpeechSchema,
+  text_selection: directSelectionSchema,
   visual: desktopBatchVisualSchema,
 }).strict().superRefine((value, context) => {
   if (
@@ -69,7 +104,7 @@ export const desktopBatchGenerateConfigurationSchema = z.object({
 
 export const desktopBatchCreateInputSchema = z.object({
   configuration: desktopBatchGenerateConfigurationSchema,
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   title_prefix: boundedNonBlankText(200).optional(),
   topics: z.array(boundedNonBlankText(MAX_TOPIC_CODE_POINTS))
     .min(1)
@@ -200,7 +235,7 @@ export const batchActivitySchema = z.object({
   }
 });
 
-export type DesktopBatchCreateInputV1 = z.output<
+export type DesktopBatchCreateInputV2 = z.output<
   typeof desktopBatchCreateInputSchema
 >;
 export type BatchActivityItemV1 = z.output<typeof batchActivityItemSchema>;

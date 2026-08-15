@@ -1,7 +1,7 @@
 import {
   standardInputSchema,
   standardSafeJsonValueSchema,
-  type StandardInputV1,
+  type StandardInputV2,
 } from "@onepix/application";
 import {
   artifactRefSchema,
@@ -317,4 +317,4 @@ export const standardOutputSchema = z.object({
 export type StandardContextV1 = z.output<typeof standardContextSchema>;
 export type StandardOutputV1 = z.output<typeof standardOutputSchema>;
 export type StandardWarningV1 = z.output<typeof standardWarningSchema>;
-export type StandardInput = StandardInputV1;
+export type StandardInput = StandardInputV2;

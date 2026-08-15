@@ -46,18 +46,23 @@ type StandardWorkflowSubmitRequest = Omit<
   WorkflowSubmitRequest,
   "selection"
 > & { readonly selection: StandardSelectedCapability };
+type StandardSpeechSynthesisRequest = SpeechSynthesisRequest & {
+  readonly selection?: StandardSelectedCapability;
+};
 
 export interface StandardNarrationPlanRequest {
   readonly max_words: number;
   readonly min_words: number;
   readonly n_scenes: number;
   readonly source_text: string;
+  readonly selection: StandardSelectedCapability;
 }
 
 export interface StandardTitlePlanRequest {
   readonly narrations: readonly string[];
   readonly source_text: string;
   readonly strategy: "automatic" | "characterized-llm";
+  readonly selection: StandardSelectedCapability;
 }
 
 export interface StandardVisualPromptPlanRequest {
@@ -66,6 +71,7 @@ export interface StandardVisualPromptPlanRequest {
   readonly min_words: number;
   readonly narrations: readonly string[];
   readonly source_text: string;
+  readonly selection: StandardSelectedCapability;
 }
 
 export interface StandardContentPort {
@@ -138,7 +144,7 @@ export interface StandardWorkflowCancelRequest {
 
 export interface StandardAssetPort {
   synthesizeSpeech(
-    request: SpeechSynthesisRequest,
+    request: StandardSpeechSynthesisRequest,
     signal: AbortSignal,
   ): Promise<StandardMeasuredPublishedArtifact>;
   generateImage(

@@ -123,9 +123,28 @@ const ACTION_TRANSFER_REQUEST: PipelineRequestV1 = {
 const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
   configuration: {
     n_scenes: 3,
-    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+    speech: {
+      mode: "direct",
+      selection: {
+        model_id: "speech-a",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "provider-a",
+      },
+    },
+    text_selection: {
+      model_id: "text-a",
+      profile_id: "provider_profile_01j00000000000000000000002",
+      provider_id: "provider-a",
+    },
+    visual: {
+      max_prompt_words: 60,
+      min_prompt_words: 30,
+      model_id: "visual-a",
+      profile_id: "provider_profile_01j00000000000000000000003",
+      provider_id: "provider-a",
+    },
   },
-  schema_version: 1,
+  schema_version: 2,
   topics: ["first", "second", "third"],
 });
 const HISTORY_TASK_ID = "task_history_runtime" as TaskId;
@@ -2776,6 +2795,133 @@ describe("UtilityPipelineExecutionAdapter", () => {
       "release",
       "remove",
     ]);
+  });
+
+  it("runs every pinned Batch child against one retained snapshot after active settings change", async () => {
+    const firstSnapshot = providerTaskSnapshot(31);
+    const secondSnapshot = providerTaskSnapshot(32);
+    const factorySnapshots: string[] = [];
+    const savedSnapshots: string[] = [];
+    const retainSnapshots: string[] = [];
+    let activeSnapshot = firstSnapshot;
+    const leaseFor = (snapshot: ProviderConfigSnapshot): ProviderRegistryLease => {
+      let released = false;
+      return {
+        catalog: [],
+        defaults: {},
+        release() {
+          if (released) throw new Error("Lease released more than once");
+          released = true;
+        },
+        resolveImage() { throw new TypeError("Unexpected image resolution"); },
+        resolveSpeech() { throw new TypeError("Unexpected speech resolution"); },
+        resolveText() { throw new TypeError("Unexpected text resolution"); },
+        resolveVideo() { throw new TypeError("Unexpected video resolution"); },
+        resolveVision() { throw new TypeError("Unexpected vision resolution"); },
+        resolveWorkflow() { throw new TypeError("Unexpected workflow resolution"); },
+        retain: () => leaseFor(snapshot),
+        snapshot,
+        snapshot_id: snapshot.snapshot_id,
+        videoInputRoles() { throw new TypeError("Unexpected video role resolution"); },
+        workflow_catalog: [],
+      } as ProviderRegistryLease;
+    };
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async () => ({ output: null }),
+        resume: async () => ({ output: null }),
+      }),
+      providerTasks: {
+        bindings: new WorkflowTaskBindingStore(),
+        providers: {
+          restore: async () => {
+            throw new TypeError("Unexpected restore");
+          },
+          retainCurrent: () => {
+            retainSnapshots.push(activeSnapshot.snapshot_id);
+            return leaseFor(activeSnapshot);
+          },
+        },
+        snapshots: {
+          loadForTask: async () => undefined,
+          removeForTask: async () => undefined,
+          saveForTask: async (_taskId, snapshot) => {
+            savedSnapshots.push(snapshot.snapshot_id);
+          },
+        },
+        standardTaskServices: {
+          create(lease) {
+            factorySnapshots.push(lease.snapshot_id);
+            return {
+              definition: { id: "provider-standard" },
+              lease,
+              services: {},
+              snapshot: lease.snapshot,
+            } as never;
+          },
+        },
+      },
+      registry: { get: () => ({ id: "shared-standard" }) },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+    const retained = adapter.retainForTasks([
+      "task_batch_first",
+      "task_batch_second",
+    ]);
+    activeSnapshot = secondSnapshot;
+
+    try {
+      await adapter.start(
+        "task_batch_first",
+        STANDARD_REQUEST,
+        { onEvent: async () => undefined },
+      );
+      await adapter.start(
+        "task_batch_second",
+        STANDARD_REQUEST,
+        { onEvent: async () => undefined },
+      );
+    } finally {
+      retained.release();
+    }
+
+    expect(retainSnapshots).toEqual([firstSnapshot.snapshot_id]);
+    expect(savedSnapshots).toEqual([
+      firstSnapshot.snapshot_id,
+      firstSnapshot.snapshot_id,
+    ]);
+    expect(factorySnapshots).toEqual([
+      firstSnapshot.snapshot_id,
+      firstSnapshot.snapshot_id,
+    ]);
+  });
+
+  it("uses an idempotent no-op Batch retention in deterministic local fixture execution", async () => {
+    const harness = createExecutionHarness();
+
+    expect(() => harness.adapter.retainForTasks([
+      "task_fixture_duplicate",
+      "task_fixture_duplicate",
+    ])).toThrow();
+    const retained = harness.adapter.retainForTasks([
+      "task_fixture_first",
+      "task_fixture_second",
+    ]);
+    retained.release();
+    retained.release();
+
+    await expect(harness.adapter.start(
+      "task_fixture_first",
+      STANDARD_REQUEST,
+      harness.observer,
+    )).resolves.toMatchObject({ status: "completed" });
+    await expect(harness.adapter.start(
+      "task_fixture_second",
+      STANDARD_REQUEST,
+      harness.observer,
+    )).resolves.toMatchObject({ status: "completed" });
   });
 
   it("routes asset-based tasks through their snapshot-bound service factory", async () => {

@@ -48,6 +48,7 @@ export {
 } from "./speech.js";
 export {
   createStandardInput,
+  recoverStandardInputV1,
   isStandardSafeJsonValue,
   standardDraftInputSchema,
   standardGenerateConfigurationSchema,
@@ -55,9 +56,11 @@ export {
   standardSafeJsonRecordSchema,
   standardSafeJsonValueSchema,
   type CreateStandardInputOptions,
-  type StandardDraftInputV1,
-  type StandardGenerateInputV1,
-  type StandardInputV1,
+  type StandardV1RetainedSnapshot,
+  type StandardV1VisualRecoveryContext,
+  type StandardDraftInputV2,
+  type StandardGenerateInputV2,
+  type StandardInputV2,
   type StandardSafeJsonRecord,
   type StandardSafeJsonValue,
 } from "./standard/index.js";
@@ -131,7 +134,7 @@ export {
   type BatchChildExecutionPort,
   type BatchChildOutcome,
   type BatchChildRequest,
-  type BatchCreateInputV1,
+  type BatchCreateInputV2,
   type BatchCreateOutputV1,
   type BatchItemV1,
   type BatchSummaryStore,

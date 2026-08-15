@@ -78,6 +78,7 @@ export function createDeterministicStandardCapabilities(
       runninghub_eligible: runningHubEligible,
       selection: {
         model_id: "fixture",
+        profile_id: deterministicProviderProfileId,
         provider_id: providerId,
         workflow_id: workflowId,
       },
@@ -95,18 +96,6 @@ export function createDeterministicStandardCapabilities(
   const registrations: UtilityStandardCapabilityRegistration[] = [
       {
         descriptor: {
-          adapter: { id: "local", version: "1.0.0" },
-          execution: "direct",
-          media_kind: "audio",
-          registry_identity: null,
-          runninghub_eligible: false,
-          selection: null,
-          supports_cancel: false,
-        },
-        profile_id: null,
-      },
-      {
-        descriptor: {
           adapter,
           execution: "direct",
           media_kind: "image",
@@ -114,6 +103,7 @@ export function createDeterministicStandardCapabilities(
           runninghub_eligible: false,
           selection: {
             model_id: "fixture",
+            profile_id: deterministicProviderProfileId,
             provider_id: "deterministic",
           },
           supports_cancel: false,
@@ -130,6 +120,7 @@ export function createDeterministicStandardCapabilities(
           runninghub_eligible: false,
           selection: {
             model_id: "fixture",
+            profile_id: deterministicProviderProfileId,
             provider_id: "deterministic",
           },
           supports_cancel: false,

@@ -1653,9 +1653,28 @@ describe("Batch IPC contracts", () => {
       n_scenes: 3,
       narration_max_words: 24,
       narration_min_words: 8,
-      visual: { max_prompt_words: 60, min_prompt_words: 30 },
+      speech: {
+        mode: "direct" as const,
+        selection: {
+          model_id: "speech-a",
+          profile_id: "provider_profile_01j00000000000000000000001",
+          provider_id: "provider-a",
+        },
+      },
+      text_selection: {
+        model_id: "text-a",
+        profile_id: "provider_profile_01j00000000000000000000002",
+        provider_id: "provider-a",
+      },
+      visual: {
+        max_prompt_words: 60,
+        min_prompt_words: 30,
+        model_id: "visual-a",
+        profile_id: "provider_profile_01j00000000000000000000003",
+        provider_id: "provider-a",
+      },
     },
-    schema_version: 1 as const,
+    schema_version: 2 as const,
     title_prefix: "Series",
     topics: ["first", "second"],
   };

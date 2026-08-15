@@ -130,6 +130,7 @@ interface ExecutionState<
   Services extends PipelineServices,
 > {
   readonly context: Context;
+  readonly checkpointSource: JsonObject | undefined;
   readonly externalTaskRefs: Record<string, string>;
   readonly requestSha256: string;
   readonly runtime: PipelineStepRuntime;
@@ -218,6 +219,7 @@ export class PipelineRunner {
       signal,
       "pipeline.started",
       {
+        checkpointSource: undefined,
         context,
         externalTaskRefs: {},
         requestSha256,
@@ -280,6 +282,7 @@ export class PipelineRunner {
       signal,
       "pipeline.resumed",
       {
+        checkpointSource: saved.context,
         context,
         externalTaskRefs: { ...saved.external_task_refs },
         requestSha256: saved.request_sha256,
@@ -341,10 +344,13 @@ export class PipelineRunner {
       return delivery;
     };
 
-    const createCheckpoint = (completedStage: PipelineStage | null, nextStage: PipelineStage | null) =>
-      parseCheckpoint({
+    const createCheckpoint = (completedStage: PipelineStage | null, nextStage: PipelineStage | null) => {
+      const checkpointContext = definition.projectCheckpointContext === undefined
+        ? context
+        : definition.projectCheckpointContext(context, state.checkpointSource);
+      return parseCheckpoint({
         completed_stage: completedStage,
-        context,
+        context: checkpointContext,
         external_task_refs: { ...state.externalTaskRefs },
         next_stage: nextStage,
         pipeline_id: definition.id,
@@ -354,6 +360,7 @@ export class PipelineRunner {
         task_id: taskId,
         updated_at: this.#clock.now().toISOString(),
       });
+    };
 
     const publishCheckpoint = (checkpoint: PipelineCheckpointV1): Promise<void> => {
       const publication = checkpointQueue.then(async () => {
