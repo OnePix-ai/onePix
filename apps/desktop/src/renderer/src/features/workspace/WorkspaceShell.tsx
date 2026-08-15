@@ -26,7 +26,9 @@ export interface WorkspaceShellProps {
   onOpenProjects(): void;
   onPanelReset(): void;
   onPanelResize(panel: WorkspacePanel, value: number): void;
+  onPanelResizeCommit(panel: WorkspacePanel, value: number): void;
   onRetryUtility(): void;
+  readonly panelResizeDisabled?: boolean;
   readonly panelWidths: WorkspacePanelWidths;
   readonly sidebar: React.ReactNode;
   readonly utilityState: HealthState;
@@ -51,7 +53,9 @@ export function WorkspaceShell({
   onOpenProjects,
   onPanelReset,
   onPanelResize,
+  onPanelResizeCommit,
   onRetryUtility,
+  panelResizeDisabled = false,
   panelWidths,
   sidebar,
   utilityState,
@@ -102,19 +106,23 @@ export function WorkspaceShell({
         {viewport === "wide" ? (
           <>
             <WorkspaceResizeHandle
+              disabled={panelResizeDisabled}
               label={t("workspace.resize.sidebar")}
               max={sidebarRange.max}
               min={sidebarRange.min}
               onChange={(value) => onPanelResize("sidebar", value)}
+              onCommit={(value) => onPanelResizeCommit("sidebar", value)}
               onReset={onPanelReset}
               panel="sidebar"
               value={panelWidths.sidebar}
             />
             <WorkspaceResizeHandle
+              disabled={panelResizeDisabled}
               label={t("workspace.resize.context")}
               max={contextRange.max}
               min={contextRange.min}
               onChange={(value) => onPanelResize("context", value)}
+              onCommit={(value) => onPanelResizeCommit("context", value)}
               onReset={onPanelReset}
               panel="context"
               value={panelWidths.context}

@@ -63,6 +63,11 @@ export type WorkspaceAction =
   | { readonly type: "new-task.title-changed"; readonly display_title: string }
   | { readonly type: "panels.reset"; readonly viewport_width: number }
   | {
+    readonly type: "panels.preferences-restored";
+    readonly values: Partial<WorkspacePanelWidths>;
+    readonly viewport_width: number;
+  }
+  | {
     readonly panel: WorkspacePanel;
     readonly type: "panels.resize";
     readonly value: number;
@@ -83,6 +88,21 @@ export const WORKSPACE_PANEL_LIMITS = Object.freeze({
 
 export const WORKSPACE_CENTER_MINIMUM = 640;
 export const WORKSPACE_SEPARATOR_LAYOUT_WIDTH = 1;
+
+export function workspacePanelWidthsFromSettings(
+  snapshot: Readonly<Record<string, unknown>>,
+): WorkspacePanelWidths {
+  return {
+    context: typeof snapshot.workspace_context_width === "number" &&
+        Number.isFinite(snapshot.workspace_context_width)
+      ? snapshot.workspace_context_width
+      : WORKSPACE_PANEL_DEFAULTS.context,
+    sidebar: typeof snapshot.workspace_sidebar_width === "number" &&
+        Number.isFinite(snapshot.workspace_sidebar_width)
+      ? snapshot.workspace_sidebar_width
+      : WORKSPACE_PANEL_DEFAULTS.sidebar,
+  };
+}
 
 export function workspaceViewport(width: number): WorkspaceViewport {
   if (!Number.isFinite(width) || width < 0) {
@@ -285,6 +305,14 @@ export function reduceWorkspaceState(
         ...state,
         panelWidths: clampWorkspacePanelWidths(
           WORKSPACE_PANEL_DEFAULTS,
+          action.viewport_width,
+        ),
+      };
+    case "panels.preferences-restored":
+      return {
+        ...state,
+        panelWidths: clampWorkspacePanelWidths(
+          action.values,
           action.viewport_width,
         ),
       };

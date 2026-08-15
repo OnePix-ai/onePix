@@ -5,6 +5,7 @@ import {
   initialWorkspaceState,
   reduceWorkspaceState,
   workspacePanelRange,
+  workspacePanelWidthsFromSettings,
   workspaceViewport,
 } from "../../src/renderer/src/features/workspace/workspace-state.js";
 
@@ -172,6 +173,30 @@ describe("workspace state", () => {
     });
     expect(oversized.panelWidths).toEqual({ context: 278, sidebar: 360 });
     expect(1_280 - 360 - 278 - 2).toBe(640);
+  });
+
+  test("reads only finite panel widths from the shared ordinary settings snapshot", () => {
+    expect(workspacePanelWidthsFromSettings({
+      ordinary: true,
+      provider_metadata: { untouched: true },
+      workspace_context_width: 310,
+      workspace_sidebar_width: 280,
+    })).toEqual({ context: 310, sidebar: 280 });
+    expect(workspacePanelWidthsFromSettings({
+      workspace_context_width: Number.POSITIVE_INFINITY,
+      workspace_sidebar_width: "320",
+    })).toEqual({ context: 260, sidebar: 220 });
+  });
+
+  test("re-clamps restored settings against the current viewport center budget", () => {
+    const restored = reduceWorkspaceState(initialWorkspaceState({ viewportWidth: 1_100 }), {
+      type: "panels.preferences-restored",
+      values: { context: 480, sidebar: 360 },
+      viewport_width: 1_100,
+    });
+    expect(restored.panelWidths).toEqual({ context: 220, sidebar: 238 });
+    expect(1_100 - restored.panelWidths.sidebar - restored.panelWidths.context - 2)
+      .toBe(640);
   });
 
   test("simultaneously clamps default panels at 1100px around a 640px center", () => {

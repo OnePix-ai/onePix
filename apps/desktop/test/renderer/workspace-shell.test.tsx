@@ -65,6 +65,7 @@ function ShellHarness({
         setWidths(clampWorkspacePanelWidths(WORKSPACE_PANEL_DEFAULTS, viewportWidth));
       }}
       onPanelResize={resize}
+      onPanelResizeCommit={() => undefined}
       onRetryUtility={() => undefined}
       panelWidths={widths}
       sidebar={<div>Projects</div>}
@@ -181,6 +182,7 @@ describe("WorkspaceShell", () => {
         max={360}
         min={184}
         onChange={onChange}
+        onCommit={() => undefined}
         onReset={() => undefined}
         panel="sidebar"
         value={220}
@@ -283,6 +285,7 @@ describe("WorkspaceShell", () => {
         onOpenProjects={() => undefined}
         onPanelReset={() => undefined}
         onPanelResize={() => undefined}
+        onPanelResizeCommit={() => undefined}
         onRetryUtility={retry}
         panelWidths={WORKSPACE_PANEL_DEFAULTS}
         sidebar={<div />}
@@ -313,5 +316,108 @@ describe("WorkspaceShell", () => {
     expect(appCss).toMatch(/\.workspace-root\s*\{[^}]*overflow:\s*hidden/s);
     expect(appCss).toMatch(/\.workspace-resize-handle--sidebar\s*\{[^}]*var\(--workspace-sidebar-width\)/s);
     expect(appCss).toMatch(/\.workspace-resize-handle--context\s*\{[^}]*var\(--workspace-context-width\)/s);
+  });
+
+  test("publishes live pointer changes but commits only the final resize value", () => {
+    const onChange = vi.fn();
+    const onCommit = vi.fn();
+    render(
+      <WorkspaceResizeHandle
+        label="Resize project sidebar"
+        max={360}
+        min={184}
+        onChange={onChange}
+        onCommit={onCommit}
+        onReset={() => undefined}
+        panel="sidebar"
+        value={220}
+      />,
+    );
+    const handle = screen.getByRole("separator", { name: "Resize project sidebar" });
+    installPointerCapture(handle);
+
+    fireEvent.pointerDown(handle, { button: 0, clientX: 220, pointerId: 13 });
+    fireEvent.pointerMove(window, { clientX: 240, pointerId: 13 });
+    fireEvent.pointerMove(window, { clientX: 270, pointerId: 13 });
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onCommit).not.toHaveBeenCalled();
+
+    fireEvent.pointerUp(window, { clientX: 270, pointerId: 13 });
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith(270);
+  });
+
+  test("commits each keyboard resize exactly once", () => {
+    const onChange = vi.fn();
+    const onCommit = vi.fn();
+    render(
+      <WorkspaceResizeHandle
+        label="Resize context panel"
+        max={480}
+        min={220}
+        onChange={onChange}
+        onCommit={onCommit}
+        onReset={() => undefined}
+        panel="context"
+        value={260}
+      />,
+    );
+    const handle = screen.getByRole("separator", { name: "Resize context panel" });
+
+    fireEvent.keyDown(handle, { key: "ArrowLeft", shiftKey: true });
+    expect(onChange).toHaveBeenCalledWith(292);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(onCommit).toHaveBeenCalledWith(292);
+  });
+
+  test("does not change or commit panel widths while settings are unavailable", () => {
+    const onChange = vi.fn();
+    const onCommit = vi.fn();
+    render(
+      <WorkspaceResizeHandle
+        disabled
+        label="Resize project sidebar"
+        max={360}
+        min={184}
+        onChange={onChange}
+        onCommit={onCommit}
+        onReset={() => undefined}
+        panel="sidebar"
+        value={220}
+      />,
+    );
+    const handle = screen.getByRole("separator", { name: "Resize project sidebar" });
+    expect(handle.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    fireEvent.pointerDown(handle, { button: 0, clientX: 220, pointerId: 21 });
+    fireEvent.pointerMove(window, { clientX: 280, pointerId: 21 });
+    fireEvent.pointerUp(window, { clientX: 280, pointerId: 21 });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
+  });
+
+  test("cleans a cancelled pointer drag without persisting its transient value", () => {
+    const onChange = vi.fn();
+    const onCommit = vi.fn();
+    render(
+      <WorkspaceResizeHandle
+        label="Resize project sidebar"
+        max={360}
+        min={184}
+        onChange={onChange}
+        onCommit={onCommit}
+        onReset={() => undefined}
+        panel="sidebar"
+        value={220}
+      />,
+    );
+    const handle = screen.getByRole("separator", { name: "Resize project sidebar" });
+    installPointerCapture(handle);
+    fireEvent.pointerDown(handle, { button: 0, clientX: 220, pointerId: 22 });
+    fireEvent.pointerMove(window, { clientX: 250, pointerId: 22 });
+    fireEvent.pointerCancel(window, { clientX: 250, pointerId: 22 });
+    expect(onChange).toHaveBeenCalledWith(250);
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(document.body.classList.contains("workspace-is-resizing")).toBe(false);
   });
 });

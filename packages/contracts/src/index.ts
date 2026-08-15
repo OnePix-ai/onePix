@@ -156,6 +156,12 @@ export {
 export { taskIdSchema, type TaskId } from "@onepix/domain";
 export { progressEventSchema, type ProgressEvent } from "./progress-event.js";
 export {
+  themePreferenceSchema,
+  workspacePanelPreferencesSchema,
+  type ThemePreference,
+  type WorkspacePanelPreferences,
+} from "./settings.js";
+export {
   updateErrorCodeSchema,
   updateStatusV1Schema,
   type UpdateErrorCode,

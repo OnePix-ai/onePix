@@ -29,42 +29,31 @@ import {
 import { WorkspaceContextPanel } from "./features/workspace/WorkspaceContextPanel.js";
 import { WorkspaceShell } from "./features/workspace/WorkspaceShell.js";
 import {
+  clampWorkspacePanelWidths,
   initialWorkspaceState,
   reduceWorkspaceState,
+  WORKSPACE_PANEL_DEFAULTS,
+  workspacePanelWidthsFromSettings,
   type WorkspaceDestination,
+  type WorkspacePanel,
 } from "./features/workspace/workspace-state.js";
 import {
   templateEntryRequest,
   type TemplateEntryRequest,
 } from "./features/templates/template-entry.js";
 import { LocaleProvider, useI18n } from "./localization/LocaleProvider.js";
-
-const workspacePanelWidthsStorageKey = "onepix.workspace.panel-widths.v1";
-
-function restoredPanelWidths(): { readonly context?: number; readonly sidebar?: number } {
-  try {
-    const value: unknown = JSON.parse(window.localStorage.getItem(
-      workspacePanelWidthsStorageKey,
-    ) ?? "null");
-    if (value === null || typeof value !== "object") return {};
-    const candidate = value as Record<string, unknown>;
-    return {
-      ...(typeof candidate.context === "number" ? { context: candidate.context } : {}),
-      ...(typeof candidate.sidebar === "number" ? { sidebar: candidate.sidebar } : {}),
-    };
-  } catch {
-    return {};
-  }
-}
+import { SettingsProvider, useSettings } from "./settings/SettingsProvider.js";
+import { ThemeProvider } from "./theme/ThemeProvider.js";
 
 function Workbench(): React.JSX.Element {
   const api = window.onePix;
   const { t } = useI18n();
+  const settings = useSettings();
   const [health, setHealth] = useState<HealthState>("loading");
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [workspace, dispatchWorkspace] = useReducer(
     reduceWorkspaceState,
-    { panelWidths: restoredPanelWidths(), viewportWidth: window.innerWidth },
+    { viewportWidth: window.innerWidth },
     initialWorkspaceState,
   );
   const [templateEntry, setTemplateEntry] = useState<TemplateEntryRequest>();
@@ -128,15 +117,43 @@ function Workbench(): React.JSX.Element {
   }, []);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        workspacePanelWidthsStorageKey,
-        JSON.stringify(workspace.panelWidths),
-      );
-    } catch {
-      // A blocked browser storage area only loses this cosmetic preference.
-    }
-  }, [workspace.panelWidths]);
+    if (settings.state !== "ready") return;
+    dispatchWorkspace({
+      type: "panels.preferences-restored",
+      values: workspacePanelWidthsFromSettings(settings.snapshot),
+      viewport_width: viewportWidth,
+    });
+  }, [
+    settings.snapshot.workspace_context_width,
+    settings.snapshot.workspace_sidebar_width,
+    settings.state,
+    viewportWidth,
+  ]);
+
+  const persistPanelResize = useCallback((
+    panel: WorkspacePanel,
+    value: number,
+  ): void => {
+    const next = clampWorkspacePanelWidths(
+      { ...workspace.panelWidths, [panel]: value },
+      viewportWidth,
+      panel,
+    );
+    dispatchWorkspace({ panel, type: "panels.resize", value, viewport_width: viewportWidth });
+    void settings.patch({
+      workspace_context_width: next.context,
+      workspace_sidebar_width: next.sidebar,
+    });
+  }, [settings.patch, viewportWidth, workspace.panelWidths]);
+
+  const resetPanelWidths = useCallback((): void => {
+    const next = clampWorkspacePanelWidths(WORKSPACE_PANEL_DEFAULTS, viewportWidth);
+    dispatchWorkspace({ type: "panels.reset", viewport_width: viewportWidth });
+    void settings.patch({
+      workspace_context_width: next.context,
+      workspace_sidebar_width: next.sidebar,
+    });
+  }, [settings.patch, viewportWidth]);
 
   const workflowCatalogChanged = useCallback(() => {
     setWorkflowCatalogRevision((revision) => revision + 1);
@@ -440,17 +457,16 @@ function Workbench(): React.JSX.Element {
       onDrawerClose={() => dispatchWorkspace({ type: "drawer.close" })}
       onOpenFiles={() => dispatchWorkspace({ drawer: "files", type: "drawer.open" })}
       onOpenProjects={() => dispatchWorkspace({ drawer: "projects", type: "drawer.open" })}
-      onPanelReset={() => dispatchWorkspace({
-        type: "panels.reset",
-        viewport_width: viewportWidth,
-      })}
+      onPanelReset={resetPanelWidths}
       onPanelResize={(panel, value) => dispatchWorkspace({
         panel,
         type: "panels.resize",
         value,
         viewport_width: viewportWidth,
       })}
+      onPanelResizeCommit={persistPanelResize}
       onRetryUtility={() => void refreshHealth()}
+      panelResizeDisabled={settings.state !== "ready"}
       panelWidths={workspace.panelWidths}
       sidebar={navigation}
       utilityState={health}
@@ -504,8 +520,12 @@ function configurationLabel(
 export default function App(): React.JSX.Element {
   const api = window.onePix;
   return (
-    <LocaleProvider settings={api.settings}>
-      <Workbench />
-    </LocaleProvider>
+    <SettingsProvider settings={api.settings}>
+      <LocaleProvider>
+        <ThemeProvider>
+          <Workbench />
+        </ThemeProvider>
+      </LocaleProvider>
+    </SettingsProvider>
   );
 }
