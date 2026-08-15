@@ -1166,4 +1166,85 @@ describe("UtilitySkillCatalogService", () => {
     expect(catalog.resolve({ id: "approved.local", version: "1.0.0" }))
       .toMatchObject({ instructions: "Plan a storyboard using reviewed local context." });
   });
+
+  test("keeps Agent delete and activation pending until a human acts", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-library-agent-approval-"));
+    const { catalog, skills } = skillCatalogFixture();
+    let approvalSequence = 0;
+    let auditSequence = 0;
+    const emptyPackaged: PackagedLibraryCatalog = Object.freeze({
+      get(): ManagedLibraryRecordV1 | undefined {
+        return undefined;
+      },
+      list(): readonly ManagedLibraryRecordV1[] {
+        return Object.freeze([]);
+      },
+    });
+    const records = new FileLibraryRecordRepository(root);
+    const service = new LibraryManagementService({
+      approvalLifetimeMs: 60_000,
+      approvals: new FileLibraryApprovalStore(root),
+      audit: new FileLibraryAuditStore(root),
+      clock: { now: () => "2099-01-01T00:00:00.000Z" },
+      digest: {
+        async digest(value) {
+          return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+        },
+      },
+      ids: {
+        nextApprovalId: () => `approval-${approvalSequence += 1}`,
+        nextAuditEventId: () => `audit-${auditSequence += 1}`,
+      },
+      materialization: {
+        async apply() {},
+        async remove() {},
+      },
+      packaged: emptyPackaged,
+      records,
+      skills,
+    });
+    const draft = skillRecord({
+      id: "agent-managed-skill",
+      manifest: skillManifest({ id: "agent.managed" }),
+    });
+    await service.mutate({
+      actor: "agent",
+      expected_revision: null,
+      operation: "upsert",
+      record: { ...draft, origin: "agent-created" },
+      record_id: draft.id,
+      schema_version: 1,
+    });
+
+    const activation = await service.mutate({
+      actor: "agent",
+      expected_revision: 0,
+      operation: "activate",
+      record_id: draft.id,
+      schema_version: 1,
+    });
+    expect(activation).toMatchObject({ status: "approval_required" });
+    expect(await service.get(draft.id)).toMatchObject({ status: "draft" });
+    expect(catalog.resolve({ id: "agent.managed", version: "1.0.0" })).toBeUndefined();
+
+    const deletion = await service.mutate({
+      actor: "agent",
+      expected_revision: 0,
+      operation: "delete",
+      record_id: draft.id,
+      schema_version: 1,
+    });
+    expect(deletion).toMatchObject({ status: "approval_required" });
+    expect(await records.get(draft.id)).toMatchObject({ status: "draft" });
+
+    await expect(service.mutate({
+      actor: "agent",
+      approval_id: "model-supplied-proof",
+      expected_revision: 0,
+      operation: "delete",
+      record_id: draft.id,
+      schema_version: 1,
+    })).rejects.toMatchObject({ code: "approval_error" });
+    expect(await records.get(draft.id)).toMatchObject({ status: "draft" });
+  });
 });

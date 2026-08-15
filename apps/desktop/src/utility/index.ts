@@ -21,6 +21,16 @@ import {
   type JsonValue,
 } from "@onepix/application";
 import {
+  LibraryManagementService,
+  libraryScopeSchema,
+  managedKnowledgeCollectionSchema,
+  managedKnowledgeDocumentSchema,
+  managedMemoryRecordSchema,
+  managedSkillRecordSchema,
+  type ManagedLibraryRecordV1,
+  type PackagedLibraryCatalog,
+} from "@onepix/library-management";
+import {
   utilityEventSchema,
   type ProviderUtilityControl,
   type UtilityEvent,
@@ -45,6 +55,8 @@ import {
   FileAgentSessionStore,
   FileAgentTraceStore,
   FileDocumentStore,
+  FileLibraryApprovalStore,
+  FileLibraryAuditStore,
   FileLibraryRecordRepository,
   FileMemoryStore,
   FsHistoryRepository,
@@ -86,8 +98,13 @@ import {
   type SkillManifestV1,
 } from "@onepix/skills";
 import {
+  createLibraryToolDefinitions,
   createMediaToolDefinitions,
   ToolRegistry,
+  type AgentLibraryManagementPort,
+  type AgentLibraryMutationInput,
+  type AgentLibraryMutationOutput,
+  type AnyToolDefinition,
 } from "@onepix/tools";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 
@@ -890,8 +907,86 @@ const libraryMaterialization = new UtilityLibraryMaterializationService({
   packaged: packagedKnowledge,
 });
 await libraryMaterialization.materializeManagedRecords(await libraryRecords.list());
-const agentTools = new ToolRegistry(createMediaToolDefinitions());
 const builtinAgentSkills = loadBuiltinAgentSkills(resourcesRoot);
+const packagedSkillRecords = Object.freeze(builtinAgentSkills.map((manifest) =>
+  managedSkillRecordSchema.parse({
+    created_at: "2026-08-12T00:00:00.000Z",
+    id: `skill.${manifest.id}`,
+    kind: "skill",
+    manifest,
+    origin: "packaged",
+    revision: 0,
+    schema_version: 1,
+    scope: { kind: "global" },
+    status: "active",
+    updated_at: "2026-08-12T00:00:00.000Z",
+    validation_issues: [],
+  })
+));
+const packagedLibraryRecords = Object.freeze([
+  ...packagedKnowledge.list(),
+  ...packagedSkillRecords,
+]);
+const packagedLibraryRecordsById = new Map(
+  packagedLibraryRecords.map((record) => [record.id, record]),
+);
+if (packagedLibraryRecordsById.size !== packagedLibraryRecords.length) {
+  throw new Error("Duplicate packaged library record");
+}
+const packagedLibraries: PackagedLibraryCatalog = Object.freeze({
+  get(recordId: string): ManagedLibraryRecordV1 | undefined {
+    return packagedLibraryRecordsById.get(recordId);
+  },
+  list(): readonly ManagedLibraryRecordV1[] {
+    return packagedLibraryRecords;
+  },
+});
+let libraryManagementService: LibraryManagementService | undefined;
+const agentLibraryPortValue: AgentLibraryManagementPort = {
+  async list(input: Parameters<AgentLibraryManagementPort["list"]>[0]) {
+    const records = await requireLibraryManagementService(libraryManagementService).list();
+    return Object.freeze(records
+      .filter((record) => libraryRecordMatchesAgentQuery(record, input.kind, input.scope))
+      .slice(0, input.limit)
+      .map((record) => Object.freeze({
+        id: record.id,
+        kind: agentLibraryKind(record),
+        revision: record.revision,
+        status: record.status,
+        updated_at: record.updated_at,
+      })));
+  },
+  async mutate(input: AgentLibraryMutationInput) {
+    const service = requireLibraryManagementService(libraryManagementService);
+    const result = input.operation === "draft-upsert"
+      ? await service.mutate({
+          actor: "agent",
+          expected_revision: input.expected_revision,
+          operation: "upsert",
+          record: createAgentDraftRecord(
+            input,
+            await service.get(input.record_id),
+            clock.now().toISOString(),
+          ),
+          record_id: input.record_id,
+          schema_version: 1,
+        })
+      : await service.mutate({
+          actor: "agent",
+          expected_revision: input.expected_revision,
+          operation: input.operation,
+          record_id: input.record_id,
+          schema_version: 1,
+        });
+    return agentLibraryMutationOutput(input.record_id, result);
+  },
+};
+const agentLibraryPort = Object.freeze(agentLibraryPortValue);
+const agentToolDefinitions = Object.freeze([
+  ...createMediaToolDefinitions(),
+  ...createLibraryToolDefinitions(agentLibraryPort),
+]) as readonly AnyToolDefinition[];
+const agentTools = new ToolRegistry(agentToolDefinitions);
 const agentSkills = new DynamicSkillCatalog(new SkillRegistry(
   agentTools,
   builtinAgentSkills,
@@ -905,16 +1000,31 @@ const agentPipelines = Object.freeze([
 ] as const);
 const librarySkills = new UtilitySkillCatalogService({
   catalog: agentSkills,
-  packaged: builtinAgentSkills.map((manifest) => Object.freeze({
-    manifest,
-    record_id: `skill.${manifest.id}`,
+  packaged: packagedSkillRecords.map((record) => Object.freeze({
+    manifest: record.manifest,
+    record_id: record.id,
   })),
   pipelines: agentPipelines,
   records: libraryRecords,
   tools: agentTools,
 });
+libraryManagementService = new LibraryManagementService({
+  approvalLifetimeMs: 15 * 60_000,
+  approvals: new FileLibraryApprovalStore(agentRoot),
+  audit: new FileLibraryAuditStore(agentRoot),
+  clock: { now: () => clock.now().toISOString() },
+  digest: { digest: canonicalSha256 },
+  ids: {
+    nextApprovalId: () => `library_approval_${randomBytes(16).toString("hex")}`,
+    nextAuditEventId: () => `library_audit_${randomBytes(16).toString("hex")}`,
+  },
+  materialization: libraryMaterialization,
+  packaged: packagedLibraries,
+  records: libraryRecords,
+  skills: librarySkills,
+});
 await librarySkills.activate([]);
-const agentToolMetadata = await createAgentToolMetadata();
+const agentToolMetadata = await createAgentToolMetadata(agentToolDefinitions);
 const agentContext = new ContextAssembler({
   documents: agentDocuments,
   memory: agentMemory,
@@ -1041,6 +1151,7 @@ function loadBuiltinAgentSkills(root: string): readonly SkillManifestV1[] {
     "batch.v1.json",
     "digital-human.v1.json",
     "image-to-video.v1.json",
+    "library-management.v1.json",
     "script-to-video.v1.json",
   ] as const;
   return Object.freeze(files.map((file) => {
@@ -1049,13 +1160,18 @@ function loadBuiltinAgentSkills(root: string): readonly SkillManifestV1[] {
   }));
 }
 
-async function createAgentToolMetadata(): Promise<readonly AgentToolMetadataV1[]> {
+async function createAgentToolMetadata(
+  definitions: readonly AnyToolDefinition[],
+): Promise<readonly AgentToolMetadataV1[]> {
   const descriptions: Readonly<Record<string, string>> = {
+    "library.change-request": "Propose a revision-aware library change for explicit human approval.",
+    "library.draft-upsert": "Create or update bounded local Memory, Knowledge, or declarative Skill drafts.",
+    "library.read": "Read bounded library record summaries without storage or filesystem authority.",
     "media.process": "Process bounded local media through the existing Pipeline Tool boundary.",
     "media.render": "Render a bounded preview through the existing Pipeline Tool boundary.",
     "speech.synthesize": "Synthesize approved speech through the existing Pipeline Tool boundary.",
   };
-  const metadata = await Promise.all(createMediaToolDefinitions().map(async (definition) =>
+  const metadata = await Promise.all(definitions.map(async (definition) =>
     agentToolMetadataSchema.parse({
       approval: definition.approval,
       description: descriptions[definition.id],
@@ -1076,6 +1192,116 @@ async function createAgentToolMetadata(): Promise<readonly AgentToolMetadataV1[]
   return Object.freeze(metadata.sort((left, right) =>
     left.id.localeCompare(right.id) || left.version.localeCompare(right.version)
   ));
+}
+
+function requireLibraryManagementService(
+  service: LibraryManagementService | undefined,
+): LibraryManagementService {
+  if (service === undefined) throw new Error("Library management service is unavailable");
+  return service;
+}
+
+function sameLibraryScope(
+  record: ManagedLibraryRecordV1,
+  scope: Parameters<AgentLibraryManagementPort["list"]>[0]["scope"],
+): boolean {
+  return record.scope.kind === scope.kind && (
+    scope.kind === "global" || (
+      record.scope.kind === "project" && record.scope.project_id === scope.project_id
+    )
+  );
+}
+
+function agentLibraryKind(
+  record: ManagedLibraryRecordV1,
+): "knowledge" | "memory" | "skill" {
+  if (record.kind === "memory" || record.kind === "skill") return record.kind;
+  return "knowledge";
+}
+
+function libraryRecordMatchesAgentQuery(
+  record: ManagedLibraryRecordV1,
+  kind: "knowledge" | "memory" | "skill",
+  scope: Parameters<AgentLibraryManagementPort["list"]>[0]["scope"],
+): boolean {
+  return agentLibraryKind(record) === kind && sameLibraryScope(record, scope);
+}
+
+function createAgentDraftRecord(
+  input: Extract<AgentLibraryMutationInput, { readonly operation: "draft-upsert" }>,
+  current: ManagedLibraryRecordV1 | undefined,
+  timestamp: string,
+): ManagedLibraryRecordV1 {
+  const kind = input.record.kind;
+  const scope = libraryScopeSchema.parse(input.record.scope);
+  const common = {
+    created_at: current?.created_at ?? timestamp,
+    id: input.record_id,
+    origin: "agent-created" as const,
+    revision: input.expected_revision ?? 0,
+    schema_version: 1 as const,
+    scope,
+    updated_at: timestamp,
+  };
+  if (kind === "memory") {
+    return managedMemoryRecordSchema.parse({
+      ...common,
+      content: input.record.content,
+      kind,
+      name: input.record.name,
+      status: current?.kind === "memory" ? current.status : "active",
+    });
+  }
+  if (kind === "knowledge-collection") {
+    return managedKnowledgeCollectionSchema.parse({
+      ...common,
+      description: input.record.description,
+      display_name: input.record.display_name,
+      kind,
+      status: "disabled",
+      version: input.record.version,
+    });
+  }
+  if (kind === "knowledge-document") {
+    return managedKnowledgeDocumentSchema.parse({
+      ...common,
+      collection_id: input.record.collection_id,
+      content: input.record.content,
+      display_name: input.record.display_name,
+      kind,
+      status: "disabled",
+    });
+  }
+  if (kind === "skill") {
+    return managedSkillRecordSchema.parse({
+      ...common,
+      kind,
+      manifest: input.record.manifest,
+      status: "draft",
+      validation_issues: [],
+    });
+  }
+  throw new Error("Invalid Agent library draft");
+}
+
+function agentLibraryMutationOutput(
+  recordId: string,
+  result: Awaited<ReturnType<LibraryManagementService["mutate"]>>,
+): AgentLibraryMutationOutput {
+  if (result.status === "approval_required") {
+    return Object.freeze({ approval_id: result.approval_id, status: result.status });
+  }
+  if (result.status === "applied" && result.record !== null) {
+    return Object.freeze({
+      record_id: result.record.id,
+      revision: result.record.revision,
+      status: result.status,
+    });
+  }
+  return Object.freeze({
+    record_id: recordId,
+    status: result.status === "invalid" ? "invalid" as const : "conflict" as const,
+  });
 }
 
 function fixtureProviderControl(

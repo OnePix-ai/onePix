@@ -1,7 +1,11 @@
 import { resolve } from "node:path";
 
 import { SkillRegistry } from "@onepix/skills";
-import { ToolRegistry, createMediaToolDefinitions } from "@onepix/tools";
+import {
+  ToolRegistry,
+  createLibraryToolDefinitions,
+  createMediaToolDefinitions,
+} from "@onepix/tools";
 import { describe, expect, test } from "vitest";
 
 import {
@@ -15,6 +19,7 @@ const expectedCatalog = [
   "batch",
   "digital-human",
   "image-to-video",
+  "library-management",
   "script-to-video",
 ];
 
@@ -38,6 +43,7 @@ describe("reviewed built-in Agent Skills", () => {
         ["batch", "standard"],
         ["digital-human", "digital-human"],
         ["image-to-video", "image-to-video"],
+        ["library-management", undefined],
         ["script-to-video", "standard"],
       ]);
     expect(scanExecutableSyntax(result.manifests)).toEqual([]);
@@ -48,7 +54,17 @@ describe("reviewed built-in Agent Skills", () => {
       mode: "check",
       repositoryRoot: resolve(import.meta.dirname, "../.."),
     });
-    const tools = new ToolRegistry(createMediaToolDefinitions());
+    const tools = new ToolRegistry([
+      ...createMediaToolDefinitions(),
+      ...createLibraryToolDefinitions({
+        async list() {
+          return [];
+        },
+        async mutate(input) {
+          return { record_id: input.record_id, status: "conflict" };
+        },
+      }),
+    ]);
     const registry = new SkillRegistry(tools, result.manifests);
 
     expect(registry.list().map(({ id }) => id)).toEqual(expectedCatalog);
@@ -64,9 +80,17 @@ describe("reviewed built-in Agent Skills", () => {
     });
 
     for (const manifest of result.manifests) {
-      expect(manifest.input_schema_id).toBe(`onepix.execution.${manifest.id}.v1`);
+      expect(manifest.input_schema_id).toBe(
+        manifest.id === "library-management"
+          ? "onepix.library-management.request.v1"
+          : `onepix.execution.${manifest.id}.v1`,
+      );
       expect(manifest.output_schema_id).toBe("onepix.agent.plan-candidate.v2");
-      expect(manifest.retrieval_scopes).toEqual(["run", "project", "user", "episodic"]);
+      expect(manifest.retrieval_scopes).toEqual(
+        manifest.id === "library-management"
+          ? undefined
+          : ["run", "project", "user", "episodic"],
+      );
       expect(manifest.schema_version).toBe(1);
       expect(manifest.plan_template).toContain("approval");
     }
