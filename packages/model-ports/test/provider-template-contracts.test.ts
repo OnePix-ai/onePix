@@ -140,6 +140,47 @@ describe("provider template contracts", () => {
     })).toThrow();
   });
 
+  it("keeps variable model catalogs provider-neutral, bounded, and template-owned", () => {
+    const refreshable = providerTemplateSchema.parse({
+      capabilities: ["text"],
+      display_name: "Refreshable text",
+      editable_fields: [{ kind: "model-id", name: "model_id" }],
+      model_catalog: { max_models: 10_000, mode: "refreshable" },
+      profile_defaults: profileDefaults,
+      provider_id: "openai-compatible",
+      template_id: "openai-compatible",
+      template_version: 1,
+    });
+    expect(refreshable.model_catalog).toEqual({
+      max_models: 10_000,
+      mode: "refreshable",
+    });
+    expect(Object.isFrozen(refreshable.model_catalog)).toBe(true);
+
+    for (const model_catalog of [
+      undefined,
+      { max_models: 9_999, mode: "refreshable" },
+      { max_models: 10_000, mode: "dynamic" },
+      { max_models: 10_000, mode: "refreshable", provider_id: "openai" },
+    ]) {
+      expect(providerTemplateSchema.safeParse({
+        ...refreshable,
+        model_catalog,
+      }).success).toBe(false);
+    }
+    expect(providerTemplateSchema.safeParse({
+      ...refreshable,
+      editable_fields: [],
+    }).success).toBe(false);
+    expect(providerTemplateSchema.safeParse({
+      ...refreshable,
+      profile_defaults: {
+        ...profileDefaults,
+        models: [textModel, { ...textModel, model_id: "second" }],
+      },
+    }).success).toBe(false);
+  });
+
   it("keeps optional Bearer and HTTPS-or-loopback template metadata closed", () => {
     const dual = providerTemplateSchema.parse({
       capabilities: ["text"],

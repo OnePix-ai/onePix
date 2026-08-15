@@ -258,6 +258,7 @@ function harness(
   api: OnePixApi;
   create: ReturnType<typeof vi.fn<OnePixApi["providers"]["create"]>>;
   remove: ReturnType<typeof vi.fn<OnePixApi["providers"]["remove"]>>;
+  refreshModels: ReturnType<typeof vi.fn<OnePixApi["providers"]["refreshModels"]>>;
   setCredential: ReturnType<typeof vi.fn<OnePixApi["providers"]["setCredential"]>>;
   setDefault: ReturnType<typeof vi.fn<OnePixApi["providers"]["setDefault"]>>;
   test: ReturnType<typeof vi.fn<OnePixApi["providers"]["test"]>>;
@@ -372,6 +373,17 @@ function harness(
         profile_id === command.profile_id
       )?.provider_id ?? "fixture-provider",
     }));
+  const refreshModels = vi.fn<OnePixApi["providers"]["refreshModels"]>()
+    .mockImplementation(async (profileId) => {
+      const index = storedProfiles.findIndex(({ profile_id }) => profile_id === profileId);
+      const current = storedProfiles[index];
+      if (current === undefined) throw new Error("Missing profile ID");
+      const models = ["alpha-model", current.models[0]!.model_id].sort().map(
+        (modelId) => ({ ...current.models[0]!, model_id: modelId }),
+      );
+      storedProfiles[index] = { ...current, models };
+      return { models, profile_id: profileId, stale: false };
+    });
   return {
     api: {
       agent: {
@@ -420,6 +432,7 @@ function harness(
         create,
         i2vCatalog: async () => [],
         list: async () => storedProfiles,
+        refreshModels,
         remove,
         refreshWorkflows: async (profileId) => ({
           profile_id: profileId,
@@ -475,6 +488,7 @@ function harness(
     },
     create,
     remove,
+    refreshModels,
     setCredential,
     setDefault,
     test,
@@ -516,6 +530,93 @@ describe("ProviderSettings localization", () => {
       name: "验证 OpenAI-compatible Text",
     })).toBeDefined();
     expect(screen.getByRole("button", { name: "保存服务商" })).toBeDefined();
+  });
+});
+
+describe("ProviderSettings model refresh", () => {
+  it("refreshes one template-declared catalog by profile ID and renders the safe models", async () => {
+    const refreshableProfile: RendererProviderProfile = {
+      ...PROFILES[0]!,
+      alias: "OpenAI Primary",
+      connection_mode: "remote-safe",
+      credential_configured: true,
+      display_name: "OpenAI",
+      enabled: true,
+      models: [{
+        ...PROFILES[0]!.models[0]!,
+        model_id: "current-model",
+        provider_id: "openai",
+      }],
+      provider_id: "openai",
+      template_id: "openai",
+    };
+    const refreshableTemplate = {
+      ...providerTemplate(refreshableProfile, [
+        { kind: "model-id" as const, name: "model_id" },
+      ]),
+      model_catalog: {
+        max_models: 10_000 as const,
+        mode: "refreshable" as const,
+      },
+    };
+    const fixture = harness([refreshableProfile], [refreshableTemplate]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI Primary OpenAI",
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
+
+    expect(fixture.refreshModels).toHaveBeenCalledWith(refreshableProfile.profile_id);
+    expect(await screen.findByText("Models refreshed")).toBeDefined();
+    expect(screen.getByText("alpha-model")).toBeDefined();
+    expect(screen.getByText("current-model")).toBeDefined();
+    expect(screen.queryByLabelText("Model ID")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    const command = fixture.update.mock.calls.at(-1)?.[0];
+    expect(command).toEqual({
+      alias: "OpenAI Primary",
+      profile_id: refreshableProfile.profile_id,
+    });
+    expect(command).not.toHaveProperty("model_ids");
+  });
+
+  it("does not expose model refresh for templates without closed refresh metadata", async () => {
+    const fixture = harness([PROFILES[0]!], [PROVIDER_TEMPLATES[0]!]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+    expect(screen.queryByRole("button", { name: "Refresh models" })).toBeNull();
+  });
+
+  it("keeps refresh unavailable for a disabled refreshable profile", async () => {
+    const refreshableProfile: RendererProviderProfile = {
+      ...PROFILES[0]!,
+      credential_configured: true,
+      enabled: false,
+      provider_id: "openai",
+      template_id: "openai",
+    };
+    const refreshableTemplate = {
+      ...providerTemplate(refreshableProfile, [
+        { kind: "model-id" as const, name: "model_id" },
+      ]),
+      model_catalog: {
+        max_models: 10_000 as const,
+        mode: "refreshable" as const,
+      },
+    };
+    const fixture = harness([refreshableProfile], [refreshableTemplate]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", {
+      name: refreshableProfile.alias,
+    }));
+
+    expect(screen.getByRole("button", { name: "Refresh models" }))
+      .toHaveProperty("disabled", true);
+    expect(fixture.refreshModels).not.toHaveBeenCalled();
   });
 });
 

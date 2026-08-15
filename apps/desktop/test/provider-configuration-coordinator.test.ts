@@ -12,6 +12,7 @@ import {
   type PreparedProviderWorkflowRefresh,
 } from "@onepix/contracts";
 import {
+  assertProfileMatchesTemplate,
   createProfileFromTemplate,
   createProviderConfigSnapshot,
 } from "@onepix/provider-adapters";
@@ -480,6 +481,130 @@ function createRefreshHarness() {
     utility,
   });
   return { coordinator, events, newSnapshot, settings, utility };
+}
+
+function createModelRefreshHarness() {
+  const events: string[] = [];
+  const base = createProfileFromTemplate({
+    alias: "Primary OpenAI",
+    profile_id: PROFILE_ID,
+    template_id: "openai",
+  });
+  const profile = assertProfileMatchesTemplate({
+    ...base,
+    credential_ref: CREDENTIAL_REF,
+    enabled: true,
+    models: base.models.map((model) => ({
+      ...model,
+      model_id: "current-model",
+    })),
+  });
+  const sibling = createProfileFromTemplate({
+    alias: "Sibling OpenAI",
+    profile_id: "provider_profile_01j00000000000000000000001",
+    template_id: "openai",
+  });
+  const oldSnapshot = createProviderConfigSnapshot({
+    defaults: {
+      text: {
+        model_id: profile.models[0]!.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      },
+    },
+    profiles: [profile, sibling],
+    revision: 20,
+    schema_version: 4,
+  });
+  const refreshedModels = ["current-model", "new-model"].map((modelId) => ({
+    ...profile.models[0]!,
+    model_id: modelId,
+  }));
+  const refreshedProfile = { ...profile, models: refreshedModels };
+  const newSnapshot = createProviderConfigSnapshot({
+    defaults: oldSnapshot.defaults,
+    profiles: [refreshedProfile, sibling],
+    revision: 21,
+    schema_version: 4,
+  });
+  let current = oldSnapshot;
+  let activeSnapshotId: ProviderSnapshotId | null = oldSnapshot.snapshot_id;
+  const settings = {
+    async commitPrepared() {
+      events.push("settings.commit");
+      current = newSnapshot;
+      return this.candidate;
+    },
+    current: () => current,
+    async discardPrepared() {
+      events.push("settings.discard");
+    },
+    candidate: {
+      prepared_settings_id: "model-refresh-settings-candidate",
+      profile: refreshedProfile,
+      snapshot: newSnapshot,
+    } as PreparedProviderSettingsUpdate,
+    async prepareModelRefresh(profileId: ProviderProfileId, models: unknown) {
+      events.push("settings.prepare-models");
+      expect(profileId).toBe(profile.profile_id);
+      expect(models).toEqual(refreshedModels);
+      return this.candidate;
+    },
+    async prepareUpsert() {
+      throw new Error("Model refresh does not use legacy upsert");
+    },
+  };
+  const utility = {
+    activeSnapshotId: () => activeSnapshotId,
+    async activatePrepared() {
+      events.push("utility.activate");
+      activeSnapshotId = newSnapshot.snapshot_id;
+      return { snapshot_id: newSnapshot.snapshot_id };
+    },
+    async discardPrepared() {
+      events.push("utility.discard");
+    },
+    async prepareSnapshot(value: ProviderConfigSnapshot) {
+      events.push("utility.prepare");
+      expect(value).toEqual(newSnapshot);
+      return {
+        prepared_id: "model-refresh-utility-candidate",
+        snapshot_id: newSnapshot.snapshot_id,
+      };
+    },
+    async refreshModels(profileId: ProviderProfileId) {
+      events.push("utility.refresh-models");
+      expect(profileId).toBe(profile.profile_id);
+      return {
+        models: refreshedModels,
+        profile_id: profile.profile_id,
+        stale: false as const,
+      };
+    },
+    async prepareWorkflowRefresh() {
+      throw new Error("Model refresh does not use workflow refresh");
+    },
+    async restartAndApply(value: ProviderConfigSnapshot) {
+      events.push("utility.restart");
+      activeSnapshotId = value.snapshot_id;
+      return { snapshot_id: value.snapshot_id };
+    },
+  };
+  const coordinator = new ProviderConfigurationCoordinator({
+    initialSnapshotId: oldSnapshot.snapshot_id,
+    settings,
+    utility,
+  });
+  return {
+    coordinator,
+    events,
+    oldSnapshot,
+    profile,
+    refreshedModels,
+    settings,
+    sibling,
+    utility,
+  };
 }
 
 describe("ProviderConfigurationCoordinator", () => {
@@ -1114,6 +1239,82 @@ describe("ProviderConfigurationCoordinator", () => {
     expect(harness.events).toContain("utility.restart");
     expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(false);
     expect(harness.coordinator.isReady(NEW_SNAPSHOT_ID)).toBe(false);
+  });
+
+  it("refreshes models for one profile through the atomic snapshot lane without mutating its sibling", async () => {
+    const harness = createModelRefreshHarness();
+    const siblingBefore = structuredClone(harness.sibling);
+    const defaultsBefore = structuredClone(harness.oldSnapshot.defaults);
+
+    await expect(harness.coordinator.refreshModels(harness.profile.profile_id))
+      .resolves.toEqual({
+        models: harness.refreshedModels,
+        profile_id: harness.profile.profile_id,
+        stale: false,
+      });
+
+    expect(harness.events).toEqual([
+      "utility.refresh-models",
+      "settings.prepare-models",
+      "utility.prepare",
+      "settings.commit",
+      "utility.activate",
+    ]);
+    expect(harness.settings.current().defaults).toEqual(defaultsBefore);
+    expect(harness.settings.current().profiles[1]).toEqual(siblingBefore);
+    expect(harness.settings.current().profiles[0]).toMatchObject({
+      alias: harness.profile.alias,
+      config: harness.profile.config,
+      credential_ref: harness.profile.credential_ref,
+      enabled: harness.profile.enabled,
+      endpoint: harness.profile.endpoint,
+      limits: harness.profile.limits,
+      models: harness.refreshedModels,
+    });
+  });
+
+  it("fails a model refresh that omits the current default before persistence or activation", async () => {
+    const harness = createModelRefreshHarness();
+    harness.utility.refreshModels = async (profileId: ProviderProfileId) => {
+      harness.events.push("utility.refresh-models");
+      return {
+        models: [{
+          ...harness.refreshedModels[0]!,
+          model_id: "different-model",
+        }],
+        profile_id: profileId,
+        stale: false as const,
+      };
+    };
+
+    await expect(harness.coordinator.refreshModels(harness.profile.profile_id))
+      .rejects.toThrow("Provider configuration update failed");
+
+    expect(harness.events).toEqual(["utility.refresh-models"]);
+    expect(harness.settings.current()).toEqual(harness.oldSnapshot);
+    expect(harness.coordinator.isReady(harness.oldSnapshot.snapshot_id)).toBe(true);
+  });
+
+  it("discards a forged model refresh candidate before Utility prepare or persistence", async () => {
+    const harness = createModelRefreshHarness();
+    harness.settings.candidate = {
+      ...harness.settings.candidate,
+      snapshot: {
+        ...harness.settings.candidate.snapshot,
+        defaults: {},
+      },
+    };
+
+    await expect(harness.coordinator.refreshModels(harness.profile.profile_id))
+      .rejects.toMatchObject({ code: "PROVIDER_CONFIGURATION_FAILED" });
+
+    expect(harness.events).toEqual([
+      "utility.refresh-models",
+      "settings.prepare-models",
+      "settings.discard",
+    ]);
+    expect(harness.settings.current()).toEqual(harness.oldSnapshot);
+    expect(harness.coordinator.isReady(harness.oldSnapshot.snapshot_id)).toBe(true);
   });
 
   it("serializes overlapping profile writes", async () => {

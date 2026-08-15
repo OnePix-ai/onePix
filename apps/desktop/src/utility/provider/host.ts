@@ -9,6 +9,7 @@ import {
   type ProviderConnectionTestResult,
   type ImageToVideoCapabilityEntry,
   type PreparedProviderWorkflowRefresh,
+  type ProviderModelCatalogRefresh,
   type ProviderUtilityControl,
   type WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
@@ -63,6 +64,7 @@ import { createActionTransferCapabilityCatalog } from
   "./action-transfer-catalog.js";
 import {
   createUtilityLlmRegistration,
+  createUtilityLlmModelRefresher,
   isUtilityLlmTemplateIdentity,
 } from "./llm-composition.js";
 
@@ -126,6 +128,10 @@ export interface UtilityDirectMediaHostDependencies {
 
 interface RegistryBundle {
   readonly connectionTests: ReadonlyMap<string, ProviderConnectionCapability>;
+  readonly modelRefreshers: ReadonlyMap<
+    string,
+    (signal: AbortSignal) => Promise<readonly import("@onepix/model-ports").ModelDescriptor[]>
+  >;
   readonly registry: ImmutableProviderRegistrySnapshot;
 }
 
@@ -222,6 +228,29 @@ export class UtilityProviderHost implements ProviderUtilityControl {
         profile_id: profileId as ProviderProfileId,
       })
     ));
+  }
+
+  async refreshModels(
+    profileId: ProviderProfileId,
+    signal: AbortSignal,
+  ): Promise<ProviderModelCatalogRefresh> {
+    this.#assertAvailable();
+    const active = this.#active;
+    const refresh = active?.modelRefreshers.get(profileId);
+    if (active === undefined || refresh === undefined) {
+      throw new UtilityProviderHostError("CONFIG_INVALID");
+    }
+    try {
+      const models = await refresh(signal);
+      if (this.#active !== active) throw new UtilityProviderHostError("CONFIG_INVALID");
+      return Object.freeze({
+        models,
+        profile_id: profileId,
+        stale: false as const,
+      });
+    } catch (error) {
+      throw normalizeHostError(error, "CONFIG_INVALID");
+    }
   }
 
   async prepareSnapshot(
@@ -623,6 +652,10 @@ function buildRegistry(
   const concurrency = new ProviderConcurrencyRegistry(dependencies.clock);
   const http = createHttpTransport(dependencies);
   const connectionTests = new Map<string, ProviderConnectionCapability>();
+  const modelRefreshers = new Map<
+    string,
+    (signal: AbortSignal) => Promise<readonly import("@onepix/model-ports").ModelDescriptor[]>
+  >();
   const runningHubProviderDigests = new Set(snapshot.profiles.filter((profile) =>
     profile.provider_id === "runninghub" &&
     profile.adapter.id === "runninghub" &&
@@ -644,13 +677,16 @@ function buildRegistry(
     ) {
       registration = createDormantProviderRegistration(profile);
     } else if (isUtilityLlmTemplateIdentity(profile)) {
-      registration = createUtilityLlmRegistration({
+      const input = {
         clock: dependencies.clock,
         concurrency,
         http,
         profile,
         snapshot,
-      });
+      };
+      registration = createUtilityLlmRegistration(input);
+      const refresh = createUtilityLlmModelRefresher(input);
+      if (refresh !== undefined) modelRefreshers.set(profile.profile_id, refresh);
       if (profile.enabled) {
         connectionTests.set(profile.profile_id, registration.connection);
       }
@@ -761,7 +797,7 @@ function buildRegistry(
     registrations: ordered,
     snapshot,
   });
-  return Object.freeze({ connectionTests, registry });
+  return Object.freeze({ connectionTests, modelRefreshers, registry });
 }
 
 function requiredSpeech(

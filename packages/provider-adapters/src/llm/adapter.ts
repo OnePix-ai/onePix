@@ -1,4 +1,5 @@
 import {
+  modelIdSchema,
   providerSnapshotIdSchema,
   ProviderOperationError,
   type ModelDescriptor,
@@ -219,6 +220,42 @@ export class LlmTextAdapter implements TextGenerationPort {
     }
   }
 
+  async refreshModels(signal: AbortSignal): Promise<readonly ModelDescriptor[]> {
+    const modelId = this.#profile.models[0]?.model_id ?? this.#model.model_id;
+    try {
+      if (this.#binding.models_path === null) {
+        throw this.#failure(
+          "CONFIG_INVALID",
+          PROBE_CORRELATION_ID,
+          modelId,
+          "configure",
+          false,
+        );
+      }
+      const deadlineAtMs = this.#deadlineAtMs(PROBE_CORRELATION_ID, modelId);
+      return await this.#dependencies.concurrency.run(
+        this.#concurrencyKey(),
+        this.#profile.limits.concurrency,
+        { deadline_at_ms: deadlineAtMs, signal },
+        () => executeProviderOperation({
+          clock: this.#dependencies.clock,
+          operation: () => this.#modelCatalogAttempt(signal, deadlineAtMs),
+          policy: {
+            deadline_at_ms: deadlineAtMs,
+            initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
+            max_attempts: this.#profile.limits.max_attempts,
+            max_delay_ms: this.#profile.limits.retry_max_delay_ms,
+          },
+          semantics: "read",
+          signal,
+          sleeper: createAbortableSleeper(this.#dependencies.clock),
+        }),
+      );
+    } catch (value) {
+      throw this.#remapStopFailure(value, PROBE_CORRELATION_ID, modelId);
+    }
+  }
+
   #assertSelection(request: TextGenerationRequest): void {
     if (
       request.selection.profile_id !== this.#profile.profile_id ||
@@ -298,6 +335,24 @@ export class LlmTextAdapter implements TextGenerationPort {
   }
 
   async #probeAttempt(signal: AbortSignal, deadlineAtMs: number): Promise<void> {
+    const models = await this.#modelCatalogAttempt(signal, deadlineAtMs);
+    const ids = new Set(models.map(({ model_id }) => model_id));
+    const missing = this.#profile.models.find(({ model_id: current }) => !ids.has(current));
+    if (missing !== undefined) {
+      throw this.#failure(
+        "CAPABILITY_UNAVAILABLE",
+        PROBE_CORRELATION_ID,
+        missing.model_id,
+        "configure",
+        false,
+      );
+    }
+  }
+
+  async #modelCatalogAttempt(
+    signal: AbortSignal,
+    deadlineAtMs: number,
+  ): Promise<readonly ModelDescriptor[]> {
     const modelId = this.#profile.models[0]?.model_id ?? this.#model.model_id;
     const request: TextGenerationRequest = {
       correlation_id: PROBE_CORRELATION_ID,
@@ -354,17 +409,18 @@ export class LlmTextAdapter implements TextGenerationPort {
     } catch {
       throw this.#outputInvalid(PROBE_CORRELATION_ID, modelId);
     }
-    const ids = new Set(parsed.data.map(({ id }) => id));
-    const missing = this.#profile.models.find(({ model_id }) => !ids.has(model_id));
-    if (missing !== undefined) {
-      throw this.#failure(
-        "CAPABILITY_UNAVAILABLE",
-        PROBE_CORRELATION_ID,
-        missing.model_id,
-        "configure",
-        false,
-      );
+    const ids = [...new Set(parsed.data.flatMap(({ id }) => {
+      const candidate = modelIdSchema.safeParse(id);
+      return candidate.success ? [candidate.data] : [];
+    }))].sort();
+    const canonical = this.#profile.models[0];
+    if (canonical === undefined || ids.length === 0) {
+      throw this.#outputInvalid(PROBE_CORRELATION_ID, modelId);
     }
+    return Object.freeze(ids.map((id) => Object.freeze({
+      ...canonical,
+      model_id: id,
+    })));
   }
 
   async #request(

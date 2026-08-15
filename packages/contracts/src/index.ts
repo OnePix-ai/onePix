@@ -180,6 +180,7 @@ export {
   type ProviderActivationResult,
   type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
+  type ProviderModelCatalogRefresh,
   type ProviderRemovalReservationId,
   providerRemovalReservationLeaseTimeoutMs,
   providerRemovalReservationRenewIntervalMs,

@@ -273,7 +273,7 @@ export function providerCreateCommand(
 ): ProviderCreateCommand {
   return {
     alias,
-    ...providerEditableCommandFields(template, values),
+    ...providerEditableCommandFields(template, values, true),
     template_id: template.template_id,
   };
 }
@@ -286,7 +286,11 @@ export function providerUpdateCommand(
 ): ProviderUpdateCommand {
   return {
     alias,
-    ...providerEditableCommandFields(template, values),
+    ...providerEditableCommandFields(
+      template,
+      values,
+      template.model_catalog?.mode !== "refreshable",
+    ),
     profile_id: profileId,
   };
 }
@@ -294,6 +298,7 @@ export function providerUpdateCommand(
 function providerEditableCommandFields(
   template: RendererProviderTemplate,
   values: ProviderFieldValues,
+  includeModelIds: boolean,
 ): Omit<ProviderCreateCommand, "alias" | "template_id"> {
   const endpoint: { origin?: string; progress?: "http" | "websocket" } = {};
   const config: Record<string, StrictJsonRecord[string]> = {};
@@ -309,7 +314,11 @@ function providerEditableCommandFields(
       (value === "http" || value === "websocket")
     ) {
       endpoint.progress = value;
-    } else if (field.kind === "model-id" && typeof value === "string") {
+    } else if (
+      includeModelIds &&
+      field.kind === "model-id" &&
+      typeof value === "string"
+    ) {
       modelIds = [value];
     } else if (
       field.kind === "integer" &&

@@ -250,6 +250,10 @@ async function unusedWorkflowRefresh(
   };
 }
 
+async function unusedModelRefresh(): Promise<never> {
+  throw new Error("Model refresh is unused");
+}
+
 class FakeCoordinator implements TaskCoordinator {
   readonly calls: string[] = [];
   interrupted: readonly TaskId[] = [];
@@ -434,6 +438,21 @@ describe("createUtilityRuntime", () => {
             workflow_id: "image-flux",
           },
         }],
+        refreshModels: async (profileId) => ({
+          models: [{
+            adapter: { id: "openai-compatible", version: "1.0.0" },
+            capabilities: ["text"],
+            input_modalities: ["text"],
+            model_id: "gpt-4.1-mini",
+            output_modalities: ["text", "json"],
+            parameter_schema: {},
+            provider_id: "openai",
+            verified: true,
+            version: "provider-managed",
+          }],
+          profile_id: profileId,
+          stale: false,
+        }),
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async (snapshot) => {
           calls.push(`prepare:${snapshot.snapshot_id}`);
@@ -559,6 +578,24 @@ describe("createUtilityRuntime", () => {
     });
     expect(JSON.stringify(port.posted.at(-1))).not.toMatch(
       /secret body|private\/provider|fixture\.example/iu,
+    );
+
+    port.emit({
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000008",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.model-refresh",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      models: [{ model_id: "gpt-4.1-mini", provider_id: "openai" }],
+      profile_id: "provider_profile_01j00000000000000000000000",
+      stale: false,
+      type: "provider.models-refreshed",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toMatch(
+      /credential|endpoint|path|proxy|secret|snapshot|https?:/iu,
     );
 
     const postedBeforeDuplicate = port.posted.length;
@@ -761,6 +798,7 @@ describe("createUtilityRuntime", () => {
         listConnectionCapabilities: async () => [],
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
+        refreshModels: unusedModelRefresh,
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => ({
           prepared_id: "provider_prepared_01j00000000000000000000000",
@@ -821,6 +859,7 @@ describe("createUtilityRuntime", () => {
         listConnectionCapabilities: async () => [],
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
+        refreshModels: unusedModelRefresh,
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: () => new Promise((_resolve, reject) => {
           rejectPrepare = reject;
@@ -872,6 +911,7 @@ describe("createUtilityRuntime", () => {
         listConnectionCapabilities: async () => [],
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
+        refreshModels: unusedModelRefresh,
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => ({
           prepared_id: "provider_prepared_01j00000000000000000000000",
@@ -926,6 +966,7 @@ describe("createUtilityRuntime", () => {
           prepared_id: "provider_prepared_01j00000000000000000000000",
           snapshot_id: providerSnapshot.snapshot_id,
         }),
+        refreshModels: unusedModelRefresh,
         prepareWorkflowRefresh: (_profileId, _snapshot, signal) => {
           refreshSignal = signal;
           return new Promise((_resolve, reject) => {
@@ -973,6 +1014,7 @@ describe("createUtilityRuntime", () => {
         listConnectionCapabilities: async () => [],
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
+        refreshModels: unusedModelRefresh,
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => {
           throw Object.assign(new Error("digest mismatch /private/path"), {

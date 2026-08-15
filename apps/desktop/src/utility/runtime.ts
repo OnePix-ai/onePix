@@ -1248,6 +1248,7 @@ export function createUtilityRuntime(
     const state: ProviderRequestState = {
       controller:
         command.type === "provider.test" ||
+          command.type === "provider.model-refresh" ||
           command.type === "provider.workflow-refresh"
           ? new AbortController()
           : undefined,
@@ -1555,6 +1556,22 @@ export function createUtilityRuntime(
             });
             return;
           }
+          case "provider.model-refresh": {
+            const refreshed = await host.refreshModels(
+              command.profile_id,
+              controller!.signal,
+            );
+            finishProviderRequest(state, () => {
+              post({
+                ...refreshed,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.models-refreshed",
+              });
+            });
+            return;
+          }
         }
       })
       .catch((error: unknown) => {
@@ -1719,6 +1736,7 @@ export function createUtilityRuntime(
       case "provider.removal-release":
       case "provider.removal-renew":
       case "provider.test":
+      case "provider.model-refresh":
       case "provider.connection-capabilities":
       case "provider.action-transfer-catalog":
       case "provider.i2v-catalog":

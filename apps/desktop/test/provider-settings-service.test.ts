@@ -855,6 +855,105 @@ describe("PersistentProviderSettingsService", () => {
     ).editable_config).toEqual({ account_id: "replace-with-account-id" });
   });
 
+  it("preserves a refreshed variable model catalog across ordinary updates and rejects explicit reinterpretation", () => {
+    const canonicalTemplate = providerTemplateById("openai");
+    const template: ProviderTemplate = {
+      ...canonicalTemplate,
+      editable_fields: [
+        ...canonicalTemplate.editable_fields,
+        { kind: "integer", maximum: 8, minimum: 1, name: "concurrency" },
+      ],
+    };
+    expect(template.model_catalog).toEqual({
+      max_models: 10_000,
+      mode: "refreshable",
+    });
+    const base = createProfileFromProviderTemplate({
+      alias: "OpenAI Primary",
+      profile_id: PROFILE_ID,
+      template_id: "openai",
+    }, template);
+    const models = ["alpha-model", "zeta-model"].map((modelId) => ({
+      ...base.models[0]!,
+      model_id: modelId,
+    }));
+    const current = { ...base, models };
+
+    const updated = reconstructEditableProfile(current, template, {
+      alias: "OpenAI Renamed",
+      limits: { concurrency: 3 },
+      profile_id: PROFILE_ID,
+    });
+
+    expect(updated.models).toEqual(models);
+    expect(updated.models).not.toBe(models);
+    expect(updated.alias).toBe("OpenAI Renamed");
+    expect(updated.limits.concurrency).toBe(3);
+    expect(() => reconstructEditableProfile(current, template, {
+      model_ids: ["single-model"],
+      profile_id: PROFILE_ID,
+    })).toThrow(TypeError);
+  });
+
+  it("prepares a model-only snapshot candidate without changing defaults or sibling authority", async () => {
+    const service = await createService();
+    const created = await service.prepareCreate({
+      alias: "OpenAI Primary",
+      model_ids: ["current-model"],
+      template_id: "openai",
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+    const sibling = await service.prepareCreate({
+      alias: "OpenAI Sibling",
+      model_ids: ["sibling-model"],
+      template_id: "openai",
+    });
+    await service.commitPrepared(sibling.prepared_settings_id);
+    const credentialed = await service.prepareAttachCredential(
+      created.profile.profile_id,
+      CREDENTIAL_REF,
+    );
+    await service.commitPrepared(credentialed.prepared_settings_id);
+    const enabled = await service.prepareUpdate({
+      enabled: true,
+      profile_id: created.profile.profile_id,
+    });
+    await service.commitPrepared(enabled.prepared_settings_id);
+    const defaulted = await service.prepareSetDefault({
+      capability: "text",
+      model_id: "current-model",
+      profile_id: created.profile.profile_id,
+    });
+    await service.commitPrepared(defaulted.prepared_settings_id);
+    const before = service.current();
+    const siblingBefore = before.profiles.find(
+      ({ profile_id }) => profile_id === sibling.profile.profile_id,
+    );
+    const models = ["current-model", "new-model"].map((modelId) => ({
+      ...enabled.profile.models[0]!,
+      model_id: modelId,
+    }));
+
+    const refreshed = await service.prepareModelRefresh(
+      created.profile.profile_id,
+      models,
+    );
+
+    expect(refreshed.snapshot.defaults).toEqual(before.defaults);
+    expect(refreshed.snapshot.profiles.find(
+      ({ profile_id }) => profile_id === sibling.profile.profile_id,
+    )).toEqual(siblingBefore);
+    expect(refreshed.profile).toEqual({ ...enabled.profile, models });
+    expect(service.current()).toBe(before);
+    await service.discardPrepared(refreshed.prepared_settings_id);
+
+    await expect(service.prepareModelRefresh(created.profile.profile_id, [{
+      ...enabled.profile.models[0]!,
+      model_id: "different-model",
+    }])).rejects.toMatchObject({ code: "PROVIDER_MODEL_REFRESH_INVALID" });
+    expect(service.current()).toBe(before);
+  });
+
   it("reconstructs only declared integer config and limit fields", () => {
     const template = {
       ...providerTemplateById("openai-compatible"),

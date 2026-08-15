@@ -101,6 +101,9 @@ function localizedApi(): OnePixApi {
       create: async () => { throw new Error("No provider"); },
       i2vCatalog: async () => [],
       list: async () => [],
+      refreshModels: async () => {
+        throw new Error("No provider");
+      },
       remove: async () => { throw new Error("No provider"); },
       refreshWorkflows: async () => {
         throw new Error("No provider");

@@ -7,10 +7,12 @@ import {
 import {
   providerConfigSnapshotSchema,
   credentialRefSchema,
+  modelDescriptorSchema,
   providerProfileIdSchema,
   providerSnapshotIdSchema,
   workflowCatalogEntrySchema,
   type ProviderConfigSnapshot,
+  type ModelDescriptor,
   type CredentialRef,
   type ProviderProfileId,
   type ProviderSnapshotId,
@@ -270,6 +272,11 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     .strict(),
   z.object({
     ...providerUtilityEnvelope,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.model-refresh"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
     type: z.literal("provider.connection-capabilities"),
   }).strict(),
   z.object({
@@ -509,6 +516,13 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({
     ...providerUtilityEnvelope,
+    models: z.array(modelDescriptorSchema).min(1).max(10_000),
+    profile_id: providerProfileIdSchema,
+    stale: z.literal(false),
+    type: z.literal("provider.models-refreshed"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
     capabilities: z.array(actionTransferCapabilityEntrySchema).max(256),
     type: z.literal("provider.action-transfer-cataloged"),
   }).strict(),
@@ -580,6 +594,12 @@ export interface ProviderConnectionCapabilitySummary {
   readonly profile_id: ProviderProfileId;
 }
 
+export interface ProviderModelCatalogRefresh {
+  readonly models: readonly ModelDescriptor[];
+  readonly profile_id: ProviderProfileId;
+  readonly stale: false;
+}
+
 export interface PreparedProviderWorkflowRefresh
 extends PreparedProviderRegistry {
   readonly profile_id: ProviderProfileId;
@@ -611,6 +631,10 @@ export interface ProviderUtilityControl {
     profile_id: ProviderProfileId,
     signal: AbortSignal,
   ): Promise<ProviderConnectionTestResult>;
+  refreshModels(
+    profile_id: ProviderProfileId,
+    signal: AbortSignal,
+  ): Promise<ProviderModelCatalogRefresh>;
   prepareWorkflowRefresh(
     profile_id: ProviderProfileId,
     snapshot: ProviderConfigSnapshot,

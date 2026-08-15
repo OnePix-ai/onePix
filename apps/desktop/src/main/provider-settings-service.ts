@@ -1,6 +1,7 @@
 import {
   credentialRefSchema,
   isExactSingleLabelHttpsOrigin,
+  modelDescriptorSchema,
   providerConfigSnapshotBodySchema,
   providerAliasSchema,
   providerProfileDraftSchema,
@@ -12,6 +13,7 @@ import {
   type ProviderConfigSnapshotBody,
   type ProviderProfileDraft,
   type ProviderProfileId,
+  type ModelDescriptor,
   type ProviderTemplate,
   type ProviderProfileV3,
   type SafeProviderProfileV4,
@@ -84,14 +86,18 @@ export interface PersistentProviderSettingsServiceContract {
   prepareUpdate?(
     command: ProviderProfileUpdateCommand,
   ): Promise<PreparedProviderSettingsUpdate>;
+  prepareModelRefresh?(
+    profileId: ProviderProfileId,
+    models: readonly ModelDescriptor[],
+  ): Promise<PreparedProviderSettingsUpdate>;
   prepareUpsert(
     draft: ProviderProfileDraft,
   ): Promise<PreparedProviderSettingsUpdate>;
   restoreSnapshot?(snapshot: ProviderConfigSnapshot): Promise<void>;
 }
 
-type PreparedMutationKind = "attach-credential" | "create" | "defaults" | "remove" | "update" |
-  "upsert";
+type PreparedMutationKind = "attach-credential" | "create" | "defaults" | "model-refresh" |
+  "remove" | "update" | "upsert";
 
 interface StoredPreparedProviderSettingsUpdate {
   readonly kind: PreparedMutationKind;
@@ -220,6 +226,13 @@ implements PersistentProviderSettingsServiceContract {
     command: ProviderProfileUpdateCommand,
   ): Promise<PreparedProviderSettingsUpdate> {
     return this.#enqueue(() => this.#performPrepareUpdate(command));
+  }
+
+  prepareModelRefresh(
+    profileId: ProviderProfileId,
+    models: readonly ModelDescriptor[],
+  ): Promise<PreparedProviderSettingsUpdate> {
+    return this.#enqueue(() => this.#performPrepareModelRefresh(profileId, models));
   }
 
   prepareSetDefault(
@@ -481,6 +494,54 @@ implements PersistentProviderSettingsServiceContract {
     }
   }
 
+  async #performPrepareModelRefresh(
+    profileIdValue: ProviderProfileId,
+    modelsValue: readonly ModelDescriptor[],
+  ): Promise<PreparedProviderSettingsUpdate> {
+    try {
+      const profileId = providerProfileIdSchema.parse(profileIdValue);
+      const models = modelDescriptorSchema.array().min(1).max(10_000).parse(modelsValue);
+      const existingIndex = this.#current.profiles.findIndex(
+        ({ profile_id }) => profile_id === profileId,
+      );
+      const current = this.#current.profiles[existingIndex];
+      if (current === undefined) throw profileNotFound();
+      const template = this.#templateById(current.template_id);
+      if (template.model_catalog?.mode !== "refreshable") throw invalidSettings();
+      const profile = assertProfileMatchesProviderTemplate({
+        ...current,
+        models,
+      }, template);
+      for (const selection of Object.values(this.#current.defaults)) {
+        if (
+          selection?.profile_id === profileId &&
+          !models.some(({ model_id }) => model_id === selection.model_id)
+        ) {
+          throw invalidSettings();
+        }
+      }
+      const profiles = [...this.#current.profiles];
+      profiles[existingIndex] = profile;
+      return this.#prepareCandidate(profile, {
+        defaults: this.#current.defaults,
+        profiles,
+        revision: this.#current.revision + 1,
+        schema_version: 4,
+      }, "model-refresh");
+    } catch (error) {
+      if (
+        error instanceof ProviderSettingsServiceError &&
+        error.code === "PROVIDER_PROFILE_NOT_FOUND"
+      ) {
+        throw error;
+      }
+      throw new ProviderSettingsServiceError(
+        "PROVIDER_MODEL_REFRESH_INVALID",
+        "Provider model refresh is invalid",
+      );
+    }
+  }
+
   async #performPrepareSetDefault(
     commandValue: ProviderDefaultSetCommand,
   ): Promise<PreparedProviderSettingsUpdate> {
@@ -716,19 +777,37 @@ export function reconstructEditableProfile(
   }
 
   const editableModelId = hasEditableField(template, "model-id", "model_id");
-  let modelIds = editableModelId
-    ? current.models.map(({ model_id }) => model_id)
-    : base.models.map(({ model_id }) => model_id);
-  if (command.model_ids !== undefined) {
-    if (!editableModelId || command.model_ids.length !== base.models.length) {
-      throw new TypeError("Provider model identity is not editable");
+  let models: SafeProviderProfileV4["models"];
+  if (template.model_catalog?.mode === "refreshable") {
+    const isUnconfiguredCanonical = canonicalProviderJson(current.models) ===
+      canonicalProviderJson(base.models);
+    if (
+      command.model_ids !== undefined &&
+      (!isUnconfiguredCanonical || command.model_ids.length !== base.models.length)
+    ) {
+      throw new TypeError("Refreshed provider model catalogs are not directly editable");
     }
-    modelIds = [...command.model_ids];
+    models = command.model_ids === undefined
+      ? current.models.map((model) => ({ ...model }))
+      : base.models.map((model, index) => ({
+          ...model,
+          model_id: command.model_ids?.[index] ?? model.model_id,
+        }));
+  } else {
+    let modelIds = editableModelId
+      ? current.models.map(({ model_id }) => model_id)
+      : base.models.map(({ model_id }) => model_id);
+    if (command.model_ids !== undefined) {
+      if (!editableModelId || command.model_ids.length !== base.models.length) {
+        throw new TypeError("Provider model identity is not editable");
+      }
+      modelIds = [...command.model_ids];
+    }
+    models = base.models.map((model, index) => ({
+      ...model,
+      model_id: modelIds[index]!,
+    }));
   }
-  const models = base.models.map((model, index) => ({
-    ...model,
-    model_id: modelIds[index]!,
-  }));
 
   const config = mergeEditableConfig(base.config, current.config, template, command.config);
   const limits = mergeEditableLimits(base.limits, current.limits, template, command.limits);

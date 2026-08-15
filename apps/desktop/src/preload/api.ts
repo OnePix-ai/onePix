@@ -5,6 +5,7 @@ import {
   type IpcRequest,
   type IpcResponse,
   type BatchActivityV1,
+  type ProviderModelCatalogRefresh,
   type TaskActivity,
 } from "@onepix/contracts";
 import type { WorkflowCatalogEntry } from "@onepix/model-ports";
@@ -19,6 +20,7 @@ import {
   type AgentApi,
 } from "./agent-api.js";
 import type { IpcRendererPort } from "./ipc-renderer-port.js";
+import { cloneAndFreezeProviderModelCatalogRefresh } from "../shared/provider-model-refresh.js";
 
 export type { IpcRendererPort } from "./ipc-renderer-port.js";
 
@@ -110,6 +112,11 @@ export interface OnePixApi {
     list(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerList>["profiles"]
     >;
+    refreshModels(
+      profileId: IpcRequest<
+        typeof ipcChannels.providerModelRefresh
+      >["profile_id"],
+    ): Promise<ProviderModelCatalogRefresh>;
     remove(
       command: IpcRequest<typeof ipcChannels.providerRemove>,
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerRemove>>;
@@ -571,6 +578,22 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       i2vCatalog: async () =>
         (await invoke(ipcChannels.providerI2vCatalog, {})).capabilities,
       list: async () => (await invoke(ipcChannels.providerList, {})).profiles,
+      refreshModels: async (
+        profileId: IpcRequest<
+          typeof ipcChannels.providerModelRefresh
+        >["profile_id"],
+      ) => {
+        try {
+          return cloneAndFreezeProviderModelCatalogRefresh(
+            await invoke(ipcChannels.providerModelRefresh, {
+              profile_id: profileId,
+            }),
+          );
+        } catch (error) {
+          if (error instanceof OnePixApiError) throw error;
+          throw invalidResponse();
+        }
+      },
       remove: (command: IpcRequest<typeof ipcChannels.providerRemove>) =>
         invoke(ipcChannels.providerRemove, command),
       setCredential: (

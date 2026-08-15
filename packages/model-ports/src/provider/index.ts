@@ -12,6 +12,7 @@ export {
   type ProviderCredentialKind,
 } from "./credential.js";
 export {
+  modelIdSchema,
   modelDescriptorSchema,
   modelModalitySchema,
   providerCapabilitySchema,

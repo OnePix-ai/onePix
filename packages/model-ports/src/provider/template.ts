@@ -502,15 +502,31 @@ function deepFreeze<Value>(value: Value): Value {
   return Object.freeze(value);
 }
 
+const providerModelCatalogSchema = z.object({
+  max_models: z.literal(10_000),
+  mode: z.literal("refreshable"),
+}).strict();
+
 const providerTemplateObjectSchema = z.object({
   capabilities: z.array(providerCapabilitySchema).min(1),
   display_name: z.string().min(1).max(128),
   editable_fields: z.array(providerEditableFieldSchema),
+  model_catalog: providerModelCatalogSchema.optional(),
   profile_defaults: providerTemplateProfileDefaultsSchema,
   provider_id: providerIdSchema,
   template_id: providerTemplateIdSchema,
   template_version: z.number().int().positive(),
 }).strict().superRefine((value, context) => {
+  if (
+    Object.prototype.hasOwnProperty.call(value, "model_catalog") &&
+    value.model_catalog === undefined
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Model catalog metadata must be absent or complete",
+      path: ["model_catalog"],
+    });
+  }
   if (new Set(value.capabilities).size !== value.capabilities.length) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
@@ -618,12 +634,29 @@ const providerTemplateObjectSchema = z.object({
       });
     }
   }
+  if (
+    value.model_catalog !== undefined &&
+    (value.profile_defaults.models.length !== 1 ||
+      !value.editable_fields.some((field) =>
+        field.kind === "model-id" && field.name === "model_id"
+      ))
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Refreshable model catalogs require one editable canonical model",
+      path: ["model_catalog"],
+    });
+  }
 });
 
 export interface ProviderTemplate {
   readonly capabilities: readonly ProviderCapability[];
   readonly display_name: string;
   readonly editable_fields: readonly ProviderEditableField[];
+  readonly model_catalog?: Readonly<{
+    readonly max_models: 10_000;
+    readonly mode: "refreshable";
+  }>;
   readonly profile_defaults: ProviderTemplateProfileDefaults;
   readonly provider_id: string;
   readonly template_id: ProviderTemplateId;

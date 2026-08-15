@@ -9,6 +9,8 @@ import {
   createLlmRegistration,
   listLlmProtocolBindings,
   llmProtocolBindingForProfile,
+  LlmTextAdapter,
+  providerTemplateById,
   verifyProviderConfigSnapshot,
   type ProviderAdapterRegistration,
   type ProviderConcurrencyRegistry,
@@ -64,6 +66,45 @@ export function createUtilityLlmRegistration(
   return profile.enabled
     ? createLlmRegistration(profile, binding, dependencies)
     : createDormantLlmRegistration(profile, binding, dependencies);
+}
+
+export function createUtilityLlmModelRefresher(
+  input: UtilityLlmRegistrationInput,
+): ((signal: AbortSignal) => Promise<readonly import("@onepix/model-ports").ModelDescriptor[]>) |
+  undefined {
+  const snapshot = verifyProviderConfigSnapshot(input.snapshot);
+  const selected = snapshot.profiles.filter(
+    ({ profile_id }) => profile_id === input.profile.profile_id,
+  );
+  if (
+    selected.length !== 1 ||
+    canonicalProviderJson(selected[0]) !== canonicalProviderJson(input.profile)
+  ) {
+    throw invalidComposition();
+  }
+  const profile = assertProfileMatchesTemplate(selected[0]!);
+  const binding = llmProtocolBindingForProfile(profile);
+  const template = providerTemplateById(profile.template_id);
+  if (template.model_catalog === undefined) {
+    if (binding.models_path !== null) throw invalidComposition();
+    return undefined;
+  }
+  if (
+    template.model_catalog.mode !== "refreshable" ||
+    template.model_catalog.max_models !== 10_000 ||
+    binding.models_path === null
+  ) {
+    throw invalidComposition();
+  }
+  if (!profile.enabled) return undefined;
+  const model = profile.models[0];
+  if (model === undefined) throw invalidComposition();
+  return (signal: AbortSignal) => new LlmTextAdapter(profile, model, binding, {
+    clock: input.clock,
+    concurrency: input.concurrency,
+    http: input.http,
+    snapshot_id: snapshot.snapshot_id,
+  }).refreshModels(signal);
 }
 
 function invalidComposition(): TypeError {

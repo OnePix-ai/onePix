@@ -149,6 +149,11 @@ contextBridge.exposeInMainWorld("onePix", {
     list: async () => ipcRenderer.invoke(providerFixtureChannel, {
       operation: "list",
     }),
+    refreshModels: async (profileId) =>
+      ipcRenderer.invoke(providerFixtureChannel, {
+        operation: "refreshModels",
+        profileId,
+      }),
     remove: async (command) => ipcRenderer.invoke(providerFixtureChannel, {
       command,
       operation: "remove",

@@ -5,6 +5,7 @@ import {
   type ProviderActivationResult,
   type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
+  type ProviderModelCatalogRefresh,
   type ProviderRemovalReservationId,
   type PreparedProviderRegistry,
   type PreparedProviderWorkflowRefresh,
@@ -19,6 +20,8 @@ import type {
   ProviderSnapshotId,
   WorkflowCatalogEntry,
 } from "@onepix/model-ports";
+
+import { cloneAndFreezeProviderModelCatalogRefresh } from "../shared/provider-model-refresh.js";
 
 const MAX_ISSUED_REQUEST_IDS = 4_096;
 
@@ -413,6 +416,37 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
       throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
     }
     return Object.freeze(event.workflows);
+  }
+
+  async refreshModels(
+    profileId: ProviderProfileId,
+  ): Promise<ProviderModelCatalogRefresh> {
+    const event = await this.#request(
+      "provider.models-refreshed",
+      (metadata) => ({
+        ...metadata,
+        profile_id: profileId,
+        type: "provider.model-refresh",
+      }),
+      undefined,
+      Math.max(this.#dependencies.requestTimeoutMs * 12, 60_000),
+    );
+    if (
+      event.type !== "provider.models-refreshed" ||
+      event.profile_id !== profileId ||
+      event.stale !== false
+    ) {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    try {
+      return cloneAndFreezeProviderModelCatalogRefresh({
+        models: event.models,
+        profile_id: event.profile_id,
+        stale: false,
+      });
+    } catch {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
   }
 
   async prepareWorkflowRefresh(

@@ -4,10 +4,37 @@ import { providerTemplateById } from "@onepix/provider-adapters";
 
 import {
   initialProviderFieldValues,
+  providerCreateCommand,
   providerFieldsValid,
+  providerUpdateCommand,
 } from "../src/renderer/src/features/settings/provider-form-state.js";
 
 describe("provider form endpoint policies", () => {
+  it("submits the initial model on create but omits remote catalog models on update", () => {
+    const template = providerTemplateById("openai");
+    const values = {
+      ...initialProviderFieldValues(template),
+      model_id: "gpt-4.1-mini",
+    };
+
+    expect(providerCreateCommand(template, "OpenAI", values)).toMatchObject({
+      alias: "OpenAI",
+      model_ids: ["gpt-4.1-mini"],
+      template_id: "openai",
+    });
+    const update = providerUpdateCommand(
+      template,
+      "OpenAI",
+      values,
+      "provider_profile_01j00000000000000000000000",
+    );
+    expect(update).toMatchObject({
+      alias: "OpenAI",
+      profile_id: "provider_profile_01j00000000000000000000000",
+    });
+    expect(update).not.toHaveProperty("model_ids");
+  });
+
   it("accepts only official Azure resource origins", () => {
     const template = providerTemplateById("azure-openai");
     const initial = initialProviderFieldValues(template);

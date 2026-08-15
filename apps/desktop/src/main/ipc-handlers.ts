@@ -41,6 +41,7 @@ import {
   type HistoryVideoSaveResultV1,
   type LegacyImportGrantV1,
   type ProviderConnectionTestResult,
+  type ProviderModelCatalogRefresh,
   type ProviderUtilityClient,
   type BatchActivityV1,
   type TaskActivity,
@@ -249,6 +250,9 @@ export interface IpcHandlerDependencies {
       readonly profile_id: ProviderProfileId;
       readonly workflow_availability: WorkflowAvailabilitySummary;
     }>;
+    refreshModels(
+      profileId: ProviderProfileId,
+    ): Promise<ProviderModelCatalogRefresh>;
     remove(command: ProviderProfileRemoveCommand): Promise<ProviderProfileRemovedResult>;
     setDefault(command: ProviderDefaultSetCommand): Promise<ProviderDefaultSetResult>;
     update(command: ProviderProfileUpdateCommand): Promise<ProviderProfileMutationResult>;
@@ -1078,6 +1082,18 @@ class HandlerRegistration implements Registration {
             request as IpcRequest<typeof ipcChannels.providerUpdate>,
           )
         );
+      case ipcChannels.providerModelRefresh:
+        return this.#serializeProviderWrite(async () => {
+          this.#requireUtilityReady();
+          const entry = this.#getOrCreateEntry(sender, frame, send);
+          const providerRequest = request as IpcRequest<
+            typeof ipcChannels.providerModelRefresh
+          >;
+          const refreshed = await this.#dependencies.providerConfiguration
+            .refreshModels(providerRequest.profile_id);
+          this.#requireLiveEntry(entry);
+          return refreshed;
+        });
       case ipcChannels.providerWorkflowRefresh:
         return this.#serializeProviderWrite(async () => {
           this.#requireUtilityReady();

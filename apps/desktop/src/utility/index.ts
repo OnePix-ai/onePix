@@ -1010,6 +1010,7 @@ function fixtureProviderControl(
       Object.freeze([fixtureImageToVideoCapability]),
     listWorkflowCatalog: () => host.listWorkflowCatalog(),
     prepareSnapshot: (snapshot) => host.prepareSnapshot(snapshot),
+    refreshModels: (profileId, signal) => host.refreshModels(profileId, signal),
     prepareWorkflowRefresh: (profileId, snapshot, signal) =>
       host.prepareWorkflowRefresh(profileId, snapshot, signal),
     testConnection: (profileId, signal) => host.testConnection(profileId, signal),

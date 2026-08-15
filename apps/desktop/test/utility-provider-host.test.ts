@@ -32,6 +32,8 @@ import {
   UtilityProviderHost,
   type UtilityProviderHostDependencies,
 } from "../src/utility/provider/host.js";
+import { createUtilityLlmModelRefresher } from
+  "../src/utility/provider/llm-composition.js";
 import { ProviderRemovalReservationBarrier } from
   "../src/utility/provider/profile-references.js";
 
@@ -464,6 +466,212 @@ describe("UtilityProviderHost", () => {
     expect(clock.timeoutCalls).toBe(0);
   });
 
+  it("refreshes one exact active LLM profile through its reviewed models route", async () => {
+    const openAiIndex = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "openai",
+    );
+    const profile = namedLlmProfile(openAiIndex, true);
+    const active = createProviderConfigSnapshot({
+      defaults: {
+        text: {
+          model_id: profile.models[0]!.model_id,
+          profile_id: profile.profile_id,
+          provider_id: profile.provider_id,
+        },
+      },
+      profiles: [profile],
+      revision: 73,
+      schema_version: 4,
+    });
+    const http = new ScriptedHttp();
+    http.operation = async () => ({
+      body: new TextEncoder().encode(JSON.stringify({
+        data: [
+          { id: "zeta-model", object: "model" },
+          { id: profile.models[0]!.model_id, object: "model" },
+          { id: "alpha-model", object: "model" },
+          { id: "zeta-model", object: "model" },
+        ],
+        object: "list",
+      })),
+      headers: {},
+      status: 200,
+    });
+    const { host } = hostHarness({ http });
+    await host.applyStartupSnapshot(active);
+
+    const refreshed = await host.refreshModels(
+      profile.profile_id,
+      new AbortController().signal,
+    );
+
+    expect(refreshed).toMatchObject({
+      profile_id: profile.profile_id,
+      stale: false,
+    });
+    expect(refreshed.models.map(({ model_id }) => model_id)).toEqual([
+      "alpha-model",
+      profile.models[0]!.model_id,
+      "zeta-model",
+    ].sort());
+    expect(refreshed.models).toEqual(refreshed.models.map((modelValue) => ({
+      ...profile.models[0],
+      model_id: modelValue.model_id,
+    })));
+    expect(http.requests).toHaveLength(1);
+    expect(http.requests[0]).toMatchObject({
+      method: "GET",
+      operation: "read",
+    });
+    expect(http.requests[0]).not.toHaveProperty("body");
+  });
+
+  it("fails a null models route before HTTP and keeps the active profile catalog", async () => {
+    const unsupportedIndex = NAMED_LLM_BINDINGS.findIndex(
+      ({ models_path }) => models_path === null,
+    );
+    const profile = namedLlmProfile(unsupportedIndex, true);
+    const active = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 74,
+      schema_version: 4,
+    });
+    const { host, http } = hostHarness();
+    await host.applyStartupSnapshot(active);
+
+    await expect(host.refreshModels(
+      profile.profile_id,
+      new AbortController().signal,
+    )).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+
+    expect(http.requests).toEqual([]);
+    const lease = host.retainCurrent();
+    expect(lease.catalog.map(({ model }) => model.model_id)).toEqual([
+      profile.models[0]!.model_id,
+    ]);
+    lease.release();
+  });
+
+  it("filters invalid model IDs while keeping the valid remainder sorted and unique", async () => {
+    const index = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "openai",
+    );
+    const profile = namedLlmProfile(index, true);
+    const active = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 75,
+      schema_version: 4,
+    });
+    const http = new ScriptedHttp();
+    http.operation = async () => ({
+      body: new TextEncoder().encode(JSON.stringify({
+        data: [
+          { id: "b-model", object: "model" },
+          { id: "x".repeat(129), object: "model" },
+          { id: "a-model", object: "model" },
+          { id: "b-model", object: "model" },
+        ],
+        object: "list",
+      })),
+      headers: {},
+      status: 200,
+    });
+    const { host } = hostHarness({ http });
+    await host.applyStartupSnapshot(active);
+
+    const refreshed = await host.refreshModels(
+      profile.profile_id,
+      new AbortController().signal,
+    );
+
+    expect(refreshed.models.map(({ model_id }) => model_id)).toEqual([
+      "a-model",
+      "b-model",
+    ]);
+    expect(http.requests).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      body: new TextEncoder().encode(JSON.stringify({
+        data: Array.from({ length: 10_001 }, (_, index) => ({
+          id: `model-${String(index).padStart(5, "0")}`,
+          object: "model",
+        })),
+        object: "list",
+      })),
+      label: "more than 10,000 strict entries",
+    },
+    {
+      body: new Uint8Array(1_048_577),
+      label: "a body larger than 1 MiB",
+    },
+    {
+      body: new TextEncoder().encode(JSON.stringify({
+        data: [{ id: "x".repeat(129), object: "model" }],
+        object: "list",
+      })),
+      label: "no valid model ID",
+    },
+    {
+      body: new TextEncoder().encode(JSON.stringify({
+        data: [{ id: "model-a", object: "model", owner: "unreviewed" }],
+        object: "list",
+      })),
+      label: "an entry with an unreviewed field",
+    },
+  ])("rejects $label and leaves the last valid active catalog unchanged", async ({ body }) => {
+    const index = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "openai",
+    );
+    const profile = namedLlmProfile(index, true);
+    const active = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 76,
+      schema_version: 4,
+    });
+    const http = new ScriptedHttp();
+    http.operation = async () => ({ body, headers: {}, status: 200 });
+    const { host } = hostHarness({ http });
+    await host.applyStartupSnapshot(active);
+
+    await expect(host.refreshModels(
+      profile.profile_id,
+      new AbortController().signal,
+    )).rejects.toMatchObject({ code: "OUTPUT_INVALID" });
+
+    expect(http.requests).toHaveLength(1);
+    const lease = host.retainCurrent();
+    expect(lease.catalog.map(({ model }) => model.model_id)).toEqual([
+      profile.models[0]!.model_id,
+    ]);
+    lease.release();
+  });
+
+  it("honors a pre-aborted refresh without issuing the reviewed models request", async () => {
+    const index = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "openai",
+    );
+    const profile = namedLlmProfile(index, true);
+    const active = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 77,
+      schema_version: 4,
+    });
+    const { host, http } = hostHarness();
+    await host.applyStartupSnapshot(active);
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(host.refreshModels(profile.profile_id, controller.signal))
+      .rejects.toMatchObject({ code: "CANCELLED" });
+    expect(http.requests).toEqual([]);
+  });
+
   it("validates twenty disabled named LLM profiles without credentials, connections, I/O, or concurrency", async () => {
     let credentialResolutions = 0;
     const dormantResolver: CredentialResolverPort = {
@@ -496,6 +704,94 @@ describe("UtilityProviderHost", () => {
     expect(credentialResolutions).toBe(0);
     expect(http.requests).toEqual([]);
     expect(clock.timeoutCalls).toBe(0);
+  });
+
+  it("does not resolve adapter dependencies for a disabled model catalog", async () => {
+    const index = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "openai",
+    );
+    const profile = namedLlmProfile(index, false);
+    const active = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 78,
+      schema_version: 4,
+    });
+    let dependencyReads = 0;
+    const dependencies = {
+      get clock(): never {
+        dependencyReads += 1;
+        throw new Error("Adapter dependencies must remain lazy");
+      },
+      get concurrency(): never {
+        dependencyReads += 1;
+        throw new Error("Adapter dependencies must remain lazy");
+      },
+      get http(): never {
+        dependencyReads += 1;
+        throw new Error("Adapter dependencies must remain lazy");
+      },
+      profile,
+      snapshot: active,
+    };
+
+    expect(createUtilityLlmModelRefresher(dependencies)).toBeUndefined();
+    expect(dependencyReads).toBe(0);
+  });
+
+  it.each([false, true])(
+    "rejects a dormant required-credential refresh before HTTP (credential=%s)",
+    async (credentialConfigured) => {
+      const index = NAMED_LLM_BINDINGS.findIndex(
+        ({ provider_id }) => provider_id === "openai",
+      );
+      const dormant = namedLlmProfile(index, false);
+      const profile = credentialConfigured
+        ? assertProfileMatchesTemplate({
+            ...dormant,
+            credential_ref: indexedId("credential", index + 100),
+          })
+        : dormant;
+      const active = createProviderConfigSnapshot({
+        defaults: {},
+        profiles: [profile],
+        revision: 79,
+        schema_version: 4,
+      });
+      const { host, http } = hostHarness();
+      await host.applyStartupSnapshot(active);
+      expect(http.requests).toEqual([]);
+
+      await expect(host.refreshModels(
+        profile.profile_id,
+        new AbortController().signal,
+      )).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+      expect(http.requests).toEqual([]);
+    },
+  );
+
+  it("rejects a disabled no-auth profile before HTTP", async () => {
+    const index = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "ollama",
+    );
+    const profile = namedLlmProfile(index, false);
+    const active = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 80,
+      schema_version: 4,
+    });
+    const http = new ScriptedHttp();
+    const { host } = hostHarness({ http });
+    await host.applyStartupSnapshot(active);
+    expect(http.requests).toEqual([]);
+
+    await expect(host.refreshModels(
+      profile.profile_id,
+      new AbortController().signal,
+    )).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+
+    expect(http.requests).toEqual([]);
   });
 
   it("keeps two OneAPI profiles isolated by exact endpoint, credential purpose, and concurrency lane", async () => {

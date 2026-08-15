@@ -662,6 +662,12 @@ function createApiHarness(
         unsupported_output: 0,
       },
     });
+  const providerRefreshModels = vi.fn<OnePixApi["providers"]["refreshModels"]>()
+    .mockResolvedValue({
+      models: PROVIDER_PROFILE.models,
+      profile_id: PROVIDER_PROFILE.profile_id,
+      stale: false,
+    });
   const providerSetCredential = vi.fn<OnePixApi["providers"]["setCredential"]>()
     .mockResolvedValue({ credential_configured: true });
   const providerTest = vi.fn<OnePixApi["providers"]["test"]>()
@@ -725,6 +731,7 @@ function createApiHarness(
       }),
       i2vCatalog,
       list: providerList,
+      refreshModels: providerRefreshModels,
       remove: async ({ profile_id }) => ({ profile_id }),
       refreshWorkflows: providerRefresh,
       setCredential: providerSetCredential,

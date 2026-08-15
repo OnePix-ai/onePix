@@ -542,6 +542,7 @@ describe("ipcContract", () => {
       providerCredentialSet: "provider:credential-set",
       providerI2vCatalog: "provider:i2v-catalog",
       providerList: "provider:list",
+      providerModelRefresh: "provider:model-refresh",
       providerRemove: "provider:remove",
       providerSetDefault: "provider:set-default",
       providerTemplateList: "provider:template-list",
@@ -618,6 +619,7 @@ describe("ipcContract", () => {
 
   it("defines strict provider setup channels without credential references", () => {
     expect(ipcChannels.providerList).toBe("provider:list");
+    expect(ipcChannels.providerModelRefresh).toBe("provider:model-refresh");
     expect(ipcChannels.providerUpdate).toBe("provider:update");
     expect(ipcChannels.providerCredentialSet).toBe("provider:credential-set");
     expect(ipcChannels.providerTest).toBe("provider:test");
@@ -642,6 +644,21 @@ describe("ipcContract", () => {
     expect(ipcContract[ipcChannels.providerList].response.safeParse({
       ok: true,
       value: { profiles: [providerProfile] },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerModelRefresh].request.safeParse({
+      profile_id: providerProfile.profile_id,
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerModelRefresh].request.safeParse({
+      models: providerProfile.models,
+      profile_id: providerProfile.profile_id,
+    }).success).toBe(false);
+    expect(ipcContract[ipcChannels.providerModelRefresh].response.safeParse({
+      ok: true,
+      value: {
+        models: providerProfile.models,
+        profile_id: providerProfile.profile_id,
+        stale: false,
+      },
     }).success).toBe(true);
     expect(providerProfile).toMatchObject({
       credential_kind: "bearer",

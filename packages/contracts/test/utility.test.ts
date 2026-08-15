@@ -34,6 +34,17 @@ const PREPARED_ID = "provider_prepared_01j00000000000000000000000";
 const REMOVAL_ID = "provider_removal_01j00000000000000000000000";
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
 const CREDENTIAL_REF = "credential_01j00000000000000000000000";
+const MODEL = {
+  adapter: { id: "openai-compatible", version: "1.0.0" },
+  capabilities: ["text"],
+  input_modalities: ["text"],
+  model_id: "gpt-4.1-mini",
+  output_modalities: ["text", "json"],
+  parameter_schema: {},
+  provider_id: "openai",
+  verified: true,
+  version: "provider-managed",
+} as const;
 const WORKFLOW_AVAILABILITY = {
   mapping_required: 2,
   ready: 18,
@@ -103,6 +114,11 @@ describe("provider Utility contracts", () => {
       ...ENVELOPE,
       profile_id: PROFILE_ID,
       type: "provider.test",
+    },
+    {
+      ...ENVELOPE,
+      profile_id: PROFILE_ID,
+      type: "provider.model-refresh",
     },
     {
       ...ENVELOPE,
@@ -179,6 +195,13 @@ describe("provider Utility contracts", () => {
     },
     {
       ...ENVELOPE,
+      models: [MODEL],
+      profile_id: PROFILE_ID,
+      stale: false,
+      type: "provider.models-refreshed",
+    },
+    {
+      ...ENVELOPE,
       capabilities: [{
         display_name: "wan2.7-videoedit (DashScope)",
         selection: {
@@ -252,6 +275,20 @@ describe("provider Utility contracts", () => {
       },
       {
         ...ENVELOPE,
+        endpoint: "https://provider.example/v1/models",
+        profile_id: PROFILE_ID,
+        type: "provider.model-refresh",
+      },
+      {
+        ...ENVELOPE,
+        models: [MODEL],
+        profile_id: PROFILE_ID,
+        raw_body: "forbidden",
+        stale: false,
+        type: "provider.models-refreshed",
+      },
+      {
+        ...ENVELOPE,
         credential: "forbidden",
         profile_id: PROFILE_ID,
         snapshot: SNAPSHOT,
@@ -283,10 +320,13 @@ describe("provider Utility contracts", () => {
     expect(utilityEventSchema.safeParse(values[2]).success).toBe(false);
     expect(utilityCommandSchema.safeParse(values[3]).success).toBe(false);
     expect(utilityEventSchema.safeParse(values[4]).success).toBe(false);
-    expect(utilityEventSchema.safeParse(values[5]).success).toBe(false);
-    expect(utilityCommandSchema.safeParse(values[6]).success).toBe(false);
-    expect(utilityEventSchema.safeParse(values[7]).success).toBe(false);
+    expect(utilityCommandSchema.safeParse(values[5]).success).toBe(false);
+    expect(utilityEventSchema.safeParse(values[6]).success).toBe(false);
+    expect(utilityCommandSchema.safeParse(values[7]).success).toBe(false);
     expect(utilityEventSchema.safeParse(values[8]).success).toBe(false);
+    expect(utilityCommandSchema.safeParse(values[9]).success).toBe(false);
+    expect(utilityEventSchema.safeParse(values[10]).success).toBe(false);
+    expect(utilityEventSchema.safeParse(values[11]).success).toBe(false);
   });
 
   it("exports the promised result shapes", () => {

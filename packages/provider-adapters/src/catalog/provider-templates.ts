@@ -466,6 +466,9 @@ function namedLlmTemplate(binding: LlmProtocolBinding): ProviderTemplate {
         placeholder: "replace-with-provider-model-id",
       },
     ],
+    ...(binding.models_path === null
+      ? {}
+      : { model_catalog: { max_models: 10_000 as const, mode: "refreshable" as const } }),
     profile_defaults: {
       adapter: LLM_ADAPTER,
       credential_kind: metadata.credentialKind,

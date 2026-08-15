@@ -2,6 +2,7 @@ import type {
   PreparedProviderRegistry,
   PreparedProviderWorkflowRefresh,
   ProviderActivationResult,
+  ProviderModelCatalogRefresh,
   ProviderRemovalReservationId,
   WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
@@ -64,6 +65,9 @@ interface ProviderConfigurationUtility {
     profileId: ProviderProfileId,
     snapshot: ProviderConfigSnapshot,
   ): Promise<PreparedProviderWorkflowRefresh>;
+  refreshModels?(
+    profileId: ProviderProfileId,
+  ): Promise<ProviderModelCatalogRefresh>;
   restartAndApply(
     snapshot: ProviderConfigSnapshot,
   ): Promise<ProviderActivationResult>;
@@ -322,6 +326,58 @@ export class ProviderConfigurationCoordinator {
     return result;
   }
 
+  refreshModels(profileId: ProviderProfileId): Promise<ProviderModelCatalogRefresh> {
+    return this.#enqueue(async () => {
+      const current = this.#settings.current();
+      if (
+        this.#readySnapshotId !== current.snapshot_id ||
+        this.#utility.activeSnapshotId() !== current.snapshot_id
+      ) {
+        throw providerConfigurationFailure();
+      }
+      const profile = current.profiles.find(
+        (candidate) => candidate.profile_id === profileId,
+      );
+      if (profile === undefined) throw providerConfigurationFailure();
+      let refreshed: ProviderModelCatalogRefresh;
+      try {
+        refreshed = await (this.#utility.refreshModels?.(profileId) ??
+          Promise.reject(providerConfigurationFailure()));
+      } catch {
+        throw providerConfigurationFailure();
+      }
+      if (
+        refreshed.profile_id !== profileId ||
+        refreshed.stale !== false ||
+        this.#settings.current().snapshot_id !== current.snapshot_id ||
+        [...Object.values(current.defaults)].some((selection) =>
+          selection?.profile_id === profileId &&
+          !refreshed.models.some(({ model_id }) => model_id === selection.model_id)
+        )
+      ) {
+        throw providerConfigurationFailure();
+      }
+      const prepared = await this.#performMutation(
+        () => this.#settings.prepareModelRefresh?.(
+            profileId,
+            refreshed.models,
+          ) ?? Promise.reject(providerConfigurationFailure()),
+        "PROVIDER_CONFIGURATION_FAILED",
+        undefined,
+        (candidate) => {
+          if (!isExactModelRefreshCandidate(current, profile, refreshed, candidate)) {
+            throw providerConfigurationFailure();
+          }
+        },
+      );
+      return Object.freeze({
+        models: prepared.profile.models,
+        profile_id: profileId,
+        stale: false as const,
+      });
+    });
+  }
+
   isReady(snapshotId: ProviderSnapshotId): boolean {
     return this.#readySnapshotId === snapshotId;
   }
@@ -344,6 +400,7 @@ export class ProviderConfigurationCoordinator {
       readonly restore: () => Promise<void>;
       readonly signal: AbortSignal;
     },
+    validate?: (candidate: PreparedProviderSettingsUpdate) => void,
   ): Promise<PreparedProviderSettingsUpdate> {
     let settingsCandidate: PreparedProviderSettingsUpdate | undefined;
     let utilityCandidate: PreparedProviderRegistry | undefined;
@@ -351,6 +408,7 @@ export class ProviderConfigurationCoordinator {
     try {
       removal?.signal.throwIfAborted();
       settingsCandidate = await prepare();
+      validate?.(settingsCandidate);
       removal?.markSettingsPrepared();
       removal?.signal.throwIfAborted();
       utilityCandidate = await this.#utility.prepareSnapshot(
@@ -621,4 +679,37 @@ function isUnchangedRefreshCandidate(
   };
   return canonicalProviderJson(candidate.profile) === canonicalProviderJson(profile) &&
     canonicalProviderJson(candidateBody) === canonicalProviderJson(currentBody);
+}
+
+function isExactModelRefreshCandidate(
+  current: ProviderConfigSnapshot,
+  profile: SafeProviderProfileV4,
+  refreshed: ProviderModelCatalogRefresh,
+  candidate: PreparedProviderSettingsUpdate,
+): boolean {
+  if (
+    candidate.snapshot.revision !== current.revision + 1 ||
+    candidate.snapshot.snapshot_id === current.snapshot_id ||
+    candidate.snapshot.schema_version !== current.schema_version ||
+    candidate.snapshot.profiles.length !== current.profiles.length ||
+    canonicalProviderJson(candidate.snapshot.defaults) !==
+      canonicalProviderJson(current.defaults) ||
+    canonicalProviderJson(candidate.profile.models) !==
+      canonicalProviderJson(refreshed.models)
+  ) {
+    return false;
+  }
+  return current.profiles.every((currentProfile, index) => {
+    const next = candidate.snapshot.profiles[index];
+    if (next === undefined) return false;
+    if (currentProfile.profile_id !== profile.profile_id) {
+      return canonicalProviderJson(next) === canonicalProviderJson(currentProfile);
+    }
+    const { models: _currentModels, ...currentAuthority } = currentProfile;
+    const { models: _nextModels, ...nextAuthority } = next;
+    return next.profile_id === profile.profile_id &&
+      canonicalProviderJson(currentAuthority) === canonicalProviderJson(nextAuthority) &&
+      canonicalProviderJson(next.models) === canonicalProviderJson(refreshed.models) &&
+      canonicalProviderJson(candidate.profile) === canonicalProviderJson(next);
+  });
 }

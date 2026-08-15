@@ -30,6 +30,7 @@ type Credential = Parameters<Api["providers"]["setCredential"]>[1];
 type WorkflowAvailability = Awaited<
   ReturnType<Api["providers"]["refreshWorkflows"]>
 >["workflow_availability"];
+type ModelCatalogRefresh = Awaited<ReturnType<Api["providers"]["refreshModels"]>>;
 
 interface ProviderProfileCardProps {
   api: Api;
@@ -181,6 +182,15 @@ export function ProviderProfileCard({
   }, [profile, template]);
 
   const busy = operation !== undefined;
+  const modelRefreshSupported = template?.model_catalog?.mode === "refreshable";
+  const profileEditorTemplate = modelRefreshSupported && template !== undefined
+    ? {
+        ...template,
+        editable_fields: template.editable_fields.filter(
+          (field) => field.kind !== "model-id",
+        ),
+      }
+    : template;
   const canonicalAlias = canonicalProviderAlias(alias);
   const aliasConflict = canonicalAlias !== undefined && providerAliasConflict(
     alias,
@@ -386,6 +396,42 @@ export function ProviderProfileCard({
     });
   };
 
+  const refreshModels = async (): Promise<void> => {
+    if (busy || !profile.enabled || !modelRefreshSupported || lacksRequiredCredential(
+      profile,
+      credentialConfigured,
+    )) return;
+    await run("refresh", "providers.refreshingModels", async (token) => {
+      try {
+        const result: ModelCatalogRefresh = await api.providers.refreshModels(
+          profile.profile_id,
+        );
+        if (
+          result.profile_id === profile.profile_id &&
+          result.stale === false &&
+          mounted.current &&
+          isOperationCurrent(token)
+        ) {
+          onChanged({
+            ...profile,
+            models: result.models.map((model) => ({
+              ...model,
+              adapter: { ...model.adapter },
+              capabilities: [...model.capabilities],
+              input_modalities: [...model.input_modalities],
+              output_modalities: [...model.output_modalities],
+            })),
+          }, token);
+          setStatus({ kind: "success", message: "providers.modelsRefreshed" });
+        }
+      } catch {
+        if (mounted.current && isOperationCurrent(token)) {
+          setStatus({ kind: "error", message: "providers.modelRefreshFailed" });
+        }
+      }
+    });
+  };
+
   const setDefault = async (capability: string, selectedModelId: string): Promise<void> => {
     if (busy || capability === "workflow") return;
     await run("default", "providers.settingDefault", async (token) => {
@@ -497,14 +543,14 @@ export function ProviderProfileCard({
                 />
               </label>
             )}
-            {template === undefined ? null : (
+            {profileEditorTemplate === undefined ? null : (
               <ProviderEditableFields
                 onChange={updateValue}
-                template={template}
+                template={profileEditorTemplate}
                 values={values}
               />
             )}
-            {hasEditable(template, "model-id", "model_id") ? (
+            {hasEditable(template, "model-id", "model_id") && !modelRefreshSupported ? (
               null
             ) : (
               <div className="provider-models" data-provider-models>
@@ -597,6 +643,20 @@ export function ProviderProfileCard({
             {isRunningHub(profile) ? (
               <button className="secondary-button provider-refresh-button" disabled={busy || !credentialConfigured} onClick={() => void refresh()} type="button">
                 <RefreshCw aria-hidden="true" size={17} /> {t("providers.refreshWorkflows")}
+              </button>
+            ) : null}
+            {modelRefreshSupported ? (
+              <button
+                className="secondary-button provider-refresh-button"
+                disabled={
+                  busy ||
+                  !profile.enabled ||
+                  lacksRequiredCredential(profile, credentialConfigured)
+                }
+                onClick={() => void refreshModels()}
+                type="button"
+              >
+                <RefreshCw aria-hidden="true" size={17} /> {t("providers.refreshModels")}
               </button>
             ) : null}
             <button

@@ -1134,6 +1134,7 @@ function createHarness(options: {
     providerCredentialSet: [] as unknown[],
     providerMutations: [] as unknown[],
     providerI2vCatalog: 0,
+    providerModelRefresh: [] as string[],
     providerRefresh: [] as string[],
     providerTest: [] as Array<{ profileId: string; signal: AbortSignal }>,
     providerWorkflowCatalog: 0,
@@ -1305,6 +1306,14 @@ function createHarness(options: {
           alias: currentProviderProfile.alias,
           enabled: command.enabled ?? currentProviderProfile.enabled,
           profile_id: currentProviderProfile.profile_id,
+        };
+      },
+      refreshModels: async (profileId) => {
+        effects.providerModelRefresh.push(profileId);
+        return {
+          models: currentProviderProfile.models,
+          profile_id: profileId,
+          stale: false as const,
         };
       },
       refreshWorkflows: async (profileId) => {
@@ -2848,6 +2857,43 @@ describe("registerIpcHandlers", () => {
     });
     expect(JSON.stringify(response)).not.toMatch(
       /credential|digest|prepared|proxy|remote|snapshot|https?:/i,
+    );
+  });
+
+  it("authorizes a profile-only model refresh and rejects Renderer authority fields", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const refresh = handlerFor(harness, ipcChannels.providerModelRefresh);
+
+    for (const extra of [
+      { provider_id: PROVIDER_PROFILE.provider_id },
+      { endpoint: PROVIDER_PROFILE.endpoint },
+      { models: PROVIDER_PROFILE.models },
+    ]) {
+      await expect(refresh(harness.event, {
+        ...extra,
+        profile_id: PROVIDER_PROFILE_ID,
+      })).resolves.toMatchObject({
+        error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+        ok: false,
+      });
+    }
+    expect(harness.effects.providerModelRefresh).toEqual([]);
+
+    const response = await refresh(harness.event, {
+      profile_id: PROVIDER_PROFILE_ID,
+    });
+    expect(harness.effects.providerModelRefresh).toEqual([PROVIDER_PROFILE_ID]);
+    expect(response).toEqual({
+      ok: true,
+      value: {
+        models: PROVIDER_PROFILE.models,
+        profile_id: PROVIDER_PROFILE_ID,
+        stale: false,
+      },
+    });
+    expect(JSON.stringify(response)).not.toMatch(
+      /credential|endpoint|prepared|proxy|secret|snapshot|https?:/iu,
     );
   });
 

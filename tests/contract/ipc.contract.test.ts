@@ -107,6 +107,7 @@ describe("desktop IPC contract exports", () => {
       | "create"
       | "i2vCatalog"
       | "list"
+      | "refreshModels"
       | "remove"
       | "refreshWorkflows"
       | "setCredential"

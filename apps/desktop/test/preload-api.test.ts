@@ -433,6 +433,15 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
           provider_id: "openai-compatible",
         },
       };
+    case ipcChannels.providerModelRefresh:
+      return {
+        ok: true,
+        value: {
+          models: PROVIDER_PROFILE.models,
+          profile_id: PROVIDER_PROFILE_ID,
+          stale: false,
+        },
+      };
     case ipcChannels.providerWorkflowCatalog:
       return { ok: true, value: { workflows: WORKFLOW_CATALOG } };
     case ipcChannels.providerWorkflowRefresh:
@@ -658,6 +667,7 @@ describe("createOnePixApi", () => {
       "create",
       "i2vCatalog",
       "list",
+      "refreshModels",
       "remove",
       "setCredential",
       "setDefault",
@@ -739,6 +749,7 @@ describe("createOnePixApi", () => {
       "create",
       "i2vCatalog",
       "list",
+      "refreshModels",
       "remove",
       "setCredential",
       "setDefault",
@@ -858,6 +869,11 @@ describe("createOnePixApi", () => {
         unsupported_output: 0,
       },
     });
+    await expect(api.providers.refreshModels(PROVIDER_PROFILE_ID)).resolves.toEqual({
+      models: PROVIDER_PROFILE.models,
+      profile_id: PROVIDER_PROFILE_ID,
+      stale: false,
+    });
     await expect(api.task.prepare()).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.start("task_1", PIPELINE_REQUEST)).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.cancel("task_1")).resolves.toEqual({ task_id: "task_1" });
@@ -929,6 +945,10 @@ describe("createOnePixApi", () => {
         channel: ipcChannels.providerWorkflowRefresh,
         request: { profile_id: PROVIDER_PROFILE_ID },
       },
+      {
+        channel: ipcChannels.providerModelRefresh,
+        request: { profile_id: PROVIDER_PROFILE_ID },
+      },
       { channel: ipcChannels.taskPrepare, request: {} },
       {
         channel: ipcChannels.taskStart,
@@ -943,6 +963,50 @@ describe("createOnePixApi", () => {
       { channel: ipcChannels.templateList, request: {} },
       { channel: ipcChannels.templatePreview, request: TEMPLATE_PREVIEW_REQUEST },
     ]);
+  });
+
+  it("deeply isolates refreshed model metadata returned through preload", async () => {
+    const port = new FakeIpcRendererPort();
+    const parameterSchema = {
+      properties: {
+        temperature: {
+          maximum: 2,
+          minimum: 0,
+          type: "number",
+        },
+      },
+      type: "object",
+    };
+    port.nextResponse = {
+      ok: true,
+      value: {
+        models: [{
+          ...PROVIDER_PROFILE.models[0]!,
+          parameter_schema: parameterSchema,
+        }],
+        profile_id: PROVIDER_PROFILE_ID,
+        stale: false,
+      },
+    };
+    const api = createOnePixApi(port);
+
+    const result = await api.providers.refreshModels(PROVIDER_PROFILE_ID);
+    const returnedSchema = result.models[0]!.parameter_schema;
+    expect(returnedSchema).not.toBe(parameterSchema);
+    expect(Object.isFrozen(returnedSchema)).toBe(true);
+    expect(Object.isFrozen(returnedSchema.properties)).toBe(true);
+
+    parameterSchema.properties.temperature.maximum = 1;
+    expect(returnedSchema).toEqual({
+      properties: {
+        temperature: {
+          maximum: 2,
+          minimum: 0,
+          type: "number",
+        },
+      },
+      type: "object",
+    });
   });
 
   it("rejects invalid preview intents before invoking IPC", async () => {

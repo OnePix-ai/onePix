@@ -456,6 +456,24 @@ function matchesTemplateModels(
   template: ProviderTemplate,
 ): boolean {
   const canonical = template.profile_defaults.models;
+  if (template.model_catalog?.mode === "refreshable") {
+    const expected = canonical[0];
+    if (
+      expected === undefined ||
+      canonical.length !== 1 ||
+      models.length < 1 ||
+      models.length > template.model_catalog.max_models
+    ) {
+      return false;
+    }
+    let previous: string | undefined;
+    for (const model of models) {
+      if (previous !== undefined && previous >= model.model_id) return false;
+      if (!sameJson({ ...model, model_id: expected.model_id }, expected)) return false;
+      previous = model.model_id;
+    }
+    return true;
+  }
   if (models.length !== canonical.length) return false;
   const editableModelId = hasEditableField(template, "model-id", "model_id");
   if (editableModelId && canonical.length !== 1) return false;

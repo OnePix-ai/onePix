@@ -1,4 +1,7 @@
-import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
+import {
+  createProfileFromTemplate,
+  createProviderConfigSnapshot,
+} from "@onepix/provider-adapters";
 import type { UtilityCommand, UtilityEvent } from "@onepix/contracts";
 import { describe, expect, it } from "vitest";
 
@@ -22,6 +25,18 @@ const SNAPSHOT_B = createProviderConfigSnapshot({
 });
 const PREPARED_ID = "provider_prepared_01j00000000000000000000000";
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const REFRESH_MODELS = createProfileFromTemplate({
+  alias: "OpenAI",
+  profile_id: PROFILE_ID,
+  template_id: "openai",
+}).models;
+const REFRESH_EVENT_MODELS = REFRESH_MODELS.map((model) => ({
+  ...model,
+  adapter: { ...model.adapter },
+  capabilities: [...model.capabilities],
+  input_modalities: [...model.input_modalities],
+  output_modalities: [...model.output_modalities],
+}));
 const CREDENTIAL_REF = "credential_01j00000000000000000000000";
 const WORKFLOW_AVAILABILITY = {
   mapping_required: 2,
@@ -478,6 +493,125 @@ describe("ProviderUtilityClient", () => {
     });
 
     await expect(mismatched).rejects.toMatchObject({
+      code: "PROVIDER_UTILITY_INVALID_RESPONSE",
+      message: "Provider Utility request failed",
+    });
+  });
+
+  it("sends only a profile ID for model refresh and validates the correlated safe catalog", async () => {
+    const { client, supervisor } = harness();
+    const refreshing = client.refreshModels(PROFILE_ID);
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toEqual({
+      profile_id: PROFILE_ID,
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.model-refresh",
+    });
+    expect(JSON.stringify(command)).not.toMatch(
+      /provider_id|endpoint|credential|secret|models|snapshot|path/u,
+    );
+    supervisor.emit({
+      models: REFRESH_EVENT_MODELS,
+      profile_id: PROFILE_ID,
+      request_id: command.request_id,
+      schema_version: 1,
+      stale: false,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.models-refreshed",
+    });
+
+    await expect(refreshing).resolves.toEqual({
+      models: REFRESH_EVENT_MODELS,
+      profile_id: PROFILE_ID,
+      stale: false,
+    });
+
+    const mismatched = client.refreshModels(PROFILE_ID);
+    const mismatchedCommand = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      models: REFRESH_EVENT_MODELS,
+      profile_id: "provider_profile_01j00000000000000000000001",
+      request_id: mismatchedCommand.request_id,
+      schema_version: 1,
+      stale: false,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.models-refreshed",
+    });
+    await expect(mismatched).rejects.toMatchObject({
+      code: "PROVIDER_UTILITY_INVALID_RESPONSE",
+    });
+  });
+
+  it("deeply snapshots refreshed model parameter schemas before returning them", async () => {
+    const { client, supervisor } = harness();
+    const parameterSchema = {
+      properties: {
+        max_tokens: {
+          maximum: 4_096,
+          type: "integer",
+        },
+      },
+      type: "object",
+    };
+    const refreshing = client.refreshModels(PROFILE_ID);
+    const command = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      models: [{
+        ...REFRESH_EVENT_MODELS[0]!,
+        parameter_schema: parameterSchema,
+      }],
+      profile_id: PROFILE_ID,
+      request_id: command.request_id,
+      schema_version: 1,
+      stale: false,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.models-refreshed",
+    });
+
+    const result = await refreshing;
+    const returnedSchema = result.models[0]!.parameter_schema;
+    expect(returnedSchema).not.toBe(parameterSchema);
+    expect(Object.isFrozen(returnedSchema)).toBe(true);
+    expect(Object.isFrozen(returnedSchema.properties)).toBe(true);
+    expect(Object.isFrozen(
+      (returnedSchema.properties as { readonly max_tokens: object }).max_tokens,
+    )).toBe(true);
+
+    parameterSchema.properties.max_tokens.maximum = 1;
+    expect(returnedSchema).toEqual({
+      properties: {
+        max_tokens: {
+          maximum: 4_096,
+          type: "integer",
+        },
+      },
+      type: "object",
+    });
+  });
+
+  it("bounds strict parameter-schema snapshot work across the complete refreshed catalog", async () => {
+    const { client, supervisor } = harness();
+    const refreshing = client.refreshModels(PROFILE_ID);
+    const command = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      models: Array.from({ length: 101 }, (_, index) => ({
+        ...REFRESH_EVENT_MODELS[0]!,
+        model_id: `catalog-model-${String(index).padStart(3, "0")}`,
+        parameter_schema: {
+          values: Array.from({ length: 1_000 }, () => 0),
+        },
+      })),
+      profile_id: PROFILE_ID,
+      request_id: command.request_id,
+      schema_version: 1,
+      stale: false,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.models-refreshed",
+    });
+
+    await expect(refreshing).rejects.toMatchObject({
       code: "PROVIDER_UTILITY_INVALID_RESPONSE",
       message: "Provider Utility request failed",
     });

@@ -12,6 +12,7 @@ import {
   providerCapabilitySchema,
   providerDescriptorSchema,
   providerExecutionLimitsSchema,
+  modelDescriptorSchema,
   providerEditableFieldNameSchema,
   providerProfileIdSchema,
   providerTemplateIdSchema,
@@ -83,6 +84,7 @@ export const ipcChannels = {
   providerCredentialSet: "provider:credential-set",
   providerI2vCatalog: "provider:i2v-catalog",
   providerList: "provider:list",
+  providerModelRefresh: "provider:model-refresh",
   providerRemove: "provider:remove",
   providerSetDefault: "provider:set-default",
   providerTemplateList: "provider:template-list",
@@ -470,6 +472,11 @@ const providerWorkflowRefreshValueSchema = z.object({
   profile_id: providerProfileIdSchema,
   workflow_availability: workflowAvailabilitySummarySchema,
 }).strict();
+const providerModelRefreshValueSchema = z.object({
+  models: z.array(modelDescriptorSchema).min(1).max(10_000),
+  profile_id: providerProfileIdSchema,
+  stale: z.literal(false),
+}).strict();
 const taskStartRequestSchema = z
   .object({
     input: pipelineRequestSchema,
@@ -803,6 +810,10 @@ export const ipcContract = {
     response: responseSchema(
       z.object({ profiles: z.array(rendererProviderProfileSchema) }).strict(),
     ),
+  },
+  [ipcChannels.providerModelRefresh]: {
+    request: providerProfileIdRequestSchema,
+    response: responseSchema(providerModelRefreshValueSchema),
   },
   [ipcChannels.providerRemove]: {
     request: providerProfileIdRequestSchema,
