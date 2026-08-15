@@ -273,6 +273,7 @@ const evidenceSchema = z.object({
       origin: evidenceSourceSchema,
     }).strict(),
     template: z.object({
+      allowed_origins: z.array(z.string().url()).min(1).max(3).optional(),
       credential_kind: z.enum(["bearer", "api-key", "none"]),
       default_origin: z.string().url(),
       endpoint_kind: z.enum(["https", "local-http"]),

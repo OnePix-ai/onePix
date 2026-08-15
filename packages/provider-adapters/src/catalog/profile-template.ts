@@ -1,4 +1,5 @@
 import {
+  isExactSingleLabelHttpsOrigin,
   providerAliasSchema,
   providerProfileIdSchema,
   safeProviderProfileV4Schema,
@@ -109,11 +110,33 @@ function matchesTemplateAuthority(
     sameAdapter(profile.adapter, template.profile_defaults.adapter) &&
     profile.credential_kind === template.profile_defaults.credential_kind &&
     profile.credential_required === template.profile_defaults.credential_required &&
+    (!profile.enabled || !hasUnresolvedTemplatePlaceholder(profile, template)) &&
     matchesTemplateConfig(profile.config, template) &&
     matchesTemplateEndpoint(profile.endpoint, template) &&
     matchesTemplateLimits(profile.limits, template) &&
     matchesTemplateModels(profile.models, template) &&
     matchesTemplateResultOrigins(profile, template);
+}
+
+function hasUnresolvedTemplatePlaceholder(
+  profile: SafeProviderProfileV4,
+  template: ProviderTemplate,
+): boolean {
+  return template.editable_fields.some((field) => {
+    if (!("placeholder" in field) || field.placeholder === undefined) {
+      return false;
+    }
+    if (field.kind === "origin") {
+      return profile.endpoint.origin === field.placeholder;
+    }
+    if (field.kind === "model-id") {
+      return profile.models.some(({ model_id }) => model_id === field.placeholder);
+    }
+    if (field.kind === "single-line") {
+      return profile.config[field.name] === field.placeholder;
+    }
+    return false;
+  });
 }
 
 const executionLimitNames = new Set([
@@ -259,6 +282,20 @@ function normalizePreV3Endpoint(
   template: ProviderTemplate,
 ): ProviderProfileV3["endpoint"] {
   const canonical = template.profile_defaults.endpoint;
+  const suffixPolicy = singleLabelHttpsSuffixPolicy(template);
+  if (suffixPolicy !== undefined) {
+    if (
+      endpoint.kind !== "https" ||
+      !isExactSingleLabelHttpsOrigin(
+        endpoint.origin,
+        suffixPolicy.hostname_suffixes,
+      ) ||
+      endpoint.proxy !== null
+    ) {
+      throw unknownLegacyIdentity();
+    }
+    return { ...endpoint };
+  }
   if (canonical.kind === "https") {
     if (endpoint.kind !== "https") throw unknownLegacyIdentity();
     return {
@@ -335,6 +372,15 @@ function matchesTemplateEndpoint(
   template: ProviderTemplate,
 ): boolean {
   const canonical = template.profile_defaults.endpoint;
+  const suffixPolicy = singleLabelHttpsSuffixPolicy(template);
+  if (suffixPolicy !== undefined) {
+    return endpoint.kind === "https" &&
+      isExactSingleLabelHttpsOrigin(
+        endpoint.origin,
+        suffixPolicy.hostname_suffixes,
+      ) &&
+      endpoint.proxy === null;
+  }
   if (hasHttpsOrLoopbackOrigin(template)) {
     return (
       endpoint.kind === "https" || endpoint.kind === "local-http"
@@ -344,7 +390,7 @@ function matchesTemplateEndpoint(
   if (endpoint.kind === "https" && canonical.kind === "https") {
     return (
       endpoint.origin === canonical.origin ||
-      hasEditableField(template, "origin", "origin")
+      matchesEditableOrigin(template, endpoint.origin)
     ) && sameJson(endpoint.proxy, canonical.proxy);
   }
   if (
@@ -353,7 +399,7 @@ function matchesTemplateEndpoint(
   ) {
     return (
       endpoint.origin === canonical.origin ||
-      hasEditableField(template, "origin", "origin")
+      matchesEditableOrigin(template, endpoint.origin)
     ) && (
       endpoint.progress === canonical.progress ||
       editableEnumIncludes(template, "progress", endpoint.progress)
@@ -362,18 +408,47 @@ function matchesTemplateEndpoint(
   if (endpoint.kind === "local-http" && canonical.kind === "local-http") {
     return (
       endpoint.origin === canonical.origin ||
-      hasEditableField(template, "origin", "origin")
+      matchesEditableOrigin(template, endpoint.origin)
     ) && endpoint.proxy === canonical.proxy;
   }
   return sameJson(endpoint, canonical);
 }
 
+function matchesEditableOrigin(
+  template: ProviderTemplate,
+  origin: string,
+): boolean {
+  const field = template.editable_fields.find((candidate) =>
+    candidate.kind === "origin" && candidate.name === "origin"
+  );
+  return field?.kind === "origin" &&
+    (field.options === undefined || field.options.includes(origin));
+}
+
 function hasHttpsOrLoopbackOrigin(template: ProviderTemplate): boolean {
+  return hasOriginPolicy(template, "https-or-loopback");
+}
+
+function hasOriginPolicy(
+  template: ProviderTemplate,
+  policy: "https-or-loopback",
+): boolean {
   return template.editable_fields.some((field) =>
     field.kind === "origin" &&
     field.name === "origin" &&
-    field.endpoint_policy === "https-or-loopback"
+    field.endpoint_policy === policy
   );
+}
+
+function singleLabelHttpsSuffixPolicy(template: ProviderTemplate):
+  | Extract<ProviderTemplate["editable_fields"][number], { kind: "origin" }>
+  | undefined {
+  const field = template.editable_fields.find((candidate) =>
+    candidate.kind === "origin" &&
+    candidate.name === "origin" &&
+    candidate.endpoint_policy === "single-label-https-suffix"
+  );
+  return field?.kind === "origin" ? field : undefined;
 }
 
 function matchesTemplateModels(

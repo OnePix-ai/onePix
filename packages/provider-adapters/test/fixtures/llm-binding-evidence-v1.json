@@ -69,9 +69,9 @@
         "chat_path": ["https://help.aliyun.com/en/model-studio/compatibility-of-openai-with-dashscope"],
         "codec": ["https://help.aliyun.com/en/model-studio/compatibility-of-openai-with-dashscope"],
         "models_path": ["https://help.aliyun.com/en/model-studio/compatibility-of-openai-with-dashscope"],
-        "origin": ["https://help.aliyun.com/en/model-studio/compatibility-of-openai-with-dashscope"]
+        "origin": ["https://help.aliyun.com/en/model-studio/compatibility-of-openai-with-dashscope", "https://help.aliyun.com/en/model-studio/base-url"]
       },
-      "template": { "credential_kind": "bearer", "default_origin": "https://dashscope-us.aliyuncs.com", "endpoint_kind": "https" },
+      "template": { "allowed_origins": ["https://dashscope.aliyuncs.com", "https://dashscope-intl.aliyuncs.com", "https://dashscope-us.aliyuncs.com"], "credential_kind": "bearer", "default_origin": "https://dashscope-us.aliyuncs.com", "endpoint_kind": "https" },
       "template_id": "alibaba-qwen",
       "template_version": 1
     },
@@ -94,7 +94,7 @@
         "chat_path": ["https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/chat"],
         "codec": ["https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle"],
         "models_path": ["https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/endpoints"],
-        "origin": ["https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/endpoints"]
+        "origin": ["https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/endpoints", "https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle"]
       },
       "template": { "credential_kind": "api-key", "default_origin": "https://resource.openai.azure.com", "endpoint_kind": "https" },
       "template_id": "azure-openai",
@@ -269,9 +269,9 @@
         "chat_path": ["https://platform.minimax.io/docs/api-reference/text-chat-openai"],
         "codec": ["https://platform.minimax.io/docs/api-reference/text-chat-openai"],
         "models_path": ["https://platform.minimax.io/docs/api-reference/models/openai/list-models"],
-        "origin": ["https://platform.minimax.io/docs/token-plan/cursor"]
+        "origin": ["https://platform.minimax.io/docs/token-plan/cursor", "https://platform.minimaxi.com/docs/api-reference/text-chat-openai"]
       },
-      "template": { "credential_kind": "bearer", "default_origin": "https://api.minimax.io", "endpoint_kind": "https" },
+      "template": { "allowed_origins": ["https://api.minimax.io", "https://api.minimaxi.com"], "credential_kind": "bearer", "default_origin": "https://api.minimax.io", "endpoint_kind": "https" },
       "template_id": "minimax",
       "template_version": 1
     },

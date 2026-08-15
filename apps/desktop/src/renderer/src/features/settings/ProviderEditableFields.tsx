@@ -52,7 +52,10 @@ export function ProviderEditableFields({
             </label>
           );
         }
-        if (field.kind === "enum") {
+        const selectOptions = field.kind === "enum" ? field.options
+          : field.kind === "origin" ? field.options
+          : undefined;
+        if (selectOptions !== undefined) {
           return (
             <label className="field-label" key={field.name}>
               <span>{fieldLabel(field.name)}</span>
@@ -60,7 +63,7 @@ export function ProviderEditableFields({
                 onChange={(event) => onChange(field.name, event.currentTarget.value)}
                 value={typeof value === "string" ? value : ""}
               >
-                {field.options.map((option) => (
+                {selectOptions.map((option) => (
                   <option key={option} value={option}>{option}</option>
                 ))}
               </select>
@@ -77,6 +80,7 @@ export function ProviderEditableFields({
               min={field.kind === "integer" ? field.minimum : undefined}
               minLength={field.kind === "single-line" ? field.minimum : undefined}
               onChange={(event) => onChange(field.name, event.currentTarget.value)}
+              placeholder={"placeholder" in field ? field.placeholder : undefined}
               type={field.kind === "integer" ? "number" : field.kind === "origin" ? "url" : "text"}
               value={typeof value === "string" ? value : ""}
             />

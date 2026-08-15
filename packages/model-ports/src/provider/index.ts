@@ -46,6 +46,7 @@ export {
   type ProviderProfileId,
 } from "./profile-id.js";
 export {
+  isExactSingleLabelHttpsOrigin,
   providerAliasSchema,
   providerEditableFieldNameSchema,
   providerEditableFieldSchema,

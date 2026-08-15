@@ -23,3 +23,7 @@ export {
   parseBoundedProviderJson,
   parseLlmChatResponse,
 } from "./response.js";
+export {
+  codecFor,
+  type LlmProviderCodec,
+} from "./provider-codecs/index.js";

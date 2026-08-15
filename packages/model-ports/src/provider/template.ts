@@ -108,10 +108,16 @@ interface ProviderEditableFieldBase {
 
 export type ProviderEditableField =
   | (ProviderEditableFieldBase & Readonly<{
-      endpoint_policy?: "https-or-loopback" | undefined;
+      endpoint_policy?: "https-or-loopback" | "single-label-https-suffix" | undefined;
+      hostname_suffixes?: readonly string[] | undefined;
       kind: "origin";
+      options?: readonly string[] | undefined;
+      placeholder?: string | undefined;
     }>)
-  | (ProviderEditableFieldBase & Readonly<{ kind: "model-id" }>)
+  | (ProviderEditableFieldBase & Readonly<{
+      kind: "model-id";
+      placeholder?: string | undefined;
+    }>)
   | (ProviderEditableFieldBase & Readonly<{ default?: boolean; kind: "boolean" }>)
   | (ProviderEditableFieldBase & Readonly<{
       default?: number;
@@ -124,6 +130,7 @@ export type ProviderEditableField =
       kind: "single-line";
       maximum?: number;
       minimum?: number;
+      placeholder?: string | undefined;
     }>)
   | (ProviderEditableFieldBase & Readonly<{
       default?: string;
@@ -169,8 +176,18 @@ const singleLineEditableFieldSchema = editableFieldBaseSchema.extend({
   kind: z.literal("single-line"),
   maximum: z.number().int().safe().positive().optional(),
   minimum: z.number().int().safe().nonnegative().optional(),
+  placeholder: safeEditableTextSchema.optional(),
 }).strict().superRefine((value, context) => {
   rejectCredentialBearingTextFieldName(value, context);
+  if (
+    value.placeholder !== undefined && value.default !== value.placeholder
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Editable placeholder must be the declared default",
+      path: ["placeholder"],
+    });
+  }
   if (
     value.default !== undefined &&
     closedResourceIdentifierNames.has(value.name) &&
@@ -245,12 +262,75 @@ const enumEditableFieldSchema = editableFieldBaseSchema.extend({
   }
 });
 
+const hostnameSuffixSchema = z.string().max(253).refine((value) =>
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(value) &&
+  !value.split(".").some((label) => label.startsWith("xn--"))
+);
+
+function hasStrictlySortedUniqueStrings(values: readonly string[]): boolean {
+  let previous: string | undefined;
+  for (const value of values) {
+    if (previous !== undefined && previous >= value) return false;
+    previous = value;
+  }
+  return true;
+}
+
+const originEditableFieldSchema = editableFieldBaseSchema.extend({
+  endpoint_policy: z.enum([
+    "https-or-loopback",
+    "single-label-https-suffix",
+  ]).optional(),
+  hostname_suffixes: z.array(hostnameSuffixSchema).min(1).max(4).optional(),
+  kind: z.literal("origin"),
+  options: z.array(z.string().refine(isExactHttpsOrigin)).min(1).optional(),
+  placeholder: z.string().refine(isExactHttpsOrigin).optional(),
+}).strict().superRefine((value, context) => {
+  if (value.endpoint_policy !== undefined && value.options !== undefined) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Closed origin options cannot use a variable endpoint policy",
+      path: ["options"],
+    });
+  }
+  if (
+    (value.endpoint_policy === "single-label-https-suffix") !==
+      (value.hostname_suffixes !== undefined)
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Single-label HTTPS suffix policy requires closed hostname suffixes",
+      path: ["hostname_suffixes"],
+    });
+  }
+  if (
+    value.hostname_suffixes !== undefined &&
+    !hasStrictlySortedUniqueStrings(value.hostname_suffixes)
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Closed hostname suffixes must be unique and sorted",
+      path: ["hostname_suffixes"],
+    });
+  }
+  if (
+    value.options !== undefined &&
+    new Set(value.options).size !== value.options.length
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Closed origin options must be unique",
+      path: ["options"],
+    });
+  }
+});
+
 export const providerEditableFieldSchema: z.ZodType<ProviderEditableField> = z.discriminatedUnion("kind", [
+  originEditableFieldSchema,
   editableFieldBaseSchema.extend({
-    endpoint_policy: z.literal("https-or-loopback").optional(),
-    kind: z.literal("origin"),
+    kind: z.literal("model-id"),
+    placeholder: safeEditableTextSchema.min(1).max(256).optional(),
   }).strict(),
-  editableFieldBaseSchema.extend({ kind: z.literal("model-id") }).strict(),
   editableFieldBaseSchema.extend({
     default: z.boolean().optional(),
     kind: z.literal("boolean"),
@@ -269,6 +349,77 @@ function isExactHttpsOrigin(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function isExactSingleLabelHttpsOrigin(
+  value: unknown,
+  suffixesValue: unknown,
+): boolean {
+  try {
+    if (typeof value !== "string") return false;
+    const suffixes = snapshotHostnameSuffixes(suffixesValue);
+    if (suffixes === undefined || !isExactHttpsOrigin(value)) return false;
+    const url = new URL(value);
+    if (url.port !== "") return false;
+    return suffixes.some((suffix) => {
+      const suffixWithDot = `.${suffix}`;
+      if (!url.hostname.endsWith(suffixWithDot)) return false;
+      const label = url.hostname.slice(0, -suffixWithDot.length);
+      return /^(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label);
+    });
+  } catch {
+    return false;
+  }
+}
+
+function snapshotHostnameSuffixes(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) {
+    return undefined;
+  }
+  const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
+  const lengthValue = lengthDescriptor !== undefined && "value" in lengthDescriptor
+    ? lengthDescriptor.value
+    : undefined;
+  if (
+    typeof lengthValue !== "number" ||
+    !Number.isSafeInteger(lengthValue) ||
+    lengthValue < 1 ||
+    lengthValue > 4
+  ) {
+    return undefined;
+  }
+  const length = lengthValue;
+  const keys = Reflect.ownKeys(value);
+  if (
+    keys.length !== length + 1 ||
+    !keys.includes("length") ||
+    keys.some((key) =>
+      typeof key !== "string" ||
+      (key !== "length" && !/^(?:0|[1-9][0-9]*)$/u.test(key))
+    )
+  ) {
+    return undefined;
+  }
+  const suffixes: string[] = [];
+  for (let index = 0; index < length; index += 1) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
+    if (
+      descriptor === undefined ||
+      !("value" in descriptor) ||
+      !descriptor.enumerable ||
+      typeof descriptor.value !== "string" ||
+      !hostnameSuffixSchema.safeParse(descriptor.value).success
+    ) {
+      return undefined;
+    }
+    suffixes.push(descriptor.value);
+  }
+  if (
+    !hasStrictlySortedUniqueStrings(suffixes)
+  ) {
+    return undefined;
+  }
+  return Object.freeze(suffixes);
 }
 
 const exactHttpsOriginSchema = z.string().refine(
@@ -388,6 +539,58 @@ const providerTemplateObjectSchema = z.object({
         code: z.ZodIssueCode.custom,
         message: "HTTPS-or-loopback origins require a proxy-free self-hosted endpoint",
         path: ["editable_fields", index, "endpoint_policy"],
+      });
+    }
+    if (
+      field.kind === "origin" &&
+      field.placeholder !== undefined &&
+      (value.profile_defaults.endpoint.kind !== "https" ||
+        value.profile_defaults.endpoint.origin !== field.placeholder)
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Origin placeholder must equal the template endpoint default",
+        path: ["editable_fields", index, "placeholder"],
+      });
+    }
+    if (
+      field.kind === "model-id" &&
+      field.placeholder !== undefined &&
+      (value.profile_defaults.models.length !== 1 ||
+        value.profile_defaults.models[0]?.model_id !== field.placeholder)
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Model placeholder must equal the template model default",
+        path: ["editable_fields", index, "placeholder"],
+      });
+    }
+    if (
+      field.kind === "origin" &&
+      field.endpoint_policy === "single-label-https-suffix" &&
+      (value.profile_defaults.endpoint.kind !== "https" ||
+        value.profile_defaults.endpoint.proxy !== null ||
+        !isExactSingleLabelHttpsOrigin(
+          value.profile_defaults.endpoint.origin,
+          field.hostname_suffixes,
+        ))
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Single-label HTTPS suffix origins require an exact resource hostname",
+        path: ["editable_fields", index, "endpoint_policy"],
+      });
+    }
+    if (
+      field.kind === "origin" &&
+      field.options !== undefined &&
+      (value.profile_defaults.endpoint.kind !== "https" ||
+        !field.options.includes(value.profile_defaults.endpoint.origin))
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Closed origin options must include the template default",
+        path: ["editable_fields", index, "options"],
       });
     }
   }

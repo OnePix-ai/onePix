@@ -812,6 +812,7 @@ describe("PersistentProviderSettingsService", () => {
         const secretless = reconstructEditableProfile(profile, template, {
           enabled: true,
           endpoint: { origin: "https://llm.example.test" },
+          model_ids: ["fixture-model"],
           profile_id: PROFILE_ID,
         });
         expect(secretless.endpoint).toEqual({
@@ -900,6 +901,88 @@ describe("PersistentProviderSettingsService", () => {
     }, template, {
       profile_id: PROFILE_ID,
     })).toThrow("Provider config field is not editable");
+  });
+
+  it("reconstructs only official Azure resource origins", () => {
+    const template = providerTemplateById("azure-openai");
+    const profile = createProfileFromTemplate({
+      alias: "Azure",
+      profile_id: PROFILE_ID,
+      template_id: "azure-openai",
+    });
+    for (const origin of [
+      "https://northwind.openai.azure.com",
+      "https://northwind.services.ai.azure.com",
+    ]) {
+      expect(reconstructEditableProfile(profile, template, {
+        endpoint: { origin },
+        profile_id: PROFILE_ID,
+      }).endpoint).toEqual({ kind: "https", origin, proxy: null });
+    }
+    for (const origin of [
+      "https://evil.invalid",
+      "https://northwind.openai.azure.com.evil.invalid",
+      "https://nested.northwind.openai.azure.com",
+      "https://northwind.openai.azure.com/path",
+      "https://user@northwind.openai.azure.com",
+    ]) {
+      expect(() => reconstructEditableProfile(profile, template, {
+        endpoint: { origin },
+        profile_id: PROFILE_ID,
+      })).toThrow(TypeError);
+    }
+  });
+
+  it.each([
+    {
+      config: undefined,
+      endpoint: undefined,
+      model_id: "gpt-4.1-mini",
+      template_id: "openai",
+    },
+    {
+      config: { account_id: "023e105f4ecef8ad9ca31a8372d0c353" },
+      endpoint: undefined,
+      model_id: "@cf/meta/llama-3.1-8b-instruct",
+      template_id: "cloudflare-workers-ai",
+    },
+    {
+      config: undefined,
+      endpoint: { origin: "https://northwind.openai.azure.com" },
+      model_id: "production-chat-deployment",
+      template_id: "azure-openai",
+    },
+  ])("rejects enabled $template_id placeholders until closed values are supplied", async ({
+    config,
+    endpoint,
+    model_id: modelId,
+    template_id: templateId,
+  }) => {
+    const service = await createService();
+    const created = await service.prepareCreate({ template_id: templateId });
+    await service.commitPrepared(created.prepared_settings_id);
+    const attached = await service.prepareAttachCredential(
+      created.profile.profile_id,
+      CREDENTIAL_REF,
+    );
+    await service.commitPrepared(attached.prepared_settings_id);
+
+    await expect(service.prepareUpdate({
+      enabled: true,
+      profile_id: created.profile.profile_id,
+    })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_UPDATE_INVALID" });
+
+    const updated = await service.prepareUpdate({
+      ...(config === undefined ? {} : { config }),
+      ...(endpoint === undefined ? {} : { endpoint }),
+      enabled: true,
+      model_ids: [modelId],
+      profile_id: created.profile.profile_id,
+    });
+    expect(updated.profile).toMatchObject({
+      enabled: true,
+      models: [{ model_id: modelId }],
+    });
   });
 
   it("rejects a reconstructed candidate that omits a required config field", () => {

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   configuredModelCatalogEntrySchema,
   configuredWorkflowCatalogEntrySchema,
+  isExactSingleLabelHttpsOrigin,
   normalizeProviderAlias,
   providerAliasSchema,
   providerTemplateSchema,
@@ -183,6 +184,102 @@ describe("provider template contracts", () => {
         } },
       },
     })).toThrow();
+  });
+
+  it("expresses exact single-label HTTPS suffix policies without provider identity", () => {
+    const template = providerTemplateSchema.parse({
+      capabilities: ["text"],
+      display_name: "Resource Text",
+      editable_fields: [{
+        endpoint_policy: "single-label-https-suffix",
+        hostname_suffixes: ["api.example.com", "services.example.com"],
+        kind: "origin",
+        name: "origin",
+      }],
+      profile_defaults: {
+        ...profileDefaults,
+        endpoint: {
+          kind: "https",
+          origin: "https://resource.api.example.com",
+          proxy: null,
+        },
+      },
+      provider_id: "openai-compatible",
+      template_id: "openai-compatible",
+      template_version: 1,
+    });
+    expect(template.editable_fields[0]).toEqual({
+      endpoint_policy: "single-label-https-suffix",
+      hostname_suffixes: ["api.example.com", "services.example.com"],
+      kind: "origin",
+      name: "origin",
+    });
+    expect(isExactSingleLabelHttpsOrigin(
+      "https://tenant.services.example.com",
+      ["api.example.com", "services.example.com"],
+    )).toBe(true);
+    for (const origin of [
+      "https://services.example.com",
+      "https://nested.tenant.services.example.com",
+      "https://tenant.services.example.com:443",
+      "https://tenant.services.example.com/path",
+      "https://tenant.services.example.com.evil.test",
+    ]) {
+      expect(isExactSingleLabelHttpsOrigin(
+        origin,
+        ["api.example.com", "services.example.com"],
+      )).toBe(false);
+    }
+  });
+
+  it("rejects invalid suffix metadata, unknown policies, and accessor suffixes", () => {
+    const candidate = {
+      capabilities: ["text"],
+      display_name: "Resource Text",
+      editable_fields: [{
+        endpoint_policy: "single-label-https-suffix",
+        hostname_suffixes: ["api.example.com"],
+        kind: "origin",
+        name: "origin",
+      }],
+      profile_defaults: {
+        ...profileDefaults,
+        endpoint: {
+          kind: "https",
+          origin: "https://resource.api.example.com",
+          proxy: null,
+        },
+      },
+      provider_id: "openai-compatible",
+      template_id: "openai-compatible",
+      template_version: 1,
+    };
+    for (const field of [
+      { ...candidate.editable_fields[0], endpoint_policy: "vendor-resource" },
+      { ...candidate.editable_fields[0], hostname_suffixes: ["*.example.com"] },
+      { ...candidate.editable_fields[0], hostname_suffixes: ["services.example.com", "api.example.com"] },
+      { ...candidate.editable_fields[0], hostname_suffixes: ["api.example.com", "api.example.com"] },
+      { ...candidate.editable_fields[0], hostname_suffixes: undefined },
+    ]) {
+      expect(providerTemplateSchema.safeParse({
+        ...candidate,
+        editable_fields: [field],
+      }).success).toBe(false);
+    }
+    let getterReads = 0;
+    const suffixes = Object.defineProperty([], "0", {
+      enumerable: true,
+      get() {
+        getterReads += 1;
+        return "api.example.com";
+      },
+    });
+    Object.defineProperty(suffixes, "length", { value: 1 });
+    expect(isExactSingleLabelHttpsOrigin(
+      "https://resource.api.example.com",
+      suffixes,
+    )).toBe(false);
+    expect(getterReads).toBe(0);
   });
 
   it.each([

@@ -91,6 +91,7 @@ const evidenceProviderSchema = z.object({
     origin: sourceUrlsSchema,
   }).strict(),
   template: z.object({
+    allowed_origins: z.array(z.string().url()).min(1).max(3).optional(),
     credential_kind: providerCredentialKindSchema,
     default_origin: z.string().url(),
     endpoint_kind: z.enum(["https", "local-http"]),
@@ -337,13 +338,24 @@ describe("named LLM provider templates", () => {
         origin: evidence.template.default_origin,
         proxy: null,
       });
+      if (evidence.template.allowed_origins !== undefined) {
+        expect(template.editable_fields).toContainEqual({
+          kind: "origin",
+          name: "origin",
+          options: evidence.template.allowed_origins,
+        });
+      }
       expect(template.editable_fields).toContainEqual({
         default: binding.base_path,
         kind: "enum",
         name: "base_path",
         options: [binding.base_path],
       });
-      expect(template.editable_fields).toContainEqual({ kind: "model-id", name: "model_id" });
+      expect(template.editable_fields).toContainEqual({
+        kind: "model-id",
+        name: "model_id",
+        placeholder: "replace-with-provider-model-id",
+      });
       const profile = profileFor(template.template_id);
       expect(safeProviderProfileV4Schema.parse(profile)).toEqual(profile);
       expect(profile.config.base_path).toBe(binding.base_path);
@@ -353,6 +365,13 @@ describe("named LLM provider templates", () => {
       expect(profile.models).toHaveLength(1);
       expect(profile.models[0]?.provider_id).toBe(template.provider_id);
       expect(profile.models[0]?.verified).toBe(false);
+      expect(() => assertProfileMatchesTemplate({
+        ...profile,
+        ...(profile.credential_kind === "none"
+          ? {}
+          : { credential_ref: "credential_01j00000000000000000000000" }),
+        enabled: true,
+      })).toThrow(TypeError);
     }
   });
 
@@ -390,8 +409,8 @@ describe("named LLM provider templates", () => {
     const template = providerTemplateById("cloudflare-workers-ai");
     expect(template.editable_fields).toEqual([
       { default: "/client/v4/accounts", kind: "enum", name: "base_path", options: ["/client/v4/accounts"] },
-      { default: "replace-with-account-id", kind: "single-line", maximum: 64, minimum: 1, name: "account_id" },
-      { kind: "model-id", name: "model_id" },
+      { default: "replace-with-account-id", kind: "single-line", maximum: 64, minimum: 1, name: "account_id", placeholder: "replace-with-account-id" },
+      { kind: "model-id", name: "model_id", placeholder: "replace-with-provider-model-id" },
     ]);
     const profile = profileFor("cloudflare-workers-ai");
     expect(() => assertProfileMatchesTemplate({
@@ -423,6 +442,10 @@ describe("named LLM provider templates", () => {
           credential_required: false as const,
           enabled: true,
           endpoint,
+          models: initial.models.map((model) => ({
+            ...model,
+            model_id: "fixture-model",
+          })),
         };
         expect(safeProviderProfileV4Schema.safeParse(secretless).success).toBe(true);
         expect(assertProfileMatchesTemplate(secretless)).toEqual(secretless);

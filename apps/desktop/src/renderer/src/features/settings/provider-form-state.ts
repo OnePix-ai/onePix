@@ -1,7 +1,9 @@
-import type {
-  ProviderProfileId,
-  SafeProviderProfileV4,
-  StrictJsonRecord,
+import {
+  isExactSingleLabelHttpsOrigin,
+  type ProviderEditableField,
+  type ProviderProfileId,
+  type SafeProviderProfileV4,
+  type StrictJsonRecord,
 } from "@onepix/model-ports";
 
 type Api = Window["onePix"];
@@ -142,8 +144,14 @@ export function initialProviderFieldValues(
 function exactOrigin(
   value: string,
   template: RendererProviderTemplate,
-  endpointPolicy: "https-or-loopback" | undefined,
+  endpointPolicy: Extract<ProviderEditableField, { kind: "origin" }>["endpoint_policy"],
+  hostnameSuffixes: readonly string[] | undefined,
+  options: readonly string[] | undefined,
 ): boolean {
+  if (options !== undefined) return options.includes(value);
+  if (endpointPolicy === "single-label-https-suffix") {
+    return isExactSingleLabelHttpsOrigin(value, hostnameSuffixes);
+  }
   if (endpointPolicy === "https-or-loopback") {
     return isExactLoopbackOrigin(value) || isExactHttpsOrigin(value);
   }
@@ -213,12 +221,21 @@ export function providerFieldsValid(
 ): boolean {
   return template.editable_fields.every((field) => {
     const value = values[field.name];
+    if (
+      "placeholder" in field &&
+      field.placeholder !== undefined &&
+      value === field.placeholder
+    ) {
+      return false;
+    }
     switch (field.kind) {
       case "origin":
         return typeof value === "string" && exactOrigin(
           value,
           template,
           field.endpoint_policy,
+          field.hostname_suffixes,
+          field.options,
         );
       case "model-id":
         return typeof value === "string" && value.length >= 1 && value.length <= 128;

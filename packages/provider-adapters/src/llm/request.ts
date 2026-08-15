@@ -12,10 +12,10 @@ import type {
   ProviderHttpLimits,
   ProviderHttpRequestInput,
 } from "../http/contracts.js";
-import { composeProviderRequestTarget } from "../http/request-target.js";
 import type { LlmProtocolBinding } from "./binding.js";
 import { llmProtocolBindingForProfile } from "./catalog.js";
 import { openAiCompatibleLlmBinding } from "./openai-compatible-binding.js";
+import { codecFor } from "./provider-codecs/index.js";
 import {
   pinLlmBinding,
   pinLlmProfile,
@@ -68,10 +68,8 @@ export function buildLlmChatRequest(
       }),
       method: "POST" as const,
       operation: "non-idempotent-submit" as const,
-      target: composeProviderRequestTarget(
-        authority.profile.endpoint.origin,
-        profileBasePath(authority.profile),
-        authority.binding.chat_path,
+      target: codecFor(authority.binding).chatTarget(
+        authority.profile,
       ),
     });
   } catch {
@@ -98,10 +96,8 @@ export function buildLlmModelsRequest(
       headers: Object.freeze({ accept: "application/json" }),
       method: "GET" as const,
       operation: "read" as const,
-      target: composeProviderRequestTarget(
-        authority.profile.endpoint.origin,
-        profileBasePath(authority.profile),
-        authority.binding.models_path,
+      target: codecFor(authority.binding).modelsTarget(
+        authority.profile,
       ),
     });
   } catch {
@@ -183,7 +179,6 @@ function assertBindingProfileAuthority(
     throw invalidChatRequest();
   }
   if (
-    binding.codec !== "openai-chat" ||
     binding.stream !== false ||
     binding.template_id !== profile.template_id ||
     binding.template_version !== profile.template_version ||
@@ -329,12 +324,6 @@ function snapshotDeadline(value: LlmRequestDeadline): LlmRequestDeadline {
     deadline_at_ms: deadlineAtMs,
     now_ms: nowMs,
   });
-}
-
-function profileBasePath(profile: SafeProviderProfileV4): string {
-  const basePath = profile.config.base_path;
-  if (typeof basePath !== "string") throw invalidChatRequest();
-  return basePath;
 }
 
 function ownEnumerableData(value: object, name: string): unknown {

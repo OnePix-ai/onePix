@@ -1,5 +1,6 @@
 import {
   credentialRefSchema,
+  isExactSingleLabelHttpsOrigin,
   providerConfigSnapshotBodySchema,
   providerAliasSchema,
   providerProfileDraftSchema,
@@ -852,6 +853,13 @@ function replaceEndpointOrigin(
   origin: string,
   template: ProviderTemplate,
 ): SafeProviderProfileV4["endpoint"] {
+  const suffixPolicy = singleLabelHttpsSuffixPolicy(template);
+  if (suffixPolicy !== undefined) {
+    if (isExactSingleLabelHttpsOrigin(origin, suffixPolicy.hostname_suffixes)) {
+      return { kind: "https", origin, proxy: null };
+    }
+    throw new TypeError("Provider endpoint origin is outside its closed policy");
+  }
   if (hasHttpsOrLoopbackOrigin(template)) {
     if (isExactHttpsOrigin(origin)) {
       return { kind: "https", origin, proxy: null };
@@ -859,6 +867,16 @@ function replaceEndpointOrigin(
     if (isExactLoopbackOrigin(origin)) {
       return { kind: "local-http", origin, proxy: null };
     }
+    throw new TypeError("Provider endpoint origin is outside its closed policy");
+  }
+  const closedOriginField = template.editable_fields.find((field) =>
+    field.kind === "origin" && field.name === "origin"
+  );
+  if (
+    closedOriginField?.kind === "origin" &&
+    closedOriginField.options !== undefined &&
+    !closedOriginField.options.includes(origin)
+  ) {
     throw new TypeError("Provider endpoint origin is outside its closed policy");
   }
   switch (endpoint.kind) {
@@ -872,11 +890,29 @@ function replaceEndpointOrigin(
 }
 
 function hasHttpsOrLoopbackOrigin(template: ProviderTemplate): boolean {
+  return hasOriginPolicy(template, "https-or-loopback");
+}
+
+function hasOriginPolicy(
+  template: ProviderTemplate,
+  policy: "https-or-loopback",
+): boolean {
   return template.editable_fields.some((field) =>
     field.kind === "origin" &&
     field.name === "origin" &&
-    field.endpoint_policy === "https-or-loopback"
+    field.endpoint_policy === policy
   );
+}
+
+function singleLabelHttpsSuffixPolicy(template: ProviderTemplate):
+  | Extract<ProviderTemplate["editable_fields"][number], { kind: "origin" }>
+  | undefined {
+  const field = template.editable_fields.find((candidate) =>
+    candidate.kind === "origin" &&
+    candidate.name === "origin" &&
+    candidate.endpoint_policy === "single-label-https-suffix"
+  );
+  return field?.kind === "origin" ? field : undefined;
 }
 
 function isExactHttpsOrigin(value: string): boolean {

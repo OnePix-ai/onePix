@@ -320,12 +320,31 @@ const LLM_ADAPTER = { id: "llm-text", version: BUILT_IN_VERSION } as const;
 const llmTemplateMetadata: Readonly<Record<string, LlmTemplateMetadata>> = Object.freeze({
   aihubmix: remoteLlm("AiHubMix", "https://aihubmix.com", "bearer"),
   aimlapi: remoteLlm("AIMLAPI", "https://api.aimlapi.com", "bearer"),
-  "alibaba-qwen": remoteLlm("Alibaba Qwen", "https://dashscope-us.aliyuncs.com", "bearer"),
+  "alibaba-qwen": remoteLlm(
+    "Alibaba Qwen",
+    "https://dashscope-us.aliyuncs.com",
+    "bearer",
+    [{
+      kind: "origin",
+      name: "origin",
+      options: [
+        "https://dashscope.aliyuncs.com",
+        "https://dashscope-intl.aliyuncs.com",
+        "https://dashscope-us.aliyuncs.com",
+      ],
+    }],
+  ),
   "azure-openai": remoteLlm(
     "Azure OpenAI",
     "https://resource.openai.azure.com",
     "api-key",
-    [{ kind: "origin", name: "origin" }],
+    [{
+      endpoint_policy: "single-label-https-suffix",
+      hostname_suffixes: ["openai.azure.com", "services.ai.azure.com"],
+      kind: "origin",
+      name: "origin",
+      placeholder: "https://resource.openai.azure.com",
+    }],
   ),
   "cloudflare-workers-ai": remoteLlm(
     "Cloudflare Workers AI",
@@ -337,6 +356,7 @@ const llmTemplateMetadata: Readonly<Record<string, LlmTemplateMetadata>> = Objec
       maximum: 64,
       minimum: 1,
       name: "account_id",
+      placeholder: "replace-with-account-id",
     }],
   ),
   deepseek: remoteLlm("DeepSeek", "https://api.deepseek.com", "bearer"),
@@ -353,7 +373,16 @@ const llmTemplateMetadata: Readonly<Record<string, LlmTemplateMetadata>> = Objec
     "bearer",
     "https-or-loopback",
   ),
-  minimax: remoteLlm("MiniMax", "https://api.minimax.io", "bearer"),
+  minimax: remoteLlm(
+    "MiniMax",
+    "https://api.minimax.io",
+    "bearer",
+    [{
+      kind: "origin",
+      name: "origin",
+      options: ["https://api.minimax.io", "https://api.minimaxi.com"],
+    }],
+  ),
   modelscope: remoteLlm(
     "ModelScope",
     "https://api-inference.modelscope.cn",
@@ -368,7 +397,11 @@ const llmTemplateMetadata: Readonly<Record<string, LlmTemplateMetadata>> = Objec
     "https-or-loopback",
   ),
   openai: remoteLlm("OpenAI", "https://api.openai.com", "bearer"),
-  pollinations: remoteLlm("Pollinations", "https://gen.pollinations.ai", "bearer"),
+  pollinations: remoteLlm(
+    "Pollinations",
+    "https://gen.pollinations.ai",
+    "bearer",
+  ),
   "volcengine-ark": remoteLlm(
     "Volcengine Ark Text",
     "https://ark.cn-beijing.volces.com",
@@ -427,7 +460,11 @@ function namedLlmTemplate(binding: LlmProtocolBinding): ProviderTemplate {
         options: [binding.base_path],
       },
       ...(metadata.fields ?? []),
-      { kind: "model-id", name: "model_id" },
+      {
+        kind: "model-id",
+        name: "model_id",
+        placeholder: "replace-with-provider-model-id",
+      },
     ],
     profile_defaults: {
       adapter: LLM_ADAPTER,
