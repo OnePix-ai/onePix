@@ -2725,7 +2725,7 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.providerCredentialSet).toEqual([[
       PROVIDER_PROFILE_ID,
       "openai-compatible",
-      "provider-api-key",
+      { kind: "api-key", secret: "provider-api-key" },
     ]]);
     expect(JSON.stringify(response)).not.toContain("provider-api-key");
   });

@@ -1,5 +1,6 @@
 import {
   credentialRefSchema,
+  credentialPurposeSchema,
   providerProfileIdSchema,
   type CredentialPurpose,
   type CredentialRef,
@@ -38,7 +39,7 @@ interface ProviderCredentialRetainedReferences {
 }
 
 interface ProviderCredentialRecordV1 {
-  readonly credential_kind?: "kling-access-secret";
+  readonly credential_kind?: "api-key" | "kling-access-secret";
   readonly profile_id: ProviderProfileId;
   readonly provider_id: string;
   readonly secret: string;
@@ -46,6 +47,10 @@ interface ProviderCredentialRecordV1 {
 
 export type ProviderCredentialInput =
   | string
+  | {
+      readonly kind: "api-key";
+      readonly secret: string;
+    }
   | {
       readonly access_key: string;
       readonly kind: "kling-access-secret";
@@ -153,7 +158,8 @@ export class PersistentProviderCredentialService {
     }
     if (
       record.profile_id !== parsedPurpose.profile_id ||
-      record.provider_id !== parsedPurpose.provider_id
+      record.provider_id !== parsedPurpose.provider_id ||
+      parsedPurpose.authorization !== authorizationForRecord(record)
     ) {
       throw failure("CREDENTIAL_INVALID");
     }
@@ -365,13 +371,13 @@ function parseBundle(value: unknown): ProviderCredentialBundleV1 {
       "provider_id",
       "secret",
     ]);
-    const kling = hasExactKeys(candidateRecord, [
+    const tagged = hasExactKeys(candidateRecord, [
       "credential_kind",
       "profile_id",
       "provider_id",
       "secret",
     ]);
-    if (!bearer && !kling) {
+    if (!bearer && !tagged) {
       throw new TypeError("Invalid bundle");
     }
     const secret = candidateRecord.secret;
@@ -383,14 +389,17 @@ function parseBundle(value: unknown): ProviderCredentialBundleV1 {
       throw new TypeError("Invalid bundle");
     }
     const credentialKind = candidateRecord.credential_kind;
-    if (kling) {
-      if (credentialKind !== "kling-access-secret") {
+    if (tagged) {
+      if (
+        credentialKind !== "api-key" &&
+        credentialKind !== "kling-access-secret"
+      ) {
         throw new TypeError("Invalid bundle");
       }
-      parseKlingEnvelope(secret);
+      if (credentialKind === "kling-access-secret") parseKlingEnvelope(secret);
     }
     records[reference] = {
-      ...(credentialKind === "kling-access-secret"
+      ...(credentialKind === "api-key" || credentialKind === "kling-access-secret"
         ? { credential_kind: credentialKind }
         : {}),
       profile_id: parseProfileId(candidateRecord.profile_id),
@@ -402,7 +411,7 @@ function parseBundle(value: unknown): ProviderCredentialBundleV1 {
 }
 
 function parseCredentialInput(input: unknown): {
-  readonly kind?: "kling-access-secret";
+  readonly kind?: "api-key" | "kling-access-secret";
   readonly secret: string;
 } {
   if (typeof input === "string") {
@@ -410,6 +419,17 @@ function parseCredentialInput(input: unknown): {
       throw failure("CREDENTIAL_INVALID");
     }
     return { secret: input };
+  }
+  if (hasExactKeys(input, ["kind", "secret"])) {
+    if (
+      input.kind !== "api-key" ||
+      typeof input.secret !== "string" ||
+      input.secret.length === 0 ||
+      utf8ByteLength(input.secret) > MAX_SECRET_BYTES
+    ) {
+      throw failure("CREDENTIAL_INVALID");
+    }
+    return { kind: "api-key", secret: input.secret };
   }
   if (!hasExactKeys(input, ["access_key", "kind", "secret_key"])) {
     throw failure("CREDENTIAL_INVALID");
@@ -476,24 +496,22 @@ function parseKlingEnvelope(serialized: string): void {
 }
 
 function parsePurpose(value: unknown): CredentialPurpose {
-  if (
-    !hasExactKeys(value, [
-      "authorization",
-      "kind",
-      "profile_id",
-      "provider_id",
-    ]) ||
-    value.authorization !== "bearer" ||
-    value.kind !== "provider-http"
-  ) {
+  const parsed = credentialPurposeSchema.safeParse(value);
+  if (!parsed.success) {
     throw failure("CREDENTIAL_INVALID");
   }
   return {
-    authorization: "bearer",
+    authorization: parsed.data.authorization,
     kind: "provider-http",
-    profile_id: parseProfileId(value.profile_id),
-    provider_id: parseProviderId(value.provider_id),
+    profile_id: parseProfileId(parsed.data.profile_id),
+    provider_id: parseProviderId(parsed.data.provider_id),
   };
+}
+
+function authorizationForRecord(
+  record: ProviderCredentialRecordV1,
+): CredentialPurpose["authorization"] {
+  return record.credential_kind === "api-key" ? "api-key" : "bearer";
 }
 
 function parseCredentialRef(value: unknown): CredentialRef {

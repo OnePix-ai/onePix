@@ -46,6 +46,10 @@ const OTHER_PURPOSE: CredentialPurpose = {
   ...PURPOSE,
   profile_id: OTHER_PROFILE_ID,
 };
+const API_KEY_PURPOSE: CredentialPurpose = {
+  ...PURPOSE,
+  authorization: "api-key",
+};
 const KLING_PURPOSE: CredentialPurpose = {
   authorization: "bearer",
   kind: "provider-http",
@@ -225,6 +229,39 @@ describe("PersistentProviderCredentialService", () => {
     ).toBe("first-secret");
     expect(await readFile(join(root, "provider-credentials.bin"), "utf8"))
       .not.toMatch(/first-secret|second-secret/);
+  });
+
+  it("binds API-key records to their exact closed purpose without projecting it", async () => {
+    const storage = new FakeSafeStorage();
+    const service = createService(storage);
+    const reference = await service.set(PROFILE_ID, PROVIDER_ID, {
+      kind: "api-key",
+      secret: "fixture-api-key",
+    });
+
+    await expect(service.resolve(reference, API_KEY_PURPOSE)).resolves.toEqual(
+      new TextEncoder().encode("fixture-api-key"),
+    );
+    await expect(service.resolve(reference, PURPOSE)).rejects.toMatchObject({
+      code: "CREDENTIAL_INVALID",
+      message: "Provider credential operation failed",
+    });
+    await expect(service.resolve(reference, {
+      ...API_KEY_PURPOSE,
+      authorization: "API-key",
+    } as never)).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+
+    const reconstructed = createService(storage);
+    await expect(reconstructed.resolve(reference, API_KEY_PURPOSE)).resolves
+      .toEqual(new TextEncoder().encode("fixture-api-key"));
+    const safeSummary = JSON.stringify(await service.summary());
+    expect(safeSummary).not.toMatch(
+      /fixture-api-key|api-key|header-api-key|query-api-key|authorization/u,
+    );
+
+    await expect(service.removeUnreferenced(reference, [])).resolves.toBe(true);
+    await expect(service.resolve(reference, API_KEY_PURPOSE)).rejects
+      .toMatchObject({ code: "CREDENTIAL_NOT_FOUND" });
   });
 
   it("stores a strict versioned Kling access/secret envelope only inside encrypted storage", async () => {

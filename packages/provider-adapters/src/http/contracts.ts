@@ -7,7 +7,7 @@ import type {
 
 import type { ProviderOperationSemantics } from "../core/operation.js";
 
-export interface ProviderHttpRequest {
+interface ProviderHttpRequestCommon {
   readonly body?: Uint8Array;
   readonly credential?: CredentialRequest;
   readonly headers: Readonly<Record<string, string>>;
@@ -16,12 +16,23 @@ export interface ProviderHttpRequest {
   readonly method: "DELETE" | "GET" | "POST";
   readonly multipart?: ProviderHttpMultipart;
   readonly operation: ProviderOperationSemantics;
-  readonly origin: string;
-  readonly path: string;
   readonly proxy: SafeProviderProxy | null;
-  readonly query?: ProviderHttpQuery | undefined;
   readonly redirectPolicy?: "reject";
 }
+
+export interface ProviderHttpRequest extends ProviderHttpRequestCommon {
+  readonly origin: string;
+  readonly path: string;
+  readonly query?: ProviderHttpQuery | undefined;
+}
+
+export interface CanonicalProviderHttpRequest extends ProviderHttpRequestCommon {
+  readonly target: URL;
+}
+
+export type ProviderHttpRequestInput =
+  | CanonicalProviderHttpRequest
+  | ProviderHttpRequest;
 
 export type ProviderHttpQuery = Readonly<Record<string, string>>;
 

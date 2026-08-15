@@ -17,6 +17,7 @@ import type {
 } from "@onepix/model-ports";
 import { ProviderOperationError } from "@onepix/model-ports";
 import {
+  composeProviderRequestTarget,
   MAX_PROVIDER_REDIRECTS,
   MAX_PROVIDER_REQUEST_BODY_BYTES,
   MAX_PROVIDER_REQUEST_HEADER_BYTES,
@@ -28,6 +29,7 @@ import {
 } from "@onepix/provider-adapters/node";
 import { createTestOnlyProviderHttpGrant } from "../src/internal/test-only-provider-http-grant.js";
 import { withProviderHttpTransportRequestExecutor } from "../src/internal/provider-http-transport-test-seam.js";
+import { snapshotProviderHttpRequest } from "../src/node/http-transport.js";
 
 const openServers: Array<{ close(): Promise<void> }> = [];
 const credentialRef = "credential_01j00000000000000000000000" as CredentialRef;
@@ -36,6 +38,10 @@ const credentialPurpose: CredentialPurpose = {
   kind: "provider-http",
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "openai",
+};
+const apiKeyCredentialPurpose: CredentialPurpose = {
+  ...credentialPurpose,
+  authorization: "api-key",
 };
 
 function bearerCredential() {
@@ -135,6 +141,135 @@ describe("provider HTTP transport", () => {
       "https://provider.example/v1/videos/text2video" +
         "?external_task_id=abc234&z=space%20and%20%2F%20slash",
     ]);
+  });
+
+  it("consumes one matching precomposed canonical target and rejects a mismatch", async () => {
+    const urls: string[] = [];
+    const origin = "https://provider.example";
+    const transport = new ProviderHttpTransport(
+      withProviderHttpTransportRequestExecutor({
+        credentialResolver: {
+          async resolve() {
+            throw new Error("Credential resolution was not expected");
+          },
+        },
+        endpointPolicy: new ProviderEndpointPolicy({
+          lookup: async () => [{ address: "93.184.216.34", family: 4 as const }],
+        }),
+      }, async (url) => {
+        urls.push(String(url));
+        return {
+          body: (async function* () {})(),
+          headers: {},
+          statusCode: 204,
+        } as never;
+      }),
+    );
+    const target = composeProviderRequestTarget(origin, "/v1", "/chat/completions");
+    const {
+      origin: _origin,
+      path: _path,
+      query: _query,
+      ...commonRequest
+    } = requestFor(origin);
+
+    await transport.request({
+      ...commonRequest,
+      target,
+    }, new AbortController().signal);
+    await expect(transport.request({
+      ...commonRequest,
+      target,
+      origin,
+      path: target.pathname,
+    } as never, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    await expect(transport.request({
+      ...commonRequest,
+      target: new URL(target.href),
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+
+    expect(urls).toEqual(["https://provider.example/v1/chat/completions"]);
+  });
+
+  it("stringifies a composed target without retaining caller URL identity", () => {
+    const origin = "https://provider.example";
+    const target = composeProviderRequestTarget(origin, "/v1", "/chat/completions");
+    const {
+      origin: _origin,
+      path: _path,
+      query: _query,
+      ...commonRequest
+    } = requestFor(origin);
+
+    const snapshot = snapshotProviderHttpRequest({ ...commonRequest, target });
+    target.pathname = "/mutated";
+
+    expect(snapshot).toMatchObject({
+      origin,
+      path: "/v1/chat/completions",
+    });
+    expect(snapshot).not.toHaveProperty("target");
+  });
+
+  it("rejects a composed target mutated to another canonical path", () => {
+    const origin = "https://provider.example";
+    const target = composeProviderRequestTarget(origin, "/v1", "/chat/completions");
+    const {
+      origin: _origin,
+      path: _path,
+      query: _query,
+      ...commonRequest
+    } = requestFor(origin);
+    target.pathname = "/v1/admin";
+
+    let failure: unknown;
+    try {
+      snapshotProviderHttpRequest({ ...commonRequest, target });
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+  });
+
+  it.each(["origin", "path", "query"] as const)(
+    "rejects a canonical target mixed with inherited %s",
+    (field) => {
+      const origin = "https://provider.example";
+      const target = composeProviderRequestTarget(origin, "/v1", "/chat");
+      const {
+        origin: _origin,
+        path: _path,
+        query: _query,
+        ...commonRequest
+      } = requestFor(origin);
+      const request = Object.assign(Object.create({
+        [field]: field === "query" ? { model: "unsafe" } : "/unsafe",
+      }) as object, commonRequest, { target });
+
+      expect(() => snapshotProviderHttpRequest(request as never)).toThrow();
+    },
+  );
+
+  it("rejects a composed target after a structured-clone boundary", () => {
+    const origin = "https://provider.example";
+    const target = composeProviderRequestTarget(origin, "/v1", "/chat");
+    const {
+      origin: _origin,
+      path: _path,
+      query: _query,
+      ...commonRequest
+    } = requestFor(origin);
+
+    expect(() => snapshotProviderHttpRequest({
+      ...commonRequest,
+      target: structuredClone(target),
+    } as never)).toThrow();
   });
 
   it("rejects unbounded or malformed structured queries before sending", async () => {
@@ -966,6 +1101,255 @@ describe("provider HTTP transport", () => {
     );
     expect(lease.state()).toEqual({ active: false, releases: 1, uses: 1 });
   });
+
+  it.each([
+    ["api-key", "api-key"],
+    ["ocp-apim-subscription-key", "ocp-apim-subscription-key"],
+    ["x-goog-api-key", "x-goog-api-key"],
+    ["xi-api-key", "xi-api-key"],
+  ] as const)(
+    "injects one leased API key into the binding-owned %s header",
+    async (placementName, observedName) => {
+      let observedHeaders: IncomingMessage["headers"] | undefined;
+      const server = await startHttpServer((_request, response) => {
+        observedHeaders = _request.headers;
+        response.end("accepted");
+      });
+      const lease = observingLease("lease-api-key");
+
+      await transportFor(server.origin, {
+        credentialResolver: { resolve: async () => lease },
+      }).request({
+        ...requestFor(server.origin),
+        credential: {
+          credential_ref: credentialRef,
+          placements: [{ kind: "header-api-key", name: placementName }],
+          purpose: apiKeyCredentialPurpose,
+        },
+      }, new AbortController().signal);
+
+      expect(observedHeaders?.[observedName]).toBe("lease-api-key");
+      expect(observedHeaders?.authorization).toBeUndefined();
+      expect(lease.state()).toEqual({ active: false, releases: 1, uses: 1 });
+    },
+  );
+
+  it("injects one leased API key into the binding-owned canonical query", async () => {
+    let observedPath: string | undefined;
+    const server = await startHttpServer((request, response) => {
+      observedPath = request.url;
+      response.end("accepted");
+    });
+    const lease = observingLease("lease key / value");
+
+    await transportFor(server.origin, {
+      credentialResolver: { resolve: async () => lease },
+    }).request({
+      ...requestFor(server.origin),
+      credential: {
+        credential_ref: credentialRef,
+        placements: [{ kind: "query-api-key", name: "key" }],
+        purpose: apiKeyCredentialPurpose,
+      },
+      query: { model: "fixture/model" },
+    }, new AbortController().signal);
+
+    expect(observedPath).toBe(
+      "/test?key=lease%20key%20%2F%20value&model=fixture%2Fmodel",
+    );
+    expect(lease.state()).toEqual({ active: false, releases: 1, uses: 1 });
+  });
+
+  it("rejects an overlong leased query API key before dispatch", async () => {
+    let requests = 0;
+    const origin = "https://provider.example";
+    const transport = new ProviderHttpTransport(
+      withProviderHttpTransportRequestExecutor({
+        credentialResolver: {
+          resolve: async () => observingLease("x".repeat(4_097)),
+        },
+        endpointPolicy: new ProviderEndpointPolicy({
+          lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+        }),
+      }, async () => {
+        requests += 1;
+        throw new Error("Unexpected request");
+      }),
+    );
+
+    await expect(transport.request({
+      ...requestFor(origin),
+      credential: {
+        credential_ref: credentialRef,
+        placements: [{ kind: "query-api-key", name: "key" }],
+        purpose: apiKeyCredentialPurpose,
+      },
+    }, new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    expect(requests).toBe(0);
+  });
+
+  it("never follows a redirect for a credential-bearing query target", async () => {
+    let requests = 0;
+    const secret = "redirect-query-secret";
+    const server = await startHttpServer((request, response) => {
+      requests += 1;
+      if (requests === 1) {
+        response.writeHead(307, { location: request.url });
+        response.end();
+        return;
+      }
+      response.end("credential was replayed");
+    });
+
+    const failure = await transportFor(server.origin, {
+      credentialResolver: {
+        resolve: async () => observingLease(secret),
+      },
+    }).request({
+      ...requestFor(server.origin),
+      credential: {
+        credential_ref: credentialRef,
+        placements: [{ kind: "query-api-key", name: "key" }],
+        purpose: apiKeyCredentialPurpose,
+      },
+      path: "/same",
+    }, new AbortController().signal).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      failure: {
+        code: "UPSTREAM_REJECTED",
+        detail: "Provider operation failed",
+      },
+    });
+    expect(JSON.stringify(failure)).not.toContain(secret);
+    expect(requests).toBe(1);
+  });
+
+  it("keeps a query API key out of request observations and transport failures", async () => {
+    const {
+      withProviderHttpTransportRequestExecutor,
+      withProviderHttpTransportRequestObserver,
+    } = await import("../src/internal/provider-http-transport-test-seam.js");
+    const observations: unknown[] = [];
+    const secret = "observer-query-secret";
+    const transport = new ProviderHttpTransport(
+      withProviderHttpTransportRequestExecutor(
+        withProviderHttpTransportRequestObserver({
+          credentialResolver: {
+            resolve: async () => observingLease(secret),
+          },
+          endpointPolicy: new ProviderEndpointPolicy({
+            lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+          }),
+        }, (observation) => observations.push(observation)),
+        async (url) => {
+          throw new Error(`unsafe upstream failure ${String(url)}`);
+        },
+      ),
+    );
+
+    const error = await transport.request({
+      ...requestFor("https://provider.example"),
+      credential: {
+        credential_ref: credentialRef,
+        placements: [{ kind: "query-api-key", name: "key" }],
+        purpose: apiKeyCredentialPurpose,
+      },
+    }, new AbortController().signal).catch((value: unknown) => value);
+
+    expect(observations).toEqual([{ idempotent: true, method: "GET" }]);
+    expect(JSON.stringify([observations, error])).not.toContain(secret);
+    expect(error).toMatchObject({
+      failure: {
+        code: "NETWORK_UNAVAILABLE",
+        detail: "Provider operation failed",
+      },
+    });
+  });
+
+  it.each([
+    {
+      credential: {
+        credential_ref: credentialRef,
+        placements: [{ kind: "header-api-key", name: "x-attacker" }],
+        purpose: apiKeyCredentialPurpose,
+      },
+      headers: {},
+      query: undefined,
+    },
+    {
+      credential: {
+        credential_ref: credentialRef,
+        placements: [{ kind: "header-api-key", name: "x-goog-api-key" }],
+        purpose: credentialPurpose,
+      },
+      headers: {},
+      query: undefined,
+    },
+    {
+      credential: {
+        credential_ref: credentialRef,
+        placements: [{ kind: "bearer" }],
+        purpose: apiKeyCredentialPurpose,
+      },
+      headers: {},
+      query: undefined,
+    },
+    {
+      credential: {
+        credential_ref: credentialRef,
+        placements: [
+          { kind: "header-api-key", name: "x-goog-api-key" },
+          { kind: "query-api-key", name: "key" },
+        ],
+        purpose: apiKeyCredentialPurpose,
+      },
+      headers: {},
+      query: undefined,
+    },
+    {
+      credential: {
+        credential_ref: credentialRef,
+        placements: [{ kind: "header-api-key", name: "x-goog-api-key" }],
+        purpose: apiKeyCredentialPurpose,
+      },
+      headers: { "X-Goog-Api-Key": "caller-controlled" },
+      query: undefined,
+    },
+    {
+      credential: {
+        credential_ref: credentialRef,
+        placements: [{ kind: "query-api-key", name: "key" }],
+        purpose: apiKeyCredentialPurpose,
+      },
+      headers: {},
+      query: { key: "caller-controlled" },
+    },
+  ] as const)(
+    "rejects unowned, mismatched, combined, or colliding API-key placement %#",
+    async ({ credential, headers, query }) => {
+      let requests = 0;
+      const server = await startHttpServer((_request, response) => {
+        requests += 1;
+        response.end("unexpected");
+      });
+
+      await expect(transportFor(server.origin, {
+        credentialResolver: {
+          resolve: async () => observingLease("lease-api-key"),
+        },
+      }).request({
+        ...requestFor(server.origin),
+        credential: credential as never,
+        headers,
+        ...(query === undefined ? {} : { query }),
+      }, new AbortController().signal)).rejects.toMatchObject({
+        failure: { code: "CONFIG_INVALID" },
+      });
+      expect(requests).toBe(0);
+    },
+  );
 
   it("injects one leased secret as reviewed Bearer and apiKey JSON placements", async () => {
     let observedAuthorization: string | undefined;

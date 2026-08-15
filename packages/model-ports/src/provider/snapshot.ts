@@ -49,6 +49,169 @@ const providerAliasSchema = z.string().transform((value, context) => {
 });
 const durationSchema = z.number().int().safe().positive();
 
+function normalizeProviderBasePath(value: string): string | undefined {
+  if (value === "" || value === "/") return "";
+  if (
+    !value.startsWith("/") ||
+    value.startsWith("//") ||
+    value.includes("//") ||
+    /[%\\?#\p{White_Space}\p{Cc}\p{Cf}]/u.test(value) ||
+    !/^\/(?:[A-Za-z0-9._~-]+\/)*[A-Za-z0-9._~-]+\/?$/u.test(value)
+  ) {
+    return undefined;
+  }
+  const canonical = value.endsWith("/") ? value.slice(0, -1) : value;
+  if (canonical.split("/").some((segment) => segment === "." || segment === "..")) {
+    return undefined;
+  }
+  return canonical;
+}
+
+export const providerBasePathSchema = z.string().transform((value, context) => {
+  const normalized = normalizeProviderBasePath(value);
+  if (normalized === undefined) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Provider base path is invalid",
+    });
+    return z.NEVER;
+  }
+  return normalized;
+});
+
+function snapshotProviderConfigValue(
+  value: unknown,
+  ancestors = new WeakSet<object>(),
+): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (ancestors.has(value)) throw new TypeError("Provider config is cyclic");
+  ancestors.add(value);
+  try {
+    const prototype = Object.getPrototypeOf(value);
+    const keys = Reflect.ownKeys(value);
+    if (Array.isArray(value)) {
+      if (prototype !== Array.prototype) {
+        throw new TypeError("Provider config array is invalid");
+      }
+      const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length");
+      if (
+        lengthDescriptor === undefined ||
+        !("value" in lengthDescriptor) ||
+        !Number.isSafeInteger(lengthDescriptor.value) ||
+        lengthDescriptor.value < 0 ||
+        lengthDescriptor.enumerable
+      ) {
+        throw new TypeError("Provider config array is invalid");
+      }
+      const items = new Array<unknown>(lengthDescriptor.value);
+      for (const key of keys) {
+        if (key === "length") continue;
+        if (
+          typeof key === "symbol" ||
+          !/^(?:0|[1-9][0-9]*)$/u.test(key) ||
+          Number(key) >= lengthDescriptor.value
+        ) {
+          throw new TypeError("Provider config array is invalid");
+        }
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (
+          descriptor === undefined ||
+          !("value" in descriptor) ||
+          !descriptor.enumerable
+        ) {
+          throw new TypeError("Provider config array is invalid");
+        }
+        items[Number(key)] = snapshotProviderConfigValue(
+          descriptor.value,
+          ancestors,
+        );
+      }
+      return items;
+    }
+    if (prototype !== Object.prototype && prototype !== null) {
+      throw new TypeError("Provider config record is invalid");
+    }
+    const record: Record<string, unknown> = Object.create(null) as Record<
+      string,
+      unknown
+    >;
+    for (const key of keys) {
+      if (typeof key === "symbol") {
+        throw new TypeError("Provider config record is invalid");
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (
+        descriptor === undefined ||
+        !("value" in descriptor) ||
+        !descriptor.enumerable
+      ) {
+        throw new TypeError("Provider config record is invalid");
+      }
+      record[key] = snapshotProviderConfigValue(descriptor.value, ancestors);
+    }
+    return record;
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+export const providerProfileConfigSchema: z.ZodType<StrictJsonRecord> = z.unknown()
+  .transform((value, context): StrictJsonRecord => {
+    try {
+      const candidate = snapshotProviderConfigValue(value);
+      if (
+        candidate === null ||
+        typeof candidate !== "object" ||
+        Array.isArray(candidate)
+      ) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Provider profile config is invalid",
+        });
+        return z.NEVER;
+      }
+      const ordinary: Record<string, unknown> = Object.create(null) as Record<
+        string,
+        unknown
+      >;
+      let basePath: string | undefined;
+      for (const [key, candidateValue] of Object.entries(candidate)) {
+        if (key === "base_path") {
+          const parsed = providerBasePathSchema.safeParse(candidateValue);
+          if (!parsed.success) {
+            context.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: "Provider profile base path is invalid",
+              path: [key],
+            });
+            return z.NEVER;
+          }
+          basePath = parsed.data;
+        } else {
+          ordinary[key] = candidateValue;
+        }
+      }
+      const parsed = strictJsonRecordSchema.safeParse(ordinary);
+      if (!parsed.success) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Provider profile config is invalid",
+        });
+        return z.NEVER;
+      }
+      return {
+        ...parsed.data,
+        ...(basePath === undefined ? {} : { base_path: basePath }),
+      };
+    } catch {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Provider profile config is invalid",
+      });
+      return z.NEVER;
+    }
+  });
+
 function normalizeProviderAlias(value: string): string {
   return providerAliasSchema.parse(value).normalize("NFKC").toLowerCase();
 }
@@ -411,7 +574,7 @@ const safeProviderProfileV4ObjectSchema = safeProviderProfileObjectSchema.omit({
   endpoint: true,
 }).extend({
   alias: providerAliasSchema,
-  config: strictJsonRecordSchema,
+  config: providerProfileConfigSchema,
   credential_kind: providerCredentialKindSchema,
   endpoint: providerEndpointSchema,
   template_id: providerTemplateIdSchema,

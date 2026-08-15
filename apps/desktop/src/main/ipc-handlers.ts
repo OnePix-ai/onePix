@@ -2826,10 +2826,14 @@ function credentialForProfile(
   >["credential"],
 ): ProviderCredentialInput {
   if (
-    (profile.credential_kind === "bearer" && credential.kind === "bearer") ||
-    (profile.credential_kind === "api-key" && credential.kind === "api-key")
+    profile.credential_kind === "bearer" && credential.kind === "bearer"
   ) {
     return credential.secret;
+  }
+  if (
+    profile.credential_kind === "api-key" && credential.kind === "api-key"
+  ) {
+    return { kind: "api-key", secret: credential.secret };
   }
   if (
     profile.credential_kind === "kling-access-secret" &&

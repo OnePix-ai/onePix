@@ -33,6 +33,10 @@ const PURPOSE: CredentialPurpose = {
   profile_id: PROFILE_ID,
   provider_id: "openai-compatible",
 };
+const API_KEY_PURPOSE: CredentialPurpose = {
+  ...PURPOSE,
+  authorization: "api-key",
+};
 const KLING_PURPOSE: CredentialPurpose = {
   authorization: "bearer",
   kind: "provider-http",
@@ -242,6 +246,17 @@ describe("provider credential bridge protocol", () => {
       purpose: PURPOSE,
       reference: CREDENTIAL_REF,
       request_id: REQUEST_IDS[0],
+      type: "credential.resolve",
+    });
+    expect(credentialBridgeRequestSchema.parse({
+      purpose: API_KEY_PURPOSE,
+      reference: CREDENTIAL_REF,
+      request_id: REQUEST_IDS[1],
+      type: "credential.resolve",
+    })).toEqual({
+      purpose: API_KEY_PURPOSE,
+      reference: CREDENTIAL_REF,
+      request_id: REQUEST_IDS[1],
       type: "credential.resolve",
     });
     expect(() => credentialBridgeRequestSchema.parse({
