@@ -46,6 +46,7 @@ import {
   type RendererLibraryListQueryV1,
   type RendererLibraryMutationRequestV1,
   type RendererLibraryPageV1,
+  type RendererPendingLibraryApprovalV1,
   type LegacyImportGrantV1,
   type ProviderConnectionTestResult,
   type ProviderUtilityClient,
@@ -211,6 +212,7 @@ export interface IpcHandlerDependencies {
       request: RendererLibraryMutationRequestV1,
       signal?: AbortSignal,
     ): Promise<LibraryMutationResultV1>;
+    pending(signal?: AbortSignal): Promise<readonly RendererPendingLibraryApprovalV1[]>;
   };
   resourceUsage: {
     load(
@@ -1084,6 +1086,10 @@ class HandlerRegistration implements Registration {
             (request as IpcRequest<typeof ipcChannels.libraryDeny>).approval_id,
             signal,
           )
+        );
+      case ipcChannels.libraryPending:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.pending(signal)
         );
       case ipcChannels.projectPickFolder:
         return await this.#runProjectRequest(sender, frame, send, async () =>

@@ -12,7 +12,8 @@ import type { TaskFileReferenceTarget } from
   "../tasks/task-file-reference.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 
-export interface WorkspaceContextPanelProps {
+export interface WorkspaceFileContextPanelProps {
+  readonly variant?: "files";
   readonly api: Pick<OnePixApi["project"],
     "listFiles" | "openFolder" | "previewFile" | "referenceFile" |
     "referenceFileForAgent">;
@@ -24,7 +25,48 @@ export interface WorkspaceContextPanelProps {
   readonly scopeRevision?: number | undefined;
 }
 
-export function WorkspaceContextPanel({
+export interface WorkspaceLibraryContextPanelProps {
+  readonly detail: React.ReactNode;
+  readonly onCollapse: () => void;
+  readonly title: string;
+  readonly variant: "library";
+}
+
+export type WorkspaceContextPanelProps =
+  | WorkspaceFileContextPanelProps
+  | WorkspaceLibraryContextPanelProps;
+
+export function WorkspaceContextPanel(props: WorkspaceContextPanelProps): React.JSX.Element {
+  if (props.variant === "library") {
+    return <LibraryContextPanel {...props} />;
+  }
+  return <FileContextPanel {...props} />;
+}
+
+function LibraryContextPanel({ detail, onCollapse, title }: WorkspaceLibraryContextPanelProps): React.JSX.Element {
+  const { t } = useI18n();
+  return (
+    <section aria-label={title} className="workspace-file-panel library-context-panel" role="region">
+      <header className="context-panel-heading">
+        <h2>{title}</h2>
+        <div className="context-panel-actions">
+          <button
+            aria-label={t("library.detail.collapse")}
+            className="icon-button"
+            onClick={onCollapse}
+            title={t("library.detail.collapse")}
+            type="button"
+          >
+            <PanelRightClose aria-hidden="true" size={16} />
+          </button>
+        </div>
+      </header>
+      <div className="library-context-content">{detail}</div>
+    </section>
+  );
+}
+
+function FileContextPanel({
   api,
   available,
   initialSelection,
@@ -32,7 +74,7 @@ export function WorkspaceContextPanel({
   referenceTarget,
   scope,
   scopeRevision,
-}: WorkspaceContextPanelProps): React.JSX.Element {
+}: WorkspaceFileContextPanelProps): React.JSX.Element {
   const { t } = useI18n();
   const [selected, setSelected] = useState<ProjectFileNodeV1 | undefined>(
     initialSelection,

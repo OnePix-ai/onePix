@@ -11,6 +11,7 @@ import {
   rendererLibraryMutationRequestSchema,
   rendererLibraryMutationResultSchema,
   rendererLibraryPageSchema,
+  rendererPendingLibraryApprovalSchema,
   rendererLibrarySummarySchema,
 } from "@onepix/contracts";
 import { describe, expect, it } from "vitest";
@@ -339,7 +340,7 @@ describe("Renderer library contracts", () => {
 });
 
 describe("library IPC and Utility envelopes", () => {
-  it("registers all six strict human IPC routes", () => {
+  it("registers all seven strict human IPC routes", () => {
     expect(ipcChannels).toMatchObject({
       libraryApprove: "library:approve",
       libraryDeny: "library:deny",
@@ -347,6 +348,7 @@ describe("library IPC and Utility envelopes", () => {
       libraryHistory: "library:history",
       libraryList: "library:list",
       libraryMutate: "library:mutate",
+      libraryPending: "library:pending",
     });
     expect(ipcContract["library:list"].request.safeParse({
       kind: "memory",
@@ -361,6 +363,31 @@ describe("library IPC and Utility envelopes", () => {
       approval_id: "library_approval_request",
       actor: "human",
     }).success).toBe(false);
+    expect(ipcContract["library:pending"].request.safeParse({}).success).toBe(true);
+    expect(ipcContract["library:pending"].request.safeParse({ limit: 101 }).success)
+      .toBe(false);
+  });
+
+  it("projects pending approvals without bodies, paths, namespaces, or audit internals", () => {
+    const pending = {
+      actor: "agent",
+      approval_id: "approval.preference",
+      created_at: TIMESTAMP,
+      expected_revision: 2,
+      expires_at: "2026-08-12T10:00:00.000Z",
+      operation: "delete",
+      record_id: "memory.preferences",
+      schema_version: 1,
+    };
+    expect(rendererPendingLibraryApprovalSchema.parse(pending)).toEqual(pending);
+    expect(rendererPendingLibraryApprovalSchema.safeParse({
+      ...pending,
+      content: "private body",
+    }).success).toBe(false);
+    expect(rendererPendingLibraryApprovalSchema.safeParse({
+      ...pending,
+      root_path: "/Users/private",
+    }).success).toBe(false);
   });
 
   it("defines correlated strict Utility commands and sanitized events", () => {
@@ -373,6 +400,24 @@ describe("library IPC and Utility envelopes", () => {
       ...metadata,
       query: { kind: "memory", limit: 20, offset: 0 },
       type: "library.list",
+    }).success).toBe(true);
+    expect(libraryUtilityCommandSchema.safeParse({
+      ...metadata,
+      type: "library.pending",
+    }).success).toBe(true);
+    expect(libraryUtilityEventSchema.safeParse({
+      ...metadata,
+      approvals: [{
+        actor: "agent",
+        approval_id: "approval.preference",
+        created_at: TIMESTAMP,
+        expected_revision: 2,
+        expires_at: "2026-08-12T10:00:00.000Z",
+        operation: "delete",
+        record_id: "memory.preferences",
+        schema_version: 1,
+      }],
+      type: "library.pending-listed",
     }).success).toBe(true);
     expect(libraryUtilityCommandSchema.safeParse({
       ...metadata,

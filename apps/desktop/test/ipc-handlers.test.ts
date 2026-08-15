@@ -1187,6 +1187,19 @@ function createHarness(options: {
         effects.libraryCalls.push({ method: "mutate", signal: signal!, value });
         return LIBRARY_APPLIED;
       },
+      async pending(signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "pending", signal: signal!, value: undefined });
+        return [{
+          actor: "agent" as const,
+          approval_id: "approval.preference",
+          created_at: "2026-08-12T09:00:00.000Z",
+          expected_revision: 2,
+          expires_at: "2026-08-12T10:00:00.000Z",
+          operation: "delete" as const,
+          record_id: LIBRARY_RECORD.id,
+          schema_version: 1 as const,
+        }];
+      },
     },
     resourceUsage: {
       async load(taskId: string, signal?: AbortSignal) {
@@ -1729,6 +1742,18 @@ describe("registerIpcHandlers", () => {
       harness.event,
       query,
     )).resolves.toEqual({ ok: true, value: LIBRARY_PAGE });
+    await expect(handlerFor(harness, ipcChannels.libraryPending)(
+      harness.event,
+      {},
+    )).resolves.toEqual({
+      ok: true,
+      value: [expect.objectContaining({
+        actor: "agent",
+        approval_id: "approval.preference",
+        operation: "delete",
+        record_id: LIBRARY_RECORD.id,
+      })],
+    });
     await expect(handlerFor(harness, ipcChannels.libraryMutate)(
       harness.event,
       {
@@ -1739,7 +1764,7 @@ describe("registerIpcHandlers", () => {
       },
     )).resolves.toEqual({ ok: true, value: LIBRARY_APPLIED });
     expect(harness.effects.libraryCalls.map(({ method }) => method))
-      .toEqual(["list", "mutate"]);
+      .toEqual(["list", "pending", "mutate"]);
 
     await expect(handlerFor(harness, ipcChannels.libraryMutate)(
       harness.event,
@@ -1761,7 +1786,7 @@ describe("registerIpcHandlers", () => {
       error: { code: "M1_IPC_UNTRUSTED_SENDER", message: "Untrusted sender" },
       ok: false,
     });
-    expect(harness.effects.libraryCalls).toHaveLength(2);
+    expect(harness.effects.libraryCalls).toHaveLength(3);
   });
 
   it.each(["navigation", "destroy"] as const)(

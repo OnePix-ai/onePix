@@ -116,6 +116,7 @@ function localizedApi(): OnePixApi {
       history: async () => { throw new Error("Library unavailable"); },
       list: async () => { throw new Error("Library unavailable"); },
       mutate: async () => { throw new Error("Library unavailable"); },
+      pending: async () => [],
     },
     providers: {
       actionTransferCatalog: async () => [],
@@ -195,17 +196,21 @@ describe("Renderer task localization", () => {
     expect(await screen.findByRole("heading", { name: "执行服务" })).toBeDefined();
     expect(await screen.findByText("执行服务已就绪")).toBeDefined();
 
-    expect(screen.getByRole("heading", { name: "模板预览" })).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "模板" }));
+    expect(await screen.findByRole("heading", { name: "模板预览" })).toBeDefined();
     expect(await screen.findByLabelText("预览模板")).toBeDefined();
     expect(screen.getByRole("button", { name: "用于快速创作" })).toBeDefined();
 
-    expect(screen.getByRole("heading", { name: "历史" })).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "用于快速创作" }));
+    await userEvent.click(screen.getByRole("button", { name: "其他" }));
+    expect(await screen.findByRole("heading", { name: "历史" })).toBeDefined();
     expect(await screen.findByLabelText("搜索历史")).toBeDefined();
     expect(await screen.findByText("还没有历史任务")).toBeDefined();
     expect(screen.getAllByRole("button", { name: "导入旧版历史" }).length)
       .toBeGreaterThan(0);
 
-    expect(screen.getByRole("heading", { name: "服务商" })).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "设置" }));
+    expect(await screen.findByRole("heading", { name: "服务商" })).toBeDefined();
     expect(screen.getByRole("group", { name: "界面语言" })).toBeDefined();
     expect(await screen.findByRole("heading", { name: "更新" })).toBeDefined();
     expect(screen.getByRole("button", { name: "检查更新" })).toBeDefined();

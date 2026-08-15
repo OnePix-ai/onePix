@@ -702,6 +702,7 @@ function createApiHarness(
       history: async () => { throw new Error("Quick Create does not use libraries"); },
       list: async () => { throw new Error("Quick Create does not use libraries"); },
       mutate: async () => { throw new Error("Quick Create does not use libraries"); },
+      pending: async () => [],
     },
     providers: {
       actionTransferCatalog,
@@ -1101,6 +1102,16 @@ describe("Standard Quick Create", () => {
     expect(await within(main).findByRole("heading", { name: "Providers" }))
       .toBeDefined();
     expect(within(main).queryByRole("heading", { name: "History" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Memory" }));
+    expect(await within(main).findByRole("heading", { name: "Memory" })).toBeDefined();
+    expect(within(context).getByRole("region", { name: "Memory" })).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "Knowledge" }));
+    expect(await within(main).findByRole("heading", { name: "Knowledge" })).toBeDefined();
+    expect(within(context).getByRole("region", { name: "Knowledge" })).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "Skill library" }));
+    expect(await within(main).findByRole("heading", { name: "Skill library" })).toBeDefined();
+    expect(within(context).getByRole("region", { name: "Skill library" })).toBeDefined();
     workbench.unmount();
   });
 

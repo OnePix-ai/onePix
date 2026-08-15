@@ -138,6 +138,16 @@ const LIBRARY_APPLIED = {
   schema_version: 1 as const,
   status: "applied" as const,
 };
+const LIBRARY_PENDING = [{
+  actor: "agent" as const,
+  approval_id: "approval.preference",
+  created_at: "2026-08-12T09:00:00.000Z",
+  expected_revision: 2,
+  expires_at: "2026-08-12T10:00:00.000Z",
+  operation: "delete" as const,
+  record_id: LIBRARY_RECORD.id,
+  schema_version: 1 as const,
+}];
 const TASK_RESOURCE_USAGE = taskResourceUsageSchema.parse({
   active_execution_ms: 125,
   cache_eligible_lookups: 4,
@@ -398,6 +408,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: HISTORY_VIDEO_SAVE_RESULT };
     case ipcChannels.libraryList:
       return { ok: true, value: LIBRARY_PAGE };
+    case ipcChannels.libraryPending:
+      return { ok: true, value: LIBRARY_PENDING };
     case ipcChannels.libraryGet:
       return { ok: true, value: LIBRARY_DETAIL };
     case ipcChannels.libraryHistory:
@@ -640,6 +652,7 @@ describe("createOnePixApi", () => {
       .resolves.toEqual(LIBRARY_PAGE);
     await expect(api.library.get(LIBRARY_RECORD.id)).resolves.toEqual(LIBRARY_DETAIL);
     await expect(api.library.history(LIBRARY_RECORD.id)).resolves.toEqual([]);
+    await expect(api.library.pending()).resolves.toEqual(LIBRARY_PENDING);
     await expect(api.library.mutate({
       expected_revision: 2,
       operation: "disable",
@@ -655,6 +668,7 @@ describe("createOnePixApi", () => {
       ipcChannels.libraryList,
       ipcChannels.libraryGet,
       ipcChannels.libraryHistory,
+      ipcChannels.libraryPending,
       ipcChannels.libraryMutate,
       ipcChannels.libraryApprove,
       ipcChannels.libraryDeny,
@@ -884,6 +898,7 @@ describe("createOnePixApi", () => {
       "history",
       "list",
       "mutate",
+      "pending",
     ]);
     expect(Object.keys(api.project)).toEqual([
       "pickFolder",

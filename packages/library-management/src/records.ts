@@ -101,6 +101,17 @@ export type ManagedLibraryRecordV1 = z.infer<typeof managedLibraryRecordSchema>;
 
 export type LibraryMutationOperation = "activate" | "delete" | "disable" | "restore" | "upsert";
 
+export interface PendingLibraryApprovalSummaryV1 {
+  readonly actor: "agent";
+  readonly approval_id: string;
+  readonly created_at: string;
+  readonly expected_revision: number | null;
+  readonly expires_at: string;
+  readonly operation: LibraryMutationOperation;
+  readonly record_id: string;
+  readonly schema_version: 1;
+}
+
 export interface LibraryMutationCommandV1 {
   readonly actor: "agent" | "human" | "system";
   readonly approval_id?: string;
@@ -118,6 +129,17 @@ export type LibraryMutationResultV1 =
   | { readonly issues: readonly string[]; readonly record: ManagedLibraryRecordV1; readonly schema_version: 1; readonly status: "invalid" };
 
 export const libraryMutationOperationSchema = z.enum(["activate", "delete", "disable", "restore", "upsert"]);
+export const pendingLibraryApprovalSummarySchema: z.ZodType<PendingLibraryApprovalSummaryV1> =
+  z.object({
+    actor: z.literal("agent"),
+    approval_id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u),
+    created_at: isoDateTimeSchema,
+    expected_revision: z.number().int().safe().nonnegative().nullable(),
+    expires_at: isoDateTimeSchema,
+    operation: libraryMutationOperationSchema,
+    record_id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u),
+    schema_version: z.literal(1),
+  }).strict();
 export const libraryMutationCommandSchema = z.object({
   actor: libraryActorSchema,
   approval_id: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u).optional(),
@@ -254,4 +276,10 @@ export function snapshotLibraryMutationResultInput(value: unknown): LibraryMutat
 
 export function snapshotLibraryAuditEventInput(value: unknown): LibraryAuditEventV1 {
   return snapshotWithSchema(value, libraryAuditEventSchema, auditSafetyOptions);
+}
+
+export function snapshotPendingLibraryApprovalSummaryInput(
+  value: unknown,
+): PendingLibraryApprovalSummaryV1 {
+  return snapshotWithSchema(value, pendingLibraryApprovalSummarySchema, auditSafetyOptions);
 }

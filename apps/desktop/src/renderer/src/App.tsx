@@ -13,6 +13,9 @@ import {
   type HistoryDetailState,
 } from "./features/history/HistoryWorkbench.js";
 import { ProjectSidebar } from "./features/projects/ProjectSidebar.js";
+import { KnowledgeWorkbench } from "./features/libraries/KnowledgeWorkbench.js";
+import { MemoryWorkbench } from "./features/libraries/MemoryWorkbench.js";
+import { SkillWorkbench } from "./features/libraries/SkillWorkbench.js";
 import { SettingsPanel } from "./features/settings/SettingsPanel.js";
 import { SystemStatus, type HealthState } from "./features/system/SystemStatus.js";
 import { NewTaskWorkspace } from "./features/tasks/NewTaskWorkspace.js";
@@ -74,6 +77,7 @@ function Workbench(): React.JSX.Element {
     readonly taskId: HistoryDetailV1["summary"]["task_id"] | undefined;
   }>({ state: "empty", taskId: undefined });
   const [historyRefreshRevision, setHistoryRefreshRevision] = useState(0);
+  const [libraryDetail, setLibraryDetail] = useState<React.ReactNode>();
   const [templateContext, setTemplateContext] =
     useState<TemplateContextProjection>();
   const [workflowActive, setWorkflowActive] = useState(false);
@@ -336,10 +340,31 @@ function Workbench(): React.JSX.Element {
         onWorkflowCatalogChanged={workflowCatalogChanged}
       />
     )
+    : workspace.destination.section === "memory"
+    ? (
+      <MemoryWorkbench
+        api={api.library}
+        onDetailChange={setLibraryDetail}
+        projects={projects}
+        utilityReady={health === "ready"}
+      />
+    )
+    : workspace.destination.section === "knowledge"
+    ? (
+      <KnowledgeWorkbench
+        api={api.library}
+        onDetailChange={setLibraryDetail}
+        projects={projects}
+        utilityReady={health === "ready"}
+      />
+    )
     : (
-      <section className="configuration-placeholder">
-        <h2>{configurationLabel(workspace.destination.section, t)}</h2>
-      </section>
+      <SkillWorkbench
+        api={api.library}
+        onDetailChange={setLibraryDetail}
+        projects={projects}
+        utilityReady={health === "ready"}
+      />
     );
   const currentSurfaces = (
     <>
@@ -381,16 +406,34 @@ function Workbench(): React.JSX.Element {
     : workspace.destination.kind === "configuration" &&
         workspace.destination.section === "settings"
     ? <SystemStatus onRetry={() => void refreshHealth()} state={health} />
+    : workspace.destination.kind === "configuration"
+    ? (
+      <WorkspaceContextPanel
+        detail={libraryDetail ?? <p className="library-detail-state">{t("library.detail.empty")}</p>}
+        onCollapse={() => dispatchWorkspace({
+          panel: "context",
+          type: "panels.resize",
+          value: 220,
+          viewport_width: viewportWidth,
+        })}
+        title={configurationLabel(workspace.destination.section, t)}
+        variant="library"
+      />
+    )
     : fileContext;
   const location = workspaceLocation(workspace.destination, projects, historyDetail, t);
+  const contextLabel = workspace.destination.kind === "configuration" &&
+      workspace.destination.section !== "settings"
+    ? configurationLabel(workspace.destination.section, t)
+    : fileProject === undefined
+    ? t("workspace.files.globalTitle")
+    : t("workspace.files.projectTitle");
 
   return (
     <WorkspaceShell
       appLabel={t("app.label")}
       context={currentContext}
-      contextLabel={fileProject === undefined
-        ? t("workspace.files.globalTitle")
-        : t("workspace.files.projectTitle")}
+      contextLabel={contextLabel}
       drawer={workspace.drawer}
       location={location}
       main={currentSurfaces}

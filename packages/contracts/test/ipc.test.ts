@@ -514,6 +514,7 @@ describe("ipcContract", () => {
       libraryHistory: "library:history",
       libraryList: "library:list",
       libraryMutate: "library:mutate",
+      libraryPending: "library:pending",
       projectCreate: "project:create",
       projectFileAgentReference: "project-files:agent-reference",
       projectFilePreview: "project-files:preview",

@@ -14,11 +14,13 @@ export {
   managedLibraryRecordSchema,
   managedMemoryRecordSchema,
   managedSkillRecordSchema,
+  pendingLibraryApprovalSummarySchema,
   snapshotLibraryAuditEventInput,
   snapshotLibraryMutationCommandInput,
   snapshotLibraryMutationResultInput,
   snapshotLocalLibraryRecordInput,
   snapshotManagedLibraryRecordInput,
+  snapshotPendingLibraryApprovalSummaryInput,
   snapshotPackagedLibraryRecordInput,
   type LibraryActor,
   type LibraryAuditAction,
@@ -34,6 +36,7 @@ export {
   type ManagedLibraryRecordV1,
   type ManagedMemoryRecordV1,
   type ManagedSkillRecordV1,
+  type PendingLibraryApprovalSummaryV1,
 } from "./records.js";
 export {
   type LibraryApprovalStore,

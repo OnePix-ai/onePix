@@ -3,6 +3,7 @@ import {
   snapshotLibraryMutationCommandInput,
   snapshotLocalLibraryRecordInput,
   snapshotManagedLibraryRecordInput,
+  snapshotPendingLibraryApprovalSummaryInput,
   type LibraryActor,
   type LibraryAuditResult,
   type LibraryMutationCommandV1,
@@ -134,6 +135,16 @@ export class LibraryManagementService {
   async history(recordId: string, limit = 200) {
     const events = await this.#dependencies.audit.list(recordId, limit);
     return Object.freeze(events.map((event) => snapshotLibraryAuditEventInput(event)));
+  }
+
+  async pendingApprovals(limit = 100) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      throw new LibraryServiceError("storage_error");
+    }
+    const approvals = await this.#dependencies.approvals.list(limit);
+    return Object.freeze(approvals.slice(0, limit).map((approval) =>
+      snapshotPendingLibraryApprovalSummaryInput(approval)
+    ));
   }
 
   async mutate(rawCommand: LibraryMutationCommandV1): Promise<LibraryMutationResultV1> {

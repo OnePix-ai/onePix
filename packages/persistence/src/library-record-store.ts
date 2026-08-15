@@ -10,6 +10,7 @@ import {
   type LibraryRecordRepository,
   type ManagedLibraryRecordV1,
   type PendingLibraryApprovalV1,
+  type PendingLibraryApprovalSummaryV1,
 } from "@onepix/library-management";
 
 import {
@@ -54,6 +55,8 @@ interface StoredCandidate {
   readonly record: ManagedLibraryRecordV1;
   readonly schema_version: 1;
 }
+
+type StoredApprovalEntry = StoredApproval | StoredCandidate;
 
 function invalidBoundary<T>(operation: () => T, code: string): T {
   try {
@@ -204,6 +207,22 @@ function parseStoredCandidate(value: unknown): StoredCandidate {
   });
 }
 
+function parseStoredApprovalEntry(value: unknown): StoredApprovalEntry {
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.hasOwn(value, "candidate_key")
+  ) {
+    return parseStoredCandidate(value);
+  }
+  return parseStoredApproval(value);
+}
+
+function storedApprovalEntryId(value: StoredApprovalEntry): string {
+  return "candidate_key" in value ? value.candidate_key : value.approval_id;
+}
+
 export class FileLibraryRecordRepository implements LibraryRecordRepository {
   readonly root: string;
 
@@ -317,6 +336,37 @@ export class FileLibraryApprovalStore implements LibraryApprovalStore {
     return withAgentRecordLease(this.root, APPROVAL_NAMESPACE, approvalId, () =>
       this.getWithLease(approvalId)
     );
+  }
+
+  async list(limit: number): Promise<readonly PendingLibraryApprovalSummaryV1[]> {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      throw new AgentStoreError("invalid_limit");
+    }
+    const now = Date.now();
+    const entries = await listAgentRecords(
+      this.root,
+      APPROVAL_NAMESPACE,
+      parseStoredApprovalEntry,
+      storedApprovalEntryId,
+    );
+    return Object.freeze(entries
+      .filter((entry): entry is StoredApproval => !("candidate_key" in entry))
+      .filter((entry) => Date.parse(entry.expires_at) > now)
+      .sort((left, right) =>
+        right.created_at.localeCompare(left.created_at) ||
+        left.approval_id.localeCompare(right.approval_id)
+      )
+      .slice(0, limit)
+      .map((entry) => Object.freeze({
+        actor: entry.actor,
+        approval_id: entry.approval_id,
+        created_at: entry.created_at,
+        expected_revision: entry.expected_revision,
+        expires_at: entry.expires_at,
+        operation: entry.operation,
+        record_id: entry.record_id,
+        schema_version: 1 as const,
+      })));
   }
 
   private async getWithLease(approvalId: string): Promise<PendingLibraryApprovalV1 | undefined> {

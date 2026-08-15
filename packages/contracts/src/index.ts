@@ -184,6 +184,7 @@ export {
   rendererLibraryMutationRequestSchema,
   rendererLibraryMutationResultSchema,
   rendererLibraryPageSchema,
+  rendererPendingLibraryApprovalSchema,
   rendererLibraryStatusSchema,
   rendererLibrarySummarySchema,
   rendererLibraryValidationIssueSchema,
@@ -198,6 +199,7 @@ export {
   type RendererLibraryMutationRequestV1,
   type RendererLibraryPageV1,
   type RendererLibrarySummaryV1,
+  type RendererPendingLibraryApprovalV1,
 } from "./library.js";
 export {
   previewCompletedPayloadSchema,

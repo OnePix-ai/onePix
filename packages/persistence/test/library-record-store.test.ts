@@ -146,6 +146,29 @@ describe("FileLibraryRecordRepository", () => {
 });
 
 describe("FileLibraryApprovalStore", () => {
+  test("lists at most 100 persisted non-expired metadata summaries without candidate content", async () => {
+    const first = new FileLibraryApprovalStore(root);
+    await first.create(approval());
+    await first.create(approval({
+      approval_id: "approval.expired",
+      expires_at: "2020-08-12T11:00:00.000Z",
+    }));
+
+    const restarted = new FileLibraryApprovalStore(root);
+    await expect(restarted.list(100)).resolves.toEqual([{
+      actor: "agent",
+      approval_id: "approval.preference",
+      created_at: AT,
+      expected_revision: null,
+      expires_at: "2099-08-12T11:00:00.000Z",
+      operation: "upsert",
+      record_id: "memory.preference",
+      schema_version: 1,
+    }]);
+    await expect(restarted.list(0)).rejects.toThrow("invalid_limit");
+    expect(JSON.stringify(await restarted.list(100))).not.toContain("Durable preference.");
+  });
+
   test("persists the validated candidate and returns no expired approval", async () => {
     const store = new FileLibraryApprovalStore(root);
     const value = approval();

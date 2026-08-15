@@ -63,6 +63,16 @@ const APPLIED = {
   schema_version: 1 as const,
   status: "applied" as const,
 };
+const PENDING = [{
+  actor: "agent" as const,
+  approval_id: "approval.preference",
+  created_at: TIMESTAMP,
+  expected_revision: 2,
+  expires_at: "2026-08-12T10:00:00.000Z",
+  operation: "delete" as const,
+  record_id: RECORD.id,
+  schema_version: 1 as const,
+}];
 
 class ManualTimer implements LibraryUtilityClientTimer {
   readonly scheduled: Array<{
@@ -191,6 +201,18 @@ describe("LibraryUtilityClient", () => {
       type: "library.got",
     });
     await expect(getting).resolves.toEqual(DETAIL);
+
+    const pending = client.pending();
+    const pendingCommand = supervisor.commands.at(-1)!;
+    expect(pendingCommand).toMatchObject({ type: "library.pending" });
+    supervisor.emit({
+      approvals: PENDING,
+      request_id: pendingCommand.request_id,
+      schema_version: 1,
+      timestamp: TIMESTAMP,
+      type: "library.pending-listed",
+    });
+    await expect(pending).resolves.toEqual(PENDING);
   });
 
   it("uses five-minute timeouts for every mutation and correlates response types", async () => {
@@ -383,6 +405,10 @@ describe("Utility library ownership", () => {
         calls.push("mutate");
         return APPLIED;
       },
+      async pendingApprovals() {
+        calls.push("pending");
+        return PENDING;
+      },
     };
     const port = new RuntimePort();
     createUtilityRuntime(port, { now: () => new Date(TIMESTAMP) }, {
@@ -409,6 +435,7 @@ describe("Utility library ownership", () => {
       { ...metadata, approval_id: "library_approval_request", request_id: `library_request_${"g".repeat(26)}`, type: "library.approve" as const },
       { ...metadata, approval_id: "library_approval_request", request_id: `library_request_${"h".repeat(26)}`, type: "library.deny" as const },
       { ...metadata, record_id: RECORD.id, request_id: `library_request_${"i".repeat(26)}`, type: "library.history" as const },
+      { ...metadata, request_id: `library_request_${"l".repeat(26)}`, type: "library.pending" as const },
     ] satisfies UtilityCommand[];
     for (const command of commands) port.send(command);
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -421,6 +448,7 @@ describe("Utility library ownership", () => {
       "history",
       "list",
       "mutate",
+      "pending",
     ]);
     expect(port.events.filter(({ type }) => type.startsWith("library.")).map(({ type }) => type).sort())
       .toEqual([
@@ -430,6 +458,7 @@ describe("Utility library ownership", () => {
         "library.history-listed",
         "library.listed",
         "library.mutated",
+        "library.pending-listed",
       ].sort());
   });
 
@@ -445,6 +474,7 @@ describe("Utility library ownership", () => {
         received.push(command);
         return APPLIED;
       },
+      async pendingApprovals() { return []; },
     };
     const port = new RuntimePort();
     createUtilityRuntime(port, { now: () => new Date(TIMESTAMP) }, {
@@ -511,6 +541,7 @@ describe("Utility library ownership", () => {
         return pendingLists;
       },
       async mutate() { return APPLIED; },
+      async pendingApprovals() { return []; },
     };
     const port = new RuntimePort();
     createUtilityRuntime(port, { now: () => new Date(TIMESTAMP) }, {

@@ -9,9 +9,11 @@ import {
   managedKnowledgeDocumentSchema,
   managedMemoryRecordSchema,
   managedSkillRecordSchema,
+  pendingLibraryApprovalSummarySchema,
   type LibraryMutationResultV1,
   type LibraryScopeV1,
   type ManagedLibraryRecordV1,
+  type PendingLibraryApprovalSummaryV1,
 } from "@onepix/library-management";
 import { contractVersionSchema } from "@onepix/domain";
 import { z } from "zod";
@@ -160,6 +162,9 @@ export const rendererLibraryAuditSchema = z.object({
   timestamp: libraryAuditEventSchema.shape.timestamp,
 }).strict();
 
+export const rendererPendingLibraryApprovalSchema: z.ZodType<PendingLibraryApprovalSummaryV1> =
+  pendingLibraryApprovalSummarySchema;
+
 export const rendererLibraryPageSchema = z.object({
   items: z.array(rendererLibrarySummarySchema).max(100),
   schema_version: z.literal(1),
@@ -221,6 +226,7 @@ export const libraryUtilityOperationSchema = z.enum([
   "history",
   "list",
   "mutate",
+  "pending",
 ]);
 
 const utilityEnvelope = {
@@ -260,6 +266,10 @@ export const libraryUtilityCommandSchema = z.discriminatedUnion("type", [
     record_id: libraryRecordIdSchema,
     type: z.literal("library.history"),
   }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    type: z.literal("library.pending"),
+  }).strict(),
 ]);
 
 export const libraryUtilityEventSchema = z.discriminatedUnion("type", [
@@ -295,6 +305,11 @@ export const libraryUtilityEventSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({
     ...utilityEnvelope,
+    approvals: z.array(rendererPendingLibraryApprovalSchema).max(100),
+    type: z.literal("library.pending-listed"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
     error: libraryUtilityErrorSchema,
     operation: libraryUtilityOperationSchema,
     type: z.literal("library.failed"),
@@ -320,6 +335,9 @@ export interface RendererLibraryPageV1 {
 }
 
 export type RendererLibraryAuditV1 = z.infer<typeof rendererLibraryAuditSchema>;
+export type RendererPendingLibraryApprovalV1 = z.infer<
+  typeof rendererPendingLibraryApprovalSchema
+>;
 
 export interface RendererLibraryDetailV1 {
   readonly audit: readonly RendererLibraryAuditV1[];

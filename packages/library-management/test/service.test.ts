@@ -156,6 +156,19 @@ class Approvals implements LibraryApprovalStore {
     const value = this.values.get(approvalId);
     return value === undefined ? undefined : structuredClone(value);
   }
+
+  async list(limit: number) {
+    return [...this.values.values()].slice(0, limit).map((value) => ({
+      actor: value.command.actor as "agent",
+      approval_id: value.approval_id,
+      created_at: value.created_at,
+      expected_revision: value.command.expected_revision,
+      expires_at: value.expires_at,
+      operation: value.command.operation,
+      record_id: value.command.record_id,
+      schema_version: 1 as const,
+    }));
+  }
 }
 
 class Audits implements LibraryAuditStore {
@@ -280,6 +293,28 @@ beforeEach(() => {
 });
 
 describe("LibraryManagementService human policy", () => {
+  test("projects bounded persisted Agent approvals without candidate bodies", async () => {
+    records.values.set("memory.preference", memory());
+    await service.mutate(command("delete", {
+      actor: "agent",
+      expected_revision: 0,
+    }));
+
+    await expect(service.pendingApprovals(100)).resolves.toEqual([{
+      actor: "agent",
+      approval_id: "approval.1",
+      created_at: AT,
+      expected_revision: 0,
+      expires_at: "2026-08-12T10:01:00.000Z",
+      operation: "delete",
+      record_id: "memory.preference",
+      schema_version: 1,
+    }]);
+    expect(JSON.stringify(await service.pendingApprovals(100)))
+      .not.toContain("Durable preference.");
+    await expect(service.pendingApprovals(101)).rejects.toThrow("Library service operation failed");
+  });
+
   test("creates, revises, and deletes at exact revisions with commit-materialize-audit ordering", async () => {
     const created = await service.mutate(command("upsert"));
     now = LATER;

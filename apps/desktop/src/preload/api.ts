@@ -17,6 +17,7 @@ import {
   type RendererLibraryListQueryV1,
   type RendererLibraryMutationRequestV1,
   type RendererLibraryPageV1,
+  type RendererPendingLibraryApprovalV1,
   type TaskWorkspaceSelectionV1,
   type TaskActivity,
   type WorkspaceFileScopeV1,
@@ -99,6 +100,7 @@ export interface OnePixApi {
     mutate(
       request: RendererLibraryMutationRequestV1,
     ): Promise<LibraryMutationResultV1>;
+    pending(): Promise<readonly RendererPendingLibraryApprovalV1[]>;
   };
   project: {
     pickFolder(): Promise<ProjectFolderSelectionV1 | undefined>;
@@ -303,6 +305,7 @@ const libraryChannels = new Set<IpcChannel>([
   ipcChannels.libraryHistory,
   ipcChannels.libraryList,
   ipcChannels.libraryMutate,
+  ipcChannels.libraryPending,
 ]);
 
 function invalidRequest(): OnePixApiError {
@@ -664,6 +667,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         invoke(ipcChannels.libraryList, query),
       mutate: (request: RendererLibraryMutationRequestV1) =>
         invoke(ipcChannels.libraryMutate, request),
+      pending: () => invoke(ipcChannels.libraryPending, {}),
     }),
     project: Object.freeze({
       pickFolder: async () => {

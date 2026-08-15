@@ -8,6 +8,7 @@ import {
   type RendererLibraryListQueryV1,
   type RendererLibraryMutationRequestV1,
   type RendererLibraryPageV1,
+  type RendererPendingLibraryApprovalV1,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
@@ -22,7 +23,8 @@ type LibrarySuccessEvent = Extract<
   UtilityEvent,
   {
     type: "library.approved" | "library.denied" | "library.got" |
-      "library.history-listed" | "library.listed" | "library.mutated";
+      "library.history-listed" | "library.listed" | "library.mutated" |
+      "library.pending-listed";
   }
 >;
 
@@ -201,6 +203,22 @@ export class LibraryUtilityClient {
     return event.result;
   }
 
+  async pending(
+    signal?: AbortSignal,
+  ): Promise<readonly RendererPendingLibraryApprovalV1[]> {
+    const event = await this.#request(
+      "library.pending-listed",
+      "pending",
+      (metadata) => ({ ...metadata, type: "library.pending" }),
+      signal,
+      READ_REQUEST_TIMEOUT_MS,
+    );
+    if (event.type !== "library.pending-listed") {
+      throw clientError("STORAGE_FAILED", false);
+    }
+    return event.approvals;
+  }
+
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
@@ -315,7 +333,8 @@ export class LibraryUtilityClient {
         event.type !== "library.got" &&
         event.type !== "library.history-listed" &&
         event.type !== "library.listed" &&
-        event.type !== "library.mutated") ||
+        event.type !== "library.mutated" &&
+        event.type !== "library.pending-listed") ||
       event.type !== pending.expectedType
     ) {
       this.#finishRequest(

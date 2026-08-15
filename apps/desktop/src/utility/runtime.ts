@@ -18,6 +18,7 @@ import {
   rendererLibraryListQuerySchema,
   rendererLibraryMutationResultSchema,
   rendererLibraryPageSchema,
+  rendererPendingLibraryApprovalSchema,
   rendererLibrarySummarySchema,
   rendererManagedLibraryRecordSchema,
   type LibraryMutationResultV1,
@@ -28,6 +29,7 @@ import {
   type RendererLibraryListQueryV1,
   type RendererLibraryMutationRequestV1,
   type RendererLibraryPageV1,
+  type RendererPendingLibraryApprovalV1,
   type LegacyImportGrantV1,
   type ProviderUtilityControl,
   type UtilityCommand,
@@ -45,6 +47,7 @@ import {
   type LibraryAuditEventV1,
   type LibraryMutationCommandV1,
   type ManagedLibraryRecordV1,
+  type PendingLibraryApprovalSummaryV1,
 } from "@onepix/library-management";
 import type {
   BatchCreateOutputV1,
@@ -157,6 +160,7 @@ export interface UtilityLibraryService {
   history(recordId: string, limit?: number): Promise<readonly LibraryAuditEventV1[]>;
   list(): Promise<readonly ManagedLibraryRecordV1[]>;
   mutate(command: LibraryMutationCommandV1): Promise<LibraryMutationResultV1>;
+  pendingApprovals(limit?: number): Promise<readonly PendingLibraryApprovalSummaryV1[]>;
 }
 
 export interface UtilityHistoryService {
@@ -1315,6 +1319,19 @@ export function createUtilityRuntime(
           }));
           return;
         }
+        case "library.pending": {
+          const approvals = projectPendingLibraryApprovals(
+            await service.pendingApprovals(100),
+          );
+          finishLibraryRequest(state, () => post({
+            approvals,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "library.pending-listed",
+          }));
+          return;
+        }
         case "library.get": {
           const record = await service.get(command.record_id);
           if (record === undefined) throw libraryNotFound;
@@ -1736,6 +1753,7 @@ export function createUtilityRuntime(
       case "library.approve":
       case "library.deny":
       case "library.history":
+      case "library.pending":
         runLibraryOperation(result.data);
         return;
       case "preview.create":
@@ -1959,6 +1977,7 @@ function libraryOperation(type: Extract<UtilityCommand, { type: `library.${strin
     case "library.history": return "history";
     case "library.list": return "list";
     case "library.mutate": return "mutate";
+    case "library.pending": return "pending";
   }
 }
 
@@ -2075,6 +2094,14 @@ function projectLibraryAudit(
       schema_version: 1,
       timestamp: event.timestamp,
     })
+  ));
+}
+
+function projectPendingLibraryApprovals(
+  approvals: readonly PendingLibraryApprovalSummaryV1[],
+): readonly RendererPendingLibraryApprovalV1[] {
+  return Object.freeze(approvals.slice(0, 100).map((approval) =>
+    rendererPendingLibraryApprovalSchema.parse(approval)
   ));
 }
 

@@ -67,6 +67,7 @@ import {
   rendererLibraryMutationRequestSchema,
   rendererLibraryMutationResultSchema,
   rendererLibraryPageSchema,
+  rendererPendingLibraryApprovalSchema,
 } from "./library.js";
 
 export { taskIdSchema } from "@onepix/domain";
@@ -96,6 +97,7 @@ export const ipcChannels = {
   libraryHistory: "library:history",
   libraryList: "library:list",
   libraryMutate: "library:mutate",
+  libraryPending: "library:pending",
   projectCreate: "project:create",
   projectFileAgentReference: "project-files:agent-reference",
   projectFilePreview: "project-files:preview",
@@ -709,6 +711,10 @@ export const ipcContract = {
   [ipcChannels.libraryMutate]: {
     request: rendererLibraryMutationRequestSchema,
     response: responseSchema(rendererLibraryMutationResultSchema),
+  },
+  [ipcChannels.libraryPending]: {
+    request: emptyRequestSchema,
+    response: responseSchema(z.array(rendererPendingLibraryApprovalSchema).max(100)),
   },
   [ipcChannels.projectCreate]: {
     request: projectCreateRequestSchema,

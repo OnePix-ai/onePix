@@ -3,6 +3,7 @@ import type {
   LibraryMutationCommandV1,
   ManagedLibraryRecordV1,
   ManagedSkillRecordV1,
+  PendingLibraryApprovalSummaryV1,
 } from "./records.js";
 
 export interface LibraryRecordRepository {
@@ -35,6 +36,7 @@ export interface LibraryApprovalStore {
   create(value: PendingLibraryApprovalV1): Promise<void>;
   delete(approvalId: string): Promise<boolean>;
   get(approvalId: string): Promise<PendingLibraryApprovalV1 | undefined>;
+  list(limit: number): Promise<readonly PendingLibraryApprovalSummaryV1[]>;
 }
 
 export interface LibraryDigestPort {
