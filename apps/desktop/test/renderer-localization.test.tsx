@@ -109,6 +109,14 @@ function localizedApi(): OnePixApi {
       }),
       saveVideo: async () => ({ schema_version: 1, status: "cancelled" }),
     },
+    library: {
+      approve: async () => { throw new Error("Library unavailable"); },
+      deny: async () => { throw new Error("Library unavailable"); },
+      get: async () => { throw new Error("Library unavailable"); },
+      history: async () => { throw new Error("Library unavailable"); },
+      list: async () => { throw new Error("Library unavailable"); },
+      mutate: async () => { throw new Error("Library unavailable"); },
+    },
     providers: {
       actionTransferCatalog: async () => [],
       catalog: async () => [],

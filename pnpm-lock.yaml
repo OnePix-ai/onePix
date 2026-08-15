@@ -170,6 +170,9 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@onepix/library-management':
+        specifier: workspace:*
+        version: link:../../packages/library-management
       '@onepix/media':
         specifier: workspace:*
         version: link:../../packages/media
@@ -312,6 +315,9 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
+      '@onepix/library-management':
+        specifier: workspace:*
+        version: link:../library-management
       '@onepix/media':
         specifier: workspace:*
         version: link:../media

@@ -19,6 +19,8 @@ import {
   historyVideoSaveResultSchema,
   ipcChannels,
   ipcContract,
+  rendererLibraryDetailSchema,
+  rendererLibraryPageSchema,
   utilityCommandSchema,
   type UtilityCommand,
   type UtilityEvent,
@@ -911,6 +913,44 @@ const HISTORY_VIDEO_SAVE_RESULT = historyVideoSaveResultSchema.parse({
   schema_version: 1,
   status: "saved",
 });
+const LIBRARY_RECORD = {
+  content: "Keep responses concise.",
+  created_at: "2026-08-12T09:00:00.000Z",
+  id: "memory.preferences",
+  kind: "memory" as const,
+  name: "Preferences",
+  origin: "human-created" as const,
+  revision: 2,
+  schema_version: 1 as const,
+  scope: { kind: "global" as const },
+  status: "active" as const,
+  updated_at: "2026-08-12T09:00:00.000Z",
+};
+const LIBRARY_PAGE = rendererLibraryPageSchema.parse({
+  items: [{
+    display_name: "Preferences",
+    id: LIBRARY_RECORD.id,
+    kind: LIBRARY_RECORD.kind,
+    origin: LIBRARY_RECORD.origin,
+    revision: LIBRARY_RECORD.revision,
+    schema_version: 1,
+    scope: LIBRARY_RECORD.scope,
+    status: LIBRARY_RECORD.status,
+    updated_at: LIBRARY_RECORD.updated_at,
+  }],
+  schema_version: 1,
+  total: 1,
+});
+const LIBRARY_DETAIL = rendererLibraryDetailSchema.parse({
+  audit: [],
+  record: LIBRARY_RECORD,
+  schema_version: 1,
+});
+const LIBRARY_APPLIED = {
+  record: LIBRARY_RECORD,
+  schema_version: 1 as const,
+  status: "applied" as const,
+};
 
 function historyReference(
   descriptor: HistoryMediaDescriptorV1,
@@ -1013,6 +1053,11 @@ function createHarness(options: {
     historyExportSelections: 0,
     historyImports: [] as Array<{ grant: unknown; signal: AbortSignal }>,
     historyLists: [] as Array<{ query: unknown; signal: AbortSignal }>,
+    libraryCalls: [] as Array<{
+      method: string;
+      signal: AbortSignal;
+      value: unknown;
+    }>,
     resourceUsageReads: [] as Array<{ signal: AbortSignal; taskId: string }>,
     historyPickerSelections: 0,
     historyVideoSaves: [] as Array<{ grant: unknown; signal: AbortSignal }>,
@@ -1115,6 +1160,32 @@ function createHarness(options: {
       async saveVideo(grant: unknown, signal?: AbortSignal) {
         effects.historyVideoSaves.push({ grant, signal: signal! });
         return HISTORY_VIDEO_SAVE_RESULT;
+      },
+    },
+    libraryUtility: {
+      async approve(value: string, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "approve", signal: signal!, value });
+        return LIBRARY_APPLIED;
+      },
+      async deny(value: string, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "deny", signal: signal!, value });
+        return { denied: true as const };
+      },
+      async get(value: string, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "get", signal: signal!, value });
+        return LIBRARY_DETAIL;
+      },
+      async history(value: string, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "history", signal: signal!, value });
+        return LIBRARY_DETAIL.audit;
+      },
+      async list(value: unknown, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "list", signal: signal!, value });
+        return LIBRARY_PAGE;
+      },
+      async mutate(value: unknown, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "mutate", signal: signal!, value });
+        return LIBRARY_APPLIED;
       },
     },
     resourceUsage: {
@@ -1649,6 +1720,102 @@ describe("resolveHistoryVideoSaveSelection", () => {
 });
 
 describe("registerIpcHandlers", () => {
+  it("routes strict library requests only for a trusted current sender", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const query = { kind: "memory" as const, limit: 20, offset: 0 };
+
+    await expect(handlerFor(harness, ipcChannels.libraryList)(
+      harness.event,
+      query,
+    )).resolves.toEqual({ ok: true, value: LIBRARY_PAGE });
+    await expect(handlerFor(harness, ipcChannels.libraryMutate)(
+      harness.event,
+      {
+        expected_revision: 2,
+        operation: "disable",
+        record_id: LIBRARY_RECORD.id,
+        schema_version: 1,
+      },
+    )).resolves.toEqual({ ok: true, value: LIBRARY_APPLIED });
+    expect(harness.effects.libraryCalls.map(({ method }) => method))
+      .toEqual(["list", "mutate"]);
+
+    await expect(handlerFor(harness, ipcChannels.libraryMutate)(
+      harness.event,
+      {
+        actor: "human",
+        expected_revision: 2,
+        operation: "delete",
+        record_id: LIBRARY_RECORD.id,
+        schema_version: 1,
+      },
+    )).resolves.toEqual({
+      error: { code: "M1_IPC_INVALID_REQUEST", message: "Invalid request" },
+      ok: false,
+    });
+    await expect(handlerFor(harness, ipcChannels.libraryList)(
+      { sender: harness.sender, senderFrame: new FakeFrame() },
+      query,
+    )).resolves.toEqual({
+      error: { code: "M1_IPC_UNTRUSTED_SENDER", message: "Untrusted sender" },
+      ok: false,
+    });
+    expect(harness.effects.libraryCalls).toHaveLength(2);
+  });
+
+  it.each(["navigation", "destroy"] as const)(
+    "aborts and suppresses deferred library results after sender %s",
+    async (lifecycle) => {
+      const harness = createHarness({ ready: true });
+      const read = deferred<typeof LIBRARY_PAGE>();
+      let signal: AbortSignal | undefined;
+      harness.dependencies.libraryUtility.list = (_query, requestSignal) => {
+        signal = requestSignal;
+        return read.promise;
+      };
+      registerIpcHandlers(harness.dependencies);
+
+      const pending = handlerFor(harness, ipcChannels.libraryList)(
+        harness.event,
+        { kind: "memory", limit: 20, offset: 0 },
+      );
+      await Promise.resolve();
+      if (lifecycle === "navigation") {
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      expect(signal?.aborted).toBe(true);
+      read.resolve(LIBRARY_PAGE);
+      const result = await pending;
+      expect(result).toEqual({
+        error: { code: "M1_IPC_UNAVAILABLE", message: "Service unavailable" },
+        ok: false,
+      });
+      expect(JSON.stringify(result)).not.toContain("Preferences");
+    },
+  );
+
+  it("rejects unsafe library projections before returning to Renderer", async () => {
+    const harness = createHarness({ ready: true });
+    harness.dependencies.libraryUtility.list = async () => ({
+      ...LIBRARY_PAGE,
+      root_path: "/Users/private/managed-library-records",
+    } as never);
+    registerIpcHandlers(harness.dependencies);
+
+    const result = await handlerFor(harness, ipcChannels.libraryList)(
+      harness.event,
+      { kind: "memory", limit: 20, offset: 0 },
+    );
+    expect(result).toEqual({
+      error: { code: "M1_IPC_INVALID_RESPONSE", message: "Request failed" },
+      ok: false,
+    });
+    expect(JSON.stringify(result)).not.toMatch(/\/Users|managed-library-records/u);
+  });
+
   it("reads one strict task resource aggregate through the closed task channel", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);

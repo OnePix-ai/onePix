@@ -40,6 +40,12 @@ import {
   type HistoryUtilityDetailV1,
   type HistoryVideoSaveGrantV1,
   type HistoryVideoSaveResultV1,
+  type LibraryMutationResultV1,
+  type RendererLibraryAuditV1,
+  type RendererLibraryDetailV1,
+  type RendererLibraryListQueryV1,
+  type RendererLibraryMutationRequestV1,
+  type RendererLibraryPageV1,
   type LegacyImportGrantV1,
   type ProviderConnectionTestResult,
   type ProviderUtilityClient,
@@ -179,6 +185,32 @@ export interface IpcHandlerDependencies {
       grant: HistoryVideoSaveGrantV1,
       signal?: AbortSignal,
     ): Promise<HistoryVideoSaveResultV1>;
+  };
+  libraryUtility: {
+    approve(
+      approvalId: string,
+      signal?: AbortSignal,
+    ): Promise<LibraryMutationResultV1>;
+    deny(
+      approvalId: string,
+      signal?: AbortSignal,
+    ): Promise<{ readonly denied: true }>;
+    get(
+      recordId: string,
+      signal?: AbortSignal,
+    ): Promise<RendererLibraryDetailV1>;
+    history(
+      recordId: string,
+      signal?: AbortSignal,
+    ): Promise<readonly RendererLibraryAuditV1[]>;
+    list(
+      query: RendererLibraryListQueryV1,
+      signal?: AbortSignal,
+    ): Promise<RendererLibraryPageV1>;
+    mutate(
+      request: RendererLibraryMutationRequestV1,
+      signal?: AbortSignal,
+    ): Promise<LibraryMutationResultV1>;
   };
   resourceUsage: {
     load(
@@ -350,6 +382,7 @@ interface SenderEntry {
   readonly frame: TrustedSenderSnapshot;
   readonly historyMediaAccesses: Map<string, Set<ActiveHistoryMediaAccess>>;
   readonly historyRequests: Map<AbortController, string | null>;
+  readonly libraryRequests: Set<AbortController>;
   readonly pendingBatchEvents: Map<string, unknown[]>;
   pendingPreview: PendingPreview | undefined;
   readonly playbackAccesses: Map<string, ActivePlaybackAccess>;
@@ -494,6 +527,26 @@ function historyIpcFailure(error: unknown): IpcFailure {
     ? "History service unavailable"
     : "History task data is unavailable";
   return new IpcFailure(code, message);
+}
+
+function libraryIpcFailure(error: unknown): IpcFailure {
+  const code = error !== null && typeof error === "object" && "code" in error
+    ? error.code
+    : undefined;
+  switch (code) {
+    case "APPROVAL_FAILED":
+      return new IpcFailure(code, "Library approval unavailable");
+    case "INPUT_INVALID":
+      return new IpcFailure(code, "Invalid request");
+    case "NOT_FOUND":
+      return new IpcFailure(code, "Library record unavailable");
+    case "TASK_CANCELLED":
+      return new IpcFailure(code, "Library request cancelled");
+    case "TASK_INTERRUPTED":
+      return new IpcFailure(code, "Library service unavailable");
+    default:
+      return new IpcFailure("STORAGE_FAILED", "Library operation failed");
+  }
 }
 
 const projectFailureCodes = new Set([
@@ -733,6 +786,7 @@ class HandlerRegistration implements Registration {
       frame,
       historyMediaAccesses: new Map(),
       historyRequests: new Map(),
+      libraryRequests: new Set(),
       pendingBatchEvents: new Map(),
       pendingPreview: undefined,
       pendingTaskEvents: new Map(),
@@ -988,6 +1042,48 @@ class HandlerRegistration implements Registration {
           sender,
           frame,
           send,
+        );
+      case ipcChannels.libraryList:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.list(
+            request as RendererLibraryListQueryV1,
+            signal,
+          )
+        );
+      case ipcChannels.libraryGet:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.get(
+            (request as IpcRequest<typeof ipcChannels.libraryGet>).record_id,
+            signal,
+          )
+        );
+      case ipcChannels.libraryHistory:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.history(
+            (request as IpcRequest<typeof ipcChannels.libraryHistory>).record_id,
+            signal,
+          )
+        );
+      case ipcChannels.libraryMutate:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.mutate(
+            request as RendererLibraryMutationRequestV1,
+            signal,
+          )
+        );
+      case ipcChannels.libraryApprove:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.approve(
+            (request as IpcRequest<typeof ipcChannels.libraryApprove>).approval_id,
+            signal,
+          )
+        );
+      case ipcChannels.libraryDeny:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.deny(
+            (request as IpcRequest<typeof ipcChannels.libraryDeny>).approval_id,
+            signal,
+          )
         );
       case ipcChannels.projectPickFolder:
         return await this.#runProjectRequest(sender, frame, send, async () =>
@@ -1455,6 +1551,12 @@ class HandlerRegistration implements Registration {
       }
     }
     entry.historyRequests.clear();
+    for (const controller of entry.libraryRequests) {
+      if (!controller.signal.aborted) {
+        controller.abort(new DOMException("Library request revoked", "AbortError"));
+      }
+    }
+    entry.libraryRequests.clear();
     for (const accesses of entry.historyMediaAccesses.values()) {
       for (const access of accesses) this.#revokeHistoryMedia(access);
     }
@@ -1800,6 +1902,31 @@ class HandlerRegistration implements Registration {
       throw historyIpcFailure(error);
     } finally {
       entry.historyRequests.delete(controller);
+    }
+  }
+
+  async #runLibraryRequest<T>(
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    this.#requireUtilityReady();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const controller = new AbortController();
+    entry.libraryRequests.add(controller);
+    try {
+      const value = await operation(controller.signal);
+      this.#requireLiveEntry(entry);
+      return value;
+    } catch (error) {
+      if (!entry.active) {
+        throw new IpcFailure("M1_IPC_UNAVAILABLE", "Service unavailable");
+      }
+      if (error instanceof IpcFailure) throw error;
+      throw libraryIpcFailure(error);
+    } finally {
+      entry.libraryRequests.delete(controller);
     }
   }
 

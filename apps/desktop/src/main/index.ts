@@ -128,6 +128,7 @@ import { migrateLegacyProviderSettings } from "./provider-settings-migration.js"
 import { PersistentProviderSettingsService } from "./provider-settings-service.js";
 import { ProviderUtilityClient } from "./provider-utility-client.js";
 import { HistoryUtilityClient } from "./history-utility-client.js";
+import { LibraryUtilityClient } from "./library-utility-client.js";
 import { AgentUtilityClient } from "./agent-utility-client.js";
 import {
   AgentDocumentGrantReader,
@@ -224,6 +225,7 @@ interface DesktopOwnership {
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
   historyMediaAccess: HistoryMediaAccessController | undefined;
   historyUtility: HistoryUtilityClient | undefined;
+  libraryUtility: LibraryUtilityClient | undefined;
   playbackAccess: PlaybackAccessController | undefined;
   previewAccess: PreviewAccessController | undefined;
   providerUtility: ProviderUtilityClient | undefined;
@@ -245,6 +247,7 @@ const ownership: DesktopOwnership = {
   ipc: undefined,
   historyMediaAccess: undefined,
   historyUtility: undefined,
+  libraryUtility: undefined,
   playbackAccess: undefined,
   previewAccess: undefined,
   providerUtility: undefined,
@@ -674,6 +677,23 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.historyUtility = historyUtility;
+  const libraryUtility = new LibraryUtilityClient({
+    clock: { now: () => new Date() },
+    nextRequestId: () =>
+      `library_request_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    supervisor: {
+      onGenerationDisposed: (listener) =>
+        supervisor.onGenerationDisposed(listener),
+      onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+      request: (command) => supervisor.request(command),
+      subscribe: (listener) => supervisor.subscribe(listener),
+    },
+    timer: {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    },
+  });
+  ownership.libraryUtility = libraryUtility;
   const agentUtility = new AgentUtilityClient({
     clock: { now: () => new Date() },
     nextRequestId: () =>
@@ -941,6 +961,7 @@ async function bootstrap(): Promise<void> {
       },
     },
     historyUtility,
+    libraryUtility,
     resourceUsage: {
       async load(taskId, signal) {
         signal?.throwIfAborted();
@@ -1126,6 +1147,14 @@ async function shutdownDesktop(): Promise<void> {
     historyUtility?.dispose();
   } catch {
     logger.error("history.utility_cleanup_failed");
+  }
+
+  const libraryUtility = ownership.libraryUtility;
+  ownership.libraryUtility = undefined;
+  try {
+    libraryUtility?.dispose();
+  } catch {
+    logger.error("library.utility_cleanup_failed");
   }
 
   const historyMediaAccess = ownership.historyMediaAccess;

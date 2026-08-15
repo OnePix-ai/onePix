@@ -73,6 +73,7 @@ describe("desktop IPC contract exports", () => {
       | "batch"
       | "health"
       | "history"
+      | "library"
       | "project"
       | "providers"
       | "resource"

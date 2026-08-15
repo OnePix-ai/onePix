@@ -57,6 +57,17 @@ import {
   taskWorkspaceSelectionSchema,
   workspaceFileScopeSchema,
 } from "./project.js";
+import {
+  libraryApprovalIdSchema,
+  libraryRecordIdSchema,
+  rendererLibraryAuditSchema,
+  rendererLibraryDeniedSchema,
+  rendererLibraryDetailSchema,
+  rendererLibraryListQuerySchema,
+  rendererLibraryMutationRequestSchema,
+  rendererLibraryMutationResultSchema,
+  rendererLibraryPageSchema,
+} from "./library.js";
 
 export { taskIdSchema } from "@onepix/domain";
 
@@ -79,6 +90,12 @@ export const ipcChannels = {
   historyImportLegacy: "history:import-legacy",
   historyList: "history:list",
   historySaveVideo: "history:save-video",
+  libraryApprove: "library:approve",
+  libraryDeny: "library:deny",
+  libraryGet: "library:get",
+  libraryHistory: "library:history",
+  libraryList: "library:list",
+  libraryMutate: "library:mutate",
   projectCreate: "project:create",
   projectFileAgentReference: "project-files:agent-reference",
   projectFilePreview: "project-files:preview",
@@ -668,6 +685,30 @@ export const ipcContract = {
   [ipcChannels.historySaveVideo]: {
     request: taskRequestSchema,
     response: responseSchema(historyVideoSaveResultSchema),
+  },
+  [ipcChannels.libraryApprove]: {
+    request: z.object({ approval_id: libraryApprovalIdSchema }).strict(),
+    response: responseSchema(rendererLibraryMutationResultSchema),
+  },
+  [ipcChannels.libraryDeny]: {
+    request: z.object({ approval_id: libraryApprovalIdSchema }).strict(),
+    response: responseSchema(rendererLibraryDeniedSchema),
+  },
+  [ipcChannels.libraryGet]: {
+    request: z.object({ record_id: libraryRecordIdSchema }).strict(),
+    response: responseSchema(rendererLibraryDetailSchema),
+  },
+  [ipcChannels.libraryHistory]: {
+    request: z.object({ record_id: libraryRecordIdSchema }).strict(),
+    response: responseSchema(z.array(rendererLibraryAuditSchema).max(200)),
+  },
+  [ipcChannels.libraryList]: {
+    request: rendererLibraryListQuerySchema,
+    response: responseSchema(rendererLibraryPageSchema),
+  },
+  [ipcChannels.libraryMutate]: {
+    request: rendererLibraryMutationRequestSchema,
+    response: responseSchema(rendererLibraryMutationResultSchema),
   },
   [ipcChannels.projectCreate]: {
     request: projectCreateRequestSchema,

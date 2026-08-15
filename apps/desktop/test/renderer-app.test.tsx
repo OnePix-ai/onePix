@@ -695,6 +695,14 @@ function createApiHarness(
         throw new Error("Quick Create does not save history video");
       },
     },
+    library: {
+      approve: async () => { throw new Error("Quick Create does not use libraries"); },
+      deny: async () => { throw new Error("Quick Create does not use libraries"); },
+      get: async () => { throw new Error("Quick Create does not use libraries"); },
+      history: async () => { throw new Error("Quick Create does not use libraries"); },
+      list: async () => { throw new Error("Quick Create does not use libraries"); },
+      mutate: async () => { throw new Error("Quick Create does not use libraries"); },
+    },
     providers: {
       actionTransferCatalog,
       catalog: async () => [],
@@ -3649,6 +3657,7 @@ describe("Standard Quick Create", () => {
       "batch",
       "health",
       "history",
+      "library",
       "project",
       "providers",
       "resource",

@@ -8,6 +8,8 @@ import {
   historyPageSchema,
   historyVideoSaveResultSchema,
   ipcChannels,
+  rendererLibraryDetailSchema,
+  rendererLibraryPageSchema,
   taskResourceUsageSchema,
   type IpcChannel,
 } from "@onepix/contracts";
@@ -98,6 +100,44 @@ const PREVIEW_REF = {
   task_id: "task_01j00000000000000000000000",
 };
 const HISTORY_TASK_ID = "task_history_preload";
+const LIBRARY_RECORD = {
+  content: "Keep responses concise.",
+  created_at: "2026-08-12T09:00:00.000Z",
+  id: "memory.preferences",
+  kind: "memory" as const,
+  name: "Preferences",
+  origin: "human-created" as const,
+  revision: 2,
+  schema_version: 1 as const,
+  scope: { kind: "global" as const },
+  status: "active" as const,
+  updated_at: "2026-08-12T09:00:00.000Z",
+};
+const LIBRARY_PAGE = rendererLibraryPageSchema.parse({
+  items: [{
+    display_name: "Preferences",
+    id: LIBRARY_RECORD.id,
+    kind: LIBRARY_RECORD.kind,
+    origin: LIBRARY_RECORD.origin,
+    revision: LIBRARY_RECORD.revision,
+    schema_version: 1,
+    scope: LIBRARY_RECORD.scope,
+    status: LIBRARY_RECORD.status,
+    updated_at: LIBRARY_RECORD.updated_at,
+  }],
+  schema_version: 1,
+  total: 1,
+});
+const LIBRARY_DETAIL = rendererLibraryDetailSchema.parse({
+  audit: [],
+  record: LIBRARY_RECORD,
+  schema_version: 1,
+});
+const LIBRARY_APPLIED = {
+  record: LIBRARY_RECORD,
+  schema_version: 1 as const,
+  status: "applied" as const,
+};
 const TASK_RESOURCE_USAGE = taskResourceUsageSchema.parse({
   active_execution_ms: 125,
   cache_eligible_lookups: 4,
@@ -356,6 +396,17 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: HISTORY_DELETE_RESULT };
     case ipcChannels.historySaveVideo:
       return { ok: true, value: HISTORY_VIDEO_SAVE_RESULT };
+    case ipcChannels.libraryList:
+      return { ok: true, value: LIBRARY_PAGE };
+    case ipcChannels.libraryGet:
+      return { ok: true, value: LIBRARY_DETAIL };
+    case ipcChannels.libraryHistory:
+      return { ok: true, value: LIBRARY_DETAIL.audit };
+    case ipcChannels.libraryMutate:
+    case ipcChannels.libraryApprove:
+      return { ok: true, value: LIBRARY_APPLIED };
+    case ipcChannels.libraryDeny:
+      return { ok: true, value: { denied: true } };
     case ipcChannels.projectCreate:
     case ipcChannels.projectRename:
       return { ok: true, value: PROJECT_SUMMARY };
@@ -581,6 +632,93 @@ function taskEvent(action: string, progress = 0.5): unknown {
 }
 
 describe("createOnePixApi", () => {
+  it("exposes the closed library API with strict request and response validation", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    await expect(api.library.list({ kind: "memory", limit: 20, offset: 0 }))
+      .resolves.toEqual(LIBRARY_PAGE);
+    await expect(api.library.get(LIBRARY_RECORD.id)).resolves.toEqual(LIBRARY_DETAIL);
+    await expect(api.library.history(LIBRARY_RECORD.id)).resolves.toEqual([]);
+    await expect(api.library.mutate({
+      expected_revision: 2,
+      operation: "disable",
+      record_id: LIBRARY_RECORD.id,
+      schema_version: 1,
+    })).resolves.toEqual(LIBRARY_APPLIED);
+    await expect(api.library.approve("library_approval_request"))
+      .resolves.toEqual(LIBRARY_APPLIED);
+    await expect(api.library.deny("library_approval_request"))
+      .resolves.toEqual({ denied: true });
+
+    expect(port.invocations.map(({ channel }) => channel)).toEqual([
+      ipcChannels.libraryList,
+      ipcChannels.libraryGet,
+      ipcChannels.libraryHistory,
+      ipcChannels.libraryMutate,
+      ipcChannels.libraryApprove,
+      ipcChannels.libraryDeny,
+    ]);
+    expect(JSON.stringify(port.invocations)).not.toMatch(
+      /actor|origin|approval_id.*mutate|root_path|namespace|\/Users/u,
+    );
+  });
+
+  it("rejects unsafe library authority before invoke and unsafe projections after invoke", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+    await expect(api.library.mutate({
+      actor: "human",
+      expected_revision: 2,
+      operation: "delete",
+      record_id: LIBRARY_RECORD.id,
+      schema_version: 1,
+    } as never)).rejects.toMatchObject({
+      code: "M1_PRELOAD_INVALID_REQUEST",
+      message: "Invalid request",
+    });
+    expect(port.invocations).toEqual([]);
+
+    port.nextResponse = {
+      ok: true,
+      value: { ...LIBRARY_PAGE, root_path: "/Users/private/library" },
+    };
+    let error: unknown;
+    try {
+      await api.library.list({ kind: "memory", limit: 20, offset: 0 });
+    } catch (caught) {
+      error = caught;
+    }
+    expectFailure(error, "M1_PRELOAD_INVALID_RESPONSE", "Request failed", [
+      "/Users/private/library",
+      "root_path",
+    ]);
+  });
+
+  it("maps library failures to fixed domain-safe messages without diagnostics", async () => {
+    const port = new FakeIpcRendererPort();
+    port.nextResponse = {
+      error: {
+        code: "STORAGE_FAILED",
+        message: "failed at /Users/private/library.json: provider-secret",
+      },
+      ok: false,
+    };
+    const api = createOnePixApi(port);
+
+    let error: unknown;
+    try {
+      await api.library.list({ kind: "memory", limit: 20, offset: 0 });
+    } catch (caught) {
+      error = caught;
+    }
+    expectFailure(error, "STORAGE_FAILED", "Library operation failed", [
+      "/Users/private/library.json",
+      "provider-secret",
+      "History",
+    ]);
+  });
+
   it("serializes the closed project API without paths or raw handles", async () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);
@@ -719,6 +857,7 @@ describe("createOnePixApi", () => {
       "batch",
       "health",
       "history",
+      "library",
       "project",
       "providers",
       "task",
@@ -737,6 +876,14 @@ describe("createOnePixApi", () => {
       "list",
       "resourceUsage",
       "saveVideo",
+    ]);
+    expect(Object.keys(api.library).sort()).toEqual([
+      "approve",
+      "deny",
+      "get",
+      "history",
+      "list",
+      "mutate",
     ]);
     expect(Object.keys(api.project)).toEqual([
       "pickFolder",

@@ -99,6 +99,7 @@ describe("desktop toolchain", () => {
       "@onepix/application",
       "@onepix/contracts",
       "@onepix/domain",
+      "@onepix/library-management",
       "@onepix/media",
       "@onepix/memory",
       "@onepix/model-ports",
@@ -122,8 +123,11 @@ describe("desktop toolchain", () => {
       "@onepix/application",
       "@onepix/contracts",
       "@onepix/domain",
+      "@onepix/library-management",
       "@onepix/media",
       "@onepix/model-ports",
+      "@onepix/skills",
+      "@onepix/tools",
       "zod",
     ]);
   });

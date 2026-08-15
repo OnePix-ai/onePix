@@ -24,6 +24,7 @@
     "@onepix/application": "workspace:*",
     "@onepix/contracts": "workspace:*",
     "@onepix/domain": "workspace:*",
+    "@onepix/library-management": "workspace:*",
     "@onepix/media": "workspace:*",
     "@onepix/memory": "workspace:*",
     "@onepix/model-ports": "workspace:*",

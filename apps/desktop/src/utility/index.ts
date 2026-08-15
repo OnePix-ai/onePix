@@ -1137,6 +1137,7 @@ createUtilityRuntime(utilityPort, clock, {
   coordinator,
   credentialBridge,
   historyService,
+  libraryService: requireLibraryManagementService(libraryManagementService),
   mediaRecovery,
   onShutdown: () => process.exit(0),
   previewService,

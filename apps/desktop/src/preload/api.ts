@@ -7,10 +7,16 @@ import {
   type IpcRequest,
   type IpcResponse,
   type BatchActivityV1,
+  type LibraryMutationResultV1,
   type ProjectFilePageV1,
   type ProjectFilePreviewV1,
   type ProjectFolderSelectionV1,
   type RendererProjectSummaryV1,
+  type RendererLibraryAuditV1,
+  type RendererLibraryDetailV1,
+  type RendererLibraryListQueryV1,
+  type RendererLibraryMutationRequestV1,
+  type RendererLibraryPageV1,
   type TaskWorkspaceSelectionV1,
   type TaskActivity,
   type WorkspaceFileScopeV1,
@@ -83,6 +89,16 @@ export interface OnePixApi {
   };
   health: {
     get(): Promise<IpcSuccessValue<typeof ipcChannels.healthGet>>;
+  };
+  library: {
+    approve(approvalId: string): Promise<LibraryMutationResultV1>;
+    deny(approvalId: string): Promise<{ readonly denied: true }>;
+    get(recordId: string): Promise<RendererLibraryDetailV1>;
+    history(recordId: string): Promise<readonly RendererLibraryAuditV1[]>;
+    list(query: RendererLibraryListQueryV1): Promise<RendererLibraryPageV1>;
+    mutate(
+      request: RendererLibraryMutationRequestV1,
+    ): Promise<LibraryMutationResultV1>;
   };
   project: {
     pickFolder(): Promise<ProjectFolderSelectionV1 | undefined>;
@@ -253,6 +269,7 @@ const m1FailureMessages = new Map<string, string>([
   ["M1_IPC_UNAVAILABLE", "Service unavailable"],
   ["M1_IPC_UNTRUSTED_SENDER", "Request failed"],
   ["M1_UTILITY_NOT_READY", "Service unavailable"],
+  ["APPROVAL_FAILED", "Library approval unavailable"],
   ["M3_PREVIEW_CANCELLED", "Preview cancelled"],
   ["M3_PREVIEW_FAILED", "Template preview failed"],
   ["M3_PREVIEW_IN_PROGRESS", "Preview already requested"],
@@ -264,10 +281,28 @@ const m1FailureMessages = new Map<string, string>([
   ["PROJECT_INVALID_SELECTION", "Project operation failed"],
   ["PROJECT_NAME_CONFLICT", "Project operation failed"],
   ["PROJECT_UNAVAILABLE", "Project operation failed"],
+  ["NOT_FOUND", "Library record unavailable"],
   ["STORAGE_FAILED", "History task data is unavailable"],
   ["TASK_WORKSPACE_UNAVAILABLE", "Project operation failed"],
   ["TASK_CANCELLED", "History request cancelled"],
   ["TASK_INTERRUPTED", "History service unavailable"],
+]);
+
+const libraryFailureMessages = new Map<string, string>([
+  ["APPROVAL_FAILED", "Library approval unavailable"],
+  ["INPUT_INVALID", "Invalid request"],
+  ["NOT_FOUND", "Library record unavailable"],
+  ["STORAGE_FAILED", "Library operation failed"],
+  ["TASK_CANCELLED", "Library request cancelled"],
+  ["TASK_INTERRUPTED", "Library service unavailable"],
+]);
+const libraryChannels = new Set<IpcChannel>([
+  ipcChannels.libraryApprove,
+  ipcChannels.libraryDeny,
+  ipcChannels.libraryGet,
+  ipcChannels.libraryHistory,
+  ipcChannels.libraryList,
+  ipcChannels.libraryMutate,
 ]);
 
 function invalidRequest(): OnePixApiError {
@@ -282,8 +317,10 @@ function unavailable(): OnePixApiError {
   return new OnePixApiError("M1_PRELOAD_UNAVAILABLE", "Service unavailable");
 }
 
-function m1Failure(code: string): OnePixApiError {
-  const message = m1FailureMessages.get(code);
+function m1Failure(channel: IpcChannel, code: string): OnePixApiError {
+  const message = libraryChannels.has(channel)
+    ? libraryFailureMessages.get(code)
+    : m1FailureMessages.get(code);
   return message === undefined
     ? new OnePixApiError("M1_PRELOAD_FAILURE", "Request failed")
     : new OnePixApiError(code, message);
@@ -410,7 +447,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
 
     const parsedResponse = validateResponse(channel, response);
     if (!parsedResponse.ok) {
-      throw m1Failure(parsedResponse.error.code);
+      throw m1Failure(channel, parsedResponse.error.code);
     }
     return parsedResponse.value as IpcSuccessValue<Channel>;
   };
@@ -613,6 +650,20 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       saveVideo: (
         taskId: IpcRequest<typeof ipcChannels.historySaveVideo>["task_id"],
       ) => invoke(ipcChannels.historySaveVideo, { task_id: taskId }),
+    }),
+    library: Object.freeze({
+      approve: (approvalId: string) =>
+        invoke(ipcChannels.libraryApprove, { approval_id: approvalId }),
+      deny: (approvalId: string) =>
+        invoke(ipcChannels.libraryDeny, { approval_id: approvalId }),
+      get: (recordId: string) =>
+        invoke(ipcChannels.libraryGet, { record_id: recordId }),
+      history: (recordId: string) =>
+        invoke(ipcChannels.libraryHistory, { record_id: recordId }),
+      list: (query: RendererLibraryListQueryV1) =>
+        invoke(ipcChannels.libraryList, query),
+      mutate: (request: RendererLibraryMutationRequestV1) =>
+        invoke(ipcChannels.libraryMutate, request),
     }),
     project: Object.freeze({
       pickFolder: async () => {

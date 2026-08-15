@@ -13,6 +13,7 @@
   "dependencies": {
     "@onepix/agent-contracts": "workspace:*",
     "@onepix/domain": "workspace:*",
+    "@onepix/library-management": "workspace:*",
     "@onepix/media": "workspace:*",
     "@onepix/model-ports": "workspace:*",
     "zod": "4.4.3"
