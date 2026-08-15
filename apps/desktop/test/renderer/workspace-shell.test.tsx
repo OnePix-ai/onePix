@@ -314,6 +314,9 @@ describe("WorkspaceShell", () => {
     }
     expect(appCss).toMatch(/body\s*\{[^}]*overflow:\s*hidden/s);
     expect(appCss).toMatch(/\.workspace-root\s*\{[^}]*overflow:\s*hidden/s);
+    expect(appCss).toMatch(/\.workspace-drawer-panel\s*\{[^}]*overflow:\s*auto/s);
+    expect(appCss).toMatch(/\.workspace-drawer-panel--left\s*\{[^}]*overflow:\s*hidden/s);
+    expect(appCss).toMatch(/\.workspace-drawer-panel--left \.workspace-drawer-content\s*\{[^}]*height:\s*100%/s);
     expect(appCss).toMatch(/\.workspace-resize-handle--sidebar\s*\{[^}]*var\(--workspace-sidebar-width\)/s);
     expect(appCss).toMatch(/\.workspace-resize-handle--context\s*\{[^}]*var\(--workspace-context-width\)/s);
   });

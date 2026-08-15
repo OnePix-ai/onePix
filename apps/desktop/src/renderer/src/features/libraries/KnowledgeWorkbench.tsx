@@ -28,11 +28,14 @@ export function KnowledgeWorkbench({ api, onDetailChange, projects, utilityReady
   const [selectedCollection, setSelectedCollection] = useState<string>();
   const [editing, setEditing] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [creatingDocument, setCreatingDocument] = useState(false);
+  const [editingDocumentId, setEditingDocumentId] = useState<string>();
   const [mutationTarget, setMutationTarget] = useState<KnowledgeMutationTarget>();
   const [knowledgeDetails, setKnowledgeDetails] = useState<ReadonlyMap<string, RendererLibraryDetailV1>>(new Map());
   const [loadedDocumentIdentity, setLoadedDocumentIdentity] = useState<string>();
   const [detailsError, setDetailsError] = useState(false);
   const documentGeneration = useRef(0);
+  const mutationTrigger = useRef<HTMLButtonElement>(null);
   const query = useMemo<RendererLibraryListQueryV1>(() => ({
     kind: "knowledge",
     limit: 100,
@@ -92,19 +95,48 @@ export function KnowledgeWorkbench({ api, onDetailChange, projects, utilityReady
   const selectedDocumentRetrievable = record?.kind === "knowledge-document" &&
     record.status === "active" &&
     selectedDocumentCollection?.kind === "knowledge-collection" &&
-    selectedDocumentCollection.status === "active";
+    selectedDocumentCollection.status === "active" &&
+    sameKnowledgeScope(record.scope, selectedDocumentCollection.scope);
+  const activeCollectionRecord = activeCollection === undefined
+    ? undefined
+    : knowledgeDetails.get(activeCollection)?.record;
   const detail = creating
     ? <KnowledgeCollectionEditor api={api} onApplied={() => { setCreating(false); data.refresh(); }} projects={projects} translate={t} />
+    : creatingDocument && activeCollection !== undefined
+    ? (
+      <KnowledgeDocumentEditor
+        api={api}
+        collectionId={activeCollection}
+        {...(activeCollectionRecord?.scope === undefined
+          ? {}
+          : { collectionScope: activeCollectionRecord.scope })}
+        onApplied={() => { setCreatingDocument(false); data.refresh(); }}
+        translate={t}
+      />
+    )
     : record === undefined
     ? <p className="library-detail-state">{t("library.detail.empty")}</p>
     : record.kind === "knowledge-document"
-    ? (
+    ? editingDocumentId === record.id && record.origin !== "packaged"
+      ? (
+        <KnowledgeDocumentEditor
+          api={api}
+          {...(activeCollectionRecord?.scope === undefined
+            ? {}
+            : { collectionScope: activeCollectionRecord.scope })}
+          detail={data.detail}
+          key={`${record.id}@${record.revision}`}
+          onApplied={() => { setEditingDocumentId(undefined); data.refresh(); }}
+          translate={t}
+        />
+      )
+      : (
       <article className="library-document-detail">
         <h3>{record.display_name}</h3>
         <div className="library-badges"><span>{t(selectedDocumentRetrievable ? "knowledge.retrievable" : "knowledge.notRetrievable")}</span><span>{t("knowledge.citation")}</span></div>
         <p>{record.content}</p>
       </article>
-    )
+      )
     : record.kind === "knowledge-collection"
     ? (
       <KnowledgeCollectionEditor
@@ -122,13 +154,25 @@ export function KnowledgeWorkbench({ api, onDetailChange, projects, utilityReady
   return (
     <>
       <LibraryWorkbench
-        actions={<button className="action-button library-control" onClick={() => setCreating(true)} type="button"><Plus aria-hidden="true" size={15} />{t("knowledge.new")}</button>}
+        actions={(
+          <>
+            <button className="action-button library-control" onClick={() => { setCreatingDocument(false); setCreating(true); }} type="button"><Plus aria-hidden="true" size={15} />{t("knowledge.new")}</button>
+            <button
+              className="secondary-button library-control"
+              disabled={activeCollection === undefined || activeCollectionRecord?.status !== "active"}
+              onClick={() => { setCreating(false); setEditing(false); setEditingDocumentId(undefined); setCreatingDocument(true); }}
+              type="button"
+            ><Plus aria-hidden="true" size={15} />{t("knowledge.newDocument")}</button>
+          </>
+        )}
         detail={detail}
         detailIdentity={creating
           ? "knowledge:new"
+          : creatingDocument
+          ? `knowledge:document:new:${activeCollection ?? "none"}`
           : record === undefined
           ? "knowledge:empty"
-          : `${record.id}@${record.revision}:${editing ? "edit" : "view"}`}
+          : `${record.id}@${record.revision}:${editing || editingDocumentId === record.id ? "edit" : "view"}`}
         {...(data.error === undefined && !detailsError ? {} : { error: t("library.loadFailed") })}
         filters={(
           <select aria-label={t("library.scope")} className="library-control" onChange={(event) => setScope(event.currentTarget.value as KnowledgeScope)} value={scope}>
@@ -151,14 +195,14 @@ export function KnowledgeWorkbench({ api, onDetailChange, projects, utilityReady
                     (item.status === "disabled" || item.origin !== "packaged");
                   return (
                   <div className="library-record-row" key={item.id} role="listitem">
-                    <button aria-current={activeCollection === item.id ? "true" : undefined} aria-label={t("knowledge.select", { name: item.display_name })} className="library-row-select" onClick={() => { setCreating(false); setEditing(false); setSelectedCollection(item.id); data.select(item.id); }} type="button">
+                    <button aria-current={activeCollection === item.id ? "true" : undefined} aria-label={t("knowledge.select", { name: item.display_name })} className="library-row-select" onClick={() => { setCreating(false); setCreatingDocument(false); setEditingDocumentId(undefined); setEditing(false); setSelectedCollection(item.id); data.select(item.id); }} type="button">
                       <span className="library-row-title">{item.display_name}</span>
                       <span>{collectionSourceLabel(item, knowledgeDetails.get(item.id), t)}</span>
                       <span>{scopeLabel(item.scope, projects, t("library.scope.global"))}</span>
                       <span>{item.version}</span>
                     </button>
                     {item.status === "disabled" ? null : (
-                      <button aria-label={t("library.action.edit", { name: item.display_name })} className="icon-button library-icon-button" onClick={() => { setCreating(false); setEditing(true); setSelectedCollection(item.id); data.select(item.id); }} title={t("library.action.edit", { name: item.display_name })} type="button"><Pencil aria-hidden="true" size={15} /></button>
+                      <button aria-label={t("library.action.edit", { name: item.display_name })} className="icon-button library-icon-button" onClick={() => { setCreating(false); setCreatingDocument(false); setEditingDocumentId(undefined); setEditing(true); setSelectedCollection(item.id); data.select(item.id); }} title={t("library.action.edit", { name: item.display_name })} type="button"><Pencil aria-hidden="true" size={15} /></button>
                     )}
                     {restoreProjection ? (
                       <button aria-label={t("knowledge.restore", { name: item.display_name })} className="icon-button library-icon-button" onClick={() => void api.mutate({ expected_revision: item.revision, operation: "restore", record_id: item.id, schema_version: 1 }).then(data.refresh)} title={t("knowledge.restore", { name: item.display_name })} type="button"><RotateCcw aria-hidden="true" size={15} /></button>
@@ -166,7 +210,7 @@ export function KnowledgeWorkbench({ api, onDetailChange, projects, utilityReady
                       <button
                         aria-label={packagedBacked ? t("knowledge.disableNamed", { name: item.display_name }) : t("library.action.delete", { name: item.display_name })}
                         className="icon-button library-icon-button"
-                        onClick={() => setMutationTarget({ item, operation: packagedBacked ? "disable" : "delete" })}
+                        onClick={(event) => { mutationTrigger.current = event.currentTarget; setMutationTarget({ item, operation: packagedBacked ? "disable" : "delete" }); }}
                         title={packagedBacked ? t("knowledge.disableProjection") : t("library.action.delete", { name: item.display_name })}
                         type="button"
                       ><Trash2 aria-hidden="true" size={15} /></button>
@@ -180,11 +224,17 @@ export function KnowledgeWorkbench({ api, onDetailChange, projects, utilityReady
               <h3>{t("knowledge.documents")}</h3>
               <div aria-label={t("knowledge.documents")} className="library-record-list" role="list">
                 {documents.map((item) => (
-                  <div key={item.id} role="listitem">
-                    <button aria-current={data.selectedId === item.id ? "true" : undefined} aria-label={t("knowledge.select", { name: item.display_name })} className="library-document-row" onClick={() => { setCreating(false); setEditing(false); data.select(item.id); }} type="button">
+                  <div className="library-record-row" key={item.id} role="listitem">
+                    <button aria-current={data.selectedId === item.id ? "true" : undefined} aria-label={t("knowledge.select", { name: item.display_name })} className="library-row-select" onClick={() => { setCreating(false); setCreatingDocument(false); setEditingDocumentId(undefined); setEditing(false); data.select(item.id); }} type="button">
                       <span className="library-row-title">{item.display_name}</span>
                       <span>{item.origin === "packaged" ? t("knowledge.packaged") : t("library.origin.human")}</span>
                     </button>
+                    {item.origin === "packaged" ? null : (
+                      <>
+                        <button aria-label={t("library.action.edit", { name: item.display_name })} className="icon-button library-icon-button" onClick={() => { setCreating(false); setCreatingDocument(false); setEditing(false); setEditingDocumentId(item.id); data.select(item.id); }} title={t("library.action.edit", { name: item.display_name })} type="button"><Pencil aria-hidden="true" size={15} /></button>
+                        <button aria-label={t("library.action.delete", { name: item.display_name })} className="icon-button library-icon-button" onClick={(event) => { mutationTrigger.current = event.currentTarget; setMutationTarget({ item, operation: "delete" }); }} title={t("library.action.delete", { name: item.display_name })} type="button"><Trash2 aria-hidden="true" size={15} /></button>
+                      </>
+                    )}
                   </div>
                 ))}
               </div>
@@ -197,7 +247,11 @@ export function KnowledgeWorkbench({ api, onDetailChange, projects, utilityReady
         search={search}
       />
       {mutationTarget === undefined ? null : (
-        <div aria-label={mutationTarget.operation === "disable" ? t("knowledge.disableNamed", { name: mutationTarget.item.display_name }) : t("library.action.delete", { name: mutationTarget.item.display_name })} aria-modal="true" className="library-dialog" role="dialog">
+        <KnowledgeMutationDialog
+          label={mutationTarget.operation === "disable" ? t("knowledge.disableNamed", { name: mutationTarget.item.display_name }) : t("library.action.delete", { name: mutationTarget.item.display_name })}
+          onCancel={() => setMutationTarget(undefined)}
+          triggerRef={mutationTrigger}
+        >
           <p>{mutationTarget.operation === "disable" ? t("knowledge.disableNamed", { name: mutationTarget.item.display_name }) : t("library.action.delete", { name: mutationTarget.item.display_name })}</p>
           <div className="library-dialog-actions">
             <button className="secondary-button library-control" onClick={() => setMutationTarget(undefined)} type="button">{t("common.cancel")}</button>
@@ -207,7 +261,7 @@ export function KnowledgeWorkbench({ api, onDetailChange, projects, utilityReady
               void api.mutate({ expected_revision: target.item.revision, operation: target.operation, record_id: target.item.id, schema_version: 1 }).then(data.refresh);
             }} type="button">{mutationTarget.operation === "disable" ? t("knowledge.disableConfirm") : t("memory.deleteConfirm")}</button>
           </div>
-        </div>
+        </KnowledgeMutationDialog>
       )}
     </>
   );
@@ -292,6 +346,148 @@ function KnowledgeCollectionEditor({ api, detail, editing = true, onApplied, pro
       {editing ? <button className="action-button library-control" disabled={conflictRevision !== undefined && !retryChoice} type="submit">{conflictRevision === undefined ? packaged ? t("knowledge.createOverride") : t("common.save") : t("memory.retrySave")}</button> : null}
     </form>
   );
+}
+
+interface KnowledgeDocumentEditorProps {
+  readonly api: LibrarySurfaceProps["api"];
+  readonly collectionScope?: RendererLibraryDetailV1["record"]["scope"];
+  readonly collectionId?: string;
+  readonly detail?: ReturnType<typeof useLibraryData>["detail"];
+  readonly onApplied: () => void;
+  readonly translate: ReturnType<typeof useI18n>["t"];
+}
+
+function KnowledgeDocumentEditor({
+  api,
+  collectionScope,
+  collectionId,
+  detail,
+  onApplied,
+  translate: t,
+}: KnowledgeDocumentEditorProps): React.JSX.Element {
+  const record = detail?.record.kind === "knowledge-document" ? detail.record : undefined;
+  const [recordId, setRecordId] = useState(record?.id ?? "knowledge.");
+  const [name, setName] = useState(record?.display_name ?? "");
+  const [content, setContent] = useState(record?.content ?? "");
+  const inheritedScope = collectionScope ?? record?.scope ?? { kind: "global" as const };
+  const [expectedRevision, setExpectedRevision] = useState<number | null>(record?.revision ?? null);
+  const [conflictRevision, setConflictRevision] = useState<number>();
+  const [conflictCurrent, setConflictCurrent] = useState<typeof record>();
+  const [retryChoice, setRetryChoice] = useState(false);
+  const save = async (): Promise<void> => {
+    if (name.trim() === "" || content.trim() === "") return;
+    const result = await api.mutate({
+      expected_revision: expectedRevision,
+      operation: "upsert",
+      record: {
+        collection_id: record?.collection_id ?? collectionId ?? "",
+        content,
+        display_name: name,
+        kind: "knowledge-document",
+        scope: inheritedScope,
+      },
+      record_id: recordId,
+      schema_version: 1,
+    });
+    if (result.status === "conflict") {
+      const current = result.current?.kind === "knowledge-document"
+        ? result.current
+        : undefined;
+      setConflictCurrent(current);
+      setConflictRevision(current?.revision ?? 0);
+      setExpectedRevision(current?.revision ?? null);
+      setRetryChoice(false);
+      return;
+    }
+    if (result.status === "applied") onApplied();
+  };
+  return (
+    <form aria-label={t("knowledge.documentDetails")} className="library-detail-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+      <label>{t("knowledge.documentId")}<input className="library-control" disabled={record !== undefined} onChange={(event) => setRecordId(event.currentTarget.value)} value={recordId} /></label>
+      <label>{t("knowledge.documentName")}<input className="library-control" onChange={(event) => setName(event.currentTarget.value)} value={name} /></label>
+      <label>{t("knowledge.documentContent")}<textarea onChange={(event) => setContent(event.currentTarget.value)} rows={9} value={content} /></label>
+      {conflictRevision === undefined ? null : (
+        <div className="library-conflict" role="alert">
+          <p>{t("memory.conflict", { revision: conflictRevision })}</p>
+          <div className="library-dialog-actions">
+            <button className="secondary-button library-control" onClick={() => setRetryChoice(true)} type="button">{t("memory.keepDraft")}</button>
+            <button className="secondary-button library-control" onClick={() => {
+              if (conflictCurrent !== undefined) {
+                setName(conflictCurrent.display_name);
+                setContent(conflictCurrent.content);
+              }
+              setRetryChoice(true);
+            }} type="button">{t("memory.useCurrent")}</button>
+          </div>
+        </div>
+      )}
+      <button className="action-button library-control" disabled={conflictRevision !== undefined && !retryChoice} type="submit">
+        {conflictRevision === undefined ? t("knowledge.saveDocument") : t("memory.retrySave")}
+      </button>
+    </form>
+  );
+}
+
+function KnowledgeMutationDialog({
+  children,
+  label,
+  onCancel,
+  triggerRef,
+}: {
+  readonly children: React.ReactNode;
+  readonly label: string;
+  readonly onCancel: () => void;
+  readonly triggerRef: React.RefObject<HTMLButtonElement | null>;
+}): React.JSX.Element {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog === null) return;
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    dialog.querySelector<HTMLButtonElement>("button")?.focus();
+    return () => {
+      if (dialog.open && typeof dialog.close === "function") dialog.close();
+      triggerRef.current?.focus();
+    };
+  }, [triggerRef]);
+  return (
+    <dialog
+      aria-label={label}
+      className="library-dialog"
+      onCancel={(event) => { event.preventDefault(); onCancel(); }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onCancel();
+          return;
+        }
+        if (event.key !== "Tab") return;
+        const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+        const first = buttons[0];
+        const last = buttons.at(-1);
+        if (first === undefined || last === undefined) return;
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }}
+      ref={dialogRef}
+    >
+      {children}
+    </dialog>
+  );
+}
+
+function sameKnowledgeScope(
+  left: RendererLibraryDetailV1["record"]["scope"],
+  right: RendererLibraryDetailV1["record"]["scope"],
+): boolean {
+  return left.kind === right.kind &&
+    (left.kind === "global" || (right.kind === "project" && left.project_id === right.project_id));
 }
 
 function collectionSourceLabel(

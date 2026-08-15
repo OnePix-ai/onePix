@@ -177,7 +177,10 @@ export function useLibraryData(
     setDetail(undefined);
     void api.get(selectedId).then(
       (next) => {
-        if (mounted.current && generation === detailGeneration.current) setDetail(next);
+        if (mounted.current && generation === detailGeneration.current) {
+          setDetail(next);
+          setError(undefined);
+        }
       },
       () => {
         if (mounted.current && generation === detailGeneration.current) setError("detail");

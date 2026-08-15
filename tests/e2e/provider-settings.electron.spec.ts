@@ -236,6 +236,11 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     const runtime = await launch(profilePath, 1280, 800);
     app = runtime.app;
     const { page } = runtime;
+    await page.getByTestId("configuration-nav").getByRole("button", {
+      exact: true,
+      name: "Settings",
+    }).click();
+    await expect(page.locator("[data-provider-settings]")).toBeVisible();
     await expect(page.getByText("Utility ready")).toBeVisible();
     const initialDiagnostics = await providerDiagnostics(app);
     expect(initialDiagnostics).toMatchObject({
@@ -468,6 +473,11 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     });
 
     await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByTestId("configuration-nav").getByRole("button", {
+      exact: true,
+      name: "Settings",
+    }).click();
+    await expect(page.locator("[data-provider-settings]")).toBeVisible();
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
     await expect(page.getByLabel("Model ID")).toHaveValue(longProviderModelId);
     await expect(page.getByLabel("API key")).toHaveValue("");

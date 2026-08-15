@@ -374,4 +374,151 @@ describe("KnowledgeWorkbench", () => {
       record: expect.objectContaining({ description: "保留我的知识草稿" }),
     }));
   });
+
+  it("creates and deletes a local document inside the selected collection", async () => {
+    const api = harness();
+    const localCollection = {
+      ...COLLECTION,
+      display_name: "本地知识",
+      id: "knowledge.local",
+      origin: "human-created" as const,
+    };
+    const localDocument = {
+      ...DOCUMENT,
+      collection_id: localCollection.id,
+      display_name: "本地文档",
+      id: "knowledge.local.document",
+      origin: "human-created" as const,
+    };
+    vi.mocked(api.list).mockResolvedValue({
+      items: [
+        {
+          display_name: localCollection.display_name,
+          id: localCollection.id,
+          kind: localCollection.kind,
+          origin: localCollection.origin,
+          revision: localCollection.revision,
+          schema_version: 1,
+          scope: localCollection.scope,
+          status: localCollection.status,
+          updated_at: localCollection.updated_at,
+          version: localCollection.version,
+        },
+        {
+          display_name: localDocument.display_name,
+          id: localDocument.id,
+          kind: localDocument.kind,
+          origin: localDocument.origin,
+          revision: localDocument.revision,
+          schema_version: 1,
+          scope: localDocument.scope,
+          status: localDocument.status,
+          updated_at: localDocument.updated_at,
+        },
+      ],
+      schema_version: 1,
+      total: 2,
+    });
+    vi.mocked(api.get).mockImplementation(async (id) => ({
+      audit: [],
+      record: id === localCollection.id ? localCollection : localDocument,
+      schema_version: 1,
+    }));
+    renderWorkbench(api);
+
+    await userEvent.click(await screen.findByRole("button", { name: "新建文档" }));
+    const editor = await screen.findByRole("form", { name: "知识文档详情" });
+    await userEvent.clear(within(editor).getByLabelText("知识文档 ID"));
+    await userEvent.type(within(editor).getByLabelText("知识文档 ID"), "knowledge.local.new");
+    await userEvent.type(within(editor).getByLabelText("文档名称"), "新文档");
+    await userEvent.type(within(editor).getByLabelText("文档内容"), "本地内容");
+    expect(within(editor).queryByRole("combobox")).toBeNull();
+    await userEvent.click(within(editor).getByRole("button", { name: "保存文档" }));
+    await waitFor(() => expect(api.mutate).toHaveBeenCalledWith(expect.objectContaining({
+      expected_revision: null,
+      operation: "upsert",
+      record: expect.objectContaining({
+        collection_id: localCollection.id,
+        content: "本地内容",
+        display_name: "新文档",
+        kind: "knowledge-document",
+        scope: localCollection.scope,
+      }),
+      record_id: "knowledge.local.new",
+    })));
+
+    const documents = await screen.findByRole("list", { name: "集合文档" });
+    const remove = within(documents).getByRole("button", { name: "删除本地文档" });
+    await userEvent.click(remove);
+    const dialog = screen.getByRole("dialog", { name: "删除本地文档" });
+    const cancel = within(dialog).getByRole("button", { name: "取消" });
+    expect(document.activeElement).toBe(cancel);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "删除本地文档" })).toBeNull();
+    expect(document.activeElement).toBe(remove);
+    await userEvent.click(remove);
+    await userEvent.click(screen.getByRole("button", { name: "确认删除" }));
+    await waitFor(() => expect(api.mutate).toHaveBeenCalledWith({
+      expected_revision: 0,
+      operation: "delete",
+      record_id: localDocument.id,
+      schema_version: 1,
+    }));
+  });
+
+  it("keeps local document fields through a revision conflict until explicit retry", async () => {
+    const api = harness();
+    const localDocument = {
+      ...DOCUMENT,
+      display_name: "本地文档",
+      id: "knowledge.creative-briefing.local",
+      origin: "human-created" as const,
+    };
+    vi.mocked(api.list).mockResolvedValue({
+      items: [
+        page().items[0]!,
+        {
+          display_name: localDocument.display_name,
+          id: localDocument.id,
+          kind: localDocument.kind,
+          origin: localDocument.origin,
+          revision: localDocument.revision,
+          schema_version: 1,
+          scope: localDocument.scope,
+          status: localDocument.status,
+          updated_at: localDocument.updated_at,
+        },
+      ],
+      schema_version: 1,
+      total: 2,
+    });
+    vi.mocked(api.get).mockImplementation(async (id) => ({
+      audit: [],
+      record: id === COLLECTION.id ? COLLECTION : localDocument,
+      schema_version: 1,
+    }));
+    vi.mocked(api.mutate).mockResolvedValueOnce({
+      current: { ...localDocument, content: "服务端文档", revision: 2 },
+      schema_version: 1,
+      status: "conflict",
+    });
+    renderWorkbench(api);
+
+    const documents = await screen.findByRole("list", { name: "集合文档" });
+    await userEvent.click(within(documents).getByRole("button", { name: "编辑本地文档" }));
+    const editor = await screen.findByRole("form", { name: "知识文档详情" });
+    const content = within(editor).getByLabelText("文档内容");
+    await userEvent.clear(content);
+    await userEvent.type(content, "保留我的文档草稿");
+    await userEvent.click(within(editor).getByRole("button", { name: "保存文档" }));
+
+    expect(await within(editor).findByText("记录已更新，当前修订 2")).toBeDefined();
+    expect((content as HTMLTextAreaElement).value).toBe("保留我的文档草稿");
+    await userEvent.click(within(editor).getByRole("button", { name: "保留草稿值" }));
+    await userEvent.click(within(editor).getByRole("button", { name: "重试保存" }));
+    expect(api.mutate).toHaveBeenLastCalledWith(expect.objectContaining({
+      expected_revision: 2,
+      record: expect.objectContaining({ content: "保留我的文档草稿" }),
+    }));
+  });
 });

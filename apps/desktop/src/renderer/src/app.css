@@ -953,12 +953,17 @@ button:disabled {
 }
 
 .workspace-drawer-panel--left {
+  overflow: hidden;
   width: min(88vw, 320px);
 }
 
 .workspace-drawer-panel--right {
   margin-left: auto;
   width: min(90vw, 360px);
+}
+
+.workspace-drawer-panel--left .workspace-drawer-content {
+  height: 100%;
 }
 
 .workspace-drawer-content {

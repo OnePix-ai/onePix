@@ -178,6 +178,10 @@ test("keeps interrupted updates inside one safe localized settings flow", async 
     application = runtime.app;
     const { page } = runtime;
     await expect(page.getByText("Utility ready")).toBeVisible();
+    await page.getByTestId("configuration-nav").getByRole("button", {
+      exact: true,
+      name: "Settings",
+    }).click();
     const update = page.locator("[data-update-status]");
     await update.scrollIntoViewIfNeeded();
     await expect(update.getByRole("button", { name: "Check for updates" }))

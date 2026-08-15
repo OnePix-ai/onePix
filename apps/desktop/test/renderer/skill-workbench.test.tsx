@@ -50,13 +50,13 @@ const RECORD = {
   validation_issues: [],
 };
 
-function page(status: "active" | "draft" | "invalid" = "active"): RendererLibraryPageV1 {
+function page(status: "active" | "disabled" | "draft" | "invalid" = "active"): RendererLibraryPageV1 {
   return {
     items: [{
       display_name: MANIFEST.id,
       id: RECORD.id,
       kind: "skill",
-      origin: status === "active" ? "packaged" : "agent-created",
+      origin: status === "active" ? "packaged" : status === "disabled" ? "human-created" : "agent-created",
       revision: status === "active" ? 0 : 1,
       schema_version: 1,
       scope: { kind: "global" },
@@ -69,7 +69,7 @@ function page(status: "active" | "draft" | "invalid" = "active"): RendererLibrar
   };
 }
 
-function harness(status: "active" | "draft" | "invalid" = "active") {
+function harness(status: "active" | "disabled" | "draft" | "invalid" = "active") {
   const record = status === "invalid"
     ? {
       ...RECORD,
@@ -80,6 +80,14 @@ function harness(status: "active" | "draft" | "invalid" = "active") {
     }
     : status === "draft"
     ? { ...RECORD, origin: "agent-created" as const, revision: 1, status: "draft" as const }
+    : status === "disabled"
+    ? {
+      ...RECORD,
+      origin: "human-created" as const,
+      packaged_ref: { id: RECORD.id, version: MANIFEST.version },
+      revision: 1,
+      status: "disabled" as const,
+    }
     : RECORD;
   const library = {
     approve: vi.fn<OnePixApi["library"]["approve"]>(async () => ({
@@ -226,6 +234,21 @@ describe("SkillWorkbench", () => {
     await screen.findByRole("form", { name: "技能详情" });
     expect((screen.getByRole("button", { name: "启用技能" }) as HTMLButtonElement).disabled)
       .toBe(true);
+  });
+
+  it("restores a disabled built-in Skill instead of disabling it again", async () => {
+    const api = harness("disabled");
+    renderWorkbench(api);
+    const list = await screen.findByRole("list", { name: "技能列表" });
+    expect(within(list).getByText("已停用")).toBeDefined();
+    expect(within(list).queryByRole("button", { name: "停用 library-management" })).toBeNull();
+    await userEvent.click(within(list).getByRole("button", { name: "恢复 library-management" }));
+    await waitFor(() => expect(api.mutate).toHaveBeenCalledWith({
+      expected_revision: 1,
+      operation: "restore",
+      record_id: RECORD.id,
+      schema_version: 1,
+    }));
   });
 
   it("loads persisted Agent approvals and applies Approve or Deny with the exact actor/action summary", async () => {

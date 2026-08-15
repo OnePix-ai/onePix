@@ -4,7 +4,7 @@ import type {
   RendererPendingLibraryApprovalV1,
 } from "@onepix/contracts";
 import { skillManifestSchema } from "@onepix/skills";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Pencil, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -171,6 +171,8 @@ export function SkillWorkbench({ api, onDetailChange, projects, utilityReady }: 
                 const skill = skillDetails.get(item.id)?.record;
                 const manifest = skill?.kind === "skill" ? skill.manifest : undefined;
                 const issues = skill?.kind === "skill" ? skill.validation_issues : [];
+                const restoresPackaged = item.status === "disabled" &&
+                  skill?.kind === "skill" && skill.packaged_ref !== undefined;
                 return (
                   <div className="library-record-row library-skill-row" key={item.id} role="listitem">
                     <button aria-current={data.selectedId === item.id ? "true" : undefined} aria-label={t("skill.select", { name: item.display_name })} className="library-row-select" onClick={() => { setCreating(false); data.select(item.id); }} type="button">
@@ -184,7 +186,11 @@ export function SkillWorkbench({ api, onDetailChange, projects, utilityReady }: 
                       <span>{issues.length === 0 ? t("library.validation.valid") : issues.map((issue) => issueLabel(issue, t)).join(", ")}</span>
                     </button>
                     <button aria-label={t("skill.edit", { name: item.display_name })} className="icon-button library-icon-button" onClick={() => { setCreating(false); data.select(item.id); }} title={t("skill.edit", { name: item.display_name })} type="button"><Pencil aria-hidden="true" size={15} /></button>
-                    <button aria-label={t("skill.disable", { name: item.display_name })} className="icon-button library-icon-button" onClick={() => void api.mutate({ expected_revision: item.revision, operation: "disable", record_id: item.id, schema_version: 1 }).then(data.refresh)} title={t("skill.disable", { name: item.display_name })} type="button"><Trash2 aria-hidden="true" size={15} /></button>
+                    {restoresPackaged ? (
+                      <button aria-label={t("skill.restore", { name: item.display_name })} className="icon-button library-icon-button" onClick={() => void api.mutate({ expected_revision: item.revision, operation: "restore", record_id: item.id, schema_version: 1 }).then(data.refresh)} title={t("skill.restore", { name: item.display_name })} type="button"><RotateCcw aria-hidden="true" size={15} /></button>
+                    ) : (
+                      <button aria-label={t("skill.disable", { name: item.display_name })} className="icon-button library-icon-button" onClick={() => void api.mutate({ expected_revision: item.revision, operation: "disable", record_id: item.id, schema_version: 1 }).then(data.refresh)} title={t("skill.disable", { name: item.display_name })} type="button"><Trash2 aria-hidden="true" size={15} /></button>
+                    )}
                   </div>
                 );
               })}
