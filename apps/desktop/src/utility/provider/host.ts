@@ -61,6 +61,10 @@ import { createImageToVideoCapabilityCatalog } from
   "./image-to-video-catalog.js";
 import { createActionTransferCapabilityCatalog } from
   "./action-transfer-catalog.js";
+import {
+  createUtilityLlmRegistration,
+  isUtilityLlmTemplateIdentity,
+} from "./llm-composition.js";
 
 export interface UtilityProviderHostDependencies {
   readonly clock: ProviderSemaphoreClock;
@@ -639,6 +643,17 @@ function buildRegistry(
       (identity === "comfyui@1.0.0" || identity === "runninghub@1.0.0")
     ) {
       registration = createDormantProviderRegistration(profile);
+    } else if (isUtilityLlmTemplateIdentity(profile)) {
+      registration = createUtilityLlmRegistration({
+        clock: dependencies.clock,
+        concurrency,
+        http,
+        profile,
+        snapshot,
+      });
+      if (profile.enabled) {
+        connectionTests.set(profile.profile_id, registration.connection);
+      }
     } else if (identity === "openai-compatible@1.0.0") {
       const openAi = createOpenAiCompatibleRegistration(profile, {
         clock: dependencies.clock,

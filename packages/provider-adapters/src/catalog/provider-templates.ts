@@ -484,7 +484,7 @@ function namedLlmTemplate(binding: LlmProtocolBinding): ProviderTemplate {
         ["text"],
         ["text", "json"],
         {},
-        false,
+        true,
       )],
       result_origins: [],
     },

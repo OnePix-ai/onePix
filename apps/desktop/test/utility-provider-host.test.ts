@@ -7,20 +7,26 @@ import {
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
+  assertProfileMatchesTemplate,
+  createProfileFromTemplate,
   createDirectMediaModelBinding,
   createDirectMediaParameterValidator,
   createDirectMediaProtocolBinding,
+  createDormantLlmRegistration,
   createProviderConfigSnapshot,
+  listLlmProtocolBindings,
+  ProviderConcurrencyRegistry,
   type DirectMediaTaskRecovery,
   type ProviderAdapterRegistration,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
+import * as publicProviderAdapters from "@onepix/provider-adapters";
 import type {
-  ProviderHttpRequest,
+  ProviderHttpRequestInput,
   ProviderHttpResponse,
   ProviderHttpTransport,
 } from "@onepix/provider-adapters/node";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   UtilityProviderHost,
@@ -40,6 +46,60 @@ const PREPARED_IDS = [
   "provider_prepared_01j00000000000000000000002",
   "provider_prepared_01j00000000000000000000003",
 ] as const;
+
+const NAMED_LLM_BINDINGS = listLlmProtocolBindings();
+
+function indexedId(prefix: "credential" | "provider_profile", index: number): string {
+  return `${prefix}_01j${String(index).padStart(23, "0")}`;
+}
+
+function namedLlmProfile(index: number, enabled: boolean): SafeProviderProfileV4 {
+  const binding = NAMED_LLM_BINDINGS[index]!;
+  const created = createProfileFromTemplate({
+    alias: `LLM ${index + 1}`,
+    profile_id: indexedId("provider_profile", index + 100),
+    template_id: binding.template_id,
+  });
+  if (!enabled) return created;
+
+  const profile = {
+    ...created,
+    config: binding.provider_id === "cloudflare-workers-ai"
+      ? { ...created.config, account_id: "utility-account" }
+      : created.config,
+    enabled: true,
+    endpoint: binding.provider_id === "azure-openai"
+      ? {
+        kind: "https" as const,
+        origin: "https://utility.openai.azure.com",
+        proxy: null,
+      }
+      : created.endpoint,
+    models: created.models.map((modelValue) => ({
+      ...modelValue,
+      model_id: `utility-model-${index + 1}`,
+      verified: true,
+    })),
+  };
+  return created.credential_kind === "none"
+    ? assertProfileMatchesTemplate(profile)
+    : assertProfileMatchesTemplate({
+      ...profile,
+      credential_ref: indexedId("credential", index + 100),
+    });
+}
+
+function namedLlmSnapshot(
+  revision: number,
+  enabled: boolean,
+): ProviderConfigSnapshot {
+  return createProviderConfigSnapshot({
+    defaults: {},
+    profiles: NAMED_LLM_BINDINGS.map((_, index) => namedLlmProfile(index, enabled)),
+    revision,
+    schema_version: 4,
+  });
+}
 
 function snapshot(revision: number, modelId = `fixture-text-${revision}`): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
@@ -206,17 +266,19 @@ const SNAPSHOT_WITH_DORMANT_RUNNINGHUB = createProviderConfigSnapshot({
 
 class ManualClock implements ProviderSemaphoreClock {
   nowMs = 0;
+  timeoutCalls = 0;
   clearTimeout(): void {}
   now(): number { return this.nowMs; }
   setTimeout(callback: () => void, delayMs: number): unknown {
+    this.timeoutCalls += 1;
     return setTimeout(callback, delayMs);
   }
 }
 
 class ScriptedHttp {
-  readonly requests: ProviderHttpRequest[] = [];
+  readonly requests: ProviderHttpRequestInput[] = [];
   operation: (
-    request: ProviderHttpRequest,
+    request: ProviderHttpRequestInput,
     signal: AbortSignal,
   ) => Promise<ProviderHttpResponse> = async () => ({
     body: new TextEncoder().encode(JSON.stringify({
@@ -227,7 +289,10 @@ class ScriptedHttp {
     status: 200,
   });
 
-  async request(request: ProviderHttpRequest, signal: AbortSignal): Promise<ProviderHttpResponse> {
+  async request(
+    request: ProviderHttpRequestInput,
+    signal: AbortSignal,
+  ): Promise<ProviderHttpResponse> {
     this.requests.push(request);
     return this.operation(request, signal);
   }
@@ -241,6 +306,7 @@ const credentialResolver: CredentialResolverPort = {
 
 function hostHarness(options: {
   clock?: ManualClock;
+  credentialResolver?: CredentialResolverPort;
   http?: ScriptedHttp;
   removalReservations?: ProviderRemovalReservationBarrier;
 } = {}) {
@@ -250,7 +316,7 @@ function hostHarness(options: {
   let transportConstructions = 0;
   const dependencies: UtilityProviderHostDependencies = {
     clock,
-    credentialResolver,
+    credentialResolver: options.credentialResolver ?? credentialResolver,
     createHttpTransport() {
       transportConstructions += 1;
       return http as unknown as ProviderHttpTransport;
@@ -323,6 +389,297 @@ function directHostHarness() {
 }
 
 describe("UtilityProviderHost", () => {
+  it("exposes only the reviewed validation factory beside the strict LLM registration factory", () => {
+    expect(Object.keys(publicProviderAdapters).filter((name) =>
+      name.includes("Llm") && name.endsWith("Registration")
+    ).sort()).toEqual([
+      "createDormantLlmRegistration",
+      "createLlmRegistration",
+    ]);
+  });
+
+  it("rejects an enabled credentialless profile at the dormant public factory without resources", () => {
+    const { credential_ref: _credentialRef, ...enabledWithoutCredential } =
+      namedLlmProfile(0, true);
+    const clock = new ManualClock();
+    const http = new ScriptedHttp();
+
+    expect(createDormantLlmRegistration).toBeTypeOf("function");
+    expect(() => createDormantLlmRegistration(
+      enabledWithoutCredential,
+      NAMED_LLM_BINDINGS[0]!,
+      {
+        clock,
+        concurrency: new ProviderConcurrencyRegistry(clock),
+        http,
+        snapshot_id: namedLlmSnapshot(69, false).snapshot_id,
+      },
+    )).toThrow(TypeError);
+    expect(http.requests).toEqual([]);
+    expect(clock.timeoutCalls).toBe(0);
+  });
+
+  it("treats every named LLM model as protocol-verified while rejecting enabled sentinels", () => {
+    expect(NAMED_LLM_BINDINGS).toHaveLength(20);
+
+    for (const [index, binding] of NAMED_LLM_BINDINGS.entries()) {
+      const dormant = createProfileFromTemplate({
+        alias: `Authority ${index + 1}`,
+        profile_id: indexedId("provider_profile", index + 200),
+        template_id: binding.template_id,
+      });
+      expect(dormant.models).toHaveLength(1);
+      expect(dormant.models[0]!.verified).toBe(true);
+      expect(namedLlmProfile(index, true).models[0]!.verified).toBe(true);
+      expect(() => assertProfileMatchesTemplate({
+        ...dormant,
+        enabled: true,
+      })).toThrow(TypeError);
+    }
+  });
+
+  it("composes and resolves all twenty enabled named LLM templates without construction I/O", async () => {
+    const { clock, host, http } = hostHarness();
+    const enabled = namedLlmSnapshot(70, true);
+
+    await expect(host.applyStartupSnapshot(enabled)).resolves.toEqual({
+      snapshot_id: enabled.snapshot_id,
+    });
+    await expect(host.listConnectionCapabilities()).resolves.toEqual(
+      enabled.profiles.map(({ profile_id }) => ({ mode: "remote-safe", profile_id })),
+    );
+    expect(http.requests).toEqual([]);
+    expect(clock.timeoutCalls).toBe(0);
+
+    const lease = host.retainCurrent();
+    for (const profile of enabled.profiles) {
+      expect(lease.resolveText({
+        model_id: profile.models[0]!.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      })).toBeDefined();
+    }
+    lease.release();
+    expect(http.requests).toEqual([]);
+    expect(clock.timeoutCalls).toBe(0);
+  });
+
+  it("validates twenty disabled named LLM profiles without credentials, connections, I/O, or concurrency", async () => {
+    let credentialResolutions = 0;
+    const dormantResolver: CredentialResolverPort = {
+      async resolve(): Promise<CredentialLease> {
+        credentialResolutions += 1;
+        throw new Error("Disabled profiles must not resolve credentials");
+      },
+    };
+    const { clock, host, http } = hostHarness({ credentialResolver: dormantResolver });
+    const dormant = namedLlmSnapshot(71, false);
+
+    await expect(host.applyStartupSnapshot(dormant)).resolves.toEqual({
+      snapshot_id: dormant.snapshot_id,
+    });
+    await expect(host.listConnectionCapabilities()).resolves.toEqual([]);
+    expect(credentialResolutions).toBe(0);
+    expect(http.requests).toEqual([]);
+    expect(clock.timeoutCalls).toBe(0);
+
+    const lease = host.retainCurrent();
+    expect(lease.catalog).toHaveLength(20);
+    for (const profile of dormant.profiles) {
+      expect(() => lease.resolveText({
+        model_id: profile.models[0]!.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      })).toThrow(ProviderOperationError);
+    }
+    lease.release();
+    expect(credentialResolutions).toBe(0);
+    expect(http.requests).toEqual([]);
+    expect(clock.timeoutCalls).toBe(0);
+  });
+
+  it("keeps two OneAPI profiles isolated by exact endpoint, credential purpose, and concurrency lane", async () => {
+    const oneApiIndex = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "oneapi",
+    );
+    expect(oneApiIndex).toBeGreaterThanOrEqual(0);
+    const canonical = namedLlmProfile(oneApiIndex, true);
+    const profiles = [0, 1].map((offset) => assertProfileMatchesTemplate({
+      ...canonical,
+      alias: `OneAPI ${offset + 1}`,
+      credential_ref: indexedId("credential", 400 + offset),
+      endpoint: {
+        kind: "local-http" as const,
+        origin: `http://127.0.0.1:${4101 + offset}`,
+        proxy: null,
+      },
+      profile_id: indexedId("provider_profile", 400 + offset),
+    }));
+    const isolated = createProviderConfigSnapshot({
+      defaults: {},
+      profiles,
+      revision: 72,
+      schema_version: 4,
+    });
+    const http = new ScriptedHttp();
+    const releases: Array<(response: ProviderHttpResponse) => void> = [];
+    http.operation = async () => new Promise((resolve) => releases.push(resolve));
+    const { host } = hostHarness({ http });
+    await host.applyStartupSnapshot(isolated);
+
+    const lease = host.retainCurrent();
+    const pending = profiles.map((profile, index) => {
+      const selection = {
+        model_id: profile.models[0]!.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      };
+      return lease.resolveText(selection).generate({
+        correlation_id: `correlation_01j7${String(index).padStart(22, "0")}`,
+        max_output_tokens: 64,
+        prompt: `isolation-${index}`,
+        response_format: "text",
+        selection,
+        task_id: `task_01j7${String(index).padStart(22, "0")}`,
+        temperature: 0.2,
+      }, new AbortController().signal);
+    });
+    await vi.waitFor(() => expect(http.requests).toHaveLength(2));
+    expect(http.requests.map((request) =>
+      "target" in request ? request.target.origin : undefined
+    )).toEqual([
+      "http://127.0.0.1:4101",
+      "http://127.0.0.1:4102",
+    ]);
+    expect(http.requests.map((request) => request.credential?.purpose.profile_id)).toEqual(
+      profiles.map(({ profile_id }) => profile_id),
+    );
+    expect(http.requests.map((request) => request.credential?.credential_ref)).toEqual(
+      profiles.map(({ credential_ref }) => credential_ref),
+    );
+    for (const release of releases) {
+      release({
+        body: new TextEncoder().encode(JSON.stringify({
+          choices: [{
+            finish_reason: "stop",
+            index: 0,
+            message: { content: "isolated", role: "assistant" },
+          }],
+          model: canonical.models[0]!.model_id,
+        })),
+        headers: {},
+        status: 200,
+      });
+    }
+    await expect(Promise.all(pending)).resolves.toHaveLength(2);
+    lease.release();
+  });
+
+  it("routes simultaneous named LLM connection probes by exact profile identity", async () => {
+    const openAiIndex = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "openai",
+    );
+    expect(openAiIndex).toBeGreaterThanOrEqual(0);
+    const canonical = namedLlmProfile(openAiIndex, true);
+    const profiles = [0, 1].map((offset) => assertProfileMatchesTemplate({
+      ...canonical,
+      alias: `OpenAI ${offset + 1}`,
+      credential_ref: indexedId("credential", 500 + offset),
+      profile_id: indexedId("provider_profile", 500 + offset),
+    }));
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles,
+      revision: 73,
+      schema_version: 4,
+    });
+    const http = new ScriptedHttp();
+    const releases: Array<(response: ProviderHttpResponse) => void> = [];
+    http.operation = async () => new Promise((resolve) => releases.push(resolve));
+    const { host } = hostHarness({ http });
+    await host.applyStartupSnapshot(configured);
+
+    const signal = new AbortController().signal;
+    const pending = profiles.map(({ profile_id }) =>
+      host.testConnection(profile_id, signal)
+    );
+    await vi.waitFor(() => expect(http.requests).toHaveLength(2));
+    expect(http.requests.map((request) => request.credential?.purpose.profile_id)).toEqual(
+      profiles.map(({ profile_id }) => profile_id),
+    );
+    expect(http.requests.map((request) => request.credential?.credential_ref)).toEqual(
+      profiles.map(({ credential_ref }) => credential_ref),
+    );
+    for (const release of releases) {
+      release({
+        body: new TextEncoder().encode(JSON.stringify({
+          data: [{ id: canonical.models[0]!.model_id, object: "model" }],
+          object: "list",
+        })),
+        headers: {},
+        status: 200,
+      });
+    }
+    await expect(Promise.all(pending)).resolves.toEqual(
+      profiles.map((profile) => ({
+        mode: "remote-safe",
+        model_id: profile.models[0]!.model_id,
+        provider_id: "openai",
+      })),
+    );
+  });
+
+  it("rejects mismatched named LLM adapter, provider, or template version before resources", async () => {
+    const canonical = namedLlmProfile(0, true);
+    const candidates: SafeProviderProfileV4[] = [
+      {
+        ...canonical,
+        adapter: ADAPTER,
+        models: canonical.models.map((modelValue) => ({
+          ...modelValue,
+          adapter: ADAPTER,
+        })),
+      },
+      {
+        ...canonical,
+        models: canonical.models.map((modelValue) => ({
+          ...modelValue,
+          provider_id: "moonshot",
+        })),
+        provider_id: "moonshot",
+      },
+      { ...canonical, template_version: 2 },
+    ];
+
+    for (const [index, candidate] of candidates.entries()) {
+      let credentialResolutions = 0;
+      const http = new ScriptedHttp();
+      const clock = new ManualClock();
+      const host = hostHarness({
+        clock,
+        credentialResolver: {
+          async resolve(): Promise<CredentialLease> {
+            credentialResolutions += 1;
+            throw new Error("Mismatched authority must not resolve credentials");
+          },
+        },
+        http,
+      }).host;
+      const mismatched = createProviderConfigSnapshot({
+        defaults: {},
+        profiles: [candidate],
+        revision: 80 + index,
+        schema_version: 4,
+      });
+      await expect(host.applyStartupSnapshot(mismatched)).rejects.toMatchObject({
+        code: "CONFIG_INVALID",
+      });
+      expect(credentialResolutions).toBe(0);
+      expect(http.requests).toEqual([]);
+      expect(clock.timeoutCalls).toBe(0);
+    }
+  });
+
   it("tracks every retained/restored lease against a removal reservation", async () => {
     const reservations = new ProviderRemovalReservationBarrier({
       nextReservationId: () =>

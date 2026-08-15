@@ -17,6 +17,7 @@ export {
   type LlmRequestDeadline,
 } from "./request.js";
 export {
+  createDormantLlmRegistration,
   createLlmRegistration,
 } from "./registration.js";
 export {

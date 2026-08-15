@@ -37,6 +37,25 @@ export function createLlmRegistration(
   );
 }
 
+export function createDormantLlmRegistration(
+  profileValue: SafeProviderProfileV4,
+  bindingValue: LlmProtocolBinding,
+  dependencies: LlmAdapterDependencies,
+): ProviderAdapterRegistration {
+  try {
+    const profile = pinLlmProfile(profileValue);
+    if (profile.enabled) throw invalidRegistration();
+    return createRegistration(
+      profile,
+      bindingValue,
+      dependencies,
+      "local-validation",
+    );
+  } catch {
+    throw invalidRegistration();
+  }
+}
+
 export function createLlmLocalValidationRegistration(
   profileValue: SafeProviderProfileV4,
   bindingValue: LlmProtocolBinding,

@@ -399,7 +399,7 @@ describe("named LLM provider templates", () => {
       expect(Object.isFrozen(profile.config)).toBe(true);
       expect(profile.models).toHaveLength(1);
       expect(profile.models[0]?.provider_id).toBe(template.provider_id);
-      expect(profile.models[0]?.verified).toBe(false);
+      expect(profile.models[0]?.verified).toBe(true);
       expect(() => assertProfileMatchesTemplate({
         ...profile,
         ...(profile.credential_kind === "none"
