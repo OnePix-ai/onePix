@@ -11,6 +11,7 @@ import { isAbsolute, join, normalize, resolve } from "node:path";
 
 import {
   AtomicJsonRetryableDeleteFailure,
+  DirectoryGuard,
   ensureTasksRoot,
   atomicJsonOwnershipMatches,
   deleteAtomicJsonIfOwned,
@@ -28,6 +29,9 @@ export const agentStoreNamespaces = Object.freeze([
   "agent-memory",
   "agent-sessions",
   "agent-traces",
+  "managed-libraries",
+  "managed-library-approvals",
+  "managed-library-audit",
 ]);
 
 const recordFilePattern = /^r[a-f0-9]{58}\.json$/u;
@@ -337,22 +341,49 @@ export async function deleteAgentRecord(
   namespace: string,
   identifier: string,
 ): Promise<boolean> {
-  return withAgentRecordLease(root, namespace, identifier, async () => {
-    const directory = await ensureNamespace(root, namespace);
-    const path = join(directory.path, recordFileName(identifier));
-    try {
-      const metadata = await lstat(path);
-      if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.nlink !== 1) {
-        await quarantinePath(directory.path, recordFileName(identifier));
-        throw new AgentStoreError("record_quarantined");
-      }
-      await unlink(path);
-      return true;
-    } catch (error) {
-      if (errorCode(error) === "ENOENT") return false;
-      throw error;
+  return withAgentRecordLease(root, namespace, identifier, () =>
+    deleteAgentRecordWithLease(root, namespace, identifier)
+  );
+}
+
+/** The caller must hold the matching agent-record lease. */
+export async function deleteAgentRecordWithLease(
+  root: string,
+  namespace: string,
+  identifier: string,
+): Promise<boolean> {
+  const directory = await ensureNamespace(root, namespace);
+  const path = join(directory.path, recordFileName(identifier));
+  let guard: DirectoryGuard | undefined;
+  try {
+    guard = await DirectoryGuard.tryOpen(directory.path, directory.identity);
+    if (guard === undefined) throw new AgentStoreError("storage_failed");
+    const metadata = await lstat(path);
+    if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.nlink !== 1) {
+      await quarantinePath(directory.path, recordFileName(identifier));
+      throw new AgentStoreError("record_quarantined");
     }
-  });
+    await guard.assertStable(true);
+    const confirmed = await lstat(path);
+    if (
+      confirmed.isSymbolicLink() ||
+      !confirmed.isFile() ||
+      confirmed.nlink !== 1 ||
+      confirmed.dev !== metadata.dev ||
+      confirmed.ino !== metadata.ino
+    ) {
+      throw new AgentStoreError("storage_failed");
+    }
+    await guard.assertStable(true);
+    await unlink(path);
+    await guard.sync(true);
+    return true;
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return false;
+    throw error;
+  } finally {
+    await guard?.close().catch(() => undefined);
+  }
 }
 
 export async function withAgentRecordLease<T>(

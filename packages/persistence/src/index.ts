@@ -12,6 +12,11 @@ export { FileAgentSessionStore } from "./agent-session-store.js";
 export { FileAgentTraceStore } from "./agent-trace-store.js";
 export { FileMemoryStore } from "./file-memory-store.js";
 export {
+  FileLibraryApprovalStore,
+  FileLibraryRecordRepository,
+} from "./library-record-store.js";
+export { FileLibraryAuditStore } from "./library-audit-store.js";
+export {
   FileDocumentStore,
   type DocumentCreationReceipt,
 } from "./file-document-store.js";

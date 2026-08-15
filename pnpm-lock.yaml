@@ -261,6 +261,9 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
+      '@onepix/library-management':
+        specifier: workspace:*
+        version: link:../library-management
       '@onepix/memory':
         specifier: workspace:*
         version: link:../memory
