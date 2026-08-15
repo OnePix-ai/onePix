@@ -153,7 +153,7 @@ function projectCore(bundle: HistoryStoredBundle): ProjectionCore {
       if (!parsed.success) return fallbackCore(bundle.run.pipeline_id);
       const selection = parsed.data.animation.mode === "provider"
         ? parsed.data.animation.selection
-        : parsed.data.analysis;
+        : parsed.data.analysis_selection;
       return {
         facts: sortFacts([
           fact("resource_count", "Resources", parsed.data.assets.length),

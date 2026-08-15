@@ -48,7 +48,7 @@ async function analyzeAsset(
     max_output_tokens: 1_024,
     prompt: analysisPrompt(asset.kind),
     response_format: "text",
-    selection: input.analysis,
+    selection: input.analysis_selection,
     task_id: runtime.taskId,
     temperature: 0,
   });

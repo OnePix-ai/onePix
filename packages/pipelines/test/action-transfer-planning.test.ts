@@ -27,9 +27,14 @@ const REFERENCE_VIDEO = resourceRefSchema.parse({
   schema_version: 1,
   task_id: TASK_ID,
 });
-const SELECTION = { model_id: "wan2.7-videoedit", provider_id: "dashscope" };
+const SELECTION = {
+  model_id: "wan2.7-videoedit",
+  profile_id: "provider_profile_01j00000000000000000000001",
+  provider_id: "dashscope",
+};
 function input(selection: {
   readonly model_id: string;
+  readonly profile_id: string;
   readonly provider_id: string;
   readonly workflow_id?: string;
 } = SELECTION) {
@@ -37,7 +42,7 @@ function input(selection: {
     character_image: CHARACTER_IMAGE,
     prompt: "Match the reference dance",
     reference_video: REFERENCE_VIDEO,
-    schema_version: 1,
+    schema_version: 2,
     selection,
   });
 }
@@ -200,6 +205,7 @@ describe("Action Transfer capability resolution", () => {
       "workflow",
       {
         model_id: "workflow-runtime",
+        profile_id: "provider_profile_01j00000000000000000000002",
         provider_id: "runninghub",
         workflow_id: "af-motion-transfer",
       },
@@ -207,6 +213,7 @@ describe("Action Transfer capability resolution", () => {
         provider_duration_seconds: 30,
         selection: {
           model_id: "workflow-runtime",
+          profile_id: "provider_profile_01j00000000000000000000002",
           provider_id: "runninghub",
           workflow_id: "af-motion-transfer",
         },

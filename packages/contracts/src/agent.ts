@@ -1,4 +1,5 @@
 import {
+  agentCapabilityCatalogSchema,
   agentCitationSchema,
   agentContextScopeSchema,
   agentGoalRequestSchema,
@@ -47,11 +48,26 @@ export const agentChannelNames = Object.freeze(
 
 export const agentOwnerTokenSchema = z.string().regex(/^agt_owner_[a-f0-9]{64}$/u);
 
-export const agentAvailabilitySchema = z.discriminatedUnion("available", [
-  z.object({
+const availableAgentSchema = z.object({
     available: z.literal(true),
+    capability_catalog: agentCapabilityCatalogSchema,
     provider_profile_id: providerProfileIdSchema,
-  }).strict(),
+  }).strict().superRefine((availability, context) => {
+    if (!availability.capability_catalog.some((entry) =>
+      entry.profile_id === availability.provider_profile_id &&
+      entry.capabilities.includes("text") &&
+      entry.workflow === undefined
+    )) {
+      context.addIssue({
+        code: "custom",
+        message: "Agent Provider profile must exist in the exact Text capability catalog",
+        path: ["provider_profile_id"],
+      });
+    }
+  });
+
+export const agentAvailabilitySchema = z.discriminatedUnion("available", [
+  availableAgentSchema,
   z.object({
     available: z.literal(false),
     reason: z.enum([

@@ -1,5 +1,5 @@
 import type {
-  AssetBasedInputV1,
+  AssetBasedInputV2,
   Clock,
   JsonObject,
   PipelineStepRuntime,
@@ -34,15 +34,13 @@ export interface AssetBasedScriptPlanRequest {
   readonly intent: string;
   readonly target_duration_seconds: number;
   readonly task_id: TaskId;
+  readonly text_selection: AssetBasedInputV2["text_selection"];
   readonly title: string;
 }
 
 export interface AssetBasedSpeechSynthesisRequest
   extends Omit<SpeechSynthesisRequest, "selection"> {
-  readonly selection: Extract<
-    AssetBasedInputV1["speech"],
-    { readonly mode: "workflow" }
-  >["selection"] | null;
+  readonly selection: AssetBasedInputV2["speech"]["selection"];
   readonly workflow_key: string;
 }
 
@@ -60,7 +58,7 @@ export interface AssetBasedContentServices {
 export interface AssetBasedAnalysisPort {
   analyze(
     request: Omit<VisionAnalysisRequest, "selection"> & {
-      readonly selection: AssetBasedInputV1["analysis"];
+      readonly selection: AssetBasedInputV2["analysis_selection"];
     },
     signal: AbortSignal,
   ): Promise<VisionAnalysisResult | unknown>;
@@ -122,7 +120,7 @@ export interface AssetBasedAnimationRequest {
   readonly prompt: string;
   readonly reference: ArtifactRef;
   readonly selection: Extract<
-    AssetBasedInputV1["animation"],
+    AssetBasedInputV2["animation"],
     { readonly mode: "provider" }
   >["selection"];
   readonly task_id: TaskId;

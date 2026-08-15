@@ -16,6 +16,15 @@ const NOW = "2026-08-05T09:00:00.000Z";
 const SESSION_ID = `agt_${"a".repeat(32)}`;
 const OWNER_TOKEN = `agt_owner_${"c".repeat(64)}`;
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const CAPABILITY_CATALOG = [{
+  alias: "Production",
+  capabilities: ["text"],
+  model_display_name: "Text model",
+  model_id: "text-model",
+  profile_id: PROFILE_ID,
+  provider_display_name: "Reviewed provider",
+  provider_id: "reviewed-provider",
+}] as const;
 const BUDGET = {
   max_approval_points: 1,
   max_cost_microunits: 50_000,
@@ -96,7 +105,11 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
     approveAndStart: vi.fn(async () => STARTED),
     cancel: vi.fn(async () => ({ ...AWAITING, status: "cancelled" } as AgentSessionViewV1)),
     current: vi.fn<OnePixApi["agent"]["current"]>(async () => ({
-      availability: { available: true, provider_profile_id: PROFILE_ID } as const,
+      availability: {
+        available: true,
+        capability_catalog: CAPABILITY_CATALOG,
+        provider_profile_id: PROFILE_ID,
+      } as const,
       session: currentSession,
     })),
     importDocument: vi.fn(async () => DOCUMENT),

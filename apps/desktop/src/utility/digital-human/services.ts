@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
-  resolveLegacyCapabilitySelection,
+  recoverDigitalHumanInputV1,
   type ArtifactStore,
   type PipelineStepRuntime,
 } from "@onepix/application";
@@ -14,7 +14,6 @@ import {
 import { normalizedProbeSchema } from "@onepix/media";
 import {
   imageGenerationRequestSchema,
-  parseSpeechRequest,
   providerSnapshotIdSchema,
   ProviderOperationError,
   textGenerationRequestSchema,
@@ -107,7 +106,7 @@ export function createUtilityDigitalHumanTaskServiceFactory(
         },
       });
       const services: DigitalHumanServices = Object.freeze({
-        assets: createAssets(dependencies, lease, standard.services),
+        assets: createAssets(dependencies, standard.services),
         clock: standard.services.clock,
         content: createContent(lease, dependencies.ids),
         media,
@@ -117,6 +116,8 @@ export function createUtilityDigitalHumanTaskServiceFactory(
       return Object.freeze({
         definition: createDigitalHumanDefinition({
           provider_snapshot: providerSnapshotTrace(lease.snapshot_id),
+          recover_legacy_input: (value) =>
+            recoverDigitalHumanInputV1(value, lease.snapshot),
         }),
         lease,
         services,
@@ -130,20 +131,17 @@ function createContent(
   lease: ProviderRegistryLease,
   ids: UtilityDigitalHumanTaskServiceDependencies["ids"],
 ): DigitalHumanServices["content"] {
-  let text: TextGenerationPort | undefined;
   return Object.freeze({
     async productScript(request, signal) {
-      const selection = lease.defaults.text;
-      if (selection === undefined) throw providerMissing;
-      if (text === undefined) {
-        try {
-          text = lease.resolveText(selection);
-        } catch (error) {
-          if (error instanceof ProviderOperationError) {
-            throw mapProviderFailure(error.failure);
-          }
-          throw new Error("Digital Human text provider resolution failed");
+      const selection = request.selection;
+      let text: TextGenerationPort;
+      try {
+        text = lease.resolveText(selection);
+      } catch (error) {
+        if (error instanceof ProviderOperationError) {
+          throw mapProviderFailure(error.failure);
         }
+        throw providerMissing;
       }
       const providerRequest = textGenerationRequestSchema.parse({
         correlation_id: ids.nextCorrelationId(),
@@ -180,7 +178,6 @@ function createContent(
 
 function createAssets(
   dependencies: UtilityDigitalHumanTaskServiceDependencies,
-  lease: ProviderRegistryLease,
   standard: StandardServices,
 ): DigitalHumanServices["assets"] {
   return Object.freeze({
@@ -209,11 +206,7 @@ function createAssets(
 
     async composePresenter(request, signal, runtime) {
       assertOutput(request.output, request.task_id, "image");
-      const selection = resolveLegacyCapabilitySelection(
-        request.selection,
-        lease.snapshot,
-        "image",
-      );
+      const selection = request.selection;
       let publication;
       if (selection.workflow_id === undefined) {
         publication = await standard.assets.generateImage(
@@ -262,9 +255,9 @@ function createAssets(
     async synthesizeSpeech(request, signal, runtime) {
       assertOutput(request.output, request.task_id, "audio");
       let source: ArtifactRef;
-      if (request.speech.mode === "local") {
+      if (request.speech.mode === "direct") {
         const publication = await standard.assets.synthesizeSpeech(
-          parseSpeechRequest({
+          {
             budget: {
               max_duration_seconds: 3_600,
               max_text_characters: 20_000,
@@ -275,19 +268,16 @@ function createAssets(
               ? {}
               : { reference_audio: request.speech.reference_audio }),
             speed: request.speech.speed,
+            selection: request.speech.selection,
             task_id: request.task_id,
             text: request.script,
             voice: request.speech.voice_id,
-          }),
+          },
           signal,
         );
         source = publication.artifact;
       } else {
-        const selection = resolveLegacyCapabilitySelection(
-          request.speech.selection,
-          lease.snapshot,
-          "speech",
-        );
+        const selection = request.speech.selection;
         const workflow = workflowSubmitRequestSchema.parse({
           artifacts: [],
           correlation_id: dependencies.ids.nextCorrelationId(),
@@ -333,11 +323,7 @@ function createAssets(
 
     async generateTalkingVideo(request, signal, runtime) {
       assertOutput(request.output, request.task_id, "video");
-      const selection = resolveLegacyCapabilitySelection(
-        request.selection,
-        lease.snapshot,
-        "video",
-      );
+      const selection = request.selection;
       let source: ArtifactRef;
       if (selection.workflow_id === undefined) {
         const publication = await standard.assets.generateVideo(
@@ -400,6 +386,7 @@ async function workflowDescriptor(
   mediaKind: "audio" | "image" | "video",
   selection: {
     readonly model_id: string;
+    readonly profile_id: string;
     readonly provider_id: string;
     readonly workflow_id?: string | undefined;
   },
@@ -412,6 +399,7 @@ async function workflowDescriptor(
     registry_identity: selection.workflow_id,
     selection: {
       model_id: selection.model_id,
+      profile_id: selection.profile_id,
       provider_id: selection.provider_id,
       workflow_id: selection.workflow_id,
     },

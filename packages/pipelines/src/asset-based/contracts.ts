@@ -2,7 +2,7 @@ import {
   assetBasedAssetInputSchema,
   assetBasedInputSchema,
   isStandardSafeJsonValue,
-  type AssetBasedInputV1,
+  type AssetBasedInputV2,
   type JsonObject,
 } from "@onepix/application";
 import {
@@ -304,5 +304,5 @@ export const assetBasedOutputSchema = z.object({
 
 export type AssetBasedAnalyzedAsset =
   z.output<typeof assetBasedAnalyzedAssetSchema>;
-export type AssetBasedInput = AssetBasedInputV1;
+export type AssetBasedInput = AssetBasedInputV2;
 export type AssetBasedOutputV1 = z.output<typeof assetBasedOutputSchema>;

@@ -1,7 +1,7 @@
 import { resourceRefSchema } from "@onepix/domain";
 import { z } from "zod";
 
-import { legacyCapabilitySelectionSchema } from "../capability-legacy.js";
+import { capabilitySelectionSchema } from "../capability.js";
 import { standardSafeJsonRecordSchema } from "../standard/safety.js";
 
 const maxPromptCodePoints = 20_000;
@@ -45,8 +45,8 @@ export const imageToVideoDraftInputSchema = z.object({
   images: imageListSchema,
   parameters: standardSafeJsonRecordSchema.optional(),
   prompt: motionPromptSchema,
-  schema_version: z.literal(1),
-  selection: legacyCapabilitySelectionSchema,
+  schema_version: z.literal(2),
+  selection: capabilitySelectionSchema,
 }).strict();
 
 export const imageToVideoInputSchema = z.object({
@@ -54,12 +54,12 @@ export const imageToVideoInputSchema = z.object({
   images: imageListSchema,
   parameters: standardSafeJsonRecordSchema,
   prompt: motionPromptSchema,
-  schema_version: z.literal(1),
-  selection: legacyCapabilitySelectionSchema,
+  schema_version: z.literal(2),
+  selection: capabilitySelectionSchema,
   width: z.literal(1_280),
 }).strict();
 
-export type ImageToVideoDraftInputV1 = z.output<
+export type ImageToVideoDraftInputV2 = z.output<
   typeof imageToVideoDraftInputSchema
 >;
-export type ImageToVideoInputV1 = z.output<typeof imageToVideoInputSchema>;
+export type ImageToVideoInputV2 = z.output<typeof imageToVideoInputSchema>;

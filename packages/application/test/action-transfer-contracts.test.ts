@@ -2,14 +2,16 @@ import {
   actionTransferDraftInputSchema,
   actionTransferInputSchema,
   createActionTransferInput,
+  recoverActionTransferInputV1,
 } from "@onepix/application";
-import { resourceRefSchema } from "@onepix/domain";
+import { providerProfileIdSchema, resourceRefSchema } from "@onepix/domain";
 import { describe, expect, it } from "vitest";
 import { ZodError } from "zod";
 
 const taskId = "task_action_transfer";
 const selection = {
   model_id: "wan2.7-videoedit",
+  profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "dashscope",
 };
 
@@ -31,22 +33,17 @@ function validDraft() {
     parameters: { resolution: "1080P" },
     prompt: "  Match the reference dance  ",
     reference_video: referenceVideo,
-    schema_version: 1 as const,
+    schema_version: 2 as const,
     selection,
   };
 }
 
 describe("Action Transfer application contracts", () => {
-  it("keeps the frozen V1 selection at its historical byte shape", () => {
-    expect(actionTransferDraftInputSchema.parse(validDraft()).selection)
-      .toEqual(selection);
-    expect(actionTransferDraftInputSchema.safeParse({
-      ...validDraft(),
-      selection: {
-        ...selection,
-        profile_id: "provider_profile_01j00000000000000000000000",
-      },
-    }).success).toBe(false);
+  it("creates only V2 tasks with one exact visual selection", () => {
+    const input = createActionTransferInput(validDraft());
+
+    expect(input.schema_version).toBe(2);
+    expect(input.selection).toEqual(selection);
   });
 
   it("normalizes the prompt and fixed nominal dimensions", () => {
@@ -58,7 +55,7 @@ describe("Action Transfer application contracts", () => {
       parameters: { resolution: "1080P" },
       prompt: "Match the reference dance",
       reference_video: referenceVideo,
-      schema_version: 1,
+      schema_version: 2,
       selection,
       width: 1_280,
     });
@@ -68,6 +65,7 @@ describe("Action Transfer application contracts", () => {
   it("accepts an exact workflow selection and defaults parameters", () => {
     const workflowSelection = {
       model_id: "workflow-runtime",
+      profile_id: "provider_profile_01j00000000000000000000001",
       provider_id: "runninghub",
       workflow_id: "af-scail",
     };
@@ -76,12 +74,28 @@ describe("Action Transfer application contracts", () => {
       character_image: characterImage,
       prompt: "Follow the reference movement",
       reference_video: referenceVideo,
-      schema_version: 1,
+      schema_version: 2,
       selection: workflowSelection,
     });
 
     expect(input.parameters).toEqual({});
     expect(input.selection).toEqual(workflowSelection);
+  });
+
+  it("rejects V1 and mixed legacy/exact selection shapes", () => {
+    for (const value of [
+      { ...validDraft(), schema_version: 1 },
+      {
+        ...validDraft(),
+        selection: {
+          model_id: selection.model_id,
+          provider_id: selection.provider_id,
+        },
+      },
+      { ...validDraft(), selection: { ...selection, extra: true } },
+    ]) {
+      expect(actionTransferDraftInputSchema.safeParse(value).success).toBe(false);
+    }
   });
 
   it("rejects duplicate or cross-task resources", () => {
@@ -90,14 +104,8 @@ describe("Action Transfer application contracts", () => {
         ...validDraft(),
         reference_video: { ...referenceVideo, id: characterImage.id },
       },
-      {
-        ...validDraft(),
-        character_image: resource(3, "task_foreign"),
-      },
-      {
-        ...validDraft(),
-        reference_video: resource(4, "task_foreign"),
-      },
+      { ...validDraft(), character_image: resource(3, "task_foreign") },
+      { ...validDraft(), reference_video: resource(4, "task_foreign") },
     ]) {
       expect(() => createActionTransferInput(value)).toThrow(ZodError);
     }
@@ -125,10 +133,7 @@ describe("Action Transfer application contracts", () => {
     for (const value of [
       { ...validDraft(), output_path: "/tmp/final.mp4" },
       { ...validDraft(), parameters: { api_key: "must-not-cross" } },
-      {
-        ...validDraft(),
-        selection: { model_id: "model", provider_id: "INVALID" },
-      },
+      { ...validDraft(), selection: { ...selection, provider_id: "INVALID" } },
     ]) {
       expect(() => actionTransferDraftInputSchema.parse(value)).toThrow(ZodError);
     }
@@ -141,10 +146,7 @@ describe("Action Transfer application contracts", () => {
     }).prompt).toHaveLength(20_000);
 
     for (const prompt of ["", "   ", "x".repeat(20_001)]) {
-      expect(() => createActionTransferInput({
-        ...validDraft(),
-        prompt,
-      })).toThrow(ZodError);
+      expect(() => createActionTransferInput({ ...validDraft(), prompt })).toThrow(ZodError);
     }
   });
 
@@ -154,7 +156,7 @@ describe("Action Transfer application contracts", () => {
       parameters: { nested: { watermark: false }, resolution: "1080P" },
       prompt: "Transfer motion",
       reference_video: { ...referenceVideo },
-      schema_version: 1 as const,
+      schema_version: 2 as const,
       selection: { ...selection },
     };
 
@@ -178,5 +180,72 @@ describe("Action Transfer application contracts", () => {
     expect(Object.isFrozen(input.parameters.nested)).toBe(true);
     expect(Object.isFrozen(input.reference_video)).toBe(true);
     expect(Object.isFrozen(input.selection)).toBe(true);
+  });
+});
+
+describe("Action Transfer V1 retained-snapshot recovery", () => {
+  const legacyInput = {
+    character_image: characterImage,
+    height: 720 as const,
+    parameters: { resolution: "1080P" },
+    prompt: "Transfer motion",
+    reference_video: referenceVideo,
+    schema_version: 1 as const,
+    selection: {
+      model_id: selection.model_id,
+      provider_id: selection.provider_id,
+    },
+    width: 1_280 as const,
+  };
+
+  function retainedProfile(profileId: string) {
+    return {
+      enabled: true,
+      models: [{
+        capabilities: ["video"],
+        model_id: selection.model_id,
+        verified: true,
+      }],
+      profile_id: providerProfileIdSchema.parse(profileId),
+      provider_id: selection.provider_id,
+    };
+  }
+
+  it("recovers one exact retained profile without mutating or freezing the V1 artifact", () => {
+    const source = structuredClone(legacyInput);
+    const before = structuredClone(source);
+    const recovered = recoverActionTransferInputV1(source, {
+      profiles: [retainedProfile(selection.profile_id)],
+    });
+
+    expect(recovered).toMatchObject({ schema_version: 2, selection });
+    expect(source).toEqual(before);
+    expect(Object.isFrozen(source)).toBe(false);
+    expect(Object.isFrozen(source.character_image)).toBe(false);
+    expect(Object.isFrozen(recovered)).toBe(true);
+    expect(Object.isFrozen(recovered.selection)).toBe(true);
+  });
+
+  it("fails safely for zero or multiple retained matches instead of choosing by order", () => {
+    expect(() => recoverActionTransferInputV1(legacyInput, { profiles: [] }))
+      .toThrow("UNRESOLVED_LEGACY_SELECTION");
+    expect(() => recoverActionTransferInputV1(legacyInput, {
+      profiles: [
+        retainedProfile(selection.profile_id),
+        retainedProfile("provider_profile_01j00000000000000000000001"),
+      ],
+    })).toThrow("AMBIGUOUS_LEGACY_SELECTION");
+  });
+
+  it("keeps the V1 reader strict and separate from current V2 creation", () => {
+    const snapshot = { profiles: [retainedProfile(selection.profile_id)] };
+    expect(() => recoverActionTransferInputV1(
+      { ...legacyInput, unexpected: true },
+      snapshot,
+    )).toThrow(ZodError);
+    expect(() => recoverActionTransferInputV1(
+      createActionTransferInput(validDraft()),
+      snapshot,
+    )).toThrow(ZodError);
   });
 });

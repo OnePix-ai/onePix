@@ -5,7 +5,7 @@ import {
   type AgentExecutionRequestV1,
   type AgentExecutionStartPort,
 } from "@onepix/agent-planning";
-import type { DesktopBatchCreateInputV1 } from "@onepix/contracts";
+import type { DesktopBatchCreateInputV2 } from "@onepix/contracts/batch";
 import {
   pipelineRequestSchema,
   taskIdSchema,
@@ -16,7 +16,7 @@ import {
 export interface DesktopAgentBatchStartRequest {
   readonly batch_id: TaskId;
   readonly child_task_ids: readonly TaskId[];
-  readonly input: DesktopBatchCreateInputV1;
+  readonly input: DesktopBatchCreateInputV2;
 }
 
 export interface DesktopAgentExecutionStartDependencies {

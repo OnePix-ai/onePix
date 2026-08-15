@@ -71,13 +71,15 @@ function input(workflow = false) {
     parameters: { resolution: "1080P" },
     prompt: "Match the reference dance",
     reference_video: REFERENCE_VIDEO,
-    schema_version: 1,
+    schema_version: 2,
     selection: workflow ? {
       model_id: "workflow-runtime",
+      profile_id: "provider_profile_01j00000000000000000000002",
       provider_id: "runninghub",
       workflow_id: "af-motion-transfer",
     } : {
       model_id: "wan2.7-videoedit",
+      profile_id: "provider_profile_01j00000000000000000000001",
       provider_id: "dashscope",
     },
   });

@@ -24,9 +24,10 @@ const INPUT = createImageToVideoInput({
   images: [FIRST_IMAGE, IGNORED_IMAGE],
   parameters: {},
   prompt: "Slow camera push-in",
-  schema_version: 1,
+  schema_version: 2,
   selection: {
     model_id: "wan2.7-i2v-2026-04-25",
+    profile_id: "provider_profile_01j00000000000000000000001",
     provider_id: "dashscope",
   },
 });

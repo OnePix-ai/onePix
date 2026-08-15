@@ -20,6 +20,15 @@ const SESSION_ID = `agt_${"a".repeat(32)}`;
 const PLAN_ID = `pln_${"b".repeat(32)}`;
 const OWNER_TOKEN = `agt_owner_${"c".repeat(64)}`;
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const CAPABILITY_CATALOG = [{
+  alias: "Production",
+  capabilities: ["text"],
+  model_display_name: "Text model",
+  model_id: "text-model",
+  profile_id: PROFILE_ID,
+  provider_display_name: "Reviewed provider",
+  provider_id: "reviewed-provider",
+}] as const;
 const NOW = "2026-08-05T09:00:00.000Z";
 const BUDGET = {
   max_approval_points: 0,
@@ -172,7 +181,11 @@ describe("closed Agent desktop contracts", () => {
     expect(agentDocumentRemoveRequestSchema.parse({ document_id: "doc-one" }))
       .toEqual({ document_id: "doc-one" });
     expect(agentCurrentSessionValueSchema.parse({
-      availability: { available: true, provider_profile_id: PROFILE_ID },
+      availability: {
+        available: true,
+        capability_catalog: CAPABILITY_CATALOG,
+        provider_profile_id: PROFILE_ID,
+      },
       session: sessionView,
     })).toMatchObject({ session: { agent_session_id: SESSION_ID } });
     expect(agentStatusEventSchema.parse({
@@ -189,11 +202,29 @@ describe("closed Agent desktop contracts", () => {
     expect(() => agentAvailabilitySchema.parse({
       api_key: "secret",
       available: true,
+      capability_catalog: CAPABILITY_CATALOG,
       provider_profile_id: PROFILE_ID,
     })).toThrow();
+    expect(() => agentAvailabilitySchema.parse({
+      available: true,
+      capability_catalog: [{ ...CAPABILITY_CATALOG[0], local_path: "/tmp/model" }],
+      provider_profile_id: PROFILE_ID,
+    })).toThrow();
+    expect(() => agentAvailabilitySchema.parse({
+      available: true,
+      capability_catalog: [{
+        ...CAPABILITY_CATALOG[0],
+        profile_id: "provider_profile_01j00000000000000000000001",
+      }],
+      provider_profile_id: PROFILE_ID,
+    })).toThrow(/catalog|profile/i);
     expectTypeOf<AgentAvailabilityV1>().toMatchTypeOf<
       | { readonly available: false; readonly reason: string }
-      | { readonly available: true; readonly provider_profile_id: string }
+      | {
+          readonly available: true;
+          readonly capability_catalog: readonly unknown[];
+          readonly provider_profile_id: string;
+        }
     >();
     expectTypeOf<AgentSessionViewV1>().toMatchTypeOf<{ readonly agent_session_id: string }>();
   });

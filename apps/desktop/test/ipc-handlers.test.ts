@@ -375,16 +375,25 @@ const STANDARD_PIPELINE_REQUEST = {
 function assetBasedPipelineRequest(resource = PREPARED_ASSET_RESOURCE) {
   return {
     input: {
-      analysis: { model_id: "qwen-vl-max", provider_id: "dashscope" },
+      analysis_selection: {
+        model_id: "qwen-vl-max",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "dashscope",
+      },
       animation: { mode: "none" as const },
       assets: [{ display_name: "cover.png", kind: "image" as const, resource }],
       bgm: { mode: "none" as const, music: null, volume: 0 },
       execution: { runninghub_concurrency: 1 },
       intent: "Introduce the collection",
-      schema_version: 1 as const,
+      schema_version: 2 as const,
       speech: {
-        mode: "local" as const,
+        mode: "direct" as const,
         reference_audio: null,
+        selection: {
+          model_id: "speech-model",
+          profile_id: "provider_profile_01j00000000000000000000002",
+          provider_id: "fixture",
+        },
         speed: 1.2,
         voice_id: "zh-CN-YunjianNeural",
       },
@@ -395,6 +404,11 @@ function assetBasedPipelineRequest(resource = PREPARED_ASSET_RESOURCE) {
         version: "1.0.0",
       },
       template_params: null,
+      text_selection: {
+        model_id: "text-model",
+        profile_id: "provider_profile_01j00000000000000000000003",
+        provider_id: "fixture",
+      },
       title: "Collection",
       video_fps: 30,
     },
@@ -415,9 +429,10 @@ function imageToVideoPipelineRequest(
       images,
       parameters: {},
       prompt: "Slow camera push-in",
-      schema_version: 1,
+      schema_version: 2,
       selection: {
         model_id: "wan2.7-i2v-2026-04-25",
+        profile_id: "provider_profile_01j00000000000000000000001",
         provider_id: "dashscope",
       },
     }),
@@ -436,9 +451,10 @@ function actionTransferPipelineRequest(options: {
       character_image: options.characterImage ?? PREPARED_ASSET_RESOURCE,
       prompt: "Follow the reference movement",
       reference_video: options.referenceVideo ?? PREPARED_VIDEO_RESOURCE,
-      schema_version: 1,
+      schema_version: 2,
       selection: {
         model_id: "wan2.7-videoedit",
+        profile_id: "provider_profile_01j00000000000000000000001",
         provider_id: "dashscope",
       },
     }),
@@ -456,18 +472,29 @@ function digitalHumanPipelineRequest(options: {
   const character = options.character ?? PREPARED_ASSET_RESOURCE;
   const common = {
     character,
-    schema_version: 1 as const,
+    schema_version: 2 as const,
     speech: {
-      mode: "local" as const,
+      mode: "direct" as const,
       reference_audio: options.referenceAudio ?? null,
+      selection: {
+        model_id: "speech-model",
+        profile_id: "provider_profile_01j00000000000000000000002",
+        provider_id: "fixture",
+      },
       speed: 1.2,
       voice_id: "zh-CN-YunjianNeural",
     },
     user_direction: "",
+    text_selection: {
+      model_id: "text-model",
+      profile_id: "provider_profile_01j00000000000000000000001",
+      provider_id: "fixture",
+    },
     video: {
       parameters: {},
       selection: {
         model_id: "wan2.7-r2v-2026-06-12",
+        profile_id: "provider_profile_01j00000000000000000000003",
         provider_id: "dashscope",
       },
     },
@@ -482,6 +509,7 @@ function digitalHumanPipelineRequest(options: {
           parameters: {},
           selection: {
             model_id: "wan2.7-image",
+            profile_id: "provider_profile_01j00000000000000000000004",
             provider_id: "dashscope",
           },
         },
@@ -848,7 +876,11 @@ const IMAGE_TO_VIDEO_OUTPUT = {
   prompt: "A slow camera orbit.",
   schema_version: 1 as const,
   selected_image_count: 2,
-  selection: { model_id: "fixture-i2v", provider_id: "fixture" },
+  selection: {
+    model_id: "fixture-i2v",
+    profile_id: "provider_profile_01j00000000000000000000001",
+    provider_id: "fixture",
+  },
   task_id: "task_1",
   warnings: [],
 };
@@ -863,6 +895,7 @@ const ACTION_TRANSFER_OUTPUT = {
   schema_version: 1 as const,
   selection: {
     model_id: "fixture-action-transfer",
+    profile_id: "provider_profile_01j00000000000000000000001",
     provider_id: "fixture",
   },
   source: "direct" as const,

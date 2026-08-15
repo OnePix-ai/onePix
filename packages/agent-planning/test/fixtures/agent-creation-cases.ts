@@ -80,6 +80,19 @@ const selection = {
   model_id: "fixture-model",
   provider_id: "fixture-provider",
 } as const;
+const exactSelection = {
+  ...selection,
+  profile_id: "provider_profile_01j00000000000000000000000",
+} as const;
+const capabilityCatalog = [{
+  alias: "Fixture",
+  capabilities: ["image", "speech", "text", "video", "vision"],
+  model_display_name: "Fixture model",
+  model_id: exactSelection.model_id,
+  profile_id: exactSelection.profile_id,
+  provider_display_name: "Fixture provider",
+  provider_id: exactSelection.provider_id,
+}] as const;
 const template = templateBundleRefSchema.parse({
   digest: "d".repeat(64),
   id: "onepix.1080x1920.agent-creation-fixture",
@@ -107,17 +120,32 @@ const executionRequests: readonly AgentExecutionRequestV1[] = [
   {
     input: createStandardInput({
       mode: "fixed",
-      schema_version: 1,
+      schema_version: 2,
+      speech: {
+        mode: "direct",
+        selection: exactSelection,
+        speed: 1,
+        voice_id: "fixture-voice",
+      },
       text: "Create a concise product launch video.",
+      text_selection: exactSelection,
+      visual: exactSelection,
     }, { defaultTemplate: template }),
     kind: "standard",
   },
   {
     input: createAssetBasedInput({
+      analysis_selection: exactSelection,
       assets: [{ display_name: "product.png", kind: "image", resource: resource(1) }],
-      schema_version: 1,
+      schema_version: 2,
+      speech: {
+        mode: "direct",
+        selection: exactSelection,
+        speed: 1,
+        voice_id: "fixture-voice",
+      },
+      text_selection: exactSelection,
     }, {
-      defaultAnalysis: selection,
       defaultTemplate: template,
     }),
     kind: "asset-based",
@@ -126,11 +154,16 @@ const executionRequests: readonly AgentExecutionRequestV1[] = [
     input: createDigitalHumanInput({
       character: resource(2),
       mode: "custom",
-      schema_version: 1,
+      schema_version: 2,
       script: "Introduce the approved product in one sentence.",
-    }, {
-      defaultPresenter: selection,
-      defaultVideo: selection,
+      speech: {
+        mode: "direct",
+        selection: exactSelection,
+        speed: 1,
+        voice_id: "fixture-voice",
+      },
+      text_selection: exactSelection,
+      video: { selection: exactSelection },
     }),
     kind: "digital-human",
   },
@@ -138,8 +171,8 @@ const executionRequests: readonly AgentExecutionRequestV1[] = [
     input: createImageToVideoInput({
       images: [resource(3)],
       prompt: "Use a slow camera push-in.",
-      schema_version: 1,
-      selection,
+      schema_version: 2,
+      selection: exactSelection,
     }),
     kind: "image-to-video",
   },
@@ -148,8 +181,8 @@ const executionRequests: readonly AgentExecutionRequestV1[] = [
       character_image: resource(4),
       prompt: "Match the reference movement.",
       reference_video: resource(5),
-      schema_version: 1,
-      selection,
+      schema_version: 2,
+      selection: exactSelection,
     }),
     kind: "action-transfer",
   },
@@ -157,9 +190,16 @@ const executionRequests: readonly AgentExecutionRequestV1[] = [
     input: desktopBatchCreateInputSchema.parse({
       configuration: {
         n_scenes: 3,
-        visual: selection,
+        speech: {
+          mode: "direct",
+          selection: exactSelection,
+          speed: 1,
+          voice_id: "fixture-voice",
+        },
+        text_selection: exactSelection,
+        visual: exactSelection,
       },
-      schema_version: 1,
+      schema_version: 2,
       title_prefix: "Launch",
       topics: ["First feature", "Second feature"],
     }),
@@ -238,6 +278,7 @@ async function createCase(
     tools,
   }).assemble({
     available_pipelines: [pipeline],
+    capability_catalog: capabilityCatalog,
     max_context_bytes: 512 * 1_024,
     prompt_digest: promptDigest,
     request,

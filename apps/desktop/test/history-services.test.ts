@@ -36,6 +36,7 @@ const TEMPLATE = templateBundleRefSchema.parse({
 });
 const SELECTION = {
   model_id: "fixture-model",
+  profile_id: "provider_profile_01j00000000000000000000001",
   provider_id: "fixture-provider",
 } as const;
 
@@ -211,43 +212,55 @@ describe("desktop history projection", () => {
 
     const standardGenerate = createStandardInput({
       mode: "generate",
-      schema_version: 1,
+      schema_version: 2,
+      speech: { mode: "direct", selection: SELECTION },
       text: "Generate a video",
+      text_selection: SELECTION,
       title: "Generated story",
       visual: SELECTION,
     }, { defaultTemplate: TEMPLATE });
     const standardFixed = createStandardInput({
       mode: "fixed",
-      schema_version: 1,
+      schema_version: 2,
+      speech: { mode: "direct", selection: SELECTION },
       text: "Fixed narration",
+      text_selection: SELECTION,
+      visual: { mode: "none" },
     }, { defaultTemplate: TEMPLATE });
     const assetInput = createAssetBasedInput({
+      analysis_selection: SELECTION,
       assets: [{
         display_name: "cover.png",
         kind: "image",
         resource: resource(assetId, "1"),
       }],
-      schema_version: 1,
+      schema_version: 2,
+      speech: { mode: "direct", selection: SELECTION },
+      text_selection: SELECTION,
       title: "Asset story",
-    }, { defaultAnalysis: SELECTION, defaultTemplate: TEMPLATE });
+    }, { defaultTemplate: TEMPLATE });
     const digitalInput = createDigitalHumanInput({
       character: resource(digitalId, "2", "2".repeat(64)),
       mode: "product",
+      presenter: { selection: SELECTION },
       product: resource(digitalId, "3", "3".repeat(64)),
       product_name: "Product presenter",
-      schema_version: 1,
-    }, { defaultPresenter: SELECTION, defaultVideo: SELECTION });
+      schema_version: 2,
+      speech: { mode: "direct", selection: SELECTION },
+      text_selection: SELECTION,
+      video: { selection: SELECTION },
+    });
     const imageInput = createImageToVideoInput({
       images: [resource(imageId, "4")],
       prompt: "Move gently",
-      schema_version: 1,
+      schema_version: 2,
       selection: SELECTION,
     });
     const actionInput = createActionTransferInput({
       character_image: resource(actionId, "5", "5".repeat(64)),
       prompt: "Match motion",
       reference_video: resource(actionId, "6", "6".repeat(64)),
-      schema_version: 1,
+      schema_version: 2,
       selection: SELECTION,
     });
 
@@ -343,9 +356,12 @@ describe("desktop history projection", () => {
         taskRun,
         metadata(taskId, createStandardInput({
           mode: "fixed",
-          schema_version: 1,
+          schema_version: 2,
+          speech: { mode: "direct", selection: SELECTION },
           text: title,
+          text_selection: SELECTION,
           title,
+          visual: { mode: "none" },
         }, { defaultTemplate: TEMPLATE })),
         storyboard(taskId, title),
       ));
@@ -724,9 +740,12 @@ describe("desktop history projection", () => {
       run(healthyId, "standard", "2026-08-04T08:00:00.000Z"),
       metadata(healthyId, createStandardInput({
         mode: "fixed",
-        schema_version: 1,
+        schema_version: 2,
+        speech: { mode: "direct", selection: SELECTION },
         text: "Healthy",
+        text_selection: SELECTION,
         title: "Healthy",
+        visual: { mode: "none" },
       }, { defaultTemplate: TEMPLATE })),
     ));
     addBundle(repository, bundle(

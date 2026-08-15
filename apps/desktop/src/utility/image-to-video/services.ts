@@ -5,7 +5,10 @@ import type {
   CapabilitySelection,
   PipelineStepRuntime,
 } from "@onepix/application";
-import { imageToVideoInputSchema } from "@onepix/application";
+import {
+  imageToVideoInputSchema,
+  recoverImageToVideoInputV1,
+} from "@onepix/application";
 import {
   artifactRecordSchema,
   artifactRefSchema,
@@ -119,6 +122,8 @@ export function createUtilityImageToVideoTaskServiceFactory(
       return Object.freeze({
         definition: createImageToVideoDefinition({
           provider_snapshot: providerSnapshotTrace(lease.snapshot_id),
+          recover_legacy_input: (value) =>
+            recoverImageToVideoInputV1(value, lease.snapshot),
         }),
         lease,
         services,
@@ -141,21 +146,11 @@ function createCapabilities(
       if (matches.length !== 1) throw capabilityMissing;
       const entry = matches[0]!;
       return imageToVideoResolvedCapabilitySchema.parse({
-        selection: legacySelection(entry.selection),
+        selection: entry.selection,
         source: entry.source,
       });
     },
   });
-}
-
-function legacySelection(selection: CapabilitySelection) {
-  return {
-    model_id: selection.model_id,
-    provider_id: selection.provider_id,
-    ...(selection.workflow_id === undefined
-      ? {}
-      : { workflow_id: selection.workflow_id }),
-  };
 }
 
 function createGeneration(
@@ -170,7 +165,7 @@ function createGeneration(
         sameSelection(entry.selection, request.selection) &&
         entry.source === request.source
       );
-      if (matches.length !== 1) throw productionFailure;
+      if (matches.length !== 1) throw capabilityMissing;
       const capability = matches[0]!;
       const boundRequest: BoundImageToVideoGenerationRequest = Object.freeze({
         ...request,
@@ -267,7 +262,7 @@ async function workflowDescriptor(
   const request = parseStandardCapabilityResolveRequest({
     media_kind: "video",
     registry_identity: selection.workflow_id,
-    selection: legacySelection(selection),
+    selection,
   });
   const descriptor = parseStandardCapabilityResolution(
     request,
@@ -537,7 +532,7 @@ function parseGenerationRequest(
     images: [request.first_frame],
     parameters: request.parameters,
     prompt: request.prompt,
-    schema_version: 1,
+    schema_version: 2,
     selection: request.selection,
     width: request.width,
   });
@@ -585,18 +580,11 @@ function recordMatchesFinal(
 }
 
 function sameSelection(
-  left: {
-    readonly model_id: string;
-    readonly provider_id: string;
-    readonly workflow_id?: string | undefined;
-  },
-  right: {
-    readonly model_id: string;
-    readonly provider_id: string;
-    readonly workflow_id?: string | undefined;
-  },
+  left: CapabilitySelection,
+  right: CapabilitySelection,
 ): boolean {
   return left.model_id === right.model_id &&
+    left.profile_id === right.profile_id &&
     left.provider_id === right.provider_id &&
     left.workflow_id === right.workflow_id;
 }

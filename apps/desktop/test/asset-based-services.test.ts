@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import type { CapabilitySelection } from "@onepix/application";
 import { describe, expect, it, vi } from "vitest";
 import {
   artifactRefSchema,
@@ -11,6 +12,7 @@ import { normalizeProbe } from "@onepix/media";
 import type {
   ModelDescriptor,
   ProviderCapability,
+  ProviderConfigSnapshot,
   SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import type { StandardServices } from "@onepix/pipelines";
@@ -25,6 +27,30 @@ import { StandardArtifactManifestRegistry } from "../src/utility/standard/media-
 const taskId = "task_01k00000000000000000000000" as const;
 const signal = new AbortController().signal;
 const profileId = "provider_profile_01j00000000000000000000000";
+const stagingProfileId = "provider_profile_01j00000000000000000000001";
+const unavailableProfileId = "provider_profile_01j00000000000000000000002";
+
+function assertDirectCapability(
+  snapshot: ProviderConfigSnapshot,
+  selection: CapabilitySelection,
+  capability: ProviderCapability,
+): void {
+  const matches = snapshot.profiles.filter((candidate) =>
+    candidate.enabled &&
+    candidate.profile_id === selection.profile_id &&
+    candidate.provider_id === selection.provider_id &&
+    selection.workflow_id === undefined &&
+    candidate.models.some((candidateModel) =>
+      candidateModel.verified &&
+      candidateModel.model_id === selection.model_id &&
+      candidateModel.provider_id === selection.provider_id &&
+      candidateModel.capabilities.includes(capability)
+    )
+  );
+  if (matches.length !== 1) {
+    throw new TypeError("Fixture provider capability selection is unavailable");
+  }
+}
 const template = templateBundleRefSchema.parse({
   digest: "b".repeat(64),
   id: "onepix.1080x1920.asset-default",
@@ -48,10 +74,14 @@ function providerModel(
   };
 }
 
-function providerProfile(models: readonly ModelDescriptor[]): SafeProviderProfileV4 {
+function providerProfile(
+  models: readonly ModelDescriptor[],
+  selectedProfileId = profileId,
+  alias = "Fixture Production",
+): SafeProviderProfileV4 {
   return {
     adapter: { id: "fixture", version: "1.0.0" },
-    alias: "Fixture Production",
+    alias,
     config: {},
     credential_kind: "bearer",
     credential_ref: "credential_01j00000000000000000000000",
@@ -69,7 +99,7 @@ function providerProfile(models: readonly ModelDescriptor[]): SafeProviderProfil
       total_timeout_ms: 1_000,
     },
     models,
-    profile_id: profileId,
+    profile_id: selectedProfileId,
     provider_id: "fixture",
     result_origins: ["https://fixture.example"],
     template_id: "fixture-provider",
@@ -119,6 +149,62 @@ const audioProbe = normalizeProbe({
 });
 
 describe("Utility AssetBased services", () => {
+  it("rejects workflow-tagged Vision before resolving or calling a provider", async () => {
+    const snapshot = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [providerProfile([providerModel("vision-model", ["vision"])])],
+      revision: 1,
+      schema_version: 4,
+    });
+    const analyze = vi.fn();
+    const resolveVision = vi.fn(() => ({ analyze }));
+    const lease = {
+      resolveVision,
+      snapshot,
+      snapshot_id: snapshot.snapshot_id,
+    };
+    const factory = createUtilityAssetBasedTaskServiceFactory({
+      artifactManifest: new StandardArtifactManifestRegistry(),
+      artifactStore: {} as never,
+      generationMedia: {} as never,
+      ids: { nextCorrelationId: () => "correlation_01k00000000000000000000000" },
+      media: {} as never,
+      standardTaskServices: {
+        create: () => ({
+          definition: {},
+          lease,
+          services: {
+            assets: {},
+            clock: {},
+            persistence: {},
+            templates: {},
+            workspace: {},
+          },
+          snapshot,
+        }) as never,
+      },
+    });
+    const context = factory.create(lease as never);
+
+    await expect(context.services.analysis.analyze({
+      correlation_id: "correlation_01k00000000000000000000001",
+      inputs: [],
+      max_output_tokens: 128,
+      prompt: "Describe",
+      response_format: "json",
+      selection: {
+        model_id: "vision-model",
+        profile_id: profileId,
+        provider_id: "fixture",
+        workflow_id: "vision-workflow",
+      },
+      task_id: taskId,
+      temperature: 0,
+    }, signal)).rejects.toBeDefined();
+    expect(resolveVision).not.toHaveBeenCalled();
+    expect(analyze).not.toHaveBeenCalled();
+  });
+
   it("creates deterministic offline analysis and script planning services", async () => {
     const audit: string[] = [];
     const synthesizeSpeech = vi.fn<StandardServices["assets"]["synthesizeSpeech"]>(async () => ({
@@ -167,6 +253,7 @@ describe("Utility AssetBased services", () => {
       response_format: "text",
       selection: {
         model_id: "fixture",
+        profile_id: profileId,
         provider_id: "deterministic",
       },
       task_id: taskId,
@@ -183,6 +270,11 @@ describe("Utility AssetBased services", () => {
       intent: "Launch collection",
       target_duration_seconds: 15,
       task_id: taskId,
+      text_selection: {
+        model_id: "fixture",
+        profile_id: profileId,
+        provider_id: "deterministic",
+      },
       title: "Collection",
     }, signal)).resolves.toEqual({
       scenes: [
@@ -204,18 +296,35 @@ describe("Utility AssetBased services", () => {
       budget: { max_duration_seconds: 3_600, max_text_characters: 20_000 },
       correlation_id: "correlation_01k00000000000000000000002",
       format: "mp3",
-      selection: null,
+      selection: {
+        model_id: "fixture",
+        profile_id: profileId,
+        provider_id: "deterministic",
+      },
       speed: 1.2,
       task_id: taskId,
       text: "Narration",
       voice: "fixture",
       workflow_key: "frame.0.speech.0",
     }, signal)).resolves.toMatchObject({ path: "speech/fixture.wav" });
-    expect(synthesizeSpeech.mock.calls[0]?.[0]).toMatchObject({ format: "wav" });
+    expect(synthesizeSpeech.mock.calls[0]?.[0]).toMatchObject({
+      format: "mp3",
+      selection: {
+        model_id: "fixture",
+        profile_id: profileId,
+        provider_id: "deterministic",
+      },
+    });
     expect(audit).toEqual(["vision.analyze", "text.generate"]);
   });
 
-  it("binds planning and production to one snapshot and publishes deterministic outputs", async () => {
+  it("routes planning and production by exact profile in one retained snapshot", async () => {
+    const models = [
+      providerModel("text-model", ["text"]),
+      providerModel("vision-model", ["vision"]),
+      providerModel("speech-model", ["speech"]),
+      providerModel("video-model", ["video"]),
+    ];
     const snapshot = createProviderConfigSnapshot({
       defaults: {
         text: {
@@ -224,11 +333,10 @@ describe("Utility AssetBased services", () => {
           provider_id: "fixture",
         },
       },
-      profiles: [providerProfile([
-        providerModel("text-model", ["text"]),
-        providerModel("vision-model", ["vision"]),
-        providerModel("video-model", ["video"]),
-      ])],
+      profiles: [
+        providerProfile(models),
+        providerProfile(models, stagingProfileId, "Fixture Staging"),
+      ],
       revision: 1,
       schema_version: 4,
     });
@@ -288,12 +396,30 @@ describe("Utility AssetBased services", () => {
         size: 10,
       })),
     };
-    const generateVideo = vi.fn(async () => ({
+    const videoProviderGenerate = vi.fn(async () => ({
       artifact: providerArtifact,
       path: "providers/video.mp4",
       probe: videoProbe,
       size: providerBytes.byteLength,
     }));
+    const speechProviderSynthesize = vi.fn(async () => ({
+      artifact: artifact(
+        "art_01k00000000000000000000008",
+        "audio",
+        new Uint8Array([7]),
+      ),
+      path: "providers/speech.wav",
+      probe: audioProbe,
+      size: 1,
+    }));
+    const generateVideo = vi.fn(async (request: { selection: CapabilitySelection }) => {
+      assertDirectCapability(snapshot, request.selection, "video");
+      return videoProviderGenerate();
+    });
+    const synthesizeSpeech = vi.fn(async (request: { selection: CapabilitySelection }) => {
+      assertDirectCapability(snapshot, request.selection, "speech");
+      return speechProviderSynthesize();
+    });
     const analyze = vi.fn(async () => ({
       adapter: { id: "fixture", version: "1.0.0" },
       diagnostics: [],
@@ -317,7 +443,7 @@ describe("Utility AssetBased services", () => {
       assets: {
         generateVideo,
         render: vi.fn(),
-        synthesizeSpeech: vi.fn(),
+        synthesizeSpeech,
       },
       capabilities: { resolve: vi.fn() },
       clock: { now: () => new Date("2026-08-03T00:00:00.000Z") },
@@ -344,8 +470,14 @@ describe("Utility AssetBased services", () => {
           provider_id: "fixture",
         },
       },
-      resolveText: vi.fn(() => ({ generate: generateText })),
-      resolveVision: vi.fn(() => ({ analyze })),
+      resolveText: vi.fn((selection: CapabilitySelection) => {
+        assertDirectCapability(snapshot, selection, "text");
+        return { generate: generateText };
+      }),
+      resolveVision: vi.fn((selection: CapabilitySelection) => {
+        assertDirectCapability(snapshot, selection, "vision");
+        return { analyze };
+      }),
       snapshot,
       snapshot_id: snapshot.snapshot_id,
     };
@@ -393,6 +525,7 @@ describe("Utility AssetBased services", () => {
       response_format: "json",
       selection: {
         model_id: "vision-model",
+        profile_id: stagingProfileId,
         provider_id: "fixture",
       },
       task_id: taskId,
@@ -403,6 +536,11 @@ describe("Utility AssetBased services", () => {
       intent: "",
       target_duration_seconds: 30,
       task_id: taskId,
+      text_selection: {
+        model_id: "text-model",
+        profile_id: stagingProfileId,
+        provider_id: "fixture",
+      },
       title: "Title",
     }, signal);
     const materialized = await context.services.assets.materializeVisual({
@@ -421,7 +559,11 @@ describe("Utility AssetBased services", () => {
       parameters: {},
       prompt: "Animate",
       reference: materialized.artifact,
-      selection: { model_id: "video-model", provider_id: "fixture" },
+      selection: {
+        model_id: "video-model",
+        profile_id: stagingProfileId,
+        provider_id: "fixture",
+      },
       task_id: taskId,
       width: 1_080,
     }, signal);
@@ -453,12 +595,24 @@ describe("Utility AssetBased services", () => {
     expect(context.definition).toMatchObject({ id: "asset-based", version: "1.0.0" });
     expect(lease.resolveVision).toHaveBeenCalledWith({
       model_id: "vision-model",
-      profile_id: profileId,
+      profile_id: stagingProfileId,
       provider_id: "fixture",
     });
-    expect(generateText).toHaveBeenCalledWith(expect.objectContaining({ task_id: taskId }), signal);
+    expect(generateText).toHaveBeenCalledWith(expect.objectContaining({
+      selection: {
+        model_id: "text-model",
+        profile_id: stagingProfileId,
+        provider_id: "fixture",
+      },
+      task_id: taskId,
+    }), signal);
     expect(generateVideo).toHaveBeenCalledWith(expect.objectContaining({
       inputs: [{ kind: "first_frame", resource: materialized.artifact }],
+      selection: {
+        model_id: "video-model",
+        profile_id: stagingProfileId,
+        provider_id: "fixture",
+      },
     }), signal);
     expect(animated.artifact.id).toBe("art_01k00000000000000000000004");
     expect(media.segment).toHaveBeenCalledWith(expect.objectContaining({
@@ -469,5 +623,85 @@ describe("Utility AssetBased services", () => {
     expect(media.extractFrame).toHaveBeenCalledWith(expect.objectContaining({
       video: segment.artifact,
     }), signal);
+
+    analyze.mockClear();
+    generateText.mockClear();
+    speechProviderSynthesize.mockClear();
+    videoProviderGenerate.mockClear();
+    const unavailableAttempts = await Promise.allSettled([
+      context.services.analysis.analyze({
+        correlation_id: "correlation_01k00000000000000000000011",
+        inputs: [{ kind: "image", resource: source }],
+        max_output_tokens: 128,
+        prompt: "Describe",
+        response_format: "json",
+        selection: {
+          model_id: "vision-model",
+          profile_id: unavailableProfileId,
+          provider_id: "fixture",
+        },
+        task_id: taskId,
+        temperature: 0,
+      }, signal),
+      context.services.content.script({
+        assets: [{
+          asset_id: source.id,
+          description: "Source",
+          display_name: "source.png",
+          kind: "image",
+        }],
+        intent: "",
+        target_duration_seconds: 30,
+        task_id: taskId,
+        text_selection: {
+          model_id: "text-model",
+          profile_id: unavailableProfileId,
+          provider_id: "fixture",
+        },
+        title: "Title",
+      }, signal),
+      context.services.assets.synthesizeSpeech({
+        budget: { max_duration_seconds: 3_600, max_text_characters: 20_000 },
+        correlation_id: "correlation_01k00000000000000000000012",
+        format: "wav",
+        selection: {
+          model_id: "speech-model",
+          profile_id: unavailableProfileId,
+          provider_id: "fixture",
+        },
+        speed: 1.2,
+        task_id: taskId,
+        text: "Narration",
+        voice: "fixture",
+        workflow_key: "frame.0.speech.0",
+      }, signal, {} as never),
+      context.services.assets.animate({
+        driving_audio: null,
+        duration_seconds: 1,
+        frame_index: 0,
+        height: 1_920,
+        output: intended("art_01k00000000000000000000014", "video"),
+        parameters: {},
+        prompt: "Animate",
+        reference: materialized.artifact,
+        selection: {
+          model_id: "video-model",
+          profile_id: unavailableProfileId,
+          provider_id: "fixture",
+        },
+        task_id: taskId,
+        width: 1_080,
+      }, signal),
+    ]);
+    expect(unavailableAttempts.map(({ status }) => status)).toEqual([
+      "rejected",
+      "rejected",
+      "rejected",
+      "rejected",
+    ]);
+    expect(analyze).not.toHaveBeenCalled();
+    expect(generateText).not.toHaveBeenCalled();
+    expect(speechProviderSynthesize).not.toHaveBeenCalled();
+    expect(videoProviderGenerate).not.toHaveBeenCalled();
   });
 });

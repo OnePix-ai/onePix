@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 
 import {
+  agentCapabilityCatalogSchema,
   agentPlanCandidateV2Schema,
+  type AgentCapability,
+  type AgentCapabilityCatalogV1,
   type AgentContextV2,
   type AgentPlanCandidateV2Result,
   type AgentPlanRequestV2,
@@ -21,6 +24,15 @@ import type {
 import type { UtilityExecutionMode } from "../../utility-execution-mode.js";
 
 const fixtureProfileId = "provider_profile_00000000000000000000000000";
+const fixtureCapabilityCatalog = deepFreeze(agentCapabilityCatalogSchema.parse([{
+  alias: "Fixture",
+  capabilities: ["image", "speech", "text", "video", "vision"],
+  model_display_name: "Fixture Agent Model",
+  model_id: "fixture-agent-model",
+  profile_id: fixtureProfileId,
+  provider_display_name: "Fixture",
+  provider_id: "fixture",
+}]));
 const fixtureModelDigest = digestSelection(
   fixtureProfileId,
   "fixture",
@@ -29,6 +41,7 @@ const fixtureModelDigest = digestSelection(
 );
 
 export interface AgentRuntimeSelectionV1 {
+  readonly capability_catalog: AgentCapabilityCatalogV1;
   readonly model_digest: string;
   readonly model_id: string;
   readonly profile_id: string;
@@ -65,6 +78,7 @@ export function createAgentRuntimeFactory(
   const selection = async (): Promise<AgentRuntimeSelectionV1 | undefined> => {
     if (fixtureEnabled) {
       return Object.freeze({
+        capability_catalog: fixtureCapabilityCatalog,
         model_digest: fixtureModelDigest,
         model_id: "fixture-agent-model",
         profile_id: fixtureProfileId,
@@ -134,10 +148,34 @@ export function createAgentRuntimeFactory(
 
   return Object.freeze({
     async availability(): Promise<AgentAvailabilityV1> {
-      const selected = await selection();
-      return selected === undefined
-        ? { available: false, reason: "provider_unavailable" }
-        : { available: true, provider_profile_id: selected.profile_id };
+      if (fixtureEnabled) {
+        return {
+          available: true,
+          capability_catalog: fixtureCapabilityCatalog,
+          provider_profile_id: fixtureProfileId,
+        };
+      }
+      let lease: ProviderRegistryLease | undefined;
+      try {
+        lease = options.providerHost.retainCurrent();
+        const selected = selectionFromLease(lease);
+        return selected === undefined
+          ? { available: false, reason: "provider_unavailable" }
+          : {
+              available: true,
+              capability_catalog: selected.capability_catalog,
+              provider_profile_id: selected.profile_id,
+            };
+      } catch (error) {
+        return {
+          available: false,
+          reason: error instanceof AgentCatalogProjectionError
+            ? "registry_invalid"
+            : "provider_unavailable",
+        };
+      } finally {
+        lease?.release();
+      }
     },
     runtime,
     selection,
@@ -160,7 +198,9 @@ function selectionFromLease(
     )
   );
   if (profile === undefined) return undefined;
+  const capabilityCatalog = capabilityCatalogFromLease(lease);
   return Object.freeze({
+    capability_catalog: capabilityCatalog,
     model_digest: digestSelection(
       selected.profile_id,
       selected.provider_id,
@@ -173,6 +213,92 @@ function selectionFromLease(
     snapshot_id: lease.snapshot_id,
   });
 }
+
+function capabilityCatalogFromLease(
+  lease: ProviderRegistryLease,
+): AgentCapabilityCatalogV1 {
+  const profiles = new Map(lease.snapshot.profiles.map((profile) => [profile.profile_id, profile]));
+  const entries: unknown[] = [];
+  for (const { model, profile_id: profileId } of lease.catalog) {
+    const profile = profiles.get(profileId);
+    if (
+      profile === undefined ||
+      !profile.enabled ||
+      !model.verified ||
+      model.provider_id !== profile.provider_id ||
+      !profile.models.some((candidate) =>
+        candidate.model_id === model.model_id &&
+        candidate.provider_id === model.provider_id &&
+        candidate.verified
+      )
+    ) continue;
+    const capabilities = model.capabilities
+      .filter((capability): capability is AgentCapability => capability !== "workflow")
+      .sort(compareText);
+    if (capabilities.length === 0) continue;
+    entries.push({
+      alias: profile.alias,
+      capabilities,
+      model_display_name: model.model_id,
+      model_id: model.model_id,
+      profile_id: profile.profile_id,
+      provider_display_name: profile.display_name,
+      provider_id: profile.provider_id,
+    });
+  }
+  for (const { profile_id: profileId, workflow } of lease.workflow_catalog) {
+    const profile = profiles.get(profileId);
+    const model = profile?.models.find((candidate) =>
+      candidate.model_id === workflow.model_id &&
+      candidate.provider_id === workflow.provider_id &&
+      candidate.verified &&
+      candidate.capabilities.includes("workflow")
+    );
+    if (profile === undefined || !profile.enabled || model === undefined) continue;
+    entries.push({
+      alias: profile.alias,
+      capabilities: [...workflow.capabilities].sort(compareText),
+      model_display_name: model.model_id,
+      model_id: model.model_id,
+      profile_id: profile.profile_id,
+      provider_display_name: profile.display_name,
+      provider_id: profile.provider_id,
+      workflow: {
+        display_name: workflow.display_name,
+        workflow_id: workflow.workflow_id,
+      },
+    });
+  }
+  entries.sort((left, right) => {
+    const a = left as {
+      readonly model_id: string;
+      readonly profile_id: string;
+      readonly workflow?: { readonly workflow_id: string } | undefined;
+    };
+    const b = right as typeof a;
+    return compareText(a.profile_id, b.profile_id) ||
+      compareText(a.model_id, b.model_id) ||
+      compareText(a.workflow?.workflow_id ?? "", b.workflow?.workflow_id ?? "");
+  });
+  const parsed = agentCapabilityCatalogSchema.safeParse(entries);
+  if (!parsed.success) throw new AgentCatalogProjectionError();
+  return deepFreeze(parsed.data);
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function deepFreeze<T>(value: T, visited = new WeakSet<object>()): T {
+  if (value === null || typeof value !== "object" || visited.has(value)) return value;
+  visited.add(value);
+  for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) {
+    if ("value" in descriptor) deepFreeze(descriptor.value, visited);
+  }
+  return Object.freeze(value);
+}
+
+class AgentCatalogProjectionError extends Error {}
 
 function digestSelection(
   profileId: string,

@@ -23,6 +23,21 @@ const template = templateBundleRefSchema.parse({
   id: "onepix.1080x1920.asset-default",
   version: "1.0.0",
 });
+const ANALYSIS_SELECTION = {
+  model_id: "qwen-vl-max",
+  profile_id: "provider_profile_01j00000000000000000000001",
+  provider_id: "dashscope",
+} as const;
+const TEXT_SELECTION = {
+  model_id: "qwen-max",
+  profile_id: "provider_profile_01j00000000000000000000002",
+  provider_id: "dashscope",
+} as const;
+const SPEECH_SELECTION = {
+  model_id: "speech-model",
+  profile_id: "provider_profile_01j00000000000000000000003",
+  provider_id: "fixture",
+} as const;
 
 function resource(index: number) {
   return resourceRefSchema.parse({
@@ -78,23 +93,29 @@ function videoProbe(duration: number): NormalizedProbe {
 
 function initializedContext() {
   const input = createAssetBasedInput({
+    analysis_selection: ANALYSIS_SELECTION,
     animation: {
       mode: "provider",
       parameters: {
         motion_strength: 0.5,
         use_narration_audio_as_driving_audio: true,
       },
-      selection: { model_id: "wan-i2v", provider_id: "dashscope" },
+      selection: {
+        model_id: "wan-i2v",
+        profile_id: "provider_profile_01j00000000000000000000004",
+        provider_id: "dashscope",
+      },
     },
     assets: [
       { display_name: "cover.png", kind: "image", resource: resource(1) },
       { display_name: "alternate.png", kind: "image", resource: resource(2) },
     ],
     intent: "Introduce the collection",
-    schema_version: 1,
+    schema_version: 2,
+    speech: { mode: "direct", selection: SPEECH_SELECTION },
+    text_selection: TEXT_SELECTION,
     title: "Collection",
   }, {
-    defaultAnalysis: { model_id: "qwen-vl-max", provider_id: "dashscope" },
     defaultTemplate: template,
   });
   const scenes = [
@@ -269,7 +290,7 @@ describe("AssetBased production", () => {
 
     expect(fixture.calls.speech).toHaveLength(3);
     expect(fixture.calls.speech[0]).toMatchObject({
-      selection: null,
+      selection: SPEECH_SELECTION,
       workflow_key: "frame.0.speech.0",
     });
     expect(fixture.calls.concatAudio).toHaveLength(1);

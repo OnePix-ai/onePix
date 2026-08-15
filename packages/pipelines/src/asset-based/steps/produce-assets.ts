@@ -215,9 +215,7 @@ export async function produceAssetBasedAssets(
             text,
             voice: context.input.speech.voice_id,
             }),
-            selection: context.input.speech.mode === "workflow"
-              ? context.input.speech.selection
-              : null,
+            selection: context.input.speech.selection,
             workflow_key: `frame.${String(frameIndex)}.speech.${String(narrationIndex)}`,
           }, signal, runtime),
           context.task_id,

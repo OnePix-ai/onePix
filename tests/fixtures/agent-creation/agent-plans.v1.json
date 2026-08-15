@@ -68,12 +68,17 @@
               "runninghub_concurrency": 1
             },
             "mode": "fixed",
-            "schema_version": 1,
+            "schema_version": 2,
             "speech": {
-              "mode": "local",
+              "mode": "direct",
               "reference_audio": null,
-              "speed": 1.2,
-              "voice_id": "zh-CN-YunjianNeural"
+              "selection": {
+                "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
+                "provider_id": "fixture-provider"
+              },
+              "speed": 1,
+              "voice_id": "fixture-voice"
             },
             "split_mode": "paragraph",
             "template": {
@@ -83,10 +88,18 @@
             },
             "template_params": null,
             "text": "Create a concise product launch video.",
+            "text_selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
             "video_fps": 30,
             "visual": {
               "max_prompt_words": 60,
-              "min_prompt_words": 30
+              "min_prompt_words": 30,
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
             }
           },
           "kind": "standard"
@@ -186,7 +199,24 @@
             "version": "1.0.0"
           }
         ],
-        "context_digest": "79b84b72ea8f13c73dbb80fd3a6b67a51f63734373866af7e1d61abf96d45206",
+        "capability_catalog": [
+          {
+            "alias": "Fixture",
+            "capabilities": [
+              "image",
+              "speech",
+              "text",
+              "video",
+              "vision"
+            ],
+            "model_display_name": "Fixture model",
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_display_name": "Fixture provider",
+            "provider_id": "fixture-provider"
+          }
+        ],
+        "context_digest": "3ba815533abcb0169edf2f571c1570f7ed8f511f784df4abf12fe212e09dca92",
         "context_items": [
           {
             "citation": {
@@ -210,7 +240,7 @@
           }
         ],
         "prompt_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-        "registry_digest": "2c5e384e156629a4b5f560ea6c4989b8f657c3f78d66311fb69a5acb7c4ce940",
+        "registry_digest": "68797dccca48afb3c2286696cc81594af27f2f8a98533b6fd906a6b2323e6617",
         "schema_version": 2,
         "skill_manifests": [
           {
@@ -243,12 +273,17 @@
             "runninghub_concurrency": 1
           },
           "mode": "fixed",
-          "schema_version": 1,
+          "schema_version": 2,
           "speech": {
-            "mode": "local",
+            "mode": "direct",
             "reference_audio": null,
-            "speed": 1.2,
-            "voice_id": "zh-CN-YunjianNeural"
+            "selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
+            "speed": 1,
+            "voice_id": "fixture-voice"
           },
           "split_mode": "paragraph",
           "template": {
@@ -258,10 +293,18 @@
           },
           "template_params": null,
           "text": "Create a concise product launch video.",
+          "text_selection": {
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_id": "fixture-provider"
+          },
           "video_fps": 30,
           "visual": {
             "max_prompt_words": 60,
-            "min_prompt_words": 30
+            "min_prompt_words": 30,
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_id": "fixture-provider"
           }
         },
         "kind": "standard"
@@ -319,8 +362,9 @@
         ],
         "execution_request": {
           "input": {
-            "analysis": {
+            "analysis_selection": {
               "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
               "provider_id": "fixture-provider"
             },
             "animation": {
@@ -347,12 +391,17 @@
               "runninghub_concurrency": 1
             },
             "intent": "",
-            "schema_version": 1,
+            "schema_version": 2,
             "speech": {
-              "mode": "local",
+              "mode": "direct",
               "reference_audio": null,
-              "speed": 1.2,
-              "voice_id": "zh-CN-YunjianNeural"
+              "selection": {
+                "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
+                "provider_id": "fixture-provider"
+              },
+              "speed": 1,
+              "voice_id": "fixture-voice"
             },
             "target_duration_seconds": 30,
             "template": {
@@ -361,6 +410,11 @@
               "version": "1.0.0"
             },
             "template_params": null,
+            "text_selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
             "title": "",
             "video_fps": 30
           },
@@ -461,7 +515,24 @@
             "version": "1.0.0"
           }
         ],
-        "context_digest": "71b9134d75ef5f43671a452412c1acdf1fac16b79cfb7512e5643136229757c7",
+        "capability_catalog": [
+          {
+            "alias": "Fixture",
+            "capabilities": [
+              "image",
+              "speech",
+              "text",
+              "video",
+              "vision"
+            ],
+            "model_display_name": "Fixture model",
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_display_name": "Fixture provider",
+            "provider_id": "fixture-provider"
+          }
+        ],
+        "context_digest": "535162b45cb8294df53ff2fbf8cf4254be0321ec841f82ec486857927e0fc20b",
         "context_items": [
           {
             "citation": {
@@ -485,7 +556,7 @@
           }
         ],
         "prompt_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-        "registry_digest": "9f1af0f902b293537122047e58cc6972f78eead417eb5f85434c44fedc4a5b76",
+        "registry_digest": "41847f19bd7df03d3c335d706820579c5b444ca6f081c53fb41c285fb2ee9d8f",
         "schema_version": 2,
         "skill_manifests": [
           {
@@ -509,8 +580,9 @@
       },
       "expected_execution_request": {
         "input": {
-          "analysis": {
+          "analysis_selection": {
             "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
             "provider_id": "fixture-provider"
           },
           "animation": {
@@ -537,12 +609,17 @@
             "runninghub_concurrency": 1
           },
           "intent": "",
-          "schema_version": 1,
+          "schema_version": 2,
           "speech": {
-            "mode": "local",
+            "mode": "direct",
             "reference_audio": null,
-            "speed": 1.2,
-            "voice_id": "zh-CN-YunjianNeural"
+            "selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
+            "speed": 1,
+            "voice_id": "fixture-voice"
           },
           "target_duration_seconds": 30,
           "template": {
@@ -551,6 +628,11 @@
             "version": "1.0.0"
           },
           "template_params": null,
+          "text_selection": {
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_id": "fixture-provider"
+          },
           "title": "",
           "video_fps": 30
         },
@@ -616,19 +698,30 @@
               "task_id": "task_agent_plan"
             },
             "mode": "custom",
-            "schema_version": 1,
+            "schema_version": 2,
             "script": "Introduce the approved product in one sentence.",
             "speech": {
-              "mode": "local",
+              "mode": "direct",
               "reference_audio": null,
-              "speed": 1.2,
-              "voice_id": "zh-CN-YunjianNeural"
+              "selection": {
+                "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
+                "provider_id": "fixture-provider"
+              },
+              "speed": 1,
+              "voice_id": "fixture-voice"
+            },
+            "text_selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
             },
             "user_direction": "",
             "video": {
               "parameters": {},
               "selection": {
                 "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
                 "provider_id": "fixture-provider"
               }
             }
@@ -730,7 +823,24 @@
             "version": "1.0.0"
           }
         ],
-        "context_digest": "39efb943ff60e3528f630c8906279947282f38f41ab67a2acc3a70e4cd75f261",
+        "capability_catalog": [
+          {
+            "alias": "Fixture",
+            "capabilities": [
+              "image",
+              "speech",
+              "text",
+              "video",
+              "vision"
+            ],
+            "model_display_name": "Fixture model",
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_display_name": "Fixture provider",
+            "provider_id": "fixture-provider"
+          }
+        ],
+        "context_digest": "5aafa6185a801935dee5ba43b389a990d432e9df7218e29f37f8cab9c66145fc",
         "context_items": [
           {
             "citation": {
@@ -754,7 +864,7 @@
           }
         ],
         "prompt_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-        "registry_digest": "83afb8f4997d587fb8bc6b5c15f53dfcbe1ef709bc61dcb7f14aa4c8a092b284",
+        "registry_digest": "0cd311f3c4761f0c57a83e9a593dc5821d1a4411c96e5536c68559709341cb1d",
         "schema_version": 2,
         "skill_manifests": [
           {
@@ -785,19 +895,30 @@
             "task_id": "task_agent_plan"
           },
           "mode": "custom",
-          "schema_version": 1,
+          "schema_version": 2,
           "script": "Introduce the approved product in one sentence.",
           "speech": {
-            "mode": "local",
+            "mode": "direct",
             "reference_audio": null,
-            "speed": 1.2,
-            "voice_id": "zh-CN-YunjianNeural"
+            "selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
+            "speed": 1,
+            "voice_id": "fixture-voice"
+          },
+          "text_selection": {
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_id": "fixture-provider"
           },
           "user_direction": "",
           "video": {
             "parameters": {},
             "selection": {
               "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
               "provider_id": "fixture-provider"
             }
           }
@@ -868,9 +989,10 @@
             ],
             "parameters": {},
             "prompt": "Use a slow camera push-in.",
-            "schema_version": 1,
+            "schema_version": 2,
             "selection": {
               "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
               "provider_id": "fixture-provider"
             },
             "width": 1280
@@ -972,7 +1094,24 @@
             "version": "1.0.0"
           }
         ],
-        "context_digest": "7fce3d0a3eefbfa751e0fcacefea6d9b7172cd329269a70a96b3c7b0b17f76fc",
+        "capability_catalog": [
+          {
+            "alias": "Fixture",
+            "capabilities": [
+              "image",
+              "speech",
+              "text",
+              "video",
+              "vision"
+            ],
+            "model_display_name": "Fixture model",
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_display_name": "Fixture provider",
+            "provider_id": "fixture-provider"
+          }
+        ],
+        "context_digest": "2851d08cdbe7e3635e9237ff55ccfb1a861467b32ea9902ccd935aa6766345cf",
         "context_items": [
           {
             "citation": {
@@ -996,7 +1135,7 @@
           }
         ],
         "prompt_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-        "registry_digest": "8b5f78749800ac7b954ca4907f45657d770c2cd5761994c38ea99df2c53bcf33",
+        "registry_digest": "0bf689e5f8ee09db82f14c8b2255af1ea30a5eefa433ece74a78356bff093c7d",
         "schema_version": 2,
         "skill_manifests": [
           {
@@ -1031,9 +1170,10 @@
           ],
           "parameters": {},
           "prompt": "Use a slow camera push-in.",
-          "schema_version": 1,
+          "schema_version": 2,
           "selection": {
             "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
             "provider_id": "fixture-provider"
           },
           "width": 1280
@@ -1108,9 +1248,10 @@
               "schema_version": 1,
               "task_id": "task_agent_plan"
             },
-            "schema_version": 1,
+            "schema_version": 2,
             "selection": {
               "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
               "provider_id": "fixture-provider"
             },
             "width": 1280
@@ -1212,7 +1353,24 @@
             "version": "1.0.0"
           }
         ],
-        "context_digest": "0a66f9d0500c276221f7f6901886796f269a5537fbcce570d738b41fc32402e6",
+        "capability_catalog": [
+          {
+            "alias": "Fixture",
+            "capabilities": [
+              "image",
+              "speech",
+              "text",
+              "video",
+              "vision"
+            ],
+            "model_display_name": "Fixture model",
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_display_name": "Fixture provider",
+            "provider_id": "fixture-provider"
+          }
+        ],
+        "context_digest": "20c8a1fb37e2fea74917e02ea0f503540a424c5f95b740cb4d7f7a36309a0102",
         "context_items": [
           {
             "citation": {
@@ -1236,7 +1394,7 @@
           }
         ],
         "prompt_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-        "registry_digest": "c5d3203ab11663b26e16ae7187707970d5e663e28aadaceb01e759228750d0ab",
+        "registry_digest": "eb928b63c57ee653fce6564615325b9d5b164bd2e5ed066a0f4cbc765a959527",
         "schema_version": 2,
         "skill_manifests": [
           {
@@ -1275,9 +1433,10 @@
             "schema_version": 1,
             "task_id": "task_agent_plan"
           },
-          "schema_version": 1,
+          "schema_version": 2,
           "selection": {
             "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
             "provider_id": "fixture-provider"
           },
           "width": 1280
@@ -1339,12 +1498,28 @@
           "input": {
             "configuration": {
               "n_scenes": 3,
+              "speech": {
+                "mode": "direct",
+                "selection": {
+                  "model_id": "fixture-model",
+                  "profile_id": "provider_profile_01j00000000000000000000000",
+                  "provider_id": "fixture-provider"
+                },
+                "speed": 1,
+                "voice_id": "fixture-voice"
+              },
+              "text_selection": {
+                "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
+                "provider_id": "fixture-provider"
+              },
               "visual": {
                 "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
                 "provider_id": "fixture-provider"
               }
             },
-            "schema_version": 1,
+            "schema_version": 2,
             "title_prefix": "Launch",
             "topics": [
               "First feature",
@@ -1448,7 +1623,24 @@
             "version": "1.0.0"
           }
         ],
-        "context_digest": "772e897c84eac23513f326e819c417e6909520d2cfb01bf3aa75d826e0cff6b8",
+        "capability_catalog": [
+          {
+            "alias": "Fixture",
+            "capabilities": [
+              "image",
+              "speech",
+              "text",
+              "video",
+              "vision"
+            ],
+            "model_display_name": "Fixture model",
+            "model_id": "fixture-model",
+            "profile_id": "provider_profile_01j00000000000000000000000",
+            "provider_display_name": "Fixture provider",
+            "provider_id": "fixture-provider"
+          }
+        ],
+        "context_digest": "517ea993189c3c3de871d0211d2b51a12aa631f773312929bdc1a9f906a374fe",
         "context_items": [
           {
             "citation": {
@@ -1472,7 +1664,7 @@
           }
         ],
         "prompt_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-        "registry_digest": "2c5e384e156629a4b5f560ea6c4989b8f657c3f78d66311fb69a5acb7c4ce940",
+        "registry_digest": "68797dccca48afb3c2286696cc81594af27f2f8a98533b6fd906a6b2323e6617",
         "schema_version": 2,
         "skill_manifests": [
           {
@@ -1498,12 +1690,28 @@
         "input": {
           "configuration": {
             "n_scenes": 3,
+            "speech": {
+              "mode": "direct",
+              "selection": {
+                "model_id": "fixture-model",
+                "profile_id": "provider_profile_01j00000000000000000000000",
+                "provider_id": "fixture-provider"
+              },
+              "speed": 1,
+              "voice_id": "fixture-voice"
+            },
+            "text_selection": {
+              "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
+              "provider_id": "fixture-provider"
+            },
             "visual": {
               "model_id": "fixture-model",
+              "profile_id": "provider_profile_01j00000000000000000000000",
               "provider_id": "fixture-provider"
             }
           },
-          "schema_version": 1,
+          "schema_version": 2,
           "title_prefix": "Launch",
           "topics": [
             "First feature",

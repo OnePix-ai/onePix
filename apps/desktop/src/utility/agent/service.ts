@@ -5,6 +5,7 @@ import {
   agentGoalRequestSchema,
   agentPlanRequestV2Schema,
   agentSessionSchema,
+  MAX_AGENT_CONTEXT_BYTES,
   type AgentGoalRequestV1 as InternalAgentGoalRequestV1,
   type AgentToolMetadataV1,
   type AgentSessionV1,
@@ -39,8 +40,6 @@ import {
 import type {
   AgentRuntimeFactory,
 } from "./runtime-factory.js";
-
-const MAX_DESKTOP_AGENT_CONTEXT_BYTES = 4_096;
 
 type AgentCommand = Extract<UtilityCommand, { type: `agent.${string}` }>;
 
@@ -123,7 +122,8 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort {
     if (selection === undefined) throw new Error("agent_provider_unavailable");
     const assembled = await this.#dependencies.context.assemble({
       available_pipelines: pipelines,
-      max_context_bytes: MAX_DESKTOP_AGENT_CONTEXT_BYTES,
+      capability_catalog: selection.capability_catalog,
+      max_context_bytes: MAX_AGENT_CONTEXT_BYTES,
       prompt_digest: this.#dependencies.promptDigest,
       request,
       selected_skills: [selectedSkill],

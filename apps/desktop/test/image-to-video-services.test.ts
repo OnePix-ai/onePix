@@ -35,6 +35,7 @@ const TASK_ID = "task_01k00000000000000000000000" as const;
 const SIGNAL = new AbortController().signal;
 const DIRECT_PROFILE_ID = "provider_profile_01j00000000000000000000000";
 const WORKFLOW_PROFILE_ID = "provider_profile_01j00000000000000000000001";
+const STAGING_PROFILE_ID = "provider_profile_01j00000000000000000000002";
 const DIRECT_SELECTION = {
   model_id: "wan2.7-i2v-2026-04-25",
   profile_id: DIRECT_PROFILE_ID,
@@ -50,19 +51,6 @@ const WORKFLOW_SELECTION = {
   profile_id: WORKFLOW_PROFILE_ID,
   provider_id: "runninghub",
   workflow_id: "i2v-ltx2",
-};
-const DIRECT_LEGACY_SELECTION = {
-  model_id: DIRECT_SELECTION.model_id,
-  provider_id: DIRECT_SELECTION.provider_id,
-};
-const R2V_LEGACY_SELECTION = {
-  model_id: R2V_SELECTION.model_id,
-  provider_id: R2V_SELECTION.provider_id,
-};
-const WORKFLOW_LEGACY_SELECTION = {
-  model_id: WORKFLOW_SELECTION.model_id,
-  provider_id: WORKFLOW_SELECTION.provider_id,
-  workflow_id: WORKFLOW_SELECTION.workflow_id,
 };
 
 function digest(bytes: Uint8Array): string {
@@ -338,7 +326,7 @@ function createHarness(options: {
         media_kind: "video",
         registry_identity: descriptor.workflow_id,
         runninghub_eligible: true,
-        selection: WORKFLOW_LEGACY_SELECTION,
+        selection: WORKFLOW_SELECTION,
         supports_cancel: descriptor.supports_cancel,
       })),
     },
@@ -418,8 +406,8 @@ function generationRequest(
     parameters: { duration_seconds: 4 },
     prompt: "Slow camera push-in",
     selection: source === "direct"
-      ? DIRECT_LEGACY_SELECTION
-      : WORKFLOW_LEGACY_SELECTION,
+      ? DIRECT_SELECTION
+      : WORKFLOW_SELECTION,
     source,
     task_id: TASK_ID,
     width: 1_280,
@@ -440,6 +428,52 @@ function runtime(initialRef?: string): PipelineStepRuntime {
 }
 
 describe("Utility Image-to-Video services", () => {
+  it("routes two same-provider models by exact profile before provider I/O", async () => {
+    const harness = createHarness();
+    const duplicateLease = {
+      ...harness.lease,
+      catalog: [
+        ...harness.lease.catalog,
+        { alias: "Staging", model: directModel, profile_id: STAGING_PROFILE_ID },
+      ],
+    } as unknown as ProviderRegistryLease;
+    const factory = createUtilityImageToVideoTaskServiceFactory({
+      ...harness.dependencies,
+      standardTaskServices: {
+        create: (candidate: ProviderRegistryLease) => ({
+          definition: {},
+          lease: candidate,
+          services: harness.standardServices,
+          snapshot: candidate.snapshot,
+        }) as never,
+      },
+    });
+    const services = factory.create(duplicateLease).services;
+
+    await expect(services.capabilities.resolve({
+      selection: DIRECT_SELECTION,
+      task_id: TASK_ID,
+    }, SIGNAL)).resolves.toEqual({
+      selection: DIRECT_SELECTION,
+      source: "direct",
+    });
+    await expect(services.capabilities.resolve({
+      selection: { ...DIRECT_SELECTION, profile_id: STAGING_PROFILE_ID },
+      task_id: TASK_ID,
+    }, SIGNAL)).resolves.toEqual({
+      selection: { ...DIRECT_SELECTION, profile_id: STAGING_PROFILE_ID },
+      source: "direct",
+    });
+    await expect(services.generation.generate({
+      ...generationRequest("direct"),
+      selection: {
+        ...DIRECT_SELECTION,
+        profile_id: "provider_profile_01j00000000000000000000999",
+      },
+    }, SIGNAL, runtime())).rejects.toMatchObject({ code: "CONFIG_MISSING" });
+    expect(harness.generateVideo).not.toHaveBeenCalled();
+  });
+
   it("binds exact direct/workflow capabilities and one provider snapshot", async () => {
     const harness = createHarness();
     const context = harness.factory.create(harness.lease);
@@ -447,15 +481,15 @@ describe("Utility Image-to-Video services", () => {
     expect(context.lease).toBe(harness.lease);
     expect(context.snapshot).toBe(harness.lease.snapshot);
     await expect(context.services.capabilities.resolve({
-      selection: DIRECT_LEGACY_SELECTION,
+      selection: DIRECT_SELECTION,
       task_id: TASK_ID,
-    }, SIGNAL)).resolves.toEqual({ selection: DIRECT_LEGACY_SELECTION, source: "direct" });
+    }, SIGNAL)).resolves.toEqual({ selection: DIRECT_SELECTION, source: "direct" });
     await expect(context.services.capabilities.resolve({
-      selection: WORKFLOW_LEGACY_SELECTION,
+      selection: WORKFLOW_SELECTION,
       task_id: TASK_ID,
-    }, SIGNAL)).resolves.toEqual({ selection: WORKFLOW_LEGACY_SELECTION, source: "workflow" });
+    }, SIGNAL)).resolves.toEqual({ selection: WORKFLOW_SELECTION, source: "workflow" });
     await expect(context.services.capabilities.resolve({
-      selection: R2V_LEGACY_SELECTION,
+      selection: R2V_SELECTION,
       task_id: TASK_ID,
     }, SIGNAL)).rejects.toMatchObject({ code: "CONFIG_MISSING" });
 

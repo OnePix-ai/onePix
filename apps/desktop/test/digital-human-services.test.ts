@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 
-import type { PipelineStepRuntime } from "@onepix/application";
+import type {
+  CapabilitySelection,
+  PipelineStepRuntime,
+} from "@onepix/application";
 import {
   artifactRefSchema,
   resourceRefSchema,
@@ -11,6 +14,7 @@ import { normalizeProbe } from "@onepix/media";
 import type {
   ModelDescriptor,
   ProviderCapability,
+  ProviderConfigSnapshot,
   SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
@@ -30,6 +34,29 @@ const intended = createDigitalHumanIntendedArtifacts(TASK_ID);
 const TEXT_PROFILE_ID = "provider_profile_01j00000000000000000000000";
 const MEDIA_PROFILE_ID = "provider_profile_01j00000000000000000000001";
 const WORKFLOW_PROFILE_ID = "provider_profile_01j00000000000000000000002";
+const STAGING_TEXT_PROFILE_ID = "provider_profile_01j00000000000000000000003";
+
+function assertDirectCapability(
+  snapshot: ProviderConfigSnapshot,
+  selection: CapabilitySelection,
+  capability: ProviderCapability,
+): void {
+  const matches = snapshot.profiles.filter((candidate) =>
+    candidate.enabled &&
+    candidate.profile_id === selection.profile_id &&
+    candidate.provider_id === selection.provider_id &&
+    selection.workflow_id === undefined &&
+    candidate.models.some((candidateModel) =>
+      candidateModel.verified &&
+      candidateModel.model_id === selection.model_id &&
+      candidateModel.provider_id === selection.provider_id &&
+      candidateModel.capabilities.includes(capability)
+    )
+  );
+  if (matches.length !== 1) {
+    throw new TypeError("Fixture provider capability selection is unavailable");
+  }
+}
 
 function model(
   providerId: string,
@@ -141,6 +168,11 @@ const videoProbe = normalizeProbe({
 function createHarness(options: { abortCollect?: AbortController } = {}) {
   const snapshot = createProviderConfigSnapshot({
     defaults: {
+      speech: {
+        model_id: "speech-runtime",
+        profile_id: TEXT_PROFILE_ID,
+        provider_id: "fixture",
+      },
       text: {
         model_id: "text-model",
         profile_id: TEXT_PROFILE_ID,
@@ -150,6 +182,7 @@ function createHarness(options: { abortCollect?: AbortController } = {}) {
     profiles: [
       profile(TEXT_PROFILE_ID, "fixture", "fixture", [
         model("fixture", "text-model", ["text"], "fixture"),
+        model("fixture", "speech-runtime", ["speech"], "fixture"),
       ]),
       profile(MEDIA_PROFILE_ID, "dashscope", "dashscope-media", [
         model("dashscope", "wan2.7-image", ["image"], "dashscope-media"),
@@ -224,23 +257,35 @@ function createHarness(options: { abortCollect?: AbortController } = {}) {
     }),
   };
   const calls: string[] = [];
-  const generateImage = vi.fn(async (_request: unknown) => ({
+  const imageProviderGenerate = vi.fn(async (_request: unknown) => ({
     artifact: providerImage,
     path: "providers/presenter.png",
     size: providerImageBytes.byteLength,
   }));
-  const synthesizeSpeech = vi.fn(async (_request: unknown) => ({
+  const speechProviderSynthesize = vi.fn(async (_request: unknown) => ({
     artifact: providerAudio,
     path: "providers/narration.wav",
     probe: audioProbe,
     size: providerAudioBytes.byteLength,
   }));
-  const generateVideo = vi.fn(async (_request: unknown) => ({
+  const videoProviderGenerate = vi.fn(async (_request: unknown) => ({
     artifact: providerVideo,
     path: "providers/video.mp4",
     probe: videoProbe,
     size: providerVideoBytes.byteLength,
   }));
+  const generateImage = vi.fn(async (request: { selection: CapabilitySelection }) => {
+    assertDirectCapability(snapshot, request.selection, "image");
+    return imageProviderGenerate(request);
+  });
+  const synthesizeSpeech = vi.fn(async (request: { selection: CapabilitySelection }) => {
+    assertDirectCapability(snapshot, request.selection, "speech");
+    return speechProviderSynthesize(request);
+  });
+  const generateVideo = vi.fn(async (request: { selection: CapabilitySelection }) => {
+    assertDirectCapability(snapshot, request.selection, "video");
+    return videoProviderGenerate(request);
+  });
   const submitWorkflow = vi.fn(async (request) => {
     calls.push(`submit:${String(request.parameters.operation)}`);
     return {
@@ -307,7 +352,10 @@ function createHarness(options: { abortCollect?: AbortController } = {}) {
         provider_id: "fixture",
       },
     },
-    resolveText: vi.fn(() => ({ generate: generateText })),
+    resolveText: vi.fn((selection: CapabilitySelection) => {
+      assertDirectCapability(snapshot, selection, "text");
+      return { generate: generateText };
+    }),
     snapshot,
     snapshot_id: snapshot.snapshot_id,
   };
@@ -351,13 +399,16 @@ function createHarness(options: { abortCollect?: AbortController } = {}) {
     generateImage,
     generateText,
     generateVideo,
+    imageProviderGenerate,
     lease,
     product,
     setCharacterMediaType(mediaType: string) {
       media.set(character.id, { bytes: characterBytes, mediaType });
     },
     standardServices,
+    speechProviderSynthesize,
     synthesizeSpeech,
+    videoProviderGenerate,
   };
 }
 
@@ -374,10 +425,15 @@ function runtime(calls: string[]): PipelineStepRuntime {
   };
 }
 
-function speech(mode: "local" | "workflow") {
-  return mode === "local" ? {
+function speech(mode: "direct" | "workflow") {
+  return mode === "direct" ? {
     mode,
     reference_audio: null,
+    selection: {
+      model_id: "speech-runtime",
+      profile_id: TEXT_PROFILE_ID,
+      provider_id: "fixture",
+    },
     speed: 1.2,
     voice_id: "zh-CN-YunjianNeural",
   } as const : {
@@ -385,6 +441,7 @@ function speech(mode: "local" | "workflow") {
     reference_audio: null,
     selection: {
       model_id: "workflow-runtime",
+      profile_id: WORKFLOW_PROFILE_ID,
       provider_id: "runninghub",
       workflow_id: "tts-index2",
     },
@@ -394,6 +451,64 @@ function speech(mode: "local" | "workflow") {
 }
 
 describe("Utility Digital Human services", () => {
+  it("routes product planning by its exact retained text profile", async () => {
+    const harness = createHarness();
+    const stagingSelection = {
+      model_id: "text-model",
+      profile_id: STAGING_TEXT_PROFILE_ID,
+      provider_id: "fixture",
+    } as const;
+    const snapshot = createProviderConfigSnapshot({
+      defaults: harness.lease.snapshot.defaults,
+      profiles: [
+        ...harness.lease.snapshot.profiles,
+        {
+          ...profile(STAGING_TEXT_PROFILE_ID, "fixture", "fixture", [
+            model("fixture", "text-model", ["text"], "fixture"),
+          ]),
+          alias: "fixture Staging",
+        },
+      ],
+      revision: 2,
+      schema_version: 4,
+    });
+    const resolveText = vi.fn((selection: CapabilitySelection) => {
+      assertDirectCapability(snapshot, selection, "text");
+      return { generate: harness.generateText };
+    });
+    const lease = {
+      ...harness.lease,
+      resolveText,
+      snapshot,
+      snapshot_id: snapshot.snapshot_id,
+    };
+    const factory = createUtilityDigitalHumanTaskServiceFactory({
+      ...harness.dependencies,
+      standardTaskServices: {
+        create: (candidate) => ({
+          definition: {},
+          lease: candidate,
+          services: harness.standardServices,
+          snapshot: candidate.snapshot,
+        }) as never,
+      },
+    });
+
+    await expect(factory.create(lease as never).services.content.productScript({
+      max_output_tokens: 8_192,
+      prompt: "DIGITAL_HUMAN_PRODUCT_SCRIPT_V1\nProduct",
+      response_format: "text",
+      selection: stagingSelection,
+      temperature: 0,
+    }, SIGNAL)).resolves.toBe("Generated product narration.");
+
+    expect(resolveText).toHaveBeenCalledWith(stagingSelection);
+    expect(harness.generateText).toHaveBeenCalledWith(
+      expect.objectContaining({ selection: stagingSelection }),
+      SIGNAL,
+    );
+  });
+
   it("resolves text lazily and binds one provider snapshot", async () => {
     const harness = createHarness();
     const context = harness.factory.create(harness.lease as never);
@@ -402,6 +517,7 @@ describe("Utility Digital Human services", () => {
       max_output_tokens: 8_192,
       prompt: "DIGITAL_HUMAN_PRODUCT_SCRIPT_V1\nProduct",
       response_format: "text",
+      selection: harness.lease.snapshot.defaults.text!,
       temperature: 0,
     }, SIGNAL)).resolves.toBe("Generated product narration.");
     expect(harness.lease.resolveText).toHaveBeenCalledOnce();
@@ -410,7 +526,7 @@ describe("Utility Digital Human services", () => {
     expect(context.snapshot).toBe(harness.lease.snapshot);
   });
 
-  it("publishes custom/direct image, local speech, and direct R2V under exact intended identities", async () => {
+  it("publishes custom/direct image, direct speech, and direct R2V under exact intended identities", async () => {
     const harness = createHarness();
     const services = harness.factory.create(harness.lease as never).services;
     const materialized = await services.assets.materializeCharacter({
@@ -424,14 +540,18 @@ describe("Utility Digital Human services", () => {
       parameters: { prompt_extend: false },
       product: harness.product,
       script: "Product narration.",
-      selection: { model_id: "wan2.7-image", provider_id: "dashscope" },
+      selection: {
+        model_id: "wan2.7-image",
+        profile_id: MEDIA_PROFILE_ID,
+        provider_id: "dashscope",
+      },
       task_id: TASK_ID,
       user_direction: "Face camera.",
     }, SIGNAL, runtime(harness.calls));
     const narration = await services.assets.synthesizeSpeech({
       output: intended.narration,
       script: "Product narration.",
-      speech: speech("local"),
+      speech: speech("direct"),
       task_id: TASK_ID,
     }, SIGNAL, runtime(harness.calls));
     const video = await services.assets.generateTalkingVideo({
@@ -439,7 +559,11 @@ describe("Utility Digital Human services", () => {
       output: intended.video,
       parameters: { duration: 3 },
       presenter: presenter.artifact,
-      selection: { model_id: "wan2.7-r2v-2026-06-12", provider_id: "dashscope" },
+      selection: {
+        model_id: "wan2.7-r2v-2026-06-12",
+        profile_id: MEDIA_PROFILE_ID,
+        provider_id: "dashscope",
+      },
       task_id: TASK_ID,
       user_direction: "Face camera.",
     }, SIGNAL, runtime(harness.calls));
@@ -461,6 +585,70 @@ describe("Utility Digital Human services", () => {
         { kind: "driving_audio", resource: narration.artifact },
       ],
     });
+  });
+
+  it("fails closed on wrong direct profiles before each provider call", async () => {
+    const harness = createHarness();
+    const services = harness.factory.create(harness.lease as never).services;
+    const wrongTextSelection = {
+      model_id: "text-model",
+      profile_id: MEDIA_PROFILE_ID,
+      provider_id: "fixture",
+    } as const;
+    await expect(services.content.productScript({
+      max_output_tokens: 8_192,
+      prompt: "DIGITAL_HUMAN_PRODUCT_SCRIPT_V1",
+      response_format: "text",
+      selection: wrongTextSelection,
+      temperature: 0,
+    }, SIGNAL)).rejects.toBeDefined();
+    expect(harness.generateText).not.toHaveBeenCalled();
+
+    await expect(services.assets.composePresenter({
+      character: harness.character,
+      output: intended.presenter,
+      parameters: {},
+      product: harness.product,
+      script: "Narration.",
+      selection: {
+        model_id: "wan2.7-image",
+        profile_id: TEXT_PROFILE_ID,
+        provider_id: "dashscope",
+      },
+      task_id: TASK_ID,
+      user_direction: "",
+    }, SIGNAL, runtime(harness.calls))).rejects.toBeDefined();
+    expect(harness.imageProviderGenerate).not.toHaveBeenCalled();
+
+    await expect(services.assets.synthesizeSpeech({
+      output: intended.narration,
+      script: "Narration.",
+      speech: {
+        ...speech("direct"),
+        selection: {
+          model_id: "speech-runtime",
+          profile_id: MEDIA_PROFILE_ID,
+          provider_id: "fixture",
+        },
+      },
+      task_id: TASK_ID,
+    }, SIGNAL, runtime(harness.calls))).rejects.toBeDefined();
+    expect(harness.speechProviderSynthesize).not.toHaveBeenCalled();
+
+    await expect(services.assets.generateTalkingVideo({
+      narration: artifact(intended.narration.artifact.id, "audio", new Uint8Array([8])),
+      output: intended.video,
+      parameters: {},
+      presenter: artifact(intended.presenter.artifact.id, "image", new Uint8Array([9])),
+      selection: {
+        model_id: "wan2.7-r2v-2026-06-12",
+        profile_id: TEXT_PROFILE_ID,
+        provider_id: "dashscope",
+      },
+      task_id: TASK_ID,
+      user_direction: "",
+    }, SIGNAL, runtime(harness.calls))).rejects.toBeDefined();
+    expect(harness.videoProviderGenerate).not.toHaveBeenCalled();
   });
 
   it("normalizes non-PNG custom characters before exact publication", async () => {
@@ -519,6 +707,7 @@ describe("Utility Digital Human services", () => {
       script: "Product narration.",
       selection: {
         model_id: "workflow-runtime",
+        profile_id: WORKFLOW_PROFILE_ID,
         provider_id: "runninghub",
         workflow_id: "digital-customize",
       },
@@ -538,6 +727,7 @@ describe("Utility Digital Human services", () => {
       presenter: presenter.artifact,
       selection: {
         model_id: "workflow-runtime",
+        profile_id: WORKFLOW_PROFILE_ID,
         provider_id: "runninghub",
         workflow_id: "digital-combination",
       },
@@ -565,6 +755,7 @@ describe("Utility Digital Human services", () => {
       presenter,
       selection: {
         model_id: "workflow-runtime",
+        profile_id: WORKFLOW_PROFILE_ID,
         provider_id: "runninghub",
         workflow_id: "digital-combination",
       },

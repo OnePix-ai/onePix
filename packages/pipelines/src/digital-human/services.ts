@@ -1,6 +1,6 @@
 import type {
   Clock,
-  DigitalHumanInputV1,
+  DigitalHumanInputV2,
   JsonObject,
   PipelineStepRuntime,
 } from "@onepix/application";
@@ -19,6 +19,7 @@ export interface ProductScriptRequest {
   readonly max_output_tokens: 8_192;
   readonly prompt: string;
   readonly response_format: "text";
+  readonly selection: DigitalHumanInputV2["text_selection"];
   readonly temperature: 0;
 }
 
@@ -43,7 +44,7 @@ export interface ComposePresenterRequest {
   readonly product: ResourceRef;
   readonly script: string;
   readonly selection: Extract<
-    DigitalHumanInputV1,
+    DigitalHumanInputV2,
     { readonly mode: "product" }
   >["presenter"]["selection"];
   readonly task_id: TaskId;
@@ -53,7 +54,7 @@ export interface ComposePresenterRequest {
 export interface DigitalHumanSpeechRequest {
   readonly output: DigitalHumanIntendedArtifact;
   readonly script: string;
-  readonly speech: DigitalHumanInputV1["speech"];
+  readonly speech: DigitalHumanInputV2["speech"];
   readonly task_id: TaskId;
 }
 
@@ -62,7 +63,7 @@ export interface GenerateTalkingVideoRequest {
   readonly output: DigitalHumanIntendedArtifact;
   readonly parameters: JsonObject;
   readonly presenter: ArtifactRef;
-  readonly selection: DigitalHumanInputV1["video"]["selection"];
+  readonly selection: DigitalHumanInputV2["video"]["selection"];
   readonly task_id: TaskId;
   readonly user_direction: string;
 }

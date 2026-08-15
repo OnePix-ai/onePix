@@ -3,19 +3,14 @@ import {
   type TemplateBundleRef,
 } from "@onepix/domain";
 
-import {
-  legacyCapabilitySelectionSchema,
-  type LegacyCapabilitySelection,
-} from "../capability-legacy.js";
+import { normalizeSpeechInput } from "../speech.js";
 import {
   assetBasedDraftInputSchema,
   assetBasedInputSchema,
-  type AssetBasedInputV1,
+  type AssetBasedInputV2,
 } from "./contracts.js";
-import { normalizeLegacySpeechInput } from "../speech.js";
 
 export interface CreateAssetBasedInputOptions {
-  readonly defaultAnalysis: LegacyCapabilitySelection;
   readonly defaultTemplate: TemplateBundleRef;
 }
 
@@ -30,8 +25,7 @@ function deepFreeze<T>(value: T): T {
 export function createAssetBasedInput(
   draftValue: unknown,
   options: CreateAssetBasedInputOptions,
-): AssetBasedInputV1 {
-  const defaultAnalysis = legacyCapabilitySelectionSchema.parse(options.defaultAnalysis);
+): AssetBasedInputV2 {
   const defaultTemplate = templateBundleRefSchema.parse(options.defaultTemplate);
   const draft = assetBasedDraftInputSchema.parse(draftValue);
   const music = draft.bgm?.music ?? null;
@@ -51,7 +45,7 @@ export function createAssetBasedInput(
     : { mode: "none" as const };
   const title = draft.title ?? "";
   return deepFreeze(assetBasedInputSchema.parse({
-    analysis: draft.analysis ?? defaultAnalysis,
+    analysis_selection: draft.analysis_selection,
     animation,
     assets: draft.assets,
     bgm,
@@ -59,11 +53,12 @@ export function createAssetBasedInput(
       runninghub_concurrency: draft.execution?.runninghub_concurrency ?? 1,
     },
     intent: draft.intent ?? title,
-    schema_version: 1,
-    speech: normalizeLegacySpeechInput(draft.speech),
+    schema_version: 2,
+    speech: normalizeSpeechInput(draft.speech),
     target_duration_seconds: draft.target_duration_seconds ?? 30,
     template: draft.template ?? defaultTemplate,
     template_params: draft.template_params ?? null,
+    text_selection: draft.text_selection,
     title,
     video_fps: draft.video_fps ?? 30,
   }));

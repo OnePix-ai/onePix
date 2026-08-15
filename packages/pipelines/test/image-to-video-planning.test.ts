@@ -26,17 +26,19 @@ const IGNORED_IMAGE = resource(2);
 
 function input(selection: {
   readonly model_id: string;
+  readonly profile_id: string;
   readonly provider_id: string;
   readonly workflow_id?: string;
 } = {
   model_id: "wan2.7-i2v-2026-04-25",
+  profile_id: "provider_profile_01j00000000000000000000001",
   provider_id: "dashscope",
 }) {
   return createImageToVideoInput({
     images: [FIRST_IMAGE, IGNORED_IMAGE],
     parameters: {},
     prompt: "Slow camera push-in",
-    schema_version: 1,
+    schema_version: 2,
     selection,
   });
 }
@@ -146,13 +148,18 @@ describe("Image-to-Video capability resolution", () => {
   it.each([
     [
       "direct",
-      { model_id: "wan2.7-i2v-2026-04-25", provider_id: "dashscope" },
+      {
+        model_id: "wan2.7-i2v-2026-04-25",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "dashscope",
+      },
       "direct",
     ],
     [
       "workflow",
       {
         model_id: "workflow-runtime",
+        profile_id: "provider_profile_01j00000000000000000000002",
         provider_id: "runninghub",
         workflow_id: "i2v-ltx2",
       },
@@ -181,12 +188,17 @@ describe("Image-to-Video capability resolution", () => {
 
   it.each([
     ["forged model", {
-      selection: { model_id: "forged", provider_id: "dashscope" },
+      selection: {
+        model_id: "forged",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "dashscope",
+      },
       source: "direct",
     }],
     ["workflow-bearing direct", {
       selection: {
         model_id: "wan2.7-i2v-2026-04-25",
+        profile_id: "provider_profile_01j00000000000000000000001",
         provider_id: "dashscope",
         workflow_id: "i2v-forged",
       },
@@ -195,6 +207,7 @@ describe("Image-to-Video capability resolution", () => {
     ["workflow source without workflow identity", {
       selection: {
         model_id: "wan2.7-i2v-2026-04-25",
+        profile_id: "provider_profile_01j00000000000000000000001",
         provider_id: "dashscope",
       },
       source: "workflow",

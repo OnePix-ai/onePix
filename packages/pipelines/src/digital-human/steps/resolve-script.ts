@@ -36,6 +36,7 @@ export async function resolveDigitalHumanScript(
           user_direction: context.input.user_direction,
         }),
         response_format: "text",
+        selection: context.input.text_selection,
         temperature: 0,
       }, signal);
       throwIfCancelled(signal);

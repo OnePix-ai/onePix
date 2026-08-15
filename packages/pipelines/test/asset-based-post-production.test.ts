@@ -28,6 +28,21 @@ const template = templateBundleRefSchema.parse({
   id: "onepix.1080x1920.asset-default",
   version: "1.0.0",
 });
+const ANALYSIS_SELECTION = {
+  model_id: "qwen-vl-max",
+  profile_id: "provider_profile_01j00000000000000000000001",
+  provider_id: "dashscope",
+} as const;
+const TEXT_SELECTION = {
+  model_id: "qwen-max",
+  profile_id: "provider_profile_01j00000000000000000000002",
+  provider_id: "dashscope",
+} as const;
+const SPEECH_SELECTION = {
+  model_id: "speech-model",
+  profile_id: "provider_profile_01j00000000000000000000003",
+  provider_id: "fixture",
+} as const;
 const resource = resourceRefSchema.parse({
   digest: "b".repeat(64),
   id: "res_00000000000000000000000001",
@@ -68,12 +83,14 @@ const segmentArtifact = artifact("art_000000000000000000000000sg", "video", "3")
 
 function producedContext() {
   const input = createAssetBasedInput({
+    analysis_selection: ANALYSIS_SELECTION,
     assets: [{ display_name: "cover.png", kind: "image", resource }],
     intent: "Introduce the collection",
-    schema_version: 1,
+    schema_version: 2,
+    speech: { mode: "direct", selection: SPEECH_SELECTION },
+    text_selection: TEXT_SELECTION,
     title: "Collection",
   }, {
-    defaultAnalysis: { model_id: "qwen-vl-max", provider_id: "dashscope" },
     defaultTemplate: template,
   });
   return assetBasedContextSchema.parse({

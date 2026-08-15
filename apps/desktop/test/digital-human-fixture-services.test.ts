@@ -19,6 +19,21 @@ import { StandardArtifactManifestRegistry } from
 const TASK_ID = "task_01k00000000000000000000000" as const;
 const SIGNAL = new AbortController().signal;
 const intended = createDigitalHumanIntendedArtifacts(TASK_ID);
+const FIXTURE_SELECTION = {
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+} as const;
+const IMAGE_SELECTION = {
+  model_id: "wan2.7-image",
+  profile_id: "provider_profile_00000000000000000000000001",
+  provider_id: "dashscope",
+} as const;
+const VIDEO_SELECTION = {
+  model_id: "wan2.7-r2v-2026-06-12",
+  profile_id: "provider_profile_00000000000000000000000002",
+  provider_id: "dashscope",
+} as const;
 
 function digest(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -100,7 +115,7 @@ function createHarness() {
       width: 1_080,
     }],
   });
-  const generateImage = vi.fn(async () => {
+  const generateImage = vi.fn(async (_request: { readonly selection: typeof IMAGE_SELECTION }) => {
     operations.push("image.generate");
     return {
       artifact: publish(`art_${"0".repeat(24)}fi`, "image", new Uint8Array([7]), "fixture/image.png"),
@@ -108,7 +123,7 @@ function createHarness() {
       size: 1,
     };
   });
-  const generateVideo = vi.fn(async () => {
+  const generateVideo = vi.fn(async (_request: { readonly selection: typeof VIDEO_SELECTION }) => {
     operations.push("video.generate");
     return {
       artifact: publish(`art_${"0".repeat(24)}fv`, "video", new Uint8Array([9]), "fixture/video.mp4"),
@@ -117,7 +132,9 @@ function createHarness() {
       size: 1,
     };
   });
-  const synthesizeSpeech = vi.fn(async () => {
+  const synthesizeSpeech = vi.fn(async (_request: {
+    readonly selection: typeof FIXTURE_SELECTION;
+  }) => {
     operations.push("speech.synthesize");
     return {
       artifact: publish(`art_${"0".repeat(24)}fa`, "audio", new Uint8Array([8]), "fixture/audio.wav"),
@@ -184,7 +201,15 @@ function createHarness() {
     media: standard.media as never,
     standard: standard as never,
   });
-  return { character, operations, product, services };
+  return {
+    character,
+    generateImage,
+    generateVideo,
+    operations,
+    product,
+    services,
+    synthesizeSpeech,
+  };
 }
 
 describe("Utility Digital Human fixture services", () => {
@@ -194,6 +219,7 @@ describe("Utility Digital Human fixture services", () => {
       max_output_tokens: 8_192,
       prompt: "DIGITAL_HUMAN_PRODUCT_SCRIPT_V1\nProduct name (JSON): \"OnePix Camera\"",
       response_format: "text",
+      selection: FIXTURE_SELECTION,
       temperature: 0,
     }, SIGNAL)).resolves.toContain("OnePix Camera");
     const presenter = await harness.services.assets.composePresenter({
@@ -202,7 +228,7 @@ describe("Utility Digital Human fixture services", () => {
       parameters: {},
       product: harness.product,
       script: "OnePix Camera narration.",
-      selection: { model_id: "wan2.7-image", provider_id: "dashscope" },
+      selection: IMAGE_SELECTION,
       task_id: TASK_ID,
       user_direction: "",
     }, SIGNAL, runtime());
@@ -210,8 +236,9 @@ describe("Utility Digital Human fixture services", () => {
       output: intended.narration,
       script: "OnePix Camera narration.",
       speech: {
-        mode: "local",
+        mode: "direct",
         reference_audio: null,
+        selection: FIXTURE_SELECTION,
         speed: 1.2,
         voice_id: "zh-CN-YunjianNeural",
       },
@@ -222,7 +249,7 @@ describe("Utility Digital Human fixture services", () => {
       output: intended.video,
       parameters: {},
       presenter: presenter.artifact,
-      selection: { model_id: "wan2.7-r2v-2026-06-12", provider_id: "dashscope" },
+      selection: VIDEO_SELECTION,
       task_id: TASK_ID,
       user_direction: "",
     }, SIGNAL, runtime());
@@ -233,6 +260,81 @@ describe("Utility Digital Human fixture services", () => {
       "speech.synthesize",
       "video.generate",
     ]);
+    expect(harness.generateImage.mock.calls[0]?.[0].selection).toEqual(IMAGE_SELECTION);
+    expect(harness.synthesizeSpeech.mock.calls[0]?.[0].selection).toEqual(FIXTURE_SELECTION);
+    expect(harness.generateVideo.mock.calls[0]?.[0].selection).toEqual(VIDEO_SELECTION);
+  });
+
+  it("rejects an unavailable text profile before fixture provider execution", async () => {
+    const harness = createHarness();
+    await expect(harness.services.content.productScript({
+      max_output_tokens: 8_192,
+      prompt: "DIGITAL_HUMAN_PRODUCT_SCRIPT_V1",
+      response_format: "text",
+      selection: { ...FIXTURE_SELECTION, profile_id: IMAGE_SELECTION.profile_id },
+      temperature: 0,
+    }, SIGNAL)).rejects.toBeDefined();
+    expect(harness.operations).toEqual([]);
+  });
+
+  it("rejects an unavailable presenter profile before fixture provider execution", async () => {
+    const harness = createHarness();
+    await expect(harness.services.assets.composePresenter({
+      character: harness.character,
+      output: intended.presenter,
+      parameters: {},
+      product: harness.product,
+      script: "Narration.",
+      selection: { ...IMAGE_SELECTION, profile_id: VIDEO_SELECTION.profile_id },
+      task_id: TASK_ID,
+      user_direction: "",
+    }, SIGNAL, runtime())).rejects.toBeDefined();
+    expect(harness.generateImage).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unavailable speech profile before fixture provider execution", async () => {
+    const harness = createHarness();
+    await expect(harness.services.assets.synthesizeSpeech({
+      output: intended.narration,
+      script: "Narration.",
+      speech: {
+        mode: "direct",
+        reference_audio: null,
+        selection: { ...FIXTURE_SELECTION, profile_id: IMAGE_SELECTION.profile_id },
+        speed: 1.2,
+        voice_id: "zh-CN-YunjianNeural",
+      },
+      task_id: TASK_ID,
+    }, SIGNAL, runtime())).rejects.toBeDefined();
+    expect(harness.synthesizeSpeech).not.toHaveBeenCalled();
+  });
+
+  it("rejects an unavailable video profile before fixture provider execution", async () => {
+    const harness = createHarness();
+    const presenter = artifactRefSchema.parse({
+      digest: "0".repeat(64),
+      id: `art_${"0".repeat(24)}pr`,
+      kind: "image",
+      schema_version: 1,
+      task_id: TASK_ID,
+    });
+    const narration = artifactRefSchema.parse({
+      digest: "1".repeat(64),
+      id: `art_${"0".repeat(24)}nr`,
+      kind: "audio",
+      schema_version: 1,
+      task_id: TASK_ID,
+    });
+    await expect(harness.services.assets.generateTalkingVideo({
+      narration,
+      output: intended.video,
+      parameters: {},
+      presenter,
+      selection: { ...VIDEO_SELECTION, profile_id: IMAGE_SELECTION.profile_id },
+      task_id: TASK_ID,
+      user_direction: "",
+    }, SIGNAL, runtime())).rejects.toBeDefined();
+    expect(harness.generateVideo).not.toHaveBeenCalled();
   });
 
   it("materializes custom characters without text or image generation", async () => {
@@ -256,8 +358,9 @@ describe("Utility Digital Human fixture services", () => {
       output: intended.narration,
       script: "[onepix-fixture-delay-once] Resume this task.",
       speech: {
-        mode: "local",
+        mode: "direct",
         reference_audio: null,
+        selection: FIXTURE_SELECTION,
         speed: 1.2,
         voice_id: "zh-CN-YunjianNeural",
       },
@@ -268,10 +371,7 @@ describe("Utility Digital Human fixture services", () => {
       output: intended.video,
       parameters: {},
       presenter: presenter.artifact,
-      selection: {
-        model_id: "wan2.7-r2v-2026-06-12",
-        provider_id: "dashscope",
-      },
+      selection: VIDEO_SELECTION,
       task_id: TASK_ID,
       user_direction: "",
     } as const;

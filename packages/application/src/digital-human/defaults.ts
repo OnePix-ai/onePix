@@ -1,18 +1,9 @@
-import {
-  legacyCapabilitySelectionSchema,
-  type LegacyCapabilitySelection,
-} from "../capability-legacy.js";
-import { normalizeLegacySpeechInput } from "../speech.js";
+import { normalizeSpeechInput } from "../speech.js";
 import {
   digitalHumanDraftInputSchema,
   digitalHumanInputSchema,
-  type DigitalHumanInputV1,
+  type DigitalHumanInputV2,
 } from "./contracts.js";
-
-export interface CreateDigitalHumanInputOptions {
-  readonly defaultPresenter: LegacyCapabilitySelection;
-  readonly defaultVideo: LegacyCapabilitySelection;
-}
 
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
@@ -24,19 +15,17 @@ function deepFreeze<T>(value: T): T {
 
 export function createDigitalHumanInput(
   draftValue: unknown,
-  options: CreateDigitalHumanInputOptions,
-): DigitalHumanInputV1 {
-  const defaultPresenter = legacyCapabilitySelectionSchema.parse(options.defaultPresenter);
-  const defaultVideo = legacyCapabilitySelectionSchema.parse(options.defaultVideo);
+): DigitalHumanInputV2 {
   const draft = digitalHumanDraftInputSchema.parse(draftValue);
   const shared = {
     character: draft.character,
-    schema_version: 1 as const,
-    speech: normalizeLegacySpeechInput(draft.speech),
+    schema_version: 2 as const,
+    speech: normalizeSpeechInput(draft.speech),
+    text_selection: draft.text_selection,
     user_direction: draft.user_direction?.trim() ?? "",
     video: {
-      parameters: draft.video?.parameters ?? {},
-      selection: draft.video?.selection ?? defaultVideo,
+      parameters: draft.video.parameters ?? {},
+      selection: draft.video.selection,
     },
   };
   const normalized = draft.mode === "product"
@@ -44,8 +33,8 @@ export function createDigitalHumanInput(
       ...shared,
       mode: "product" as const,
       presenter: {
-        parameters: draft.presenter?.parameters ?? {},
-        selection: draft.presenter?.selection ?? defaultPresenter,
+        parameters: draft.presenter.parameters ?? {},
+        selection: draft.presenter.selection,
       },
       product: draft.product,
       product_name: draft.product_name?.trim() ?? "",

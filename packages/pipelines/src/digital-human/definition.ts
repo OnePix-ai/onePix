@@ -8,6 +8,11 @@ import {
 
 import { defaultRetryPolicy } from "../retry.js";
 import {
+  projectV1InputCheckpointContext,
+  recoverLegacyCheckpointContext,
+  type LegacyInputRecovery,
+} from "../checkpoint-compatibility.js";
+import {
   standardProviderSnapshotTraceSchema,
   type StandardProviderSnapshotTrace,
 } from "../standard/contracts.js";
@@ -190,6 +195,7 @@ async function buildDigitalHumanResult(
 
 export interface DigitalHumanDefinitionOptions {
   readonly provider_snapshot: StandardProviderSnapshotTrace;
+  readonly recover_legacy_input?: LegacyInputRecovery<DigitalHumanInput> | undefined;
 }
 
 export type DigitalHumanDefinition = Omit<
@@ -207,11 +213,22 @@ export function createDigitalHumanDefinition(
   options?: DigitalHumanDefinitionOptions,
 ): DigitalHumanDefinition {
   const providerSnapshot = options === undefined
+    || options.provider_snapshot === undefined
     ? null
     : standardProviderSnapshotTraceSchema.parse(options.provider_snapshot);
+  const recoverLegacyInput = options?.recover_legacy_input;
+  if (recoverLegacyInput !== undefined && providerSnapshot === null) {
+    throw new TypeError(
+      "Digital Human V1 recovery requires a retained Provider snapshot",
+    );
+  }
   const contextSchema = Object.freeze({
     parse(value: unknown): DigitalHumanJsonContext {
-      const context = jsonContext(value);
+      const context = jsonContext(recoverLegacyCheckpointContext(
+        value,
+        digitalHumanContextSchema,
+        recoverLegacyInput,
+      ));
       const actual = context.provider_snapshot;
       const matches = providerSnapshot === null
         ? actual === null
@@ -232,6 +249,7 @@ export function createDigitalHumanDefinition(
     id: "digital-human",
     inputSchema: digitalHumanInputSchema,
     outputSchema: Object.freeze({ parse: jsonOutput }),
+    projectCheckpointContext: projectV1InputCheckpointContext,
     steps: Object.freeze([
       setupEnvironmentStep,
       resolveScriptStep,

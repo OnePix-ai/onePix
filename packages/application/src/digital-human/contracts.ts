@@ -1,11 +1,8 @@
 import { resourceRefSchema } from "@onepix/domain";
 import { z } from "zod";
 
-import { legacyCapabilitySelectionSchema } from "../capability-legacy.js";
-import {
-  legacyDraftSpeechSchema,
-  legacyNormalizedSpeechSchema,
-} from "../speech.js";
+import { capabilitySelectionSchema } from "../capability.js";
+import { draftSpeechSchema, normalizedSpeechSchema } from "../speech.js";
 import { standardSafeJsonRecordSchema } from "../standard/safety.js";
 
 const maxScriptCodePoints = 20_000;
@@ -31,28 +28,42 @@ function boundedNonBlankText(maximum: number) {
   });
 }
 
+const textSelectionSchema = capabilitySelectionSchema.superRefine(
+  (selection, context) => {
+    if (selection.workflow_id !== undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "Digital Human Text cannot select a workflow",
+        path: ["workflow_id"],
+      });
+    }
+  },
+);
+
 const draftCapabilityUseSchema = z.object({
   parameters: standardSafeJsonRecordSchema.optional(),
-  selection: legacyCapabilitySelectionSchema,
+  selection: capabilitySelectionSchema,
 }).strict();
 
 const normalizedCapabilityUseSchema = z.object({
   parameters: standardSafeJsonRecordSchema,
-  selection: legacyCapabilitySelectionSchema,
+  selection: capabilitySelectionSchema,
 }).strict();
 
 const draftCommonFields = {
   character: resourceRefSchema,
-  schema_version: z.literal(1),
-  speech: legacyDraftSpeechSchema.optional(),
+  schema_version: z.literal(2),
+  speech: draftSpeechSchema,
+  text_selection: textSelectionSchema,
   user_direction: boundedText(maxDirectionCodePoints).optional(),
-  video: draftCapabilityUseSchema.optional(),
+  video: draftCapabilityUseSchema,
 };
 
 const normalizedCommonFields = {
   character: resourceRefSchema,
-  schema_version: z.literal(1),
-  speech: legacyNormalizedSpeechSchema,
+  schema_version: z.literal(2),
+  speech: normalizedSpeechSchema,
+  text_selection: textSelectionSchema,
   user_direction: boundedText(maxDirectionCodePoints),
   video: normalizedCapabilityUseSchema,
 };
@@ -60,7 +71,7 @@ const normalizedCommonFields = {
 const draftProductInputSchema = z.object({
   ...draftCommonFields,
   mode: z.literal("product"),
-  presenter: draftCapabilityUseSchema.optional(),
+  presenter: draftCapabilityUseSchema,
   product: resourceRefSchema,
   product_name: boundedText(maxProductNameCodePoints).optional(),
   script: boundedText(maxScriptCodePoints).optional(),
@@ -141,7 +152,7 @@ export const digitalHumanInputSchema = z.discriminatedUnion("mode", [
   normalizedCustomInputSchema,
 ]).superRefine(validateResourceOwnership);
 
-export type DigitalHumanDraftInputV1 = z.output<typeof digitalHumanDraftInputSchema>;
-export type DigitalHumanInputV1 = z.output<typeof digitalHumanInputSchema>;
-export type DigitalHumanProductInputV1 = z.output<typeof normalizedProductInputSchema>;
-export type DigitalHumanCustomInputV1 = z.output<typeof normalizedCustomInputSchema>;
+export type DigitalHumanDraftInputV2 = z.output<typeof digitalHumanDraftInputSchema>;
+export type DigitalHumanInputV2 = z.output<typeof digitalHumanInputSchema>;
+export type DigitalHumanProductInputV2 = z.output<typeof normalizedProductInputSchema>;
+export type DigitalHumanCustomInputV2 = z.output<typeof normalizedCustomInputSchema>;

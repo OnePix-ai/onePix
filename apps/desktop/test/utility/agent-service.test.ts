@@ -1,6 +1,7 @@
 import {
   agentGoalRequestSchema,
   agentSessionSchema,
+  MAX_AGENT_CONTEXT_BYTES,
   type AgentRuntimePortV2,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
@@ -26,6 +27,7 @@ import {
 import {
   createAgentRuntimeFactory,
 } from "../../src/utility/agent/runtime-factory.js";
+import { createE2eAgentRuntime } from "../../src/utility/agent/e2e-fixture-runtime.js";
 import {
   createUtilityRuntime,
   type UtilityPort,
@@ -34,6 +36,20 @@ import {
 const NOW = "2026-08-05T09:00:00.000Z";
 const SESSION_ID = `agt_${"a".repeat(32)}`;
 const OWNER_TOKEN = `agt_owner_${"b".repeat(64)}`;
+const FIXTURE_SELECTION = {
+  model_id: "fixture-agent-model",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "fixture",
+} as const;
+const FIXTURE_CAPABILITY_CATALOG = [{
+  alias: "Fixture",
+  capabilities: ["image", "speech", "text", "video", "vision"],
+  model_display_name: "Fixture Agent Model",
+  model_id: "fixture-agent-model",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_display_name: "Fixture",
+  provider_id: "fixture",
+}] as const;
 const BUDGET = {
   max_approval_points: 0,
   max_cost_microunits: 0,
@@ -66,6 +82,86 @@ function internalSession(status: AgentSessionV1["status"] = "planning") {
 }
 
 describe("Agent runtime factory", () => {
+  it("freezes exact fixture selections into its Standard V2 execution request", async () => {
+    const runtime = createE2eAgentRuntime(templateBundleRefSchema.parse({
+      digest: "c".repeat(64),
+      id: "onepix.1080x1920.agent",
+      version: "1.0.0",
+    }));
+    const result = await runtime.plan({
+      ...GOAL,
+      agent_session_id: SESSION_ID,
+      budget: { ...BUDGET, max_approval_points: 1 },
+      pipeline: { id: "standard", version: "1.0.0" },
+      schema_version: 2,
+      target_artifacts: [{ kind: "video", path: `agent/${SESSION_ID}/output.mp4` }],
+    } as never, {
+      available_skills: [{ id: "script-to-video", version: "1.0.0" }],
+      available_tools: [{ id: "media.render", version: "1.0.0" }],
+      capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+      context_items: [],
+      skill_manifests: [{
+        allowed_tools: [{ id: "media.render", version: "1.0.0" }],
+        id: "script-to-video",
+        version: "1.0.0",
+      }],
+    } as never, { signal: new AbortController().signal });
+
+    expect(result).toMatchObject({
+      candidate: {
+        execution_request: {
+          input: {
+            schema_version: 2,
+            speech: { selection: FIXTURE_SELECTION },
+            text_selection: FIXTURE_SELECTION,
+            visual: expect.objectContaining(FIXTURE_SELECTION),
+          },
+          kind: "standard",
+        },
+      },
+      status: "candidate",
+    });
+  });
+
+  it("fails the fixture planner closed when a direct capability selection is ambiguous", async () => {
+    const runtime = createE2eAgentRuntime(templateBundleRefSchema.parse({
+      digest: "c".repeat(64),
+      id: "onepix.1080x1920.agent",
+      version: "1.0.0",
+    }));
+    const result = await runtime.plan({
+      ...GOAL,
+      agent_session_id: SESSION_ID,
+      budget: { ...BUDGET, max_approval_points: 1 },
+      pipeline: { id: "standard", version: "1.0.0" },
+      schema_version: 2,
+      target_artifacts: [{ kind: "video", path: `agent/${SESSION_ID}/output.mp4` }],
+    } as never, {
+      available_skills: [{ id: "script-to-video", version: "1.0.0" }],
+      available_tools: [{ id: "media.render", version: "1.0.0" }],
+      capability_catalog: [
+        ...FIXTURE_CAPABILITY_CATALOG,
+        {
+          alias: "Alternate",
+          capabilities: ["text"],
+          model_display_name: "Alternate Agent Model",
+          model_id: "alternate-agent-model",
+          profile_id: "provider_profile_00000000000000000000000001",
+          provider_display_name: "Alternate",
+          provider_id: "alternate",
+        },
+      ],
+      context_items: [],
+      skill_manifests: [{
+        allowed_tools: [{ id: "media.render", version: "1.0.0" }],
+        id: "script-to-video",
+        version: "1.0.0",
+      }],
+    } as never, { signal: new AbortController().signal });
+
+    expect(result).toEqual({ reason: "agent_disabled", status: "disabled" });
+  });
+
   it("reports provider_unavailable without resolving Text or invoking a runtime", async () => {
     let resolvedText = 0;
     let runtimeCalls = 0;
@@ -121,6 +217,7 @@ describe("Agent runtime factory", () => {
 
     expect(await development.availability()).toEqual({
       available: true,
+      capability_catalog: FIXTURE_CAPABILITY_CATALOG,
       provider_profile_id: "provider_profile_00000000000000000000000000",
     });
     expect(await packaged.availability()).toEqual({
@@ -128,6 +225,92 @@ describe("Agent runtime factory", () => {
       reason: "provider_unavailable",
     });
     expect(fixtureCalls).toHaveLength(0);
+  });
+
+  it("projects every enabled verified model and workflow from one retained lease", async () => {
+    let releases = 0;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainCurrent() {
+          return providerLeaseFixture(() => { releases += 1; });
+        },
+      },
+    });
+
+    const availability = await factory.availability();
+
+    expect(availability).toEqual({
+      available: true,
+      capability_catalog: [
+        {
+          alias: "Production",
+          capabilities: ["image", "text"],
+          model_display_name: "shared-model",
+          model_id: "shared-model",
+          profile_id: "provider_profile_01j00000000000000000000000",
+          provider_display_name: "Reviewed Provider",
+          provider_id: "reviewed-provider",
+        },
+        {
+          alias: "Production",
+          capabilities: ["speech"],
+          model_display_name: "shared-model",
+          model_id: "shared-model",
+          profile_id: "provider_profile_01j00000000000000000000000",
+          provider_display_name: "Reviewed Provider",
+          provider_id: "reviewed-provider",
+          workflow: {
+            display_name: "Reviewed speech workflow",
+            workflow_id: "speech-reviewed",
+          },
+        },
+        {
+          alias: "Staging",
+          capabilities: ["image", "text"],
+          model_display_name: "shared-model",
+          model_id: "shared-model",
+          profile_id: "provider_profile_01j00000000000000000000001",
+          provider_display_name: "Reviewed Provider",
+          provider_id: "reviewed-provider",
+        },
+      ],
+      provider_profile_id: "provider_profile_01j00000000000000000000000",
+    });
+    expect(releases).toBe(1);
+    const serialized = JSON.stringify(availability);
+    for (const forbidden of [
+      "credential_ref",
+      "secret-value",
+      "https://provider.example",
+      "provider_snapshot_",
+      "/private/",
+      "task_inventory",
+      "parameter_schema",
+    ]) {
+      expect(serialized).not.toContain(forbidden);
+    }
+  });
+
+  it("fails availability closed when safe catalog projection rejects a display identity", async () => {
+    let releases = 0;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainCurrent() {
+          const lease = providerLeaseFixture(() => { releases += 1; }) as never;
+          (lease as { snapshot: { profiles: Array<{ alias: string }> } }).snapshot.profiles[0]!.alias =
+            "/private/provider.json";
+          return lease;
+        },
+      },
+    });
+
+    await expect(factory.availability()).resolves.toEqual({
+      available: false,
+      reason: "registry_invalid",
+    });
+    expect(releases).toBe(1);
   });
 });
 
@@ -144,8 +327,11 @@ describe("DesktopAgentExecutionStartPort", () => {
     });
     const input = createStandardInput({
       mode: "fixed",
-      schema_version: 1,
+      schema_version: 2,
+      speech: { mode: "direct", selection: FIXTURE_SELECTION },
       text: "Create one concise scene.",
+      text_selection: FIXTURE_SELECTION,
+      visual: FIXTURE_SELECTION,
     }, {
       defaultTemplate: templateBundleRefSchema.parse({
         digest: "c".repeat(64),
@@ -184,9 +370,11 @@ describe("DesktopAgentExecutionStartPort", () => {
       input: {
         configuration: {
           n_scenes: 3,
-          visual: { max_prompt_words: 60, min_prompt_words: 30 },
+          speech: { mode: "direct", selection: FIXTURE_SELECTION },
+          text_selection: FIXTURE_SELECTION,
+          visual: { ...FIXTURE_SELECTION, max_prompt_words: 60, min_prompt_words: 30 },
         },
-        schema_version: 1,
+        schema_version: 2,
         topics: ["first", "second"],
       },
       kind: "batch",
@@ -221,8 +409,11 @@ describe("DesktopAgentExecutionStartPort", () => {
     });
     const standard = createStandardInput({
       mode: "fixed",
-      schema_version: 1,
+      schema_version: 2,
+      speech: { mode: "direct", selection: FIXTURE_SELECTION },
       text: "Create one concise scene.",
+      text_selection: FIXTURE_SELECTION,
+      visual: FIXTURE_SELECTION,
     }, {
       defaultTemplate: templateBundleRefSchema.parse({
         digest: "c".repeat(64),
@@ -237,9 +428,11 @@ describe("DesktopAgentExecutionStartPort", () => {
       input: {
         configuration: {
           n_scenes: 3,
-          visual: { max_prompt_words: 60, min_prompt_words: 30 },
+          speech: { mode: "direct", selection: FIXTURE_SELECTION },
+          text_selection: FIXTURE_SELECTION,
+          visual: { ...FIXTURE_SELECTION, max_prompt_words: 60, min_prompt_words: 30 },
         },
-        schema_version: 1,
+        schema_version: 2,
         topics: ["first"],
       },
       kind: "batch",
@@ -343,7 +536,8 @@ describe("AgentUtilityService", () => {
         async availability() {
           return {
             available: true,
-            provider_profile_id: "provider_profile_01j00000000000000000000000",
+            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+            provider_profile_id: "provider_profile_00000000000000000000000000",
           } as const;
         },
       },
@@ -391,6 +585,7 @@ describe("DesktopAgentPlanningPreparer", () => {
       runtime: {
         async selection() {
           return {
+            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
             model_digest: "d".repeat(64),
             model_id: "agent-model",
             profile_id: "provider_profile_01j00000000000000000000000",
@@ -418,6 +613,8 @@ describe("DesktopAgentPlanningPreparer", () => {
     });
     expect(prepared.expected_model_digest).toBe("d".repeat(64));
     expect(assemblyInputs).toEqual([expect.objectContaining({
+      capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+      max_context_bytes: MAX_AGENT_CONTEXT_BYTES,
       selected_skills: [{ id: "image-to-video", version: "1.0.0" }],
     })]);
     expect(JSON.stringify(prepared)).not.toContain("/tmp/");
@@ -475,4 +672,83 @@ function unavailableProviderHost() {
       } as never;
     },
   };
+}
+
+function providerLeaseFixture(onRelease: () => void) {
+  const adapter = { id: "reviewed-adapter", version: "1.0.0" } as const;
+  const model = {
+    adapter,
+    capabilities: ["text", "image", "workflow"],
+    input_modalities: ["text"],
+    model_id: "shared-model",
+    output_modalities: ["text"],
+    parameter_schema: { hidden: { type: "string" } },
+    provider_id: "reviewed-provider",
+    verified: true,
+    version: "1.0.0",
+  } as const;
+  const unverified = { ...model, model_id: "unverified-model", verified: false } as const;
+  const production = {
+    alias: "Production",
+    config: { private_setting: "secret-value" },
+    credential_ref: "cred_secret_value",
+    display_name: "Reviewed Provider",
+    enabled: true,
+    endpoint: { kind: "https", origin: "https://provider.example", proxy: null },
+    models: [model, unverified],
+    profile_id: "provider_profile_01j00000000000000000000000",
+    provider_id: "reviewed-provider",
+  } as const;
+  const staging = {
+    ...production,
+    alias: "Staging",
+    credential_ref: "cred_staging_secret_value",
+    models: [model],
+    profile_id: "provider_profile_01j00000000000000000000001",
+  } as const;
+  const disabled = {
+    ...production,
+    alias: "Disabled",
+    enabled: false,
+    models: [model],
+    profile_id: "provider_profile_01j00000000000000000000002",
+  } as const;
+  return {
+    catalog: [
+      { alias: production.alias, model, profile_id: production.profile_id },
+      { alias: production.alias, model: unverified, profile_id: production.profile_id },
+      { alias: staging.alias, model, profile_id: staging.profile_id },
+      { alias: disabled.alias, model, profile_id: disabled.profile_id },
+    ],
+    defaults: {
+      text: {
+        model_id: model.model_id,
+        profile_id: production.profile_id,
+        provider_id: production.provider_id,
+      },
+    },
+    release: onRelease,
+    resolveText() { throw new Error("not used"); },
+    snapshot: {
+      profiles: [production, staging, disabled],
+      snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+    },
+    snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+    workflow_catalog: [{
+      alias: production.alias,
+      profile_id: production.profile_id,
+      workflow: {
+        adapter,
+        capabilities: ["speech"],
+        digest: "b".repeat(64),
+        display_name: "Reviewed speech workflow",
+        model_id: model.model_id,
+        parameter_schema: { hidden: { type: "string" } },
+        provider_id: production.provider_id,
+        supports_cancel: false,
+        version: "1.0.0",
+        workflow_id: "speech-reviewed",
+      },
+    }],
+  } as never;
 }

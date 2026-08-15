@@ -5,6 +5,8 @@ import {
   agentPlanRequestV2Schema,
   preflightSafeJsonValue,
   type AgentContextV2,
+  type AgentCapability,
+  type AgentCapabilityCatalogEntryV1,
   type AgentPlanBundleV1,
   type AgentPlanRequestV2,
   type JsonPreflightOptions,
@@ -69,6 +71,77 @@ function sameSet(left: readonly string[], right: readonly string[]): boolean {
 
 function pipelineForExecution(request: AgentExecutionRequestV1): string {
   return request.kind === "batch" ? "standard" : request.kind;
+}
+
+interface ExactCapabilitySelectionValue {
+  readonly model_id: string;
+  readonly profile_id: string;
+  readonly provider_id: string;
+  readonly workflow_id?: string | undefined;
+}
+
+function selectionMatchesCatalogEntry(
+  selection: ExactCapabilitySelectionValue,
+  entry: AgentCapabilityCatalogEntryV1,
+): boolean {
+  return entry.profile_id === selection.profile_id &&
+    entry.provider_id === selection.provider_id &&
+    entry.model_id === selection.model_id &&
+    entry.workflow?.workflow_id === selection.workflow_id;
+}
+
+function assertReviewedSelection(
+  selection: ExactCapabilitySelectionValue,
+  capabilities: readonly AgentCapability[],
+  context: AgentContextV2,
+): void {
+  const matches = context.capability_catalog.filter((entry) =>
+    selectionMatchesCatalogEntry(selection, entry) &&
+    capabilities.some((capability) => entry.capabilities.includes(capability))
+  );
+  if (matches.length !== 1) {
+    throw new Error("Execution request selection does not match the reviewed capability catalog");
+  }
+}
+
+function assertExecutionSelectionsReviewed(
+  execution: AgentExecutionRequestV1,
+  context: AgentContextV2,
+): void {
+  switch (execution.kind) {
+    case "standard":
+      assertReviewedSelection(execution.input.text_selection, ["text"], context);
+      assertReviewedSelection(execution.input.speech.selection, ["speech"], context);
+      if (!("mode" in execution.input.visual)) {
+        assertReviewedSelection(execution.input.visual, ["image", "video"], context);
+      }
+      return;
+    case "batch":
+      assertReviewedSelection(execution.input.configuration.text_selection, ["text"], context);
+      assertReviewedSelection(execution.input.configuration.speech.selection, ["speech"], context);
+      assertReviewedSelection(execution.input.configuration.visual, ["image", "video"], context);
+      return;
+    case "asset-based":
+      assertReviewedSelection(execution.input.analysis_selection, ["vision"], context);
+      assertReviewedSelection(execution.input.text_selection, ["text"], context);
+      assertReviewedSelection(execution.input.speech.selection, ["speech"], context);
+      if (execution.input.animation.mode === "provider") {
+        assertReviewedSelection(execution.input.animation.selection, ["video"], context);
+      }
+      return;
+    case "digital-human":
+      assertReviewedSelection(execution.input.text_selection, ["text"], context);
+      assertReviewedSelection(execution.input.speech.selection, ["speech"], context);
+      assertReviewedSelection(execution.input.video.selection, ["video"], context);
+      if (execution.input.mode === "product") {
+        assertReviewedSelection(execution.input.presenter.selection, ["image"], context);
+      }
+      return;
+    case "image-to-video":
+    case "action-transfer":
+      assertReviewedSelection(execution.input.selection, ["video"], context);
+      return;
+  }
 }
 
 function deepFreeze<T>(value: T, visited = new WeakSet<object>()): T {
@@ -146,6 +219,7 @@ export class PlanValidator {
     }
 
     const execution = parseAgentExecutionRequest(candidate.execution_request);
+    assertExecutionSelectionsReviewed(execution, validation.context);
     const expectedPipelineId = pipelineForExecution(execution);
     if (
       referenceKey(candidate.plan.pipeline) !== referenceKey(validation.request.pipeline) ||

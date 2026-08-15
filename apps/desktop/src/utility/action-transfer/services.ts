@@ -5,7 +5,10 @@ import type {
   CapabilitySelection,
   PipelineStepRuntime,
 } from "@onepix/application";
-import { actionTransferInputSchema } from "@onepix/application";
+import {
+  actionTransferInputSchema,
+  recoverActionTransferInputV1,
+} from "@onepix/application";
 import {
   artifactRecordSchema,
   artifactRefSchema,
@@ -127,6 +130,8 @@ export function createUtilityActionTransferTaskServiceFactory(
       return Object.freeze({
         definition: createActionTransferDefinition({
           provider_snapshot: providerSnapshotTrace(lease.snapshot_id),
+          recover_legacy_input: (value) =>
+            recoverActionTransferInputV1(value, lease.snapshot),
         }),
         lease,
         services,
@@ -159,21 +164,11 @@ function createCapabilities(
       if (providerDuration === undefined) throw capabilityMissing;
       return actionTransferResolvedCapabilitySchema.parse({
         provider_duration_seconds: providerDuration,
-        selection: legacySelection(entry.selection),
+        selection: entry.selection,
         source: entry.source,
       });
     },
   });
-}
-
-function legacySelection(selection: CapabilitySelection) {
-  return {
-    model_id: selection.model_id,
-    provider_id: selection.provider_id,
-    ...(selection.workflow_id === undefined
-      ? {}
-      : { workflow_id: selection.workflow_id }),
-  };
 }
 
 function createGeneration(
@@ -305,7 +300,7 @@ async function workflowDescriptor(
   const request = parseStandardCapabilityResolveRequest({
     media_kind: "video",
     registry_identity: selection.workflow_id,
-    selection: legacySelection(selection),
+    selection,
   });
   const descriptor = parseStandardCapabilityResolution(
     request,
@@ -603,7 +598,7 @@ function parseGenerationRequest(
     parameters: request.parameters,
     prompt: request.prompt,
     reference_video: request.reference_video,
-    schema_version: 1,
+    schema_version: 2,
     selection: request.selection,
     width: request.width,
   });
@@ -661,13 +656,10 @@ function recordMatchesFinal(
 
 function sameSelection(
   left: ActionTransferCapabilityRecord["selection"],
-  right: {
-    readonly model_id: string;
-    readonly provider_id: string;
-    readonly workflow_id?: string | undefined;
-  },
+  right: CapabilitySelection,
 ): boolean {
   return left.model_id === right.model_id &&
+    left.profile_id === right.profile_id &&
     left.provider_id === right.provider_id &&
     left.workflow_id === right.workflow_id;
 }

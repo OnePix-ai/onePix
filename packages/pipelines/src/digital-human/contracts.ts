@@ -1,6 +1,6 @@
 import {
   digitalHumanInputSchema,
-  type DigitalHumanInputV1,
+  type DigitalHumanInputV2,
 } from "@onepix/application";
 import {
   artifactRefSchema,
@@ -277,7 +277,7 @@ function deepFreeze<T>(value: T): T {
 }
 
 export type DigitalHumanContextV1 = z.output<typeof digitalHumanContextSchema>;
-export type DigitalHumanInput = DigitalHumanInputV1;
+export type DigitalHumanInput = DigitalHumanInputV2;
 export type DigitalHumanIntendedArtifact = z.output<
   typeof digitalHumanIntendedPublicationSchema
 >;

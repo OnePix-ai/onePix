@@ -1,6 +1,7 @@
 import {
+  capabilitySelectionSchema,
   actionTransferInputSchema,
-  type ActionTransferInputV1,
+  type ActionTransferInputV2,
 } from "@onepix/application";
 import {
   artifactRefSchema,
@@ -11,7 +12,6 @@ import {
 import { intendedArtifactSchema, normalizedProbeSchema } from "@onepix/media";
 import { z } from "zod";
 
-import { legacyCapabilitySelectionSchema } from "../capability-legacy.js";
 import { standardProviderSnapshotTraceSchema } from "../standard/contracts.js";
 
 const intendedVideoId = `art_${"0".repeat(24)}vi`;
@@ -19,7 +19,7 @@ const intendedVideoPath = "video/final.mp4";
 const checkpoints = new Set([0, 10, 20, 85, 95, 100]);
 
 function sourceMatchesSelection(value: {
-  readonly selection: z.output<typeof legacyCapabilitySelectionSchema>;
+  readonly selection: z.output<typeof capabilitySelectionSchema>;
   readonly source: "direct" | "workflow";
 }): boolean {
   return (value.selection.workflow_id !== undefined) === (value.source === "workflow");
@@ -27,7 +27,7 @@ function sourceMatchesSelection(value: {
 
 export const actionTransferResolvedCapabilitySchema = z.object({
   provider_duration_seconds: z.number().int().safe().positive(),
-  selection: legacyCapabilitySelectionSchema,
+  selection: capabilitySelectionSchema,
   source: z.enum(["direct", "workflow"]),
 }).strict().superRefine((value, context) => {
   if (!sourceMatchesSelection(value)) {
@@ -109,10 +109,11 @@ function deepFreeze<T>(value: T): T {
 }
 
 function sameSelection(
-  left: z.output<typeof legacyCapabilitySelectionSchema>,
-  right: z.output<typeof legacyCapabilitySelectionSchema>,
+  left: z.output<typeof capabilitySelectionSchema>,
+  right: z.output<typeof capabilitySelectionSchema>,
 ): boolean {
   return left.model_id === right.model_id &&
+    left.profile_id === right.profile_id &&
     left.provider_id === right.provider_id &&
     left.workflow_id === right.workflow_id;
 }
@@ -276,7 +277,7 @@ export const actionTransferOutputSchema = z.object({
   reference_video: resourceRefSchema,
   reference_window_seconds: z.number().int().safe().min(1).max(30),
   schema_version: z.literal(1),
-  selection: legacyCapabilitySelectionSchema,
+  selection: capabilitySelectionSchema,
   source: z.enum(["direct", "workflow"]),
   task_id: taskIdSchema,
   warnings: warningsSchema,
@@ -318,7 +319,7 @@ export const actionTransferOutputSchema = z.object({
 });
 
 export type ActionTransferContextV1 = z.output<typeof actionTransferContextSchema>;
-export type ActionTransferInput = ActionTransferInputV1;
+export type ActionTransferInput = ActionTransferInputV2;
 export type ActionTransferIntendedVideo = z.output<
   typeof actionTransferIntendedVideoSchema
 >;
