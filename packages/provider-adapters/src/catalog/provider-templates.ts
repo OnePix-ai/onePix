@@ -18,9 +18,9 @@ import {
   seedreamImageParameterValidator,
 } from "../volcengine-ark/schemas.js";
 import {
-  listLlmProtocolBindings,
   type LlmProtocolBinding,
-} from "../llm/index.js";
+} from "../llm/binding.js";
+import { listLlmProtocolBindings } from "../llm/catalog.js";
 
 const BUILT_IN_VERSION = "1.0.0";
 const TEMPLATE_VERSION = 1;

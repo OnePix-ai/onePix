@@ -17,7 +17,7 @@ import {
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
 import type {
-  ProviderHttpRequest,
+  ProviderHttpRequestInput,
   ProviderHttpResponse,
 } from "@onepix/provider-adapters/node";
 
@@ -75,7 +75,7 @@ const TEXT_REQUEST: TextGenerationRequest = {
 };
 
 type HttpClient = {
-  request(input: ProviderHttpRequest, signal: AbortSignal): Promise<ProviderHttpResponse>;
+  request(input: ProviderHttpRequestInput, signal: AbortSignal): Promise<ProviderHttpResponse>;
 };
 
 class ManualClock implements ProviderSemaphoreClock {
@@ -110,18 +110,18 @@ class ManualClock implements ProviderSemaphoreClock {
 }
 
 class ScriptedHttp implements HttpClient {
-  readonly requests: ProviderHttpRequest[] = [];
+  readonly requests: ProviderHttpRequestInput[] = [];
   readonly scripts: Array<
     | ProviderHttpResponse
     | ProviderOperationError
-    | ((input: ProviderHttpRequest, signal: AbortSignal) => Promise<ProviderHttpResponse>)
+    | ((input: ProviderHttpRequestInput, signal: AbortSignal) => Promise<ProviderHttpResponse>)
   >;
 
   constructor(...scripts: ScriptedHttp["scripts"]) {
     this.scripts = [...scripts];
   }
 
-  async request(input: ProviderHttpRequest, signal: AbortSignal): Promise<ProviderHttpResponse> {
+  async request(input: ProviderHttpRequestInput, signal: AbortSignal): Promise<ProviderHttpResponse> {
     this.requests.push({
       ...input,
       ...(input.body === undefined ? {} : { body: new Uint8Array(input.body) }),
@@ -246,10 +246,15 @@ describe("OpenAI-compatible Text mapping", () => {
       headers: { accept: "application/json", "content-type": "application/json" },
       method: "POST",
       operation: "non-idempotent-submit",
-      origin: PROFILE.endpoint.origin,
-      path: "/v1/chat/completions",
       proxy: null,
     });
+    expect("target" in sent! ? sent.target.href : undefined)
+      .toBe(`${PROFILE.endpoint.origin}/v1/chat/completions`);
+    expect(sent).not.toHaveProperty("origin");
+    expect(sent).not.toHaveProperty("path");
+    expect(new TextDecoder().decode(sent?.body)).toBe(
+      '{"max_tokens":128,"messages":[{"content":"Describe a quiet city.","role":"user"}],"model":"fixture-text-model","n":1,"stream":false,"temperature":0.2}',
+    );
     expect(JSON.parse(new TextDecoder().decode(sent?.body))).toEqual({
       max_tokens: TEXT_REQUEST.max_output_tokens,
       messages: [{ content: TEXT_REQUEST.prompt, role: "user" }],
@@ -309,6 +314,33 @@ describe("OpenAI-compatible Text mapping", () => {
     });
     expect(JSON.stringify(error)).not.toContain("raw credential cause");
   });
+
+  it.each([
+    [401, "AUTHENTICATION_FAILED", false],
+    [403, "PERMISSION_DENIED", false],
+    [429, "RATE_LIMITED", true],
+    [503, "UPSTREAM_UNAVAILABLE", true],
+  ] as const)(
+    "maps an oversized provider status %i before bounded response parsing",
+    async (status, code, retryable) => {
+      const body = new Uint8Array(1024 * 1024 + 1);
+      body.fill(0x73);
+      const http = new ScriptedHttp({
+        body,
+        headers: status === 429 ? { "retry-after": "0" } : {},
+        status,
+      });
+      const { adapter } = adapterFor(http);
+
+      const error = await expectFailure(
+        adapter.generate(TEXT_REQUEST, new AbortController().signal),
+        code,
+        retryable,
+      );
+      expect(error.failure.detail).toBe("Provider operation failed");
+      expect(JSON.stringify(error)).not.toContain("ssssssss");
+    },
+  );
 
   it.each([
     [false, ["text", "json"] as const],
@@ -625,8 +657,9 @@ describe("operation policy and cleanup", () => {
     expect(http.requests[0]).toMatchObject({
       method: "POST",
       operation: "non-idempotent-submit",
-      path: "/v1/chat/completions",
     });
+    expect("target" in http.requests[0]! ? http.requests[0].target.href : undefined)
+      .toBe(`${PROFILE.endpoint.origin}/v1/chat/completions`);
   });
 
   it("preserves an OpenAI-owned non-retryable TIMEOUT from the request path", async () => {
@@ -726,9 +759,146 @@ describe("operation policy and cleanup", () => {
       retryable: false,
     });
   });
+
+  it("preserves cancellation before a credentialless generation attempt", async () => {
+    const { credential_ref: _credentialRef, ...profile } = PROFILE;
+    const http = new ScriptedHttp();
+    const { adapter } = adapterFor(http, { profile });
+    const controller = new AbortController();
+    controller.abort();
+
+    const error = await expectFailure(
+      adapter.generate(TEXT_REQUEST, controller.signal),
+      "CANCELLED",
+      false,
+    );
+    expect(error.failure).toMatchObject({
+      correlation_id: TEXT_REQUEST.correlation_id,
+      phase: "cancel",
+    });
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("preserves queued cancellation before a credentialless generation attempt", async () => {
+    const { credential_ref: _credentialRef, ...profile } = PROFILE;
+    const clock = new ManualClock();
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    let release: (() => void) | undefined;
+    const blocker = concurrency.run(
+      `${SNAPSHOT_ID}:${PROFILE.profile_id}:text`,
+      1,
+      { deadline_at_ms: 1_000, signal: new AbortController().signal },
+      () => new Promise<void>((resolve) => { release = resolve; }),
+    );
+    const http = new ScriptedHttp();
+    const adapter = new OpenAiCompatibleTextAdapter(profile, MODEL, {
+      clock,
+      concurrency,
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    });
+    const controller = new AbortController();
+    const queued = adapter.generate(TEXT_REQUEST, controller.signal);
+    await vi.waitFor(() => expect(clock.timers.size).toBe(1));
+    controller.abort();
+
+    const error = await expectFailure(queued, "CANCELLED", false);
+    expect(error.failure.phase).toBe("cancel");
+    expect(http.requests).toHaveLength(0);
+    release?.();
+    await expect(blocker).resolves.toBeUndefined();
+  });
+
+  it("preserves the credentialless local-http direct-adapter error timing", async () => {
+    const { credential_ref: _credentialRef, ...credentialless } = PROFILE;
+    const profile = {
+      ...credentialless,
+      endpoint: {
+        kind: "local-http" as const,
+        origin: "http://127.0.0.1:11434",
+        proxy: null,
+      },
+      result_origins: [],
+    } satisfies SafeProviderProfileV4;
+    const http = new ScriptedHttp();
+    const { adapter } = adapterFor(http, { profile });
+
+    await expectFailure(
+      adapter.generate(TEXT_REQUEST, new AbortController().signal),
+      "CONFIG_INVALID",
+      false,
+    );
+    expect(http.requests).toHaveLength(0);
+  });
 });
 
 describe("registration and models probe", () => {
+  it("prepares a credentialless HTTPS custom registration without provider I/O", async () => {
+    const { credential_ref: _credentialRef, ...credentialless } = PROFILE;
+    const clock = new ManualClock();
+    const http = new ScriptedHttp();
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const registration = createOpenAiCompatibleRegistration(credentialless, {
+      clock,
+      concurrency,
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    });
+
+    expect(registration.connection).toEqual({ mode: "local-validation" });
+    const adapter = registration.createText?.(MODEL, {
+      concurrency,
+      http: http as never,
+      profile: credentialless,
+      snapshot_id: SNAPSHOT_ID,
+    });
+    expect(adapter).toBeInstanceOf(OpenAiCompatibleTextAdapter);
+    const controller = new AbortController();
+    controller.abort();
+    await expectFailure(
+      (adapter as OpenAiCompatibleTextAdapter).testConnection(controller.signal),
+      "CANCELLED",
+      false,
+    );
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("rejects a forged custom adapter identity before registration or provider I/O", () => {
+    const forgedAdapter = { id: "forged-adapter", version: "9.9.9" } as const;
+    const forgedModel = {
+      ...MODEL,
+      adapter: forgedAdapter,
+    } satisfies ModelDescriptor;
+    const forgedProfile = {
+      ...PROFILE,
+      adapter: forgedAdapter,
+      models: [forgedModel],
+    } satisfies SafeProviderProfileV4;
+    const clock = new ManualClock();
+    const http = new ScriptedHttp();
+    const dependencies = {
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    };
+
+    expect(() => createOpenAiCompatibleRegistration(
+      forgedProfile,
+      dependencies,
+    )).toThrowError(new TypeError(
+      "OpenAI-compatible registration configuration is invalid",
+    ));
+    expect(() => new OpenAiCompatibleTextAdapter(
+      forgedProfile,
+      forgedModel,
+      dependencies,
+    )).toThrowError(new TypeError(
+      "OpenAI-compatible adapter configuration is invalid",
+    ));
+    expect(http.requests).toHaveLength(0);
+  });
+
   it("matches safe profile and model identity required by the registry", () => {
     const clock = new ManualClock();
     const http = new ScriptedHttp(response({ data: [{ id: MODEL.model_id, object: "model" }], object: "list" }));
@@ -866,5 +1036,24 @@ describe("registration and models probe", () => {
       "OpenAI-compatible registration configuration is invalid",
     ));
     expect(http.requests).toHaveLength(0);
+  });
+
+  it("does not let the credentialless compatibility path mask invalid dependencies", () => {
+    const { credential_ref: _credentialRef, ...credentialless } = PROFILE;
+    const clock = new ManualClock();
+    const dependencies = {
+      clock: {},
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http: new ScriptedHttp(),
+      snapshot_id: SNAPSHOT_ID,
+    };
+
+    expect(() => new OpenAiCompatibleTextAdapter(
+      credentialless,
+      MODEL,
+      dependencies as never,
+    )).toThrowError(new TypeError(
+      "OpenAI-compatible adapter configuration is invalid",
+    ));
   });
 });

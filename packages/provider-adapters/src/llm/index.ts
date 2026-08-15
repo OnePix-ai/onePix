@@ -8,3 +8,18 @@ export {
   listLlmProtocolBindings,
   llmProtocolBindingForProfile,
 } from "./catalog.js";
+export {
+  LlmTextAdapter,
+  type LlmAdapterDependencies,
+} from "./adapter.js";
+export {
+  buildLlmChatRequest,
+  type LlmRequestDeadline,
+} from "./request.js";
+export {
+  createLlmRegistration,
+} from "./registration.js";
+export {
+  parseBoundedProviderJson,
+  parseLlmChatResponse,
+} from "./response.js";

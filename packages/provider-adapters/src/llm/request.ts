@@ -1,0 +1,354 @@
+import type {
+  CredentialRequest,
+  ModelDescriptor,
+  SafeProviderProfileV4,
+  TextGenerationRequest,
+} from "@onepix/model-ports";
+
+import { assertProfileMatchesTemplate } from "../catalog/profile-template.js";
+import { canonicalProviderJson } from "../core/canonical-json.js";
+import type {
+  CanonicalProviderHttpRequest,
+  ProviderHttpLimits,
+  ProviderHttpRequestInput,
+} from "../http/contracts.js";
+import { composeProviderRequestTarget } from "../http/request-target.js";
+import type { LlmProtocolBinding } from "./binding.js";
+import { llmProtocolBindingForProfile } from "./catalog.js";
+import { openAiCompatibleLlmBinding } from "./openai-compatible-binding.js";
+import {
+  pinLlmBinding,
+  pinLlmProfile,
+  pinLlmTextRequest,
+} from "./runtime-snapshot.js";
+
+export interface LlmRequestDeadline {
+  readonly deadline_at_ms: number;
+  readonly now_ms: number;
+}
+
+interface LlmRequestAuthority {
+  readonly binding: LlmProtocolBinding;
+  readonly model: ModelDescriptor;
+  readonly profile: SafeProviderProfileV4;
+  readonly request: TextGenerationRequest;
+}
+
+export function buildLlmChatRequest(
+  bindingValue: LlmProtocolBinding,
+  profileValue: SafeProviderProfileV4,
+  requestValue: TextGenerationRequest,
+  deadlineValue: LlmRequestDeadline,
+): ProviderHttpRequestInput {
+  try {
+    const authority = validateLlmRequestAuthority(
+      bindingValue,
+      profileValue,
+      requestValue,
+    );
+    const deadline = snapshotDeadline(deadlineValue);
+    const common = buildRequestCommon(authority.binding, authority.profile, deadline);
+    const body = new TextEncoder().encode(JSON.stringify({
+      max_tokens: authority.request.max_output_tokens,
+      messages: [{ content: authority.request.prompt, role: "user" }],
+      model: authority.request.selection.model_id,
+      n: 1,
+      ...(authority.request.response_format === "json"
+        ? { response_format: { type: "json_object" } }
+        : {}),
+      stream: false,
+      temperature: authority.request.temperature,
+    }));
+    return Object.freeze({
+      ...common,
+      body,
+      headers: Object.freeze({
+        accept: "application/json",
+        "content-type": "application/json",
+      }),
+      method: "POST" as const,
+      operation: "non-idempotent-submit" as const,
+      target: composeProviderRequestTarget(
+        authority.profile.endpoint.origin,
+        profileBasePath(authority.profile),
+        authority.binding.chat_path,
+      ),
+    });
+  } catch {
+    throw invalidChatRequest();
+  }
+}
+
+export function buildLlmModelsRequest(
+  bindingValue: LlmProtocolBinding,
+  profileValue: SafeProviderProfileV4,
+  requestValue: TextGenerationRequest,
+  deadlineValue: LlmRequestDeadline,
+): ProviderHttpRequestInput {
+  try {
+    const authority = validateLlmRequestAuthority(
+      bindingValue,
+      profileValue,
+      requestValue,
+    );
+    if (authority.binding.models_path === null) throw invalidChatRequest();
+    const deadline = snapshotDeadline(deadlineValue);
+    return Object.freeze({
+      ...buildRequestCommon(authority.binding, authority.profile, deadline),
+      headers: Object.freeze({ accept: "application/json" }),
+      method: "GET" as const,
+      operation: "read" as const,
+      target: composeProviderRequestTarget(
+        authority.profile.endpoint.origin,
+        profileBasePath(authority.profile),
+        authority.binding.models_path,
+      ),
+    });
+  } catch {
+    throw invalidChatRequest();
+  }
+}
+
+export function validateLlmRequestAuthority(
+  bindingValue: LlmProtocolBinding,
+  profileValue: SafeProviderProfileV4,
+  requestValue: TextGenerationRequest,
+): LlmRequestAuthority {
+  const binding = pinLlmBinding(bindingValue);
+  const profile = pinLlmProfile(profileValue);
+  const request = pinLlmTextRequest(requestValue);
+  assertBindingMatchesProfile(binding, profile);
+  const matching = profile.models.filter(({ model_id }) =>
+    model_id === request.selection.model_id
+  );
+  if (
+    !profile.enabled ||
+    request.selection.profile_id !== profile.profile_id ||
+    request.selection.provider_id !== profile.provider_id ||
+    matching.length !== 1
+  ) {
+    throw invalidChatRequest();
+  }
+  const model = matching[0]!;
+  if (
+    model.provider_id !== profile.provider_id ||
+    model.adapter.id !== profile.adapter.id ||
+    model.adapter.version !== profile.adapter.version ||
+    !model.capabilities.includes("text") ||
+    (request.response_format === "json" &&
+      (!model.verified || !model.output_modalities.includes("json")))
+  ) {
+    throw invalidChatRequest();
+  }
+  return Object.freeze({ binding, model, profile, request });
+}
+
+export function assertBindingMatchesProfile(
+  binding: LlmProtocolBinding,
+  profile: SafeProviderProfileV4,
+): void {
+  assertBindingProfileAuthority(binding, profile);
+  if (!authMatchesProfile(binding, profile)) throw invalidChatRequest();
+}
+
+export function assertBindingMatchesAdapterProfile(
+  binding: LlmProtocolBinding,
+  profile: SafeProviderProfileV4,
+): void {
+  assertBindingProfileAuthority(binding, profile);
+  if (
+    !authMatchesProfile(binding, profile) &&
+    !hasOnlyMissingRequiredCredential(binding, profile)
+  ) {
+    throw invalidChatRequest();
+  }
+}
+
+function assertBindingProfileAuthority(
+  binding: LlmProtocolBinding,
+  profile: SafeProviderProfileV4,
+): void {
+  if (binding.template_id !== "openai-compatible") {
+    assertProfileMatchesTemplate(profile);
+    if (
+      canonicalProviderJson(llmProtocolBindingForProfile(profile)) !==
+        canonicalProviderJson(binding)
+    ) {
+      throw invalidChatRequest();
+    }
+  } else if (
+    canonicalProviderJson(openAiCompatibleLlmBinding) !==
+      canonicalProviderJson(binding)
+  ) {
+    throw invalidChatRequest();
+  }
+  if (
+    binding.codec !== "openai-chat" ||
+    binding.stream !== false ||
+    binding.template_id !== profile.template_id ||
+    binding.template_version !== profile.template_version ||
+    (binding.template_id !== "openai-compatible" &&
+      binding.provider_id !== profile.provider_id) ||
+    profile.config.base_path !== binding.base_path ||
+    !endpointMatchesPolicy(profile, binding.endpoint_policy)
+  ) {
+    throw invalidChatRequest();
+  }
+}
+
+function buildRequestCommon(
+  binding: LlmProtocolBinding,
+  profile: SafeProviderProfileV4,
+  deadline: LlmRequestDeadline,
+): Pick<CanonicalProviderHttpRequest, "credential" | "limits" | "proxy"> {
+  const remainingMs = deadline.deadline_at_ms - deadline.now_ms;
+  if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0) {
+    throw invalidChatRequest();
+  }
+  const limits: ProviderHttpLimits = Object.freeze({
+    connect_timeout_ms: Math.min(profile.limits.connect_timeout_ms, remainingMs),
+    first_byte_timeout_ms: Math.min(profile.limits.first_byte_timeout_ms, remainingMs),
+    idle_timeout_ms: Math.min(profile.limits.idle_timeout_ms, remainingMs),
+    total_timeout_ms: remainingMs,
+  });
+  const credential = credentialFor(binding, profile);
+  return Object.freeze({
+    ...(credential === undefined ? {} : { credential }),
+    limits,
+    proxy: profile.endpoint.proxy,
+  });
+}
+
+function credentialFor(
+  binding: LlmProtocolBinding,
+  profile: SafeProviderProfileV4,
+): CredentialRequest | undefined {
+  if (binding.auth === "none") return undefined;
+  if (profile.credential_ref === undefined) {
+    if (binding.auth === "optional-bearer") return undefined;
+    throw invalidChatRequest();
+  }
+  const placement = binding.credential_placement;
+  if (placement === null) throw invalidChatRequest();
+  return Object.freeze({
+    credential_ref: profile.credential_ref,
+    placements: Object.freeze([placement]),
+    purpose: Object.freeze({
+      authorization: binding.auth === "api-key" ? "api-key" as const : "bearer" as const,
+      kind: "provider-http" as const,
+      profile_id: profile.profile_id,
+      provider_id: profile.provider_id,
+    }),
+  });
+}
+
+function authMatchesProfile(
+  binding: LlmProtocolBinding,
+  profile: SafeProviderProfileV4,
+): boolean {
+  if (binding.auth === "none") {
+    return binding.credential_placement === null &&
+      profile.credential_kind === "none" &&
+      profile.credential_ref === undefined &&
+      profile.credential_required === undefined;
+  }
+  if (binding.credential_placement === null) return false;
+  if (binding.auth === "api-key") {
+    return profile.credential_kind === "api-key" &&
+      profile.credential_ref !== undefined &&
+      profile.credential_required === undefined &&
+      binding.credential_placement.kind !== "bearer";
+  }
+  if (profile.credential_kind !== "bearer" || binding.credential_placement.kind !== "bearer") {
+    return false;
+  }
+  if (binding.auth === "bearer") {
+    return profile.credential_ref !== undefined && profile.credential_required === undefined;
+  }
+  return profile.credential_required === false;
+}
+
+function hasOnlyMissingRequiredCredential(
+  binding: LlmProtocolBinding,
+  profile: SafeProviderProfileV4,
+): boolean {
+  if (
+    profile.credential_ref !== undefined ||
+    binding.credential_placement === null
+  ) {
+    return false;
+  }
+  if (binding.auth === "bearer") {
+    return profile.credential_kind === "bearer" &&
+      binding.credential_placement.kind === "bearer" &&
+      (profile.credential_required === undefined ||
+        profile.credential_required === false);
+  }
+  if (binding.auth === "api-key") {
+    return profile.credential_kind === "api-key" &&
+      binding.credential_placement.kind !== "bearer" &&
+      profile.credential_required === undefined;
+  }
+  return false;
+}
+
+function endpointMatchesPolicy(
+  profile: SafeProviderProfileV4,
+  policy: LlmProtocolBinding["endpoint_policy"],
+): boolean {
+  if (policy === "loopback") return profile.endpoint.kind === "local-http";
+  if (policy === "https-or-loopback") {
+    return profile.endpoint.kind === "https" || profile.endpoint.kind === "local-http";
+  }
+  return profile.endpoint.kind === "https";
+}
+
+function snapshotDeadline(value: LlmRequestDeadline): LlmRequestDeadline {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw invalidChatRequest();
+  }
+  const keys = Reflect.ownKeys(value);
+  if (
+    keys.length !== 2 ||
+    !keys.includes("deadline_at_ms") ||
+    !keys.includes("now_ms")
+  ) {
+    throw invalidChatRequest();
+  }
+  const deadlineAtMs = ownEnumerableData(value, "deadline_at_ms");
+  const nowMs = ownEnumerableData(value, "now_ms");
+  if (
+    typeof deadlineAtMs !== "number" ||
+    typeof nowMs !== "number" ||
+    !Number.isSafeInteger(deadlineAtMs) ||
+    !Number.isSafeInteger(nowMs)
+  ) {
+    throw invalidChatRequest();
+  }
+  return Object.freeze({
+    deadline_at_ms: deadlineAtMs,
+    now_ms: nowMs,
+  });
+}
+
+function profileBasePath(profile: SafeProviderProfileV4): string {
+  const basePath = profile.config.base_path;
+  if (typeof basePath !== "string") throw invalidChatRequest();
+  return basePath;
+}
+
+function ownEnumerableData(value: object, name: string): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(value, name);
+  if (
+    descriptor === undefined ||
+    !("value" in descriptor) ||
+    !descriptor.enumerable
+  ) {
+    throw invalidChatRequest();
+  }
+  return descriptor.value;
+}
+
+function invalidChatRequest(): TypeError {
+  return new TypeError("LLM chat request configuration is invalid");
+}

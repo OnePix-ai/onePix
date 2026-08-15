@@ -1,0 +1,607 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  ProviderOperationError,
+  type ModelDescriptor,
+  type ProviderSnapshotId,
+  type SafeProviderProfileV4,
+  type TextGenerationRequest,
+} from "@onepix/model-ports";
+import {
+  buildLlmChatRequest,
+  createLlmRegistration,
+  createProviderFailure,
+  LlmTextAdapter,
+  listLlmProtocolBindings,
+  parseLlmChatResponse,
+  providerTemplateById,
+  ProviderConcurrencyRegistry,
+  type LlmProtocolBinding,
+  type ProviderSemaphoreClock,
+} from "@onepix/provider-adapters";
+import type {
+  ProviderHttpRequestInput,
+  ProviderHttpResponse,
+} from "@onepix/provider-adapters/node";
+
+const ADAPTER = { id: "llm-text", version: "1.0.0" } as const;
+const SNAPSHOT_ID = `provider_snapshot_${"b".repeat(64)}` as ProviderSnapshotId;
+const PROFILE_ID = "provider_profile_01j10000000000000000000000" as const;
+const CREDENTIAL_REF = "credential_01j10000000000000000000000" as const;
+
+function bindingFor(providerId: string): LlmProtocolBinding {
+  const binding = listLlmProtocolBindings().find(({ provider_id }) => provider_id === providerId);
+  if (binding === undefined) throw new TypeError("Missing test binding");
+  return binding;
+}
+
+function profileFor(
+  binding: LlmProtocolBinding,
+  overrides: Partial<SafeProviderProfileV4> = {},
+): SafeProviderProfileV4 {
+  const template = providerTemplateById(binding.template_id);
+  const templateModel = template.profile_defaults.models[0]!;
+  const model: ModelDescriptor = {
+    ...templateModel,
+    model_id: "gpt-4.1-mini",
+  };
+  const defaults = template.profile_defaults;
+  return {
+    ...defaults,
+    alias: `${binding.provider_id}-primary`,
+    config: { base_path: binding.base_path },
+    ...(defaults.credential_kind === "none" ? {} : { credential_ref: CREDENTIAL_REF }),
+    display_name: template.display_name,
+    enabled: true,
+    models: [model],
+    profile_id: PROFILE_ID,
+    provider_id: binding.provider_id,
+    template_id: binding.template_id,
+    template_version: binding.template_version,
+    ...overrides,
+  };
+}
+
+const OPENAI_BINDING = bindingFor("openai");
+const OPENAI_PROFILE = profileFor(OPENAI_BINDING);
+const OPENAI_MODEL = OPENAI_PROFILE.models[0]!;
+const TEXT_REQUEST: TextGenerationRequest = {
+  correlation_id: "correlation_01j10000000000000000000000",
+  max_output_tokens: 128,
+  prompt: "Describe a quiet city.",
+  response_format: "text",
+  selection: {
+    model_id: OPENAI_MODEL.model_id,
+    profile_id: OPENAI_PROFILE.profile_id,
+    provider_id: OPENAI_PROFILE.provider_id,
+  },
+  task_id: "task_01j10000000000000000000000",
+  temperature: 0.2,
+};
+
+function completion(content = "Quiet city"): ProviderHttpResponse {
+  return response({
+    choices: [{
+      finish_reason: "stop",
+      index: 0,
+      message: { content, role: "assistant" },
+    }],
+    model: OPENAI_MODEL.model_id,
+    usage: { completion_tokens: 2, prompt_tokens: 4, total_tokens: 6 },
+  });
+}
+
+function response(body: unknown, status = 200): ProviderHttpResponse {
+  return {
+    body: new TextEncoder().encode(JSON.stringify(body)),
+    headers: {},
+    status,
+  };
+}
+
+function rawResponse(body: string | Uint8Array): ProviderHttpResponse {
+  return {
+    body: typeof body === "string" ? new TextEncoder().encode(body) : body,
+    headers: {},
+    status: 200,
+  };
+}
+
+class ManualClock implements ProviderSemaphoreClock {
+  nowMs = 0;
+  readonly timers = new Map<number, () => void>();
+  #next = 1;
+
+  now(): number {
+    return this.nowMs;
+  }
+
+  setTimeout(callback: () => void, _delayMs: number): unknown {
+    const handle = this.#next;
+    this.#next += 1;
+    this.timers.set(handle, callback);
+    return handle;
+  }
+
+  clearTimeout(handle: unknown): void {
+    this.timers.delete(handle as number);
+  }
+
+  fireNext(): void {
+    const entry = this.timers.entries().next().value as [number, () => void] | undefined;
+    if (entry === undefined) throw new TypeError("Missing timer");
+    entry[1]();
+  }
+}
+
+class ScriptedHttp {
+  readonly requests: ProviderHttpRequestInput[] = [];
+  readonly scripts: Array<ProviderHttpResponse | ProviderOperationError>;
+
+  constructor(...scripts: ScriptedHttp["scripts"]) {
+    this.scripts = [...scripts];
+  }
+
+  async request(
+    input: ProviderHttpRequestInput,
+    _signal: AbortSignal,
+  ): Promise<ProviderHttpResponse> {
+    this.requests.push(input);
+    const script = this.scripts.shift();
+    if (script === undefined) throw new TypeError("Unexpected HTTP request");
+    if (script instanceof ProviderOperationError) throw script;
+    return script;
+  }
+}
+
+function adapterFor(
+  http: ScriptedHttp,
+  options: {
+    binding?: LlmProtocolBinding;
+    clock?: ManualClock;
+    model?: ModelDescriptor;
+    profile?: SafeProviderProfileV4;
+    concurrency?: ProviderConcurrencyRegistry;
+  } = {},
+): { adapter: LlmTextAdapter; clock: ManualClock } {
+  const binding = options.binding ?? OPENAI_BINDING;
+  const profile = options.profile ?? OPENAI_PROFILE;
+  const model = options.model ?? profile.models[0]!;
+  const clock = options.clock ?? new ManualClock();
+  return {
+    adapter: new LlmTextAdapter(profile, model, binding, {
+      clock,
+      concurrency: options.concurrency ?? new ProviderConcurrencyRegistry(clock),
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    }),
+    clock,
+  };
+}
+
+async function expectFailure(
+  promise: Promise<unknown>,
+  code: string,
+): Promise<ProviderOperationError> {
+  const error = await promise.catch((reason: unknown) => reason);
+  expect(error).toBeInstanceOf(ProviderOperationError);
+  expect(error).toMatchObject({ failure: { code } });
+  return error as ProviderOperationError;
+}
+
+describe("binding-driven OpenAI chat request", () => {
+  it("builds an exact target-only request with byte-stable body and closed credential placement", () => {
+    const built = buildLlmChatRequest(
+      OPENAI_BINDING,
+      OPENAI_PROFILE,
+      TEXT_REQUEST,
+      { deadline_at_ms: 1_000, now_ms: 0 },
+    );
+
+    expect(Object.keys(built).sort()).toEqual([
+      "body",
+      "credential",
+      "headers",
+      "limits",
+      "method",
+      "operation",
+      "proxy",
+      "target",
+    ]);
+    expect(built).not.toHaveProperty("origin");
+    expect(built).not.toHaveProperty("path");
+    expect(built).not.toHaveProperty("query");
+    expect("target" in built ? built.target.href : undefined)
+      .toBe("https://api.openai.com/v1/chat/completions");
+    expect(new TextDecoder().decode(built.body)).toBe(
+      '{"max_tokens":128,"messages":[{"content":"Describe a quiet city.","role":"user"}],"model":"gpt-4.1-mini","n":1,"stream":false,"temperature":0.2}',
+    );
+    expect(built.credential).toEqual({
+      credential_ref: CREDENTIAL_REF,
+      placements: [{ kind: "bearer" }],
+      purpose: {
+        authorization: "bearer",
+        kind: "provider-http",
+        profile_id: PROFILE_ID,
+        provider_id: "openai",
+      },
+    });
+  });
+
+  it("isolates target/body state from later caller mutations", () => {
+    const profile = structuredClone(OPENAI_PROFILE) as SafeProviderProfileV4;
+    const request = structuredClone(TEXT_REQUEST);
+    const built = buildLlmChatRequest(
+      structuredClone(OPENAI_BINDING),
+      profile,
+      request,
+      { deadline_at_ms: 1_000, now_ms: 0 },
+    );
+    (profile.endpoint as { origin: string }).origin = "https://mutated.invalid";
+    (profile.config as Record<string, unknown>).base_path = "/mutated";
+    (request as { prompt: string }).prompt = "mutated";
+
+    expect("target" in built ? built.target.href : undefined)
+      .toBe("https://api.openai.com/v1/chat/completions");
+    expect(new TextDecoder().decode(built.body)).not.toContain("mutated");
+    expect(Object.isFrozen(built)).toBe(true);
+    expect(Object.isFrozen(built.body)).toBe(false);
+  });
+
+  it.each([
+    ["required bearer", OPENAI_BINDING, OPENAI_PROFILE, [{ kind: "bearer" }]],
+    [
+      "required API key",
+      bindingFor("google-gemini"),
+      profileFor(bindingFor("google-gemini")),
+      [{ kind: "header-api-key", name: "x-goog-api-key" }],
+    ],
+    [
+      "credential-free",
+      bindingFor("ollama"),
+      profileFor(bindingFor("ollama")),
+      undefined,
+    ],
+    [
+      "optional Bearer omitted",
+      bindingFor("oneapi"),
+      profileFor(bindingFor("oneapi"), {
+        credential_ref: undefined,
+        credential_required: false,
+      }),
+      undefined,
+    ],
+  ] as const)("honors exact auth: %s", (_name, binding, profile, placements) => {
+    const request = {
+      ...TEXT_REQUEST,
+      selection: {
+        ...TEXT_REQUEST.selection,
+        model_id: profile.models[0]!.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      },
+    };
+    const built = buildLlmChatRequest(
+      binding,
+      profile,
+      request,
+      { deadline_at_ms: 1_000, now_ms: 0 },
+    );
+    if (placements === undefined) {
+      expect(built).not.toHaveProperty("credential");
+    } else {
+      expect(built.credential?.placements).toEqual(placements);
+    }
+  });
+
+  it.each([
+    ["provider selection", { ...TEXT_REQUEST, selection: { ...TEXT_REQUEST.selection, provider_id: "deepseek" } }],
+    ["profile selection", { ...TEXT_REQUEST, selection: { ...TEXT_REQUEST.selection, profile_id: "provider_profile_01j20000000000000000000000" } }],
+    ["model selection", { ...TEXT_REQUEST, selection: { ...TEXT_REQUEST.selection, model_id: "another-model" } }],
+  ])("rejects a mismatched %s before request construction", (_name, request) => {
+    expect(() => buildLlmChatRequest(
+      OPENAI_BINDING,
+      OPENAI_PROFILE,
+      request,
+      { deadline_at_ms: 1_000, now_ms: 0 },
+    )).toThrowError(new TypeError("LLM chat request configuration is invalid"));
+  });
+
+  it("rejects binding, base-path, codec, and credential mismatches without fallback", () => {
+    const mismatches = [
+      [bindingFor("deepseek"), OPENAI_PROFILE],
+      [OPENAI_BINDING, { ...OPENAI_PROFILE, config: { base_path: "/other" } }],
+      [OPENAI_BINDING, {
+        ...OPENAI_PROFILE,
+        endpoint: { kind: "https", origin: "https://evil.invalid", proxy: null },
+      }],
+      [{ ...OPENAI_BINDING, codec: "azure-openai-v1" }, OPENAI_PROFILE],
+      [OPENAI_BINDING, { ...OPENAI_PROFILE, credential_kind: "api-key" }],
+    ] as const;
+    for (const [binding, profile] of mismatches) {
+      expect(() => buildLlmChatRequest(
+        binding,
+        profile,
+        TEXT_REQUEST,
+        { deadline_at_ms: 1_000, now_ms: 0 },
+      )).toThrowError(new TypeError("LLM chat request configuration is invalid"));
+    }
+  });
+
+  it("rejects a schema-valid forged operation route for an otherwise matching named binding", () => {
+    expect(() => buildLlmChatRequest(
+      { ...OPENAI_BINDING, chat_path: "/responses" },
+      OPENAI_PROFILE,
+      TEXT_REQUEST,
+      { deadline_at_ms: 1_000, now_ms: 0 },
+    )).toThrowError(new TypeError("LLM chat request configuration is invalid"));
+  });
+
+  it("contains hostile Proxy/accessor/reflection inputs without running accessors", () => {
+    let getterCalls = 0;
+    const accessorProfile = Object.defineProperty(
+      { ...OPENAI_PROFILE },
+      "provider_id",
+      { enumerable: true, get() { getterCalls += 1; return "openai"; } },
+    );
+    expect(() => buildLlmChatRequest(
+      OPENAI_BINDING,
+      accessorProfile as SafeProviderProfileV4,
+      TEXT_REQUEST,
+      { deadline_at_ms: 1_000, now_ms: 0 },
+    )).toThrowError(new TypeError("LLM chat request configuration is invalid"));
+    expect(getterCalls).toBe(0);
+
+    const hostile = new Proxy(OPENAI_PROFILE, {
+      ownKeys() { throw new Error("https://secret.invalid/path?key=secret"); },
+    });
+    expect(() => buildLlmChatRequest(
+      OPENAI_BINDING,
+      hostile,
+      TEXT_REQUEST,
+      { deadline_at_ms: 1_000, now_ms: 0 },
+    )).toThrowError(new TypeError("LLM chat request configuration is invalid"));
+  });
+
+  it("rejects hostile constructor dependencies without executing accessors", () => {
+    let getterReads = 0;
+    const clock = new ManualClock();
+    const base = {
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http: new ScriptedHttp(),
+      snapshot_id: SNAPSHOT_ID,
+    };
+    const accessorDependencies = Object.defineProperty(base, "clock", {
+      enumerable: true,
+      get() {
+        getterReads += 1;
+        return clock;
+      },
+    });
+    expect(() => new LlmTextAdapter(
+      OPENAI_PROFILE,
+      OPENAI_MODEL,
+      OPENAI_BINDING,
+      accessorDependencies as never,
+    )).toThrowError(new TypeError("LLM adapter configuration is invalid"));
+    expect(getterReads).toBe(0);
+
+    const hostile = new Proxy({ ...base, clock }, {
+      ownKeys() { throw new Error("https://secret.invalid/path?key=secret"); },
+    });
+    expect(() => new LlmTextAdapter(
+      OPENAI_PROFILE,
+      OPENAI_MODEL,
+      OPENAI_BINDING,
+      hostile,
+    )).toThrowError(new TypeError("LLM adapter configuration is invalid"));
+  });
+});
+
+describe("strict OpenAI chat response", () => {
+  it("maps exactly one assistant stop choice and consistent optional usage", () => {
+    expect(parseLlmChatResponse(
+      OPENAI_BINDING,
+      OPENAI_PROFILE,
+      TEXT_REQUEST,
+      completion(),
+    )).toEqual({
+      adapter: ADAPTER,
+      diagnostics: [],
+      response: "Quiet city",
+      response_format: "text",
+      usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 },
+    });
+  });
+
+  const choice = {
+    finish_reason: "stop",
+    index: 0,
+    message: { content: "Quiet city", role: "assistant" },
+  } as const;
+
+  it.each([
+    ["duplicate key", rawResponse('{"choices":[],"choices":[],"model":"x"}')],
+    ["unknown field", response({ choices: [choice], id: "extra", model: "x" })],
+    ["missing choice", response({ choices: [], model: "x" })],
+    ["multiple choices", response({ choices: [choice, { ...choice, index: 1 }], model: "x" })],
+    ["non-stop", response({ choices: [{ ...choice, finish_reason: "length" }], model: "x" })],
+    ["non-string content", response({ choices: [{ ...choice, message: { content: null, role: "assistant" } }], model: "x" })],
+    ["inconsistent usage", response({ choices: [choice], model: "x", usage: { completion_tokens: 1, prompt_tokens: 1, total_tokens: 3 } })],
+    ["malformed UTF-8", rawResponse(new Uint8Array([0xc3, 0x28]))],
+    ["over 1 MiB", rawResponse(new Uint8Array(1024 * 1024 + 1))],
+    ["depth 65", rawResponse(`${"[".repeat(65)}0${"]".repeat(65)}`)],
+  ])("rejects %s with one safe error", (_name, providerResponse) => {
+    expect(() => parseLlmChatResponse(
+      OPENAI_BINDING,
+      OPENAI_PROFILE,
+      TEXT_REQUEST,
+      providerResponse,
+    )).toThrowError(new TypeError("LLM chat response was invalid"));
+  });
+
+  it.each([
+    ["invalid JSON", "{\"city\":"],
+    ["JSON string", "\"quiet\""],
+  ])("rejects %s content in JSON mode", (_name, content) => {
+    expect(() => parseLlmChatResponse(
+      OPENAI_BINDING,
+      OPENAI_PROFILE,
+      { ...TEXT_REQUEST, response_format: "json" },
+      completion(content),
+    )).toThrowError(new TypeError("LLM chat response was invalid"));
+  });
+
+  it("does not execute response accessors or disclose reflection errors", () => {
+    let getterReads = 0;
+    const hostile = Object.defineProperty({ headers: {}, status: 200 }, "body", {
+      enumerable: true,
+      get() {
+        getterReads += 1;
+        throw new Error("upstream-secret-value");
+      },
+    });
+    expect(() => parseLlmChatResponse(
+      OPENAI_BINDING,
+      OPENAI_PROFILE,
+      TEXT_REQUEST,
+      hostile as ProviderHttpResponse,
+    )).toThrowError(new TypeError("LLM chat response was invalid"));
+    expect(getterReads).toBe(0);
+  });
+});
+
+describe("shared adapter lifecycle and registration", () => {
+  it("executes generation through canonical target-only HTTP and validates the final result", async () => {
+    const http = new ScriptedHttp(completion());
+    const { adapter } = adapterFor(http);
+
+    await expect(adapter.generate(TEXT_REQUEST, new AbortController().signal))
+      .resolves.toMatchObject({ response: "Quiet city", response_format: "text" });
+    expect(http.requests).toHaveLength(1);
+    expect(http.requests[0]).toMatchObject({
+      method: "POST",
+      operation: "non-idempotent-submit",
+    });
+    expect(http.requests[0]).toHaveProperty("target");
+    expect(http.requests[0]).not.toHaveProperty("origin");
+    expect(http.requests[0]).not.toHaveProperty("path");
+  });
+
+  it("does not retry a possibly accepted generation and never switches profile/model/binding", async () => {
+    const transportFailure = new ProviderOperationError(createProviderFailure({
+      adapter: { id: "provider-core", version: "1.0.0" },
+      code: "NETWORK_UNAVAILABLE",
+      correlation_id: "correlation_00000000000000000000000000",
+      detail: "Provider operation failed",
+      phase: "connect",
+      provider_id: "provider-core",
+      retryable: true,
+    }));
+    const http = new ScriptedHttp(transportFailure, completion("must not run"));
+    const { adapter } = adapterFor(http);
+
+    await expectFailure(
+      adapter.generate(TEXT_REQUEST, new AbortController().signal),
+      "NETWORK_UNAVAILABLE",
+    );
+    expect(http.requests).toHaveLength(1);
+  });
+
+  it("uses exact models_path for a bounded read probe and fails closed when it is null", async () => {
+    const http = new ScriptedHttp(response({
+      data: [{ id: OPENAI_MODEL.model_id, object: "model" }],
+      object: "list",
+    }));
+    const { adapter } = adapterFor(http);
+    await expect(adapter.testConnection(new AbortController().signal)).resolves.toBeUndefined();
+    expect("target" in http.requests[0]! ? http.requests[0]!.target.href : undefined)
+      .toBe("https://api.openai.com/v1/models");
+
+    const noModelsBinding = bindingFor("aimlapi");
+    const noModelsProfile = profileFor(noModelsBinding);
+    const noModelsHttp = new ScriptedHttp();
+    const { adapter: noModelsAdapter } = adapterFor(noModelsHttp, {
+      binding: noModelsBinding,
+      profile: noModelsProfile,
+    });
+    await expectFailure(
+      noModelsAdapter.testConnection(new AbortController().signal),
+      "CONFIG_INVALID",
+    );
+    expect(noModelsHttp.requests).toHaveLength(0);
+  });
+
+  it("keeps semaphore lifecycle isolated by profile_id", async () => {
+    let resolveFirst: ((value: ProviderHttpResponse) => void) | undefined;
+    let resolveSecond: ((value: ProviderHttpResponse) => void) | undefined;
+    const calls: ProviderHttpRequestInput[] = [];
+    const http = {
+      request(input: ProviderHttpRequestInput): Promise<ProviderHttpResponse> {
+        calls.push(input);
+        return new Promise((resolve) => {
+          if (calls.length === 1) resolveFirst = resolve;
+          else resolveSecond = resolve;
+        });
+      },
+    };
+    const clock = new ManualClock();
+    const concurrency = new ProviderConcurrencyRegistry(clock);
+    const secondProfile = profileFor(OPENAI_BINDING, {
+      alias: "openai-secondary",
+      profile_id: "provider_profile_01j20000000000000000000000",
+    });
+    const first = new LlmTextAdapter(OPENAI_PROFILE, OPENAI_MODEL, OPENAI_BINDING, {
+      clock, concurrency, http, snapshot_id: SNAPSHOT_ID,
+    });
+    const secondRequest = {
+      ...TEXT_REQUEST,
+      selection: { ...TEXT_REQUEST.selection, profile_id: secondProfile.profile_id },
+    };
+    const second = new LlmTextAdapter(
+      secondProfile,
+      secondProfile.models[0]!,
+      OPENAI_BINDING,
+      { clock, concurrency, http, snapshot_id: SNAPSHOT_ID },
+    );
+
+    const firstPending = first.generate(TEXT_REQUEST, new AbortController().signal);
+    const secondPending = second.generate(secondRequest, new AbortController().signal);
+    await vi.waitFor(() => expect(calls).toHaveLength(2));
+    resolveFirst?.(completion("first"));
+    resolveSecond?.(completion("second"));
+    await expect(Promise.all([firstPending, secondPending])).resolves.toHaveLength(2);
+  });
+
+  it("pins registration profile/binding and rejects mismatched operational state", () => {
+    const http = new ScriptedHttp();
+    const clock = new ManualClock();
+    const registration = createLlmRegistration(OPENAI_PROFILE, OPENAI_BINDING, {
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http,
+      snapshot_id: SNAPSHOT_ID,
+    });
+    expect(registration.descriptor).toEqual({
+      adapter: ADAPTER,
+      capabilities: ["text"],
+      config_schema_version: 1,
+      display_name: OPENAI_PROFILE.display_name,
+      provider_id: "openai",
+      transport_kinds: ["https"],
+    });
+    expect(registration.connection.mode).toBe("remote-safe");
+    expect(registration.createText?.(OPENAI_MODEL, {
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http: http as never,
+      profile: OPENAI_PROFILE,
+      snapshot_id: SNAPSHOT_ID,
+    })).toBeInstanceOf(LlmTextAdapter);
+    expect(() => registration.createText?.(OPENAI_MODEL, {
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http: http as never,
+      profile: { ...OPENAI_PROFILE, alias: "mutated" },
+      snapshot_id: SNAPSHOT_ID,
+    })).toThrowError(new TypeError("LLM registration configuration is invalid"));
+  });
+});

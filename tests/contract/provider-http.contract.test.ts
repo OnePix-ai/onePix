@@ -85,10 +85,10 @@ function profileFor(
       ...overrides,
     },
     models: [MODEL],
-    endpoint: { kind: "https", origin, proxy: null },
+    endpoint: { kind: "local-http", origin, proxy: null },
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: MODEL.provider_id,
-    result_origins: [origin],
+    result_origins: [],
     template_id: "openai-compatible",
     template_version: 1,
   };
