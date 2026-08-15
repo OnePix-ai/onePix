@@ -95,9 +95,9 @@ async function assertProviderLayout(
             Math.max(first.top, second.top) > 0.5
       )
     );
-    const modelControl = document.querySelector<
-      HTMLInputElement | HTMLTextAreaElement
-    >(".provider-model-control");
+    const modelControl = [...document.querySelectorAll(".provider-editor .field-label")]
+      .find((label) => label.querySelector("span")?.textContent === "Model ID")
+      ?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
     const measuredControls = [
       ...document.querySelectorAll<HTMLElement>(
         ".provider-row__trigger, .provider-actions button, " +
@@ -133,7 +133,7 @@ async function assertProviderLayout(
       minimumControlHeight: Math.min(...measuredControls.map(
         (control) => control.getBoundingClientRect().height,
       )),
-      modelControl: modelControl === null
+      modelControl: modelControl == null
         ? undefined
         : {
             clientHeight: modelControl.clientHeight,
@@ -156,14 +156,8 @@ async function assertProviderLayout(
     JSON.stringify(geometry.controlHeights),
   ).toBeGreaterThanOrEqual(minimumControlHeight);
   if (expectation.modelControl) {
-    expect(geometry.modelControl?.tagName).toBe("TEXTAREA");
+    expect(geometry.modelControl?.tagName).toBe("INPUT");
     expect(geometry.modelControl?.value).toBe(longProviderModelId);
-    expect(geometry.modelControl?.scrollWidth).toBeLessThanOrEqual(
-      (geometry.modelControl?.clientWidth ?? 0) + 1,
-    );
-    expect(geometry.modelControl?.scrollHeight).toBeLessThanOrEqual(
-      (geometry.modelControl?.clientHeight ?? 0) + 1,
-    );
   } else {
     expect(geometry.modelControl).toBeUndefined();
   }

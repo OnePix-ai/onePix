@@ -13,14 +13,20 @@ export interface LoadedProviderSettingsCatalog {
   readonly changed: boolean;
 }
 
+type ProfileAuthority = (
+  profile: ProviderConfigSnapshotBody["profiles"][number],
+) => ProviderConfigSnapshotBody["profiles"][number];
+
 export function loadProviderSettingsCatalog(
   value: unknown,
+  assertProfile: ProfileAuthority = assertProfileMatchesTemplate,
 ): LoadedProviderSettingsCatalog {
   const canonical = providerConfigSnapshotBodySchema.safeParse(value);
   if (canonical.success) {
     return cloneAndFreeze({
       body: templateConsistentBody(
         canonical.data as ProviderConfigSnapshotBody,
+        assertProfile,
       ),
       changed: false,
     });
@@ -28,6 +34,7 @@ export function loadProviderSettingsCatalog(
   return cloneAndFreeze({
     body: templateConsistentBody(
       migrateProviderSnapshotBody(value, providerSnapshotMigrationCatalog),
+      assertProfile,
     ),
     changed: true,
   });
@@ -35,10 +42,11 @@ export function loadProviderSettingsCatalog(
 
 function templateConsistentBody(
   body: ProviderConfigSnapshotBody,
+  assertProfile: ProfileAuthority,
 ): ProviderConfigSnapshotBody {
   return providerConfigSnapshotBodySchema.parse({
     ...body,
-    profiles: body.profiles.map(assertProfileMatchesTemplate),
+    profiles: body.profiles.map(assertProfile),
   }) as ProviderConfigSnapshotBody;
 }
 

@@ -71,6 +71,7 @@ import {
   type CredentialRef,
   type ProviderConfigSnapshot,
   type ProviderProfileId,
+  type ProviderTemplate,
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
@@ -229,7 +230,9 @@ export interface IpcHandlerDependencies {
     revoke(previewId: string): void;
   };
   providerCatalog: { list(): Promise<unknown> | unknown };
-  providerTemplateCatalog: { list(): Promise<unknown> | unknown };
+  providerTemplateCatalog: {
+    list(): Promise<readonly ProviderTemplate[]> | readonly ProviderTemplate[];
+  };
   providerConfiguration: {
     attachCredential(
       profileId: ProviderProfileId,
@@ -1009,12 +1012,24 @@ class HandlerRegistration implements Registration {
       case ipcChannels.providerList:
         this.#requireActive();
         const connectionModes = await this.#connectionModes();
+        const templates = new Map((await this.#dependencies.providerTemplateCatalog.list())
+          .map((template) => [template.template_id, template] as const));
         return {
           profiles: this.#dependencies.providerSettings.list().map(
-            (profile) => sanitizeProviderProfileForRenderer(
-              profile,
-              connectionModes.get(profile.profile_id),
-            ),
+            (profile) => {
+              const template = templates.get(profile.template_id);
+              if (template === undefined) {
+                throw new IpcFailure(
+                  "DESKTOP_FOUNDATION_IPC_INVALID_RESPONSE",
+                  "Invalid response",
+                );
+              }
+              return sanitizeProviderProfileForRenderer(
+                profile,
+                template,
+                connectionModes.get(profile.profile_id),
+              );
+            },
           ),
         };
       case ipcChannels.providerCreate:
@@ -2796,8 +2811,8 @@ function credentialForProfile(
   >["credential"],
 ): ProviderCredentialInput {
   if (
-    profile.credential_kind === "bearer" &&
-    credential.kind === "bearer"
+    (profile.credential_kind === "bearer" && credential.kind === "bearer") ||
+    (profile.credential_kind === "api-key" && credential.kind === "api-key")
   ) {
     return credential.secret;
   }

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type {
   ProviderProfileId,
   ProviderProfileV3,
+  ProviderTemplate,
   SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
@@ -13,10 +14,12 @@ import {
 } from "@onepix/model-ports";
 
 import {
+  assertProfileMatchesProviderTemplate,
   assertProfileMatchesTemplate,
   createDashScopeBindings,
   createKlingBindings,
   createOpenAiImageBindings,
+  createProfileFromProviderTemplate,
   createProfileFromTemplate,
   createVolcengineArkBindings,
   listProviderTemplates,
@@ -238,6 +241,41 @@ describe("provider template catalog", () => {
       ...callerOwned,
       credential_kind: "api-key",
     })).toThrowError(new TypeError("Provider profile does not match its template"));
+  });
+
+  it("accepts only complete declared config and limit deviations", () => {
+    const template: ProviderTemplate = {
+      ...providerTemplateById("openai-compatible"),
+      editable_fields: [
+        { kind: "single-line", minimum: 1, name: "region" },
+        { default: 7, kind: "integer", maximum: 10, minimum: 0, name: "seed" },
+        { kind: "integer", maximum: 8, minimum: 1, name: "concurrency" },
+      ],
+    };
+    const base = createProfileFromProviderTemplate({
+      alias: "Production",
+      profile_id: PROFILE_A,
+      template_id: template.template_id,
+    }, template);
+    const candidate: SafeProviderProfileV4 = {
+      ...base,
+      config: { region: "east", seed: 9 },
+      limits: { ...base.limits, concurrency: 4 },
+    };
+
+    expect(assertProfileMatchesProviderTemplate(candidate, template)).toEqual(candidate);
+    expect(() => assertProfileMatchesProviderTemplate({
+      ...candidate,
+      config: { region: "east" },
+    }, template)).toThrow("Provider profile does not match its template");
+    expect(() => assertProfileMatchesProviderTemplate({
+      ...candidate,
+      config: { ...candidate.config, undeclared: "closed" },
+    }, template)).toThrow("Provider profile does not match its template");
+    expect(() => assertProfileMatchesProviderTemplate({
+      ...candidate,
+      limits: { ...candidate.limits, max_attempts: 4 },
+    }, template)).toThrow("Provider profile does not match its template");
   });
 
   it("rejects one-field tampering across every template-controlled profile field", () => {

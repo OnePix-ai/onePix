@@ -35,11 +35,13 @@ import type {
   ProviderConfigSnapshot,
   ProviderProfileDraft,
   ProviderSnapshotId,
+  ProviderTemplate,
   SafeProviderProfileV4,
   WorkflowDescriptor,
 } from "@onepix/model-ports";
 import {
   createProviderConfigSnapshot,
+  providerTemplateById,
   WorkflowTaskBindingStore,
   type ComfyUiTransportPort,
   type ProviderSemaphoreClock,
@@ -550,6 +552,8 @@ const PROVIDER_RENDERER_PROFILE = {
   ...SAFE_PROVIDER_RENDERER_FIELDS,
   connection_mode: "local-validation" as const,
   credential_configured: true,
+  editable_config: {},
+  editable_limits: {},
 };
 const PROVIDER_TEMPLATE = {
   capabilities: ["text" as const],
@@ -568,6 +572,38 @@ const PROVIDER_TEMPLATE = {
   template_id: "openai-compatible",
   template_version: 1,
 };
+const LOCAL_HTTP_PROVIDER_TEMPLATE = {
+  capabilities: ["text" as const],
+  display_name: "Local Text Runtime",
+  editable_fields: [
+    { kind: "origin" as const, name: "origin" },
+    { kind: "model-id" as const, name: "model_id" },
+    { kind: "single-line" as const, minimum: 1, name: "region" },
+    { default: 7, kind: "integer" as const, maximum: 10, minimum: 0, name: "seed" },
+    { kind: "integer" as const, maximum: 8, minimum: 1, name: "concurrency" },
+  ],
+  profile_defaults: {
+    adapter: { id: "local-text", version: "1.0.0" },
+    credential_kind: "none" as const,
+    enabled: false,
+    endpoint: {
+      kind: "local-http" as const,
+      origin: "http://127.0.0.1:11434",
+      proxy: null,
+    },
+    limits: { ...PROVIDER_PROFILE.limits, concurrency: 1 },
+    models: [{
+      ...PROVIDER_PROFILE.models[0]!,
+      adapter: { id: "local-text", version: "1.0.0" },
+      model_id: "local-text-model",
+      provider_id: "local-text",
+    }],
+    result_origins: [],
+  },
+  provider_id: "local-text",
+  template_id: "local-text",
+  template_version: 1,
+} satisfies ProviderTemplate;
 const PROVIDER_DESCRIPTOR = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
   capabilities: ["text" as const],
@@ -2416,6 +2452,131 @@ describe("registerIpcHandlers", () => {
     }
   });
 
+  it("creates, lists, and reloads an exact-loopback profile through real IPC", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-renderer-local-provider-"));
+    try {
+      const file = createAtomicFileAdapter(root, "providers.json");
+      let preparedSequence = 0;
+      const options = {
+        createSnapshot: createProviderConfigSnapshot,
+        credentials: { async configured() { return false; } },
+        file,
+        nextPreparedSettingsId: () =>
+          `prepared_provider_settings_local_${++preparedSequence}`,
+        nextProfileId: () => PROVIDER_PROFILE_ID,
+        templateById: (templateId: string) => templateId === "local-text"
+          ? LOCAL_HTTP_PROVIDER_TEMPLATE
+          : providerTemplateById(templateId),
+      };
+      const openApi = (settings: PersistentProviderSettingsService) => {
+        let activeSnapshotId = settings.current().snapshot_id;
+        let utilityCandidate: ProviderConfigSnapshot | undefined;
+        const utility = {
+          activeSnapshotId: () => activeSnapshotId,
+          async activatePrepared() {
+            activeSnapshotId = utilityCandidate!.snapshot_id;
+            return { snapshot_id: activeSnapshotId };
+          },
+          async discardPrepared() {},
+          async prepareSnapshot(snapshot: ProviderConfigSnapshot) {
+            utilityCandidate = snapshot;
+            return {
+              prepared_id: "provider_prepared_01j00000000000000000000000",
+              snapshot_id: snapshot.snapshot_id,
+            };
+          },
+          async prepareWorkflowRefresh() {
+            throw new Error("Workflow refresh is outside this regression");
+          },
+          async restartAndApply(snapshot: ProviderConfigSnapshot) {
+            activeSnapshotId = snapshot.snapshot_id;
+            return { snapshot_id: activeSnapshotId };
+          },
+        };
+        const harness = createHarness({ ready: true });
+        harness.dependencies.providerConfiguration =
+          new ProviderConfigurationCoordinator({
+            initialSnapshotId: activeSnapshotId,
+            settings,
+            utility,
+          });
+        harness.dependencies.providerSettings = settings;
+        harness.dependencies.providerTemplateCatalog = {
+          list: () => [LOCAL_HTTP_PROVIDER_TEMPLATE],
+        };
+        const registration = registerIpcHandlers(harness.dependencies);
+        return {
+          api: createOnePixApi({
+            invoke: (channel, request) =>
+              handlerFor(harness, channel)(harness.event, request),
+            subscribe: () => () => undefined,
+          }),
+          registration,
+        };
+      };
+
+      const settings = await PersistentProviderSettingsService.create(options);
+      const first = openApi(settings);
+      await expect(first.api.providers.create({
+        alias: "Local Text",
+        config: { region: "east" },
+        endpoint: { origin: "http://127.0.0.1:11434" },
+        limits: { concurrency: 1 },
+        model_ids: ["local-text-model"],
+        template_id: "local-text",
+      })).resolves.toEqual({
+        alias: "Local Text",
+        enabled: false,
+        profile_id: PROVIDER_PROFILE_ID,
+      });
+      const listed = await first.api.providers.list();
+      expect(listed).toMatchObject([{
+        alias: "Local Text",
+        credential_configured: false,
+        editable_config: { region: "east", seed: 7 },
+        editable_limits: { concurrency: 1 },
+        endpoint: {
+          kind: "local-http",
+          origin: "http://127.0.0.1:11434",
+          proxy: null,
+        },
+        profile_id: PROVIDER_PROFILE_ID,
+      }]);
+      expect(listed[0]).not.toHaveProperty("config");
+      expect(listed[0]).not.toHaveProperty("credential_ref");
+      await expect(first.api.providers.update({
+        config: { region: "west", seed: 9 },
+        limits: { concurrency: 2 },
+        profile_id: PROVIDER_PROFILE_ID,
+      })).resolves.toMatchObject({ profile_id: PROVIDER_PROFILE_ID });
+      await expect(first.api.providers.list()).resolves.toMatchObject([{
+        editable_config: { region: "west", seed: 9 },
+        editable_limits: { concurrency: 2 },
+        profile_id: PROVIDER_PROFILE_ID,
+      }]);
+      first.registration.dispose();
+      await first.registration.drainProviderWrites();
+
+      const reopened = await PersistentProviderSettingsService.create({
+        ...options,
+        nextProfileId: () => {
+          throw new Error("Reload must preserve the stored profile ID");
+        },
+      });
+      const second = openApi(reopened);
+      await expect(second.api.providers.list()).resolves.toMatchObject([{
+        alias: "Local Text",
+        editable_config: { region: "west", seed: 9 },
+        editable_limits: { concurrency: 2 },
+        profile_id: PROVIDER_PROFILE_ID,
+      }]);
+      second.registration.dispose();
+      await second.registration.drainProviderWrites();
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
   it("stores a credential once, applies its immutable reference, and never echoes it", async () => {
     const harness = createHarness();
     registerIpcHandlers(harness.dependencies);
@@ -2444,6 +2605,32 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify(response)).not.toMatch(
       /provider-secret|credential_[a-z0-9]{26}/,
     );
+  });
+
+  it("accepts an API-key credential only for an exact API-key profile", async () => {
+    const harness = createHarness({
+      profile: { ...PROVIDER_PROFILE, credential_kind: "api-key" },
+    });
+    registerIpcHandlers(harness.dependencies);
+
+    const response = await handlerFor(
+      harness,
+      ipcChannels.providerCredentialSet,
+    )(harness.event, {
+      credential: { kind: "api-key", secret: "provider-api-key" },
+      profile_id: PROVIDER_PROFILE_ID,
+    });
+
+    expect(response).toEqual({
+      ok: true,
+      value: { credential_configured: true },
+    });
+    expect(harness.effects.providerCredentialSet).toEqual([[
+      PROVIDER_PROFILE_ID,
+      "openai-compatible",
+      "provider-api-key",
+    ]]);
+    expect(JSON.stringify(response)).not.toContain("provider-api-key");
   });
 
   it("requires exact readiness and cancels a correlated provider test on navigation", async () => {

@@ -5,6 +5,7 @@ export {
 export {
   assertProfileMatchesProviderTemplate,
   assertProfileMatchesTemplate,
+  createProfileFromProviderTemplate,
   createProfileFromTemplate,
   providerSnapshotMigrationCatalog,
   type CreateProfileFromTemplateInput,

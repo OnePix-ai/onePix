@@ -11,6 +11,7 @@ import {
   type ProviderConfigSnapshotBody,
   type ProviderProfileDraft,
   type ProviderProfileId,
+  type ProviderTemplate,
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
@@ -766,6 +767,29 @@ describe("PersistentProviderSettingsService", () => {
     })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_CREATE_INVALID" });
   });
 
+  it("keeps a new profile disabled even when a template default is enabled", async () => {
+    const template: ProviderTemplate = {
+      ...providerTemplateById("openai-compatible"),
+      profile_defaults: {
+        ...providerTemplateById("openai-compatible").profile_defaults,
+        enabled: true,
+      },
+    };
+    const service = await PersistentProviderSettingsService.create({
+      createSnapshot: createProviderConfigSnapshot,
+      credentials: new CredentialIndex(),
+      file: createAtomicFileAdapter(root, "providers.json"),
+      nextPreparedSettingsId: () =>
+        `prepared_provider_settings_${++preparedSequence}`,
+      nextProfileId: () => PROFILE_ID,
+      templateById: () => template,
+    });
+
+    const created = await service.prepareCreate({ template_id: template.template_id });
+
+    expect(created.profile.enabled).toBe(false);
+  });
+
   it("reconstructs only declared integer config and limit fields", () => {
     const base = createProfileFromTemplate({
       alias: "Production",
@@ -806,6 +830,72 @@ describe("PersistentProviderSettingsService", () => {
       config: { concurrency: 4 },
       profile_id: PROFILE_ID,
     })).toThrow("Provider config field is not editable");
+  });
+
+  it("rejects a reconstructed candidate that omits a required config field", () => {
+    const base = createProfileFromTemplate({
+      alias: "Production",
+      profile_id: PROFILE_ID,
+      template_id: "openai-compatible",
+    });
+    const template: ProviderTemplate = {
+      ...providerTemplateById("openai-compatible"),
+      editable_fields: [
+        { kind: "single-line", minimum: 1, name: "region" },
+      ],
+    };
+
+    expect(() => reconstructEditableProfile(base, template, {
+      profile_id: PROFILE_ID,
+    })).toThrow("Provider config field is required");
+  });
+
+  it("materializes declared config defaults into the complete candidate", () => {
+    const base = createProfileFromTemplate({
+      alias: "Production",
+      profile_id: PROFILE_ID,
+      template_id: "openai-compatible",
+    });
+    const template: ProviderTemplate = {
+      ...providerTemplateById("openai-compatible"),
+      editable_fields: [
+        { kind: "single-line", minimum: 1, name: "region" },
+        { default: 7, kind: "integer", maximum: 10, minimum: 0, name: "seed" },
+      ],
+    };
+
+    const reconstructed = reconstructEditableProfile(base, template, {
+      config: { region: "east" },
+      profile_id: PROFILE_ID,
+    });
+
+    expect(reconstructed.config).toEqual({ region: "east", seed: 7 });
+  });
+
+  it("merges a partial config update without dropping declared siblings", () => {
+    const template: ProviderTemplate = {
+      ...providerTemplateById("openai-compatible"),
+      editable_fields: [
+        { kind: "single-line", minimum: 1, name: "region" },
+        { default: 7, kind: "integer", maximum: 10, minimum: 0, name: "seed" },
+      ],
+    };
+    const base = createProfileFromTemplate({
+      alias: "Production",
+      profile_id: PROFILE_ID,
+      template_id: "openai-compatible",
+    });
+    const current = reconstructEditableProfile(base, template, {
+      config: { region: "east", seed: 8 },
+      profile_id: PROFILE_ID,
+    });
+
+    const reconstructed = reconstructEditableProfile(current, template, {
+      config: { seed: 9 },
+      profile_id: PROFILE_ID,
+    });
+
+    expect(reconstructed.config).toEqual({ region: "east", seed: 9 });
   });
 
   it("reconstructs updates from template authority and rejects undeclared edits", async () => {

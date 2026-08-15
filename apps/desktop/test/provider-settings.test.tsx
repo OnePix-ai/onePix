@@ -42,6 +42,8 @@ function profile(
     connection_mode: "local-validation",
     credential_configured: false,
     credential_kind: "bearer",
+    editable_config: {},
+    editable_limits: {},
     enabled: false,
     endpoint: {
       kind: "https",
@@ -189,6 +191,8 @@ function providerTemplate(
   const {
     connection_mode: _connectionMode,
     credential_configured: _credentialConfigured,
+    editable_config: _editableConfig,
+    editable_limits: _editableLimits,
     profile_id: _profileId,
     alias: _alias,
     display_name: displayName,
@@ -216,6 +220,36 @@ const PROVIDER_TEMPLATES: readonly RendererProviderTemplate[] = [
   ]),
   ...PROFILES.slice(2).map((candidate) => providerTemplate(candidate)),
 ];
+
+const LOCAL_HTTP_TEMPLATE: RendererProviderTemplate = {
+  capabilities: ["text"],
+  display_name: "Local Text Runtime",
+  editable_fields: [
+    { kind: "origin", name: "origin" },
+    { kind: "model-id", name: "model_id" },
+  ],
+  profile_defaults: {
+    adapter: { id: "local-text", version: "1.0.0" },
+    credential_kind: "none",
+    enabled: false,
+    endpoint: {
+      kind: "local-http",
+      origin: "http://127.0.0.1:11434",
+      proxy: null,
+    },
+    limits: { ...PROFILES[0]!.limits, concurrency: 1 },
+    models: [{
+      ...PROFILES[0]!.models[0]!,
+      adapter: { id: "local-text", version: "1.0.0" },
+      model_id: "local-text-model",
+      provider_id: "local-text",
+    }],
+    result_origins: [],
+  },
+  provider_id: "local-text",
+  template_id: "local-text",
+  template_version: 1,
+};
 
 function harness(
   profiles: RendererProviderProfile[] = PROFILES,
@@ -250,12 +284,29 @@ function harness(
       );
       const current = storedProfiles[index];
       if (current === undefined) throw new Error("Missing profile ID");
+      const limits = { ...current.limits };
+      Object.assign(limits, draft.limits);
       const committed = {
         ...current,
         alias: draft.alias ?? current.alias,
         enabled: draft.enabled ?? current.enabled,
         credential_configured: true,
+        limits,
       };
+      const currentProjection = current as RendererProviderProfile & {
+        readonly editable_config?: Readonly<Record<string, unknown>>;
+        readonly editable_limits?: Readonly<Record<string, number>>;
+      };
+      Object.assign(committed, {
+        editable_config: {
+          ...currentProjection.editable_config,
+          ...draft.config,
+        },
+        editable_limits: {
+          ...currentProjection.editable_limits,
+          ...draft.limits,
+        },
+      });
       storedProfiles[index] = committed;
       return committed;
     });
@@ -265,13 +316,7 @@ function harness(
         template_id === command.template_id
       );
       if (template === undefined) throw new Error("Missing template");
-      if (template.profile_defaults.endpoint.kind === "local-http") {
-        throw new Error("Renderer fixture rejects local-http templates");
-      }
       const credentialKind = template.profile_defaults.credential_kind;
-      if (credentialKind === "api-key") {
-        throw new Error("Renderer fixture rejects api-key templates");
-      }
       const profileId = `provider_profile_01j00000000000000000000${String(
         storedProfiles.length + 10,
       ).padStart(3, "0")}`;
@@ -283,6 +328,8 @@ function harness(
         credential_kind: credentialKind,
         credential_configured: false,
         display_name: template.display_name,
+        editable_config: {},
+        editable_limits: {},
         enabled: false,
         endpoint: command.endpoint?.origin === undefined
           ? template.profile_defaults.endpoint
@@ -303,6 +350,10 @@ function harness(
         template_id: template.template_id,
         template_version: template.template_version,
       };
+      Object.assign(profileValue, {
+        editable_config: { ...command.config },
+        editable_limits: { ...command.limits },
+      });
       storedProfiles.push(profileValue);
       return { alias: profileValue.alias, enabled: false, profile_id: profileId };
     });
@@ -545,6 +596,29 @@ describe("ProviderSettings direct media profiles", () => {
     });
   });
 
+  it("rotates an API-key credential through the typed secret-only command", async () => {
+    const apiKeyProfile: RendererProviderProfile = {
+      ...PROFILES[0]!,
+      credential_kind: "api-key",
+    };
+    const fixture = harness([apiKeyProfile], [providerTemplate(apiKeyProfile)]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    }));
+
+    await userEvent.type(screen.getByLabelText("API key"), "rotated-api-key");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    expect(fixture.setCredential).toHaveBeenCalledWith(
+      apiKeyProfile.profile_id,
+      { kind: "api-key", secret: "rotated-api-key" },
+    );
+    await waitFor(() => {
+      expect(screen.getByLabelText("API key")).toHaveProperty("value", "");
+    });
+  });
+
   it("renders Edge as one closed credential-free editor with an explicit enabled control", async () => {
     const fixture = harness();
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
@@ -657,6 +731,37 @@ describe("ProviderSettings direct media profiles", () => {
 });
 
 describe("ProviderSettings aliased profiles", () => {
+  it("creates and reopens an exact-loopback local HTTP profile", async () => {
+    const fixture = harness([], [LOCAL_HTTP_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    const createButton = screen.getByRole("button", { name: "Create provider" });
+    expect(screen.getByLabelText("Base URL")).toHaveProperty(
+      "value",
+      "http://127.0.0.1:11434",
+    );
+    expect(createButton).toHaveProperty("disabled", false);
+    await userEvent.click(createButton);
+
+    expect(fixture.create).toHaveBeenCalledWith({
+      alias: "Local Text Runtime",
+      endpoint: { origin: "http://127.0.0.1:11434" },
+      model_ids: ["local-text-model"],
+      template_id: "local-text",
+    });
+    const createdTrigger = await screen.findByRole("button", {
+      name: "Local Text Runtime",
+    });
+    if (createdTrigger.getAttribute("aria-expanded") !== "true") {
+      await userEvent.click(createdTrigger);
+    }
+    expect(screen.getByLabelText("Base URL")).toHaveProperty(
+      "value",
+      "http://127.0.0.1:11434",
+    );
+  });
+
   it("suggests a deterministic schema-valid alias for a long provider name", async () => {
     const longName = `Provider ${"x".repeat(100)}`;
     const longTemplate = {
@@ -699,6 +804,53 @@ describe("ProviderSettings aliased profiles", () => {
       config: { seed: 9 },
       limits: { concurrency: 4 },
       template_id: "openai-compatible",
+    });
+  });
+
+  it("reopens declared config and limits, edits them, and saves only closed fields", async () => {
+    const editableTemplate: RendererProviderTemplate = {
+      ...PROVIDER_TEMPLATES[0]!,
+      editable_fields: [
+        { kind: "single-line", minimum: 1, name: "region" },
+        { default: 7, kind: "integer", maximum: 10, minimum: 0, name: "seed" },
+        { kind: "integer", maximum: 8, minimum: 1, name: "concurrency" },
+      ],
+    };
+    const fixture = harness([], [editableTemplate]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    await userEvent.type(screen.getByLabelText("Region"), "east");
+    await userEvent.clear(screen.getByLabelText("Seed"));
+    await userEvent.type(screen.getByLabelText("Seed"), "8");
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "3");
+    await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
+
+    const createdTrigger = await screen.findByRole("button", {
+      name: "OpenAI-compatible Text",
+    });
+    if (createdTrigger.getAttribute("aria-expanded") !== "true") {
+      await userEvent.click(createdTrigger);
+    }
+    expect(screen.getByLabelText("Region")).toHaveProperty("value", "east");
+    expect(screen.getByLabelText("Seed")).toHaveProperty("value", "8");
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("value", "3");
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", false);
+
+    await userEvent.clear(screen.getByLabelText("Region"));
+    await userEvent.type(screen.getByLabelText("Region"), "west");
+    await userEvent.clear(screen.getByLabelText("Seed"));
+    await userEvent.type(screen.getByLabelText("Seed"), "9");
+    await userEvent.clear(screen.getByLabelText("Concurrency"));
+    await userEvent.type(screen.getByLabelText("Concurrency"), "4");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    expect(fixture.update).toHaveBeenCalledWith({
+      alias: "OpenAI-compatible Text",
+      config: { region: "west", seed: 9 },
+      limits: { concurrency: 4 },
+      profile_id: expect.stringMatching(/^provider_profile_/u),
     });
   });
 

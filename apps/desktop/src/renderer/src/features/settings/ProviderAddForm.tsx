@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { ProviderEditableFields } from "./ProviderEditableFields.js";
 import {
   canonicalProviderAlias,
   initialProviderFieldValues,
@@ -23,23 +24,6 @@ interface ProviderAddFormProps {
   onCreated(profileId: string): Promise<void> | void;
   profiles: readonly RendererProviderProfile[];
   templates: readonly RendererProviderTemplate[];
-}
-
-function fieldLabel(name: string, t: ReturnType<typeof useI18n>["t"]): string {
-  switch (name) {
-    case "origin":
-      return t("providers.baseUrl");
-    case "model_id":
-      return t("providers.modelId");
-    case "progress":
-      return t("providers.progressMode");
-    case "concurrency":
-      return t("providers.concurrency");
-    case "total_timeout_ms":
-      return t("providers.timeout");
-    default:
-      return name.replaceAll("_", " ").replace(/^./u, (value) => value.toUpperCase());
-  }
 }
 
 export function ProviderAddForm({
@@ -161,50 +145,13 @@ export function ProviderAddForm({
             value={alias}
           />
         </label>
-        {selectedTemplate?.editable_fields.map((field) => {
-          const value = values[field.name];
-          if (field.kind === "boolean") {
-            return (
-              <label className="provider-checkbox" key={field.name}>
-                <input
-                  checked={value === true}
-                  onChange={(event) => updateValue(field.name, event.currentTarget.checked)}
-                  type="checkbox"
-                />
-                <span>{fieldLabel(field.name, t)}</span>
-              </label>
-            );
-          }
-          if (field.kind === "enum") {
-            return (
-              <label className="field-label" key={field.name}>
-                <span>{fieldLabel(field.name, t)}</span>
-                <select
-                  onChange={(event) => updateValue(field.name, event.currentTarget.value)}
-                  value={typeof value === "string" ? value : ""}
-                >
-                  {field.options.map((option) => (
-                    <option key={option} value={option}>{option}</option>
-                  ))}
-                </select>
-              </label>
-            );
-          }
-          return (
-            <label className="field-label" key={field.name}>
-              <span>{fieldLabel(field.name, t)}</span>
-              <input
-                max={field.kind === "integer" ? field.maximum : undefined}
-                maxLength={field.kind === "single-line" ? field.maximum : undefined}
-                min={field.kind === "integer" ? field.minimum : undefined}
-                minLength={field.kind === "single-line" ? field.minimum : undefined}
-                onChange={(event) => updateValue(field.name, event.currentTarget.value)}
-                type={field.kind === "integer" ? "number" : field.kind === "origin" ? "url" : "text"}
-                value={typeof value === "string" ? value : ""}
-              />
-            </label>
-          );
-        })}
+        {selectedTemplate === undefined ? null : (
+          <ProviderEditableFields
+            onChange={updateValue}
+            template={selectedTemplate}
+            values={values}
+          />
+        )}
       </div>
       {collision ? (
         <p className="error-text provider-status" role="alert">

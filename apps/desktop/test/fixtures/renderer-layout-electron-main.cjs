@@ -318,12 +318,17 @@ const providerTemplateIds = Object.freeze({
   runninghub: "runninghub",
   "volcengine-ark": "volcengine-ark-media",
 });
-providerProfiles = providerProfiles.map((profile) => ({
+function normalizeProviderProfile(profile) {
+  return {
   ...profile,
   alias: profile.alias ?? profile.display_name,
+  editable_config: profile.editable_config ?? {},
+  editable_limits: profile.editable_limits ?? {},
   template_id: providerTemplateIds[profile.provider_id],
   template_version: 1,
-}));
+  };
+}
+providerProfiles = providerProfiles.map(normalizeProviderProfile);
 const providerTemplates = Object.freeze(providerProfiles.map((profile) => ({
   capabilities: [...new Set(profile.models.flatMap(({ capabilities }) => capabilities))],
   display_name: profile.display_name,
@@ -350,7 +355,9 @@ const providerTemplates = Object.freeze(providerProfiles.map((profile) => ({
 })));
 try {
   const persistedProfiles = JSON.parse(fs.readFileSync(providerStatePath, "utf8"));
-  if (Array.isArray(persistedProfiles)) providerProfiles = persistedProfiles;
+  if (Array.isArray(persistedProfiles)) {
+    providerProfiles = persistedProfiles.map(normalizeProviderProfile);
+  }
 } catch {
   // A new Playwright profile intentionally starts from the frozen fixture catalog.
 }
@@ -600,9 +607,14 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
           : "local-validation",
         credential_configured: false,
         display_name: template.display_name,
+        editable_config: { ...request.command.config },
+        editable_limits: { ...request.command.limits },
         enabled: false,
         endpoint,
-        limits: request.command.limits ?? template.profile_defaults.limits,
+        limits: {
+          ...template.profile_defaults.limits,
+          ...request.command.limits,
+        },
         models: template.profile_defaults.models.map((model, index) => ({
           ...model,
           model_id: request.command.model_ids?.[index] ?? model.model_id,
@@ -635,6 +647,18 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
         endpoint: request.command.endpoint === undefined
           ? current.endpoint
           : { ...current.endpoint, ...request.command.endpoint },
+        editable_config: {
+          ...current.editable_config,
+          ...request.command.config,
+        },
+        editable_limits: {
+          ...current.editable_limits,
+          ...request.command.limits,
+        },
+        limits: {
+          ...current.limits,
+          ...request.command.limits,
+        },
         models: request.command.model_ids === undefined
           ? current.models
           : current.models.map((model, modelIndex) => ({

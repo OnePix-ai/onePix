@@ -163,6 +163,8 @@ const PROVIDER_PROFILE = {
   credential_kind: "bearer" as const,
   credential_configured: true,
   display_name: "OpenAI-compatible Text",
+  editable_config: {},
+  editable_limits: {},
   enabled: true,
   limits: {
     concurrency: 2,

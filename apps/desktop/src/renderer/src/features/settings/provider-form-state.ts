@@ -12,6 +12,7 @@ export type RendererProviderTemplate = Awaited<
   ReturnType<Api["providers"]["templates"]>
 >[number];
 export type ProviderCreateCommand = Parameters<Api["providers"]["create"]>[0];
+export type ProviderUpdateCommand = Parameters<Api["providers"]["update"]>[0];
 
 export type ProviderOperationAction =
   | "default"
@@ -139,7 +140,10 @@ export function initialProviderFieldValues(
 }
 
 function exactOrigin(value: string, template: RendererProviderTemplate): boolean {
-  if (template.profile_defaults.endpoint.kind === "comfyui-local") {
+  if (
+    template.profile_defaults.endpoint.kind === "comfyui-local" ||
+    template.profile_defaults.endpoint.kind === "local-http"
+  ) {
     const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(value);
     return match !== null && Number(match[1]) <= 65_535;
   }
@@ -151,6 +155,41 @@ function exactOrigin(value: string, template: RendererProviderTemplate): boolean
   } catch {
     return false;
   }
+}
+
+export function providerProfileFieldValues(
+  template: RendererProviderTemplate,
+  profile: RendererProviderProfile,
+): ProviderFieldValues {
+  const values = { ...initialProviderFieldValues(template) };
+  for (const field of template.editable_fields) {
+    if (field.kind === "origin") {
+      values[field.name] = profile.endpoint.origin;
+    } else if (field.kind === "model-id") {
+      values[field.name] = profile.models[0]?.model_id ?? "";
+    } else if (
+      field.kind === "enum" &&
+      field.name === "progress" &&
+      profile.endpoint.kind === "comfyui-local"
+    ) {
+      values[field.name] = profile.endpoint.progress;
+    } else if (
+      field.kind === "integer" &&
+      limitNames.has(field.name as keyof SafeProviderProfileV4["limits"])
+    ) {
+      const value = profile.editable_limits[
+        field.name as keyof SafeProviderProfileV4["limits"]
+      ];
+      if (value !== undefined) values[field.name] = String(value);
+    } else {
+      const value = profile.editable_config[field.name];
+      if (typeof value === "number") values[field.name] = String(value);
+      else if (typeof value === "boolean" || typeof value === "string") {
+        values[field.name] = value;
+      }
+    }
+  }
+  return Object.freeze(values);
 }
 
 export function providerFieldsValid(
@@ -188,6 +227,30 @@ export function providerCreateCommand(
   alias: string,
   values: ProviderFieldValues,
 ): ProviderCreateCommand {
+  return {
+    alias,
+    ...providerEditableCommandFields(template, values),
+    template_id: template.template_id,
+  };
+}
+
+export function providerUpdateCommand(
+  template: RendererProviderTemplate,
+  alias: string,
+  values: ProviderFieldValues,
+  profileId: ProviderProfileId,
+): ProviderUpdateCommand {
+  return {
+    alias,
+    ...providerEditableCommandFields(template, values),
+    profile_id: profileId,
+  };
+}
+
+function providerEditableCommandFields(
+  template: RendererProviderTemplate,
+  values: ProviderFieldValues,
+): Omit<ProviderCreateCommand, "alias" | "template_id"> {
   const endpoint: { origin?: string; progress?: "http" | "websocket" } = {};
   const config: Record<string, StrictJsonRecord[string]> = {};
   let modelIds: string[] | undefined;
@@ -223,12 +286,10 @@ export function providerCreateCommand(
     }
   }
   return {
-    alias,
     ...(Object.keys(config).length === 0 ? {} : { config }),
     ...(Object.keys(endpoint).length === 0 ? {} : { endpoint }),
     ...(Object.keys(limits).length === 0 ? {} : { limits }),
     ...(modelIds === undefined ? {} : { model_ids: modelIds }),
-    template_id: template.template_id,
   };
 }
 

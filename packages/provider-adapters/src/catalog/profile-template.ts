@@ -25,11 +25,29 @@ export function createProfileFromTemplate(
   input: CreateProfileFromTemplateInput,
 ): SafeProviderProfileV4 {
   const template = providerTemplateById(input.template_id);
+  return createProfileFromProviderTemplate(input, template);
+}
+
+export function createProfileFromProviderTemplate(
+  input: CreateProfileFromTemplateInput,
+  template: ProviderTemplate,
+): SafeProviderProfileV4 {
+  if (input.template_id !== template.template_id) throw profileMismatch();
+  const config = Object.fromEntries(template.editable_fields.flatMap((field) =>
+    field.kind !== "origin" &&
+      field.kind !== "model-id" &&
+      !(field.kind === "enum" && field.name === "progress") &&
+      !(field.kind === "integer" && executionLimitNames.has(field.name)) &&
+      field.default !== undefined
+      ? [[field.name, field.default] as const]
+      : []
+  ));
   const parsed = safeProviderProfileV4Schema.parse({
     ...template.profile_defaults,
     alias: providerAliasSchema.parse(input.alias),
-    config: {},
+    config,
     display_name: template.display_name,
+    enabled: false,
     profile_id: providerProfileIdSchema.parse(input.profile_id),
     provider_id: template.provider_id,
     template_id: template.template_id,
@@ -117,7 +135,8 @@ function matchesTemplateConfig(
     !(field.kind === "enum" && field.name === "progress") &&
     !(field.kind === "integer" && executionLimitNames.has(field.name))
   ).map((field) => [field.name, field]));
-  return Object.entries(config).every(([name, value]) => {
+  return Object.keys(config).length === fields.size &&
+    Object.entries(config).every(([name, value]) => {
     const field = fields.get(name);
     return field !== undefined && editableValueMatches(field, value);
   });

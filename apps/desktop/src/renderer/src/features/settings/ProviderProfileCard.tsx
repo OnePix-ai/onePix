@@ -10,10 +10,16 @@ import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
+import { ProviderEditableFields } from "./ProviderEditableFields.js";
 import {
   canonicalProviderAlias,
+  providerFieldsValid,
+  providerProfileFieldValues,
   providerAliasConflict,
+  providerUpdateCommand,
   safeProviderErrorCode,
+  type ProviderFieldValue,
+  type ProviderFieldValues,
   type ProviderOperationState,
   type RendererProviderProfile,
   type RendererProviderTemplate,
@@ -46,8 +52,9 @@ interface Status {
   readonly message: MessageKey;
 }
 
-function isComfyUi(profile: RendererProviderProfile): boolean {
-  return profile.endpoint.kind === "comfyui-local";
+function isLocalEndpoint(profile: RendererProviderProfile): boolean {
+  return profile.endpoint.kind === "comfyui-local" ||
+    profile.endpoint.kind === "local-http";
 }
 
 function isEdgeSpeech(profile: RendererProviderProfile): boolean {
@@ -76,19 +83,6 @@ function hasEditable(
   ) ?? false;
 }
 
-function exactOrigin(value: string, profile: RendererProviderProfile): boolean {
-  if (isComfyUi(profile)) {
-    const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(value);
-    return match !== null && Number(match[1]) <= 65_535;
-  }
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && value === url.origin && !url.hostname.includes("*");
-  } catch {
-    return false;
-  }
-}
-
 function credentialForSave(
   profile: RendererProviderProfile,
   accessKey: string,
@@ -100,7 +94,10 @@ function credentialForSave(
       ? { access_key: accessKey, kind: "kling-access-secret", secret_key: secret }
       : undefined;
   }
-  return secret.length > 0 ? { kind: "bearer", secret } : undefined;
+  if (secret.length === 0) return undefined;
+  return profile.credential_kind === "api-key"
+    ? { kind: "api-key", secret }
+    : { kind: "bearer", secret };
 }
 
 function errorMessage(error: unknown, fallback: MessageKey): MessageKey {
@@ -133,11 +130,9 @@ export function ProviderProfileCard({
 }: ProviderProfileCardProps): React.JSX.Element {
   const { t } = useI18n();
   const [alias, setAlias] = useState(profile.alias);
-  const [origin, setOrigin] = useState(profile.endpoint.origin);
-  const [progress, setProgress] = useState(profile.endpoint.kind === "comfyui-local"
-    ? profile.endpoint.progress
-    : "http");
-  const [modelId, setModelId] = useState(profile.models[0]?.model_id ?? "");
+  const [values, setValues] = useState<ProviderFieldValues>(() =>
+    template === undefined ? {} : providerProfileFieldValues(template, profile)
+  );
   const [credentialConfigured, setCredentialConfigured] = useState(
     profile.credential_configured,
   );
@@ -158,11 +153,9 @@ export function ProviderProfileCard({
 
   useEffect(() => {
     setAlias(profile.alias);
-    setOrigin(profile.endpoint.origin);
-    setProgress(profile.endpoint.kind === "comfyui-local" ? profile.endpoint.progress : "http");
-    setModelId(profile.models[0]?.model_id ?? "");
+    setValues(template === undefined ? {} : providerProfileFieldValues(template, profile));
     setCredentialConfigured(profile.credential_configured);
-  }, [profile]);
+  }, [profile, template]);
 
   const busy = operation !== undefined;
   const canonicalAlias = canonicalProviderAlias(alias);
@@ -173,9 +166,10 @@ export function ProviderProfileCard({
     profile.profile_id,
   );
   const aliasValid = canonicalAlias !== undefined && !aliasConflict;
-  const originValid = !hasEditable(template, "origin", "origin") || exactOrigin(origin, profile);
-  const modelValid = !hasEditable(template, "model-id", "model_id") ||
-    (modelId.length >= 1 && modelId.length <= 128);
+  const fieldsValid = template === undefined || providerFieldsValid(template, values);
+  const updateValue = (name: string, value: ProviderFieldValue): void => {
+    setValues((current) => ({ ...current, [name]: value }));
+  };
 
   const run = async (
     action: ProviderOperationState["action"],
@@ -193,16 +187,29 @@ export function ProviderProfileCard({
   };
 
   const save = async (): Promise<void> => {
-    if (!aliasValid || !originValid || !modelValid || busy || canonicalAlias === undefined) {
+    if (!aliasValid || !fieldsValid || busy || canonicalAlias === undefined) {
+      const invalidField = template?.editable_fields.find((field) => {
+        const selected = values[field.name];
+        return selected === undefined ||
+          !providerFieldsValid({ ...template, editable_fields: [field] }, {
+            [field.name]: selected,
+          });
+      });
       setStatus({
         kind: "error",
         message: aliasConflict
           ? "providers.error.aliasConflict"
           : !aliasValid
           ? "providers.error.alias"
-          : !originValid
-          ? isComfyUi(profile) ? "providers.error.comfyOrigin" : "providers.error.httpsOrigin"
-          : "providers.error.modelId",
+          : invalidField?.kind === "origin"
+          ? profile.endpoint.kind === "comfyui-local"
+            ? "providers.error.comfyOrigin"
+            : profile.endpoint.kind === "local-http"
+            ? "providers.error.localOrigin"
+            : "providers.error.httpsOrigin"
+          : invalidField?.kind === "model-id"
+          ? "providers.error.modelId"
+          : "providers.error.editableField",
       });
       return;
     }
@@ -222,19 +229,14 @@ export function ProviderProfileCard({
             }
           }
         }
-        const committed = await api.providers.update({
-          alias: canonicalAlias,
-          ...(hasEditable(template, "origin", "origin")
-            ? { endpoint: {
-                origin,
-                ...(hasEditable(template, "enum", "progress") ? { progress } : {}),
-              } }
-            : hasEditable(template, "enum", "progress") ? { endpoint: { progress } } : {}),
-          ...(hasEditable(template, "model-id", "model_id")
-            ? { model_ids: [modelId] }
-            : {}),
-          profile_id: profile.profile_id,
-        });
+        const committed = await api.providers.update(template === undefined
+          ? { alias: canonicalAlias, profile_id: profile.profile_id }
+          : providerUpdateCommand(
+              template,
+              canonicalAlias,
+              values,
+              profile.profile_id,
+            ));
         if (mounted.current && isOperationCurrent(token)) {
           onChanged(committed, token);
           setCredentialConfigured(committed.credential_configured);
@@ -428,57 +430,45 @@ export function ProviderProfileCard({
                 <span>{t("providers.service")}</span>
                 <input readOnly type="text" value={t("providers.name.edgeSpeech")} />
               </label>
-            ) : (
+            ) : hasEditable(template, "origin", "origin") ? null : (
               <label className="field-label provider-origin-label">
-                <span>{t(isComfyUi(profile) ? "providers.comfyUrl" : "providers.baseUrl")}</span>
+                <span>{t("providers.baseUrl")}</span>
                 <input
                   autoComplete="url"
-                  onChange={(event) => setOrigin(event.currentTarget.value)}
-                  readOnly={!hasEditable(template, "origin", "origin")}
+                  readOnly
                   type="url"
-                  value={origin}
+                  value={profile.endpoint.origin}
                 />
               </label>
             )}
-            {isComfyUi(profile) ? (
-              <label className="field-label">
-                <span>{t("providers.progressMode")}</span>
-                <select
-                  disabled={!hasEditable(template, "enum", "progress")}
-                  onChange={(event) => setProgress(event.currentTarget.value as "http" | "websocket")}
-                  value={progress}
-                >
-                  <option value="http">HTTP</option>
-                  <option value="websocket">WebSocket</option>
-                </select>
-              </label>
-            ) : null}
+            {template === undefined ? null : (
+              <ProviderEditableFields
+                onChange={updateValue}
+                template={template}
+                values={values}
+              />
+            )}
             {hasEditable(template, "model-id", "model_id") ? (
-              <label className="field-label">
-                <span>{t("providers.modelId")}</span>
-                <textarea
-                  className="provider-model-control"
-                  maxLength={128}
-                  onChange={(event) => setModelId(event.currentTarget.value)}
-                  rows={1}
-                  value={modelId}
-                />
-              </label>
+              null
             ) : (
               <div className="provider-models" data-provider-models>
                 <span className="provider-models__label">{t("providers.models")}</span>
                 <ul>{profile.models.map((model) => <li key={model.model_id}>{model.model_id}</li>)}</ul>
               </div>
             )}
-            <label className="field-label">
-              <span>{t("providers.timeout")}</span>
-              <input readOnly type="number" value={profile.limits.total_timeout_ms} />
-            </label>
-            <label className="field-label">
-              <span>{t("providers.concurrency")}</span>
-              <input readOnly type="number" value={profile.limits.concurrency} />
-            </label>
-            {!isComfyUi(profile) && !isEdgeSpeech(profile) ? (
+            {hasEditable(template, "integer", "total_timeout_ms") ? null : (
+              <label className="field-label">
+                <span>{t("providers.timeout")}</span>
+                <input readOnly type="number" value={profile.limits.total_timeout_ms} />
+              </label>
+            )}
+            {hasEditable(template, "integer", "concurrency") ? null : (
+              <label className="field-label">
+                <span>{t("providers.concurrency")}</span>
+                <input readOnly type="number" value={profile.limits.concurrency} />
+              </label>
+            )}
+            {!isLocalEndpoint(profile) && !isEdgeSpeech(profile) ? (
               <>
                 <label className="field-label">
                   <span>{t("providers.proxyUrl")}</span>
@@ -525,7 +515,7 @@ export function ProviderProfileCard({
               </>
             ) : null}
           </div>
-          {isComfyUi(profile) ? (
+          {isLocalEndpoint(profile) ? (
             <p className="provider-availability provider-availability--ready">
               {t("providers.localReady")}
             </p>
@@ -563,7 +553,7 @@ export function ProviderProfileCard({
               <PlugZap aria-hidden="true" size={17} />
               {t(isRemoteSafe(profile) ? "providers.test" : "providers.validate")}
             </button>
-            <button className="action-button provider-save-button" disabled={busy || !aliasValid || !originValid || !modelValid} type="submit">
+            <button className="action-button provider-save-button" disabled={busy || !aliasValid || !fieldsValid} type="submit">
               <Save aria-hidden="true" size={17} /> {t("providers.save")}
             </button>
             <button

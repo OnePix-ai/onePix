@@ -30,6 +30,16 @@
 - Preserved only an allowlisted provider mutation error code across Main/preload;
   detailed Main messages are discarded. Renderer maps normalized alias and
   retained-reference conflicts to localized, non-sensitive copy.
+- Review fix round 1 moved the Renderer profile boundary to an explicit safe V4
+  projection. Main now exposes only template-declared scalar `editable_config`
+  and `editable_limits`, supports exact-loopback `local-http` profiles and the
+  typed `api-key` credential kind, and still removes raw `config` and
+  `credential_ref` before response validation.
+- The same review round made template config reconstruction complete: defaults
+  are materialized, omitted required config is rejected, and partial updates
+  merge over current declared siblings. The profile card reuses the add form's
+  closed field renderer so declared config and limits remain editable after
+  create, list, save, and desktop reload.
 
 ## RED evidence
 
@@ -89,6 +99,39 @@ Self-review also produced focused behavior REDs before each correction:
   old whole-limits command mismatch, which required callers to send all eight
   keys even when a template declared only concurrency or total timeout.
 
+Formal review fix round 1 captured four additional boundary RED groups before
+production changes:
+
+```text
+pnpm exec vitest run apps/desktop/test/provider-settings.test.tsx -t "creates and reopens an exact-loopback local HTTP profile"
+```
+
+Result: exit 1; 1 selected failure because the exact loopback default left
+Create disabled.
+
+```text
+pnpm exec vitest run apps/desktop/test/provider-settings-service.test.ts -t "required config field|config defaults|partial config update"
+```
+
+Result: exit 1; 3 selected failures: required config was not rejected, a
+declared default was not materialized, and a partial update dropped its sibling.
+
+```text
+pnpm exec vitest run packages/contracts/test/ipc.test.ts -t "version-4 local HTTP and API-key"
+```
+
+Result: exit 1; 1 selected failure because the Renderer profile response still
+used the older endpoint/credential projection.
+
+```text
+pnpm exec vitest run apps/desktop/test/ipc-handlers.test.ts -t "creates, lists, and reloads an exact-loopback profile through real IPC"
+```
+
+Result: exit 1; 1 selected failure with `PROVIDER_PROFILE_CREATE_INVALID` before
+the trusted template resolver and V4 projection reached the real settings
+service. The component create-to-reopen edit test independently failed because
+the profile card did not render the declared Region field.
+
 ## GREEN evidence
 
 Final exact Task 7 focused command:
@@ -97,7 +140,7 @@ Final exact Task 7 focused command:
 pnpm vitest run apps/desktop/test/provider-settings.test.tsx packages/contracts/test/ipc.test.ts apps/desktop/test/ipc-handlers.test.ts apps/desktop/test/preload-api.test.ts
 ```
 
-Result: exit 0; 4/4 files and 251/251 tests passed.
+Result: exit 0; 4/4 files and 257/257 tests passed.
 
 Final affected mutation/settings/localization command:
 
@@ -105,9 +148,22 @@ Final affected mutation/settings/localization command:
 pnpm vitest run apps/desktop/test/provider-profile-mutations.test.ts apps/desktop/test/provider-settings-service.test.ts apps/desktop/test/localization.test.ts apps/desktop/test/renderer-localization.test.tsx packages/provider-adapters/test/provider-template-catalog.test.ts
 ```
 
-Result: exit 0; 5/5 files and 65/65 tests passed. Synthetic component and Main
+Result: exit 0; 5/5 files and 70/70 tests passed. Synthetic component and Main
 reconstruction coverage proves one numeric config field plus independently
 declared concurrency and total-timeout fields; undeclared config/limit keys fail.
+
+Final complete affected Renderer application suite:
+
+```text
+pnpm vitest run apps/desktop/test/renderer-app.test.tsx
+```
+
+Result: exit 0; 1/1 file and 59/59 tests passed. The initial review-fix run
+exposed 11 assertions tied to the former flat editor and an empty provider
+template harness. Each was classified and migrated to safe template fixtures,
+strict update commands, explicit enablement, read-only fixed fields, and the
+closed semantic field controls; no production behavior was broadened to satisfy
+the obsolete assertions.
 
 Final desktop restart and responsive-layout proof, run with test-only Electron/
 GUI/loopback permission:
@@ -128,7 +184,7 @@ Provider core, run with test-only loopback permission:
 pnpm test:provider-core
 ```
 
-Result: exit 0; 35/35 files and 1046/1046 tests passed; 372 loopback
+Result: exit 0; 35/35 files and 1053/1053 tests passed; 372 loopback
 connections, zero external connections, and 36 guard-ready processes. The
 initial sandbox-only run failed 116 listener-dependent tests solely with
 `listen EPERM 127.0.0.1`; 929 tests passed and zero external connections were
@@ -161,20 +217,27 @@ Result: exit 0.
   cross-row completion. StrictMode effect replay has an explicit regression test.
 - Keyboard order is fields, RunningHub refresh when present, Test, Save, then
   enable/default/remove actions. Labels are semantic; default controls include
-  the exact model ID; long alias/display/model text wraps and remains available
-  through accessible names and `title` metadata.
+  the exact model ID; long alias/display/model values remain available through
+  semantic controls, accessible names, and `title` metadata without layout
+  overlap.
 - `git diff --check` and both Electron fixture `node --check` commands pass.
   The production/public-contract/preload/fixture scan has zero matches for
   `provider:upsert`, `providerUpsert`, `providers.upsert`, or `.upsert(`. No
-  MoneyPrinterTurbo linkage, Python, generic IPC, dynamic code, or alternate
+  unrelated external-runtime linkage, generic IPC, dynamic code, or alternate
   product-facing spelling was added. Established internal `OnePixApi` TypeScript
   identifiers are not product-facing copy.
 - `apps/desktop/src/preload/global.d.ts` required no edit: it already derives
   `Window.onePix` from `OnePixApi`, and root typecheck proves the updated narrow
   create shape. No unrelated contract/Main/preload boundary was expanded.
-- Mandatory independent review reported no Critical findings. Its two Important
-  findings (default-removal code and integer/limits propagation) were confirmed
-  with REDs, corrected, and covered by the final matrices above.
+- The first independent review reported no Critical findings and two Important
+  findings (default-removal code and integer/limits propagation); both were
+  confirmed with REDs and corrected. The formal review then reported no Critical
+  findings and four Important boundary gaps: exact-loopback/V4 projection,
+  reopened editable fields, complete config reconstruction, and report hygiene.
+  Review fix round 1 addresses all four with the focused, integration, Renderer,
+  and Electron evidence above. Scoped formal re-review passed with zero Critical
+  and zero Important findings; its independent focused run passed 13 selected
+  tests across five files, plus diff and both Electron fixture syntax checks.
 
 ## Gate note
 

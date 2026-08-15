@@ -73,6 +73,8 @@ const providerSettingsSource = readFileSync(
 let App: typeof import("../src/renderer/src/App.js").default;
 type RendererProviderProfile =
   Awaited<ReturnType<OnePixApi["providers"]["list"]>>[number];
+type RendererProviderTemplate =
+  Awaited<ReturnType<OnePixApi["providers"]["templates"]>>[number];
 
 const EMPTY_HISTORY_PAGE = historyPageSchema.parse({
   items: [],
@@ -238,6 +240,8 @@ const PROVIDER_PROFILE: RendererProviderProfile = {
   credential_kind: "bearer",
   credential_configured: false,
   display_name: "OpenAI-compatible Text",
+  editable_config: {},
+  editable_limits: {},
   enabled: false,
   limits: {
     concurrency: 2,
@@ -274,12 +278,14 @@ const CONFIGURED_PROVIDER_PROFILE: RendererProviderProfile = {
 };
 const SECOND_PROVIDER_PROFILE: RendererProviderProfile = {
   ...PROVIDER_PROFILE,
+  alias: "Backup Text",
   display_name: "Backup Text",
   profile_id: "provider_profile_01j00000000000000000000001",
 };
 const RUNNINGHUB_PROFILE: RendererProviderProfile = {
   ...CONFIGURED_PROVIDER_PROFILE,
   adapter: { id: "runninghub", version: "1.0.0" },
+  alias: "RunningHub Workflows",
   display_name: "RunningHub Workflows",
   models: [{
     ...CONFIGURED_PROVIDER_PROFILE.models[0]!,
@@ -298,10 +304,12 @@ const RUNNINGHUB_PROFILE: RendererProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000002",
   provider_id: "runninghub",
   result_origins: ["https://www.runninghub.cn"],
+  template_id: "runninghub",
 };
 const COMFYUI_PROFILE: RendererProviderProfile = {
   ...CONFIGURED_PROVIDER_PROFILE,
   adapter: { id: "comfyui", version: "1.0.0" },
+  alias: "Local ComfyUI",
   credential_kind: "none",
   credential_configured: false,
   display_name: "Local ComfyUI",
@@ -323,10 +331,12 @@ const COMFYUI_PROFILE: RendererProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000003",
   provider_id: "comfyui",
   result_origins: [],
+  template_id: "comfyui-local",
 };
 const EDGE_PROFILE: RendererProviderProfile = {
   ...PROVIDER_PROFILE,
   adapter: { id: "edge-speech", version: "1.0.0" },
+  alias: "Edge Speech",
   connection_mode: "remote-safe",
   credential_kind: "none",
   credential_configured: false,
@@ -350,7 +360,51 @@ const EDGE_PROFILE: RendererProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000004",
   provider_id: "edge-speech",
   result_origins: [],
+  template_id: "edge-speech",
 };
+
+function providerTemplate(
+  source: RendererProviderProfile,
+  editableFields: RendererProviderTemplate["editable_fields"] = [],
+): RendererProviderTemplate {
+  const {
+    alias: _alias,
+    connection_mode: _connectionMode,
+    credential_configured: _credentialConfigured,
+    editable_config: _editableConfig,
+    editable_limits: _editableLimits,
+    display_name: displayName,
+    profile_id: _profileId,
+    ...profileDefaults
+  } = source;
+  return {
+    capabilities: [...new Set(source.models.flatMap(({ capabilities }) => capabilities))],
+    display_name: displayName,
+    editable_fields: editableFields,
+    profile_defaults: profileDefaults,
+    provider_id: source.provider_id,
+    template_id: source.template_id,
+    template_version: source.template_version,
+  };
+}
+
+const PROVIDER_TEMPLATES: readonly RendererProviderTemplate[] = [
+  providerTemplate(PROVIDER_PROFILE, [
+    { kind: "origin", name: "origin" },
+    { kind: "model-id", name: "model_id" },
+  ]),
+  providerTemplate(RUNNINGHUB_PROFILE),
+  providerTemplate(COMFYUI_PROFILE, [
+    { kind: "origin", name: "origin" },
+    {
+      default: "websocket",
+      kind: "enum",
+      name: "progress",
+      options: ["http", "websocket"],
+    },
+  ]),
+  providerTemplate(EDGE_PROFILE),
+];
 const LONG_MODEL_ID = `model_${"x".repeat(120)}`;
 const SPEECH_WORKFLOW = {
   availability: "ready" as const,
@@ -595,7 +649,7 @@ function createApiHarness(
         ...command,
         provider_id: "openai-compatible",
       }),
-      templates: async () => [],
+      templates: async () => [...PROVIDER_TEMPLATES],
       test: providerTest,
       update: providerUpsert,
       workflowCatalog,
@@ -2238,17 +2292,13 @@ describe("Standard Quick Create", () => {
 
     await userEvent.clear(screen.getByLabelText("Model ID"));
     await userEvent.type(screen.getByLabelText("Model ID"), "gpt-4.1-nano");
-    await userEvent.click(screen.getByRole("checkbox", {
-      name: "JSON response support",
-    }));
     expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("readOnly", true);
     expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", true);
-    await userEvent.type(
-      screen.getByLabelText("Proxy URL (optional)"),
-      "https://proxy.example",
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
+      "readOnly",
+      true,
     );
     await userEvent.type(screen.getByLabelText("API key"), "provider-secret");
-    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
@@ -2259,11 +2309,11 @@ describe("Standard Quick Create", () => {
     expect(workbench.harness.providerUpsert).toHaveBeenCalledTimes(1);
     const savedDraft = workbench.harness.providerUpsert.mock.calls[0]![0];
     expect(savedDraft).toMatchObject({
-      enabled: true,
       endpoint: { origin: "https://api.openai.com" },
       model_ids: ["gpt-4.1-nano"],
       profile_id: PROVIDER_PROFILE.profile_id,
     });
+    expect(savedDraft).not.toHaveProperty("enabled");
     expect(savedDraft).not.toHaveProperty("models");
     expect(savedDraft).not.toHaveProperty("limits");
     expect(savedDraft).not.toHaveProperty("result_origins");
@@ -2308,7 +2358,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("saves an explicitly edited result policy when the endpoint changes", async () => {
+  it("keeps the result policy read-only when the endpoint changes", async () => {
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
     harness.providerUpsert.mockResolvedValueOnce({
@@ -2330,11 +2380,7 @@ describe("Standard Quick Create", () => {
       screen.getByLabelText("Base URL"),
       "https://new-api.example",
     );
-    await userEvent.clear(screen.getByLabelText("Result origins"));
-    await userEvent.type(
-      screen.getByLabelText("Result origins"),
-      "https://new-api.example",
-    );
+    expect(screen.getByLabelText("Result origins")).toHaveProperty("readOnly", true);
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
@@ -2356,11 +2402,11 @@ describe("Standard Quick Create", () => {
     await userEvent.click(await screen.findByRole("button", {
       name: policyProfile.display_name,
     }));
-    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
     expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("limits");
+    expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("enabled");
     expect(harness.providerUpsert.mock.calls[0]![0])
       .not.toHaveProperty("result_origins");
     workbench.unmount();
@@ -2412,7 +2458,7 @@ describe("Standard Quick Create", () => {
       name: "Local ComfyUI",
     }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getAllByTestId("provider-editor")).toHaveLength(1);
+    expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
     expect(screen.getByLabelText("ComfyUI URL")).toHaveProperty(
       "value",
       "http://127.0.0.1:8188",
@@ -2433,20 +2479,22 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", {
       name: "RunningHub Workflows",
     }));
-    expect(screen.getAllByTestId("provider-editor")).toHaveLength(1);
+    expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
     expect(screen.getByLabelText("Base URL")).toHaveProperty(
       "value",
       "https://www.runninghub.cn",
     );
+    expect(screen.getByLabelText("Base URL")).toHaveProperty("readOnly", true);
     expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
       "value",
       "https://proxy.example",
     );
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
+      "readOnly",
+      true,
+    );
     expect(screen.getByLabelText("API key")).toBeDefined();
     expect(screen.queryByLabelText("Model ID")).toBeNull();
-    expect(screen.queryByRole("checkbox", {
-      name: "JSON response support",
-    })).toBeNull();
     expect(screen.getByText("Workflow mappings need refresh.")).toBeDefined();
     expect(screen.getByRole("button", { name: "Refresh workflows" }))
       .toHaveProperty("disabled", false);
@@ -2456,8 +2504,8 @@ describe("Standard Quick Create", () => {
     }));
     expect(screen.getByLabelText("Base URL")).toBeDefined();
     expect(screen.getByLabelText("Model ID")).toBeDefined();
-    expect(screen.getByRole("checkbox", { name: "JSON response support" }))
-      .toBeDefined();
+    expect(screen.queryByRole("checkbox", { name: "JSON response support" }))
+      .toBeNull();
     expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Edge Speech" }));
@@ -2466,57 +2514,33 @@ describe("Standard Quick Create", () => {
       "Microsoft Edge Speech",
     );
     expect(screen.getByLabelText("Service")).toHaveProperty("readOnly", true);
-    expect(screen.getByRole("checkbox", { name: "Enabled" })).toHaveProperty(
-      "checked",
-      false,
-    );
+    expect(screen.getByRole("button", { name: "Enable Edge Speech" })).toBeDefined();
     expect(screen.queryByLabelText("Base URL")).toBeNull();
     expect(screen.queryByLabelText("Proxy URL (optional)")).toBeNull();
     expect(screen.queryByLabelText("Result origins")).toBeNull();
     expect(screen.queryByLabelText("API key")).toBeNull();
     expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
     expect(screen.getByRole("button", { name: "Test Edge Speech" }))
-      .toHaveProperty("disabled", true);
+      .toHaveProperty("disabled", false);
     workbench.unmount();
   });
 
   it("keeps the canonical profile and refreshed availability across row switches", async () => {
-    const savedRunningHub: RendererProviderProfile = {
-      ...RUNNINGHUB_PROFILE,
-      endpoint: {
-        kind: "https",
-        origin: "https://api.runninghub.example",
-        proxy: { origin: "https://saved-proxy.example" },
-      },
-      limits: {
-        ...RUNNINGHUB_PROFILE.limits,
-        concurrency: 4,
-        total_timeout_ms: 75_000,
-      },
-    };
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([
       RUNNINGHUB_PROFILE,
       CONFIGURED_PROVIDER_PROFILE,
     ]);
-    harness.providerUpsert.mockResolvedValueOnce(savedRunningHub);
     const workbench = renderWorkbench(harness);
 
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
     }));
-    await userEvent.clear(screen.getByLabelText("Base URL"));
-    await userEvent.type(
-      screen.getByLabelText("Base URL"),
-      "https://api.runninghub.example",
+    expect(screen.getByLabelText("Base URL")).toHaveProperty("readOnly", true);
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
+      "readOnly",
+      true,
     );
-    await userEvent.clear(screen.getByLabelText("Proxy URL (optional)"));
-    await userEvent.type(
-      screen.getByLabelText("Proxy URL (optional)"),
-      "https://saved-proxy.example",
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
-    await screen.findByText("Provider saved");
     await userEvent.click(screen.getByRole("button", {
       name: "Refresh workflows",
     }));
@@ -2531,16 +2555,16 @@ describe("Standard Quick Create", () => {
 
     expect(screen.getByLabelText("Base URL")).toHaveProperty(
       "value",
-      "https://api.runninghub.example",
+      "https://www.runninghub.cn",
     );
     expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty(
       "value",
-      "75000",
+      "60000",
     );
-    expect(screen.getByLabelText("Concurrency")).toHaveProperty("value", "4");
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("value", "2");
     expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
       "value",
-      "https://saved-proxy.example",
+      "https://proxy.example",
     );
     expect(screen.getByText("21 ready, 0 mapping required, 0 unsupported"))
       .toBeDefined();
@@ -2625,21 +2649,21 @@ describe("Standard Quick Create", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
     await screen.findByText("Provider saved");
-    expect(harness.providerUpsert.mock.calls[0]![0]).toMatchObject({
-      enabled: false,
-    });
+    expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("enabled");
     expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("models");
     expect(screen.getByRole("button", { name: "Validate RunningHub Workflows" }))
-      .toHaveProperty("disabled", true);
+      .toHaveProperty("disabled", false);
 
     await userEvent.click(screen.getByRole("button", {
       name: "Refresh workflows",
     }));
     await screen.findByText("Workflows refreshed");
-    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await userEvent.click(screen.getByRole("button", {
+      name: "Enable RunningHub Workflows",
+    }));
     expect(harness.providerUpsert.mock.calls[1]![0]).toMatchObject({
       enabled: true,
+      profile_id: RUNNINGHUB_PROFILE.profile_id,
     });
     expect(harness.providerUpsert.mock.calls[1]![0]).not.toHaveProperty("models");
     expect(screen.getByRole("button", { name: "Validate RunningHub Workflows" }))
@@ -2673,7 +2697,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("validates provider URL, model, and optional proxy with fixed limits", async () => {
+  it("validates editable provider URL and model while keeping fixed fields read-only", async () => {
     const workbench = renderWorkbench();
     await userEvent.click(await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
@@ -2682,24 +2706,21 @@ describe("Standard Quick Create", () => {
 
     await userEvent.clear(screen.getByLabelText("Base URL"));
     await userEvent.type(screen.getByLabelText("Base URL"), "http://provider.example");
-    await userEvent.click(save);
-    await screen.findByText("Enter an exact HTTPS origin.");
+    expect(save).toHaveProperty("disabled", true);
 
     await userEvent.clear(screen.getByLabelText("Base URL"));
     await userEvent.type(screen.getByLabelText("Base URL"), "https://provider.example");
     await userEvent.clear(screen.getByLabelText("Model ID"));
-    await userEvent.click(save);
-    await screen.findByText("Enter a model ID.");
+    expect(save).toHaveProperty("disabled", true);
 
     await userEvent.type(screen.getByLabelText("Model ID"), "gpt-4.1-mini");
     expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("readOnly", true);
     expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", true);
-    await userEvent.type(
-      screen.getByLabelText("Proxy URL (optional)"),
-      "https://proxy.example/path",
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
+      "readOnly",
+      true,
     );
-    await userEvent.click(save);
-    await screen.findByText("Enter an exact HTTPS proxy origin.");
+    expect(save).toHaveProperty("disabled", false);
 
     expect(workbench.harness.providerSetCredential).not.toHaveBeenCalled();
     expect(workbench.harness.providerUpsert).not.toHaveBeenCalled();
@@ -2739,8 +2760,7 @@ describe("Standard Quick Create", () => {
 
     await userEvent.clear(origin);
     await userEvent.type(origin, "http://localhost:8188");
-    await userEvent.click(save);
-    await screen.findByText("Enter an exact loopback ComfyUI URL.");
+    expect(save).toHaveProperty("disabled", true);
     expect(harness.providerUpsert).not.toHaveBeenCalled();
 
     await userEvent.clear(origin);
@@ -2749,17 +2769,16 @@ describe("Standard Quick Create", () => {
       screen.getByRole("combobox", { name: "Progress mode" }),
       "http",
     );
-    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
     await userEvent.click(save);
     await screen.findByText("Provider saved");
     expect(harness.providerSetCredential).not.toHaveBeenCalled();
     expect(harness.providerUpsert).toHaveBeenCalledWith(expect.objectContaining({
-      enabled: true,
       endpoint: {
         origin: "http://127.0.0.1:8188",
         progress: "http",
       },
     }));
+    expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("enabled");
     expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("models");
     workbench.unmount();
   });
@@ -2775,10 +2794,9 @@ describe("Standard Quick Create", () => {
     expect(document.activeElement).toBe(row);
 
     const orderedControls = [
+      screen.getByLabelText("Alias"),
       screen.getByLabelText("Base URL"),
-      screen.getByRole("checkbox", { name: "Enabled" }),
       screen.getByLabelText("Model ID"),
-      screen.getByRole("checkbox", { name: "JSON response support" }),
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),
@@ -2804,8 +2822,8 @@ describe("Standard Quick Create", () => {
     await userEvent.click(row);
 
     const orderedControls = [
+      screen.getByLabelText("Alias"),
       screen.getByLabelText("Base URL"),
-      screen.getByRole("checkbox", { name: "Enabled" }),
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),
@@ -2822,7 +2840,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("uses a wrap-capable Model ID control for long unbroken values", async () => {
+  it("keeps a long Model ID accessible in the closed single-line control", async () => {
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([{
       ...CONFIGURED_PROVIDER_PROFILE,
@@ -2837,12 +2855,9 @@ describe("Standard Quick Create", () => {
     }));
 
     const modelControl = screen.getByLabelText("Model ID");
-    expect(modelControl.tagName).toBe("TEXTAREA");
+    expect(modelControl.tagName).toBe("INPUT");
+    expect(modelControl).toHaveProperty("type", "text");
     expect(modelControl).toHaveProperty("value", LONG_MODEL_ID);
-    expect(modelControl.getAttribute("wrap")).toBe("soft");
-    expect(appCss).toMatch(
-      /\.provider-model-control\s*\{[^}]*overflow-wrap:\s*anywhere/s,
-    );
     workbench.unmount();
   });
 

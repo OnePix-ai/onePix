@@ -12,11 +12,13 @@ import {
   providerCapabilitySchema,
   providerDescriptorSchema,
   providerExecutionLimitsSchema,
+  providerEditableFieldNameSchema,
   providerProfileIdSchema,
   providerTemplateIdSchema,
   providerTemplateSchema,
   cloneRendererSafeMetadataValue,
   safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   strictJsonRecordSchema,
   workflowIdSchema,
   workflowCatalogEntrySchema,
@@ -184,26 +186,44 @@ const settingsUpdateSchema = settingsSchema.superRefine((settings, context) => {
 const settingsRequestSchema = z.object({ settings: settingsUpdateSchema }).strict();
 const settingsValueSchema = z.object({ settings: settingsSchema }).strict();
 const providerProfileFields = {
-  adapter: safeProviderProfileSchema.shape.adapter,
+  adapter: safeProviderProfileV4Schema.shape.adapter,
   alias: providerAliasSchema,
-  credential_kind: safeProviderProfileSchema.shape.credential_kind,
-  display_name: safeProviderProfileSchema.shape.display_name,
-  enabled: safeProviderProfileSchema.shape.enabled,
-  limits: safeProviderProfileSchema.shape.limits,
-  models: safeProviderProfileSchema.shape.models,
-  endpoint: safeProviderProfileSchema.shape.endpoint,
-  provider_id: safeProviderProfileSchema.shape.provider_id,
-  result_origins: safeProviderProfileSchema.shape.result_origins,
+  credential_kind: safeProviderProfileV4Schema.shape.credential_kind,
+  display_name: safeProviderProfileV4Schema.shape.display_name,
+  enabled: safeProviderProfileV4Schema.shape.enabled,
+  limits: safeProviderProfileV4Schema.shape.limits,
+  models: safeProviderProfileV4Schema.shape.models,
+  endpoint: safeProviderProfileV4Schema.shape.endpoint,
+  provider_id: safeProviderProfileV4Schema.shape.provider_id,
+  result_origins: safeProviderProfileV4Schema.shape.result_origins,
   template_id: providerTemplateIdSchema,
   template_version: z.number().int().safe().positive(),
 };
 
+const rendererEditableValueSchema = z.union([
+  z.boolean(),
+  z.number().int().safe(),
+  z.string().max(128),
+]).refine((value) => cloneRendererSafeMetadataValue(value) !== undefined, {
+  message: "Provider editable value is not Renderer-safe",
+});
+const rendererEditableConfigSchema = z.record(
+  providerEditableFieldNameSchema,
+  rendererEditableValueSchema,
+).refine((config) => Object.keys(config).length <= 64 &&
+  Object.keys(config).every((key) => !isSensitiveSettingKey(key)), {
+  message: "Provider editable config is not Renderer-safe",
+});
+const rendererEditableLimitsSchema = z.object(providerExecutionLimitsSchema.shape)
+  .partial()
+  .strict();
+
 function refineRendererProviderProfile(
   profile: {
     readonly adapter: { readonly id: string; readonly version: string };
-    readonly credential_kind: "none" | "bearer" | "kling-access-secret";
+    readonly credential_kind: "none" | "bearer" | "api-key" | "kling-access-secret";
     readonly endpoint: {
-      readonly kind: "https" | "comfyui-local" | "edge-speech";
+      readonly kind: "https" | "comfyui-local" | "local-http" | "edge-speech";
     };
     readonly models: readonly {
       readonly adapter: { readonly id: string; readonly version: string };
@@ -251,6 +271,8 @@ export const rendererProviderProfileSchema = z.object({
   ...providerProfileFields,
   connection_mode: z.enum(["local-validation", "remote-safe"]).optional(),
   credential_configured: z.boolean(),
+  editable_config: rendererEditableConfigSchema,
+  editable_limits: rendererEditableLimitsSchema,
   profile_id: providerProfileIdSchema,
 }).strict().superRefine((profile, context) => {
   refineRendererProviderProfile(profile, context);
@@ -355,6 +377,10 @@ const providerSetDefaultValueSchema = providerSetDefaultRequestSchema.extend({
 const providerCredentialInputSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("bearer"),
+    secret: z.string().min(1).max(65_536),
+  }).strict(),
+  z.object({
+    kind: z.literal("api-key"),
     secret: z.string().min(1).max(65_536),
   }).strict(),
   z.object({

@@ -4,6 +4,7 @@ import {
   providerAliasSchema,
   providerProfileDraftSchema,
   providerProfileIdSchema,
+  safeProviderProfileV4Schema,
   normalizeProviderAlias,
   type CredentialRef,
   type ProviderConfigSnapshot,
@@ -18,7 +19,7 @@ import {
   assertProfileMatchesProviderTemplate,
   assertProfileMatchesTemplate,
   canonicalProviderJson,
-  createProfileFromTemplate,
+  createProfileFromProviderTemplate,
   providerTemplateById,
 } from "@onepix/provider-adapters";
 
@@ -51,6 +52,7 @@ interface PersistentProviderSettingsOptions {
   readonly file: AtomicFileAdapter;
   readonly nextPreparedSettingsId: () => string;
   readonly nextProfileId: () => ProviderProfileId;
+  readonly templateById?: (templateId: string) => ProviderTemplate;
 }
 
 export interface PreparedProviderSettingsUpdate {
@@ -112,6 +114,7 @@ implements PersistentProviderSettingsServiceContract {
   readonly #file: AtomicFileAdapter;
   readonly #nextPreparedSettingsId: () => string;
   readonly #nextProfileId: () => ProviderProfileId;
+  readonly #templateById: (templateId: string) => ProviderTemplate;
   readonly #issuedPreparedSettingsIds = new Set<string>();
   #candidate: StoredPreparedProviderSettingsUpdate | undefined;
   #current: ProviderConfigSnapshot;
@@ -126,6 +129,7 @@ implements PersistentProviderSettingsServiceContract {
     this.#file = options.file;
     this.#nextPreparedSettingsId = options.nextPreparedSettingsId;
     this.#nextProfileId = options.nextProfileId;
+    this.#templateById = options.templateById ?? providerTemplateById;
     this.#current = current;
   }
 
@@ -146,7 +150,13 @@ implements PersistentProviderSettingsServiceContract {
         const parsed: unknown = JSON.parse(
           new TextDecoder("utf-8", { fatal: true }).decode(encoded),
         );
-        loaded = loadProviderSettingsCatalog(parsed);
+        const templateById = options.templateById ?? providerTemplateById;
+        loaded = loadProviderSettingsCatalog(parsed, (profile) =>
+          assertProfileMatchesProviderTemplate(
+            profile,
+            templateById(profile.template_id),
+          )
+        );
         snapshot = deepFreeze(options.createSnapshot(loaded.body));
       } catch {
         throw invalidSettings();
@@ -254,7 +264,7 @@ implements PersistentProviderSettingsServiceContract {
         ) as ProviderConfigSnapshotBody;
         const strictBody = providerConfigSnapshotBodySchema.parse({
           ...parsedBody,
-          profiles: parsedBody.profiles.map(assertProfileMatchesTemplate),
+          profiles: parsedBody.profiles.map((profile) => this.#assertProfile(profile)),
         }) as ProviderConfigSnapshotBody;
         canonicalSnapshot = deepFreeze(this.#createSnapshot(strictBody));
         if (canonicalSnapshot.snapshot_id !== snapshot.snapshot_id) {
@@ -305,7 +315,7 @@ implements PersistentProviderSettingsServiceContract {
       const existing = this.#current.profiles[existingIndex];
       const profile = existing === undefined
         ? migrateLegacyUpsertProfile(legacyProfile)
-        : assertProfileMatchesTemplate({
+        : this.#assertProfile({
             ...legacyProfile,
             alias: existing.alias,
             config: existing.config,
@@ -335,7 +345,7 @@ implements PersistentProviderSettingsServiceContract {
   ): Promise<PreparedProviderSettingsUpdate> {
     try {
       const command = providerProfileCreateCommandSchema.parse(commandValue);
-      const template = providerTemplateById(command.template_id);
+      const template = this.#templateById(command.template_id);
       const profileId = providerProfileIdSchema.parse(this.#nextProfileId());
       if (this.#current.profiles.some(({ profile_id }) => profile_id === profileId)) {
         throw invalidSettings();
@@ -351,11 +361,14 @@ implements PersistentProviderSettingsServiceContract {
             this.#current.profiles,
             template.provider_id,
           );
-      const canonical = createProfileFromTemplate({
-        alias,
-        profile_id: profileId,
-        template_id: template.template_id,
-      });
+      const canonical = {
+        ...createProfileFromProviderTemplate({
+          alias,
+          profile_id: profileId,
+          template_id: template.template_id,
+        }, template),
+        enabled: false,
+      };
       const profile = reconstructEditableProfile(canonical, template, {
         ...(command.config === undefined ? {} : { config: command.config }),
         ...(command.endpoint === undefined ? {} : { endpoint: command.endpoint }),
@@ -402,7 +415,7 @@ implements PersistentProviderSettingsServiceContract {
           "Provider credential is not configured",
         );
       }
-      const profile = assertProfileMatchesTemplate({
+      const profile = this.#assertProfile({
         ...current,
         credential_ref: credentialRef,
       });
@@ -433,7 +446,7 @@ implements PersistentProviderSettingsServiceContract {
       );
       const current = this.#current.profiles[existingIndex];
       if (current === undefined) throw profileNotFound();
-      const template = providerTemplateById(current.template_id);
+      const template = this.#templateById(current.template_id);
       const profile = reconstructEditableProfile(current, template, command);
       assertAliasAvailable(
         profile.alias,
@@ -557,7 +570,7 @@ implements PersistentProviderSettingsServiceContract {
     body: ProviderConfigSnapshotBody,
     kind: PreparedMutationKind,
   ): PreparedProviderSettingsUpdate {
-    const profile = assertProfileMatchesTemplate(profileValue);
+    const profile = this.#assertProfile(profileValue);
     const snapshot = deepFreeze(this.#createSnapshot(body));
     const canonicalProfile = kind === "remove"
       ? profile
@@ -612,7 +625,7 @@ implements PersistentProviderSettingsServiceContract {
       ) as ProviderConfigSnapshotBody;
       const strictBody = providerConfigSnapshotBodySchema.parse({
         ...parsedBody,
-        profiles: parsedBody.profiles.map(assertProfileMatchesTemplate),
+        profiles: parsedBody.profiles.map((profile) => this.#assertProfile(profile)),
       }) as ProviderConfigSnapshotBody;
       canonicalSnapshot = deepFreeze(this.#createSnapshot(strictBody));
       if (canonicalSnapshot.snapshot_id !== candidate.snapshot.snapshot_id) {
@@ -629,7 +642,7 @@ implements PersistentProviderSettingsServiceContract {
         throw invalidSettings();
       }
       canonicalProfile = stored.kind === "remove"
-        ? assertProfileMatchesTemplate(candidate.profile)
+        ? this.#assertProfile(candidate.profile)
         : matchingProfile!;
     } catch {
       throw invalidSettings();
@@ -646,6 +659,13 @@ implements PersistentProviderSettingsServiceContract {
       snapshot: canonicalSnapshot,
     });
   }
+
+  #assertProfile(profile: SafeProviderProfileV4): SafeProviderProfileV4 {
+    return assertProfileMatchesProviderTemplate(
+      profile,
+      this.#templateById(profile.template_id),
+    );
+  }
 }
 
 export function reconstructEditableProfile(
@@ -653,7 +673,7 @@ export function reconstructEditableProfile(
   template: ProviderTemplate,
   command: ProviderProfileUpdateCommand,
 ): SafeProviderProfileV4 {
-  const current = assertProfileMatchesProviderTemplate(currentValue, template);
+  const current = safeProviderProfileV4Schema.parse(currentValue) as SafeProviderProfileV4;
   if (
     current.template_id !== template.template_id ||
     current.template_version !== template.template_version ||
@@ -662,11 +682,11 @@ export function reconstructEditableProfile(
     throw new TypeError("Provider template identity changed");
   }
   const alias = providerAliasSchema.parse(command.alias ?? current.alias);
-  const base = createProfileFromTemplate({
+  const base = createProfileFromProviderTemplate({
     alias,
     profile_id: current.profile_id,
     template_id: template.template_id,
-  });
+  }, template);
   let endpoint = base.endpoint;
   if (hasEditableField(template, "origin", "origin")) {
     endpoint = replaceEndpointOrigin(endpoint, current.endpoint.origin);
@@ -709,9 +729,7 @@ export function reconstructEditableProfile(
     model_id: modelIds[index]!,
   }));
 
-  const config = command.config === undefined
-    ? copyEditableConfig(current.config, template)
-    : copyEditableConfig(command.config, template);
+  const config = mergeEditableConfig(base.config, current.config, template, command.config);
   const limits = mergeEditableLimits(base.limits, current.limits, template, command.limits);
 
   return assertProfileMatchesProviderTemplate({
@@ -764,9 +782,11 @@ function mergeEditableLimits(
   return limits;
 }
 
-function copyEditableConfig(
-  config: SafeProviderProfileV4["config"],
+function mergeEditableConfig(
+  base: SafeProviderProfileV4["config"],
+  current: SafeProviderProfileV4["config"],
   template: ProviderTemplate,
+  command: ProviderProfileUpdateCommand["config"],
 ): SafeProviderProfileV4["config"] {
   const fields = new Map(template.editable_fields.filter((field) =>
     field.kind !== "origin" &&
@@ -774,15 +794,24 @@ function copyEditableConfig(
     !(field.kind === "enum" && field.name === "progress") &&
     !(field.kind === "integer" && isLimitName(field.name))
   ).map((field) => [field.name, field]));
-  const copied: Record<string, SafeProviderProfileV4["config"][string]> = {};
-  for (const [name, value] of Object.entries(config)) {
-    const field = fields.get(name);
-    if (field === undefined || !editableValueMatches(field, value)) {
-      throw new TypeError("Provider config field is not editable");
+  const merged: Record<string, SafeProviderProfileV4["config"][string]> = {
+    ...base,
+  };
+  for (const source of [current, command ?? {}]) {
+    for (const [name, value] of Object.entries(source)) {
+      const field = fields.get(name);
+      if (field === undefined || !editableValueMatches(field, value)) {
+        throw new TypeError("Provider config field is not editable");
+      }
+      merged[name] = value;
     }
-    copied[name] = value;
   }
-  return copied;
+  for (const name of fields.keys()) {
+    if (!(name in merged)) {
+      throw new TypeError("Provider config field is required");
+    }
+  }
+  return merged;
 }
 
 function editableValueMatches(

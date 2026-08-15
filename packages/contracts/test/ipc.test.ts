@@ -229,6 +229,8 @@ describe("ipcContract", () => {
     credential_kind: "bearer",
     credential_configured: true,
     display_name: "OpenAI-compatible Text",
+    editable_config: {},
+    editable_limits: {},
     enabled: true,
     limits: {
       concurrency: 2,
@@ -291,6 +293,8 @@ describe("ipcContract", () => {
     credential_configured: false,
     credential_kind: "none" as const,
     display_name: "Edge Speech",
+    editable_config: {},
+    editable_limits: {},
     enabled: true,
     endpoint: {
       kind: "edge-speech" as const,
@@ -645,6 +649,10 @@ describe("ipcContract", () => {
     }).success).toBe(true);
     expect(ipcContract[ipcChannels.providerCredentialSet].request.safeParse({
       credential: { kind: "bearer", secret: "provider-secret" },
+      profile_id: providerProfile.profile_id,
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerCredentialSet].request.safeParse({
+      credential: { kind: "api-key", secret: "provider-secret" },
       profile_id: providerProfile.profile_id,
     }).success).toBe(true);
     expect(ipcContract[ipcChannels.providerCredentialSet].request.safeParse({
@@ -1051,6 +1059,49 @@ describe("ipcContract", () => {
       ok: true,
       value: {
         profiles: [{ ...providerProfile, credential_configured: false }],
+      },
+    }).success).toBe(false);
+  });
+
+  it("accepts explicit version-4 local HTTP and API-key safe projections", () => {
+    const response = ipcContract[ipcChannels.providerList].response;
+    const localHttpProfile = {
+      ...edgeSpeechProfile,
+      adapter: { id: "local-text", version: "1.0.0" },
+      alias: "Local Text",
+      display_name: "Local Text Runtime",
+      editable_config: { region: "east" },
+      editable_limits: { concurrency: 1 },
+      endpoint: {
+        kind: "local-http" as const,
+        origin: "http://127.0.0.1:11434",
+        proxy: null,
+      },
+      models: [{
+        ...edgeSpeechProfile.models[0],
+        adapter: { id: "local-text", version: "1.0.0" },
+        model_id: "local-text-model",
+        provider_id: "local-text",
+      }],
+      provider_id: "local-text",
+      template_id: "local-text",
+    };
+    const apiKeyProfile = {
+      ...providerProfile,
+      credential_kind: "api-key" as const,
+    };
+
+    expect(response.safeParse({
+      ok: true,
+      value: { profiles: [localHttpProfile, apiKeyProfile] },
+    }).success).toBe(true);
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        profiles: [{
+          ...localHttpProfile,
+          editable_config: { authorization_token: "renderer-secret" },
+        }],
       },
     }).success).toBe(false);
   });
