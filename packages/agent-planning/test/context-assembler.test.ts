@@ -223,6 +223,9 @@ describe("Agent ContextAssembler", () => {
       "document-high",
     ]);
     expect(bounded.serialized_context).not.toContain("document-low");
+    expect(bounded.serialized_context).not.toContain("launch background note");
+    expect(bounded.context.context_items.filter(({ citation }) => citation !== undefined).length)
+      .toBeLessThan(full.context.context_items.filter(({ citation }) => citation !== undefined).length);
     expect(bounded.context.context_items[1]?.content.endsWith("[/UNTRUSTED_LOCAL_CONTEXT]")).toBe(true);
     expect(new TextEncoder().encode(bounded.serialized_context).byteLength).toBeLessThanOrEqual(fullBytes - 50);
   });

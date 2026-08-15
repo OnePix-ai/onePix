@@ -22,9 +22,15 @@ const DEFAULT_BUDGET = Object.freeze({
 
 function referencedContextScopes(
   documents: readonly AgentDocumentViewV1[],
+  projectId: string | undefined,
 ): AgentPlanRequestIpcV1["request"]["context_scopes"] {
-  const identities = new Set<string>();
-  const scopes: AgentPlanRequestIpcV1["request"]["context_scopes"] = [];
+  const globalScope = { id: "global", kind: "user" } as const;
+  const identities = new Set<string>(["user:global"]);
+  const scopes: AgentPlanRequestIpcV1["request"]["context_scopes"] = [globalScope];
+  if (projectId !== undefined) {
+    identities.add(`project:${projectId}`);
+    scopes.push({ id: projectId, kind: "project" });
+  }
   for (const { scope } of documents) {
     const identity = `${scope.kind}:${scope.id}`;
     if (identities.has(identity)) continue;
@@ -38,6 +44,7 @@ interface AgentPlanningWorkspaceProps {
   readonly api: AgentApi;
   readonly onActiveChange?: (active: boolean) => void;
   readonly onTaskStarted: (taskId: string) => void;
+  readonly projectId?: string;
   readonly referencedDocument?: AgentDocumentViewV1;
   readonly utilityReady: boolean;
 }
@@ -46,6 +53,7 @@ export function AgentPlanningWorkspace({
   api,
   onActiveChange,
   onTaskStarted,
+  projectId,
   referencedDocument,
   utilityReady,
 }: AgentPlanningWorkspaceProps): React.JSX.Element {
@@ -96,7 +104,7 @@ export function AgentPlanningWorkspace({
       budget: DEFAULT_BUDGET,
       capability_requirements: [],
       constraints: {},
-      context_scopes: referencedContextScopes(controller.documents),
+      context_scopes: referencedContextScopes(controller.documents, projectId),
       desired_artifact_kinds: ["video"],
       goal: goal.trim(),
       prompt_version: "1.0.0",
@@ -111,7 +119,7 @@ export function AgentPlanningWorkspace({
       editedSession.current = undefined;
       setEditing(false);
     }
-  }, [available, controller, goal, goalValid]);
+  }, [available, controller, goal, goalValid, projectId]);
 
   const revise = useCallback(() => {
     const sessionId = controller.session?.agent_session_id;

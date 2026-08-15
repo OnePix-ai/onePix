@@ -21,6 +21,8 @@ import {
   writeAtomicCanonicalJson,
   writeAtomicCanonicalJsonOwned,
   type AtomicJsonOwnership,
+  type DirectoryIdentityToken,
+  type TaskDirectoryReference,
 } from "./atomic-json.js";
 import { withProcessRootLock } from "./task-lock.js";
 
@@ -32,6 +34,7 @@ export const agentStoreNamespaces = Object.freeze([
   "managed-libraries",
   "managed-library-approvals",
   "managed-library-audit",
+  "managed-library-document-projections",
 ]);
 
 const recordFilePattern = /^r[a-f0-9]{58}\.json$/u;
@@ -169,6 +172,13 @@ async function ensureNamespace(root: string, namespace: string) {
   return ensureTasksRoot(namespacePath(root, namespace));
 }
 
+export async function agentRecordNamespaceReference(
+  root: string,
+  namespace: string,
+): Promise<TaskDirectoryReference> {
+  return ensureNamespace(root, namespace);
+}
+
 export async function writeAgentRecord(
   root: string,
   namespace: string,
@@ -259,15 +269,17 @@ export async function readAgentRecord<T>(
   identifier: string,
   parse: (record: unknown) => T,
   recordIdentifier: (record: T) => string,
+  expectedDirectory?: DirectoryIdentityToken,
 ): Promise<T | undefined> {
   const directory = await ensureNamespace(root, namespace);
+  const pinnedIdentity = expectedDirectory ?? directory.identity;
   const fileName = recordFileName(identifier);
   const read = async () => {
     const record = await readAtomicJson(
       directory.path,
       fileName,
       (value) => parseEnvelope(value, parse),
-      directory.identity,
+      pinnedIdentity,
     );
     if (record !== undefined && (
       recordIdentifier(record) !== identifier ||
@@ -280,6 +292,15 @@ export async function readAgentRecord<T>(
   try {
     return await retryAgentRecordRead(read);
   } catch {
+    if (expectedDirectory !== undefined) {
+      try {
+        const guard = await DirectoryGuard.tryOpen(directory.path, pinnedIdentity);
+        if (guard === undefined) throw new AgentStoreError("storage_failed");
+        await guard.close();
+      } catch {
+        throw new AgentStoreError("storage_failed");
+      }
+    }
     if (await quarantinePath(directory.path, fileName)) {
       throw new AgentStoreError("record_quarantined");
     }
@@ -292,38 +313,55 @@ export async function listAgentRecords<T>(
   namespace: string,
   parse: (record: unknown) => T,
   recordIdentifier: (record: T) => string,
+  expectedDirectory?: DirectoryIdentityToken,
 ): Promise<readonly T[]> {
   const directory = await ensureNamespace(root, namespace);
-  const records: T[] = [];
-  for (const entry of await readdir(directory.path, { withFileTypes: true })) {
-    if (!recordFilePattern.test(entry.name)) continue;
-    if (!entry.isFile() || entry.isSymbolicLink()) {
-      await quarantinePath(directory.path, entry.name);
-      throw new AgentStoreError("record_quarantined");
+  const pinnedIdentity = expectedDirectory ?? directory.identity;
+  let pinnedGuard: DirectoryGuard | undefined;
+  try {
+    if (expectedDirectory !== undefined) {
+      pinnedGuard = await DirectoryGuard.tryOpen(directory.path, pinnedIdentity);
+      if (pinnedGuard === undefined) throw new AgentStoreError("storage_failed");
     }
-    const read = async () => {
-      const record = await readAtomicJson(
-        directory.path,
-        entry.name,
-        (value) => parseEnvelope(value, parse),
-        directory.identity,
-      );
-      if (
-        record === undefined ||
-        recordFileName(recordIdentifier(record)) !== entry.name
-      ) {
-        throw new AgentStoreError("record_identifier_mismatch");
+    const records: T[] = [];
+    for (const entry of await readdir(directory.path, { withFileTypes: true })) {
+      if (!recordFilePattern.test(entry.name)) continue;
+      if (!entry.isFile() || entry.isSymbolicLink()) {
+        await quarantinePath(directory.path, entry.name);
+        throw new AgentStoreError("record_quarantined");
       }
-      return record;
-    };
-    try {
-      records.push(await retryAgentRecordRead(read));
-    } catch {
-      await quarantinePath(directory.path, entry.name);
-      throw new AgentStoreError("record_quarantined");
+      const read = async () => {
+        const record = await readAtomicJson(
+          directory.path,
+          entry.name,
+          (value) => parseEnvelope(value, parse),
+          pinnedIdentity,
+        );
+        if (
+          record === undefined ||
+          recordFileName(recordIdentifier(record)) !== entry.name
+        ) {
+          throw new AgentStoreError("record_identifier_mismatch");
+        }
+        return record;
+      };
+      try {
+        records.push(await retryAgentRecordRead(read));
+      } catch {
+        try {
+          await pinnedGuard?.assertStable(true);
+        } catch {
+          throw new AgentStoreError("storage_failed");
+        }
+        await quarantinePath(directory.path, entry.name);
+        throw new AgentStoreError("record_quarantined");
+      }
     }
+    await pinnedGuard?.assertStable(true);
+    return records;
+  } finally {
+    await pinnedGuard?.close().catch(() => undefined);
   }
-  return records;
 }
 
 async function retryAgentRecordRead<T>(
@@ -351,12 +389,16 @@ export async function deleteAgentRecordWithLease(
   root: string,
   namespace: string,
   identifier: string,
+  expectedDirectory?: DirectoryIdentityToken,
 ): Promise<boolean> {
   const directory = await ensureNamespace(root, namespace);
   const path = join(directory.path, recordFileName(identifier));
   let guard: DirectoryGuard | undefined;
   try {
-    guard = await DirectoryGuard.tryOpen(directory.path, directory.identity);
+    guard = await DirectoryGuard.tryOpen(
+      directory.path,
+      expectedDirectory ?? directory.identity,
+    );
     if (guard === undefined) throw new AgentStoreError("storage_failed");
     const metadata = await lstat(path);
     if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.nlink !== 1) {

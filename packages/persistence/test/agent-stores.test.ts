@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   chmod,
+  mkdir,
   mkdtemp,
   open,
   readFile,
@@ -26,7 +27,7 @@ import {
 } from "@onepix/persistence";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
-import { recordFileName } from "../src/agent-record-file.js";
+import { AgentStoreError, recordFileName } from "../src/agent-record-file.js";
 
 let root: string;
 
@@ -214,6 +215,187 @@ describe("file-backed Agent stores", () => {
     await expect(store.get("agent-document.chunk-0002")).resolves.toBeUndefined();
     await expect(store.get("other-document.chunk-0001")).resolves.toBeDefined();
     await expect(store.deleteDocument("agent-document")).resolves.toBe(false);
+  });
+
+  test("deletes only exact library-owned projections across revisions and scopes", async () => {
+    const store = new FileDocumentStore(root);
+    const document = (
+      documentId: string,
+      content: string,
+      scope: "user:global" | "user:local" | `project:${string}` = "user:local",
+    ) => ({
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: `${documentId}.md`,
+      document_id: documentId,
+      id: `${documentId}.chunk-0001`,
+      schema_version: 1 as const,
+      scope,
+      source_sha256: "a".repeat(64),
+    });
+    const foreign = document("managed-note", "foreign exact-id import");
+    const first = document("managed-note.r0", "revision zero", "user:global");
+    const second = document("managed-note.r12", "revision twelve", "project:owned");
+    await store.put(foreign);
+    await store.putManagedDocumentProjection({
+      documents: [first],
+      record_id: "managed-note",
+      revision: 0,
+      scope: "user:global",
+    });
+    await store.putManagedDocumentProjection({
+      documents: [second],
+      record_id: "managed-note",
+      revision: 12,
+      scope: "project:owned",
+    });
+
+    await expect(store.deleteManagedDocumentProjections("managed-note")).resolves.toBe(true);
+    await expect(store.get(first.id)).resolves.toBeUndefined();
+    await expect(store.get(second.id)).resolves.toBeUndefined();
+    await expect(store.get(foreign.id)).resolves.toEqual(foreign);
+    await expect(store.deleteManagedDocumentProjections("managed-note")).resolves.toBe(false);
+    await expect(store.putManagedDocumentProjection({
+      documents: [first],
+      record_id: "managed-note",
+      revision: Number.MAX_SAFE_INTEGER + 1,
+      scope: "user:global",
+    })).rejects.toThrow("invalid_document_projection");
+  });
+
+  test("persists registration before writes and cleans an interrupted projection after restart", async () => {
+    const content = "interrupted";
+    const document = {
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "interrupted.md",
+      document_id: "interrupted.r0",
+      id: "interrupted.r0.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:global" as const,
+      source_sha256: "a".repeat(64),
+    };
+    const store = new FileDocumentStore(root, {
+      beforeManagedProjectionWrite: async () => { throw new Error("simulated_crash"); },
+    });
+    await expect(store.putManagedDocumentProjection({
+      documents: [document],
+      record_id: "interrupted",
+      revision: 0,
+      scope: "user:global",
+    })).rejects.toThrow("storage_failed");
+
+    const restarted = new FileDocumentStore(root);
+    await expect(restarted.deleteManagedDocumentProjections("interrupted")).resolves.toBe(false);
+    await expect(restarted.deleteManagedDocumentProjections("interrupted")).resolves.toBe(false);
+  });
+
+  test("rolls back a published chunk when put reports failure with ownership", async () => {
+    const content = "published before durability failure";
+    const document = {
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "failed-owned.md",
+      document_id: "failed-owned.r0",
+      id: "failed-owned.r0.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:global" as const,
+      source_sha256: "a".repeat(64),
+    };
+    let store: FileDocumentStore;
+    store = new FileDocumentStore(root, {
+      managedProjectionPutOwned: async (candidate) => {
+        const published = await store.putOwned(candidate);
+        if (published.status !== "created") return published;
+        return {
+          error: new AgentStoreError("storage_failed"),
+          ownership: published.ownership,
+          status: "failed" as const,
+        };
+      },
+    });
+
+    await expect(store.putManagedDocumentProjection({
+      documents: [document],
+      record_id: "failed-owned",
+      revision: 0,
+      scope: "user:global",
+    })).rejects.toThrow("storage_failed");
+    await expect(store.get(document.id)).resolves.toBeUndefined();
+    await expect(store.deleteManagedDocumentProjections("failed-owned")).resolves.toBe(false);
+  });
+
+  test("fails closed on a corrupt managed projection index", async () => {
+    const content = "indexed chunk must survive index corruption";
+    const document = {
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "corrupt-index.md",
+      document_id: "corrupt-index.r0",
+      id: "corrupt-index.r0.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:global" as const,
+      source_sha256: "a".repeat(64),
+    };
+    const store = new FileDocumentStore(root);
+    await store.putManagedDocumentProjection({
+      documents: [document],
+      record_id: "corrupt-index",
+      revision: 0,
+      scope: "user:global",
+    });
+    await writeFile(join(
+      root,
+      "managed-library-document-projections",
+      recordFileName("corrupt-index.r0"),
+    ), "{}", { mode: 0o600 });
+
+    await expect(store.deleteManagedDocumentProjections("corrupt-index"))
+      .rejects.toThrow("record_quarantined");
+    await expect(store.get(document.id)).resolves.toEqual(document);
+  });
+
+  test("fails closed if the repository root is replaced during projection deletion", async () => {
+    const movedRoot = `${root}-family-delete-observed`;
+    const content = "original";
+    const replacementContent = "replacement";
+    const document = (value: string) => ({
+      content: value,
+      content_sha256: createHash("sha256").update(value, "utf8").digest("hex"),
+      display_label: "root-replacement.md",
+      document_id: "root-replacement.r0",
+      id: "root-replacement.r0.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:local" as const,
+      source_sha256: "a".repeat(64),
+    });
+    let replaced = false;
+    const store = new FileDocumentStore(root, {
+      beforeOwnedDelete: async () => {
+        if (replaced) return;
+        replaced = true;
+        await rename(root, movedRoot);
+        await mkdir(root);
+        await new FileDocumentStore(root).put(document(replacementContent));
+      },
+    });
+    await store.putManagedDocumentProjection({
+      documents: [document(content)],
+      record_id: "root-replacement",
+      revision: 0,
+      scope: "user:local",
+    });
+
+    try {
+      await expect(store.deleteManagedDocumentProjections("root-replacement")).rejects.toThrow(
+        "storage_failed",
+      );
+      await expect(new FileDocumentStore(root).get(document(content).id)).resolves.toMatchObject({
+        content: replacementContent,
+      });
+    } finally {
+      await rm(movedRoot, { force: true, recursive: true });
+    }
   });
 
   test("deletes an exact repository-owned document chunk by receipt", async () => {

@@ -172,6 +172,7 @@ export function NewTaskWorkspace({
         }}
         onFileReferenceTargetChange={onFileReferenceTargetChange}
         onOpenTemplates={onOpenTemplates}
+        {...(selection.project_id === undefined ? {} : { projectId: selection.project_id })}
         {...(templateEntry === undefined ? {} : { templateEntry })}
         utilityReady={creationReady}
         workflowCatalogRevision={workflowCatalogRevision}

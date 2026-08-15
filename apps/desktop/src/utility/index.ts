@@ -45,6 +45,7 @@ import {
   FileAgentSessionStore,
   FileAgentTraceStore,
   FileDocumentStore,
+  FileLibraryRecordRepository,
   FileMemoryStore,
   FsHistoryRepository,
   FsHistoryDeletion,
@@ -181,6 +182,10 @@ import { DesktopAgentExecutionStartPort } from
 import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
 import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
 import { ProjectOutputPublisher } from "./project-output-publisher.js";
+import {
+  UtilityLibraryMaterializationService,
+  loadBundledPackagedKnowledgeCatalog,
+} from "./libraries/service.js";
 import {
   AgentTaskResourceUsageRecorder,
   TaskResourceUsageRecorder,
@@ -875,6 +880,14 @@ const agentSessions = new FileAgentSessionStore(agentRoot);
 const agentTraces = new FileAgentTraceStore(agentRoot);
 const agentDocuments = new FileDocumentStore(agentRoot);
 const agentMemory = new FileMemoryStore(agentRoot);
+const libraryRecords = new FileLibraryRecordRepository(agentRoot);
+const packagedKnowledge = loadBundledPackagedKnowledgeCatalog();
+const libraryMaterialization = new UtilityLibraryMaterializationService({
+  documents: agentDocuments,
+  memory: agentMemory,
+  packaged: packagedKnowledge,
+});
+await libraryMaterialization.materializeManagedRecords(await libraryRecords.list());
 const agentTools = new ToolRegistry(createMediaToolDefinitions());
 const agentSkills = new SkillRegistry(
   agentTools,

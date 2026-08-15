@@ -169,7 +169,10 @@ describe("inline Agent planning workspace", () => {
     expect(container.querySelectorAll(".task-card .task-card")).toHaveLength(0);
     expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
       request: expect.objectContaining({
-        context_scopes: [{ id: "local", kind: "user" }],
+        context_scopes: [
+          { id: "global", kind: "user" },
+          { id: "local", kind: "user" },
+        ],
         goal: "Create a concise launch video.",
       }),
       workspace: { display_title: "新任务", output_policy: "global" },

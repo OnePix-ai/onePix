@@ -51,6 +51,7 @@ interface TaskWorkspaceProps {
     target: TaskFileReferenceTarget | undefined,
   ) => void) | undefined;
   readonly onOpenTemplates?: (() => void) | undefined;
+  readonly projectId?: string;
   readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision: number;
@@ -82,6 +83,7 @@ export function TaskWorkspace({
   onActiveChange,
   onFileReferenceTargetChange,
   onOpenTemplates,
+  projectId,
   templateEntry,
   utilityReady,
   workflowCatalogRevision,
@@ -656,6 +658,7 @@ export function TaskWorkspace({
             api={api.agent}
             onActiveChange={setAgentActive}
             onTaskStarted={onStarted}
+            {...(projectId === undefined ? {} : { projectId })}
             {...(agentDocument === undefined ? {} : { referencedDocument: agentDocument })}
             utilityReady={utilityReady}
           />

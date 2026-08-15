@@ -236,7 +236,7 @@ describe("NewTaskWorkspace", () => {
     await waitFor(() => expect(target).toBeUndefined());
   });
 
-  it("passes referenced project and global document scopes into Agent planning unchanged", async () => {
+  it("passes selected project and deduplicated global document scopes into Agent planning", async () => {
     let target: TaskFileReferenceTarget | undefined;
     const harness = apiHarness();
     vi.mocked(harness.api.agent.current).mockResolvedValue({
@@ -250,6 +250,7 @@ describe("NewTaskWorkspace", () => {
       display_title: "新任务",
       locked: false,
       output_policy: "global",
+      project_id: PROJECT_A,
       reconfirmOutput: false,
     }, {
       api: harness.api,
@@ -259,18 +260,6 @@ describe("NewTaskWorkspace", () => {
     });
     await waitFor(() => expect(target?.kind).toBe("agent"));
     const references = [
-      {
-        display_label: "项目简报.md",
-        document_id: "document-project-brief",
-        scope: { id: PROJECT_A, kind: "project" as const },
-        source_sha256: "a".repeat(64),
-      },
-      {
-        display_label: "项目补充.md",
-        document_id: "document-project-notes",
-        scope: { id: PROJECT_A, kind: "project" as const },
-        source_sha256: "b".repeat(64),
-      },
       {
         display_label: "全局规范.md",
         document_id: "document-global-guide",
@@ -296,8 +285,8 @@ describe("NewTaskWorkspace", () => {
       expect.objectContaining({
         request: expect.objectContaining({
           context_scopes: [
-            { id: PROJECT_A, kind: "project" },
             { id: "global", kind: "user" },
+            { id: PROJECT_A, kind: "project" },
           ],
         }),
       }),
