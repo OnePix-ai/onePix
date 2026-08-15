@@ -3,12 +3,16 @@ import { join } from "node:path";
 
 import type {
   LibraryMaterializationPort,
+  LibraryRecordRepository,
+  LibrarySkillValidationPort,
   LibraryScopeV1,
   ManagedKnowledgeCollectionV1,
   ManagedKnowledgeDocumentV1,
   ManagedLibraryRecordV1,
+  ManagedSkillRecordV1,
   PackagedLibraryCatalog,
 } from "@onepix/library-management";
+import { pipelineReferenceSchema } from "@onepix/domain";
 import type {
   MemoryScopeV1,
   MemoryStore,
@@ -18,6 +22,14 @@ import {
   type DocumentStore,
   type RetrievalDocumentV1,
 } from "@onepix/retrieval";
+import {
+  DynamicSkillCatalog,
+  SkillRegistry,
+  skillKey,
+  skillManifestSchema,
+  type SkillManifestV1,
+} from "@onepix/skills";
+import { ToolRegistry } from "@onepix/tools";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
 
@@ -32,6 +44,230 @@ const packagedKnowledgeFiles = [
 ] as const;
 const recordIdSchema = z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u);
 const utf8Encoder = new TextEncoder();
+
+export const SKILL_VALIDATION_ISSUE_CODES = Object.freeze({
+  activeDuplicateIdentity: "skill.active_duplicate_identity",
+  invalidManifest: "skill.invalid_manifest",
+  invalidRetrievalScope: "skill.invalid_retrieval_scope",
+  unknownPipeline: "skill.unknown_pipeline",
+  unknownTool: "skill.unknown_tool",
+} as const);
+
+const supportedManagedRetrievalScopes = new Set([
+  "episodic",
+  "global",
+  "project",
+  "run",
+  "user",
+]);
+
+export interface UtilitySkillCatalogDependencies {
+  readonly catalog: DynamicSkillCatalog;
+  readonly packaged: readonly UtilityPackagedSkillDefinition[];
+  readonly pipelines: readonly unknown[];
+  readonly records: Pick<LibraryRecordRepository, "list">;
+  readonly tools: ToolRegistry;
+}
+
+export interface UtilityPackagedSkillDefinition {
+  readonly manifest: unknown;
+  readonly record_id: string;
+}
+
+function referenceKey(reference: { readonly id: string; readonly version: string }): string {
+  return `${reference.id}@${reference.version}`;
+}
+
+function manifestValidationIssues(
+  manifest: SkillManifestV1,
+  tools: ToolRegistry,
+  pipelineKeys: ReadonlySet<string>,
+): readonly string[] {
+  const issues: string[] = [];
+  const hasUnknownTool = manifest.allowed_tools.some((tool) => {
+    try {
+      return tools.resolve(tool) === undefined;
+    } catch {
+      return true;
+    }
+  });
+  if (hasUnknownTool) issues.push(SKILL_VALIDATION_ISSUE_CODES.unknownTool);
+  if (
+    manifest.pipeline !== undefined &&
+    !pipelineKeys.has(referenceKey(manifest.pipeline))
+  ) {
+    issues.push(SKILL_VALIDATION_ISSUE_CODES.unknownPipeline);
+  }
+  if (
+    manifest.retrieval_scopes?.some((scope) =>
+      !supportedManagedRetrievalScopes.has(scope)
+    ) === true
+  ) {
+    issues.push(SKILL_VALIDATION_ISSUE_CODES.invalidRetrievalScope);
+  }
+  if (!hasUnknownTool) {
+    try {
+      new SkillRegistry(tools, [manifest]);
+    } catch {
+      issues.push(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
+    }
+  }
+  return Object.freeze([...new Set(issues)]);
+}
+
+export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
+  readonly #catalog: DynamicSkillCatalog;
+  readonly #packaged: readonly SkillManifestV1[];
+  readonly #packagedByReference: ReadonlyMap<string, SkillManifestV1>;
+  readonly #pipelineKeys: ReadonlySet<string>;
+  readonly #records: Pick<LibraryRecordRepository, "list">;
+  readonly #tools: ToolRegistry;
+
+  constructor(dependencies: UtilitySkillCatalogDependencies) {
+    if (
+      !(dependencies.catalog instanceof DynamicSkillCatalog) ||
+      !(dependencies.tools instanceof ToolRegistry) ||
+      !Array.isArray(dependencies.packaged) ||
+      !Array.isArray(dependencies.pipelines) ||
+      dependencies.records === null ||
+      typeof dependencies.records !== "object" ||
+      typeof dependencies.records.list !== "function"
+    ) {
+      throw new Error("Invalid Utility Skill catalog configuration");
+    }
+    try {
+      const packagedDefinitions = dependencies.packaged.map((definition) => {
+        const recordId = recordIdSchema.parse(definition.record_id);
+        const manifest = skillManifestSchema.parse(definition.manifest);
+        return Object.freeze({ manifest, recordId });
+      });
+      const packaged = packagedDefinitions.map(({ manifest }) => manifest);
+      new SkillRegistry(dependencies.tools, packaged);
+      const pipelines = dependencies.pipelines.map((pipeline) => pipelineReferenceSchema.parse(pipeline));
+      const pipelineKeys = new Set(pipelines.map(referenceKey));
+      if (pipelineKeys.size !== pipelines.length) {
+        throw new Error("duplicate Pipeline");
+      }
+      if (packaged.some((manifest) =>
+        manifestValidationIssues(manifest, dependencies.tools, pipelineKeys).length > 0
+      )) {
+        throw new Error("invalid packaged Skill semantics");
+      }
+      const packagedByReference = new Map<string, SkillManifestV1>();
+      for (const { manifest, recordId } of packagedDefinitions) {
+        const key = referenceKey({ id: recordId, version: manifest.version });
+        if (packagedByReference.has(key)) throw new Error("duplicate packaged Skill record");
+        packagedByReference.set(key, manifest);
+      }
+      this.#catalog = dependencies.catalog;
+      this.#packaged = Object.freeze(packaged);
+      this.#packagedByReference = packagedByReference;
+      this.#pipelineKeys = pipelineKeys;
+      this.#records = dependencies.records;
+      this.#tools = dependencies.tools;
+      Object.freeze(this);
+    } catch {
+      throw new Error("Invalid Utility Skill catalog configuration");
+    }
+  }
+
+  async validate(record: ManagedSkillRecordV1): Promise<readonly string[]> {
+    const manifestResult = skillManifestSchema.safeParse(record.manifest);
+    if (!manifestResult.success) {
+      return Object.freeze([SKILL_VALIDATION_ISSUE_CODES.invalidManifest]);
+    }
+    const manifest = manifestResult.data;
+    const issues = [...manifestValidationIssues(manifest, this.#tools, this.#pipelineKeys)];
+    if (record.packaged_ref !== undefined) {
+      const packaged = this.#packagedByReference.get(referenceKey(record.packaged_ref));
+      if (
+        packaged === undefined ||
+        manifest.id !== packaged.id
+      ) {
+        issues.push(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
+      }
+    }
+    const candidateKey = skillKey(manifest);
+    for (const current of await this.#records.list()) {
+      if (
+        current.kind !== "skill" ||
+        current.origin === "packaged" ||
+        current.status !== "active" ||
+        current.id === record.id
+      ) {
+        continue;
+      }
+      const currentManifest = skillManifestSchema.safeParse(current.manifest);
+      if (!currentManifest.success) {
+        throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
+      }
+      if (skillKey(currentManifest.data) === candidateKey) {
+        issues.push(SKILL_VALIDATION_ISSUE_CODES.activeDuplicateIdentity);
+        break;
+      }
+    }
+    return Object.freeze([...new Set(issues)]);
+  }
+
+  async activate(records: readonly ManagedSkillRecordV1[]): Promise<void> {
+    if (!Array.isArray(records)) {
+      throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
+    }
+    const manifests = new Map(this.#packaged.map((manifest) => [skillKey(manifest), manifest]));
+    const activeLocalIdentities = new Set<string>();
+    const localRecords = new Map<string, ManagedSkillRecordV1>();
+    for (const record of await this.#records.list()) {
+      if (record.kind === "skill" && record.origin !== "packaged") {
+        localRecords.set(record.id, record);
+      }
+    }
+    for (const record of records) {
+      if (record.origin === "packaged") localRecords.delete(record.id);
+      else localRecords.set(record.id, record);
+    }
+    const ordered = [...localRecords.values()]
+      .sort((left, right) => compareText(left.id, right.id));
+    for (const record of ordered) {
+      const parsed = skillManifestSchema.safeParse(record.manifest);
+      if (!parsed.success) {
+        throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
+      }
+      const key = skillKey(parsed.data);
+      if (record.status === "disabled") {
+        const packaged = record.packaged_ref === undefined
+          ? undefined
+          : this.#packagedByReference.get(referenceKey(record.packaged_ref));
+        if (record.packaged_ref !== undefined && packaged === undefined) {
+          throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
+        }
+        manifests.delete(packaged === undefined ? key : skillKey(packaged));
+        continue;
+      }
+      if (record.status !== "active" || record.origin === "packaged") continue;
+      if (activeLocalIdentities.has(key)) {
+        throw new Error(SKILL_VALIDATION_ISSUE_CODES.activeDuplicateIdentity);
+      }
+      activeLocalIdentities.add(key);
+      const issues = await this.validate(record);
+      if (issues.length > 0) throw new Error(issues[0]);
+      if (record.packaged_ref !== undefined) {
+        const packaged = this.#packagedByReference.get(referenceKey(record.packaged_ref));
+        if (packaged === undefined) {
+          throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
+        }
+        manifests.delete(skillKey(packaged));
+      }
+      manifests.set(key, parsed.data);
+    }
+    let replacement: SkillRegistry;
+    try {
+      replacement = new SkillRegistry(this.#tools, [...manifests.values()]);
+    } catch {
+      throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
+    }
+    this.#catalog.replace(replacement);
+  }
+}
 
 function utf8ByteLimit(maximum: number): (value: string, context: z.RefinementCtx) => void {
   return (value, context) => {

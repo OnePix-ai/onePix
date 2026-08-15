@@ -80,6 +80,7 @@ import {
 } from "@onepix/resources/node";
 import { DeterministicTokenRetriever } from "@onepix/retrieval";
 import {
+  DynamicSkillCatalog,
   skillManifestSchema,
   SkillRegistry,
   type SkillManifestV1,
@@ -184,6 +185,7 @@ import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
 import { ProjectOutputPublisher } from "./project-output-publisher.js";
 import {
   UtilityLibraryMaterializationService,
+  UtilitySkillCatalogService,
   loadBundledPackagedKnowledgeCatalog,
 } from "./libraries/service.js";
 import {
@@ -889,10 +891,29 @@ const libraryMaterialization = new UtilityLibraryMaterializationService({
 });
 await libraryMaterialization.materializeManagedRecords(await libraryRecords.list());
 const agentTools = new ToolRegistry(createMediaToolDefinitions());
-const agentSkills = new SkillRegistry(
+const builtinAgentSkills = loadBuiltinAgentSkills(resourcesRoot);
+const agentSkills = new DynamicSkillCatalog(new SkillRegistry(
   agentTools,
-  loadBuiltinAgentSkills(resourcesRoot),
-);
+  builtinAgentSkills,
+));
+const agentPipelines = Object.freeze([
+  { id: "action-transfer", version: "1.0.0" },
+  { id: "asset-based", version: "1.0.0" },
+  { id: "digital-human", version: "1.0.0" },
+  { id: "image-to-video", version: "1.0.0" },
+  { id: "standard", version: "1.0.0" },
+] as const);
+const librarySkills = new UtilitySkillCatalogService({
+  catalog: agentSkills,
+  packaged: builtinAgentSkills.map((manifest) => Object.freeze({
+    manifest,
+    record_id: `skill.${manifest.id}`,
+  })),
+  pipelines: agentPipelines,
+  records: libraryRecords,
+  tools: agentTools,
+});
+await librarySkills.activate([]);
 const agentToolMetadata = await createAgentToolMetadata();
 const agentContext = new ContextAssembler({
   documents: agentDocuments,
@@ -923,13 +944,7 @@ const agentRuntime = createAgentRuntimeFactory({
 });
 const agentPreparer = new DesktopAgentPlanningPreparer({
   context: agentContext,
-  pipelines: [
-    { id: "action-transfer", version: "1.0.0" },
-    { id: "asset-based", version: "1.0.0" },
-    { id: "digital-human", version: "1.0.0" },
-    { id: "image-to-video", version: "1.0.0" },
-    { id: "standard", version: "1.0.0" },
-  ],
+  pipelines: agentPipelines,
   promptDigest: await canonicalSha256({
     adapter: "openai-agents",
     prompt_version: "1.0.0",

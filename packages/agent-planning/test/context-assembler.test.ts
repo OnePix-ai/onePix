@@ -10,7 +10,7 @@ import {
   sha256Utf8,
   type Retriever,
 } from "@onepix/retrieval";
-import { SkillRegistry } from "@onepix/skills";
+import { DynamicSkillCatalog, SkillRegistry } from "@onepix/skills";
 import { ToolRegistry, type ToolDefinition } from "@onepix/tools";
 import {
   canonicalSha256,
@@ -144,7 +144,7 @@ async function fixture(reverse = false) {
   }
 
   const tools = new ToolRegistry([toolDefinition]);
-  const skills = new SkillRegistry(tools, [skillManifest]);
+  const skills = new DynamicSkillCatalog(new SkillRegistry(tools, [skillManifest]));
   const assembler = new ContextAssembler({
     documents,
     memory,
@@ -160,7 +160,7 @@ async function fixture(reverse = false) {
     selected_skills: [skillReference],
     tool_metadata: [toolMetadata],
   };
-  return { assembler, input };
+  return { assembler, input, skills, tools };
 }
 
 describe("Agent ContextAssembler", () => {
@@ -268,5 +268,83 @@ describe("Agent ContextAssembler", () => {
   test("fails closed when non-retrieval context alone exceeds the selected budget", async () => {
     const { assembler, input } = await fixture();
     await expect(assembler.assemble({ ...input, max_context_bytes: 512 })).rejects.toThrow(/budget/i);
+  });
+
+  test("observes an atomically activated Skill version without reconstructing the assembler", async () => {
+    const { assembler, input, skills, tools } = await fixture();
+    const activatedReference = { id: skillReference.id, version: "1.1.0" } as const;
+    skills.replace(new SkillRegistry(tools, [{
+      ...skillManifest,
+      instructions: "Use the newly activated declarative planning instructions.",
+      version: activatedReference.version,
+    }]));
+
+    const assembled = await assembler.assemble({
+      ...input,
+      selected_skills: [activatedReference],
+    });
+
+    expect(assembled.context.available_skills).toEqual([activatedReference]);
+    expect(assembled.context.skill_manifests).toEqual([
+      expect.objectContaining({
+        id: activatedReference.id,
+        instructions: "Use the newly activated declarative planning instructions.",
+        version: activatedReference.version,
+      }),
+    ]);
+  });
+
+  test("assembles every selected Skill from one synchronous catalog generation", async () => {
+    const tools = new ToolRegistry([toolDefinition]);
+    const references = [
+      { id: "alpha.skill", version: "1.0.0" },
+      { id: "beta.skill", version: "1.0.0" },
+    ] as const;
+    const oldManifests = references.map((reference) => ({
+      ...skillManifest,
+      id: reference.id,
+      instructions: `old:${reference.id}`,
+    }));
+    const newManifests = references.map((reference) => ({
+      ...skillManifest,
+      id: reference.id,
+      instructions: `new:${reference.id}`,
+    }));
+    const dynamic = new DynamicSkillCatalog(new SkillRegistry(tools, oldManifests));
+    const replacement = new SkillRegistry(tools, newManifests);
+    let resolveCalls = 0;
+    const racingCatalog = {
+      list: () => dynamic.list(),
+      resolve(reference: Parameters<DynamicSkillCatalog["resolve"]>[0]) {
+        const resolved = dynamic.resolve(reference);
+        resolveCalls += 1;
+        if (resolveCalls === 1) {
+          queueMicrotask(() => dynamic.replace(replacement));
+        }
+        return resolved;
+      },
+    };
+    const assembler = new ContextAssembler({
+      documents: new InMemoryDocumentStore(),
+      memory: new InMemoryMemoryStore(),
+      retriever: { async retrieve() { return []; } },
+      skills: racingCatalog,
+      tools,
+    });
+
+    const assembled = await assembler.assemble({
+      available_pipelines: [pipeline],
+      max_context_bytes: MAX_AGENT_CONTEXT_BYTES,
+      prompt_digest: digestA,
+      request,
+      selected_skills: [...references],
+      tool_metadata: [toolMetadata],
+    });
+
+    expect(assembled.context.skill_manifests.map(({ instructions }) => instructions)).toEqual([
+      "old:alpha.skill",
+      "old:beta.skill",
+    ]);
+    expect(dynamic.resolve(references[0])).toMatchObject({ instructions: "new:alpha.skill" });
   });
 });

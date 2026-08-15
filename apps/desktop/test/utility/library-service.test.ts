@@ -4,14 +4,21 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import {
+  LibraryManagementService,
   managedKnowledgeCollectionSchema,
   managedKnowledgeDocumentSchema,
   managedMemoryRecordSchema,
+  managedSkillRecordSchema,
   type ManagedKnowledgeCollectionV1,
   type ManagedKnowledgeDocumentV1,
+  type ManagedLibraryRecordV1,
+  type ManagedSkillRecordV1,
+  type PackagedLibraryCatalog,
 } from "@onepix/library-management";
 import {
   FileDocumentStore,
+  FileLibraryApprovalStore,
+  FileLibraryAuditStore,
   FileLibraryRecordRepository,
   FileMemoryStore,
 } from "@onepix/persistence";
@@ -22,10 +29,15 @@ import {
   type DocumentListQueryV1,
   type RetrievalDocumentV1,
 } from "@onepix/retrieval";
+import { DynamicSkillCatalog, SkillRegistry } from "@onepix/skills";
+import { ToolRegistry, type ToolDefinition } from "@onepix/tools";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { describe, expect, test } from "vitest";
+import { z } from "zod";
 
 import {
+  SKILL_VALIDATION_ISSUE_CODES,
+  UtilitySkillCatalogService,
   UtilityLibraryMaterializationService,
   loadBundledPackagedKnowledgeCatalog,
   loadPackagedKnowledgeCatalog,
@@ -42,6 +54,76 @@ const REVIEWED_DIGESTS = {
 } as const;
 const NOW = "2026-08-12T00:00:00.000Z";
 const PROJECT_ID = `project_${"a".repeat(26)}`;
+const SUPPORTED_PIPELINES = [
+  { id: "standard", version: "1.0.0" },
+] as const;
+
+const skillToolDefinition: ToolDefinition<{ prompt: string }, { text: string }> = {
+  approval: "never",
+  async execute(input) {
+    return { text: input.prompt };
+  },
+  id: "content.generate",
+  idempotency: "safe",
+  inputSchema: z.object({ prompt: z.string() }).strict(),
+  outputSchema: z.object({ text: z.string() }).strict(),
+  sideEffect: "none",
+  version: "1.0.0",
+};
+
+function skillManifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    allowed_tools: [{ id: skillToolDefinition.id, version: skillToolDefinition.version }],
+    id: "packaged.storyboard",
+    input_schema: { type: "string" },
+    instructions: "Plan a storyboard using reviewed local context.",
+    output_schema: { type: "string" },
+    pipeline: SUPPORTED_PIPELINES[0],
+    retrieval_scopes: ["global", "project", "run", "user"],
+    schema_version: 1,
+    version: "1.0.0",
+    ...overrides,
+  };
+}
+
+function skillRecord(input: {
+  readonly id: string;
+  readonly manifest?: Record<string, unknown>;
+  readonly status?: "active" | "disabled" | "draft" | "invalid";
+}): ManagedSkillRecordV1 {
+  const status = input.status ?? "draft";
+  return managedSkillRecordSchema.parse({
+    created_at: NOW,
+    id: input.id,
+    kind: "skill",
+    manifest: input.manifest ?? skillManifest({ id: input.id }),
+    origin: "human-created",
+    revision: 0,
+    schema_version: 1,
+    scope: { kind: "global" },
+    status,
+    updated_at: NOW,
+    validation_issues: status === "invalid" ? [SKILL_VALIDATION_ISSUE_CODES.invalidManifest] : [],
+  });
+}
+
+function packagedSkillRecord(
+  manifest: Record<string, unknown> = skillManifest(),
+): ManagedSkillRecordV1 {
+  return managedSkillRecordSchema.parse({
+    created_at: NOW,
+    id: `skill.${String(manifest.id).replaceAll(".", "-")}`,
+    kind: "skill",
+    manifest,
+    origin: "packaged",
+    revision: 0,
+    schema_version: 1,
+    scope: { kind: "global" },
+    status: "active",
+    updated_at: NOW,
+    validation_issues: [],
+  });
+}
 
 function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -648,5 +730,440 @@ describe("UtilityLibraryMaterializationService", () => {
     await materializer.apply(packagedDocument, collectionOverride);
     await materializer.remove(collectionOverride);
     expect(await documents.get("brief.outcome.chunk-0001")).toBeDefined();
+  });
+});
+
+function skillCatalogFixture(
+  packaged: readonly unknown[] = [skillManifest()],
+  records: { list(): Promise<readonly ManagedLibraryRecordV1[]> } = {
+    async list() {
+      return Object.freeze([]);
+    },
+  },
+) {
+  const tools = new ToolRegistry([skillToolDefinition]);
+  const initial = new SkillRegistry(tools, packaged);
+  const catalog = new DynamicSkillCatalog(initial);
+  const skills = new UtilitySkillCatalogService({
+    catalog,
+    packaged: packaged.map((manifest) => {
+      const parsed = manifest as { readonly id: string };
+      return {
+        manifest,
+        record_id: `skill.${parsed.id.replaceAll(".", "-")}`,
+      };
+    }),
+    pipelines: SUPPORTED_PIPELINES,
+    records,
+    tools,
+  });
+  return { catalog, skills, tools };
+}
+
+describe("UtilitySkillCatalogService", () => {
+  test("returns stable validation issue codes for unknown Tools, Pipelines, and retrieval scopes", async () => {
+    const { skills } = skillCatalogFixture();
+
+    await expect(skills.validate(skillRecord({
+      id: "unknown-tool-skill",
+      manifest: skillManifest({
+        allowed_tools: [{ id: "missing.tool", version: "1.0.0" }],
+        id: "unknown-tool-skill",
+      }),
+    }))).resolves.toEqual([SKILL_VALIDATION_ISSUE_CODES.unknownTool]);
+    await expect(skills.validate(skillRecord({
+      id: "unknown-pipeline-skill",
+      manifest: skillManifest({
+        id: "unknown-pipeline-skill",
+        pipeline: { id: "missing-pipeline", version: "1.0.0" },
+      }),
+    }))).resolves.toEqual([SKILL_VALIDATION_ISSUE_CODES.unknownPipeline]);
+    await expect(skills.validate(skillRecord({
+      id: "invalid-scope-skill",
+      manifest: skillManifest({
+        id: "invalid-scope-skill",
+        retrieval_scopes: ["project", "artifact"],
+      }),
+    }))).resolves.toEqual([SKILL_VALIDATION_ISSUE_CODES.invalidRetrievalScope]);
+  });
+
+  test("accepts the existing episodic retrieval scope for packaged and local overrides", async () => {
+    const episodicManifest = skillManifest({ retrieval_scopes: ["episodic"] });
+    const { skills } = skillCatalogFixture([episodicManifest]);
+    const localOverride = skillRecord({
+      id: "episodic-local-override",
+      manifest: episodicManifest,
+    });
+
+    await expect(skills.validate(localOverride)).resolves.toEqual([]);
+  });
+
+  test.each([
+    ["unknown Pipeline", skillManifest({
+      pipeline: { id: "missing-pipeline", version: "1.0.0" },
+    })],
+    ["invalid retrieval scope", skillManifest({ retrieval_scopes: ["artifact"] })],
+  ] as const)("fails closed when a packaged Skill contains an %s", (_label, packaged) => {
+    expect(() => skillCatalogFixture([packaged])).toThrow(
+      "Invalid Utility Skill catalog configuration",
+    );
+  });
+
+  test("maps malformed manifest input to one generic stable issue", async () => {
+    const { skills } = skillCatalogFixture();
+    const malformed = {
+      ...skillRecord({ id: "malformed-skill" }),
+      manifest: { id: "malformed-skill", instructions: "missing strict fields" },
+    } as unknown as ManagedSkillRecordV1;
+
+    await expect(skills.validate(malformed)).resolves.toEqual([
+      SKILL_VALIDATION_ISSUE_CODES.invalidManifest,
+    ]);
+  });
+
+  test("reports a stable duplicate issue when another local record already owns the active identity", async () => {
+    const active = skillRecord({
+      id: "existing-active-record",
+      manifest: skillManifest({ id: "duplicate.active" }),
+      status: "active",
+    });
+    const { skills } = skillCatalogFixture([skillManifest()], {
+      async list() {
+        return Object.freeze([active]);
+      },
+    });
+    const candidate = skillRecord({
+      id: "candidate-draft-record",
+      manifest: skillManifest({ id: "duplicate.active" }),
+    });
+
+    await expect(skills.validate(candidate)).resolves.toEqual([
+      SKILL_VALIDATION_ISSUE_CODES.activeDuplicateIdentity,
+    ]);
+  });
+
+  test("atomically replaces packaged Skills with active local overrides and excludes disabled overrides", async () => {
+    const { catalog, skills } = skillCatalogFixture();
+    const disabledOverride = skillRecord({
+      id: "packaged-storyboard-disabled",
+      manifest: skillManifest(),
+      status: "disabled",
+    });
+    await skills.activate([disabledOverride]);
+    expect(catalog.list()).toEqual([]);
+
+    const override = skillRecord({
+      id: "packaged-storyboard-override",
+      manifest: skillManifest({
+        instructions: "Use the locally reviewed override.",
+      }),
+      status: "active",
+    });
+    const disabledLocal = skillRecord({
+      id: "disabled-local-skill",
+      manifest: skillManifest({ id: "disabled.local" }),
+      status: "disabled",
+    });
+
+    await skills.activate([disabledLocal, override]);
+
+    expect(catalog.list()).toEqual([{ id: "packaged.storyboard", version: "1.0.0" }]);
+    expect(catalog.resolve({ id: "packaged.storyboard", version: "1.0.0" }))
+      .toMatchObject({ instructions: "Use the locally reviewed override." });
+    expect(catalog.resolve({ id: "disabled.local", version: "1.0.0" })).toBeUndefined();
+  });
+
+  test("hydrates disabled overrides from persisted local records when the activation callback contains only active records", async () => {
+    const disabledOverride = skillRecord({
+      id: "persisted-packaged-storyboard-disabled",
+      manifest: skillManifest(),
+      status: "disabled",
+    });
+    const { catalog, skills } = skillCatalogFixture([skillManifest()], {
+      async list() {
+        return Object.freeze([disabledOverride]);
+      },
+    });
+
+    await skills.activate([]);
+
+    expect(catalog.list()).toEqual([]);
+  });
+
+  test("replaces a packaged Skill version named by packaged_ref instead of leaving both versions active", async () => {
+    const { catalog, skills } = skillCatalogFixture();
+    const override = managedSkillRecordSchema.parse({
+      ...skillRecord({
+        id: "packaged-storyboard-version-override",
+        manifest: skillManifest({ version: "1.1.0" }),
+        status: "active",
+      }),
+      packaged_ref: { id: "skill.packaged-storyboard", version: "1.0.0" },
+    });
+
+    await skills.activate([override]);
+
+    expect(catalog.list()).toEqual([{ id: "packaged.storyboard", version: "1.1.0" }]);
+    expect(catalog.resolve({ id: "packaged.storyboard", version: "1.0.0" })).toBeUndefined();
+  });
+
+  test("restores a packaged Skill in the live catalog through the real management service", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-library-skill-restore-"));
+    const packagedRecord = packagedSkillRecord();
+    const records = new FileLibraryRecordRepository(root);
+    const { catalog, skills } = skillCatalogFixture([packagedRecord.manifest], records);
+    const packaged: PackagedLibraryCatalog = Object.freeze({
+      get(recordId: string): ManagedLibraryRecordV1 | undefined {
+        return recordId === packagedRecord.id ? packagedRecord : undefined;
+      },
+      list(): readonly ManagedLibraryRecordV1[] {
+        return Object.freeze([packagedRecord]);
+      },
+    });
+    let auditSequence = 0;
+    const service = new LibraryManagementService({
+      approvalLifetimeMs: 60_000,
+      approvals: new FileLibraryApprovalStore(root),
+      audit: new FileLibraryAuditStore(root),
+      clock: { now: () => "2099-01-01T00:00:00.000Z" },
+      digest: {
+        async digest(value) {
+          return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+        },
+      },
+      ids: {
+        nextApprovalId: () => "unused-approval",
+        nextAuditEventId: () => `restore-audit-${auditSequence += 1}`,
+      },
+      materialization: {
+        async apply() {},
+        async remove() {},
+      },
+      packaged,
+      records,
+      skills,
+    });
+    const packagedReference = {
+      id: packagedRecord.manifest.id,
+      version: packagedRecord.manifest.version,
+    };
+
+    await expect(service.mutate({
+      actor: "human",
+      expected_revision: 0,
+      operation: "disable",
+      record_id: packagedRecord.id,
+      schema_version: 1,
+    })).resolves.toMatchObject({ record: { status: "disabled" }, status: "applied" });
+    expect(catalog.resolve(packagedReference)).toBeUndefined();
+
+    await expect(service.mutate({
+      actor: "human",
+      expected_revision: 0,
+      operation: "restore",
+      record_id: packagedRecord.id,
+      schema_version: 1,
+    })).resolves.toMatchObject({ record: { origin: "packaged" }, status: "applied" });
+    expect(catalog.resolve(packagedReference)).toMatchObject({
+      id: packagedRecord.manifest.id,
+      version: packagedRecord.manifest.version,
+    });
+    await expect(records.get(packagedRecord.id)).resolves.toBeUndefined();
+  });
+
+  test.each([
+    ["valid draft", {}, "applied"],
+    ["invalid draft", { pipeline: { id: "missing-pipeline", version: "1.0.0" } }, "invalid"],
+  ] as const)("keeps the packaged Skill active while a %s override remains inactive", async (
+    _label,
+    manifestOverrides,
+    expectedStatus,
+  ) => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-library-skill-draft-"));
+    const packagedRecord = packagedSkillRecord();
+    const records = new FileLibraryRecordRepository(root);
+    const { catalog, skills } = skillCatalogFixture([packagedRecord.manifest], records);
+    const packaged: PackagedLibraryCatalog = Object.freeze({
+      get(recordId: string): ManagedLibraryRecordV1 | undefined {
+        return recordId === packagedRecord.id ? packagedRecord : undefined;
+      },
+      list(): readonly ManagedLibraryRecordV1[] {
+        return Object.freeze([packagedRecord]);
+      },
+    });
+    let auditSequence = 0;
+    const service = new LibraryManagementService({
+      approvalLifetimeMs: 60_000,
+      approvals: new FileLibraryApprovalStore(root),
+      audit: new FileLibraryAuditStore(root),
+      clock: { now: () => "2099-01-01T00:00:00.000Z" },
+      digest: {
+        async digest(value) {
+          return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+        },
+      },
+      ids: {
+        nextApprovalId: () => "unused-approval",
+        nextAuditEventId: () => `draft-audit-${auditSequence += 1}`,
+      },
+      materialization: {
+        async apply() {},
+        async remove() {},
+      },
+      packaged,
+      records,
+      skills,
+    });
+    const draft = managedSkillRecordSchema.parse({
+      ...skillRecord({
+        id: packagedRecord.id,
+        manifest: skillManifest({
+          id: packagedRecord.manifest.id,
+          instructions: "Draft instructions that are not active yet.",
+          ...manifestOverrides,
+        }),
+      }),
+      origin: "human-created",
+    });
+
+    await expect(service.mutate({
+      actor: "human",
+      expected_revision: 0,
+      operation: "upsert",
+      record: draft,
+      record_id: packagedRecord.id,
+      schema_version: 1,
+    })).resolves.toMatchObject({ status: expectedStatus });
+
+    expect(catalog.resolve({
+      id: packagedRecord.manifest.id,
+      version: packagedRecord.manifest.version,
+    })).toMatchObject({
+      instructions: packagedRecord.manifest.instructions,
+    });
+  });
+
+  test("rejects duplicate active local identities without replacing the prior catalog", async () => {
+    const { catalog, skills } = skillCatalogFixture();
+    const first = skillRecord({
+      id: "first-local-record",
+      manifest: skillManifest({ id: "duplicate.local" }),
+      status: "active",
+    });
+    const second = skillRecord({
+      id: "second-local-record",
+      manifest: skillManifest({ id: "duplicate.local" }),
+      status: "active",
+    });
+
+    await expect(skills.activate([first, second])).rejects.toThrow(
+      SKILL_VALIDATION_ISSUE_CODES.activeDuplicateIdentity,
+    );
+    expect(catalog.list()).toEqual([{ id: "packaged.storyboard", version: "1.0.0" }]);
+  });
+
+  test("retains the prior catalog when a replacement contains an invalid active Skill", async () => {
+    const { catalog, skills } = skillCatalogFixture();
+    const invalid = skillRecord({
+      id: "invalid-active-record",
+      manifest: skillManifest({
+        allowed_tools: [{ id: "missing.tool", version: "1.0.0" }],
+        id: "invalid.active",
+      }),
+      status: "active",
+    });
+
+    await expect(skills.activate([invalid])).rejects.toThrow(
+      SKILL_VALIDATION_ISSUE_CODES.unknownTool,
+    );
+    expect(catalog.list()).toEqual([{ id: "packaged.storyboard", version: "1.0.0" }]);
+  });
+
+  test("retains invalid drafts and applies Agent activation only after human approval", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-library-skill-activation-"));
+    const { catalog, skills } = skillCatalogFixture();
+    let approvalSequence = 0;
+    let auditSequence = 0;
+    const emptyPackaged: PackagedLibraryCatalog = Object.freeze({
+      get(): ManagedLibraryRecordV1 | undefined {
+        return undefined;
+      },
+      list(): readonly ManagedLibraryRecordV1[] {
+        return Object.freeze([]);
+      },
+    });
+    const service = new LibraryManagementService({
+      approvalLifetimeMs: 60_000,
+      approvals: new FileLibraryApprovalStore(root),
+      audit: new FileLibraryAuditStore(root),
+      clock: { now: () => "2099-01-01T00:00:00.000Z" },
+      digest: {
+        async digest(value) {
+          return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+        },
+      },
+      ids: {
+        nextApprovalId: () => `approval-${approvalSequence += 1}`,
+        nextAuditEventId: () => `audit-${auditSequence += 1}`,
+      },
+      materialization: {
+        async apply() {},
+        async remove() {},
+      },
+      packaged: emptyPackaged,
+      records: new FileLibraryRecordRepository(root),
+      skills,
+    });
+    const invalidDraft = skillRecord({
+      id: "invalid-draft-record",
+      manifest: skillManifest({
+        allowed_tools: [{ id: "missing.tool", version: "1.0.0" }],
+        id: "invalid.draft",
+      }),
+    });
+
+    await expect(service.mutate({
+      actor: "human",
+      expected_revision: null,
+      operation: "upsert",
+      record: invalidDraft,
+      record_id: invalidDraft.id,
+      schema_version: 1,
+    })).resolves.toMatchObject({
+      issues: [SKILL_VALIDATION_ISSUE_CODES.unknownTool],
+      record: { status: "invalid" },
+      status: "invalid",
+    });
+    await expect(service.get(invalidDraft.id)).resolves.toMatchObject({ status: "invalid" });
+
+    const validDraft = skillRecord({
+      id: "approved-local-record",
+      manifest: skillManifest({ id: "approved.local" }),
+    });
+    await expect(service.mutate({
+      actor: "human",
+      expected_revision: null,
+      operation: "upsert",
+      record: validDraft,
+      record_id: validDraft.id,
+      schema_version: 1,
+    })).resolves.toMatchObject({ record: { status: "draft" }, status: "applied" });
+    const pending = await service.mutate({
+      actor: "agent",
+      expected_revision: 0,
+      operation: "activate",
+      record_id: validDraft.id,
+      schema_version: 1,
+    });
+    expect(pending.status).toBe("approval_required");
+    expect(catalog.resolve({ id: "approved.local", version: "1.0.0" })).toBeUndefined();
+    if (pending.status !== "approval_required") throw new Error("Expected pending approval");
+
+    await expect(service.approve(pending.approval_id)).resolves.toMatchObject({
+      record: { status: "active" },
+      status: "applied",
+    });
+    expect(catalog.resolve({ id: "approved.local", version: "1.0.0" }))
+      .toMatchObject({ instructions: "Plan a storyboard using reviewed local context." });
   });
 });
