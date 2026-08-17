@@ -71,6 +71,10 @@ const expectedTests = [
   "packages/provider-adapters/test/http-transport.test.ts",
   "packages/provider-adapters/test/registry.test.ts",
   "packages/provider-adapters/test/openai-compatible-text.test.ts",
+  "packages/provider-adapters/test/llm-binding-catalog.test.ts",
+  "packages/provider-adapters/test/llm-fixed-bearer-providers.test.ts",
+  "packages/provider-adapters/test/llm-special-policy-providers.test.ts",
+  "packages/provider-adapters/test/llm-local-proxy-providers.test.ts",
   "packages/persistence/test/provider-snapshot-store.test.ts",
   "packages/testing/test/provider-fixture.test.ts",
   "packages/contracts/test/utility.test.ts",
@@ -94,6 +98,7 @@ const expectedTests = [
   "apps/desktop/test/preload-api.test.ts",
   "tests/contract/provider-core-boundaries.contract.test.ts",
   "tests/contract/provider-http.contract.test.ts",
+  "tests/contract/llm-provider-matrix.test.ts",
   "tests/contract/ipc.contract.test.ts",
 ] as const;
 

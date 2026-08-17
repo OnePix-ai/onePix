@@ -76,7 +76,9 @@ export function projectRendererCapabilityCatalog(
   }));
 }
 
-export function createE2eRendererCapabilityCatalog() {
+export function createE2eRendererCapabilityCatalog(
+  snapshot?: ProviderConfigSnapshot,
+) {
   const profile0 = "provider_profile_00000000000000000000000000";
   const profile1 = "provider_profile_00000000000000000000000001";
   const profile2 = "provider_profile_00000000000000000000000002";
@@ -104,7 +106,7 @@ export function createE2eRendererCapabilityCatalog() {
     provider_id,
     verified: true,
   });
-  return freeze(rendererCapabilityCatalogValueSchema.parse({
+  const offline = rendererCapabilityCatalogValueSchema.parse({
     defaults: {
       image: selection("wan2.7-image", profile1, "dashscope"),
       speech: selection("fixture", profile0, "deterministic"),
@@ -125,6 +127,12 @@ export function createE2eRendererCapabilityCatalog() {
       entry("Staging", "speech", "fixture", profile5, "Deterministic", "deterministic"),
       entry("Staging", "text", "fixture", profile5, "Deterministic", "deterministic"),
     ],
+  });
+  if (snapshot === undefined) return freeze(offline);
+  const configured = projectRendererCapabilityCatalog(snapshot, []);
+  return freeze(rendererCapabilityCatalogValueSchema.parse({
+    defaults: { ...offline.defaults, ...configured.defaults },
+    entries: [...offline.entries, ...configured.entries],
   }));
 }
 

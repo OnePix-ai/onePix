@@ -32,6 +32,16 @@ const requiredIds = [
   "video.async.success", "vision.decode.invalid",
   "speech.edge.frame-invalid", "speech.edge.cancel",
   "speech.workflow.output-invalid", "diagnostics.redacted",
+  ...[
+    "aihubmix", "aimlapi", "alibaba-qwen", "azure-openai",
+    "cloudflare-workers-ai", "deepseek", "evolink", "google-gemini",
+    "groq", "litellm-proxy", "minimax", "modelscope", "moonshot",
+    "ollama", "oneapi", "openai", "pollinations", "volcengine-ark",
+    "xai", "xiaomi-mimo",
+  ].flatMap((providerId) => [
+    "success", "bad-request", "auth", "permission", "rate-limit",
+    "server", "malformed", "oversized", "timeout", "cancelled",
+  ].map((matrixCase) => `llm.${providerId}.${matrixCase}`)),
 ];
 
 function machineReport() {
@@ -96,6 +106,11 @@ describe("ProviderVerification machine-complete Fixture matrix", () => {
       "packages/resources/test/download-policy.test.ts",
       "packages/model-ports/test/speech.test.ts",
       "tests/integration/speech-providers-runtime.test.ts",
+      "packages/provider-adapters/test/llm-binding-catalog.test.ts",
+      "packages/provider-adapters/test/llm-fixed-bearer-providers.test.ts",
+      "packages/provider-adapters/test/llm-special-policy-providers.test.ts",
+      "packages/provider-adapters/test/llm-local-proxy-providers.test.ts",
+      "tests/contract/llm-provider-matrix.test.ts",
     ]);
     expect(Object.isFrozen(PROVIDER_VERIFICATION_FIXTURE_TEST_FILES)).toBe(true);
     expect(new Set(PROVIDER_VERIFICATION_FIXTURE_TEST_FILES).size).toBe(PROVIDER_VERIFICATION_FIXTURE_TEST_FILES.length);

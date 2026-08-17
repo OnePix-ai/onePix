@@ -31,6 +31,12 @@ const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
   executionMode,
   process.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES,
 );
+const providerTaskFixtures = readUtilityProviderTaskFixtureSetting(
+  executionMode,
+  process.env.ONEPIX_E2E_TEST_MODE,
+  fixtureCapabilities,
+  process.env.ONEPIX_PROVIDER_TASK_FIXTURES,
+);
 const fixtureVideoBytes = fixtureCapabilities
   ? new Uint8Array(readFileSync("input.mp4"))
   : undefined;
@@ -45,11 +51,26 @@ const execution = {
   localTasks: fixtureImageToVideoTask === undefined
     ? undefined
     : { create(id) { if (id === "image-to-video") return fixtureImageToVideoTask; } },
-  providerTasks: fixtureCapabilities
+  providerTasks: fixtureCapabilities && !providerTaskFixtures
     ? undefined
     : { imageToVideoTaskServices },
 };
 `;
+
+const readProviderTaskFixtureSetting = (
+  mode: string,
+  e2eMode: unknown,
+  fixtureCapabilities: boolean,
+  value: unknown,
+) => {
+  if (value !== undefined && value !== "" && value !== "1") {
+    throw new TypeError("invalid provider-task fixture setting");
+  }
+  return mode === "development" &&
+    e2eMode === "1" &&
+    fixtureCapabilities &&
+    value === "1";
+};
 
 describe("Image-to-Video pipeline production scan", () => {
   it("keeps the characterization runner and Image-to-Video pipeline directory free of Python material", async () => {
@@ -72,6 +93,7 @@ describe("Image-to-Video pipeline production scan", () => {
     await expect(scanImageToVideoPipelineProductionSources(root, {
       readFixtureSetting: (mode: string, value: unknown) =>
         mode === "development" && value === "1",
+      readProviderTaskFixtureSetting,
       scanBaseline,
     })).resolves.toBe("pass");
     expect(scanBaseline).toHaveBeenCalledWith(root);
@@ -87,20 +109,38 @@ describe("Image-to-Video pipeline production scan", () => {
     await expect(scanImageToVideoPipelineProductionSources(fixtureRootPath, {
       readFixtureSetting: (mode: string, value: unknown) =>
         mode === "development" && value === "1",
+      readProviderTaskFixtureSetting,
       scanBaseline: async () => "pass",
     })).rejects.toThrow("fixture media guard");
 
     const providerRoot = await fixtureRoot(
       guardedUtilitySource.replace(
-        "providerTasks: fixtureCapabilities\n    ? undefined\n    : { imageToVideoTaskServices }",
+        "providerTasks: fixtureCapabilities && !providerTaskFixtures\n    ? undefined\n    : { imageToVideoTaskServices }",
         "providerTasks: { imageToVideoTaskServices }",
       ),
     );
     await expect(scanImageToVideoPipelineProductionSources(providerRoot, {
       readFixtureSetting: (mode: string, value: unknown) =>
         mode === "development" && value === "1",
+      readProviderTaskFixtureSetting,
       scanBaseline: async () => "pass",
     })).rejects.toThrow("provider registration guard");
+
+    const weakenedProviderTaskRoot = await fixtureRoot(
+      guardedUtilitySource.replace(
+        "process.env.ONEPIX_PROVIDER_TASK_FIXTURES",
+        '"1"',
+      ),
+    );
+    await expect(scanImageToVideoPipelineProductionSources(
+      weakenedProviderTaskRoot,
+      {
+        readFixtureSetting: (mode: string, value: unknown) =>
+          mode === "development" && value === "1",
+        readProviderTaskFixtureSetting,
+        scanBaseline: async () => "pass",
+      },
+    )).rejects.toThrow("provider-task fixture guard");
   });
 
   it("propagates Python, fixture, secret, and URL failures from the baseline", async () => {
@@ -114,6 +154,7 @@ describe("Image-to-Video pipeline production scan", () => {
       await expect(scanImageToVideoPipelineProductionSources(root, {
         readFixtureSetting: (mode: string, value: unknown) =>
           mode === "development" && value === "1",
+        readProviderTaskFixtureSetting,
         scanBaseline: async () => {
           throw new Error(message);
         },

@@ -926,7 +926,9 @@ async function bootstrap(): Promise<void> {
     ...(standardPipelineE2eFixtures
       ? {
           rendererCapabilityCatalog: {
-            current: createE2eRendererCapabilityCatalog,
+            current: () => createE2eRendererCapabilityCatalog(
+              providerSettings.current(),
+            ),
           },
         }
       : {}),

@@ -13,6 +13,11 @@ const file = Object.freeze({
   downloadPolicy: "packages/resources/test/download-policy.test.ts",
   fixture: "packages/testing/test/provider-fixture.test.ts",
   http: "packages/provider-adapters/test/http-transport.test.ts",
+  llmBindingCatalog: "packages/provider-adapters/test/llm-binding-catalog.test.ts",
+  llmFixed: "packages/provider-adapters/test/llm-fixed-bearer-providers.test.ts",
+  llmLocalProxy: "packages/provider-adapters/test/llm-local-proxy-providers.test.ts",
+  llmMatrix: "tests/contract/llm-provider-matrix.test.ts",
+  llmSpecial: "packages/provider-adapters/test/llm-special-policy-providers.test.ts",
   mediaHttp: "packages/provider-adapters/test/media-http-transport.test.ts",
   openAiText: "packages/provider-adapters/test/openai-compatible-text.test.ts",
   providerHttp: "tests/contract/provider-http.contract.test.ts",
@@ -46,6 +51,11 @@ export const PROVIDER_VERIFICATION_FIXTURE_TEST_FILES = Object.freeze([
   file.downloadPolicy,
   file.speechModel,
   file.speechIntegration,
+  file.llmBindingCatalog,
+  file.llmFixed,
+  file.llmSpecial,
+  file.llmLocalProxy,
+  file.llmMatrix,
 ]);
 
 function requirement(capability, id, phase, testFile, testName) {
@@ -170,6 +180,22 @@ export const PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS = Object.freeze([
     "WorkflowSpeechAdapter rejects collected non-audio artifact"),
   requirement("diagnostics", "diagnostics.redacted", "failure", file.openAiText,
     "strict Chat Completions output does not expose duplicate keys, prompt, body, URL, path, or parser text"),
+  ...[
+    "aihubmix", "aimlapi", "alibaba-qwen", "azure-openai",
+    "cloudflare-workers-ai", "deepseek", "evolink", "google-gemini",
+    "groq", "litellm-proxy", "minimax", "modelscope", "moonshot",
+    "ollama", "oneapi", "openai", "pollinations", "volcengine-ark",
+    "xai", "xiaomi-mimo",
+  ].flatMap((providerId) => [
+    "success", "bad-request", "auth", "permission", "rate-limit",
+    "server", "malformed", "oversized", "timeout", "cancelled",
+  ].map((matrixCase) => requirement(
+    "text",
+    `llm.${providerId}.${matrixCase}`,
+    matrixCase,
+    file.llmMatrix,
+    `LLM provider matrix seals ${providerId} ${matrixCase}`,
+  ))),
 ]);
 
 if (

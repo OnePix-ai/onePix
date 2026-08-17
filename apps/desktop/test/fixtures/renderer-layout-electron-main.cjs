@@ -324,12 +324,47 @@ function normalizeProviderProfile(profile) {
   alias: profile.alias ?? profile.display_name,
   editable_config: profile.editable_config ?? {},
   editable_limits: profile.editable_limits ?? {},
-  template_id: providerTemplateIds[profile.provider_id],
+  template_id: profile.template_id ?? providerTemplateIds[profile.provider_id],
   template_version: 1,
   };
 }
 providerProfiles = providerProfiles.map(normalizeProviderProfile);
-const providerTemplates = Object.freeze(providerProfiles.map((profile) => ({
+const namedOpenAiTemplate = Object.freeze({
+  capabilities: ["text"],
+  display_name: "OpenAI",
+  editable_fields: [
+    { default: "/v1", kind: "enum", name: "base_path", options: ["/v1"] },
+    {
+      kind: "model-id",
+      name: "model_id",
+      placeholder: "replace-with-provider-model-id",
+    },
+  ],
+  model_catalog: { max_models: 10_000, mode: "refreshable" },
+  profile_defaults: {
+    adapter: { id: "llm-text", version: "1.0.0" },
+    credential_kind: "bearer",
+    enabled: false,
+    endpoint: { kind: "https", origin: "https://api.openai.com", proxy: null },
+    limits: providerLimits,
+    models: [{
+      adapter: { id: "llm-text", version: "1.0.0" },
+      capabilities: ["text"],
+      input_modalities: ["text"],
+      model_id: "replace-with-provider-model-id",
+      output_modalities: ["text", "json"],
+      parameter_schema: {},
+      provider_id: "openai",
+      verified: true,
+      version: "provider-managed",
+    }],
+    result_origins: [],
+  },
+  provider_id: "openai",
+  template_id: "openai",
+  template_version: 1,
+});
+const providerTemplates = Object.freeze([...providerProfiles.map((profile) => ({
   capabilities: [...new Set(profile.models.flatMap(({ capabilities }) => capabilities))],
   display_name: profile.display_name,
   editable_fields: profile.template_id === "openai-compatible"
@@ -352,7 +387,7 @@ const providerTemplates = Object.freeze(providerProfiles.map((profile) => ({
   provider_id: profile.provider_id,
   template_id: profile.template_id,
   template_version: 1,
-})));
+})), namedOpenAiTemplate]);
 try {
   const persistedProfiles = JSON.parse(fs.readFileSync(providerStatePath, "utf8"));
   if (Array.isArray(persistedProfiles)) {
@@ -382,10 +417,9 @@ Object.defineProperty(app, providerDiagnosticsKey, {
     snapshot: () => ({
       credentialWrites,
       profileIdentities: providerProfiles.map((profile) => Object.freeze({
-        alias: profile.alias,
+        model_id: profile.models[0].model_id,
         profile_id: profile.profile_id,
         provider_id: profile.provider_id,
-        template_id: profile.template_id,
       })),
       providerCreates,
       providerDefaultSets,

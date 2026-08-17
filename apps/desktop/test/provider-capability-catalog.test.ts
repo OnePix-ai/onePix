@@ -69,6 +69,59 @@ describe("projectRendererCapabilityCatalog", () => {
     expect(Object.isFrozen(catalog.entries)).toBe(true);
   });
 
+  it("adds enabled named profiles to the offline E2E catalog without exposing settings", () => {
+    const created = createProfileFromTemplate({
+      alias: "Named Local Text",
+      profile_id: PROFILE_A,
+      template_id: "ollama",
+    });
+    const model = {
+      ...created.models[0]!,
+      model_id: "ollama-e2e-model",
+      verified: true,
+    };
+    const profile = {
+      ...created,
+      enabled: true,
+      endpoint: {
+        kind: "local-http" as const,
+        origin: "http://127.0.0.1:11434",
+        proxy: null,
+      },
+      models: [model],
+    };
+    const snapshot = createProviderConfigSnapshot({
+      defaults: {
+        text: {
+          model_id: model.model_id,
+          profile_id: profile.profile_id,
+          provider_id: profile.provider_id,
+        },
+      },
+      profiles: [profile],
+      revision: 1,
+      schema_version: 4,
+    });
+
+    const catalog = createE2eRendererCapabilityCatalog(snapshot);
+
+    expect(catalog.entries).toContainEqual({
+      alias: "Named Local Text",
+      capability: "text",
+      enabled: true,
+      model_display_name: "ollama-e2e-model",
+      model_id: "ollama-e2e-model",
+      profile_id: PROFILE_A,
+      provider_display_name: "Ollama",
+      provider_id: "ollama",
+      verified: true,
+    });
+    expect(catalog.defaults.text).toEqual(snapshot.defaults.text);
+    expect(JSON.stringify(catalog)).not.toMatch(
+      /credential|config|endpoint|limits|origin|snapshot|result|path|secret|token/iu,
+    );
+  });
+
   it("projects duplicate provider instances and exact defaults without settings authority", () => {
     const first = enabledProfile(PROFILE_A, "Production");
     const second = enabledProfile(PROFILE_B, "Staging");

@@ -146,6 +146,7 @@ import {
   readUtilityAgentFixtureSetting,
   readUtilityBatchFixtureSetting,
   readUtilityFixtureCapabilitySetting,
+  readUtilityProviderTaskFixtureSetting,
 } from "../utility-execution-mode.js";
 import { UtilityGenerationMediaStore } from "./asset-based/generation-media-store.js";
 import {
@@ -515,6 +516,12 @@ const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
   executionMode,
   process.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES,
 );
+const providerTaskFixtures = readUtilityProviderTaskFixtureSetting(
+  executionMode,
+  process.env.ONEPIX_E2E_TEST_MODE,
+  fixtureCapabilities,
+  process.env.ONEPIX_PROVIDER_TASK_FIXTURES,
+);
 const batchFixtureSetting = readUtilityBatchFixtureSetting(
   executionMode,
   process.env.ONEPIX_E2E_TEST_MODE,
@@ -741,7 +748,7 @@ const execution = new UtilityPipelineExecutionAdapter({
           return undefined;
         },
       },
-  providerTasks: fixtureCapabilities
+  providerTasks: fixtureCapabilities && !providerTaskFixtures
     ? undefined
     : {
         actionTransferTaskServices,

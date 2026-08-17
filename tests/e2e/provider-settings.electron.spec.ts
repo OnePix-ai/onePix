@@ -203,10 +203,9 @@ async function providerDiagnostics(
 ): Promise<{
   credentialWrites: number;
   profileIdentities: readonly {
-    readonly alias: string;
+    readonly model_id: string;
     readonly profile_id: string;
     readonly provider_id: string;
-    readonly template_id: string;
   }[];
   providerCreates: number;
   providerDefaultSets: number;
@@ -252,10 +251,9 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     expect(initialDiagnostics.profileIdentities).toHaveLength(8);
     for (const identity of initialDiagnostics.profileIdentities) {
       expect(Object.keys(identity).sort()).toEqual([
-        "alias",
+        "model_id",
         "profile_id",
         "provider_id",
-        "template_id",
       ]);
     }
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
@@ -494,7 +492,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
   }
 });
 
-test("persists two same-template aliases with stable profile IDs across restart", async ({}, testInfo) => {
+test("persists two same-named-LLM aliases with stable safe identities across restart", async ({}, testInfo) => {
   const profilePath = testInfo.outputPath("aliased-provider-profile");
   let firstApp: ElectronApplication | undefined;
   let restartedApp: ElectronApplication | undefined;
@@ -505,8 +503,9 @@ test("persists two same-template aliases with stable profile IDs across restart"
 
     for (const alias of ["Production", "Staging"]) {
       await first.page.getByRole("button", { name: "Add provider" }).click();
-      await first.page.getByLabel("Provider type").selectOption("openai-compatible");
+      await first.page.getByLabel("Provider type").selectOption("openai");
       await first.page.getByLabel("Alias").fill(alias);
+      await first.page.getByLabel("Model ID").fill("openai-fixture-model");
       await first.page.getByRole("button", { name: "Create provider" }).click();
       await expect(first.page.getByRole("button", { name: new RegExp(`^${alias}`, "u") }))
         .toBeVisible();
@@ -516,12 +515,12 @@ test("persists two same-template aliases with stable profile IDs across restart"
 
     const beforeRestart = await providerDiagnostics(firstApp);
     const createdBefore = beforeRestart.profileIdentities.filter(
-      ({ alias }) => alias === "Production" || alias === "Staging",
+      ({ provider_id }) => provider_id === "openai",
     );
     expect(createdBefore).toHaveLength(2);
     expect(new Set(createdBefore.map(({ profile_id }) => profile_id)).size).toBe(2);
-    expect(createdBefore.every(({ template_id }) =>
-      template_id === "openai-compatible"
+    expect(createdBefore.every(({ model_id, provider_id }) =>
+      model_id === "openai-fixture-model" && provider_id === "openai"
     )).toBe(true);
 
     await firstApp.close();
@@ -531,19 +530,19 @@ test("persists two same-template aliases with stable profile IDs across restart"
     await expect(restarted.page.getByText("Utility ready")).toBeVisible();
     const afterRestart = await providerDiagnostics(restartedApp);
     const createdAfter = afterRestart.profileIdentities.filter(
-      ({ alias }) => alias === "Production" || alias === "Staging",
+      ({ provider_id }) => provider_id === "openai",
     );
 
-    expect(createdAfter.map(({ alias, profile_id, template_id }) => ({
-      alias,
+    expect(createdAfter.map(({ model_id, profile_id, provider_id }) => ({
+      model_id,
       profile_id,
-      template_id,
-    })).sort((left, right) => String(left.alias).localeCompare(String(right.alias))))
-      .toEqual(createdBefore.map(({ alias, profile_id, template_id }) => ({
-        alias,
+      provider_id,
+    })).sort((left, right) => left.profile_id.localeCompare(right.profile_id)))
+      .toEqual(createdBefore.map(({ model_id, profile_id, provider_id }) => ({
+        model_id,
         profile_id,
-        template_id,
-      })).sort((left, right) => String(left.alias).localeCompare(String(right.alias))));
+        provider_id,
+      })).sort((left, right) => left.profile_id.localeCompare(right.profile_id)));
     for (const diagnostics of [beforeRestart, afterRestart]) {
       expect(Object.keys(diagnostics).sort()).toEqual([
         "credentialWrites",
@@ -556,7 +555,7 @@ test("persists two same-template aliases with stable profile IDs across restart"
         "workflowRefreshes",
       ]);
       expect(JSON.stringify(diagnostics.profileIdentities)).not.toMatch(
-        /adapter|config|credential|endpoint|limit|model|origin|path|snapshot/iu,
+        /adapter|alias|config|credential|endpoint|limit|origin|path|snapshot|template/iu,
       );
     }
     await expect(restarted.page.getByRole("button", { name: /^Production/u }))

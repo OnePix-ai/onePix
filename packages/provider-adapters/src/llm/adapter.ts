@@ -308,7 +308,7 @@ export class LlmTextAdapter implements TextGenerationPort {
         false,
       );
     }
-    const rawResponse = await this.#request(
+    const transportResponse = await this.#request(
       input,
       signal,
       request.correlation_id,
@@ -316,14 +316,14 @@ export class LlmTextAdapter implements TextGenerationPort {
     );
     let metadata: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>;
     try {
-      metadata = snapshotLlmHttpResponseMetadata(rawResponse);
+      metadata = snapshotLlmHttpResponseMetadata(transportResponse);
     } catch {
       throw this.#outputInvalid(request.correlation_id, request.selection.model_id);
     }
     this.#throwForStatus(metadata, request.correlation_id, request.selection.model_id);
     let response: ProviderHttpResponse;
     try {
-      response = snapshotLlmHttpResponse(rawResponse);
+      response = snapshotLlmHttpResponse(transportResponse);
     } catch {
       throw this.#outputInvalid(request.correlation_id, request.selection.model_id);
     }
@@ -384,7 +384,7 @@ export class LlmTextAdapter implements TextGenerationPort {
         false,
       );
     }
-    const rawResponse = await this.#request(
+    const transportResponse = await this.#request(
       input,
       signal,
       PROBE_CORRELATION_ID,
@@ -392,14 +392,14 @@ export class LlmTextAdapter implements TextGenerationPort {
     );
     let metadata: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>;
     try {
-      metadata = snapshotLlmHttpResponseMetadata(rawResponse);
+      metadata = snapshotLlmHttpResponseMetadata(transportResponse);
     } catch {
       throw this.#outputInvalid(PROBE_CORRELATION_ID, modelId);
     }
     this.#throwForStatus(metadata, PROBE_CORRELATION_ID, modelId);
     let response: ProviderHttpResponse;
     try {
-      response = snapshotLlmHttpResponse(rawResponse);
+      response = snapshotLlmHttpResponse(transportResponse);
     } catch {
       throw this.#outputInvalid(PROBE_CORRELATION_ID, modelId);
     }

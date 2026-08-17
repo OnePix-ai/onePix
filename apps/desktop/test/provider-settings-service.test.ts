@@ -206,6 +206,24 @@ describe("PersistentProviderSettingsService", () => {
     expect(await readFile(join(root, "providers.json"))).toEqual(persistedBytes);
   });
 
+  it("prepares a dormant named Ollama profile for atomic Utility composition", async () => {
+    const service = await createService();
+
+    const prepared = await service.prepareCreate({
+      alias: "Named Local Text",
+      template_id: "ollama",
+    });
+
+    expect(prepared.profile).toMatchObject({
+      alias: "Named Local Text",
+      enabled: false,
+      provider_id: "ollama",
+      template_id: "ollama",
+      template_version: 1,
+    });
+    expect(prepared.snapshot.profiles).toEqual([prepared.profile]);
+  });
+
   it("selects and clears deterministic direct-media defaults when a profile is toggled", async () => {
     const service = await createService();
     const dashScope = createProfileFromTemplate({

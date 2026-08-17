@@ -1,6 +1,7 @@
 import { mkdir, readFile, readdir, rm } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { createRequire } from "node:module";
+import { createServer, type Server } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -44,6 +45,7 @@ const IMAGE_SELECTION = {
   profile_id: "provider_profile_00000000000000000000000001",
   provider_id: "dashscope",
 } as const;
+const NAMED_LLM_MODEL_ID = "ollama-e2e-model";
 
 interface LayoutSnapshot {
   readonly actionVisible: boolean;
@@ -65,8 +67,11 @@ interface MainDiagnostics {
     readonly providerSnapshotId: string;
     readonly selections: readonly {
       readonly purpose: string;
-      readonly selection: typeof DETERMINISTIC_SELECTION | typeof STAGING_SELECTION |
-        typeof IMAGE_SELECTION;
+      readonly selection: {
+        readonly model_id: string;
+        readonly profile_id: string;
+        readonly provider_id: string;
+      };
     }[];
     readonly speechMode: string;
     readonly taskId: string;
@@ -81,6 +86,109 @@ interface CapabilityAudit {
   readonly operation: string;
   readonly paid: false;
   readonly provider: "deterministic";
+}
+
+async function listenNamedLlmFixture(): Promise<{
+  readonly operations: readonly string[];
+  readonly origin: string;
+  readonly requests: readonly string[];
+  close(): Promise<void>;
+}> {
+  const operations: string[] = [];
+  const requests: string[] = [];
+  const server: Server = createServer(async (request, response) => {
+    requests.push(`${request.method ?? ""} ${request.url ?? ""}`);
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of request) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += bytes.byteLength;
+      if (size > 64 * 1024) {
+        request.destroy();
+        return;
+      }
+      chunks.push(bytes);
+    }
+    const body = Buffer.concat(chunks).toString("utf8");
+    const operation = [
+      "STANDARD_NARRATIONS_V1",
+      "STANDARD_TITLE_V1",
+      "STANDARD_VISUAL_PROMPTS_V1",
+    ].find((candidate) => body.includes(candidate));
+    if (operation === undefined) {
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Unknown fixture operation" } }));
+      return;
+    }
+    operations.push(operation);
+    const content = operation === "STANDARD_NARRATIONS_V1"
+      ? JSON.stringify(["Named local narration"])
+      : operation === "STANDARD_VISUAL_PROMPTS_V1"
+        ? JSON.stringify([Array.from(
+            { length: 30 },
+            (_, index) => `named${String(index + 1)}`,
+          ).join(" ")])
+        : "Named local title";
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({
+      choices: [{
+        finish_reason: "stop",
+        index: 0,
+        message: { content, role: "assistant" },
+      }],
+      model: NAMED_LLM_MODEL_ID,
+      usage: { completion_tokens: 3, prompt_tokens: 4, total_tokens: 7 },
+    }));
+  });
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", rejectListen);
+      resolveListen();
+    });
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    server.close();
+    throw new Error("Named LLM fixture has no TCP address");
+  }
+  return {
+    close: () => new Promise<void>((resolveClose, rejectClose) =>
+      server.close((error) => error === undefined ? resolveClose() : rejectClose(error))
+    ),
+    operations,
+    origin: `http://127.0.0.1:${address.port}`,
+    requests,
+  };
+}
+
+async function launchNamedLlmApp(profilePath: string): Promise<{
+  readonly app: ElectronApplication;
+  readonly page: Page;
+}> {
+  const app = await _electron.launch({
+    args: [
+      "--force-color-profile=srgb",
+      "--lang=en-US",
+      desktopRoot,
+      `--user-data-dir=${profilePath}`,
+    ],
+    chromiumSandbox: true,
+    cwd: repositoryRoot,
+    executablePath: electronExecutable,
+    env: {
+      ...process.env,
+      ONEPIX_E2E_TEST_MODE: "1",
+      ONEPIX_PROVIDER_TASK_FIXTURES: "1",
+      ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
+    },
+    timeout: 20_000,
+  });
+  const page = await app.firstWindow({ timeout: 20_000 });
+  await page.waitForLoadState("domcontentloaded");
+  await useEnglish(page);
+  await waitForReady(page);
+  return { app, page };
 }
 
 async function waitForReady(page: Page): Promise<void> {
@@ -662,5 +770,126 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
     }
   } finally {
     await electronApp?.close().catch(() => undefined);
+  }
+});
+
+test("selects the exact named LLM profile across Utility restart with safe diagnostics", async ({}, testInfo) => {
+  test.setTimeout(120_000);
+  let electronApp: ElectronApplication | undefined;
+  const fixture = await listenNamedLlmFixture();
+  const profilePath = testInfo.outputPath("quick-create-named-llm");
+  await rm(profilePath, { force: true, recursive: true });
+  await mkdir(profilePath, { recursive: true });
+  try {
+    const launched = await launchNamedLlmApp(profilePath);
+    let app = launched.app;
+    electronApp = app;
+    let page = launched.page;
+
+    const created = await page.evaluate(async () =>
+      window.onePix.providers.create({
+        alias: "Named Local Text",
+        template_id: "ollama",
+      })
+    );
+    await page.evaluate(async ({ modelId, origin, profileId }) => {
+      await window.onePix.providers.update({
+        enabled: true,
+        endpoint: { origin },
+        model_ids: [modelId],
+        profile_id: profileId,
+      });
+      await window.onePix.providers.setDefault({
+        capability: "text",
+        model_id: modelId,
+        profile_id: profileId,
+      });
+    }, {
+      modelId: NAMED_LLM_MODEL_ID,
+      origin: fixture.origin,
+      profileId: created.profile_id,
+    });
+    await app.close();
+    electronApp = undefined;
+    const restarted = await launchNamedLlmApp(profilePath);
+    app = restarted.app;
+    page = restarted.page;
+    electronApp = app;
+    const selection = {
+      model_id: NAMED_LLM_MODEL_ID,
+      profile_id: created.profile_id,
+      provider_id: "ollama",
+    } as const;
+    const selectionKey = JSON.stringify([
+      selection.profile_id,
+      selection.provider_id,
+      selection.model_id,
+      null,
+    ]);
+    await expect.poll(async () => (await page.evaluate(() =>
+      window.onePix.providers.capabilityCatalog()
+    )).entries.some(({ capability, model_id, profile_id, provider_id }) =>
+      capability === "text" &&
+      model_id === NAMED_LLM_MODEL_ID &&
+      profile_id === selection.profile_id &&
+      provider_id === "ollama"
+    )).toBe(true);
+
+    const textProvider = page.getByRole("combobox", { name: "Script provider" });
+    await expect(textProvider.locator(`option[value='${selectionKey}']`)).toHaveCount(1);
+    await textProvider.selectOption(selectionKey);
+    const visualProvider = page.getByRole("combobox", { name: "Visual workflow" });
+    await visualProvider.selectOption(DETERMINISTIC_SELECTION_KEY);
+    await expect(visualProvider).toHaveValue(DETERMINISTIC_SELECTION_KEY);
+    const terminalStatuses: string[] = [];
+    for (const expectedStarts of [1, 2]) {
+      await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
+      await page.getByRole("textbox", { name: "Script" }).fill(
+        `Named LLM exact selection ${String(expectedStarts)}.`,
+      );
+      await page.getByRole("button", { name: "Create video" }).click();
+      await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
+        .toBe(expectedStarts);
+      const start = (await diagnostics(app)).taskStarts.at(-1)!;
+      const text = start.selections.find(({ purpose }) => purpose === "text");
+      expect(text).toEqual({ purpose: "text", selection });
+      expect(Object.keys(text!.selection).sort()).toEqual([
+        "model_id",
+        "profile_id",
+        "provider_id",
+      ]);
+      expect(start.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+      expect(JSON.stringify({
+        providerSnapshotId: start.providerSnapshotId,
+        selection: text!.selection,
+      })).not.toMatch(/credential|endpoint|http|path|prompt|request|response|secret/iu);
+      terminalStatuses.push(await terminalStatus(page));
+      if (expectedStarts === 1) {
+        await crashUtility(app);
+        await expect.poll(async () => (await diagnostics(app)).utilityReady, {
+          timeout: 20_000,
+        }).toBe(true);
+      }
+    }
+    expect(fixture.requests).toEqual([
+      "POST /v1/chat/completions",
+      "POST /v1/chat/completions",
+      "POST /v1/chat/completions",
+      "POST /v1/chat/completions",
+      "POST /v1/chat/completions",
+      "POST /v1/chat/completions",
+    ]);
+    expect(fixture.operations).toEqual([
+      "STANDARD_NARRATIONS_V1",
+      "STANDARD_TITLE_V1",
+      "STANDARD_VISUAL_PROMPTS_V1",
+      "STANDARD_NARRATIONS_V1",
+      "STANDARD_TITLE_V1",
+      "STANDARD_VISUAL_PROMPTS_V1",
+    ]);
+    expect(terminalStatuses).toEqual(["completed", "completed"]);
+  } finally {
+    await electronApp?.close().catch(() => undefined);
+    await fixture.close().catch(() => undefined);
   }
 });
