@@ -518,8 +518,11 @@ describe("onePix renderer Electron layout fixture", () => {
         runtime = await launchRuntime(width, height);
         const { application, page } = runtime;
         await navigateCentralSurface(runtime, "Settings", width, height);
-        await page.locator(".language-preference__control").waitFor();
-        await page.getByRole("button", { exact: true, name: "English" }).click();
+        const languageSelect = page.getByRole("combobox", {
+          name: "Interface language",
+        });
+        await languageSelect.waitFor();
+        await languageSelect.selectOption("en-US");
         await expect.poll(() => page.evaluate(() => document.documentElement.lang))
           .toBe("en-US");
         await page.getByText("Utility ready").waitFor();
@@ -991,11 +994,11 @@ describe("onePix renderer Electron layout fixture", () => {
         await navigateCentralSurface(runtime, "Settings", width, height);
         visitedSurfaces.push("settings");
         expect(visitedSurfaces).toEqual(["tasks", "templates", "history", "settings"]);
-        await page.locator(".language-preference__control").waitFor();
-        await page.getByRole("button", {
-          exact: true,
-          name: "Simplified Chinese",
-        }).click();
+        const chineseLanguageSelect = page.getByRole("combobox", {
+          name: "Interface language",
+        });
+        await chineseLanguageSelect.waitFor();
+        await chineseLanguageSelect.selectOption("zh-CN");
         await expect.poll(() => page.evaluate(() => document.documentElement.lang))
           .toBe("zh-CN");
         await page.getByText("执行服务已就绪").waitFor();

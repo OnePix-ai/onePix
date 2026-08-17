@@ -2,7 +2,7 @@
 
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   historyPageSchema,
@@ -58,7 +58,10 @@ const EMPTY_HISTORY = historyPageSchema.parse({
   total_pages: 0,
 });
 
-function localizedApi(): OnePixApi {
+function localizedApi(settings: OnePixApi["settings"] = {
+  get: async () => ({ ui_language: "zh-CN" }),
+  update: async (snapshot) => snapshot,
+}): OnePixApi {
   let prepared = 0;
   return {
     agent: {
@@ -140,10 +143,7 @@ function localizedApi(): OnePixApi {
       selectAssets: async () => ({}),
       selectImages: async () => ({}),
     },
-    settings: {
-      get: async () => ({ ui_language: "zh-CN" }),
-      update: async (settings) => settings,
-    },
+    settings,
     task: {
       cancel: async (taskId) => ({ task_id: taskId }),
       prepare: async () => ({ task_id: `task_localized_${String(++prepared)}` }),
@@ -211,10 +211,28 @@ describe("Renderer task localization", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "设置" }));
     expect(await screen.findByRole("heading", { name: "服务商" })).toBeDefined();
-    expect(screen.getByRole("group", { name: "界面语言" })).toBeDefined();
+    expect(screen.getByRole("combobox", { name: "界面语言" })).toBeDefined();
     expect(await screen.findByRole("heading", { name: "更新" })).toBeDefined();
     expect(screen.getByRole("button", { name: "检查更新" })).toBeDefined();
     expect(await screen.findByText("尚未配置服务商。")).toBeDefined();
+  });
+
+  it("uses a system-first language select and persists the chosen option", async () => {
+    const update = vi.fn<OnePixApi["settings"]["update"]>(async (snapshot) => snapshot);
+    Object.defineProperty(window, "onePix", {
+      configurable: true,
+      value: localizedApi({ get: async () => ({}), update }),
+    });
+    render(<App />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const select = await screen.findByRole("combobox", { name: "Interface language" });
+    expect([...select.querySelectorAll("option")].map(({ value }) => value))
+      .toEqual(["system", "zh-CN", "en-US"]);
+    expect(select).toHaveProperty("value", "system");
+
+    await userEvent.selectOptions(select, "zh-CN");
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ ui_language: "zh-CN" }));
   });
 
   it("renders all six task creation sources in Simplified Chinese", async () => {
