@@ -780,13 +780,7 @@ describe("onePix renderer Electron layout fixture", () => {
               width: rect.width,
             };
           };
-          const overlaps = (first: Box | undefined, second: Box | undefined): boolean =>
-            first !== undefined &&
-            second !== undefined &&
-            Math.min(first.right, second.right) - Math.max(first.left, second.left) > 0.5 &&
-            Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top) > 0.5;
           const main = document.querySelector("main");
-          const topBar = document.querySelector(".workspace-top-bar");
           const bandContents = [...document.querySelectorAll<HTMLElement>(".band-content")];
           const historyFrames = [
             ...document.querySelectorAll(".history-preview-frames > *"),
@@ -804,7 +798,6 @@ describe("onePix renderer Electron layout fixture", () => {
           ];
           const required = [
             main,
-            topBar,
             ...historyRequired,
             ...document.querySelectorAll("button, input, select, textarea"),
           ];
@@ -815,7 +808,6 @@ describe("onePix renderer Electron layout fixture", () => {
             .map(({ name }) => name);
           const clipped = [
             main,
-            topBar,
             ...bandContents,
             ...historyRequired,
           ]
@@ -826,11 +818,7 @@ describe("onePix renderer Electron layout fixture", () => {
             .map((element) => ({ box: box(element), name: element.className }))
             .filter(({ box: value }) => value === undefined || value.left < -0.5 || value.right > viewportWidth + 0.5)
             .map(({ name }) => name);
-          const overlapNames = [
-            [document.querySelector(".brand"), document.querySelector(".app-nav"), "brand/navigation"],
-          ]
-            .filter(([first, second]) => overlaps(box(first as Element | null), box(second as Element | null)))
-            .map(([, , name]) => name as string);
+          const overlapNames: string[] = [];
           const mainBox = box(main);
           const expectedContentWidth = mainBox?.width ?? 0;
           const contentBox = box(document.querySelector(
@@ -841,6 +829,13 @@ describe("onePix renderer Electron layout fixture", () => {
             bodyWidth: document.body.clientWidth,
             bodyText: document.body.innerText,
             clipped,
+            columns: {
+              center: box(document.querySelector(".workspace-center")),
+              context: box(document.querySelector(".workspace-context")),
+              layout: box(document.querySelector(".workspace-layout")),
+              sidebar: box(document.querySelector(".workspace-sidebar")),
+              taskStatus: box(document.querySelector(".workspace-task-status")),
+            },
             contentWidth: contentBox?.width ?? 0,
             documentWidth: document.documentElement.clientWidth,
             expectedContentWidth,
@@ -939,6 +934,18 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(geometry.history.detail?.height).toBeGreaterThan(0);
         expect(geometry.history.actions).toBe(4);
         if (layout === "wide") {
+          expect(geometry.columns.sidebar?.top).toBe(geometry.columns.layout?.top);
+          expect(geometry.columns.sidebar?.bottom).toBe(geometry.columns.layout?.bottom);
+          expect(geometry.columns.center?.top).toBe(geometry.columns.layout?.top);
+          expect(geometry.columns.center?.bottom).toBe(geometry.columns.layout?.bottom);
+          expect(geometry.columns.context?.top).toBe(geometry.columns.layout?.top);
+          expect(geometry.columns.context?.bottom).toBe(geometry.columns.layout?.bottom);
+          expect(geometry.columns.taskStatus?.left).toBeGreaterThanOrEqual(
+            geometry.columns.center?.left ?? Number.POSITIVE_INFINITY,
+          );
+          expect(geometry.columns.taskStatus?.right).toBeLessThanOrEqual(
+            geometry.columns.center?.right ?? Number.NEGATIVE_INFINITY,
+          );
           expect(geometry.history.finalMedia?.width).toBeGreaterThan(0);
           expect(geometry.history.finalMedia?.height).toBeGreaterThan(0);
           expect(geometry.history.frames).toBe(24);
@@ -963,8 +970,7 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(geometry.clipped).toEqual([]);
         expect(geometry.outOfViewport).toEqual([]);
         expect(geometry.overlapNames).toEqual([]);
-        expect(geometry.bodyText).toContain("onePix / 一素");
-        expect(await page.getByLabel("Utility ready").count()).toBeGreaterThan(0);
+        expect(geometry.bodyText).not.toContain("onePix / 一素");
         expect(geometry.bodyText).not.toMatch(/\/canonical|provider-secret/);
         expect(taskGeometry.bodyText).toContain(longAction);
         expect(taskGeometry.documentOverflow).toBe(false);
@@ -1107,6 +1113,43 @@ describe("onePix renderer Electron layout fixture", () => {
     let runtime: LayoutRuntime | undefined;
     try {
       runtime = await launchRuntime(1280, 800);
+      await runtime.page.getByRole("button", { name: "Collapse file panel" }).click();
+      expect(await runtime.page.evaluate(() => ({
+        contextPresent: document.querySelector(".workspace-context") !== null,
+        contextWidth: document.querySelector(".workspace-context-rail")
+          ?.getBoundingClientRect().width,
+        layoutWidth: getComputedStyle(
+          document.querySelector<HTMLElement>(".workspace-layout")!,
+        ).getPropertyValue("--workspace-context-column-width").trim(),
+        separatorCount: document.querySelectorAll('[role="separator"]').length,
+      }))).toEqual({
+        contextPresent: false,
+        contextWidth: 40,
+        layoutWidth: "40px",
+        separatorCount: 1,
+      });
+      await runtime.page.getByRole("button", { name: "Expand context panel" }).click();
+      expect(await runtime.page.evaluate(() => {
+        const layout = document.querySelector<HTMLElement>(".workspace-layout")!;
+        const sidebarBox = document.querySelector(".workspace-sidebar")!.getBoundingClientRect();
+        const centerBox = document.querySelector(".workspace-center")!.getBoundingClientRect();
+        const contextBox = document.querySelector(".workspace-context")!.getBoundingClientRect();
+        const layoutBox = layout.getBoundingClientRect();
+        return {
+          contextWidth: contextBox.width,
+          fullHeight: [sidebarBox, centerBox, contextBox].every((box) =>
+            box.top === layoutBox.top && box.bottom === layoutBox.bottom
+          ),
+          layoutWidth: getComputedStyle(layout)
+            .getPropertyValue("--workspace-context-column-width").trim(),
+          separatorCount: document.querySelectorAll('[role="separator"]').length,
+        };
+      })).toEqual({
+        contextWidth: 260,
+        fullHeight: true,
+        layoutWidth: "260px",
+        separatorCount: 2,
+      });
       const sidebar = runtime.page.getByRole("separator", {
         name: "Resize project sidebar",
       });

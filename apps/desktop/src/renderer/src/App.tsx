@@ -312,15 +312,6 @@ function Workbench(): React.JSX.Element {
   );
   const historySurface = (
     <div className="history-route">
-      {selectedTaskId === undefined ? null : (
-        <TaskResourceStatus
-          api={api.history}
-          projectName={taskProject?.display_name}
-          refreshKey={`${historyRefreshRevision}:${selectedHistoryDetail?.summary.updated_at ?? "loading"}`}
-          taskId={selectedTaskId}
-          taskTitle={selectedHistoryDetail?.summary.title ?? selectedTaskId}
-        />
-      )}
       <HistoryWorkbench
         api={api.history}
         group={historyGroup}
@@ -396,10 +387,7 @@ function Workbench(): React.JSX.Element {
       api={api.project}
       available={fileProject === undefined || fileProject.availability === "available"}
       onCollapse={() => dispatchWorkspace({
-        panel: "context",
-        type: "panels.resize",
-        value: 220,
-        viewport_width: viewportWidth,
+        type: "context.collapse",
       })}
       {...(workspace.destination.kind === "new-task" && fileReferenceTarget !== undefined
         ? { referenceTarget: fileReferenceTarget }
@@ -428,17 +416,22 @@ function Workbench(): React.JSX.Element {
       <WorkspaceContextPanel
         detail={libraryDetail ?? <p className="library-detail-state">{t("library.detail.empty")}</p>}
         onCollapse={() => dispatchWorkspace({
-          panel: "context",
-          type: "panels.resize",
-          value: 220,
-          viewport_width: viewportWidth,
+          type: "context.collapse",
         })}
         title={configurationLabel(workspace.destination.section, t)}
         variant="library"
       />
     )
     : fileContext;
-  const location = workspaceLocation(workspace.destination, projects, historyDetail, t);
+  const taskStatus = selectedTaskId === undefined ? undefined : (
+    <TaskResourceStatus
+      api={api.history}
+      projectName={taskProject?.display_name}
+      refreshKey={`${historyRefreshRevision}:${selectedHistoryDetail?.summary.updated_at ?? "loading"}`}
+      taskId={selectedTaskId}
+      taskTitle={selectedHistoryDetail?.summary.title ?? selectedTaskId}
+    />
+  );
   const contextLabel = workspace.destination.kind === "configuration" &&
       workspace.destination.section !== "settings"
     ? configurationLabel(workspace.destination.section, t)
@@ -450,10 +443,14 @@ function Workbench(): React.JSX.Element {
     <WorkspaceShell
       appLabel={t("app.label")}
       context={currentContext}
+      contextCollapsed={workspace.contextCollapsed}
       contextLabel={contextLabel}
       drawer={workspace.drawer}
-      location={location}
       main={currentSurfaces}
+      onContextExpand={() => dispatchWorkspace({
+        type: "context.expand",
+        viewport_width: viewportWidth,
+      })}
       onDrawerClose={() => dispatchWorkspace({ type: "drawer.close" })}
       onOpenFiles={() => dispatchWorkspace({ drawer: "files", type: "drawer.open" })}
       onOpenProjects={() => dispatchWorkspace({ drawer: "projects", type: "drawer.open" })}
@@ -465,40 +462,14 @@ function Workbench(): React.JSX.Element {
         viewport_width: viewportWidth,
       })}
       onPanelResizeCommit={persistPanelResize}
-      onRetryUtility={() => void refreshHealth()}
       panelResizeDisabled={settings.state !== "ready"}
       panelWidths={workspace.panelWidths}
       sidebar={navigation}
-      utilityState={health}
+      taskStatus={taskStatus}
       viewport={workspace.viewport}
       viewportWidth={viewportWidth}
     />
   );
-}
-
-function workspaceLocation(
-  destination: WorkspaceDestination,
-  projects: readonly RendererProjectSummaryV1[],
-  detail: HistoryDetailV1 | undefined,
-  t: ReturnType<typeof useI18n>["t"],
-): string {
-  switch (destination.kind) {
-    case "new-task":
-      return t("workspace.newTask");
-    case "project":
-      return projects.find(({ project_id }) => project_id === destination.project_id)
-        ?.display_name ?? t("workspace.project.other");
-    case "other":
-      return t("workspace.project.other");
-    case "task":
-      return detail?.summary.task_id === destination.task_id
-        ? detail.summary.title
-        : t("history.heading");
-    case "templates":
-      return t("templates.heading");
-    case "configuration":
-      return configurationLabel(destination.section, t);
-  }
 }
 
 function configurationLabel(

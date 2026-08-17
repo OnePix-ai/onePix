@@ -111,6 +111,7 @@ function localized(element: React.ReactNode): React.JSX.Element {
 
 function renderPanel(options: {
   readonly api?: ReturnType<typeof apiHarness>["project"];
+  readonly onCollapse?: () => void;
   readonly scope?: WorkspaceFileScopeV1;
   readonly target?: TaskFileReferenceTarget;
 } = {}) {
@@ -122,7 +123,7 @@ function renderPanel(options: {
       <WorkspaceContextPanel
         api={api}
         available
-        onCollapse={() => undefined}
+        onCollapse={options.onCollapse ?? (() => undefined)}
         referenceTarget={options.target}
         scope={scope}
         scopeRevision={7}
@@ -136,7 +137,8 @@ afterEach(() => cleanup());
 describe("WorkspaceContextPanel", () => {
   it("shows project/global titles and keeps icon-only FolderOpen before collapse", async () => {
     const project = apiHarness().project;
-    const { rerender } = renderPanel({ api: project });
+    const onCollapse = vi.fn();
+    const { rerender } = renderPanel({ api: project, onCollapse });
     const heading = screen.getByRole("heading", { name: "项目文件" });
     const actions = heading.parentElement?.querySelector(".context-panel-actions");
     expect(actions).toBeDefined();
@@ -147,6 +149,8 @@ describe("WorkspaceContextPanel", () => {
     expect(buttons[0]?.textContent).toBe("");
     await userEvent.click(buttons[0]!);
     expect(project.openFolder).toHaveBeenCalledWith(SCOPE);
+    await userEvent.click(buttons[1]!);
+    expect(onCollapse).toHaveBeenCalledTimes(1);
 
     const globalScope: WorkspaceFileScopeV1 = Object.freeze({ kind: "global" });
     rerender(localized(

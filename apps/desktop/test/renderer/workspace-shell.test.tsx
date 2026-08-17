@@ -29,18 +29,21 @@ afterEach(() => {
 
 function ShellHarness({
   initialWidths = WORKSPACE_PANEL_DEFAULTS,
-  utilityState = "ready",
+  initialContextCollapsed = false,
+  taskStatus,
   viewport = "wide",
   viewportWidth = 1_280,
 }: {
+  readonly initialContextCollapsed?: boolean;
   readonly initialWidths?: WorkspacePanelWidths;
-  readonly utilityState?: "failed" | "loading" | "ready";
+  readonly taskStatus?: React.ReactNode;
   readonly viewport?: WorkspaceViewport;
   readonly viewportWidth?: number;
 }): React.JSX.Element {
   const [widths, setWidths] = useState(() =>
     clampWorkspacePanelWidths(initialWidths, viewportWidth)
   );
+  const [contextCollapsed, setContextCollapsed] = useState(initialContextCollapsed);
   const [drawer, setDrawer] = useState<"files" | "projects">();
   const resize = (panel: WorkspacePanel, value: number): void => {
     setWidths((current) =>
@@ -54,10 +57,21 @@ function ShellHarness({
   return (
     <WorkspaceShell
       appLabel="onePix workbench"
-      context={<div>Project files</div>}
+      context={(
+        <div>
+          Project files
+          <button onClick={() => setContextCollapsed(true)} type="button">
+            Collapse context
+          </button>
+        </div>
+      )}
+      contextCollapsed={contextCollapsed}
       drawer={drawer}
-      location="New task"
       main={<div>Task form</div>}
+      onContextExpand={() => {
+        setContextCollapsed(false);
+        resize("context", WORKSPACE_PANEL_DEFAULTS.context);
+      }}
       onDrawerClose={() => setDrawer(undefined)}
       onOpenFiles={() => setDrawer("files")}
       onOpenProjects={() => setDrawer("projects")}
@@ -66,10 +80,9 @@ function ShellHarness({
       }}
       onPanelResize={resize}
       onPanelResizeCommit={() => undefined}
-      onRetryUtility={() => undefined}
       panelWidths={widths}
       sidebar={<div>Projects</div>}
-      utilityState={utilityState}
+      taskStatus={taskStatus}
       viewport={viewport}
       viewportWidth={viewportWidth}
     />
@@ -94,11 +107,11 @@ function installPointerCapture(handle: HTMLElement): {
 }
 
 describe("WorkspaceShell", () => {
-  test("renders the semantic wide three-region shell and fixed top bar", () => {
+  test("renders a full-height wide shell without a task status row by default", () => {
     render(<ShellHarness />);
 
-    expect(screen.getByRole("banner", { name: "Workspace header" })
-      .getAttribute("data-height")).toBe("48");
+    expect(screen.queryByRole("banner", { name: "Workspace header" })).toBeNull();
+    expect(screen.queryByLabelText("Task resource status")).toBeNull();
     expect(screen.getByRole("navigation", { name: "Project navigation" }).textContent)
       .toContain("Projects");
     expect(screen.getByRole("main", { name: "onePix workbench" }).textContent)
@@ -107,6 +120,40 @@ describe("WorkspaceShell", () => {
       .toContain("Project files");
     expect(screen.queryByRole("button", { name: "Open projects" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Open files" })).toBeNull();
+  });
+
+  test("renders an optional task status only inside the central workspace column", () => {
+    render(
+      <ShellHarness
+        taskStatus={<section aria-label="Task resource status">Task metrics</section>}
+      />,
+    );
+
+    const status = screen.getByLabelText("Task resource status");
+    expect(status.parentElement?.className).toBe("workspace-task-status");
+    expect(status.closest(".workspace-center")).not.toBeNull();
+    expect(status.closest(".workspace-sidebar")).toBeNull();
+    expect(status.closest(".workspace-context")).toBeNull();
+    expect(screen.queryByRole("link", { name: /onePix/u })).toBeNull();
+  });
+
+  test("collapses context to a 40px rail and expands it to the 260px default", () => {
+    render(<ShellHarness initialWidths={{ context: 320, sidebar: 220 }} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse context" }));
+    const layout = document.querySelector<HTMLElement>(".workspace-layout");
+    expect(layout?.style.getPropertyValue("--workspace-context-column-width"))
+      .toBe("40px");
+    expect(screen.queryByText("Project files")).toBeNull();
+    expect(screen.queryByRole("separator", { name: "Resize context panel" })).toBeNull();
+    expect(screen.getAllByRole("separator")).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand context panel" }));
+    expect(layout?.style.getPropertyValue("--workspace-context-column-width"))
+      .toBe("260px");
+    expect(screen.getByText("Project files")).toBeDefined();
+    expect(screen.getByRole("separator", { name: "Resize context panel" })
+      .getAttribute("aria-valuenow")).toBe("260");
   });
 
   test("renders exact localized separator names, orientation, values, and live bounds", () => {
@@ -271,37 +318,12 @@ describe("WorkspaceShell", () => {
     expect(document.activeElement).toBe(files);
   });
 
-  test("keeps Utility retry reachable in the top bar", () => {
-    const retry = vi.fn();
-    render(
-      <WorkspaceShell
-        appLabel="onePix workbench"
-        context={<div />}
-        drawer={undefined}
-        location="New task"
-        main={<div />}
-        onDrawerClose={() => undefined}
-        onOpenFiles={() => undefined}
-        onOpenProjects={() => undefined}
-        onPanelReset={() => undefined}
-        onPanelResize={() => undefined}
-        onPanelResizeCommit={() => undefined}
-        onRetryUtility={retry}
-        panelWidths={WORKSPACE_PANEL_DEFAULTS}
-        sidebar={<div />}
-        utilityState="failed"
-        viewport="wide"
-        viewportWidth={1_280}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Retry Utility health" }));
-    expect(retry).toHaveBeenCalledTimes(1);
-  });
-
   test("defines scroll ownership, bounded columns, actual border handles, and no page overflow", () => {
     expect(appCss).toMatch(
-      /\.workspace-layout\s*\{[^}]*grid-template-columns:\s*var\(--workspace-sidebar-width, 220px\) minmax\(640px, 1fr\) var\(--workspace-context-width, 260px\)/s,
+      /\.workspace-layout\s*\{[^}]*grid-template-columns:\s*var\(--workspace-sidebar-width, 220px\) minmax\(640px, 1fr\) var\(--workspace-context-column-width, 260px\)/s,
     );
+    expect(appCss).toMatch(/\.workspace-layout\s*\{[^}]*height:\s*100%/s);
+    expect(appCss).toMatch(/\.workspace-context-rail\s*\{[^}]*width:\s*40px/s);
     for (const className of [
       "workspace-sidebar",
       "workspace-main",

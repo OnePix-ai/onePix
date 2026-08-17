@@ -106,83 +106,42 @@ button:disabled {
 
 .workspace-root {
   background: var(--color-page);
-  display: grid;
-  grid-template-rows: 48px minmax(0, 1fr);
   height: 100dvh;
   min-width: 0;
   overflow: hidden;
 }
 
-.workspace-top-bar {
-  align-items: center;
-  background: var(--color-surface);
-  border-bottom: 1px solid var(--color-border);
-  display: flex;
-  gap: 10px;
-  min-width: 0;
-  padding: 0 12px;
-}
-
-.workspace-brand {
-  flex: 0 0 auto;
-  gap: 8px;
-}
-
-.workspace-brand strong {
-  font-size: 14px;
-  line-height: 1.2;
-}
-
-.workspace-top-bar-divider {
-  align-self: center;
-  background: var(--color-border);
-  flex: 0 0 1px;
-  height: 20px;
-  width: 1px;
-}
-
-.workspace-location {
-  color: var(--color-text-muted);
-  flex: 1 1 auto;
-  font-size: 13px;
-  font-weight: 700;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.workspace-top-bar-actions {
-  align-items: center;
-  display: flex;
-  flex: 0 0 auto;
-  gap: 4px;
-  margin-left: auto;
-  min-width: 0;
-}
-
-.workspace-top-bar .icon-button {
-  height: 32px;
-  width: 32px;
-}
-
-.workspace-utility {
-  align-items: center;
-  display: inline-flex;
-  font-size: 12px;
-  font-weight: 650;
-  gap: 6px;
-  min-height: 30px;
-  white-space: nowrap;
-}
-
 .workspace-layout {
   display: grid;
-  grid-template-columns: var(--workspace-sidebar-width, 220px) minmax(640px, 1fr) var(--workspace-context-width, 260px);
+  grid-template-columns: var(--workspace-sidebar-width, 220px) minmax(640px, 1fr) var(--workspace-context-column-width, 260px);
+  height: 100%;
   min-height: 0;
   min-width: 0;
   overflow: hidden;
   position: relative;
+}
+
+.workspace-center {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.workspace-center[data-task-status="true"] {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.workspace-task-status {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.workspace-task-status .task-resource-status {
+  position: relative;
+  top: auto;
 }
 
 .workspace-sidebar {
@@ -206,6 +165,39 @@ button:disabled {
   min-height: 0;
   min-width: 0;
   overflow: auto;
+}
+
+.workspace-context-rail {
+  align-items: flex-start;
+  background: var(--color-surface);
+  border-left: 1px solid var(--color-border);
+  display: flex;
+  justify-content: center;
+  min-height: 0;
+  overflow: hidden;
+  padding-top: 8px;
+  width: 40px;
+}
+
+.workspace-context-rail .icon-button {
+  height: 32px;
+  width: 32px;
+}
+
+.workspace-floating-actions {
+  display: flex;
+  gap: 4px;
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  z-index: 12;
+}
+
+.workspace-floating-actions .icon-button {
+  background: var(--color-surface);
+  box-shadow: 0 2px 8px rgb(32 40 45 / 14%);
+  height: 32px;
+  width: 32px;
 }
 
 .workspace-context .band-content {
@@ -940,7 +932,7 @@ button:disabled {
   left: 0;
   position: fixed;
   right: 0;
-  top: 48px;
+  top: 0;
   z-index: 20;
 }
 

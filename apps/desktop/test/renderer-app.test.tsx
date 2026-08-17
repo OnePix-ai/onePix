@@ -813,7 +813,6 @@ function renderSettingsWorkbench(harness = createApiHarness()) {
 }
 
 async function readyForm(): Promise<void> {
-  await screen.findByLabelText("Utility ready");
   if (screen.queryByRole("combobox", { name: "Template" }) === null) {
     const manual = screen.getByRole("radio", { name: "Manual" });
     await waitFor(() => expect(manual).not.toHaveProperty("disabled", true));
@@ -1054,16 +1053,11 @@ describe("Batch Quick Create", () => {
 });
 
 describe("Standard Quick Create", () => {
-  it("uses the canonical brand icon in the workbench header", () => {
+  it("keeps New Task free of an application or task status bar", () => {
     const workbench = renderWorkbench();
-    const brandIcon = document.querySelector<HTMLImageElement>(".brand-icon");
-
-    expect(brandIcon).not.toBeNull();
-    expect(brandIcon?.getAttribute("aria-hidden")).toBe("true");
-    expect(brandIcon?.getAttribute("alt")).toBe("");
-    expect(appCss).toMatch(
-      /\.brand-icon\s*\{[^}]*height:\s*20px[^}]*width:\s*20px/s,
-    );
+    expect(document.querySelector(".brand-icon")).toBeNull();
+    expect(screen.queryByRole("banner", { name: "Workspace header" })).toBeNull();
+    expect(screen.queryByLabelText("Task resource status")).toBeNull();
     workbench.unmount();
   });
 
@@ -1072,8 +1066,7 @@ describe("Standard Quick Create", () => {
     const workbench = renderWorkbench();
     await readyForm();
 
-    expect(screen.getByRole("banner", { name: "Workspace header" })
-      .getAttribute("data-height")).toBe("48");
+    expect(screen.queryByRole("banner", { name: "Workspace header" })).toBeNull();
     expect(screen.getByRole("navigation", { name: "Project navigation" }))
       .toBeDefined();
     expect(screen.getByTestId("project-sidebar")).toBeDefined();
@@ -1191,7 +1184,9 @@ describe("Standard Quick Create", () => {
     const main = screen.getByRole("main", { name: "onePix workbench" });
     expect(await within(main).findByRole("heading", { name: "History" })).toBeDefined();
     expect(main.firstElementChild?.classList.contains("history-route")).toBe(true);
-    const status = await within(main).findByLabelText("Task resource status");
+    const status = await screen.findByLabelText("Task resource status");
+    expect(within(main).queryByLabelText("Task resource status")).toBeNull();
+    expect(status.parentElement?.classList.contains("workspace-task-status")).toBe(true);
     expect(within(status).getByText("Campaign status")).toBeDefined();
     expect(within(status).getByText("Spring launch")).toBeDefined();
     expect(within(status).getByLabelText("Requests").textContent).toBe("12");
