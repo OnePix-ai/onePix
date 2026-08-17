@@ -241,6 +241,9 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
         list: async () => {
           throw new Error("not used");
         },
+        resourceUsage: async () => {
+          throw new Error("not used");
+        },
         importLegacy: async () => {
           throw new Error("not used");
         },
@@ -248,6 +251,16 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
           throw new Error("not used");
         },
       },
+      library: {
+        approve: async () => { throw new Error("not used"); },
+        deny: async () => { throw new Error("not used"); },
+        get: async () => { throw new Error("not used"); },
+        history: async () => { throw new Error("not used"); },
+        list: async () => { throw new Error("not used"); },
+        mutate: async () => { throw new Error("not used"); },
+        pending: async () => [],
+      },
+      project: {} as OnePixApi["project"],
       providers: {
         actionTransferCatalog: async () => [],
         catalog: async () => [],

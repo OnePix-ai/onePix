@@ -58,6 +58,7 @@ export interface RegisterProtocolDependencies {
   readonly historyMediaHandler?: ProtocolHandler;
   readonly playbackMediaHandler?: ProtocolHandler;
   readonly previewMediaHandler?: ProtocolHandler;
+  readonly projectPreviewHandler?: ProtocolHandler;
   readonly protocol: ProtocolAdapter;
   readonly roots: ProtocolRoots;
 }
@@ -74,6 +75,7 @@ const schemes = [
   "onepix-resource",
   "onepix-render",
   "onepix-template",
+  "onepix-project",
 ] as const;
 const STREAM_CHUNK_BYTES = 64 * 1024;
 const pendingCleanup = new WeakMap<ProtocolAdapter, Set<() => void>>();
@@ -158,6 +160,10 @@ export function registerProtocolHandlers(
     ],
     ["onepix-render", async () => genericResponse(404)],
     ["onepix-template", async () => genericResponse(404)],
+    [
+      "onepix-project",
+      dependencies.projectPreviewHandler ?? (async () => genericResponse(404)),
+    ],
   ]);
   const installed = new Set<string>();
 

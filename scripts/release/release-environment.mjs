@@ -54,6 +54,9 @@ export function readPublicReleaseEnvironment(input) {
       ),
     });
   }
+  if (state.target === "linux-x64") {
+    return Object.freeze({ architecture: "x64", target: state.target });
+  }
   return Object.freeze({
     architecture: "x64",
     certificate_subject: boundedPublic(

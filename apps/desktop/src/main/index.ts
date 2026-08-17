@@ -18,7 +18,12 @@ import {
   type HistoryMediaRefV1,
   type UtilityCommand,
 } from "@onepix/contracts";
-import type { ArtifactRef, PlaybackRef, PreviewRef } from "@onepix/domain";
+import {
+  resourceRefSchema,
+  type ArtifactRef,
+  type PlaybackRef,
+  type PreviewRef,
+} from "@onepix/domain";
 import {
   BrowserWindow,
   MessageChannelMain,
@@ -28,6 +33,7 @@ import {
   protocol,
   safeStorage,
   session,
+  shell,
   utilityProcess,
   webFrameMain,
 } from "electron";
@@ -35,10 +41,17 @@ import {
   ImmutableTemplateBundleLoader,
   ImmutableTemplateCatalog,
 } from "@onepix/resources/node";
-import { resourceRefSchema } from "@onepix/domain";
-import { FileDocumentStore, TaskResourceStore } from "@onepix/persistence";
+import {
+  FileDocumentStore,
+  FsProjectRepository,
+  FsTaskResourceUsageStore,
+  FsTaskWorkspaceStore,
+  TaskResourceStore,
+  type DocumentCreationReceipt,
+} from "@onepix/persistence";
 
 import { createAtomicFileAdapter } from "./atomic-file-adapter.js";
+import { ingestProjectAgentDocument } from "./project-agent-ingestion.js";
 import { applyDeterministicElectronColorProfile } from "./electron-color-profile.js";
 import {
   createMainWindow,
@@ -115,11 +128,16 @@ import { migrateLegacyProviderSettings } from "./provider-settings-migration.js"
 import { PersistentProviderSettingsService } from "./provider-settings-service.js";
 import { ProviderUtilityClient } from "./provider-utility-client.js";
 import { HistoryUtilityClient } from "./history-utility-client.js";
+import { LibraryUtilityClient } from "./library-utility-client.js";
 import { AgentUtilityClient } from "./agent-utility-client.js";
 import {
   AgentDocumentGrantReader,
   AgentDocumentImportService,
 } from "./agent-document-import-service.js";
+import { ProjectFileService } from "./project-file-service.js";
+import { ProjectPreviewProtocol } from "./project-preview-protocol.js";
+import { ProjectService } from "./project-service.js";
+import { NativeProjectMutationLease } from "./project-mutation-lease.js";
 import { resolveHistoryVideoSaveSelection } from
   "./history-video-save-selection.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
@@ -141,6 +159,11 @@ import {
   type CredentialBridgeMessagePort,
 } from "../shared/provider-credential-bridge.js";
 import { readUtilityFixtureCapabilitySetting } from "../utility-execution-mode.js";
+import { NativeFsGuardClient } from "../native-fs-guard/client.js";
+import {
+  deriveProjectLeaseRoot,
+  nativeFsGuardTarget,
+} from "../native-fs-guard/startup.js";
 
 declare const __ONEPIX_UPDATE_SIGNATURE_POLICY__: UpdateSignaturePolicy;
 
@@ -203,6 +226,7 @@ interface DesktopOwnership {
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
   historyMediaAccess: HistoryMediaAccessController | undefined;
   historyUtility: HistoryUtilityClient | undefined;
+  libraryUtility: LibraryUtilityClient | undefined;
   playbackAccess: PlaybackAccessController | undefined;
   previewAccess: PreviewAccessController | undefined;
   providerUtility: ProviderUtilityClient | undefined;
@@ -224,6 +248,7 @@ const ownership: DesktopOwnership = {
   ipc: undefined,
   historyMediaAccess: undefined,
   historyUtility: undefined,
+  libraryUtility: undefined,
   playbackAccess: undefined,
   previewAccess: undefined,
   providerUtility: undefined,
@@ -317,8 +342,65 @@ async function bootstrap(): Promise<void> {
   );
   const userDataRoot = normalize(app.getPath("userData"));
   const tasksRoot = join(userDataRoot, "onepix", "tasks");
-  await mkdir(tasksRoot, { recursive: true });
+  const globalWorkspaceRoot = join(userDataRoot, "onepix", "workspace");
+  const projectLeaseRoot = deriveProjectLeaseRoot(userDataRoot);
+  await Promise.all([
+    mkdir(tasksRoot, { recursive: true }),
+    mkdir(globalWorkspaceRoot, { recursive: true }),
+    mkdir(projectLeaseRoot, { mode: 0o700, recursive: true }),
+  ]);
   const taskResourceStore = new TaskResourceStore(tasksRoot);
+  const taskResourceUsage = new FsTaskResourceUsageStore(tasksRoot);
+  const taskWorkspaces = new FsTaskWorkspaceStore(tasksRoot);
+  const projects = new FsProjectRepository(join(userDataRoot, "onepix", "projects"));
+  const agentDocuments = new FileDocumentStore(join(userDataRoot, "onepix", "agent"));
+  const projectPreviewProtocol = new ProjectPreviewProtocol({
+    clock: { now: () => new Date() },
+    globalWorkspaceRoot,
+    nextPreviewId: () =>
+      `project_preview_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    projects,
+  });
+  const projectFiles = new ProjectFileService({
+    agentDocuments: {
+      deleteIfOwned: (ownership) =>
+        agentDocuments.deleteIfOwned(ownership as DocumentCreationReceipt),
+      ingest: (input) => ingestProjectAgentDocument(agentDocuments, input),
+    },
+    globalWorkspaceRoot,
+    previewProtocol: projectPreviewProtocol,
+    projects,
+    resources: taskResourceStore,
+    shell: {
+      openPath: (path) => shell.openPath(path),
+    },
+  });
+  const projectMutationLease = new NativeProjectMutationLease(
+    new NativeFsGuardClient({
+      leaseRoot: projectLeaseRoot,
+      resourcesRoot,
+      target: nativeFsGuardTarget(process.platform, process.arch),
+    }),
+  );
+  const projectService = new ProjectService({
+    clock: { now: () => new Date() },
+    files: projectFiles,
+    nextProjectId: () =>
+      `project_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    nextSelectionId: () =>
+      `project_selection_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    mutationLease: projectMutationLease,
+    picker: {
+      async showOpenDialog() {
+        const result = await dialog.showOpenDialog({
+          properties: ["openDirectory"],
+        });
+        return { canceled: result.canceled, filePaths: [...result.filePaths] };
+      },
+    },
+    projects,
+    workspaces: taskWorkspaces,
+  });
   const resourceImport = new ResourceImportService({
     dialog: {
       showOpenDialog: async (options) => {
@@ -450,6 +532,7 @@ async function bootstrap(): Promise<void> {
     previewMediaHandler: createPreviewProtocolHandler({
       registry: previewRegistry,
     }),
+    projectPreviewHandler: projectPreviewProtocol.handle,
     protocol: {
       handle: (scheme, handler) => {
         protocol.handle(scheme, (request) =>
@@ -595,6 +678,23 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.historyUtility = historyUtility;
+  const libraryUtility = new LibraryUtilityClient({
+    clock: { now: () => new Date() },
+    nextRequestId: () =>
+      `library_request_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    supervisor: {
+      onGenerationDisposed: (listener) =>
+        supervisor.onGenerationDisposed(listener),
+      onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+      request: (command) => supervisor.request(command),
+      subscribe: (listener) => supervisor.subscribe(listener),
+    },
+    timer: {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    },
+  });
+  ownership.libraryUtility = libraryUtility;
   const agentUtility = new AgentUtilityClient({
     clock: { now: () => new Date() },
     nextRequestId: () =>
@@ -613,7 +713,6 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.agentUtility = agentUtility;
-  const agentDocuments = new FileDocumentStore(join(userDataRoot, "onepix", "agent"));
   const agentDocumentImport = new AgentDocumentImportService({
     documents: agentDocuments,
     nextDocumentId: () =>
@@ -866,6 +965,15 @@ async function bootstrap(): Promise<void> {
       },
     },
     historyUtility,
+    libraryUtility,
+    resourceUsage: {
+      async load(taskId, signal) {
+        signal?.throwIfAborted();
+        const usage = await taskResourceUsage.load(taskId);
+        signal?.throwIfAborted();
+        return usage;
+      },
+    },
     nextHistoryExportGrantId: () =>
       `history_grant_${randomUUID().replaceAll("-", "")}`,
     nextHistoryImportGrantId: () =>
@@ -876,6 +984,7 @@ async function bootstrap(): Promise<void> {
     nextTaskId,
     playbackAccess,
     previewAccess,
+    project: projectService,
     providerCatalog,
     providerConfiguration,
     providerCredentials,
@@ -1042,6 +1151,14 @@ async function shutdownDesktop(): Promise<void> {
     historyUtility?.dispose();
   } catch {
     logger.error("history.utility_cleanup_failed");
+  }
+
+  const libraryUtility = ownership.libraryUtility;
+  ownership.libraryUtility = undefined;
+  try {
+    libraryUtility?.dispose();
+  } catch {
+    logger.error("library.utility_cleanup_failed");
   }
 
   const historyMediaAccess = ownership.historyMediaAccess;

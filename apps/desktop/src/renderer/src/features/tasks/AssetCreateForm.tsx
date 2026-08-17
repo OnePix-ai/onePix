@@ -1,5 +1,6 @@
 import type { AssetBasedAssetInputV1 } from "@onepix/application";
 import type { TemplateSummary } from "@onepix/contracts";
+import type { TaskId } from "@onepix/domain";
 import { FileImage, Film, Images, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -9,12 +10,16 @@ import {
   assetCreateTemplateId,
   createAssetPipelineRequest,
 } from "./asset-create-request.js";
+import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
-type Api = Window["onePix"];
+type Api = WorkspaceScopedOnePixApi;
 
 export interface AssetCreateFormProps {
   readonly active: boolean;
   readonly api: Api;
+  readonly fileReference?: DirectFileReferenceValue;
+  readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -25,6 +30,8 @@ export interface AssetCreateFormProps {
 export function AssetCreateForm({
   active,
   api,
+  fileReference,
+  onPreparedTaskIdChange,
   onStartFailed,
   onStarted,
   onStarting,
@@ -99,6 +106,28 @@ export function AssetCreateForm({
       },
     );
   }, [api, prepareCycle, recoveryCycle]);
+
+  useEffect(() => {
+    onPreparedTaskIdChange?.(preparedTaskId as TaskId | undefined);
+    return () => onPreparedTaskIdChange?.(undefined);
+  }, [onPreparedTaskIdChange, preparedTaskId]);
+
+  useEffect(() => {
+    if (
+      fileReference === undefined ||
+      fileReference.resource.task_id !== preparedTaskId ||
+      (!fileReference.mediaType.startsWith("image/") &&
+        !fileReference.mediaType.startsWith("video/"))
+    ) return;
+    const next = {
+      display_name: fileReference.displayName,
+      kind: fileReference.mediaType.startsWith("image/") ? "image" as const : "video" as const,
+      resource: fileReference.resource,
+    };
+    setAssets((current) => current.some(({ resource }) => resource.id === next.resource.id)
+      ? current
+      : [...current, next].slice(0, 16));
+  }, [fileReference, preparedTaskId]);
 
   const selectAssets = useCallback(async () => {
     const taskId = preparedTaskId;

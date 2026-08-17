@@ -32,6 +32,7 @@ const NOW = "2026-08-05T09:00:00.000Z";
 const SESSION_ID = `agt_${"6".repeat(32)}`;
 const OWNER_TOKEN = `agt_owner_${"7".repeat(64)}`;
 const GOAL = agentPlanRequestIpcSchema.parse({
+  request: {
   budget: {
     max_approval_points: 0,
     max_cost_microunits: 0,
@@ -46,7 +47,9 @@ const GOAL = agentPlanRequestIpcSchema.parse({
   preferred_pipeline: { id: "standard", version: "1.0.0" },
   prompt_version: "1.0.0",
   schema_version: 1,
-  skill_set_version: "1.0.0",
+    skill_set_version: "1.0.0",
+  },
+  workspace: { display_title: "新任务", output_policy: "global" },
 });
 const SESSION = agentSessionViewSchema.parse({
   agent_session_id: SESSION_ID,

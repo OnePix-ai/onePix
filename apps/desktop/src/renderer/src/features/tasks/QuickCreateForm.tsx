@@ -5,6 +5,7 @@ import {
   templateBundleRefSchema,
   type PipelineRequestV1,
   type ResourceRef,
+  type TaskId,
   type TemplateBundleRef,
 } from "@onepix/domain";
 import { Music, Play, Upload } from "lucide-react";
@@ -16,8 +17,10 @@ import {
   matchesTemplateEntry,
   type TemplateEntryRequest,
 } from "../templates/template-entry.js";
+import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
-type Api = Window["onePix"];
+type Api = WorkspaceScopedOnePixApi;
 type WorkflowCatalogEntry = Awaited<
   ReturnType<Api["providers"]["workflowCatalog"]>
 >[number];
@@ -30,6 +33,8 @@ interface SelectedAudio {
 export interface QuickCreateFormProps {
   readonly active: boolean;
   readonly api: Api;
+  readonly fileReference?: DirectFileReferenceValue;
+  readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -42,6 +47,8 @@ export interface QuickCreateFormProps {
 export function QuickCreateForm({
   active,
   api,
+  fileReference,
+  onPreparedTaskIdChange,
   onStartFailed,
   onStarted,
   onStarting,
@@ -109,13 +116,16 @@ export function QuickCreateForm({
           return;
         }
         const visible = candidates.filter((template) => !template.hidden);
+        const requested = templateEntry === undefined
+          ? undefined
+          : visible.find((template) => matchesTemplateEntry(template, templateEntry));
         setTemplates(visible);
         setSelectionKey((current) =>
-          visible.some((template) => templateKey(template) === current)
+          requested === undefined && visible.some((template) => templateKey(template) === current)
             ? current
-            : visible[0] === undefined
+            : requested === undefined && visible[0] === undefined
               ? ""
-              : templateKey(visible[0])
+              : templateKey(requested ?? visible[0]!)
         );
       },
       () => {
@@ -125,7 +135,7 @@ export function QuickCreateForm({
         }
       },
     );
-  }, [api]);
+  }, [api, templateEntry]);
 
   useEffect(() => {
     const generation = ++prepareGeneration.current;
@@ -151,6 +161,24 @@ export function QuickCreateForm({
       },
     );
   }, [api, prepareCycle, recoveryCycle]);
+
+  useEffect(() => {
+    onPreparedTaskIdChange?.(preparedTaskId as TaskId | undefined);
+    return () => onPreparedTaskIdChange?.(undefined);
+  }, [onPreparedTaskIdChange, preparedTaskId]);
+
+  useEffect(() => {
+    if (
+      fileReference !== undefined &&
+      fileReference.mediaType.startsWith("audio/") &&
+      fileReference.resource.task_id === preparedTaskId
+    ) {
+      setReferenceAudio({
+        displayName: fileReference.displayName,
+        resource: fileReference.resource,
+      });
+    }
+  }, [fileReference, preparedTaskId]);
 
   useEffect(() => {
     const generation = ++workflowGeneration.current;

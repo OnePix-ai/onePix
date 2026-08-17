@@ -195,6 +195,7 @@ describe("ReleaseHardening Windows signature verification", () => {
       ffmpegPath: "C:\\release\\ffmpeg.exe",
       ffprobePath: "C:\\release\\ffprobe.exe",
       installerPath: "C:\\release\\onePix-Setup.exe",
+      nativeFsGuardPath: "C:\\release\\native\\onepix-fs-guard.exe",
       now: () => new Date("2026-08-04T08:00:00.000Z"),
       verifierPath: "C:\\repo\\scripts\\release\\verify-windows-signature.ps1",
     }, {
@@ -207,7 +208,7 @@ describe("ReleaseHardening Windows signature verification", () => {
             architecture: "x64",
             certificate_subject: "CN=onePix",
             certificate_thumbprint: "d".repeat(40),
-            files: ["installer", "application", "ffmpeg", "ffprobe"],
+            files: ["installer", "application", "ffmpeg", "ffprobe", "native_fs_guard"],
             schema_version: 1,
           }),
         };
@@ -249,6 +250,7 @@ describe("ReleaseHardening Windows signature verification", () => {
       ffmpegPath: "C:\\release\\ffmpeg.exe",
       ffprobePath: "C:\\release\\ffprobe.exe",
       installerPath: "C:\\release\\onePix-Setup.exe",
+      nativeFsGuardPath: "C:\\release\\native\\onepix-fs-guard.exe",
       verifierPath: "C:\\repo\\verify.ps1",
     };
     await expect(runWindowsSignatureVerification(input, {
@@ -279,6 +281,7 @@ describe("ReleaseHardening Windows signature verification", () => {
       ffmpegPath: "C:\\release\\ffmpeg.exe",
       ffprobePath: "C:\\release\\ffprobe.exe",
       installerPath: "C:\\release\\onePix-Setup.exe",
+      nativeFsGuardPath: "C:\\release\\native\\onepix-fs-guard.exe",
       verifierPath: "C:\\repo\\verify.ps1",
     }, {
       run: async () => {
@@ -320,16 +323,36 @@ describe("ReleaseHardening host verification dispatch", () => {
     ];
     const outputPath = join(root, "target-verification.json");
     const entitlementsPath = join(root, "entitlements.plist");
+    const nativeFsGuardPath = "mac/onePix.app/Contents/Resources/native/onepix-fs-guard/onepix-fs-guard";
+    const nativeFsGuardManifestPath = "mac/onePix.app/Contents/Resources/native/onepix-fs-guard/manifest.json";
+    const nativeFsGuardBytes = Buffer.from("native-helper");
+    const nativeFsGuardManifest = {
+      schema_version: 1,
+      targets: [{
+        binary_version: "0.1.0",
+        byte_size: nativeFsGuardBytes.byteLength,
+        path: "native/onepix-fs-guard/onepix-fs-guard",
+        protocol_version: "1.1",
+        sha256: createHash("sha256").update(nativeFsGuardBytes).digest("hex"),
+        target: "darwin-x64",
+      }],
+    };
     await Promise.all([
       mkdir(appPath, { recursive: true }),
       ...executablePaths.map((path) =>
         mkdir(dirname(join(releaseRoot, path)), { recursive: true })
       ),
+      mkdir(dirname(join(releaseRoot, nativeFsGuardPath)), { recursive: true }),
     ]);
     await Promise.all([
       writeFile(join(releaseRoot, "onePix.dmg"), "dmg-bytes"),
       writeFile(join(releaseRoot, "onePix.zip"), "zip-bytes"),
       ...executablePaths.map((path) => writeFile(join(releaseRoot, path), "executable")),
+      writeFile(join(releaseRoot, nativeFsGuardPath), nativeFsGuardBytes, { mode: 0o500 }),
+      writeFile(
+        join(releaseRoot, nativeFsGuardManifestPath),
+        `${JSON.stringify(nativeFsGuardManifest)}\n`,
+      ),
       writeFile(entitlementsPath, entitlements),
     ]);
     try {
@@ -416,6 +439,21 @@ describe("ReleaseHardening host verification dispatch", () => {
       ffmpeg_path: "win-unpacked/resources/ffmpeg/ffmpeg.exe",
       ffprobe_path: "win-unpacked/resources/ffmpeg/ffprobe.exe",
       installer_path: "onePix-Setup.exe",
+      native_fs_guard_path: "win-unpacked/resources/native/onepix-fs-guard/onepix-fs-guard.exe",
+    };
+    const nativeFsGuardManifestPath =
+      "win-unpacked/resources/native/onepix-fs-guard/manifest.json";
+    const nativeFsGuardBytes = Buffer.from("signed-native-runtime");
+    const nativeFsGuardManifest = {
+      schema_version: 1,
+      targets: [{
+        binary_version: "0.1.0",
+        byte_size: nativeFsGuardBytes.byteLength,
+        path: "native/onepix-fs-guard/onepix-fs-guard.exe",
+        protocol_version: "1.1",
+        sha256: createHash("sha256").update(nativeFsGuardBytes).digest("hex"),
+        target: "win32-x64",
+      }],
     };
     await Promise.all(Object.values(paths).map((path) =>
       mkdir(dirname(join(releaseRoot, path)), { recursive: true })
@@ -423,8 +461,12 @@ describe("ReleaseHardening host verification dispatch", () => {
     await Promise.all(Object.values(paths).map((path) =>
       writeFile(join(releaseRoot, path), path === paths.installer_path
         ? "installer-bytes"
-        : "signed-runtime")
+        : path === paths.native_fs_guard_path ? nativeFsGuardBytes : "signed-runtime")
     ));
+    await writeFile(
+      join(releaseRoot, nativeFsGuardManifestPath),
+      `${JSON.stringify(nativeFsGuardManifest)}\n`,
+    );
     try {
       const record = await createReleaseTargetVerificationFromRequest({
         application_path: paths.application_path,
@@ -447,7 +489,7 @@ describe("ReleaseHardening host verification dispatch", () => {
             architecture: "x64",
             certificate_subject: "CN=onePix",
             certificate_thumbprint: "d".repeat(40),
-            files: ["installer", "application", "ffmpeg", "ffprobe"],
+            files: ["installer", "application", "ffmpeg", "ffprobe", "native_fs_guard"],
             schema_version: 1,
           }),
         }),

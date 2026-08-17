@@ -2,7 +2,13 @@ import type {
   PackageSizeSubject,
 } from "@onepix/release/budgets";
 
-export type ReleaseRuntimeTarget = "darwin-x64" | "darwin-arm64" | "win32-x64";
+export type ReleaseRuntimeTarget =
+  | "darwin-x64"
+  | "darwin-arm64"
+  | "win32-x64"
+  | "linux-x64";
+
+export const releasePackageTargets: readonly ReleaseRuntimeTarget[];
 
 export function assertPackageEnvironment(input: {
   readonly env: Readonly<Record<string, string | undefined>>;

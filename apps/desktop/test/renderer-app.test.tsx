@@ -13,7 +13,10 @@ import {
 } from "@onepix/application";
 import {
   batchActivitySchema,
+  historyDetailSchema,
   historyPageSchema,
+  historyTaskSummarySchema,
+  taskResourceUsageSchema,
   templateSummarySchema,
 } from "@onepix/contracts";
 import {
@@ -23,7 +26,7 @@ import {
   templateBundleRefSchema,
   type ResourceRef,
 } from "@onepix/domain";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -91,6 +94,88 @@ const EMPTY_HISTORY_PAGE = historyPageSchema.parse({
   },
   total: 0,
   total_pages: 0,
+});
+const PROJECT_WORKSPACE_ID = `project_${"a".repeat(26)}`;
+const PROJECT_HISTORY_TASK = historyTaskSummarySchema.parse({
+  completed_at: "2026-08-15T02:01:05.000Z",
+  created_at: "2026-08-15T02:00:00.000Z",
+  diagnostic_code: null,
+  duration_seconds: 65,
+  export_available: true,
+  frame_count: 3,
+  has_final_video: false,
+  persistence_warning: false,
+  pipeline_id: "standard",
+  project_id: PROJECT_WORKSPACE_ID,
+  resumable: false,
+  schema_version: 1,
+  status: "completed",
+  task_id: "task_history_resource_app",
+  title: "Campaign status",
+  updated_at: "2026-08-15T02:01:05.000Z",
+});
+const PROJECT_HISTORY_PAGE = historyPageSchema.parse({
+  items: [PROJECT_HISTORY_TASK],
+  page: 1,
+  page_size: 20,
+  schema_version: 1,
+  stats: {
+    cancelled: 0,
+    completed: 1,
+    failed: 0,
+    interrupted: 0,
+    pending: 0,
+    running: 0,
+    schema_version: 1,
+    total: 1,
+  },
+  total: 1,
+  total_pages: 1,
+});
+const PROJECT_HISTORY_DETAIL = historyDetailSchema.parse({
+  delete_eligible: true,
+  export_eligible: true,
+  facts: [],
+  frames: [],
+  schema_version: 1,
+  summary: PROJECT_HISTORY_TASK,
+  terminal_diagnostic: null,
+  warnings: [],
+});
+const SECOND_PROJECT_HISTORY_TASK = historyTaskSummarySchema.parse({
+  ...PROJECT_HISTORY_TASK,
+  task_id: "task_history_resource_app_b",
+  title: "Second campaign status",
+  updated_at: "2026-08-15T02:01:06.000Z",
+});
+const TWO_TASK_PROJECT_HISTORY_PAGE = historyPageSchema.parse({
+  ...PROJECT_HISTORY_PAGE,
+  items: [PROJECT_HISTORY_TASK, SECOND_PROJECT_HISTORY_TASK],
+  stats: {
+    ...PROJECT_HISTORY_PAGE.stats,
+    completed: 2,
+    total: 2,
+  },
+  total: 2,
+});
+const SECOND_PROJECT_HISTORY_DETAIL = historyDetailSchema.parse({
+  ...PROJECT_HISTORY_DETAIL,
+  summary: SECOND_PROJECT_HISTORY_TASK,
+});
+const PROJECT_TASK_USAGE = taskResourceUsageSchema.parse({
+  active_execution_ms: 65_432,
+  cache_eligible_lookups: 8,
+  cache_hits: 6,
+  first_response_ms: 842,
+  generation_requests: 12,
+  input_tokens: 12_345,
+  output_tokens: 6_789,
+  schema_version: 1,
+  token_reporting: "complete",
+});
+const GLOBAL_WORKSPACE = Object.freeze({
+  display_title: "新任务",
+  output_policy: "global" as const,
 });
 
 const TEMPLATE = templateSummarySchema.parse({
@@ -422,6 +507,11 @@ interface ApiHarness {
     readonly dispose: ReturnType<typeof vi.fn>;
     readonly listener: (activity: BatchActivity) => void;
   }>;
+  readonly historyList: ReturnType<typeof vi.fn<OnePixApi["history"]["list"]>>;
+  readonly historyGet: ReturnType<typeof vi.fn<OnePixApi["history"]["get"]>>;
+  readonly historyResourceUsage: ReturnType<
+    typeof vi.fn<OnePixApi["history"]["resourceUsage"]>
+  >;
   readonly listTemplates: ReturnType<typeof vi.fn<OnePixApi["templates"]["list"]>>;
   readonly i2vCatalog: ReturnType<
     typeof vi.fn<OnePixApi["providers"]["i2vCatalog"]>
@@ -439,6 +529,7 @@ interface ApiHarness {
   >;
   readonly providerTest: ReturnType<typeof vi.fn<OnePixApi["providers"]["test"]>>;
   readonly providerUpsert: ReturnType<typeof vi.fn<OnePixApi["providers"]["upsert"]>>;
+  readonly projectRemove: ReturnType<typeof vi.fn<OnePixApi["project"]["remove"]>>;
   readonly resourceSelect: ReturnType<typeof vi.fn<OnePixApi["resource"]["select"]>>;
   readonly resourceSelectAssets: ReturnType<
     typeof vi.fn<OnePixApi["resource"]["selectAssets"]>
@@ -509,6 +600,14 @@ function createApiHarness(
   >().mockResolvedValue([]);
   const workflowCatalog = vi.fn<OnePixApi["providers"]["workflowCatalog"]>()
     .mockResolvedValue(workflows);
+  const historyList = vi.fn<OnePixApi["history"]["list"]>()
+    .mockResolvedValue(EMPTY_HISTORY_PAGE);
+  const historyGet = vi.fn<OnePixApi["history"]["get"]>()
+    .mockRejectedValue(new Error("Quick Create does not read history"));
+  const historyResourceUsage = vi.fn<OnePixApi["history"]["resourceUsage"]>()
+    .mockRejectedValue(new Error("Quick Create does not read task resource usage"));
+  const projectRemove = vi.fn<OnePixApi["project"]["remove"]>()
+    .mockResolvedValue({ removed: true });
   const providerRefresh = vi.fn<OnePixApi["providers"]["refreshWorkflows"]>()
     .mockResolvedValue({
       profile_id: RUNNINGHUB_PROFILE.profile_id,
@@ -553,6 +652,32 @@ function createApiHarness(
       },
     },
     health: { get: async () => ({}) },
+    project: {
+      create: vi.fn(),
+      list: vi.fn(async () => [{
+        availability: "available" as const,
+        display_name: "Spring launch",
+        project_id: PROJECT_WORKSPACE_ID,
+        revision: 1,
+        schema_version: 1 as const,
+      }]),
+      listFiles: vi.fn<OnePixApi["project"]["listFiles"]>(async (scope) => ({
+        cursor: null,
+        items: [],
+        schema_version: 1 as const,
+        scope,
+        scope_revision: scope.kind === "global" ? 0 : 1,
+      })),
+      openFolder: vi.fn<OnePixApi["project"]["openFolder"]>(async () => undefined),
+      pickFolder: vi.fn(async () => undefined),
+      previewFile: vi.fn(),
+      referenceFile: vi.fn(),
+      referenceFileForAgent: vi.fn(),
+      relocate: vi.fn(),
+      remove: projectRemove,
+      rename: vi.fn(),
+      renameTask: vi.fn(),
+    },
     history: {
       deleteTask: async () => {
         throw new Error("Quick Create does not delete history");
@@ -560,16 +685,24 @@ function createApiHarness(
       exportTask: async () => {
         throw new Error("Quick Create does not export history");
       },
-      get: async () => {
-        throw new Error("Quick Create does not read history");
-      },
-      list: async () => EMPTY_HISTORY_PAGE,
+      get: historyGet,
+      list: historyList,
+      resourceUsage: historyResourceUsage,
       importLegacy: async () => {
         throw new Error("Quick Create does not import history");
       },
       saveVideo: async () => {
         throw new Error("Quick Create does not save history video");
       },
+    },
+    library: {
+      approve: async () => { throw new Error("Quick Create does not use libraries"); },
+      deny: async () => { throw new Error("Quick Create does not use libraries"); },
+      get: async () => { throw new Error("Quick Create does not use libraries"); },
+      history: async () => { throw new Error("Quick Create does not use libraries"); },
+      list: async () => { throw new Error("Quick Create does not use libraries"); },
+      mutate: async () => { throw new Error("Quick Create does not use libraries"); },
+      pending: async () => [],
     },
     providers: {
       actionTransferCatalog,
@@ -628,6 +761,9 @@ function createApiHarness(
     batchSubscriptions,
     cancel,
     i2vCatalog,
+    historyList,
+    historyGet,
+    historyResourceUsage,
     listTemplates,
     prepare,
     providerList,
@@ -635,6 +771,7 @@ function createApiHarness(
     providerSetCredential,
     providerTest,
     providerUpsert,
+    projectRemove,
     workflowCatalog,
     resourceSelect,
     resourceSelectAssets,
@@ -669,8 +806,19 @@ function renderWorkbench(harness = createApiHarness()) {
   };
 }
 
+function renderSettingsWorkbench(harness = createApiHarness()) {
+  const workbench = renderWorkbench(harness);
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  return workbench;
+}
+
 async function readyForm(): Promise<void> {
-  await screen.findByText("Utility ready");
+  await screen.findByLabelText("Utility ready");
+  if (screen.queryByRole("combobox", { name: "Template" }) === null) {
+    const manual = screen.getByRole("radio", { name: "Manual" });
+    await waitFor(() => expect(manual).not.toHaveProperty("disabled", true));
+    await userEvent.click(manual);
+  }
   const template = await screen.findByRole("combobox", { name: "Template" });
   await waitFor(() => expect(
     [...(template as HTMLSelectElement).options]
@@ -707,6 +855,10 @@ beforeAll(async () => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    value: 1_280,
+  });
 });
 
 function workflowKey(entry: {
@@ -790,11 +942,19 @@ describe("Batch Quick Create", () => {
       Awaited<ReturnType<OnePixApi["providers"]["workflowCatalog"]>>
     >();
     harness.workflowCatalog.mockReturnValue(staleCatalog.promise);
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
     }));
     await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
     await screen.findByText("Workflows refreshed");
+    await userEvent.click(screen.getByRole("button", { name: "New task" }));
+    await userEvent.click(await screen.findByRole("radio", { name: "Manual" }));
+    await userEvent.click(screen.getByRole("button", { name: "Batch" }));
+    await userEvent.type(await screen.findByRole("textbox", { name: "Topics" }), "First topic");
+    fireEvent.change(screen.getByRole("combobox", { name: "Visual" }), {
+      target: { value: "registered" },
+    });
     await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
     await screen.findByText("Selected workflow is unavailable");
     expect(harness.batchStart).not.toHaveBeenCalled();
@@ -814,6 +974,7 @@ describe("Batch Quick Create", () => {
 
     await waitFor(() => expect(workbench.harness.batchStart).toHaveBeenCalledTimes(1));
     const submitted = workbench.harness.batchStart.mock.calls[0]?.[0];
+    expect(workbench.harness.batchStart.mock.calls[0]?.[1]).toEqual(GLOBAL_WORKSPACE);
     expect(submitted?.topics).toEqual(["Alpha", "Beta"]);
     expect(Object.isFrozen(submitted)).toBe(true);
     expect(Object.isFrozen(submitted?.topics)).toBe(true);
@@ -842,7 +1003,8 @@ describe("Batch Quick Create", () => {
       screen.getByRole("list", { name: "Batch items" }).querySelectorAll("li"),
     ).toHaveLength(2);
     expect(document.querySelector(".batch-progress-list article")).toBeNull();
-    expect(document.body.textContent).not.toMatch(/task_child_alpha|output|\/private/iu);
+    expect(screen.getByLabelText("Batch activity").textContent)
+      .not.toMatch(/task_child_alpha|output|\/private/iu);
 
     await userEvent.click(screen.getByRole("button", { name: "Cancel batch" }));
     expect(workbench.harness.batchCancel).toHaveBeenCalledWith("task_batch_a");
@@ -905,12 +1067,309 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
+  it("routes New Task, Template, grouped History, and Settings through one adaptive workspace", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
+    const workbench = renderWorkbench();
+    await readyForm();
+
+    expect(screen.getByRole("banner", { name: "Workspace header" })
+      .getAttribute("data-height")).toBe("48");
+    expect(screen.getByRole("navigation", { name: "Project navigation" }))
+      .toBeDefined();
+    expect(screen.getByTestId("project-sidebar")).toBeDefined();
+    expect(screen.getByRole("complementary", { name: "Workspace context" }))
+      .toBeDefined();
+    expect(screen.getAllByRole("separator")).toHaveLength(2);
+    const main = screen.getByRole("main", { name: "onePix workbench" });
+    expect(within(main).getByRole("heading", { name: "Quick Create" }))
+      .toBeDefined();
+    expect(within(main).queryByRole("heading", { name: "History" })).toBeNull();
+
+    await userEvent.click(within(main).getByRole("button", { name: "Templates" }));
+    expect(await within(main).findByRole("heading", { name: "Template preview" }))
+      .toBeDefined();
+    const context = screen.getByRole("complementary", { name: "Workspace context" });
+    expect(await within(context).findByRole("img", { name: "Editorial" })).toBeDefined();
+    await userEvent.click(within(main).getByRole("button", { name: "Use in Quick Create" }));
+    expect(await within(main).findByRole("heading", { name: "Quick Create" }))
+      .toBeDefined();
+
+    await userEvent.click(screen.getByRole("button", { name: "Other" }));
+    expect(await within(main).findByRole("heading", { name: "History" })).toBeDefined();
+    expect(within(main).queryByRole("heading", { name: "Quick Create" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(await within(main).findByRole("heading", { name: "Providers" }))
+      .toBeDefined();
+    expect(within(main).queryByRole("heading", { name: "History" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Memory" }));
+    expect(await within(main).findByRole("heading", { name: "Memory" })).toBeDefined();
+    expect(within(context).getByRole("region", { name: "Memory" })).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "Knowledge" }));
+    expect(await within(main).findByRole("heading", { name: "Knowledge" })).toBeDefined();
+    expect(within(context).getByRole("region", { name: "Knowledge" })).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "Skill library" }));
+    expect(await within(main).findByRole("heading", { name: "Skill library" })).toBeDefined();
+    expect(within(context).getByRole("region", { name: "Skill library" })).toBeDefined();
+    workbench.unmount();
+  });
+
+  it("integrates the real project sidebar and project-aware New Task without replacing the resizable shell", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
+    const harness = createApiHarness();
+    const workbench = renderWorkbench(harness);
+    const user = userEvent.setup();
+
+    expect(await screen.findByText("Projects")).toBeDefined();
+    expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
+    expect(screen.getByText("Other")).toBeDefined();
+    expect(screen.getByTestId("configuration-nav").textContent)
+      .toContain("MemoryKnowledgeSkill librarySettings");
+    expect(screen.getAllByRole("separator")).toHaveLength(2);
+
+    const taskTitle = screen.getByRole("textbox", { name: "Task title" });
+    await user.clear(taskTitle);
+    await user.type(taskTitle, "Spring campaign short");
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Project (optional)" }),
+      PROJECT_WORKSPACE_ID,
+    );
+    await user.click(screen.getByRole("radio", { name: "Manual" }));
+    await readyForm();
+    await user.type(screen.getByRole("textbox", { name: "Script" }), "A focused launch story.");
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "Launch story");
+    await user.click(screen.getByRole("button", { name: "Create video" }));
+
+    await waitFor(() => expect(harness.start).toHaveBeenCalledWith(
+      "task_quick_a",
+      expect.objectContaining({ pipeline_id: "standard" }),
+      {
+        display_title: "Spring campaign short",
+        output_policy: "project",
+        project_id: PROJECT_WORKSPACE_ID,
+      },
+    ));
+    expect(screen.getByRole("combobox", { name: "Project (optional)" }))
+      .toHaveProperty("disabled", true);
+    expect(document.querySelector("#templates")).toBeNull();
+    expect(document.querySelector("#history")).toBeNull();
+    expect(document.querySelector("#settings")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Project files" })).toBeDefined();
+    workbench.unmount();
+  });
+
+  it("keeps selected task status and moves its History group to Other when its project is removed", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
+    const harness = createApiHarness();
+    let projectRemoved = false;
+    harness.historyList.mockImplementation(async (query) => {
+      const isProject = query.group?.kind === "project" &&
+        query.group.project_id === PROJECT_WORKSPACE_ID;
+      const isOther = query.group?.kind === "other";
+      return (!projectRemoved && isProject) || (projectRemoved && isOther)
+        ? PROJECT_HISTORY_PAGE
+        : EMPTY_HISTORY_PAGE;
+    });
+    harness.historyGet.mockResolvedValue(PROJECT_HISTORY_DETAIL);
+    harness.historyResourceUsage.mockResolvedValue(PROJECT_TASK_USAGE);
+    harness.projectRemove.mockImplementation(async () => {
+      projectRemoved = true;
+      return { removed: true };
+    });
+    const workbench = renderWorkbench(harness);
+    const user = userEvent.setup();
+    const sidebar = await screen.findByTestId("project-sidebar");
+
+    await user.click(within(sidebar).getByRole("button", {
+      name: "Expand Spring launch",
+    }));
+    await user.click(await within(sidebar).findByRole("button", {
+      name: "Campaign status",
+    }));
+
+    const main = screen.getByRole("main", { name: "onePix workbench" });
+    expect(await within(main).findByRole("heading", { name: "History" })).toBeDefined();
+    expect(main.firstElementChild?.classList.contains("history-route")).toBe(true);
+    const status = await within(main).findByLabelText("Task resource status");
+    expect(within(status).getByText("Campaign status")).toBeDefined();
+    expect(within(status).getByText("Spring launch")).toBeDefined();
+    expect(within(status).getByLabelText("Requests").textContent).toBe("12");
+    expect(within(status).getByLabelText("Input tokens").textContent).toBe("12,345");
+    expect(within(status).getByLabelText("Output tokens").textContent).toBe("6,789");
+    expect(within(status).getByLabelText("First-response latency").textContent)
+      .toBe("842 ms");
+    expect(within(status).getByLabelText("Active execution duration").textContent)
+      .toBe("1m 5s");
+    expect(within(status).getByLabelText("Cache hit rate").textContent).toBe("75%");
+    expect(harness.historyResourceUsage).toHaveBeenCalledWith(
+      PROJECT_HISTORY_TASK.task_id,
+    );
+
+    await user.click(within(sidebar).getByRole("button", {
+      name: "More actions for Spring launch",
+    }));
+    await user.click(screen.getByRole("menuitem", {
+      name: "Remove project from onePix",
+    }));
+    const dialog = screen.getByRole("dialog", { name: "Remove Spring launch" });
+    await user.click(within(dialog).getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => expect(harness.projectRemove).toHaveBeenCalledWith(
+      PROJECT_WORKSPACE_ID,
+      1,
+    ));
+    await waitFor(() => expect(within(status).getByText("Other")).toBeDefined());
+    expect(within(status).getByText("Campaign status")).toBeDefined();
+    expect(harness.historyList).toHaveBeenCalledWith(expect.objectContaining({
+      group: { kind: "other" },
+    }));
+    expect(await within(sidebar).findByRole("button", { name: "Campaign status" }))
+      .toBeDefined();
+    workbench.unmount();
+  });
+
+  it("keeps an unavailable resolving project name in the selected task status", async () => {
+    const harness = createApiHarness();
+    vi.mocked(harness.api.project.list).mockResolvedValue([{
+      availability: "missing",
+      display_name: "Spring launch",
+      project_id: PROJECT_WORKSPACE_ID,
+      revision: 2,
+      schema_version: 1,
+    }]);
+    harness.historyList.mockImplementation(async (query) =>
+      query.group?.kind === "project" ? PROJECT_HISTORY_PAGE : EMPTY_HISTORY_PAGE
+    );
+    harness.historyGet.mockResolvedValue(PROJECT_HISTORY_DETAIL);
+    harness.historyResourceUsage.mockResolvedValue(PROJECT_TASK_USAGE);
+    const workbench = renderWorkbench(harness);
+    const sidebar = await screen.findByTestId("project-sidebar");
+
+    await userEvent.click(within(sidebar).getByRole("button", {
+      name: "Expand Spring launch",
+    }));
+    await userEvent.click(await within(sidebar).findByRole("button", {
+      name: "Campaign status",
+    }));
+
+    const status = await screen.findByLabelText("Task resource status");
+    expect(within(status).getByText("Spring launch")).toBeDefined();
+    expect(within(status).queryByText("Other")).toBeNull();
+    workbench.unmount();
+  });
+
+  it("refreshes selected task detail and usage from owned activity and releases stale subscriptions", async () => {
+    const harness = createApiHarness();
+    harness.historyList.mockImplementation(async (query) =>
+      query.group?.kind === "project"
+        ? TWO_TASK_PROJECT_HISTORY_PAGE
+        : EMPTY_HISTORY_PAGE
+    );
+    harness.historyGet.mockImplementation(async (taskId) =>
+      taskId === PROJECT_HISTORY_TASK.task_id
+        ? PROJECT_HISTORY_DETAIL
+        : SECOND_PROJECT_HISTORY_DETAIL
+    );
+    harness.historyResourceUsage.mockResolvedValue(PROJECT_TASK_USAGE);
+    const workbench = renderWorkbench(harness);
+    const sidebar = await screen.findByTestId("project-sidebar");
+    await userEvent.click(within(sidebar).getByRole("button", {
+      name: "Expand Spring launch",
+    }));
+    await userEvent.click(await within(sidebar).findByRole("button", {
+      name: "Campaign status",
+    }));
+    const status = await screen.findByLabelText("Task resource status");
+
+    const firstSubscription = harness.subscriptions.find(({ taskId }) =>
+      taskId === PROJECT_HISTORY_TASK.task_id
+    );
+    expect(firstSubscription).toBeDefined();
+    const initialDetailCalls = harness.historyGet.mock.calls.length;
+    const initialUsageCalls = harness.historyResourceUsage.mock.calls.length;
+    act(() => firstSubscription?.listener({
+      action: "Rendering frames",
+      event_type: "progress",
+      progress: 0.5,
+      stage: "produce_assets",
+    }));
+    await waitFor(() => expect(harness.historyGet.mock.calls.length)
+      .toBeGreaterThan(initialDetailCalls));
+    await waitFor(() => expect(harness.historyResourceUsage.mock.calls.length)
+      .toBeGreaterThan(initialUsageCalls));
+
+    await userEvent.click(within(sidebar).getByRole("button", {
+      name: "Second campaign status",
+    }));
+    await waitFor(() => expect(firstSubscription?.dispose).toHaveBeenCalledOnce());
+    await waitFor(() => expect(harness.subscriptions.some(({ taskId }) =>
+      taskId === SECOND_PROJECT_HISTORY_TASK.task_id
+    )).toBe(true));
+    await within(status).findByText("Second campaign status");
+    const callsAfterSwitch = harness.historyResourceUsage.mock.calls.length;
+    await act(async () => firstSubscription?.listener({
+      action: "Late stale activity",
+      event_type: "progress",
+      progress: 0.9,
+      stage: "produce_assets",
+    }));
+    expect(harness.historyResourceUsage).toHaveBeenCalledTimes(callsAfterSwitch);
+    workbench.unmount();
+  });
+
+  it("does not project a previous task title while the newly selected detail is pending", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
+    const harness = createApiHarness();
+    const secondDetail = deferred<typeof PROJECT_HISTORY_DETAIL>();
+    harness.historyList.mockImplementation(async (query) =>
+      query.group?.kind === "project"
+        ? TWO_TASK_PROJECT_HISTORY_PAGE
+        : EMPTY_HISTORY_PAGE
+    );
+    harness.historyGet.mockImplementation(async (taskId) => {
+      if (taskId === PROJECT_HISTORY_TASK.task_id) return PROJECT_HISTORY_DETAIL;
+      return secondDetail.promise;
+    });
+    harness.historyResourceUsage.mockResolvedValue(PROJECT_TASK_USAGE);
+    const workbench = renderWorkbench(harness);
+    const user = userEvent.setup();
+    const sidebar = await screen.findByTestId("project-sidebar");
+
+    await user.click(within(sidebar).getByRole("button", {
+      name: "Expand Spring launch",
+    }));
+    await user.click(await within(sidebar).findByRole("button", {
+      name: "Campaign status",
+    }));
+    const status = await screen.findByLabelText("Task resource status");
+    expect(within(status).getByText("Campaign status")).toBeDefined();
+
+    await user.click(within(sidebar).getByRole("button", {
+      name: "Second campaign status",
+    }));
+    await waitFor(() => expect(harness.historyGet).toHaveBeenCalledWith(
+      SECOND_PROJECT_HISTORY_TASK.task_id,
+    ));
+    expect(within(status).queryByText("Campaign status")).toBeNull();
+    expect(within(status).getByText(SECOND_PROJECT_HISTORY_TASK.task_id)).toBeDefined();
+    const context = screen.getByRole("complementary", { name: "Workspace context" });
+    expect(within(context).getByRole("heading", { name: "Task preview" })).toBeDefined();
+    expect(within(context).getByRole("status").textContent)
+      .toContain("Loading history detail");
+    expect(within(context).queryByRole("heading", { name: "Global files" })).toBeNull();
+    await act(async () => secondDetail.reject(new Error("closed private detail failure")));
+    await waitFor(() => expect(within(context).getByRole("alert").textContent)
+      .toContain("History detail is temporarily unavailable."));
+    workbench.unmount();
+  });
+
   it("loads one prepared document and switches generate/fixed conditional controls", async () => {
     const workbench = renderWorkbench();
     await readyForm();
 
     expect(workbench.harness.prepare).toHaveBeenCalledTimes(1);
-    expect(workbench.harness.listTemplates).toHaveBeenCalledTimes(2);
+    expect(workbench.harness.listTemplates).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "Generate" }).getAttribute("aria-pressed"))
       .toBe("true");
     expect(screen.getByRole("spinbutton", { name: "Scenes" })).toBeDefined();
@@ -925,24 +1384,27 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("enters Quick Create from one exact preview template", async () => {
+  it("immediately enters Quick Create from one exact preview template", async () => {
     const workbench = renderWorkbench();
     await readyForm();
 
-    const templates = document.querySelector("#templates");
-    const tasks = document.querySelector("#tasks");
-    const history = document.querySelector("#history");
-    expect(tasks?.nextElementSibling).toBe(templates);
-    expect(templates?.nextElementSibling).toBe(history);
+    expect(document.querySelector("#templates")).toBeNull();
+    expect(document.querySelector("#tasks")).not.toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Templates" }));
+    expect(document.querySelector("#tasks")).toBeNull();
+    expect(document.querySelector("#templates")).not.toBeNull();
 
-    await userEvent.selectOptions(
-      await screen.findByRole("combobox", { name: "Preview template" }),
-      JSON.stringify([
-        SECOND_TEMPLATE.id,
-        SECOND_TEMPLATE.version,
-        SECOND_TEMPLATE.digest,
-      ]),
-    );
+    const previewTemplate = await screen.findByRole("combobox", {
+      name: "Preview template",
+    });
+    const secondTemplateKey = JSON.stringify([
+      SECOND_TEMPLATE.id,
+      SECOND_TEMPLATE.version,
+      SECOND_TEMPLATE.digest,
+    ]);
+    await userEvent.selectOptions(previewTemplate, secondTemplateKey);
+    await waitFor(() => expect((previewTemplate as HTMLSelectElement).value)
+      .toBe(secondTemplateKey));
     await userEvent.click(screen.getByRole("button", {
       name: "Use in Quick Create",
     }));
@@ -992,7 +1454,7 @@ describe("Standard Quick Create", () => {
         pipeline_id: "standard",
         pipeline_version: "1.0.0",
         schema_version: 1,
-      }),
+      }, GLOBAL_WORKSPACE),
     );
     expect(workbench.harness.start).toHaveBeenCalledTimes(1);
     expect(workbench.harness.subscriptions[0]?.taskId).toBe("task_quick_a");
@@ -1043,6 +1505,7 @@ describe("Standard Quick Create", () => {
         pipeline_version: "1.0.0",
         schema_version: 1,
       },
+      GLOBAL_WORKSPACE,
     ));
     expect(workbench.harness.resourceSelectAssets).toHaveBeenCalledWith("task_quick_b");
     expect(document.querySelector("dialog")).toBeNull();
@@ -1094,6 +1557,7 @@ describe("Standard Quick Create", () => {
         pipeline_version: "1.0.0",
         schema_version: 1,
       },
+      GLOBAL_WORKSPACE,
     ));
     expect(workbench.harness.resourceSelect.mock.calls).toEqual([
       ["task_quick_b", "image"],
@@ -1152,6 +1616,7 @@ describe("Standard Quick Create", () => {
         pipeline_version: "1.0.0",
         schema_version: 1,
       },
+      GLOBAL_WORKSPACE,
     ));
     expect(harness.resourceSelectImages).toHaveBeenCalledWith("task_quick_b");
     expect(document.querySelector("dialog")).toBeNull();
@@ -1268,7 +1733,7 @@ describe("Standard Quick Create", () => {
       pipeline_id: "action-transfer",
       pipeline_version: "1.0.0",
       schema_version: 1,
-    });
+    }, GLOBAL_WORKSPACE);
     expect(harness.resourceSelect.mock.calls).toEqual([
       ["task_quick_b", "image"],
       ["task_quick_b", "video"],
@@ -1341,6 +1806,7 @@ describe("Standard Quick Create", () => {
           reference_video: ASSET_VIDEO,
         }),
       }),
+      GLOBAL_WORKSPACE,
     ));
     expect(document.body.textContent).not.toMatch(
       /character\.png|reference\.mp4|replacement\.webp/,
@@ -1365,13 +1831,19 @@ describe("Standard Quick Create", () => {
       JSON.stringify(["dashscope", "wan2.2-animate-move", null]),
     ));
 
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
     }));
     await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
     await screen.findByText("Workflows refreshed");
+    await userEvent.click(screen.getByRole("button", { name: "New task" }));
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
     await waitFor(() => expect(harness.actionTransferCatalog).toHaveBeenCalledTimes(2));
-    expect(selector).toHaveProperty(
+    expect(await screen.findByRole("combobox", {
+      name: "Action Transfer capability",
+    })).toHaveProperty(
       "value",
       JSON.stringify(["runninghub", "workflow-runtime", "action-transfer-canonical"]),
     );
@@ -1443,13 +1915,19 @@ describe("Standard Quick Create", () => {
       JSON.stringify(["dashscope", "wan2.7-i2v-2026-04-25", null]),
     ));
 
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
     }));
     await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
     await screen.findByText("Workflows refreshed");
+    await userEvent.click(screen.getByRole("button", { name: "New task" }));
+    await readyForm();
+    await userEvent.click(screen.getByRole("button", { name: "Motion" }));
     await waitFor(() => expect(harness.i2vCatalog).toHaveBeenCalledTimes(2));
-    expect(selector).toHaveProperty(
+    expect(await screen.findByRole("combobox", {
+      name: "Image-to-Video capability",
+    })).toHaveProperty(
       "value",
       JSON.stringify(["comfyui.local", "workflow-runtime", "i2v-ltx2"]),
     );
@@ -1632,7 +2110,7 @@ describe("Standard Quick Create", () => {
         pipeline_id: "standard",
         pipeline_version: "1.0.0",
         schema_version: 1,
-      }),
+      }, GLOBAL_WORKSPACE),
     );
     workbench.unmount();
   });
@@ -1707,7 +2185,7 @@ describe("Standard Quick Create", () => {
       SECOND_VISUAL_WORKFLOW,
       VIDEO_WORKFLOW,
     ]);
-    harness.listTemplates.mockResolvedValueOnce([
+    harness.listTemplates.mockResolvedValue([
       TEMPLATE,
       VIDEO_TEMPLATE,
       STATIC_TEMPLATE,
@@ -1855,17 +2333,23 @@ describe("Standard Quick Create", () => {
     const workbench = renderWorkbench(harness);
     await readyForm();
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
-    const speechSelector = await screen.findByRole("combobox", { name: "Speech workflow" });
-    await userEvent.selectOptions(speechSelector, workflowKey(SPEECH_WORKFLOW));
+    await userEvent.selectOptions(
+      await screen.findByRole("combobox", { name: "Speech workflow" }),
+      workflowKey(SPEECH_WORKFLOW),
+    );
 
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
     }));
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
     await screen.findByText("Provider saved");
+    await userEvent.click(screen.getByRole("button", { name: "New task" }));
+    await readyForm();
     await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(2));
-    expect(screen.getByRole("combobox", { name: "Speech workflow" })).toHaveProperty(
-      "value",
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
+    await userEvent.selectOptions(
+      await screen.findByRole("combobox", { name: "Speech workflow" }),
       workflowKey(SPEECH_WORKFLOW),
     );
 
@@ -1884,35 +2368,10 @@ describe("Standard Quick Create", () => {
       },
     });
 
-    await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
-    await screen.findByText("Workflows refreshed");
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.getByRole("heading", { name: "Quick Create" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
     expect(harness.workflowCatalog).toHaveBeenCalledTimes(2);
-
-    emit(harness, {
-      action: "Pipeline completed",
-      event_type: "completed",
-      output: { warnings: [] },
-      progress: 1,
-    });
-    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(3));
-    expect(screen.queryByRole("combobox", { name: "Speech workflow" })).toBeNull();
-
-    await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
-    await screen.findByText("Workflows refreshed");
-    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(4));
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
-    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(2));
-    expect(harness.start.mock.calls[1]?.[1]).toMatchObject({
-      input: {
-        speech: {
-          selection: {
-            model_id: "runninghub-workflows",
-            provider_id: "runninghub",
-            workflow_id: "voice-studio",
-          },
-        },
-      },
-    });
     workbench.unmount();
   });
 
@@ -1937,14 +2396,21 @@ describe("Standard Quick Create", () => {
       "Do not submit a stale workflow.",
     );
 
+    await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
     }));
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
     await screen.findByText("Provider saved");
+    await userEvent.click(screen.getByRole("button", { name: "New task" }));
+    await userEvent.click(await screen.findByRole("radio", { name: "Manual" }));
     await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(2));
 
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Speech" }), {
+      target: { value: "workflow" },
+    });
+    const create = await screen.findByRole("button", { name: "Create video" });
+    fireEvent.click(create);
     expect(harness.start).not.toHaveBeenCalled();
 
     revisedCatalog.resolve([]);
@@ -1952,7 +2418,7 @@ describe("Standard Quick Create", () => {
       expect(screen.getByRole("option", { name: "Workflow unavailable" }))
         .toHaveProperty("disabled", true),
     );
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    fireEvent.click(create);
     expect(harness.start).not.toHaveBeenCalled();
     workbench.unmount();
   });
@@ -2006,7 +2472,7 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Create video" }));
     await screen.findByRole("progressbar", { name: "Task progress" });
     await waitFor(() => expect(
-      screen.getByRole("button", { name: "Use in Quick Create" }),
+      screen.getByRole("button", { name: "Templates" }),
     ).toHaveProperty("disabled", true));
 
     emit(workbench.harness, {
@@ -2033,6 +2499,8 @@ describe("Standard Quick Create", () => {
     expect(screen.getByRole("alert").textContent).toContain("Task execution failed");
     await userEvent.click(screen.getByRole("button", { name: "Resume task" }));
     expect(workbench.harness.resume).toHaveBeenCalledWith("task_quick_a");
+    const otherHistoryCallsBeforeCompletion = workbench.harness.historyList.mock.calls
+      .filter(([query]) => query.group?.kind === "other").length;
 
     emit(workbench.harness, {
       action: "Pipeline completed",
@@ -2068,7 +2536,11 @@ describe("Standard Quick Create", () => {
     );
     expect(workbench.harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(
-      screen.getByRole("button", { name: "Use in Quick Create" }),
+      workbench.harness.historyList.mock.calls
+        .filter(([query]) => query.group?.kind === "other"),
+    ).toHaveLength(otherHistoryCallsBeforeCompletion + 1));
+    await waitFor(() => expect(
+      screen.getByRole("button", { name: "Templates" }),
     ).not.toHaveProperty("disabled", true));
     workbench.unmount();
   });
@@ -2201,7 +2673,7 @@ describe("Standard Quick Create", () => {
   });
 
   it("keeps one inline provider editor and clears the captured secret after save", async () => {
-    const workbench = renderWorkbench();
+    const workbench = renderSettingsWorkbench();
     const providerRow = await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
     });
@@ -2277,7 +2749,7 @@ describe("Standard Quick Create", () => {
         proxy: null,
       },
     });
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
 
     await userEvent.click(await screen.findByRole("button", {
       name: policyProfile.display_name,
@@ -2309,7 +2781,7 @@ describe("Standard Quick Create", () => {
       },
       result_origins: ["https://new-api.example"],
     });
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
 
     await userEvent.click(await screen.findByRole("button", {
       name: CONFIGURED_PROVIDER_PROFILE.display_name,
@@ -2341,7 +2813,7 @@ describe("Standard Quick Create", () => {
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([policyProfile]);
     harness.providerUpsert.mockResolvedValueOnce(policyProfile);
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
 
     await userEvent.click(await screen.findByRole("button", {
       name: policyProfile.display_name,
@@ -2363,7 +2835,7 @@ describe("Standard Quick Create", () => {
     failedHarness.providerList.mockRejectedValueOnce(
       new Error("/private/providers.json provider-secret"),
     );
-    const failedWorkbench = renderWorkbench(failedHarness);
+    const failedWorkbench = renderSettingsWorkbench(failedHarness);
     expect(await screen.findByRole("alert")).toHaveProperty(
       "textContent",
       "Providers could not be loaded.",
@@ -2376,7 +2848,7 @@ describe("Standard Quick Create", () => {
       PROVIDER_PROFILE,
       SECOND_PROVIDER_PROFILE,
     ]);
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
     const primary = await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
     });
@@ -2398,7 +2870,7 @@ describe("Standard Quick Create", () => {
       CONFIGURED_PROVIDER_PROFILE,
       EDGE_PROFILE,
     ]);
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
 
     await userEvent.click(await screen.findByRole("button", {
       name: "Local ComfyUI",
@@ -2492,7 +2964,7 @@ describe("Standard Quick Create", () => {
       CONFIGURED_PROVIDER_PROFILE,
     ]);
     harness.providerUpsert.mockResolvedValueOnce(savedRunningHub);
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
 
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
@@ -2554,7 +3026,7 @@ describe("Standard Quick Create", () => {
     harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
     harness.providerRefresh.mockReset();
     harness.providerRefresh.mockReturnValue(refreshResult.promise);
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
     }));
@@ -2614,7 +3086,7 @@ describe("Standard Quick Create", () => {
     harness.providerUpsert
       .mockResolvedValueOnce(disabledRunningHub)
       .mockResolvedValueOnce(enabledRunningHub);
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
     }));
@@ -2649,7 +3121,7 @@ describe("Standard Quick Create", () => {
     harness.providerRefresh.mockRejectedValueOnce(
       new Error("/private/remote-workflow.json provider-secret"),
     );
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
     }));
@@ -2670,7 +3142,7 @@ describe("Standard Quick Create", () => {
   });
 
   it("validates provider URL, model, timeout, concurrency, and optional proxy", async () => {
-    const workbench = renderWorkbench();
+    const workbench = renderSettingsWorkbench();
     await userEvent.click(await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
     }));
@@ -2738,7 +3210,7 @@ describe("Standard Quick Create", () => {
         proxy: null,
       },
     });
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
     await userEvent.click(await screen.findByRole("button", {
       name: "Local ComfyUI",
     }));
@@ -2777,7 +3249,7 @@ describe("Standard Quick Create", () => {
   it("keeps the provider editor keyboard order native and complete", async () => {
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
     const row = await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
     });
@@ -2807,7 +3279,7 @@ describe("Standard Quick Create", () => {
   it("keeps RunningHub fields, refresh, test, and save in one keyboard sequence", async () => {
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
     const row = await screen.findByRole("button", {
       name: "RunningHub Workflows",
     });
@@ -2841,7 +3313,7 @@ describe("Standard Quick Create", () => {
         model_id: LONG_MODEL_ID,
       }],
     }]);
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
     await userEvent.click(await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
     }));
@@ -2869,7 +3341,7 @@ describe("Standard Quick Create", () => {
     harness.providerUpsert.mockReturnValue(saveResult.promise);
     harness.providerTest.mockReset();
     harness.providerTest.mockReturnValue(testResult.promise);
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
     await userEvent.click(await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
     }));
@@ -2928,7 +3400,7 @@ describe("Standard Quick Create", () => {
     harness.providerUpsert
       .mockReturnValueOnce(firstSave.promise)
       .mockReturnValueOnce(secondSave.promise);
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
     const primaryRow = await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
     });
@@ -2994,7 +3466,7 @@ describe("Standard Quick Create", () => {
     harness.providerRefresh
       .mockReturnValueOnce(firstRefresh.promise)
       .mockReturnValueOnce(secondRefresh.promise);
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
     const runningHubRow = await screen.findByRole("button", {
       name: "RunningHub Workflows",
     });
@@ -3052,7 +3524,7 @@ describe("Standard Quick Create", () => {
     const harness = createApiHarness();
     harness.providerUpsert.mockReset();
     harness.providerUpsert.mockReturnValue(saveResult.promise);
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
     await userEvent.click(await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
     }));
@@ -3082,7 +3554,7 @@ describe("Standard Quick Create", () => {
     errorHarness.providerUpsert.mockRejectedValueOnce(
       new Error("/private/provider-secret"),
     );
-    const errorWorkbench = renderWorkbench(errorHarness);
+    const errorWorkbench = renderSettingsWorkbench(errorHarness);
     await userEvent.click(await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
     }));
@@ -3099,7 +3571,7 @@ describe("Standard Quick Create", () => {
     partialHarness.providerUpsert.mockRejectedValueOnce(
       new Error("/private/provider-secret"),
     );
-    const partialWorkbench = renderWorkbench(partialHarness);
+    const partialWorkbench = renderSettingsWorkbench(partialHarness);
     await userEvent.click(await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
     }));
@@ -3122,7 +3594,7 @@ describe("Standard Quick Create", () => {
     harness.providerSetCredential.mockReset();
     harness.providerSetCredential.mockReturnValue(credentialResult.promise);
     harness.providerUpsert.mockRejectedValueOnce(new Error("upsert failed"));
-    const workbench = renderWorkbench(harness);
+    const workbench = renderSettingsWorkbench(harness);
     await userEvent.click(await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
     }));
@@ -3164,7 +3636,7 @@ describe("Standard Quick Create", () => {
     const loadingHarness = createApiHarness();
     loadingHarness.providerList.mockReset();
     loadingHarness.providerList.mockReturnValue(listResult.promise);
-    const loadingWorkbench = renderWorkbench(loadingHarness);
+    const loadingWorkbench = renderSettingsWorkbench(loadingHarness);
     loadingWorkbench.unmount();
     listResult.resolve([PROVIDER_PROFILE]);
     await listResult.promise;
@@ -3177,7 +3649,7 @@ describe("Standard Quick Create", () => {
     ]);
     savingHarness.providerUpsert.mockReset();
     savingHarness.providerUpsert.mockReturnValue(saveResult.promise);
-    const savingWorkbench = renderWorkbench(savingHarness);
+    const savingWorkbench = renderSettingsWorkbench(savingHarness);
     await userEvent.click(await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
     }));
@@ -3196,6 +3668,8 @@ describe("Standard Quick Create", () => {
       "batch",
       "health",
       "history",
+      "library",
+      "project",
       "providers",
       "resource",
       "settings",
@@ -3203,15 +3677,17 @@ describe("Standard Quick Create", () => {
       "templates",
       "updates",
     ]);
-    expect(screen.getByRole("link", { name: "History" }).getAttribute("href"))
-      .toBe("#history");
+    expect(screen.getByRole("button", { name: "Other" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Settings" })).toBeDefined();
     const tasks = document.querySelector("#tasks");
     const templates = document.querySelector("#templates");
     const history = document.querySelector("#history");
     const settings = document.querySelector("#settings");
-    expect(tasks?.nextElementSibling).toBe(templates);
-    expect(templates?.nextElementSibling).toBe(history);
-    expect(history?.nextElementSibling).toBe(settings);
+    expect(tasks).not.toBeNull();
+    expect(templates).toBeNull();
+    expect(history).toBeNull();
+    expect(settings).toBeNull();
+    expect(screen.getByRole("heading", { name: "Global files" })).toBeDefined();
     expect(document.querySelectorAll("dialog")).toHaveLength(0);
     expect(document.querySelectorAll("details")).toHaveLength(1);
     expect(document.querySelector(".quick-create-card .task-activity-card")).toBeNull();
@@ -3259,6 +3735,7 @@ describe("Standard Quick Create", () => {
     expect(appCss).toMatch(/\.batch-progress-list\s*\{[^}]*max-height:\s*20rem[^}]*overflow:\s*auto/s);
     expect(appCss).toMatch(/\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\) auto/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.quick-create-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.new-task-context-controls\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.digital-human-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.image-to-video-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.action-transfer-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);

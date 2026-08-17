@@ -1,0 +1,950 @@
+import { isAbsolute } from "node:path";
+import type { Readable, Writable } from "node:stream";
+
+import {
+  NATIVE_FS_GUARD_PROTOCOL_VERSION,
+  type NativeFsGuardRuntimeTarget,
+} from "./manifest.js";
+import {
+  NATIVE_FS_GUARD_MAX_CHUNK_BYTES,
+  NATIVE_FS_GUARD_MAX_LINE_BYTES,
+  NATIVE_FS_GUARD_MAX_OUTPUT_BYTES,
+  NATIVE_FS_GUARD_MAX_WIRE_BYTES,
+  canonicalNativeManifestSha256,
+  parseNativeFsGuardOutputFrame,
+  validateNativeArtifactSpecifications,
+  type NativeArtifactSpecification,
+  type NativeFsGuardCode,
+  type NativeFsGuardOutputFrame,
+} from "./protocol.js";
+import {
+  NativeFsGuardResolver,
+  type NativeFsGuardLaunchRequest,
+  type ResolvedNativeFsGuardChild,
+} from "./resolver.js";
+
+const DEFAULT_PERMIT_LIMIT = 4;
+const DEFAULT_IDLE_TIMEOUT_MS = 2_000;
+const DEFAULT_KEEPALIVE_INTERVAL_MS = 500;
+const DEFAULT_TOTAL_TIMEOUT_MS = 10 * 60 * 1_000;
+const DEFAULT_SHUTDOWN_GRACE_MS = 1_000;
+const DEFAULT_MAX_STDERR_BYTES = 64 * 1_024;
+let activeNativeHelpers = 0;
+
+export type NativeFsGuardClientErrorCode =
+  | "NATIVE_FS_GUARD_ACKNOWLEDGMENT_FAILED"
+  | "NATIVE_FS_GUARD_AUTHORITY_INVALID"
+  | "NATIVE_FS_GUARD_BUSY"
+  | "NATIVE_FS_GUARD_FAILED"
+  | "NATIVE_FS_GUARD_RETAINED";
+
+export class NativeFsGuardClientError extends Error {
+  readonly code: NativeFsGuardClientErrorCode;
+
+  constructor(code: NativeFsGuardClientErrorCode) {
+    super(messageForCode(code));
+    this.name = "NativeFsGuardClientError";
+    this.code = code;
+  }
+}
+
+export interface NativeFsGuardArtifact {
+  readonly byteCount: number;
+  readonly index: number;
+  readonly read: () => Promise<Uint8Array>;
+  readonly relativePath: string;
+  readonly sha256: string;
+}
+
+export interface NativeFsGuardPublishRequest {
+  readonly afterLeaseAcquired?: () => Promise<void> | void;
+  readonly attemptId: string;
+  readonly expectedRevision: number;
+  readonly manifestSha256: string;
+  readonly operation: "probe" | "publish";
+  readonly projectId: string;
+  readonly projectRoot: string;
+  readonly slot: number;
+  readonly taskId: string;
+}
+
+export type NativeFsGuardOutcome =
+  | Readonly<{
+    attemptId: string;
+    manifestSha256: string;
+    status: "already-committed-exact" | "committed";
+  }>
+  | Readonly<{
+    code: NativeFsGuardCode;
+    status: "failed" | "retained";
+  }>;
+
+export type NativeFsGuardAcknowledgeOutcome = (
+  outcome: NativeFsGuardOutcome,
+) => Promise<void> | void;
+
+export interface NativeFsGuardAcquireLeaseRequest {
+  readonly projectId: string;
+}
+
+export interface ProjectMutationLease {
+  readonly signal: AbortSignal;
+  release(): Promise<void>;
+  verifyActive(): Promise<void>;
+}
+
+interface ProductionOptions {
+  readonly leaseRoot: string;
+  readonly resourcesRoot: string;
+  readonly target: NativeFsGuardRuntimeTarget;
+}
+
+interface ClientSettings {
+  readonly idleTimeoutMs: number;
+  readonly leaseRoot: string;
+  readonly maxInputBytes: number;
+  readonly maxInputLineBytes: number;
+  readonly maxLineBytes: number;
+  readonly maxOutputBytes: number;
+  readonly maxStderrBytes: number;
+  readonly permitLimit: number;
+  readonly resolver: NativeFsGuardResolver;
+  readonly shutdownGraceMs: number;
+  readonly totalTimeoutMs: number;
+}
+
+type NativeFsGuardChild = ResolvedNativeFsGuardChild;
+
+interface LeaseRecord {
+  readonly authority: object;
+  consumed: boolean;
+  readonly controller: AbortController;
+  disposed: boolean;
+  lane: Promise<void>;
+  loss: Promise<void> | undefined;
+  nextInputSequence: number;
+  nextOutputSequence: number;
+  readonly owner: NativeFsGuardClient;
+  permitReleased: boolean;
+  phase: "active" | "lost" | "released" | "releasing";
+  readonly process: RunningNativeProcess;
+  readonly releasePermit: () => void;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+const leaseRecords = new WeakMap<object, LeaseRecord>();
+
+export class NativeFsGuardClient {
+  readonly #identity = Object.freeze({});
+  readonly #settings: ClientSettings;
+
+  constructor(options: ProductionOptions) {
+    if (!hasExactKeys(options, ["leaseRoot", "resourcesRoot", "target"])) throw unavailable();
+    if (!isAbsolute(options.leaseRoot) || !isAbsolute(options.resourcesRoot)) throw unavailable();
+    this.#settings = productionSettings(options);
+  }
+
+  async publish(
+    request: NativeFsGuardPublishRequest,
+    artifacts: readonly NativeFsGuardArtifact[],
+    acknowledgeOutcome: NativeFsGuardAcknowledgeOutcome,
+  ): Promise<NativeFsGuardOutcome> {
+    if (typeof acknowledgeOutcome !== "function") throw failed();
+    const releasePermit = reservePermit(this.#configuration().permitLimit);
+    let process: RunningNativeProcess | undefined;
+    let slotMightExist = false;
+    try {
+      const settings = this.#configuration();
+      const specifications = validateNativeArtifactSpecifications(artifacts.map((artifact) => ({
+        byte_count: artifact.byteCount,
+        index: artifact.index,
+        relative_path: artifact.relativePath,
+        sha256: artifact.sha256,
+      })));
+      if (canonicalNativeManifestSha256(specifications) !== request.manifestSha256) throw failed();
+      validatePublishRequest(request);
+      process = await this.#startProcess([
+        "publish",
+        "--lease-root",
+        settings.leaseRoot,
+        "--project-root",
+        request.projectRoot,
+      ]);
+      await process.send({
+        frame_sequence: 0,
+        protocol_version: NATIVE_FS_GUARD_PROTOCOL_VERSION,
+        type: "hello",
+      });
+      assertReady(await process.nextFrame(), 0);
+      await process.send({
+        attempt_id: request.attemptId,
+        expected_revision: request.expectedRevision,
+        frame_sequence: 1,
+        manifest_sha256: request.manifestSha256,
+        project_id: request.projectId,
+        slot: request.slot,
+        task_id: request.taskId,
+        type: "publish",
+      });
+      const lease = await process.nextFrame();
+      assertFrameType(lease, "lease-acquired", 1);
+      slotMightExist = request.operation === "publish";
+      await process.boundHook(request.afterLeaseAcquired);
+      await process.send({
+        artifacts: specifications,
+        frame_sequence: 2,
+        type: request.operation === "probe" ? "probe" : "manifest",
+      });
+      const outcome = request.operation === "probe"
+        ? await receiveProbeOutcome(process, request)
+        : await streamPublication(process, request, artifacts, specifications);
+      await process.waitForCleanExit(outcome.status === "committed" || outcome.status === "already-committed-exact");
+      process = undefined;
+      try {
+        await acknowledgeOutcome(outcome);
+      } catch {
+        throw new NativeFsGuardClientError("NATIVE_FS_GUARD_ACKNOWLEDGMENT_FAILED");
+      }
+      return outcome;
+    } catch (error) {
+      if (process !== undefined) await process.abortAndWait();
+      if (
+        error instanceof NativeFsGuardClientError &&
+        error.code === "NATIVE_FS_GUARD_ACKNOWLEDGMENT_FAILED"
+      ) throw error;
+      if (slotMightExist) throw retained();
+      if (error instanceof NativeFsGuardClientError) throw error;
+      throw failed();
+    } finally {
+      releasePermit();
+    }
+  }
+
+  async acquireLease(request: NativeFsGuardAcquireLeaseRequest): Promise<ProjectMutationLease> {
+    const releasePermit = reservePermit(this.#configuration().permitLimit);
+    let process: RunningNativeProcess | undefined;
+    try {
+      if (!isIdentifier(request.projectId)) throw failed();
+      const settings = this.#configuration();
+      process = await this.#startProcess(["lease", "--lease-root", settings.leaseRoot]);
+      await process.send({
+        frame_sequence: 0,
+        protocol_version: NATIVE_FS_GUARD_PROTOCOL_VERSION,
+        type: "hello",
+      });
+      assertReady(await process.nextFrame(), 0);
+      await process.send({ frame_sequence: 1, project_id: request.projectId, type: "lease" });
+      assertFrameType(await process.nextFrame(), "lease-acquired", 1);
+      if (process.hasUnexpectedOutput()) throw failed();
+      const controller = new AbortController();
+      const lease = Object.create(null) as ProjectMutationLease;
+      Object.defineProperties(lease, {
+        release: {
+          enumerable: false,
+          value: () => this.releaseLease(lease),
+        },
+        signal: {
+          enumerable: false,
+          value: controller.signal,
+        },
+        verifyActive: {
+          enumerable: false,
+          value: () => this.#verifyLease(lease),
+        },
+      });
+      Object.freeze(lease);
+      const record: LeaseRecord = {
+        authority: lease as object,
+        consumed: false,
+        controller,
+        disposed: false,
+        lane: Promise.resolve(),
+        loss: undefined,
+        nextInputSequence: 2,
+        nextOutputSequence: 2,
+        owner: this,
+        permitReleased: false,
+        phase: "active",
+        process,
+        releasePermit,
+        timer: undefined,
+      };
+      leaseRecords.set(lease, record);
+      process.watchUnexpectedOutput(() => {
+        if (record.phase === "active") void markLeaseLost(record);
+      });
+      scheduleLeaseKeepalive(record);
+      observeLeaseExit(record);
+      process = undefined;
+      return lease;
+    } catch (error) {
+      if (process !== undefined) await process.abortAndWait();
+      releasePermit();
+      if (error instanceof NativeFsGuardClientError) throw error;
+      throw failed();
+    }
+  }
+
+  async releaseLease(lease: ProjectMutationLease): Promise<void> {
+    const record = leaseRecords.get(lease as object);
+    if (record === undefined || record.owner !== this || record.consumed) {
+      throw new NativeFsGuardClientError("NATIVE_FS_GUARD_AUTHORITY_INVALID");
+    }
+    record.consumed = true;
+    stopLeaseScheduling(record);
+    if (record.phase === "lost") {
+      await record.loss;
+      throw failed();
+    }
+    record.phase = "releasing";
+    try {
+      await record.lane;
+      if (leaseIsLost(record)) throw failed();
+      const inputSequence = record.nextInputSequence++;
+      const acknowledgment = record.process.nextFrame();
+      try {
+        await record.process.send({ frame_sequence: inputSequence, type: "release" });
+      } catch (error) {
+        void acknowledgment.catch(() => undefined);
+        throw error;
+      }
+      const outputSequence = record.nextOutputSequence++;
+      assertFrameType(await acknowledgment, "released", outputSequence);
+      await record.process.waitForCleanExit(true);
+      record.phase = "released";
+      finalizeLease(record);
+    } catch {
+      await markLeaseLost(record);
+      throw failed();
+    }
+  }
+
+  async #verifyLease(lease: ProjectMutationLease): Promise<void> {
+    const record = leaseRecords.get(lease as object);
+    if (record === undefined || record.owner !== this) {
+      throw new NativeFsGuardClientError("NATIVE_FS_GUARD_AUTHORITY_INVALID");
+    }
+    if (record.phase !== "active") {
+      await record.loss;
+      throw failed();
+    }
+    clearLeaseTimer(record);
+    const verification = enqueueLeaseKeepalive(record);
+    void verification.then(
+      () => scheduleLeaseKeepalive(record),
+      () => undefined,
+    );
+    return await verification;
+  }
+
+  #configuration(): ClientSettings {
+    return this.#settings;
+  }
+
+  async #startProcess(argv: readonly string[]): Promise<RunningNativeProcess> {
+    const settings = this.#configuration();
+    const resolver = settings.resolver;
+    const authority = await resolver.resolveForClient(this.#identity);
+    return RunningNativeProcess.start({
+      argv,
+      launch: (request) => resolver.launchForClient(authority, this.#identity, request),
+      settings,
+    });
+  }
+}
+
+function scheduleLeaseKeepalive(record: LeaseRecord): void {
+  if (record.phase !== "active" || record.timer !== undefined) return;
+  record.timer = setTimeout(() => {
+    record.timer = undefined;
+    if (record.phase !== "active") return;
+    void enqueueLeaseKeepalive(record).then(
+      () => scheduleLeaseKeepalive(record),
+      () => undefined,
+    );
+  }, DEFAULT_KEEPALIVE_INTERVAL_MS);
+  record.timer.unref();
+}
+
+function enqueueLeaseKeepalive(record: LeaseRecord): Promise<void> {
+  const command = record.lane.then(async () => {
+    if (record.phase !== "active" && record.phase !== "releasing") throw failed();
+    const inputSequence = record.nextInputSequence++;
+    const acknowledgment = record.process.nextFrame();
+    try {
+      await record.process.send({ frame_sequence: inputSequence, type: "keepalive" });
+    } catch (error) {
+      void acknowledgment.catch(() => undefined);
+      throw error;
+    }
+    const outputSequence = record.nextOutputSequence++;
+    assertFrameType(await acknowledgment, "lease-alive", outputSequence);
+    if (leaseIsLost(record) || record.process.hasUnexpectedOutput()) throw failed();
+  });
+  const observed = command.catch(async () => {
+    await markLeaseLost(record);
+    throw failed();
+  });
+  record.lane = observed.catch(() => undefined);
+  return observed;
+}
+
+function observeLeaseExit(record: LeaseRecord): void {
+  void record.process.observeExit().then(
+    () => {
+      if (record.phase === "active") void markLeaseLost(record);
+    },
+    () => {
+      if (record.phase === "active") void markLeaseLost(record);
+    },
+  );
+}
+
+function stopLeaseScheduling(record: LeaseRecord): void {
+  clearLeaseTimer(record);
+}
+
+function clearLeaseTimer(record: LeaseRecord): void {
+  if (record.timer === undefined) return;
+  clearTimeout(record.timer);
+  record.timer = undefined;
+}
+
+function markLeaseLost(record: LeaseRecord): Promise<void> {
+  if (record.loss !== undefined) return record.loss;
+  if (record.phase === "released") return Promise.resolve();
+  record.phase = "lost";
+  stopLeaseScheduling(record);
+  const loss = Promise.resolve().then(async () => {
+    try {
+      await record.process.abortAndWait();
+    } catch {
+      // Loss cleanup is deliberately non-rejecting; callers receive one fixed error.
+    } finally {
+      finalizeLease(record);
+    }
+  });
+  record.loss = loss;
+  record.controller.abort();
+  return loss;
+}
+
+function finalizeLease(record: LeaseRecord): void {
+  if (record.disposed) return;
+  record.disposed = true;
+  stopLeaseScheduling(record);
+  record.process.dispose();
+  leaseRecords.delete(record.authority);
+  finalizeLeasePermit(record);
+}
+
+function finalizeLeasePermit(record: LeaseRecord): void {
+  if (record.permitReleased) return;
+  record.permitReleased = true;
+  record.releasePermit();
+}
+
+function leaseIsLost(record: LeaseRecord): boolean {
+  return record.phase === "lost";
+}
+
+async function streamPublication(
+  process: RunningNativeProcess,
+  request: NativeFsGuardPublishRequest,
+  artifacts: readonly NativeFsGuardArtifact[],
+  specifications: readonly NativeArtifactSpecification[],
+): Promise<NativeFsGuardOutcome> {
+  let inputSequence = 3;
+  let outputSequence = 2;
+  for (let index = 0; index < artifacts.length; index += 1) {
+    const artifact = artifacts[index]!;
+    const specification = specifications[index]!;
+    const ready = await process.nextFrame();
+    assertIndexedFrame(ready, "artifact-ready", outputSequence++, specification.index);
+    const bytes = await process.boundHook(artifact.read);
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength !== specification.byte_count) throw failed();
+    for (let offset = 0, chunkSequence = 0; offset < bytes.byteLength; chunkSequence += 1) {
+      const chunk = bytes.subarray(offset, offset + NATIVE_FS_GUARD_MAX_CHUNK_BYTES);
+      offset += chunk.byteLength;
+      await process.send({
+        base64: Buffer.from(chunk).toString("base64"),
+        chunk_sequence: chunkSequence,
+        frame_sequence: inputSequence++,
+        index: specification.index,
+        type: "chunk",
+      });
+    }
+    const verified = await process.nextFrame();
+    assertIndexedFrame(verified, "artifact-verified", outputSequence++, specification.index);
+  }
+  await process.send({ frame_sequence: inputSequence, type: "commit" });
+  const terminal = await process.nextFrame();
+  return parsePublishTerminal(terminal, outputSequence, request);
+}
+
+async function receiveProbeOutcome(
+  process: RunningNativeProcess,
+  request: NativeFsGuardPublishRequest,
+): Promise<NativeFsGuardOutcome> {
+  return parsePublishTerminal(await process.nextFrame(), 2, request);
+}
+
+function parsePublishTerminal(
+  frame: NativeFsGuardOutputFrame,
+  sequence: number,
+  request: NativeFsGuardPublishRequest,
+): NativeFsGuardOutcome {
+  if (frame.frame_sequence !== sequence) throw failed();
+  if (frame.type === "committed" || frame.type === "already-committed-exact") {
+    if (
+      (request.operation === "publish" && frame.type !== "committed") ||
+      (request.operation === "probe" && frame.type !== "already-committed-exact")
+    ) throw failed();
+    if (frame.attempt_id !== request.attemptId || frame.manifest_sha256 !== request.manifestSha256) {
+      throw failed();
+    }
+    return Object.freeze({
+      attemptId: frame.attempt_id,
+      manifestSha256: frame.manifest_sha256,
+      status: frame.type,
+    });
+  }
+  if (frame.type === "failed" || frame.type === "retained") {
+    return Object.freeze({ code: frame.code, status: frame.type });
+  }
+  throw failed();
+}
+
+class RunningNativeProcess {
+  readonly #child: NativeFsGuardChild;
+  readonly #frames: FrameChannel;
+  readonly #settings: ClientSettings;
+  #inputSequenceClosed = false;
+  #inputBytes = 0;
+  #nextInputSequence = 0;
+  #settled = false;
+  readonly #startedAt = Date.now();
+
+  private constructor(child: NativeFsGuardChild, settings: ClientSettings) {
+    this.#child = child;
+    this.#settings = settings;
+    this.#frames = new FrameChannel(child.output, child.stderr, settings);
+  }
+
+  static async start(input: {
+    readonly argv: readonly string[];
+    readonly launch: (request: NativeFsGuardLaunchRequest) => Promise<NativeFsGuardChild>;
+    readonly settings: ClientSettings;
+  }): Promise<RunningNativeProcess> {
+    const baseInvocation: NativeFsGuardLaunchRequest = Object.freeze({
+      argv: Object.freeze([...input.argv]),
+      options: Object.freeze({
+        detached: false,
+        env: Object.freeze({ LANG: "C.UTF-8", LC_ALL: "C.UTF-8" }),
+        shell: false,
+        stdio: Object.freeze(["pipe", "pipe", "pipe"] as const),
+        windowsHide: true,
+      }),
+    });
+    return new RunningNativeProcess(await input.launch(baseInvocation), input.settings);
+  }
+
+  async send(frame: Readonly<Record<string, unknown>>): Promise<void> {
+    if (this.#inputSequenceClosed) throw failed();
+    const sequence = frame.frame_sequence;
+    if (!Number.isSafeInteger(sequence) || sequence !== this.#nextInputSequence) throw failed();
+    const wire = this.#accountInput(frame);
+    this.#nextInputSequence += 1;
+    await this.#bounded(new Promise<void>((resolve, reject) => {
+      this.#child.input.write(wire, (error) => {
+        if (error === null || error === undefined) resolve();
+        else reject(error);
+      });
+    }));
+  }
+
+  async nextFrame(): Promise<NativeFsGuardOutputFrame> {
+    const line = await this.#bounded(this.#frames.next(this.#settings.idleTimeoutMs));
+    return parseNativeFsGuardOutputFrame(line);
+  }
+
+  hasUnexpectedOutput(): boolean {
+    return this.#frames.hasUnexpectedData();
+  }
+
+  observeExit(): Promise<Readonly<{ code: number | null; signal: NodeJS.Signals | null }>> {
+    return this.#child.waitForExit();
+  }
+
+  watchUnexpectedOutput(observer: () => void): void {
+    this.#frames.watchUnexpectedData(observer);
+  }
+
+  dispose(): void {
+    this.#frames.dispose();
+  }
+
+  boundHook<Value>(hook: (() => Promise<Value> | Value) | undefined): Promise<Value | undefined> {
+    if (hook === undefined) return Promise.resolve(undefined);
+    return this.#bounded(Promise.resolve().then(hook));
+  }
+
+  async waitForCleanExit(expectSuccess: boolean): Promise<void> {
+    this.#inputSequenceClosed = true;
+    this.#child.input.end();
+    const exit = await this.#bounded(this.#child.waitForExit());
+    this.#settled = true;
+    await this.#bounded(this.#frames.finished());
+    if (this.#frames.hasTrailingData() || (expectSuccess && exit.code !== 0)) throw failed();
+  }
+
+  async abortAndWait(): Promise<void> {
+    if (this.#settled) return;
+    if (!this.#inputSequenceClosed) {
+      this.#inputSequenceClosed = true;
+      try {
+        const wire = this.#accountInput({
+          frame_sequence: this.#nextInputSequence,
+          type: "abort",
+        });
+        await writeBestEffort(this.#child.input, wire);
+      } catch {
+        // The input budget is already exhausted; force termination remains bounded.
+      }
+    }
+    const exited = this.#child.waitForExit();
+    const graceful = await settlesWithin(exited, this.#settings.shutdownGraceMs);
+    if (!graceful) {
+      this.#child.kill("SIGKILL");
+      await exited.catch(() => undefined);
+    }
+    this.#settled = true;
+  }
+
+  async #bounded<Value>(operation: Promise<Value>): Promise<Value> {
+    const totalRemaining = this.#settings.totalTimeoutMs - (Date.now() - this.#startedAt);
+    if (totalRemaining <= 0) throw failed();
+    return withDeadline(operation, totalRemaining);
+  }
+
+  #accountInput(frame: Readonly<Record<string, unknown>>): string {
+    const estimatedBytes = inputFrameUpperBound(frame);
+    if (
+      !Number.isSafeInteger(this.#settings.maxInputLineBytes) ||
+      !Number.isSafeInteger(this.#settings.maxInputBytes) ||
+      estimatedBytes - 1 > this.#settings.maxInputLineBytes ||
+      estimatedBytes > this.#settings.maxInputBytes - this.#inputBytes
+    ) throw failed();
+    const wire = `${JSON.stringify(frame)}\n`;
+    const bytes = Buffer.byteLength(wire);
+    const nextInputBytes = this.#inputBytes + bytes;
+    if (
+      !Number.isSafeInteger(nextInputBytes) ||
+      bytes - 1 > this.#settings.maxInputLineBytes ||
+      nextInputBytes > this.#settings.maxInputBytes
+    ) throw failed();
+    this.#inputBytes = nextInputBytes;
+    return wire;
+  }
+}
+
+function inputFrameUpperBound(frame: Readonly<Record<string, unknown>>): number {
+  if (frame.type === "chunk" && typeof frame.base64 === "string") {
+    return Buffer.byteLength(frame.base64) + 256;
+  }
+  if (frame.type === "manifest" && Array.isArray(frame.artifacts)) {
+    let upperBound = 129;
+    for (const artifact of frame.artifacts) {
+      if (
+        typeof artifact !== "object" || artifact === null ||
+        typeof (artifact as { relative_path?: unknown }).relative_path !== "string"
+      ) throw failed();
+      upperBound += Buffer.byteLength(
+        (artifact as { relative_path: string }).relative_path,
+        "utf8",
+      ) + 180;
+      if (!Number.isSafeInteger(upperBound)) throw failed();
+    }
+    return upperBound;
+  }
+  // All non-payload protocol frames together fit Rust's 16 KiB fixed allowance.
+  return 4 * 1_024;
+}
+
+class FrameChannel {
+  #buffer = Buffer.alloc(0);
+  #error: Error | undefined;
+  #finished = false;
+  #outputBytes = 0;
+  readonly #lines: string[] = [];
+  readonly #waiters: Array<{ reject(error: Error): void; resolve(line: string): void }> = [];
+  #stderrBytes = 0;
+  readonly #finishedPromise: Promise<void>;
+  #finish!: () => void;
+  readonly #onOutputData: (raw: Buffer | string) => void;
+  readonly #onOutputEnd: () => void;
+  readonly #onOutputError: () => void;
+  readonly #onStderrData: (raw: Buffer | string) => void;
+  readonly #onStderrError: () => void;
+  readonly #output: Readable;
+  readonly #settings: ClientSettings;
+  readonly #stderr: Readable;
+  #unexpectedData: (() => void) | undefined;
+
+  constructor(output: Readable, stderr: Readable, settings: ClientSettings) {
+    this.#output = output;
+    this.#settings = settings;
+    this.#stderr = stderr;
+    this.#finishedPromise = new Promise((resolve) => { this.#finish = resolve; });
+    this.#onOutputData = (raw) => this.#receive(Buffer.from(raw));
+    this.#onStderrData = (raw) => {
+      this.#stderrBytes += Buffer.byteLength(raw);
+      if (this.#stderrBytes > settings.maxStderrBytes) this.#fail();
+    };
+    this.#onOutputEnd = () => {
+      this.#finished = true;
+      if (this.#buffer.byteLength !== 0) this.#fail();
+      this.#rejectWaiters();
+      this.#unexpectedData?.();
+      this.#finish();
+    };
+    this.#onOutputError = () => this.#fail();
+    this.#onStderrError = () => this.#fail();
+    output.on("data", this.#onOutputData);
+    stderr.on("data", this.#onStderrData);
+    output.once("end", this.#onOutputEnd);
+    output.once("error", this.#onOutputError);
+    stderr.once("error", this.#onStderrError);
+  }
+
+  next(idleTimeoutMs: number): Promise<string> {
+    const line = this.#lines.shift();
+    if (line !== undefined) return Promise.resolve(line);
+    if (this.#error !== undefined || this.#finished) return Promise.reject(failed());
+    return withDeadline(new Promise<string>((resolve, reject) => {
+      this.#waiters.push({ reject, resolve });
+    }), idleTimeoutMs);
+  }
+
+  finished(): Promise<void> {
+    return this.#finishedPromise;
+  }
+
+  hasTrailingData(): boolean {
+    return this.#error !== undefined || this.#lines.length !== 0 || this.#buffer.byteLength !== 0;
+  }
+
+  hasUnexpectedData(): boolean {
+    return this.#finished || this.hasTrailingData();
+  }
+
+  watchUnexpectedData(observer: () => void): void {
+    this.#unexpectedData = observer;
+    if (this.hasUnexpectedData()) observer();
+  }
+
+  dispose(): void {
+    this.#unexpectedData = undefined;
+    this.#output.off("data", this.#onOutputData);
+    this.#output.off("end", this.#onOutputEnd);
+    this.#output.off("error", this.#onOutputError);
+    this.#stderr.off("data", this.#onStderrData);
+    this.#stderr.off("error", this.#onStderrError);
+    this.#rejectWaiters();
+    this.#lines.splice(0);
+    this.#buffer = Buffer.alloc(0);
+    if (!this.#finished) {
+      this.#finished = true;
+      this.#finish();
+    }
+  }
+
+  #receive(chunk: Buffer): void {
+    if (this.#error !== undefined) return;
+    this.#outputBytes += chunk.byteLength;
+    if (this.#outputBytes > this.#settings.maxOutputBytes) {
+      this.#fail();
+      return;
+    }
+    this.#buffer = Buffer.concat([this.#buffer, chunk]);
+    for (;;) {
+      const newline = this.#buffer.indexOf(0x0a);
+      if (newline < 0) break;
+      if (newline > this.#settings.maxLineBytes) {
+        this.#fail();
+        return;
+      }
+      const raw = this.#buffer.subarray(0, newline);
+      this.#buffer = this.#buffer.subarray(newline + 1);
+      let line: string;
+      try {
+        line = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+      } catch {
+        this.#fail();
+        return;
+      }
+      const waiter = this.#waiters.shift();
+      if (waiter === undefined) {
+        this.#lines.push(line);
+        this.#unexpectedData?.();
+      } else {
+        waiter.resolve(line);
+      }
+    }
+    if (this.#buffer.byteLength > this.#settings.maxLineBytes) this.#fail();
+    else if (this.#buffer.byteLength > 0 && this.#waiters.length === 0) {
+      this.#unexpectedData?.();
+    }
+  }
+
+  #fail(): void {
+    if (this.#error !== undefined) return;
+    this.#error = failed();
+    this.#rejectWaiters();
+    this.#unexpectedData?.();
+  }
+
+  #rejectWaiters(): void {
+    const error = this.#error ?? failed();
+    for (const waiter of this.#waiters.splice(0)) waiter.reject(error);
+  }
+}
+
+function assertReady(frame: NativeFsGuardOutputFrame, sequence: number): void {
+  assertFrameType(frame, "ready", sequence);
+  if (frame.protocol_version !== NATIVE_FS_GUARD_PROTOCOL_VERSION) throw failed();
+}
+
+function assertFrameType<Type extends NativeFsGuardOutputFrame["type"]>(
+  frame: NativeFsGuardOutputFrame,
+  type: Type,
+  sequence: number,
+): asserts frame is Extract<NativeFsGuardOutputFrame, { type: Type }> {
+  if (frame.type !== type || frame.frame_sequence !== sequence) throw failed();
+}
+
+function assertIndexedFrame(
+  frame: NativeFsGuardOutputFrame,
+  type: "artifact-ready" | "artifact-verified",
+  sequence: number,
+  index: number,
+): void {
+  if (frame.type !== type || frame.frame_sequence !== sequence || frame.index !== index) throw failed();
+}
+
+function validatePublishRequest(request: NativeFsGuardPublishRequest): void {
+  if (
+    !isIdentifier(request.projectId) || !isIdentifier(request.taskId) ||
+    !isIdentifier(request.attemptId) || !isAbsolute(request.projectRoot) ||
+    !Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 0 ||
+    !Number.isInteger(request.slot) || request.slot < 0 || request.slot >= 32 ||
+    !/^[a-f0-9]{64}$/u.test(request.manifestSha256) ||
+    (request.operation !== "publish" && request.operation !== "probe")
+  ) throw failed();
+}
+
+function isIdentifier(value: string): boolean {
+  return /^[A-Za-z0-9_-]{1,255}$/u.test(value);
+}
+
+function reservePermit(limit: number): () => void {
+  if (!Number.isInteger(limit) || limit <= 0 || activeNativeHelpers >= limit) {
+    throw new NativeFsGuardClientError("NATIVE_FS_GUARD_BUSY");
+  }
+  activeNativeHelpers += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeNativeHelpers -= 1;
+  };
+}
+
+function sameStrings(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function hasExactKeys(value: object, keys: readonly string[]): boolean {
+  const actual = Object.keys(value).sort();
+  const expected = [...keys].sort();
+  return sameStrings(actual, expected);
+}
+
+function productionSettings(options: ProductionOptions): ClientSettings {
+  return Object.freeze({
+    idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
+    leaseRoot: options.leaseRoot,
+    maxInputBytes: NATIVE_FS_GUARD_MAX_WIRE_BYTES,
+    maxInputLineBytes: NATIVE_FS_GUARD_MAX_LINE_BYTES,
+    maxLineBytes: NATIVE_FS_GUARD_MAX_LINE_BYTES,
+    maxOutputBytes: NATIVE_FS_GUARD_MAX_OUTPUT_BYTES,
+    maxStderrBytes: DEFAULT_MAX_STDERR_BYTES,
+    permitLimit: DEFAULT_PERMIT_LIMIT,
+    resolver: new NativeFsGuardResolver({
+      platform: process.platform,
+      resourcesRoot: options.resourcesRoot,
+      target: options.target,
+    }),
+    shutdownGraceMs: DEFAULT_SHUTDOWN_GRACE_MS,
+    totalTimeoutMs: DEFAULT_TOTAL_TIMEOUT_MS,
+  });
+}
+
+function writeBestEffort(stream: Writable, value: string): Promise<void> {
+  return Promise.race([
+    new Promise<void>((resolve) => {
+      stream.once("error", () => resolve());
+      stream.write(value, () => resolve());
+    }),
+    new Promise<void>((resolve) => {
+      const handle = setTimeout(resolve, 50);
+      handle.unref();
+    }),
+  ]);
+}
+
+async function settlesWithin<Value>(promise: Promise<Value>, timeoutMs: number): Promise<boolean> {
+  const marker = Symbol("timeout");
+  return await Promise.race([
+    promise.then(() => true, () => true),
+    new Promise<typeof marker>((resolve) => {
+      const handle = setTimeout(() => resolve(marker), timeoutMs);
+      handle.unref();
+    }),
+  ]) !== marker;
+}
+
+function withDeadline<Value>(promise: Promise<Value>, timeoutMs: number): Promise<Value> {
+  return new Promise<Value>((resolve, reject) => {
+    const handle = setTimeout(() => reject(failed()), timeoutMs);
+    handle.unref();
+    promise.then(
+      (value) => { clearTimeout(handle); resolve(value); },
+      (error: unknown) => { clearTimeout(handle); reject(error); },
+    );
+  });
+}
+
+function messageForCode(code: NativeFsGuardClientErrorCode): string {
+  if (code === "NATIVE_FS_GUARD_ACKNOWLEDGMENT_FAILED") {
+    return "Native filesystem guard outcome acknowledgment failed";
+  }
+  if (code === "NATIVE_FS_GUARD_AUTHORITY_INVALID") {
+    return "Native filesystem guard authority invalid";
+  }
+  if (code === "NATIVE_FS_GUARD_BUSY") return "Native filesystem guard busy";
+  if (code === "NATIVE_FS_GUARD_RETAINED") return "Native filesystem guard retained";
+  return "Native filesystem guard failed";
+}
+
+function failed(): NativeFsGuardClientError {
+  return new NativeFsGuardClientError("NATIVE_FS_GUARD_FAILED");
+}
+
+function retained(): NativeFsGuardClientError {
+  return new NativeFsGuardClientError("NATIVE_FS_GUARD_RETAINED");
+}
+
+function unavailable(): Error {
+  return new Error("Native filesystem guard unavailable");
+}

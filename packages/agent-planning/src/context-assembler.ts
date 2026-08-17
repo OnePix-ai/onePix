@@ -28,7 +28,7 @@ import {
   type RetrievalResultV1,
   type Retriever,
 } from "@onepix/retrieval";
-import type { SkillRegistry } from "@onepix/skills";
+import type { SkillCatalogPort } from "@onepix/skills";
 import type { ToolRegistry } from "@onepix/tools";
 import { z } from "zod";
 
@@ -159,7 +159,7 @@ export interface ContextAssemblerDependencies {
   readonly documents: DocumentStore;
   readonly memory: MemoryStore;
   readonly retriever: Retriever;
-  readonly skills: SkillRegistry;
+  readonly skills: SkillCatalogPort;
   readonly tools: ToolRegistry;
 }
 
@@ -257,12 +257,15 @@ export class ContextAssembler {
   }
 
   async #skillMetadata(input: ContextAssemblyInput): Promise<readonly AgentSkillMetadataV1[]> {
-    const manifests: AgentSkillMetadataV1[] = [];
-    for (const reference of input.selected_skills) {
+    const resolved = input.selected_skills.map((reference) => {
       const manifest = this.#dependencies.skills.resolve(reference);
       if (manifest === undefined) {
         throw new Error(`Selected Skill is absent from the registry: ${referenceKey(reference)}`);
       }
+      return { manifest, reference };
+    });
+    const manifests: AgentSkillMetadataV1[] = [];
+    for (const { manifest } of resolved) {
       manifests.push(agentSkillMetadataSchema.parse({
         allowed_tools: manifest.allowed_tools,
         id: manifest.id,

@@ -21,15 +21,23 @@ import {
   type HistoryVideoSaveResultV1,
   type LegacyImportGrantV1,
 } from "@onepix/contracts";
-import type { TaskId, TaskRunV1 } from "@onepix/domain";
+import type {
+  ProjectId,
+  TaskId,
+  TaskResourceUsageV1,
+  TaskRunV1,
+  TaskWorkspaceRecordV1,
+} from "@onepix/domain";
 import type {
   HistoryReconcileResult,
   HistoryStoredBundle,
+  StoredProjectV1,
 } from "@onepix/persistence";
 
 import {
   projectHistoryBundle,
   projectUnavailableHistorySummary,
+  type HistoryProjectionContext,
 } from "./project-history.js";
 
 const PROJECTION_CONCURRENCY = 8;
@@ -85,12 +93,31 @@ export interface DesktopHistoryVideoSaver {
   ): Promise<HistoryVideoSaveResultV1>;
 }
 
+export interface HistoryWorkspaceReader {
+  load(taskId: TaskId): Promise<TaskWorkspaceRecordV1 | undefined>;
+}
+
+export interface HistoryProjectReader {
+  get(projectId: ProjectId): Promise<StoredProjectV1 | undefined>;
+}
+
+export interface HistoryResourceUsageReader {
+  load(taskId: TaskId): Promise<TaskResourceUsageV1 | undefined>;
+}
+
+export interface DesktopHistoryProjectionReaders {
+  readonly projects?: HistoryProjectReader;
+  readonly resourceUsage?: HistoryResourceUsageReader;
+  readonly workspaces?: HistoryWorkspaceReader;
+}
+
 export function createDesktopHistoryService(
   repository: DesktopHistoryRepository,
   importer?: DesktopHistoryImporter,
   exporter?: DesktopHistoryExporter,
   deleter?: DesktopHistoryDeleter,
   videoSaver?: DesktopHistoryVideoSaver,
+  readers: DesktopHistoryProjectionReaders = {},
 ): DesktopHistoryService {
   const service: DesktopHistoryService = {
     async reconcile(signal) {
@@ -102,9 +129,10 @@ export function createDesktopHistoryService(
       const query = historyListQuerySchema.parse(queryValue);
       signal.throwIfAborted();
       const runs = await repository.listRuns();
-      const projected = await projectSummaries(repository, runs, signal);
+      const projected = await projectSummaries(repository, runs, readers, signal);
       const search = query.search?.toLocaleLowerCase("en-US");
       const filtered = projected.filter((summary) =>
+        groupMatches(summary, query.group) &&
         (query.pipeline_id === undefined ||
           summary.pipeline_id === query.pipeline_id) &&
         (query.status === undefined || summary.status === query.status) &&
@@ -119,7 +147,7 @@ export function createDesktopHistoryService(
         page: query.page,
         page_size: query.page_size,
         schema_version: 1,
-        stats: statusCounts(projected),
+        stats: statusCounts(filtered),
         total,
         total_pages: total === 0 ? 0 : Math.ceil(total / query.page_size),
       });
@@ -136,7 +164,9 @@ export function createDesktopHistoryService(
         } as const;
       }
       try {
-        return projectHistoryBundle(value);
+        const context = await resolveProjectionContext(taskId, readers, true);
+        signal.throwIfAborted();
+        return projectHistoryBundle(value, context);
       } catch {
         throw {
           code: "STORAGE_FAILED",
@@ -207,6 +237,7 @@ export function createDesktopHistoryService(
 async function projectSummaries(
   repository: DesktopHistoryRepository,
   runs: readonly TaskRunV1[],
+  readers: DesktopHistoryProjectionReaders,
   signal: AbortSignal,
 ): Promise<HistoryTaskSummaryV1[]> {
   const summaries: HistoryTaskSummaryV1[] = [];
@@ -216,9 +247,10 @@ async function projectSummaries(
     summaries.push(...await Promise.all(chunk.map(async (run) => {
       try {
         const value = await repository.load(run.task_id);
+        const context = await resolveProjectionContext(run.task_id, readers);
         return value === undefined
-          ? projectUnavailableHistorySummary(run)
-          : projectHistoryBundle(value).summary;
+          ? projectUnavailableHistorySummary(run, context)
+          : projectHistoryBundle(value, context).summary;
       } catch {
         return projectUnavailableHistorySummary(run);
       }
@@ -226,6 +258,44 @@ async function projectSummaries(
   }
   signal.throwIfAborted();
   return summaries;
+}
+
+async function resolveProjectionContext(
+  taskId: TaskId,
+  readers: DesktopHistoryProjectionReaders,
+  includeResourceUsage = false,
+): Promise<HistoryProjectionContext> {
+  const workspace = await safeRead(() => readers.workspaces?.load(taskId));
+  const usage = includeResourceUsage
+    ? await safeRead(() => readers.resourceUsage?.load(taskId))
+    : undefined;
+  let projectId: ProjectId | undefined;
+  if (workspace?.project_id !== undefined) {
+    const project = await safeRead(() => readers.projects?.get(workspace.project_id!));
+    if (project !== undefined) projectId = project.project_id;
+  }
+  return Object.freeze({
+    ...(workspace === undefined ? {} : { display_title: workspace.display_title }),
+    ...(projectId === undefined ? {} : { project_id: projectId }),
+    ...(usage === undefined ? {} : { resource_usage: usage }),
+  });
+}
+
+async function safeRead<T>(operation: () => Promise<T> | undefined): Promise<T | undefined> {
+  try {
+    return await operation();
+  } catch {
+    return undefined;
+  }
+}
+
+function groupMatches(
+  summary: HistoryTaskSummaryV1,
+  group: HistoryListQueryV1["group"],
+): boolean {
+  if (group === undefined) return true;
+  if (group.kind === "other") return summary.project_id === undefined;
+  return summary.project_id === group.project_id;
 }
 
 function summaryComparator(

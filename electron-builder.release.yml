@@ -15,6 +15,8 @@ mac:
   hardenedRuntime: true
   entitlements: ../../build/entitlements.mac.plist
   entitlementsInherit: ../../build/entitlements.mac.plist
+  signIgnore:
+    - '[/\\]native[/\\]onepix-fs-guard[/\\]onepix-fs-guard$'
   notarize: true
   target:
     - target: dmg
@@ -27,6 +29,10 @@ win:
     - .exe
   target:
     - target: nsis
+
+linux:
+  target:
+    - target: AppImage
 
 nsis:
   oneClick: false

@@ -6,7 +6,7 @@ export const secureWebPreferences = Object.freeze({
 });
 
 export const contentSecurityPolicy =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' onepix-media: onepix-resource: data:; media-src 'self' onepix-media:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'";
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' onepix-media: onepix-project: onepix-resource: data:; media-src 'self' onepix-media: onepix-project:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'";
 
 export const trustedAppOrigin = "onepix://app";
 export const trustedAppUrl = "onepix://app/index.html";

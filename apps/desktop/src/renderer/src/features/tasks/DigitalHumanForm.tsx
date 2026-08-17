@@ -1,4 +1,4 @@
-import type { ResourceRef } from "@onepix/domain";
+import type { ResourceRef, TaskId } from "@onepix/domain";
 import { AudioLines, Image, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -6,13 +6,17 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
 import { createDigitalHumanPipelineRequest } from
   "./digital-human-request.js";
+import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
-type Api = Window["onePix"];
+type Api = WorkspaceScopedOnePixApi;
 type ImageRole = "character" | "product";
 
 export interface DigitalHumanFormProps {
   readonly active: boolean;
   readonly api: Api;
+  readonly fileReference?: DirectFileReferenceValue;
+  readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -23,6 +27,8 @@ export interface DigitalHumanFormProps {
 export function DigitalHumanForm({
   active,
   api,
+  fileReference,
+  onPreparedTaskIdChange,
   onStartFailed,
   onStarted,
   onStarting,
@@ -44,6 +50,7 @@ export function DigitalHumanForm({
   const [starting, setStarting] = useState(false);
   const [userDirection, setUserDirection] = useState("");
   const [voiceId, setVoiceId] = useState("zh-CN-YunjianNeural");
+  const appliedFileReference = useRef<DirectFileReferenceValue | undefined>(undefined);
   const importGeneration = useRef({ audio: 0, character: 0, product: 0 });
   const mounted = useRef(false);
   const prepareGeneration = useRef(0);
@@ -87,6 +94,26 @@ export function DigitalHumanForm({
       },
     );
   }, [api, prepareCycle, recoveryCycle]);
+
+  useEffect(() => {
+    onPreparedTaskIdChange?.(preparedTaskId as TaskId | undefined);
+    return () => onPreparedTaskIdChange?.(undefined);
+  }, [onPreparedTaskIdChange, preparedTaskId]);
+
+  useEffect(() => {
+    if (
+      fileReference === undefined ||
+      fileReference.resource.task_id !== preparedTaskId ||
+      appliedFileReference.current === fileReference
+    ) return;
+    appliedFileReference.current = fileReference;
+    if (fileReference.mediaType.startsWith("audio/")) {
+      setReferenceAudio(fileReference.resource);
+    } else if (fileReference.mediaType.startsWith("image/")) {
+      if (character === undefined) setCharacter(fileReference.resource);
+      else setProduct(fileReference.resource);
+    }
+  }, [character, fileReference, preparedTaskId]);
 
   const selectImage = useCallback(async (role: ImageRole) => {
     const taskId = preparedTaskId;

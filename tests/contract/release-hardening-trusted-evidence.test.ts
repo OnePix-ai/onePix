@@ -61,6 +61,8 @@ function candidate() {
 function artifactManifest(target: (typeof RELEASE_HARDENING_TRUSTED_TARGETS)[number]) {
   const artifactPath = target === "win32-x64"
     ? "onePix-0.1.0-rc.1-win-x64.exe"
+    : target === "linux-x64"
+      ? "onePix-0.1.0-rc.1-linux-x64.AppImage"
     : `onePix-0.1.0-rc.1-mac-${target.endsWith("arm64") ? "arm64" : "x64"}.dmg`;
   return {
     artifacts: [{
@@ -70,8 +72,12 @@ function artifactManifest(target: (typeof RELEASE_HARDENING_TRUSTED_TARGETS)[num
       signature: {
         authority: target === "win32-x64"
           ? "windows_authenticode" as const
-          : "apple_developer_id" as const,
-        identity: target === "win32-x64" ? "CN=OnePix" : "Developer ID Application: OnePix",
+          : target === "linux-x64"
+            ? "linux_package_digest" as const
+            : "apple_developer_id" as const,
+        identity: target === "win32-x64"
+          ? "CN=OnePix"
+          : target === "linux-x64" ? "sha256" : "Developer ID Application: OnePix",
         schema_version: 1 as const,
         state: "verified" as const,
       },
@@ -86,6 +92,27 @@ function artifactManifest(target: (typeof RELEASE_HARDENING_TRUSTED_TARGETS)[num
   };
 }
 
+function nativeFsGuard(
+  target: (typeof RELEASE_HARDENING_TRUSTED_TARGETS)[number],
+) {
+  const prefix = target === "darwin-x64"
+    ? "mac/onePix.app/Contents/Resources"
+    : target === "darwin-arm64"
+      ? "mac-arm64/onePix.app/Contents/Resources"
+      : target === "win32-x64" ? "win-unpacked/resources" : "linux-unpacked/resources";
+  const directory = `${prefix}/native/onepix-fs-guard`;
+  return {
+    byte_size: 13,
+    helper_file: `${directory}/${target === "win32-x64" ? "onepix-fs-guard.exe" : "onepix-fs-guard"}`,
+    manifest_file: `${directory}/manifest.json`,
+    manifest_sha256: sha(`native-manifest:${target}`),
+    protocol_version: "1.1" as const,
+    sha256: sha(`native-helper:${target}`),
+    state: "verified" as const,
+    target,
+  };
+}
+
 function targetRecord(
   target: (typeof RELEASE_HARDENING_TRUSTED_TARGETS)[number],
   recordCreatedAt = createdAt,
@@ -93,11 +120,14 @@ function targetRecord(
   const artifact = artifactManifest(target);
   const artifactManifestSha = sha(`${canonicalJson(artifact)}\n`);
   const targetVerificationSha = sha(`verification:${target}`);
+  const native = nativeFsGuard(target);
   return createReleaseHardeningTrustedTargetRecord({
     artifact_manifest: artifact,
     attestation_subjects: [
       { name: artifact.artifacts[0]!.path, sha256: artifact.artifacts[0]!.sha256 },
       { name: `manifests/${target}.json`, sha256: artifactManifestSha },
+      { name: native.helper_file, sha256: native.sha256 },
+      { name: native.manifest_file, sha256: native.manifest_sha256 },
       { name: `verification/${target}.json`, sha256: targetVerificationSha },
     ],
     candidate_manifest: candidate(),
@@ -114,10 +144,13 @@ function targetRecord(
       workflow_ref:
         "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
     },
-    notarization: target === "win32-x64"
+    notarization: target === "win32-x64" || target === "linux-x64"
       ? { schema_version: 1, state: "not_applicable" }
       : { authority: "apple_notary", schema_version: 1, state: "verified" },
-    reports: {
+    native_fs_guard: native,
+    reports: target === "linux-x64" ? {
+      native_smoke_sha256: sha(`native-smoke:${target}`),
+    } : {
       lifecycle_sha256: sha(`lifecycle:${target}`),
       performance_sha256: sha(`performance:${target}`),
       stability_sha256: sha(`stability:${target}`),
@@ -367,6 +400,26 @@ describe("ReleaseHardening trusted target evidence", () => {
         "onePix.dmg": sha("data"),
         "onePix.zip": sha("zip-data"),
       },
+      native_fs_guard: {
+        byte_size: Buffer.byteLength("native-helper"),
+        helper_file: "mac/onePix.app/Contents/Resources/native/onepix-fs-guard/onepix-fs-guard",
+        manifest_file: "mac/onePix.app/Contents/Resources/native/onepix-fs-guard/manifest.json",
+        manifest_sha256: sha(`${JSON.stringify({
+          schema_version: 1,
+          targets: [{
+            binary_version: "0.1.0",
+            byte_size: Buffer.byteLength("native-helper"),
+            path: "native/onepix-fs-guard/onepix-fs-guard",
+            protocol_version: "1.1",
+            sha256: sha("native-helper"),
+            target: "darwin-x64",
+          }],
+        })}\n`),
+        protocol_version: "1.1",
+        sha256: sha("native-helper"),
+        state: "verified",
+        target: "darwin-x64",
+      },
       native_observation: {
         architecture: "x86_64",
         artifact_sha256: sha("data"),
@@ -398,6 +451,32 @@ describe("ReleaseHardening trusted target evidence", () => {
       writeFile(join(releaseRoot, "onePix.dmg"), "data"),
       writeFile(join(releaseRoot, "onePix.zip"), "zip-data"),
       writeFile(join(releaseRoot, "latest-mac.yml"), "version: 0.1.0-rc.1\n"),
+      mkdir(join(releaseRoot, "mac/onePix.app/Contents/Resources/native/onepix-fs-guard"), {
+        recursive: true,
+      }).then(async () => {
+        const manifest = {
+          schema_version: 1,
+          targets: [{
+            binary_version: "0.1.0",
+            byte_size: Buffer.byteLength("native-helper"),
+            path: "native/onepix-fs-guard/onepix-fs-guard",
+            protocol_version: "1.1",
+            sha256: sha("native-helper"),
+            target: "darwin-x64",
+          }],
+        };
+        await Promise.all([
+          writeFile(
+            join(releaseRoot, "mac/onePix.app/Contents/Resources/native/onepix-fs-guard/onepix-fs-guard"),
+            "native-helper",
+            { mode: 0o500 },
+          ),
+          writeFile(
+            join(releaseRoot, "mac/onePix.app/Contents/Resources/native/onepix-fs-guard/manifest.json"),
+            `${JSON.stringify(manifest)}\n`,
+          ),
+        ]);
+      }),
       writeFile(verificationPath, `${canonicalJson(verification)}\n`),
       writeFile(requestPath, `${JSON.stringify(request)}\n`),
     ]);
@@ -423,6 +502,14 @@ describe("ReleaseHardening trusted target evidence", () => {
       expect(collected.attestation_subjects).toContainEqual({
         name: "verification/darwin-x64.json",
         sha256: sha(`${canonicalJson(verification)}\n`),
+      });
+      expect(collected.attestation_subjects).toContainEqual({
+        name: verification.native_fs_guard.helper_file,
+        sha256: verification.native_fs_guard.sha256,
+      });
+      expect(collected.attestation_subjects).toContainEqual({
+        name: verification.native_fs_guard.manifest_file,
+        sha256: verification.native_fs_guard.manifest_sha256,
       });
 
       await writeFile(requestPath, `${JSON.stringify({
@@ -503,7 +590,7 @@ describe("ReleaseHardening trusted target evidence", () => {
         outputPath,
       ], { cwd: repositoryRoot, encoding: "utf8" });
       expect(valid.stdout).toBe(
-        "RELEASE_HARDENING_ATTESTATION_CHECKSUMS_PASS target=darwin-x64 subjects=3\n",
+        "RELEASE_HARDENING_ATTESTATION_CHECKSUMS_PASS target=darwin-x64 subjects=5\n",
       );
       expect(await readFile(outputPath, "utf8")).toBe(
         record.attestation_subjects
@@ -568,7 +655,7 @@ describe("ReleaseHardening trusted target evidence", () => {
         requestPath,
       ], { cwd: repositoryRoot, encoding: "utf8" });
       expect(valid.stdout).toBe(
-        "RELEASE_HARDENING_PUBLICATION_BYTES_VALID artifacts=3 targets=3\n",
+        "RELEASE_HARDENING_PUBLICATION_BYTES_VALID artifacts=4 targets=4\n",
       );
 
       await writeFile(files[2]!.source_path, "replacement");
@@ -611,6 +698,7 @@ describe("ReleaseHardening trusted target evidence", () => {
             "OnePix-ai/onePix/.github/workflows/desktop-build.yml@refs/heads/main",
         },
         inventory_sha256: sha("inventory"),
+        native_fs_guard: nativeFsGuard("darwin-x64"),
         notarization: {
           authority: "apple_notary",
           schema_version: 1,
@@ -676,6 +764,7 @@ describe("ReleaseHardening trusted target evidence", () => {
         created_at: createdAt,
         github: targetRecord("darwin-x64").github,
         inventory_sha256: sha("inventory"),
+        native_fs_guard: nativeFsGuard("darwin-x64"),
         notarization: {
           authority: "apple_notary",
           schema_version: 1,
@@ -727,6 +816,7 @@ describe("ReleaseHardening trusted target evidence", () => {
         created_at: createdAt,
         github: targetRecord("darwin-x64").github,
         inventory_sha256: sha("inventory"),
+        native_fs_guard: nativeFsGuard("darwin-x64"),
         notarization: {
           authority: "apple_notary",
           schema_version: 1,
@@ -774,6 +864,7 @@ describe("ReleaseHardening trusted target evidence", () => {
         created_at: createdAt,
         github: targetRecord("darwin-x64").github,
         inventory_sha256: sha("inventory"),
+        native_fs_guard: nativeFsGuard("darwin-x64"),
         notarization: {
           authority: "apple_notary",
           schema_version: 1,
@@ -798,23 +889,36 @@ describe("ReleaseHardening trusted target evidence", () => {
   });
 
   it("requires exactly one fresh record for every ordered runtime target", () => {
-    expect(RELEASE_HARDENING_TRUSTED_TARGETS).toEqual(["darwin-x64", "darwin-arm64", "win32-x64"]);
+    expect(RELEASE_HARDENING_TRUSTED_TARGETS).toEqual([
+      "darwin-x64",
+      "darwin-arm64",
+      "win32-x64",
+      "linux-x64",
+    ]);
     expect(validateReleaseHardeningTrustedTargetSet(completeRecords(), {
       candidate_manifest: candidate(),
       now: new Date("2026-08-04T12:30:00.000Z"),
-    })).toHaveLength(3);
+    })).toHaveLength(4);
+    expect(targetRecord("linux-x64").reports).toEqual({
+      native_smoke_sha256: sha("native-smoke:linux-x64"),
+    });
+    expect(() => createReleaseHardeningTrustedTargetRecord({
+      ...targetRecord("linux-x64"),
+      candidate_manifest: candidate(),
+      reports: targetRecord("darwin-x64").reports,
+    } as never)).toThrow(/Linux|report/iu);
 
     expect(() => validateReleaseHardeningTrustedTargetSet(completeRecords().slice(1), {
       candidate_manifest: candidate(),
       now: new Date("2026-08-04T12:30:00.000Z"),
-    })).toThrow(/target.*complete|three/iu);
+    })).toThrow(/target.*complete|four/iu);
     expect(() => validateReleaseHardeningTrustedTargetSet([
       ...completeRecords(),
       targetRecord("darwin-x64"),
     ], {
       candidate_manifest: candidate(),
       now: new Date("2026-08-04T12:30:00.000Z"),
-    })).toThrow(/target.*complete|three/iu);
+    })).toThrow(/target.*complete|four/iu);
     expect(() => validateReleaseHardeningTrustedTargetSet(completeRecords(), {
       candidate_manifest: candidate(),
       now: new Date("2026-08-06T12:00:01.000Z"),
@@ -860,13 +964,15 @@ describe("ReleaseHardening trusted target evidence", () => {
       runtime_target: record.runtime_target,
     }));
     expect(verifyReleaseHardeningPublicationArtifacts(records, files)).toEqual({
-      artifacts: 3,
+      artifacts: 4,
       targets: RELEASE_HARDENING_TRUSTED_TARGETS,
     });
-    expect(() => verifyReleaseHardeningPublicationArtifacts(records, [
-      ...files.slice(0, 2),
-      { ...files[2]!, bytes: Buffer.from("new bytes") },
-    ])).toThrow(/digest/iu);
+    expect(() => verifyReleaseHardeningPublicationArtifacts(
+      records,
+      files.map((file, index) =>
+        index === 2 ? { ...file, bytes: Buffer.from("new bytes") } : file
+      ),
+    )).toThrow(/digest/iu);
     expect(() => verifyReleaseHardeningPublicationArtifacts(records, [
       ...files,
       { ...files[0]!, path: "unexpected.exe" },
@@ -934,7 +1040,7 @@ describe("ReleaseHardening aggregate trusted audit", () => {
         requestPath,
       ], { cwd: repositoryRoot, encoding: "utf8" });
       expect(valid.stdout).toBe(
-        "RELEASE_HARDENING_AGGREGATE_AUDIT_PASS targets=3 trusted=TRUSTED_PASS\n",
+        "RELEASE_HARDENING_AGGREGATE_AUDIT_PASS targets=4 trusted=TRUSTED_PASS\n",
       );
       const source = await readFile(outputPath, "utf8");
       expect(source).toBe(`${canonicalJson(JSON.parse(source))}\n`);

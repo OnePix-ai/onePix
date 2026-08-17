@@ -54,6 +54,7 @@ function artifactSizeSubject(path) {
   if (path.endsWith(".dmg")) return "dmg";
   if (path.endsWith(".zip")) return "zip";
   if (path.endsWith(".exe")) return "nsis";
+  if (path.endsWith(".AppImage")) return "installed_app";
   throw new TypeError(`Release artifact extension is unsupported: ${path}`);
 }
 

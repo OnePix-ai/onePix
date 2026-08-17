@@ -1,0 +1,297 @@
+import type {
+  ProjectFileNodeV1,
+  WorkspaceFileScopeV1,
+} from "@onepix/contracts";
+import { ChevronDown, ChevronRight, File, Folder, RotateCcw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import type { OnePixApi } from "../../../../preload/api.js";
+import { useI18n } from "../../localization/LocaleProvider.js";
+
+const ROOT = "__root__";
+
+interface BranchState {
+  readonly cursor: string | null;
+  readonly error?: "load" | "stale";
+  readonly items: readonly ProjectFileNodeV1[];
+  readonly loading: boolean;
+}
+
+export interface ProjectFileTreeProps {
+  readonly api: Pick<OnePixApi["project"], "listFiles">;
+  readonly onSelect: (node: ProjectFileNodeV1) => void;
+  readonly scope: WorkspaceFileScopeV1;
+  readonly scopeRevision?: number | undefined;
+  readonly selectedNodeId?: string | undefined;
+}
+
+export function ProjectFileTree({
+  api,
+  onSelect,
+  scope,
+  scopeRevision,
+  selectedNodeId,
+}: ProjectFileTreeProps): React.JSX.Element {
+  const { t } = useI18n();
+  const [branches, setBranches] = useState<ReadonlyMap<string, BranchState>>(
+    () => new Map(),
+  );
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const mounted = useRef(false);
+  const scopeGeneration = useRef(0);
+  const requestGeneration = useRef(new Map<string, number>());
+  const revision = useRef<number | undefined>(scopeRevision);
+  const scopeIdentity = scopeKey(scope);
+
+  const load = useCallback((parentNodeId: string | null, cursor: string | null) => {
+    const parentKey = parentNodeId ?? ROOT;
+    const currentScopeGeneration = scopeGeneration.current;
+    const request = (requestGeneration.current.get(parentKey) ?? 0) + 1;
+    requestGeneration.current.set(parentKey, request);
+    setBranches((current) => updateBranch(current, parentKey, (branch) => ({
+      cursor: branch?.cursor ?? null,
+      items: branch?.items ?? [],
+      loading: true,
+    })));
+    void api.listFiles(scope, parentNodeId, cursor).then(
+      (page) => {
+        if (
+          !mounted.current ||
+          currentScopeGeneration !== scopeGeneration.current ||
+          requestGeneration.current.get(parentKey) !== request ||
+          !sameScope(page.scope, scope)
+        ) return;
+        if (revision.current === undefined) {
+          revision.current = page.scope_revision;
+        } else if (page.scope_revision !== revision.current) {
+          scopeGeneration.current += 1;
+          requestGeneration.current.clear();
+          setBranches((current) => updateBranch(current, parentKey, (branch) => ({
+            cursor: null,
+            error: "stale",
+            items: branch?.items ?? [],
+            loading: false,
+          })));
+          return;
+        }
+        setBranches((current) => updateBranch(current, parentKey, (branch) => ({
+          cursor: page.cursor,
+          items: cursor === null
+            ? page.items
+            : appendUnique(branch?.items ?? [], page.items),
+          loading: false,
+        })));
+      },
+      () => {
+        if (
+          mounted.current &&
+          currentScopeGeneration === scopeGeneration.current &&
+          requestGeneration.current.get(parentKey) === request
+        ) {
+          setBranches((current) => updateBranch(current, parentKey, (branch) => ({
+            cursor: branch?.cursor ?? null,
+            error: "load",
+            items: branch?.items ?? [],
+            loading: false,
+          })));
+        }
+      },
+    );
+  }, [api, scopeIdentity]);
+
+  useEffect(() => {
+    mounted.current = true;
+    scopeGeneration.current += 1;
+    requestGeneration.current.clear();
+    revision.current = scopeRevision;
+    setBranches(new Map());
+    setExpanded(new Set());
+    load(null, null);
+    return () => {
+      mounted.current = false;
+      scopeGeneration.current += 1;
+      requestGeneration.current.clear();
+    };
+  }, [load, scopeIdentity, scopeRevision]);
+
+  const toggle = (node: ProjectFileNodeV1): void => {
+    const opening = !expanded.has(node.node_id);
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (opening) next.add(node.node_id);
+      else next.delete(node.node_id);
+      return next;
+    });
+    if (opening && !branches.has(node.node_id)) load(node.node_id, null);
+  };
+
+  const root = branches.get(ROOT);
+  return (
+    <div className="project-file-tree" aria-busy={root?.loading === true}>
+      {root === undefined || (root.loading && root.items.length === 0) ? (
+        <p className="file-panel-state" role="status">{t("workspace.files.loading")}</p>
+      ) : (
+        <FileBranch
+          branch={root}
+          branches={branches}
+          expanded={expanded}
+          load={load}
+          onSelect={onSelect}
+          parentNodeId={null}
+          selectedNodeId={selectedNodeId}
+          toggle={toggle}
+        />
+      )}
+      {root?.error === undefined ? null : (
+        <BranchError
+          error={root.error}
+          onRetry={() => load(null, null)}
+        />
+      )}
+      {root !== undefined && !root.loading && root.items.length === 0 && root.error === undefined ? (
+        <p className="file-panel-state">{t("workspace.files.empty")}</p>
+      ) : null}
+    </div>
+  );
+}
+
+function FileBranch({
+  branch,
+  branches,
+  expanded,
+  load,
+  onSelect,
+  parentNodeId,
+  selectedNodeId,
+  toggle,
+}: {
+  readonly branch: BranchState;
+  readonly branches: ReadonlyMap<string, BranchState>;
+  readonly expanded: ReadonlySet<string>;
+  readonly load: (parent: string | null, cursor: string | null) => void;
+  readonly onSelect: (node: ProjectFileNodeV1) => void;
+  readonly parentNodeId: string | null;
+  readonly selectedNodeId?: string | undefined;
+  readonly toggle: (node: ProjectFileNodeV1) => void;
+}): React.JSX.Element {
+  const { t } = useI18n();
+  return (
+    <ul className="project-file-branch">
+      {branch.items.map((node) => {
+        const open = expanded.has(node.node_id);
+        const child = branches.get(node.node_id);
+        return (
+          <li key={node.node_id}>
+            <button
+              {...(node.kind === "directory" ? { "aria-expanded": open } : {})}
+              aria-current={node.node_id === selectedNodeId ? "true" : undefined}
+              className="project-file-row"
+              onClick={() => node.kind === "directory" ? toggle(node) : onSelect(node)}
+              title={node.relative_path}
+              type="button"
+            >
+              {node.kind === "directory" ? (
+                <>
+                  {open
+                    ? <ChevronDown aria-hidden="true" size={14} />
+                    : <ChevronRight aria-hidden="true" size={14} />}
+                  <Folder aria-hidden="true" size={15} />
+                </>
+              ) : <File aria-hidden="true" size={15} />}
+              <span>{node.label}</span>
+            </button>
+            {open && child !== undefined ? (
+              <>
+                <FileBranch
+                  branch={child}
+                  branches={branches}
+                  expanded={expanded}
+                  load={load}
+                  onSelect={onSelect}
+                  parentNodeId={node.node_id}
+                  selectedNodeId={selectedNodeId}
+                  toggle={toggle}
+                />
+                {child.error === undefined ? null : (
+                  <BranchError
+                    error={child.error}
+                    onRetry={() => load(node.node_id, null)}
+                  />
+                )}
+              </>
+            ) : null}
+            {open && child?.loading === true && child.items.length === 0 ? (
+              <p className="file-panel-state" role="status">{t("workspace.files.loading")}</p>
+            ) : null}
+          </li>
+        );
+      })}
+      {branch.cursor !== null ? (
+        <li>
+          <button
+            className="compact-link-button project-file-more"
+            disabled={branch.loading}
+            onClick={() => load(parentNodeId, branch.cursor)}
+            type="button"
+          >
+            {t("workspace.files.loadMore")}
+          </button>
+        </li>
+      ) : null}
+    </ul>
+  );
+}
+
+function BranchError({
+  error,
+  onRetry,
+}: {
+  readonly error: "load" | "stale";
+  readonly onRetry: () => void;
+}): React.JSX.Element {
+  const { t } = useI18n();
+  return (
+    <div className="file-panel-error" role="alert">
+      <span>{t(error === "stale" ? "workspace.files.stale" : "workspace.files.loadFailed")}</span>
+      <button
+        aria-label={t("common.retry")}
+        className="icon-button"
+        onClick={onRetry}
+        title={t("common.retry")}
+        type="button"
+      >
+        <RotateCcw aria-hidden="true" size={14} />
+      </button>
+    </div>
+  );
+}
+
+function updateBranch(
+  current: ReadonlyMap<string, BranchState>,
+  key: string,
+  update: (current: BranchState | undefined) => BranchState,
+): ReadonlyMap<string, BranchState> {
+  const next = new Map(current);
+  next.set(key, update(current.get(key)));
+  return next;
+}
+
+function appendUnique(
+  current: readonly ProjectFileNodeV1[],
+  incoming: readonly ProjectFileNodeV1[],
+): readonly ProjectFileNodeV1[] {
+  const seen = new Set(current.map(({ node_id }) => node_id));
+  return [...current, ...incoming.filter(({ node_id }) => !seen.has(node_id))];
+}
+
+function sameScope(left: WorkspaceFileScopeV1, right: WorkspaceFileScopeV1): boolean {
+  return left.kind === right.kind && (
+    left.kind === "global" || (
+      right.kind === "project" && left.project_id === right.project_id
+    )
+  );
+}
+
+function scopeKey(scope: WorkspaceFileScopeV1): string {
+  return scope.kind === "global" ? "global" : `project:${scope.project_id}`;
+}

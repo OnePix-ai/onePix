@@ -20,12 +20,14 @@ import {
   ipcContract,
   legacyImportGrantSchema,
   projectTaskActivity,
+  taskResourceUsageSchema,
   taskActivitySchema,
   utilityCommandSchema,
   utilityEventSchema,
   type IpcChannel,
   type IpcRequest,
   type AgentIpcChannel,
+  type AgentDocumentViewV1,
   type HistoryDeleteResultV1,
   type HistoryExportGrantV1,
   type HistoryExportResultV1,
@@ -38,12 +40,20 @@ import {
   type HistoryUtilityDetailV1,
   type HistoryVideoSaveGrantV1,
   type HistoryVideoSaveResultV1,
+  type LibraryMutationResultV1,
+  type RendererLibraryAuditV1,
+  type RendererLibraryDetailV1,
+  type RendererLibraryListQueryV1,
+  type RendererLibraryMutationRequestV1,
+  type RendererLibraryPageV1,
+  type RendererPendingLibraryApprovalV1,
   type LegacyImportGrantV1,
   type ProviderConnectionTestResult,
   type ProviderUtilityClient,
   type RendererProviderProfileDraft,
   type BatchActivityV1,
   type TaskActivity,
+  type TaskResourceUsageV1,
   type TemplateSummary,
   type UtilityCommand,
   type UtilityEvent,
@@ -97,6 +107,10 @@ import {
 import type { ActivePlaybackAccess } from "./protocols/playback-protocol.js";
 import type { ActiveHistoryMediaAccess } from
   "./protocols/history-media-protocol.js";
+import type {
+  ProjectService,
+  TaskWorkspaceCreationReceipt,
+} from "./project-service.js";
 
 type Dispose = () => void;
 
@@ -173,6 +187,39 @@ export interface IpcHandlerDependencies {
       signal?: AbortSignal,
     ): Promise<HistoryVideoSaveResultV1>;
   };
+  libraryUtility: {
+    approve(
+      approvalId: string,
+      signal?: AbortSignal,
+    ): Promise<LibraryMutationResultV1>;
+    deny(
+      approvalId: string,
+      signal?: AbortSignal,
+    ): Promise<{ readonly denied: true }>;
+    get(
+      recordId: string,
+      signal?: AbortSignal,
+    ): Promise<RendererLibraryDetailV1>;
+    history(
+      recordId: string,
+      signal?: AbortSignal,
+    ): Promise<readonly RendererLibraryAuditV1[]>;
+    list(
+      query: RendererLibraryListQueryV1,
+      signal?: AbortSignal,
+    ): Promise<RendererLibraryPageV1>;
+    mutate(
+      request: RendererLibraryMutationRequestV1,
+      signal?: AbortSignal,
+    ): Promise<LibraryMutationResultV1>;
+    pending(signal?: AbortSignal): Promise<readonly RendererPendingLibraryApprovalV1[]>;
+  };
+  resourceUsage: {
+    load(
+      taskId: TaskId,
+      signal?: AbortSignal,
+    ): Promise<TaskResourceUsageV1 | undefined>;
+  };
   historyImport: {
     select(signal: AbortSignal): Promise<string | undefined>;
   };
@@ -221,6 +268,24 @@ export interface IpcHandlerDependencies {
     authorize(preview: PreviewRef): Promise<void>;
     revoke(previewId: string): void;
   };
+  project: Pick<
+    ProjectService,
+    | "create"
+    | "createTaskWorkspaces"
+    | "deleteAgentReferenceIfOwned"
+    | "deleteTaskWorkspaces"
+    | "list"
+    | "listFiles"
+    | "openFolder"
+    | "pickFolder"
+    | "previewFile"
+    | "referenceFile"
+    | "referenceFileForAgentOwned"
+    | "relocate"
+    | "remove"
+    | "rename"
+    | "renameTask"
+  >;
   providerCatalog: { list(): Promise<unknown> | unknown };
   providerConfiguration: {
     apply(draft: ProviderProfileDraft): Promise<SafeProviderProfile>;
@@ -319,9 +384,11 @@ interface SenderEntry {
   readonly frame: TrustedSenderSnapshot;
   readonly historyMediaAccesses: Map<string, Set<ActiveHistoryMediaAccess>>;
   readonly historyRequests: Map<AbortController, string | null>;
+  readonly libraryRequests: Set<AbortController>;
   readonly pendingBatchEvents: Map<string, unknown[]>;
   pendingPreview: PendingPreview | undefined;
   readonly playbackAccesses: Map<string, ActivePlaybackAccess>;
+  readonly projectRequests: Set<AbortController>;
   readonly providerTests: Set<AbortController>;
   readonly preparedTasks: Map<string, PreparedTask>;
   readonly pendingTaskEvents: Map<string, unknown[]>;
@@ -462,6 +529,67 @@ function historyIpcFailure(error: unknown): IpcFailure {
     ? "History service unavailable"
     : "History task data is unavailable";
   return new IpcFailure(code, message);
+}
+
+function libraryIpcFailure(error: unknown): IpcFailure {
+  const code = error !== null && typeof error === "object" && "code" in error
+    ? error.code
+    : undefined;
+  switch (code) {
+    case "APPROVAL_FAILED":
+      return new IpcFailure(code, "Library approval unavailable");
+    case "INPUT_INVALID":
+      return new IpcFailure(code, "Invalid request");
+    case "NOT_FOUND":
+      return new IpcFailure(code, "Library record unavailable");
+    case "TASK_CANCELLED":
+      return new IpcFailure(code, "Library request cancelled");
+    case "TASK_INTERRUPTED":
+      return new IpcFailure(code, "Library service unavailable");
+    default:
+      return new IpcFailure("STORAGE_FAILED", "Library operation failed");
+  }
+}
+
+const projectFailureCodes = new Set([
+  "PROJECT_CONFLICT",
+  "PROJECT_FILE_INVALID_NODE",
+  "PROJECT_FILE_SCAN_LIMIT",
+  "PROJECT_FILE_UNAVAILABLE",
+  "PROJECT_INVALID_SELECTION",
+  "PROJECT_NAME_CONFLICT",
+  "PROJECT_UNAVAILABLE",
+  "TASK_WORKSPACE_UNAVAILABLE",
+]);
+
+const projectFailureChannels = new Set<IpcChannel>([
+  ipcChannels.batchStart,
+  ipcChannels.projectCreate,
+  ipcChannels.projectFilesList,
+  ipcChannels.projectFolderOpen,
+  ipcChannels.projectFilePreview,
+  ipcChannels.projectFileReference,
+  ipcChannels.projectFileAgentReference,
+  ipcChannels.projectList,
+  ipcChannels.projectPickFolder,
+  ipcChannels.projectRelocate,
+  ipcChannels.projectRemove,
+  ipcChannels.projectRename,
+  ipcChannels.taskRename,
+  ipcChannels.taskStart,
+]);
+
+function projectIpcFailure(
+  channel: IpcChannel,
+  error: unknown,
+): IpcFailure | undefined {
+  if (!projectFailureChannels.has(channel)) return undefined;
+  const code = error !== null && typeof error === "object" && "code" in error
+    ? error.code
+    : undefined;
+  return typeof code === "string" && projectFailureCodes.has(code)
+    ? new IpcFailure(code, "Project operation failed")
+    : undefined;
 }
 
 class HandlerRegistration implements Registration {
@@ -660,10 +788,12 @@ class HandlerRegistration implements Registration {
       frame,
       historyMediaAccesses: new Map(),
       historyRequests: new Map(),
+      libraryRequests: new Set(),
       pendingBatchEvents: new Map(),
       pendingPreview: undefined,
       pendingTaskEvents: new Map(),
       playbackAccesses: new Map(),
+      projectRequests: new Set(),
       providerTests: new Set(),
       preparedTasks: new Map(),
       readyBatches: new Set(),
@@ -784,6 +914,9 @@ class HandlerRegistration implements Registration {
         this.#requireUtilityReady();
         const entry = this.#getOrCreateEntry(sender, frame, send);
         const input = (request as IpcRequest<typeof ipcChannels.batchStart>).input;
+        const workspace = (
+          request as IpcRequest<typeof ipcChannels.batchStart>
+        ).workspace;
         const ids = Array.from(
           { length: input.topics.length + 1 },
           () => this.#dependencies.nextTaskId(),
@@ -801,6 +934,7 @@ class HandlerRegistration implements Registration {
         }
         this.#requireLiveEntry(entry);
         this.#claimBatch(entry, command.batch_id);
+        let workspaceReceipt: TaskWorkspaceCreationReceipt | undefined;
         try {
           this.#batchActivities.set(command.batch_id, batchActivitySchema.parse({
             active_index: null,
@@ -814,8 +948,18 @@ class HandlerRegistration implements Registration {
             schema_version: 1,
             total: command.input.topics.length,
           }));
+          workspaceReceipt = await this.#dependencies.project.createTaskWorkspaces(
+            [command.batch_id, ...command.child_task_ids],
+            workspace,
+          );
+          this.#requireLiveEntry(entry);
           this.#dependencies.utility.request(command);
         } catch (error) {
+          if (workspaceReceipt !== undefined) {
+            try {
+              await this.#dependencies.project.deleteTaskWorkspaces(workspaceReceipt);
+            } catch {}
+          }
           this.#releaseBatchCapture(entry, command.batch_id);
           throw error;
         }
@@ -871,6 +1015,13 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
+      case ipcChannels.taskResourceUsage:
+        return this.#readTaskResourceUsage(
+          (request as IpcRequest<typeof ipcChannels.taskResourceUsage>).task_id,
+          sender,
+          frame,
+          send,
+        );
       case ipcChannels.historyImportLegacy:
         return this.#importLegacy(sender, frame, send);
       case ipcChannels.historyExportTask:
@@ -894,6 +1045,161 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
+      case ipcChannels.libraryList:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.list(
+            request as RendererLibraryListQueryV1,
+            signal,
+          )
+        );
+      case ipcChannels.libraryGet:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.get(
+            (request as IpcRequest<typeof ipcChannels.libraryGet>).record_id,
+            signal,
+          )
+        );
+      case ipcChannels.libraryHistory:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.history(
+            (request as IpcRequest<typeof ipcChannels.libraryHistory>).record_id,
+            signal,
+          )
+        );
+      case ipcChannels.libraryMutate:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.mutate(
+            request as RendererLibraryMutationRequestV1,
+            signal,
+          )
+        );
+      case ipcChannels.libraryApprove:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.approve(
+            (request as IpcRequest<typeof ipcChannels.libraryApprove>).approval_id,
+            signal,
+          )
+        );
+      case ipcChannels.libraryDeny:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.deny(
+            (request as IpcRequest<typeof ipcChannels.libraryDeny>).approval_id,
+            signal,
+          )
+        );
+      case ipcChannels.libraryPending:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.pending(signal)
+        );
+      case ipcChannels.projectPickFolder:
+        return await this.#runProjectRequest(sender, frame, send, async () =>
+          await this.#dependencies.project.pickFolder() ?? {}
+        );
+      case ipcChannels.projectCreate: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectCreate
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.create(
+            projectRequest.selection_id,
+            projectRequest.display_name,
+          )
+        );
+      }
+      case ipcChannels.projectList:
+        return this.#runProjectRequest(sender, frame, send, async () => ({
+          projects: await this.#dependencies.project.list(),
+        }));
+      case ipcChannels.projectRelocate: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectRelocate
+        >;
+        return this.#runProjectRequest(sender, frame, send, async (signal) =>
+          await this.#dependencies.project.relocate(
+            projectRequest.project_id,
+            projectRequest.expected_revision,
+            signal,
+          ) ?? {}
+        );
+      }
+      case ipcChannels.projectRemove: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectRemove
+        >;
+        return this.#runProjectRequest(sender, frame, send, (signal) =>
+          this.#dependencies.project.remove(
+            projectRequest.project_id,
+            projectRequest.expected_revision,
+            signal,
+          )
+        );
+      }
+      case ipcChannels.projectRename: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectRename
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.rename(
+            projectRequest.project_id,
+            projectRequest.display_name,
+            projectRequest.expected_revision,
+          )
+        );
+      }
+      case ipcChannels.projectFilesList: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFilesList
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.listFiles(
+            projectRequest.scope,
+            projectRequest.node_id,
+            projectRequest.cursor,
+          )
+        );
+      }
+      case ipcChannels.projectFilePreview: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFilePreview
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.previewFile(
+            projectRequest.scope,
+            projectRequest.node_id,
+          )
+        );
+      }
+      case ipcChannels.projectFileReference: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFileReference
+        >;
+        return this.#referenceProjectFile(
+          projectRequest,
+          sender,
+          frame,
+          send,
+        );
+      }
+      case ipcChannels.projectFileAgentReference: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFileAgentReference
+        >;
+        return this.#referenceProjectFileForAgent(
+          projectRequest,
+          sender,
+          frame,
+          send,
+        );
+      }
+      case ipcChannels.projectFolderOpen: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFolderOpen
+        >;
+        return this.#runProjectRequest(sender, frame, send, async () => {
+          await this.#dependencies.project.openFolder(projectRequest.scope);
+          return {};
+        });
+      }
       case ipcChannels.providerCatalog:
         this.#requireActive();
         return { providers: await this.#dependencies.providerCatalog.list() };
@@ -1035,6 +1341,9 @@ class HandlerRegistration implements Registration {
           throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
         }
         const pipelineRequest = (request as IpcRequest<typeof ipcChannels.taskStart>).input;
+        const workspace = (
+          request as IpcRequest<typeof ipcChannels.taskStart>
+        ).workspace;
         this.#validatePreparedPipelineRequest(prepared, pipelineRequest);
         const command = parseCommand({
           ...this.#commandMetadata(),
@@ -1044,12 +1353,23 @@ class HandlerRegistration implements Registration {
         });
         this.#requireActive();
         let ownershipConsumed = false;
+        let workspaceReceipt: TaskWorkspaceCreationReceipt | undefined;
         try {
           this.#consumePrepared(entry, prepared);
           ownershipConsumed = true;
           this.#addSubscription(sender, frame, send, taskId, false);
+          workspaceReceipt = await this.#dependencies.project.createTaskWorkspaces(
+            [taskId],
+            workspace,
+          );
+          this.#requireLiveEntry(entry);
           this.#dependencies.utility.request(command);
         } catch (error) {
+          if (workspaceReceipt !== undefined) {
+            try {
+              await this.#dependencies.project.deleteTaskWorkspaces(workspaceReceipt);
+            } catch {}
+          }
           if (ownershipConsumed) {
             this.#removeTaskCapture(sender, taskId);
             this.#scheduleResourceCleanup(taskId);
@@ -1057,6 +1377,15 @@ class HandlerRegistration implements Registration {
           throw error;
         }
         return { task_id: taskId };
+      }
+      case ipcChannels.taskRename: {
+        const taskRequest = request as IpcRequest<typeof ipcChannels.taskRename>;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.renameTask(
+            taskRequest.task_id,
+            taskRequest.display_name,
+          )
+        );
       }
       case ipcChannels.taskPrepare:
         return this.#prepareTask(sender, frame, send);
@@ -1179,6 +1508,10 @@ class HandlerRegistration implements Registration {
       if (error instanceof IpcFailure) {
         return failure(channel, error.code, error.message);
       }
+      const projectFailure = projectIpcFailure(channel, error);
+      if (projectFailure !== undefined) {
+        return failure(channel, projectFailure.code, projectFailure.message);
+      }
       return failure(channel, "DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
     }
   }
@@ -1212,12 +1545,24 @@ class HandlerRegistration implements Registration {
       }
     }
     entry.providerTests.clear();
+    for (const controller of entry.projectRequests) {
+      if (!controller.signal.aborted) {
+        controller.abort(new DOMException("Project request revoked", "AbortError"));
+      }
+    }
+    entry.projectRequests.clear();
     for (const controller of entry.historyRequests.keys()) {
       if (!controller.signal.aborted) {
         controller.abort(new DOMException("History request revoked", "AbortError"));
       }
     }
     entry.historyRequests.clear();
+    for (const controller of entry.libraryRequests) {
+      if (!controller.signal.aborted) {
+        controller.abort(new DOMException("Library request revoked", "AbortError"));
+      }
+    }
+    entry.libraryRequests.clear();
     for (const accesses of entry.historyMediaAccesses.values()) {
       for (const access of accesses) this.#revokeHistoryMedia(access);
     }
@@ -1347,6 +1692,35 @@ class HandlerRegistration implements Registration {
           for (const access of accesses) this.#revokeHistoryMedia(access);
           throw error;
         }
+      },
+    );
+  }
+
+  async #readTaskResourceUsage(
+    taskId: TaskId,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<TaskResourceUsageV1> {
+    return this.#runHistoryRequest(
+      taskId,
+      sender,
+      frame,
+      send,
+      async (entry, signal) => {
+        const usage = await this.#dependencies.resourceUsage.load(taskId, signal);
+        this.#requireLiveEntry(entry);
+        return taskResourceUsageSchema.parse(usage ?? {
+          active_execution_ms: 0,
+          cache_eligible_lookups: null,
+          cache_hits: null,
+          first_response_ms: null,
+          generation_requests: 0,
+          input_tokens: null,
+          output_tokens: null,
+          schema_version: 1,
+          token_reporting: "not_applicable",
+        });
       },
     );
   }
@@ -1534,6 +1908,31 @@ class HandlerRegistration implements Registration {
       throw historyIpcFailure(error);
     } finally {
       entry.historyRequests.delete(controller);
+    }
+  }
+
+  async #runLibraryRequest<T>(
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    this.#requireUtilityReady();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const controller = new AbortController();
+    entry.libraryRequests.add(controller);
+    try {
+      const value = await operation(controller.signal);
+      this.#requireLiveEntry(entry);
+      return value;
+    } catch (error) {
+      if (!entry.active) {
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
+      }
+      if (error instanceof IpcFailure) throw error;
+      throw libraryIpcFailure(error);
+    } finally {
+      entry.libraryRequests.delete(controller);
     }
   }
 
@@ -1726,6 +2125,93 @@ class HandlerRegistration implements Registration {
       throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
     } finally {
       prepared.selectionInFlight = false;
+    }
+  }
+
+  async #runProjectRequest<T>(
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    this.#requireActive();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const controller = new AbortController();
+    entry.projectRequests.add(controller);
+    try {
+      const result = await operation(controller.signal);
+      this.#requireLiveEntry(entry);
+      return result;
+    } catch (error) {
+      this.#requireLiveEntry(entry);
+      throw error;
+    } finally {
+      entry.projectRequests.delete(controller);
+    }
+  }
+
+  async #referenceProjectFile(
+    request: IpcRequest<typeof ipcChannels.projectFileReference>,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<{ readonly display_name: string; readonly resource: ResourceRef }> {
+    this.#requireActive();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const prepared = this.#requirePrepared(entry, request.task_id);
+    if (prepared.selectionInFlight) {
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
+    }
+    prepared.selectionInFlight = true;
+    try {
+      const selected = await this.#dependencies.project.referenceFile(
+        request.scope,
+        request.node_id,
+        request.task_id,
+      );
+      if (
+        !this.#active ||
+        !entry.active ||
+        entry.preparedTasks.get(prepared.taskId) !== prepared ||
+        this.#isSenderDestroyed(entry.sender) ||
+        !this.#isCurrentFrame(entry.frame) ||
+        this.#isPreparedExpired(prepared)
+      ) {
+        this.#releasePrepared(entry, prepared, true);
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
+      }
+      const resource = resourceRefSchema.parse(selected.resource);
+      if (resource.task_id !== prepared.taskId) {
+        this.#releasePrepared(entry, prepared, true);
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
+      }
+      prepared.resources.set(resourceIdentity(resource), resource);
+      return { display_name: selected.display_name, resource };
+    } finally {
+      prepared.selectionInFlight = false;
+    }
+  }
+
+  async #referenceProjectFileForAgent(
+    request: IpcRequest<typeof ipcChannels.projectFileAgentReference>,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<AgentDocumentViewV1> {
+    this.#requireActive();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const reference = await this.#dependencies.project.referenceFileForAgentOwned(
+      request.scope,
+      request.node_id,
+    );
+    try {
+      this.#requireLiveEntry(entry);
+      return reference.view;
+    } catch (error) {
+      await this.#dependencies.project.deleteAgentReferenceIfOwned(
+        reference.ownership,
+      ).catch(() => undefined);
+      throw error;
     }
   }
 

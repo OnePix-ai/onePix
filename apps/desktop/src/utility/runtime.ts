@@ -13,6 +13,23 @@ import {
   type HistoryUtilityErrorV1,
   type HistoryVideoSaveGrantV1,
   type HistoryVideoSaveResultV1,
+  rendererLibraryAuditSchema,
+  rendererLibraryDetailSchema,
+  rendererLibraryListQuerySchema,
+  rendererLibraryMutationResultSchema,
+  rendererLibraryPageSchema,
+  rendererPendingLibraryApprovalSchema,
+  rendererLibrarySummarySchema,
+  rendererManagedLibraryRecordSchema,
+  type LibraryMutationResultV1,
+  type LibraryUtilityErrorV1,
+  type LibraryUtilityOperation,
+  type RendererLibraryAuditV1,
+  type RendererLibraryDetailV1,
+  type RendererLibraryListQueryV1,
+  type RendererLibraryMutationRequestV1,
+  type RendererLibraryPageV1,
+  type RendererPendingLibraryApprovalV1,
   type LegacyImportGrantV1,
   type ProviderUtilityControl,
   type UtilityCommand,
@@ -20,6 +37,18 @@ import {
   type BatchActivityItemV1,
   type BatchActivityV1,
 } from "@onepix/contracts";
+import {
+  LibraryInputError,
+  LibraryServiceError,
+  managedKnowledgeCollectionSchema,
+  managedKnowledgeDocumentSchema,
+  managedMemoryRecordSchema,
+  managedSkillRecordSchema,
+  type LibraryAuditEventV1,
+  type LibraryMutationCommandV1,
+  type ManagedLibraryRecordV1,
+  type PendingLibraryApprovalSummaryV1,
+} from "@onepix/library-management";
 import type {
   BatchCreateOutputV1,
   BatchItemV1,
@@ -38,6 +67,7 @@ import {
   type ContractVersion,
   type OnePixErrorRecord,
   type PipelineRequestV1,
+  type PipelineEventV1,
   type PreviewRef,
   type TaskEventPayloadV1,
   type TaskEventRecordV1,
@@ -104,6 +134,7 @@ export interface UtilityRuntimeOptions {
   };
   mediaRecovery?: MediaRecoveryService;
   historyService?: UtilityHistoryService;
+  libraryService?: UtilityLibraryService;
   onShutdown?(): void;
   previewService?: {
     render(
@@ -118,6 +149,18 @@ export interface UtilityRuntimeOptions {
     attach(command: UtilityCommand, port: UtilityBridgeMessagePort): void;
     dispose(): void;
   };
+}
+
+const MAX_ACTIVE_LIBRARY_OPERATIONS = 64;
+
+export interface UtilityLibraryService {
+  approve(approvalId: string): Promise<LibraryMutationResultV1>;
+  deny(approvalId: string): Promise<{ readonly denied: true }>;
+  get(recordId: string): Promise<ManagedLibraryRecordV1 | undefined>;
+  history(recordId: string, limit?: number): Promise<readonly LibraryAuditEventV1[]>;
+  list(): Promise<readonly ManagedLibraryRecordV1[]>;
+  mutate(command: LibraryMutationCommandV1): Promise<LibraryMutationResultV1>;
+  pendingApprovals(limit?: number): Promise<readonly PendingLibraryApprovalSummaryV1[]>;
 }
 
 export interface UtilityHistoryService {
@@ -157,6 +200,11 @@ interface HistoryRequestState {
   terminal: boolean;
 }
 
+interface LibraryRequestState {
+  readonly operation: LibraryUtilityOperation;
+  terminal: boolean;
+}
+
 export interface UtilityPipelineRunnerRequest {
   readonly definition: unknown;
   readonly input?: unknown;
@@ -185,6 +233,9 @@ export interface UtilityPipelineExecutionDependencies {
   } | undefined;
   readonly registry: {
     get(id: string, version: ContractVersion): unknown;
+  };
+  readonly resourceUsage?: {
+    observePipelineEvent(taskId: TaskId, event: PipelineEventV1): Promise<void>;
   };
   readonly providerTasks?: UtilityProviderTaskExecutionDependencies | undefined;
   readonly services: object;
@@ -402,7 +453,12 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     const controller = new AbortController();
     this.#active.set(taskId, controller);
     const state: ExecutionObserverState = { nextPipelineSequence: 0, terminalSeen: false };
-    const trackingObserver = trackExecutionObserver(observer, state);
+    const trackingObserver = trackExecutionObserver(
+      observer,
+      state,
+      taskId,
+      this.#dependencies.resourceUsage,
+    );
     const providerTasks = this.#dependencies.providerTasks;
     let lease: ProviderRegistryLease | undefined;
     let leasedSnapshot: ProviderConfigSnapshot | undefined;
@@ -602,6 +658,8 @@ function normalizePipelineFailure(error: unknown, signal: AbortSignal): OnePixEr
 function trackExecutionObserver(
   observer: PipelineExecutionObserver,
   state: ExecutionObserverState,
+  taskId: TaskId,
+  resourceUsage: UtilityPipelineExecutionDependencies["resourceUsage"],
 ): PipelineExecutionObserver {
   return {
     onEvent: async (payload) => {
@@ -610,6 +668,7 @@ function trackExecutionObserver(
           state.nextPipelineSequence,
           payload.event.sequence + 1,
         );
+        await resourceUsage?.observePipelineEvent(taskId, payload.event);
       }
       await observer.onEvent(payload);
       if (payload.kind === "pipeline") {
@@ -742,6 +801,8 @@ export function createUtilityRuntime(
   const activePreviews = new Map<string, ActivePreview>();
   const activeTasks = new Map<TaskId, Promise<void>>();
   const historyRequests = new Map<string, HistoryRequestState>();
+  const libraryRequests = new Map<string, LibraryRequestState>();
+  let activeLibraryOperations = 0;
   const usedHistoryGrants = new Set<string>();
   const providerRequests = new Map<string, ProviderRequestState>();
   const startupController = new AbortController();
@@ -750,6 +811,7 @@ export function createUtilityRuntime(
     options.coordinator === undefined &&
     options.batchService === undefined &&
     options.historyService === undefined &&
+    options.libraryService === undefined &&
     options.mediaRecovery === undefined;
   let listenerRemoved = false;
   let removeMessageListener: (() => void) | undefined;
@@ -782,6 +844,8 @@ export function createUtilityRuntime(
         if (!request.terminal) request.controller.abort();
       }
       historyRequests.clear();
+      for (const request of libraryRequests.values()) request.terminal = true;
+      libraryRequests.clear();
       for (const request of providerRequests.values()) {
         request.controller?.abort();
       }
@@ -1178,6 +1242,177 @@ export function createUtilityRuntime(
     finish();
   };
 
+  const postLibraryFailure = (
+    requestId: string,
+    operation: LibraryUtilityOperation,
+    error: unknown,
+  ): void => {
+    if (disposed) return;
+    post({
+      error: normalizeLibraryFailure(error),
+      operation,
+      request_id: requestId,
+      schema_version: 1,
+      timestamp: clock.now().toISOString(),
+      type: "library.failed",
+    });
+  };
+
+  const finishLibraryRequest = (
+    state: LibraryRequestState,
+    finish: () => void,
+  ): void => {
+    if (disposed || state.terminal) return;
+    state.terminal = true;
+    finish();
+  };
+
+  const runLibraryOperation = (
+    command: Extract<UtilityCommand, { type: `library.${string}` }>,
+  ): void => {
+    const operation = libraryOperation(command.type);
+    const service = options.libraryService;
+    if (service === undefined) {
+      postLibraryFailure(command.request_id, operation, {
+        code: "TASK_INTERRUPTED",
+      });
+      return;
+    }
+    const prior = libraryRequests.get(command.request_id);
+    if (prior !== undefined) {
+      prior.terminal = true;
+      return;
+    }
+    if (libraryRequests.size >= 4_096) {
+      postLibraryFailure(command.request_id, operation, {
+        code: "STORAGE_FAILED",
+      });
+      return;
+    }
+    if (activeLibraryOperations >= MAX_ACTIVE_LIBRARY_OPERATIONS) {
+      libraryRequests.set(command.request_id, {
+        operation,
+        terminal: true,
+      });
+      postLibraryFailure(command.request_id, operation, {
+        code: "STORAGE_FAILED",
+      });
+      return;
+    }
+    const state: LibraryRequestState = { operation, terminal: false };
+    libraryRequests.set(command.request_id, state);
+    activeLibraryOperations += 1;
+
+    void Promise.resolve().then(async () => {
+      switch (command.type) {
+        case "library.list": {
+          const page = await projectLibraryPage(
+            await service.list(),
+            canonicalRendererLibraryQuery(command.query),
+          );
+          finishLibraryRequest(state, () => post({
+            page,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "library.listed",
+          }));
+          return;
+        }
+        case "library.pending": {
+          const approvals = projectPendingLibraryApprovals(
+            await service.pendingApprovals(100),
+          );
+          finishLibraryRequest(state, () => post({
+            approvals,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "library.pending-listed",
+          }));
+          return;
+        }
+        case "library.get": {
+          const record = await service.get(command.record_id);
+          if (record === undefined) throw libraryNotFound;
+          const detail = projectLibraryDetail(
+            record,
+            await service.history(command.record_id, 200),
+          );
+          finishLibraryRequest(state, () => post({
+            detail,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "library.got",
+          }));
+          return;
+        }
+        case "library.history": {
+          const audit = projectLibraryAudit(
+            await service.history(command.record_id, 200),
+          );
+          finishLibraryRequest(state, () => post({
+            audit,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "library.history-listed",
+          }));
+          return;
+        }
+        case "library.mutate": {
+          const internal = await humanLibraryCommand(
+            service,
+            command.request,
+            clock.now().toISOString(),
+          );
+          const result = projectLibraryMutationResult(
+            await service.mutate(internal),
+          );
+          finishLibraryRequest(state, () => post({
+            request_id: command.request_id,
+            result,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "library.mutated",
+          }));
+          return;
+        }
+        case "library.approve": {
+          const result = projectLibraryMutationResult(
+            await service.approve(command.approval_id),
+          );
+          finishLibraryRequest(state, () => post({
+            request_id: command.request_id,
+            result,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "library.approved",
+          }));
+          return;
+        }
+        case "library.deny": {
+          const result = await service.deny(command.approval_id);
+          finishLibraryRequest(state, () => post({
+            request_id: command.request_id,
+            result,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "library.denied",
+          }));
+          return;
+        }
+      }
+    }).catch((error: unknown) => {
+      finishLibraryRequest(state, () => {
+        postLibraryFailure(command.request_id, operation, error);
+      });
+    }).finally(() => {
+      activeLibraryOperations -= 1;
+    });
+  };
+
   const runProviderOperation = (
     command: Extract<UtilityCommand, { type: `provider.${string}` }>,
   ): void => {
@@ -1512,6 +1747,15 @@ export function createUtilityRuntime(
       case "history.delete":
         runHistoryOperation(result.data);
         return;
+      case "library.list":
+      case "library.get":
+      case "library.mutate":
+      case "library.approve":
+      case "library.deny":
+      case "library.history":
+      case "library.pending":
+        runLibraryOperation(result.data);
+        return;
       case "preview.create":
         if (!initialized) {
           return;
@@ -1604,6 +1848,7 @@ export function createUtilityRuntime(
     options.batchService !== undefined ||
     options.coordinator !== undefined ||
     options.historyService !== undefined ||
+    options.libraryService !== undefined ||
     options.mediaRecovery !== undefined
   ) {
     const initialize = async (): Promise<void> => {
@@ -1718,5 +1963,257 @@ function normalizeHistoryFailure(error: unknown): HistoryUtilityErrorV1 {
       ? "History operation unavailable"
       : "History operation failed",
     retryable: candidate.retryable === true,
+  };
+}
+
+const libraryNotFound = Object.freeze({ code: "NOT_FOUND" });
+
+function libraryOperation(type: Extract<UtilityCommand, { type: `library.${string}` }>["type"]):
+  LibraryUtilityOperation {
+  switch (type) {
+    case "library.approve": return "approve";
+    case "library.deny": return "deny";
+    case "library.get": return "get";
+    case "library.history": return "history";
+    case "library.list": return "list";
+    case "library.mutate": return "mutate";
+    case "library.pending": return "pending";
+  }
+}
+
+function normalizeLibraryFailure(error: unknown): LibraryUtilityErrorV1 {
+  if (error instanceof LibraryInputError) {
+    return { code: "INPUT_INVALID", retryable: false };
+  }
+  if (error instanceof LibraryServiceError) {
+    return {
+      code: error.code === "approval_error" ? "APPROVAL_FAILED" : "STORAGE_FAILED",
+      retryable: false,
+    };
+  }
+  const code = error !== null && typeof error === "object" && "code" in error
+    ? error.code
+    : undefined;
+  if (code === "NOT_FOUND") return { code, retryable: false };
+  if (code === "TASK_CANCELLED") return { code, retryable: true };
+  if (code === "TASK_INTERRUPTED") return { code, retryable: true };
+  return { code: "STORAGE_FAILED", retryable: false };
+}
+
+function sameLibraryScope(
+  left: ManagedLibraryRecordV1["scope"],
+  right: ManagedLibraryRecordV1["scope"],
+): boolean {
+  return left.kind === right.kind && (
+    left.kind === "global" || (
+      right.kind === "project" && left.project_id === right.project_id
+    )
+  );
+}
+
+function rendererLibraryKind(record: ManagedLibraryRecordV1):
+  "knowledge" | "memory" | "skill" {
+  return record.kind === "memory" || record.kind === "skill"
+    ? record.kind
+    : "knowledge";
+}
+
+function libraryDisplayName(record: ManagedLibraryRecordV1): string {
+  if (record.kind === "memory") return record.name;
+  if (record.kind === "skill") return record.manifest.id;
+  return record.display_name;
+}
+
+function libraryVersion(record: ManagedLibraryRecordV1): string | undefined {
+  if (record.kind === "knowledge-collection") return record.version;
+  if (record.kind === "skill") return record.manifest.version;
+  return undefined;
+}
+
+function canonicalRendererLibraryQuery(
+  raw: Extract<UtilityCommand, { type: "library.list" }>["query"],
+): RendererLibraryListQueryV1 {
+  const query = rendererLibraryListQuerySchema.parse(raw);
+  return {
+    kind: query.kind,
+    limit: query.limit,
+    offset: query.offset,
+    ...(query.origin === undefined ? {} : { origin: query.origin }),
+    ...(query.scope === undefined ? {} : { scope: query.scope }),
+    ...(query.search === undefined ? {} : { search: query.search }),
+    ...(query.status === undefined ? {} : { status: query.status }),
+  };
+}
+
+function projectLibraryPage(
+  rawRecords: readonly ManagedLibraryRecordV1[],
+  query: RendererLibraryListQueryV1,
+): RendererLibraryPageV1 {
+  const search = query.search?.toLocaleLowerCase("en-US");
+  const filtered = rawRecords.map((record) => rendererManagedLibraryRecordSchema.parse(record))
+    .filter((record) => rendererLibraryKind(record) === query.kind)
+    .filter((record) => query.origin === undefined || record.origin === query.origin)
+    .filter((record) => query.scope === undefined || sameLibraryScope(record.scope, query.scope))
+    .filter((record) => query.status === undefined || record.status === query.status)
+    .filter((record) => search === undefined ||
+      record.id.toLocaleLowerCase("en-US").includes(search) ||
+      libraryDisplayName(record).toLocaleLowerCase("en-US").includes(search)
+    );
+  const items = filtered.slice(query.offset, query.offset + query.limit).map((record) => {
+    const version = libraryVersion(record);
+    return rendererLibrarySummarySchema.parse({
+      display_name: libraryDisplayName(record),
+      id: record.id,
+      kind: record.kind,
+      origin: record.origin,
+      revision: record.revision,
+      schema_version: 1,
+      scope: record.scope,
+      status: record.status,
+      updated_at: record.updated_at,
+      ...(version === undefined ? {} : { version }),
+    });
+  });
+  return rendererLibraryPageSchema.parse({
+    items,
+    schema_version: 1,
+    total: filtered.length,
+  });
+}
+
+function projectLibraryAudit(
+  events: readonly LibraryAuditEventV1[],
+): readonly RendererLibraryAuditV1[] {
+  return Object.freeze(events.slice(0, 200).map((event) =>
+    rendererLibraryAuditSchema.parse({
+      action: event.action,
+      actor: event.actor,
+      previous_digest: event.previous_digest,
+      result: event.result,
+      resulting_digest: event.resulting_digest,
+      schema_version: 1,
+      timestamp: event.timestamp,
+    })
+  ));
+}
+
+function projectPendingLibraryApprovals(
+  approvals: readonly PendingLibraryApprovalSummaryV1[],
+): readonly RendererPendingLibraryApprovalV1[] {
+  return Object.freeze(approvals.slice(0, 100).map((approval) =>
+    rendererPendingLibraryApprovalSchema.parse(approval)
+  ));
+}
+
+function projectLibraryDetail(
+  record: ManagedLibraryRecordV1,
+  audit: readonly LibraryAuditEventV1[],
+): RendererLibraryDetailV1 {
+  return rendererLibraryDetailSchema.parse({
+    audit: projectLibraryAudit(audit),
+    record: rendererManagedLibraryRecordSchema.parse(record),
+    schema_version: 1,
+  });
+}
+
+function projectLibraryMutationResult(
+  result: LibraryMutationResultV1,
+): LibraryMutationResultV1 {
+  return rendererLibraryMutationResultSchema.parse(result);
+}
+
+function currentPackagedReference(
+  current: ManagedLibraryRecordV1 | undefined,
+): { readonly id: string; readonly version: string } | undefined {
+  if (current?.kind !== "knowledge-collection" && current?.kind !== "skill") {
+    return undefined;
+  }
+  if (current.packaged_ref !== undefined) return current.packaged_ref;
+  if (current.origin !== "packaged") return undefined;
+  return {
+    id: current.id,
+    version: current.kind === "knowledge-collection"
+      ? current.version
+      : current.manifest.version,
+  };
+}
+
+async function humanLibraryCommand(
+  service: UtilityLibraryService,
+  request: RendererLibraryMutationRequestV1,
+  timestamp: string,
+): Promise<LibraryMutationCommandV1> {
+  if (request.operation !== "upsert") {
+    return {
+      actor: "human",
+      expected_revision: request.expected_revision,
+      operation: request.operation,
+      record_id: request.record_id,
+      schema_version: 1,
+    };
+  }
+  const current = await service.get(request.record_id);
+  const common = {
+    created_at: current?.created_at ?? timestamp,
+    id: request.record_id,
+    origin: "human-created" as const,
+    revision: request.expected_revision ?? 0,
+    schema_version: 1 as const,
+    scope: request.record.scope,
+    updated_at: timestamp,
+  };
+  const packagedRef = currentPackagedReference(current);
+  let record: ManagedLibraryRecordV1;
+  switch (request.record.kind) {
+    case "memory":
+      record = managedMemoryRecordSchema.parse({
+        ...common,
+        content: request.record.content,
+        kind: request.record.kind,
+        name: request.record.name,
+        status: current?.kind === "memory" ? current.status : "active",
+      });
+      break;
+    case "knowledge-collection":
+      record = managedKnowledgeCollectionSchema.parse({
+        ...common,
+        description: request.record.description,
+        display_name: request.record.display_name,
+        kind: request.record.kind,
+        ...(packagedRef === undefined ? {} : { packaged_ref: packagedRef }),
+        status: current?.kind === "knowledge-collection" ? current.status : "active",
+        version: request.record.version,
+      });
+      break;
+    case "knowledge-document":
+      record = managedKnowledgeDocumentSchema.parse({
+        ...common,
+        collection_id: request.record.collection_id,
+        content: request.record.content,
+        display_name: request.record.display_name,
+        kind: request.record.kind,
+        status: current?.kind === "knowledge-document" ? current.status : "active",
+      });
+      break;
+    case "skill": {
+      const currentStatus = current?.kind === "skill" ? current.status : "draft";
+      record = managedSkillRecordSchema.parse({
+        ...common,
+        kind: request.record.kind,
+        manifest: request.record.manifest,
+        ...(packagedRef === undefined ? {} : { packaged_ref: packagedRef }),
+        status: currentStatus === "invalid" ? "draft" : currentStatus,
+        validation_issues: [],
+      });
+      break;
+    }
+  }
+  return {
+    actor: "human",
+    expected_revision: request.expected_revision,
+    operation: "upsert",
+    record,
+    record_id: request.record_id,
+    schema_version: 1,
   };
 }

@@ -16,10 +16,12 @@ import {
   type TaskId,
   type TaskMetadata,
   type TaskRunV1,
+  type TaskWorkspaceRecordV1,
 } from "@onepix/domain";
 import type {
   HistoryReconcileResult,
   HistoryStoredBundle,
+  StoredProjectV1,
 } from "@onepix/persistence";
 import { describe, expect, it } from "vitest";
 
@@ -199,6 +201,183 @@ function addBundle(
 }
 
 describe("desktop history projection", () => {
+  it("groups only currently resolving projects before statistics, sorting, and pagination", async () => {
+    const repository = new FakeHistoryRepository();
+    const projectA = "project_01k00000000000000000000000";
+    const projectB = "project_02k00000000000000000000000";
+    const removedProject = "project_03k00000000000000000000000";
+    const projectRecords = new Map<string, StoredProjectV1>([
+      [projectA, {
+        created_at: "2026-08-12T09:00:00.000Z",
+        display_name: "Project A",
+        project_id: projectA,
+        revision: 0,
+        root_path: "/trusted/project-a",
+        schema_version: 1,
+        updated_at: "2026-08-12T09:00:00.000Z",
+      }],
+      [projectB, {
+        created_at: "2026-08-12T09:00:00.000Z",
+        display_name: "Project B",
+        project_id: projectB,
+        revision: 0,
+        root_path: "/trusted/project-b",
+        schema_version: 1,
+        updated_at: "2026-08-12T09:00:00.000Z",
+      }],
+    ]);
+    const workspaces = new Map<TaskId, TaskWorkspaceRecordV1>();
+    const usageReads: TaskId[] = [];
+    const selectedUsage = {
+      active_execution_ms: 125,
+      cache_eligible_lookups: 4,
+      cache_hits: 3,
+      first_response_ms: 42,
+      generation_requests: 2,
+      input_tokens: 120,
+      output_tokens: 48,
+      schema_version: 1 as const,
+      token_reporting: "complete" as const,
+    };
+    const fixtures = [
+      ["task_group_a_1", "A first", projectA, "completed"],
+      ["task_group_a_2", "A second", projectA, "failed"],
+      ["task_group_b_1", "B only", projectB, "completed"],
+      ["task_group_absent", "Absent workspace", undefined, "completed"],
+      ["task_group_removed", "Removed project", removedProject, "cancelled"],
+    ] as const;
+    for (const [index, [rawTaskId, title, projectId, status]] of fixtures.entries()) {
+      const taskId = rawTaskId as TaskId;
+      const createdAt = `2026-08-12T09:0${index}:00.000Z`;
+      addBundle(repository, bundle(
+        run(taskId, "standard", createdAt, status),
+        metadata(taskId, createStandardInput({
+          mode: "fixed",
+          schema_version: 1,
+          text: title,
+          title,
+        }, { defaultTemplate: TEMPLATE })),
+        storyboard(taskId, title),
+      ));
+      if (projectId !== undefined) {
+        workspaces.set(taskId, {
+          created_at: createdAt,
+          display_title: taskId === "task_group_a_2" ? "Renamed A task" : title,
+          output_policy: "project",
+          project_id: projectId,
+          schema_version: 1,
+          task_id: taskId,
+          updated_at: createdAt,
+        });
+      }
+    }
+    const service = createDesktopHistoryService(
+      repository,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        projects: { get: async (projectId) => projectRecords.get(projectId) },
+        resourceUsage: {
+          load: async (taskId) => {
+            usageReads.push(taskId);
+            return taskId === "task_group_a_2" ? selectedUsage : undefined;
+          },
+        },
+        workspaces: { load: async (taskId) => workspaces.get(taskId) },
+      },
+    );
+
+    const projectPage = await service.list({
+      group: { kind: "project", project_id: projectA },
+      page: 2,
+      page_size: 1,
+      schema_version: 1,
+      sort: "created_asc",
+    }, SIGNAL);
+    expect(projectPage).toMatchObject({
+      page: 2,
+      stats: { completed: 1, failed: 1, total: 2 },
+      total: 2,
+      total_pages: 2,
+    });
+    expect(projectPage.items).toEqual([
+      expect.objectContaining({
+        project_id: projectA,
+        task_id: "task_group_a_2",
+        title: "Renamed A task",
+      }),
+    ]);
+    const projectBPage = await service.list({
+      group: { kind: "project", project_id: projectB },
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      sort: "created_asc",
+    }, SIGNAL);
+    expect(projectBPage).toMatchObject({
+      items: [expect.objectContaining({
+        project_id: projectB,
+        task_id: "task_group_b_1",
+      })],
+      stats: { completed: 1, total: 1 },
+      total: 1,
+    });
+    const otherPage = await service.list({
+      group: { kind: "other" },
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      sort: "created_asc",
+    }, SIGNAL);
+    expect(otherPage.items.map(({ project_id, task_id }) => ({ project_id, task_id })))
+      .toEqual([
+        { project_id: undefined, task_id: "task_group_absent" },
+        { project_id: undefined, task_id: "task_group_removed" },
+      ]);
+    expect(otherPage.stats).toMatchObject({ cancelled: 1, completed: 1, total: 2 });
+    expect(usageReads).toEqual([]);
+    const renamed = await service.get("task_group_a_2" as TaskId, SIGNAL);
+    expect(renamed.summary).toMatchObject({
+      project_id: projectA,
+      task_id: "task_group_a_2",
+      title: "Renamed A task",
+    });
+    expect(renamed.resource_usage).toEqual(selectedUsage);
+    expect(usageReads).toEqual(["task_group_a_2"]);
+  });
+
+  it("applies search and status filters before statistics", async () => {
+    const repository = new FakeHistoryRepository();
+    for (const [taskId, title, status] of [
+      ["task_filtered_completed", "Selected", "completed"],
+      ["task_filtered_failed", "Selected", "failed"],
+      ["task_filtered_other", "Not selected", "completed"],
+    ] as const) {
+      addBundle(repository, bundle(
+        run(taskId as TaskId, "standard", "2026-08-12T09:00:00.000Z", status),
+        metadata(taskId as TaskId, createStandardInput({
+          mode: "fixed",
+          schema_version: 1,
+          text: title,
+          title,
+        }, { defaultTemplate: TEMPLATE })),
+      ));
+    }
+    const page = await createDesktopHistoryService(repository).list({
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      search: "Selected",
+      sort: "created_desc",
+      status: "failed",
+    }, SIGNAL);
+
+    expect(page.stats).toMatchObject({ completed: 0, failed: 1, total: 1 });
+    expect(page.total).toBe(1);
+  });
+
   it("projects the five current pipelines, both Standard modes, and legacy", async () => {
     const repository = new FakeHistoryRepository();
     const standardGenerateId = "task_standard_generate" as TaskId;
@@ -286,6 +465,7 @@ describe("desktop history projection", () => {
 
     const service = createDesktopHistoryService(repository);
     const page = await service.list({
+      group: { kind: "other" },
       page: 1,
       page_size: 20,
       schema_version: 1,
@@ -315,6 +495,11 @@ describe("desktop history projection", () => {
     expect(factKeys[4]).toContain("source_kind");
     expect(factKeys[5]).toContain("source_kind");
     expect(factKeys[6]).toEqual([]);
+    expect(page.items[6]).toMatchObject({
+      pipeline_id: "legacy-history",
+      task_id: legacyId,
+    });
+    expect(page.items[6]).not.toHaveProperty("project_id");
     expect(page.items[0]).toMatchObject({
       duration_seconds: 4,
       frame_count: 2,
@@ -427,7 +612,7 @@ describe("desktop history projection", () => {
       sort: "created_desc",
       status: "failed",
     }, SIGNAL)).resolves.toMatchObject({
-      stats: { completed: 3, failed: 1, total: 4 },
+      stats: { completed: 0, failed: 1, total: 1 },
       total: 1,
       total_pages: 1,
     });

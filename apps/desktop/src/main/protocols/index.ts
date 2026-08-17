@@ -23,6 +23,7 @@ import {
   createTemplateProtocolHandler,
   type VerifiedTemplateBundleLoader,
 } from "./template-protocol.js";
+import { ProjectPreviewProtocol } from "../project-preview-protocol.js";
 
 export {
   RenderGrantRegistry,
@@ -70,6 +71,13 @@ export {
   type ActivePlaybackAccess,
   type AuthorizedPlayback,
 } from "./playback-protocol.js";
+export {
+  createProjectPreviewProtocolHandler,
+  ProjectPreviewProtocol,
+  type ProjectFileIdentity,
+  type ProjectPreviewGrantInput,
+  type ProjectPreviewMediaType,
+} from "../project-preview-protocol.js";
 
 export const privilegedProtocolSchemes = [
   Object.freeze({
@@ -100,6 +108,7 @@ export const privilegedProtocolSchemes = [
     }),
     scheme: "onepix-media",
   }),
+  ProjectPreviewProtocol.privilegedScheme,
 ];
 Object.freeze(privilegedProtocolSchemes);
 
