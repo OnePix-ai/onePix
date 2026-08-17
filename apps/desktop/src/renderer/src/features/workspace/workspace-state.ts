@@ -39,6 +39,7 @@ interface NewTaskState extends TaskWorkspaceSelectionV1 {
 }
 
 export interface WorkspaceState {
+  readonly contextCollapsed: boolean;
   readonly destination: WorkspaceDestination;
   readonly drawer: WorkspaceDrawer | undefined;
   readonly newTask: NewTaskState;
@@ -52,6 +53,8 @@ export interface InitialWorkspaceStateOptions {
 }
 
 export type WorkspaceAction =
+  | { readonly type: "context.collapse" }
+  | { readonly type: "context.expand"; readonly viewport_width: number }
   | { readonly type: "destination.navigate"; readonly destination: WorkspaceDestination }
   | { readonly type: "draft.locked" }
   | { readonly type: "drawer.close" }
@@ -211,6 +214,7 @@ export function initialWorkspaceState(
 ): WorkspaceState {
   const viewportWidth = options.viewportWidth ?? 1_280;
   return {
+    contextCollapsed: false,
     destination: { kind: "new-task" },
     drawer: undefined,
     newTask: freshNewTask(),
@@ -238,6 +242,21 @@ export function reduceWorkspaceState(
   action: WorkspaceAction,
 ): WorkspaceState {
   switch (action.type) {
+    case "context.collapse":
+      return { ...state, contextCollapsed: true };
+    case "context.expand":
+      return {
+        ...state,
+        contextCollapsed: false,
+        panelWidths: clampWorkspacePanelWidths(
+          {
+            ...state.panelWidths,
+            context: WORKSPACE_PANEL_DEFAULTS.context,
+          },
+          action.viewport_width,
+          "context",
+        ),
+      };
     case "destination.navigate":
       return { ...state, destination: action.destination, drawer: undefined };
     case "draft.locked":

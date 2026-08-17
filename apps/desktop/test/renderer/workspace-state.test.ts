@@ -67,6 +67,54 @@ describe("workspace state", () => {
     }).drawer).toBeUndefined();
   });
 
+  test("collapses context independently and expands to the default width", () => {
+    const resized = reduceWorkspaceState(
+      initialWorkspaceState({ viewportWidth: 1_280 }),
+      {
+        panel: "context",
+        type: "panels.resize",
+        value: 420,
+        viewport_width: 1_280,
+      },
+    );
+
+    const collapsed = reduceWorkspaceState(resized, {
+      type: "context.collapse",
+    });
+    expect(collapsed.contextCollapsed).toBe(true);
+    expect(collapsed.panelWidths.context).toBe(418);
+
+    const navigated = reduceWorkspaceState(collapsed, {
+      destination: { kind: "templates" },
+      type: "destination.navigate",
+    });
+    expect(navigated.contextCollapsed).toBe(true);
+
+    const expanded = reduceWorkspaceState(navigated, {
+      type: "context.expand",
+      viewport_width: 1_280,
+    });
+    expect(expanded.contextCollapsed).toBe(false);
+    expect(expanded.panelWidths.context).toBe(260);
+  });
+
+  test("keeps collapse session state across viewport changes without opening a drawer", () => {
+    const collapsed = reduceWorkspaceState(
+      initialWorkspaceState({ viewportWidth: 1_280 }),
+      { type: "context.collapse" },
+    );
+    const medium = reduceWorkspaceState(collapsed, {
+      type: "panels.viewport-resized",
+      viewport_width: 900,
+    });
+
+    expect(medium).toMatchObject({
+      contextCollapsed: true,
+      drawer: undefined,
+      viewport: "medium",
+    });
+  });
+
   test("resets a draft and selected project when that project is removed", () => {
     const selected = reduceWorkspaceState(initialWorkspaceState(), {
       project_id: PROJECT_A,
