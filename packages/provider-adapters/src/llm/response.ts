@@ -20,6 +20,16 @@ const typedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(
   "byteLength",
 )?.get;
 
+function isSafeProviderHeaderName(name: string): boolean {
+  return ![
+    "authorization",
+    "rawbody",
+    "rawproviderresponse",
+    "rawmodelresponse",
+    "rawresponse",
+  ].includes(name.replace(/[^A-Za-z0-9]/gu, "").toLowerCase());
+}
+
 const providerUsageSchema = z.object({
   completion_tokens: z.number().int().safe().nonnegative(),
   prompt_tokens: z.number().int().safe().nonnegative(),
@@ -191,13 +201,32 @@ function snapshotHeaders(value: unknown): Readonly<Record<string, string>> {
   ) {
     throw invalidResponse();
   }
-  const headers: Record<string, string> = Object.create(null);
+  const capturedHeaders: Record<string, string> = Object.create(null);
   for (const key of Reflect.ownKeys(value)) {
     if (typeof key !== "string") throw invalidResponse();
     const headerValue = ownEnumerableData(value, key);
     if (typeof headerValue !== "string") throw invalidResponse();
-    headers[key] = headerValue;
+    Object.defineProperty(capturedHeaders, key, {
+      configurable: false,
+      enumerable: true,
+      value: headerValue,
+      writable: false,
+    });
   }
+  const headerEntries: Array<[string, string]> = [];
+  for (const [key, headerValue] of Object.entries(capturedHeaders)) {
+    if (
+      !isSafeProviderHeaderName(key) ||
+      typeof headerValue !== "string" ||
+      /[\r\n]/u.test(key) ||
+      /[\r\n]/u.test(headerValue) ||
+      key.toLowerCase() === "cookie" ||
+      key.toLowerCase() === "host" ||
+      key.toLowerCase() === ":authority"
+    ) throw invalidResponse();
+    headerEntries.push([key, headerValue]);
+  }
+  const headers = Object.fromEntries(headerEntries);
   return Object.freeze(headers);
 }
 

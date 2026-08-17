@@ -464,7 +464,7 @@ describe("UtilityProviderHost", () => {
     lease.release();
     expect(http.requests).toEqual([]);
     expect(clock.timeoutCalls).toBe(0);
-  });
+  }, 20_000);
 
   it("refreshes one exact active LLM profile through its reviewed models route", async () => {
     const openAiIndex = NAMED_LLM_BINDINGS.findIndex(

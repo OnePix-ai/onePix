@@ -441,6 +441,32 @@ describe("strict OpenAI chat response", () => {
   });
 
   it.each([
+    ["reflected authorization", { authorization: "Bearer reflected-secret" }],
+    ["raw response material", { "raw-response": "reflected-secret" }],
+    ["reserved cookie", { cookie: "session=reflected-secret" }],
+    ["reserved host", { host: "secret.invalid" }],
+    ["reserved authority", { ":authority": "secret.invalid" }],
+    ["line break in name", { "x-safe\r\nsecret": "value" }],
+    ["line break in value", { "x-safe": "value\r\nsecret" }],
+  ])("rejects %s response headers before exposing response data", (_name, headers) => {
+    expect(() => parseLlmChatResponse(
+      OPENAI_BINDING,
+      OPENAI_PROFILE,
+      TEXT_REQUEST,
+      { ...completion(), headers },
+    )).toThrowError(new TypeError("LLM chat response was invalid"));
+  });
+
+  it("retains a safe bounded response header", () => {
+    expect(parseLlmChatResponse(
+      OPENAI_BINDING,
+      OPENAI_PROFILE,
+      TEXT_REQUEST,
+      { ...completion(), headers: { "retry-after": "1" } },
+    )).toMatchObject({ response: "Quiet city" });
+  });
+
+  it.each([
     ["invalid JSON", "{\"city\":"],
     ["JSON string", "\"quiet\""],
   ])("rejects %s content in JSON mode", (_name, content) => {

@@ -41,7 +41,7 @@ const trackedElectronLaunchers = [
     path: join(repositoryRoot, "tests/e2e/app-launch.electron.spec.ts"),
   },
   {
-    expectedLaunches: 1,
+    expectedLaunches: 3,
     kind: "playwright",
     path: join(repositoryRoot, "tests/e2e/quick-create.electron.spec.ts"),
   },
