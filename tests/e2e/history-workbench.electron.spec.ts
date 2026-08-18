@@ -10,11 +10,11 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
+import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const desktopRoot = join(repositoryRoot, "apps", "desktop");
 const legacyFixture = join(
   repositoryRoot,
   "tests",
@@ -116,11 +116,9 @@ test("runs the production History Workbench offline without leaking native paths
 
   try {
     electronApp = await _electron.launch({
-      args: [
+      args: onePixElectronArgs(profilePath, [
         "--force-color-profile=srgb",
-        desktopRoot,
-        `--user-data-dir=${profilePath}`,
-      ],
+      ]),
       chromiumSandbox: true,
       cwd: repositoryRoot,
       executablePath: electronExecutable,

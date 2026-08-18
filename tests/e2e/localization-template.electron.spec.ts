@@ -1,6 +1,6 @@
 import { mkdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -10,11 +10,11 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
+import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const desktopRoot = join(repositoryRoot, "apps", "desktop");
 
 interface Runtime {
   readonly application: ElectronApplication;
@@ -26,11 +26,9 @@ async function launchRuntime(
   errors: string[],
 ): Promise<Runtime> {
   const application = await _electron.launch({
-    args: [
+    args: onePixElectronArgs(profilePath, [
       "--force-color-profile=srgb",
-      desktopRoot,
-      `--user-data-dir=${profilePath}`,
-    ],
+    ]),
     chromiumSandbox: true,
     cwd: repositoryRoot,
     executablePath: electronExecutable,

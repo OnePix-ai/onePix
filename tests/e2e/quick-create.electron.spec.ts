@@ -13,11 +13,11 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
+import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const desktopRoot = join(repositoryRoot, "apps", "desktop");
 const DETERMINISTIC_SELECTION = {
   model_id: "fixture",
   profile_id: "provider_profile_00000000000000000000000000",
@@ -167,12 +167,10 @@ async function launchNamedLlmApp(profilePath: string): Promise<{
   readonly page: Page;
 }> {
   const app = await _electron.launch({
-    args: [
+    args: onePixElectronArgs(profilePath, [
       "--force-color-profile=srgb",
       "--lang=en-US",
-      desktopRoot,
-      `--user-data-dir=${profilePath}`,
-    ],
+    ]),
     chromiumSandbox: true,
     cwd: repositoryRoot,
     executablePath: electronExecutable,
@@ -388,12 +386,10 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
   await mkdir(profilePath, { recursive: true });
   try {
     const app = await _electron.launch({
-      args: [
+      args: onePixElectronArgs(profilePath, [
         "--force-color-profile=srgb",
         "--lang=en-US",
-        desktopRoot,
-        `--user-data-dir=${profilePath}`,
-      ],
+      ]),
       chromiumSandbox: true,
       cwd: repositoryRoot,
       executablePath: electronExecutable,
@@ -680,12 +676,10 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
   await mkdir(profilePath, { recursive: true });
   try {
     const app = await _electron.launch({
-      args: [
+      args: onePixElectronArgs(profilePath, [
         "--force-color-profile=srgb",
         "--lang=en-US",
-        desktopRoot,
-        `--user-data-dir=${profilePath}`,
-      ],
+      ]),
       chromiumSandbox: true,
       cwd: repositoryRoot,
       executablePath: electronExecutable,

@@ -283,7 +283,11 @@ async function bootstrap(): Promise<void> {
     ),
   );
 
-  const appRoot = normalize(app.getAppPath());
+  const appRoot = normalize(
+    app.isPackaged
+      ? app.getAppPath()
+      : join(import.meta.dirname, "..", ".."),
+  );
   const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
     app.isPackaged ? "packaged" : "development",
     process.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES,

@@ -11,11 +11,11 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
+import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const desktopRoot = join(repositoryRoot, "apps", "desktop");
 const DETERMINISTIC_SELECTION = {
   model_id: "fixture",
   profile_id: "provider_profile_00000000000000000000000000",
@@ -221,12 +221,10 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
   await mkdir(profilePath, { recursive: true });
   try {
     const app = await _electron.launch({
-      args: [
+      args: onePixElectronArgs(profilePath, [
         "--force-color-profile=srgb",
         "--lang=en-US",
-        desktopRoot,
-        `--user-data-dir=${profilePath}`,
-      ],
+      ]),
       chromiumSandbox: true,
       cwd: repositoryRoot,
       executablePath: electronExecutable,

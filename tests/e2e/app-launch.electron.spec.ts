@@ -16,6 +16,7 @@ import { productIdentity } from "@onepix/contracts";
 import { computeTemplateBundleDigest } from "@onepix/resources";
 
 import { trustedAppUrl } from "../../apps/desktop/src/main/security-policy.js";
+import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutablePath = require("electron") as string;
@@ -156,12 +157,10 @@ const test = base.extend<ElectronFixtures>({
   },
   electronApp: async ({ profilePath, resourcesPath, runtimeLog }, use) => {
     const electronApp = await electron.launch({
-      args: [
+      args: onePixElectronArgs(profilePath, [
         "--force-color-profile=srgb",
         "--lang=en-US",
-        desktopRoot,
-        `--user-data-dir=${profilePath}`,
-      ],
+      ]),
       cwd: repositoryRoot,
       executablePath: electronExecutablePath,
       env: {
@@ -243,6 +242,7 @@ async function expectSecureLaunch(
       "providers",
       "resource",
       "settings",
+      "storage",
       "task",
       "templates",
       "updates",
@@ -607,12 +607,10 @@ test("persists provider settings and encrypted credentials without echo", async 
 
   const relaunchLog: string[] = [];
   const relaunched = await electron.launch({
-    args: [
+    args: onePixElectronArgs(profilePath, [
       "--force-color-profile=srgb",
       "--lang=en-US",
-      desktopRoot,
-      `--user-data-dir=${profilePath}`,
-    ],
+    ]),
     cwd: repositoryRoot,
     executablePath: electronExecutablePath,
     env: {
