@@ -16,30 +16,45 @@ const sessionRoot = process.platform === "win32"
   ? "C:\\onepix-release-hardening-lifecycle\\session"
   : "/tmp/onepix-release-hardening-lifecycle/session";
 const installRoot = join(sessionRoot, "install");
-const profileRoot = join(sessionRoot, "profile");
+const onePixRoot = join(sessionRoot, "home", ".onepix");
+
+const phaseEvidence = lifecyclePhaseOrder.map((phase, index) => ({
+  phase,
+  protected_user_data: phase === "cleanup"
+    ? "DESTROYED_TEST_FIXTURE"
+    : index === 0
+      ? "BASELINE"
+      : "UNCHANGED",
+  status: "PASS" as const,
+}));
 
 describe("ReleaseHardening lifecycle policy", () => {
-  it("requires distinct install and profile roots contained by one isolated session", () => {
+  it("requires distinct install and .onepix roots contained by one isolated session", () => {
     expect(assertIsolatedLifecycleRoots({
       installRoot,
-      profileRoot,
+      onePixRoot,
       sessionRoot,
-    })).toEqual({ installRoot, profileRoot, sessionRoot });
+    })).toEqual({ installRoot, onePixRoot, sessionRoot });
     expect(() => assertIsolatedLifecycleRoots({
-      installRoot: profileRoot,
-      profileRoot,
+      installRoot: onePixRoot,
+      onePixRoot,
       sessionRoot,
     })).toThrow("distinct");
     expect(() => assertIsolatedLifecycleRoots({
       installRoot: join(sessionRoot, "..", "outside"),
-      profileRoot,
+      onePixRoot,
       sessionRoot,
     })).toThrow("inside the session root");
     expect(() => assertIsolatedLifecycleRoots({
       installRoot: "relative/install",
-      profileRoot,
+      onePixRoot,
       sessionRoot,
     })).toThrow("absolute");
+    expect(() => assertIsolatedLifecycleRoots({
+      installRoot,
+      onePixRoot: join(sessionRoot, "profile"),
+      sessionRoot,
+    })).toThrow(/\.onepix/iu);
   });
 
   it("builds shell-free macOS DMG and ZIP argv plans", () => {
@@ -49,7 +64,7 @@ describe("ReleaseHardening lifecycle policy", () => {
       installRoot,
       mountRoot: join(sessionRoot, "mount"),
       platform: "darwin",
-      profileRoot,
+      onePixRoot,
       sessionRoot,
     });
     expect(dmg.install).toEqual([
@@ -78,7 +93,7 @@ describe("ReleaseHardening lifecycle policy", () => {
     ]);
     expect(dmg.uninstall).toEqual({
       appPath: join(installRoot, "onePix.app"),
-      retainProfileRoot: profileRoot,
+      retainOnePixRoot: onePixRoot,
     });
 
     const zip = createLifecycleCommandPlan({
@@ -87,7 +102,7 @@ describe("ReleaseHardening lifecycle policy", () => {
       installRoot,
       mountRoot: join(sessionRoot, "expanded"),
       platform: "darwin",
-      profileRoot,
+      onePixRoot,
       sessionRoot,
     });
     expect(zip.install).toEqual([
@@ -117,7 +132,7 @@ describe("ReleaseHardening lifecycle policy", () => {
       artifactPath: installerPath,
       installRoot,
       platform: "win32",
-      profileRoot,
+      onePixRoot,
       sessionRoot,
     });
     expect(plan.install).toEqual([{
@@ -128,7 +143,7 @@ describe("ReleaseHardening lifecycle policy", () => {
       args: ["/S"],
       executable: join(installRoot, "Uninstall onePix.exe"),
       perUser: true,
-      retainProfileRoot: profileRoot,
+      retainOnePixRoot: onePixRoot,
     });
     expect(JSON.stringify(plan)).not.toMatch(/cmd\.exe|powershell|deleteAppData/iu);
   });
@@ -178,7 +193,7 @@ describe("ReleaseHardening lifecycle policy", () => {
       channel: "stable",
       local_status: "PASS",
       mode: "current_unsigned_simulation",
-      phases: lifecyclePhaseOrder.map((phase) => ({ phase, status: "PASS" })),
+      phases: phaseEvidence,
       retention: {
         credential_reference: true,
         history: true,
@@ -210,7 +225,7 @@ describe("ReleaseHardening lifecycle policy", () => {
       channel: "rc",
       local_status: "PASS",
       mode: "protected_candidate_simulation",
-      phases: lifecyclePhaseOrder.map((phase) => ({ phase, status: "PASS" })),
+      phases: phaseEvidence,
       retention: {
         credential_reference: true,
         history: true,

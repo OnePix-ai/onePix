@@ -33,13 +33,15 @@ export async function scanReleaseHardeningProductionSources(repositoryRoot, opti
   ]);
   const sourceFiles = [...desktopSources, ...packageSources];
   const paths = {
+    localConfig: join(root, "electron-builder.yml"),
     releaseConfig: join(root, "electron-builder.release.yml"),
     updateApi: join(root, "apps", "desktop", "src", "preload", "update-api.ts"),
     workflow: join(root, ".github", "workflows", "desktop-build.yml"),
     workspace: join(root, "pnpm-workspace.yaml"),
   };
-  const [releaseConfigSource, updateApiSource, workflowSource, workspaceSource] =
+  const [localConfigSource, releaseConfigSource, updateApiSource, workflowSource, workspaceSource] =
     await Promise.all([
+      readText(paths.localConfig),
       readText(paths.releaseConfig),
       readText(paths.updateApi),
       readText(paths.workflow),
@@ -54,6 +56,9 @@ export async function scanReleaseHardeningProductionSources(repositoryRoot, opti
       path: paths.releaseConfig,
       source: releaseConfigSource,
     }, {
+      path: paths.localConfig,
+      source: localConfigSource,
+    }, {
       path: paths.workflow,
       source: workflowSource,
     }],
@@ -61,8 +66,9 @@ export async function scanReleaseHardeningProductionSources(repositoryRoot, opti
   );
   assertUpdateMethods(updateApiSource);
   assertNoUpdateModal(desktopSources, root);
-  assertProtectedReleaseConfig(releaseConfigSource);
+  assertProtectedReleaseConfig(localConfigSource, releaseConfigSource);
   assertNoMutableBinarySources([
+    { path: paths.localConfig, source: localConfigSource },
     { path: paths.releaseConfig, source: releaseConfigSource },
     { path: paths.workflow, source: workflowSource },
   ], root);
@@ -182,8 +188,9 @@ function assertNoUpdateModal(files, repositoryRoot) {
   }
 }
 
-function assertProtectedReleaseConfig(source) {
-  const value = parseYaml(source);
+function assertProtectedReleaseConfig(localSource, releaseSource) {
+  const local = parseYaml(localSource);
+  const value = parseYaml(releaseSource);
   if (
     value?.directories?.output !== "../../release/protected" ||
     value?.publish?.provider !== "github" ||
@@ -197,9 +204,45 @@ function assertProtectedReleaseConfig(source) {
   ) {
     throw new Error("ReleaseHardening protected publication is unsigned or has invalid signing policy");
   }
-  if (value?.nsis?.deleteAppDataOnUninstall !== false) {
+  const nsis = { ...(local?.nsis ?? {}), ...(value?.nsis ?? {}) };
+  if (nsis.deleteAppDataOnUninstall !== false) {
     throw new Error("ReleaseHardening uninstall policy must retain user data");
   }
+  if (
+    nsis.oneClick !== false ||
+    nsis.perMachine !== false ||
+    nsis.allowToChangeInstallationDirectory !== false
+  ) {
+    throw new Error(
+      "ReleaseHardening Windows installation directory must remain fixed and per-user",
+    );
+  }
+  assertNoProtectedUserDataPackageTargets(local);
+  assertNoProtectedUserDataPackageTargets(value);
+}
+
+function assertNoProtectedUserDataPackageTargets(value) {
+  const pathKeys = new Set(["from", "include", "script", "to"]);
+  const protectedSegment = /(?:^|[\\/~])\.onepix(?:[\\/]|$)/iu;
+  function visit(candidate, key = "") {
+    if (typeof candidate === "string") {
+      if (pathKeys.has(key) && protectedSegment.test(candidate)) {
+        throw new Error(
+          "ReleaseHardening package resource or installer hook targets protected .onepix user data",
+        );
+      }
+      return;
+    }
+    if (Array.isArray(candidate)) {
+      for (const entry of candidate) visit(entry, key);
+      return;
+    }
+    if (candidate === null || typeof candidate !== "object") return;
+    for (const [childKey, child] of Object.entries(candidate)) {
+      visit(child, childKey);
+    }
+  }
+  visit(value);
 }
 
 function assertNoMutableBinarySources(files, repositoryRoot) {

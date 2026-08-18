@@ -3,7 +3,7 @@ export type LifecycleTarget = "darwin-x64" | "darwin-arm64" | "win32-x64";
 
 export interface LifecycleRoots {
   readonly installRoot: string;
-  readonly profileRoot: string;
+  readonly onePixRoot: string;
   readonly sessionRoot: string;
 }
 
@@ -16,7 +16,7 @@ export interface MacLifecycleCommandPlan {
   readonly install: readonly LifecycleCommand[];
   readonly uninstall: {
     readonly appPath: string;
-    readonly retainProfileRoot: string;
+    readonly retainOnePixRoot: string;
   };
 }
 
@@ -26,7 +26,7 @@ export interface WindowsLifecycleCommandPlan {
     readonly args: readonly string[];
     readonly executable: string;
     readonly perUser: true;
-    readonly retainProfileRoot: string;
+    readonly retainOnePixRoot: string;
   };
 }
 
@@ -72,6 +72,7 @@ export type LifecyclePhase =
   | "upgrade"
   | "launch"
   | "rollback"
+  | "reinstall"
   | "uninstall-retains-data"
   | "cleanup";
 
@@ -82,6 +83,10 @@ export interface LifecycleReportV1 {
   readonly mode: "current_unsigned_simulation" | "protected_candidate_simulation";
   readonly phases: readonly {
     readonly phase: LifecyclePhase;
+    readonly protected_user_data:
+      | "BASELINE"
+      | "UNCHANGED"
+      | "DESTROYED_TEST_FIXTURE";
     readonly status: "PASS";
   }[];
   readonly retention: {

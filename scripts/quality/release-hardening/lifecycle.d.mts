@@ -48,7 +48,7 @@ export interface RetentionPublicApiSimulator {
 }
 
 export function createRetentionPublicApiSimulator(input: {
-  readonly profileRoot: string;
+  readonly onePixRoot: string;
   readonly retentionFixture: unknown;
 }): Promise<RetentionPublicApiSimulator>;
 
@@ -70,7 +70,7 @@ export function runCurrentLifecycle(options: {
   readonly smokeInstalled?: (
     installRoot: string,
     platform: LifecyclePlatform,
-    profileRoot: string,
+    onePixRoot: string,
   ) => Promise<void>;
   readonly version: string;
 }): Promise<LifecycleReportV1>;

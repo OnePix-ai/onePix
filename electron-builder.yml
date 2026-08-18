@@ -63,3 +63,9 @@ win:
       to: third-party/ffmpeg
   target:
     - target: nsis
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  deleteAppDataOnUninstall: false

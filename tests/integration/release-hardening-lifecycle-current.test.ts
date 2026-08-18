@@ -97,9 +97,14 @@ describe("ReleaseHardening current-host lifecycle", () => {
     }
     const sessionRoot = join(owner, "session");
     const canonicalOwner = await realpath(owner);
-    const smokeInstalled = vi.fn(async (installedRoot: string) => {
+    const smokeInstalled = vi.fn(async (
+      installedRoot: string,
+      _platform: string,
+      onePixRoot: string,
+    ) => {
       if (options.failSmoke) throw new Error("fixture launch interrupted");
       expect(installedRoot.startsWith(canonicalOwner)).toBe(true);
+      expect(onePixRoot).toBe(join(canonicalOwner, "session", "home", ".onepix"));
       if (lifecyclePlatform === "darwin") {
         expect(await readlink(join(
           installedRoot,
@@ -159,13 +164,28 @@ describe("ReleaseHardening current-host lifecycle", () => {
     expect(report.phases.map(({ phase }) => phase)).toEqual([
       "isolated-roots",
       "bootstrap",
-      "install",
       "retention",
-      "upgrade",
+      "install",
       "launch",
+      "upgrade",
       "rollback",
+      "reinstall",
       "uninstall-retains-data",
       "cleanup",
+    ]);
+    expect(report.phases.map(({ protected_user_data }) =>
+      protected_user_data
+    )).toEqual([
+      "BASELINE",
+      "UNCHANGED",
+      "UNCHANGED",
+      "UNCHANGED",
+      "UNCHANGED",
+      "UNCHANGED",
+      "UNCHANGED",
+      "UNCHANGED",
+      "UNCHANGED",
+      "DESTROYED_TEST_FIXTURE",
     ]);
     await expect(stat(fixture.sessionRoot)).rejects.toMatchObject({ code: "ENOENT" });
   });
@@ -189,8 +209,9 @@ describe("ReleaseHardening current-host lifecycle", () => {
     const owner = await mkdtemp(join(tmpdir(), "onepix-release-hardening-retention-api-"));
     roots.push(owner);
     const fixture = JSON.parse(await readFile(fixturePath, "utf8"));
+    const onePixRoot = join(owner, ".onepix");
     const api = await createRetentionPublicApiSimulator({
-      profileRoot: owner,
+      onePixRoot,
       retentionFixture: fixture,
     });
     const credential = "synthetic-lifecycle-credential";
@@ -203,7 +224,11 @@ describe("ReleaseHardening current-host lifecycle", () => {
         profile_id: fixture.provider.profile_id,
       }),
     ]);
-    const serialized = await readFile(join(owner, "retention-state.json"), "utf8");
+    const serialized = await readFile(join(
+      onePixRoot,
+      "data",
+      "retention-state.json",
+    ), "utf8");
     expect(serialized).not.toContain(credential);
     expect(serialized).toContain(fixture.credential_reference_id);
   });

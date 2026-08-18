@@ -258,6 +258,12 @@ interface BuilderConfig {
     identity: null;
     target: Array<{ target: string }>;
   };
+  nsis: {
+    allowToChangeInstallationDirectory: false;
+    deleteAppDataOnUninstall: false;
+    oneClick: false;
+    perMachine: false;
+  };
   productName: string;
   publish?: unknown;
   win: {
@@ -1229,6 +1235,12 @@ describe("desktop package configuration", () => {
     expect(installedElectronVersion).toBe("43.1.0");
     expect(config.mac.target).toEqual([{ target: "dmg" }]);
     expect(config.win.target).toEqual([{ target: "nsis" }]);
+    expect(config.nsis).toEqual({
+      allowToChangeInstallationDirectory: false,
+      deleteAppDataOnUninstall: false,
+      oneClick: false,
+      perMachine: false,
+    });
     expect(config.extraResources).toEqual([
       {
         filter: ["*.v1.json"],
