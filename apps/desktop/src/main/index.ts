@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { lstat, mkdir, realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, normalize } from "node:path";
 
 import {
@@ -44,6 +44,7 @@ import { resourceRefSchema } from "@onepix/domain";
 import { FileDocumentStore, TaskResourceStore } from "@onepix/persistence";
 
 import { createAtomicFileAdapter } from "./atomic-file-adapter.js";
+import { prepareOnePixUserDataLayout } from "./onepix-user-data-bootstrap.js";
 import { applyDeterministicElectronColorProfile } from "./electron-color-profile.js";
 import {
   createMainWindow,
@@ -329,9 +330,8 @@ async function bootstrap(): Promise<void> {
           : join(appRoot, "..", "..", "resources"),
       ),
   );
-  const userDataRoot = normalize(app.getPath("userData"));
-  const tasksRoot = join(userDataRoot, "onepix", "tasks");
-  await mkdir(tasksRoot, { recursive: true });
+  const layout = await prepareOnePixUserDataLayout(app.getPath("home"));
+  const tasksRoot = layout.tasksRoot;
   const taskResourceStore = new TaskResourceStore(tasksRoot);
   const resourceImport = new ResourceImportService({
     dialog: {
@@ -494,7 +494,7 @@ async function bootstrap(): Promise<void> {
   const providerCredentials = new PersistentProviderCredentialService(
     new CredentialService(
       safeStorageAdapter,
-      createAtomicFileAdapter(userDataRoot, "credentials.bin"),
+      createAtomicFileAdapter(layout.configRoot, "credentials.bin"),
     ),
     () => `credential_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
     {
@@ -522,13 +522,17 @@ async function bootstrap(): Promise<void> {
       },
     },
   );
-  const ordinarySettings = new PersistentSettingsService(
-    createAtomicFileAdapter(userDataRoot, "settings.json"),
-  );
+  const settingsFile = createAtomicFileAdapter(layout.configRoot, "settings.json", {
+    previous: { fileName: "settings.json.previous", root: layout.backupsRoot },
+  });
+  await settingsFile.writeNewAtomic(new TextEncoder().encode("{}"));
+  const ordinarySettings = new PersistentSettingsService(settingsFile);
   const providerSettings = await PersistentProviderSettingsService.create({
     createSnapshot: createProviderConfigSnapshot,
     credentials: providerCredentials,
-    file: createAtomicFileAdapter(userDataRoot, "providers.json"),
+    file: createAtomicFileAdapter(layout.configRoot, "providers.json", {
+      previous: { fileName: "providers.json.previous", root: layout.backupsRoot },
+    }),
     nextPreparedSettingsId: () =>
       `prepared_provider_settings_${randomUUID()}`,
     nextProfileId: () =>
@@ -539,7 +543,7 @@ async function bootstrap(): Promise<void> {
     createChild: () =>
       forkElectronUtilityChild(
         appRoot,
-        userDataRoot,
+        layout.root,
         resourcesRoot,
         app.isPackaged,
         utilityProcess as unknown as UtilityProcessForkAdapter,
@@ -647,7 +651,7 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.agentUtility = agentUtility;
-  const agentDocuments = new FileDocumentStore(join(userDataRoot, "onepix", "agent"));
+  const agentDocuments = new FileDocumentStore(layout.agentRoot);
   const agentDocumentImport = new AgentDocumentImportService({
     documents: agentDocuments,
     nextDocumentId: () =>
@@ -767,7 +771,7 @@ async function bootstrap(): Promise<void> {
   ownership.renderSubscription = supervisor.subscribe((event) => {
     if (standardPipelineE2eFixtures) {
       appendFileSync(
-        join(userDataRoot, "onepix", "standard-pipeline-fixture-utility-events.jsonl"),
+        join(layout.cacheRoot, "standard-pipeline-fixture-utility-events.jsonl"),
         `${JSON.stringify(event)}\n`,
         "utf8",
       );

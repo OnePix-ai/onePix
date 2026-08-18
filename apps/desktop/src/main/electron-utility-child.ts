@@ -1,4 +1,5 @@
 import { isAbsolute, join, normalize } from "node:path";
+import nodeProcess from "node:process";
 
 import {
   utilityCommandSchema,
@@ -13,6 +14,10 @@ import type {
 } from "./utility-supervisor.js";
 import type { UtilityExecutionMode } from "../utility-execution-mode.js";
 import { credentialBridgeCommandSchema } from "../shared/provider-credential-bridge.js";
+import {
+  createOnePixUserDataLayoutFromRoot,
+  onePixPathFlavorForPlatform,
+} from "../shared/onepix-user-data-layout.js";
 
 type ProcessListener = (...args: never[]) => void;
 
@@ -39,7 +44,7 @@ export interface UtilityProcessForkAdapter {
 
 export function forkElectronUtilityChild(
   appRoot: string,
-  userDataRoot: string,
+  onePixRoot: string,
   resourcesRoot: string,
   isPackaged: boolean,
   utilityProcess: UtilityProcessForkAdapter,
@@ -51,13 +56,10 @@ export function forkElectronUtilityChild(
   ) {
     throw new Error("Invalid application root");
   }
-  if (
-    !isAbsolute(userDataRoot) ||
-    normalize(userDataRoot) !== userDataRoot ||
-    userDataRoot.includes("\u0000")
-  ) {
-    throw new Error("Invalid user-data root");
-  }
+  createOnePixUserDataLayoutFromRoot(
+    onePixRoot,
+    onePixPathFlavorForPlatform(nodeProcess.platform),
+  );
   if (
     !isAbsolute(resourcesRoot) ||
     normalize(resourcesRoot) !== resourcesRoot ||
@@ -73,7 +75,7 @@ export function forkElectronUtilityChild(
     : "development";
   const process = utilityProcess.fork(
     join(appRoot, "out", "main", "utility.js"),
-    [userDataRoot, resourcesRoot, executionMode],
+    [onePixRoot, resourcesRoot, executionMode],
     {
       serviceName: "onepix-utility",
       stdio: "pipe",

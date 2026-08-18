@@ -76,6 +76,10 @@ import {
 } from "@onepix/resources/node";
 import { DeterministicTokenRetriever } from "@onepix/retrieval";
 import {
+  createOnePixUserDataLayoutFromRoot,
+  onePixPathFlavorForPlatform,
+} from "../shared/onepix-user-data-layout.js";
+import {
   skillManifestSchema,
   SkillRegistry,
   type SkillManifestV1,
@@ -214,10 +218,14 @@ const utilityPort: UtilityPort = {
   },
 };
 
-const userDataRoot = process.argv[2];
-if (!isTrustedAbsoluteRoot(userDataRoot)) {
-  throw new Error("Utility process started without a valid user-data root");
+const onePixRoot = process.argv[2];
+if (!isTrustedAbsoluteRoot(onePixRoot)) {
+  throw new Error("Utility process started without a valid onePix root");
 }
+const layout = createOnePixUserDataLayoutFromRoot(
+  onePixRoot,
+  onePixPathFlavorForPlatform(process.platform),
+);
 const resourcesRoot = process.argv[3];
 if (!isTrustedAbsoluteRoot(resourcesRoot)) {
   throw new Error("Utility process started without a valid resources root");
@@ -235,9 +243,7 @@ const resolveFfmpegRuntime = () => ffmpegRuntimeResolver.resolve(
 void prewarmWindowsMediaLauncher();
 
 const clock = { now: () => new Date() };
-const tasksRoot = join(userDataRoot, "onepix", "tasks");
-const batchesRoot = join(userDataRoot, "onepix", "batches");
-const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
+const { agentRoot, batchesRoot, mediaCacheRoot: mediaRoot, tasksRoot } = layout;
 await mkdir(mediaRoot, { mode: 0o700, recursive: true });
 const taskStore = new FsTaskStore(tasksRoot);
 const historyRepository = new FsHistoryRepository(tasksRoot);
@@ -323,8 +329,8 @@ const workflowResourceResolver = createUtilityWorkflowResourceResolver(
   generationMediaStore,
 );
 const workflowCatalog = await loadUtilityWorkflowCatalog({
+  onePixRoot: layout.root,
   resourcesRoot,
-  userDataRoot,
 });
 const workflowBindings = new WorkflowTaskBindingStore(
   new FsWorkflowTaskBindingPersistence(tasksRoot),
@@ -470,7 +476,7 @@ const providerHost = new UtilityProviderHost({
     resources: workflowResourceResolver,
     runningHubMaterializer,
     publishRunningHubMappings: (mappings) =>
-      publishUtilityWorkflowMappings(userDataRoot, mappings),
+      publishUtilityWorkflowMappings(layout.root, mappings),
   },
 });
 const renderResourceResolver = {
@@ -533,8 +539,7 @@ const batchFixturePolicy = batchFixtureSetting === undefined
   ? undefined
   : createUtilityBatchFixturePolicy(batchFixtureSetting);
 const fixtureCapabilityAuditPath = join(
-  userDataRoot,
-  "onepix",
+  layout.cacheRoot,
   "standard-pipeline-fixture-capability-audit.jsonl",
 );
 const fixtureCapabilityAudit = fixtureCapabilities
@@ -829,7 +834,6 @@ const runtimeProviderHost = fixtureCapabilities
   ? fixtureProviderControl(providerHost)
   : providerHost;
 
-const agentRoot = join(userDataRoot, "onepix", "agent");
 const agentSessions = new FileAgentSessionStore(agentRoot);
 const agentTraces = new FileAgentTraceStore(agentRoot);
 const agentDocuments = new FileDocumentStore(agentRoot);

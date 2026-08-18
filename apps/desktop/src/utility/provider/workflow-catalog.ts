@@ -59,20 +59,21 @@ export interface UtilityWorkflowCatalog {
 }
 
 export interface UtilityWorkflowCatalogOptions {
+  readonly onePixRoot?: string;
   readonly resourcesRoot: string;
-  readonly userDataRoot: string;
+  readonly userDataRoot?: string;
 }
 
-export function workflowMappingPath(userDataRoot: string): string {
-  const root = exactAbsoluteRoot(userDataRoot);
-  return join(root, "onepix", "workflow-mappings.json");
+export function workflowMappingPath(dataRoot: string): string {
+  const root = exactAbsoluteRoot(dataRoot);
+  return join(root, "data", "workflow-mappings.json");
 }
 
 export async function loadUtilityWorkflowCatalog(
   options: UtilityWorkflowCatalogOptions,
 ): Promise<UtilityWorkflowCatalog> {
   const resourcesRoot = exactAbsoluteRoot(options.resourcesRoot);
-  const userDataRoot = exactAbsoluteRoot(options.userDataRoot);
+  const onePixRoot = exactAbsoluteRoot(options.onePixRoot ?? options.userDataRoot);
   const packageRoot = await realpath(resourcesRoot);
   const workflowsRoot = join(packageRoot, "workflows");
   const catalog = workflowCatalogSchema.parse(parseStrictJson(
@@ -119,7 +120,7 @@ export async function loadUtilityWorkflowCatalog(
   }
 
   const runningHubMappings = await loadCurrentMappings(
-    userDataRoot,
+    onePixRoot,
     catalog.entries,
     runningHubSources,
   );
@@ -132,10 +133,10 @@ export async function loadUtilityWorkflowCatalog(
 }
 
 export async function publishUtilityWorkflowMappings(
-  userDataRoot: string,
+  onePixRoot: string,
   mappings: readonly RunningHubWorkflowBundle[],
 ): Promise<void> {
-  const root = await realpath(exactAbsoluteRoot(userDataRoot));
+  const root = await realpath(exactAbsoluteRoot(onePixRoot));
   const target = workflowMappingPath(root);
   const directory = dirname(target);
   const parsed = storedMappingsSchema.parse({
@@ -272,21 +273,21 @@ export async function publishUtilityWorkflowMappings(
 }
 
 async function loadCurrentMappings(
-  userDataRoot: string,
+  onePixRoot: string,
   entries: readonly WorkflowCatalogEntry[],
   sources: readonly CompiledRunningHubWorkflowSource[],
 ): Promise<readonly RunningHubWorkflowBundle[]> {
   let text: string;
   try {
-    const canonicalUserDataRoot = await realpath(userDataRoot);
-    const path = workflowMappingPath(canonicalUserDataRoot);
+    const canonicalOnePixRoot = await realpath(onePixRoot);
+    const path = workflowMappingPath(canonicalOnePixRoot);
     const beforeDirectories = await stableDirectoryChain(
-      canonicalUserDataRoot,
+      canonicalOnePixRoot,
       dirname(path),
     );
-    text = await readOwnedFile(path, MAX_MAPPING_BYTES, canonicalUserDataRoot);
+    text = await readOwnedFile(path, MAX_MAPPING_BYTES, canonicalOnePixRoot);
     const afterDirectories = await stableDirectoryChain(
-      canonicalUserDataRoot,
+      canonicalOnePixRoot,
       dirname(path),
     );
     if (!sameDirectoryChain(beforeDirectories, afterDirectories)) {
@@ -517,7 +518,6 @@ async function stableDirectoryChain(
 ): Promise<readonly StableDirectoryState[]> {
   const descendant = relative(root, directory);
   if (
-    descendant === "" ||
     isAbsolute(descendant) ||
     descendant === ".." ||
     descendant.startsWith(`..${sep}`)
@@ -526,7 +526,7 @@ async function stableDirectoryChain(
   }
   const paths = [root];
   let current = root;
-  for (const part of descendant.split(sep)) {
+  for (const part of descendant === "" ? [] : descendant.split(sep)) {
     if (part.length === 0 || part === "." || part === "..") {
       throw new TypeError("Workflow mapping directory is invalid");
     }
@@ -809,7 +809,7 @@ function parseStrictJson(text: string, label: string): unknown {
   return parseJsonWithoutDuplicateKeys(text, label);
 }
 
-function exactAbsoluteRoot(value: string): string {
+function exactAbsoluteRoot(value: unknown): string {
   if (typeof value !== "string" || !isAbsolute(value) || resolve(value) !== value || value.includes("\0")) {
     throw new TypeError("Workflow root must be an exact absolute path");
   }
