@@ -144,6 +144,10 @@ class FailOnceFile implements AtomicFileAdapter {
     }
     await this.delegate.writeAtomic(value);
   }
+
+  writeNewAtomic(value: Uint8Array): Promise<boolean> {
+    return this.delegate.writeNewAtomic(value);
+  }
 }
 
 class FailOnceLegacyCredentialSave {

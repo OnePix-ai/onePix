@@ -108,6 +108,12 @@ class GateFile implements AtomicFileAdapter {
     }
     this.value = new Uint8Array(value);
   }
+
+  async writeNewAtomic(value: Uint8Array): Promise<boolean> {
+    if (this.value !== undefined) return false;
+    await this.writeAtomic(value);
+    return true;
+  }
 }
 
 type PortListener = (...args: unknown[]) => void;
