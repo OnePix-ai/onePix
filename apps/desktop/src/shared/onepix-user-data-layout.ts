@@ -1,0 +1,114 @@
+import { posix, win32 } from "node:path";
+
+export type OnePixPathFlavor = "posix" | "win32";
+
+export interface OnePixUserDataLayout {
+  readonly agentRoot: string;
+  readonly backupsRoot: string;
+  readonly batchesRoot: string;
+  readonly cacheRoot: string;
+  readonly configRoot: string;
+  readonly credentialsFile: string;
+  readonly dataRoot: string;
+  readonly mediaCacheRoot: string;
+  readonly providersBackupFile: string;
+  readonly providersFile: string;
+  readonly root: string;
+  readonly settingsBackupFile: string;
+  readonly settingsFile: string;
+  readonly tasksRoot: string;
+  readonly workflowMappingsFile: string;
+}
+
+export function createOnePixUserDataLayout(
+  homeRoot: string,
+  flavor: OnePixPathFlavor,
+): OnePixUserDataLayout {
+  const paths = pathApi(flavor);
+  assertAbsoluteNormalized(homeRoot, flavor, "Invalid onePix home root");
+  return projectLayout(paths.join(homeRoot, ".onepix"), flavor);
+}
+
+export function createOnePixUserDataLayoutFromRoot(
+  root: string,
+  flavor: OnePixPathFlavor,
+): OnePixUserDataLayout {
+  assertAbsoluteNormalized(root, flavor, "Invalid onePix data root");
+  const paths = pathApi(flavor);
+  if (paths.basename(root) !== ".onepix") {
+    throw new Error("Invalid onePix data root");
+  }
+  return projectLayout(root, flavor);
+}
+
+export function onePixPathFlavorForPlatform(
+  platform: NodeJS.Platform,
+): OnePixPathFlavor {
+  return platform === "win32" ? "win32" : "posix";
+}
+
+function projectLayout(
+  root: string,
+  flavor: OnePixPathFlavor,
+): OnePixUserDataLayout {
+  const paths = pathApi(flavor);
+  const configRoot = paths.join(root, "config");
+  const backupsRoot = paths.join(configRoot, "backups");
+  const dataRoot = paths.join(root, "data");
+  const cacheRoot = paths.join(root, "cache");
+  const layout: OnePixUserDataLayout = {
+    agentRoot: paths.join(dataRoot, "agent"),
+    backupsRoot,
+    batchesRoot: paths.join(dataRoot, "batches"),
+    cacheRoot,
+    configRoot,
+    credentialsFile: paths.join(configRoot, "credentials.bin"),
+    dataRoot,
+    mediaCacheRoot: paths.join(cacheRoot, "media"),
+    providersBackupFile: paths.join(backupsRoot, "providers.json.previous"),
+    providersFile: paths.join(configRoot, "providers.json"),
+    root,
+    settingsBackupFile: paths.join(backupsRoot, "settings.json.previous"),
+    settingsFile: paths.join(configRoot, "settings.json"),
+    tasksRoot: paths.join(dataRoot, "tasks"),
+    workflowMappingsFile: paths.join(dataRoot, "workflow-mappings.json"),
+  };
+
+  for (const value of Object.values(layout)) {
+    if (value !== root && !isContained(root, value, flavor)) {
+      throw new Error("Invalid onePix data root");
+    }
+  }
+  return Object.freeze(layout);
+}
+
+function assertAbsoluteNormalized(
+  value: string,
+  flavor: OnePixPathFlavor,
+  message: string,
+): void {
+  const paths = pathApi(flavor);
+  if (
+    typeof value !== "string" ||
+    value.includes("\u0000") ||
+    !paths.isAbsolute(value) ||
+    paths.normalize(value) !== value ||
+    value === paths.parse(value).root
+  ) {
+    throw new Error(message);
+  }
+}
+
+function isContained(
+  root: string,
+  candidate: string,
+  flavor: OnePixPathFlavor,
+): boolean {
+  const relative = pathApi(flavor).relative(root, candidate);
+  return relative.length > 0 && relative !== ".." && !relative.startsWith(`..${pathApi(flavor).sep}`)
+    && !pathApi(flavor).isAbsolute(relative);
+}
+
+function pathApi(flavor: OnePixPathFlavor): typeof posix | typeof win32 {
+  return flavor === "win32" ? win32 : posix;
+}
