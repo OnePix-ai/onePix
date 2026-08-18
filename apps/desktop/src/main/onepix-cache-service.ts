@@ -1,5 +1,6 @@
-import { lstat, readdir, realpath, rm } from "node:fs/promises";
-import { isAbsolute, join, normalize, relative, sep } from "node:path";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, readdir, realpath, rename, rm } from "node:fs/promises";
+import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 
 const MAX_CACHE_ENTRIES = 100_000;
 const MAX_CACHE_BYTES = Number.MAX_SAFE_INTEGER;
@@ -20,6 +21,11 @@ interface CacheEntrySnapshot {
   readonly kind: "directory" | "file";
   readonly path: string;
   readonly size: bigint;
+}
+
+interface CacheRootIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
 }
 
 export class OnePixCacheService {
@@ -66,12 +72,35 @@ export class OnePixCacheService {
 
       const current = await snapshotCache(this.#cacheRoot);
       if (!sameSnapshot(before, current)) throw new CacheOperationError();
-      const children = await readdir(this.#cacheRoot);
-      for (const name of children) {
-        if (name.length === 0 || name === "." || name === "..") {
+      const rootIdentity = await cacheRootIdentity(this.#cacheRoot);
+      const quarantine = join(
+        dirname(this.#cacheRoot),
+        `.cache-clear.${randomUUID()}.quarantine`,
+      );
+      let replacementIdentity: CacheRootIdentity | undefined;
+      let moved = false;
+      try {
+        await rename(this.#cacheRoot, quarantine);
+        moved = true;
+        assertSameCacheRoot(rootIdentity, await cacheRootIdentity(quarantine));
+        await mkdir(this.#cacheRoot, { mode: 0o700 });
+        replacementIdentity = await cacheRootIdentity(this.#cacheRoot);
+        if (sameCacheRoot(rootIdentity, replacementIdentity)) {
           throw new CacheOperationError();
         }
-        await rm(join(this.#cacheRoot, name), { force: false, recursive: true });
+        assertSameCacheRoot(rootIdentity, await cacheRootIdentity(quarantine));
+        await rm(quarantine, { force: false, recursive: true });
+        moved = false;
+      } catch {
+        if (moved) {
+          await restoreQuarantinedCache(
+            this.#cacheRoot,
+            quarantine,
+            rootIdentity,
+            replacementIdentity,
+          ).catch(() => undefined);
+        }
+        throw new CacheOperationError();
       }
       const after = await snapshotCache(this.#cacheRoot);
       if (after.length !== 0) throw new CacheOperationError();
@@ -84,6 +113,43 @@ export class OnePixCacheService {
     this.#lane = result.then(() => undefined, () => undefined);
     return result;
   }
+}
+
+async function cacheRootIdentity(path: string): Promise<CacheRootIdentity> {
+  const metadata = await lstat(path, { bigint: true });
+  if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+    throw new CacheOperationError();
+  }
+  return Object.freeze({ dev: metadata.dev, ino: metadata.ino });
+}
+
+function sameCacheRoot(
+  expected: CacheRootIdentity,
+  actual: CacheRootIdentity,
+): boolean {
+  return expected.dev === actual.dev && expected.ino === actual.ino;
+}
+
+function assertSameCacheRoot(
+  expected: CacheRootIdentity,
+  actual: CacheRootIdentity,
+): void {
+  if (!sameCacheRoot(expected, actual)) throw new CacheOperationError();
+}
+
+async function restoreQuarantinedCache(
+  cacheRoot: string,
+  quarantine: string,
+  original: CacheRootIdentity,
+  replacement: CacheRootIdentity | undefined,
+): Promise<void> {
+  assertSameCacheRoot(original, await cacheRootIdentity(quarantine));
+  if (replacement !== undefined) {
+    assertSameCacheRoot(replacement, await cacheRootIdentity(cacheRoot));
+    await rm(cacheRoot, { force: false, recursive: true });
+  }
+  await rename(quarantine, cacheRoot);
+  assertSameCacheRoot(original, await cacheRootIdentity(cacheRoot));
 }
 
 class CacheOperationError extends Error {

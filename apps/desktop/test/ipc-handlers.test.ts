@@ -2157,8 +2157,8 @@ describe("registerIpcHandlers", () => {
   it("composes a real Registry catalog through Utility, Main, preload, and exact task start", async () => {
     const userDataRoot = await mkdtemp(join(tmpdir(), "onepix-workflow-boundary-"));
     const catalog = await loadUtilityWorkflowCatalog({
+      onePixRoot: userDataRoot,
       resourcesRoot: join(process.cwd(), "resources"),
-      userDataRoot,
     });
     const unused = async (): Promise<never> => {
       throw new Error("Workflow execution is outside this boundary test");

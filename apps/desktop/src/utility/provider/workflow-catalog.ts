@@ -59,9 +59,8 @@ export interface UtilityWorkflowCatalog {
 }
 
 export interface UtilityWorkflowCatalogOptions {
-  readonly onePixRoot?: string;
+  readonly onePixRoot: string;
   readonly resourcesRoot: string;
-  readonly userDataRoot?: string;
 }
 
 export function workflowMappingPath(dataRoot: string): string {
@@ -73,7 +72,7 @@ export async function loadUtilityWorkflowCatalog(
   options: UtilityWorkflowCatalogOptions,
 ): Promise<UtilityWorkflowCatalog> {
   const resourcesRoot = exactAbsoluteRoot(options.resourcesRoot);
-  const onePixRoot = exactAbsoluteRoot(options.onePixRoot ?? options.userDataRoot);
+  const onePixRoot = exactAbsoluteRoot(options.onePixRoot);
   const packageRoot = await realpath(resourcesRoot);
   const workflowsRoot = join(packageRoot, "workflows");
   const catalog = workflowCatalogSchema.parse(parseStrictJson(
@@ -156,7 +155,7 @@ export async function publishUtilityWorkflowMappings(
     throw new TypeError("RunningHub mapping overlay is too large");
   }
 
-  // The canonical user-data root is the portable trust anchor for staging and rollback.
+  // The canonical onePix root is the portable trust anchor for staging and rollback.
   const publicationId = randomUUID();
   const temporary = join(root, `.workflow-mappings.${publicationId}.tmp`);
   const backup = join(root, `.workflow-mappings.${publicationId}.bak`);

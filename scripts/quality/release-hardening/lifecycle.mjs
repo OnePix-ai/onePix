@@ -385,6 +385,9 @@ export async function runCurrentLifecycle(options) {
   );
   const smokeInstalled = options.smokeInstalled ?? smokeCurrentInstall;
   const copyApplication = options.copyApplication ?? copyCurrentApplication;
+  const removeInstallation = options.removeInstallation ?? ((installRoot) =>
+    rm(installRoot, { force: true, recursive: true })
+  );
   let sessionRoot;
   let failure;
   const phases = [];
@@ -517,7 +520,8 @@ export async function runCurrentLifecycle(options) {
       status: "PASS",
     });
 
-    await rm(roots.installRoot, { force: true, recursive: true });
+    await removeInstallation(roots.installRoot);
+    await verifyProtected();
     if (!await pathMissing(roots.installRoot) || !await pathMissing(installedApplication)) {
       throw new TypeError("Lifecycle uninstall retained installation content");
     }

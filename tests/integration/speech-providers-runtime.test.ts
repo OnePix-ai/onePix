@@ -188,8 +188,8 @@ beforeAll(async () => {
     task_id: taskB,
   }, new AbortController().signal)).bytes;
   workflowCatalog = await loadUtilityWorkflowCatalog({
+    onePixRoot: root,
     resourcesRoot,
-    userDataRoot: root,
   });
 });
 

@@ -97,12 +97,16 @@ test("persists authoritative settings only below home across Electron profile re
   }
 
   const beforeRestart = await snapshotProtectedUserData(onePixRoot);
-  expect(await relativeFiles(firstUserData)).not.toEqual(expect.arrayContaining([
+  const forbiddenUserDataEntries = [
     ".onepix",
     "credentials.bin",
     "providers.json",
     "settings.json",
-  ]));
+  ];
+  const firstProfileFiles = await relativeFiles(firstUserData);
+  for (const forbidden of forbiddenUserDataEntries) {
+    expect(firstProfileFiles).not.toContain(forbidden);
+  }
   await rm(firstUserData, { force: true, recursive: true });
 
   const second = await launch(homeRoot, secondUserData);
@@ -122,10 +126,8 @@ test("persists authoritative settings only below home across Electron profile re
 
   const afterRestart = await snapshotProtectedUserData(onePixRoot);
   expect(assertProtectedUserDataUnchanged(beforeRestart, afterRestart)).toBe(true);
-  expect(await relativeFiles(secondUserData)).not.toEqual(expect.arrayContaining([
-    ".onepix",
-    "credentials.bin",
-    "providers.json",
-    "settings.json",
-  ]));
+  const secondProfileFiles = await relativeFiles(secondUserData);
+  for (const forbidden of forbiddenUserDataEntries) {
+    expect(secondProfileFiles).not.toContain(forbidden);
+  }
 });

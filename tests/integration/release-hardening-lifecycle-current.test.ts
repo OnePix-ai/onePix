@@ -63,6 +63,7 @@ describe("ReleaseHardening current-host lifecycle", () => {
   async function harness(options: {
     readonly failSmoke?: boolean;
     readonly mode?: "current_unsigned_simulation" | "protected_candidate_simulation";
+    readonly mutateOnUninstall?: boolean;
   } = {}) {
     const owner = await mkdtemp(join(tmpdir(), "onepix-release-hardening-lifecycle-test-"));
     roots.push(owner);
@@ -134,6 +135,21 @@ describe("ReleaseHardening current-host lifecycle", () => {
         ...(options.mode === undefined ? {} : { mode: options.mode }),
         packageRoot,
         platform: lifecyclePlatform,
+        ...(options.mutateOnUninstall === true
+          ? {
+              removeInstallation: async (installRoot: string) => {
+                await rm(installRoot, { force: true, recursive: true });
+                await writeFile(join(
+                  canonicalOwner,
+                  "session",
+                  "home",
+                  ".onepix",
+                  "data",
+                  "retention-state.json",
+                ), "{}\n");
+              },
+            }
+          : {}),
         smokeInstalled,
         version: "0.1.0",
       }),
@@ -202,6 +218,13 @@ describe("ReleaseHardening current-host lifecycle", () => {
     const fixture = await harness({ failSmoke: true });
 
     await expect(fixture.result()).rejects.toThrow("fixture launch interrupted");
+    await expect(stat(fixture.sessionRoot)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("detects uninstall mutation before any simulator write can repair it", async () => {
+    const fixture = await harness({ mutateOnUninstall: true });
+
+    await expect(fixture.result()).rejects.toThrow(/protected user data changed/iu);
     await expect(stat(fixture.sessionRoot)).rejects.toMatchObject({ code: "ENOENT" });
   });
 

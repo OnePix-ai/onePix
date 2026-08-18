@@ -93,6 +93,15 @@ describe("Release Hardening production scan", () => {
       name: "installer hook targeting protected user data",
     },
     {
+      error: /installer hook/iu,
+      file: "electron-builder.yml",
+      mutate: (source: string) => source.replace(
+        "deleteAppDataOnUninstall: false",
+        "deleteAppDataOnUninstall: false\n  include: ../../build/installer.nsh",
+      ),
+      name: "unreviewed custom installer hook",
+    },
+    {
       error: /mutable binary source/iu,
       file: "electron-builder.release.yml",
       mutate: (source: string) =>

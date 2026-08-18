@@ -205,6 +205,18 @@ function assertProtectedReleaseConfig(localSource, releaseSource) {
     throw new Error("ReleaseHardening protected publication is unsigned or has invalid signing policy");
   }
   const nsis = { ...(local?.nsis ?? {}), ...(value?.nsis ?? {}) };
+  const nsisKeys = Object.keys(nsis).sort();
+  const expectedNsisKeys = [
+    "allowToChangeInstallationDirectory",
+    "deleteAppDataOnUninstall",
+    "oneClick",
+    "perMachine",
+  ];
+  if (nsisKeys.join("\n") !== expectedNsisKeys.join("\n")) {
+    throw new Error(
+      "ReleaseHardening unreviewed custom installer hook or NSIS policy is forbidden",
+    );
+  }
   if (nsis.deleteAppDataOnUninstall !== false) {
     throw new Error("ReleaseHardening uninstall policy must retain user data");
   }

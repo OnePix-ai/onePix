@@ -413,7 +413,10 @@ async function completeRunningHubFixtures(profile: SafeProviderProfileV4): Promi
   const { loadUtilityWorkflowCatalog } = await import(
     "../src/utility/provider/workflow-catalog.js"
   );
-  const catalog = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+  const catalog = await loadUtilityWorkflowCatalog({
+    onePixRoot: userDataRoot,
+    resourcesRoot,
+  });
   const graph = comfyUiWorkflowBundleSchema.parse(JSON.parse(
     await readFile(
       join(resourcesRoot, "workflows", "compiled", "comfyui", "image-flux.json"),
@@ -505,8 +508,8 @@ describe("Utility workflow provider composition", () => {
     );
 
     const catalog = await loadUtilityWorkflowCatalog({
+      onePixRoot: userDataRoot,
       resourcesRoot,
-      userDataRoot,
     });
 
     expect(catalog.entries).toHaveLength(29);
@@ -580,7 +583,10 @@ describe("Utility workflow provider composition", () => {
     await mkdir(join(userDataRoot, "data"), { recursive: true });
     await writeFile(mappingPath, JSON.stringify({ bundles: [mapping], schema_version: 1 }));
 
-    const current = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+    const current = await loadUtilityWorkflowCatalog({
+      onePixRoot: userDataRoot,
+      resourcesRoot,
+    });
     expect(current.runningHubMappings).toEqual([mapping]);
     const host = new UtilityProviderHost({
       clock: new Clock(),
@@ -615,7 +621,10 @@ describe("Utility workflow provider composition", () => {
       bundles: [{ ...mapping, source_sha256: createHash("sha256").update("stale").digest("hex") }],
       schema_version: 1,
     }));
-    const stale = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+    const stale = await loadUtilityWorkflowCatalog({
+      onePixRoot: userDataRoot,
+      resourcesRoot,
+    });
     expect(stale.runningHubMappings).toEqual([]);
   });
 
@@ -637,7 +646,10 @@ describe("Utility workflow provider composition", () => {
       schema_version: 1,
     }));
 
-    const catalog = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+    const catalog = await loadUtilityWorkflowCatalog({
+      onePixRoot: userDataRoot,
+      resourcesRoot,
+    });
 
     expect(catalog.runningHubMappings).toEqual([]);
   });
@@ -656,7 +668,10 @@ describe("Utility workflow provider composition", () => {
       schema_version: 1,
     }));
 
-    const catalog = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+    const catalog = await loadUtilityWorkflowCatalog({
+      onePixRoot: userDataRoot,
+      resourcesRoot,
+    });
 
     expect(catalog.runningHubMappings).toEqual([fixture.mapping]);
   });

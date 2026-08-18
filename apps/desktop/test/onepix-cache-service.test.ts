@@ -1,4 +1,4 @@
-import { link, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -57,13 +57,23 @@ describe("OnePixCacheService", () => {
     const { cacheRoot, configRoot, service } = await fixture(true);
     await writeFile(join(cacheRoot, "media", "first.bin"), "1234");
     await writeFile(join(configRoot, "settings.json"), "sentinel");
+    const originalCache = await lstat(cacheRoot, { bigint: true });
 
     await expect(service.clear()).resolves.toEqual({
       cleared: true,
       removed: { bytes: 4, entries: 2 },
     });
     expect(await readdir(cacheRoot)).toEqual([]);
+    const replacementCache = await lstat(cacheRoot, { bigint: true });
+    expect({ dev: replacementCache.dev, ino: replacementCache.ino }).not.toEqual({
+      dev: originalCache.dev,
+      ino: originalCache.ino,
+    });
     expect(await readdir(configRoot)).toEqual(["settings.json"]);
+    expect((await readdir(join(cacheRoot, ".."))).sort()).toEqual([
+      "cache",
+      "config",
+    ]);
   });
 
   it("fails closed for linked cache entries", async () => {

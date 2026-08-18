@@ -67,6 +67,7 @@ export function runCurrentLifecycle(options: {
   readonly packageRoot: string;
   readonly platform: LifecyclePlatform;
   readonly priorSameChannelSignedRelease?: boolean;
+  readonly removeInstallation?: (installRoot: string) => Promise<void>;
   readonly smokeInstalled?: (
     installRoot: string,
     platform: LifecyclePlatform,

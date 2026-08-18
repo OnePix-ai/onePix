@@ -64,6 +64,7 @@ describe("onePix storage composition", () => {
 
     expect(main).not.toMatch(/app\.getPath\("userData"\)|join\(userDataRoot|createAtomicFileAdapter\(userDataRoot/);
     expect(utility).not.toMatch(/join\(userDataRoot|media-workspaces/);
+    expect(workflow).not.toContain("userDataRoot");
     expect(workflow).not.toMatch(/join\(root, "onepix"/);
   });
 });
