@@ -118,7 +118,6 @@ import {
   ProviderCredentialBridgeHost,
   openProviderCredentialBridgeGeneration,
 } from "./provider-credential-bridge-host.js";
-import { migrateLegacyProviderSettings } from "./provider-settings-migration.js";
 import { PersistentProviderSettingsService } from "./provider-settings-service.js";
 import { ProviderUtilityClient } from "./provider-utility-client.js";
 import { HistoryUtilityClient } from "./history-utility-client.js";
@@ -491,15 +490,11 @@ async function bootstrap(): Promise<void> {
       new Uint8Array(safeStorage.encryptString(plaintext)),
     isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
   };
-  const legacyCredentialService = new CredentialService(
-    safeStorageAdapter,
-    createAtomicFileAdapter(userDataRoot, "credentials.bin"),
-  );
   let providerRemovalControl: ProviderUtilityClient | undefined;
   const providerCredentials = new PersistentProviderCredentialService(
     new CredentialService(
       safeStorageAdapter,
-      createAtomicFileAdapter(userDataRoot, "provider-credentials.bin"),
+      createAtomicFileAdapter(userDataRoot, "credentials.bin"),
     ),
     () => `credential_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
     {
@@ -538,12 +533,6 @@ async function bootstrap(): Promise<void> {
       `prepared_provider_settings_${randomUUID()}`,
     nextProfileId: () =>
       `provider_profile_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
-  });
-  await migrateLegacyProviderSettings({
-    credentials: providerCredentials,
-    legacyCredentials: legacyCredentialService,
-    ordinarySettings,
-    providers: providerSettings,
   });
   const supervisor = new UtilitySupervisor({
     clock: { now: () => new Date() },

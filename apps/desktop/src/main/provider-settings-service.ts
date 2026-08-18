@@ -1,6 +1,7 @@
 import {
   credentialRefSchema,
   isExactSingleLabelHttpsOrigin,
+  migrateProviderSnapshotBody,
   modelDescriptorSchema,
   providerConfigSnapshotBodySchema,
   providerAliasSchema,
@@ -23,6 +24,7 @@ import {
   assertProfileMatchesTemplate,
   canonicalProviderJson,
   createProfileFromProviderTemplate,
+  providerSnapshotMigrationCatalog,
   providerTemplateById,
 } from "@onepix/provider-adapters";
 
@@ -151,46 +153,57 @@ implements PersistentProviderSettingsServiceContract {
     }
 
     if (encoded !== undefined) {
-      let loaded: ReturnType<typeof loadProviderSettingsCatalog>;
-      let snapshot: ProviderConfigSnapshot;
       try {
         const parsed: unknown = JSON.parse(
           new TextDecoder("utf-8", { fatal: true }).decode(encoded),
         );
         const templateById = options.templateById ?? providerTemplateById;
-        loaded = loadProviderSettingsCatalog(parsed, (profile) =>
+        const body = loadProviderSettingsCatalog(parsed, (profile) =>
           assertProfileMatchesProviderTemplate(
             profile,
             templateById(profile.template_id),
           )
         );
-        snapshot = deepFreeze(options.createSnapshot(loaded.body));
+        const snapshot = deepFreeze(options.createSnapshot(body));
+        return new PersistentProviderSettingsService(options, snapshot);
       } catch {
         throw invalidSettings();
       }
-      if (loaded.changed) {
-        try {
-          await options.file.writeAtomic(encodeSnapshotBody(snapshot));
-        } catch {
-          throw persistenceFailure();
-        }
-      }
-      return new PersistentProviderSettingsService(options, snapshot);
     }
 
-    let initial: ProviderConfigSnapshot;
+    const initialBody: ProviderConfigSnapshotBody = {
+      defaults: {},
+      profiles: [],
+      revision: 0,
+      schema_version: 4,
+    };
     try {
-      initial = deepFreeze(options.createSnapshot({
-        defaults: {},
-        profiles: [],
-        revision: 0,
-        schema_version: 4,
-      }));
-      await options.file.writeAtomic(encodeSnapshotBody(initial));
+      const initial = deepFreeze(options.createSnapshot(initialBody));
+      if (await options.file.writeNewAtomic(encodeSnapshotBody(initial))) {
+        return new PersistentProviderSettingsService(options, initial);
+      }
     } catch {
       throw persistenceFailure();
     }
-    return new PersistentProviderSettingsService(options, initial);
+
+    try {
+      const winner = await options.file.readAtomic();
+      if (winner === undefined) throw persistenceFailure();
+      const parsed: unknown = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(winner),
+      );
+      const templateById = options.templateById ?? providerTemplateById;
+      const body = loadProviderSettingsCatalog(parsed, (profile) =>
+        assertProfileMatchesProviderTemplate(profile, templateById(profile.template_id))
+      );
+      return new PersistentProviderSettingsService(
+        options,
+        deepFreeze(options.createSnapshot(body)),
+      );
+    } catch (error) {
+      if (error instanceof ProviderSettingsServiceError) throw error;
+      throw invalidSettings();
+    }
   }
 
   current(): ProviderConfigSnapshot {
@@ -1146,14 +1159,14 @@ function snapshotBody(
 function migrateLegacyUpsertProfile(
   profile: ProviderProfileV3,
 ): SafeProviderProfileV4 {
-  const migrated = loadProviderSettingsCatalog({
+  const migrated = migrateProviderSnapshotBody({
     defaults: {},
     profiles: [profile],
     revision: 0,
     schema_version: 3,
-  });
-  const candidate = migrated.body.profiles[0];
-  if (candidate === undefined || migrated.body.profiles.length !== 1) {
+  }, providerSnapshotMigrationCatalog);
+  const candidate = migrated.profiles[0];
+  if (candidate === undefined || migrated.profiles.length !== 1) {
     throw invalidSettings();
   }
   return assertProfileMatchesTemplate(candidate);

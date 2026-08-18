@@ -1,17 +1,8 @@
 import {
-  migrateProviderSnapshotBody,
   providerConfigSnapshotBodySchema,
   type ProviderConfigSnapshotBody,
 } from "@onepix/model-ports";
-import {
-  assertProfileMatchesTemplate,
-  providerSnapshotMigrationCatalog,
-} from "@onepix/provider-adapters";
-
-export interface LoadedProviderSettingsCatalog {
-  readonly body: ProviderConfigSnapshotBody;
-  readonly changed: boolean;
-}
+import { assertProfileMatchesTemplate } from "@onepix/provider-adapters";
 
 type ProfileAuthority = (
   profile: ProviderConfigSnapshotBody["profiles"][number],
@@ -20,24 +11,11 @@ type ProfileAuthority = (
 export function loadProviderSettingsCatalog(
   value: unknown,
   assertProfile: ProfileAuthority = assertProfileMatchesTemplate,
-): LoadedProviderSettingsCatalog {
-  const canonical = providerConfigSnapshotBodySchema.safeParse(value);
-  if (canonical.success) {
-    return cloneAndFreeze({
-      body: templateConsistentBody(
-        canonical.data as ProviderConfigSnapshotBody,
-        assertProfile,
-      ),
-      changed: false,
-    });
-  }
-  return cloneAndFreeze({
-    body: templateConsistentBody(
-      migrateProviderSnapshotBody(value, providerSnapshotMigrationCatalog),
-      assertProfile,
-    ),
-    changed: true,
-  });
+): ProviderConfigSnapshotBody {
+  return cloneAndFreeze(templateConsistentBody(
+    providerConfigSnapshotBodySchema.parse(value) as ProviderConfigSnapshotBody,
+    assertProfile,
+  ));
 }
 
 function templateConsistentBody(

@@ -212,6 +212,50 @@ describe("PersistentProviderSettingsService", () => {
     expect(await readFile(join(root, "providers.json"))).toEqual(persistedBytes);
   });
 
+  it("loads current bytes without a startup write", async () => {
+    const file = new GateFile();
+    file.value = new TextEncoder().encode(JSON.stringify({
+      defaults: {},
+      profiles: [],
+      revision: 9,
+      schema_version: 4,
+    }));
+
+    const service = await createService(new CredentialIndex(), file);
+
+    expect(service.current().revision).toBe(9);
+    expect(file.writes).toEqual([]);
+  });
+
+  it("rereads an exclusively initialized winner instead of overwriting it", async () => {
+    const winner = new TextEncoder().encode(JSON.stringify({
+      defaults: {},
+      profiles: [],
+      revision: 11,
+      schema_version: 4,
+    }));
+    let reads = 0;
+    let ordinaryWrites = 0;
+    const file: AtomicFileAdapter = {
+      async readAtomic() {
+        reads += 1;
+        return reads === 1 ? undefined : new Uint8Array(winner);
+      },
+      async writeAtomic() {
+        ordinaryWrites += 1;
+      },
+      async writeNewAtomic() {
+        return false;
+      },
+    };
+
+    const service = await createService(new CredentialIndex(), file);
+
+    expect(service.current().revision).toBe(11);
+    expect(reads).toBe(2);
+    expect(ordinaryWrites).toBe(0);
+  });
+
   it("prepares a dormant named Ollama profile for atomic Utility composition", async () => {
     const service = await createService();
 
@@ -267,7 +311,7 @@ describe("PersistentProviderSettingsService", () => {
     expect(disabled.snapshot.defaults).toEqual({});
   });
 
-  it("upgrades and persists a v1 body before publishing it", async () => {
+  it("rejects a v1 body without rewriting its bytes", async () => {
     const file = createAtomicFileAdapter(root, "providers.json");
     const v1Body = {
       defaults: {},
@@ -287,52 +331,17 @@ describe("PersistentProviderSettingsService", () => {
     };
     await file.writeAtomic(new TextEncoder().encode(JSON.stringify(v1Body)));
 
-    const service = await createService(
+    const before = await readFile(join(root, "providers.json"));
+    await expect(createService(
       new CredentialIndex(),
       file,
       createProviderConfigSnapshot,
       1,
-    );
-
-    expect(service.current()).toMatchObject({
-      profiles: [{
-        alias: "Migrated Text",
-        credential_kind: "bearer",
-        display_name: "OpenAI-compatible Text",
-        endpoint: { kind: "https", origin: "https://api.example", proxy: null },
-        result_origins: ["https://api.example"],
-        template_id: "openai-compatible",
-        template_version: 1,
-      }],
-      revision: 7,
-      schema_version: 4,
-    });
-    expect(JSON.parse(await readFile(join(root, "providers.json"), "utf8"))).toMatchObject({
-      profiles: [{
-        alias: "Migrated Text",
-        provider_id: "openai-compatible",
-        template_id: "openai-compatible",
-      }],
-      revision: 7,
-      schema_version: 4,
-    });
-
-    const prepared = await service.prepareUpsert(legacyDraft(
-      service.current().profiles[0]!,
-      { display_name: "Migrated Text v3" },
-    ));
-    await service.commitPrepared(prepared.prepared_settings_id);
-
-    expect(JSON.parse(await readFile(join(root, "providers.json"), "utf8"))).toMatchObject({
-      profiles: [{
-        alias: "Migrated Text",
-        display_name: "OpenAI-compatible Text",
-      }],
-      schema_version: 4,
-    });
+    )).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    expect(await readFile(join(root, "providers.json"))).toEqual(before);
   });
 
-  it("writes one legacy catalog migration and no restart rewrite", async () => {
+  it("rejects a v3 body with zero startup writes", async () => {
     const file = new GateFile();
     file.value = new TextEncoder().encode(JSON.stringify({
       defaults: {},
@@ -378,27 +387,9 @@ describe("PersistentProviderSettingsService", () => {
       },
     };
 
-    const upgraded = await PersistentProviderSettingsService.create(options);
-    const reopened = await PersistentProviderSettingsService.create({
-      ...options,
-      nextProfileId: () => {
-        throw new Error("Restart must not allocate a profile ID");
-      },
-    });
-
-    expect(upgraded.current()).toEqual(reopened.current());
-    expect(upgraded.current()).toMatchObject({
-      profiles: [{
-        alias: "Local ComfyUI",
-        models: [{ capabilities: ["speech", "workflow"] }],
-        profile_id: PROFILE_ID,
-        provider_id: "comfyui.local",
-        template_id: "comfyui-local",
-      }],
-      revision: 4,
-      schema_version: 4,
-    });
-    expect(file.writes).toHaveLength(1);
+    await expect(PersistentProviderSettingsService.create(options))
+      .rejects.toMatchObject({ code: "CONFIG_INVALID" });
+    expect(file.writes).toHaveLength(0);
     expect(allocations).toBe(0);
   });
 

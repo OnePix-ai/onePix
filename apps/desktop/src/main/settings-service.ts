@@ -46,22 +46,6 @@ export class PersistentSettingsService {
     return operation;
   }
 
-  async readLegacyProviderSettings(): Promise<Record<string, unknown>> {
-    await this.#writes;
-    try {
-      const ordinary = await this.#loadOrdinarySettings();
-      const providerUrl = ordinary[PROVIDER_URL];
-      return typeof providerUrl === "string"
-        ? { [PROVIDER_URL]: providerUrl }
-        : {};
-    } catch (error) {
-      if (error instanceof SettingsServiceError) {
-        throw error;
-      }
-      throw persistenceFailure();
-    }
-  }
-
   async #performUpdate(value: unknown): Promise<Record<string, unknown>> {
     if (!isPlainRecord(value)) {
       throw invalidSettings();

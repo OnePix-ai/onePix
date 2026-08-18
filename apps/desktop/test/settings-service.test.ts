@@ -89,27 +89,6 @@ describe("PersistentSettingsService", () => {
     );
   });
 
-  it("reads one narrow legacy provider URL seam without exposing legacy sensitive keys from get", async () => {
-    const file = createAtomicFileAdapter(root, "settings.json");
-    await file.writeAtomic(
-      new TextEncoder().encode(
-        JSON.stringify({
-          api_key: "must-not-cross",
-          provider_url: "https://legacy.example",
-          theme: "dark",
-        }),
-      ),
-    );
-    const service = createService(file);
-
-    expect(await service.get()).toEqual({ theme: "dark" });
-    expect(await service.readLegacyProviderSettings()).toEqual({
-      provider_url: "https://legacy.example",
-    });
-    expect(JSON.stringify(await service.readLegacyProviderSettings()))
-      .not.toContain("must-not-cross");
-  });
-
   it("serializes concurrent ordinary writes", async () => {
     const file = new GateFile();
     let releaseFirst: (() => void) | undefined;
