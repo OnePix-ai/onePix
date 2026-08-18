@@ -4,6 +4,7 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import { LanguagePreference } from "./LanguagePreference.js";
 import { ProviderSettings } from "./ProviderSettings.js";
 import { UpdateStatus } from "./UpdateStatus.js";
+import { CacheSettings } from "./CacheSettings.js";
 
 interface SettingsPanelProps {
   api: Window["onePix"];
@@ -26,6 +27,7 @@ export function SettingsPanel({
           <Settings aria-hidden="true" className="section-icon" size={20} />
         </div>
         <LanguagePreference />
+        <CacheSettings storage={api.storage} />
         <UpdateStatus api={api.updates} />
         <ProviderSettings
           api={api}

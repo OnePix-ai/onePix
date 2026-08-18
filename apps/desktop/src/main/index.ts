@@ -45,6 +45,7 @@ import { FileDocumentStore, TaskResourceStore } from "@onepix/persistence";
 
 import { createAtomicFileAdapter } from "./atomic-file-adapter.js";
 import { prepareOnePixUserDataLayout } from "./onepix-user-data-bootstrap.js";
+import { OnePixCacheService } from "./onepix-cache-service.js";
 import { applyDeterministicElectronColorProfile } from "./electron-color-profile.js";
 import {
   createMainWindow,
@@ -331,6 +332,21 @@ async function bootstrap(): Promise<void> {
       ),
   );
   const layout = await prepareOnePixUserDataLayout(app.getPath("home"));
+  const cacheService = new OnePixCacheService({
+    cacheRoot: layout.cacheRoot,
+    async confirm(status) {
+      const result = await dialog.showMessageBox({
+        buttons: ["Clear cache", "Cancel"],
+        cancelId: 1,
+        defaultId: 1,
+        detail: `${status.entries} entries, ${status.bytes} bytes`,
+        message: "Clear onePix cache?",
+        noLink: true,
+        type: "warning",
+      });
+      return result.response === 0;
+    },
+  });
   const tasksRoot = layout.tasksRoot;
   const taskResourceStore = new TaskResourceStore(tasksRoot);
   const resourceImport = new ResourceImportService({
@@ -797,6 +813,7 @@ async function bootstrap(): Promise<void> {
       documentImport: agentDocumentImport,
     },
     appOrigin: trustedAppOrigin,
+    cacheService,
     clock: { now: () => new Date() },
     frameResolver: createElectronCurrentFrameResolver(webFrameMain),
     ipcMain: ipcAdapter,

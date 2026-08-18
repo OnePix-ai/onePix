@@ -4122,6 +4122,38 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.settingsGet).toBe(1);
   });
 
+  it("exposes path-free cache status and clear routes", async () => {
+    const harness = createHarness();
+    let clearCalls = 0;
+    registerIpcHandlers({
+      ...harness.dependencies,
+      cacheService: {
+        clear: async () => {
+          clearCalls += 1;
+          return { cleared: true, removed: { bytes: 12, entries: 3 } };
+        },
+        status: async () => ({ bytes: 12, entries: 3 }),
+      },
+    });
+
+    await expect(handlerFor(harness, ipcChannels.storageCacheStatus)(harness.event, {}))
+      .resolves.toEqual({ ok: true, value: { bytes: 12, entries: 3 } });
+    await expect(handlerFor(harness, ipcChannels.storageCacheClear)(harness.event, {}))
+      .resolves.toEqual({
+        ok: true,
+        value: { cleared: true, removed: { bytes: 12, entries: 3 } },
+      });
+    expect(clearCalls).toBe(1);
+    await expect(handlerFor(harness, ipcChannels.storageCacheClear)(
+      harness.event,
+      { path: "/private/cache" },
+    )).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(clearCalls).toBe(1);
+  });
+
   it("retains successful-disposal route and unsubscribe cleanup in the adapter barrier", async () => {
     const harness = createHarness();
     const registration = registerIpcHandlers(harness.dependencies);

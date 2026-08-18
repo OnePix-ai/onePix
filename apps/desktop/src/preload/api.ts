@@ -182,6 +182,10 @@ export interface OnePixApi {
       settings: IpcRequest<typeof ipcChannels.settingsUpdate>["settings"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.settingsUpdate>["settings"]>;
   };
+  storage: {
+    cacheStatus(): Promise<IpcSuccessValue<typeof ipcChannels.storageCacheStatus>>;
+    clearCache(): Promise<IpcSuccessValue<typeof ipcChannels.storageCacheClear>>;
+  };
   templates: {
     list(): Promise<
       IpcSuccessValue<typeof ipcChannels.templateList>["templates"]
@@ -671,6 +675,10 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         sanitizeSettingsForRenderer(
           (await invoke(ipcChannels.settingsUpdate, { settings })).settings,
         ) as IpcSuccessValue<typeof ipcChannels.settingsUpdate>["settings"],
+    }),
+    storage: Object.freeze({
+      cacheStatus: () => invoke(ipcChannels.storageCacheStatus, {}),
+      clearCache: () => invoke(ipcChannels.storageCacheClear, {}),
     }),
     templates: Object.freeze({
       list: async () => (await invoke(ipcChannels.templateList, {})).templates,

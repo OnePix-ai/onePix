@@ -647,6 +647,7 @@ describe("createOnePixApi", () => {
       "task",
       "resource",
       "settings",
+      "storage",
       "templates",
       "updates",
     ]);

@@ -753,6 +753,10 @@ function createApiHarness(
       get: async () => ({ theme: "system" }),
       update: async (settings) => settings,
     },
+    storage: {
+      cacheStatus: async () => ({ bytes: 0, entries: 0 }),
+      clearCache: async () => ({ cleared: true, removed: { bytes: 0, entries: 0 } }),
+    },
     task: {
       cancel,
       prepare,
@@ -3421,6 +3425,7 @@ describe("Standard Quick Create", () => {
       "providers",
       "resource",
       "settings",
+      "storage",
       "task",
       "templates",
       "updates",

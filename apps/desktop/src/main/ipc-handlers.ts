@@ -143,6 +143,13 @@ export interface SenderLifecycleAdapter {
 }
 
 export interface IpcHandlerDependencies {
+  cacheService?: {
+    clear(): Promise<{
+      readonly cleared: boolean;
+      readonly removed: { readonly bytes: number; readonly entries: number };
+    }>;
+    status(): Promise<{ readonly bytes: number; readonly entries: number }>;
+  };
   agent: Omit<
     AgentIpcHandlerDependencies,
     "appOrigin" | "frameResolver" | "senderLifecycle"
@@ -1143,6 +1150,18 @@ class HandlerRegistration implements Registration {
             ),
           ),
         };
+      case ipcChannels.storageCacheStatus:
+        this.#requireActive();
+        if (this.#dependencies.cacheService === undefined) {
+          throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
+        }
+        return this.#dependencies.cacheService.status();
+      case ipcChannels.storageCacheClear:
+        this.#requireActive();
+        if (this.#dependencies.cacheService === undefined) {
+          throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
+        }
+        return this.#dependencies.cacheService.clear();
       case ipcChannels.taskStart: {
         this.#requireUtilityReady();
         const taskId = (request as IpcRequest<typeof ipcChannels.taskStart>).task_id;

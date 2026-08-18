@@ -465,6 +465,10 @@ function harness(
         get: async () => ({ theme: "system" }),
         update: async (settings) => settings,
       },
+      storage: {
+        cacheStatus: async () => ({ bytes: 0, entries: 0 }),
+        clearCache: async () => ({ cleared: true, removed: { bytes: 0, entries: 0 } }),
+      },
       task: {
         cancel: async (taskId) => ({ task_id: taskId }),
         prepare: async () => ({ task_id: "task_unused" }),

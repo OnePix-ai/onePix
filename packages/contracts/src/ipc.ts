@@ -97,6 +97,8 @@ export const ipcChannels = {
   resourceSelectImages: "resource:select-images",
   settingsGet: "settings:get",
   settingsUpdate: "settings:update",
+  storageCacheClear: "storage:cache-clear",
+  storageCacheStatus: "storage:cache-status",
   taskCancel: "task:cancel",
   taskPrepare: "task:prepare",
   taskResume: "task:resume",
@@ -188,6 +190,14 @@ const settingsUpdateSchema = settingsSchema.superRefine((settings, context) => {
 });
 const settingsRequestSchema = z.object({ settings: settingsUpdateSchema }).strict();
 const settingsValueSchema = z.object({ settings: settingsSchema }).strict();
+const cacheStatusSchema = z.object({
+  bytes: z.number().int().safe().nonnegative(),
+  entries: z.number().int().safe().nonnegative().max(100_000),
+}).strict();
+const cacheClearValueSchema = z.object({
+  cleared: z.boolean(),
+  removed: cacheStatusSchema,
+}).strict();
 const providerProfileFields = {
   adapter: safeProviderProfileV4Schema.shape.adapter,
   alias: providerAliasSchema,
@@ -866,6 +876,14 @@ export const ipcContract = {
   [ipcChannels.settingsUpdate]: {
     request: settingsRequestSchema,
     response: responseSchema(settingsValueSchema),
+  },
+  [ipcChannels.storageCacheClear]: {
+    request: emptyRequestSchema,
+    response: responseSchema(cacheClearValueSchema),
+  },
+  [ipcChannels.storageCacheStatus]: {
+    request: emptyRequestSchema,
+    response: responseSchema(cacheStatusSchema),
   },
   [ipcChannels.taskCancel]: {
     request: taskRequestSchema,

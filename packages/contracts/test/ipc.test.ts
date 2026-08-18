@@ -555,6 +555,8 @@ describe("ipcContract", () => {
       resourceSelectImages: "resource:select-images",
       settingsGet: "settings:get",
       settingsUpdate: "settings:update",
+      storageCacheClear: "storage:cache-clear",
+      storageCacheStatus: "storage:cache-status",
       taskCancel: "task:cancel",
       taskPrepare: "task:prepare",
       taskResume: "task:resume",
@@ -569,6 +571,27 @@ describe("ipcContract", () => {
       updatesStatus: "updates:status",
     });
     expect(Object.keys(ipcContract)).toEqual(Object.values(ipcChannels));
+  });
+
+  it("defines strict path-free cache routes", () => {
+    expect(ipcContract[ipcChannels.storageCacheStatus].request.safeParse({}).success)
+      .toBe(true);
+    expect(ipcContract[ipcChannels.storageCacheStatus].request.safeParse({ path: "/tmp" }).success)
+      .toBe(false);
+    expect(ipcContract[ipcChannels.storageCacheStatus].response.safeParse({
+      ok: true,
+      value: { bytes: 12, entries: 3 },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.storageCacheClear].request.safeParse({}).success)
+      .toBe(true);
+    expect(ipcContract[ipcChannels.storageCacheClear].response.safeParse({
+      ok: true,
+      value: { cleared: true, removed: { bytes: 12, entries: 3 } },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.storageCacheClear].response.safeParse({
+      ok: true,
+      value: { cleared: true, path: "/private/cache", removed: { bytes: 12, entries: 3 } },
+    }).success).toBe(false);
   });
 
   it("defines six fixed strict history routes", () => {

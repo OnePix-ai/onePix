@@ -128,6 +128,10 @@ function localizedApi(): OnePixApi {
       get: async () => ({ ui_language: "zh-CN" }),
       update: async (settings) => settings,
     },
+    storage: {
+      cacheStatus: async () => ({ bytes: 0, entries: 0 }),
+      clearCache: async () => ({ cleared: true, removed: { bytes: 0, entries: 0 } }),
+    },
     task: {
       cancel: async (taskId) => ({ task_id: taskId }),
       prepare: async () => ({ task_id: `task_localized_${String(++prepared)}` }),
