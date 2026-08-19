@@ -41,6 +41,7 @@ export interface ProviderCredentialBridgeGenerationDependencies {
 
 interface PendingHostRequest {
   cancelled: boolean;
+  readonly reference: CredentialRef;
 }
 
 type PortListener = (...args: unknown[]) => void;
@@ -91,6 +92,12 @@ export class ProviderCredentialBridgeHost {
     this.#dispose(true);
   }
 
+  hasPendingReference(reference: CredentialRef): boolean {
+    return [...this.#pending.values()].some(
+      (pending) => !pending.cancelled && pending.reference === reference,
+    );
+  }
+
   #handleMessage(value: unknown): void {
     if (this.#disposed) return;
     const parsed = credentialBridgeRequestSchema.safeParse(value);
@@ -121,7 +128,10 @@ export class ProviderCredentialBridgeHost {
       return;
     }
     this.#seenRequestIds.add(request.request_id);
-    const pending: PendingHostRequest = { cancelled: false };
+    const pending: PendingHostRequest = {
+      cancelled: false,
+      reference: request.reference,
+    };
     this.#pending.set(request.request_id, pending);
     void this.#resolve(request, pending);
   }

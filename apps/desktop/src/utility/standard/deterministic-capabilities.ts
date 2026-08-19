@@ -34,6 +34,12 @@ import type {
 } from "./media-service.js";
 
 const adapter = Object.freeze({ id: "deterministic", version: "1.0.0" });
+export const deterministicProviderProfileId =
+  "provider_profile_00000000000000000000000000";
+const deterministicImageAliasProfileId =
+  "provider_profile_00000000000000000000000001";
+const deterministicVideoAliasProfileId =
+  "provider_profile_00000000000000000000000002";
 
 export interface DeterministicStandardCapabilityDependencies {
   readonly artifactManifest: StandardArtifactManifestRegistry;
@@ -76,30 +82,22 @@ export function createDeterministicStandardCapabilities(
       runninghub_eligible: runningHubEligible,
       selection: {
         model_id: "fixture",
+        profile_id: deterministicProviderProfileId,
         provider_id: providerId,
         workflow_id: workflowId,
       },
       supports_cancel: true,
     },
+    profile_id: deterministicProviderProfileId,
     workflow,
     workflow_identity: {
       adapter: workflowAdapter,
+      profile_id: deterministicProviderProfileId,
       snapshot_id: `provider_snapshot_${"0".repeat(64)}`,
       workflow_digest: createHash("sha256").update(workflowId).digest("hex"),
     },
   });
   const registrations: UtilityStandardCapabilityRegistration[] = [
-      {
-        descriptor: {
-          adapter: { id: "local", version: "1.0.0" },
-          execution: "direct",
-          media_kind: "audio",
-          registry_identity: null,
-          runninghub_eligible: false,
-          selection: null,
-          supports_cancel: false,
-        },
-      },
       {
         descriptor: {
           adapter,
@@ -109,11 +107,13 @@ export function createDeterministicStandardCapabilities(
           runninghub_eligible: false,
           selection: {
             model_id: "fixture",
+            profile_id: deterministicProviderProfileId,
             provider_id: "deterministic",
           },
           supports_cancel: false,
         },
         image,
+        profile_id: deterministicProviderProfileId,
       },
       {
         descriptor: {
@@ -124,10 +124,46 @@ export function createDeterministicStandardCapabilities(
           runninghub_eligible: false,
           selection: {
             model_id: "fixture",
+            profile_id: deterministicProviderProfileId,
             provider_id: "deterministic",
           },
           supports_cancel: false,
         },
+        profile_id: deterministicProviderProfileId,
+        video,
+      },
+      {
+        descriptor: {
+          adapter,
+          execution: "direct",
+          media_kind: "image",
+          registry_identity: null,
+          runninghub_eligible: false,
+          selection: {
+            model_id: "wan2.7-image",
+            profile_id: deterministicImageAliasProfileId,
+            provider_id: "dashscope",
+          },
+          supports_cancel: false,
+        },
+        image,
+        profile_id: deterministicImageAliasProfileId,
+      },
+      {
+        descriptor: {
+          adapter,
+          execution: "direct",
+          media_kind: "video",
+          registry_identity: null,
+          runninghub_eligible: false,
+          selection: {
+            model_id: "wan2.7-r2v-2026-06-12",
+            profile_id: deterministicVideoAliasProfileId,
+            provider_id: "dashscope",
+          },
+          supports_cancel: false,
+        },
+        profile_id: deterministicVideoAliasProfileId,
         video,
       },
       registration("image", "workflow.image.default"),
@@ -369,6 +405,7 @@ class DeterministicWorkflowPort implements WorkflowExecutionPort {
     if (
       submitted === undefined ||
       submitted.task_id !== request.task_id ||
+      submitted.selection.profile_id !== request.profile_id ||
       submitted.correlation_id !== request.correlation_id
     ) {
       throw new TypeError("Deterministic workflow correlation failed");

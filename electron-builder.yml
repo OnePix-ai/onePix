@@ -75,6 +75,12 @@ win:
   target:
     - target: nsis
 
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  deleteAppDataOnUninstall: false
+
 linux:
   extraResources:
     - from: ../../.cache/native-fs-guard/linux-${arch}

@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  ProviderOperationError,
   SpeechSynthesisError,
   type SpeechDiagnostic,
   type SpeechSynthesisPort,
   type SpeechSynthesisRequest,
   type SpeechSynthesisResult,
 } from "@onepix/model-ports";
-import { ProviderSpeechAdapter } from "@onepix/provider-adapters";
+import { createProviderFailure, ProviderSpeechAdapter } from "@onepix/provider-adapters";
 
 const ADAPTER = { id: "edge-speech", version: "1.0.0" } as const;
 const TASK_ID = "task_01j00000000000000000000000";
@@ -166,6 +167,34 @@ describe("ProviderSpeechAdapter", () => {
           code: "CANCELLED",
           phase: "cancel",
           retryable: false,
+        },
+      });
+  });
+
+  it("preserves matching provider failure codes while replacing private detail", async () => {
+    const inner: SpeechSynthesisPort = {
+      synthesize: vi.fn(async () => {
+        throw new ProviderOperationError(createProviderFailure({
+          adapter: ADAPTER,
+          code: "RATE_LIMITED",
+          correlation_id: CORRELATION_ID,
+          detail: "private provider response",
+          model_id: "edge-read-aloud",
+          phase: "submit",
+          provider_id: "edge-speech",
+          retry_after_ms: 2_000,
+          retryable: true,
+        }));
+      }),
+    };
+
+    await expect(adapter(inner).synthesize(request(), new AbortController().signal))
+      .rejects.toMatchObject({
+        failure: {
+          code: "RATE_LIMITED",
+          detail: "Speech provider operation failed",
+          retry_after_ms: 2_000,
+          retryable: true,
         },
       });
   });

@@ -79,7 +79,7 @@ export const actionTransferDraftInputSchema = z.object({
   parameters: actionTransferParametersSchema.optional(),
   prompt: actionPromptSchema,
   reference_video: resourceRefSchema,
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   selection: capabilitySelectionSchema,
 }).strict().superRefine(assertResourceOwnershipAndDistinctness);
 
@@ -89,12 +89,12 @@ export const actionTransferInputSchema = z.object({
   parameters: actionTransferParametersSchema,
   prompt: normalizedActionPromptSchema,
   reference_video: resourceRefSchema,
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   selection: capabilitySelectionSchema,
   width: z.literal(1_280),
 }).strict().superRefine(assertResourceOwnershipAndDistinctness);
 
-export type ActionTransferDraftInputV1 = z.output<
+export type ActionTransferDraftInputV2 = z.output<
   typeof actionTransferDraftInputSchema
 >;
-export type ActionTransferInputV1 = z.output<typeof actionTransferInputSchema>;
+export type ActionTransferInputV2 = z.output<typeof actionTransferInputSchema>;

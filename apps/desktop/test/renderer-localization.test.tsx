@@ -123,19 +123,34 @@ function localizedApi(settings: OnePixApi["settings"] = {
     },
     providers: {
       actionTransferCatalog: async () => [],
+      capabilityCatalog: async () => ({ defaults: {}, entries: [] }),
       catalog: async () => [],
+      create: async () => { throw new Error("No provider"); },
       i2vCatalog: async () => [],
       list: async () => [],
+      refreshModels: async () => {
+        throw new Error("No provider");
+      },
+      refreshVoices: async () => {
+        throw new Error("No provider");
+      },
+      remove: async () => { throw new Error("No provider"); },
       refreshWorkflows: async () => {
         throw new Error("No provider");
       },
       setCredential: async () => ({ credential_configured: true }),
+      setDefault: async () => { throw new Error("No provider"); },
+      templates: async () => [],
       test: async () => {
         throw new Error("No provider");
       },
-      upsert: async () => {
+      update: async () => {
         throw new Error("No provider");
       },
+      voices: async () => ({
+        catalog: null,
+        custom_voice_id_allowed: false,
+      }),
       workflowCatalog: async () => [],
     },
     resource: {
@@ -144,6 +159,10 @@ function localizedApi(settings: OnePixApi["settings"] = {
       selectImages: async () => ({}),
     },
     settings,
+    storage: {
+      cacheStatus: async () => ({ bytes: 0, entries: 0 }),
+      clearCache: async () => ({ cleared: true, removed: { bytes: 0, entries: 0 } }),
+    },
     task: {
       cancel: async (taskId) => ({ task_id: taskId }),
       prepare: async () => ({ task_id: `task_localized_${String(++prepared)}` }),

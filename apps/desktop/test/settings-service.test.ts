@@ -27,6 +27,12 @@ class GateFile implements AtomicFileAdapter {
     await this.writeGate;
     this.value = new Uint8Array(value);
   }
+
+  async writeNewAtomic(value: Uint8Array): Promise<boolean> {
+    if (this.value !== undefined) return false;
+    await this.writeAtomic(value);
+    return true;
+  }
 }
 
 describe("PersistentSettingsService", () => {
@@ -108,27 +114,6 @@ describe("PersistentSettingsService", () => {
     expect(persisted).not.toMatch(
       /access-secret|api-secret|nested-secret|refresh-secret|provider_url/,
     );
-  });
-
-  it("reads one narrow legacy provider URL seam without exposing legacy sensitive keys from get", async () => {
-    const file = createAtomicFileAdapter(root, "settings.json");
-    await file.writeAtomic(
-      new TextEncoder().encode(
-        JSON.stringify({
-          api_key: "must-not-cross",
-          provider_url: "https://legacy.example",
-          theme: "dark",
-        }),
-      ),
-    );
-    const service = createService(file);
-
-    expect(await service.get()).toEqual({ theme: "dark" });
-    expect(await service.readLegacyProviderSettings()).toEqual({
-      provider_url: "https://legacy.example",
-    });
-    expect(JSON.stringify(await service.readLegacyProviderSettings()))
-      .not.toContain("must-not-cross");
   });
 
   it("serializes concurrent ordinary writes", async () => {

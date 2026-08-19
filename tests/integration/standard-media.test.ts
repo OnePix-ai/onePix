@@ -56,6 +56,12 @@ const net = require("node:net") as typeof import("node:net");
 const tls = require("node:tls") as typeof import("node:tls");
 const execFileAsync = promisify(execFile);
 const runningHubTaskId = "task_00000000000000000000000004";
+const fixtureProfileId = "provider_profile_00000000000000000000000000";
+const fixtureSelection = Object.freeze({
+  model_id: "fixture",
+  profile_id: fixtureProfileId,
+  provider_id: "deterministic",
+});
 
 describe("Standard real-media Utility integration", () => {
   let artifactStore: FsArtifactStore;
@@ -278,6 +284,7 @@ describe("Standard real-media Utility integration", () => {
       text: "First workflow segment.\n\nSecond workflow segment.",
       visual: {
         model_id: "fixture",
+        profile_id: fixtureProfileId,
         provider_id: "runninghub",
         workflow_id: "workflow.image.runninghub",
       },
@@ -311,14 +318,23 @@ describe("Standard real-media Utility integration", () => {
           : 1,
       },
       mode: "fixed" as const,
-      schema_version: 1 as const,
+      schema_version: 2 as const,
+      speech: {
+        mode: "direct" as const,
+        selection: fixtureSelection,
+      },
       template: {
         digest: entry.digest,
         id: entry.id,
         version: entry.version,
       },
       text: scenario.text,
-      ...("visual" in scenario ? { visual: scenario.visual } : {}),
+      text_selection: fixtureSelection,
+      visual: "visual" in scenario
+        ? scenario.visual
+        : scenario.templateId.includes(".static-")
+          ? { mode: "none" as const }
+          : fixtureSelection,
     };
     const input = createStandardInput(draft, {
       defaultTemplate: templateBundleRefSchema.parse({
@@ -405,6 +421,7 @@ describe("Standard real-media Utility integration", () => {
 
   it("publishes a lease-resolved workflow artifact without provider-specific Standard branching", async () => {
     const taskId = "task_00000000000000000000000005" as TaskId;
+    const profileId = "provider_profile_01j00000000000000000000005";
     const bytes = Uint8Array.from(PNG.sync.write(new PNG({ height: 2, width: 2 })));
     const workflow: WorkflowDescriptor = {
       adapter: { id: "comfyui", version: "1.0.0" },
@@ -458,7 +475,7 @@ describe("Standard real-media Utility integration", () => {
     };
     const lease = {
       catalog: [],
-      defaults: { text: { model_id: "text", provider_id: "text" } },
+      defaults: { text: { model_id: "text", profile_id: profileId, provider_id: "text" } },
       release() {},
       resolveImage() { throw new Error("unused"); },
       resolveSpeech() { throw new Error("unused"); },
@@ -472,11 +489,11 @@ describe("Standard real-media Utility integration", () => {
         defaults: {},
         profiles: [],
         revision: 1,
-        schema_version: 3,
+        schema_version: 4,
         snapshot_id: `provider_snapshot_${"f".repeat(64)}`,
       },
       snapshot_id: `provider_snapshot_${"f".repeat(64)}`,
-      workflow_catalog: [workflow],
+      workflow_catalog: [{ alias: "local-comfyui", profile_id: profileId, workflow }],
     } satisfies ProviderRegistryLease;
     const task = assembly.taskServices.create(lease);
     const request = workflowSubmitRequestSchema.parse({
@@ -486,6 +503,7 @@ describe("Standard real-media Utility integration", () => {
       resources: [],
       selection: {
         model_id: "workflow-runtime",
+        profile_id: profileId,
         provider_id: "comfyui.local",
         workflow_id: "image-comfyui",
       },
@@ -508,6 +526,7 @@ describe("Standard real-media Utility integration", () => {
 
   it("publishes a fresh task-owned lease-resolved MP4 with its exact probe", async () => {
     const taskId = "task_00000000000000000000000006" as TaskId;
+    const profileId = "provider_profile_01j00000000000000000000006";
     const digest = createHash("sha256").update(fixtureVideoBytes).digest("hex");
     const workflow: WorkflowDescriptor = {
       adapter: { id: "runninghub", version: "1.0.0" },
@@ -567,7 +586,7 @@ describe("Standard real-media Utility integration", () => {
     };
     const lease = {
       catalog: [],
-      defaults: { text: { model_id: "text", provider_id: "text" } },
+      defaults: { text: { model_id: "text", profile_id: profileId, provider_id: "text" } },
       release() {},
       resolveImage() { throw new Error("unused"); },
       resolveSpeech() { throw new Error("unused"); },
@@ -578,6 +597,7 @@ describe("Standard real-media Utility integration", () => {
       resolveWorkflow(selection, workflowId) {
         expect(selection).toEqual({
           model_id: "workflow-runtime",
+          profile_id: profileId,
           provider_id: "runninghub",
           workflow_id: "video-lease",
         });
@@ -589,11 +609,11 @@ describe("Standard real-media Utility integration", () => {
         defaults: {},
         profiles: [],
         revision: 1,
-        schema_version: 3,
+        schema_version: 4,
         snapshot_id: `provider_snapshot_${"b".repeat(64)}`,
       },
       snapshot_id: `provider_snapshot_${"b".repeat(64)}`,
-      workflow_catalog: [workflow],
+      workflow_catalog: [{ alias: "runninghub-video", profile_id: profileId, workflow }],
     } satisfies ProviderRegistryLease;
     const task = assembly.taskServices.create(lease);
     const request = workflowSubmitRequestSchema.parse({
@@ -603,6 +623,7 @@ describe("Standard real-media Utility integration", () => {
       resources: [],
       selection: {
         model_id: "workflow-runtime",
+        profile_id: profileId,
         provider_id: "runninghub",
         workflow_id: "video-lease",
       },

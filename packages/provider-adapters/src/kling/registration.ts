@@ -1,7 +1,7 @@
 import {
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   type ModelDescriptor,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
@@ -33,10 +33,10 @@ export type KlingRegistrationDependencies = Omit<
 >;
 
 export function createKlingBindings(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
 ): readonly DirectMediaModelBinding[] {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (
       parsed.adapter.id !== ADAPTER.id ||
       parsed.adapter.version !== ADAPTER.version ||
@@ -66,6 +66,7 @@ export function createKlingBindings(
         return createDirectMediaModelBinding({
           model,
           parameters: klingVideoParameterValidator,
+          profile_id: parsed.profile_id,
           protocol: createDirectMediaProtocolBinding({
             adapter: ADAPTER,
             capability: "video",
@@ -88,7 +89,7 @@ export function createKlingBindings(
 }
 
 export function createKlingRegistration(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   bindings: readonly DirectMediaModelBinding[],
   dependencies: KlingRegistrationDependencies,
 ): KlingRegistration {
@@ -127,6 +128,7 @@ export function createKlingRegistration(
     directMediaBindings: pinnedBindings,
     dispose() {},
     models: pinned.models,
+    profile_id: pinned.profile_id,
   });
 }
 
@@ -144,11 +146,11 @@ function pinBindings(
 }
 
 function pinProfile(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   bindings: readonly DirectMediaModelBinding[],
-): SafeProviderProfile {
+): SafeProviderProfileV4 {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (
       parsed.adapter.id !== ADAPTER.id ||
       parsed.adapter.version !== ADAPTER.version ||
@@ -160,14 +162,14 @@ function pinProfile(
       parsed.models.some((model) => !validModel(parsed, model, bindings)) ||
       bindings.length !== parsed.models.length
     ) throw invalidRegistration();
-    return freezeValue(parsed) as SafeProviderProfile;
+    return freezeValue(parsed) as SafeProviderProfileV4;
   } catch {
     throw invalidRegistration();
   }
 }
 
 function validModel(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   model: ModelDescriptor,
   bindings: readonly DirectMediaModelBinding[],
 ): boolean {
@@ -189,7 +191,7 @@ function validModel(
       model.output_modalities.length === 1 &&
       model.output_modalities[0] === "video" &&
       model.verified &&
-      directMediaModelBindingMatchesModel(selected, model) &&
+      directMediaModelBindingMatchesModel(selected, profile.profile_id, model) &&
       selected.protocol.operation === "kling-image-video" &&
       selected.protocol.output_policy === "kling-managed" &&
       selected.protocol.protocol === expected.protocol &&
@@ -210,14 +212,14 @@ function validModel(
 }
 
 function assertOperational(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   model: ModelDescriptor,
-  pinned: SafeProviderProfile,
+  pinned: SafeProviderProfileV4,
   bindings: readonly DirectMediaModelBinding[],
   profileJson: string,
 ): void {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (
       canonicalProviderJson(parsed) !== profileJson ||
       !pinned.models.some((entry) =>

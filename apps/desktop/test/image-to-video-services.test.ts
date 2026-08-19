@@ -33,16 +33,22 @@ import { StandardArtifactManifestRegistry } from
 
 const TASK_ID = "task_01k00000000000000000000000" as const;
 const SIGNAL = new AbortController().signal;
+const DIRECT_PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const WORKFLOW_PROFILE_ID = "provider_profile_01j00000000000000000000001";
+const STAGING_PROFILE_ID = "provider_profile_01j00000000000000000000002";
 const DIRECT_SELECTION = {
   model_id: "wan2.7-i2v-2026-04-25",
+  profile_id: DIRECT_PROFILE_ID,
   provider_id: "dashscope",
 };
 const R2V_SELECTION = {
   model_id: "wan2.7-r2v-2026-06-12",
+  profile_id: DIRECT_PROFILE_ID,
   provider_id: "dashscope",
 };
 const WORKFLOW_SELECTION = {
   model_id: "workflow-runtime",
+  profile_id: WORKFLOW_PROFILE_ID,
   provider_id: "runninghub",
   workflow_id: "i2v-ltx2",
 };
@@ -176,6 +182,8 @@ function createHarness(options: {
     defaults: {},
     profiles: [{
       adapter,
+      alias: "Production",
+      config: {},
       credential_kind: "bearer",
       credential_ref: "credential_01j00000000000000000000000",
       display_name: "DashScope Direct Media",
@@ -196,12 +204,14 @@ function createHarness(options: {
         total_timeout_ms: 1_000,
       },
       models: [directModel, r2vModel],
-      profile_id: "provider_profile_01j00000000000000000000000",
+      profile_id: DIRECT_PROFILE_ID,
       provider_id: "dashscope",
       result_origins: ["https://dashscope-result.example"],
+      template_id: "dashscope-media",
+      template_version: 1,
     }],
     revision: 1,
-    schema_version: 3,
+    schema_version: 4,
   });
   const records: ArtifactRecord[] = [{
     created_at: "2026-08-03T00:00:00.000Z",
@@ -326,7 +336,10 @@ function createHarness(options: {
   };
   const unsupported = () => { throw new Error("unused"); };
   const lease = {
-    catalog: [r2vModel, directModel],
+    catalog: [
+      { alias: "Production", model: r2vModel, profile_id: DIRECT_PROFILE_ID },
+      { alias: "Production", model: directModel, profile_id: DIRECT_PROFILE_ID },
+    ],
     defaults: {},
     release() {},
     resolveImage: unsupported,
@@ -343,7 +356,11 @@ function createHarness(options: {
         ? ["first_frame" as const]
         : ["first_frame" as const, "reference_video" as const];
     },
-    workflow_catalog: [descriptor],
+    workflow_catalog: [{
+      alias: "Production",
+      profile_id: WORKFLOW_PROFILE_ID,
+      workflow: descriptor,
+    }],
   } as unknown as ProviderRegistryLease;
   const dependencies = {
     artifactManifest,
@@ -388,7 +405,9 @@ function generationRequest(
     height: 720,
     parameters: { duration_seconds: 4 },
     prompt: "Slow camera push-in",
-    selection: source === "direct" ? DIRECT_SELECTION : WORKFLOW_SELECTION,
+    selection: source === "direct"
+      ? DIRECT_SELECTION
+      : WORKFLOW_SELECTION,
     source,
     task_id: TASK_ID,
     width: 1_280,
@@ -409,6 +428,52 @@ function runtime(initialRef?: string): PipelineStepRuntime {
 }
 
 describe("Utility Image-to-Video services", () => {
+  it("routes two same-provider models by exact profile before provider I/O", async () => {
+    const harness = createHarness();
+    const duplicateLease = {
+      ...harness.lease,
+      catalog: [
+        ...harness.lease.catalog,
+        { alias: "Staging", model: directModel, profile_id: STAGING_PROFILE_ID },
+      ],
+    } as unknown as ProviderRegistryLease;
+    const factory = createUtilityImageToVideoTaskServiceFactory({
+      ...harness.dependencies,
+      standardTaskServices: {
+        create: (candidate: ProviderRegistryLease) => ({
+          definition: {},
+          lease: candidate,
+          services: harness.standardServices,
+          snapshot: candidate.snapshot,
+        }) as never,
+      },
+    });
+    const services = factory.create(duplicateLease).services;
+
+    await expect(services.capabilities.resolve({
+      selection: DIRECT_SELECTION,
+      task_id: TASK_ID,
+    }, SIGNAL)).resolves.toEqual({
+      selection: DIRECT_SELECTION,
+      source: "direct",
+    });
+    await expect(services.capabilities.resolve({
+      selection: { ...DIRECT_SELECTION, profile_id: STAGING_PROFILE_ID },
+      task_id: TASK_ID,
+    }, SIGNAL)).resolves.toEqual({
+      selection: { ...DIRECT_SELECTION, profile_id: STAGING_PROFILE_ID },
+      source: "direct",
+    });
+    await expect(services.generation.generate({
+      ...generationRequest("direct"),
+      selection: {
+        ...DIRECT_SELECTION,
+        profile_id: "provider_profile_01j00000000000000000000999",
+      },
+    }, SIGNAL, runtime())).rejects.toMatchObject({ code: "CONFIG_MISSING" });
+    expect(harness.generateVideo).not.toHaveBeenCalled();
+  });
+
   it("binds exact direct/workflow capabilities and one provider snapshot", async () => {
     const harness = createHarness();
     const context = harness.factory.create(harness.lease);

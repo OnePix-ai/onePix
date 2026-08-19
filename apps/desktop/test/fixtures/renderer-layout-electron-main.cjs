@@ -108,8 +108,11 @@ const historyDetail = Object.freeze({
 });
 const longProviderModelId = `model_${"x".repeat(120)}`;
 let credentialWrites = 0;
+let providerCreates = 0;
+let providerDefaultSets = 0;
+let providerRemoves = 0;
 let providerTests = 0;
-let providerUpserts = 0;
+let providerUpdates = 0;
 let workflowRefreshes = 0;
 const workflowProviderTestAttempts = new Map();
 const providerLimits = {
@@ -122,6 +125,32 @@ const providerLimits = {
   retry_max_delay_ms: 5_000,
   total_timeout_ms: 60_000,
 };
+const fixtureCapabilitySelection = Object.freeze({
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+});
+const fixtureCapabilityCatalog = Object.freeze({
+  defaults: Object.freeze({
+    image: fixtureCapabilitySelection,
+    speech: fixtureCapabilitySelection,
+    text: fixtureCapabilitySelection,
+    vision: fixtureCapabilitySelection,
+  }),
+  entries: Object.freeze(["image", "speech", "text", "video", "vision"].map(
+    (capability) => Object.freeze({
+      alias: "Production",
+      capability,
+      enabled: true,
+      model_display_name: "fixture",
+      model_id: fixtureCapabilitySelection.model_id,
+      profile_id: fixtureCapabilitySelection.profile_id,
+      provider_display_name: "Deterministic",
+      provider_id: fixtureCapabilitySelection.provider_id,
+      verified: true,
+    }),
+  )),
+});
 function directModel(adapterId, providerId, modelId, capability) {
   return {
     adapter: { id: adapterId, version: "1.0.0" },
@@ -160,6 +189,7 @@ let providerProfiles = [{
   result_origins: ["https://api.openai.com"],
 }, {
   adapter: { id: "runninghub", version: "1.0.0" },
+  alias: "RunningHub Workflows",
   connection_mode: "remote-safe",
   credential_kind: "bearer",
   credential_configured: false,
@@ -306,6 +336,133 @@ let providerProfiles = [{
   provider_id: "edge-speech",
   result_origins: [],
 }];
+const providerStatePath = path.join(userDataDirectory, "provider-fixture-profiles.json");
+const providerTemplateIds = Object.freeze({
+  "chatterbox-local": "chatterbox-local",
+  "comfyui.local": "comfyui-local",
+  dashscope: "dashscope-media",
+  "edge-speech": "edge-speech",
+  kling: "kling-video",
+  "openai-compatible": "openai-compatible",
+  "openai-image": "openai-image",
+  runninghub: "runninghub",
+  "volcengine-ark": "volcengine-ark-media",
+});
+function normalizeProviderProfile(profile) {
+  return {
+  ...profile,
+  alias: profile.alias ?? profile.display_name,
+  editable_config: profile.editable_config ?? {},
+  editable_limits: profile.editable_limits ?? {},
+  template_id: profile.template_id ?? providerTemplateIds[profile.provider_id],
+  template_version: 1,
+  };
+}
+providerProfiles = providerProfiles.map(normalizeProviderProfile);
+const namedOpenAiTemplate = Object.freeze({
+  capabilities: ["text"],
+  display_name: "OpenAI",
+  editable_fields: [
+    { default: "/v1", kind: "enum", name: "base_path", options: ["/v1"] },
+    {
+      kind: "model-id",
+      name: "model_id",
+      placeholder: "replace-with-provider-model-id",
+    },
+  ],
+  model_catalog: { max_models: 10_000, mode: "refreshable" },
+  profile_defaults: {
+    adapter: { id: "llm-text", version: "1.0.0" },
+    credential_kind: "bearer",
+    enabled: false,
+    endpoint: { kind: "https", origin: "https://api.openai.com", proxy: null },
+    limits: providerLimits,
+    models: [{
+      adapter: { id: "llm-text", version: "1.0.0" },
+      capabilities: ["text"],
+      input_modalities: ["text"],
+      model_id: "replace-with-provider-model-id",
+      output_modalities: ["text", "json"],
+      parameter_schema: {},
+      provider_id: "openai",
+      verified: true,
+      version: "provider-managed",
+    }],
+    result_origins: [],
+  },
+  provider_id: "openai",
+  template_id: "openai",
+  template_version: 1,
+});
+const chatterboxTemplate = Object.freeze({
+  capabilities: ["speech"],
+  display_name: "Chatterbox Local",
+  editable_fields: [
+    { default: "/v1", kind: "enum", name: "base_path", options: ["/v1"] },
+    { kind: "origin", name: "origin" },
+    { kind: "model-id", name: "model_id" },
+  ],
+  profile_defaults: {
+    adapter: { id: "direct-tts", version: "1.0.0" },
+    credential_kind: "none",
+    enabled: false,
+    endpoint: { kind: "local-http", origin: "http://127.0.0.1:5001", proxy: null },
+    limits: { ...providerLimits, concurrency: 1 },
+    models: [{
+      adapter: { id: "direct-tts", version: "1.0.0" },
+      capabilities: ["speech"],
+      input_modalities: ["text"],
+      model_id: "chatterbox",
+      output_modalities: ["audio"],
+      parameter_schema: {},
+      provider_id: "chatterbox-local",
+      verified: true,
+      version: "provider-managed",
+    }],
+    result_origins: [],
+  },
+  provider_id: "chatterbox-local",
+  template_id: "chatterbox-local",
+  template_version: 1,
+});
+const providerTemplates = Object.freeze([...providerProfiles.map((profile) => ({
+  capabilities: [...new Set(profile.models.flatMap(({ capabilities }) => capabilities))],
+  display_name: profile.display_name,
+  editable_fields: profile.template_id === "openai-compatible"
+    ? [{ kind: "origin", name: "origin" }, { kind: "model-id", name: "model_id" }]
+    : profile.template_id === "comfyui-local"
+    ? [
+        { kind: "origin", name: "origin" },
+        { default: "http", kind: "enum", name: "progress", options: ["http", "websocket"] },
+      ]
+    : [],
+  profile_defaults: {
+    adapter: profile.adapter,
+    credential_kind: profile.credential_kind,
+    enabled: false,
+    endpoint: profile.endpoint,
+    limits: profile.limits,
+    models: profile.models,
+    result_origins: profile.result_origins,
+  },
+  provider_id: profile.provider_id,
+  template_id: profile.template_id,
+  template_version: 1,
+})), namedOpenAiTemplate, chatterboxTemplate]);
+try {
+  const persistedProfiles = JSON.parse(fs.readFileSync(providerStatePath, "utf8"));
+  if (Array.isArray(persistedProfiles)) {
+    providerProfiles = persistedProfiles.map(normalizeProviderProfile);
+  }
+} catch {
+  // A new Playwright profile intentionally starts from the frozen fixture catalog.
+}
+
+function persistProviderProfiles() {
+  const temporaryPath = `${providerStatePath}.tmp`;
+  fs.writeFileSync(temporaryPath, JSON.stringify(providerProfiles), "utf8");
+  fs.renameSync(temporaryPath, providerStatePath);
+}
 const webPreferences = Object.freeze({
   backgroundThrottling: false,
   contextIsolation: true,
@@ -320,9 +477,16 @@ Object.defineProperty(app, providerDiagnosticsKey, {
   value: Object.freeze({
     snapshot: () => ({
       credentialWrites,
-      profiles: providerProfiles,
+      profileIdentities: providerProfiles.map((profile) => Object.freeze({
+        model_id: profile.models[0].model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      })),
+      providerCreates,
+      providerDefaultSets,
+      providerRemoves,
       providerTests,
-      providerUpserts,
+      providerUpdates,
       workflowRefreshes,
     }),
   }),
@@ -839,12 +1003,34 @@ ipcMain.handle(historyFixtureChannel, (_event, request) => {
 
 ipcMain.handle(providerFixtureChannel, (_event, request) => {
   switch (request?.operation) {
+    case "capabilityCatalog":
+      return fixtureCapabilityCatalog;
     case "catalog":
       return [];
+    case "templates":
+      return providerTemplates;
     case "list":
       return providerProfiles;
     case "workflowCatalog":
       return [];
+    case "voices":
+    case "refreshVoices": {
+      const profile = providerProfiles.find(({ profile_id }) =>
+        profile_id === request.profileId
+      );
+      if (
+        profile?.provider_id !== "chatterbox-local" ||
+        !profile.enabled ||
+        profile.models.length !== 1 ||
+        profile.models[0].model_id !== request.modelId
+      ) {
+        throw new Error("Provider voice catalog unavailable");
+      }
+      return Object.freeze({
+        catalog: null,
+        custom_voice_id_allowed: true,
+      });
+    }
     case "setCredential":
       {
         const index = providerProfiles.findIndex(({ profile_id }) =>
@@ -872,6 +1058,7 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
             ? { ...profile, credential_configured: true }
             : profile
         );
+        persistProviderProfiles();
       }
       credentialWrites += 1;
       return { credential_configured: true };
@@ -882,7 +1069,6 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
         );
         if (
           profile === undefined ||
-          !profile.enabled ||
           (profile.endpoint.kind === "https" && !profile.credential_configured)
         ) {
           throw new Error("Provider connection unavailable");
@@ -925,27 +1111,132 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
         },
       };
     }
-    case "upsert": {
-      if (request.profile === null || typeof request.profile !== "object") {
+    case "create": {
+      const template = providerTemplates.find(({ template_id }) =>
+        template_id === request.command?.template_id
+      );
+      if (template === undefined || typeof request.command?.alias !== "string") {
+        throw new Error("Invalid provider create request");
+      }
+      const normalizedAlias = request.command.alias.trim().replace(/\s+/gu, " ");
+      if (
+        normalizedAlias.length === 0 ||
+        providerProfiles.some((profile) =>
+          profile.provider_id === template.provider_id &&
+          profile.alias.normalize("NFKC").toLowerCase() ===
+            normalizedAlias.normalize("NFKC").toLowerCase()
+        )
+      ) {
+        throw new Error("Invalid provider create request");
+      }
+      const profileId = `provider_profile_01j00000000000000000000${String(
+        providerProfiles.length,
+      ).padStart(3, "0")}`;
+      const defaultEndpoint = template.profile_defaults.endpoint;
+      const endpoint = request.command.endpoint?.origin === undefined ||
+          defaultEndpoint.kind === "edge-speech"
+        ? defaultEndpoint
+        : {
+            ...defaultEndpoint,
+            origin: request.command.endpoint.origin,
+            ...(request.command.endpoint.progress === undefined
+              ? {}
+              : { progress: request.command.endpoint.progress }),
+          };
+      const created = {
+        ...template.profile_defaults,
+        alias: normalizedAlias,
+        connection_mode: template.provider_id === "openai-image" ||
+            template.provider_id === "runninghub" ||
+            template.provider_id === "comfyui.local" ||
+            template.provider_id === "edge-speech"
+          ? "remote-safe"
+          : "local-validation",
+        credential_configured: false,
+        display_name: template.display_name,
+        editable_config: { ...request.command.config },
+        editable_limits: { ...request.command.limits },
+        enabled: false,
+        endpoint,
+        limits: {
+          ...template.profile_defaults.limits,
+          ...request.command.limits,
+        },
+        models: template.profile_defaults.models.map((model, index) => ({
+          ...model,
+          model_id: request.command.model_ids?.[index] ?? model.model_id,
+        })),
+        profile_id: profileId,
+        provider_id: template.provider_id,
+        template_id: template.template_id,
+        template_version: template.template_version,
+      };
+      providerProfiles = [...providerProfiles, created];
+      providerCreates += 1;
+      persistProviderProfiles();
+      return { alias: created.alias, enabled: false, profile_id: profileId };
+    }
+    case "update": {
+      if (request.command === null || typeof request.command !== "object") {
         throw new Error("Invalid provider profile request");
       }
       const index = providerProfiles.findIndex(({ profile_id }) =>
-        profile_id === request.profile.profile_id
+        profile_id === request.command.profile_id
       );
       if (index < 0) {
         throw new Error("Invalid provider profile request");
       }
       const current = providerProfiles[index];
       const updated = {
-        ...request.profile,
-        connection_mode: current.connection_mode,
-        credential_configured: current.credential_configured,
+        ...current,
+        alias: request.command.alias ?? current.alias,
+        enabled: request.command.enabled ?? current.enabled,
+        endpoint: request.command.endpoint === undefined
+          ? current.endpoint
+          : { ...current.endpoint, ...request.command.endpoint },
+        editable_config: {
+          ...current.editable_config,
+          ...request.command.config,
+        },
+        editable_limits: {
+          ...current.editable_limits,
+          ...request.command.limits,
+        },
+        limits: {
+          ...current.limits,
+          ...request.command.limits,
+        },
+        models: request.command.model_ids === undefined
+          ? current.models
+          : current.models.map((model, modelIndex) => ({
+              ...model,
+              model_id: request.command.model_ids[modelIndex] ?? model.model_id,
+            })),
       };
-      providerUpserts += 1;
+      providerUpdates += 1;
       providerProfiles = providerProfiles.map((profile, profileIndex) =>
         profileIndex === index ? updated : profile
       );
+      persistProviderProfiles();
       return updated;
+    }
+    case "setDefault": {
+      const profile = providerProfiles.find(({ profile_id }) =>
+        profile_id === request.command?.profile_id
+      );
+      if (profile === undefined) throw new Error("Invalid provider default request");
+      providerDefaultSets += 1;
+      return { ...request.command, provider_id: profile.provider_id };
+    }
+    case "remove": {
+      const index = providerProfiles.findIndex(({ profile_id }) =>
+        profile_id === request.command?.profile_id
+      );
+      if (index < 0) throw new Error("Invalid provider remove request");
+      const [removed] = providerProfiles.splice(index, 1);
+      providerRemoves += 1;
+      persistProviderProfiles();
+      return { profile_id: removed.profile_id };
     }
     default:
       throw new Error("Unknown provider fixture operation");

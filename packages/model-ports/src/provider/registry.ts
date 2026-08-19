@@ -9,20 +9,22 @@ import type {
   WorkflowExecutionPort,
 } from "../generation/index.js";
 import type { SpeechSynthesisPort } from "../speech/index.js";
-import type { ModelDescriptor } from "./descriptor.js";
-import type { WorkflowDescriptor } from "./workflow-descriptor.js";
 import type {
-  ProviderCapabilityDefaults,
+  ConfiguredModelCatalogEntry,
+  ConfiguredWorkflowCatalogEntry,
+} from "./catalog-entry.js";
+import type {
+  ExactProviderCapabilityDefaults,
   ProviderConfigSnapshot,
   ProviderSnapshotId,
 } from "./snapshot.js";
 
 export interface ProviderRegistrySnapshot {
-  readonly catalog: readonly ModelDescriptor[];
-  readonly defaults: ProviderCapabilityDefaults;
+  readonly catalog: readonly ConfiguredModelCatalogEntry[];
+  readonly defaults: ExactProviderCapabilityDefaults;
   readonly snapshot: ProviderConfigSnapshot;
   readonly snapshot_id: ProviderSnapshotId;
-  readonly workflow_catalog: readonly WorkflowDescriptor[];
+  readonly workflow_catalog: readonly ConfiguredWorkflowCatalogEntry[];
   resolveText(selection: CapabilitySelection): TextGenerationPort;
   resolveVision(selection: CapabilitySelection): VisionAnalysisPort;
   resolveImage(selection: CapabilitySelection): ImageGenerationPort;

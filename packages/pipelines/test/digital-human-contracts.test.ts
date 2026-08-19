@@ -22,17 +22,29 @@ const character = resourceRefSchema.parse({
   schema_version: 1,
   task_id: TASK_ID,
 });
+const TEXT_SELECTION = {
+  model_id: "text-model",
+  profile_id: "provider_profile_01j00000000000000000000001",
+  provider_id: "fixture",
+} as const;
+const SPEECH_SELECTION = {
+  model_id: "speech-model",
+  profile_id: "provider_profile_01j00000000000000000000002",
+  provider_id: "fixture",
+} as const;
+const VIDEO_SELECTION = {
+  model_id: "wan2.7-r2v-2026-06-12",
+  profile_id: "provider_profile_01j00000000000000000000003",
+  provider_id: "dashscope",
+} as const;
 const input = createDigitalHumanInput({
   character,
   mode: "custom",
-  schema_version: 1,
+  schema_version: 2,
   script: "One exact narration.",
-}, {
-  defaultPresenter: { model_id: "wan2.7-image", provider_id: "dashscope" },
-  defaultVideo: {
-    model_id: "wan2.7-r2v-2026-06-12",
-    provider_id: "dashscope",
-  },
+  speech: { mode: "direct", selection: SPEECH_SELECTION },
+  text_selection: TEXT_SELECTION,
+  video: { selection: VIDEO_SELECTION },
 });
 
 const audioProbe = {

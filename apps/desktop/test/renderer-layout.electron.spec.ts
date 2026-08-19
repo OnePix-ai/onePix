@@ -569,6 +569,11 @@ describe("onePix renderer Electron layout fixture", () => {
         await page.getByRole("textbox", { name: "Topics" }).fill(
           layoutTopics.join("\n"),
         );
+        await page.getByRole("combobox", { exact: true, name: "Visual" })
+          .selectOption({ index: 1 });
+        await expect.poll(() =>
+          page.getByRole("button", { name: "Create batch" }).isEnabled()
+        ).toBe(true);
         await page.getByRole("button", { name: "Create batch" }).click();
         await page.getByRole("list", { name: "Batch items" }).waitFor();
         await expect.poll(() =>
@@ -1092,6 +1097,7 @@ describe("onePix renderer Electron layout fixture", () => {
       await page.getByRole("button", { name: "Open projects" }).click();
       await page.getByRole("button", { name: "Create folder project" }).click();
       await page.getByRole("dialog", { name: "Create folder project" }).waitFor();
+      await page.getByRole("textbox", { name: "Project name" }).waitFor();
 
       const geometry = await page.evaluate(() => {
         const dialog = document.querySelector<HTMLDialogElement>(".compact-dialog")!;

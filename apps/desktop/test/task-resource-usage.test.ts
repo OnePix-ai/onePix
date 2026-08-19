@@ -278,6 +278,7 @@ describe("TaskResourceUsageRecorder", () => {
     const wrapped = host.retainCurrent();
     const selectedText = wrapped.resolveText({
       model_id: "fixture-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
       provider_id: "fixture-provider",
     });
     await selectedText.generate({
@@ -285,12 +286,17 @@ describe("TaskResourceUsageRecorder", () => {
       max_output_tokens: 16,
       prompt: "safe prompt",
       response_format: "text",
-      selection: { model_id: "fixture-model", provider_id: "fixture-provider" },
+      selection: {
+        model_id: "fixture-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "fixture-provider",
+      },
       task_id: TASK_ID,
       temperature: 0,
     }, new AbortController().signal);
     const selectedWorkflow = wrapped.resolveWorkflow({
       model_id: "fixture-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
       provider_id: "fixture-provider",
     }, "fixture-workflow");
     const submission = await selectedWorkflow.submit({
@@ -298,17 +304,23 @@ describe("TaskResourceUsageRecorder", () => {
       correlation_id: `correlation_${"b".repeat(26)}`,
       parameters: {},
       resources: [],
-      selection: { model_id: "fixture-model", provider_id: "fixture-provider" },
+      selection: {
+        model_id: "fixture-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "fixture-provider",
+      },
       task_id: TASK_ID,
     }, new AbortController().signal);
     await selectedWorkflow.collect({
       correlation_id: `correlation_${"c".repeat(26)}`,
       external_task_ref: submission.external_task_ref,
+      profile_id: "provider_profile_01j00000000000000000000000",
       task_id: TASK_ID,
     }, new AbortController().signal);
     await selectedWorkflow.collect({
       correlation_id: `correlation_${"d".repeat(26)}`,
       external_task_ref: submission.external_task_ref,
+      profile_id: "provider_profile_01j00000000000000000000000",
       task_id: TASK_ID,
     }, new AbortController().signal);
 
@@ -352,7 +364,11 @@ describe("TaskResourceUsageRecorder", () => {
       max_output_tokens: 32,
       prompt: "plan safely",
       response_format: "text",
-      selection: { model_id: "fixture-model", provider_id: "fixture-provider" },
+      selection: {
+        model_id: "fixture-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "fixture-provider",
+      },
       task_id: `task_${"e".repeat(26)}`,
       temperature: 0,
     }, new AbortController().signal);

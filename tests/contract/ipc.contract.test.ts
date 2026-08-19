@@ -57,7 +57,7 @@ describe("desktop IPC contract exports", () => {
       { ok: true }
     >["value"];
     type SettingsValue = IpcRequest<typeof ipcChannels.settingsUpdate>["settings"];
-    type ProviderDraft = IpcRequest<typeof ipcChannels.providerUpsert>["profile"];
+    type ProviderUpdate = IpcRequest<typeof ipcChannels.providerUpdate>;
     type ProviderListValue = Extract<
       IpcResponse<typeof ipcChannels.providerList>,
       { ok: true }
@@ -78,6 +78,7 @@ describe("desktop IPC contract exports", () => {
       | "providers"
       | "resource"
       | "settings"
+      | "storage"
       | "task"
       | "taskTemplates"
       | "templates"
@@ -119,13 +120,21 @@ describe("desktop IPC contract exports", () => {
     >();
     expectTypeOf<keyof OnePixApi["providers"]>().toEqualTypeOf<
       | "actionTransferCatalog"
+      | "capabilityCatalog"
       | "catalog"
+      | "create"
       | "i2vCatalog"
       | "list"
+      | "refreshModels"
+      | "refreshVoices"
+      | "remove"
       | "refreshWorkflows"
       | "setCredential"
+      | "setDefault"
+      | "templates"
       | "test"
-      | "upsert"
+      | "update"
+      | "voices"
       | "workflowCatalog"
     >();
     expectTypeOf<keyof OnePixApi["task"]>().toEqualTypeOf<
@@ -151,11 +160,11 @@ describe("desktop IPC contract exports", () => {
       TaskStartValue
     >();
     expectTypeOf<Parameters<OnePixApi["settings"]["update"]>[0]>().toEqualTypeOf<SettingsValue>();
-    expectTypeOf<Parameters<OnePixApi["providers"]["upsert"]>[0]>()
-      .toEqualTypeOf<ProviderDraft>();
+    expectTypeOf<Parameters<OnePixApi["providers"]["update"]>[0]>()
+      .toEqualTypeOf<ProviderUpdate>();
     expectTypeOf<Awaited<ReturnType<OnePixApi["providers"]["list"]>>>()
       .toEqualTypeOf<ProviderListValue["profiles"]>();
-    expectTypeOf<ProviderDraft>().not.toHaveProperty("credential_ref");
+    expectTypeOf<ProviderUpdate>().not.toHaveProperty("credential_ref");
     expectTypeOf<ProviderListValue["profiles"][number]>()
       .not.toHaveProperty("credential_ref");
     expectTypeOf<Parameters<OnePixApi["task"]["subscribe"]>[1]>().toEqualTypeOf<

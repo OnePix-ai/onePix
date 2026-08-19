@@ -1,4 +1,8 @@
-import type { ActionTransferCapabilityEntry } from "@onepix/contracts";
+import type { CapabilitySelection } from "@onepix/application";
+import type {
+  ActionTransferCapabilityEntry,
+  RendererCapabilityCatalog,
+} from "@onepix/contracts";
 import {
   defaultTaskTemplateDraft,
   type ResourceRef,
@@ -6,10 +10,13 @@ import {
   type TaskTemplateDraftV1,
 } from "@onepix/domain";
 import { Image, Play, Video } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
+import { CapabilityProfileSelect } from
+  "../providers/CapabilityProfileSelect.js";
+import { providerOptionKey } from "../providers/provider-option.js";
 import { createActionTransferPipelineRequest } from
   "./action-transfer-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
@@ -20,6 +27,8 @@ type Api = WorkspaceScopedOnePixApi;
 export interface ActionTransferFormProps {
   readonly active: boolean;
   readonly api: Api;
+  readonly capabilityCatalog: RendererCapabilityCatalog;
+  readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
   readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "transfer" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
@@ -34,6 +43,8 @@ export interface ActionTransferFormProps {
 export function ActionTransferForm({
   active,
   api,
+  capabilityCatalog,
+  capabilityCatalogLoading,
   fileReference,
   initialDraft,
   onPreparedTaskIdChange,
@@ -57,7 +68,7 @@ export function ActionTransferForm({
   const [prompt, setPrompt] = useState(draft.prompt);
   const [recoveryCycle, setRecoveryCycle] = useState(0);
   const [referenceVideo, setReferenceVideo] = useState<ResourceRef>();
-  const [selectedCapabilityKey, setSelectedCapabilityKey] = useState("");
+  const [selection, setSelection] = useState<CapabilitySelection>();
   const [starting, setStarting] = useState(false);
   const catalogGeneration = useRef(0);
   const characterImportGeneration = useRef(0);
@@ -91,21 +102,31 @@ export function ActionTransferForm({
       (next) => {
         if (!mounted.current || generation !== catalogGeneration.current) return;
         setCapabilities(next);
-        setSelectedCapabilityKey(next[0] === undefined
-          ? ""
-          : capabilityKey(next[0]));
         setCatalogLoading(false);
       },
       () => {
         if (mounted.current && generation === catalogGeneration.current) {
           setCapabilities([]);
-          setSelectedCapabilityKey("");
           setCatalogLoading(false);
           setError("tasks.transfer.error.capabilityUnavailable");
         }
       },
     );
   }, [active, api, workflowCatalogRevision]);
+
+  const eligibleCatalog = useMemo(() => {
+    const supported = new Set(capabilities.map(({ selection: candidate }) =>
+      providerOptionKey(candidate)
+    ));
+    return capabilityCatalog.entries.filter((entry) =>
+      entry.capability === "video" && supported.has(providerOptionKey({
+        model_id: entry.model_id,
+        profile_id: entry.profile_id,
+        provider_id: entry.provider_id,
+        ...(entry.workflow_id === undefined ? {} : { workflow_id: entry.workflow_id }),
+      }))
+    );
+  }, [capabilities, capabilityCatalog.entries]);
 
   useEffect(() => {
     const generation = ++prepareGeneration.current;
@@ -197,10 +218,7 @@ export function ActionTransferForm({
     ) {
       return;
     }
-    const capability = capabilities.find(
-      (candidate) => capabilityKey(candidate) === selectedCapabilityKey,
-    );
-    if (capability === undefined) {
+    if (selection === undefined) {
       setError("tasks.transfer.noCapability");
       return;
     }
@@ -220,10 +238,11 @@ export function ActionTransferForm({
     let request;
     try {
       request = createActionTransferPipelineRequest({
+        catalog: eligibleCatalog,
         characterImage,
         prompt,
         referenceVideo,
-        selection: capability.selection,
+        selection,
       });
     } catch {
       setError("tasks.error.formValues");
@@ -318,22 +337,15 @@ export function ActionTransferForm({
             value={prompt}
           />
         </label>
-        <label className="field-label transfer-capability-field">
-          <span>{t("tasks.transfer.capability")}</span>
-          <select
-            disabled={catalogLoading || capabilities.length === 0 || controlsDisabled}
-            onChange={(event) => setSelectedCapabilityKey(event.currentTarget.value)}
-            value={selectedCapabilityKey}
-          >
-            {capabilities.length === 0 ? (
-              <option disabled value="">{t("tasks.transfer.noCapability")}</option>
-            ) : capabilities.map((capability) => (
-              <option key={capabilityKey(capability)} value={capabilityKey(capability)}>
-                {capability.display_name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <CapabilityProfileSelect
+          capability="video"
+          defaultSelection={capabilityCatalog.defaults.video}
+          disabled={catalogLoading || capabilityCatalogLoading || controlsDisabled}
+          entries={eligibleCatalog}
+          label={t("tasks.transfer.capability")}
+          onChange={setSelection}
+          value={selection}
+        />
         <p className="transfer-duration-note">
           {t("tasks.transfer.durationNote")}
         </p>
@@ -346,7 +358,8 @@ export function ActionTransferForm({
             !utilityReady ||
             loading ||
             catalogLoading ||
-            capabilities.length === 0 ||
+            capabilityCatalogLoading ||
+            selection === undefined ||
             preparedTaskId === undefined ||
             controlsDisabled
           }
@@ -358,12 +371,4 @@ export function ActionTransferForm({
       </div>
     </form>
   );
-}
-
-function capabilityKey(capability: ActionTransferCapabilityEntry): string {
-  return JSON.stringify([
-    capability.selection.provider_id,
-    capability.selection.model_id,
-    capability.selection.workflow_id ?? null,
-  ]);
 }

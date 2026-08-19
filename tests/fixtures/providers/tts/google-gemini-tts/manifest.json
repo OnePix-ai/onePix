@@ -1,0 +1,24 @@
+{
+  "cases": ["success", "bad-request", "authentication", "permission", "rate-limit", "server", "malformed-response", "oversized-response", "invalid-audio", "timeout-before-acceptance", "cancellation-before-request", "cancellation-during-body", "cancellation-during-finalization"],
+  "protocol_source": {
+    "reviewed_at": "2026-08-19",
+    "url": "https://ai.google.dev/api/interactions-api-v1"
+  },
+  "request": {
+    "body": "{\"generation_config\":{\"speech_config\":[{\"voice\":\"voice-test\"}]},\"input\":\"Fixture narration.\",\"model\":\"gemini-3.1-flash-tts-preview\",\"response_format\":{\"type\":\"audio\"}}",
+    "credential_placement": { "kind": "header-api-key", "name": "x-goog-api-key" },
+    "headers": { "accept": "application/json", "content-type": "application/json" },
+    "method": "POST",
+    "target": "https://generativelanguage.googleapis.com/v1beta/interactions"
+  },
+  "schema_version": 1,
+  "success": {
+    "body": "{\"created\":\"2026-08-19T00:00:00Z\",\"id\":\"interaction-safe\",\"model\":\"gemini-3.1-flash-tts-preview\",\"object\":\"interaction\",\"status\":\"completed\",\"steps\":[{\"content\":[{\"channels\":1,\"data\":\"UklGRg==\",\"mime_type\":\"audio/l16\",\"sample_rate\":24000,\"type\":\"audio\"}],\"type\":\"model_output\"}],\"updated\":\"2026-08-19T00:00:01Z\"}",
+    "body_encoding": "utf8",
+    "headers": { "content-type": "application/json" },
+    "source_audio_format": "pcm-s16le-24000-mono",
+    "status": 200
+  },
+  "template_id": "google-gemini-tts",
+  "template_version": 1
+}

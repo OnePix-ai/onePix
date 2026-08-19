@@ -12,6 +12,21 @@ import {
 } from "../src/index.js";
 
 const taskId = "task_standard";
+const textSelection = Object.freeze({
+  model_id: "fixture-text",
+  profile_id: "provider_profile_01k00000000000000000000001",
+  provider_id: "deterministic",
+});
+const speechSelection = Object.freeze({
+  model_id: "fixture-speech",
+  profile_id: "provider_profile_01k00000000000000000000002",
+  provider_id: "deterministic",
+});
+const visualSelection = Object.freeze({
+  model_id: "fixture-visual",
+  profile_id: "provider_profile_01k00000000000000000000003",
+  provider_id: "deterministic",
+});
 const template = templateBundleRefSchema.parse({
   digest: "a".repeat(64),
   id: "onepix.1080x1920.image-default",
@@ -42,9 +57,12 @@ const speech = artifactRefSchema.parse({
   task_id: taskId,
 });
 const input = createStandardInput({
-  schema_version: 1,
+  schema_version: 2,
   mode: "fixed",
+  speech: { mode: "direct", selection: speechSelection },
   text: "First.",
+  text_selection: textSelection,
+  visual: visualSelection,
 }, { defaultTemplate: template });
 const probe = {
   format: { duration: 1.25, format_name: "mp4" },
@@ -232,10 +250,13 @@ describe("Standard Pipeline contracts", () => {
   it("preserves an exact supplied title beyond the generated title limit", () => {
     const suppliedTitle = "Supplied title remains exactly unchanged";
     const suppliedInput = createStandardInput({
-      schema_version: 1,
+      schema_version: 2,
       mode: "fixed",
+      speech: { mode: "direct", selection: speechSelection },
       text: "First.",
+      text_selection: textSelection,
       title: suppliedTitle,
+      visual: visualSelection,
     }, { defaultTemplate: template });
     const context = contextFixture(suppliedInput, { title: suppliedTitle });
 

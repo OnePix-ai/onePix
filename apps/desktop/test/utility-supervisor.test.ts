@@ -258,6 +258,57 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 describe("UtilitySupervisor", () => {
+  it("keeps provider-reference admission fenced across a Utility generation crash", () => {
+    const { children, supervisor, timer } = createHarness();
+    const reservationId =
+      "provider_removal_01j00000000000000000000000" as const;
+    let credentialGeneration = 0;
+    supervisor.onGenerationReady(() => {
+      supervisor.transferCredentialPort({
+        request_id:
+          `credential_bridge_01j0000000000000000000000${credentialGeneration++}`,
+        schema_version: 1,
+        timestamp: "2026-07-29T00:00:00.000Z",
+        type: "credential.bridge",
+      }, {});
+    });
+    supervisor.start();
+    children[0]?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "health.ready",
+    });
+    supervisor.protectProviderRemoval(reservationId);
+    expect(() => supervisor.request(
+      startCommand("request_blocked_old", "task_blocked_old"),
+    )).toThrow("Provider removal is protected");
+
+    children[0]?.exit(9);
+    timer.runNext();
+    children[1]?.emitMessage({
+      request_id: "utility_startup",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "health.ready",
+    });
+    expect(children[1]?.credentialTransfers).toEqual([]);
+    expect(() => supervisor.request(
+      resumeCommand("request_blocked_new", "task_blocked_new"),
+    )).toThrow("Provider removal is protected");
+    expect(() => supervisor.releaseProviderRemoval(
+      "provider_removal_01j00000000000000000000001",
+    )).toThrow("Provider removal fence is invalid");
+
+    supervisor.releaseProviderRemoval(reservationId);
+    expect(children[1]?.credentialTransfers).toHaveLength(1);
+    supervisor.request(resumeCommand("request_admitted", "task_admitted"));
+    expect(children[1]?.messages.at(-1)).toMatchObject({
+      request_id: "request_admitted",
+      type: "task.resume",
+    });
+  });
+
   it("attaches one fresh credential channel after readiness for every generation and disposes the old generation", () => {
     const { children, supervisor, timer } = createHarness();
     const ports: object[] = [];

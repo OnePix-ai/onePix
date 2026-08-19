@@ -21,6 +21,12 @@ import {
   type JsonValue,
 } from "@onepix/application";
 import {
+  providerRemovalReservationLeaseTimeoutMs,
+  utilityEventSchema,
+  type ProviderUtilityControl,
+  type UtilityEvent,
+} from "@onepix/contracts";
+import {
   LibraryManagementService,
   libraryScopeSchema,
   managedKnowledgeCollectionSchema,
@@ -30,11 +36,6 @@ import {
   type ManagedLibraryRecordV1,
   type PackagedLibraryCatalog,
 } from "@onepix/library-management";
-import {
-  utilityEventSchema,
-  type ProviderUtilityControl,
-  type UtilityEvent,
-} from "@onepix/contracts";
 import {
   templateBundleRefSchema,
   type PipelineRequestV1,
@@ -81,6 +82,8 @@ import {
   ProviderEndpointPolicy,
   ProviderHttpTransport,
 } from "@onepix/provider-adapters/node";
+import { createProviderSpeechHttpBoundary } from
+  "@onepix/provider-adapters/node/utility-speech-http-boundary";
 import {
   FfmpegRuntimeResolver,
   VerifiedSpeechAudioProcessor,
@@ -98,6 +101,10 @@ import {
   type SkillManifestV1,
 } from "@onepix/skills";
 import {
+  createOnePixUserDataLayoutFromRoot,
+  onePixPathFlavorForPlatform,
+} from "../shared/onepix-user-data-layout.js";
+import {
   createLibraryToolDefinitions,
   createMediaToolDefinitions,
   ToolRegistry,
@@ -113,6 +120,11 @@ import {
   UtilityRenderBridgeClient,
   type UtilityBridgeMessagePort,
 } from "./media/preview-service.js";
+import {
+  ProviderRemovalReservationBarrier,
+  ProviderRetainedReferenceIndex,
+} from
+  "./provider/profile-references.js";
 import { TemplateRenderService } from "./media/template-render-service.js";
 import {
   DefaultMediaRecoveryArtifactVerifier,
@@ -153,6 +165,7 @@ import {
   createUtilityWorkflowSpeechFinalizer,
 } from "./speech/artifacts.js";
 import { createUtilityEdgeSpeechRuntime } from "./speech/edge-runtime.js";
+import { createUtilityDirectSpeechFinalizer } from "./speech/direct-finalizer.js";
 import { createUtilityStandardServices } from "./standard/services.js";
 import { createDesktopHistoryService } from "./history/services.js";
 import { HistoryExportService } from "./history/export-service.js";
@@ -163,6 +176,7 @@ import {
   readUtilityAgentFixtureSetting,
   readUtilityBatchFixtureSetting,
   readUtilityFixtureCapabilitySetting,
+  readUtilityProviderTaskFixtureSetting,
 } from "../utility-execution-mode.js";
 import { UtilityGenerationMediaStore } from "./asset-based/generation-media-store.js";
 import {
@@ -211,10 +225,7 @@ import {
   createTaskResourceUsageProviderHost,
 } from "./task-resource-usage.js";
 import { NativeFsGuardClient } from "../native-fs-guard/client.js";
-import {
-  deriveProjectLeaseRoot,
-  nativeFsGuardTarget,
-} from "../native-fs-guard/startup.js";
+import { nativeFsGuardTarget } from "../native-fs-guard/startup.js";
 
 interface ElectronParentPort {
   off(event: "message", listener: (event: ParentPortMessage) => void): void;
@@ -247,10 +258,14 @@ const utilityPort: UtilityPort = {
   },
 };
 
-const userDataRoot = process.argv[2];
-if (!isTrustedAbsoluteRoot(userDataRoot)) {
-  throw new Error("Utility process started without a valid user-data root");
+const onePixRoot = process.argv[2];
+if (!isTrustedAbsoluteRoot(onePixRoot)) {
+  throw new Error("Utility process started without a valid onePix root");
 }
+const layout = createOnePixUserDataLayoutFromRoot(
+  onePixRoot,
+  onePixPathFlavorForPlatform(process.platform),
+);
 const resourcesRoot = process.argv[3];
 if (!isTrustedAbsoluteRoot(resourcesRoot)) {
   throw new Error("Utility process started without a valid resources root");
@@ -268,21 +283,34 @@ const resolveFfmpegRuntime = () => ffmpegRuntimeResolver.resolve(
 void prewarmWindowsMediaLauncher();
 
 const clock = { now: () => new Date() };
-const tasksRoot = join(userDataRoot, "onepix", "tasks");
-const projectsRoot = join(userDataRoot, "onepix", "projects");
-const projectLeaseRoot = deriveProjectLeaseRoot(userDataRoot);
-const batchesRoot = join(userDataRoot, "onepix", "batches");
-const mediaRoot = join(userDataRoot, "onepix", "media-workspaces");
-await Promise.all([
-  mkdir(mediaRoot, { mode: 0o700, recursive: true }),
-  mkdir(projectLeaseRoot, { mode: 0o700, recursive: true }),
-]);
+const {
+  agentRoot,
+  batchesRoot,
+  mediaCacheRoot: mediaRoot,
+  projectLeasesRoot: projectLeaseRoot,
+  projectsRoot,
+  tasksRoot,
+} = layout;
+await mkdir(mediaRoot, { mode: 0o700, recursive: true });
 const taskStore = new FsTaskStore(tasksRoot);
 const historyRepository = new FsHistoryRepository(tasksRoot);
 const checkpointStore = new FsCheckpointStore(tasksRoot);
 const eventJournal = new FsEventStore(tasksRoot);
 const providerSnapshotStore = new FsProviderSnapshotStore(tasksRoot, {
   verify: verifyProviderConfigSnapshot,
+});
+const providerReferences = new ProviderRetainedReferenceIndex({
+  snapshots: providerSnapshotStore,
+  taskRuns: taskStore,
+});
+const providerRemovals = new ProviderRemovalReservationBarrier({
+  nextReservationId: () => nextOpaqueId("provider_removal"),
+  references: providerReferences,
+  reservationTimeoutMs: providerRemovalReservationLeaseTimeoutMs,
+  timer: {
+    clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+  },
 });
 const artifactStore = new FsArtifactStore(tasksRoot, clock);
 const taskWorkspaceStore = new FsTaskWorkspaceStore(tasksRoot);
@@ -350,6 +378,7 @@ const renderBridge = new UtilityRenderBridgeClient({
 });
 const credentialBridge = new ProviderCredentialBridgeClient({
   nextRequestId: () => nextOpaqueId("credential_request"),
+  removalReservations: providerRemovals,
   requestTimeoutMs: 5_000,
   timer: {
     clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
@@ -366,6 +395,11 @@ const standardIds = {
 const speechAudioProcessor = new VerifiedSpeechAudioProcessor({
   resolveRuntime: resolveFfmpegRuntime,
   utilityRoot: mediaRoot,
+});
+const directSpeechFinalizer = createUtilityDirectSpeechFinalizer({
+  artifactStore,
+  ids: standardIds,
+  processor: speechAudioProcessor,
 });
 const speechArtifactWriter = createUtilitySpeechArtifactWriter(
   artifactStore,
@@ -390,8 +424,8 @@ const workflowResourceResolver = createUtilityWorkflowResourceResolver(
   generationMediaStore,
 );
 const workflowCatalog = await loadUtilityWorkflowCatalog({
+  onePixRoot: layout.root,
   resourcesRoot,
-  userDataRoot,
 });
 const workflowBindings = new WorkflowTaskBindingStore(
   new FsWorkflowTaskBindingPersistence(tasksRoot),
@@ -425,6 +459,10 @@ const providerEndpointPolicy = new ProviderEndpointPolicy({
   },
 });
 const createProviderHttpTransport = () => new ProviderHttpTransport({
+  credentialResolver: credentialBridge,
+  endpointPolicy: providerEndpointPolicy,
+});
+const directSpeechHttp = createProviderSpeechHttpBoundary().createTransport({
   credentialResolver: credentialBridge,
   endpointPolicy: providerEndpointPolicy,
 });
@@ -487,9 +525,14 @@ const providerHost = new UtilityProviderHost({
   createHttpTransport: createProviderHttpTransport,
   credentialResolver: credentialBridge,
   directMedia,
+  directSpeech: {
+    finalizer: directSpeechFinalizer,
+    http: directSpeechHttp,
+  },
   ids: {
     preparedProviderRegistryId: () => nextOpaqueId("provider_prepared"),
   },
+  removalReservations: providerRemovals,
   speech: {
     artifactWriter: speechArtifactWriter,
     createEdgeRuntime(profile) {
@@ -536,7 +579,7 @@ const providerHost = new UtilityProviderHost({
     resources: workflowResourceResolver,
     runningHubMaterializer,
     publishRunningHubMappings: (mappings) =>
-      publishUtilityWorkflowMappings(userDataRoot, mappings),
+      publishUtilityWorkflowMappings(layout.root, mappings),
   },
 });
 const taskResourceUsageProviderHost = createTaskResourceUsageProviderHost({
@@ -586,6 +629,12 @@ const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
   executionMode,
   process.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES,
 );
+const providerTaskFixtures = readUtilityProviderTaskFixtureSetting(
+  executionMode,
+  process.env.ONEPIX_E2E_TEST_MODE,
+  fixtureCapabilities,
+  process.env.ONEPIX_PROVIDER_TASK_FIXTURES,
+);
 const batchFixtureSetting = readUtilityBatchFixtureSetting(
   executionMode,
   process.env.ONEPIX_E2E_TEST_MODE,
@@ -597,8 +646,7 @@ const batchFixturePolicy = batchFixtureSetting === undefined
   ? undefined
   : createUtilityBatchFixturePolicy(batchFixtureSetting);
 const fixtureCapabilityAuditPath = join(
-  userDataRoot,
-  "onepix",
+  layout.cacheRoot,
   "standard-pipeline-fixture-capability-audit.jsonl",
 );
 const fixtureCapabilityAudit = fixtureCapabilities
@@ -812,7 +860,7 @@ const execution = new UtilityPipelineExecutionAdapter({
           return undefined;
         },
       },
-  providerTasks: fixtureCapabilities
+  providerTasks: fixtureCapabilities && !providerTaskFixtures
     ? undefined
     : {
         actionTransferTaskServices,
@@ -859,6 +907,7 @@ const batchService = createUtilityBatchService({
     version: defaultBatchTemplateCandidate.version,
   }),
   ...(batchFixturePolicy === undefined ? {} : { fixturePolicy: batchFixturePolicy }),
+  providerSnapshots: execution,
   runIndex: {
     put: (run) => historyRepository.putDerivedRun(run),
   },
@@ -894,7 +943,6 @@ const runtimeProviderHost = fixtureCapabilities
   ? fixtureProviderControl(providerHost)
   : providerHost;
 
-const agentRoot = join(userDataRoot, "onepix", "agent");
 const agentSessions = new FileAgentSessionStore(agentRoot);
 const agentTraces = new FileAgentTraceStore(agentRoot);
 const agentDocuments = new FileDocumentStore(agentRoot);
@@ -1041,6 +1089,8 @@ const agentRuntime = createAgentRuntimeFactory({
   executionMode,
   ...(agentFixtureEnabled
     ? {
+        fixtureCatalogDrifted: () =>
+          process.env.ONEPIX_E2E_AGENT_CATALOG_DRIFT === "1",
         fixtureRuntime: createE2eAgentRuntime(templateBundleRefSchema.parse({
           digest: defaultBatchTemplateCandidate.digest,
           id: defaultBatchTemplateCandidate.id,
@@ -1142,6 +1192,8 @@ createUtilityRuntime(utilityPort, clock, {
   onShutdown: () => process.exit(0),
   previewService,
   providerHost: runtimeProviderHost,
+  providerRemovals,
+  providerReferences,
   renderBridge,
 });
 
@@ -1319,7 +1371,11 @@ function fixtureProviderControl(
     listImageToVideoCapabilities: async () =>
       Object.freeze([fixtureImageToVideoCapability]),
     listWorkflowCatalog: () => host.listWorkflowCatalog(),
+    listVoices: (profileId, modelId) => host.listVoices(profileId, modelId),
     prepareSnapshot: (snapshot) => host.prepareSnapshot(snapshot),
+    refreshModels: (profileId, signal) => host.refreshModels(profileId, signal),
+    refreshVoices: (profileId, modelId, signal) =>
+      host.refreshVoices(profileId, modelId, signal),
     prepareWorkflowRefresh: (profileId, snapshot, signal) =>
       host.prepareWorkflowRefresh(profileId, snapshot, signal),
     testConnection: (profileId, signal) => host.testConnection(profileId, signal),
@@ -1343,6 +1399,7 @@ function nextOpaqueId(
     | "correlation"
     | "credential_request"
     | "preview"
+    | "provider_removal"
     | "provider_prepared"
     | "render",
 ): string {

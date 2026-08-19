@@ -67,7 +67,7 @@ export function AgentPlanningWorkspace({
   workspace,
 }: AgentPlanningWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
-  const controller = useAgentSession(api);
+  const controller = useAgentSession(api, utilityReady);
   const [editing, setEditing] = useState(true);
   const [goal, setGoal] = useState(
     (initialDraft ?? defaultTaskTemplateDraft("agent")).goal,
@@ -224,6 +224,9 @@ export function AgentPlanningWorkspace({
       {showReview && controller.session !== undefined ? (
         <AgentPlanReview
           busy={busy}
+          capabilityCatalog={controller.availability?.available === true
+            ? controller.availability.capability_catalog
+            : []}
           onApprove={() => void controller.approveAndStart()}
           onReject={() => void reject()}
           onRevise={revise}

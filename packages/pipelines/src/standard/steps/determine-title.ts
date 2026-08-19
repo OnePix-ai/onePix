@@ -31,6 +31,7 @@ export async function determineTitle(
     await services.content.title({
       narrations: context.narrations,
       source_text: context.input.text,
+      selection: context.input.text_selection,
       strategy: context.input.mode === "generate"
         ? "automatic"
         : "characterized-llm",

@@ -13,7 +13,7 @@ import { WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/
 // @ts-expect-error Executable source inventories intentionally have no declarations.
 import { DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/direct-media-providers/provider-source-paths.mjs";
 // @ts-expect-error Executable process policy intentionally has no declaration file.
-import { isProviderCoreMediaRuntimeInvocationAllowed, isProviderCoreQuickCreateElectronInvocationAllowed } from "../../scripts/quality/provider-core/network-policy.mjs";
+import { isProviderCoreMediaRuntimeInvocationAllowed, isProviderCoreOwnedDirectoryScanInvocationAllowed, isProviderCoreQuickCreateElectronInvocationAllowed } from "../../scripts/quality/provider-core/network-policy.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const packagePolicyPath = join(repositoryRoot, "scripts", "quality", "speech-providers", "package-policy.mjs");
@@ -149,7 +149,7 @@ describe("Speech providers production boundaries", () => {
     }
   });
 
-  it("allows only bounded segment encoding inside the owned Quick Create workspace", async () => {
+  it("allows only bounded segment encoding inside the owned onePix cache workspace", async () => {
     const playwrightRoot = join(repositoryRoot, "test-results", "playwright");
     await mkdir(playwrightRoot, { recursive: true });
     const outputRoot = await mkdtemp(join(playwrightRoot, "speech-providers-media-policy-"));
@@ -157,8 +157,10 @@ describe("Speech providers production boundaries", () => {
       const workspace = join(
         outputRoot,
         "quick-create-profile",
-        "onepix",
-        "media-workspaces",
+        "home",
+        ".onepix",
+        "cache",
+        "media",
         "media-task-00000000-0000-4000-8000-000000000001",
       );
       const inputs = join(workspace, "inputs");
@@ -229,6 +231,146 @@ describe("Speech providers production boundaries", () => {
       ], context)).toBe(false);
     } finally {
       await rm(outputRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("allows media only inside the home-isolated onePix cache workspace", async () => {
+    const playwrightRoot = join(repositoryRoot, "test-results", "playwright");
+    await mkdir(playwrightRoot, { recursive: true });
+    const outputRoot = await mkdtemp(join(
+      playwrightRoot,
+      "speech-providers-home-media-policy-",
+    ));
+    try {
+      const workspace = join(
+        outputRoot,
+        "quick-create-named-llm",
+        "home",
+        ".onepix",
+        "cache",
+        "media",
+        "media-task-00000000-0000-4000-8000-000000000001",
+      );
+      const inputs = join(workspace, "inputs");
+      const candidate = join(
+        workspace,
+        "candidate-00000000-0000-4000-8000-000000000002",
+      );
+      await mkdir(inputs, { recursive: true });
+      await mkdir(candidate, { recursive: true });
+      const visual = join(inputs, "000-visual.png");
+      const speech = join(inputs, "001-speech.audio");
+      const output = join(candidate, "output.mp4");
+      await writeFile(visual, "visual");
+      await writeFile(speech, "speech");
+      const segment = [
+        "-hide_banner", "-loglevel", "error", "-y", "-loop", "1", "-i", visual,
+        "-i", speech, "-t", "1.083", "-map", "0:v:0", "-map", "1:a:0",
+        "-vf", "scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+        "-af", "aresample=48000,aformat=sample_rates=48000:channel_layouts=mono,apad",
+        "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p",
+        "-r", "30", "-c:a", "aac", "-ar", "48000", "-ac", "1",
+        "-movflags", "+faststart", output,
+      ];
+      const context = { phase: "e2e", repositoryRoot };
+
+      expect(isProviderCoreMediaRuntimeInvocationAllowed("ffmpeg", segment, context))
+        .toBe(true);
+      expect(isProviderCoreMediaRuntimeInvocationAllowed("ffmpeg", segment.map((value) =>
+        value.replace(join(".onepix", "cache"), join(".onepix", "data"))
+      ), context)).toBe(false);
+      expect(isProviderCoreMediaRuntimeInvocationAllowed("ffmpeg", [
+        ...segment.slice(0, -1),
+        output.replace("quick-create-named-llm", "quick-create-unapproved"),
+      ], context)).toBe(false);
+    } finally {
+      await rm(outputRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("allows only the exact bounded directory scan inside an owned onePix workspace", async () => {
+    const playwrightRoot = join(repositoryRoot, "test-results", "playwright");
+    await mkdir(playwrightRoot, { recursive: true });
+    const outputRoot = await mkdtemp(join(
+      playwrightRoot,
+      "e2e-quick-create.electron-directory-scan-",
+    ));
+    const outside = await mkdtemp(join(tmpdir(), "onepix-directory-scan-outside-"));
+    try {
+      const workspace = join(
+        outputRoot,
+        "quick-create-profile",
+        "home",
+        ".onepix",
+        "data",
+        "workspace",
+      );
+      const nested = join(workspace, "nested");
+      const linked = join(workspace, "linked");
+      await mkdir(nested, { recursive: true });
+      await symlink(outside, linked);
+      const script = [
+        "const fs=require('node:fs');",
+        "const first=fs.statSync('.');",
+        "fs.writeSync(1,JSON.stringify({dev:String(first.dev),ino:String(first.ino)})+'\\n');",
+        "const directory=fs.opendirSync('.');let count=0;let entry;",
+        "while((entry=directory.readSync())!==null){",
+        "if(++count>5000){directory.closeSync();process.exit(76);}",
+        "fs.writeSync(1,JSON.stringify(entry.name)+'\\n');}",
+        "directory.closeSync();",
+        "const second=fs.statSync('.');",
+        "if(first.dev!==second.dev||first.ino!==second.ino)process.exit(75);",
+      ].join("");
+      const environment = Object.freeze({
+        ONEPIX_PROVIDER_CORE_NETWORK_SESSION: "directory-scan-session",
+        PATH: process.env.PATH ?? "",
+      });
+      const context = Object.freeze({
+        environment,
+        phase: "e2e",
+        repositoryRoot,
+      });
+      const options = Object.freeze({
+        cwd: nested,
+        encoding: "utf8",
+        env: Object.freeze({ ...environment, ELECTRON_RUN_AS_NODE: "1" }),
+        maxBuffer: 2 * 1_024 * 1_024,
+        timeout: 30_000,
+      });
+
+      expect(isProviderCoreOwnedDirectoryScanInvocationAllowed(
+        context,
+        ["-e", script],
+        options,
+      )).toBe(true);
+      expect(isProviderCoreOwnedDirectoryScanInvocationAllowed(
+        context,
+        ["-e", `${script} `],
+        options,
+      )).toBe(false);
+      expect(isProviderCoreOwnedDirectoryScanInvocationAllowed(
+        context,
+        ["-e", script],
+        { ...options, cwd: outside },
+      )).toBe(false);
+      expect(isProviderCoreOwnedDirectoryScanInvocationAllowed(
+        context,
+        ["-e", script],
+        { ...options, cwd: linked },
+      )).toBe(false);
+      expect(isProviderCoreOwnedDirectoryScanInvocationAllowed(
+        context,
+        ["-e", script],
+        { ...options, maxBuffer: options.maxBuffer + 1 },
+      )).toBe(false);
+      expect(isProviderCoreOwnedDirectoryScanInvocationAllowed(
+        context,
+        ["-e", script],
+        { ...options, env: { ...options.env, ELECTRON_RUN_AS_NODE: "0" } },
+      )).toBe(false);
+    } finally {
+      await rm(outputRoot, { force: true, recursive: true });
+      await rm(outside, { force: true, recursive: true });
     }
   });
 
@@ -332,6 +474,75 @@ describe("Speech providers production boundaries", () => {
       await rm(profileParentAlias, { force: true, recursive: true });
       await rm(ownedProfileParent, { force: true, recursive: true });
       await rm(aliasRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("allows only the home-isolated Quick Create Electron fixture roots", async () => {
+    const playwrightRoot = join(repositoryRoot, "test-results", "playwright");
+    await mkdir(playwrightRoot, { recursive: true });
+    const storageRoot = await mkdtemp(join(
+      playwrightRoot,
+      "speech-providers-home-isolated-electron-",
+    ));
+    const fixture = join(
+      repositoryRoot,
+      "tests",
+      "e2e",
+      "fixtures",
+      "onepix-home-electron-main.cjs",
+    );
+    const externalRoot = await mkdtemp(join(
+      tmpdir(),
+      "onepix-speech-providers-home-isolated-external-",
+    ));
+    const home = join(storageRoot, "home");
+    const userData = join(storageRoot, "electron-user-data");
+    try {
+      const args = [
+        "--inspect=0",
+        "--remote-debugging-port=0",
+        "--force-color-profile=srgb",
+        "--lang=en-US",
+        fixture,
+        home,
+        userData,
+      ];
+      const context = { phase: "e2e", repositoryRoot };
+      const options = {
+        cwd: repositoryRoot,
+        env: {
+          ONEPIX_E2E_TEST_MODE: "1",
+          ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
+        },
+      };
+
+      expect(isProviderCoreQuickCreateElectronInvocationAllowed(context, args, options))
+        .toBe(true);
+      expect(isProviderCoreQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 5), args[6], args[5]],
+        options,
+      )).toBe(false);
+      expect(isProviderCoreQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 5), join(tmpdir(), "home"), join(tmpdir(), "electron-user-data")],
+        options,
+      )).toBe(false);
+      expect(isProviderCoreQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 4), join(repositoryRoot, "package.json"), ...args.slice(5)],
+        options,
+      )).toBe(false);
+      await symlink(externalRoot, home, process.platform === "win32" ? "junction" : "dir");
+      expect(isProviderCoreQuickCreateElectronInvocationAllowed(context, args, options))
+        .toBe(false);
+      await rm(home, { force: true });
+      await symlink(externalRoot, userData, process.platform === "win32" ? "junction" : "dir");
+      expect(isProviderCoreQuickCreateElectronInvocationAllowed(context, args, options))
+        .toBe(false);
+    } finally {
+      await rm(storageRoot, { force: true, recursive: true });
+      await rm(externalRoot, { force: true, recursive: true });
     }
   });
 });

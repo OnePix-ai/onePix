@@ -16,6 +16,21 @@ import { describe, expect, it, vi } from "vitest";
 const TASK_ID = "task_digital_human_video";
 const intended = createDigitalHumanIntendedArtifacts(TASK_ID);
 const CHARACTER = resource(1);
+const TEXT_SELECTION = {
+  model_id: "text-model",
+  profile_id: "provider_profile_01j00000000000000000000001",
+  provider_id: "fixture",
+} as const;
+const SPEECH_SELECTION = {
+  model_id: "speech-model",
+  profile_id: "provider_profile_01j00000000000000000000002",
+  provider_id: "fixture",
+} as const;
+const VIDEO_SELECTION = {
+  model_id: "wan2.7-r2v-2026-06-12",
+  profile_id: "provider_profile_01j00000000000000000000003",
+  provider_id: "dashscope",
+} as const;
 
 function resource(index: number) {
   return resourceRefSchema.parse({
@@ -91,25 +106,20 @@ function input(workflow = false) {
   return createDigitalHumanInput({
     character: CHARACTER,
     mode: "custom",
-    schema_version: 1,
+    schema_version: 2,
     script: "Custom narration.",
+    speech: { mode: "direct", selection: SPEECH_SELECTION },
+    text_selection: TEXT_SELECTION,
     user_direction: "Keep eye contact.",
-    ...(workflow ? {
-      video: {
-        parameters: { duration: 3, resolution: "1080P" },
-        selection: {
-          model_id: "workflow-runtime",
-          provider_id: "runninghub",
-          workflow_id: "digital-combination",
-        },
+    video: workflow ? {
+      parameters: { duration: 3, resolution: "1080P" },
+      selection: {
+        model_id: "workflow-runtime",
+        profile_id: "provider_profile_01j00000000000000000000004",
+        provider_id: "runninghub",
+        workflow_id: "digital-combination",
       },
-    } : {}),
-  }, {
-    defaultPresenter: { model_id: "wan2.7-image", provider_id: "dashscope" },
-    defaultVideo: {
-      model_id: "wan2.7-r2v-2026-06-12",
-      provider_id: "dashscope",
-    },
+    } : { selection: VIDEO_SELECTION },
   });
 }
 

@@ -171,7 +171,7 @@ function assertNavigation(appSource, rendererSources, repositoryRoot) {
     }
   });
   if (sequence.join("\n") !== NAVIGATION_COMPONENTS.join("\n")) {
-    throw new Error("Desktop Workflows Tasks, Templates, History, Settings document order changed");
+    throw new Error("Desktop Workflows route surfaces changed outside the reviewed workspace");
   }
 
   const bandIds = [];
@@ -225,18 +225,19 @@ function assertRendererAuthority(files, repositoryRoot) {
 }
 
 function assertPreloadMethods(source) {
-  assertApiMethods(source, "batch", "health", BATCH_METHODS, "Batch");
+  assertApiMethods(source, "batch", "health", "health", BATCH_METHODS, "Batch");
   assertApiMethods(
     source,
     "history",
     "providers",
+    "library",
     HISTORY_METHODS,
     "History",
-    "library",
   );
   assertApiMethods(
     source,
     "taskTemplates",
+    "templates",
     "templates",
     TASK_TEMPLATE_METHODS,
     "Task Template",
@@ -246,17 +247,17 @@ function assertPreloadMethods(source) {
 function assertApiMethods(
   source,
   name,
-  nextName,
+  nextInterfaceName,
+  nextImplementationName,
   expectedMethods,
   label,
-  implementationNextName = nextName,
 ) {
   const interfaceBlock = source.match(new RegExp(
-    `\\n  ${name}:\\s*\\{([\\s\\S]*?)\\n  \\};\\n  ${nextName}:`,
+    `\\n  ${name}:\\s*\\{([\\s\\S]*?)\\n  \\};\\n  ${nextInterfaceName}:`,
     "u",
   ))?.[1];
   const implementationBlock = source.match(new RegExp(
-    `\\n    ${name}:\\s*Object\\.freeze\\(\\{([\\s\\S]*?)\\n    \\}\\),\\n    ${implementationNextName}:`,
+    `\\n    ${name}:\\s*Object\\.freeze\\(\\{([\\s\\S]*?)\\n    \\}\\),\\n    ${nextImplementationName}:`,
     "u",
   ))?.[1];
   if (interfaceBlock === undefined || implementationBlock === undefined) {

@@ -6,10 +6,16 @@ import {
 } from "@onepix/domain";
 import {
   providerConfigSnapshotSchema,
+  credentialRefSchema,
+  modelDescriptorSchema,
+  modelIdSchema,
   providerProfileIdSchema,
   providerSnapshotIdSchema,
+  voiceCatalogSchema,
   workflowCatalogEntrySchema,
   type ProviderConfigSnapshot,
+  type ModelDescriptor,
+  type CredentialRef,
   type ProviderProfileId,
   type ProviderSnapshotId,
   type WorkflowCatalogEntry,
@@ -70,11 +76,20 @@ import {
   libraryUtilityCommandSchema,
   libraryUtilityEventSchema,
 } from "./library.js";
+import type { ProviderVoiceCatalogResult } from "./provider-voice-catalog.js";
 
 export const utilityStartupRequestId = "utility_startup";
 export const preparedProviderRegistryIdSchema = z.string().regex(
   /^provider_prepared_[a-z0-9]{26}$/u,
 );
+export const providerRemovalReservationIdSchema = z.string().regex(
+  /^provider_removal_[a-z0-9]{26}$/u,
+);
+export const providerRemovalReservationLeaseTimeoutMs = 30_000;
+export const providerRemovalReservationRenewIntervalMs = 10_000;
+export type ProviderRemovalReservationId = z.infer<
+  typeof providerRemovalReservationIdSchema
+>;
 const providerUtilityRequestIdSchema = z.string().regex(
   /^provider_request_[a-z0-9]{26}$/u,
 );
@@ -210,9 +225,52 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     .object({
       ...providerUtilityEnvelope,
       prepared_id: preparedProviderRegistryIdSchema,
+      reservation_id: providerRemovalReservationIdSchema,
+      type: z.literal("provider.removal-activate"),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerUtilityEnvelope,
+      prepared_id: preparedProviderRegistryIdSchema,
       type: z.literal("provider.discard"),
     })
     .strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    credential_ref: credentialRefSchema,
+    type: z.literal("provider.credential-references"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.profile-references"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    credential_ref: credentialRefSchema,
+    type: z.literal("provider.credential-removal-reserve"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.profile-removal-reserve"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-protect"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-release"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-renew"),
+  }).strict(),
   z
     .object({
       ...providerUtilityEnvelope,
@@ -220,6 +278,23 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
       type: z.literal("provider.test"),
     })
     .strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.model-refresh"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    model_id: modelIdSchema,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.voice-list"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    model_id: modelIdSchema,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.voice-refresh"),
+  }).strict(),
   z.object({
     ...providerUtilityEnvelope,
     type: z.literal("provider.connection-capabilities"),
@@ -416,6 +491,36 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
       type: z.literal("provider.discarded"),
     })
     .strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    referenced: z.boolean(),
+    type: z.literal("provider.credential-referenced"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    referenced: z.boolean(),
+    type: z.literal("provider.profile-referenced"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-reserved"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-protected"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-released"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    reservation_id: providerRemovalReservationIdSchema,
+    type: z.literal("provider.removal-renewed"),
+  }).strict(),
   z
     .object({
       ...providerUtilityEnvelope,
@@ -429,6 +534,29 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
     ...providerUtilityEnvelope,
     capabilities: z.array(providerConnectionCapabilitySummarySchema).max(32),
     type: z.literal("provider.connection-capabilities-listed"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    models: z.array(modelDescriptorSchema).min(1).max(10_000),
+    profile_id: providerProfileIdSchema,
+    stale: z.literal(false),
+    type: z.literal("provider.models-refreshed"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    catalog: voiceCatalogSchema.nullable(),
+    custom_voice_id_allowed: z.boolean(),
+    model_id: modelIdSchema,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.voices-listed"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    catalog: voiceCatalogSchema.nullable(),
+    custom_voice_id_allowed: z.boolean(),
+    model_id: modelIdSchema,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.voices-refreshed"),
   }).strict(),
   z.object({
     ...providerUtilityEnvelope,
@@ -503,6 +631,14 @@ export interface ProviderConnectionCapabilitySummary {
   readonly profile_id: ProviderProfileId;
 }
 
+export interface ProviderModelCatalogRefresh {
+  readonly models: readonly ModelDescriptor[];
+  readonly profile_id: ProviderProfileId;
+  readonly stale: false;
+}
+
+export type ProviderVoiceCatalogRefresh = ProviderVoiceCatalogResult;
+
 export interface PreparedProviderWorkflowRefresh
 extends PreparedProviderRegistry {
   readonly profile_id: ProviderProfileId;
@@ -534,6 +670,19 @@ export interface ProviderUtilityControl {
     profile_id: ProviderProfileId,
     signal: AbortSignal,
   ): Promise<ProviderConnectionTestResult>;
+  refreshModels(
+    profile_id: ProviderProfileId,
+    signal: AbortSignal,
+  ): Promise<ProviderModelCatalogRefresh>;
+  listVoices(
+    profile_id: ProviderProfileId,
+    model_id: string,
+  ): Promise<ProviderVoiceCatalogResult>;
+  refreshVoices(
+    profile_id: ProviderProfileId,
+    model_id: string,
+    signal: AbortSignal,
+  ): Promise<ProviderVoiceCatalogRefresh>;
   prepareWorkflowRefresh(
     profile_id: ProviderProfileId,
     snapshot: ProviderConfigSnapshot,
@@ -542,6 +691,27 @@ export interface ProviderUtilityControl {
 }
 
 export interface ProviderUtilityClient extends ProviderUtilityControl {
+  activateRemovalPrepared(
+    prepared_id: string,
+    reservation_id: ProviderRemovalReservationId,
+  ): Promise<ProviderActivationResult>;
+  hasCredentialReferences(credential_ref: CredentialRef): Promise<boolean>;
+  hasProfileReferences(profile_id: ProviderProfileId): Promise<boolean>;
+  protectRemovalReservation(
+    reservation_id: ProviderRemovalReservationId,
+  ): Promise<void>;
+  releaseRemovalReservation(
+    reservation_id: ProviderRemovalReservationId,
+  ): Promise<void>;
+  renewRemovalReservation(
+    reservation_id: ProviderRemovalReservationId,
+  ): Promise<void>;
+  reserveCredentialRemoval(
+    credential_ref: CredentialRef,
+  ): Promise<ProviderRemovalReservationId>;
+  reserveProfileRemoval(
+    profile_id: ProviderProfileId,
+  ): Promise<ProviderRemovalReservationId>;
   restartAndApply(
     snapshot: ProviderConfigSnapshot,
   ): Promise<ProviderActivationResult>;

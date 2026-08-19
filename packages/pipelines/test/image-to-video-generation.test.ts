@@ -70,13 +70,15 @@ function input(workflow = false) {
     images: [FIRST_IMAGE, IGNORED_IMAGE],
     parameters: { duration_seconds: 4 },
     prompt: "Slow camera push-in",
-    schema_version: 1,
+    schema_version: 2,
     selection: workflow ? {
       model_id: "workflow-runtime",
+      profile_id: "provider_profile_01j00000000000000000000002",
       provider_id: "runninghub",
       workflow_id: "i2v-ltx2",
     } : {
       model_id: "wan2.7-i2v-2026-04-25",
+      profile_id: "provider_profile_01j00000000000000000000001",
       provider_id: "dashscope",
     },
   });

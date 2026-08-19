@@ -11,6 +11,7 @@ const binding = {
   adapter: { id: "workflow-test", version: "1.0.0" },
   client_id: "client_01",
   external_task_ref: "remote-1",
+  profile_id: "provider_profile_01j00000000000000000000000",
   snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
   submitted_at: "2026-08-01T00:00:00.000Z",
   task_id: "task_01j00000000000000000000000",
@@ -21,6 +22,7 @@ function ownership(value: WorkflowTaskBinding): WorkflowTaskOwnership {
   return {
     adapter: value.adapter,
     external_task_ref: value.external_task_ref,
+    profile_id: value.profile_id,
     snapshot_id: value.snapshot_id,
     task_id: value.task_id,
     workflow_digest: value.workflow_digest,

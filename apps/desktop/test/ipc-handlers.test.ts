@@ -38,11 +38,13 @@ import type {
   ProviderConfigSnapshot,
   ProviderProfileDraft,
   ProviderSnapshotId,
-  SafeProviderProfile,
+  ProviderTemplate,
+  SafeProviderProfileV4,
   WorkflowDescriptor,
 } from "@onepix/model-ports";
 import {
   createProviderConfigSnapshot,
+  providerTemplateById,
   WorkflowTaskBindingStore,
   type ComfyUiTransportPort,
   type ProviderSemaphoreClock,
@@ -66,6 +68,10 @@ import { resolveHistoryVideoSaveSelection } from
   "../src/main/history-video-save-selection.js";
 import { ProviderConfigurationCoordinator } from
   "../src/main/provider-configuration-coordinator.js";
+import { createAtomicFileAdapter } from
+  "../src/main/atomic-file-adapter.js";
+import { PersistentProviderSettingsService } from
+  "../src/main/provider-settings-service.js";
 import {
   ProviderUtilityClient,
   type ProviderUtilityClientSupervisor,
@@ -271,9 +277,28 @@ const PIPELINE_REQUEST = {
 const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
   configuration: {
     n_scenes: 3,
-    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+    speech: {
+      mode: "direct",
+      selection: {
+        model_id: "speech-a",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "provider-a",
+      },
+    },
+    text_selection: {
+      model_id: "text-a",
+      profile_id: "provider_profile_01j00000000000000000000002",
+      provider_id: "provider-a",
+    },
+    visual: {
+      max_prompt_words: 60,
+      min_prompt_words: 30,
+      model_id: "visual-a",
+      profile_id: "provider_profile_01j00000000000000000000003",
+      provider_id: "provider-a",
+    },
   },
-  schema_version: 1,
+  schema_version: 2,
   topics: ["first", "second"],
 });
 const DEFAULT_WORKSPACE = {
@@ -345,10 +370,15 @@ const STANDARD_PIPELINE_REQUEST = {
     n_scenes: 5,
     narration_max_words: 20,
     narration_min_words: 5,
-    schema_version: 1,
+    schema_version: 2,
     speech: {
-      mode: "local",
+      mode: "direct",
       reference_audio: null,
+      selection: {
+        model_id: "speech-a",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "provider-a",
+      },
       speed: 1.2,
       voice_id: "zh-CN-YunjianNeural",
     },
@@ -359,8 +389,19 @@ const STANDARD_PIPELINE_REQUEST = {
     },
     template_params: null,
     text: "A safe Quick Create request.",
+    text_selection: {
+      model_id: "text-a",
+      profile_id: "provider_profile_01j00000000000000000000002",
+      provider_id: "provider-a",
+    },
     video_fps: 30,
-    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+    visual: {
+      max_prompt_words: 60,
+      min_prompt_words: 30,
+      model_id: "visual-a",
+      profile_id: "provider_profile_01j00000000000000000000003",
+      provider_id: "provider-a",
+    },
   },
   pipeline_id: "standard",
   pipeline_version: "1.0.0",
@@ -369,16 +410,25 @@ const STANDARD_PIPELINE_REQUEST = {
 function assetBasedPipelineRequest(resource = PREPARED_ASSET_RESOURCE) {
   return {
     input: {
-      analysis: { model_id: "qwen-vl-max", provider_id: "dashscope" },
+      analysis_selection: {
+        model_id: "qwen-vl-max",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "dashscope",
+      },
       animation: { mode: "none" as const },
       assets: [{ display_name: "cover.png", kind: "image" as const, resource }],
       bgm: { mode: "none" as const, music: null, volume: 0 },
       execution: { runninghub_concurrency: 1 },
       intent: "Introduce the collection",
-      schema_version: 1 as const,
+      schema_version: 2 as const,
       speech: {
-        mode: "local" as const,
+        mode: "direct" as const,
         reference_audio: null,
+        selection: {
+          model_id: "speech-model",
+          profile_id: "provider_profile_01j00000000000000000000002",
+          provider_id: "fixture",
+        },
         speed: 1.2,
         voice_id: "zh-CN-YunjianNeural",
       },
@@ -389,6 +439,11 @@ function assetBasedPipelineRequest(resource = PREPARED_ASSET_RESOURCE) {
         version: "1.0.0",
       },
       template_params: null,
+      text_selection: {
+        model_id: "text-model",
+        profile_id: "provider_profile_01j00000000000000000000003",
+        provider_id: "fixture",
+      },
       title: "Collection",
       video_fps: 30,
     },
@@ -409,9 +464,10 @@ function imageToVideoPipelineRequest(
       images,
       parameters: {},
       prompt: "Slow camera push-in",
-      schema_version: 1,
+      schema_version: 2,
       selection: {
         model_id: "wan2.7-i2v-2026-04-25",
+        profile_id: "provider_profile_01j00000000000000000000001",
         provider_id: "dashscope",
       },
     }),
@@ -430,9 +486,10 @@ function actionTransferPipelineRequest(options: {
       character_image: options.characterImage ?? PREPARED_ASSET_RESOURCE,
       prompt: "Follow the reference movement",
       reference_video: options.referenceVideo ?? PREPARED_VIDEO_RESOURCE,
-      schema_version: 1,
+      schema_version: 2,
       selection: {
         model_id: "wan2.7-videoedit",
+        profile_id: "provider_profile_01j00000000000000000000001",
         provider_id: "dashscope",
       },
     }),
@@ -450,18 +507,29 @@ function digitalHumanPipelineRequest(options: {
   const character = options.character ?? PREPARED_ASSET_RESOURCE;
   const common = {
     character,
-    schema_version: 1 as const,
+    schema_version: 2 as const,
     speech: {
-      mode: "local" as const,
+      mode: "direct" as const,
       reference_audio: options.referenceAudio ?? null,
+      selection: {
+        model_id: "speech-model",
+        profile_id: "provider_profile_01j00000000000000000000002",
+        provider_id: "fixture",
+      },
       speed: 1.2,
       voice_id: "zh-CN-YunjianNeural",
     },
     user_direction: "",
+    text_selection: {
+      model_id: "text-model",
+      profile_id: "provider_profile_01j00000000000000000000001",
+      provider_id: "fixture",
+    },
     video: {
       parameters: {},
       selection: {
         model_id: "wan2.7-r2v-2026-06-12",
+        profile_id: "provider_profile_01j00000000000000000000003",
         provider_id: "dashscope",
       },
     },
@@ -476,6 +544,7 @@ function digitalHumanPipelineRequest(options: {
           parameters: {},
           selection: {
             model_id: "wan2.7-image",
+            profile_id: "provider_profile_01j00000000000000000000004",
             provider_id: "dashscope",
           },
         },
@@ -491,11 +560,13 @@ function digitalHumanPipelineRequest(options: {
 
 function workflowTuple(descriptor: WorkflowDescriptor): {
   readonly model_id: string;
+  readonly profile_id: string;
   readonly provider_id: string;
   readonly workflow_id: string;
 } {
   return {
     model_id: descriptor.model_id,
+    profile_id: COMFYUI_PROFILE.profile_id,
     provider_id: descriptor.provider_id,
     workflow_id: descriptor.workflow_id,
   };
@@ -538,6 +609,8 @@ const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as con
 const PROVIDER_CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
 const PROVIDER_PROFILE = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  alias: "OpenAI-compatible Text",
+  config: {},
   credential_kind: "bearer" as const,
   credential_ref: PROVIDER_CREDENTIAL_REF,
   display_name: "OpenAI-compatible Text",
@@ -567,21 +640,70 @@ const PROVIDER_PROFILE = {
   profile_id: PROVIDER_PROFILE_ID,
   provider_id: "openai-compatible",
   result_origins: ["https://api.openai.com"],
-};
+  template_id: "openai-compatible",
+  template_version: 1,
+} satisfies SafeProviderProfileV4;
+const {
+  config: _providerConfig,
+  credential_ref: _providerCredentialRef,
+  ...SAFE_PROVIDER_RENDERER_FIELDS
+} = PROVIDER_PROFILE;
 const PROVIDER_RENDERER_PROFILE = {
-  ...PROVIDER_PROFILE,
+  ...SAFE_PROVIDER_RENDERER_FIELDS,
   connection_mode: "local-validation" as const,
   credential_configured: true,
-  credential_ref: undefined,
+  editable_config: {},
+  editable_limits: {},
 };
-delete (PROVIDER_RENDERER_PROFILE as { credential_ref?: unknown }).credential_ref;
-const PROVIDER_DRAFT = {
-  ...PROVIDER_RENDERER_PROFILE,
-  connection_mode: undefined,
-  credential_configured: undefined,
+const PROVIDER_TEMPLATE = {
+  capabilities: ["text" as const],
+  display_name: "OpenAI-compatible Text",
+  editable_fields: [{ kind: "origin" as const, name: "origin" }],
+  profile_defaults: {
+    adapter: { id: "openai-compatible", version: "1.0.0" },
+    credential_kind: "bearer" as const,
+    enabled: false,
+    endpoint: { kind: "https" as const, origin: "https://api.openai.com", proxy: null },
+    limits: PROVIDER_PROFILE.limits,
+    models: PROVIDER_PROFILE.models,
+    result_origins: ["https://api.openai.com"],
+  },
+  provider_id: "openai-compatible",
+  template_id: "openai-compatible",
+  template_version: 1,
 };
-delete (PROVIDER_DRAFT as { connection_mode?: unknown }).connection_mode;
-delete (PROVIDER_DRAFT as { credential_configured?: unknown }).credential_configured;
+const LOCAL_HTTP_PROVIDER_TEMPLATE = {
+  capabilities: ["text" as const],
+  display_name: "Local Text Runtime",
+  editable_fields: [
+    { kind: "origin" as const, name: "origin" },
+    { kind: "model-id" as const, name: "model_id" },
+    { kind: "single-line" as const, minimum: 1, name: "region" },
+    { default: 7, kind: "integer" as const, maximum: 10, minimum: 0, name: "seed" },
+    { kind: "integer" as const, maximum: 8, minimum: 1, name: "concurrency" },
+  ],
+  profile_defaults: {
+    adapter: { id: "local-text", version: "1.0.0" },
+    credential_kind: "none" as const,
+    enabled: false,
+    endpoint: {
+      kind: "local-http" as const,
+      origin: "http://127.0.0.1:11434",
+      proxy: null,
+    },
+    limits: { ...PROVIDER_PROFILE.limits, concurrency: 1 },
+    models: [{
+      ...PROVIDER_PROFILE.models[0]!,
+      adapter: { id: "local-text", version: "1.0.0" },
+      model_id: "local-text-model",
+      provider_id: "local-text",
+    }],
+    result_origins: [],
+  },
+  provider_id: "local-text",
+  template_id: "local-text",
+  template_version: 1,
+} satisfies ProviderTemplate;
 const PROVIDER_DESCRIPTOR = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
   capabilities: ["text" as const],
@@ -592,9 +714,10 @@ const PROVIDER_DESCRIPTOR = {
 };
 const RUNNINGHUB_PROFILE_ID =
   "provider_profile_01j00000000000000000000002" as const;
-const RUNNINGHUB_PROFILE: SafeProviderProfile = {
+const RUNNINGHUB_PROFILE: SafeProviderProfileV4 = {
   ...PROVIDER_PROFILE,
   adapter: { id: "runninghub", version: "1.0.0" },
+  alias: "RunningHub Workflows",
   display_name: "RunningHub Workflows",
   models: [{
     ...PROVIDER_PROFILE.models[0],
@@ -611,12 +734,14 @@ const RUNNINGHUB_PROFILE: SafeProviderProfile = {
   profile_id: RUNNINGHUB_PROFILE_ID,
   provider_id: "runninghub",
   result_origins: ["https://www.runninghub.cn"],
+  template_id: "runninghub",
 };
 const { credential_ref: _runningHubCredential, ...CREDENTIAL_FREE_WORKFLOW } =
   RUNNINGHUB_PROFILE;
-const COMFYUI_PROFILE: SafeProviderProfile = {
+const COMFYUI_PROFILE: SafeProviderProfileV4 = {
   ...CREDENTIAL_FREE_WORKFLOW,
   adapter: { id: "comfyui", version: "1.0.0" },
+  alias: "Local ComfyUI",
   credential_kind: "none",
   display_name: "Local ComfyUI",
   endpoint: {
@@ -635,6 +760,7 @@ const COMFYUI_PROFILE: SafeProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000003",
   provider_id: "comfyui.local",
   result_origins: [],
+  template_id: "comfyui-local",
 };
 
 const FINAL_VIDEO = {
@@ -785,7 +911,11 @@ const IMAGE_TO_VIDEO_OUTPUT = {
   prompt: "A slow camera orbit.",
   schema_version: 1 as const,
   selected_image_count: 2,
-  selection: { model_id: "fixture-i2v", provider_id: "fixture" },
+  selection: {
+    model_id: "fixture-i2v",
+    profile_id: "provider_profile_01j00000000000000000000001",
+    provider_id: "fixture",
+  },
   task_id: "task_1",
   warnings: [],
 };
@@ -800,6 +930,7 @@ const ACTION_TRANSFER_OUTPUT = {
   schema_version: 1 as const,
   selection: {
     model_id: "fixture-action-transfer",
+    profile_id: "provider_profile_01j00000000000000000000001",
     provider_id: "fixture",
   },
   source: "direct" as const,
@@ -1038,17 +1169,25 @@ const WORKFLOW_CATALOG = [{
 }];
 const I2V_CATALOG = [{
   display_name: "wan2.7-i2v (DashScope)",
-  selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+  selection: {
+    model_id: "wan2.7-i2v",
+    profile_id: PROVIDER_PROFILE_ID,
+    provider_id: "dashscope",
+  },
   source: "direct" as const,
 }];
 const ACTION_TRANSFER_CATALOG = [{
   display_name: "wan2.7-videoedit (DashScope)",
-  selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+  selection: {
+    model_id: "wan2.7-videoedit",
+    profile_id: PROVIDER_PROFILE_ID,
+    provider_id: "dashscope",
+  },
   source: "direct" as const,
 }];
 
 function createHarness(options: {
-  profile?: SafeProviderProfile;
+  profile?: SafeProviderProfileV4;
   ready?: boolean;
 } = {}) {
   const frame = new FakeFrame();
@@ -1079,12 +1218,17 @@ function createHarness(options: {
     playbackAccess: [] as unknown[],
     playbackRevocations: [] as unknown[],
     previewAccess: [] as unknown[],
+    providerAttachCredential: [] as unknown[],
     projectCalls: [] as Array<{ method: string; values: readonly unknown[] }>,
     providerApply: [] as unknown[],
     providerCapabilities: 0,
     providerActionTransferCatalog: 0,
     providerCredentialSet: [] as unknown[],
+    providerMutations: [] as unknown[],
     providerI2vCatalog: 0,
+    providerModelRefresh: [] as string[],
+    providerVoiceList: [] as Array<{ modelId: string; profileId: string }>,
+    providerVoiceRefresh: [] as Array<{ modelId: string; profileId: string }>,
     providerRefresh: [] as string[],
     providerTest: [] as Array<{ profileId: string; signal: AbortSignal }>,
     providerWorkflowCatalog: 0,
@@ -1111,7 +1255,7 @@ function createHarness(options: {
   const resolver: CurrentFrameResolver = {
     resolveCurrent: (eventFrame) => (eventFrame === frame ? frame : undefined),
   };
-  let currentProviderProfile: SafeProviderProfile =
+  let currentProviderProfile: SafeProviderProfileV4 =
     options.profile ?? PROVIDER_PROFILE;
   const dependencies: IpcHandlerDependencies = {
     agent: {
@@ -1384,14 +1528,52 @@ function createHarness(options: {
     providerCatalog: {
       list: () => [PROVIDER_DESCRIPTOR],
     },
+    providerTemplateCatalog: {
+      list: () => [PROVIDER_TEMPLATE],
+    },
     providerConfiguration: {
-      apply: async (draft: ProviderProfileDraft) => {
-        effects.providerApply.push(draft);
-        currentProviderProfile = {
-          ...draft,
-          profile_id: draft.profile_id ?? PROVIDER_PROFILE_ID,
+      attachCredential: async (...values: unknown[]) => {
+        effects.providerAttachCredential.push(values);
+      },
+      create: async (command: unknown) => {
+        effects.providerMutations.push({ command, type: "create" });
+        return {
+          alias: currentProviderProfile.alias,
+          enabled: currentProviderProfile.enabled,
+          profile_id: currentProviderProfile.profile_id,
         };
-        return currentProviderProfile;
+      },
+      remove: async (command: unknown) => {
+        effects.providerMutations.push({ command, type: "remove" });
+        return command as { profile_id: typeof PROVIDER_PROFILE_ID };
+      },
+      setDefault: async (command) => {
+        effects.providerMutations.push({ command, type: "set-default" });
+        return { ...command, provider_id: currentProviderProfile.provider_id };
+      },
+      update: async (command) => {
+        effects.providerMutations.push({ command, type: "update" });
+        return {
+          alias: currentProviderProfile.alias,
+          enabled: command.enabled ?? currentProviderProfile.enabled,
+          profile_id: currentProviderProfile.profile_id,
+        };
+      },
+      refreshModels: async (profileId) => {
+        effects.providerModelRefresh.push(profileId);
+        return {
+          models: currentProviderProfile.models,
+          profile_id: profileId,
+          stale: false as const,
+        };
+      },
+      listVoices: async (profileId, modelId) => {
+        effects.providerVoiceList.push({ modelId, profileId });
+        return { catalog: null, custom_voice_id_allowed: false };
+      },
+      refreshVoices: async (profileId, modelId) => {
+        effects.providerVoiceRefresh.push({ modelId, profileId });
+        return { catalog: null, custom_voice_id_allowed: true };
       },
       refreshWorkflows: async (profileId) => {
         effects.providerRefresh.push(profileId);
@@ -1417,12 +1599,13 @@ function createHarness(options: {
         defaults: {
           text: {
             model_id: "gpt-4.1-mini",
+            profile_id: currentProviderProfile.profile_id,
             provider_id: "openai-compatible",
           },
         },
         profiles: [currentProviderProfile],
         revision: 1,
-        schema_version: 3 as const,
+        schema_version: 4 as const,
         snapshot_id: `provider_snapshot_${"a".repeat(64)}` as const,
       }),
       list: () => [currentProviderProfile],
@@ -2267,8 +2450,8 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify(response)).not.toContain("onepix-media://");
   });
 
-  it("lists and catalogs only strict renderer-safe provider values", async () => {
-    const harness = createHarness();
+  it("lists only safe provider profiles and template defaults", async () => {
+    const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
 
     const listed = await handlerFor(harness, ipcChannels.providerList)(
@@ -2276,6 +2459,14 @@ describe("registerIpcHandlers", () => {
       {},
     );
     const catalog = await handlerFor(harness, ipcChannels.providerCatalog)(
+      harness.event,
+      {},
+    );
+    const capabilityCatalog = await handlerFor(
+      harness,
+      ipcChannels.providerCapabilityCatalog,
+    )(harness.event, {});
+    const templates = await handlerFor(harness, ipcChannels.providerTemplateList)(
       harness.event,
       {},
     );
@@ -2288,8 +2479,35 @@ describe("registerIpcHandlers", () => {
       ok: true,
       value: { providers: [PROVIDER_DESCRIPTOR] },
     });
-    expect(JSON.stringify({ catalog, listed })).not.toMatch(
-      /credential_ref|provider-secret|snapshot_id|MessagePort/,
+    expect(capabilityCatalog).toEqual({
+      ok: true,
+      value: {
+        defaults: {
+          text: {
+            model_id: "gpt-4.1-mini",
+            profile_id: PROVIDER_PROFILE_ID,
+            provider_id: "openai-compatible",
+          },
+        },
+        entries: [{
+          alias: "OpenAI-compatible Text",
+          capability: "text",
+          enabled: true,
+          model_display_name: "gpt-4.1-mini",
+          model_id: "gpt-4.1-mini",
+          profile_id: PROVIDER_PROFILE_ID,
+          provider_display_name: "OpenAI-compatible Text",
+          provider_id: "openai-compatible",
+          verified: true,
+        }],
+      },
+    });
+    expect(templates).toEqual({
+      ok: true,
+      value: { templates: [PROVIDER_TEMPLATE] },
+    });
+    expect(JSON.stringify({ capabilityCatalog, catalog, listed, templates })).not.toMatch(
+      /credential_ref|provider-secret|snapshot_id|MessagePort|\/private/,
     );
     expect(harness.effects.providerCapabilities).toBe(1);
   });
@@ -2328,7 +2546,7 @@ describe("registerIpcHandlers", () => {
     });
     expect(harness.effects.providerI2vCatalog).toBe(1);
     expect(JSON.stringify(catalog)).not.toMatch(
-      /binding|digest|endpoint|graph|mapping|profile|remote|credential|proxy/,
+      /"(?:binding|digest|endpoint|graph|mapping|profile|remote|credential|proxy)"\s*:/,
     );
   });
 
@@ -2347,15 +2565,15 @@ describe("registerIpcHandlers", () => {
     });
     expect(harness.effects.providerActionTransferCatalog).toBe(1);
     expect(JSON.stringify(catalog)).not.toMatch(
-      /binding|digest|duration_policy|endpoint|graph|mapping|profile|remote|credential|proxy/,
+      /"(?:binding|digest|duration_policy|endpoint|graph|mapping|profile|remote|credential|proxy)"\s*:/,
     );
   });
 
   it("composes a real Registry catalog through Utility, Main, preload, and exact task start", async () => {
     const userDataRoot = await mkdtemp(join(tmpdir(), "onepix-workflow-boundary-"));
     const catalog = await loadUtilityWorkflowCatalog({
+      onePixRoot: userDataRoot,
       resourcesRoot: join(process.cwd(), "resources"),
-      userDataRoot,
     });
     const unused = async (): Promise<never> => {
       throw new Error("Workflow execution is outside this boundary test");
@@ -2405,7 +2623,7 @@ describe("registerIpcHandlers", () => {
       defaults: {},
       profiles: [COMFYUI_PROFILE],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
     });
     await host.applyStartupSnapshot(activeSnapshot);
     const oldLease = host.retainCurrent();
@@ -2478,6 +2696,7 @@ describe("registerIpcHandlers", () => {
         const descriptor = selected[capability];
         expect(() => oldLease.resolveWorkflow({
           model_id: descriptor.model_id,
+          profile_id: COMFYUI_PROFILE.profile_id,
           provider_id: descriptor.provider_id,
           workflow_id: descriptor.workflow_id,
         }, descriptor.workflow_id)).not.toThrow();
@@ -2507,7 +2726,7 @@ describe("registerIpcHandlers", () => {
         defaults: {},
         profiles: [],
         revision: 2,
-        schema_version: 3,
+        schema_version: 4,
       }));
       await expect(api.providers.workflowCatalog()).resolves.toEqual([]);
       expect(harness.utility.commands.filter(({ type }) => type === "task.start"))
@@ -2524,6 +2743,7 @@ describe("registerIpcHandlers", () => {
         const descriptor = selected[capability];
         expect(() => oldLease.resolveWorkflow({
           model_id: descriptor.model_id,
+          profile_id: COMFYUI_PROFILE.profile_id,
           provider_id: descriptor.provider_id,
           workflow_id: descriptor.workflow_id,
         }, descriptor.workflow_id)).not.toThrow();
@@ -2536,26 +2756,346 @@ describe("registerIpcHandlers", () => {
     }
   });
 
-  it("merges only the current credential reference for a strict provider upsert", async () => {
+  it("routes only strict narrow provider mutations and rejects Renderer authority", async () => {
     const harness = createHarness();
     registerIpcHandlers(harness.dependencies);
 
-    const response = await handlerFor(harness, ipcChannels.providerUpsert)(
+    const response = await handlerFor(harness, ipcChannels.providerUpdate)(
       harness.event,
-      { profile: { ...PROVIDER_DRAFT, display_name: "Updated Text" } },
+      { enabled: false, profile_id: PROVIDER_PROFILE_ID },
     );
 
-    expect(harness.effects.providerApply).toEqual([{
-      ...PROVIDER_PROFILE,
-      display_name: "Updated Text",
+    expect(harness.effects.providerMutations).toEqual([{
+      command: { enabled: false, profile_id: PROVIDER_PROFILE_ID },
+      type: "update",
     }]);
     expect(response).toEqual({
       ok: true,
       value: {
-        profile: { ...PROVIDER_RENDERER_PROFILE, display_name: "Updated Text" },
+        alias: "OpenAI-compatible Text",
+        enabled: false,
+        profile_id: PROVIDER_PROFILE_ID,
       },
     });
-    expect(JSON.stringify(response)).not.toMatch(/credential_[a-z0-9]{26}/);
+    await expect(handlerFor(harness, ipcChannels.providerUpdate)(
+      harness.event,
+      {
+        adapter: { id: "attacker", version: "9.9.9" },
+        enabled: true,
+        profile_id: PROVIDER_PROFILE_ID,
+      },
+    )).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(harness.effects.providerMutations).toHaveLength(1);
+  });
+
+  it("preserves only normalized provider mutation codes across IPC", async () => {
+    const harness = createHarness();
+    harness.dependencies.providerConfiguration.create = async () => {
+      throw Object.assign(
+        new Error("/private/provider.json Authorization: Bearer secret"),
+        { code: "PROVIDER_ALIAS_CONFLICT" },
+      );
+    };
+    harness.dependencies.providerConfiguration.remove = async () => {
+      throw Object.assign(new Error("retained task task_private"), {
+        code: "PROVIDER_PROFILE_REFERENCED",
+      });
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const createResponse = await handlerFor(harness, ipcChannels.providerCreate)(
+      harness.event,
+      { alias: "Production", template_id: "openai-compatible" },
+    );
+    const removeResponse = await handlerFor(harness, ipcChannels.providerRemove)(
+      harness.event,
+      { profile_id: PROVIDER_PROFILE_ID },
+    );
+
+    expect(createResponse).toEqual({
+      error: { code: "PROVIDER_ALIAS_CONFLICT", message: "Provider mutation rejected" },
+      ok: false,
+    });
+    expect(removeResponse).toEqual({
+      error: { code: "PROVIDER_PROFILE_REFERENCED", message: "Provider mutation rejected" },
+      ok: false,
+    });
+    expect(JSON.stringify([createResponse, removeResponse])).not.toMatch(
+      /private|Authorization|secret|task_private/u,
+    );
+  });
+
+  it("drains an in-flight provider write after closing IPC admission and before owner teardown", async () => {
+    const harness = createHarness();
+    const writeStarted = Promise.withResolvers<void>();
+    const writeGate = Promise.withResolvers<void>();
+    harness.dependencies.providerConfiguration.remove = async (command) => {
+      writeStarted.resolve();
+      await writeGate.promise;
+      return command;
+    };
+    const registration = registerIpcHandlers(harness.dependencies);
+    const removing = handlerFor(harness, ipcChannels.providerRemove)(
+      harness.event,
+      { profile_id: PROVIDER_PROFILE_ID },
+    );
+    await writeStarted.promise;
+
+    registration.dispose();
+    let drained = false;
+    const draining = registration.drainProviderWrites().then(() => {
+      drained = true;
+    });
+    await Promise.resolve();
+    expect(drained).toBe(false);
+
+    writeGate.resolve();
+    await expect(removing).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    await draining;
+    expect(drained).toBe(true);
+  });
+
+  it("still drains the provider lane when synchronous IPC disposal cleanup throws", async () => {
+    const harness = createHarness();
+    const writeStarted = Promise.withResolvers<void>();
+    const writeGate = Promise.withResolvers<void>();
+    harness.dependencies.providerConfiguration.remove = async (command) => {
+      writeStarted.resolve();
+      await writeGate.promise;
+      return command;
+    };
+    const registration = registerIpcHandlers(harness.dependencies);
+    const removing = handlerFor(harness, ipcChannels.providerRemove)(
+      harness.event,
+      { profile_id: PROVIDER_PROFILE_ID },
+    );
+    await writeStarted.promise;
+    const dispose = registration.dispose.bind(registration);
+    Object.defineProperty(registration, "dispose", {
+      value: () => {
+        dispose();
+        throw new Error("IPC cleanup failed after admission closed");
+      },
+    });
+
+    let closeSettled = false;
+    const closing = registration.closeAndDrainProviderWrites().finally(() => {
+      closeSettled = true;
+    });
+    await Promise.resolve();
+    expect(closeSettled).toBe(false);
+
+    writeGate.resolve();
+    await expect(removing).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    await expect(closing).rejects.toThrow(
+      "IPC cleanup failed after admission closed",
+    );
+    expect(closeSettled).toBe(true);
+  });
+
+  it("saves a built-in through Renderer, preload, IPC, and the real settings service", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-renderer-provider-save-"));
+    try {
+      let preparedSequence = 0;
+      const settings = await PersistentProviderSettingsService.create({
+        createSnapshot: createProviderConfigSnapshot,
+        credentials: { async configured() { return false; } },
+        file: createAtomicFileAdapter(root, "providers.json"),
+        nextPreparedSettingsId: () =>
+          `prepared_provider_settings_renderer_save_${++preparedSequence}`,
+        nextProfileId: () => PROVIDER_PROFILE_ID,
+      });
+      const created = await settings.prepareCreate({
+        template_id: "openai-compatible",
+      });
+      await settings.commitPrepared(created.prepared_settings_id);
+      const originalDefaults = settings.current().defaults;
+      const originalLimits = settings.current().profiles[0]!.limits;
+      let activeSnapshotId = settings.current().snapshot_id;
+      let utilityCandidate: ProviderConfigSnapshot | undefined;
+      const utility = {
+        activeSnapshotId: () => activeSnapshotId,
+        async activatePrepared() {
+          activeSnapshotId = utilityCandidate!.snapshot_id;
+          return { snapshot_id: activeSnapshotId };
+        },
+        async discardPrepared() {},
+        async prepareSnapshot(snapshot: ProviderConfigSnapshot) {
+          utilityCandidate = snapshot;
+          return {
+            prepared_id: "provider_prepared_01j00000000000000000000000",
+            snapshot_id: snapshot.snapshot_id,
+          };
+        },
+        async prepareWorkflowRefresh() {
+          throw new Error("Workflow refresh is outside this regression");
+        },
+        async restartAndApply(snapshot: ProviderConfigSnapshot) {
+          activeSnapshotId = snapshot.snapshot_id;
+          return { snapshot_id: activeSnapshotId };
+        },
+      };
+      const coordinator = new ProviderConfigurationCoordinator({
+        initialSnapshotId: activeSnapshotId,
+        settings,
+        utility,
+      });
+      const harness = createHarness({ profile: created.profile, ready: true });
+      harness.dependencies.providerConfiguration = coordinator;
+      harness.dependencies.providerSettings = settings;
+      registerIpcHandlers(harness.dependencies);
+      const api = createOnePixApi({
+        invoke: (channel, request) =>
+          handlerFor(harness, channel)(harness.event, request),
+        subscribe: () => () => undefined,
+      });
+      const profile = (await api.providers.list())[0]!;
+
+      await expect(api.providers.update({
+        alias: profile.alias,
+        endpoint: { origin: profile.endpoint.origin },
+        model_ids: profile.models.map(({ model_id }) => model_id),
+        profile_id: profile.profile_id,
+      })).resolves.toMatchObject({ profile_id: PROVIDER_PROFILE_ID });
+      expect(settings.current().profiles[0]!.limits).toEqual(originalLimits);
+      expect(settings.current().defaults).toEqual(originalDefaults);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("creates, lists, and reloads an exact-loopback profile through real IPC", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-renderer-local-provider-"));
+    try {
+      const file = createAtomicFileAdapter(root, "providers.json");
+      let preparedSequence = 0;
+      const options = {
+        createSnapshot: createProviderConfigSnapshot,
+        credentials: { async configured() { return false; } },
+        file,
+        nextPreparedSettingsId: () =>
+          `prepared_provider_settings_local_${++preparedSequence}`,
+        nextProfileId: () => PROVIDER_PROFILE_ID,
+        templateById: (templateId: string) => templateId === "local-text"
+          ? LOCAL_HTTP_PROVIDER_TEMPLATE
+          : providerTemplateById(templateId),
+      };
+      const openApi = (settings: PersistentProviderSettingsService) => {
+        let activeSnapshotId = settings.current().snapshot_id;
+        let utilityCandidate: ProviderConfigSnapshot | undefined;
+        const utility = {
+          activeSnapshotId: () => activeSnapshotId,
+          async activatePrepared() {
+            activeSnapshotId = utilityCandidate!.snapshot_id;
+            return { snapshot_id: activeSnapshotId };
+          },
+          async discardPrepared() {},
+          async prepareSnapshot(snapshot: ProviderConfigSnapshot) {
+            utilityCandidate = snapshot;
+            return {
+              prepared_id: "provider_prepared_01j00000000000000000000000",
+              snapshot_id: snapshot.snapshot_id,
+            };
+          },
+          async prepareWorkflowRefresh() {
+            throw new Error("Workflow refresh is outside this regression");
+          },
+          async restartAndApply(snapshot: ProviderConfigSnapshot) {
+            activeSnapshotId = snapshot.snapshot_id;
+            return { snapshot_id: activeSnapshotId };
+          },
+        };
+        const harness = createHarness({ ready: true });
+        harness.dependencies.providerConfiguration =
+          new ProviderConfigurationCoordinator({
+            initialSnapshotId: activeSnapshotId,
+            settings,
+            utility,
+          });
+        harness.dependencies.providerSettings = settings;
+        harness.dependencies.providerTemplateCatalog = {
+          list: () => [LOCAL_HTTP_PROVIDER_TEMPLATE],
+        };
+        const registration = registerIpcHandlers(harness.dependencies);
+        return {
+          api: createOnePixApi({
+            invoke: (channel, request) =>
+              handlerFor(harness, channel)(harness.event, request),
+            subscribe: () => () => undefined,
+          }),
+          registration,
+        };
+      };
+
+      const settings = await PersistentProviderSettingsService.create(options);
+      const first = openApi(settings);
+      await expect(first.api.providers.create({
+        alias: "Local Text",
+        config: { region: "east" },
+        endpoint: { origin: "http://127.0.0.1:11434" },
+        limits: { concurrency: 1 },
+        model_ids: ["local-text-model"],
+        template_id: "local-text",
+      })).resolves.toEqual({
+        alias: "Local Text",
+        enabled: false,
+        profile_id: PROVIDER_PROFILE_ID,
+      });
+      const listed = await first.api.providers.list();
+      expect(listed).toMatchObject([{
+        alias: "Local Text",
+        credential_configured: false,
+        editable_config: { region: "east", seed: 7 },
+        editable_limits: { concurrency: 1 },
+        endpoint: {
+          kind: "local-http",
+          origin: "http://127.0.0.1:11434",
+          proxy: null,
+        },
+        profile_id: PROVIDER_PROFILE_ID,
+      }]);
+      expect(listed[0]).not.toHaveProperty("config");
+      expect(listed[0]).not.toHaveProperty("credential_ref");
+      await expect(first.api.providers.update({
+        config: { region: "west", seed: 9 },
+        limits: { concurrency: 2 },
+        profile_id: PROVIDER_PROFILE_ID,
+      })).resolves.toMatchObject({ profile_id: PROVIDER_PROFILE_ID });
+      await expect(first.api.providers.list()).resolves.toMatchObject([{
+        editable_config: { region: "west", seed: 9 },
+        editable_limits: { concurrency: 2 },
+        profile_id: PROVIDER_PROFILE_ID,
+      }]);
+      first.registration.dispose();
+      await first.registration.drainProviderWrites();
+
+      const reopened = await PersistentProviderSettingsService.create({
+        ...options,
+        nextProfileId: () => {
+          throw new Error("Reload must preserve the stored profile ID");
+        },
+      });
+      const second = openApi(reopened);
+      await expect(second.api.providers.list()).resolves.toMatchObject([{
+        alias: "Local Text",
+        editable_config: { region: "west", seed: 9 },
+        editable_limits: { concurrency: 2 },
+        profile_id: PROVIDER_PROFILE_ID,
+      }]);
+      second.registration.dispose();
+      await second.registration.drainProviderWrites();
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 
   it("stores a credential once, applies its immutable reference, and never echoes it", async () => {
@@ -2575,10 +3115,10 @@ describe("registerIpcHandlers", () => {
       "openai-compatible",
       "provider-secret",
     ]]);
-    expect(harness.effects.providerApply).toEqual([{
-      ...PROVIDER_PROFILE,
-      credential_ref: "credential_01j00000000000000000000001",
-    }]);
+    expect(harness.effects.providerAttachCredential).toEqual([[
+      PROVIDER_PROFILE_ID,
+      "credential_01j00000000000000000000001",
+    ]]);
     expect(response).toEqual({
       ok: true,
       value: { credential_configured: true },
@@ -2586,6 +3126,32 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify(response)).not.toMatch(
       /provider-secret|credential_[a-z0-9]{26}/,
     );
+  });
+
+  it("accepts an API-key credential only for an exact API-key profile", async () => {
+    const harness = createHarness({
+      profile: { ...PROVIDER_PROFILE, credential_kind: "api-key" },
+    });
+    registerIpcHandlers(harness.dependencies);
+
+    const response = await handlerFor(
+      harness,
+      ipcChannels.providerCredentialSet,
+    )(harness.event, {
+      credential: { kind: "api-key", secret: "provider-api-key" },
+      profile_id: PROVIDER_PROFILE_ID,
+    });
+
+    expect(response).toEqual({
+      ok: true,
+      value: { credential_configured: true },
+    });
+    expect(harness.effects.providerCredentialSet).toEqual([[
+      PROVIDER_PROFILE_ID,
+      "openai-compatible",
+      { kind: "api-key", secret: "provider-api-key" },
+    ]]);
+    expect(JSON.stringify(response)).not.toContain("provider-api-key");
   });
 
   it("requires exact readiness and cancels a correlated provider test on navigation", async () => {
@@ -2709,6 +3275,76 @@ describe("registerIpcHandlers", () => {
     );
   });
 
+  it("authorizes a profile-only model refresh and rejects Renderer authority fields", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const refresh = handlerFor(harness, ipcChannels.providerModelRefresh);
+
+    for (const extra of [
+      { provider_id: PROVIDER_PROFILE.provider_id },
+      { endpoint: PROVIDER_PROFILE.endpoint },
+      { models: PROVIDER_PROFILE.models },
+    ]) {
+      await expect(refresh(harness.event, {
+        ...extra,
+        profile_id: PROVIDER_PROFILE_ID,
+      })).resolves.toMatchObject({
+        error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+        ok: false,
+      });
+    }
+    expect(harness.effects.providerModelRefresh).toEqual([]);
+
+    const response = await refresh(harness.event, {
+      profile_id: PROVIDER_PROFILE_ID,
+    });
+    expect(harness.effects.providerModelRefresh).toEqual([PROVIDER_PROFILE_ID]);
+    expect(response).toEqual({
+      ok: true,
+      value: {
+        models: PROVIDER_PROFILE.models,
+        profile_id: PROVIDER_PROFILE_ID,
+        stale: false,
+      },
+    });
+    expect(JSON.stringify(response)).not.toMatch(
+      /credential|endpoint|prepared|proxy|secret|snapshot|https?:/iu,
+    );
+  });
+
+  it("authorizes only profile-and-model voice operations", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const list = handlerFor(harness, ipcChannels.providerVoiceList);
+    const refresh = handlerFor(harness, ipcChannels.providerVoiceRefresh);
+    const request = {
+      model_id: "eleven_multilingual_v2",
+      profile_id: PROVIDER_PROFILE_ID,
+    };
+
+    await expect(refresh(harness.event, { ...request, raw_voices: [] }))
+      .resolves.toMatchObject({
+        error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+        ok: false,
+      });
+    await expect(list(harness.event, request)).resolves.toEqual({
+      ok: true,
+      value: { catalog: null, custom_voice_id_allowed: false },
+    });
+    await expect(refresh(harness.event, request)).resolves.toEqual({
+      ok: true,
+      value: { catalog: null, custom_voice_id_allowed: true },
+    });
+    expect(harness.effects.providerVoiceList).toEqual([{
+      modelId: "eleven_multilingual_v2",
+      profileId: PROVIDER_PROFILE_ID,
+    }]);
+    expect(harness.effects.providerVoiceRefresh).toEqual([{
+      modelId: "eleven_multilingual_v2",
+      profileId: PROVIDER_PROFILE_ID,
+    }]);
+  });
+
   it("prepares and activates refresh for a disabled credentialed RunningHub profile", async () => {
     const oldSnapshotId = `provider_snapshot_${"c".repeat(64)}` as ProviderSnapshotId;
     const newSnapshotId = `provider_snapshot_${"d".repeat(64)}` as ProviderSnapshotId;
@@ -2717,7 +3353,7 @@ describe("registerIpcHandlers", () => {
       defaults: {},
       profiles: [disabledProfile],
       revision: 4,
-      schema_version: 3,
+      schema_version: 4,
       snapshot_id: oldSnapshotId,
     };
     const newSnapshot: ProviderConfigSnapshot = {
@@ -2827,7 +3463,7 @@ describe("registerIpcHandlers", () => {
       ok: false,
     });
     expect(harness.effects.providerCredentialSet).toEqual([]);
-    expect(harness.effects.providerApply).toEqual([]);
+    expect(harness.effects.providerAttachCredential).toEqual([]);
   });
   it("binds a five-minute prepared task to one sender/frame and consumes it once", async () => {
     const harness = createHarness({ ready: true });
@@ -4661,6 +5297,38 @@ describe("registerIpcHandlers", () => {
       ok: false,
     });
     expect(harness.effects.settingsGet).toBe(1);
+  });
+
+  it("exposes path-free cache status and clear routes", async () => {
+    const harness = createHarness();
+    let clearCalls = 0;
+    registerIpcHandlers({
+      ...harness.dependencies,
+      cacheService: {
+        clear: async () => {
+          clearCalls += 1;
+          return { cleared: true, removed: { bytes: 12, entries: 3 } };
+        },
+        status: async () => ({ bytes: 12, entries: 3 }),
+      },
+    });
+
+    await expect(handlerFor(harness, ipcChannels.storageCacheStatus)(harness.event, {}))
+      .resolves.toEqual({ ok: true, value: { bytes: 12, entries: 3 } });
+    await expect(handlerFor(harness, ipcChannels.storageCacheClear)(harness.event, {}))
+      .resolves.toEqual({
+        ok: true,
+        value: { cleared: true, removed: { bytes: 12, entries: 3 } },
+      });
+    expect(clearCalls).toBe(1);
+    await expect(handlerFor(harness, ipcChannels.storageCacheClear)(
+      harness.event,
+      { path: "/private/cache" },
+    )).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(clearCalls).toBe(1);
   });
 
   it("retains successful-disposal route and unsubscribe cleanup in the adapter barrier", async () => {

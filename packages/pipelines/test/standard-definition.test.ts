@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { createStandardInput } from "@onepix/application";
+import {
+  createStandardInput,
+  recoverStandardInputV1,
+  standardSafeJsonRecordSchema,
+} from "@onepix/application";
 import {
   artifactRefSchema,
   pipelineStages,
@@ -37,6 +41,32 @@ const finalizedStateFailure = {
   message: "Standard finalized state is invalid",
   retryable: false,
 } as const;
+const TEXT_SELECTION = {
+  model_id: "text-shared",
+  profile_id: "provider_profile_01k00000000000000000000001",
+  provider_id: "shared-provider",
+} as const;
+const SPEECH_SELECTION = {
+  model_id: "speech-shared",
+  profile_id: "provider_profile_01k00000000000000000000002",
+  provider_id: "shared-provider",
+} as const;
+const VISUAL_SELECTION = {
+  model_id: "visual-shared",
+  profile_id: "provider_profile_01k00000000000000000000003",
+  provider_id: "shared-provider",
+} as const;
+
+function currentStandardDraft(text: string) {
+  return {
+    mode: "fixed" as const,
+    schema_version: 2 as const,
+    speech: { mode: "direct" as const, selection: SPEECH_SELECTION },
+    text,
+    text_selection: TEXT_SELECTION,
+    visual: { mode: "none" as const },
+  };
+}
 
 function audioProbe(duration: number): NormalizedProbe {
   return {
@@ -161,7 +191,7 @@ function definitionHarness(workspaceFailures = 0) {
           media_kind: "audio",
           registry_identity: null,
           runninghub_eligible: false,
-          selection: null,
+          selection: SPEECH_SELECTION,
           supports_cancel: false,
         };
       },
@@ -270,10 +300,8 @@ function definitionHarness(workspaceFailures = 0) {
     },
   });
   const input = createStandardInput({
-    mode: "fixed",
-    schema_version: 1,
+    ...currentStandardDraft("Definition fixture."),
     split_mode: "line",
-    text: "Definition fixture.",
     title: "Definition",
   }, { defaultTemplate: template });
   return {
@@ -292,6 +320,165 @@ function definitionHarness(workspaceFailures = 0) {
 }
 
 describe("Standard definition", () => {
+  it("resumes through a V2 view without writing recovered identities into the V1 checkpoint input", async () => {
+    const profile = (
+      profile_id: string,
+      model_id: string,
+      capability: "image" | "speech" | "text",
+    ) => ({
+      enabled: true,
+      models: [{ capabilities: [capability], model_id, verified: true }],
+      profile_id,
+      provider_id: "shared-provider",
+    });
+    const snapshot = {
+      defaults: {
+        image: VISUAL_SELECTION,
+        speech: SPEECH_SELECTION,
+        text: TEXT_SELECTION,
+      },
+      profiles: [
+        profile(TEXT_SELECTION.profile_id, TEXT_SELECTION.model_id, "text"),
+        profile(SPEECH_SELECTION.profile_id, SPEECH_SELECTION.model_id, "speech"),
+        profile(VISUAL_SELECTION.profile_id, VISUAL_SELECTION.model_id, "image"),
+      ],
+    };
+    const definition = createStandardDefinition({
+      provider_snapshot: PROVIDER_TRACE,
+      recover_legacy_input: (value) => recoverStandardInputV1(value, snapshot, {
+        category: "static",
+        media_workflow: null,
+        workflow_catalog: [],
+      }),
+    });
+    const current = createStandardInput({
+      mode: "fixed",
+      schema_version: 2,
+      speech: { mode: "direct", selection: SPEECH_SELECTION },
+      text: "Current input.",
+      text_selection: TEXT_SELECTION,
+      title: "Legacy checkpoint",
+      visual: { mode: "none" },
+    }, { defaultTemplate: template });
+    const context = await definition.createContext(current, {
+      emitProgress: async () => undefined,
+      taskId: TASK_ID,
+    });
+    const legacyInput = {
+      ...current,
+      schema_version: 1 as const,
+      speech: {
+        mode: "local" as const,
+        reference_audio: null,
+        speed: 1.2,
+        voice_id: "voice-a",
+      },
+      visual: {
+        max_prompt_words: current.visual.max_prompt_words,
+        min_prompt_words: current.visual.min_prompt_words,
+      },
+    } as Record<string, unknown>;
+    delete legacyInput.text_selection;
+    const checkpointContext = standardSafeJsonRecordSchema.parse({
+      ...context,
+      input: legacyInput,
+    });
+    const before = structuredClone(checkpointContext);
+
+    const recovered = definition.contextSchema.parse(checkpointContext);
+
+    expect(recovered.input).toMatchObject({
+      schema_version: 2,
+      speech: { mode: "direct", selection: SPEECH_SELECTION },
+      text_selection: TEXT_SELECTION,
+      visual: { mode: "none" },
+    });
+    expect(checkpointContext).toEqual(before);
+    expect(Object.isFrozen(checkpointContext)).toBe(false);
+
+    const harness = definitionHarness();
+    let runtimeSpeechSelection: unknown;
+    const synthesizeSpeech = harness.services.assets.synthesizeSpeech;
+    harness.services.assets.synthesizeSpeech = async (request, signal) => {
+      runtimeSpeechSelection = request.selection;
+      return synthesizeSpeech(request, signal);
+    };
+    harness.setResumeCheckpoint({
+      completed_stage: null,
+      context: checkpointContext,
+      external_task_refs: {},
+      next_stage: "setup_environment",
+      pipeline_id: "standard",
+      pipeline_version: "1.0.0",
+      request_sha256: "a".repeat(64),
+      schema_version: 1,
+      task_id: TASK_ID,
+      updated_at: NOW,
+    });
+
+    await harness.runner.resume({
+      definition,
+      services: harness.services,
+      signal: new AbortController().signal,
+      taskId: TASK_ID,
+    });
+
+    expect(runtimeSpeechSelection).toEqual(SPEECH_SELECTION);
+    expect(harness.checkpoints.length).toBeGreaterThan(0);
+    for (const saved of harness.checkpoints) {
+      expect(saved.context.input).toEqual(legacyInput);
+      expect(JSON.stringify(saved.context.input)).not.toContain("profile_id");
+      expect(saved.context.input).toMatchObject({ schema_version: 1 });
+    }
+    const firstResumeSaveCount = harness.checkpoints.length;
+    harness.setResumeCheckpoint(harness.checkpoints[0]!);
+    await harness.runner.resume({
+      definition,
+      services: harness.services,
+      signal: new AbortController().signal,
+      taskId: TASK_ID,
+    });
+    for (const saved of harness.checkpoints.slice(firstResumeSaveCount)) {
+      expect(saved.context.input).toEqual(legacyInput);
+      expect(JSON.stringify(saved.context.input)).not.toContain("profile_id");
+    }
+    expect(checkpointContext).toEqual(before);
+    expect(Object.isFrozen(checkpointContext)).toBe(false);
+  });
+
+  it("keeps a new V2 input exact across checkpoint resume publications", async () => {
+    const source = definitionHarness();
+    const definition = createStandardDefinition({
+      provider_snapshot: PROVIDER_TRACE,
+    });
+    await source.runner.run({
+      definition,
+      input: source.input,
+      services: source.services,
+      signal: new AbortController().signal,
+      taskId: TASK_ID,
+    });
+    const savedV2 = source.checkpoints[0]!;
+    const resumed = definitionHarness();
+    resumed.setResumeCheckpoint(savedV2);
+
+    await resumed.runner.resume({
+      definition,
+      services: resumed.services,
+      signal: new AbortController().signal,
+      taskId: TASK_ID,
+    });
+
+    expect(resumed.checkpoints.length).toBeGreaterThan(0);
+    for (const saved of resumed.checkpoints) {
+      expect(saved.context.input).toMatchObject({
+        schema_version: 2,
+        speech: { selection: SPEECH_SELECTION },
+        text_selection: TEXT_SELECTION,
+      });
+    }
+  });
+
   it("defines exact standard@1.0.0 identity, versions, and eight-stage order", () => {
     const definition = createStandardDefinition();
 
@@ -314,11 +501,10 @@ describe("Standard definition", () => {
 
   it("creates a strict Standard-safe initial context from normalized input", async () => {
     const definition = createStandardDefinition();
-    const input = createStandardInput({
-      mode: "fixed",
-      schema_version: 1,
-      text: "Definition fixture.",
-    }, { defaultTemplate: template });
+    const input = createStandardInput(
+      currentStandardDraft("Definition fixture."),
+      { defaultTemplate: template },
+    );
     const context = await definition.createContext(input, {
       emitProgress: async () => undefined,
       taskId: TASK_ID,
@@ -347,11 +533,10 @@ describe("Standard definition", () => {
     const definition = createStandardDefinition({
       provider_snapshot: PROVIDER_TRACE,
     });
-    const input = createStandardInput({
-      mode: "fixed",
-      schema_version: 1,
-      text: "Provider trace fixture.",
-    }, { defaultTemplate: template });
+    const input = createStandardInput(
+      currentStandardDraft("Provider trace fixture."),
+      { defaultTemplate: template },
+    );
 
     const context = await definition.createContext(input, {
       emitProgress: async () => undefined,

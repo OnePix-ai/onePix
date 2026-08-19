@@ -34,6 +34,11 @@ const BUDGET = {
   max_time_ms: 60_000,
   max_tool_calls: 8,
 } as const;
+const FIXTURE_SELECTION = {
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+} as const;
 
 describe("DesktopAgentExecutionStartPort workspace rollback", () => {
   it("retries retained cleanup before recreating the same deterministic Batch task IDs", async () => {
@@ -739,13 +744,19 @@ function batchRequest() {
     input: {
       configuration: {
         n_scenes: 3,
-        visual: { max_prompt_words: 60, min_prompt_words: 30 },
+        speech: { mode: "direct" as const, selection: FIXTURE_SELECTION },
+        text_selection: FIXTURE_SELECTION,
+        visual: {
+          ...FIXTURE_SELECTION,
+          max_prompt_words: 60,
+          min_prompt_words: 30,
+        },
       },
-      schema_version: 1,
+      schema_version: 2 as const,
       topics: ["first", "second"],
     },
-    kind: "batch",
-  } as const satisfies AgentExecutionRequestV1;
+    kind: "batch" as const,
+  } satisfies AgentExecutionRequestV1;
 }
 
 function coordinatorHarness(

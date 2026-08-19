@@ -26,6 +26,15 @@ const projectScope = { id: "launch", kind: "project" } as const;
 const pipeline = { id: "standard", version: "1.0.0" } as const;
 const skillReference = { id: "script-to-video", version: "1.0.0" } as const;
 const toolReference = { id: "content.generate", version: "1.0.0" } as const;
+const capabilityCatalog = [{
+  alias: "Production",
+  capabilities: ["text"],
+  model_display_name: "Text model",
+  model_id: "text-model",
+  profile_id: "provider_profile_01j00000000000000000000000",
+  provider_display_name: "Reviewed provider",
+  provider_id: "reviewed-provider",
+}] as const;
 
 const request = agentPlanRequestV2Schema.parse({
   agent_session_id: sessionId,
@@ -154,6 +163,7 @@ async function fixture(reverse = false) {
   });
   const input: ContextAssemblyInput = {
     available_pipelines: [pipeline],
+    capability_catalog: capabilityCatalog,
     max_context_bytes: MAX_AGENT_CONTEXT_BYTES,
     prompt_digest: digestA,
     request,
@@ -199,6 +209,8 @@ describe("Agent ContextAssembler", () => {
       }),
     ]);
     expect(first.context.available_tools).toEqual([toolMetadata]);
+    expect(first.context.capability_catalog).toEqual(capabilityCatalog);
+    expect(Object.isFrozen(first.context.capability_catalog[0])).toBe(true);
     expect(new TextEncoder().encode(first.serialized_context).byteLength)
       .toBeLessThanOrEqual(MAX_AGENT_CONTEXT_BYTES);
   });
@@ -207,6 +219,22 @@ describe("Agent ContextAssembler", () => {
     await expect(canonicalSha256({ a: [2, 3], b: 1 })).resolves.toBe(
       await canonicalSha256({ b: 1, a: [2, 3] }),
     );
+  });
+
+  test("binds the exact capability catalog into the registry digest", async () => {
+    const { assembler, input } = await fixture();
+    const first = await assembler.assemble(input);
+    const second = await assembler.assemble({
+      ...input,
+      capability_catalog: [{
+        ...capabilityCatalog[0],
+        alias: "Staging",
+        profile_id: "provider_profile_01j00000000000000000000001",
+      }],
+    });
+
+    expect(second.context.registry_digest).not.toBe(first.context.registry_digest);
+    expect(second.context.context_digest).not.toBe(first.context.context_digest);
   });
 
   test("evicts the lowest-ranked retrieval item as a complete UTF-8 value", async () => {
@@ -334,6 +362,7 @@ describe("Agent ContextAssembler", () => {
 
     const assembled = await assembler.assemble({
       available_pipelines: [pipeline],
+      capability_catalog: capabilityCatalog,
       max_context_bytes: MAX_AGENT_CONTEXT_BYTES,
       prompt_digest: digestA,
       request,

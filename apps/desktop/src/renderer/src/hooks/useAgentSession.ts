@@ -41,7 +41,10 @@ const activeStatuses = new Set<AgentSessionViewV1["status"]>([
   "starting",
 ]);
 
-export function useAgentSession(api: AgentApi): AgentSessionController {
+export function useAgentSession(
+  api: AgentApi,
+  utilityReady = true,
+): AgentSessionController {
   const [availability, setAvailability] = useState<AgentAvailabilityV1>();
   const [documents, setDocuments] = useState<readonly AgentDocumentViewV1[]>([]);
   const [errorCode, setErrorCode] = useState<string>();
@@ -87,6 +90,15 @@ export function useAgentSession(api: AgentApi): AgentSessionController {
 
   useEffect(() => {
     mounted.current = true;
+    if (!utilityReady) {
+      operationGeneration.current += 1;
+      setAvailability({ available: false, reason: "utility_unavailable" });
+      setOperation(undefined);
+      return () => {
+        mounted.current = false;
+        operationGeneration.current += 1;
+      };
+    }
     let dispose: () => void = () => undefined;
     try {
       dispose = api.subscribe(acceptStatus);
@@ -117,7 +129,7 @@ export function useAgentSession(api: AgentApi): AgentSessionController {
       operationGeneration.current += 1;
       dispose();
     };
-  }, [acceptStatus, api, commitSession]);
+  }, [acceptStatus, api, commitSession, utilityReady]);
 
   useEffect(() => {
     if (operation !== "planning") return;
@@ -128,6 +140,20 @@ export function useAgentSession(api: AgentApi): AgentSessionController {
     }, 300);
     return () => clearInterval(timer);
   }, [operation, api, commitSession]);
+
+  useEffect(() => {
+    if (!utilityReady || session?.status !== "awaiting_approval") return;
+    const refresh = (): void => {
+      void api.current().then((current) => {
+        if (!mounted.current) return;
+        setAvailability(current.availability);
+        if (current.session !== null) commitSession(current.session);
+      }).catch(() => undefined);
+    };
+    refresh();
+    const timer = setInterval(refresh, 300);
+    return () => clearInterval(timer);
+  }, [api, commitSession, session?.status, utilityReady]);
 
   const runSession = useCallback(async (
     nextOperation: Exclude<AgentOperation, "importing" | "loading" | "removing">,

@@ -30,6 +30,15 @@ import { taskTemplateEntryRequest } from
 
 const PROJECT_A = `project_${"a".repeat(26)}`;
 const PROJECT_B = `project_${"b".repeat(26)}`;
+const AGENT_CAPABILITY_CATALOG = [{
+  alias: "Production",
+  capabilities: ["text"],
+  model_display_name: "Planning model",
+  model_id: "planning-model",
+  profile_id: "provider_profile_01j00000000000000000000000",
+  provider_display_name: "Planning provider",
+  provider_id: "planning-provider",
+}] as const;
 
 const PROJECTS = [
   {
@@ -83,6 +92,10 @@ function apiHarness() {
     },
     providers: {
       actionTransferCatalog: vi.fn(async () => []),
+      capabilityCatalog: vi.fn(async () => ({
+        defaults: {},
+        entries: [],
+      })),
       i2vCatalog: vi.fn(async () => []),
       workflowCatalog: vi.fn(async () => []),
     },
@@ -365,6 +378,7 @@ describe("NewTaskWorkspace", () => {
     vi.mocked(harness.api.agent.current).mockResolvedValue({
       availability: {
         available: true,
+        capability_catalog: AGENT_CAPABILITY_CATALOG,
         provider_profile_id: "provider_profile_01j00000000000000000000000",
       },
       session: null,
@@ -405,6 +419,7 @@ describe("NewTaskWorkspace", () => {
     vi.mocked(harness.api.agent.current).mockResolvedValue({
       availability: {
         available: true,
+        capability_catalog: AGENT_CAPABILITY_CATALOG,
         provider_profile_id: "provider_profile_01j00000000000000000000000",
       },
       session: null,
@@ -564,6 +579,7 @@ describe("NewTaskWorkspace", () => {
     vi.mocked(harness.api.agent.current).mockResolvedValue({
       availability: {
         available: true,
+        capability_catalog: AGENT_CAPABILITY_CATALOG,
         provider_profile_id: "provider_profile_01j00000000000000000000000",
       },
       session: null,
@@ -669,6 +685,7 @@ describe("NewTaskWorkspace", () => {
     vi.mocked(harness.api.agent.current).mockResolvedValue({
       availability: {
         available: true,
+        capability_catalog: AGENT_CAPABILITY_CATALOG,
         provider_profile_id: "provider_profile_01j00000000000000000000000",
       },
       session: null,

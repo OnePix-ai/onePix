@@ -19,6 +19,8 @@ import type { UtilityWorkflowCatalog } from
   "../src/utility/provider/workflow-catalog.js";
 
 const adapter = { id: "dashscope-media", version: "1.0.0" } as const;
+const PROFILE_A = "provider_profile_01j00000000000000000000000";
+const PROFILE_B = "provider_profile_01j00000000000000000000001";
 const i2vModel: ModelDescriptor = {
   adapter,
   capabilities: ["video"],
@@ -52,6 +54,8 @@ const snapshot = createProviderConfigSnapshot({
   defaults: {},
   profiles: [{
     adapter,
+    alias: "Production",
+    config: {},
     credential_kind: "bearer",
     credential_ref: "credential_01j00000000000000000000000",
     display_name: "DashScope Direct Media",
@@ -75,9 +79,11 @@ const snapshot = createProviderConfigSnapshot({
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "dashscope",
     result_origins: ["https://dashscope-result.example"],
+    template_id: "dashscope-media",
+    template_version: 1,
   }],
   revision: 1,
-  schema_version: 3,
+  schema_version: 4,
 });
 
 const mapping: RunningHubWorkflowBundle = {
@@ -110,7 +116,10 @@ const mapping: RunningHubWorkflowBundle = {
 function registry(): ProviderRegistrySnapshot {
   const unsupported = () => { throw new Error("unused"); };
   const value: ProviderRegistrySnapshot = {
-    catalog: [r2vModel, i2vModel],
+    catalog: [
+      { alias: "Production", model: r2vModel, profile_id: PROFILE_A },
+      { alias: "Production", model: i2vModel, profile_id: PROFILE_A },
+    ],
     defaults: {},
     resolveImage: unsupported,
     resolveSpeech: unsupported,
@@ -131,7 +140,11 @@ function registry(): ProviderRegistrySnapshot {
             "reference_audio",
           ]);
     },
-    workflow_catalog: [workflow],
+    workflow_catalog: [{
+      alias: "runninghub",
+      profile_id: PROFILE_B,
+      workflow,
+    }],
   };
   return value;
 }
@@ -148,6 +161,46 @@ function workflowCatalog(
 }
 
 describe("Image-to-Video capability catalog", () => {
+  it("retains two same-provider aliases and profile identities", () => {
+    const value = registry();
+    const configured = {
+      ...value,
+      catalog: [
+        { alias: "Production", model: i2vModel, profile_id: PROFILE_A },
+        { alias: "Staging", model: i2vModel, profile_id: PROFILE_B },
+      ],
+      snapshot: {
+        ...snapshot,
+        profiles: [
+          snapshot.profiles[0]!,
+          { ...snapshot.profiles[0]!, alias: "Staging", profile_id: PROFILE_B },
+        ],
+      },
+      workflow_catalog: [],
+    } satisfies ProviderRegistrySnapshot;
+
+    expect(createImageToVideoCapabilityCatalog(configured)).toEqual([
+      {
+        display_name: "wan2.7-i2v-2026-04-25 (Production)",
+        selection: {
+          model_id: i2vModel.model_id,
+          profile_id: PROFILE_A,
+          provider_id: i2vModel.provider_id,
+        },
+        source: "direct",
+      },
+      {
+        display_name: "wan2.7-i2v-2026-04-25 (Staging)",
+        selection: {
+          model_id: i2vModel.model_id,
+          profile_id: PROFILE_B,
+          provider_id: i2vModel.provider_id,
+        },
+        source: "direct",
+      },
+    ]);
+  });
+
   it("keeps exact first-frame direct models and canonical ready workflows", () => {
     const catalog = createImageToVideoCapabilityCatalog(
       registry(),
@@ -157,9 +210,10 @@ describe("Image-to-Video capability catalog", () => {
     expect(catalog).toEqual([
       {
         display_name:
-          "wan2.7-i2v-2026-04-25 (DashScope Direct Media)",
+          "wan2.7-i2v-2026-04-25 (Production)",
         selection: {
           model_id: "wan2.7-i2v-2026-04-25",
+          profile_id: PROFILE_A,
           provider_id: "dashscope",
         },
         source: "direct",
@@ -168,6 +222,7 @@ describe("Image-to-Video capability catalog", () => {
         display_name: "I2V LTX2 (runninghub)",
         selection: {
           model_id: "workflow-runtime",
+          profile_id: PROFILE_B,
           provider_id: "runninghub",
           workflow_id: "i2v-ltx2",
         },
@@ -210,6 +265,7 @@ describe("Image-to-Video capability catalog", () => {
       display_name: "Direct",
       selection: {
         model_id: "model",
+        profile_id: PROFILE_A,
         provider_id: "provider",
       },
       source: "direct" as const,

@@ -23,14 +23,319 @@ const musicRef = resourceRefSchema.parse({
   schema_version: 1,
   task_id: taskId,
 });
+const textSelection = {
+  model_id: "text-shared",
+  profile_id: "provider_profile_01k00000000000000000000001",
+  provider_id: "shared-provider",
+} as const;
+const speechSelection = {
+  model_id: "speech-shared",
+  profile_id: "provider_profile_01k00000000000000000000002",
+  provider_id: "shared-provider",
+} as const;
+const visualSelection = {
+  model_id: "visual-shared",
+  profile_id: "provider_profile_01k00000000000000000000003",
+  provider_id: "shared-provider",
+} as const;
+
+function v2Draft(overrides: Record<string, unknown>): Record<string, unknown> {
+  const visual = overrides.visual;
+  const { visual: _visual, ...rest } = overrides;
+  return {
+    schema_version: 2,
+    speech: { mode: "direct", selection: speechSelection },
+    text_selection: textSelection,
+    visual: {
+      ...visualSelection,
+      ...(visual !== null && typeof visual === "object" ? visual : {}),
+    },
+    ...rest,
+  };
+}
+
+function v2Configuration(overrides: Record<string, unknown>) {
+  return {
+    speech: { mode: "direct", selection: speechSelection },
+    text_selection: textSelection,
+    visual: visualSelection,
+    ...overrides,
+  };
+}
 
 describe("Standard Application contracts", () => {
-  it("normalizes fixed defaults without accepting blank text or raw paths", () => {
+  it("recovers a frozen in-memory V2 view from only one retained V1 snapshot match", async () => {
+    const { recoverStandardInputV1 } = await import(
+      "../src/standard/compatibility.js"
+    );
+    const legacy = {
+      bgm: { mode: "none" as const, music: null, volume: 0 },
+      execution: { runninghub_concurrency: 1 },
+      mode: "generate" as const,
+      n_scenes: 2,
+      narration_max_words: 20,
+      narration_min_words: 5,
+      schema_version: 1 as const,
+      speech: {
+        mode: "local" as const,
+        reference_audio: null,
+        speed: 1,
+        voice_id: "voice-a",
+      },
+      template: reviewedImageDefaultRef,
+      template_params: null,
+      text: "Frozen V1 artifact.",
+      video_fps: 30,
+      visual: {
+        max_prompt_words: 60,
+        min_prompt_words: 30,
+        model_id: "visual-shared",
+        provider_id: "shared-provider",
+      },
+    };
+    const before = structuredClone(legacy);
+    const profile = (
+      profile_id: string,
+      model_id: string,
+      capability: "image" | "speech" | "text" | "video",
+    ) => ({
+      enabled: true,
+      models: [{ capabilities: [capability], model_id, verified: true }],
+      profile_id,
+      provider_id: "shared-provider",
+    });
+    const snapshot = {
+      defaults: {
+        image: visualSelection,
+        speech: speechSelection,
+        text: textSelection,
+      },
+      profiles: [
+        profile(textSelection.profile_id, textSelection.model_id, "text"),
+        profile(speechSelection.profile_id, speechSelection.model_id, "speech"),
+        profile(visualSelection.profile_id, visualSelection.model_id, "image"),
+      ],
+    };
+
+    const recovered = recoverStandardInputV1(legacy, snapshot);
+
+    expect(recovered).toMatchObject({
+      schema_version: 2,
+      speech: { mode: "direct", selection: speechSelection },
+      text_selection: textSelection,
+      visual: visualSelection,
+    });
+    expect(legacy).toEqual(before);
+    expect(Object.isFrozen(legacy)).toBe(false);
+    expect(Object.isFrozen(recovered)).toBe(true);
+    expect(Object.isFrozen(recovered.speech.selection)).toBe(true);
+
+    const ambiguous = {
+      ...snapshot,
+      profiles: [
+        ...snapshot.profiles,
+        profile(
+          "provider_profile_01k00000000000000000000009",
+          textSelection.model_id,
+          "text",
+        ),
+      ],
+    };
+    expect(() => recoverStandardInputV1(legacy, ambiguous)).toThrow(
+      "AMBIGUOUS_LEGACY_SELECTION",
+    );
+    expect(() => recoverStandardInputV1(legacy, {
+      ...snapshot,
+      profiles: snapshot.profiles.filter(
+        ({ profile_id }) => profile_id !== visualSelection.profile_id,
+      ),
+    })).toThrow("UNRESOLVED_LEGACY_SELECTION");
+
+    const videoSelection = {
+      model_id: "video-shared",
+      profile_id: "provider_profile_01k00000000000000000000008",
+      provider_id: "shared-provider",
+    };
+    const videoSnapshot = {
+      defaults: {
+        ...snapshot.defaults,
+        video: videoSelection,
+      },
+      profiles: [
+        ...snapshot.profiles,
+        profile(videoSelection.profile_id, videoSelection.model_id, "video"),
+      ],
+    };
+    expect(recoverStandardInputV1({
+      ...legacy,
+      visual: {
+        max_prompt_words: 60,
+        min_prompt_words: 30,
+        model_id: videoSelection.model_id,
+        provider_id: videoSelection.provider_id,
+      },
+    }, videoSnapshot).visual).toMatchObject(videoSelection);
+    const workflowSelection = {
+      model_id: "workflow-visual",
+      profile_id: "provider_profile_01k00000000000000000000007",
+      provider_id: "workflow-provider",
+      workflow_id: "workflow.image.default",
+    };
+    const workflowSnapshot = {
+      ...snapshot,
+      profiles: [
+        ...snapshot.profiles,
+        {
+          enabled: true,
+          models: [{
+            capabilities: ["workflow"],
+            model_id: workflowSelection.model_id,
+            verified: true,
+          }],
+          profile_id: workflowSelection.profile_id,
+          provider_id: workflowSelection.provider_id,
+        },
+      ],
+    };
+    const promptOnly = {
+      ...legacy,
+      visual: { max_prompt_words: 60, min_prompt_words: 30 },
+    };
+    const workflowContext = {
+      category: "image" as const,
+      media_workflow: workflowSelection.workflow_id,
+      workflow_catalog: [{
+        profile_id: workflowSelection.profile_id,
+        workflow: {
+          capabilities: ["image"],
+          model_id: workflowSelection.model_id,
+          provider_id: workflowSelection.provider_id,
+          workflow_id: workflowSelection.workflow_id,
+        },
+      }],
+    };
+    expect(recoverStandardInputV1(
+      promptOnly,
+      workflowSnapshot,
+      workflowContext,
+    ).visual).toMatchObject(workflowSelection);
+    expect(() => recoverStandardInputV1(
+      promptOnly,
+      workflowSnapshot,
+      { ...workflowContext, workflow_catalog: [] },
+    )).toThrow("UNRESOLVED_LEGACY_SELECTION");
+    expect(recoverStandardInputV1(
+      promptOnly,
+      {
+        ...workflowSnapshot,
+        defaults: {
+          speech: snapshot.defaults.speech,
+          text: snapshot.defaults.text,
+        },
+      },
+      {
+        category: "static" as const,
+        media_workflow: null,
+        workflow_catalog: [],
+      },
+    ).visual).toEqual({
+      max_prompt_words: 60,
+      min_prompt_words: 30,
+      mode: "none",
+    });
+  });
+
+  it("creates only strict V2 inputs with exact Text, direct Speech, and visual selections", () => {
     const input = createStandardInput({
+      mode: "generate",
+      schema_version: 2,
+      speech: {
+        mode: "direct",
+        selection: speechSelection,
+        speed: 1,
+        voice_id: "voice-a",
+      },
+      text: "Exact task input.",
+      text_selection: textSelection,
+      visual: visualSelection,
+    }, { defaultTemplate: reviewedImageDefaultRef });
+
+    expect(input).toMatchObject({
+      schema_version: 2,
+      speech: { mode: "direct", selection: speechSelection },
+      text_selection: textSelection,
+      visual: visualSelection,
+    });
+    expect(Object.isFrozen(input.text_selection)).toBe(true);
+    expect(Object.isFrozen(input.speech.selection)).toBe(true);
+    expect(Object.isFrozen(input.visual)).toBe(true);
+  });
+
+  it("rejects missing profile IDs, mixed V1/V2 shapes, and invalid Speech workflow identity", () => {
+    const valid = {
+      mode: "generate",
+      schema_version: 2,
+      speech: {
+        mode: "workflow",
+        selection: { ...speechSelection, workflow_id: "workflow.speech.a" },
+      },
+      text: "Strict exact task.",
+      text_selection: textSelection,
+      visual: visualSelection,
+    };
+    expect(standardDraftInputSchema.safeParse(valid).success).toBe(true);
+    expect(standardDraftInputSchema.safeParse({
+      ...valid,
+      text_selection: {
+        model_id: textSelection.model_id,
+        provider_id: textSelection.provider_id,
+      },
+    }).success).toBe(false);
+    expect(standardDraftInputSchema.safeParse({
+      ...valid,
+      text_selection: {
+        ...textSelection,
+        workflow_id: "workflow.text.invalid",
+      },
+    }).success).toBe(false);
+    expect(standardDraftInputSchema.safeParse({
+      ...valid,
+      speech: { mode: "direct" },
+    }).success).toBe(false);
+    expect(standardDraftInputSchema.safeParse({
+      ...valid,
+      speech: {
+        mode: "direct",
+        selection: { ...speechSelection, workflow_id: "workflow.speech.a" },
+      },
+    }).success).toBe(false);
+    expect(standardDraftInputSchema.safeParse({
+      ...valid,
+      speech: { mode: "workflow", selection: speechSelection },
+    }).success).toBe(false);
+    expect(standardDraftInputSchema.safeParse({
+      ...valid,
+      speech: {
+        mode: "workflow",
+        selection: { ...speechSelection, workflow_id: "workflow.speech.a" },
+        workflow_id: "workflow.speech.b",
+      },
+    }).success).toBe(false);
+    expect(standardDraftInputSchema.safeParse({
+      ...valid,
+      speech: { mode: "local" },
+    }).success).toBe(false);
+    expect(standardDraftInputSchema.safeParse({
+      ...valid,
       schema_version: 1,
+    }).success).toBe(false);
+  });
+
+  it("normalizes fixed defaults without accepting blank text or raw paths", () => {
+    const input = createStandardInput(v2Draft({
       mode: "fixed",
       text: "First.\nSecond.",
-    }, {
+    }), {
       defaultTemplate: reviewedImageDefaultRef,
     });
 
@@ -38,7 +343,8 @@ describe("Standard Application contracts", () => {
       mode: "fixed",
       split_mode: "paragraph",
       speech: {
-        mode: "local",
+        mode: "direct",
+        selection: speechSelection,
         speed: 1.2,
         voice_id: "zh-CN-YunjianNeural",
       },
@@ -58,13 +364,12 @@ describe("Standard Application contracts", () => {
 
   it("enforces Unicode, numeric, scene, and prompt boundaries", () => {
     const exactText = "a".repeat(99_999) + "\u{1F600}";
-    expect(standardDraftInputSchema.parse({
-      schema_version: 1,
+    expect(standardDraftInputSchema.parse(v2Draft({
       mode: "generate",
       text: exactText,
       title: "t".repeat(200),
       n_scenes: 100,
-      speech: { mode: "local", speed: 0.5 },
+      speech: { mode: "direct", selection: speechSelection, speed: 0.5 },
       visual: {
         model_id: "flux-1-dev",
         provider_id: "runninghub",
@@ -73,21 +378,20 @@ describe("Standard Application contracts", () => {
       },
       execution: { runninghub_concurrency: 8 },
       video_fps: 120,
-    })).toMatchObject({ text: exactText, title: "t".repeat(200) });
+    }))).toMatchObject({ text: exactText, title: "t".repeat(200) });
 
     for (const invalid of [
-      { ...standardDraftInputSchema.parse({ schema_version: 1, mode: "fixed", text: "x" }), text: exactText + "b" },
-      { schema_version: 1, mode: "generate", text: "x", title: "t".repeat(201) },
-      { schema_version: 1, mode: "generate", text: "x", speech: { mode: "local", speed: 0.49 } },
-      { schema_version: 1, mode: "generate", text: "x", speech: { mode: "local", speed: 2.01 } },
-      { schema_version: 1, mode: "generate", text: "x", video_fps: 0 },
-      { schema_version: 1, mode: "generate", text: "x", video_fps: 121 },
-      { schema_version: 1, mode: "generate", text: "x", execution: { runninghub_concurrency: 0 } },
-      { schema_version: 1, mode: "generate", text: "x", execution: { runninghub_concurrency: 9 } },
-      { schema_version: 1, mode: "generate", text: "x", n_scenes: 0 },
-      { schema_version: 1, mode: "generate", text: "x", n_scenes: 101 },
-      {
-        schema_version: 1,
+      { ...standardDraftInputSchema.parse(v2Draft({ mode: "fixed", text: "x" })), text: exactText + "b" },
+      v2Draft({ mode: "generate", text: "x", title: "t".repeat(201) }),
+      v2Draft({ mode: "generate", text: "x", speech: { mode: "direct", selection: speechSelection, speed: 0.49 } }),
+      v2Draft({ mode: "generate", text: "x", speech: { mode: "direct", selection: speechSelection, speed: 2.01 } }),
+      v2Draft({ mode: "generate", text: "x", video_fps: 0 }),
+      v2Draft({ mode: "generate", text: "x", video_fps: 121 }),
+      v2Draft({ mode: "generate", text: "x", execution: { runninghub_concurrency: 0 } }),
+      v2Draft({ mode: "generate", text: "x", execution: { runninghub_concurrency: 9 } }),
+      v2Draft({ mode: "generate", text: "x", n_scenes: 0 }),
+      v2Draft({ mode: "generate", text: "x", n_scenes: 101 }),
+      v2Draft({
         mode: "generate",
         text: "x",
         visual: {
@@ -96,23 +400,22 @@ describe("Standard Application contracts", () => {
           min_prompt_words: 61,
           max_prompt_words: 60,
         },
-      },
+      }),
     ]) {
       expect(() => standardDraftInputSchema.parse(invalid)).toThrow();
     }
   });
 
   it("uses exact BGM defaults and snapshots deeply frozen normalized input", () => {
-    const draft = {
-      schema_version: 1 as const,
+    const draft = v2Draft({
       mode: "generate" as const,
       text: "A brief story.",
       bgm: { music: { ...musicRef } },
-      visual: { model_id: "flux-1-dev", provider_id: "runninghub" },
-    };
+    });
     const normalized = createStandardInput(draft, { defaultTemplate: reviewedImageDefaultRef });
     draft.text = "Mutated after normalization.";
-    draft.bgm.music.id = "res_zzzzzzzzzzzzzzzzzzzzzzzzzz";
+    (draft.bgm as { music: { id: string } }).music.id =
+      "res_zzzzzzzzzzzzzzzzzzzzzzzzzz";
 
     expect(normalized).toMatchObject({
       bgm: { mode: "loop", music: musicRef, volume: 0.2 },
@@ -127,32 +430,37 @@ describe("Standard Application contracts", () => {
     expect(normalized.text).toBe("A brief story.");
     expect(normalized.bgm.music?.id).toBe(musicRef.id);
 
-    const noMusic = createStandardInput({
-      schema_version: 1,
+    const noMusic = createStandardInput(v2Draft({
       mode: "fixed",
       text: "No music.",
-    }, { defaultTemplate: reviewedImageDefaultRef });
+    }), { defaultTemplate: reviewedImageDefaultRef });
     expect(noMusic.bgm).toEqual({ mode: "none", music: null, volume: 0 });
   });
 
   it("exports a strict generate configuration for Batch", () => {
-    expect(standardGenerateConfigurationSchema.parse({
+    expect(standardGenerateConfigurationSchema.parse(v2Configuration({
       n_scenes: 1,
       narration_max_words: 20,
       narration_min_words: 5,
       visual: {
+        ...visualSelection,
         model_id: "flux-1-dev",
         provider_id: "runninghub",
         min_prompt_words: 30,
         max_prompt_words: 60,
       },
-    })).toMatchObject({ n_scenes: 1 });
-    expect(() => standardGenerateConfigurationSchema.parse({
+    }))).toMatchObject({ n_scenes: 1 });
+    expect(() => standardGenerateConfigurationSchema.parse(v2Configuration({
       n_scenes: 1,
       narration_max_words: 4,
       narration_min_words: 5,
-      visual: { model_id: "flux-1-dev", provider_id: "runninghub" },
-    })).toThrow();
+    }))).toThrow();
+    expect(() => standardGenerateConfigurationSchema.parse(v2Configuration({
+      text_selection: {
+        ...textSelection,
+        workflow_id: "workflow.text.invalid",
+      },
+    }))).toThrow();
   });
 
   it("preserves finite nested Standard-safe JSON parameters", () => {
@@ -167,12 +475,11 @@ describe("Standard Application contracts", () => {
     };
 
     expect(standardSafeJsonRecordSchema.parse(templateParams)).toEqual(templateParams);
-    expect(createStandardInput({
-      schema_version: 1,
+    expect(createStandardInput(v2Draft({
       mode: "fixed",
       text: "Safe parameters.",
       template_params: templateParams,
-    }, { defaultTemplate: reviewedImageDefaultRef }).template_params).toEqual(templateParams);
+    }), { defaultTemplate: reviewedImageDefaultRef }).template_params).toEqual(templateParams);
   });
 
   it("preserves JSON cloning and rejection boundaries in Standard-safe values", () => {
@@ -214,17 +521,15 @@ describe("Standard Application contracts", () => {
     ["embedded Windows path", { source: "open C:\\private\\output.png" }],
     ["UNC path", { source: "\\\\server\\share\\output.png" }],
   ])("rejects nested Standard-unsafe template parameters: %s", (_label, templateParams) => {
-    expect(() => standardDraftInputSchema.parse({
-      schema_version: 1,
+    expect(() => standardDraftInputSchema.parse(v2Draft({
       mode: "fixed",
       text: "Unsafe parameters.",
       template_params: templateParams,
-    })).toThrow();
-    const normalized = createStandardInput({
-      schema_version: 1,
+    }))).toThrow();
+    const normalized = createStandardInput(v2Draft({
       mode: "fixed",
       text: "Unsafe normalized parameters.",
-    }, { defaultTemplate: reviewedImageDefaultRef });
+    }), { defaultTemplate: reviewedImageDefaultRef });
     expect(() => standardInputSchema.parse({
       ...normalized,
       template_params: templateParams,

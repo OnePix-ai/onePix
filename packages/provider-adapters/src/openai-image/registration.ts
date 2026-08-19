@@ -1,7 +1,7 @@
 import {
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   type ModelDescriptor,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
@@ -35,10 +35,10 @@ export type OpenAiImageRegistrationDependencies = Omit<
 > & { readonly control: Pick<ProviderHttpTransport, "request"> };
 
 export function createOpenAiImageBindings(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
 ): readonly DirectMediaModelBinding[] {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (
       parsed.adapter.id !== ADAPTER.id ||
       parsed.adapter.version !== ADAPTER.version ||
@@ -51,6 +51,7 @@ export function createOpenAiImageBindings(
     const binding = createDirectMediaModelBinding({
       model,
       parameters: openAiImageParameterValidator,
+      profile_id: parsed.profile_id,
       protocol: createDirectMediaProtocolBinding({
         adapter: ADAPTER,
         capability: "image",
@@ -74,7 +75,7 @@ export function createOpenAiImageBindings(
 }
 
 export function createOpenAiImageRegistration(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   bindings: readonly DirectMediaModelBinding[],
   dependencies: OpenAiImageRegistrationDependencies,
 ): OpenAiImageRegistration {
@@ -132,6 +133,7 @@ export function createOpenAiImageRegistration(
     directMediaBindings: pinnedBindings,
     dispose() {},
     models: pinnedProfile.models,
+    profile_id: pinnedProfile.profile_id,
   });
 }
 
@@ -164,11 +166,11 @@ function pinBindings(
 }
 
 function pinProfile(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   bindings: readonly DirectMediaModelBinding[],
-): SafeProviderProfile {
+): SafeProviderProfileV4 {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (
       parsed.adapter.id !== ADAPTER.id ||
       parsed.adapter.version !== ADAPTER.version ||
@@ -180,14 +182,14 @@ function pinProfile(
       bindings.length !== 1 ||
       !validModel(parsed, parsed.models[0]!, bindings)
     ) throw invalidRegistration();
-    return freezeValue(parsed) as SafeProviderProfile;
+    return freezeValue(parsed) as SafeProviderProfileV4;
   } catch {
     throw invalidRegistration();
   }
 }
 
 function validModel(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   model: ModelDescriptor,
   bindings: readonly DirectMediaModelBinding[],
 ): boolean {
@@ -209,7 +211,7 @@ function validModel(
     canonicalProviderJson(model.parameter_schema) ===
       canonicalProviderJson(openAiImageParameterValidator.parameter_schema) &&
     binding !== undefined &&
-    directMediaModelBindingMatchesModel(binding, model) &&
+    directMediaModelBindingMatchesModel(binding, profile.profile_id, model) &&
     binding.protocol.capability === "image" &&
     binding.protocol.operation === "openai-image" &&
     binding.protocol.protocol === "openai-image-v1-sync" &&
@@ -223,14 +225,14 @@ function validModel(
 }
 
 function assertOperational(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   model: ModelDescriptor,
-  pinnedProfile: SafeProviderProfile,
+  pinnedProfile: SafeProviderProfileV4,
   bindings: readonly DirectMediaModelBinding[],
   profileJson: string,
 ): void {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (
       canonicalProviderJson(parsed) !== profileJson ||
       !pinnedProfile.models.some((entry) =>

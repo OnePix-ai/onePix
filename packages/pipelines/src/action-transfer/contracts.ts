@@ -1,7 +1,7 @@
 import {
-  actionTransferInputSchema,
   capabilitySelectionSchema,
-  type ActionTransferInputV1,
+  actionTransferInputSchema,
+  type ActionTransferInputV2,
 } from "@onepix/application";
 import {
   artifactRefSchema,
@@ -113,6 +113,7 @@ function sameSelection(
   right: z.output<typeof capabilitySelectionSchema>,
 ): boolean {
   return left.model_id === right.model_id &&
+    left.profile_id === right.profile_id &&
     left.provider_id === right.provider_id &&
     left.workflow_id === right.workflow_id;
 }
@@ -318,7 +319,7 @@ export const actionTransferOutputSchema = z.object({
 });
 
 export type ActionTransferContextV1 = z.output<typeof actionTransferContextSchema>;
-export type ActionTransferInput = ActionTransferInputV1;
+export type ActionTransferInput = ActionTransferInputV2;
 export type ActionTransferIntendedVideo = z.output<
   typeof actionTransferIntendedVideoSchema
 >;

@@ -19,25 +19,50 @@ const workflowError: OnePixErrorRecord = {
   retryable: false,
 };
 
+const exactConfiguration = {
+  n_scenes: 5,
+  narration_max_words: 20,
+  narration_min_words: 5,
+  speech: {
+    mode: "direct" as const,
+    selection: {
+      model_id: "speech-shared",
+      profile_id: "provider_profile_01k00000000000000000000002",
+      provider_id: "shared-provider",
+    },
+    speed: 1,
+    voice_id: "voice-a",
+  },
+  text_selection: {
+    model_id: "text-shared",
+    profile_id: "provider_profile_01k00000000000000000000001",
+    provider_id: "shared-provider",
+  },
+  visual: {
+    max_prompt_words: 60,
+    min_prompt_words: 30,
+    model_id: "visual-shared",
+    profile_id: "provider_profile_01k00000000000000000000003",
+    provider_id: "shared-provider",
+  },
+};
+
 function configuration(): {
   n_scenes?: number;
   narration_max_words?: number;
   narration_min_words?: number;
-  visual: { model_id: string; provider_id: string };
+  speech: typeof exactConfiguration.speech;
+  text_selection: typeof exactConfiguration.text_selection;
+  visual: typeof exactConfiguration.visual;
 } {
-  return {
-    n_scenes: 5,
-    narration_max_words: 20,
-    narration_min_words: 5,
-    visual: { model_id: "flux-1-dev", provider_id: "runninghub" },
-  };
+  return structuredClone(exactConfiguration);
 }
 
 function batchInput(topics: string[], titlePrefix?: string) {
   return {
     configuration: configuration(),
     ...(titlePrefix === undefined ? {} : { title_prefix: titlePrefix }),
-    schema_version: 1 as const,
+    schema_version: 2 as const,
     topics,
   };
 }
@@ -73,11 +98,63 @@ function fakeBatchChild(
 }
 
 describe("serial Batch creation", () => {
+  it("copies one immutable V2 Text, Speech, and visual selection snapshot into every child", async () => {
+    const requests: BatchChildRequest[] = [];
+    const input = {
+      configuration: structuredClone(exactConfiguration),
+      schema_version: 2 as const,
+      topics: ["first", "second"],
+    };
+    const execution = createBatchUseCase({
+      child: fakeBatchChild(async (_taskId, request) => {
+        requests.push(request);
+        return { output: standardOutput(request.text), status: "succeeded" };
+      }),
+      ids: new FixedIds(),
+      summaries: new RecordingSummaries(),
+    }).execute(input, new AbortController().signal);
+
+    input.configuration.text_selection.profile_id =
+      "provider_profile_01k00000000000000000000009";
+    input.configuration.speech.selection.profile_id =
+      "provider_profile_01k00000000000000000000009";
+    input.configuration.visual.profile_id =
+      "provider_profile_01k00000000000000000000009";
+    await execution;
+
+    expect(requests).toHaveLength(2);
+    for (const request of requests) {
+      expect(request).toMatchObject({
+        schema_version: 2,
+        speech: exactConfiguration.speech,
+        text_selection: exactConfiguration.text_selection,
+        visual: exactConfiguration.visual,
+      });
+      expect(Object.isFrozen(request.text_selection)).toBe(true);
+      expect(Object.isFrozen(request.speech)).toBe(true);
+      expect(Object.isFrozen(request.speech.selection)).toBe(true);
+      expect(Object.isFrozen(request.visual)).toBe(true);
+    }
+    expect(requests[0]?.text_selection).not.toBe(requests[1]?.text_selection);
+    expect(requests[0]?.speech).not.toBe(requests[1]?.speech);
+    expect(requests[0]?.visual).not.toBe(requests[1]?.visual);
+  });
+
   it("rejects zero and 101 topics, whitespace topics, and unknown input keys", () => {
     expect(() => batchCreateInputSchema.parse(batchInput([]))).toThrow();
     expect(() => batchCreateInputSchema.parse(batchInput(Array.from({ length: 101 }, () => "topic")))).toThrow();
     expect(() => batchCreateInputSchema.parse(batchInput([" \n "]))).toThrow();
     expect(() => batchCreateInputSchema.parse({ ...batchInput(["topic"]), unknown: true })).toThrow();
+    expect(() => batchCreateInputSchema.parse({
+      ...batchInput(["topic"]),
+      configuration: {
+        ...configuration(),
+        text_selection: {
+          ...exactConfiguration.text_selection,
+          workflow_id: "workflow.text.invalid",
+        },
+      },
+    })).toThrow();
   });
 
   it("accepts the one and 100 topic boundaries", () => {
@@ -177,7 +254,7 @@ describe("serial Batch creation", () => {
     completion.resolve();
     await execution;
 
-    expect(observed).toMatchObject({ text: "first", visual: { model_id: "flux-1-dev" } });
+    expect(observed).toMatchObject({ text: "first", visual: { model_id: "visual-shared" } });
     expect(Object.isFrozen(observed)).toBe(true);
     expect(Object.isFrozen(observed?.visual)).toBe(true);
   });
@@ -419,7 +496,7 @@ describe("serial Batch creation", () => {
     expect(mutationFailed).toBe(true);
     expect(requests).toHaveLength(2);
     expect(requests[0]).not.toBe(requests[1]);
-    expect(requests[1]).toMatchObject({ text: "second", visual: { model_id: "flux-1-dev" } });
+    expect(requests[1]).toMatchObject({ text: "second", visual: { model_id: "visual-shared" } });
     expect(Object.isFrozen(requests[0])).toBe(true);
     expect(Object.isFrozen(requests[1])).toBe(true);
     expect(Object.isFrozen(requests[1]?.visual)).toBe(true);

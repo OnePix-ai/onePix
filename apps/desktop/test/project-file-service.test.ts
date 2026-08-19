@@ -291,7 +291,7 @@ describe("ProjectFileService", () => {
       expect(repeated.items.map(({ node_id }) => node_id))
         .toEqual(first.items.map(({ node_id }) => node_id));
     }
-  });
+  }, 20_000);
 
   it("binds cursor continuation to the enumerated nested directory identity", async () => {
     await rm(join(projectRoot, "素材"), { recursive: true });

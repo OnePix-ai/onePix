@@ -19,12 +19,9 @@ import {
   type NormalizedProbe,
 } from "@onepix/media";
 import {
-  imageGenerationRequestSchema,
   opaqueExternalTaskRefSchema,
   parseSpeechRequest,
-  videoGenerationRequestSchema,
   workflowSubmissionSchema,
-  workflowSubmitRequestSchema,
 } from "@onepix/model-ports";
 import { z } from "zod";
 
@@ -48,6 +45,7 @@ import { orderedMapBounded } from "../scheduler.js";
 import {
   standardMeasuredPublishedArtifactSchema,
   standardPublishedArtifactSchema,
+  type StandardAssetPort,
   type StandardPublishedArtifact,
   type StandardRenderedArtifact,
   type StandardServices,
@@ -197,9 +195,10 @@ function visualSelection(
   context: StandardSetupContext,
 ): StandardCapabilityResolveRequest["selection"] {
   const visual = context.input.visual;
-  if (!("provider_id" in visual)) return null;
+  if ("mode" in visual) throw frameProductionFailure;
   return {
     model_id: visual.model_id,
+    profile_id: visual.profile_id,
     provider_id: visual.provider_id,
     ...("workflow_id" in visual && visual.workflow_id !== undefined
       ? { workflow_id: visual.workflow_id }
@@ -229,9 +228,7 @@ async function resolveCapabilities(
   readonly speech: StandardCapabilityDescriptor;
   readonly visual: StandardCapabilityDescriptor | undefined;
 }> {
-  const speechSelection = context.input.speech.mode === "workflow"
-    ? context.input.speech.selection
-    : null;
+  const speechSelection = context.input.speech.selection;
   const speech = await resolveCapability({
     media_kind: "audio",
     registry_identity: speechSelection?.workflow_id ?? null,
@@ -305,13 +302,12 @@ function renderRequest(
 
 async function collectWorkflow(
   key: string,
-  requestValue: unknown,
+  request: Parameters<StandardAssetPort["submitWorkflow"]>[0],
   descriptor: Extract<StandardCapabilityDescriptor, { readonly execution: "workflow" }>,
   services: StandardServices,
   signal: AbortSignal,
   runtime: PipelineStepRuntime,
 ): Promise<StandardWorkflowPublishedArtifact> {
-  const request = parseOrFail(workflowSubmitRequestSchema, requestValue);
   const saved = runtime.externalTaskRef(key);
   let externalRef = saved === undefined
     ? undefined
@@ -364,8 +360,9 @@ async function speechForFrame(
   signal: AbortSignal,
   runtime: PipelineStepRuntime,
 ): Promise<MeasuredArtifact> {
+  if (descriptor.selection === null) throw frameProductionFailure;
   if (descriptor.execution === "workflow") {
-    const request = workflowSubmitRequestSchema.parse({
+    const request: Parameters<StandardAssetPort["submitWorkflow"]>[0] = Object.freeze({
       artifacts: [],
       correlation_id: correlationId(frame.index, "speech"),
       parameters: {
@@ -410,7 +407,10 @@ async function speechForFrame(
     voice: context.input.speech.voice_id,
   });
   return parseMeasured(
-    await services.assets.synthesizeSpeech(request, signal),
+    await services.assets.synthesizeSpeech({
+      ...request,
+      selection: descriptor.selection,
+    }, signal),
     context.task_id,
     ["audio"],
   );
@@ -435,7 +435,7 @@ async function visualForFrame(
   };
 
   if (descriptor.execution === "workflow") {
-    const request = workflowSubmitRequestSchema.parse({
+    const request: Parameters<StandardAssetPort["submitWorkflow"]>[0] = Object.freeze({
       artifacts: [],
       correlation_id: correlationId(frame.index, kind),
       parameters: {
@@ -471,14 +471,16 @@ async function visualForFrame(
     width: context.template.canvas.width,
   };
   if (kind === "image") {
-    const request = imageGenerationRequestSchema.parse(requestValue);
+    const request: Parameters<StandardAssetPort["generateImage"]>[0] =
+      Object.freeze(requestValue);
     return parsePublished(
       await services.assets.generateImage(request, signal),
       context.task_id,
       ["image"],
     );
   }
-  const request = videoGenerationRequestSchema.parse(requestValue);
+  const request: Parameters<StandardAssetPort["generateVideo"]>[0] =
+    Object.freeze(requestValue);
   return parseMeasured(
     await services.assets.generateVideo(request, signal),
     context.task_id,

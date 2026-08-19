@@ -9,6 +9,8 @@ import {
   type ProviderConnectionTestResult,
   type ImageToVideoCapabilityEntry,
   type PreparedProviderWorkflowRefresh,
+  type ProviderModelCatalogRefresh,
+  type ProviderVoiceCatalogResult,
   type ProviderUtilityControl,
   type WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
@@ -20,7 +22,7 @@ import {
   type ProviderProfileId,
   type ProviderRegistryLease,
   type ProviderSnapshotId,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type SpeechArtifactWriterPort,
   type VerifiedEdgeSpeechProbePort,
   type WorkflowCatalogEntry,
@@ -47,6 +49,8 @@ import {
   type RunningHubHttpTransportPort,
   type RunningHubWorkflowBundle,
   type DirectMediaTaskRecovery,
+  type DirectSpeechAudioFinalizerPort,
+  type DirectTtsHttpTransport,
   type WorkflowResourceResolver,
   type WorkflowResultMaterializer,
   type WorkflowSpeechArtifactFinalizerPort,
@@ -61,19 +65,36 @@ import { createImageToVideoCapabilityCatalog } from
   "./image-to-video-catalog.js";
 import { createActionTransferCapabilityCatalog } from
   "./action-transfer-catalog.js";
+import {
+  createUtilityLlmRegistration,
+  createUtilityLlmModelRefresher,
+  isUtilityLlmTemplateIdentity,
+} from "./llm-composition.js";
+import {
+  createUtilityTtsRegistration,
+  createUtilityTtsVoiceCatalogSource,
+  isUtilityTtsTemplateIdentity,
+} from "./tts-composition.js";
 
 export interface UtilityProviderHostDependencies {
   readonly clock: ProviderSemaphoreClock;
   readonly credentialResolver: CredentialResolverPort;
   readonly createHttpTransport?: () => ProviderHttpTransport;
   readonly directMedia?: UtilityDirectMediaHostDependencies;
+  readonly directSpeech?: {
+    readonly finalizer: DirectSpeechAudioFinalizerPort;
+    readonly http: DirectTtsHttpTransport;
+  };
   readonly ids: {
     preparedProviderRegistryId(): string;
+  };
+  readonly removalReservations?: {
+    trackSnapshot(snapshot: ProviderConfigSnapshot): () => void;
   };
   readonly speech?: {
     readonly artifactWriter: SpeechArtifactWriterPort;
     readonly createEdgeRuntime: (
-      profile: SafeProviderProfile,
+      profile: SafeProviderProfileV4,
     ) => UtilityEdgeSpeechRuntime;
     readonly probe: VerifiedEdgeSpeechProbePort;
     readonly workflowFinalizer: WorkflowSpeechArtifactFinalizerPort;
@@ -82,7 +103,7 @@ export interface UtilityProviderHostDependencies {
     readonly bindings: WorkflowTaskBindingStore;
     readonly catalog: import("./workflow-catalog.js").UtilityWorkflowCatalog;
     readonly clientId: () => string;
-    readonly createComfyUiRuntime: (profile: SafeProviderProfile) => {
+    readonly createComfyUiRuntime: (profile: SafeProviderProfileV4) => {
       readonly materializer: ComfyUiWorkflowResultMaterializer;
       readonly transport: ComfyUiTransportPort;
     };
@@ -98,7 +119,7 @@ export interface UtilityProviderHostDependencies {
 export interface UtilityDirectMediaRegistrationInput {
   readonly concurrency: ProviderConcurrencyRegistry;
   readonly http: ProviderHttpTransport;
-  readonly profile: SafeProviderProfile;
+  readonly profile: SafeProviderProfileV4;
   readonly recovery?: DirectMediaTaskRecovery;
   readonly snapshot: ProviderConfigSnapshot;
 }
@@ -112,13 +133,21 @@ export interface UtilityDirectMediaHostDependencies {
     snapshot: ProviderConfigSnapshot,
   ): Promise<DirectMediaTaskRecovery | undefined>;
   validate(
-    profile: SafeProviderProfile,
+    profile: SafeProviderProfileV4,
     snapshot: ProviderConfigSnapshot,
   ): void;
 }
 
 interface RegistryBundle {
   readonly connectionTests: ReadonlyMap<string, ProviderConnectionCapability>;
+  readonly modelRefreshers: ReadonlyMap<
+    string,
+    (signal: AbortSignal) => Promise<readonly import("@onepix/model-ports").ModelDescriptor[]>
+  >;
+  readonly voiceCatalogs: ReadonlyMap<
+    string,
+    import("@onepix/provider-adapters").TtsVoiceCatalogSource
+  >;
   readonly registry: ImmutableProviderRegistrySnapshot;
 }
 
@@ -150,7 +179,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
 
   constructor(dependencies: UtilityProviderHostDependencies) {
     this.#dependencies = dependencies;
-    this.#initial = buildRegistry(emptySnapshot(), dependencies);
+    this.#initial = buildRegistry(emptySnapshot(), dependencies, Object.freeze([]));
     this.#manager = new ProviderRegistryManager(this.#initial.registry);
     this.#currentMappings =
       dependencies.workflows?.catalog.runningHubMappings ?? Object.freeze([]);
@@ -191,7 +220,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     if (catalog === undefined || active === undefined) return Object.freeze([]);
 
     const activeDescriptors = new Map(
-      active.map((descriptor) => [workflowIdentity(descriptor), descriptor]),
+      active.map(({ workflow }) => [workflowIdentity(workflow), workflow]),
     );
     return Object.freeze(catalog.entries.flatMap((entry) => {
       const descriptor = activeDescriptors.get(workflowIdentity(entry.descriptor));
@@ -215,6 +244,63 @@ export class UtilityProviderHost implements ProviderUtilityControl {
         profile_id: profileId as ProviderProfileId,
       })
     ));
+  }
+
+  async refreshModels(
+    profileId: ProviderProfileId,
+    signal: AbortSignal,
+  ): Promise<ProviderModelCatalogRefresh> {
+    this.#assertAvailable();
+    const active = this.#active;
+    const refresh = active?.modelRefreshers.get(profileId);
+    if (active === undefined || refresh === undefined) {
+      throw new UtilityProviderHostError("CONFIG_INVALID");
+    }
+    try {
+      const models = await refresh(signal);
+      if (this.#active !== active) throw new UtilityProviderHostError("CONFIG_INVALID");
+      return Object.freeze({
+        models,
+        profile_id: profileId,
+        stale: false as const,
+      });
+    } catch (error) {
+      throw normalizeHostError(error, "CONFIG_INVALID");
+    }
+  }
+
+  async listVoices(
+    profileId: ProviderProfileId,
+    modelId: string,
+  ): Promise<ProviderVoiceCatalogResult> {
+    this.#assertAvailable();
+    const source = this.#active?.voiceCatalogs.get(voiceCatalogKey(profileId, modelId));
+    if (source === undefined) throw new UtilityProviderHostError("CONFIG_INVALID");
+    try {
+      return source.list();
+    } catch (error) {
+      throw normalizeHostError(error, "CONFIG_INVALID");
+    }
+  }
+
+  async refreshVoices(
+    profileId: ProviderProfileId,
+    modelId: string,
+    signal: AbortSignal,
+  ): Promise<ProviderVoiceCatalogResult> {
+    this.#assertAvailable();
+    const active = this.#active;
+    const source = active?.voiceCatalogs.get(voiceCatalogKey(profileId, modelId));
+    if (active === undefined || source === undefined) {
+      throw new UtilityProviderHostError("CONFIG_INVALID");
+    }
+    try {
+      const refreshed = await source.refresh(signal);
+      if (this.#active !== active) throw new UtilityProviderHostError("CONFIG_INVALID");
+      return refreshed;
+    } catch (error) {
+      throw normalizeHostError(error, signal.aborted ? "CANCELLED" : "CONFIG_INVALID");
+    }
   }
 
   async prepareSnapshot(
@@ -285,20 +371,37 @@ export class UtilityProviderHost implements ProviderUtilityControl {
       ) {
         throw new TypeError("RunningHub workflow source set is incomplete");
       }
-      const mappings = await refreshCompleteRunningHubSourceSet({
+      const refreshedMappings = await refreshCompleteRunningHubSourceSet({
         dependencies: this.#dependencies,
         descriptors,
         profile,
         signal,
         workflows,
       });
+      const replacedDigests = new Set([runningHubProviderDigest(profile)]);
+      const currentProfile = this.#active?.registry.snapshot.profiles.find(
+        (candidate) => candidate.profile_id === profile.profile_id,
+      );
+      if (
+        currentProfile?.provider_id === "runninghub" &&
+        currentProfile.adapter.id === "runninghub" &&
+        currentProfile.adapter.version === "1.0.0"
+      ) {
+        replacedDigests.add(runningHubProviderDigest(currentProfile));
+      }
+      const mappings = mergeRunningHubMappings(
+        this.#currentMappings.filter((mapping) =>
+          !replacedDigests.has(mapping.provider_digest)
+        ),
+        refreshedMappings,
+      );
       candidate = buildRegistry(verified, this.#dependencies, mappings);
       const preparedId = preparedProviderRegistryIdSchema.parse(
         this.#dependencies.ids.preparedProviderRegistryId(),
       );
       const summary = availabilitySummary(
         workflows.catalog.entries,
-        mappings,
+        refreshedMappings,
       );
       const previous = this.#prepared;
       this.#prepared = {
@@ -389,7 +492,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     }
     let lease: ProviderRegistryLease | undefined;
     try {
-      lease = active.registry.retain();
+      lease = this.#trackLease(active.registry.retain());
       const registration = active.connectionTests.get(profileId);
       const profile = lease.snapshot.profiles.find(
         ({ profile_id }) => profile_id === profileId,
@@ -422,7 +525,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
 
   retainCurrent(): ProviderRegistryLease {
     this.#assertAvailable();
-    return this.#manager.retainCurrent();
+    return this.#trackLease(this.#manager.retainCurrent());
   }
 
   async restore(
@@ -433,6 +536,13 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     let candidate: RegistryBundle | undefined;
     try {
       const verifiedSnapshot = verifyProviderConfigSnapshot(snapshot);
+      if (taskId !== undefined && this.#dependencies.workflows !== undefined) {
+        await this.#dependencies.workflows.bindings.migrateLegacyBindings(
+          verifiedSnapshot,
+          this.#dependencies.workflows.catalog.entries.map(({ descriptor }) => descriptor),
+          taskId,
+        );
+      }
       const recoveredMappings = taskId === undefined || this.#dependencies.workflows === undefined
         ? Object.freeze([])
         : await this.#dependencies.workflows.bindings.runningHubMappingsForTask(
@@ -458,9 +568,9 @@ export class UtilityProviderHost implements ProviderUtilityControl {
         candidate.registry.snapshot_id === this.currentSnapshotId()
       ) {
         candidate.registry.retire();
-        return this.#manager.retainCurrent();
+        return this.#trackLease(this.#manager.retainCurrent());
       }
-      return this.#manager.restore(candidate.registry);
+      return this.#trackLease(this.#manager.restore(candidate.registry));
     } catch (error) {
       candidate?.registry.retire();
       throw normalizeHostError(error, "CONFIG_INVALID");
@@ -479,6 +589,35 @@ export class UtilityProviderHost implements ProviderUtilityControl {
   #assertAvailable(): void {
     if (this.#disposed) throw new UtilityProviderHostError("PROVIDER_UNAVAILABLE");
   }
+
+  #trackLease(lease: ProviderRegistryLease): ProviderRegistryLease {
+    const reservations = this.#dependencies.removalReservations;
+    if (reservations === undefined) return lease;
+    let releaseReference: (() => void) | undefined;
+    try {
+      releaseReference = reservations.trackSnapshot(lease.snapshot);
+    } catch (error) {
+      lease.release();
+      throw error;
+    }
+    let released = false;
+    return Object.freeze({
+      ...lease,
+      retain: () => {
+        if (released) throw new UtilityProviderHostError("PROVIDER_UNAVAILABLE");
+        return this.#trackLease(lease.retain());
+      },
+      release: () => {
+        if (released) return;
+        released = true;
+        try {
+          lease.release();
+        } finally {
+          releaseReference?.();
+        }
+      },
+    });
+  }
 }
 
 async function refreshCompleteRunningHubSourceSet(input: {
@@ -487,7 +626,7 @@ async function refreshCompleteRunningHubSourceSet(input: {
     string,
     WorkflowCatalogEntry["descriptor"]
   >;
-  readonly profile: SafeProviderProfile;
+  readonly profile: SafeProviderProfileV4;
   readonly signal: AbortSignal;
   readonly workflows: NonNullable<
     UtilityProviderHostDependencies["workflows"]
@@ -563,6 +702,24 @@ function buildRegistry(
   const concurrency = new ProviderConcurrencyRegistry(dependencies.clock);
   const http = createHttpTransport(dependencies);
   const connectionTests = new Map<string, ProviderConnectionCapability>();
+  const modelRefreshers = new Map<
+    string,
+    (signal: AbortSignal) => Promise<readonly import("@onepix/model-ports").ModelDescriptor[]>
+  >();
+  const voiceCatalogs = new Map<
+    string,
+    import("@onepix/provider-adapters").TtsVoiceCatalogSource
+  >();
+  const runningHubProviderDigests = new Set(snapshot.profiles.filter((profile) =>
+    profile.provider_id === "runninghub" &&
+    profile.adapter.id === "runninghub" &&
+    profile.adapter.version === "1.0.0"
+  ).map(runningHubProviderDigest));
+  if (runningHubMappings.some((mapping) =>
+    !runningHubProviderDigests.has(mapping.provider_digest)
+  )) {
+    throw new TypeError("RunningHub workflow mapping provider digest is stale");
+  }
   const ordered = snapshot.profiles.map((profile) => {
     let registration: ProviderAdapterRegistration;
     const identity = `${profile.adapter.id}@${profile.adapter.version}`;
@@ -573,6 +730,50 @@ function buildRegistry(
       (identity === "comfyui@1.0.0" || identity === "runninghub@1.0.0")
     ) {
       registration = createDormantProviderRegistration(profile);
+    } else if (isUtilityLlmTemplateIdentity(profile)) {
+      const input = {
+        clock: dependencies.clock,
+        concurrency,
+        http,
+        profile,
+        snapshot,
+      };
+      registration = createUtilityLlmRegistration(input);
+      const refresh = createUtilityLlmModelRefresher(input);
+      if (refresh !== undefined) modelRefreshers.set(profile.profile_id, refresh);
+      if (profile.enabled) {
+        connectionTests.set(profile.profile_id, registration.connection);
+      }
+    } else if (isUtilityTtsTemplateIdentity(profile)) {
+      const directSpeech = profile.enabled ? dependencies.directSpeech : undefined;
+      registration = createUtilityTtsRegistration({
+        clock: dependencies.clock,
+        concurrency,
+        ...(directSpeech === undefined ? {} : {
+          finalizer: directSpeech.finalizer,
+          http: directSpeech.http,
+        }),
+        profile,
+        snapshot,
+      });
+      const voiceCatalog = createUtilityTtsVoiceCatalogSource({
+        clock: dependencies.clock,
+        concurrency,
+        ...(directSpeech === undefined ? {} : { http: directSpeech.http }),
+        profile,
+        snapshot,
+      });
+      if (voiceCatalog !== undefined) {
+        const model = profile.models[0];
+        if (model === undefined) throw new TypeError("Direct Speech model is unavailable");
+        voiceCatalogs.set(voiceCatalogKey(profile.profile_id, model.model_id), voiceCatalog);
+      }
+      if (profile.enabled) {
+        if (directSpeech === undefined) {
+          throw new TypeError("Direct Speech dependencies are unavailable");
+        }
+        connectionTests.set(profile.profile_id, registration.connection);
+      }
     } else if (identity === "openai-compatible@1.0.0") {
       const openAi = createOpenAiCompatibleRegistration(profile, {
         clock: dependencies.clock,
@@ -623,10 +824,9 @@ function buildRegistry(
     } else if (identity === "runninghub@1.0.0") {
       const workflows = requiredWorkflows(dependencies);
       const providerDigest = runningHubProviderDigest(profile);
-      const mappings = runningHubMappings;
-      if (mappings.some((mapping) => mapping.provider_digest !== providerDigest)) {
-        throw new TypeError("RunningHub workflow mapping provider digest is stale");
-      }
+      const mappings = runningHubMappings.filter(
+        (mapping) => mapping.provider_digest === providerDigest,
+      );
       const workflowIds = new Set(
         mappings.map((mapping) => mapping.descriptor.workflow_id),
       );
@@ -681,7 +881,11 @@ function buildRegistry(
     registrations: ordered,
     snapshot,
   });
-  return Object.freeze({ connectionTests, registry });
+  return Object.freeze({ connectionTests, modelRefreshers, registry, voiceCatalogs });
+}
+
+function voiceCatalogKey(profileId: string, modelId: string): string {
+  return JSON.stringify([profileId, modelId]);
 }
 
 function requiredSpeech(
@@ -737,7 +941,7 @@ function oneShotRunningHubConnectionHttp(
 }
 
 function createDormantEdgeRegistration(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
 ): ProviderAdapterRegistration {
   return createEdgeSpeechRegistration(profile, {
     artifactWriter: {
@@ -761,7 +965,7 @@ function createDormantEdgeRegistration(
 }
 
 function createDormantProviderRegistration(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
 ): ProviderAdapterRegistration {
   const capabilities = Object.freeze(Array.from(new Set(
     profile.models.flatMap((model) => model.capabilities),
@@ -794,6 +998,7 @@ function createDormantProviderRegistration(
     } : {}),
     dispose() {},
     models: profile.models,
+    profile_id: profile.profile_id,
   });
 }
 
@@ -829,13 +1034,13 @@ function mergeRunningHubMappings(
   recovered: readonly RunningHubWorkflowBundle[],
 ): readonly RunningHubWorkflowBundle[] {
   const mappings = new Map(
-    current.map((mapping) => [mapping.descriptor.workflow_id, mapping]),
+    current.map((mapping) => [runningHubMappingIdentity(mapping), mapping]),
   );
   for (const mapping of recovered) {
-    mappings.set(mapping.descriptor.workflow_id, mapping);
+    mappings.set(runningHubMappingIdentity(mapping), mapping);
   }
   return Object.freeze([...mappings.values()].sort((left, right) =>
-    left.descriptor.workflow_id.localeCompare(right.descriptor.workflow_id)
+    runningHubMappingIdentity(left).localeCompare(runningHubMappingIdentity(right))
   ));
 }
 
@@ -843,16 +1048,21 @@ function compatibleRunningHubMappings(
   snapshot: ProviderConfigSnapshot,
   current: readonly RunningHubWorkflowBundle[],
 ): readonly RunningHubWorkflowBundle[] {
-  const profile = snapshot.profiles.find(({ adapter, provider_id }) =>
+  const providerDigests = new Set(snapshot.profiles.filter(({ adapter, provider_id }) =>
     adapter.id === "runninghub" &&
     adapter.version === "1.0.0" &&
     provider_id === "runninghub"
-  );
-  if (profile === undefined) return Object.freeze([]);
-  const providerDigest = runningHubProviderDigest(profile);
+  ).map(runningHubProviderDigest));
   return Object.freeze(current.filter((mapping) =>
-    mapping.provider_digest === providerDigest
+    providerDigests.has(mapping.provider_digest)
   ));
+}
+
+function runningHubMappingIdentity(mapping: RunningHubWorkflowBundle): string {
+  return JSON.stringify([
+    mapping.provider_digest,
+    mapping.descriptor.workflow_id,
+  ]);
 }
 
 function runningHubSourcesForMappings(
@@ -945,7 +1155,7 @@ function emptySnapshot(): ProviderConfigSnapshot {
     defaults: {},
     profiles: [],
     revision: 0,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 

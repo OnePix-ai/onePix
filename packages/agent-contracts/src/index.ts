@@ -67,6 +67,9 @@ export {
 } from "./safety.js";
 export {
   agentApprovalDecisionV1Schema,
+  agentCapabilityCatalogSchema,
+  agentCapabilityCatalogEntrySchema,
+  agentCapabilityModelIdSchema,
   agentCitationSchema,
   agentContextScopeSchema,
   agentContextV2Schema,
@@ -85,6 +88,7 @@ export {
   MAX_AGENT_ARTIFACT_KINDS,
   MAX_AGENT_BUNDLE_BYTES,
   MAX_AGENT_CAPABILITIES,
+  MAX_AGENT_CAPABILITY_CATALOG_ENTRIES,
   MAX_AGENT_CITATIONS,
   MAX_AGENT_CONTEXT_BYTES,
   MAX_AGENT_CONTEXT_ITEMS,
@@ -95,6 +99,9 @@ export {
   MAX_AGENT_SKILLS,
   MAX_AGENT_TOOLS,
   type AgentApprovalDecisionV1,
+  type AgentCapability,
+  type AgentCapabilityCatalogEntryV1,
+  type AgentCapabilityCatalogV1,
   type AgentCitationV1,
   type AgentContextItemV1,
   type AgentContextScopeV1,

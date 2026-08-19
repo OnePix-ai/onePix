@@ -154,11 +154,11 @@ describe("NativeProjectMutationLease", () => {
 });
 
 describe("native filesystem guard startup derivation", () => {
-  it("derives the fixed repository-owned lease root", () => {
-    const userDataRoot = join("/", "trusted", "onepix-user-data");
+  it("derives the lease root only from the protected .onepix root", () => {
+    const onePixRoot = join("/", "Users", "alice", ".onepix");
 
-    expect(deriveProjectLeaseRoot(userDataRoot)).toBe(
-      join(userDataRoot, "onepix", "project-leases"),
+    expect(deriveProjectLeaseRoot(onePixRoot)).toBe(
+      join(onePixRoot, "data", "project-leases"),
     );
   });
 
@@ -173,6 +173,8 @@ describe("native filesystem guard startup derivation", () => {
 
   it("rejects untrusted roots and unsupported targets without a fallback", () => {
     expect(() => deriveProjectLeaseRoot("relative/user-data"))
+      .toThrow("Native filesystem guard unavailable");
+    expect(() => deriveProjectLeaseRoot(join("/", "trusted", "user-data")))
       .toThrow("Native filesystem guard unavailable");
     expect(() => nativeFsGuardTarget("win32", "arm64"))
       .toThrow("Native filesystem guard unavailable");

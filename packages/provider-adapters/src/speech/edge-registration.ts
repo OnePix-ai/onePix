@@ -1,9 +1,9 @@
 import {
   EdgeSpeechAdapter,
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   type ModelDescriptor,
   type NetworkCapability,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type SpeechArtifactWriterPort,
   type SpeechSynthesisPort,
   type SpeechSynthesisRequest,
@@ -33,7 +33,7 @@ export interface EdgeSpeechRegistrationDependencies {
 }
 
 export function createEdgeSpeechRegistration(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   dependencies: EdgeSpeechRegistrationDependencies,
 ): ProviderAdapterRegistration {
   const pinnedProfile = pinProfile(profile);
@@ -96,12 +96,13 @@ export function createEdgeSpeechRegistration(
     }),
     dispose() {},
     models: pinnedProfile.models,
+    profile_id: pinnedProfile.profile_id,
   });
 }
 
-function pinProfile(profile: SafeProviderProfile): SafeProviderProfile {
+function pinProfile(profile: SafeProviderProfileV4): SafeProviderProfileV4 {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     const model = parsed.models[0];
     if (
       parsed.provider_id !== PROVIDER_ID ||
@@ -128,7 +129,7 @@ function pinProfile(profile: SafeProviderProfile): SafeProviderProfile {
     ) {
       throw invalidRegistration();
     }
-    return freezeValue(parsed) as SafeProviderProfile;
+    return freezeValue(parsed) as SafeProviderProfileV4;
   } catch {
     throw invalidRegistration();
   }
@@ -179,13 +180,13 @@ function pinDependencies(
 }
 
 function assertOperationalContext(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   model: ModelDescriptor,
   pinnedModel: ModelDescriptor,
   profileJson: string,
 ): void {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (
       canonicalProviderJson(parsed) !== profileJson ||
       canonicalProviderJson(model) !== canonicalProviderJson(pinnedModel)

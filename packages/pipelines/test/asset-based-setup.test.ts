@@ -30,6 +30,21 @@ const template = templateBundleRefSchema.parse({
   id: "onepix.1080x1920.asset-default",
   version: "1.0.0",
 });
+const ANALYSIS_SELECTION = {
+  model_id: "qwen-vl-max",
+  profile_id: "provider_profile_01j00000000000000000000001",
+  provider_id: "dashscope",
+} as const;
+const TEXT_SELECTION = {
+  model_id: "qwen-max",
+  profile_id: "provider_profile_01j00000000000000000000002",
+  provider_id: "dashscope",
+} as const;
+const SPEECH_SELECTION = {
+  model_id: "speech-model",
+  profile_id: "provider_profile_01j00000000000000000000003",
+  provider_id: "fixture",
+} as const;
 
 function resource(index: number, owner = taskId) {
   return resourceRefSchema.parse({
@@ -54,15 +69,14 @@ function fixture(options: {
     { display_name: "clip.mp4", kind: "video" as const, resource: resource(2) },
   ];
   const input = createAssetBasedInput({
+    analysis_selection: ANALYSIS_SELECTION,
     assets,
     intent: "Introduce the collection",
-    schema_version: 1,
+    schema_version: 2,
+    speech: { mode: "direct", selection: SPEECH_SELECTION },
+    text_selection: TEXT_SELECTION,
     ...(options.title === undefined ? {} : { title: options.title }),
   }, {
-    defaultAnalysis: {
-      model_id: "qwen-vl-max",
-      provider_id: "dashscope",
-    },
     defaultTemplate: template,
   });
   const calls: {
@@ -145,7 +159,7 @@ describe("AssetBased setup stages", () => {
         max_output_tokens: 1_024,
         prompt: "Describe this image asset for short-form video scene planning.",
         response_format: "text",
-        selection: value.input.analysis,
+        selection: value.input.analysis_selection,
         task_id: taskId,
         temperature: 0,
       },
@@ -155,7 +169,7 @@ describe("AssetBased setup stages", () => {
         max_output_tokens: 1_024,
         prompt: "Describe this video asset for short-form video scene planning.",
         response_format: "text",
-        selection: value.input.analysis,
+        selection: value.input.analysis_selection,
         task_id: taskId,
         temperature: 0,
       },

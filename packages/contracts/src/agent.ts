@@ -1,4 +1,6 @@
 import {
+  agentCapabilityCatalogSchema,
+  agentCapabilityModelIdSchema,
   agentCitationSchema,
   agentContextScopeSchema,
   agentGoalRequestSchema,
@@ -49,11 +51,26 @@ export const agentChannelNames = Object.freeze(
 
 export const agentOwnerTokenSchema = z.string().regex(/^agt_owner_[a-f0-9]{64}$/u);
 
-export const agentAvailabilitySchema = z.discriminatedUnion("available", [
-  z.object({
+const availableAgentSchema = z.object({
     available: z.literal(true),
+    capability_catalog: agentCapabilityCatalogSchema,
     provider_profile_id: providerProfileIdSchema,
-  }).strict(),
+  }).strict().superRefine((availability, context) => {
+    if (!availability.capability_catalog.some((entry) =>
+      entry.profile_id === availability.provider_profile_id &&
+      entry.capabilities.includes("text") &&
+      entry.workflow === undefined
+    )) {
+      context.addIssue({
+        code: "custom",
+        message: "Agent Provider profile must exist in the exact Text capability catalog",
+        path: ["provider_profile_id"],
+      });
+    }
+  });
+
+export const agentAvailabilitySchema = z.discriminatedUnion("available", [
+  availableAgentSchema,
   z.object({
     available: z.literal(false),
     reason: z.enum([
@@ -141,10 +158,47 @@ export const agentPlanStepViewSchema = z.object({
   tools: z.array(agentToolReferenceViewSchema).min(1).max(32),
 }).strict();
 
+const agentPlanCapabilitySelectionSchema = z.object({
+  model_id: agentCapabilityModelIdSchema,
+  profile_id: providerProfileIdSchema,
+  provider_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
+  purpose: z.enum([
+    "analysis",
+    "animation",
+    "presenter",
+    "speech",
+    "text",
+    "video",
+    "visual",
+  ]),
+  workflow_id: z.string().regex(/^[a-z][a-z0-9-]{0,127}$/u).optional(),
+}).strict();
+
 export const agentPlanSummarySchema = z.object({
   approval_points: z.array(approvalPointSchema).max(32),
   budget: budgetPolicySchema,
   bundle_digest: sha256Schema,
+  capability_selections: z.array(agentPlanCapabilitySelectionSchema).max(16)
+    .superRefine((selections, context) => {
+      const seen = new Set<string>();
+      for (const [index, selection] of selections.entries()) {
+        const key = JSON.stringify([
+          selection.purpose,
+          selection.profile_id,
+          selection.provider_id,
+          selection.model_id,
+          selection.workflow_id ?? null,
+        ]);
+        if (seen.has(key)) {
+          context.addIssue({
+            code: "custom",
+            message: "Planned capability selections must be unique",
+            path: [index],
+          });
+        }
+        seen.add(key);
+      }
+    }),
   capability_requirements: z.array(dottedIdentifierSchema).max(64),
   citations: z.array(agentCitationSchema).max(256),
   context_digest: sha256Schema,

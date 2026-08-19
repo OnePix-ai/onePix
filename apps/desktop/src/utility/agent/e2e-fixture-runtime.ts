@@ -38,11 +38,27 @@ export function createE2eAgentRuntime(
       if (skill === undefined || tool === undefined) {
         return { reason: "agent_disabled", status: "disabled" };
       }
+      const textSelection = fixtureSelection(context, ["text"]);
+      const speechSelection = fixtureSelection(context, ["speech"]);
+      const visualSelection = fixtureSelection(context, ["image", "video"]);
+      if (
+        textSelection === undefined ||
+        speechSelection === undefined ||
+        visualSelection === undefined
+      ) {
+        return { reason: "agent_disabled", status: "disabled" };
+      }
       const executionRequest = {
         input: createStandardInput({
           mode: "fixed",
-          schema_version: 1,
+          schema_version: 2,
+          speech: {
+            mode: "direct",
+            selection: speechSelection,
+          },
           text: request.goal.replace(delayMarker, "").trim(),
+          text_selection: textSelection,
+          visual: visualSelection,
         }, { defaultTemplate }),
         kind: "standard" as const,
       };
@@ -87,4 +103,27 @@ export function createE2eAgentRuntime(
       });
     },
   });
+}
+
+function fixtureSelection(
+  context: AgentContextV2,
+  capabilities: readonly ("image" | "speech" | "text" | "video")[],
+): {
+  readonly model_id: string;
+  readonly profile_id: string;
+  readonly provider_id: string;
+} | undefined {
+  const matches = context.capability_catalog.filter((candidate) =>
+    candidate.workflow === undefined && capabilities.some((capability) =>
+      candidate.capabilities.includes(capability)
+    )
+  );
+  const entry = matches.length === 1 ? matches[0] : undefined;
+  return entry === undefined
+    ? undefined
+    : Object.freeze({
+        model_id: entry.model_id,
+        profile_id: entry.profile_id,
+        provider_id: entry.provider_id,
+      });
 }

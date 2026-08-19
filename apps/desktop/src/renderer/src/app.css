@@ -1620,6 +1620,29 @@ h3 {
   overflow-wrap: anywhere;
 }
 
+.agent-profile-selection-list {
+  display: grid;
+  gap: 7px;
+  list-style: none;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.agent-profile-selection-list li {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.agent-profile-selection-list strong,
+.agent-profile-selection-list span,
+.agent-profile-selection-list small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .agent-citation-list,
 .agent-approval-list,
 .agent-review-warnings ul {
@@ -2677,6 +2700,18 @@ h3 {
   min-width: 0;
 }
 
+.provider-settings__toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+
+.provider-add-form {
+  border: 1px solid #d8dddf;
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+
 .provider-settings > .quiet-text,
 .provider-settings > .error-text {
   margin: 0;
@@ -2721,6 +2756,32 @@ h3 {
   overflow-wrap: anywhere;
 }
 
+.provider-row__identity {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 2px;
+}
+
+.provider-row__identity strong,
+.provider-row__identity small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.provider-row__identity small {
+  color: #5c676d;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.provider-row__summary {
+  color: #5c676d;
+  flex: 0 1 42%;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: right;
+}
+
 .provider-row__trigger svg {
   color: var(--color-text-muted);
   flex: 0 0 auto;
@@ -2746,6 +2807,17 @@ h3 {
   gap: 12px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   min-width: 0;
+}
+
+.provider-profile-facts {
+  color: #5c676d;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 6px 14px;
+  margin-bottom: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .provider-editor .field-label select {
@@ -4030,6 +4102,17 @@ h3 {
 }
 
 @media (max-width: 720px) {
+  .provider-row__trigger {
+    align-items: start;
+    flex-wrap: wrap;
+  }
+
+  .provider-row__summary {
+    flex-basis: calc(100% - 30px);
+    order: 3;
+    text-align: left;
+  }
+
   .provider-editor__fields {
     grid-template-columns: minmax(0, 1fr);
   }

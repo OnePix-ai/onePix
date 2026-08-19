@@ -23,12 +23,14 @@ import type {
   CredentialResolverPort,
   ProviderConfigSnapshot,
   ProviderProfileId,
+  ProviderProfileDraft,
   ProviderRegistryLease,
-  SafeProviderProfile,
+  SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   generationArtifactRefSchema,
   generationResourceRefSchema,
+  providerProfileDraftSchema,
   ProviderOperationError,
   type SpeechArtifactWriterPort,
 } from "@onepix/model-ports";
@@ -72,6 +74,34 @@ const profileId = "provider_profile_01j00000000000000000000000" as ProviderProfi
 const taskId = "task_01j00000000000000000000000" as const;
 const otherTaskId = "task_01j00000000000000000000001" as const;
 
+function profileDraft(profile: SafeProviderProfileV4): ProviderProfileDraft {
+  const {
+    alias: _alias,
+    config: _config,
+    template_id: _templateId,
+    template_version: _templateVersion,
+    ...legacy
+  } = profile;
+  const parsed = providerProfileDraftSchema.parse(legacy);
+  return {
+    adapter: parsed.adapter,
+    credential_kind: parsed.credential_kind,
+    display_name: parsed.display_name,
+    enabled: parsed.enabled,
+    endpoint: parsed.endpoint,
+    limits: parsed.limits,
+    models: parsed.models,
+    provider_id: parsed.provider_id,
+    result_origins: parsed.result_origins,
+    ...(parsed.credential_ref === undefined
+      ? {}
+      : { credential_ref: parsed.credential_ref }),
+    ...(parsed.profile_id === undefined
+      ? {}
+      : { profile_id: parsed.profile_id }),
+  };
+}
+
 afterEach(async () => {
   vi.restoreAllMocks();
   downloadLookup.mockReset();
@@ -101,10 +131,12 @@ const credentialResolver: CredentialResolverPort = {
   },
 };
 
-function comfyProfile(): SafeProviderProfile {
+function comfyProfile(): SafeProviderProfileV4 {
   const adapter = { id: "comfyui", version: "1.0.0" } as const;
   return {
     adapter,
+    alias: "Local ComfyUI",
+    config: {},
     credential_kind: "none",
     display_name: "Local ComfyUI",
     enabled: true,
@@ -138,13 +170,17 @@ function comfyProfile(): SafeProviderProfile {
     profile_id: profileId,
     provider_id: "comfyui.local",
     result_origins: [],
+    template_id: "comfyui-local",
+    template_version: 1,
   };
 }
 
-function edgeProfile(enabled = true): SafeProviderProfile {
+function edgeProfile(enabled = true): SafeProviderProfileV4 {
   const adapter = { id: "edge-speech", version: "1.0.0" } as const;
   return {
     adapter,
+    alias: "Edge Speech",
+    config: {},
     credential_kind: "none",
     display_name: "Edge Speech",
     enabled,
@@ -177,13 +213,16 @@ function edgeProfile(enabled = true): SafeProviderProfile {
     profile_id: "provider_profile_01j00000000000000000000001",
     provider_id: "edge-speech",
     result_origins: [],
+    template_id: "edge-speech",
+    template_version: 1,
   };
 }
 
-function runningHubProfile(): SafeProviderProfile {
+function runningHubProfile(): SafeProviderProfileV4 {
   return {
     ...comfyProfile(),
     adapter: { id: "runninghub", version: "1.0.0" },
+    alias: "RunningHub Workflows",
     credential_kind: "bearer",
     credential_ref: "credential_01j00000000000000000000000",
     endpoint: { kind: "https", origin: "https://www.runninghub.cn", proxy: null },
@@ -194,6 +233,7 @@ function runningHubProfile(): SafeProviderProfile {
     }],
     provider_id: "runninghub",
     result_origins: ["https://www.runninghub.cn"],
+    template_id: "runninghub",
   };
 }
 
@@ -246,37 +286,59 @@ async function runningHubFixture(
 }
 
 function snapshot(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   revision = 1,
 ): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
     defaults: profile.enabled ? {
       workflow: {
         model_id: "workflow-runtime",
+        profile_id: profile.profile_id,
         provider_id: profile.provider_id,
         workflow_id: "image-flux",
       },
     } : {},
     profiles: [profile],
     revision,
-    schema_version: 3,
+    schema_version: 4,
+  });
+}
+
+function workflowSnapshot(
+  profiles: readonly SafeProviderProfileV4[],
+  revision = 1,
+): ProviderConfigSnapshot {
+  const profile = profiles.find(({ enabled }) => enabled);
+  return createProviderConfigSnapshot({
+    defaults: profile === undefined ? {} : {
+      workflow: {
+        model_id: "workflow-runtime",
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+        workflow_id: "image-flux",
+      },
+    },
+    profiles,
+    revision,
+    schema_version: 4,
   });
 }
 
 function edgeSnapshot(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   revision = 1,
 ): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
     defaults: profile.enabled ? {
       speech: {
         model_id: "edge-read-aloud",
+        profile_id: profile.profile_id,
         provider_id: "edge-speech",
       },
     } : {},
     profiles: [profile],
     revision,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -291,7 +353,7 @@ function emptySnapshot(): ProviderConfigSnapshot {
     defaults: {},
     profiles: [],
     revision: 2,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -342,7 +404,7 @@ function trackRegistryLeases(): {
   return { leases, releaseCalls: () => releases };
 }
 
-async function completeRunningHubFixtures(profile: SafeProviderProfile): Promise<{
+async function completeRunningHubFixtures(profile: SafeProviderProfileV4): Promise<{
   readonly catalog: UtilityWorkflowCatalog;
   readonly mappings: readonly RunningHubWorkflowBundle[];
 }> {
@@ -351,7 +413,10 @@ async function completeRunningHubFixtures(profile: SafeProviderProfile): Promise
   const { loadUtilityWorkflowCatalog } = await import(
     "../src/utility/provider/workflow-catalog.js"
   );
-  const catalog = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+  const catalog = await loadUtilityWorkflowCatalog({
+    onePixRoot: userDataRoot,
+    resourcesRoot,
+  });
   const graph = comfyUiWorkflowBundleSchema.parse(JSON.parse(
     await readFile(
       join(resourcesRoot, "workflows", "compiled", "comfyui", "image-flux.json"),
@@ -403,7 +468,7 @@ async function completeRunningHubFixtures(profile: SafeProviderProfile): Promise
 
 function createRunningHubRefreshHost(input: {
   readonly catalog: UtilityWorkflowCatalog;
-  readonly profile: SafeProviderProfile;
+  readonly profile: SafeProviderProfileV4;
   readonly publish: (mappings: readonly RunningHubWorkflowBundle[]) => Promise<void>;
   readonly refresh: typeof refreshRunningHubWorkflow;
 }): UtilityProviderHost {
@@ -443,8 +508,8 @@ describe("Utility workflow provider composition", () => {
     );
 
     const catalog = await loadUtilityWorkflowCatalog({
+      onePixRoot: userDataRoot,
       resourcesRoot,
-      userDataRoot,
     });
 
     expect(catalog.entries).toHaveLength(29);
@@ -474,9 +539,10 @@ describe("Utility workflow provider composition", () => {
     const source = compiledRunningHubWorkflowSourceSchema.parse(JSON.parse(
       await readFile(join(resourcesRoot, "workflows", "compiled", "runninghub", "image-flux.json"), "utf8"),
     ));
-    const profile: SafeProviderProfile = {
+    const profile: SafeProviderProfileV4 = {
       ...comfyProfile(),
       adapter: { id: "runninghub", version: "1.0.0" },
+      alias: "RunningHub Workflows",
       credential_kind: "bearer",
       credential_ref: "credential_01j00000000000000000000000",
       endpoint: { kind: "https", origin: "https://www.runninghub.cn", proxy: null },
@@ -487,6 +553,7 @@ describe("Utility workflow provider composition", () => {
       }],
       provider_id: "runninghub",
       result_origins: ["https://www.runninghub.cn"],
+      template_id: "runninghub",
     };
     const graph = comfyUiWorkflowBundleSchema.parse(JSON.parse(
       await readFile(join(resourcesRoot, "workflows", "compiled", "comfyui", "image-flux.json"), "utf8"),
@@ -513,10 +580,13 @@ describe("Utility workflow provider composition", () => {
       new AbortController().signal,
     );
     const mappingPath = workflowMappingPath(userDataRoot);
-    await mkdir(join(userDataRoot, "onepix"), { recursive: true });
+    await mkdir(join(userDataRoot, "data"), { recursive: true });
     await writeFile(mappingPath, JSON.stringify({ bundles: [mapping], schema_version: 1 }));
 
-    const current = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+    const current = await loadUtilityWorkflowCatalog({
+      onePixRoot: userDataRoot,
+      resourcesRoot,
+    });
     expect(current.runningHubMappings).toEqual([mapping]);
     const host = new UtilityProviderHost({
       clock: new Clock(),
@@ -542,7 +612,7 @@ describe("Utility workflow provider composition", () => {
     });
     await host.applyStartupSnapshot(snapshot(profile));
     const lease = host.retainCurrent();
-    expect(lease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+    expect(lease.workflow_catalog.map(({ workflow }) => workflow.workflow_id))
       .toEqual(["image-flux"]);
     lease.release();
     host.dispose();
@@ -551,7 +621,10 @@ describe("Utility workflow provider composition", () => {
       bundles: [{ ...mapping, source_sha256: createHash("sha256").update("stale").digest("hex") }],
       schema_version: 1,
     }));
-    const stale = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+    const stale = await loadUtilityWorkflowCatalog({
+      onePixRoot: userDataRoot,
+      resourcesRoot,
+    });
     expect(stale.runningHubMappings).toEqual([]);
   });
 
@@ -564,7 +637,7 @@ describe("Utility workflow provider composition", () => {
     const first = await runningHubFixture("image-flux");
     const second = await runningHubFixture("image-sdxl");
     const mappingPath = workflowMappingPath(userDataRoot);
-    await mkdir(join(userDataRoot, "onepix"), { recursive: true });
+    await mkdir(join(userDataRoot, "data"), { recursive: true });
     await writeFile(mappingPath, JSON.stringify({
       bundles: [
         first.mapping,
@@ -573,7 +646,10 @@ describe("Utility workflow provider composition", () => {
       schema_version: 1,
     }));
 
-    const catalog = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+    const catalog = await loadUtilityWorkflowCatalog({
+      onePixRoot: userDataRoot,
+      resourcesRoot,
+    });
 
     expect(catalog.runningHubMappings).toEqual([]);
   });
@@ -586,20 +662,23 @@ describe("Utility workflow provider composition", () => {
     );
     const fixture = await runningHubFixture("image-flux");
     const mappingPath = workflowMappingPath(userDataRoot);
-    await mkdir(join(userDataRoot, "onepix"), { recursive: true });
+    await mkdir(join(userDataRoot, "data"), { recursive: true });
     await writeFile(mappingPath, JSON.stringify({
       bundles: [fixture.mapping],
       schema_version: 1,
     }));
 
-    const catalog = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+    const catalog = await loadUtilityWorkflowCatalog({
+      onePixRoot: userDataRoot,
+      resourcesRoot,
+    });
 
     expect(catalog.runningHubMappings).toEqual([fixture.mapping]);
   });
 
   it("restores a task-owned RunningHub mapping after a fresh host activates a newer digest", async () => {
     const profileA = runningHubProfile();
-    const profileB: SafeProviderProfile = {
+    const profileB: SafeProviderProfileV4 = {
       ...profileA,
       credential_ref: "credential_01j00000000000000000000001",
     };
@@ -712,6 +791,7 @@ describe("Utility workflow provider composition", () => {
     const providerSnapshotB = snapshot(profileB);
     const selection = {
       model_id: "workflow-runtime",
+      profile_id: profileId,
       provider_id: "runninghub",
       workflow_id: "image-flux",
     } as const;
@@ -743,18 +823,20 @@ describe("Utility workflow provider composition", () => {
     );
     await hostB.applyStartupSnapshot(providerSnapshotB);
     const current = hostB.retainCurrent();
-    expect(current.workflow_catalog.map(({ digest }) => digest)).toEqual([
+    expect(current.workflow_catalog.map(({ workflow }) => workflow.digest)).toEqual([
       fixtureB.mapping.descriptor.digest,
       secondaryB.mapping.descriptor.digest,
     ]);
     current.release();
 
     const restored = await hostB.restore(providerSnapshotA, taskId);
-    expect(restored.workflow_catalog).toEqual([fixtureA.mapping.descriptor]);
+    expect(restored.workflow_catalog.map(({ workflow }) => workflow))
+      .toEqual([fixtureA.mapping.descriptor]);
     const workflowRestored = restored.resolveWorkflow(selection, "image-flux");
     await expect(workflowRestored.collect({
       correlation_id: "correlation_01j00000000000000000000001",
       external_task_ref: submission.external_task_ref,
+      profile_id: selection.profile_id,
       task_id: taskId,
     }, new AbortController().signal)).resolves.toMatchObject({
       artifacts: [expect.objectContaining({ task_id: taskId })],
@@ -876,7 +958,7 @@ describe("Utility workflow provider composition", () => {
     expect(maximumActive).toBe(4);
     expect(published).toEqual([]);
     expect(host.currentSnapshotId()).toBe(currentSnapshot.snapshot_id);
-    expect(oldLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+    expect(oldLease.workflow_catalog.map(({ workflow }) => workflow.workflow_id))
       .toEqual(["image-flux"]);
     expect(prepared).toMatchObject({
       profile_id: profile.profile_id,
@@ -896,10 +978,192 @@ describe("Utility workflow provider composition", () => {
     expect(host.currentSnapshotId()).toBe(candidateSnapshot.snapshot_id);
     const newLease = host.retainCurrent();
     expect(newLease.workflow_catalog).toHaveLength(21);
-    expect(oldLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+    expect(oldLease.workflow_catalog.map(({ workflow }) => workflow.workflow_id))
       .toEqual(["image-flux"]);
     newLease.release();
     oldLease.release();
+    host.dispose();
+  });
+
+  it("isolates identical RunningHub workflow mappings across prepare, activation, refresh, and restore", async () => {
+    const profileA = runningHubProfile();
+    const profileB: SafeProviderProfileV4 = {
+      ...profileA,
+      alias: "RunningHub Secondary",
+      credential_ref: "credential_01j00000000000000000000001",
+      profile_id: "provider_profile_01j00000000000000000000001",
+    };
+    const refreshedA: SafeProviderProfileV4 = {
+      ...profileA,
+      credential_ref: "credential_01j00000000000000000000002",
+    };
+    const currentA = await runningHubFixture("image-flux", profileA);
+    const currentB = await runningHubFixture("image-flux", profileB);
+    const refreshed = await completeRunningHubFixtures(refreshedA);
+    const refreshedByWorkflow = new Map(refreshed.mappings.map((mapping) => [
+      mapping.descriptor.workflow_id,
+      mapping,
+    ]));
+    const published: Array<readonly RunningHubWorkflowBundle[]> = [];
+    const host = createRunningHubRefreshHost({
+      catalog: {
+        ...refreshed.catalog,
+        runningHubMappings: [currentA.mapping, currentB.mapping],
+      },
+      profile: profileA,
+      publish: async (mappings) => { published.push(mappings); },
+      refresh: async (_profile, source) => {
+        const mapping = refreshedByWorkflow.get(source.workflow_id);
+        if (mapping === undefined) throw new Error("Refreshed mapping is missing");
+        return mapping;
+      },
+    });
+    const currentSnapshot = workflowSnapshot([profileA, profileB]);
+    const candidateSnapshot = workflowSnapshot([refreshedA, profileB], 2);
+
+    await host.applyStartupSnapshot(currentSnapshot);
+    const initial = host.retainCurrent();
+    expect(initial.workflow_catalog.filter(({ profile_id }) =>
+      profile_id === profileA.profile_id || profile_id === profileB.profile_id
+    )).toHaveLength(2);
+    initial.release();
+
+    const prepared = await host.prepareWorkflowRefresh(
+      profileA.profile_id,
+      candidateSnapshot,
+      new AbortController().signal,
+    );
+    await host.activatePrepared(prepared.prepared_id);
+
+    expect(published).toHaveLength(1);
+    expect(published[0]?.some(({ provider_digest }) =>
+      provider_digest === currentB.mapping.provider_digest
+    )).toBe(true);
+    expect(published[0]?.some(({ provider_digest }) =>
+      provider_digest === currentA.mapping.provider_digest
+    )).toBe(false);
+    const active = host.retainCurrent();
+    expect(active.workflow_catalog.filter(({ profile_id, workflow }) =>
+      (profile_id === refreshedA.profile_id || profile_id === profileB.profile_id) &&
+      workflow.workflow_id === "image-flux"
+    )).toHaveLength(2);
+    active.release();
+
+    const restored = await host.restore(candidateSnapshot, otherTaskId);
+    expect(restored.workflow_catalog.filter(({ profile_id, workflow }) =>
+      (profile_id === refreshedA.profile_id || profile_id === profileB.profile_id) &&
+      workflow.workflow_id === "image-flux"
+    )).toHaveLength(2);
+    restored.release();
+    host.dispose();
+  });
+
+  it("accepts exact mappings for enabled and disabled configured RunningHub profiles", async () => {
+    const profileA = runningHubProfile();
+    const profileB: SafeProviderProfileV4 = {
+      ...profileA,
+      alias: "RunningHub Dormant",
+      credential_ref: "credential_01j00000000000000000000001",
+      enabled: false,
+      profile_id: "provider_profile_01j00000000000000000000001",
+    };
+    const fixtureA = await runningHubFixture("image-flux", profileA);
+    const fixtureB = await runningHubFixture("image-flux", profileB);
+    const host = createRunningHubRefreshHost({
+      catalog: {
+        comfyUiBundles: [],
+        entries: [{ availability: "mapping-required", descriptor: fixtureA.descriptor }],
+        runningHubMappings: [fixtureA.mapping, fixtureB.mapping],
+        runningHubSources: [fixtureA.source],
+      },
+      profile: profileA,
+      publish: async () => undefined,
+      refresh: refreshRunningHubWorkflow,
+    });
+
+    await host.applyStartupSnapshot(workflowSnapshot([profileA, profileB]));
+    const current = host.retainCurrent();
+    expect(current.workflow_catalog.map(({ profile_id }) => profile_id))
+      .toEqual([profileA.profile_id]);
+    current.release();
+
+    const enabledB = { ...profileB, enabled: true };
+    const disabledA = { ...profileA, enabled: false };
+    const prepared = await host.prepareSnapshot(
+      workflowSnapshot([disabledA, enabledB], 2),
+    );
+    await host.activatePrepared(prepared.prepared_id);
+    const activated = host.retainCurrent();
+    expect(activated.workflow_catalog.map(({ profile_id }) => profile_id))
+      .toEqual([profileB.profile_id]);
+    activated.release();
+    host.dispose();
+  });
+
+  it("retains exact mappings while all configured RunningHub profiles are disabled", async () => {
+    const profileA = { ...runningHubProfile(), enabled: false };
+    const profileB: SafeProviderProfileV4 = {
+      ...profileA,
+      alias: "RunningHub Dormant",
+      credential_ref: "credential_01j00000000000000000000001",
+      profile_id: "provider_profile_01j00000000000000000000001",
+    };
+    const fixtureA = await runningHubFixture("image-flux", profileA);
+    const fixtureB = await runningHubFixture("image-flux", profileB);
+    const host = createRunningHubRefreshHost({
+      catalog: {
+        comfyUiBundles: [],
+        entries: [{ availability: "mapping-required", descriptor: fixtureA.descriptor }],
+        runningHubMappings: [fixtureA.mapping, fixtureB.mapping],
+        runningHubSources: [fixtureA.source],
+      },
+      profile: profileA,
+      publish: async () => undefined,
+      refresh: refreshRunningHubWorkflow,
+    });
+
+    await host.applyStartupSnapshot(workflowSnapshot([profileA, profileB]));
+    const enabledA = { ...profileA, enabled: true };
+    const prepared = await host.prepareSnapshot(
+      workflowSnapshot([enabledA, profileB], 2),
+    );
+    await host.activatePrepared(prepared.prepared_id);
+    const activated = host.retainCurrent();
+    expect(activated.workflow_catalog.map(({ profile_id }) => profile_id))
+      .toEqual([profileA.profile_id]);
+    activated.release();
+    host.dispose();
+  });
+
+  it("rejects an unconfigured RunningHub mapping when all profiles are disabled", async () => {
+    const profileA = { ...runningHubProfile(), enabled: false };
+    const profileB: SafeProviderProfileV4 = {
+      ...profileA,
+      alias: "RunningHub Dormant",
+      credential_ref: "credential_01j00000000000000000000001",
+      profile_id: "provider_profile_01j00000000000000000000001",
+    };
+    const unconfiguredProfile: SafeProviderProfileV4 = {
+      ...profileA,
+      alias: "RunningHub Unconfigured",
+      credential_ref: "credential_01j00000000000000000000002",
+      profile_id: "provider_profile_01j00000000000000000000002",
+    };
+    const fixture = await runningHubFixture("image-flux", unconfiguredProfile);
+    const host = createRunningHubRefreshHost({
+      catalog: {
+        comfyUiBundles: [],
+        entries: [{ availability: "mapping-required", descriptor: fixture.descriptor }],
+        runningHubMappings: [fixture.mapping],
+        runningHubSources: [fixture.source],
+      },
+      profile: profileA,
+      publish: async () => undefined,
+      refresh: refreshRunningHubWorkflow,
+    });
+
+    await expect(host.applyStartupSnapshot(workflowSnapshot([profileA, profileB])))
+      .rejects.toMatchObject({ code: "CONFIG_INVALID" });
     host.dispose();
   });
 
@@ -914,7 +1178,7 @@ describe("Utility workflow provider composition", () => {
       mapping,
     ]));
     const host = createRunningHubRefreshHost({
-      catalog: fixtures.catalog,
+      catalog: { ...fixtures.catalog, runningHubMappings: [] },
       profile: configuredProfile,
       publish: async () => undefined,
       refresh: async (_profile, source) =>
@@ -923,7 +1187,7 @@ describe("Utility workflow provider composition", () => {
     let current = snapshot(starterProfile);
     let settingsCandidate: {
       readonly prepared_settings_id: string;
-      readonly profile: SafeProviderProfile;
+      readonly profile: SafeProviderProfileV4;
       readonly snapshot: ProviderConfigSnapshot;
     } | undefined;
     const settings = {
@@ -942,8 +1206,12 @@ describe("Utility workflow provider composition", () => {
           settingsCandidate = undefined;
         }
       },
-      async prepareUpsert(draft: SafeProviderProfile) {
-        const nextProfile = { ...draft, profile_id: starterProfile.profile_id };
+      async prepareUpsert(draft: ProviderProfileDraft) {
+        const nextProfile: SafeProviderProfileV4 = {
+          ...configuredProfile,
+          ...draft,
+          profile_id: starterProfile.profile_id,
+        };
         const nextSnapshot = snapshot(nextProfile, current.revision + 1);
         settingsCandidate = {
           prepared_settings_id: `settings-${String(nextSnapshot.revision)}`,
@@ -973,14 +1241,14 @@ describe("Utility workflow provider composition", () => {
       },
     });
 
-    await expect(coordinator.apply(configuredProfile)).resolves.toMatchObject({
+    await expect(coordinator.apply(profileDraft(configuredProfile))).resolves.toMatchObject({
       credential_ref: configuredProfile.credential_ref,
       enabled: false,
       profile_id: configuredProfile.profile_id,
     });
     await expect(coordinator.refreshWorkflows(configuredProfile.profile_id))
       .resolves.toMatchObject({ profile_id: configuredProfile.profile_id });
-    await expect(coordinator.apply(enabledProfile)).resolves.toMatchObject({
+    await expect(coordinator.apply(profileDraft(enabledProfile))).resolves.toMatchObject({
       enabled: true,
       profile_id: enabledProfile.profile_id,
     });
@@ -1003,7 +1271,7 @@ describe("Utility workflow provider composition", () => {
     let current = snapshot(disabledProfile);
     let settingsCandidate: {
       readonly prepared_settings_id: string;
-      readonly profile: SafeProviderProfile;
+      readonly profile: SafeProviderProfileV4;
       readonly snapshot: ProviderConfigSnapshot;
     } | undefined;
     let runtimeCreations = 0;
@@ -1059,8 +1327,12 @@ describe("Utility workflow provider composition", () => {
           settingsCandidate = undefined;
         }
       },
-      async prepareUpsert(draft: SafeProviderProfile) {
-        const nextProfile = { ...draft, profile_id: disabledProfile.profile_id };
+      async prepareUpsert(draft: ProviderProfileDraft) {
+        const nextProfile: SafeProviderProfileV4 = {
+          ...disabledProfile,
+          ...draft,
+          profile_id: disabledProfile.profile_id,
+        };
         settingsCandidate = {
           prepared_settings_id: "settings-comfyui-enable",
           profile: nextProfile,
@@ -1090,13 +1362,13 @@ describe("Utility workflow provider composition", () => {
       },
     });
 
-    await expect(coordinator.apply(enabledProfile)).resolves.toMatchObject({
+    await expect(coordinator.apply(profileDraft(enabledProfile))).resolves.toMatchObject({
       enabled: true,
       profile_id: enabledProfile.profile_id,
     });
     expect(runtimeCreations).toBe(1);
     const lease = host.retainCurrent();
-    expect(lease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+    expect(lease.workflow_catalog.map(({ workflow }) => workflow.workflow_id))
       .toContain("image-flux");
     lease.release();
     host.dispose();
@@ -1104,7 +1376,7 @@ describe("Utility workflow provider composition", () => {
 
   it("keeps a disabled legacy ComfyUI Speech profile dormant without creating a runtime", async () => {
     const legacy = comfyProfile();
-    const profile: SafeProviderProfile = {
+    const profile: SafeProviderProfileV4 = {
       ...legacy,
       enabled: false,
       models: legacy.models.map((model) => ({
@@ -1125,10 +1397,11 @@ describe("Utility workflow provider composition", () => {
       snapshot_id: expect.stringMatching(/^provider_snapshot_[a-f0-9]{64}$/u),
     });
     const lease = host.retainCurrent();
-    expect(lease.catalog[0]?.capabilities).toEqual(["speech", "workflow"]);
+    expect(lease.catalog[0]?.model.capabilities).toEqual(["speech", "workflow"]);
     expect(lease.workflow_catalog).toEqual([]);
     expect(() => lease.resolveSpeech({
       model_id: "workflow-runtime",
+      profile_id: profile.profile_id,
       provider_id: "comfyui.local",
     })).toThrowError(ProviderOperationError);
     lease.release();
@@ -1138,7 +1411,7 @@ describe("Utility workflow provider composition", () => {
   it("composes enabled Edge Speech without probing and retires its runtime after the last old lease", async () => {
     const probes: Array<ReturnType<typeof vi.fn>> = [];
     const disposals: Array<ReturnType<typeof vi.fn>> = [];
-    const createEdgeRuntime = vi.fn((_profile: SafeProviderProfile): UtilityEdgeSpeechRuntime => {
+    const createEdgeRuntime = vi.fn((_profile: SafeProviderProfileV4): UtilityEdgeSpeechRuntime => {
       const connectionProbe = vi.fn(async () => undefined);
       const dispose = vi.fn();
       probes.push(connectionProbe);
@@ -1184,6 +1457,7 @@ describe("Utility workflow provider composition", () => {
     const oldLease = host.retainCurrent();
     expect(oldLease.resolveSpeech({
       model_id: "edge-read-aloud",
+      profile_id: edgeProfile().profile_id,
       provider_id: "edge-speech",
     })).toBeDefined();
     await expect(host.testConnection(
@@ -1209,6 +1483,7 @@ describe("Utility workflow provider composition", () => {
     expect(createEdgeRuntime).toHaveBeenCalledTimes(3);
     expect(restored.resolveSpeech({
       model_id: "edge-read-aloud",
+      profile_id: edgeProfile().profile_id,
       provider_id: "edge-speech",
     })).toBeDefined();
     restored.release();
@@ -1249,6 +1524,7 @@ describe("Utility workflow provider composition", () => {
     const lease = host.retainCurrent();
     expect(() => lease.resolveSpeech({
       model_id: "edge-read-aloud",
+      profile_id: edgeProfile().profile_id,
       provider_id: "edge-speech",
     })).toThrowError(ProviderOperationError);
     lease.release();
@@ -1263,7 +1539,7 @@ describe("Utility workflow provider composition", () => {
       )))
     ));
     const legacy = comfyProfile();
-    const profile: SafeProviderProfile = {
+    const profile: SafeProviderProfileV4 = {
       ...legacy,
       models: legacy.models.map((model) => ({
         ...model,
@@ -1325,6 +1601,7 @@ describe("Utility workflow provider composition", () => {
     const lease = host.retainCurrent();
     expect(lease.resolveSpeech({
       model_id: "workflow-runtime",
+      profile_id: profile.profile_id,
       provider_id: "comfyui.local",
     })).toBeInstanceOf(WorkflowSpeechAdapter);
     expect(createEdgeRuntime).not.toHaveBeenCalled();
@@ -1497,6 +1774,7 @@ describe("Utility workflow provider composition", () => {
     expect(tracked.releaseCalls()).toBe(0);
     expect(() => probedRegistry.resolveWorkflow({
       model_id: "workflow-runtime",
+      profile_id: profile.profile_id,
       provider_id: "comfyui.local",
       workflow_id: "image-flux",
     }, "image-flux")).not.toThrow();
@@ -1510,6 +1788,7 @@ describe("Utility workflow provider composition", () => {
     expect(tracked.releaseCalls()).toBe(1);
     expect(() => probedRegistry.resolveWorkflow({
       model_id: "workflow-runtime",
+      profile_id: profile.profile_id,
       provider_id: "comfyui.local",
       workflow_id: "image-flux",
     }, "image-flux")).toThrow("Provider registry is unavailable");
@@ -1798,9 +2077,9 @@ describe("Utility workflow provider composition", () => {
     expect(publications).toBe(0);
     expect(host.currentSnapshotId()).toBe(currentSnapshot.snapshot_id);
     const currentLease = host.retainCurrent();
-    expect(currentLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+    expect(currentLease.workflow_catalog.map(({ workflow }) => workflow.workflow_id))
       .toEqual(["image-flux"]);
-    expect(oldLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+    expect(oldLease.workflow_catalog.map(({ workflow }) => workflow.workflow_id))
       .toEqual(["image-flux"]);
     currentLease.release();
     oldLease.release();
@@ -1847,7 +2126,7 @@ describe("Utility workflow provider composition", () => {
     expect(publications).toBe(0);
     expect(host.currentSnapshotId()).toBe(currentSnapshot.snapshot_id);
     const currentLease = host.retainCurrent();
-    expect(currentLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+    expect(currentLease.workflow_catalog.map(({ workflow }) => workflow.workflow_id))
       .toEqual(["image-flux"]);
     await expect(host.activatePrepared(
       "provider_prepared_00000000000000000000000001",
@@ -1895,9 +2174,9 @@ describe("Utility workflow provider composition", () => {
     expect(publications).toBe(1);
     expect(host.currentSnapshotId()).toBe(currentSnapshot.snapshot_id);
     const currentLease = host.retainCurrent();
-    expect(currentLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+    expect(currentLease.workflow_catalog.map(({ workflow }) => workflow.workflow_id))
       .toEqual(["image-flux"]);
-    expect(oldLease.workflow_catalog.map(({ workflow_id }) => workflow_id))
+    expect(oldLease.workflow_catalog.map(({ workflow }) => workflow.workflow_id))
       .toEqual(["image-flux"]);
     currentLease.release();
     oldLease.release();
@@ -2209,6 +2488,7 @@ describe("Utility workflow provider composition", () => {
     const retained = host.retainCurrent();
     const selection = {
       model_id: "workflow-runtime",
+      profile_id: profile.profile_id,
       provider_id: "runninghub",
       workflow_id: "image-flux",
     } as const;
@@ -2228,6 +2508,7 @@ describe("Utility workflow provider composition", () => {
     const failure = await workflow.collect({
       correlation_id: "correlation_01j00000000000000000000001",
       external_task_ref: submission.external_task_ref,
+      profile_id: selection.profile_id,
       task_id: taskId,
     }, new AbortController().signal).catch((error: unknown) => error);
 
@@ -2315,10 +2596,12 @@ describe("Utility workflow provider composition", () => {
     expect(Object.isFrozen(activeCatalog)).toBe(true);
     expect(Object.isFrozen(activeCatalog[0])).toBe(true);
     const retained = host.retainCurrent();
-    expect(retained.workflow_catalog.map(({ workflow_id }) => workflow_id)).toContain("image-flux");
+    expect(retained.workflow_catalog.map(({ workflow }) => workflow.workflow_id))
+      .toContain("image-flux");
     const selected = activeCatalog[0]!.descriptor;
     const exactSelection = {
       model_id: selected.model_id,
+      profile_id: comfyProfile().profile_id,
       provider_id: selected.provider_id,
       workflow_id: selected.workflow_id,
     };

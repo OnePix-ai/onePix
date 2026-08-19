@@ -1,0 +1,103 @@
+{
+  "bindings": [
+    {
+      "binding_digest": "4d8afa306d58b9e845f9ffcb8be7a0e27a9fbda99a2bf1323837fc2217f8c6e2",
+      "credential_ref": "credential_01j00000000000000000000000",
+      "identity": {
+        "external_task_ref": "dashscope/task-0001",
+        "model_id": "wan2.7-image",
+        "model_version": "2026-01-01",
+        "profile_id": "provider_profile_01j00000000000000000000000",
+        "protocol_digest": "258eb6ff0905a922023fc7884283c7c17144404c96a339d9af56bdd078e39208",
+        "provider_id": "dashscope",
+        "snapshot_id": "provider_snapshot_4a6c0f63d5b1b46510acbdbd411f56fc09a2ab98ddb5fdac454e1497258fdf97",
+        "task_id": "task_direct_media_a"
+      },
+      "model": {
+        "digest": "ce03855d9427089bb3115c7692e321017169ab18230087a063125282e36ccdd8",
+        "value": {
+          "adapter": { "id": "dashscope-media", "version": "1.0.0" },
+          "capabilities": ["image"],
+          "input_modalities": ["text", "image"],
+          "model_id": "wan2.7-image",
+          "output_modalities": ["image"],
+          "parameter_schema": {
+            "additionalProperties": false,
+            "properties": { "quality": { "enum": ["standard", "high"] } },
+            "type": "object"
+          },
+          "provider_id": "dashscope",
+          "verified": true,
+          "version": "2026-01-01"
+        }
+      },
+      "profile": {
+        "digest": "1358c14f96c17a98d7177536d512a9b087cde7d41a635a3ba0b159515ac605b9",
+        "value": {
+          "adapter": { "id": "dashscope-media", "version": "1.0.0" },
+          "credential_kind": "bearer",
+          "credential_ref": "credential_01j00000000000000000000000",
+          "display_name": "DashScope",
+          "enabled": true,
+          "endpoint": {
+            "kind": "https",
+            "origin": "https://dashscope.aliyuncs.com",
+            "proxy": null
+          },
+          "limits": {
+            "concurrency": 2,
+            "connect_timeout_ms": 5000,
+            "first_byte_timeout_ms": 30000,
+            "idle_timeout_ms": 30000,
+            "max_attempts": 3,
+            "retry_base_delay_ms": 250,
+            "retry_max_delay_ms": 2000,
+            "total_timeout_ms": 120000
+          },
+          "models": [
+            {
+              "adapter": { "id": "dashscope-media", "version": "1.0.0" },
+              "capabilities": ["image"],
+              "input_modalities": ["text", "image"],
+              "model_id": "wan2.7-image",
+              "output_modalities": ["image"],
+              "parameter_schema": {
+                "additionalProperties": false,
+                "properties": { "quality": { "enum": ["standard", "high"] } },
+                "type": "object"
+              },
+              "provider_id": "dashscope",
+              "verified": true,
+              "version": "2026-01-01"
+            }
+          ],
+          "profile_id": "provider_profile_01j00000000000000000000000",
+          "provider_id": "dashscope",
+          "result_origins": ["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com"]
+        }
+      },
+      "protocol": {
+        "adapter": { "id": "dashscope-media", "version": "1.0.0" },
+        "capability": "image",
+        "digest": "258eb6ff0905a922023fc7884283c7c17144404c96a339d9af56bdd078e39208",
+        "input_roles": ["reference_image"],
+        "model_id": "wan2.7-image",
+        "model_version": "2026-01-01",
+        "operation": "dashscope-image",
+        "output_policy": "dashscope-managed",
+        "protocol": "dashscope-image-2.7-async",
+        "provider_id": "dashscope",
+        "submission": "async-task",
+        "supports_cancel": true,
+        "version": "1.0.0"
+      },
+      "registry_snapshot": {
+        "digest": "4a6c0f63d5b1b46510acbdbd411f56fc09a2ab98ddb5fdac454e1497258fdf97",
+        "snapshot_id": "provider_snapshot_4a6c0f63d5b1b46510acbdbd411f56fc09a2ab98ddb5fdac454e1497258fdf97"
+      },
+      "schema_version": 1,
+      "state": "submitted"
+    }
+  ],
+  "schema_version": 1
+}

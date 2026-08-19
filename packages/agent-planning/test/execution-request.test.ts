@@ -16,6 +16,7 @@ import { describe, expect, test } from "vitest";
 const taskId = "task_agent_plan";
 const selection = {
   model_id: "fixture-model",
+  profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "fixture-provider",
 } as const;
 const template = templateBundleRefSchema.parse({
@@ -35,32 +36,37 @@ function resource(index: number) {
 
 const standardInput = createStandardInput({
   mode: "fixed",
-  schema_version: 1,
+  schema_version: 2,
+  speech: { mode: "direct", selection, speed: 1, voice_id: "fixture-voice" },
   text: "Create a concise product launch video.",
+  text_selection: selection,
+  visual: selection,
 }, { defaultTemplate: template });
 
 const assetBasedInput = createAssetBasedInput({
+  analysis_selection: selection,
   assets: [{ display_name: "product.png", kind: "image", resource: resource(1) }],
-  schema_version: 1,
+  schema_version: 2,
+  speech: { mode: "direct", selection, speed: 1, voice_id: "fixture-voice" },
+  text_selection: selection,
 }, {
-  defaultAnalysis: selection,
   defaultTemplate: template,
 });
 
 const digitalHumanInput = createDigitalHumanInput({
   character: resource(2),
   mode: "custom",
-  schema_version: 1,
+  schema_version: 2,
   script: "Introduce the approved product in one sentence.",
-}, {
-  defaultPresenter: selection,
-  defaultVideo: selection,
+  speech: { mode: "direct", selection, speed: 1, voice_id: "fixture-voice" },
+  text_selection: selection,
+  video: { selection },
 });
 
 const imageToVideoInput = createImageToVideoInput({
   images: [resource(3)],
   prompt: "Use a slow camera push-in.",
-  schema_version: 1,
+  schema_version: 2,
   selection,
 });
 
@@ -68,16 +74,18 @@ const actionTransferInput = createActionTransferInput({
   character_image: resource(4),
   prompt: "Match the reference movement.",
   reference_video: resource(5),
-  schema_version: 1,
+  schema_version: 2,
   selection,
 });
 
 const batchInput = desktopBatchCreateInputSchema.parse({
   configuration: {
     n_scenes: 3,
+    speech: { mode: "direct", selection, speed: 1, voice_id: "fixture-voice" },
+    text_selection: selection,
     visual: selection,
   },
-  schema_version: 1,
+  schema_version: 2,
   title_prefix: "Launch",
   topics: ["First feature", "Second feature"],
 });

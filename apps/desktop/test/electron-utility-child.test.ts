@@ -55,7 +55,7 @@ class FakeUtilityProcess implements ElectronUtilityProcess {
 describe("forkElectronUtilityChild", () => {
   const appRoot = resolve("fixtures", "onepix-app");
   const resourcesRoot = resolve("fixtures", "onepix-resources");
-  const userDataRoot = resolve("fixtures", "onepix-user-data");
+  const userDataRoot = resolve("fixtures", "onepix-user-data", ".onepix");
 
   it("forks the built Utility entry with fixed Electron options", () => {
     const process = new FakeUtilityProcess();
@@ -209,7 +209,7 @@ describe("forkElectronUtilityChild", () => {
           return new FakeUtilityProcess();
         },
       },
-    )).toThrow("Invalid user-data root");
+    )).toThrow("Invalid onePix data root");
     expect(forks).toBe(0);
   });
 

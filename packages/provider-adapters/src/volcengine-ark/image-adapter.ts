@@ -4,14 +4,14 @@ import {
   modelDescriptorSchema,
   providerSnapshotIdSchema,
   ProviderOperationError,
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   type ImageGenerationPort,
   type ImageGenerationRequest,
   type ImageGenerationResult,
   type ModelDescriptor,
   type ProviderFailureCode,
   type ProviderSnapshotId,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type StrictJsonRecord,
 } from "@onepix/model-ports";
 
@@ -70,16 +70,16 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
   readonly #binding: DirectMediaModelBinding;
   readonly #dependencies: SeedreamImageAdapterDependencies;
   readonly #model: ModelDescriptor;
-  readonly #profile: SafeProviderProfile;
+  readonly #profile: SafeProviderProfileV4;
 
   constructor(
-    profile: SafeProviderProfile,
+    profile: SafeProviderProfileV4,
     model: ModelDescriptor,
     binding: DirectMediaModelBinding,
     dependencies: SeedreamImageAdapterDependencies,
   ) {
     try {
-      this.#profile = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+      this.#profile = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
       this.#model = modelDescriptorSchema.parse(model) as ModelDescriptor;
       this.#binding = verifyDirectMediaModelBinding(binding);
       providerSnapshotIdSchema.parse(dependencies.snapshot_id);
@@ -116,7 +116,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
     const deadlineAtMs = this.#deadlineAtMs(request.correlation_id);
     try {
       return await this.#dependencies.concurrency.run(
-        `${this.#dependencies.snapshot_id}:${this.#profile.provider_id}:image`,
+        `${this.#dependencies.snapshot_id}:${this.#profile.profile_id}:image`,
         this.#profile.limits.concurrency,
         { deadline_at_ms: deadlineAtMs, signal },
         () => executeProviderOperation({
@@ -326,7 +326,11 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
       canonicalProviderJson(this.#model.output_modalities) !== canonicalProviderJson(["image"]) ||
       !this.#model.verified ||
       canonicalProviderJson(this.#model.parameter_schema) !== canonicalProviderJson(seedreamImageParameterValidator.parameter_schema) ||
-      !directMediaModelBindingMatchesModel(this.#binding, this.#model) ||
+      !directMediaModelBindingMatchesModel(
+        this.#binding,
+        this.#profile.profile_id,
+        this.#model,
+      ) ||
       this.#binding.protocol.capability !== "image" ||
       this.#binding.protocol.operation !== "ark-image" ||
       this.#binding.protocol.output_policy !== "base64-only" ||
@@ -347,6 +351,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
 
   #assertSelection(request: ImageGenerationRequest): void {
     if (
+      request.selection.profile_id !== this.#profile.profile_id ||
       request.selection.provider_id !== this.#profile.provider_id ||
       request.selection.model_id !== this.#model.model_id
     ) throw new TypeError();
@@ -436,7 +441,7 @@ function assertRequestShape(request: ImageGenerationRequest): void {
   }
 }
 
-function providerCredential(profile: SafeProviderProfile) {
+function providerCredential(profile: SafeProviderProfileV4) {
   return {
     credential_ref: profile.credential_ref!,
     placements: [{ kind: "bearer" as const }],

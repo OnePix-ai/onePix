@@ -7,7 +7,7 @@ import {
   batchCreateInputSchema,
   createBatchUseCase,
   type BatchChildOutcome,
-  type BatchCreateInputV1,
+  type BatchCreateInputV2,
   type BatchCreateOutputV1,
   type BatchItemV1,
   type BatchSummaryStore,
@@ -33,7 +33,7 @@ const interruptedError = errorRecord("TASK_INTERRUPTED", "Batch item interrupted
 export interface UtilityBatchExecutionRequest {
   readonly batchId: TaskId;
   readonly childTaskIds: readonly TaskId[];
-  readonly input: BatchCreateInputV1;
+  readonly input: BatchCreateInputV2;
 }
 
 export interface UtilityBatchProgressObserver {
@@ -44,6 +44,10 @@ export interface UtilityBatchProgressObserver {
 
 export interface UtilityBatchRunIndex {
   put(run: TaskRunV1): Promise<void>;
+}
+
+export interface UtilityBatchProviderSnapshotPinning {
+  retainForTasks(taskIds: readonly TaskId[]): { release(): void };
 }
 
 export interface UtilityBatchFixturePolicy {
@@ -74,6 +78,7 @@ export interface UtilityBatchServiceDependencies {
   readonly coordinator: Pick<TaskCoordinator, "cancel" | "start">;
   readonly defaultTemplate: TemplateBundleRef;
   readonly fixturePolicy?: UtilityBatchFixturePolicy;
+  readonly providerSnapshots: UtilityBatchProviderSnapshotPinning;
   readonly runIndex: UtilityBatchRunIndex;
   readonly summaries: BatchSummaryStore;
   readonly taskStore: Pick<TaskStore, "loadRun">;
@@ -166,17 +171,24 @@ export function createUtilityBatchService(
             : dependencies.fixturePolicy.runChild({ index, signal, taskId }, operation);
         },
       };
-      return createBatchUseCase({
-        child,
-        ids,
-        observer: {
-          itemSettled: (item) => observer.itemSettled(item),
-          itemStarted: ({ index, task_id }) =>
-            observer.itemStarted(index, task_id),
-          summaryReady: (result) => observer.summaryReady(result),
-        },
-        summaries: dependencies.summaries,
-      }).execute(request.input, signal);
+      const retained = dependencies.providerSnapshots.retainForTasks(
+        request.childTaskIds,
+      );
+      try {
+        return await createBatchUseCase({
+          child,
+          ids,
+          observer: {
+            itemSettled: (item) => observer.itemSettled(item),
+            itemStarted: ({ index, task_id }) =>
+              observer.itemStarted(index, task_id),
+            summaryReady: (result) => observer.summaryReady(result),
+          },
+          summaries: dependencies.summaries,
+        }).execute(request.input, signal);
+      } finally {
+        retained.release();
+      }
     },
   });
 }

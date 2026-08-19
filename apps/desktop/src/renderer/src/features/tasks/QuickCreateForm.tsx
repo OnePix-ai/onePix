@@ -1,8 +1,14 @@
-import { createStandardInput, type StandardDraftInputV1 } from "@onepix/application";
-import type { TemplateSummary } from "@onepix/contracts";
+import type {
+  CapabilitySelection,
+  DraftSpeechInput,
+  StandardDraftInputV2,
+} from "@onepix/application";
+import type {
+  RendererCapabilityCatalog,
+  TemplateSummary,
+} from "@onepix/contracts";
 import {
   defaultTaskTemplateDraft,
-  pipelineRequestSchema,
   templateBundleRefSchema,
   type PipelineRequestV1,
   type ResourceRef,
@@ -19,13 +25,18 @@ import {
   matchesTemplateEntry,
   type TemplateEntryRequest,
 } from "../templates/template-entry.js";
+import { CapabilityProfileSelect } from
+  "../providers/CapabilityProfileSelect.js";
+import { isProfileScopedVoiceSelection } from "../providers/provider-option.js";
+import {
+  VoiceSelect,
+  useProfileVoiceSelection,
+} from "../providers/VoiceSelect.js";
+import { createQuickCreatePipelineRequest } from "./quick-create-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
 import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
 type Api = WorkspaceScopedOnePixApi;
-type WorkflowCatalogEntry = Awaited<
-  ReturnType<Api["providers"]["workflowCatalog"]>
->[number];
 
 interface SelectedAudio {
   readonly displayName: string;
@@ -35,6 +46,8 @@ interface SelectedAudio {
 export interface QuickCreateFormProps {
   readonly active: boolean;
   readonly api: Api;
+  readonly capabilityCatalog: RendererCapabilityCatalog;
+  readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
   readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "script" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
@@ -44,12 +57,13 @@ export interface QuickCreateFormProps {
   readonly prepareCycle: number;
   readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
-  readonly workflowCatalogRevision: number;
 }
 
 export function QuickCreateForm({
   active,
   api,
+  capabilityCatalog,
+  capabilityCatalogLoading,
   fileReference,
   initialDraft,
   onPreparedTaskIdChange,
@@ -59,7 +73,6 @@ export function QuickCreateForm({
   prepareCycle,
   templateEntry,
   utilityReady,
-  workflowCatalogRevision,
 }: QuickCreateFormProps): React.JSX.Element {
   const { t } = useI18n();
   const draft = initialDraft ?? defaultTaskTemplateDraft("script");
@@ -78,8 +91,8 @@ export function QuickCreateForm({
   const [referenceAudio, setReferenceAudio] = useState<SelectedAudio>();
   const [recoveryCycle, setRecoveryCycle] = useState(0);
   const [selectionKey, setSelectionKey] = useState("");
-  const [speechMode, setSpeechMode] = useState<"local" | "workflow">("local");
-  const [speechWorkflowKey, setSpeechWorkflowKey] = useState("");
+  const [speechSelection, setSpeechSelection] =
+    useState<CapabilitySelection>();
   const [speechSpeed, setSpeechSpeed] = useState(draft.speech_speed);
   const [splitMode, setSplitMode] = useState<"line" | "paragraph" | "sentence">(
     draft.split_mode,
@@ -87,19 +100,35 @@ export function QuickCreateForm({
   const [starting, setStarting] = useState(false);
   const [templates, setTemplates] = useState<readonly TemplateSummary[]>([]);
   const [text, setText] = useState(draft.text);
+  const [textSelection, setTextSelection] = useState<CapabilitySelection>();
   const [title, setTitle] = useState(draft.title);
-  const [visualMode, setVisualMode] = useState<"deterministic" | "registered">("deterministic");
-  const [visualWorkflowKey, setVisualWorkflowKey] = useState("");
-  const [workflowCatalog, setWorkflowCatalog] = useState<readonly WorkflowCatalogEntry[]>([]);
-  const [workflowCatalogLoadedRevision, setWorkflowCatalogLoadedRevision] =
-    useState<number>();
+  const [visualSelection, setVisualSelection] =
+    useState<CapabilitySelection>();
   const importGeneration = useRef({ bgm: 0, reference: 0 });
   const mounted = useRef(false);
   const prepareGeneration = useRef(0);
   const startGeneration = useRef(0);
   const startInFlight = useRef(false);
+  const selectionKeyRef = useRef("");
   const templateGeneration = useRef(0);
-  const workflowGeneration = useRef(0);
+  const visualCapabilityRef = useRef<"image" | "video" | undefined>(undefined);
+
+  const updateTemplateSelection = useCallback((
+    key: string,
+    candidates: readonly TemplateSummary[],
+  ): void => {
+    const capability = candidates.find((template) => templateKey(template) === key)
+      ?.category;
+    const nextVisualCapability = capability === "image" || capability === "video"
+      ? capability
+      : undefined;
+    if (visualCapabilityRef.current !== nextVisualCapability) {
+      visualCapabilityRef.current = nextVisualCapability;
+      setVisualSelection(undefined);
+    }
+    selectionKeyRef.current = key;
+    setSelectionKey(key);
+  }, []);
 
   useEffect(() => {
     mounted.current = true;
@@ -108,7 +137,6 @@ export function QuickCreateForm({
       prepareGeneration.current += 1;
       startGeneration.current += 1;
       templateGeneration.current += 1;
-      workflowGeneration.current += 1;
       importGeneration.current.bgm += 1;
       importGeneration.current.reference += 1;
       startInFlight.current = false;
@@ -127,12 +155,14 @@ export function QuickCreateForm({
           ? undefined
           : visible.find((template) => matchesTemplateEntry(template, templateEntry));
         setTemplates(visible);
-        setSelectionKey((current) =>
+        const current = selectionKeyRef.current;
+        updateTemplateSelection(
           requested === undefined && visible.some((template) => templateKey(template) === current)
             ? current
             : requested === undefined && visible[0] === undefined
               ? ""
-              : templateKey(requested ?? visible[0]!)
+              : templateKey(requested ?? visible[0]!),
+          visible,
         );
       },
       () => {
@@ -142,7 +172,7 @@ export function QuickCreateForm({
         }
       },
     );
-  }, [api, templateEntry]);
+  }, [api, templateEntry, updateTemplateSelection]);
 
   useEffect(() => {
     const generation = ++prepareGeneration.current;
@@ -186,33 +216,6 @@ export function QuickCreateForm({
       });
     }
   }, [fileReference, preparedTaskId]);
-
-  useEffect(() => {
-    const generation = ++workflowGeneration.current;
-    if (active) return;
-    if (!utilityReady) {
-      setWorkflowCatalog([]);
-      setWorkflowCatalogLoadedRevision(undefined);
-      return;
-    }
-    void api.providers.workflowCatalog().then(
-      (entries) => {
-        if (!mounted.current || generation !== workflowGeneration.current) return;
-        const speech = workflowOptions(entries, "speech");
-        setWorkflowCatalog(entries);
-        setWorkflowCatalogLoadedRevision(workflowCatalogRevision);
-        setSpeechWorkflowKey((current) => retainedWorkflowKey(current, speech));
-      },
-      () => {
-        if (!mounted.current || generation !== workflowGeneration.current) return;
-        setWorkflowCatalog([]);
-        setWorkflowCatalogLoadedRevision(undefined);
-        setSpeechWorkflowKey("");
-        setVisualWorkflowKey("");
-      },
-    );
-  }, [active, api, prepareCycle, recoveryCycle, utilityReady, workflowCatalogRevision]);
-
   const selectedTemplate = useMemo(
     () => templates.find((template) => templateKey(template) === selectionKey),
     [selectionKey, templates],
@@ -223,32 +226,20 @@ export function QuickCreateForm({
       matchesTemplateEntry(template, templateEntry)
     );
     if (requested !== undefined) {
-      setSelectionKey(templateKey(requested));
+      updateTemplateSelection(templateKey(requested), templates);
     }
-  }, [templateEntry, templates]);
-  const speechWorkflows = useMemo(
-    () => workflowOptions(workflowCatalog, "speech"),
-    [workflowCatalog],
-  );
+  }, [templateEntry, templates, updateTemplateSelection]);
   const visualCapability = selectedTemplate?.category === "image" ||
       selectedTemplate?.category === "video"
     ? selectedTemplate.category
     : undefined;
-  const visualWorkflows = useMemo(
-    () => visualCapability === undefined
-      ? []
-      : workflowOptions(workflowCatalog, visualCapability),
-    [visualCapability, workflowCatalog],
-  );
-  useEffect(() => {
-    setVisualWorkflowKey((current) => retainedWorkflowKey(current, visualWorkflows));
-    if (visualWorkflows.length === 0) setVisualMode("deterministic");
-  }, [visualWorkflows]);
-  const selectedSpeechWorkflow = speechWorkflows.find(
-    (entry) => workflowKey(entry) === speechWorkflowKey,
-  );
-  const selectedVisualWorkflow = visualWorkflows.find(
-    (entry) => workflowKey(entry) === visualWorkflowKey,
+  const visualMode = visualCapability === undefined
+    ? "deterministic" as const
+    : "registered" as const;
+  const voice = useProfileVoiceSelection(
+    api.providers,
+    speechSelection,
+    isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
   );
 
   const selectAudio = useCallback(async (slot: "bgm" | "reference") => {
@@ -300,14 +291,10 @@ export function QuickCreateForm({
       return;
     }
     if (
-      (speechMode === "workflow" && (
-        workflowCatalogLoadedRevision !== workflowCatalogRevision ||
-        selectedSpeechWorkflow === undefined
-      )) ||
-      (visualMode === "registered" && (
-        workflowCatalogLoadedRevision !== workflowCatalogRevision ||
-        selectedVisualWorkflow === undefined
-      ))
+      textSelection === undefined ||
+      speechSelection === undefined ||
+      voice.blocking ||
+      (visualMode === "registered" && visualSelection === undefined)
     ) {
       setError("tasks.error.workflowUnavailable");
       return;
@@ -320,45 +307,37 @@ export function QuickCreateForm({
           ? {}
           : { bgm: { mode: bgmMode, music: bgm.resource, volume: bgmVolume } }),
         execution: { runninghub_concurrency: concurrency },
-        schema_version: 1 as const,
-        speech: speechMode === "workflow"
-          ? {
-              mode: "workflow" as const,
-              reference_audio: referenceAudio?.resource,
-              selection: workflowSelection(selectedSpeechWorkflow!),
-              speed: speechSpeed,
-            }
-          : {
-              mode: "local" as const,
-              reference_audio: referenceAudio?.resource,
-              speed: speechSpeed,
-            },
+        schema_version: 2 as const,
+        speech: speechDraft(
+          speechSelection,
+          speechSpeed,
+          referenceAudio?.resource,
+          voice.voiceId,
+        ),
         template: templateRef(selectedTemplate),
         text,
+        text_selection: textSelection,
         ...(title.trim().length === 0 ? {} : { title }),
         video_fps: fps,
         visual: visualMode === "registered"
           ? {
-              ...workflowSelection(selectedVisualWorkflow!),
+              ...visualSelection!,
               max_prompt_words: maxPromptWords,
               min_prompt_words: minPromptWords,
             }
           : {
+              mode: "none" as const,
               max_prompt_words: maxPromptWords,
               min_prompt_words: minPromptWords,
             },
       };
-      const draft: StandardDraftInputV1 = mode === "generate"
+      const draft: StandardDraftInputV2 = mode === "generate"
         ? { ...common, mode, n_scenes: nScenes }
         : { ...common, mode, split_mode: splitMode };
-      const input = createStandardInput(draft, {
+      request = createQuickCreatePipelineRequest(draft, {
+        catalog: capabilityCatalog.entries,
         defaultTemplate: templateRef(selectedTemplate),
-      });
-      request = pipelineRequestSchema.parse({
-        input,
-        pipeline_id: "standard",
-        pipeline_version: "1.0.0",
-        schema_version: 1,
+        voiceAuthority: voice.authority,
       });
     } catch {
       setError("tasks.error.formValues");
@@ -453,50 +432,60 @@ export function QuickCreateForm({
         )}
         <label className="field-label">
           <span>{t("tasks.template")}</span>
-          <select disabled={controlsDisabled || templates.length === 0} onChange={(event) => setSelectionKey(event.currentTarget.value)} value={selectionKey}>
+          <select disabled={controlsDisabled || templates.length === 0} onChange={(event) => updateTemplateSelection(event.currentTarget.value, templates)} value={selectionKey}>
             {templates.map((template) => (
               <option key={templateKey(template)} value={templateKey(template)}>{template.displayName}</option>
             ))}
           </select>
         </label>
-        <label className="field-label">
-          <span>{t("tasks.speech")}</span>
-          <select disabled={controlsDisabled} onChange={(event) => setSpeechMode(event.currentTarget.value as typeof speechMode)} value={speechMode}>
-            <option value="local">{t("tasks.speech.local")}</option>
-            <option disabled={speechWorkflows.length === 0} value="workflow">
-              {t(speechWorkflows.length === 0
-                ? "tasks.workflowUnavailable"
-                : "tasks.speech.workflow")}
-            </option>
-          </select>
-        </label>
-        {speechMode === "workflow" && speechWorkflows.length > 1 ? (
-          <WorkflowSelect
-            disabled={controlsDisabled}
-            entries={speechWorkflows}
-            label={t("tasks.speechWorkflow")}
-            onChange={setSpeechWorkflowKey}
-            value={speechWorkflowKey}
-          />
-        ) : null}
+        <CapabilityProfileSelect
+          capability="text"
+          defaultSelection={capabilityCatalog.defaults.text}
+          disabled={controlsDisabled || capabilityCatalogLoading}
+          entries={capabilityCatalog.entries}
+          label={`${t("tasks.script")} provider`}
+          onChange={setTextSelection}
+          value={textSelection}
+        />
+        <CapabilityProfileSelect
+          capability="speech"
+          defaultSelection={capabilityCatalog.defaults.speech}
+          disabled={controlsDisabled || capabilityCatalogLoading}
+          entries={capabilityCatalog.entries}
+          label={t("tasks.speech")}
+          onChange={setSpeechSelection}
+          value={speechSelection}
+        />
+        <VoiceSelect
+          disabled={controlsDisabled}
+          errorLabel={t("providers.voiceCatalogUnavailable")}
+          label={t("tasks.avatar.voice")}
+          loadingLabel={t("common.loading")}
+          staleLabel={t("providers.voiceCatalogStale")}
+          state={voice}
+        />
         <label className="field-label">
           <span>{t("tasks.visual")}</span>
-          <select disabled={controlsDisabled} onChange={(event) => setVisualMode(event.currentTarget.value as typeof visualMode)} value={visualMode}>
-            <option value="deterministic">{t("tasks.visual.deterministic")}</option>
-            <option disabled={visualWorkflows.length === 0} value="registered">
-              {t(visualWorkflows.length === 0
+          <select disabled={controlsDisabled} onChange={() => undefined} value={visualMode}>
+            <option disabled={visualCapability !== undefined} value="deterministic">
+              {t("tasks.visual.deterministic")}
+            </option>
+            <option disabled={visualCapability === undefined} value="registered">
+              {t(visualCapability === undefined
                 ? "tasks.registeredWorkflowUnavailable"
                 : "tasks.registeredWorkflow")}
             </option>
           </select>
         </label>
-        {visualMode === "registered" && visualWorkflows.length > 1 ? (
-          <WorkflowSelect
-            disabled={controlsDisabled}
-            entries={visualWorkflows}
+        {visualMode === "registered" && visualCapability !== undefined ? (
+          <CapabilityProfileSelect
+            capability={visualCapability}
+            defaultSelection={capabilityCatalog.defaults[visualCapability]}
+            disabled={controlsDisabled || capabilityCatalogLoading}
+            entries={capabilityCatalog.entries}
             label={t("tasks.visualWorkflow")}
-            onChange={setVisualWorkflowKey}
-            value={visualWorkflowKey}
+            onChange={setVisualSelection}
+            value={visualSelection}
           />
         ) : null}
         <div className="field-label audio-field">
@@ -550,7 +539,7 @@ export function QuickCreateForm({
 
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
-        <button className="action-button" disabled={!utilityReady || loading || preparedTaskId === undefined || selectedTemplate === undefined || controlsDisabled} type="submit">
+        <button className="action-button" disabled={!utilityReady || capabilityCatalogLoading || loading || preparedTaskId === undefined || selectedTemplate === undefined || textSelection === undefined || speechSelection === undefined || voice.blocking || (visualMode === "registered" && visualSelection === undefined) || controlsDisabled} type="submit">
           <Play aria-hidden="true" size={17} />
           <span>{t("common.createVideo")}</span>
         </button>
@@ -603,71 +592,21 @@ function NumberField({
   );
 }
 
-function WorkflowSelect({
-  disabled,
-  entries,
-  label,
-  onChange,
-  value,
-}: {
-  readonly disabled: boolean;
-  readonly entries: readonly WorkflowCatalogEntry[];
-  readonly label: string;
-  readonly onChange: (value: string) => void;
-  readonly value: string;
-}): React.JSX.Element {
-  return (
-    <label className="field-label">
-      <span>{label}</span>
-      <select
-        disabled={disabled}
-        onChange={(event) => onChange(event.currentTarget.value)}
-        value={value}
-      >
-        {entries.map((entry) => (
-          <option key={workflowKey(entry)} value={workflowKey(entry)}>
-            {entry.descriptor.display_name} ({entry.descriptor.provider_id})
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
-function workflowOptions(
-  entries: readonly WorkflowCatalogEntry[],
-  capability: "image" | "speech" | "video",
-): readonly WorkflowCatalogEntry[] {
-  return entries.filter(
-    (entry) =>
-      entry.availability === "ready" &&
-      entry.descriptor.capabilities.includes(capability),
-  );
-}
-
-function retainedWorkflowKey(
-  current: string,
-  entries: readonly WorkflowCatalogEntry[],
-): string {
-  return entries.some((entry) => workflowKey(entry) === current)
-    ? current
-    : entries[0] === undefined
-      ? ""
-      : workflowKey(entries[0]);
-}
-
-function workflowKey(entry: WorkflowCatalogEntry): string {
-  const { model_id, provider_id, workflow_id } = entry.descriptor;
-  return JSON.stringify([provider_id, model_id, workflow_id]);
-}
-
-function workflowSelection(entry: WorkflowCatalogEntry): {
-  readonly model_id: string;
-  readonly provider_id: string;
-  readonly workflow_id: string;
-} {
-  const { model_id, provider_id, workflow_id } = entry.descriptor;
-  return { model_id, provider_id, workflow_id };
+function speechDraft(
+  selection: CapabilitySelection,
+  speed: number,
+  referenceAudio: ResourceRef | undefined,
+  voiceId: string | undefined,
+): DraftSpeechInput {
+  const common = {
+    reference_audio: referenceAudio,
+    selection,
+    speed,
+    ...(voiceId === undefined ? {} : { voice_id: voiceId }),
+  };
+  return selection.workflow_id === undefined
+    ? { ...common, mode: "direct" }
+    : { ...common, mode: "workflow" };
 }
 
 function templateKey(template: TemplateSummary): string {

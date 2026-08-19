@@ -12,6 +12,16 @@ export {
   type ActionTransferDurationPolicy,
 } from "./action-transfer-catalog.js";
 export {
+  createUtilityLlmRegistration,
+  isUtilityLlmTemplateIdentity,
+  type UtilityLlmRegistrationInput,
+} from "./llm-composition.js";
+export {
+  createUtilityTtsRegistration,
+  isUtilityTtsTemplateIdentity,
+  type UtilityTtsRegistrationInput,
+} from "./tts-composition.js";
+export {
   UtilityProviderHost,
   UtilityProviderHostError,
   type UtilityProviderHostDependencies,

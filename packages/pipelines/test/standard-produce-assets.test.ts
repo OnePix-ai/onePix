@@ -42,6 +42,17 @@ const template = templateBundleRefSchema.parse({
   id: "onepix.1080x1920.image-default",
   version: "1.0.0",
 });
+const profileId = "provider_profile_01j00000000000000000000000";
+const textSelection = {
+  model_id: "text-reviewed",
+  profile_id: profileId,
+  provider_id: "provider",
+} as const;
+const speechSelection = {
+  model_id: "audio-reviewed",
+  profile_id: profileId,
+  provider_id: "onepix-local",
+} as const;
 
 const audioProbe = (duration: number): NormalizedProbe => ({
   format: { duration, format_name: "wav" },
@@ -108,7 +119,7 @@ const directSpeechDescriptor: StandardCapabilityDescriptor = {
   media_kind: "audio",
   registry_identity: null,
   runninghub_eligible: false,
-  selection: null,
+  selection: speechSelection,
   supports_cancel: false,
 };
 
@@ -123,6 +134,7 @@ function directVisualDescriptor(
     runninghub_eligible: false,
     selection: {
       model_id: `${category}-reviewed`,
+      profile_id: profileId,
       provider_id: "replicate",
     },
     supports_cancel: false,
@@ -143,6 +155,7 @@ function workflowDescriptor(
     runninghub_eligible: adapter === "runninghub",
     selection: {
       model_id: `${mediaKind}-reviewed`,
+      profile_id: profileId,
       provider_id: adapter,
       workflow_id: workflowId,
     },
@@ -168,19 +181,27 @@ function contextFixture(options: ContextOptions = {}): StandardContextV1 {
       mode: "workflow" as const,
       selection: {
         model_id: "audio-reviewed",
+        profile_id: profileId,
         provider_id: "runninghub",
         ...(options.speechWorkflowId === false
           ? {}
           : { workflow_id: "workflow.audio.reviewed" }),
       },
     }
-    : { mode: "local" as const };
+    : { mode: "direct" as const, selection: speechSelection };
   const visual = category === "static"
-    ? { max_prompt_words: 60, min_prompt_words: 30 }
+    ? {
+      max_prompt_words: 60,
+      min_prompt_words: 30,
+      model_id: "image-reviewed",
+      profile_id: profileId,
+      provider_id: "replicate",
+    }
     : {
       max_prompt_words: 60,
       min_prompt_words: 30,
       model_id: `${category}-reviewed`,
+      profile_id: profileId,
       provider_id: options.visualProvider ??
         (options.visualWorkflow ? "runninghub" : "replicate"),
       ...(options.visualWorkflow
@@ -190,10 +211,11 @@ function contextFixture(options: ContextOptions = {}): StandardContextV1 {
   const input = createStandardInput({
     execution: { runninghub_concurrency: options.concurrency ?? 3 },
     mode: "fixed",
-    schema_version: 1,
+    schema_version: 2,
     speech,
     split_mode: "line",
     text: Array.from({ length: frameCount }, (_, index) => `Narration ${index}`).join("\n"),
+    text_selection: textSelection,
     visual,
   }, { defaultTemplate: template });
   const descriptor = {
@@ -787,29 +809,22 @@ describe("Standard produce_assets", () => {
       runninghub_eligible: false,
       selection: {
         model_id: "audio-reviewed",
+        profile_id: profileId,
         provider_id: "runninghub",
       },
       supports_cancel: false,
     };
-    const harness = createHarness({
-      descriptor: (request) => request.media_kind === "audio"
-        ? providerDirectSpeech
-        : directVisualDescriptor(request.media_kind),
-    });
-
-    await expect(produceAssets(
+    expect(() =>
       contextFixture({
         category: "static",
         frameCount: 1,
         speechWorkflow: true,
         speechWorkflowId: false,
-      }),
-      harness.services,
-      new AbortController().signal,
-      harness.runtime,
-    )).rejects.toEqual(planningStateFailure);
-    expect(harness.resolveRequests).toEqual([]);
-    expect(harness.operations).toEqual([]);
+      })
+    ).toThrow();
+    expect(providerDirectSpeech.selection).toMatchObject({
+      profile_id: profileId,
+    });
   });
 
   it("produces ordered image frames, canonical segments, progress, and immutable context", async () => {
@@ -822,11 +837,19 @@ describe("Standard produce_assets", () => {
     );
 
     expect(harness.resolveRequests).toEqual([
-      { media_kind: "audio", registry_identity: null, selection: null },
+      {
+        media_kind: "audio",
+        registry_identity: null,
+        selection: speechSelection,
+      },
       {
         media_kind: "image",
         registry_identity: null,
-        selection: { model_id: "image-reviewed", provider_id: "replicate" },
+        selection: {
+          model_id: "image-reviewed",
+          profile_id: profileId,
+          provider_id: "replicate",
+        },
       },
     ]);
     expect(harness.operations).toEqual([

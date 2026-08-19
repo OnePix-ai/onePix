@@ -13,7 +13,7 @@ export {
   type BatchChildExecutionPort,
   type BatchChildOutcome,
   type BatchChildRequest,
-  type BatchCreateInputV1,
+  type BatchCreateInputV2,
   type BatchCreateOutputV1,
   type BatchExecutionObserver,
   type BatchItemV1,

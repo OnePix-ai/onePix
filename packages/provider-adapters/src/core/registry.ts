@@ -3,18 +3,22 @@ import {
   modelDescriptorSchema,
   providerConfigSnapshotSchema,
   providerDescriptorSchema,
+  providerProfileIdSchema,
   workflowDescriptorSchema,
   ProviderOperationError,
   type ImageGenerationPort,
   type ModelDescriptor,
   type ProviderCapability,
-  type ProviderCapabilityDefaults,
+  type ConfiguredModelCatalogEntry,
+  type ConfiguredWorkflowCatalogEntry,
+  type ExactProviderCapabilityDefaults,
   type ProviderConfigSnapshot,
   type ProviderDescriptor,
   type ProviderRegistryLease,
   type ProviderRegistrySnapshot,
   type ProviderSnapshotId,
-  type SafeProviderProfile,
+  type ProviderProfileId,
+  type SafeProviderProfileV4,
   type SpeechSynthesisPort,
   type TextGenerationPort,
   type VideoGenerationInput,
@@ -25,6 +29,7 @@ import {
 } from "@onepix/model-ports";
 
 import { createProviderFailure } from "./failure.js";
+import { canonicalProviderJson } from "./canonical-json.js";
 import { ProviderConcurrencyRegistry } from "./semaphore.js";
 import {
   directMediaModelBindingKey,
@@ -48,6 +53,7 @@ export interface ProviderAdapterRegistration {
   readonly descriptor: ProviderDescriptor;
   readonly directMediaBindings?: readonly DirectMediaModelBinding[];
   readonly models: readonly ModelDescriptor[];
+  readonly profile_id: ProviderProfileId;
   readonly workflows?: readonly WorkflowDescriptor[];
   createImage?(
     model: ModelDescriptor,
@@ -80,7 +86,7 @@ export interface ProviderAdapterRegistration {
 export interface ProviderAdapterContext {
   readonly concurrency: ProviderConcurrencyRegistry;
   readonly http: ProviderHttpTransport;
-  readonly profile: SafeProviderProfile;
+  readonly profile: SafeProviderProfileV4;
   readonly snapshot_id: ProviderSnapshotId;
 }
 
@@ -103,6 +109,7 @@ interface FrozenRegistration {
   readonly directMediaBindings: Readonly<Record<string, DirectMediaModelBinding>>;
   readonly dispose: () => void;
   readonly models: Readonly<Record<string, ModelDescriptor>>;
+  readonly profile_id: ProviderProfileId;
   readonly source: ProviderAdapterRegistration;
   readonly workflows: Readonly<Record<string, WorkflowDescriptor>>;
 }
@@ -145,11 +152,11 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   #retained = 0;
   #retired = false;
 
-  readonly catalog: readonly ModelDescriptor[];
-  readonly defaults: ProviderCapabilityDefaults;
+  readonly catalog: readonly ConfiguredModelCatalogEntry[];
+  readonly defaults: ExactProviderCapabilityDefaults;
   readonly snapshot: ProviderConfigSnapshot;
   readonly snapshot_id: ProviderSnapshotId;
-  readonly workflow_catalog: readonly WorkflowDescriptor[];
+  readonly workflow_catalog: readonly ConfiguredWorkflowCatalogEntry[];
 
   constructor(options: ImmutableProviderRegistrySnapshotOptions) {
     this.snapshot = freezeValue(providerConfigSnapshotSchema.parse(options.snapshot)) as ProviderConfigSnapshot;
@@ -172,11 +179,19 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     this.#workflows = workflows;
     this.#ownerships = ownerships;
     this.catalog = Object.freeze(Object.values(models)
-      .map((entry) => entry.model)
-      .sort(compareModels));
+      .map(({ model, profile }) => Object.freeze({
+        alias: profile.alias,
+        model,
+        profile_id: profile.profile_id,
+      }))
+      .sort(compareConfiguredModels));
     this.workflow_catalog = Object.freeze(Object.values(workflows)
-      .map((entry) => entry.workflow)
-      .sort(compareWorkflows));
+      .map(({ profile, workflow }) => Object.freeze({
+        alias: profile.alias,
+        profile_id: profile.profile_id,
+        workflow,
+      }))
+      .sort(compareConfiguredWorkflows));
   }
 
   resolveText(selection: CapabilitySelection): TextGenerationPort {
@@ -236,7 +251,11 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
       throw unavailable(selection, resolved);
     }
     const binding = resolved.registration.directMediaBindings[
-      directMediaModelBindingKeyForModel(resolved.model, "video")
+      directMediaModelBindingKeyForModel(
+        resolved.profile.profile_id,
+        resolved.model,
+        "video",
+      )
     ];
     if (binding === undefined) throw unavailable(selection, resolved);
     return Object.freeze([...binding.protocol.input_roles]);
@@ -257,7 +276,7 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     this.#assertUsable();
     const resolved = this.#resolve(selection);
     const workflow = selection.workflow_id === workflowId && selection.workflow_id !== undefined
-      ? this.#workflows[workflowKey(selection.provider_id, selection.model_id, workflowId)]
+      ? this.#workflows[workflowKey(selection.profile_id, selection.model_id, workflowId)]
       : undefined;
     if (!canResolveWorkflow(workflow)) throw unavailable(selection, resolved);
     return workflow.registration.createWorkflow(workflow.model, workflow.workflow, Object.freeze({
@@ -330,7 +349,10 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   }
 
   #resolve(selection: CapabilitySelection): ResolvedModel | undefined {
-    return this.#models[selectionKey(selection.provider_id, selection.model_id)];
+    const resolved = this.#models[selectionKey(selection.profile_id, selection.model_id)];
+    return resolved?.profile.provider_id === selection.provider_id
+      ? resolved
+      : undefined;
   }
 
   #release(): void {
@@ -408,7 +430,8 @@ function createRegistrations(
     }
     const connection = freezeConnectionCapability(registration.connection);
     const descriptor = freezeValue(providerDescriptorSchema.parse(registration.descriptor)) as ProviderDescriptor;
-    if (registrations[descriptor.provider_id] !== undefined) throw invalidConfiguration();
+    const profileId = providerProfileIdSchema.parse(registration.profile_id);
+    if (registrations[profileId] !== undefined) throw invalidConfiguration();
     if ((registration.workflows?.length ?? 0) !== 0 && registration.createWorkflow === undefined) {
       throw invalidConfiguration();
     }
@@ -456,7 +479,8 @@ function createRegistrations(
         binding.protocol.provider_id !== descriptor.provider_id ||
         !sameAdapter(binding.protocol.adapter, descriptor.adapter) ||
         !descriptor.capabilities.includes(binding.protocol.capability) ||
-        !directMediaModelBindingMatchesModel(binding, registeredModel)
+        binding.profile_id !== profileId ||
+        !directMediaModelBindingMatchesModel(binding, profileId, registeredModel)
       ) {
         throw invalidConfiguration();
       }
@@ -469,7 +493,7 @@ function createRegistrations(
       registration,
     );
 
-    registrations[descriptor.provider_id] = Object.freeze({
+    registrations[profileId] = Object.freeze({
       connection,
       createImage: registration.createImage,
       createSpeech: registration.createSpeech,
@@ -481,6 +505,7 @@ function createRegistrations(
       directMediaBindings: Object.freeze(directMediaBindings),
       dispose: registration.dispose,
       models: Object.freeze(models),
+      profile_id: profileId,
       source: registration,
       workflows: Object.freeze(workflows),
     });
@@ -494,22 +519,28 @@ function createModels(
 ): Readonly<Record<string, ResolvedModel>> {
   const models = Object.create(null) as Record<string, ResolvedModel>;
   for (const profile of snapshot.profiles) {
-    const registration = registrations[profile.provider_id];
-    if (registration === undefined || !sameAdapter(profile.adapter, registration.descriptor.adapter)) {
+    const registration = registrations[profile.profile_id];
+    if (
+      registration === undefined ||
+      !registrationMatchesProfile(registration, profile)
+    ) {
       throw invalidConfiguration();
     }
     for (const model of profile.models) {
       const registeredModel = registration.models[model.model_id];
-      const key = selectionKey(model.provider_id, model.model_id);
+      const key = selectionKey(profile.profile_id, model.model_id);
       if (
         models[key] !== undefined ||
         registeredModel === undefined ||
-        !sameModelIdentity(model, registeredModel)
+        !sameModelAuthority(model, registeredModel)
       ) {
         throw invalidConfiguration();
       }
       models[key] = Object.freeze({ model, profile, registration, registeredModel });
     }
+  }
+  if (Object.keys(registrations).length !== snapshot.profiles.length) {
+    throw invalidConfiguration();
   }
   return Object.freeze(models);
 }
@@ -521,7 +552,11 @@ function createWorkflows(
   for (const model of Object.values(models)) {
     for (const workflow of Object.values(model.registration.workflows)) {
       if (workflow.model_id !== model.model.model_id) continue;
-      const key = workflowKey(workflow.provider_id, workflow.model_id, workflow.workflow_id);
+      const key = workflowKey(
+        model.profile.profile_id,
+        workflow.model_id,
+        workflow.workflow_id,
+      );
       if (workflows[key] !== undefined) throw invalidConfiguration();
       const resolved = Object.freeze({ ...model, workflow });
       if (canResolveWorkflow(resolved)) workflows[key] = resolved;
@@ -541,7 +576,7 @@ function validateWorkflowReadiness(
       !model.model.capabilities.includes("workflow")
     ) continue;
     const hasReadyWorkflow = Object.values(workflows).some((workflow) =>
-      workflow.model.provider_id === model.model.provider_id &&
+      workflow.profile.profile_id === model.profile.profile_id &&
       workflow.model.model_id === model.model.model_id
     );
     if (!hasReadyWorkflow) throw invalidConfiguration();
@@ -549,18 +584,21 @@ function validateWorkflowReadiness(
 }
 
 function validateDefaults(
-  defaults: ProviderCapabilityDefaults,
+  defaults: ExactProviderCapabilityDefaults,
   models: Readonly<Record<string, ResolvedModel>>,
   workflows: Readonly<Record<string, ResolvedWorkflow>>,
 ): void {
   for (const capability of CAPABILITIES) {
     const selection = defaults[capability];
     if (selection === undefined) continue;
-    const resolved = models[selectionKey(selection.provider_id, selection.model_id)];
+    const resolved = models[selectionKey(selection.profile_id, selection.model_id)];
+    if (resolved?.profile.provider_id !== selection.provider_id) {
+      throw invalidConfiguration();
+    }
     if (capability === "workflow") {
       const workflow = selection.workflow_id === undefined
         ? undefined
-        : workflows[workflowKey(selection.provider_id, selection.model_id, selection.workflow_id)];
+        : workflows[workflowKey(selection.profile_id, selection.model_id, selection.workflow_id)];
       if (!canResolveWorkflow(workflow)) throw invalidConfiguration();
       continue;
     }
@@ -639,11 +677,23 @@ function hasExactDirectMediaBinding(
   capability: DirectMediaCapability,
 ): boolean {
   const binding = resolved.registration.directMediaBindings[
-    directMediaModelBindingKeyForModel(resolved.model, capability)
+    directMediaModelBindingKeyForModel(
+      resolved.profile.profile_id,
+      resolved.model,
+      capability,
+    )
   ];
   return binding !== undefined &&
-    directMediaModelBindingMatchesModel(binding, resolved.model) &&
-    directMediaModelBindingMatchesModel(binding, resolved.registeredModel);
+    directMediaModelBindingMatchesModel(
+      binding,
+      resolved.profile.profile_id,
+      resolved.model,
+    ) &&
+    directMediaModelBindingMatchesModel(
+      binding,
+      resolved.profile.profile_id,
+      resolved.registeredModel,
+    );
 }
 
 function validateDirectMediaReadiness(
@@ -662,8 +712,19 @@ function validateDirectMediaReadiness(
       throw invalidConfiguration();
     }
     for (const model of capableModels) {
-      const binding = bindings[directMediaModelBindingKeyForModel(model, capability)];
-      if (binding === undefined || !directMediaModelBindingMatchesModel(binding, model)) {
+      const binding = bindings[directMediaModelBindingKeyForModel(
+        registration.profile_id,
+        model,
+        capability,
+      )];
+      if (
+        binding === undefined ||
+        !directMediaModelBindingMatchesModel(
+          binding,
+          registration.profile_id,
+          model,
+        )
+      ) {
         throw invalidConfiguration();
       }
     }
@@ -779,12 +840,12 @@ function unavailableState(): TypeError {
   return new TypeError("Provider registry is unavailable");
 }
 
-function selectionKey(providerId: string, modelId: string): string {
-  return `${providerId}\u0000${modelId}`;
+function selectionKey(profileId: string, modelId: string): string {
+  return JSON.stringify([profileId, modelId]);
 }
 
-function workflowKey(providerId: string, modelId: string, workflowId: string): string {
-  return `${providerId}\u0000${modelId}\u0000${workflowId}`;
+function workflowKey(profileId: string, modelId: string, workflowId: string): string {
+  return JSON.stringify([profileId, modelId, workflowId]);
 }
 
 function sameAdapter(
@@ -794,31 +855,47 @@ function sameAdapter(
   return left.id === right.id && left.version === right.version;
 }
 
-function sameModelIdentity(left: ModelDescriptor, right: ModelDescriptor): boolean {
+function sameModelAuthority(left: ModelDescriptor, right: ModelDescriptor): boolean {
+  return canonicalProviderJson(left) === canonicalProviderJson(right);
+}
+
+function compareConfiguredModels(
+  left: ConfiguredModelCatalogEntry,
+  right: ConfiguredModelCatalogEntry,
+): number {
   return (
-    left.provider_id === right.provider_id &&
-    left.model_id === right.model_id &&
-    left.version === right.version &&
-    sameAdapter(left.adapter, right.adapter)
+    left.profile_id.localeCompare(right.profile_id) ||
+    left.model.provider_id.localeCompare(right.model.provider_id) ||
+    left.model.model_id.localeCompare(right.model.model_id) ||
+    left.model.version.localeCompare(right.model.version)
   );
 }
 
-function compareModels(left: ModelDescriptor, right: ModelDescriptor): number {
+function compareConfiguredWorkflows(
+  left: ConfiguredWorkflowCatalogEntry,
+  right: ConfiguredWorkflowCatalogEntry,
+): number {
   return (
-    left.provider_id.localeCompare(right.provider_id) ||
-    left.model_id.localeCompare(right.model_id) ||
-    left.version.localeCompare(right.version) ||
-    left.adapter.id.localeCompare(right.adapter.id) ||
-    left.adapter.version.localeCompare(right.adapter.version)
+    left.profile_id.localeCompare(right.profile_id) ||
+    left.workflow.provider_id.localeCompare(right.workflow.provider_id) ||
+    left.workflow.model_id.localeCompare(right.workflow.model_id) ||
+    left.workflow.workflow_id.localeCompare(right.workflow.workflow_id)
   );
 }
 
-function compareWorkflows(left: WorkflowDescriptor, right: WorkflowDescriptor): number {
-  return (
-    left.provider_id.localeCompare(right.provider_id) ||
-    left.model_id.localeCompare(right.model_id) ||
-    left.workflow_id.localeCompare(right.workflow_id)
-  );
+function registrationMatchesProfile(
+  registration: FrozenRegistration,
+  profile: SafeProviderProfileV4,
+): boolean {
+  const capabilities = [...new Set(profile.models.flatMap(({ capabilities: values }) => values))]
+    .sort();
+  return registration.profile_id === profile.profile_id &&
+    registration.descriptor.provider_id === profile.provider_id &&
+    registration.descriptor.display_name === profile.display_name &&
+    sameAdapter(registration.descriptor.adapter, profile.adapter) &&
+    canonicalProviderJson([...registration.descriptor.capabilities].sort()) ===
+      canonicalProviderJson(capabilities) &&
+    Object.keys(registration.models).length === profile.models.length;
 }
 
 function freezeValue(value: unknown): unknown {

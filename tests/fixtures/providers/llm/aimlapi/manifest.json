@@ -1,0 +1,25 @@
+{
+  "authority": {
+    "binding": { "auth": "bearer", "base_path": "/v1", "chat_path": "/chat/completions", "codec": "openai-chat", "credential_placement": { "kind": "bearer" }, "endpoint_policy": "fixed-https", "models_path": null, "stream": false },
+    "template": { "adapter": { "id": "llm-text", "version": "1.0.0" }, "credential_kind": "bearer", "default_origin": "https://api.aimlapi.com", "endpoint_kind": "https" }
+  },
+  "error_cases": [
+    { "body": "{\"error\":\"fixture-private-body\"}", "expected": { "code": "UPSTREAM_REJECTED", "phase": "submit", "retryable": false }, "headers": {}, "kind": "http-status", "name": "bad-request", "status": 400 },
+    { "body": "{\"error\":\"fixture-private-body\"}", "expected": { "code": "AUTHENTICATION_FAILED", "phase": "submit", "retryable": false }, "headers": {}, "kind": "http-status", "name": "authentication", "status": 401 },
+    { "body": "{\"error\":\"fixture-private-body\"}", "expected": { "code": "PERMISSION_DENIED", "phase": "submit", "retryable": false }, "headers": {}, "kind": "http-status", "name": "permission", "status": 403 },
+    { "body": "{\"error\":\"fixture-private-body\"}", "expected": { "code": "RATE_LIMITED", "phase": "submit", "retry_after_ms": 2000, "retryable": true }, "headers": { "retry-after": "2" }, "kind": "http-status", "name": "rate-limit", "status": 429 },
+    { "body": "{\"error\":\"fixture-private-body\"}", "expected": { "code": "UPSTREAM_UNAVAILABLE", "phase": "submit", "retryable": true }, "headers": {}, "kind": "http-status", "name": "server", "status": 500 },
+    { "body": "{\"choices\":", "expected": { "code": "OUTPUT_INVALID", "phase": "decode", "retryable": false }, "headers": {}, "kind": "response", "name": "malformed-json", "status": 200 },
+    { "body": "{\"choices\":[],\"choices\":[],\"model\":\"aimlapi-fixture-model\"}", "expected": { "code": "OUTPUT_INVALID", "phase": "decode", "retryable": false }, "headers": {}, "kind": "response", "name": "duplicate-keys", "status": 200 },
+    { "body": "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Quiet city\",\"role\":\"assistant\"}},{\"finish_reason\":\"stop\",\"index\":1,\"message\":{\"content\":\"Second city\",\"role\":\"assistant\"}}],\"model\":\"aimlapi-fixture-model\"}", "expected": { "code": "OUTPUT_INVALID", "phase": "decode", "retryable": false }, "headers": {}, "kind": "response", "name": "multiple-choices", "status": 200 },
+    { "expected": { "code": "TIMEOUT", "phase": "connect", "retryable": true }, "kind": "transport", "name": "timeout" },
+    { "expected": { "code": "CANCELLED", "phase": "cancel", "retryable": false }, "kind": "cancellation", "name": "cancellation" },
+    { "body": { "byte": 115, "length": 1048577 }, "expected": { "code": "AUTHENTICATION_FAILED", "phase": "submit", "retryable": false }, "headers": {}, "kind": "oversized-status", "name": "oversized-non2xx", "status": 401 }
+  ],
+  "model_id": "aimlapi-fixture-model",
+  "protocol_source": { "reviewed_at": "2026-08-15", "url": "https://docs.aimlapi.com/api-references/text-models-llm/openai/o1-preview" },
+  "request": { "body": "{\"max_tokens\":64,\"messages\":[{\"content\":\"Return one quiet city.\",\"role\":\"user\"}],\"model\":\"aimlapi-fixture-model\",\"n\":1,\"stream\":false,\"temperature\":0.25}", "credential_placement": { "kind": "bearer" }, "headers": { "accept": "application/json", "content-type": "application/json" }, "method": "POST", "target": "https://api.aimlapi.com/v1/chat/completions" },
+  "response": { "body": "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Quiet city\",\"role\":\"assistant\"}}],\"model\":\"aimlapi-fixture-model\",\"usage\":{\"completion_tokens\":2,\"prompt_tokens\":4,\"total_tokens\":6}}", "expected": { "adapter": { "id": "llm-text", "version": "1.0.0" }, "diagnostics": [], "response": "Quiet city", "response_format": "text", "usage": { "input_tokens": 4, "output_tokens": 2, "total_tokens": 6 } }, "headers": {}, "status": 200 },
+  "template_id": "aimlapi",
+  "template_version": 1
+}

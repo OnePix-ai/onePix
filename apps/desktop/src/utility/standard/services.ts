@@ -7,9 +7,11 @@ import type {
 } from "@onepix/application";
 import {
   createStandardInput,
+  recoverStandardInputV1,
   standardDraftInputSchema,
   type CapabilitySelection,
-  type StandardInputV1,
+  type StandardInputV2,
+  type StandardV1VisualRecoveryContext,
 } from "@onepix/application";
 import {
   artifactRecordSchema,
@@ -26,12 +28,14 @@ import {
 import { inspectPng, type VerifiedFfmpegRuntime } from "@onepix/media/node";
 import {
   ProviderOperationError,
+  parseSpeechRequest,
   providerSnapshotIdSchema,
   speechSynthesisResultSchema,
   workflowDescriptorSchema,
   type ProviderConfigSnapshot,
   type ProviderRegistryLease,
   type SpeechSynthesisPort,
+  type SpeechSynthesisRequest,
   type TextGenerationPort,
 } from "@onepix/model-ports";
 import {
@@ -70,6 +74,7 @@ import {
 } from "./content-service.js";
 import {
   createDeterministicStandardCapabilities,
+  deterministicProviderProfileId,
 } from "./deterministic-capabilities.js";
 import {
   StandardArtifactManifestRegistry,
@@ -150,7 +155,7 @@ export interface UtilityStandardServiceDependencies {
 }
 
 export interface UtilityStandardRequestFactory {
-  create(value: unknown): Promise<StandardInputV1>;
+  create(value: unknown): Promise<StandardInputV2>;
 }
 
 export interface UtilityStandardAssembly {
@@ -196,6 +201,9 @@ export function createUtilityStandardServices(
     : unavailableSpeech();
   const registrations = [
     ...(deterministic?.registrations ?? []),
+    ...(dependencies.fixtureCapabilities
+      ? [deterministicSpeechRegistration(speech)]
+      : []),
     ...(dependencies.capabilities ?? []),
   ];
   const capabilityRegistry = new UtilityStandardCapabilityRegistry(
@@ -206,6 +214,9 @@ export function createUtilityStandardServices(
     ids: dependencies.ids,
     selection: dependencies.textSelection ?? {
       model_id: dependencies.fixtureCapabilities ? "fixture" : "configured",
+      profile_id: dependencies.fixtureCapabilities
+        ? deterministicProviderProfileId
+        : "provider_profile_00000000000000000000000001",
       provider_id: dependencies.fixtureCapabilities
         ? "deterministic"
         : "configured",
@@ -252,6 +263,7 @@ export function createUtilityStandardServices(
     frameRenderer,
     ids: dependencies.ids,
     media,
+    registry: capabilityRegistry,
     speech,
     visual,
   });
@@ -307,17 +319,9 @@ export function createUtilityStandardServices(
   };
   const taskServices: UtilityStandardTaskServiceFactory = Object.freeze({
     create(lease: ProviderRegistryLease) {
-      const selection = lease.defaults.text;
-      if (selection === undefined) throw providerCapabilityMissing;
-      const taskText = lazyTaskText(lease, selection);
-      const taskSpeech = dependencies.fixtureCapabilities
-        ? speech
-        : resolveTaskSpeech(lease);
       const taskCapabilityRegistry = new UtilityStandardCapabilityRegistry([
         ...registrations,
-        ...(dependencies.fixtureCapabilities
-          ? []
-          : [taskSpeechRegistration()]),
+        ...(dependencies.fixtureCapabilities ? [] : directSpeechRegistrations(lease)),
         ...directMediaRegistrations(lease),
         ...workflowRegistrations(lease),
       ]);
@@ -332,13 +336,19 @@ export function createUtilityStandardServices(
         frameRenderer,
         ids: dependencies.ids,
         media,
-        speech: taskSpeech,
+        registry: taskCapabilityRegistry,
         visual: taskVisual,
       });
       const providerSnapshot = providerSnapshotTrace(lease.snapshot_id);
       const taskContext: ProviderTaskContext = {
         definition: createStandardDefinition({
           provider_snapshot: providerSnapshot,
+          recover_legacy_input: (value, context) =>
+            recoverStandardInputV1(
+              value,
+              lease.snapshot,
+              retainedVisualContext(context, lease.workflow_catalog),
+            ),
         }),
         lease,
         services: Object.freeze({
@@ -347,8 +357,16 @@ export function createUtilityStandardServices(
           capabilities: taskCapabilityRegistry,
           content: new StandardContentService({
             ids: dependencies.ids,
-            selection,
-            text: taskText,
+            resolveText(selection) {
+              try {
+                return lease.resolveText(selection);
+              } catch (error) {
+                if (error instanceof ProviderOperationError) {
+                  throw mapProviderFailure(error.failure);
+                }
+                throw error;
+              }
+            },
           }),
         }),
         snapshot: lease.snapshot,
@@ -374,18 +392,41 @@ export function createUtilityStandardServices(
   });
 }
 
-function lazyTaskText(
-  lease: ProviderRegistryLease,
-  selection: CapabilitySelection,
-): TextGenerationPort {
-  let resolved: TextGenerationPort | undefined;
-  const text: TextGenerationPort = {
-    generate(request, signal) {
-      resolved ??= lease.resolveText(selection);
-      return resolved.generate(request, signal);
-    },
-  };
-  return Object.freeze(text);
+function retainedVisualContext(
+  context: unknown,
+  workflowCatalog: ProviderRegistryLease["workflow_catalog"],
+): StandardV1VisualRecoveryContext | undefined {
+  if (
+    context === null ||
+    typeof context !== "object" ||
+    !("template_category" in context) ||
+    !("template" in context) ||
+    context.template === null ||
+    typeof context.template !== "object" ||
+    !("media_workflow" in context.template)
+  ) {
+    return undefined;
+  }
+  const category = context.template_category;
+  const mediaWorkflow = context.template.media_workflow;
+  if (
+    category !== "image" &&
+    category !== "static" &&
+    category !== "video"
+  ) {
+    return undefined;
+  }
+  if (
+    (category === "static" && mediaWorkflow !== null) ||
+    (category !== "static" && typeof mediaWorkflow !== "string")
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    category,
+    media_workflow: category === "static" ? null : mediaWorkflow as string,
+    workflow_catalog: workflowCatalog,
+  });
 }
 
 function directMediaRegistrations(
@@ -393,10 +434,11 @@ function directMediaRegistrations(
 ): readonly UtilityStandardCapabilityRegistration[] {
   const registrations: UtilityStandardCapabilityRegistration[] = [];
   for (const mediaKind of ["image", "video"] as const) {
-    for (const model of lease.catalog) {
+    for (const { model, profile_id } of lease.catalog) {
       if (!model.capabilities.includes(mediaKind)) continue;
       const selection = {
         model_id: model.model_id,
+        profile_id,
         provider_id: model.provider_id,
       };
       try {
@@ -413,10 +455,12 @@ function directMediaRegistrations(
           registrations.push(Object.freeze({
             descriptor,
             image: lease.resolveImage(selection),
+            profile_id,
           }));
         } else {
           registrations.push(Object.freeze({
             descriptor,
+            profile_id,
             video: lease.resolveVideo(selection),
           }));
         }
@@ -437,19 +481,46 @@ function directMediaRegistrations(
   return Object.freeze(registrations);
 }
 
-function resolveTaskSpeech(
+function directSpeechRegistrations(
   lease: ProviderRegistryLease,
-): SpeechSynthesisPort {
-  const selection = lease.defaults.speech;
-  if (selection === undefined) return unavailableSpeech();
-  try {
-    return lease.resolveSpeech(selection);
-  } catch (error) {
-    if (error instanceof ProviderOperationError) {
-      throw mapProviderFailure(error.failure, "Speech");
+): readonly UtilityStandardCapabilityRegistration[] {
+  const registrations: UtilityStandardCapabilityRegistration[] = [];
+  for (const { model, profile_id } of lease.catalog) {
+    if (!model.capabilities.includes("speech")) continue;
+    const selection = Object.freeze({
+      model_id: model.model_id,
+      profile_id,
+      provider_id: model.provider_id,
+    });
+    try {
+      const registration: UtilityStandardCapabilityRegistration = {
+        descriptor: {
+          adapter: model.adapter,
+          execution: "direct",
+          media_kind: "audio",
+          registry_identity: null,
+          runninghub_eligible: false,
+          selection,
+          supports_cancel: false,
+        },
+        profile_id,
+        speech: lease.resolveSpeech(selection),
+      };
+      registrations.push(Object.freeze(registration));
+    } catch (error) {
+      if (
+        error instanceof ProviderOperationError &&
+        error.failure.code === "CAPABILITY_UNAVAILABLE"
+      ) {
+        continue;
+      }
+      if (error instanceof ProviderOperationError) {
+        throw mapProviderFailure(error.failure, "Speech");
+      }
+      throw error;
     }
-    throw new Error("Speech provider resolution failed");
   }
+  return Object.freeze(registrations);
 }
 
 function workflowRegistrations(
@@ -457,9 +528,10 @@ function workflowRegistrations(
 ): readonly UtilityStandardCapabilityRegistration[] {
   const registrations: UtilityStandardCapabilityRegistration[] = [];
   for (const value of lease.workflow_catalog) {
-    const workflow = workflowDescriptorSchema.parse(value);
+    const workflow = workflowDescriptorSchema.parse(value.workflow);
     const selection = Object.freeze({
       model_id: workflow.model_id,
+      profile_id: value.profile_id,
       provider_id: workflow.provider_id,
       workflow_id: workflow.workflow_id,
     });
@@ -479,14 +551,21 @@ function workflowRegistrations(
         media_kind: capability === "speech" ? "audio" : capability,
         registry_identity: workflow.workflow_id,
         runninghub_eligible: workflow.adapter.id === "runninghub",
-        selection,
+        selection: Object.freeze({
+          model_id: selection.model_id,
+          profile_id: selection.profile_id,
+          provider_id: selection.provider_id,
+          workflow_id: selection.workflow_id,
+        }),
         supports_cancel: workflow.supports_cancel,
       };
       registrations.push(Object.freeze({
         descriptor,
+        profile_id: value.profile_id,
         workflow: port,
         workflow_identity: Object.freeze({
           adapter: workflow.adapter,
+          profile_id: value.profile_id,
           snapshot_id: lease.snapshot_id,
           workflow_digest: workflow.digest,
         }),
@@ -496,11 +575,6 @@ function workflowRegistrations(
   return Object.freeze(registrations);
 }
 
-const providerCapabilityMissing = Object.freeze(onePixErrorRecordSchema.parse({
-  code: "CONFIG_MISSING",
-  message: "Text provider is not configured",
-  retryable: false,
-}));
 const speechProviderMissing = Object.freeze(onePixErrorRecordSchema.parse({
   code: "CONFIG_MISSING",
   message: "Speech provider is not configured",
@@ -525,7 +599,8 @@ function createAssets(dependencies: {
   readonly frameRenderer: FrameRenderService;
   readonly ids: UtilityStandardIds;
   readonly media: StandardMediaService;
-  readonly speech: SpeechSynthesisPort;
+  readonly registry: UtilityStandardCapabilityRegistry;
+  readonly speech?: SpeechSynthesisPort | undefined;
   readonly visual: StandardVisualService;
 }): StandardAssetPort {
   const frameIds = new Map<string, string>();
@@ -595,9 +670,38 @@ function createAssets(dependencies: {
       throwIfAborted(signal);
       let providerResult: unknown;
       try {
-        providerResult = await dependencies.speech.synthesize(request, signal);
+        let speechPort: SpeechSynthesisPort;
+        let speechRequest: SpeechSynthesisRequest;
+        if (request.selection === undefined) {
+          if (dependencies.speech === undefined) throw speechProviderMissing;
+          speechPort = dependencies.speech;
+          speechRequest = request;
+        } else {
+          const registration = dependencies.registry.registration({
+            media_kind: "audio",
+            registry_identity: null,
+            selection: request.selection,
+          });
+          if (
+            registration.descriptor.execution !== "direct" ||
+            registration.speech === undefined
+          ) {
+            throw speechProviderMissing;
+          }
+          speechPort = registration.speech;
+          const { selection: _selection, ...baseRequest } = request;
+          speechRequest = baseRequest;
+        }
+        providerResult = await speechPort.synthesize(
+          parseSpeechRequest(speechRequest),
+          signal,
+        );
       } catch (error) {
         if (error === speechProviderMissing) throw error;
+        const missing = onePixErrorRecordSchema.safeParse(error);
+        if (missing.success && missing.data.code === "CONFIG_MISSING") {
+          throw speechProviderMissing;
+        }
         if (error instanceof ProviderOperationError) {
           throw mapProviderFailure(error.failure, "Speech");
         }
@@ -733,7 +837,7 @@ function createRequestFactory(
   catalog: UtilityStandardServiceDependencies["templateCatalog"],
 ): UtilityStandardRequestFactory {
   return Object.freeze({
-    async create(value: unknown): Promise<StandardInputV1> {
+    async create(value: unknown): Promise<StandardInputV2> {
       const draft = standardDraftInputSchema.parse(value);
       if (draft.template !== undefined) {
         return createStandardInput(draft, {
@@ -787,17 +891,25 @@ async function exactArtifactRecord(
   return matches[0]!;
 }
 
-function taskSpeechRegistration(): UtilityStandardCapabilityRegistration {
+function deterministicSpeechRegistration(
+  speech: SpeechSynthesisPort,
+): UtilityStandardCapabilityRegistration {
   return {
     descriptor: {
-      adapter: { id: "local", version: "1.0.0" },
+      adapter: { id: "deterministic", version: "1.0.0" },
       execution: "direct",
       media_kind: "audio",
       registry_identity: null,
       runninghub_eligible: false,
-      selection: null,
+      selection: {
+        model_id: "fixture",
+        profile_id: deterministicProviderProfileId,
+        provider_id: "deterministic",
+      },
       supports_cancel: false,
     },
+    profile_id: deterministicProviderProfileId,
+    speech,
   };
 }
 

@@ -6,7 +6,7 @@ import {
 } from "@onepix/domain";
 import { z } from "zod";
 
-import { standardDraftInputSchema, standardGenerateConfigurationSchema, type StandardDraftInputV1 } from "../standard/index.js";
+import { standardDraftInputSchema, standardGenerateConfigurationSchema, type StandardDraftInputV2 } from "../standard/index.js";
 
 const maxTextCodePoints = 100_000;
 const maxTitleCodePoints = 200;
@@ -27,7 +27,7 @@ export const nonBlankTitleSchema = nonBlankText(maxTitleCodePoints);
 
 export const batchCreateInputSchema = z.object({
   configuration: standardGenerateConfigurationSchema,
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   title_prefix: nonBlankTitleSchema.optional(),
   topics: z.array(nonBlankTopicSchema).min(1).max(100),
 }).strict();
@@ -111,10 +111,10 @@ export const batchCreateOutputSchema = z.object({
   }
 });
 
-export type BatchCreateInputV1 = z.output<typeof batchCreateInputSchema>;
+export type BatchCreateInputV2 = z.output<typeof batchCreateInputSchema>;
 export type BatchCreateOutputV1 = z.output<typeof batchCreateOutputSchema>;
 export type BatchItemV1 = z.output<typeof batchItemSchema>;
-export type BatchChildRequest = Extract<StandardDraftInputV1, { mode: "generate" }>;
+export type BatchChildRequest = Extract<StandardDraftInputV2, { mode: "generate" }>;
 
 export type BatchChildOutcome =
   | { readonly output: unknown; readonly status: "succeeded" }
@@ -143,14 +143,14 @@ export interface BatchExecutionObserver {
 }
 
 export function createBatchChildRequest(
-  configuration: BatchCreateInputV1["configuration"],
+  configuration: BatchCreateInputV2["configuration"],
   topic: string,
   titlePrefix: string | undefined,
 ): BatchChildRequest {
   const parsed = standardDraftInputSchema.parse({
     ...configuration,
     mode: "generate",
-    schema_version: 1,
+    schema_version: 2,
     text: topic,
     title: titlePrefix === undefined ? topic : `${titlePrefix} - ${topic}`,
   });

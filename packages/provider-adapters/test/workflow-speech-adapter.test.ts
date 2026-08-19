@@ -20,6 +20,7 @@ const CORRELATION_ID = "correlation_01j00000000000000000000000";
 const EXTERNAL_REF = "prompt_01";
 const SELECTION: CapabilitySelection = {
   model_id: "workflow-runtime",
+  profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "comfyui.local",
   workflow_id: "tts-edge",
 };
@@ -129,6 +130,7 @@ describe("WorkflowSpeechAdapter", () => {
     expect(port.collect).toHaveBeenCalledWith({
       correlation_id: CORRELATION_ID,
       external_task_ref: EXTERNAL_REF,
+      profile_id: SELECTION.profile_id,
       task_id: TASK_ID,
     }, expect.any(AbortSignal));
     expect(finalizer.finalize).toHaveBeenCalledWith({
@@ -239,6 +241,7 @@ describe("WorkflowSpeechAdapter", () => {
     expect(port.cancel).toHaveBeenCalledWith({
       correlation_id: CORRELATION_ID,
       external_task_ref: EXTERNAL_REF,
+      profile_id: SELECTION.profile_id,
       task_id: TASK_ID,
     }, expect.any(AbortSignal));
   });

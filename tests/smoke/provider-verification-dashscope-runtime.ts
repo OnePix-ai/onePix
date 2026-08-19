@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import {
   type CredentialResolverPort,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   videoGenerationRequestSchema,
 } from "@onepix/model-ports";
 import {
@@ -303,6 +303,7 @@ async function executeProductionComposition(
   try {
     const video = registry.resolveVideo({
       model_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.model_id,
+      profile_id: PROFILE_ID,
       provider_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.provider_id,
     });
     const result = await video.generate(videoGenerationRequestSchema.parse({
@@ -313,6 +314,7 @@ async function executeProductionComposition(
       prompt: RC_PROMPT,
       selection: {
         model_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.model_id,
+        profile_id: PROFILE_ID,
         provider_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.provider_id,
       },
       task_id: TASK_ID,
@@ -359,8 +361,10 @@ function createSnapshot() {
     PROVIDER_VERIFICATION_DASHSCOPE_RC.model_id,
   );
   if (parameters === undefined) throw new TypeError("ProviderVerification DashScope model is unavailable");
-  const profile: SafeProviderProfile = {
+  const profile: SafeProviderProfileV4 = {
     adapter: PROVIDER_VERIFICATION_DASHSCOPE_RC.adapter,
+    alias: "dashscope-provider-verification",
+    config: {},
     credential_kind: "bearer",
     credential_ref: CREDENTIAL_REF,
     display_name: "DashScope ProviderVerification RC",
@@ -390,17 +394,20 @@ function createSnapshot() {
     profile_id: PROFILE_ID,
     provider_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.provider_id,
     result_origins: [PROVIDER_VERIFICATION_DASHSCOPE_RC.result_origin],
+    template_id: "dashscope-media",
+    template_version: 1,
   };
   return createProviderConfigSnapshot({
     defaults: {
       video: {
         model_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.model_id,
+        profile_id: PROFILE_ID,
         provider_id: PROVIDER_VERIFICATION_DASHSCOPE_RC.provider_id,
       },
     },
     profiles: [profile],
     revision: 1,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 

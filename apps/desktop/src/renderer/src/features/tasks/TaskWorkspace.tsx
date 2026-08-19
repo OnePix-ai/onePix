@@ -1,6 +1,7 @@
 import type { BatchEvent, TaskEvent } from "../../../../preload/api.js";
 import type {
-  DesktopBatchCreateInputV1,
+  DesktopBatchCreateInputV2,
+  RendererCapabilityCatalog,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
 import type { AgentDocumentViewV1 } from "@onepix/contracts";
@@ -102,6 +103,9 @@ export function TaskWorkspace({
   const [activity, setActivity] = useState<TaskActivityState>();
   const [batchActivity, setBatchActivity] = useState<BatchActivityState>();
   const [agentActive, setAgentActive] = useState(false);
+  const [capabilityCatalog, setCapabilityCatalog] =
+    useState<RendererCapabilityCatalog>({ defaults: {}, entries: [] });
+  const [capabilityCatalogLoading, setCapabilityCatalogLoading] = useState(true);
   const [creationSurface, setCreationSurface] = useState<"agent" | "direct">(
     initialTaskDraft === undefined
       ? defaultCreationSurface
@@ -120,6 +124,7 @@ export function TaskWorkspace({
   const activityRef = useRef<TaskActivityState | undefined>(undefined);
   const batchActivityRef = useRef<BatchActivityState | undefined>(undefined);
   const controlGeneration = useRef(0);
+  const catalogGeneration = useRef(0);
   const controlInFlight = useRef(false);
   const mounted = useRef(false);
   const ownerRef = useRef<SubscriptionOwner | undefined>(undefined);
@@ -178,6 +183,7 @@ export function TaskWorkspace({
     return () => {
       mounted.current = false;
       controlGeneration.current += 1;
+      catalogGeneration.current += 1;
       taskGeneration.current += 1;
       controlInFlight.current = false;
       releaseOwner();
@@ -314,13 +320,13 @@ export function TaskWorkspace({
     }
   }, [releaseOwner, replaceBatchActivity]);
 
-  const onBatchStarting = useCallback((input: DesktopBatchCreateInputV1) => {
+  const onBatchStarting = useCallback((input: DesktopBatchCreateInputV2) => {
     releaseOwner();
     replaceActivity(undefined);
     replaceBatchActivity({ phase: "starting", topics: input.topics });
   }, [releaseOwner, replaceActivity, replaceBatchActivity]);
 
-  const onBatchStartFailed = useCallback((input: DesktopBatchCreateInputV1) => {
+  const onBatchStartFailed = useCallback((input: DesktopBatchCreateInputV2) => {
     releaseOwner();
     replaceBatchActivity({
       error: "Batch could not be started",
@@ -331,7 +337,7 @@ export function TaskWorkspace({
 
   const onBatchStarted = useCallback((
     batchId: string,
-    input: DesktopBatchCreateInputV1,
+    input: DesktopBatchCreateInputV2,
   ) => {
     if (!mounted.current) {
       void api.batch.cancel(batchId).catch(() => undefined);
@@ -508,6 +514,28 @@ export function TaskWorkspace({
     ].includes(batchActivity.phase)
   );
   const active = taskActive || batchActive || agentActive;
+  useEffect(() => {
+    const generation = ++catalogGeneration.current;
+    if (active) return;
+    if (!utilityReady) {
+      setCapabilityCatalog({ defaults: {}, entries: [] });
+      setCapabilityCatalogLoading(false);
+      return;
+    }
+    setCapabilityCatalogLoading(true);
+    void api.providers.capabilityCatalog().then(
+      (catalog) => {
+        if (!mounted.current || generation !== catalogGeneration.current) return;
+        setCapabilityCatalog(catalog);
+        setCapabilityCatalogLoading(false);
+      },
+      () => {
+        if (!mounted.current || generation !== catalogGeneration.current) return;
+        setCapabilityCatalog({ defaults: {}, entries: [] });
+        setCapabilityCatalogLoading(false);
+      },
+    );
+  }, [active, api, utilityReady, workflowCatalogRevision]);
   useEffect(() => {
     const generation = ++fileTargetGeneration.current;
     if (onFileReferenceTargetChange === undefined) return;
@@ -687,6 +715,8 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "script"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            capabilityCatalog={capabilityCatalog}
+            capabilityCatalogLoading={capabilityCatalogLoading}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -695,7 +725,6 @@ export function TaskWorkspace({
             onPreparedTaskIdChange={setPreparedTaskId}
             {...(active || templateEntry === undefined ? {} : { templateEntry })}
             utilityReady={utilityReady}
-            workflowCatalogRevision={workflowCatalogRevision}
           />
         ) : creationKind === "assets" ? (
           <AssetCreateForm
@@ -704,6 +733,8 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "assets"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            capabilityCatalog={capabilityCatalog}
+            capabilityCatalogLoading={capabilityCatalogLoading}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -719,6 +750,8 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "avatar"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            capabilityCatalog={capabilityCatalog}
+            capabilityCatalogLoading={capabilityCatalogLoading}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -734,6 +767,8 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "motion"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            capabilityCatalog={capabilityCatalog}
+            capabilityCatalogLoading={capabilityCatalogLoading}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -750,6 +785,8 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "transfer"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            capabilityCatalog={capabilityCatalog}
+            capabilityCatalogLoading={capabilityCatalogLoading}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -766,11 +803,12 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "batch"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            capabilityCatalog={capabilityCatalog}
+            capabilityCatalogLoading={capabilityCatalogLoading}
             onStartFailed={onBatchStartFailed}
             onStarted={onBatchStarted}
             onStarting={onBatchStarting}
             utilityReady={utilityReady}
-            workflowCatalogRevision={workflowCatalogRevision}
           />
         )}
         {(ownerRef.current?.kind === "batch" || (

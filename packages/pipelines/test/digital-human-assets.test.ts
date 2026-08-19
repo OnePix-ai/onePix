@@ -17,6 +17,21 @@ const CHARACTER = resource(1);
 const PRODUCT = resource(2);
 const REFERENCE_AUDIO = resource(3);
 const intended = createDigitalHumanIntendedArtifacts(TASK_ID);
+const TEXT_SELECTION = {
+  model_id: "text-model",
+  profile_id: "provider_profile_01j00000000000000000000001",
+  provider_id: "fixture",
+} as const;
+const SPEECH_SELECTION = {
+  model_id: "speech-model",
+  profile_id: "provider_profile_01j00000000000000000000002",
+  provider_id: "fixture",
+} as const;
+const VIDEO_SELECTION = {
+  model_id: "wan2.7-r2v-2026-06-12",
+  profile_id: "provider_profile_01j00000000000000000000003",
+  provider_id: "dashscope",
+} as const;
 
 function resource(index: number) {
   return resourceRefSchema.parse({
@@ -72,12 +87,16 @@ function input(options: {
     reference_audio: REFERENCE_AUDIO,
     selection: {
       model_id: "workflow-runtime",
+      profile_id: "provider_profile_01j00000000000000000000004",
       provider_id: "runninghub",
       workflow_id: "tts-index2",
     },
     speed: 0.9,
     voice_id: "reference",
-  } : undefined;
+  } : {
+    mode: "direct" as const,
+    selection: SPEECH_SELECTION,
+  };
   return createDigitalHumanInput(options.mode === "product" ? {
     character: CHARACTER,
     mode: "product",
@@ -85,28 +104,27 @@ function input(options: {
       parameters: { prompt_extend: false },
       selection: {
         model_id: "workflow-runtime",
+        profile_id: "provider_profile_01j00000000000000000000004",
         provider_id: "runninghub",
         workflow_id: "digital-customize",
       },
     },
     product: PRODUCT,
     product_name: "OnePix Camera",
-    schema_version: 1,
+    schema_version: 2,
     script: "Product narration.",
     speech,
+    text_selection: TEXT_SELECTION,
     user_direction: "Face the camera.",
+    video: { selection: VIDEO_SELECTION },
   } : {
     character: CHARACTER,
     mode: "custom",
-    schema_version: 1,
+    schema_version: 2,
     script: "Custom narration.",
     speech,
-  }, {
-    defaultPresenter: { model_id: "wan2.7-image", provider_id: "dashscope" },
-    defaultVideo: {
-      model_id: "wan2.7-r2v-2026-06-12",
-      provider_id: "dashscope",
-    },
+    text_selection: TEXT_SELECTION,
+    video: { selection: VIDEO_SELECTION },
   });
 }
 
@@ -192,6 +210,7 @@ describe("Digital Human presenter composition", () => {
       script: "Product narration.",
       selection: {
         model_id: "workflow-runtime",
+        profile_id: "provider_profile_01j00000000000000000000004",
         provider_id: "runninghub",
         workflow_id: "digital-customize",
       },

@@ -10,6 +10,8 @@ import {
   ipcContract,
   projectTaskActivity,
   progressEventSchema,
+  rendererProviderTemplateSchema,
+  rendererCapabilityCatalogEntrySchema,
   taskActivitySchema,
   type IpcRequest,
   type IpcResponse,
@@ -18,6 +20,38 @@ import {
   utilityCommandSchema,
   utilityEventSchema,
 } from "../src/index.js";
+
+describe("Renderer capability catalog", () => {
+  const entry = {
+    alias: "Narration",
+    capability: "speech" as const,
+    enabled: true,
+    model_display_name: "Speech model",
+    model_id: "speech-model",
+    profile_id: "provider_profile_01j00000000000000000000000",
+    provider_display_name: "Speech provider",
+    provider_id: "speech-provider",
+    verified: true,
+  };
+
+  it("permits profile-scoped voices only on direct Speech entries", () => {
+    expect(rendererCapabilityCatalogEntrySchema.safeParse({
+      ...entry,
+      voice_catalog: "profile-scoped",
+    }).success).toBe(true);
+    expect(rendererCapabilityCatalogEntrySchema.safeParse({
+      ...entry,
+      capability: "text",
+      voice_catalog: "profile-scoped",
+    }).success).toBe(false);
+    expect(rendererCapabilityCatalogEntrySchema.safeParse({
+      ...entry,
+      voice_catalog: "profile-scoped",
+      workflow_display_name: "Speech workflow",
+      workflow_id: "workflow-speech",
+    }).success).toBe(false);
+  });
+});
 
 const PIPELINE_EVENT_BASE = {
   schema_version: 1 as const,
@@ -223,10 +257,13 @@ describe("ipcContract", () => {
   const preparedTaskId = "task_quick_create";
   const providerProfile = {
     adapter: { id: "openai-compatible", version: "1.0.0" },
+    alias: "Production",
     connection_mode: "local-validation" as const,
     credential_kind: "bearer",
     credential_configured: true,
     display_name: "OpenAI-compatible Text",
+    editable_config: {},
+    editable_limits: {},
     enabled: true,
     limits: {
       concurrency: 2,
@@ -257,18 +294,40 @@ describe("ipcContract", () => {
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "openai-compatible",
     result_origins: ["https://api.openai.com"],
+    template_id: "openai-compatible",
+    template_version: 1,
   } as const;
   const providerDraft = (({
     connection_mode: _connectionMode,
     credential_configured: _credentialConfigured,
     ...draft
   }) => draft)(providerProfile);
+  const rendererTemplate = (parameterSchema: Record<string, unknown>) => ({
+    capabilities: ["text"],
+    display_name: "OpenAI-compatible Text",
+    editable_fields: [{ kind: "origin", name: "origin" }],
+    profile_defaults: {
+      adapter: providerProfile.adapter,
+      credential_kind: "bearer",
+      enabled: false,
+      endpoint: providerProfile.endpoint,
+      limits: providerProfile.limits,
+      models: [{ ...providerProfile.models[0], parameter_schema: parameterSchema }],
+      result_origins: providerProfile.result_origins,
+    },
+    provider_id: "openai-compatible",
+    template_id: "openai-compatible",
+    template_version: 1,
+  });
   const edgeSpeechProfile = {
     adapter: { id: "edge-speech", version: "1.0.0" },
+    alias: "Edge Speech",
     connection_mode: "remote-safe" as const,
     credential_configured: false,
     credential_kind: "none" as const,
     display_name: "Edge Speech",
+    editable_config: {},
+    editable_limits: {},
     enabled: true,
     endpoint: {
       kind: "edge-speech" as const,
@@ -299,6 +358,8 @@ describe("ipcContract", () => {
     profile_id: "provider_profile_01j00000000000000000000008",
     provider_id: "edge-speech",
     result_origins: [],
+    template_id: "edge-speech",
+    template_version: 1,
   } as const;
   const resource = {
     digest: "b".repeat(64),
@@ -527,12 +588,20 @@ describe("ipcContract", () => {
       projectRemove: "project:remove",
       projectRename: "project:rename",
       providerActionTransferCatalog: "provider:action-transfer-catalog",
+      providerCapabilityCatalog: "provider:capability-catalog",
       providerCatalog: "provider:catalog",
+      providerCreate: "provider:create",
       providerCredentialSet: "provider:credential-set",
       providerI2vCatalog: "provider:i2v-catalog",
       providerList: "provider:list",
+      providerModelRefresh: "provider:model-refresh",
+      providerRemove: "provider:remove",
+      providerSetDefault: "provider:set-default",
+      providerTemplateList: "provider:template-list",
       providerTest: "provider:test",
-      providerUpsert: "provider:upsert",
+      providerUpdate: "provider:update",
+      providerVoiceList: "provider:voice-list",
+      providerVoiceRefresh: "provider:voice-refresh",
       providerWorkflowCatalog: "provider:workflow-catalog",
       providerWorkflowRefresh: "provider:workflow-refresh",
       resourceSelect: "resource:select",
@@ -540,6 +609,8 @@ describe("ipcContract", () => {
       resourceSelectImages: "resource:select-images",
       settingsGet: "settings:get",
       settingsUpdate: "settings:update",
+      storageCacheClear: "storage:cache-clear",
+      storageCacheStatus: "storage:cache-status",
       taskCancel: "task:cancel",
       taskPrepare: "task:prepare",
       taskResourceUsage: "task:resource-usage",
@@ -560,6 +631,27 @@ describe("ipcContract", () => {
       updatesStatus: "updates:status",
     });
     expect(Object.keys(ipcContract)).toEqual(Object.values(ipcChannels));
+  });
+
+  it("defines strict path-free cache routes", () => {
+    expect(ipcContract[ipcChannels.storageCacheStatus].request.safeParse({}).success)
+      .toBe(true);
+    expect(ipcContract[ipcChannels.storageCacheStatus].request.safeParse({ path: "/tmp" }).success)
+      .toBe(false);
+    expect(ipcContract[ipcChannels.storageCacheStatus].response.safeParse({
+      ok: true,
+      value: { bytes: 12, entries: 3 },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.storageCacheClear].request.safeParse({}).success)
+      .toBe(true);
+    expect(ipcContract[ipcChannels.storageCacheClear].response.safeParse({
+      ok: true,
+      value: { cleared: true, removed: { bytes: 12, entries: 3 } },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.storageCacheClear].response.safeParse({
+      ok: true,
+      value: { cleared: true, path: "/private/cache", removed: { bytes: 12, entries: 3 } },
+    }).success).toBe(false);
   });
 
   it("defines strict path-free project and task routes", () => {
@@ -734,10 +826,15 @@ describe("ipcContract", () => {
 
   it("defines strict provider setup channels without credential references", () => {
     expect(ipcChannels.providerList).toBe("provider:list");
-    expect(ipcChannels.providerUpsert).toBe("provider:upsert");
+    expect(ipcChannels.providerModelRefresh).toBe("provider:model-refresh");
+    expect(ipcChannels.providerUpdate).toBe("provider:update");
     expect(ipcChannels.providerCredentialSet).toBe("provider:credential-set");
     expect(ipcChannels.providerTest).toBe("provider:test");
     expect(ipcChannels.providerCatalog).toBe("provider:catalog");
+    expect(ipcChannels.providerCapabilityCatalog).toBe(
+      "provider:capability-catalog",
+    );
+    expect(ipcChannels.providerTemplateList).toBe("provider:template-list");
     expect(ipcChannels.providerActionTransferCatalog).toBe(
       "provider:action-transfer-catalog",
     );
@@ -755,15 +852,35 @@ describe("ipcContract", () => {
       ok: true,
       value: { profiles: [providerProfile] },
     }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerModelRefresh].request.safeParse({
+      profile_id: providerProfile.profile_id,
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerModelRefresh].request.safeParse({
+      models: providerProfile.models,
+      profile_id: providerProfile.profile_id,
+    }).success).toBe(false);
+    expect(ipcContract[ipcChannels.providerModelRefresh].response.safeParse({
+      ok: true,
+      value: {
+        models: providerProfile.models,
+        profile_id: providerProfile.profile_id,
+        stale: false,
+      },
+    }).success).toBe(true);
     expect(providerProfile).toMatchObject({
       credential_kind: "bearer",
       result_origins: ["https://api.openai.com"],
     });
-    expect(ipcContract[ipcChannels.providerUpsert].request.safeParse({
-      profile: providerDraft,
+    expect(ipcContract[ipcChannels.providerUpdate].request.safeParse({
+      enabled: true,
+      profile_id: providerProfile.profile_id,
     }).success).toBe(true);
     expect(ipcContract[ipcChannels.providerCredentialSet].request.safeParse({
       credential: { kind: "bearer", secret: "provider-secret" },
+      profile_id: providerProfile.profile_id,
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerCredentialSet].request.safeParse({
+      credential: { kind: "api-key", secret: "provider-secret" },
       profile_id: providerProfile.profile_id,
     }).success).toBe(true);
     expect(ipcContract[ipcChannels.providerCredentialSet].request.safeParse({
@@ -812,6 +929,347 @@ describe("ipcContract", () => {
     }).success).toBe(true);
   });
 
+  it("exposes only narrow provider mutation commands to Renderer", () => {
+    expect(Reflect.has(ipcChannels, "providerUpsert")).toBe(false);
+    expect(ipcContract[ipcChannels.providerCreate].request.parse({
+      alias: "Production",
+      endpoint: { origin: "https://production.example" },
+      limits: { concurrency: 4, total_timeout_ms: 90_000 },
+      model_ids: ["production-model"],
+      template_id: "openai-compatible",
+    })).toEqual({
+      alias: "Production",
+      endpoint: { origin: "https://production.example" },
+      limits: { concurrency: 4, total_timeout_ms: 90_000 },
+      model_ids: ["production-model"],
+      template_id: "openai-compatible",
+    });
+    expect(ipcContract[ipcChannels.providerCreate].request.safeParse({
+      limits: {},
+      template_id: "openai-compatible",
+    }).success).toBe(false);
+    for (const authority of [
+      { adapter: providerProfile.adapter },
+      { credential_ref: "credential_01j00000000000000000000000" },
+      { enabled: true },
+      { profile_id: providerProfile.profile_id },
+      { provider_id: providerProfile.provider_id },
+      { result_origins: providerProfile.result_origins },
+      { template_version: 999 },
+    ]) {
+      expect(ipcContract[ipcChannels.providerCreate].request.safeParse({
+        ...authority,
+        template_id: "openai-compatible",
+      }).success).toBe(false);
+    }
+    expect(ipcContract[ipcChannels.providerUpdate].request.parse({
+      enabled: true,
+      profile_id: providerProfile.profile_id,
+    })).toEqual({
+      enabled: true,
+      profile_id: providerProfile.profile_id,
+    });
+    expect(ipcContract[ipcChannels.providerSetDefault].request.safeParse({
+      capability: "text",
+      model_id: "gpt-4.1-mini",
+      profile_id: providerProfile.profile_id,
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerRemove].request.safeParse({
+      profile_id: providerProfile.profile_id,
+    }).success).toBe(true);
+    for (const authority of [
+      { adapter: providerProfile.adapter },
+      { credential_ref: "credential_01j00000000000000000000000" },
+      { provider_id: providerProfile.provider_id },
+      { result_origins: providerProfile.result_origins },
+      { template_id: "runninghub" },
+    ]) {
+      expect(ipcContract[ipcChannels.providerUpdate].request.safeParse({
+        enabled: true,
+        profile_id: providerProfile.profile_id,
+        ...authority,
+      }).success).toBe(false);
+    }
+  });
+
+  it("projects only complete Renderer-safe provider template values", () => {
+    const template = {
+      capabilities: ["text"],
+      display_name: "OpenAI-compatible Text",
+      editable_fields: [{ kind: "origin", name: "origin" }],
+      profile_defaults: {
+        adapter: { id: "openai-compatible", version: "1.0.0" },
+        credential_kind: "bearer",
+        enabled: false,
+        endpoint: {
+          kind: "https",
+          origin: "https://api.openai.com",
+          proxy: null,
+        },
+        limits: providerProfile.limits,
+        models: providerProfile.models,
+        result_origins: ["https://api.openai.com"],
+      },
+      provider_id: "openai-compatible",
+      template_id: "openai-compatible",
+      template_version: 1,
+    };
+    const response = ipcContract[ipcChannels.providerTemplateList].response;
+
+    expect(response.safeParse({
+      ok: true,
+      value: { templates: [template] },
+    }).success).toBe(true);
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        templates: [{
+          ...template,
+          display_name: "OpenAI-compatible Empathy Text",
+          editable_fields: [
+            { default: "gpt-4.1-mini", kind: "single-line", name: "model_label" },
+            {
+              default: "websocket",
+              kind: "enum",
+              name: "progress",
+              options: ["http", "websocket"],
+            },
+            {
+              default: "/v1",
+              kind: "single-line",
+              name: "base_path",
+            },
+            {
+              default: "/v1/chat/completions",
+              kind: "single-line",
+              name: "chat_path",
+            },
+          ],
+        }],
+      },
+    }).success).toBe(true);
+    const snapshotId = `provider_snapshot_${"a".repeat(64)}`;
+    const snapshotBody = {
+      profiles: [{ credential_ref: "credential_01j00000000000000000000000" }],
+      snapshot_id: snapshotId,
+    };
+    for (const unsafeTemplate of [
+      { ...template, credential_ref: "credential_01j00000000000000000000000" },
+      { ...template, secret: "provider-secret" },
+      { ...template, profile_defaults: { ...template.profile_defaults, path: "/private/provider.json" } },
+      { ...template, display_name: "/private/provider.json" },
+      { ...template, display_name: `snapshot ${snapshotId}` },
+      { ...template, display_name: "sk-this-is-a-recognizable-secret-value" },
+      { ...template, display_name: "/v1/sk-proj-1234567890abcdef" },
+      { ...template, display_name: "/v1/task_render_job" },
+      { ...template, display_name: `/v1/${snapshotId}` },
+      {
+        ...template,
+        editable_fields: [{
+          default: "/private/provider.json",
+          kind: "single-line",
+          name: "label",
+        }],
+      },
+      {
+        ...template,
+        editable_fields: [{
+          default: snapshotId,
+          kind: "enum",
+          name: "progress",
+          options: ["http", snapshotId],
+        }],
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          snapshot: snapshotBody,
+        },
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: {
+              metadata: { api_key: "provider-secret" },
+            },
+          }],
+        },
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: {
+              metadata: { credentialRef: "credential_01j00000000000000000000000" },
+            },
+          }],
+        },
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: {
+              metadata: {
+                credential_ref: "credential_01j00000000000000000000000",
+              },
+            },
+          }],
+        },
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: {
+              metadata: { access_token: "provider-secret" },
+            },
+          }],
+        },
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: {
+              metadata: { task_id: "task_01j00000000000000000000000" },
+            },
+          }],
+        },
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: { output_path: "/private/provider.json" },
+          }],
+        },
+      },
+      {
+        ...template,
+        profile_defaults: {
+          ...template.profile_defaults,
+          models: [{
+            ...template.profile_defaults.models[0]!,
+            parameter_schema: { snapshot: snapshotBody },
+          }],
+        },
+      },
+    ]) {
+      expect(response.safeParse({
+        ok: true,
+        value: { templates: [unsafeTemplate] },
+      }).success).toBe(false);
+    }
+  });
+
+  it("clones Renderer template metadata before freezing the parsed projection", () => {
+    const nested = {
+      description: "Authentication guidance is ordinary prose.",
+      max_tokens: 8_192,
+      schema: { type: "object" },
+    };
+    const input = rendererTemplate({ metadata: nested });
+    const response = ipcContract[ipcChannels.providerTemplateList].response.parse({
+      ok: true,
+      value: { templates: [input] },
+    });
+    if (!response.ok) throw new Error("Expected Renderer template response");
+    const outputMetadata = response.value.templates[0]!.profile_defaults.models[0]!
+      .parameter_schema.metadata as { readonly schema: object };
+
+    expect(outputMetadata).not.toBe(nested);
+    expect(outputMetadata.schema).not.toBe(nested.schema);
+    expect(Object.isFrozen(input)).toBe(false);
+    expect(Object.isFrozen(nested)).toBe(false);
+    expect(Object.isFrozen(nested.schema)).toBe(false);
+    expect(Object.isFrozen(outputMetadata)).toBe(true);
+    expect(Object.isFrozen(outputMetadata.schema)).toBe(true);
+  });
+
+  it("rejects unsafe Renderer template descriptors without evaluating getters", () => {
+    const response = ipcContract[ipcChannels.providerTemplateList].response;
+    let getterReads = 0;
+    const accessorMetadata = {} as Record<string, unknown>;
+    Object.defineProperty(accessorMetadata, "description", {
+      enumerable: true,
+      get() {
+        getterReads += 1;
+        return "getter executed";
+      },
+    });
+
+    expect(response.safeParse({
+      ok: true,
+      value: { templates: [rendererTemplate(accessorMetadata)] },
+    }).success).toBe(false);
+    expect(getterReads).toBe(0);
+  });
+
+  it.each([
+    ["getPrototypeOf", {
+      getPrototypeOf() {
+        throw new Error("prototype trap executed");
+      },
+    }],
+    ["ownKeys", {
+      ownKeys() {
+        throw new Error("own keys trap executed");
+      },
+    }],
+    ["getOwnPropertyDescriptor", {
+      getOwnPropertyDescriptor() {
+        throw new Error("descriptor trap executed");
+      },
+    }],
+  ] as const)("contains hostile %s Proxy traps at the Renderer template boundary", (
+    _trap,
+    handler,
+  ) => {
+    const rootProxy = new Proxy(rendererTemplate({ metadata: { type: "object" } }), handler);
+    const nestedProxy = new Proxy({ metadata: { type: "object" } }, handler);
+
+    for (const input of [rootProxy, rendererTemplate(nestedProxy)]) {
+      expect(() => rendererProviderTemplateSchema.safeParse(input)).not.toThrow();
+      expect(rendererProviderTemplateSchema.safeParse(input).success).toBe(false);
+    }
+  });
+
+  it.each([
+    ["symbol", Object.assign({ metadata: { type: "object" } }, {
+      [Symbol("hidden")]: "unsafe",
+    })],
+    ["non-enumerable", (() => {
+      const metadata = { type: "object" } as Record<string, unknown>;
+      Object.defineProperty(metadata, "hidden", {
+        enumerable: false,
+        value: "unsafe",
+      });
+      return { metadata };
+    })()],
+    ["custom prototype", { metadata: Object.create({ inherited: "unsafe" }) }],
+  ])("rejects %s Renderer template metadata", (_label, parameterSchema) => {
+    const response = ipcContract[ipcChannels.providerTemplateList].response;
+    expect(response.safeParse({
+      ok: true,
+      value: { templates: [rendererTemplate(parameterSchema)] },
+    }).success).toBe(false);
+  });
+
   it("allows enabled Edge Speech without credentials and keeps HTTPS credential-bound", () => {
     const response = ipcContract[ipcChannels.providerList].response;
 
@@ -829,6 +1287,80 @@ describe("ipcContract", () => {
       ok: true,
       value: {
         profiles: [{ ...providerProfile, credential_configured: false }],
+      },
+    }).success).toBe(false);
+  });
+
+  it("accepts explicit version-4 local HTTP and API-key safe projections", () => {
+    const response = ipcContract[ipcChannels.providerList].response;
+    const localHttpProfile = {
+      ...edgeSpeechProfile,
+      adapter: { id: "local-text", version: "1.0.0" },
+      alias: "Local Text",
+      display_name: "Local Text Runtime",
+      editable_config: { region: "east" },
+      editable_limits: { concurrency: 1 },
+      endpoint: {
+        kind: "local-http" as const,
+        origin: "http://127.0.0.1:11434",
+        proxy: null,
+      },
+      models: [{
+        ...edgeSpeechProfile.models[0],
+        adapter: { id: "local-text", version: "1.0.0" },
+        model_id: "local-text-model",
+        provider_id: "local-text",
+      }],
+      provider_id: "local-text",
+      template_id: "local-text",
+    };
+    const apiKeyProfile = {
+      ...providerProfile,
+      credential_kind: "api-key" as const,
+    };
+
+    expect(response.safeParse({
+      ok: true,
+      value: { profiles: [localHttpProfile, apiKeyProfile] },
+    }).success).toBe(true);
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        profiles: [{
+          ...localHttpProfile,
+          credential_kind: "bearer",
+          credential_required: false,
+          enabled: true,
+        }],
+      },
+    }).success).toBe(true);
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        profiles: [{
+          ...localHttpProfile,
+          credential_kind: "bearer",
+          enabled: true,
+        }],
+      },
+    }).success).toBe(false);
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        profiles: [{
+          ...localHttpProfile,
+          credential_kind: "api-key",
+          credential_required: false,
+        }],
+      },
+    }).success).toBe(false);
+    expect(response.safeParse({
+      ok: true,
+      value: {
+        profiles: [{
+          ...localHttpProfile,
+          editable_config: { authorization_token: "renderer-secret" },
+        }],
       },
     }).success).toBe(false);
   });
@@ -857,7 +1389,11 @@ describe("ipcContract", () => {
     const response = ipcContract[ipcChannels.providerI2vCatalog].response;
     const capability = {
       display_name: "wan2.7-i2v (DashScope)",
-      selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+      selection: {
+        model_id: "wan2.7-i2v",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "dashscope",
+      },
       source: "direct" as const,
     };
 
@@ -884,7 +1420,11 @@ describe("ipcContract", () => {
     const response = ipcContract[ipcChannels.providerActionTransferCatalog].response;
     const capability = {
       display_name: "wan2.7-videoedit (DashScope)",
-      selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+      selection: {
+        model_id: "wan2.7-videoedit",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "dashscope",
+      },
       source: "direct" as const,
     };
 
@@ -969,11 +1509,11 @@ describe("ipcContract", () => {
     const credentialRef = "credential_01j00000000000000000000000";
     const unsafeValues = [
       {
-        schema: ipcContract[ipcChannels.providerUpsert].request,
+        schema: ipcContract[ipcChannels.providerUpdate].request,
         value: { profile: { ...providerDraft, credential_ref: credentialRef } },
       },
       {
-        schema: ipcContract[ipcChannels.providerUpsert].request,
+        schema: ipcContract[ipcChannels.providerUpdate].request,
         value: { profile: { ...providerDraft, connection_mode: "remote-safe" } },
       },
       {
@@ -987,7 +1527,7 @@ describe("ipcContract", () => {
         },
       },
       {
-        schema: ipcContract[ipcChannels.providerUpsert].request,
+        schema: ipcContract[ipcChannels.providerUpdate].request,
         value: {
           profile: {
             ...providerDraft,
@@ -1006,22 +1546,22 @@ describe("ipcContract", () => {
         },
       },
       {
-        schema: ipcContract[ipcChannels.providerUpsert].response,
+        schema: ipcContract[ipcChannels.providerUpdate].response,
         value: {
           ok: true,
           value: { profile: { ...providerProfile, secret: "provider-secret" } },
         },
       },
       {
-        schema: ipcContract[ipcChannels.providerUpsert].request,
+        schema: ipcContract[ipcChannels.providerUpdate].request,
       value: { profile: { ...providerDraft, origin: "https://user:pass@example.com" } },
       },
       {
-        schema: ipcContract[ipcChannels.providerUpsert].request,
+        schema: ipcContract[ipcChannels.providerUpdate].request,
       value: { profile: { ...providerDraft, origin: "https://example.com/v1" } },
       },
       {
-        schema: ipcContract[ipcChannels.providerUpsert].request,
+        schema: ipcContract[ipcChannels.providerUpdate].request,
         value: {
           profile: {
             ...providerDraft,
@@ -1045,7 +1585,7 @@ describe("ipcContract", () => {
       ipcChannels.providerCatalog,
       ipcChannels.providerList,
       ipcChannels.providerTest,
-      ipcChannels.providerUpsert,
+      ipcChannels.providerUpdate,
       ipcChannels.providerWorkflowCatalog,
       ipcChannels.providerWorkflowRefresh,
     ] as const) {
@@ -1314,8 +1854,8 @@ describe("ipcContract", () => {
       request: { profile_id: providerProfile.profile_id },
     },
     {
-      channel: ipcChannels.providerUpsert,
-      request: { profile: providerDraft },
+      channel: ipcChannels.providerUpdate,
+      request: { enabled: true, profile_id: providerProfile.profile_id },
     },
     { channel: ipcChannels.providerWorkflowCatalog, request: {} },
     {
@@ -1442,9 +1982,28 @@ describe("Batch IPC contracts", () => {
       n_scenes: 3,
       narration_max_words: 24,
       narration_min_words: 8,
-      visual: { max_prompt_words: 60, min_prompt_words: 30 },
+      speech: {
+        mode: "direct" as const,
+        selection: {
+          model_id: "speech-a",
+          profile_id: "provider_profile_01j00000000000000000000001",
+          provider_id: "provider-a",
+        },
+      },
+      text_selection: {
+        model_id: "text-a",
+        profile_id: "provider_profile_01j00000000000000000000002",
+        provider_id: "provider-a",
+      },
+      visual: {
+        max_prompt_words: 60,
+        min_prompt_words: 30,
+        model_id: "visual-a",
+        profile_id: "provider_profile_01j00000000000000000000003",
+        provider_id: "provider-a",
+      },
     },
-    schema_version: 1 as const,
+    schema_version: 2 as const,
     title_prefix: "Series",
     topics: ["first", "second"],
   };

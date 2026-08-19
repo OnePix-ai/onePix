@@ -34,6 +34,7 @@ const REFERENCE_VIDEO = resourceRefSchema.parse({
 });
 const SELECTION = {
   model_id: "wan2.7-videoedit",
+  profile_id: "provider_profile_01j00000000000000000000001",
   provider_id: "dashscope",
 };
 const INPUT = createActionTransferInput({
@@ -41,7 +42,7 @@ const INPUT = createActionTransferInput({
   parameters: { resolution: "1080P" },
   prompt: "  Match the reference dance  ",
   reference_video: REFERENCE_VIDEO,
-  schema_version: 1,
+  schema_version: 2,
   selection: SELECTION,
 });
 const PROVIDER_SNAPSHOT = {

@@ -14,11 +14,29 @@ import {
 } from "@onepix/domain";
 import { renderCanvasSchema } from "@onepix/media";
 import {
+  adapterIdentitySchema,
+  displayNameSchema,
+  providerAliasSchema,
+  providerCapabilitySchema,
+  providerCredentialKindSchema,
   providerDescriptorSchema,
+  providerEndpointSchema,
+  providerExecutionLimitsSchema,
+  providerIdSchema,
+  modelDescriptorSchema,
+  modelIdSchema,
+  providerEditableFieldNameSchema,
   providerProfileIdSchema,
-  safeProviderProfileSchema,
+  providerTemplateIdSchema,
+  providerTemplateSchema,
+  cloneRendererSafeMetadataValue,
+  resultOriginsSchema,
+  strictJsonRecordSchema,
+  workflowIdSchema,
   workflowCatalogEntrySchema,
 } from "@onepix/model-ports";
+
+import { providerVoiceCatalogResultSchema } from "./provider-voice-catalog.js";
 
 import { taskActivitySchema } from "./task-activity.js";
 import { actionTransferCapabilityEntrySchema } from "./action-transfer.js";
@@ -114,12 +132,20 @@ export const ipcChannels = {
   projectRemove: "project:remove",
   projectRename: "project:rename",
   providerActionTransferCatalog: "provider:action-transfer-catalog",
+  providerCapabilityCatalog: "provider:capability-catalog",
   providerCatalog: "provider:catalog",
+  providerCreate: "provider:create",
   providerCredentialSet: "provider:credential-set",
   providerI2vCatalog: "provider:i2v-catalog",
   providerList: "provider:list",
+  providerModelRefresh: "provider:model-refresh",
+  providerVoiceList: "provider:voice-list",
+  providerVoiceRefresh: "provider:voice-refresh",
+  providerRemove: "provider:remove",
+  providerSetDefault: "provider:set-default",
+  providerTemplateList: "provider:template-list",
   providerTest: "provider:test",
-  providerUpsert: "provider:upsert",
+  providerUpdate: "provider:update",
   providerWorkflowCatalog: "provider:workflow-catalog",
   providerWorkflowRefresh: "provider:workflow-refresh",
   resourceSelect: "resource:select",
@@ -127,6 +153,8 @@ export const ipcChannels = {
   resourceSelectImages: "resource:select-images",
   settingsGet: "settings:get",
   settingsUpdate: "settings:update",
+  storageCacheClear: "storage:cache-clear",
+  storageCacheStatus: "storage:cache-status",
   taskCancel: "task:cancel",
   taskPrepare: "task:prepare",
   taskResourceUsage: "task:resource-usage",
@@ -261,24 +289,55 @@ const settingsUpdateSchema = settingsSchema.superRefine((settings, context) => {
 });
 const settingsRequestSchema = z.object({ settings: settingsUpdateSchema }).strict();
 const settingsValueSchema = z.object({ settings: settingsSchema }).strict();
+const cacheStatusSchema = z.object({
+  bytes: z.number().int().safe().nonnegative(),
+  entries: z.number().int().safe().nonnegative().max(100_000),
+}).strict();
+const cacheClearValueSchema = z.object({
+  cleared: z.boolean(),
+  removed: cacheStatusSchema,
+}).strict();
 const providerProfileFields = {
-  adapter: safeProviderProfileSchema.shape.adapter,
-  credential_kind: safeProviderProfileSchema.shape.credential_kind,
-  display_name: safeProviderProfileSchema.shape.display_name,
-  enabled: safeProviderProfileSchema.shape.enabled,
-  limits: safeProviderProfileSchema.shape.limits,
-  models: safeProviderProfileSchema.shape.models,
-  endpoint: safeProviderProfileSchema.shape.endpoint,
-  provider_id: safeProviderProfileSchema.shape.provider_id,
-  result_origins: safeProviderProfileSchema.shape.result_origins,
+  adapter: adapterIdentitySchema,
+  alias: providerAliasSchema,
+  credential_kind: providerCredentialKindSchema,
+  credential_required: z.literal(false).optional(),
+  display_name: displayNameSchema,
+  enabled: z.boolean(),
+  limits: providerExecutionLimitsSchema,
+  models: z.array(modelDescriptorSchema).min(1),
+  endpoint: providerEndpointSchema,
+  provider_id: providerIdSchema,
+  result_origins: resultOriginsSchema,
+  template_id: providerTemplateIdSchema,
+  template_version: z.number().int().safe().positive(),
 };
+
+const rendererEditableValueSchema = z.union([
+  z.boolean(),
+  z.number().int().safe(),
+  z.string().max(128),
+]).refine((value) => cloneRendererSafeMetadataValue(value) !== undefined, {
+  message: "Provider editable value is not Renderer-safe",
+});
+const rendererEditableConfigSchema = z.record(
+  providerEditableFieldNameSchema,
+  rendererEditableValueSchema,
+).refine((config) => Object.keys(config).length <= 64 &&
+  Object.keys(config).every((key) => !isSensitiveSettingKey(key)), {
+  message: "Provider editable config is not Renderer-safe",
+});
+const rendererEditableLimitsSchema = z.object(providerExecutionLimitsSchema.shape)
+  .partial()
+  .strict();
 
 function refineRendererProviderProfile(
   profile: {
     readonly adapter: { readonly id: string; readonly version: string };
-    readonly credential_kind: "none" | "bearer" | "kling-access-secret";
+    readonly credential_kind: "none" | "bearer" | "api-key" | "kling-access-secret";
+    readonly credential_required?: false | undefined;
     readonly endpoint: {
-      readonly kind: "https" | "comfyui-local" | "edge-speech";
+      readonly kind: "https" | "comfyui-local" | "local-http" | "edge-speech";
     };
     readonly models: readonly {
       readonly adapter: { readonly id: string; readonly version: string };
@@ -289,11 +348,20 @@ function refineRendererProviderProfile(
   },
   context: z.RefinementCtx,
 ): void {
+  if (profile.credential_required === false && profile.credential_kind !== "bearer") {
+    context.addIssue({
+      code: "custom",
+      message: "Only Bearer provider profiles may make credentials optional",
+      path: ["credential_required"],
+    });
+  }
   if (
     (profile.endpoint.kind === "https" && profile.credential_kind === "none") ||
-    (profile.endpoint.kind !== "https" && (
+    (profile.endpoint.kind !== "https" &&
+      profile.endpoint.kind !== "local-http" && (
       profile.credential_kind !== "none" || profile.result_origins.length !== 0
-    ))
+    )) ||
+    (profile.endpoint.kind === "local-http" && profile.result_origins.length !== 0)
   ) {
     context.addIssue({
       code: "custom",
@@ -326,12 +394,16 @@ export const rendererProviderProfileSchema = z.object({
   ...providerProfileFields,
   connection_mode: z.enum(["local-validation", "remote-safe"]).optional(),
   credential_configured: z.boolean(),
+  editable_config: rendererEditableConfigSchema,
+  editable_limits: rendererEditableLimitsSchema,
   profile_id: providerProfileIdSchema,
 }).strict().superRefine((profile, context) => {
   refineRendererProviderProfile(profile, context);
   if (
     profile.enabled &&
-    profile.endpoint.kind === "https" &&
+    profile.credential_required !== false &&
+    (profile.endpoint.kind === "https" ||
+      (profile.endpoint.kind === "local-http" && profile.credential_kind !== "none")) &&
     !profile.credential_configured
   ) {
     context.addIssue({
@@ -341,7 +413,7 @@ export const rendererProviderProfileSchema = z.object({
     });
   }
   if (
-    profile.endpoint.kind !== "https" &&
+    profile.credential_kind === "none" &&
     profile.credential_configured
   ) {
     context.addIssue({
@@ -352,23 +424,88 @@ export const rendererProviderProfileSchema = z.object({
   }
 });
 
-export const rendererProviderProfileDraftSchema = z.object({
-  ...providerProfileFields,
-  profile_id: providerProfileIdSchema.optional(),
-}).strict().superRefine(refineRendererProviderProfile);
+const invalidRendererProviderTemplateInput = Object.freeze({ invalid: true });
 
-const providerProfileRequestSchema = z.object({
-  profile: rendererProviderProfileDraftSchema,
-}).strict();
-const providerProfileValueSchema = z.object({
-  profile: rendererProviderProfileSchema,
-}).strict();
+function cloneRendererProviderTemplateInput(value: unknown): unknown {
+  try {
+    return cloneRendererSafeMetadataValue(value) ?? invalidRendererProviderTemplateInput;
+  } catch {
+    return invalidRendererProviderTemplateInput;
+  }
+}
+
+/** Catalog-authored templates have no mutable config or credential reference. */
+export const rendererProviderTemplateSchema = z.preprocess(
+  cloneRendererProviderTemplateInput,
+  providerTemplateSchema,
+);
+
 const providerProfileIdRequestSchema = z.object({
   profile_id: providerProfileIdSchema,
+}).strict();
+const providerMutationResultSchema = z.object({
+  alias: providerAliasSchema,
+  enabled: z.boolean(),
+  profile_id: providerProfileIdSchema,
+}).strict();
+const providerEditableEndpointSchema = z.object({
+  origin: z.string().min(1).max(2_048).optional(),
+  progress: z.enum(["http", "websocket"]).optional(),
+}).strict().superRefine((value, context) => {
+  if (value.origin === undefined && value.progress === undefined) {
+    context.addIssue({
+      code: "custom",
+      message: "At least one editable endpoint field is required",
+    });
+  }
+});
+const providerEditableLimitsSchema = z.object(providerExecutionLimitsSchema.shape)
+  .partial()
+  .strict()
+  .refine((limits) => Object.keys(limits).length > 0, {
+    message: "At least one editable provider limit is required",
+  });
+const providerCreateRequestSchema = z.object({
+  alias: providerAliasSchema.optional(),
+  config: strictJsonRecordSchema.optional(),
+  endpoint: providerEditableEndpointSchema.optional(),
+  limits: providerEditableLimitsSchema.optional(),
+  model_ids: z.array(z.string().min(1).max(128)).min(1).max(64).optional(),
+  template_id: providerTemplateIdSchema,
+}).strict();
+const providerUpdateRequestSchema = z.object({
+  alias: providerAliasSchema.optional(),
+  config: strictJsonRecordSchema.optional(),
+  enabled: z.boolean().optional(),
+  endpoint: providerEditableEndpointSchema.optional(),
+  limits: providerEditableLimitsSchema.optional(),
+  model_ids: z.array(z.string().min(1).max(128)).min(1).max(64).optional(),
+  profile_id: providerProfileIdSchema,
+}).strict();
+const providerSetDefaultRequestSchema = z.object({
+  capability: providerCapabilitySchema,
+  model_id: z.string().min(1).max(128),
+  profile_id: providerProfileIdSchema,
+  workflow_id: workflowIdSchema.optional(),
+}).strict().superRefine((value, context) => {
+  if ((value.capability === "workflow") !== (value.workflow_id !== undefined)) {
+    context.addIssue({
+      code: "custom",
+      message: "Workflow defaults require exactly one workflow identity",
+      path: ["workflow_id"],
+    });
+  }
+});
+const providerSetDefaultValueSchema = providerSetDefaultRequestSchema.extend({
+  provider_id: providerIdSchema,
 }).strict();
 const providerCredentialInputSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("bearer"),
+    secret: z.string().min(1).max(65_536),
+  }).strict(),
+  z.object({
+    kind: z.literal("api-key"),
     secret: z.string().min(1).max(65_536),
   }).strict(),
   z.object({
@@ -383,7 +520,56 @@ const providerCredentialSetRequestSchema = providerProfileIdRequestSchema.extend
 const providerConnectionTestValueSchema = z.object({
   mode: z.enum(["local-validation", "remote-safe"]),
   model_id: z.string().min(1).max(128),
-  provider_id: safeProviderProfileSchema.shape.provider_id,
+  provider_id: providerIdSchema,
+}).strict();
+const rendererCapabilitySelectionSchema = z.object({
+  model_id: modelIdSchema,
+  profile_id: providerProfileIdSchema,
+  provider_id: providerIdSchema,
+  workflow_id: workflowIdSchema.optional(),
+}).strict();
+export const rendererCapabilityCatalogEntrySchema = z.object({
+  alias: providerAliasSchema,
+  capability: providerCapabilitySchema,
+  enabled: z.boolean(),
+  model_display_name: z.string().min(1).max(256),
+  model_id: modelIdSchema,
+  profile_id: providerProfileIdSchema,
+  provider_display_name: z.string().min(1).max(256),
+  provider_id: providerIdSchema,
+  verified: z.boolean(),
+  voice_catalog: z.literal("profile-scoped").optional(),
+  workflow_display_name: z.string().min(1).max(256).optional(),
+  workflow_id: workflowIdSchema.optional(),
+}).strict().superRefine((entry, context) => {
+  if ((entry.workflow_id === undefined) !== (entry.workflow_display_name === undefined)) {
+    context.addIssue({
+      code: "custom",
+      message: "Workflow identity and display name must appear together",
+      path: ["workflow_id"],
+    });
+  }
+  if (
+    entry.voice_catalog !== undefined &&
+    (entry.capability !== "speech" || entry.workflow_id !== undefined)
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Voice catalogs are available only for direct Speech entries",
+      path: ["voice_catalog"],
+    });
+  }
+});
+export const rendererCapabilityCatalogValueSchema = z.object({
+  defaults: z.object({
+    image: rendererCapabilitySelectionSchema.optional(),
+    speech: rendererCapabilitySelectionSchema.optional(),
+    text: rendererCapabilitySelectionSchema.optional(),
+    video: rendererCapabilitySelectionSchema.optional(),
+    vision: rendererCapabilitySelectionSchema.optional(),
+    workflow: rendererCapabilitySelectionSchema.optional(),
+  }).strict(),
+  entries: z.array(rendererCapabilityCatalogEntrySchema).max(2_048),
 }).strict();
 export const workflowAvailabilitySummarySchema = z.object({
   mapping_required: z.number().int().safe().nonnegative(),
@@ -405,6 +591,15 @@ export const workflowAvailabilitySummarySchema = z.object({
 const providerWorkflowRefreshValueSchema = z.object({
   profile_id: providerProfileIdSchema,
   workflow_availability: workflowAvailabilitySummarySchema,
+}).strict();
+const providerModelRefreshValueSchema = z.object({
+  models: z.array(modelDescriptorSchema).min(1).max(10_000),
+  profile_id: providerProfileIdSchema,
+  stale: z.literal(false),
+}).strict();
+const providerVoiceCatalogRequestSchema = z.object({
+  model_id: modelIdSchema,
+  profile_id: providerProfileIdSchema,
 }).strict();
 const taskStartRequestSchema = z
   .object({
@@ -781,11 +976,19 @@ export const ipcContract = {
       }).strict(),
     ),
   },
+  [ipcChannels.providerCapabilityCatalog]: {
+    request: emptyRequestSchema,
+    response: responseSchema(rendererCapabilityCatalogValueSchema),
+  },
   [ipcChannels.providerCatalog]: {
     request: emptyRequestSchema,
     response: responseSchema(
       z.object({ providers: z.array(providerDescriptorSchema) }).strict(),
     ),
+  },
+  [ipcChannels.providerCreate]: {
+    request: providerCreateRequestSchema,
+    response: responseSchema(providerMutationResultSchema),
   },
   [ipcChannels.providerCredentialSet]: {
     request: providerCredentialSetRequestSchema,
@@ -807,13 +1010,39 @@ export const ipcContract = {
       z.object({ profiles: z.array(rendererProviderProfileSchema) }).strict(),
     ),
   },
+  [ipcChannels.providerModelRefresh]: {
+    request: providerProfileIdRequestSchema,
+    response: responseSchema(providerModelRefreshValueSchema),
+  },
+  [ipcChannels.providerVoiceList]: {
+    request: providerVoiceCatalogRequestSchema,
+    response: responseSchema(providerVoiceCatalogResultSchema),
+  },
+  [ipcChannels.providerVoiceRefresh]: {
+    request: providerVoiceCatalogRequestSchema,
+    response: responseSchema(providerVoiceCatalogResultSchema),
+  },
+  [ipcChannels.providerRemove]: {
+    request: providerProfileIdRequestSchema,
+    response: responseSchema(providerProfileIdRequestSchema),
+  },
+  [ipcChannels.providerSetDefault]: {
+    request: providerSetDefaultRequestSchema,
+    response: responseSchema(providerSetDefaultValueSchema),
+  },
+  [ipcChannels.providerTemplateList]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({ templates: z.array(rendererProviderTemplateSchema) }).strict(),
+    ),
+  },
   [ipcChannels.providerTest]: {
     request: providerProfileIdRequestSchema,
     response: responseSchema(providerConnectionTestValueSchema),
   },
-  [ipcChannels.providerUpsert]: {
-    request: providerProfileRequestSchema,
-    response: responseSchema(providerProfileValueSchema),
+  [ipcChannels.providerUpdate]: {
+    request: providerUpdateRequestSchema,
+    response: responseSchema(providerMutationResultSchema),
   },
   [ipcChannels.providerWorkflowCatalog]: {
     request: emptyRequestSchema,
@@ -844,6 +1073,14 @@ export const ipcContract = {
   [ipcChannels.settingsUpdate]: {
     request: settingsRequestSchema,
     response: responseSchema(settingsValueSchema),
+  },
+  [ipcChannels.storageCacheClear]: {
+    request: emptyRequestSchema,
+    response: responseSchema(cacheClearValueSchema),
+  },
+  [ipcChannels.storageCacheStatus]: {
+    request: emptyRequestSchema,
+    response: responseSchema(cacheStatusSchema),
   },
   [ipcChannels.taskCancel]: {
     request: taskRequestSchema,
@@ -938,8 +1175,14 @@ export type TemplateSummary = z.infer<typeof templateSummarySchema>;
 export type RendererProviderProfile = z.infer<
   typeof rendererProviderProfileSchema
 >;
-export type RendererProviderProfileDraft = z.infer<
-  typeof rendererProviderProfileDraftSchema
+export type RendererProviderTemplate = z.infer<
+  typeof rendererProviderTemplateSchema
+>;
+export type RendererCapabilityCatalogEntry = z.infer<
+  typeof rendererCapabilityCatalogEntrySchema
+>;
+export type RendererCapabilityCatalog = z.infer<
+  typeof rendererCapabilityCatalogValueSchema
 >;
 export type ProviderCredentialInput = z.infer<
   typeof providerCredentialInputSchema

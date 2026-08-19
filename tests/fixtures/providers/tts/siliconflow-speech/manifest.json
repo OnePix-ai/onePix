@@ -1,0 +1,24 @@
+{
+  "cases": ["success", "bad-request", "authentication", "permission", "rate-limit", "server", "malformed-response", "oversized-response", "invalid-audio", "timeout-before-acceptance", "cancellation-before-request", "cancellation-during-body", "cancellation-during-finalization"],
+  "protocol_source": {
+    "reviewed_at": "2026-08-19",
+    "url": "https://docs.siliconflow.cn/en/api-reference/audio/create-speech"
+  },
+  "request": {
+    "body": "{\"input\":\"Fixture narration.\",\"model\":\"fnlp/MOSS-TTSD-v0.5\",\"response_format\":\"wav\",\"speed\":1,\"voice\":\"voice-test\"}",
+    "credential_placement": { "kind": "bearer" },
+    "headers": { "accept": "audio/mpeg", "content-type": "application/json" },
+    "method": "POST",
+    "target": "https://api.siliconflow.cn/v1/audio/speech"
+  },
+  "schema_version": 1,
+  "success": {
+    "body": "UklGRg==",
+    "body_encoding": "base64",
+    "headers": { "content-type": "audio/wav" },
+    "source_audio_format": "auto",
+    "status": 200
+  },
+  "template_id": "siliconflow-speech",
+  "template_version": 1
+}

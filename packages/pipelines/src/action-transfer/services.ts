@@ -1,8 +1,4 @@
-import type {
-  CapabilitySelection,
-  Clock,
-  PipelineStepRuntime,
-} from "@onepix/application";
+import type { Clock, PipelineStepRuntime } from "@onepix/application";
 import type { ArtifactRef, ResourceRef, TaskId } from "@onepix/domain";
 
 import type {
@@ -19,7 +15,7 @@ import type {
 
 export interface ActionTransferCapabilityResolveRequest {
   readonly reference_window_seconds: number;
-  readonly selection: CapabilitySelection;
+  readonly selection: ActionTransferInput["selection"];
   readonly task_id: TaskId;
 }
 
@@ -36,7 +32,7 @@ export interface ActionTransferGenerationRequest {
   readonly prompt: string;
   readonly provider_duration_seconds: number;
   readonly reference_video: ResourceRef;
-  readonly selection: CapabilitySelection;
+  readonly selection: ActionTransferResolvedCapability["selection"];
   readonly source: ActionTransferResolvedCapability["source"];
   readonly task_id: TaskId;
   readonly width: ActionTransferInput["width"];

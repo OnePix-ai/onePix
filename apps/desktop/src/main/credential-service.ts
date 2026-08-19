@@ -7,6 +7,7 @@ export interface SafeStorageAdapter {
 export interface AtomicFileAdapter {
   readAtomic(): Promise<Uint8Array | undefined>;
   writeAtomic(value: Uint8Array): Promise<void>;
+  writeNewAtomic(value: Uint8Array): Promise<boolean>;
 }
 
 export class CredentialServiceError extends Error {

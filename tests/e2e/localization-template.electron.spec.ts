@@ -1,6 +1,6 @@
 import { mkdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -10,11 +10,11 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
+import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const desktopRoot = join(repositoryRoot, "apps", "desktop");
 
 interface Runtime {
   readonly application: ElectronApplication;
@@ -26,11 +26,9 @@ async function launchRuntime(
   errors: string[],
 ): Promise<Runtime> {
   const application = await _electron.launch({
-    args: [
+    args: onePixElectronArgs(profilePath, [
       "--force-color-profile=srgb",
-      desktopRoot,
-      `--user-data-dir=${profilePath}`,
-    ],
+    ]),
     chromiumSandbox: true,
     cwd: repositoryRoot,
     executablePath: electronExecutable,
@@ -47,6 +45,9 @@ async function launchRuntime(
     });
     page.on("pageerror", (error) => errors.push(`page: ${error.message}`));
     await page.waitForLoadState("domcontentloaded");
+    await page.getByTestId("configuration-nav").getByRole("button", {
+      name: /^(?:Settings|设置)$/u,
+    }).click();
     await expect(page.locator(".language-preference__control")).toBeVisible();
     await expect.poll(() => page.evaluate(async () => {
       try {
@@ -65,11 +66,11 @@ async function launchRuntime(
 
 async function selectPreference(
   page: Page,
-  index: 0 | 1 | 2,
+  _index: 0 | 1 | 2,
   preference: "en-US" | "system" | "zh-CN",
   locale: "en-US" | "zh-CN",
 ): Promise<void> {
-  await page.locator(".language-preference__control button").nth(index).click();
+  await page.locator(".language-preference__control").selectOption(preference);
   await expect.poll(() => page.evaluate(async () =>
     (await window.onePix.settings.get()).ui_language
   )).toBe(preference);
@@ -114,6 +115,9 @@ test("persists bilingual preferences and hands an exact template to Quick Create
     runtime = await launchRuntime(profilePath, errors);
     await expectPersisted(runtime.page, "en-US", "en-US");
     await selectPreference(runtime.page, 2, "zh-CN", "zh-CN");
+    await runtime.page.locator(".new-task-button").click();
+    await runtime.page.getByRole("radio", { exact: true, name: "手动" }).click();
+    await runtime.page.getByRole("button", { exact: true, name: "渲染样式" }).click();
     await expect(runtime.page.getByRole("heading", { name: "渲染样式预览" }))
       .toBeVisible();
     await runtime.application.close();
@@ -122,6 +126,9 @@ test("persists bilingual preferences and hands an exact template to Quick Create
     runtime = await launchRuntime(profilePath, errors);
     const { application, page } = runtime;
     await expectPersisted(page, "zh-CN", "zh-CN");
+    await page.locator(".new-task-button").click();
+    await page.getByRole("radio", { exact: true, name: "手动" }).click();
+    await page.getByRole("button", { exact: true, name: "渲染样式" }).click();
     const template = await page.evaluate(async () => {
       const selected = (await window.onePix.templates.list()).find(
         (candidate) => !candidate.hidden,
@@ -152,15 +159,16 @@ test("persists bilingual preferences and hands an exact template to Quick Create
 
     await page.getByRole("button", { exact: true, name: "批量" }).click();
     await expect(page.getByRole("textbox", { name: "主题列表" })).toBeVisible();
-    await expect(page.getByRole("heading", { exact: true, name: "历史" }))
-      .toBeVisible();
-    await expect(page.getByRole("heading", { exact: true, name: "服务商" }))
-      .toBeVisible();
     expect(await application.evaluate(
       ({ BrowserWindow }) => BrowserWindow.getAllWindows().length,
     )).toBe(1);
 
     const expectedSystemLocale = await systemLocale(page);
+    await page.getByTestId("configuration-nav").getByRole("button", {
+      name: "设置",
+    }).click();
+    await expect(page.getByRole("heading", { exact: true, name: "服务商" }))
+      .toBeVisible();
     await selectPreference(page, 0, "system", expectedSystemLocale);
     await application.close();
     runtime = undefined;

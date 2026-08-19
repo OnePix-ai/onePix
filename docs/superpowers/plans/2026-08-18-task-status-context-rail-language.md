@@ -364,4 +364,3 @@ git push -u origin codex/task-status-context-rail-language
 - [ ] **Step 6: Merge into local main and verify**
 
 From `/Users/wangyl/Code/onePix`, fetch `origin/main`, confirm local `main` is clean, merge `codex/task-status-context-rail-language`, then rerun the focused tests and strict type check on the merge result. Do not push remote `main` unless separately requested.
-

@@ -11,17 +11,33 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
+import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const I2V_SELECTION = {
+  model_id: "fixture-i2v",
+  profile_id: "provider_profile_00000000000000000000000003",
+  provider_id: "fixture",
+} as const;
+const I2V_SELECTION_KEY = JSON.stringify([
+  I2V_SELECTION.profile_id,
+  I2V_SELECTION.provider_id,
+  I2V_SELECTION.model_id,
+  null,
+]);
 
 async function useEnglish(page: Page): Promise<void> {
-  await page.locator(".language-preference__control").waitFor();
-  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await page.getByTestId("configuration-nav").getByRole("button", {
+    name: /^(?:Settings|设置)$/u,
+  }).click();
+  const language = page.locator(".language-preference__control");
+  await language.waitFor();
+  await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
     .toBe("en-US");
+  await page.locator(".new-task-button").click();
 }
 
 interface MainDiagnostics {
@@ -32,6 +48,10 @@ interface MainDiagnostics {
     readonly pipelineId: string;
     readonly pipelineVersion: string;
     readonly providerSnapshotId: string;
+    readonly selections: readonly {
+      readonly purpose: string;
+      readonly selection: typeof I2V_SELECTION;
+    }[];
     readonly speechMode: string;
     readonly taskId: string;
     readonly visualProvider: string | null;
@@ -89,12 +109,23 @@ async function crashUtility(app: ElectronApplication): Promise<void> {
 }
 
 async function waitForMotion(page: Page): Promise<void> {
-  await expect(page.getByText("Utility ready")).toBeVisible();
+  await expect.poll(() => page.evaluate(async () => {
+    try {
+      await window.onePix.health.get();
+      return true;
+    } catch {
+      return false;
+    }
+  })).toBe(true);
   const select = page.getByRole("button", { name: "Select images" });
   await expect(select).toBeVisible();
   await expect(select).toBeEnabled();
-  await expect(page.getByRole("combobox", { name: "Image-to-Video capability" }))
-    .toHaveValue(JSON.stringify(["fixture", "fixture-i2v", null]));
+  const capability = page.getByRole("combobox", {
+    name: "Image-to-Video capability",
+  });
+  await expect(capability).toBeEnabled();
+  await capability.selectOption(I2V_SELECTION_KEY);
+  await expect(capability).toHaveValue(I2V_SELECTION_KEY);
 }
 
 async function selectTwoImages(page: Page): Promise<void> {
@@ -125,7 +156,7 @@ async function waitForStage(
   await expect.poll(async () => {
     try {
       const journal = await readFile(
-        join(profilePath, "onepix", "tasks", taskId, "events.ndjson"),
+        join(profilePath, "home", ".onepix", "data", "tasks", taskId, "events.ndjson"),
         "utf8",
       );
       return journal.split("\n").some((line) => {
@@ -147,7 +178,9 @@ async function resourceManifest(
 ): Promise<ResourceManifest> {
   const path = join(
     profilePath,
-    "onepix",
+    "home",
+    ".onepix",
+    "data",
     "tasks",
     taskId,
     "task-resources.json",
@@ -170,7 +203,7 @@ function resourceId(manifest: ResourceManifest, displayName: string): string {
 async function capabilityAudit(profilePath: string): Promise<CapabilityAudit[]> {
   try {
     const text = await readFile(
-      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter(Boolean).map(
@@ -288,12 +321,10 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
   await mkdir(profilePath, { recursive: true });
   try {
     const app = await _electron.launch({
-      args: [
+      args: onePixElectronArgs(profilePath, [
         "--force-color-profile=srgb",
         "--lang=en-US",
-        desktopRoot,
-        `--user-data-dir=${profilePath}`,
-      ],
+      ]),
       chromiumSandbox: true,
       cwd: repositoryRoot,
       executablePath: electronExecutable,
@@ -312,12 +343,22 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     const initialWindow = await app.evaluate(
       ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
     );
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
     await page.getByRole("button", { name: "Motion" }).click();
 
     await waitForMotion(page);
     await selectTwoImages(page);
     await replacePrompt(page, "A slow camera push-in.");
     await page.getByRole("button", { name: "Create video" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
+    const exactFirstStart = (await diagnostics(app)).taskStarts.at(-1)!;
+    expect(exactFirstStart.providerSnapshotId)
+      .toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+    expect(exactFirstStart.providerSnapshotId.slice("provider_snapshot_".length))
+      .toMatch(/^[a-f0-9]{64}$/u);
+    expect(exactFirstStart).toMatchObject({
+      selections: [{ purpose: "video", selection: I2V_SELECTION }],
+    });
     expect(await terminalStatus(page)).toBe("Completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
     const firstTaskId = (await diagnostics(app)).taskStarts.at(-1)!.taskId;
@@ -399,10 +440,14 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     expect(snapshot.windowId).toBe(initialWindow);
     expect(snapshot.taskStarts).toHaveLength(3);
     for (const start of snapshot.taskStarts) {
+      expect(start.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+      expect(start.providerSnapshotId.slice("provider_snapshot_".length))
+        .toMatch(/^[a-f0-9]{64}$/u);
       expect(start).toMatchObject({
         mode: "image-to-video",
         pipelineId: "image-to-video",
         pipelineVersion: "1.0.0",
+        selections: [{ purpose: "video", selection: I2V_SELECTION }],
         speechMode: "none",
         visualProvider: "fixture",
       });
@@ -434,7 +479,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     }
 
     const artifacts = JSON.parse(await readFile(
-      join(profilePath, "onepix", "tasks", resumedTaskId, "artifacts.json"),
+      join(profilePath, "home", ".onepix", "data", "tasks", resumedTaskId, "artifacts.json"),
       "utf8",
     )) as { readonly artifacts: readonly { readonly kind: string; readonly path: string }[] };
     expect(artifacts.artifacts).toContainEqual(expect.objectContaining({

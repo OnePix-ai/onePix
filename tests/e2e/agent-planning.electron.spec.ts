@@ -1,6 +1,6 @@
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -11,15 +11,27 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
+import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const AGENT_SELECTION = {
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+} as const;
 
 interface MainDiagnostics {
   readonly activeAgentSubscriptions: number;
   readonly activeTaskSubscriptions: number;
+  readonly taskStarts: readonly {
+    readonly providerSnapshotId: string;
+    readonly selections: readonly {
+      readonly purpose: string;
+      readonly selection: typeof AGENT_SELECTION;
+    }[];
+  }[];
   readonly utilityReady: boolean;
   readonly windowId: number | undefined;
 }
@@ -61,21 +73,29 @@ async function crashUtility(app: ElectronApplication): Promise<void> {
 }
 
 async function waitForReady(page: Page): Promise<void> {
-  await expect(page.getByText("Utility ready")).toBeVisible({ timeout: 20_000 });
+  await expect.poll(() => page.evaluate(async () => {
+    try {
+      await window.onePix.health.get();
+      return true;
+    } catch {
+      return false;
+    }
+  }), { timeout: 20_000 }).toBe(true);
 }
 
 async function useEnglish(page: Page): Promise<void> {
-  await page.locator("[data-onepix-workbench='ready']").waitFor();
-  await page.evaluate(async () => {
-    const current = await window.onePix.settings.get();
-    await window.onePix.settings.update({ ...current, ui_language: "en-US" });
-  });
-  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByTestId("configuration-nav").getByRole("button", {
+    name: /^(?:Settings|设置)$/u,
+  }).click();
+  const language = page.locator(".language-preference__control");
+  await language.waitFor();
+  await language.selectOption("en-US");
   await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
+  await page.locator(".new-task-button").click();
 }
 
 async function enterAgent(page: Page): Promise<void> {
-  await page.getByRole("radio", { name: "Agent" }).click();
+  await page.getByRole("radio", { exact: true, name: "Smart" }).click();
   await expect(page.getByRole("textbox", {
     name: "Describe what you want to create",
   })).toBeVisible();
@@ -157,12 +177,10 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
   await mkdir(profilePath, { recursive: true });
   try {
     const app = await _electron.launch({
-      args: [
+      args: onePixElectronArgs(profilePath, [
         "--force-color-profile=srgb",
         "--lang=en-US",
-        desktopRoot,
-        `--user-data-dir=${profilePath}`,
-      ],
+      ]),
       chromiumSandbox: true,
       cwd: repositoryRoot,
       executablePath: electronExecutable,
@@ -216,16 +234,66 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     const wideScreenshot = testInfo.outputPath("agent-planning-1280x800.png");
     await page.screenshot({ path: wideScreenshot, scale: "css" });
     await expectNonblankScreenshot(wideScreenshot, 1280, 800);
+    await expect(page.getByText(/^Production —/u)).toHaveCount(3);
+    await expect(page.getByText(AGENT_SELECTION.profile_id, { exact: true }))
+      .toHaveCount(3);
 
+    await app.evaluate(() => {
+      process.env.ONEPIX_E2E_AGENT_CATALOG_DRIFT = "1";
+    });
     await crashUtility(app);
     await expect.poll(async () => (await diagnostics(app)).utilityReady, {
       timeout: 20_000,
     }).toBe(true);
-    await page.reload({ waitUntil: "domcontentloaded" });
     await waitForReady(page);
-    await expect.poll(async () => (await diagnostics(app)).activeAgentSubscriptions).toBe(0);
-    await enterAgent(page);
+    await expect.poll(async () => (await diagnostics(app)).activeAgentSubscriptions).toBe(1);
+    await expect(page.getByText("Plan needs revision")).toBeVisible({
+      timeout: 20_000,
+    });
+    await expect(page.getByRole("button", { name: "Approve and run" }))
+      .toHaveCount(0);
+    const authoritativeRejection = await page.evaluate(async () => {
+      const current = await window.onePix.agent.current();
+      const session = current.session;
+      const summary = session?.plan;
+      if (session === null || summary === undefined) {
+        throw new Error("Reviewed Agent session is unavailable");
+      }
+      try {
+        await window.onePix.agent.approveAndStart({
+          agent_session_id: session.agent_session_id,
+          approval_id: `approval-${summary.plan_id}-${String(session.revision)}`,
+          budget: summary.budget,
+          bundle_digest: summary.bundle_digest,
+          context_digest: summary.context_digest,
+          decision: "approved",
+          owner_token: session.owner_token,
+          plan_id: summary.plan_id,
+          schema_version: 1,
+        });
+        return { accepted: true };
+      } catch {
+        return { accepted: false };
+      }
+    });
+    expect(authoritativeRejection).toEqual({ accepted: false });
+    await expect(page.getByText("Plan needs revision")).toBeVisible();
+    expect((await diagnostics(app)).taskStarts).toHaveLength(0);
+
+    await app.evaluate(() => {
+      delete process.env.ONEPIX_E2E_AGENT_CATALOG_DRIFT;
+    });
+    await crashUtility(app);
+    await expect.poll(async () => (await diagnostics(app)).utilityReady, {
+      timeout: 20_000,
+    }).toBe(true);
+    await waitForReady(page);
+    await expect(page.getByRole("button", { name: "Plan" })).toBeEnabled();
+    await page.getByRole("button", { name: "Plan" }).click();
     await waitForReview(page);
+    await expect(page.getByText(/^Production —/u)).toHaveCount(3);
+    await expect(page.getByText(AGENT_SELECTION.profile_id, { exact: true }))
+      .toHaveCount(3);
     await expect.poll(async () => (await diagnostics(app)).activeAgentSubscriptions).toBe(1);
 
     await page.setViewportSize({ height: 844, width: 390 });
@@ -241,6 +309,18 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     await expectNonblankScreenshot(compactScreenshot, 390, 844);
 
     await page.getByRole("button", { name: "Approve and run" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
+    const exactStart = (await diagnostics(app)).taskStarts.at(-1)!;
+    expect(exactStart.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+    expect(exactStart.providerSnapshotId.slice("provider_snapshot_".length))
+      .toMatch(/^[a-f0-9]{64}$/u);
+    expect(exactStart).toMatchObject({
+      selections: [
+        { purpose: "text", selection: AGENT_SELECTION },
+        { purpose: "speech", selection: AGENT_SELECTION },
+        { purpose: "visual", selection: AGENT_SELECTION },
+      ],
+    });
     await expect(page.getByLabel("Task activity")).toBeVisible({ timeout: 20_000 });
     await expect(page.locator(".task-activity-card--completed")).toBeVisible({ timeout: 75_000 });
     expect((await diagnostics(app)).windowId).toBe(initialWindow);
@@ -266,7 +346,10 @@ test("keeps Direct creation available when Agent planning has no provider", asyn
   await mkdir(profilePath, { recursive: true });
   try {
     const app = await _electron.launch({
-      args: ["--force-color-profile=srgb", "--lang=en-US", desktopRoot, `--user-data-dir=${profilePath}`],
+      args: onePixElectronArgs(profilePath, [
+        "--force-color-profile=srgb",
+        "--lang=en-US",
+      ]),
       chromiumSandbox: true,
       cwd: repositoryRoot,
       executablePath: electronExecutable,
@@ -281,7 +364,7 @@ test("keeps Direct creation available when Agent planning has no provider", asyn
     await enterAgent(page);
     await expect(page.getByText("Agent planning unavailable")).toBeVisible();
     await expect(page.getByRole("button", { name: "Plan" })).toBeDisabled();
-    await page.getByRole("radio", { name: "Direct" }).click();
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
     await expect(page.getByRole("group", { name: "Source type" })).toBeVisible();
   } finally {
     await electronApp?.close();

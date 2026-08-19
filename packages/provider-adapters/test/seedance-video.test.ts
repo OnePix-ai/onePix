@@ -6,7 +6,7 @@ import {
   type ModelDescriptor,
   type ProviderConfigSnapshot,
   type ProviderFailureCode,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   createDirectMediaModelBinding,
@@ -67,14 +67,16 @@ const MODEL: ModelDescriptor = {
   provider_id: "volcengine-ark", verified: true, version: VERSION,
 };
 
-const PROFILE: SafeProviderProfile = {
-  adapter: ADAPTER, credential_kind: "bearer", credential_ref: CREDENTIAL_REF,
+const PROFILE: SafeProviderProfileV4 = {
+  adapter: ADAPTER, alias: "volcengine-ark", config: {},
+  credential_kind: "bearer", credential_ref: CREDENTIAL_REF,
   display_name: "Volcengine Ark", enabled: true,
   endpoint: { kind: "https", origin: "https://ark.cn-beijing.volces.com", proxy: null },
   limits: { concurrency: 2, connect_timeout_ms: 100, first_byte_timeout_ms: 100, idle_timeout_ms: 100,
     max_attempts: 2, retry_base_delay_ms: 1, retry_max_delay_ms: 10, total_timeout_ms: 1_000 },
   models: [MODEL], profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "volcengine-ark", result_origins: [],
+  template_id: "volcengine-ark-media", template_version: 1,
 };
 
 function seedreamModel(): ModelDescriptor {
@@ -93,7 +95,7 @@ function seedreamModel(): ModelDescriptor {
 
 function binding(model = MODEL, overrides: Record<string, unknown> = {}) {
   return createDirectMediaModelBinding({
-    model, parameters: PARAMETERS,
+    model, parameters: PARAMETERS, profile_id: PROFILE.profile_id,
     protocol: createDirectMediaProtocolBinding({
       adapter: ADAPTER, capability: "video", input_roles: ["first_frame"],
       model_id: model.model_id, model_version: model.version, operation: "ark-video",
@@ -105,8 +107,12 @@ function binding(model = MODEL, overrides: Record<string, unknown> = {}) {
 
 function snapshot(profile = PROFILE): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
-    defaults: { video: { model_id: MODEL_ID, provider_id: profile.provider_id } },
-    profiles: [profile], revision: 14, schema_version: 3,
+    defaults: { video: {
+      model_id: MODEL_ID,
+      profile_id: profile.profile_id,
+      provider_id: profile.provider_id,
+    } },
+    profiles: [profile], revision: 14, schema_version: 4,
   });
 }
 
@@ -114,7 +120,11 @@ function request(overrides: Record<string, unknown> = {}) {
   return videoGenerationRequestSchema.parse({
     correlation_id: CORRELATION_ID, height: 720, inputs: [], parameters: { duration: 5 },
     prompt: "A paper kite rises into a clear sky",
-    selection: { model_id: MODEL_ID, provider_id: PROFILE.provider_id },
+    selection: {
+      model_id: MODEL_ID,
+      profile_id: PROFILE.profile_id,
+      provider_id: PROFILE.provider_id,
+    },
     task_id: TASK_ID, width: 1280, ...overrides,
   });
 }
@@ -216,7 +226,7 @@ function materializerError(code: ProviderFailureCode, retryable: boolean): Provi
 }
 
 function adapterFor(http: Http, options: { clock?: Clock; materializer?: Materializer; recovery?: DirectMediaTaskRecovery;
-  profile?: SafeProviderProfile; resolver?: DirectMediaResourceResolver; selectedBinding?: ReturnType<typeof binding>; store?: Store } = {}) {
+  profile?: SafeProviderProfileV4; resolver?: DirectMediaResourceResolver; selectedBinding?: ReturnType<typeof binding>; store?: Store } = {}) {
   const clock = options.clock ?? new Clock();
   const profile = options.profile ?? PROFILE;
   const store = options.store ?? new Store(options.recovery);
@@ -270,7 +280,7 @@ describe("Volcengine Ark binding catalog", () => {
   });
 
   it("rejects unknown models, duplicates, and wrong adapter/provider identity", () => {
-    const invalidProfiles: SafeProviderProfile[] = [
+    const invalidProfiles: SafeProviderProfileV4[] = [
       { ...PROFILE, models: [{ ...MODEL, model_id: "doubao-seedance-unknown" }] },
       { ...PROFILE, models: [MODEL, MODEL] },
       { ...PROFILE, adapter: { id: "volcengine-other", version: "1.0.0" } },

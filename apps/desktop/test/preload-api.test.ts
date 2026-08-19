@@ -34,9 +34,28 @@ const PIPELINE_REQUEST = {
 const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
   configuration: {
     n_scenes: 3,
-    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+    speech: {
+      mode: "direct",
+      selection: {
+        model_id: "speech-a",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "provider-a",
+      },
+    },
+    text_selection: {
+      model_id: "text-a",
+      profile_id: "provider_profile_01j00000000000000000000002",
+      provider_id: "provider-a",
+    },
+    visual: {
+      max_prompt_words: 60,
+      min_prompt_words: 30,
+      model_id: "visual-a",
+      profile_id: "provider_profile_01j00000000000000000000003",
+      provider_id: "provider-a",
+    },
   },
-  schema_version: 1,
+  schema_version: 2,
   topics: ["first", "second"],
 });
 const DEFAULT_WORKSPACE = {
@@ -246,10 +265,13 @@ const HISTORY_VIDEO_SAVE_RESULT = historyVideoSaveResultSchema.parse({
 const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const PROVIDER_PROFILE = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  alias: "OpenAI-compatible Text",
   connection_mode: "local-validation" as const,
   credential_kind: "bearer" as const,
   credential_configured: true,
   display_name: "OpenAI-compatible Text",
+  editable_config: {},
+  editable_limits: {},
   enabled: true,
   limits: {
     concurrency: 2,
@@ -276,14 +298,26 @@ const PROVIDER_PROFILE = {
   profile_id: PROVIDER_PROFILE_ID,
   provider_id: "openai-compatible",
   result_origins: ["https://api.openai.com"],
+  template_id: "openai-compatible",
+  template_version: 1,
 };
-const PROVIDER_DRAFT = (({
-  connection_mode: _connectionMode,
-  credential_configured: _credentialConfigured,
-  ...draft
-}) => draft)(
-  PROVIDER_PROFILE,
-);
+const PROVIDER_TEMPLATE = {
+  capabilities: ["text" as const],
+  display_name: "OpenAI-compatible Text",
+  editable_fields: [{ kind: "origin" as const, name: "origin" }],
+  profile_defaults: {
+    adapter: { id: "openai-compatible", version: "1.0.0" },
+    credential_kind: "bearer" as const,
+    enabled: false,
+    endpoint: { kind: "https" as const, origin: "https://api.openai.com", proxy: null },
+    limits: PROVIDER_PROFILE.limits,
+    models: PROVIDER_PROFILE.models,
+    result_origins: ["https://api.openai.com"],
+  },
+  provider_id: "openai-compatible",
+  template_id: "openai-compatible",
+  template_version: 1,
+};
 const PROVIDER_DESCRIPTOR = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
   capabilities: ["text" as const],
@@ -291,6 +325,26 @@ const PROVIDER_DESCRIPTOR = {
   display_name: "OpenAI-compatible Text",
   provider_id: "openai-compatible",
   transport_kinds: ["https" as const],
+};
+const CAPABILITY_CATALOG = {
+  defaults: {
+    text: {
+      model_id: "gpt-4.1-mini",
+      profile_id: PROVIDER_PROFILE_ID,
+      provider_id: "openai-compatible",
+    },
+  },
+  entries: [{
+    alias: "OpenAI-compatible Text",
+    capability: "text" as const,
+    enabled: true,
+    model_display_name: "gpt-4.1-mini",
+    model_id: "gpt-4.1-mini",
+    profile_id: PROVIDER_PROFILE_ID,
+    provider_display_name: "OpenAI-compatible Text",
+    provider_id: "openai-compatible",
+    verified: true,
+  }],
 };
 const WORKFLOW_CATALOG = [{
   availability: "ready" as const,
@@ -309,12 +363,20 @@ const WORKFLOW_CATALOG = [{
 }];
 const I2V_CATALOG = [{
   display_name: "wan2.7-i2v (DashScope)",
-  selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+  selection: {
+    model_id: "wan2.7-i2v",
+    profile_id: PROVIDER_PROFILE_ID,
+    provider_id: "dashscope",
+  },
   source: "direct" as const,
 }];
 const ACTION_TRANSFER_CATALOG = [{
   display_name: "wan2.7-videoedit (DashScope)",
-  selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+  selection: {
+    model_id: "wan2.7-videoedit",
+    profile_id: PROVIDER_PROFILE_ID,
+    provider_id: "dashscope",
+  },
   source: "direct" as const,
 }];
 
@@ -497,14 +559,38 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: {} };
     case ipcChannels.providerCatalog:
       return { ok: true, value: { providers: [PROVIDER_DESCRIPTOR] } };
+    case ipcChannels.providerCapabilityCatalog:
+      return { ok: true, value: CAPABILITY_CATALOG };
+    case ipcChannels.providerTemplateList:
+      return { ok: true, value: { templates: [PROVIDER_TEMPLATE] } };
     case ipcChannels.providerActionTransferCatalog:
       return { ok: true, value: { capabilities: ACTION_TRANSFER_CATALOG } };
     case ipcChannels.providerI2vCatalog:
       return { ok: true, value: { capabilities: I2V_CATALOG } };
     case ipcChannels.providerCredentialSet:
       return { ok: true, value: { credential_configured: true } };
+    case ipcChannels.providerCreate:
+    case ipcChannels.providerUpdate:
+      return {
+        ok: true,
+        value: {
+          alias: "OpenAI-compatible Text",
+          enabled: true,
+          profile_id: PROVIDER_PROFILE_ID,
+        },
+      };
     case ipcChannels.providerList:
       return { ok: true, value: { profiles: [PROVIDER_PROFILE] } };
+    case ipcChannels.providerRemove:
+      return { ok: true, value: { profile_id: PROVIDER_PROFILE_ID } };
+    case ipcChannels.providerSetDefault:
+      return {
+        ok: true,
+        value: {
+          ...(request as object),
+          provider_id: "openai-compatible",
+        },
+      };
     case ipcChannels.providerTest:
       return {
         ok: true,
@@ -514,8 +600,25 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
           provider_id: "openai-compatible",
         },
       };
-    case ipcChannels.providerUpsert:
-      return { ok: true, value: { profile: PROVIDER_PROFILE } };
+    case ipcChannels.providerModelRefresh:
+      return {
+        ok: true,
+        value: {
+          models: PROVIDER_PROFILE.models,
+          profile_id: PROVIDER_PROFILE_ID,
+          stale: false,
+        },
+      };
+    case ipcChannels.providerVoiceList:
+      return {
+        ok: true,
+        value: { catalog: null, custom_voice_id_allowed: false },
+      };
+    case ipcChannels.providerVoiceRefresh:
+      return {
+        ok: true,
+        value: { catalog: null, custom_voice_id_allowed: true },
+      };
     case ipcChannels.providerWorkflowCatalog:
       return { ok: true, value: { workflows: WORKFLOW_CATALOG } };
     case ipcChannels.providerWorkflowRefresh:
@@ -894,9 +997,10 @@ describe("createOnePixApi", () => {
       "library",
       "project",
       "providers",
-      "task",
       "resource",
       "settings",
+      "storage",
+      "task",
       "taskTemplates",
       "templates",
       "updates",
@@ -938,11 +1042,19 @@ describe("createOnePixApi", () => {
     expect(Object.keys(api.providers)).toEqual([
       "actionTransferCatalog",
       "catalog",
+      "capabilityCatalog",
+      "create",
       "i2vCatalog",
       "list",
+      "refreshModels",
+      "refreshVoices",
+      "remove",
       "setCredential",
+      "setDefault",
+      "templates",
       "test",
-      "upsert",
+      "update",
+      "voices",
       "workflowCatalog",
       "refreshWorkflows",
     ]);
@@ -1015,15 +1127,75 @@ describe("createOnePixApi", () => {
     expect(Object.keys(api.providers)).toEqual([
       "actionTransferCatalog",
       "catalog",
+      "capabilityCatalog",
+      "create",
       "i2vCatalog",
       "list",
+      "refreshModels",
+      "refreshVoices",
+      "remove",
       "setCredential",
+      "setDefault",
+      "templates",
       "test",
-      "upsert",
+      "update",
+      "voices",
       "workflowCatalog",
       "refreshWorkflows",
     ]);
     expect(Object.isFrozen(api.providers)).toBe(true);
+  });
+
+  it("exposes strict narrow provider mutation methods without legacy upsert", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    expect(api.providers).not.toHaveProperty("upsert");
+    await api.providers.create({ template_id: "openai-compatible" });
+    await api.providers.update({
+      enabled: false,
+      profile_id: PROVIDER_PROFILE_ID,
+    });
+    await api.providers.setDefault({
+      capability: "text",
+      model_id: "gpt-4.1-mini",
+      profile_id: PROVIDER_PROFILE_ID,
+    });
+    await api.providers.remove({ profile_id: PROVIDER_PROFILE_ID });
+    expect(port.invocations.slice(-5)).toEqual([
+      {
+        channel: ipcChannels.providerCreate,
+        request: { template_id: "openai-compatible" },
+      },
+      {
+        channel: ipcChannels.providerUpdate,
+        request: { enabled: false, profile_id: PROVIDER_PROFILE_ID },
+      },
+      { channel: ipcChannels.providerList, request: {} },
+      {
+        channel: ipcChannels.providerSetDefault,
+        request: {
+          capability: "text",
+          model_id: "gpt-4.1-mini",
+          profile_id: PROVIDER_PROFILE_ID,
+        },
+      },
+      {
+        channel: ipcChannels.providerRemove,
+        request: { profile_id: PROVIDER_PROFILE_ID },
+      },
+    ]);
+  });
+
+  it("lists safe provider templates through the fixed channel", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    await expect(api.providers.templates()).resolves.toEqual([PROVIDER_TEMPLATE]);
+    expect(port.invocations.at(-1)).toEqual({
+      channel: ipcChannels.providerTemplateList,
+      request: {},
+    });
   });
 
   it("maps every public operation to exactly one fixed channel with ergonomic values", async () => {
@@ -1057,6 +1229,7 @@ describe("createOnePixApi", () => {
       ACTION_TRANSFER_CATALOG,
     );
     await expect(api.providers.catalog()).resolves.toEqual([PROVIDER_DESCRIPTOR]);
+    await expect(api.providers.capabilityCatalog()).resolves.toEqual(CAPABILITY_CATALOG);
     await expect(api.providers.i2vCatalog()).resolves.toEqual(I2V_CATALOG);
     await expect(api.providers.list()).resolves.toEqual([PROVIDER_PROFILE]);
     await expect(api.providers.setCredential(PROVIDER_PROFILE_ID, {
@@ -1069,7 +1242,10 @@ describe("createOnePixApi", () => {
       model_id: "gpt-4.1-mini",
       provider_id: "openai-compatible",
     });
-    await expect(api.providers.upsert(PROVIDER_DRAFT)).resolves.toEqual(PROVIDER_PROFILE);
+    await expect(api.providers.update({
+      enabled: true,
+      profile_id: PROVIDER_PROFILE_ID,
+    })).resolves.toEqual(PROVIDER_PROFILE);
     await expect(api.providers.workflowCatalog()).resolves.toEqual(WORKFLOW_CATALOG);
     await expect(api.providers.refreshWorkflows(PROVIDER_PROFILE_ID)).resolves.toEqual({
       profile_id: PROVIDER_PROFILE_ID,
@@ -1080,6 +1256,19 @@ describe("createOnePixApi", () => {
         unsupported_output: 0,
       },
     });
+    await expect(api.providers.refreshModels(PROVIDER_PROFILE_ID)).resolves.toEqual({
+      models: PROVIDER_PROFILE.models,
+      profile_id: PROVIDER_PROFILE_ID,
+      stale: false,
+    });
+    await expect(api.providers.voices(
+      PROVIDER_PROFILE_ID,
+      "eleven_multilingual_v2",
+    )).resolves.toEqual({ catalog: null, custom_voice_id_allowed: false });
+    await expect(api.providers.refreshVoices(
+      PROVIDER_PROFILE_ID,
+      "eleven_multilingual_v2",
+    )).resolves.toEqual({ catalog: null, custom_voice_id_allowed: true });
     await expect(api.task.prepare()).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.start("task_1", PIPELINE_REQUEST, DEFAULT_WORKSPACE))
       .resolves.toEqual({ task_id: "task_1" });
@@ -1132,6 +1321,7 @@ describe("createOnePixApi", () => {
       },
       { channel: ipcChannels.providerActionTransferCatalog, request: {} },
       { channel: ipcChannels.providerCatalog, request: {} },
+      { channel: ipcChannels.providerCapabilityCatalog, request: {} },
       { channel: ipcChannels.providerI2vCatalog, request: {} },
       { channel: ipcChannels.providerList, request: {} },
       {
@@ -1146,13 +1336,32 @@ describe("createOnePixApi", () => {
         request: { profile_id: PROVIDER_PROFILE_ID },
       },
       {
-        channel: ipcChannels.providerUpsert,
-        request: { profile: PROVIDER_DRAFT },
+        channel: ipcChannels.providerUpdate,
+        request: { enabled: true, profile_id: PROVIDER_PROFILE_ID },
       },
+      { channel: ipcChannels.providerList, request: {} },
       { channel: ipcChannels.providerWorkflowCatalog, request: {} },
       {
         channel: ipcChannels.providerWorkflowRefresh,
         request: { profile_id: PROVIDER_PROFILE_ID },
+      },
+      {
+        channel: ipcChannels.providerModelRefresh,
+        request: { profile_id: PROVIDER_PROFILE_ID },
+      },
+      {
+        channel: ipcChannels.providerVoiceList,
+        request: {
+          model_id: "eleven_multilingual_v2",
+          profile_id: PROVIDER_PROFILE_ID,
+        },
+      },
+      {
+        channel: ipcChannels.providerVoiceRefresh,
+        request: {
+          model_id: "eleven_multilingual_v2",
+          profile_id: PROVIDER_PROFILE_ID,
+        },
       },
       { channel: ipcChannels.taskPrepare, request: {} },
       {
@@ -1271,6 +1480,50 @@ describe("createOnePixApi", () => {
         return true;
       },
     );
+  });
+
+  it("deeply isolates refreshed model metadata returned through preload", async () => {
+    const port = new FakeIpcRendererPort();
+    const parameterSchema = {
+      properties: {
+        temperature: {
+          maximum: 2,
+          minimum: 0,
+          type: "number",
+        },
+      },
+      type: "object",
+    };
+    port.nextResponse = {
+      ok: true,
+      value: {
+        models: [{
+          ...PROVIDER_PROFILE.models[0]!,
+          parameter_schema: parameterSchema,
+        }],
+        profile_id: PROVIDER_PROFILE_ID,
+        stale: false,
+      },
+    };
+    const api = createOnePixApi(port);
+
+    const result = await api.providers.refreshModels(PROVIDER_PROFILE_ID);
+    const returnedSchema = result.models[0]!.parameter_schema;
+    expect(returnedSchema).not.toBe(parameterSchema);
+    expect(Object.isFrozen(returnedSchema)).toBe(true);
+    expect(Object.isFrozen(returnedSchema.properties)).toBe(true);
+
+    parameterSchema.properties.temperature.maximum = 1;
+    expect(returnedSchema).toEqual({
+      properties: {
+        temperature: {
+          maximum: 2,
+          minimum: 0,
+          type: "number",
+        },
+      },
+      type: "object",
+    });
   });
 
   it("rejects invalid preview intents before invoking IPC", async () => {
@@ -1491,6 +1744,29 @@ describe("createOnePixApi", () => {
       ]);
       return true;
     });
+  });
+
+  it("retains safe provider mutation codes while discarding Main messages", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+    port.nextResponse = {
+      error: {
+        code: "PROVIDER_PROFILE_REFERENCED",
+        message: "/private/provider.json Authorization secret",
+      },
+      ok: false,
+    };
+
+    await expect(api.providers.remove({ profile_id: PROVIDER_PROFILE_ID }))
+      .rejects.toSatisfy((error: unknown) => {
+        expectFailure(
+          error,
+          "PROVIDER_PROFILE_REFERENCED",
+          "Provider mutation rejected",
+          ["/private", "Authorization", "secret"],
+        );
+        return true;
+      });
   });
 
   it("does not expose provider secrets from schema-valid settings responses", async () => {

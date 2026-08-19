@@ -23,6 +23,7 @@ const textEncoder = new TextEncoder();
 export interface ModelBridgeConfig {
   readonly max_output_tokens: number;
   readonly model_id: string;
+  readonly profile_id: string;
   readonly provider_id: string;
   readonly text_generation: TextGenerationPort;
 }
@@ -47,13 +48,14 @@ function parseConfig(value: ModelBridgeConfig): ParsedModelBridgeConfig {
   const keys = Object.keys(descriptors).sort();
   if (
     keys.join("\u0000") !==
-      "max_output_tokens\u0000model_id\u0000provider_id\u0000text_generation" ||
+      "max_output_tokens\u0000model_id\u0000profile_id\u0000provider_id\u0000text_generation" ||
     Object.values(descriptors).some((descriptor) => !("value" in descriptor))
   ) {
     throw new Error("agent_model_bridge_config_invalid");
   }
   const selection = generationCapabilitySelectionSchema.safeParse({
     model_id: value.model_id,
+    profile_id: value.profile_id,
     provider_id: value.provider_id,
   });
   if (
@@ -67,6 +69,7 @@ function parseConfig(value: ModelBridgeConfig): ParsedModelBridgeConfig {
   return Object.freeze({
     max_output_tokens: Math.min(value.max_output_tokens, MAX_OUTPUT_TOKENS),
     model_id: selection.data.model_id,
+    profile_id: selection.data.profile_id,
     provider_id: selection.data.provider_id,
     text_generation: value.text_generation,
   });
@@ -186,6 +189,7 @@ class OnePixTextGenerationModel implements Model {
       response_format: "json",
       selection: {
         model_id: this.config.model_id,
+        profile_id: this.config.profile_id,
         provider_id: this.config.provider_id,
       },
       task_id: `task_agent_model_${digest.slice(0, 16)}`,

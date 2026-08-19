@@ -7,6 +7,9 @@ import {
   type IpcRequest,
   type IpcResponse,
   type BatchActivityV1,
+  type ProviderModelCatalogRefresh,
+  providerVoiceCatalogResultSchema,
+  type ProviderVoiceCatalogResult,
   type LibraryMutationResultV1,
   type ProjectFilePageV1,
   type ProjectFilePreviewV1,
@@ -40,6 +43,7 @@ import {
   type AgentApi,
 } from "./agent-api.js";
 import type { IpcRendererPort } from "./ipc-renderer-port.js";
+import { cloneAndFreezeProviderModelCatalogRefresh } from "../shared/provider-model-refresh.js";
 
 export type { IpcRendererPort } from "./ipc-renderer-port.js";
 
@@ -175,12 +179,34 @@ export interface OnePixApi {
     catalog(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerCatalog>["providers"]
     >;
+    capabilityCatalog(): Promise<
+      IpcSuccessValue<typeof ipcChannels.providerCapabilityCatalog>
+    >;
+    create(
+      command: IpcRequest<typeof ipcChannels.providerCreate>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerCreate>>;
     i2vCatalog(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerI2vCatalog>["capabilities"]
     >;
     list(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerList>["profiles"]
     >;
+    refreshModels(
+      profileId: IpcRequest<
+        typeof ipcChannels.providerModelRefresh
+      >["profile_id"],
+    ): Promise<ProviderModelCatalogRefresh>;
+    refreshVoices(
+      profileId: IpcRequest<
+        typeof ipcChannels.providerVoiceRefresh
+      >["profile_id"],
+      modelId: IpcRequest<
+        typeof ipcChannels.providerVoiceRefresh
+      >["model_id"],
+    ): Promise<ProviderVoiceCatalogResult>;
+    remove(
+      command: IpcRequest<typeof ipcChannels.providerRemove>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerRemove>>;
     setCredential(
       profileId: IpcRequest<
         typeof ipcChannels.providerCredentialSet
@@ -189,12 +215,26 @@ export interface OnePixApi {
         typeof ipcChannels.providerCredentialSet
       >["credential"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerCredentialSet>>;
+    setDefault(
+      command: IpcRequest<typeof ipcChannels.providerSetDefault>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerSetDefault>>;
+    templates(): Promise<
+      IpcSuccessValue<typeof ipcChannels.providerTemplateList>["templates"]
+    >;
     test(
       profileId: IpcRequest<typeof ipcChannels.providerTest>["profile_id"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerTest>>;
-    upsert(
-      profile: IpcRequest<typeof ipcChannels.providerUpsert>["profile"],
-    ): Promise<IpcSuccessValue<typeof ipcChannels.providerUpsert>["profile"]>;
+    update(
+      command: IpcRequest<typeof ipcChannels.providerUpdate>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerList>["profiles"][number]>;
+    voices(
+      profileId: IpcRequest<
+        typeof ipcChannels.providerVoiceList
+      >["profile_id"],
+      modelId: IpcRequest<
+        typeof ipcChannels.providerVoiceList
+      >["model_id"],
+    ): Promise<ProviderVoiceCatalogResult>;
     workflowCatalog(): Promise<readonly WorkflowCatalogEntry[]>;
     refreshWorkflows(
       profileId: IpcRequest<
@@ -237,6 +277,10 @@ export interface OnePixApi {
     update(
       settings: IpcRequest<typeof ipcChannels.settingsUpdate>["settings"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.settingsUpdate>["settings"]>;
+  };
+  storage: {
+    cacheStatus(): Promise<IpcSuccessValue<typeof ipcChannels.storageCacheStatus>>;
+    clearCache(): Promise<IpcSuccessValue<typeof ipcChannels.storageCacheClear>>;
   };
   taskTemplates: {
     create(
@@ -297,6 +341,17 @@ const desktopFoundationFailureMessages = new Map<string, string>([
   ["MEDIA_RESOURCES_PREVIEW_FAILED", "Template preview failed"],
   ["MEDIA_RESOURCES_PREVIEW_IN_PROGRESS", "Preview already requested"],
   ["MEDIA_RESOURCES_PREVIEW_UNAVAILABLE", "Preview unavailable"],
+  ["PROVIDER_ALIAS_CONFLICT", "Provider mutation rejected"],
+  ["PROVIDER_ALIAS_EXHAUSTED", "Provider mutation rejected"],
+  ["PROVIDER_CONFIGURATION_FAILED", "Provider mutation rejected"],
+  ["PROVIDER_CREDENTIAL_INVALID", "Provider mutation rejected"],
+  ["PROVIDER_DEFAULT_INVALID", "Provider mutation rejected"],
+  ["PROVIDER_PROFILE_CREATE_INVALID", "Provider mutation rejected"],
+  ["PROVIDER_PROFILE_DEFAULT", "Provider mutation rejected"],
+  ["PROVIDER_PROFILE_NOT_FOUND", "Provider mutation rejected"],
+  ["PROVIDER_PROFILE_REFERENCED", "Provider mutation rejected"],
+  ["PROVIDER_PROFILE_REMOVE_INVALID", "Provider mutation rejected"],
+  ["PROVIDER_PROFILE_UPDATE_INVALID", "Provider mutation rejected"],
   ["PROJECT_CONFLICT", "Project operation failed"],
   ["PROJECT_FILE_INVALID_NODE", "Project operation failed"],
   ["PROJECT_FILE_SCAN_LIMIT", "Project operation failed"],
@@ -787,9 +842,51 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         )).capabilities,
       catalog: async () =>
         (await invoke(ipcChannels.providerCatalog, {})).providers,
+      capabilityCatalog: () =>
+        invoke(ipcChannels.providerCapabilityCatalog, {}),
+      create: (command: IpcRequest<typeof ipcChannels.providerCreate>) =>
+        invoke(ipcChannels.providerCreate, command),
       i2vCatalog: async () =>
         (await invoke(ipcChannels.providerI2vCatalog, {})).capabilities,
       list: async () => (await invoke(ipcChannels.providerList, {})).profiles,
+      refreshModels: async (
+        profileId: IpcRequest<
+          typeof ipcChannels.providerModelRefresh
+        >["profile_id"],
+      ) => {
+        try {
+          return cloneAndFreezeProviderModelCatalogRefresh(
+            await invoke(ipcChannels.providerModelRefresh, {
+              profile_id: profileId,
+            }),
+          );
+        } catch (error) {
+          if (error instanceof OnePixApiError) throw error;
+          throw invalidResponse();
+        }
+      },
+      refreshVoices: async (
+        profileId: IpcRequest<
+          typeof ipcChannels.providerVoiceRefresh
+        >["profile_id"],
+        modelId: IpcRequest<
+          typeof ipcChannels.providerVoiceRefresh
+        >["model_id"],
+      ) => {
+        try {
+          return providerVoiceCatalogResultSchema.parse(
+            await invoke(ipcChannels.providerVoiceRefresh, {
+              model_id: modelId,
+              profile_id: profileId,
+            }),
+          );
+        } catch (error) {
+          if (error instanceof OnePixApiError) throw error;
+          throw invalidResponse();
+        }
+      },
+      remove: (command: IpcRequest<typeof ipcChannels.providerRemove>) =>
+        invoke(ipcChannels.providerRemove, command),
       setCredential: (
         profileId: IpcRequest<
           typeof ipcChannels.providerCredentialSet
@@ -801,12 +898,43 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         credential,
         profile_id: profileId,
       }),
+      setDefault: (
+        command: IpcRequest<typeof ipcChannels.providerSetDefault>,
+      ) => invoke(ipcChannels.providerSetDefault, command),
+      templates: async () =>
+        (await invoke(ipcChannels.providerTemplateList, {})).templates,
       test: (
         profileId: IpcRequest<typeof ipcChannels.providerTest>["profile_id"],
       ) => invoke(ipcChannels.providerTest, { profile_id: profileId }),
-      upsert: async (
-        profile: IpcRequest<typeof ipcChannels.providerUpsert>["profile"],
-      ) => (await invoke(ipcChannels.providerUpsert, { profile })).profile,
+      update: async (command: IpcRequest<typeof ipcChannels.providerUpdate>) => {
+        const updated = await invoke(ipcChannels.providerUpdate, command);
+        const profiles = (await invoke(ipcChannels.providerList, {})).profiles;
+        const profile = profiles.find(({ profile_id }) =>
+          profile_id === updated.profile_id
+        );
+        if (profile === undefined) throw invalidResponse();
+        return profile;
+      },
+      voices: async (
+        profileId: IpcRequest<
+          typeof ipcChannels.providerVoiceList
+        >["profile_id"],
+        modelId: IpcRequest<
+          typeof ipcChannels.providerVoiceList
+        >["model_id"],
+      ) => {
+        try {
+          return providerVoiceCatalogResultSchema.parse(
+            await invoke(ipcChannels.providerVoiceList, {
+              model_id: modelId,
+              profile_id: profileId,
+            }),
+          );
+        } catch (error) {
+          if (error instanceof OnePixApiError) throw error;
+          throw invalidResponse();
+        }
+      },
       workflowCatalog: async () =>
         (await invoke(ipcChannels.providerWorkflowCatalog, {})).workflows,
       refreshWorkflows: (
@@ -816,25 +944,6 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       ) => invoke(ipcChannels.providerWorkflowRefresh, {
         profile_id: profileId,
       }),
-    }),
-    task: Object.freeze({
-      prepare: () => invoke(ipcChannels.taskPrepare, {}),
-      start: async (
-        taskId: IpcRequest<typeof ipcChannels.taskStart>["task_id"],
-        input: IpcRequest<typeof ipcChannels.taskStart>["input"],
-        workspace: TaskWorkspaceSelectionV1,
-      ) => invoke(ipcChannels.taskStart, {
-        input,
-        task_id: taskId,
-        workspace: requiredWorkspace(workspace),
-      }),
-      cancel: (
-        taskId: IpcRequest<typeof ipcChannels.taskCancel>["task_id"],
-      ) => invoke(ipcChannels.taskCancel, { task_id: taskId }),
-      resume: (
-        taskId: IpcRequest<typeof ipcChannels.taskResume>["task_id"],
-      ) => invoke(ipcChannels.taskResume, { task_id: taskId }),
-      subscribe: subscribeTask,
     }),
     resource: Object.freeze({
       select: (
@@ -859,6 +968,29 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         sanitizeSettingsForRenderer(
           (await invoke(ipcChannels.settingsUpdate, { settings })).settings,
         ) as IpcSuccessValue<typeof ipcChannels.settingsUpdate>["settings"],
+    }),
+    storage: Object.freeze({
+      cacheStatus: () => invoke(ipcChannels.storageCacheStatus, {}),
+      clearCache: () => invoke(ipcChannels.storageCacheClear, {}),
+    }),
+    task: Object.freeze({
+      prepare: () => invoke(ipcChannels.taskPrepare, {}),
+      start: async (
+        taskId: IpcRequest<typeof ipcChannels.taskStart>["task_id"],
+        input: IpcRequest<typeof ipcChannels.taskStart>["input"],
+        workspace: TaskWorkspaceSelectionV1,
+      ) => invoke(ipcChannels.taskStart, {
+        input,
+        task_id: taskId,
+        workspace: requiredWorkspace(workspace),
+      }),
+      cancel: (
+        taskId: IpcRequest<typeof ipcChannels.taskCancel>["task_id"],
+      ) => invoke(ipcChannels.taskCancel, { task_id: taskId }),
+      resume: (
+        taskId: IpcRequest<typeof ipcChannels.taskResume>["task_id"],
+      ) => invoke(ipcChannels.taskResume, { task_id: taskId }),
+      subscribe: subscribeTask,
     }),
     taskTemplates: Object.freeze({
       create: (

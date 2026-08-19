@@ -266,7 +266,7 @@ export function parseProviderVerificationFixtureMatrixRecord(value) {
     value.kind !== "fixture-matrix" ||
     value.report_path !== "fixture-matrix-result.json" ||
     !sha256Pattern.test(value.report_sha256) ||
-    !sortedUniqueStrings(value.requirements, requirementPattern, 1, 256) ||
+    !sortedUniqueStrings(value.requirements, requirementPattern, 1, 512) ||
     value.schema_version !== PROVIDER_VERIFICATION_LOCAL_SCHEMA_VERSION ||
     value.status !== "PASS" ||
     value.trust_scope !== PROVIDER_CORE_LOCAL_TRUST_SCOPE

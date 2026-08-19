@@ -15,7 +15,7 @@ import { basename, join, sep } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { SafeProviderProfile } from "@onepix/model-ports";
+import type { SafeProviderProfileV4 } from "@onepix/model-ports";
 import {
   comfyUiWorkflowBundleSchema,
   compiledRunningHubWorkflowSourceSchema,
@@ -154,10 +154,12 @@ afterEach(async () => {
   ));
 });
 
-function runningHubProfile(): SafeProviderProfile {
+function runningHubProfile(): SafeProviderProfileV4 {
   const adapter = { id: "runninghub", version: "1.0.0" } as const;
   return {
     adapter,
+    alias: "RunningHub",
+    config: {},
     credential_kind: "bearer",
     credential_ref: "credential_01j00000000000000000000000",
     display_name: "RunningHub",
@@ -187,10 +189,12 @@ function runningHubProfile(): SafeProviderProfile {
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "runninghub",
     result_origins: ["https://www.runninghub.cn"],
+    template_id: "runninghub",
+    template_version: 1,
   };
 }
 
-async function currentMapping() {
+async function currentMapping(profile = runningHubProfile()) {
   const catalog = workflowCatalogSchema.parse(JSON.parse(
     await import("node:fs/promises").then(({ readFile }) =>
       readFile(join(resourcesRoot, "workflows", "compiled", "catalog.json"), "utf8")
@@ -218,7 +222,7 @@ async function currentMapping() {
     ),
   )).graph;
   return refreshRunningHubWorkflow(
-    runningHubProfile(),
+    profile,
     source,
     descriptor,
     {
@@ -247,7 +251,7 @@ async function tempRoot(prefix: string): Promise<string> {
 }
 
 async function overlayPath(root: string, text: string | Uint8Array): Promise<string> {
-  const directory = join(root, "onepix");
+  const directory = dataRoot(root);
   await mkdir(directory, { recursive: true });
   const path = join(directory, "workflow-mappings.json");
   await writeFile(path, text);
@@ -258,8 +262,15 @@ async function mappingIds(userDataRoot: string): Promise<string[]> {
   const { loadUtilityWorkflowCatalog } = await import(
     "../src/utility/provider/workflow-catalog.js"
   );
-  const catalog = await loadUtilityWorkflowCatalog({ resourcesRoot, userDataRoot });
+  const catalog = await loadUtilityWorkflowCatalog({
+    onePixRoot: userDataRoot,
+    resourcesRoot,
+  });
   return catalog.runningHubMappings.map(({ descriptor }) => descriptor.workflow_id);
+}
+
+function dataRoot(root: string): string {
+  return join(root, "data");
 }
 
 async function publicationArtifactFiles(root: string): Promise<string[]> {
@@ -293,7 +304,7 @@ describe("Utility workflow mapping filesystem policy", () => {
     await writeFile(join(realDirectory, "workflow-mappings.json"), value);
     await symlink(
       realDirectory,
-      join(intermediateRoot, "onepix"),
+      dataRoot(intermediateRoot),
       process.platform === "win32" ? "junction" : "dir",
     );
     await expect(mappingIds(intermediateRoot)).resolves.toEqual([]);
@@ -303,13 +314,13 @@ describe("Utility workflow mapping filesystem policy", () => {
     await writeFile(join(sibling, "workflow-mappings.json"), value);
     await symlink(
       sibling,
-      join(siblingRoot, "onepix"),
+      dataRoot(siblingRoot),
       process.platform === "win32" ? "junction" : "dir",
     );
     await expect(mappingIds(siblingRoot)).resolves.toEqual([]);
 
     const finalRoot = await tempRoot("onepix-mapping-final-");
-    const finalDirectory = join(finalRoot, "onepix");
+    const finalDirectory = dataRoot(finalRoot);
     await mkdir(finalDirectory);
     const finalTarget = join(finalDirectory, "owned-mapping.json");
     await writeFile(finalTarget, value);
@@ -318,7 +329,7 @@ describe("Utility workflow mapping filesystem policy", () => {
 
     const linkedRoot = await tempRoot("onepix-mapping-linked-");
     const linkedPath = await overlayPath(linkedRoot, value);
-    await link(linkedPath, join(linkedRoot, "onepix", "mapping-copy.json"));
+    await link(linkedPath, join(dataRoot(linkedRoot), "mapping-copy.json"));
     await expect(mappingIds(linkedRoot)).resolves.toEqual([]);
   });
 
@@ -351,7 +362,7 @@ describe("Utility workflow mapping filesystem policy", () => {
     fsAudit.afterReadPath = await realpath(path);
     fsAudit.afterRead = async () => {
       if (mutation === "identity replacement") {
-        const replacement = join(root, "onepix", "replacement.json");
+        const replacement = join(dataRoot(root), "replacement.json");
         await writeFile(replacement, invalid);
         await rename(replacement, path);
       } else if (mutation === "size change") {
@@ -385,6 +396,7 @@ describe("Utility workflow mapping filesystem policy", () => {
 
   it("publishes a valid mapping atomically without leaving temporary files", async () => {
     const root = await tempRoot("onepix-mapping-publish-");
+    await mkdir(dataRoot(root));
     const mapping = await currentMapping();
     const { publishUtilityWorkflowMappings } = await import(
       "../src/utility/provider/workflow-catalog.js"
@@ -396,8 +408,38 @@ describe("Utility workflow mapping filesystem policy", () => {
     await expect(publicationArtifactFiles(root)).resolves.toEqual([]);
   });
 
+  it("persists identical workflow IDs for two exact RunningHub profiles", async () => {
+    const root = await tempRoot("onepix-mapping-multi-profile-");
+    await mkdir(dataRoot(root));
+    const firstProfile = runningHubProfile();
+    const secondProfile: SafeProviderProfileV4 = {
+      ...firstProfile,
+      alias: "RunningHub Secondary",
+      credential_ref: "credential_01j00000000000000000000001",
+      profile_id: "provider_profile_01j00000000000000000000001",
+    };
+    const mappings = await Promise.all([
+      currentMapping(firstProfile),
+      currentMapping(secondProfile),
+    ]);
+    const { loadUtilityWorkflowCatalog, publishUtilityWorkflowMappings } = await import(
+      "../src/utility/provider/workflow-catalog.js"
+    );
+
+    await publishUtilityWorkflowMappings(root, mappings);
+    const reloaded = await loadUtilityWorkflowCatalog({
+      onePixRoot: root,
+      resourcesRoot,
+    });
+
+    expect(reloaded.runningHubMappings).toHaveLength(2);
+    expect(new Set(reloaded.runningHubMappings.map(({ provider_digest }) => provider_digest)))
+      .toEqual(new Set(mappings.map(({ provider_digest }) => provider_digest)));
+  });
+
   it("fails closed and cleans staging when the publication parent becomes a symlink", async () => {
     const root = await tempRoot("onepix-mapping-publish-race-");
+    await mkdir(dataRoot(root));
     const mapping = await currentMapping();
     const originalParent = join(root, "original-onepix");
     const replacementParent = join(root, "replacement-onepix");
@@ -405,11 +447,11 @@ describe("Utility workflow mapping filesystem policy", () => {
       "../src/utility/provider/workflow-catalog.js"
     );
     fsAudit.afterTemporarySync = async () => {
-      await rename(join(root, "onepix"), originalParent);
+      await rename(dataRoot(root), originalParent);
       await mkdir(replacementParent);
       await symlink(
         replacementParent,
-        join(root, "onepix"),
+        dataRoot(root),
         process.platform === "win32" ? "junction" : "dir",
       );
     };
@@ -424,9 +466,10 @@ describe("Utility workflow mapping filesystem policy", () => {
 
   it("removes a staged mapping when the destination parent changes at rename", async () => {
     const root = await tempRoot("onepix-mapping-rename-race-empty-");
+    await mkdir(dataRoot(root));
     const mapping = await currentMapping();
     const originalParent = join(root, "original-onepix");
-    const replacementParent = join(root, "onepix");
+    const replacementParent = dataRoot(root);
     const { publishUtilityWorkflowMappings } = await import(
       "../src/utility/provider/workflow-catalog.js"
     );
@@ -446,9 +489,10 @@ describe("Utility workflow mapping filesystem policy", () => {
 
   it("restores the prior mapping when the destination parent changes at rename", async () => {
     const root = await tempRoot("onepix-mapping-rename-race-prior-");
+    await mkdir(dataRoot(root));
     const mapping = await currentMapping();
     const originalParent = join(root, "original-onepix");
-    const replacementParent = join(root, "onepix");
+    const replacementParent = dataRoot(root);
     const { publishUtilityWorkflowMappings } = await import(
       "../src/utility/provider/workflow-catalog.js"
     );
@@ -468,9 +512,10 @@ describe("Utility workflow mapping filesystem policy", () => {
 
   it("distinguishes a non-ENOENT temporary cleanup failure from publication failure", async () => {
     const root = await tempRoot("onepix-mapping-rollback-unlink-");
+    await mkdir(dataRoot(root));
     const mapping = await currentMapping();
     const originalParent = join(root, "original-onepix");
-    const replacementParent = join(root, "onepix");
+    const replacementParent = dataRoot(root);
     const cleanupFailure = new Error("Injected temporary unlink failure");
     const { publishUtilityWorkflowMappings } = await import(
       "../src/utility/provider/workflow-catalog.js"
@@ -497,9 +542,10 @@ describe("Utility workflow mapping filesystem policy", () => {
 
   it("distinguishes prior-target restore failure and does not report publication success", async () => {
     const root = await tempRoot("onepix-mapping-rollback-restore-");
+    await mkdir(dataRoot(root));
     const mapping = await currentMapping();
     const originalParent = join(root, "original-onepix");
-    const replacementParent = join(root, "onepix");
+    const replacementParent = dataRoot(root);
     const restoreFailure = new Error("Injected prior-target restore failure");
     const { publishUtilityWorkflowMappings } = await import(
       "../src/utility/provider/workflow-catalog.js"

@@ -18,6 +18,7 @@ import {
   historyTaskSummarySchema,
   taskResourceUsageSchema,
   templateSummarySchema,
+  type RendererCapabilityCatalog,
 } from "@onepix/contracts";
 import {
   playbackRefSchema,
@@ -77,6 +78,8 @@ const providerSettingsSource = readFileSync(
 let App: typeof import("../src/renderer/src/App.js").default;
 type RendererProviderProfile =
   Awaited<ReturnType<OnePixApi["providers"]["list"]>>[number];
+type RendererProviderTemplate =
+  Awaited<ReturnType<OnePixApi["providers"]["templates"]>>[number];
 
 const EMPTY_HISTORY_PAGE = historyPageSchema.parse({
   items: [],
@@ -302,6 +305,7 @@ const I2V_CATALOG = [{
   display_name: "Wan Image-to-Video",
   selection: {
     model_id: "wan2.7-i2v-2026-04-25",
+    profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "dashscope",
   },
   source: "direct" as const,
@@ -309,6 +313,7 @@ const I2V_CATALOG = [{
   display_name: "LTX Image-to-Video",
   selection: {
     model_id: "workflow-runtime",
+    profile_id: "provider_profile_01j00000000000000000000001",
     provider_id: "comfyui.local",
     workflow_id: "i2v-ltx2",
   },
@@ -318,6 +323,7 @@ const ACTION_TRANSFER_CATALOG = [{
   display_name: "Wan Action Transfer",
   selection: {
     model_id: "wan2.2-animate-move",
+    profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "dashscope",
   },
   source: "direct" as const,
@@ -325,6 +331,7 @@ const ACTION_TRANSFER_CATALOG = [{
   display_name: "RunningHub Action Transfer",
   selection: {
     model_id: "workflow-runtime",
+    profile_id: "provider_profile_01j00000000000000000000002",
     provider_id: "runninghub",
     workflow_id: "action-transfer-canonical",
   },
@@ -341,10 +348,13 @@ const PLAYBACK = playbackRefSchema.parse({
 });
 const PROVIDER_PROFILE: RendererProviderProfile = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  alias: "OpenAI-compatible Text",
   connection_mode: "local-validation",
   credential_kind: "bearer",
   credential_configured: false,
   display_name: "OpenAI-compatible Text",
+  editable_config: {},
+  editable_limits: {},
   enabled: false,
   limits: {
     concurrency: 2,
@@ -371,6 +381,8 @@ const PROVIDER_PROFILE: RendererProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "openai-compatible",
   result_origins: ["https://api.openai.com"],
+  template_id: "openai-compatible",
+  template_version: 1,
 };
 const CONFIGURED_PROVIDER_PROFILE: RendererProviderProfile = {
   ...PROVIDER_PROFILE,
@@ -379,12 +391,14 @@ const CONFIGURED_PROVIDER_PROFILE: RendererProviderProfile = {
 };
 const SECOND_PROVIDER_PROFILE: RendererProviderProfile = {
   ...PROVIDER_PROFILE,
+  alias: "Backup Text",
   display_name: "Backup Text",
   profile_id: "provider_profile_01j00000000000000000000001",
 };
 const RUNNINGHUB_PROFILE: RendererProviderProfile = {
   ...CONFIGURED_PROVIDER_PROFILE,
   adapter: { id: "runninghub", version: "1.0.0" },
+  alias: "RunningHub Workflows",
   display_name: "RunningHub Workflows",
   models: [{
     ...CONFIGURED_PROVIDER_PROFILE.models[0]!,
@@ -403,10 +417,12 @@ const RUNNINGHUB_PROFILE: RendererProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000002",
   provider_id: "runninghub",
   result_origins: ["https://www.runninghub.cn"],
+  template_id: "runninghub",
 };
 const COMFYUI_PROFILE: RendererProviderProfile = {
   ...CONFIGURED_PROVIDER_PROFILE,
   adapter: { id: "comfyui", version: "1.0.0" },
+  alias: "Local ComfyUI",
   credential_kind: "none",
   credential_configured: false,
   display_name: "Local ComfyUI",
@@ -428,10 +444,12 @@ const COMFYUI_PROFILE: RendererProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000003",
   provider_id: "comfyui",
   result_origins: [],
+  template_id: "comfyui-local",
 };
 const EDGE_PROFILE: RendererProviderProfile = {
   ...PROVIDER_PROFILE,
   adapter: { id: "edge-speech", version: "1.0.0" },
+  alias: "Edge Speech",
   connection_mode: "remote-safe",
   credential_kind: "none",
   credential_configured: false,
@@ -455,7 +473,51 @@ const EDGE_PROFILE: RendererProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000004",
   provider_id: "edge-speech",
   result_origins: [],
+  template_id: "edge-speech",
 };
+
+function providerTemplate(
+  source: RendererProviderProfile,
+  editableFields: RendererProviderTemplate["editable_fields"] = [],
+): RendererProviderTemplate {
+  const {
+    alias: _alias,
+    connection_mode: _connectionMode,
+    credential_configured: _credentialConfigured,
+    editable_config: _editableConfig,
+    editable_limits: _editableLimits,
+    display_name: displayName,
+    profile_id: _profileId,
+    ...profileDefaults
+  } = source;
+  return {
+    capabilities: [...new Set(source.models.flatMap(({ capabilities }) => capabilities))],
+    display_name: displayName,
+    editable_fields: editableFields,
+    profile_defaults: profileDefaults,
+    provider_id: source.provider_id,
+    template_id: source.template_id,
+    template_version: source.template_version,
+  };
+}
+
+const PROVIDER_TEMPLATES: readonly RendererProviderTemplate[] = [
+  providerTemplate(PROVIDER_PROFILE, [
+    { kind: "origin", name: "origin" },
+    { kind: "model-id", name: "model_id" },
+  ]),
+  providerTemplate(RUNNINGHUB_PROFILE),
+  providerTemplate(COMFYUI_PROFILE, [
+    { kind: "origin", name: "origin" },
+    {
+      default: "websocket",
+      kind: "enum",
+      name: "progress",
+      options: ["http", "websocket"],
+    },
+  ]),
+  providerTemplate(EDGE_PROFILE),
+];
 const LONG_MODEL_ID = `model_${"x".repeat(120)}`;
 const SPEECH_WORKFLOW = {
   availability: "ready" as const,
@@ -515,6 +577,82 @@ const VIDEO_WORKFLOW = {
 };
 const DEFAULT_WORKFLOW_CATALOG = [SPEECH_WORKFLOW, VISUAL_WORKFLOW] as const;
 
+const TEXT_SELECTION = {
+  model_id: "gpt-4.1-mini",
+  profile_id: "provider_profile_01j00000000000000000000000",
+  provider_id: "openai-compatible",
+};
+const SPEECH_SELECTION = {
+  model_id: "edge-tts",
+  profile_id: "provider_profile_01j00000000000000000000004",
+  provider_id: "edge-speech",
+};
+const IMAGE_SELECTION = {
+  model_id: "wan2.7-image",
+  profile_id: "provider_profile_01j00000000000000000000005",
+  provider_id: "dashscope",
+};
+const VISION_SELECTION = {
+  model_id: "qwen-vl-max",
+  profile_id: "provider_profile_01j00000000000000000000006",
+  provider_id: "dashscope",
+};
+const VIDEO_SELECTION = I2V_CATALOG[0]!.selection;
+
+function capabilityEntry(
+  capability: RendererCapabilityCatalog["entries"][number]["capability"],
+  selection: RendererCapabilityCatalog["entries"][number],
+): RendererCapabilityCatalog["entries"][number] {
+  return { ...selection, capability };
+}
+
+const CAPABILITY_CATALOG: RendererCapabilityCatalog = {
+  defaults: {
+    image: IMAGE_SELECTION,
+    speech: SPEECH_SELECTION,
+    text: TEXT_SELECTION,
+    video: VIDEO_SELECTION,
+    vision: VISION_SELECTION,
+  },
+  entries: [
+    capabilityEntry("text", { alias: "Text Production", capability: "text", enabled: true, model_display_name: TEXT_SELECTION.model_id, ...TEXT_SELECTION, provider_display_name: "OpenAI-compatible Text", verified: true }),
+    capabilityEntry("speech", { alias: "Edge Speech", capability: "speech", enabled: true, model_display_name: SPEECH_SELECTION.model_id, ...SPEECH_SELECTION, provider_display_name: "Edge Speech", verified: true }),
+    capabilityEntry("image", { alias: "Image Production", capability: "image", enabled: true, model_display_name: IMAGE_SELECTION.model_id, ...IMAGE_SELECTION, provider_display_name: "DashScope", verified: true }),
+    capabilityEntry("vision", { alias: "Vision Production", capability: "vision", enabled: true, model_display_name: VISION_SELECTION.model_id, ...VISION_SELECTION, provider_display_name: "DashScope", verified: true }),
+    ...I2V_CATALOG.map((item) => capabilityEntry("video", {
+      alias: item.display_name,
+      capability: "video",
+      enabled: true,
+      model_display_name: item.selection.model_id,
+      ...item.selection,
+      provider_display_name: item.selection.provider_id,
+      verified: true,
+      ...(item.selection.workflow_id === undefined ? {} : {
+        workflow_display_name: item.display_name,
+        workflow_id: item.selection.workflow_id,
+      }),
+    })),
+    ...ACTION_TRANSFER_CATALOG.map((item) => capabilityEntry("video", {
+      alias: item.display_name,
+      capability: "video",
+      enabled: true,
+      model_display_name: item.selection.model_id,
+      ...item.selection,
+      provider_display_name: item.selection.provider_id,
+      verified: true,
+      ...(item.selection.workflow_id === undefined ? {} : {
+        workflow_display_name: item.display_name,
+        workflow_id: item.selection.workflow_id,
+      }),
+    })),
+    capabilityEntry("speech", { alias: "Local ComfyUI", capability: "speech", enabled: true, model_display_name: SPEECH_WORKFLOW.descriptor.model_id, model_id: SPEECH_WORKFLOW.descriptor.model_id, profile_id: COMFYUI_PROFILE.profile_id, provider_display_name: "Local ComfyUI", provider_id: SPEECH_WORKFLOW.descriptor.provider_id, verified: true, workflow_display_name: SPEECH_WORKFLOW.descriptor.display_name, workflow_id: SPEECH_WORKFLOW.descriptor.workflow_id }),
+    capabilityEntry("speech", { alias: "RunningHub Workflows", capability: "speech", enabled: true, model_display_name: SECOND_SPEECH_WORKFLOW.descriptor.model_id, model_id: SECOND_SPEECH_WORKFLOW.descriptor.model_id, profile_id: RUNNINGHUB_PROFILE.profile_id, provider_display_name: "RunningHub", provider_id: SECOND_SPEECH_WORKFLOW.descriptor.provider_id, verified: true, workflow_display_name: SECOND_SPEECH_WORKFLOW.descriptor.display_name, workflow_id: SECOND_SPEECH_WORKFLOW.descriptor.workflow_id }),
+    capabilityEntry("image", { alias: "Local ComfyUI", capability: "image", enabled: true, model_display_name: VISUAL_WORKFLOW.descriptor.model_id, model_id: VISUAL_WORKFLOW.descriptor.model_id, profile_id: COMFYUI_PROFILE.profile_id, provider_display_name: "Local ComfyUI", provider_id: VISUAL_WORKFLOW.descriptor.provider_id, verified: true, workflow_display_name: VISUAL_WORKFLOW.descriptor.display_name, workflow_id: VISUAL_WORKFLOW.descriptor.workflow_id }),
+    capabilityEntry("image", { alias: "Local ComfyUI", capability: "image", enabled: true, model_display_name: SECOND_VISUAL_WORKFLOW.descriptor.model_id, model_id: SECOND_VISUAL_WORKFLOW.descriptor.model_id, profile_id: COMFYUI_PROFILE.profile_id, provider_display_name: "Local ComfyUI", provider_id: SECOND_VISUAL_WORKFLOW.descriptor.provider_id, verified: true, workflow_display_name: SECOND_VISUAL_WORKFLOW.descriptor.display_name, workflow_id: SECOND_VISUAL_WORKFLOW.descriptor.workflow_id }),
+    capabilityEntry("video", { alias: "Local ComfyUI", capability: "video", enabled: true, model_display_name: VIDEO_WORKFLOW.descriptor.model_id, model_id: VIDEO_WORKFLOW.descriptor.model_id, profile_id: COMFYUI_PROFILE.profile_id, provider_display_name: "Local ComfyUI", provider_id: VIDEO_WORKFLOW.descriptor.provider_id, verified: true, workflow_display_name: VIDEO_WORKFLOW.descriptor.display_name, workflow_id: VIDEO_WORKFLOW.descriptor.workflow_id }),
+  ],
+};
+
 interface Deferred<Value> {
   promise: Promise<Value>;
   reject(reason: unknown): void;
@@ -527,6 +665,9 @@ interface ApiHarness {
     typeof vi.fn<OnePixApi["providers"]["actionTransferCatalog"]>
   >;
   readonly cancel: ReturnType<typeof vi.fn<OnePixApi["task"]["cancel"]>>;
+  readonly capabilityCatalog: ReturnType<
+    typeof vi.fn<OnePixApi["providers"]["capabilityCatalog"]>
+  >;
   readonly batchCancel: ReturnType<typeof vi.fn<OnePixApi["batch"]["cancel"]>>;
   readonly batchStart: ReturnType<typeof vi.fn<OnePixApi["batch"]["start"]>>;
   readonly batchSubscriptions: Array<{
@@ -555,7 +696,8 @@ interface ApiHarness {
     typeof vi.fn<OnePixApi["providers"]["setCredential"]>
   >;
   readonly providerTest: ReturnType<typeof vi.fn<OnePixApi["providers"]["test"]>>;
-  readonly providerUpsert: ReturnType<typeof vi.fn<OnePixApi["providers"]["upsert"]>>;
+  readonly providerUpsert: ReturnType<typeof vi.fn<OnePixApi["providers"]["update"]>>;
+  readonly voices: ReturnType<typeof vi.fn<OnePixApi["providers"]["voices"]>>;
   readonly projectRemove: ReturnType<typeof vi.fn<OnePixApi["project"]["remove"]>>;
   readonly resourceSelect: ReturnType<typeof vi.fn<OnePixApi["resource"]["select"]>>;
   readonly resourceSelectAssets: ReturnType<
@@ -630,6 +772,8 @@ function createApiHarness(
   const actionTransferCatalog = vi.fn<
     OnePixApi["providers"]["actionTransferCatalog"]
   >().mockResolvedValue([]);
+  const capabilityCatalog = vi.fn<OnePixApi["providers"]["capabilityCatalog"]>()
+    .mockResolvedValue(CAPABILITY_CATALOG);
   const workflowCatalog = vi.fn<OnePixApi["providers"]["workflowCatalog"]>()
     .mockResolvedValue(workflows);
   const historyList = vi.fn<OnePixApi["history"]["list"]>()
@@ -650,6 +794,12 @@ function createApiHarness(
         unsupported_output: 0,
       },
     });
+  const providerRefreshModels = vi.fn<OnePixApi["providers"]["refreshModels"]>()
+    .mockResolvedValue({
+      models: PROVIDER_PROFILE.models,
+      profile_id: PROVIDER_PROFILE.profile_id,
+      stale: false,
+    });
   const providerSetCredential = vi.fn<OnePixApi["providers"]["setCredential"]>()
     .mockResolvedValue({ credential_configured: true });
   const providerTest = vi.fn<OnePixApi["providers"]["test"]>()
@@ -658,8 +808,10 @@ function createApiHarness(
       model_id: "gpt-4.1-mini",
       provider_id: "openai-compatible",
     });
-  const providerUpsert = vi.fn<OnePixApi["providers"]["upsert"]>()
+  const providerUpsert = vi.fn<OnePixApi["providers"]["update"]>()
     .mockResolvedValue(CONFIGURED_PROVIDER_PROFILE);
+  const voices = vi.fn<OnePixApi["providers"]["voices"]>()
+    .mockResolvedValue({ catalog: null, custom_voice_id_allowed: false });
   const api: OnePixApi = {
     agent: {
       approveAndStart: async () => { throw new Error("Quick Create does not use Agent mode"); },
@@ -738,13 +890,31 @@ function createApiHarness(
     },
     providers: {
       actionTransferCatalog,
+      capabilityCatalog,
       catalog: async () => [],
+      create: async () => ({
+        alias: "fixture",
+        enabled: false,
+        profile_id: CONFIGURED_PROVIDER_PROFILE.profile_id,
+      }),
       i2vCatalog,
       list: providerList,
+      refreshModels: providerRefreshModels,
+      refreshVoices: async () => ({
+        catalog: null,
+        custom_voice_id_allowed: false,
+      }),
+      remove: async ({ profile_id }) => ({ profile_id }),
       refreshWorkflows: providerRefresh,
       setCredential: providerSetCredential,
+      setDefault: async (command) => ({
+        ...command,
+        provider_id: "openai-compatible",
+      }),
+      templates: async () => [...PROVIDER_TEMPLATES],
       test: providerTest,
-      upsert: providerUpsert,
+      update: providerUpsert,
+      voices,
       workflowCatalog,
     },
     resource: {
@@ -755,6 +925,10 @@ function createApiHarness(
     settings: {
       get: async () => ({ theme: "system" }),
       update: async (settings) => settings,
+    },
+    storage: {
+      cacheStatus: async () => ({ bytes: 0, entries: 0 }),
+      clearCache: async () => ({ cleared: true, removed: { bytes: 0, entries: 0 } }),
     },
     task: {
       cancel,
@@ -798,6 +972,7 @@ function createApiHarness(
     batchStart,
     batchSubscriptions,
     cancel,
+    capabilityCatalog,
     i2vCatalog,
     historyList,
     historyGet,
@@ -818,6 +993,7 @@ function createApiHarness(
     start,
     subscriptions,
     taskTemplateList,
+    voices,
   };
 }
 
@@ -907,16 +1083,40 @@ function workflowKey(entry: {
   };
 }): string {
   const { model_id, provider_id, workflow_id } = entry.descriptor;
-  return JSON.stringify([provider_id, model_id, workflow_id]);
+  return JSON.stringify([
+    provider_id === "runninghub"
+      ? RUNNINGHUB_PROFILE.profile_id
+      : COMFYUI_PROFILE.profile_id,
+    provider_id,
+    model_id,
+    workflow_id,
+  ]);
+}
+
+function exactSelectionKey(selection: {
+  readonly model_id: string;
+  readonly profile_id: string;
+  readonly provider_id: string;
+  readonly workflow_id?: string | undefined;
+}): string {
+  return JSON.stringify([
+    selection.profile_id,
+    selection.provider_id,
+    selection.model_id,
+    selection.workflow_id ?? null,
+  ]);
 }
 
 const BATCH_DRAFT = {
+  catalog: CAPABILITY_CATALOG.entries,
   narrationMaxWords: 24,
   narrationMinWords: 8,
   nScenes: 3,
+  speech: { mode: "direct" as const, selection: SPEECH_SELECTION },
   text: "  First topic  \n\nSecond topic\n ",
+  textSelection: TEXT_SELECTION,
   titlePrefix: "  Series  ",
-  visual: { max_prompt_words: 60, min_prompt_words: 30 },
+  visual: { ...IMAGE_SELECTION, max_prompt_words: 60, min_prompt_words: 30 },
 } as const;
 
 describe("Batch Quick Create", () => {
@@ -928,9 +1128,11 @@ describe("Batch Quick Create", () => {
         n_scenes: 3,
         narration_max_words: 24,
         narration_min_words: 8,
-        visual: { max_prompt_words: 60, min_prompt_words: 30 },
+        speech: { mode: "direct", selection: SPEECH_SELECTION },
+        text_selection: TEXT_SELECTION,
+        visual: { ...IMAGE_SELECTION, max_prompt_words: 60, min_prompt_words: 30 },
       },
-      schema_version: 1,
+      schema_version: 2,
       title_prefix: "Series",
       topics: ["First topic", "Second topic"],
     });
@@ -950,7 +1152,7 @@ describe("Batch Quick Create", () => {
       { ...BATCH_DRAFT, visual: { max_prompt_words: 29, min_prompt_words: 30 } },
     ];
     for (const draft of invalidDrafts) {
-      expect(() => createBatchInput(draft)).toThrow();
+      expect(() => createBatchInput(draft as typeof BATCH_DRAFT)).toThrow();
     }
   });
 
@@ -962,6 +1164,10 @@ describe("Batch Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Batch" }));
     const topics = await screen.findByRole("textbox", { name: "Topics" });
     await userEvent.type(topics, "First topic");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Visual" }),
+      exactSelectionKey(IMAGE_SELECTION),
+    );
     const titlePrefix = screen.getByRole("textbox", { name: "Title prefix" });
     fireEvent.change(titlePrefix, { target: { value: "x".repeat(201) } });
     await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
@@ -971,15 +1177,12 @@ describe("Batch Quick Create", () => {
     expect(harness.batchStart).not.toHaveBeenCalled();
 
     await userEvent.clear(titlePrefix);
-    await userEvent.selectOptions(
-      await screen.findByRole("combobox", { name: "Visual" }),
-      "registered",
-    );
-    await screen.findByRole("combobox", { name: "Visual workflow" });
-    const staleCatalog = deferred<
-      Awaited<ReturnType<OnePixApi["providers"]["workflowCatalog"]>>
-    >();
-    harness.workflowCatalog.mockReturnValue(staleCatalog.promise);
+    harness.capabilityCatalog.mockResolvedValueOnce({
+      ...CAPABILITY_CATALOG,
+      entries: CAPABILITY_CATALOG.entries.filter((entry) =>
+        exactSelectionKey(entry) !== exactSelectionKey(IMAGE_SELECTION)
+      ),
+    });
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
@@ -989,14 +1192,11 @@ describe("Batch Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "New task" }));
     await userEvent.click(await screen.findByRole("radio", { name: "Manual" }));
     await userEvent.click(screen.getByRole("button", { name: "Batch" }));
-    await userEvent.type(await screen.findByRole("textbox", { name: "Topics" }), "First topic");
-    fireEvent.change(screen.getByRole("combobox", { name: "Visual" }), {
-      target: { value: "registered" },
-    });
-    await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
-    await screen.findByText("Selected workflow is unavailable");
+    await waitFor(() => expect(screen.getByRole("combobox", { name: "Visual" }))
+      .toHaveProperty("value", ""));
+    expect(screen.getByRole("button", { name: "Create batch" }))
+      .toHaveProperty("disabled", true);
     expect(harness.batchStart).not.toHaveBeenCalled();
-    staleCatalog.resolve([]);
     workbench.unmount();
   });
 
@@ -1007,6 +1207,10 @@ describe("Batch Quick Create", () => {
     await userEvent.type(
       await screen.findByRole("textbox", { name: "Topics" }),
       "Alpha\nBeta",
+    );
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Visual" }),
+      exactSelectionKey(IMAGE_SELECTION),
     );
     await userEvent.click(screen.getByRole("button", { name: "Create batch" }));
 
@@ -1092,6 +1296,62 @@ describe("Batch Quick Create", () => {
 });
 
 describe("Standard Quick Create", () => {
+  it("requires one exact profile-scoped voice before starting a Direct TTS task", async () => {
+    const harness = createApiHarness();
+    harness.capabilityCatalog.mockResolvedValue({
+      ...CAPABILITY_CATALOG,
+      entries: CAPABILITY_CATALOG.entries.map((entry) =>
+        entry.capability === "speech" &&
+          exactSelectionKey(entry) === exactSelectionKey(SPEECH_SELECTION)
+          ? { ...entry, voice_catalog: "profile-scoped" as const }
+          : entry
+      ),
+    });
+    harness.voices.mockResolvedValue({
+      catalog: {
+        model_id: SPEECH_SELECTION.model_id,
+        profile_id: SPEECH_SELECTION.profile_id,
+        provider_id: SPEECH_SELECTION.provider_id,
+        revision: 1,
+        schema_version: 1,
+        stale: false,
+        voices: [{
+          display_name: "Studio Narrator",
+          locales: ["en-US"],
+          model_id: SPEECH_SELECTION.model_id,
+          profile_id: SPEECH_SELECTION.profile_id,
+          provider_id: SPEECH_SELECTION.provider_id,
+          verified: true,
+          voice_id: "studio-narrator",
+        }],
+      },
+      custom_voice_id_allowed: false,
+    });
+    const workbench = renderWorkbench(harness);
+    if (screen.queryByRole("combobox", { name: "Template" }) === null) {
+      await userEvent.click(screen.getByRole("radio", { name: "Manual" }));
+    }
+
+    const voice = await screen.findByRole("combobox", { name: "Voice" });
+    expect(harness.voices).toHaveBeenCalledWith(
+      SPEECH_SELECTION.profile_id,
+      SPEECH_SELECTION.model_id,
+    );
+    expect(screen.getByRole("button", { name: "Create video" }))
+      .toHaveProperty("disabled", true);
+    await userEvent.selectOptions(voice, "studio-narrator");
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Exact voice task");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create video" }))
+      .not.toHaveProperty("disabled", true));
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
+    expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
+      input: { speech: { voice_id: "studio-narrator" } },
+    });
+    workbench.unmount();
+  });
+
   it("keeps New Task free of an application or task status bar", () => {
     const workbench = renderWorkbench();
     expect(document.querySelector(".brand-icon")).toBeNull();
@@ -1135,6 +1395,7 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(await within(main).findByRole("heading", { name: "Providers" }))
       .toBeDefined();
+    expect(within(main).queryByRole("heading", { name: "Cache" })).toBeNull();
     expect(within(main).queryByRole("heading", { name: "History" })).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Memory" }));
@@ -1402,7 +1663,7 @@ describe("Standard Quick Create", () => {
     const user = userEvent.setup();
     const sidebar = await screen.findByTestId("project-sidebar");
 
-    await user.click(within(sidebar).getByRole("button", {
+    await user.click(await within(sidebar).findByRole("button", {
       name: "Expand Spring launch",
     }));
     await user.click(await within(sidebar).findByRole("button", {
@@ -1487,9 +1748,35 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
+  it("applies the exact visual default when the catalog loads before image templates", async () => {
+    const templates = deferred<Awaited<ReturnType<OnePixApi["templates"]["list"]>>>();
+    const harness = createApiHarness();
+    harness.listTemplates.mockReset().mockReturnValue(templates.promise);
+    const workbench = renderWorkbench(harness);
+
+    await userEvent.click(await screen.findByRole("radio", { name: "Manual" }));
+    await waitFor(() => expect(
+      screen.getByRole("combobox", { name: "Script provider" }),
+    ).toHaveProperty("value", exactSelectionKey(TEXT_SELECTION)));
+    await act(async () => templates.resolve([TEMPLATE, SECOND_TEMPLATE, ASSET_TEMPLATE]));
+
+    await waitFor(() => expect(
+      screen.getByRole("combobox", { name: "Visual workflow" }),
+    ).toHaveProperty("value", exactSelectionKey(IMAGE_SELECTION)));
+    expect(screen.getByRole("button", { name: "Create video" }))
+      .toHaveProperty("disabled", false);
+    workbench.unmount();
+  });
+
   it("constructs one exact normalized standard@1.0.0 generate request", async () => {
     const workbench = renderWorkbench();
     await readyForm();
+    expect(screen.getByRole("combobox", { name: "Visual" })).toHaveProperty(
+      "value",
+      "registered",
+    );
+    expect(screen.getByRole("combobox", { name: "Visual workflow" }))
+      .toHaveProperty("value", exactSelectionKey(IMAGE_SELECTION));
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "A short visual story.");
     await userEvent.type(screen.getByRole("textbox", { name: "Title" }), "Quiet city");
     await userEvent.selectOptions(
@@ -1504,15 +1791,17 @@ describe("Standard Quick Create", () => {
     const normalizedStandardInput = createStandardInput({
       mode: "generate",
       n_scenes: 3,
-      schema_version: 1,
+      schema_version: 2,
+      speech: { mode: "direct", selection: SPEECH_SELECTION },
       template: {
         digest: SECOND_TEMPLATE.digest,
         id: SECOND_TEMPLATE.id,
         version: SECOND_TEMPLATE.version,
       },
       text: "A short visual story.",
+      text_selection: TEXT_SELECTION,
       title: "Quiet city",
-      visual: {},
+      visual: IMAGE_SELECTION,
     }, { defaultTemplate: SECOND_TEMPLATE_REF });
     await waitFor(() =>
       expect(workbench.harness.start).toHaveBeenCalledWith("task_quick_a", {
@@ -1554,13 +1843,15 @@ describe("Standard Quick Create", () => {
         { display_name: "portrait.webp", kind: "image", resource: ASSET_IMAGE },
         { display_name: "motion.mp4", kind: "video", resource: ASSET_VIDEO },
       ],
+      analysis_selection: VISION_SELECTION,
       intent: "Build a calm visual story.",
-      schema_version: 1,
+      schema_version: 2,
+      speech: { mode: "direct", selection: SPEECH_SELECTION },
       target_duration_seconds: 45,
       template,
+      text_selection: TEXT_SELECTION,
       title: "Quiet collection",
     }, {
-      defaultAnalysis: { model_id: "qwen-vl-max", provider_id: "dashscope" },
       defaultTemplate: template,
     });
     await waitFor(() => expect(workbench.harness.start).toHaveBeenCalledWith(
@@ -1600,20 +1891,18 @@ describe("Standard Quick Create", () => {
       mode: "product",
       product: ASSET_VIDEO,
       product_name: "OnePix Camera",
-      schema_version: 1,
+      presenter: { selection: IMAGE_SELECTION },
+      schema_version: 2,
       script: "",
       speech: {
-        mode: "local",
+        mode: "direct",
         reference_audio: null,
+        selection: SPEECH_SELECTION,
         speed: 1.2,
         voice_id: "zh-CN-YunjianNeural",
       },
-    }, {
-      defaultPresenter: { model_id: "wan2.7-image", provider_id: "dashscope" },
-      defaultVideo: {
-        model_id: "wan2.7-r2v-2026-06-12",
-        provider_id: "dashscope",
-      },
+      text_selection: TEXT_SELECTION,
+      video: { selection: VIDEO_SELECTION },
     });
     await waitFor(() => expect(workbench.harness.start).toHaveBeenCalledWith(
       "task_quick_b",
@@ -1653,11 +1942,7 @@ describe("Standard Quick Create", () => {
     await waitFor(() => expect(selectImages).not.toHaveProperty("disabled", true));
     await waitFor(() => expect(harness.i2vCatalog).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("combobox", { name: "Image-to-Video capability" }))
-      .toHaveProperty("value", JSON.stringify([
-        "dashscope",
-        "wan2.7-i2v-2026-04-25",
-        null,
-      ]));
+      .toHaveProperty("value", exactSelectionKey(I2V_CATALOG[0]!.selection));
     await userEvent.click(selectImages);
     expect(await screen.findByText("2 images selected")).toBeDefined();
     expect(screen.getByText("First image will be used")).toBeDefined();
@@ -1671,7 +1956,7 @@ describe("Standard Quick Create", () => {
       images: [ASSET_IMAGE, MOTION_SECOND_IMAGE],
       parameters: {},
       prompt: "Slow camera push-in",
-      schema_version: 1,
+      schema_version: 2,
       selection: I2V_CATALOG[0]!.selection,
     });
     await waitFor(() => expect(harness.start).toHaveBeenCalledWith(
@@ -1765,12 +2050,14 @@ describe("Standard Quick Create", () => {
     });
     await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
     await waitFor(() => expect(harness.actionTransferCatalog).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole("combobox", { name: "Action Transfer capability" }))
-      .toHaveProperty("value", JSON.stringify([
-        "dashscope",
-        "wan2.2-animate-move",
-        null,
-      ]));
+    const capabilitySelector = screen.getByRole("combobox", {
+      name: "Action Transfer capability",
+    });
+    expect(capabilitySelector).toHaveProperty("value", "");
+    await userEvent.selectOptions(
+      capabilitySelector,
+      exactSelectionKey(ACTION_TRANSFER_CATALOG[0]!.selection),
+    );
     await userEvent.click(selectCharacter);
     await userEvent.click(selectReference);
     expect(await screen.findAllByText("Selected")).toHaveLength(2);
@@ -1791,7 +2078,7 @@ describe("Standard Quick Create", () => {
       parameters: {},
       prompt: "Match the reference dance",
       reference_video: ASSET_VIDEO,
-      schema_version: 1,
+      schema_version: 2,
       selection: ACTION_TRANSFER_CATALOG[0]!.selection,
     });
     expect(harness.start).toHaveBeenCalledWith("task_quick_b", {
@@ -1849,6 +2136,10 @@ describe("Standard Quick Create", () => {
       name: "Select reference video",
     });
     await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Action Transfer capability" }),
+      exactSelectionKey(ACTION_TRANSFER_CATALOG[0]!.selection),
+    );
 
     await userEvent.click(selectCharacter);
     await userEvent.click(selectReference);
@@ -1892,10 +2183,11 @@ describe("Standard Quick Create", () => {
     const selector = await screen.findByRole("combobox", {
       name: "Action Transfer capability",
     });
-    await waitFor(() => expect(selector).toHaveProperty(
-      "value",
-      JSON.stringify(["dashscope", "wan2.2-animate-move", null]),
-    ));
+    await waitFor(() => expect(selector).toHaveProperty("value", ""));
+    await userEvent.selectOptions(
+      selector,
+      exactSelectionKey(ACTION_TRANSFER_CATALOG[0]!.selection),
+    );
 
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     await userEvent.click(await screen.findByRole("button", {
@@ -1907,12 +2199,12 @@ describe("Standard Quick Create", () => {
     await readyForm();
     await userEvent.click(screen.getByRole("button", { name: "Transfer" }));
     await waitFor(() => expect(harness.actionTransferCatalog).toHaveBeenCalledTimes(2));
-    expect(await screen.findByRole("combobox", {
+    const refreshedSelector = await screen.findByRole("combobox", {
       name: "Action Transfer capability",
-    })).toHaveProperty(
-      "value",
-      JSON.stringify(["runninghub", "workflow-runtime", "action-transfer-canonical"]),
-    );
+    });
+    expect(refreshedSelector).toHaveProperty("value", "");
+    expect([...refreshedSelector.querySelectorAll("option")].map(({ value }) => value))
+      .toContain(exactSelectionKey(ACTION_TRANSFER_CATALOG[0]!.selection));
     workbench.unmount();
   });
 
@@ -1924,9 +2216,7 @@ describe("Standard Quick Create", () => {
     const emptySelect = await screen.findByRole("combobox", {
       name: "Action Transfer capability",
     });
-    await screen.findByRole("option", {
-      name: "No Action Transfer capability available",
-    });
+    await screen.findByRole("option", { name: "—" });
     expect(emptySelect).toHaveProperty("disabled", true);
     expect(screen.getByRole("button", { name: "Create video" }))
       .toHaveProperty("disabled", true);
@@ -1946,6 +2236,10 @@ describe("Standard Quick Create", () => {
       name: "Select character image",
     });
     await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Action Transfer capability" }),
+      exactSelectionKey(ACTION_TRANSFER_CATALOG[0]!.selection),
+    );
     await userEvent.click(selectCharacter);
     await userEvent.click(screen.getByRole("button", { name: "Select reference video" }));
     await userEvent.type(
@@ -1978,7 +2272,7 @@ describe("Standard Quick Create", () => {
     });
     await waitFor(() => expect(selector).toHaveProperty(
       "value",
-      JSON.stringify(["dashscope", "wan2.7-i2v-2026-04-25", null]),
+      exactSelectionKey(I2V_CATALOG[0]!.selection),
     ));
 
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
@@ -1995,7 +2289,7 @@ describe("Standard Quick Create", () => {
       name: "Image-to-Video capability",
     })).toHaveProperty(
       "value",
-      JSON.stringify(["comfyui.local", "workflow-runtime", "i2v-ltx2"]),
+      exactSelectionKey(I2V_CATALOG[0]!.selection),
     );
     workbench.unmount();
   });
@@ -2008,9 +2302,7 @@ describe("Standard Quick Create", () => {
     const emptySelect = await screen.findByRole("combobox", {
       name: "Image-to-Video capability",
     });
-    await screen.findByRole("option", {
-      name: "No Image-to-Video capability available",
-    });
+    await screen.findByRole("option", { name: "—" });
     expect(emptySelect).toHaveProperty("disabled", true);
     expect(screen.getByRole("button", { name: "Create video" }))
       .toHaveProperty("disabled", true);
@@ -2048,20 +2340,37 @@ describe("Standard Quick Create", () => {
   });
 
   it("switches Avatar to Custom and guards duplicate starts while the source is active", async () => {
-    const workbench = renderWorkbench();
+    const harness = createApiHarness();
+    harness.capabilityCatalog.mockResolvedValue({
+      defaults: {
+        speech: SPEECH_SELECTION,
+        text: TEXT_SELECTION,
+        video: VIDEO_SELECTION,
+        vision: VISION_SELECTION,
+      },
+      entries: CAPABILITY_CATALOG.entries.filter((entry) =>
+        entry.capability !== "image"
+      ),
+    });
+    const workbench = renderWorkbench(harness);
     const pending = deferred<{ task_id: string }>();
     workbench.harness.resourceSelect.mockResolvedValueOnce({
       display_name: "character.webp",
       resource: ASSET_IMAGE,
     });
     workbench.harness.start.mockImplementationOnce(() => pending.promise);
-    await readyForm();
+    await userEvent.click(await screen.findByRole("radio", { name: "Manual" }));
     await userEvent.click(screen.getByRole("button", { name: "Avatar" }));
     const selectCharacter = await screen.findByRole("button", { name: "Select character" });
     await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
+    expect(screen.getByRole("combobox", { name: "Character provider" }))
+      .toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Create video" }))
+      .toHaveProperty("disabled", true);
     await userEvent.click(screen.getByRole("button", { name: "Custom" }));
     expect(screen.queryByRole("button", { name: "Select product" })).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Product name" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Character provider" })).toBeNull();
     await userEvent.click(selectCharacter);
     await userEvent.type(
       screen.getByRole("textbox", { name: "Narration" }),
@@ -2116,8 +2425,15 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Fixed" }));
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "First line. Second line.");
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Split mode" }), "sentence");
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Speech" }),
+      workflowKey(SPEECH_WORKFLOW),
+    );
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Visual" }), "registered");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Visual workflow" }),
+      workflowKey(VISUAL_WORKFLOW),
+    );
     await userEvent.click(screen.getByRole("button", { name: "Select BGM" }));
     await screen.findByText("music.wav");
 
@@ -2147,12 +2463,13 @@ describe("Standard Quick Create", () => {
       bgm: { mode: "truncate", music: BGM, volume: 0.35 },
       execution: { runninghub_concurrency: 3 },
       mode: "fixed",
-      schema_version: 1,
+      schema_version: 2,
       speech: {
         mode: "workflow",
         reference_audio: REFERENCE_AUDIO,
         selection: {
           model_id: "workflow-runtime",
+          profile_id: COMFYUI_PROFILE.profile_id,
           provider_id: "comfyui.local",
           workflow_id: "tts-edge",
         },
@@ -2161,11 +2478,13 @@ describe("Standard Quick Create", () => {
       split_mode: "sentence",
       template: TEMPLATE_REF,
       text: "First line. Second line.",
+      text_selection: TEXT_SELECTION,
       video_fps: 24,
       visual: {
         max_prompt_words: 20,
         min_prompt_words: 10,
         model_id: "workflow-runtime",
+        profile_id: COMFYUI_PROFILE.profile_id,
         provider_id: "comfyui.local",
         workflow_id: "image-flux",
       },
@@ -2211,15 +2530,19 @@ describe("Standard Quick Create", () => {
     ]));
     await readyForm();
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Exact catalog selection.");
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
-    const selector = await screen.findByRole("combobox", { name: "Speech workflow" });
+    const selector = await screen.findByRole("combobox", { name: "Speech" });
     expect([...selector.querySelectorAll("option")].map(({ textContent }) => textContent)).toEqual([
-      "Edge speech (comfyui.local)",
-      "Studio speech (runninghub)",
+      "—",
+      "Edge Speech — Edge Speech — edge-tts",
+      "Local ComfyUI — Local ComfyUI — workflow-runtime — Edge speech",
+      "RunningHub Workflows — RunningHub — runninghub-workflows — Studio speech",
     ]);
     await userEvent.selectOptions(selector, workflowKey(SECOND_SPEECH_WORKFLOW));
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Visual" }), "registered");
-    expect(screen.queryByRole("combobox", { name: "Visual workflow" })).toBeNull();
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Visual workflow" }),
+      workflowKey(VISUAL_WORKFLOW),
+    );
 
     await userEvent.click(screen.getByRole("button", { name: "Create video" }));
 
@@ -2230,12 +2553,14 @@ describe("Standard Quick Create", () => {
           mode: "workflow",
           selection: {
             model_id: "runninghub-workflows",
+            profile_id: RUNNINGHUB_PROFILE.profile_id,
             provider_id: "runninghub",
             workflow_id: "voice-studio",
           },
         },
         visual: {
           model_id: "workflow-runtime",
+          profile_id: COMFYUI_PROFILE.profile_id,
           provider_id: "comfyui.local",
           workflow_id: "image-flux",
         },
@@ -2263,8 +2588,10 @@ describe("Standard Quick Create", () => {
     const imageSelector = await screen.findByRole("combobox", { name: "Visual workflow" });
     expect([...imageSelector.querySelectorAll("option")].map(({ textContent }) => textContent))
       .toEqual([
-        "Flux image (comfyui.local)",
-        "Editorial image (comfyui.local)",
+        "—",
+        "Image Production — DashScope — wan2.7-image",
+        "Local ComfyUI — Local ComfyUI — workflow-runtime — Flux image",
+        "Local ComfyUI — Local ComfyUI — workflow-runtime — Editorial image",
       ]);
     await userEvent.selectOptions(imageSelector, workflowKey(SECOND_VISUAL_WORKFLOW));
 
@@ -2272,15 +2599,16 @@ describe("Standard Quick Create", () => {
       screen.getByRole("combobox", { name: "Rendering style" }),
       JSON.stringify([VIDEO_TEMPLATE.id, VIDEO_TEMPLATE.version, VIDEO_TEMPLATE.digest]),
     );
-    await waitFor(() =>
-      expect(screen.queryByRole("combobox", { name: "Visual workflow" })).toBeNull(),
-    );
+    const videoSelector = await screen.findByRole("combobox", { name: "Visual workflow" });
+    expect(videoSelector).toHaveProperty("value", "");
+    await userEvent.selectOptions(videoSelector, workflowKey(VIDEO_WORKFLOW));
     await userEvent.click(screen.getByRole("button", { name: "Create video" }));
     await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
     expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
       input: {
         visual: {
           model_id: "workflow-runtime",
+          profile_id: COMFYUI_PROFILE.profile_id,
           provider_id: "comfyui.local",
           workflow_id: "video-wan2-1-fusionx",
         },
@@ -2315,42 +2643,45 @@ describe("Standard Quick Create", () => {
   });
 
   it("marks unavailable workflow modes and never starts a missing exact selection", async () => {
-    const workbench = renderWorkbench(createApiHarness([{
-      ...SPEECH_WORKFLOW,
-      availability: "mapping-required",
-    }]));
-    await readyForm();
-    const speech = screen.getByRole("combobox", { name: "Speech" });
-    const visual = screen.getByRole("combobox", { name: "Visual" });
-    expect(screen.getByRole("option", { name: "Workflow unavailable" })).toHaveProperty(
-      "disabled",
-      true,
-    );
-    expect(screen.getByRole("option", { name: "Registered workflow unavailable" }))
+    const harness = createApiHarness();
+    harness.capabilityCatalog.mockResolvedValueOnce({
+      defaults: { speech: SPEECH_SELECTION, text: TEXT_SELECTION },
+      entries: CAPABILITY_CATALOG.entries.filter((entry) =>
+        entry.capability === "speech" || entry.capability === "text"
+      ),
+    });
+    const workbench = renderWorkbench(harness);
+    await userEvent.click(await screen.findByRole("radio", { name: "Manual" }));
+    await waitFor(() => expect(
+      screen.getByRole("combobox", { name: "Visual" }),
+    ).toHaveProperty("value", "registered"));
+    expect(screen.getByRole("combobox", { name: "Visual workflow" }))
       .toHaveProperty("disabled", true);
-    fireEvent.change(speech, { target: { value: "workflow" } });
-    fireEvent.change(visual, { target: { value: "registered" } });
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Unavailable workflow.");
-
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
-
-    expect((await screen.findByRole("alert")).textContent).toBe(
-      "Selected workflow is unavailable",
-    );
+    expect(screen.getByRole("button", { name: "Create video" }))
+      .toHaveProperty("disabled", true);
     expect(workbench.harness.start).not.toHaveBeenCalled();
     workbench.unmount();
   });
 
-  it("preserves an exact workflow selection across catalog refresh and falls back in catalog order", async () => {
+  it("preserves an exact selection across refresh and clears it without fallback when removed", async () => {
     const harness = createApiHarness();
-    harness.workflowCatalog.mockReset()
-      .mockResolvedValueOnce([SPEECH_WORKFLOW, SECOND_SPEECH_WORKFLOW, VISUAL_WORKFLOW])
-      .mockResolvedValueOnce([VISUAL_WORKFLOW, SECOND_SPEECH_WORKFLOW, SPEECH_WORKFLOW])
-      .mockResolvedValueOnce([SPEECH_WORKFLOW, VISUAL_WORKFLOW]);
+    const withoutSelected = {
+      ...CAPABILITY_CATALOG,
+      entries: CAPABILITY_CATALOG.entries.filter((entry) =>
+        exactSelectionKey(entry) !== workflowKey(SECOND_SPEECH_WORKFLOW)
+      ),
+    };
+    harness.capabilityCatalog.mockReset()
+      .mockResolvedValueOnce(CAPABILITY_CATALOG)
+      .mockResolvedValueOnce({
+        ...CAPABILITY_CATALOG,
+        entries: [...CAPABILITY_CATALOG.entries].reverse(),
+      })
+      .mockResolvedValueOnce(withoutSelected);
     const workbench = renderWorkbench(harness);
     await readyForm();
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
-    const selector = await screen.findByRole("combobox", { name: "Speech workflow" });
+    const selector = await screen.findByRole("combobox", { name: "Speech" });
     await userEvent.selectOptions(selector, workflowKey(SECOND_SPEECH_WORKFLOW));
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Stable exact selection.");
     await userEvent.click(screen.getByRole("button", { name: "Create video" }));
@@ -2362,8 +2693,8 @@ describe("Standard Quick Create", () => {
       output: { warnings: [] },
       progress: 1,
     });
-    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(2));
-    expect(screen.getByRole("combobox", { name: "Speech workflow" })).toHaveProperty(
+    await waitFor(() => expect(harness.capabilityCatalog).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("combobox", { name: "Speech" })).toHaveProperty(
       "value",
       workflowKey(SECOND_SPEECH_WORKFLOW),
     );
@@ -2382,8 +2713,11 @@ describe("Standard Quick Create", () => {
       output: { warnings: [] },
       progress: 1,
     });
-    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(3));
-    expect(screen.queryByRole("combobox", { name: "Speech workflow" })).toBeNull();
+    await waitFor(() => expect(harness.capabilityCatalog).toHaveBeenCalledTimes(3));
+    expect(screen.getByRole("combobox", { name: "Speech" })).toHaveProperty(
+      "value",
+      "",
+    );
     workbench.unmount();
   });
 
@@ -2391,18 +2725,24 @@ describe("Standard Quick Create", () => {
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
     harness.providerUpsert.mockResolvedValueOnce(RUNNINGHUB_PROFILE);
-    harness.workflowCatalog.mockReset()
-      .mockResolvedValueOnce([SPEECH_WORKFLOW, SECOND_SPEECH_WORKFLOW, VISUAL_WORKFLOW])
-      .mockResolvedValueOnce([SECOND_SPEECH_WORKFLOW, SPEECH_WORKFLOW, VISUAL_WORKFLOW])
-      .mockResolvedValueOnce([SECOND_SPEECH_WORKFLOW, VISUAL_WORKFLOW])
-      .mockResolvedValueOnce([SECOND_SPEECH_WORKFLOW, VISUAL_WORKFLOW]);
+    const withoutSelected = {
+      ...CAPABILITY_CATALOG,
+      entries: CAPABILITY_CATALOG.entries.filter((entry) =>
+        exactSelectionKey(entry) !== workflowKey(SPEECH_WORKFLOW)
+      ),
+    };
+    harness.capabilityCatalog.mockReset()
+      .mockResolvedValueOnce(CAPABILITY_CATALOG)
+      .mockResolvedValueOnce({
+        ...CAPABILITY_CATALOG,
+        entries: [...CAPABILITY_CATALOG.entries].reverse(),
+      })
+      .mockResolvedValueOnce(withoutSelected)
+      .mockResolvedValueOnce(CAPABILITY_CATALOG);
     const workbench = renderWorkbench(harness);
     await readyForm();
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
-    await userEvent.selectOptions(
-      await screen.findByRole("combobox", { name: "Speech workflow" }),
-      workflowKey(SPEECH_WORKFLOW),
-    );
+    const speechSelector = await screen.findByRole("combobox", { name: "Speech" });
+    await userEvent.selectOptions(speechSelector, workflowKey(SPEECH_WORKFLOW));
 
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     await userEvent.click(await screen.findByRole("button", {
@@ -2412,10 +2752,13 @@ describe("Standard Quick Create", () => {
     await screen.findByText("Provider saved");
     await userEvent.click(screen.getByRole("button", { name: "New task" }));
     await readyForm();
-    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(2));
-    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Speech" }), "workflow");
+    await waitFor(() => expect(harness.capabilityCatalog).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("combobox", { name: "Speech" })).toHaveProperty(
+      "value",
+      exactSelectionKey(SPEECH_SELECTION),
+    );
     await userEvent.selectOptions(
-      await screen.findByRole("combobox", { name: "Speech workflow" }),
+      screen.getByRole("combobox", { name: "Speech" }),
       workflowKey(SPEECH_WORKFLOW),
     );
 
@@ -2427,6 +2770,7 @@ describe("Standard Quick Create", () => {
         speech: {
           selection: {
             model_id: "workflow-runtime",
+            profile_id: COMFYUI_PROFILE.profile_id,
             provider_id: "comfyui.local",
             workflow_id: "tts-edge",
           },
@@ -2437,25 +2781,25 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getByRole("heading", { name: "Quick Create" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
-    expect(harness.workflowCatalog).toHaveBeenCalledTimes(2);
+    expect(harness.capabilityCatalog).toHaveBeenCalledTimes(2);
     workbench.unmount();
   });
 
   it("blocks stale workflow submission until the revised catalog settles", async () => {
     const harness = createApiHarness();
     const revisedCatalog = deferred<
-      Awaited<ReturnType<OnePixApi["providers"]["workflowCatalog"]>>
+      Awaited<ReturnType<OnePixApi["providers"]["capabilityCatalog"]>>
     >();
     harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
     harness.providerUpsert.mockResolvedValueOnce(RUNNINGHUB_PROFILE);
-    harness.workflowCatalog.mockReset()
-      .mockResolvedValueOnce([SPEECH_WORKFLOW, VISUAL_WORKFLOW])
+    harness.capabilityCatalog.mockReset()
+      .mockResolvedValueOnce(CAPABILITY_CATALOG)
       .mockReturnValueOnce(revisedCatalog.promise);
     const workbench = renderWorkbench(harness);
     await readyForm();
     await userEvent.selectOptions(
       screen.getByRole("combobox", { name: "Speech" }),
-      "workflow",
+      workflowKey(SPEECH_WORKFLOW),
     );
     await userEvent.type(
       screen.getByRole("textbox", { name: "Script" }),
@@ -2470,7 +2814,7 @@ describe("Standard Quick Create", () => {
     await screen.findByText("Provider saved");
     await userEvent.click(screen.getByRole("button", { name: "New task" }));
     await userEvent.click(await screen.findByRole("radio", { name: "Manual" }));
-    await waitFor(() => expect(harness.workflowCatalog).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(harness.capabilityCatalog).toHaveBeenCalledTimes(2));
 
     fireEvent.change(screen.getByRole("combobox", { name: "Speech" }), {
       target: { value: "workflow" },
@@ -2479,12 +2823,18 @@ describe("Standard Quick Create", () => {
     fireEvent.click(create);
     expect(harness.start).not.toHaveBeenCalled();
 
-    revisedCatalog.resolve([]);
+    revisedCatalog.resolve({
+      ...CAPABILITY_CATALOG,
+      entries: CAPABILITY_CATALOG.entries.filter((entry) =>
+        exactSelectionKey(entry) !== workflowKey(SPEECH_WORKFLOW)
+      ),
+    });
     await waitFor(() =>
-      expect(screen.getByRole("option", { name: "Workflow unavailable" }))
-        .toHaveProperty("disabled", true),
+      expect(screen.getByRole("combobox", { name: "Speech" }))
+        .toHaveProperty("value", ""),
     );
-    fireEvent.click(create);
+    expect(screen.getByRole("button", { name: "Create video" }))
+      .toHaveProperty("disabled", true);
     expect(harness.start).not.toHaveBeenCalled();
     workbench.unmount();
   });
@@ -2752,19 +3102,13 @@ describe("Standard Quick Create", () => {
 
     await userEvent.clear(screen.getByLabelText("Model ID"));
     await userEvent.type(screen.getByLabelText("Model ID"), "gpt-4.1-nano");
-    await userEvent.click(screen.getByRole("checkbox", {
-      name: "JSON response support",
-    }));
-    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
-    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "90000");
-    await userEvent.clear(screen.getByLabelText("Concurrency"));
-    await userEvent.type(screen.getByLabelText("Concurrency"), "3");
-    await userEvent.type(
-      screen.getByLabelText("Proxy URL (optional)"),
-      "https://proxy.example",
+    expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("readOnly", true);
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", true);
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
+      "readOnly",
+      true,
     );
     await userEvent.type(screen.getByLabelText("API key"), "provider-secret");
-    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
@@ -2775,23 +3119,14 @@ describe("Standard Quick Create", () => {
     expect(workbench.harness.providerUpsert).toHaveBeenCalledTimes(1);
     const savedDraft = workbench.harness.providerUpsert.mock.calls[0]![0];
     expect(savedDraft).toMatchObject({
-      adapter: PROVIDER_PROFILE.adapter,
-      display_name: PROVIDER_PROFILE.display_name,
-      enabled: true,
-      limits: {
-        ...PROVIDER_PROFILE.limits,
-        concurrency: 3,
-        total_timeout_ms: 90_000,
-      },
-      endpoint: { kind: "https", origin: "https://api.openai.com", proxy: { origin: "https://proxy.example" } },
+      endpoint: { origin: "https://api.openai.com" },
+      model_ids: ["gpt-4.1-nano"],
       profile_id: PROVIDER_PROFILE.profile_id,
-      provider_id: PROVIDER_PROFILE.provider_id,
     });
-    expect(savedDraft.models).toEqual([{
-      ...PROVIDER_PROFILE.models[0],
-      model_id: "gpt-4.1-nano",
-      output_modalities: ["text"],
-    }]);
+    expect(savedDraft).not.toHaveProperty("enabled");
+    expect(savedDraft).not.toHaveProperty("models");
+    expect(savedDraft).not.toHaveProperty("limits");
+    expect(savedDraft).not.toHaveProperty("result_origins");
     expect(savedDraft).not.toHaveProperty("credential_configured");
     expect(workbench.harness.providerSetCredential.mock.invocationCallOrder[0])
       .toBeLessThan(workbench.harness.providerUpsert.mock.invocationCallOrder[0]!);
@@ -2828,14 +3163,12 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
-    expect(harness.providerUpsert.mock.calls[0]![0].result_origins).toEqual([
-      "https://api.openai.com",
-      "https://results.example",
-    ]);
+    expect(harness.providerUpsert.mock.calls[0]![0])
+      .not.toHaveProperty("result_origins");
     workbench.unmount();
   });
 
-  it("saves an explicitly edited result policy when the endpoint changes", async () => {
+  it("keeps the result policy read-only when the endpoint changes", async () => {
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
     harness.providerUpsert.mockResolvedValueOnce({
@@ -2857,17 +3190,12 @@ describe("Standard Quick Create", () => {
       screen.getByLabelText("Base URL"),
       "https://new-api.example",
     );
-    await userEvent.clear(screen.getByLabelText("Result origins"));
-    await userEvent.type(
-      screen.getByLabelText("Result origins"),
-      "https://new-api.example",
-    );
+    expect(screen.getByLabelText("Result origins")).toHaveProperty("readOnly", true);
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
-    expect(harness.providerUpsert.mock.calls[0]![0].result_origins).toEqual([
-      "https://new-api.example",
-    ]);
+    expect(harness.providerUpsert.mock.calls[0]![0])
+      .not.toHaveProperty("result_origins");
     workbench.unmount();
   });
 
@@ -2884,15 +3212,13 @@ describe("Standard Quick Create", () => {
     await userEvent.click(await screen.findByRole("button", {
       name: policyProfile.display_name,
     }));
-    await userEvent.clear(screen.getByLabelText("Concurrency"));
-    await userEvent.type(screen.getByLabelText("Concurrency"), "4");
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
-    expect(harness.providerUpsert.mock.calls[0]![0]).toMatchObject({
-      limits: { concurrency: 4 },
-      result_origins: ["https://api.openai.com", "https://results.example"],
-    });
+    expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("limits");
+    expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("enabled");
+    expect(harness.providerUpsert.mock.calls[0]![0])
+      .not.toHaveProperty("result_origins");
     workbench.unmount();
   });
 
@@ -2942,7 +3268,7 @@ describe("Standard Quick Create", () => {
       name: "Local ComfyUI",
     }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getAllByTestId("provider-editor")).toHaveLength(1);
+    expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
     expect(screen.getByLabelText("ComfyUI URL")).toHaveProperty(
       "value",
       "http://127.0.0.1:8188",
@@ -2963,20 +3289,22 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", {
       name: "RunningHub Workflows",
     }));
-    expect(screen.getAllByTestId("provider-editor")).toHaveLength(1);
+    expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
     expect(screen.getByLabelText("Base URL")).toHaveProperty(
       "value",
       "https://www.runninghub.cn",
     );
+    expect(screen.getByLabelText("Base URL")).toHaveProperty("readOnly", true);
     expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
       "value",
       "https://proxy.example",
     );
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
+      "readOnly",
+      true,
+    );
     expect(screen.getByLabelText("API key")).toBeDefined();
     expect(screen.queryByLabelText("Model ID")).toBeNull();
-    expect(screen.queryByRole("checkbox", {
-      name: "JSON response support",
-    })).toBeNull();
     expect(screen.getByText("Workflow mappings need refresh.")).toBeDefined();
     expect(screen.getByRole("button", { name: "Refresh workflows" }))
       .toHaveProperty("disabled", false);
@@ -2986,8 +3314,8 @@ describe("Standard Quick Create", () => {
     }));
     expect(screen.getByLabelText("Base URL")).toBeDefined();
     expect(screen.getByLabelText("Model ID")).toBeDefined();
-    expect(screen.getByRole("checkbox", { name: "JSON response support" }))
-      .toBeDefined();
+    expect(screen.queryByRole("checkbox", { name: "JSON response support" }))
+      .toBeNull();
     expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Edge Speech" }));
@@ -2996,61 +3324,33 @@ describe("Standard Quick Create", () => {
       "Microsoft Edge Speech",
     );
     expect(screen.getByLabelText("Service")).toHaveProperty("readOnly", true);
-    expect(screen.getByRole("checkbox", { name: "Enabled" })).toHaveProperty(
-      "checked",
-      false,
-    );
+    expect(screen.getByRole("button", { name: "Enable Edge Speech" })).toBeDefined();
     expect(screen.queryByLabelText("Base URL")).toBeNull();
     expect(screen.queryByLabelText("Proxy URL (optional)")).toBeNull();
     expect(screen.queryByLabelText("Result origins")).toBeNull();
     expect(screen.queryByLabelText("API key")).toBeNull();
     expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
     expect(screen.getByRole("button", { name: "Test Edge Speech" }))
-      .toHaveProperty("disabled", true);
+      .toHaveProperty("disabled", false);
     workbench.unmount();
   });
 
   it("keeps the canonical profile and refreshed availability across row switches", async () => {
-    const savedRunningHub: RendererProviderProfile = {
-      ...RUNNINGHUB_PROFILE,
-      endpoint: {
-        kind: "https",
-        origin: "https://api.runninghub.example",
-        proxy: { origin: "https://saved-proxy.example" },
-      },
-      limits: {
-        ...RUNNINGHUB_PROFILE.limits,
-        concurrency: 4,
-        total_timeout_ms: 75_000,
-      },
-    };
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([
       RUNNINGHUB_PROFILE,
       CONFIGURED_PROVIDER_PROFILE,
     ]);
-    harness.providerUpsert.mockResolvedValueOnce(savedRunningHub);
     const workbench = renderSettingsWorkbench(harness);
 
     await userEvent.click(await screen.findByRole("button", {
       name: "RunningHub Workflows",
     }));
-    await userEvent.clear(screen.getByLabelText("Base URL"));
-    await userEvent.type(
-      screen.getByLabelText("Base URL"),
-      "https://api.runninghub.example",
+    expect(screen.getByLabelText("Base URL")).toHaveProperty("readOnly", true);
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
+      "readOnly",
+      true,
     );
-    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
-    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "75000");
-    await userEvent.clear(screen.getByLabelText("Concurrency"));
-    await userEvent.type(screen.getByLabelText("Concurrency"), "4");
-    await userEvent.clear(screen.getByLabelText("Proxy URL (optional)"));
-    await userEvent.type(
-      screen.getByLabelText("Proxy URL (optional)"),
-      "https://saved-proxy.example",
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
-    await screen.findByText("Provider saved");
     await userEvent.click(screen.getByRole("button", {
       name: "Refresh workflows",
     }));
@@ -3065,16 +3365,16 @@ describe("Standard Quick Create", () => {
 
     expect(screen.getByLabelText("Base URL")).toHaveProperty(
       "value",
-      "https://api.runninghub.example",
+      "https://www.runninghub.cn",
     );
     expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty(
       "value",
-      "75000",
+      "60000",
     );
-    expect(screen.getByLabelText("Concurrency")).toHaveProperty("value", "4");
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("value", "2");
     expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
       "value",
-      "https://saved-proxy.example",
+      "https://proxy.example",
     );
     expect(screen.getByText("21 ready, 0 mapping required, 0 unsupported"))
       .toBeDefined();
@@ -3159,23 +3459,23 @@ describe("Standard Quick Create", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
     await screen.findByText("Provider saved");
-    expect(harness.providerUpsert.mock.calls[0]![0]).toMatchObject({
-      enabled: false,
-      models: [expect.objectContaining({ verified: false })],
-    });
+    expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("enabled");
+    expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("models");
     expect(screen.getByRole("button", { name: "Validate RunningHub Workflows" }))
-      .toHaveProperty("disabled", true);
+      .toHaveProperty("disabled", false);
 
     await userEvent.click(screen.getByRole("button", {
       name: "Refresh workflows",
     }));
     await screen.findByText("Workflows refreshed");
-    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
-    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await userEvent.click(screen.getByRole("button", {
+      name: "Enable RunningHub Workflows",
+    }));
     expect(harness.providerUpsert.mock.calls[1]![0]).toMatchObject({
       enabled: true,
-      models: [expect.objectContaining({ verified: true })],
+      profile_id: RUNNINGHUB_PROFILE.profile_id,
     });
+    expect(harness.providerUpsert.mock.calls[1]![0]).not.toHaveProperty("models");
     expect(screen.getByRole("button", { name: "Validate RunningHub Workflows" }))
       .toHaveProperty("disabled", false);
     workbench.unmount();
@@ -3207,7 +3507,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("validates provider URL, model, timeout, concurrency, and optional proxy", async () => {
+  it("validates editable provider URL and model while keeping fixed fields read-only", async () => {
     const workbench = renderSettingsWorkbench();
     await userEvent.click(await screen.findByRole("button", {
       name: "OpenAI-compatible Text",
@@ -3216,36 +3516,21 @@ describe("Standard Quick Create", () => {
 
     await userEvent.clear(screen.getByLabelText("Base URL"));
     await userEvent.type(screen.getByLabelText("Base URL"), "http://provider.example");
-    await userEvent.click(save);
-    await screen.findByText("Enter an exact HTTPS origin.");
+    expect(save).toHaveProperty("disabled", true);
 
     await userEvent.clear(screen.getByLabelText("Base URL"));
     await userEvent.type(screen.getByLabelText("Base URL"), "https://provider.example");
     await userEvent.clear(screen.getByLabelText("Model ID"));
-    await userEvent.click(save);
-    await screen.findByText("Enter a model ID.");
+    expect(save).toHaveProperty("disabled", true);
 
     await userEvent.type(screen.getByLabelText("Model ID"), "gpt-4.1-mini");
-    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
-    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "0");
-    await userEvent.click(save);
-    await screen.findByText("Timeout must be a positive integer.");
-
-    await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
-    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "60000");
-    await userEvent.clear(screen.getByLabelText("Concurrency"));
-    await userEvent.type(screen.getByLabelText("Concurrency"), "0");
-    await userEvent.click(save);
-    await screen.findByText("Concurrency must be a positive integer.");
-
-    await userEvent.clear(screen.getByLabelText("Concurrency"));
-    await userEvent.type(screen.getByLabelText("Concurrency"), "2");
-    await userEvent.type(
-      screen.getByLabelText("Proxy URL (optional)"),
-      "https://proxy.example/path",
+    expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("readOnly", true);
+    expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", true);
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
+      "readOnly",
+      true,
     );
-    await userEvent.click(save);
-    await screen.findByText("Enter an exact HTTPS proxy origin.");
+    expect(save).toHaveProperty("disabled", false);
 
     expect(workbench.harness.providerSetCredential).not.toHaveBeenCalled();
     expect(workbench.harness.providerUpsert).not.toHaveBeenCalled();
@@ -3285,8 +3570,7 @@ describe("Standard Quick Create", () => {
 
     await userEvent.clear(origin);
     await userEvent.type(origin, "http://localhost:8188");
-    await userEvent.click(save);
-    await screen.findByText("Enter an exact loopback ComfyUI URL.");
+    expect(save).toHaveProperty("disabled", true);
     expect(harness.providerUpsert).not.toHaveBeenCalled();
 
     await userEvent.clear(origin);
@@ -3295,20 +3579,17 @@ describe("Standard Quick Create", () => {
       screen.getByRole("combobox", { name: "Progress mode" }),
       "http",
     );
-    await userEvent.click(screen.getByRole("checkbox", { name: "Enabled" }));
     await userEvent.click(save);
     await screen.findByText("Provider saved");
     expect(harness.providerSetCredential).not.toHaveBeenCalled();
     expect(harness.providerUpsert).toHaveBeenCalledWith(expect.objectContaining({
-      enabled: true,
       endpoint: {
-        kind: "comfyui-local",
         origin: "http://127.0.0.1:8188",
         progress: "http",
-        proxy: null,
       },
-      models: [expect.objectContaining({ verified: true })],
     }));
+    expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("enabled");
+    expect(harness.providerUpsert.mock.calls[0]![0]).not.toHaveProperty("models");
     workbench.unmount();
   });
 
@@ -3323,10 +3604,9 @@ describe("Standard Quick Create", () => {
     expect(document.activeElement).toBe(row);
 
     const orderedControls = [
+      screen.getByLabelText("Alias"),
       screen.getByLabelText("Base URL"),
-      screen.getByRole("checkbox", { name: "Enabled" }),
       screen.getByLabelText("Model ID"),
-      screen.getByRole("checkbox", { name: "JSON response support" }),
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),
@@ -3352,8 +3632,8 @@ describe("Standard Quick Create", () => {
     await userEvent.click(row);
 
     const orderedControls = [
+      screen.getByLabelText("Alias"),
       screen.getByLabelText("Base URL"),
-      screen.getByRole("checkbox", { name: "Enabled" }),
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),
@@ -3739,6 +4019,7 @@ describe("Standard Quick Create", () => {
       "providers",
       "resource",
       "settings",
+      "storage",
       "task",
       "taskTemplates",
       "templates",

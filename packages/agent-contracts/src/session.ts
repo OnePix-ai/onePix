@@ -2,6 +2,7 @@ import {
   contractVersionSchema,
   isoDateTimeSchema,
   pipelineStageSchema,
+  providerProfileIdSchema,
 } from "@onepix/domain";
 import { z } from "zod";
 
@@ -37,6 +38,7 @@ export const MAX_AGENT_CITATIONS = 256;
 export const MAX_AGENT_TOOLS = 256;
 export const MAX_AGENT_SKILLS = 64;
 export const MAX_AGENT_PIPELINES_V2 = 64;
+export const MAX_AGENT_CAPABILITY_CATALOG_ENTRIES = 1_024;
 
 const textEncoder = new TextEncoder();
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -45,6 +47,125 @@ const opaqueIdSchema = secretSafeStringSchema(
   "Scope ID contains secret-bearing text",
 );
 const artifactScopeIdSchema = z.string().regex(/^[a-f0-9]{64}$/u);
+
+function containsAbsoluteLocalPath(value: string): boolean {
+  return /[a-z]:[\\/]/iu.test(value) ||
+    /\\\\[^\\/\p{White_Space}]+[\\/]/u.test(value) ||
+    /(?:^|[\p{White_Space}\p{Ps}\p{Pi}"'`=,;:])\/(?!\/)/u.test(value);
+}
+
+const capabilityCatalogDisplayNameSchema = secretSafeStringSchema(
+  z.string().min(1).max(256).superRefine((value, context) => {
+    if (
+      value.trim().length === 0 ||
+      /[\p{Cc}\p{Cf}]/u.test(value) ||
+      /\b[a-z][a-z0-9+.-]*:\/\//iu.test(value) ||
+      containsAbsoluteLocalPath(value)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Capability catalog display identity is unsafe",
+      });
+    }
+  }),
+  "Capability catalog display identity contains secret-bearing text",
+);
+export const agentCapabilityModelIdSchema = secretSafeStringSchema(
+  z.string().min(1).max(128).superRefine((value, context) => {
+    if (
+      /[\p{Cc}\p{Cf}]/u.test(value) ||
+      containsAbsoluteLocalPath(value)
+    ) {
+      context.addIssue({ code: "custom", message: "Capability catalog model ID is unsafe" });
+    }
+  }),
+  "Capability catalog model ID contains secret-bearing text",
+);
+const capabilityCatalogProviderIdSchema = secretSafeStringSchema(
+  z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
+  "Capability catalog provider ID contains secret-bearing text",
+);
+const capabilityCatalogWorkflowIdSchema = secretSafeStringSchema(
+  z.string().regex(/^[a-z][a-z0-9-]{0,127}$/u),
+  "Capability catalog workflow ID contains secret-bearing text",
+);
+const agentCapabilitySchema = z.enum(["image", "speech", "text", "video", "vision"]);
+export type AgentCapability = z.infer<typeof agentCapabilitySchema>;
+export interface AgentCapabilityCatalogEntryV1 {
+  readonly alias: string;
+  readonly capabilities: readonly AgentCapability[];
+  readonly model_display_name: string;
+  readonly model_id: string;
+  readonly profile_id: string;
+  readonly provider_display_name: string;
+  readonly provider_id: string;
+  readonly workflow?: Readonly<{
+    display_name: string;
+    workflow_id: string;
+  }> | undefined;
+}
+export type AgentCapabilityCatalogV1 = readonly AgentCapabilityCatalogEntryV1[];
+const agentCapabilityListSchema = z.array(agentCapabilitySchema).min(1).max(5)
+  .superRefine((capabilities, context) => {
+    if (new Set(capabilities).size !== capabilities.length) {
+      context.addIssue({ code: "custom", message: "Catalog capabilities must be unique" });
+    }
+    if (capabilities.some((capability, index) =>
+      index > 0 && capabilities[index - 1]! >= capability
+    )) {
+      context.addIssue({ code: "custom", message: "Catalog capabilities must be sorted" });
+    }
+  });
+const agentCapabilityWorkflowSchema = z.object({
+  display_name: capabilityCatalogDisplayNameSchema,
+  workflow_id: capabilityCatalogWorkflowIdSchema,
+}).strict();
+const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogEntryV1> = z.object({
+  alias: capabilityCatalogDisplayNameSchema,
+  capabilities: agentCapabilityListSchema,
+  model_display_name: capabilityCatalogDisplayNameSchema,
+  model_id: agentCapabilityModelIdSchema,
+  profile_id: providerProfileIdSchema,
+  provider_display_name: capabilityCatalogDisplayNameSchema,
+  provider_id: capabilityCatalogProviderIdSchema,
+  workflow: agentCapabilityWorkflowSchema.optional(),
+}).strict().superRefine((entry, context) => {
+  if (
+    entry.workflow !== undefined &&
+    entry.capabilities.some((capability) => capability === "text" || capability === "vision")
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Workflow catalog entries support only media capabilities",
+      path: ["capabilities"],
+    });
+  }
+}) as z.ZodType<AgentCapabilityCatalogEntryV1>;
+const agentCapabilityCatalogParsedSchema: z.ZodType<AgentCapabilityCatalogV1> = z.array(agentCapabilityCatalogEntryParsedSchema)
+  .max(MAX_AGENT_CAPABILITY_CATALOG_ENTRIES)
+  .superRefine((entries, context) => {
+    const seen = new Set<string>();
+    for (const [index, entry] of entries.entries()) {
+      const key = `${entry.profile_id}\u0000${entry.model_id}\u0000${entry.workflow?.workflow_id ?? ""}`;
+      if (seen.has(key)) {
+        context.addIssue({
+          code: "custom",
+          message: "Capability catalog entries must be unique by exact selection",
+          path: [index],
+        });
+      }
+      seen.add(key);
+    }
+  }) as z.ZodType<AgentCapabilityCatalogV1>;
+
+export const agentCapabilityCatalogEntrySchema = safeSnapshotSchema(
+  agentCapabilityCatalogEntryParsedSchema,
+  8 * 1_024,
+);
+export const agentCapabilityCatalogSchema = safeSnapshotSchema(
+  agentCapabilityCatalogParsedSchema,
+  256 * 1_024,
+);
 
 export const agentSessionIdSchema = z.string().regex(/^agt_[a-f0-9]{32}$/u);
 export const agentPlanIdSchema = z.string().regex(/^pln_[a-f0-9]{32}$/u);
@@ -291,6 +412,7 @@ const agentContextV2ParsedSchema = z
     available_pipelines: z.array(agentPipelineReferenceSchema).max(MAX_AGENT_PIPELINES_V2),
     available_skills: z.array(agentSkillReferenceSchema).max(MAX_AGENT_SKILLS),
     available_tools: z.array(agentToolMetadataSchema).max(MAX_AGENT_TOOLS),
+    capability_catalog: agentCapabilityCatalogParsedSchema,
     context_digest: sha256Schema,
     context_items: z.array(agentContextItemSchema).max(MAX_AGENT_CONTEXT_ITEMS),
     prompt_digest: sha256Schema,

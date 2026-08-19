@@ -1,4 +1,4 @@
-import { ProviderOperationError, type ProviderCapability, type ProviderSnapshotId } from "@onepix/model-ports";
+import { ProviderOperationError, type ProviderProfileId, type ProviderSnapshotId } from "@onepix/model-ports";
 
 import { createProviderFailure } from "./failure.js";
 
@@ -13,7 +13,7 @@ export interface ProviderPermitRequest {
   readonly signal: AbortSignal;
 }
 
-export type ProviderConcurrencyKey = `${ProviderSnapshotId}:${string}:${ProviderCapability}`;
+export type ProviderConcurrencyKey = `${ProviderSnapshotId}:${ProviderProfileId}:${string}`;
 
 interface Waiter {
   readonly operation: () => Promise<unknown>;

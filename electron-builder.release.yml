@@ -29,13 +29,6 @@ win:
     - .exe
   target:
     - target: nsis
-
 linux:
   target:
     - target: AppImage
-
-nsis:
-  oneClick: false
-  perMachine: false
-  allowToChangeInstallationDirectory: true
-  deleteAppDataOnUninstall: false

@@ -1,6 +1,10 @@
 import { setTimeout as delay } from "node:timers/promises";
 
-import type { ArtifactStore, PipelineStepRuntime } from "@onepix/application";
+import {
+  recoverAssetBasedInputV1,
+  type ArtifactStore,
+  type PipelineStepRuntime,
+} from "@onepix/application";
 import {
   artifactRecordSchema,
   artifactRefSchema,
@@ -12,15 +16,14 @@ import { mediaLimits, planExtractFrame, planSegment, type IntendedArtifact } fro
 import {
   ProviderOperationError,
   providerSnapshotIdSchema,
-  parseSpeechRequest,
   textGenerationRequestSchema,
   textGenerationResultSchema,
   videoGenerationRequestSchema,
+  visionAnalysisRequestSchema,
   workflowSubmissionSchema,
   workflowSubmitRequestSchema,
   type ProviderRegistryLease,
   type TextGenerationPort,
-  type VisionAnalysisRequest,
 } from "@onepix/model-ports";
 import {
   assetBasedTemplateDescriptorSchema,
@@ -87,21 +90,6 @@ export function createUtilityAssetBasedTaskServiceFactory(
       if (standard.lease !== lease || standard.snapshot.snapshot_id !== lease.snapshot_id) {
         throw new TypeError("AssetBased Provider task context is invalid");
       }
-      const textSelection = lease.defaults.text;
-      if (textSelection === undefined) {
-        throw Object.freeze(onePixErrorRecordSchema.parse({
-          code: "CONFIG_MISSING",
-          message: "Text provider is not configured",
-          retryable: false,
-        }));
-      }
-      let text: TextGenerationPort;
-      try {
-        text = lease.resolveText(textSelection);
-      } catch (error) {
-        if (error instanceof ProviderOperationError) throw mapProviderFailure(error.failure);
-        throw new Error("AssetBased text provider resolution failed");
-      }
       const assets = createAssets(dependencies, standard.services);
       const media: AssetBasedServices["media"] = {
         concat: (job, signal) => dependencies.media.concat(job, signal),
@@ -123,10 +111,20 @@ export function createUtilityAssetBasedTaskServiceFactory(
       };
       const services: AssetBasedServices = Object.freeze({
         analysis: {
-          async analyze(request: VisionAnalysisRequest, signal: AbortSignal) {
+          async analyze(
+            request: Parameters<AssetBasedServices["analysis"]["analyze"]>[0],
+            signal: AbortSignal,
+          ) {
             try {
-              const vision = lease.resolveVision(request.selection);
-              return await vision.analyze(request, signal);
+              const selection = request.selection;
+              if (selection.workflow_id !== undefined) {
+                throw new TypeError("AssetBased Vision cannot select a workflow");
+              }
+              const vision = lease.resolveVision(selection);
+              return await vision.analyze(visionAnalysisRequestSchema.parse({
+                ...request,
+                selection,
+              }), signal);
             } catch (error) {
               if (error instanceof ProviderOperationError) {
                 throw mapProviderFailure(error.failure, "Vision");
@@ -138,7 +136,7 @@ export function createUtilityAssetBasedTaskServiceFactory(
         },
         assets,
         clock: standard.services.clock,
-        content: createContent(text, textSelection, dependencies.ids),
+        content: createContent(lease, dependencies.ids),
         media: Object.freeze(media),
         persistence: standard.services.persistence,
         templates: Object.freeze(templates),
@@ -147,6 +145,8 @@ export function createUtilityAssetBasedTaskServiceFactory(
       return Object.freeze({
         definition: createAssetBasedDefinition({
           provider_snapshot: providerSnapshotTrace(lease.snapshot_id),
+          recover_legacy_input: (value) =>
+            recoverAssetBasedInputV1(value, lease.snapshot),
         }),
         lease,
         services,
@@ -164,10 +164,7 @@ export function createUtilityFixtureAssetBasedServices(
   const fixtureAssets: AssetBasedServices["assets"] = {
     ...assets,
     synthesizeSpeech(request, signal, runtime) {
-      return assets.synthesizeSpeech({
-        ...request,
-        format: request.selection === null ? "wav" : request.format,
-      }, signal, runtime);
+      return assets.synthesizeSpeech(request, signal, runtime);
     },
   };
   const media: AssetBasedServices["media"] = {
@@ -242,12 +239,19 @@ export function createUtilityFixtureAssetBasedServices(
 }
 
 function createContent(
-  text: TextGenerationPort,
-  selection: ProviderRegistryLease["defaults"]["text"] & object,
+  lease: ProviderRegistryLease,
   ids: UtilityAssetBasedTaskServiceDependencies["ids"],
 ): AssetBasedServices["content"] {
   const content: AssetBasedServices["content"] = {
     async script(request, signal) {
+      const selection = request.text_selection;
+      let text: TextGenerationPort;
+      try {
+        text = lease.resolveText(selection);
+      } catch (error) {
+        if (error instanceof ProviderOperationError) throw mapProviderFailure(error.failure);
+        throw new Error("AssetBased text provider resolution failed");
+      }
       const providerRequest = textGenerationRequestSchema.parse({
         correlation_id: ids.nextCorrelationId(),
         max_output_tokens: 32_768,
@@ -282,10 +286,11 @@ function createAssets(
 ): AssetBasedServices["assets"] {
   const assets: AssetBasedServices["assets"] = {
     async synthesizeSpeech(request, signal, runtime) {
-      if (request.selection === null) {
-        const { selection: _selection, workflow_key: _workflowKey, ...speech } = request;
+      const selection = request.selection;
+      if (selection.workflow_id === undefined) {
+        const { workflow_key: _workflowKey, ...speech } = request;
         return standard.assets.synthesizeSpeech(
-          parseSpeechRequest(speech),
+          speech,
           signal,
         );
       }
@@ -300,13 +305,13 @@ function createAssets(
           voice_id: request.voice,
         },
         resources: request.reference_audio === undefined ? [] : [request.reference_audio],
-        selection: request.selection,
+        selection,
         task_id: request.task_id,
       });
       const published = await collectWorkflow(
         request.workflow_key,
         workflow,
-        await workflowDescriptor("audio", request.selection, standard, signal),
+        await workflowDescriptor("audio", selection, standard, signal),
         standard,
         signal,
         runtime,
@@ -347,8 +352,9 @@ function createAssets(
 
     async animate(request, signal, runtime) {
       assertOutput(request.output, request.task_id, "video");
+      const selection = request.selection;
       let generated: AssetBasedMeasuredPublishedArtifact;
-      if (request.selection.workflow_id === undefined) {
+      if (selection.workflow_id === undefined) {
         generated = await standard.assets.generateVideo(videoGenerationRequestSchema.parse({
           correlation_id: dependencies.ids.nextCorrelationId(),
           height: request.height,
@@ -363,7 +369,7 @@ function createAssets(
             duration_seconds: request.duration_seconds,
           },
           prompt: request.prompt,
-          selection: request.selection,
+          selection,
           task_id: request.task_id,
           width: request.width,
         }), signal);
@@ -383,13 +389,13 @@ function createAssets(
             request.reference,
             ...(request.driving_audio === null ? [] : [request.driving_audio]),
           ],
-          selection: request.selection,
+          selection,
           task_id: request.task_id,
         });
         const published = await collectWorkflow(
           `frame.${String(request.frame_index)}.animation`,
           workflow,
-          await workflowDescriptor("video", request.selection, standard, signal),
+          await workflowDescriptor("video", selection, standard, signal),
           standard,
           signal,
           runtime,
@@ -460,7 +466,12 @@ async function workflowDescriptor(
   const request = parseStandardCapabilityResolveRequest({
     media_kind: mediaKind,
     registry_identity: selection.workflow_id,
-    selection,
+    selection: {
+      model_id: selection.model_id,
+      profile_id: selection.profile_id,
+      provider_id: selection.provider_id,
+      workflow_id: selection.workflow_id,
+    },
   });
   const descriptor = parseStandardCapabilityResolution(
     request,

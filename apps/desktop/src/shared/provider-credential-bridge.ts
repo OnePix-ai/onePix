@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   credentialRefSchema,
-  providerProfileIdSchema,
+  credentialPurposeSchema,
   type CredentialPurpose,
   type CredentialRef,
 } from "@onepix/model-ports";
@@ -10,7 +10,6 @@ import {
   type UtilityCommand,
 } from "@onepix/contracts";
 
-const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9.-]{0,63}$/u;
 const CREDENTIAL_REQUEST_ID_PATTERN =
   /^credential_request_[a-z0-9]{26}$/u;
 const CREDENTIAL_BRIDGE_COMMAND_ID_PATTERN =
@@ -30,13 +29,6 @@ export const credentialBridgeCommandSchema = z.object({
   schema_version: z.literal(1),
   timestamp: z.iso.datetime({ offset: true }),
   type: z.literal("credential.bridge"),
-}).strict();
-
-const credentialPurposeSchema = z.object({
-  authorization: z.literal("bearer"),
-  kind: z.literal("provider-http"),
-  profile_id: providerProfileIdSchema,
-  provider_id: z.string().regex(PROVIDER_ID_PATTERN),
 }).strict();
 
 export const credentialBridgeRequestSchema = z.discriminatedUnion("type", [

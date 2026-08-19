@@ -53,6 +53,12 @@ class FakeAtomicFile implements AtomicFileAdapter {
     await this.writeGate;
     this.value = value;
   }
+
+  async writeNewAtomic(value: Uint8Array): Promise<boolean> {
+    if (this.value !== undefined) return false;
+    await this.writeAtomic(value);
+    return true;
+  }
 }
 
 describe("CredentialService", () => {

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   createBatchUseCase,
   createStandardInput,
-  type StandardDraftInputV1,
+  type StandardDraftInputV2,
 } from "@onepix/application";
 import {
   artifactRefSchema,
@@ -120,7 +120,7 @@ export interface StandardPipelineFixtureResult {
   readonly activities: readonly NonNullable<ReturnType<typeof projectTaskActivity>>[];
   readonly events: readonly PipelineEventV1[];
   readonly fixtureProbe: JsonObject | null;
-  readonly input: StandardDraftInputV1 | null;
+  readonly input: StandardDraftInputV2 | null;
   readonly metadata: JsonObject;
   readonly outcome: JsonValue;
   readonly output: JsonObject | null;
@@ -243,7 +243,7 @@ function bgmResource() {
   });
 }
 
-function draftFor(id: StandardPipelineScenarioId): StandardDraftInputV1 {
+function draftFor(id: StandardPipelineScenarioId): StandardDraftInputV2 {
   const reviewed: Partial<Record<StandardPipelineScenarioId, unknown>> = {
     "error.cancel": {
       mode: "generate",
@@ -328,10 +328,41 @@ function draftFor(id: StandardPipelineScenarioId): StandardDraftInputV1 {
   };
   const value = reviewed[id];
   if (value === undefined) throw new TypeError(`Scenario has no Standard draft: ${id}`);
+  const category = scenarioCategory(id);
+  const profile_id = "provider_profile_01j00000000000000000000000";
   return {
-    ...(value as StandardDraftInputV1),
-    visual: { max_prompt_words: 60, min_prompt_words: 0 },
-  } as StandardDraftInputV1;
+    ...(value as Omit<StandardDraftInputV2, "schema_version" | "speech" | "text_selection" | "visual">),
+    schema_version: 2,
+    speech: {
+      mode: "direct",
+      selection: {
+        model_id: "speech-fixture",
+        profile_id,
+        provider_id: "deterministic",
+      },
+    },
+    text_selection: {
+      model_id: "text-fixture",
+      profile_id,
+      provider_id: "deterministic",
+    },
+    visual: category === "static"
+      ? {
+        max_prompt_words: 60,
+        min_prompt_words: 0,
+        mode: "none",
+      }
+      : {
+        model_id: `${category}-fixture`,
+        profile_id,
+        provider_id: id === "standard.runninghub.concurrent"
+          ? "runninghub"
+          : "deterministic",
+        workflow_id: `workflow.${category}.fixture`,
+        max_prompt_words: 60,
+        min_prompt_words: 0,
+      },
+  } as StandardDraftInputV2;
 }
 
 function audioProbe(duration: number): NormalizedProbe {
@@ -427,17 +458,20 @@ function descriptor(
   const adapter = id === "standard.runninghub.concurrent"
     ? "runninghub"
     : "deterministic";
+  const selection = request.selection;
+  if (
+    selection === null ||
+    selection.workflow_id !== request.registry_identity
+  ) {
+    throw new TypeError("Fixture workflow selection is not exact");
+  }
   return {
     adapter: { id: adapter, version: "1.0.0" },
     execution: "workflow",
     media_kind: request.media_kind,
     registry_identity: request.registry_identity,
     runninghub_eligible: adapter === "runninghub",
-    selection: {
-      model_id: `${request.media_kind}-fixture`,
-      provider_id: adapter,
-      workflow_id: request.registry_identity,
-    },
+    selection: { ...selection, workflow_id: selection.workflow_id },
     supports_cancel: true,
   };
 }
@@ -646,9 +680,26 @@ async function runBatch(
   const result = await useCase.execute({
     configuration: {
       n_scenes: 1,
-      visual: { model_id: "fixture", provider_id: "deterministic" },
+      speech: {
+        mode: "direct",
+        selection: {
+          model_id: "speech-fixture",
+          profile_id: "provider_profile_01j00000000000000000000000",
+          provider_id: "deterministic",
+        },
+      },
+      text_selection: {
+        model_id: "text-fixture",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "deterministic",
+      },
+      visual: {
+        model_id: "image-fixture",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "deterministic",
+      },
     },
-    schema_version: 1,
+    schema_version: 2,
     topics: ["first", "fixture failure", "third"],
   }, new AbortController().signal);
   return {

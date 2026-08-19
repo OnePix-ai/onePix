@@ -1,16 +1,20 @@
-import { isAbsolute, join, normalize } from "node:path";
+import { basename, isAbsolute, join, normalize } from "node:path";
 
 import type { NativeFsGuardRuntimeTarget } from "./manifest.js";
 
-export function deriveProjectLeaseRoot(userDataRoot: string): string {
+export function deriveProjectLeaseRoot(onePixRoot: string): string {
   if (
-    typeof userDataRoot !== "string" ||
-    !isAbsolute(userDataRoot) ||
-    userDataRoot.includes("\u0000")
+    typeof onePixRoot !== "string" ||
+    !isAbsolute(onePixRoot) ||
+    onePixRoot.includes("\u0000")
   ) {
     throw unavailable();
   }
-  return join(normalize(userDataRoot), "onepix", "project-leases");
+  const normalizedRoot = normalize(onePixRoot);
+  if (normalizedRoot !== onePixRoot || basename(normalizedRoot) !== ".onepix") {
+    throw unavailable();
+  }
+  return join(normalizedRoot, "data", "project-leases");
 }
 
 export function nativeFsGuardTarget(

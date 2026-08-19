@@ -11,17 +11,33 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
+import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const DETERMINISTIC_SELECTION = {
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+} as const;
+const DETERMINISTIC_SELECTION_KEY = JSON.stringify([
+  DETERMINISTIC_SELECTION.profile_id,
+  DETERMINISTIC_SELECTION.provider_id,
+  DETERMINISTIC_SELECTION.model_id,
+  null,
+]);
 
 async function useEnglish(page: Page): Promise<void> {
-  await page.locator(".language-preference__control").waitFor();
-  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await page.getByTestId("configuration-nav").getByRole("button", {
+    name: /^(?:Settings|设置)$/u,
+  }).click();
+  const language = page.locator(".language-preference__control");
+  await language.waitFor();
+  await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
     .toBe("en-US");
+  await page.locator(".new-task-button").click();
 }
 
 interface MainDiagnostics {
@@ -31,6 +47,11 @@ interface MainDiagnostics {
     readonly mode: string;
     readonly pipelineId: string;
     readonly pipelineVersion: string;
+    readonly providerSnapshotId: string;
+    readonly selections: readonly {
+      readonly purpose: string;
+      readonly selection: typeof DETERMINISTIC_SELECTION;
+    }[];
     readonly speechMode: string;
     readonly taskId: string;
     readonly visualProvider: string | null;
@@ -80,7 +101,7 @@ async function capabilityOperationCount(
 ): Promise<number> {
   try {
     const text = await readFile(
-      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter((line) =>
@@ -92,10 +113,22 @@ async function capabilityOperationCount(
 }
 
 async function waitForAssetForm(page: Page): Promise<void> {
-  await expect(page.getByText("Utility ready")).toBeVisible();
+  await expect.poll(() => page.evaluate(async () => {
+    try {
+      await window.onePix.health.get();
+      return true;
+    } catch {
+      return false;
+    }
+  })).toBe(true);
   const select = page.getByRole("button", { name: "Select assets" });
   await expect(select).toBeVisible();
   await expect(select).toBeEnabled();
+  for (const name of ["Assets analysis provider", "Direction provider", "Speech"]) {
+    const capability = page.getByRole("combobox", { name });
+    await capability.selectOption(DETERMINISTIC_SELECTION_KEY);
+    await expect(capability).toHaveValue(DETERMINISTIC_SELECTION_KEY);
+  }
 }
 
 async function selectAssetPair(page: Page): Promise<void> {
@@ -200,12 +233,10 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
   await mkdir(profilePath, { recursive: true });
   try {
     const app = await _electron.launch({
-      args: [
+      args: onePixElectronArgs(profilePath, [
         "--force-color-profile=srgb",
         "--lang=en-US",
-        desktopRoot,
-        `--user-data-dir=${profilePath}`,
-      ],
+      ]),
       chromiumSandbox: true,
       cwd: repositoryRoot,
       executablePath: electronExecutable,
@@ -221,18 +252,33 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await page.setViewportSize({ height: 800, width: 1280 });
-    await expect(page.getByText("Utility ready")).toBeVisible();
+    await expect.poll(async () => (await diagnostics(app)).utilityReady).toBe(true);
     const initialWindow = await app.evaluate(
       ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
     );
 
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
     await page.getByRole("button", { name: "Assets" }).click();
     await waitForAssetForm(page);
     await selectAssetPair(page);
     await replaceDirection(page, "Create a measured story from these assets.");
-    await page.getByRole("textbox", { name: "Title" }).fill("Asset collection");
+    await page.getByRole("textbox", { exact: true, name: "Title" })
+      .fill("Asset collection");
     await page.getByRole("spinbutton", { name: "Duration (seconds)" }).fill("15");
     await page.getByRole("button", { name: "Create video" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
+    const exactFirstStart = (await diagnostics(app)).taskStarts.at(-1)!;
+    expect(exactFirstStart.providerSnapshotId)
+      .toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+    expect(exactFirstStart.providerSnapshotId.slice("provider_snapshot_".length))
+      .toMatch(/^[a-f0-9]{64}$/u);
+    expect(exactFirstStart).toMatchObject({
+      selections: [
+        { purpose: "analysis", selection: DETERMINISTIC_SELECTION },
+        { purpose: "text", selection: DETERMINISTIC_SELECTION },
+        { purpose: "speech", selection: DETERMINISTIC_SELECTION },
+      ],
+    });
     expect(await terminalStatus(page)).toBe("Completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
@@ -289,11 +335,19 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     expect(snapshot.windowId).toBe(initialWindow);
     expect(snapshot.taskStarts).toHaveLength(3);
     for (const start of snapshot.taskStarts) {
+      expect(start.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+      expect(start.providerSnapshotId.slice("provider_snapshot_".length))
+        .toMatch(/^[a-f0-9]{64}$/u);
       expect(start).toMatchObject({
         mode: "asset-based",
         pipelineId: "asset-based",
         pipelineVersion: "1.0.0",
-        speechMode: "local",
+        selections: [
+          { purpose: "analysis", selection: DETERMINISTIC_SELECTION },
+          { purpose: "text", selection: DETERMINISTIC_SELECTION },
+          { purpose: "speech", selection: DETERMINISTIC_SELECTION },
+        ],
+        speechMode: "direct",
         visualProvider: null,
       });
     }
@@ -303,7 +357,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     )).toBe(1);
 
     const auditText = await readFile(
-      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     const audit = auditText.trim().split("\n").map(
@@ -320,7 +374,9 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     const artifacts = JSON.parse(await readFile(
       join(
         profilePath,
-        "onepix",
+        "home",
+        ".onepix",
+        "data",
         "tasks",
         snapshot.taskStarts[0]!.taskId,
         "artifacts.json",

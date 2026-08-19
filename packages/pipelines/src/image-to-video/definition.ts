@@ -8,6 +8,11 @@ import {
 
 import { defaultRetryPolicy } from "../retry.js";
 import {
+  projectV1InputCheckpointContext,
+  recoverLegacyCheckpointContext,
+  type LegacyInputRecovery,
+} from "../checkpoint-compatibility.js";
+import {
   standardProviderSnapshotTraceSchema,
   type StandardProviderSnapshotTrace,
 } from "../standard/contracts.js";
@@ -179,6 +184,7 @@ async function buildImageToVideoResult(
 
 export interface ImageToVideoDefinitionOptions {
   readonly provider_snapshot: StandardProviderSnapshotTrace;
+  readonly recover_legacy_input?: LegacyInputRecovery<ImageToVideoInput> | undefined;
 }
 
 export type ImageToVideoDefinition = Omit<
@@ -196,11 +202,22 @@ export function createImageToVideoDefinition(
   options?: ImageToVideoDefinitionOptions,
 ): ImageToVideoDefinition {
   const providerSnapshot = options === undefined
+    || options.provider_snapshot === undefined
     ? null
     : standardProviderSnapshotTraceSchema.parse(options.provider_snapshot);
+  const recoverLegacyInput = options?.recover_legacy_input;
+  if (recoverLegacyInput !== undefined && providerSnapshot === null) {
+    throw new TypeError(
+      "Image-to-Video V1 recovery requires a retained Provider snapshot",
+    );
+  }
   const contextSchema = Object.freeze({
     parse(value: unknown): ImageToVideoJsonContext {
-      const context = jsonContext(value);
+      const context = jsonContext(recoverLegacyCheckpointContext(
+        value,
+        imageToVideoContextSchema,
+        recoverLegacyInput,
+      ));
       const actual = context.provider_snapshot;
       const matches = providerSnapshot === null
         ? actual === null
@@ -221,6 +238,7 @@ export function createImageToVideoDefinition(
     id: "image-to-video",
     inputSchema: imageToVideoInputSchema,
     outputSchema: Object.freeze({ parse: jsonOutput }),
+    projectCheckpointContext: projectV1InputCheckpointContext,
     steps: Object.freeze([
       setupEnvironmentStep,
       resolveCapabilityStep,

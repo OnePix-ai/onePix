@@ -159,11 +159,27 @@ describe("Utility Action Transfer fixture services", () => {
       display_name: "Offline Action Transfer",
       selection: {
         model_id: "fixture-action-transfer",
+        profile_id: "provider_profile_00000000000000000000000004",
         provider_id: "fixture",
       },
       source: "direct",
     });
     expect(Object.isFrozen(fixtureActionTransferCapability)).toBe(true);
+  });
+
+  it("rejects a different same-provider profile before fixture generation", async () => {
+    const harness = createHarness();
+
+    await expect(harness.services.capabilities.resolve({
+      reference_window_seconds: 30,
+      selection: {
+        ...fixtureActionTransferCapability.selection,
+        profile_id: "provider_profile_00000000000000000000000003",
+      },
+      task_id: TASK_ID,
+    }, SIGNAL)).rejects.toMatchObject({ code: "CONFIG_MISSING" });
+    expect(harness.audits).toEqual([]);
+    expect(harness.artifactStore.put).not.toHaveBeenCalled();
   });
 
   it("derives durations, generates once, audits semantic order, and republishes", async () => {

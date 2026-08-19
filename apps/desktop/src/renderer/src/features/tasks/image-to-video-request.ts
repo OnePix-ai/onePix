@@ -7,8 +7,13 @@ import {
   type PipelineRequestV1,
   type ResourceRef,
 } from "@onepix/domain";
+import {
+  assertProviderSelectionAvailable,
+  type RendererCapabilityCatalogEntry,
+} from "../providers/provider-option.js";
 
 export interface ImageToVideoPipelineRequestDraft {
+  readonly catalog: readonly RendererCapabilityCatalogEntry[];
   readonly images: readonly ResourceRef[];
   readonly prompt: string;
   readonly selection: CapabilitySelection;
@@ -17,13 +22,18 @@ export interface ImageToVideoPipelineRequestDraft {
 export function createImageToVideoPipelineRequest(
   draft: ImageToVideoPipelineRequestDraft,
 ): PipelineRequestV1 {
+  const selection = assertProviderSelectionAvailable(
+    draft.catalog,
+    draft.selection,
+    ["video"],
+  );
   return pipelineRequestSchema.parse({
     input: createImageToVideoInput({
       images: draft.images,
       parameters: {},
       prompt: draft.prompt,
-      schema_version: 1,
-      selection: draft.selection,
+      schema_version: 2,
+      selection,
     }),
     pipeline_id: "image-to-video",
     pipeline_version: "1.0.0",

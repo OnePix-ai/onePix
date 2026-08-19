@@ -1,4 +1,7 @@
-import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
+import {
+  createProfileFromTemplate,
+  createProviderConfigSnapshot,
+} from "@onepix/provider-adapters";
 import type { UtilityCommand, UtilityEvent } from "@onepix/contracts";
 import { describe, expect, it } from "vitest";
 
@@ -12,16 +15,29 @@ const SNAPSHOT = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 1,
-  schema_version: 3,
+  schema_version: 4,
 });
 const SNAPSHOT_B = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 2,
-  schema_version: 3,
+  schema_version: 4,
 });
 const PREPARED_ID = "provider_prepared_01j00000000000000000000000";
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const REFRESH_MODELS = createProfileFromTemplate({
+  alias: "OpenAI",
+  profile_id: PROFILE_ID,
+  template_id: "openai",
+}).models;
+const REFRESH_EVENT_MODELS = REFRESH_MODELS.map((model) => ({
+  ...model,
+  adapter: { ...model.adapter },
+  capabilities: [...model.capabilities],
+  input_modalities: [...model.input_modalities],
+  output_modalities: [...model.output_modalities],
+}));
+const CREDENTIAL_REF = "credential_01j00000000000000000000000";
 const WORKFLOW_AVAILABILITY = {
   mapping_required: 2,
   ready: 18,
@@ -45,14 +61,39 @@ const WORKFLOW_CATALOG = [{
 }];
 const I2V_CATALOG = [{
   display_name: "wan2.7-i2v (DashScope)",
-  selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+  selection: {
+    model_id: "wan2.7-i2v",
+    profile_id: PROFILE_ID,
+    provider_id: "dashscope",
+  },
   source: "direct" as const,
 }];
 const ACTION_TRANSFER_CATALOG = [{
   display_name: "wan2.7-videoedit (DashScope)",
-  selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+  selection: {
+    model_id: "wan2.7-videoedit",
+    profile_id: PROFILE_ID,
+    provider_id: "dashscope",
+  },
   source: "direct" as const,
 }];
+const VOICE_CATALOG = {
+  model_id: "eleven_multilingual_v2",
+  profile_id: PROFILE_ID,
+  provider_id: "elevenlabs",
+  revision: 1,
+  schema_version: 1,
+  stale: false,
+  voices: [{
+    display_name: "Narrator",
+    locales: ["en-US"],
+    model_id: "eleven_multilingual_v2",
+    profile_id: PROFILE_ID,
+    provider_id: "elevenlabs",
+    verified: true,
+    voice_id: "voice-a",
+  }],
+} as const;
 
 class ManualTimer implements ProviderUtilityClientTimer {
   readonly scheduled: Array<{ callback: () => void; cleared: boolean; id: number }> = [];
@@ -81,6 +122,7 @@ class FakeSupervisor implements ProviderUtilityClientSupervisor {
   readonly eventListeners = new Set<(event: UtilityEvent) => void>();
   readonly readyListeners = new Set<() => void>();
   restarts = 0;
+  readonly removalFences: string[] = [];
 
   emit(event: UtilityEvent): void {
     for (const listener of [...this.eventListeners]) listener(event);
@@ -98,6 +140,12 @@ class FakeSupervisor implements ProviderUtilityClientSupervisor {
   onGenerationReady(listener: () => void): () => void {
     this.readyListeners.add(listener);
     return () => this.readyListeners.delete(listener);
+  }
+  protectProviderRemoval(reservationId: string): void {
+    this.removalFences.push(`protect:${reservationId}`);
+  }
+  releaseProviderRemoval(reservationId: string): void {
+    this.removalFences.push(`release:${reservationId}`);
   }
   request(command: UtilityCommand): void {
     this.commands.push(command);
@@ -118,6 +166,8 @@ function harness(ids: readonly string[] = [
   "provider_request_01j00000000000000000000001",
   "provider_request_01j00000000000000000000002",
   "provider_request_01j00000000000000000000003",
+  "provider_request_01j00000000000000000000004",
+  "provider_request_01j00000000000000000000005",
 ]) {
   const supervisor = new FakeSupervisor();
   const timer = new ManualTimer();
@@ -220,6 +270,178 @@ describe("ProviderUtilityClient", () => {
     });
   });
 
+  it("queries one opaque retained reference and returns only the boolean", async () => {
+    const { client, supervisor } = harness();
+    const profileReferenced = client.hasProfileReferences(PROFILE_ID);
+    const profileCommand = supervisor.commands.at(-1)!;
+    expect(profileCommand).toEqual({
+      profile_id: PROFILE_ID,
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.profile-references",
+    });
+    supervisor.emit({
+      referenced: true,
+      request_id: profileCommand.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.profile-referenced",
+    });
+    await expect(profileReferenced).resolves.toBe(true);
+
+    const credentialReferenced = client.hasCredentialReferences(CREDENTIAL_REF);
+    const credentialCommand = supervisor.commands.at(-1)!;
+    expect(credentialCommand).toMatchObject({
+      credential_ref: CREDENTIAL_REF,
+      type: "provider.credential-references",
+    });
+    supervisor.emit({
+      referenced: false,
+      request_id: credentialCommand.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.credential-referenced",
+    });
+    await expect(credentialReferenced).resolves.toBe(false);
+
+    expect(profileCommand).not.toHaveProperty("task_ids");
+    expect(credentialCommand).not.toHaveProperty("path");
+    expect(credentialCommand).not.toHaveProperty("secret");
+  });
+
+  it("holds, renews, and releases an opaque Utility removal reservation", async () => {
+    const { client, supervisor } = harness();
+    const reserved = client.reserveProfileRemoval(PROFILE_ID);
+    const reserveCommand = supervisor.commands.at(-1)!;
+    expect(reserveCommand).toEqual({
+      profile_id: PROFILE_ID,
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.profile-removal-reserve",
+    });
+    supervisor.emit({
+      request_id: reserveCommand.request_id,
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-reserved",
+    });
+    await expect(reserved).resolves.toBe(
+      "provider_removal_01j00000000000000000000000",
+    );
+
+    const renewed = client.renewRemovalReservation(
+      "provider_removal_01j00000000000000000000000",
+    );
+    const renewCommand = supervisor.commands.at(-1)!;
+    expect(renewCommand).toMatchObject({
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-renew",
+    });
+    supervisor.emit({
+      request_id: renewCommand.request_id,
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-renewed",
+    });
+    await expect(renewed).resolves.toBeUndefined();
+
+    const protectedLease = client.protectRemovalReservation(
+      "provider_removal_01j00000000000000000000000",
+    );
+    const protectCommand = supervisor.commands.at(-1)!;
+    expect(protectCommand).toMatchObject({
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-protect",
+    });
+    supervisor.emit({
+      request_id: protectCommand.request_id,
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-protected",
+    });
+    await expect(protectedLease).resolves.toBeUndefined();
+    expect(supervisor.removalFences).toEqual([
+      "protect:provider_removal_01j00000000000000000000000",
+    ]);
+
+    const activated = client.activateRemovalPrepared(
+      PREPARED_ID,
+      "provider_removal_01j00000000000000000000000",
+    );
+    const activateCommand = supervisor.commands.at(-1)!;
+    expect(activateCommand).toMatchObject({
+      prepared_id: PREPARED_ID,
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-activate",
+    });
+    supervisor.emit({
+      request_id: activateCommand.request_id,
+      schema_version: 1,
+      snapshot_id: SNAPSHOT.snapshot_id,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.activated",
+    });
+    await expect(activated).resolves.toEqual({
+      snapshot_id: SNAPSHOT.snapshot_id,
+    });
+
+    const released = client.releaseRemovalReservation(
+      "provider_removal_01j00000000000000000000000",
+    );
+    const releaseCommand = supervisor.commands.at(-1)!;
+    expect(releaseCommand).toMatchObject({
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-release",
+    });
+    supervisor.emit({
+      request_id: releaseCommand.request_id,
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-released",
+    });
+    await expect(released).resolves.toBeUndefined();
+    expect(supervisor.removalFences).toEqual([
+      "protect:provider_removal_01j00000000000000000000000",
+      "release:provider_removal_01j00000000000000000000000",
+    ]);
+    expect(JSON.stringify([
+      reserveCommand,
+      renewCommand,
+      protectCommand,
+      activateCommand,
+      releaseCommand,
+    ])).not.toMatch(
+      /task_ids|snapshot|path|secret/u,
+    );
+  });
+
+  it("does not reopen the Main fence when the client is disposed without an owner drain", async () => {
+    const { client, supervisor } = harness();
+    const protecting = client.protectRemovalReservation(
+      "provider_removal_01j00000000000000000000000",
+    );
+    const command = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      request_id: command.request_id,
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-protected",
+    });
+    await protecting;
+
+    client.dispose();
+    expect(supervisor.removalFences).toEqual([
+      "protect:provider_removal_01j00000000000000000000000",
+    ]);
+  });
+
   it("lists only safe connection capability metadata", async () => {
     const { client, supervisor } = harness();
     const listed = client.listConnectionCapabilities();
@@ -288,6 +510,181 @@ describe("ProviderUtilityClient", () => {
     });
 
     await expect(mismatched).rejects.toMatchObject({
+      code: "PROVIDER_UTILITY_INVALID_RESPONSE",
+      message: "Provider Utility request failed",
+    });
+  });
+
+  it("sends only a profile ID for model refresh and validates the correlated safe catalog", async () => {
+    const { client, supervisor } = harness();
+    const refreshing = client.refreshModels(PROFILE_ID);
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toEqual({
+      profile_id: PROFILE_ID,
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.model-refresh",
+    });
+    expect(JSON.stringify(command)).not.toMatch(
+      /provider_id|endpoint|credential|secret|models|snapshot|path/u,
+    );
+    supervisor.emit({
+      models: REFRESH_EVENT_MODELS,
+      profile_id: PROFILE_ID,
+      request_id: command.request_id,
+      schema_version: 1,
+      stale: false,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.models-refreshed",
+    });
+
+    await expect(refreshing).resolves.toEqual({
+      models: REFRESH_EVENT_MODELS,
+      profile_id: PROFILE_ID,
+      stale: false,
+    });
+
+    const mismatched = client.refreshModels(PROFILE_ID);
+    const mismatchedCommand = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      models: REFRESH_EVENT_MODELS,
+      profile_id: "provider_profile_01j00000000000000000000001",
+      request_id: mismatchedCommand.request_id,
+      schema_version: 1,
+      stale: false,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.models-refreshed",
+    });
+    await expect(mismatched).rejects.toMatchObject({
+      code: "PROVIDER_UTILITY_INVALID_RESPONSE",
+    });
+  });
+
+  it("sends exact profile and model voice commands and clones safe results", async () => {
+    const { client, supervisor } = harness();
+    const listing = client.listVoices(PROFILE_ID, VOICE_CATALOG.model_id);
+    const listCommand = supervisor.commands.at(-1)!;
+    expect(listCommand).toEqual({
+      model_id: VOICE_CATALOG.model_id,
+      profile_id: PROFILE_ID,
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.voice-list",
+    });
+    supervisor.emit({
+      catalog: VOICE_CATALOG,
+      custom_voice_id_allowed: false,
+      model_id: VOICE_CATALOG.model_id,
+      profile_id: PROFILE_ID,
+      request_id: listCommand.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.voices-listed",
+    });
+    const listed = await listing;
+    expect(listed).toEqual({
+      catalog: VOICE_CATALOG,
+      custom_voice_id_allowed: false,
+    });
+    expect(listed.catalog).not.toBe(VOICE_CATALOG);
+    expect(Object.isFrozen(listed.catalog?.voices)).toBe(true);
+
+    const refreshing = client.refreshVoices(PROFILE_ID, VOICE_CATALOG.model_id);
+    const refreshCommand = supervisor.commands.at(-1)!;
+    expect(refreshCommand).toMatchObject({
+      model_id: VOICE_CATALOG.model_id,
+      profile_id: PROFILE_ID,
+      type: "provider.voice-refresh",
+    });
+    expect(JSON.stringify(refreshCommand)).not.toMatch(
+      /provider_id|endpoint|credential|secret|voices|snapshot|path/u,
+    );
+    supervisor.emit({
+      catalog: VOICE_CATALOG,
+      custom_voice_id_allowed: false,
+      model_id: VOICE_CATALOG.model_id,
+      profile_id: PROFILE_ID,
+      request_id: refreshCommand.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.voices-refreshed",
+    });
+    await expect(refreshing).resolves.toEqual({
+      catalog: VOICE_CATALOG,
+      custom_voice_id_allowed: false,
+    });
+  });
+
+  it("deeply snapshots refreshed model parameter schemas before returning them", async () => {
+    const { client, supervisor } = harness();
+    const parameterSchema = {
+      properties: {
+        max_tokens: {
+          maximum: 4_096,
+          type: "integer",
+        },
+      },
+      type: "object",
+    };
+    const refreshing = client.refreshModels(PROFILE_ID);
+    const command = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      models: [{
+        ...REFRESH_EVENT_MODELS[0]!,
+        parameter_schema: parameterSchema,
+      }],
+      profile_id: PROFILE_ID,
+      request_id: command.request_id,
+      schema_version: 1,
+      stale: false,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.models-refreshed",
+    });
+
+    const result = await refreshing;
+    const returnedSchema = result.models[0]!.parameter_schema;
+    expect(returnedSchema).not.toBe(parameterSchema);
+    expect(Object.isFrozen(returnedSchema)).toBe(true);
+    expect(Object.isFrozen(returnedSchema.properties)).toBe(true);
+    expect(Object.isFrozen(
+      (returnedSchema.properties as { readonly max_tokens: object }).max_tokens,
+    )).toBe(true);
+
+    parameterSchema.properties.max_tokens.maximum = 1;
+    expect(returnedSchema).toEqual({
+      properties: {
+        max_tokens: {
+          maximum: 4_096,
+          type: "integer",
+        },
+      },
+      type: "object",
+    });
+  });
+
+  it("bounds strict parameter-schema snapshot work across the complete refreshed catalog", async () => {
+    const { client, supervisor } = harness();
+    const refreshing = client.refreshModels(PROFILE_ID);
+    const command = supervisor.commands.at(-1)!;
+    supervisor.emit({
+      models: Array.from({ length: 101 }, (_, index) => ({
+        ...REFRESH_EVENT_MODELS[0]!,
+        model_id: `catalog-model-${String(index).padStart(3, "0")}`,
+        parameter_schema: {
+          values: Array.from({ length: 1_000 }, () => 0),
+        },
+      })),
+      profile_id: PROFILE_ID,
+      request_id: command.request_id,
+      schema_version: 1,
+      stale: false,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.models-refreshed",
+    });
+
+    await expect(refreshing).rejects.toMatchObject({
       code: "PROVIDER_UTILITY_INVALID_RESPONSE",
       message: "Provider Utility request failed",
     });

@@ -28,6 +28,12 @@ const fixtureMain = join(
 );
 const electronExecutable = require("electron") as string;
 const fixtureProjectId = `project_${"p".repeat(26)}`;
+const fixtureCapabilitySelectionKey = JSON.stringify([
+  "provider_profile_00000000000000000000000000",
+  "deterministic",
+  "fixture",
+  null,
+]);
 
 let server: ViteDevServer | undefined;
 let origin = "";
@@ -140,8 +146,19 @@ async function startBatchTask(
   }
   await page.getByRole("button", { exact: true, name: "Batch" }).click();
   await page.getByRole("textbox", { name: "Topics" }).fill(`${title} topic`);
+  await selectBatchCapabilities(page);
   await page.getByRole("button", { name: "Create batch" }).click();
   await page.getByRole("button", { name: "Cancel batch" }).click();
+}
+
+async function selectBatchCapabilities(
+  page: import("@playwright/test").Page,
+): Promise<void> {
+  for (const name of ["Topics provider", "Speech", "Visual"]) {
+    await page.getByRole("combobox", { name }).selectOption(
+      fixtureCapabilitySelectionKey,
+    );
+  }
 }
 
 async function expectCompleteMetrics(
@@ -396,12 +413,14 @@ test("starts one project task and one global task then groups them under the pro
     await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
     await page.getByRole("button", { exact: true, name: "Batch" }).click();
     await page.getByRole("textbox", { name: "Topics" }).fill("Project topic");
+    await selectBatchCapabilities(page);
     await page.getByRole("button", { name: "Create batch" }).click();
     await page.getByRole("button", { name: "Cancel batch" }).click();
     await page.getByRole("button", { exact: true, name: "New task" }).click();
     await page.getByRole("textbox", { exact: true, name: "Task title" }).fill("Global batch");
     await page.getByRole("button", { exact: true, name: "Batch" }).click();
     await page.getByRole("textbox", { name: "Topics" }).fill("Global topic");
+    await selectBatchCapabilities(page);
     await page.getByRole("button", { name: "Create batch" }).click();
     await page.getByRole("button", { name: "Cancel batch" }).click();
     await page.getByRole("button", { exact: true, name: "Expand Spring launch" }).click();
@@ -512,6 +531,7 @@ test("renames and deletes a completed task through icon-only task actions", asyn
     await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
     await page.getByRole("button", { exact: true, name: "Batch" }).click();
     await page.getByRole("textbox", { name: "Topics" }).fill("topic");
+    await selectBatchCapabilities(page);
     await page.getByRole("button", { name: "Create batch" }).click();
     await page.getByRole("button", { name: "Cancel batch" }).click();
     await page.getByRole("button", { exact: true, name: "Expand Spring launch" }).click();

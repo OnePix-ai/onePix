@@ -115,7 +115,7 @@ function assertHistoryApi(source) {
     interfaceMethods.join("\n") !== expected.join("\n") ||
     implementationMethods.join("\n") !== expected.join("\n")
   ) {
-    throw new Error("History Workbench History API methods changed outside the saveVideo addition");
+    throw new Error("History Workbench History API methods changed outside the reviewed surface");
   }
   if (
     /\b(?:download|invoke|openFile|openPath|selectPath|showDialog)\s*\(/iu.test(

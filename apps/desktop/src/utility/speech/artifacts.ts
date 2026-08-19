@@ -58,6 +58,7 @@ export function createUtilityEdgeSpeechProbe(
         bytes: owned,
         correlation_id: EDGE_PROBE_CORRELATION_ID,
         format: expectedFormat,
+        input_format: "auto",
         task_id: EDGE_PROBE_TASK_ID,
       }, signal]);
       throwIfAborted(signal);
@@ -227,6 +228,7 @@ export function createUtilityWorkflowSpeechFinalizer(options: {
           bytes: source,
           correlation_id: input.correlation_id,
           format,
+          input_format: "auto",
           task_id: input.task_id,
         }, signal]);
         throwIfAborted(signal);

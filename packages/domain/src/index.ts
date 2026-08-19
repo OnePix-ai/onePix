@@ -20,8 +20,10 @@ export { historyJsonValueSchema } from "./history.js";
 export {
   contractVersionSchema,
   isoDateTimeSchema,
+  providerProfileIdSchema,
   taskIdSchema,
   type ContractVersion,
+  type ProviderProfileId,
   type TaskId,
 } from "./ids.js";
 export {

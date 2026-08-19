@@ -25,8 +25,12 @@ const INPUT = createActionTransferInput({
   character_image: CHARACTER_IMAGE,
   prompt: "Match the reference dance",
   reference_video: REFERENCE_VIDEO,
-  schema_version: 1,
-  selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+  schema_version: 2,
+  selection: {
+    model_id: "wan2.7-videoedit",
+    profile_id: "provider_profile_01j00000000000000000000001",
+    provider_id: "dashscope",
+  },
 });
 const intended = createActionTransferIntendedVideo(TASK_ID);
 const CANDIDATE = artifactRefSchema.parse({

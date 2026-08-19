@@ -2,6 +2,8 @@ import { describe, expect, test } from "vitest";
 
 import {
   agentApprovalDecisionV1Schema,
+  agentCapabilityCatalogSchema,
+  agentCapabilityCatalogEntrySchema,
   agentContextSchema,
   agentContextV2Schema,
   agentGoalRequestSchema,
@@ -20,6 +22,17 @@ const digestC = "c".repeat(64);
 const digestD = "d".repeat(64);
 const agentSessionId = `agt_${"1".repeat(32)}`;
 const planId = `pln_${"2".repeat(32)}`;
+const profileId = "provider_profile_01j00000000000000000000000";
+
+const capabilityCatalog = [{
+  alias: "Production",
+  capabilities: ["image", "speech", "text", "video", "vision"],
+  model_display_name: "Omni model",
+  model_id: "omni-model",
+  profile_id: profileId,
+  provider_display_name: "Reviewed provider",
+  provider_id: "reviewed-provider",
+}] as const;
 
 const budget = {
   max_approval_points: 1,
@@ -133,6 +146,7 @@ const validContext = {
       version: "1.0.0",
     },
   ],
+  capability_catalog: capabilityCatalog,
   context_digest: digestA,
   context_items: [
     {
@@ -205,6 +219,90 @@ function withGetter(key: string): Record<string, unknown> {
 }
 
 describe("Agent session-oriented V2 contracts", () => {
+  test("accepts only a bounded deep-safe exact capability catalog", () => {
+    expect(agentCapabilityCatalogSchema.parse(capabilityCatalog)).toEqual(capabilityCatalog);
+    expect(agentCapabilityCatalogEntrySchema.parse(capabilityCatalog[0]))
+      .toEqual(capabilityCatalog[0]);
+    expect(agentCapabilityCatalogSchema.parse([
+      capabilityCatalog[0],
+      {
+        ...capabilityCatalog[0],
+        alias: "Staging",
+        profile_id: "provider_profile_01j00000000000000000000001",
+      },
+    ])).toHaveLength(2);
+    for (const leaked of [
+      { config: { endpoint: "https://provider.example" } },
+      { credential_ref: "credential-ref" },
+      { local_path: "/private/provider.json" },
+      { snapshot: { profiles: [] } },
+      { task_inventory: ["task-private"] },
+      { unrestricted_metadata: { raw: true } },
+    ]) {
+      expect(() => agentCapabilityCatalogSchema.parse([{
+        ...capabilityCatalog[0],
+        ...leaked,
+      }])).toThrow();
+    }
+    expect(() => agentCapabilityCatalogSchema.parse([{
+      ...capabilityCatalog[0],
+      alias: "/private/provider.json",
+    }])).toThrow();
+    for (const embeddedPath of [
+      { alias: "Production /private/provider.json" },
+      { provider_display_name: "Provider C:\\private\\provider.json" },
+      { model_display_name: "Model \\\\server\\share\\model.json" },
+      { model_id: "model /var/tmp/model.json" },
+      {
+        workflow: {
+          display_name: "Workflow /private/workflow.json",
+          workflow_id: "reviewed-workflow",
+        },
+      },
+    ]) {
+      expect(() => agentCapabilityCatalogSchema.parse([{
+        ...capabilityCatalog[0],
+        ...embeddedPath,
+      }])).toThrow();
+    }
+    expect(agentCapabilityCatalogSchema.parse([{
+      ...capabilityCatalog[0],
+      model_id: "org/model-name",
+    }])[0]?.model_id).toBe("org/model-name");
+    expect(() => agentCapabilityCatalogSchema.parse([{
+      ...capabilityCatalog[0],
+      provider_display_name: "   ",
+    }])).toThrow();
+    expect(() => agentCapabilityCatalogSchema.parse([{
+      ...capabilityCatalog[0],
+      alias: "Reviewed\u202ealias",
+    }])).toThrow();
+    expect(() => agentCapabilityCatalogSchema.parse([{
+      ...capabilityCatalog[0],
+      model_id: "reviewed\u0085model",
+    }])).toThrow();
+    expect(() => agentCapabilityCatalogSchema.parse([{
+      ...capabilityCatalog[0],
+      workflow: { display_name: "Workflow" },
+    }])).toThrow();
+    expect(() => agentCapabilityCatalogSchema.parse([
+      capabilityCatalog[0],
+      capabilityCatalog[0],
+    ])).toThrow(/unique|duplicate/i);
+
+    let getterCalls = 0;
+    const hostile = { ...capabilityCatalog[0] } as Record<string, unknown>;
+    Object.defineProperty(hostile, "alias", {
+      enumerable: true,
+      get() {
+        getterCalls += 1;
+        return "Unsafe";
+      },
+    });
+    expect(() => agentCapabilityCatalogSchema.parse([hostile])).toThrow();
+    expect(getterCalls).toBe(0);
+  });
+
   test("accepts a strict bounded desktop goal without caller-controlled paths", () => {
     expect(agentGoalRequestSchema.parse(validGoal)).toEqual(validGoal);
     expect(() => agentGoalRequestSchema.parse({ ...validGoal, output_path: "/tmp/output.mp4" })).toThrow();

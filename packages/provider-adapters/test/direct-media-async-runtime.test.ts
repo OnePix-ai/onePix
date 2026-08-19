@@ -5,7 +5,7 @@ import type {
   ProviderConfigSnapshot,
   ProviderFailureCode,
   ProviderFailurePhase,
-  SafeProviderProfile,
+  SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import { ProviderOperationError } from "@onepix/model-ports";
 import {
@@ -58,10 +58,12 @@ function model(overrides: Partial<ModelDescriptor> = {}): ModelDescriptor {
 
 function profile(
   selectedModel: ModelDescriptor = model(),
-  overrides: Partial<SafeProviderProfile> = {},
-): SafeProviderProfile {
+  overrides: Partial<SafeProviderProfileV4> = {},
+): SafeProviderProfileV4 {
   return {
     adapter: ADAPTER,
+    alias: "dashscope",
+    config: {},
     credential_kind: "bearer",
     credential_ref: CREDENTIAL_REF,
     display_name: "DashScope",
@@ -85,21 +87,24 @@ function profile(
     profile_id: PROFILE_ID,
     provider_id: "dashscope",
     result_origins: ["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com"],
+    template_id: "dashscope-media",
+    template_version: 1,
     ...overrides,
   };
 }
 
-function snapshot(selectedProfile: SafeProviderProfile = profile()): ProviderConfigSnapshot {
+function snapshot(selectedProfile: SafeProviderProfileV4 = profile()): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
     defaults: {
       image: {
         model_id: selectedProfile.models[0]!.model_id,
+        profile_id: selectedProfile.profile_id,
         provider_id: selectedProfile.provider_id,
       },
     },
     profiles: [selectedProfile],
     revision: 7,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 

@@ -26,6 +26,10 @@ import {
   parseLifecycleReport,
   parseRetentionFixture,
 } from "./lifecycle-policy.mjs";
+import {
+  assertProtectedUserDataUnchanged,
+  snapshotProtectedUserData,
+} from "./protected-user-data.mjs";
 
 const repositoryRoot = resolve(import.meta.dirname, "../../..");
 const releaseCredentialNames = Object.freeze([
@@ -75,12 +79,20 @@ async function persistSimulator(path, state) {
 
 export async function createRetentionPublicApiSimulator(input) {
   const fixture = parseRetentionFixture(input.retentionFixture);
-  if (typeof input.profileRoot !== "string" || !isAbsolute(input.profileRoot)) {
-    throw new TypeError("Retention simulator profile root is invalid");
+  if (
+    typeof input.onePixRoot !== "string" ||
+    !isAbsolute(input.onePixRoot) ||
+    input.onePixRoot.includes("\0")
+  ) {
+    throw new TypeError("Retention simulator onePix root is invalid");
   }
-  await mkdir(input.profileRoot, { recursive: true });
-  const profileRoot = await realpath(input.profileRoot);
-  const statePath = join(profileRoot, "retention-state.json");
+  await Promise.all([
+    mkdir(join(input.onePixRoot, "config"), { recursive: true, mode: 0o700 }),
+    mkdir(join(input.onePixRoot, "data"), { recursive: true, mode: 0o700 }),
+    mkdir(join(input.onePixRoot, "cache"), { recursive: true, mode: 0o700 }),
+  ]);
+  const onePixRoot = await realpath(input.onePixRoot);
+  const statePath = join(onePixRoot, "data", "retention-state.json");
   const state = {
     credential_references: [],
     history: [],
@@ -373,6 +385,9 @@ export async function runCurrentLifecycle(options) {
   );
   const smokeInstalled = options.smokeInstalled ?? smokeCurrentInstall;
   const copyApplication = options.copyApplication ?? copyCurrentApplication;
+  const removeInstallation = options.removeInstallation ?? ((installRoot) =>
+    rm(installRoot, { force: true, recursive: true })
+  );
   let sessionRoot;
   let failure;
   const phases = [];
@@ -381,12 +396,28 @@ export async function runCurrentLifecycle(options) {
     sessionRoot = await realpath(resolve(await createSessionRoot()));
     const roots = assertIsolatedLifecycleRoots({
       installRoot: join(sessionRoot, "install"),
-      profileRoot: join(sessionRoot, "profile"),
+      onePixRoot: join(sessionRoot, "home", ".onepix"),
       sessionRoot,
     });
     await mkdir(roots.installRoot, { recursive: true });
-    await mkdir(roots.profileRoot, { recursive: true });
-    phases.push({ phase: "isolated-roots", status: "PASS" });
+    const api = await createRetentionPublicApiSimulator({
+      onePixRoot: roots.onePixRoot,
+      retentionFixture: fixture,
+    });
+    retention = await exerciseRetention(api, fixture);
+    if (Object.values(retention).some((value) => value !== true)) {
+      throw new TypeError("Lifecycle retention observations are incomplete");
+    }
+    const protectedBaseline = await snapshotProtectedUserData(roots.onePixRoot);
+    const verifyProtected = async () => assertProtectedUserDataUnchanged(
+      protectedBaseline,
+      await snapshotProtectedUserData(roots.onePixRoot),
+    );
+    phases.push({
+      phase: "isolated-roots",
+      protected_user_data: "BASELINE",
+      status: "PASS",
+    });
 
     const bootstrapPolicy = evaluateBootstrapPolicy({
       channel: options.channel,
@@ -401,54 +432,110 @@ export async function runCurrentLifecycle(options) {
       schema_version: 1,
       version: lifecycleBootstrapVersion,
     });
-    phases.push({ phase: "bootstrap", status: "PASS" });
+    await verifyProtected();
+    phases.push({
+      phase: "bootstrap",
+      protected_user_data: "UNCHANGED",
+      status: "PASS",
+    });
+
+    const retainedBeforeInstall = await exerciseRetention(api, fixture);
+    if (Object.values(retainedBeforeInstall).some((value) => value !== true)) {
+      throw new TypeError("Lifecycle retention observations changed before install");
+    }
+    await verifyProtected();
+    phases.push({
+      phase: "retention",
+      protected_user_data: "UNCHANGED",
+      status: "PASS",
+    });
 
     const installedIdentity = join(roots.installRoot, "lifecycle-version.json");
     await writeCanonicalJsonAtomic(installedIdentity, {
       schema_version: 1,
       version: lifecycleBootstrapVersion,
     });
-    phases.push({ phase: "install", status: "PASS" });
-
-    const api = await createRetentionPublicApiSimulator({
-      profileRoot: roots.profileRoot,
-      retentionFixture: fixture,
-    });
-    retention = await exerciseRetention(api, fixture);
-    if (Object.values(retention).some((value) => value !== true)) {
-      throw new TypeError("Lifecycle retention observations are incomplete");
-    }
-    phases.push({ phase: "retention", status: "PASS" });
-
-    await rm(installedIdentity, { force: true });
-    const installedApplication = await installCurrentApplication(
+    let installedApplication = await installCurrentApplication(
       packageRoot,
       roots.installRoot,
       platform,
       copyApplication,
     );
+    await verifyProtected();
+    phases.push({
+      phase: "install",
+      protected_user_data: "UNCHANGED",
+      status: "PASS",
+    });
+
+    await smokeInstalled(roots.installRoot, platform, roots.onePixRoot);
+    await verifyProtected();
+    phases.push({
+      phase: "launch",
+      protected_user_data: "UNCHANGED",
+      status: "PASS",
+    });
+
+    await rm(installedApplication, { force: true, recursive: true });
+    installedApplication = await installCurrentApplication(
+      packageRoot,
+      roots.installRoot,
+      platform,
+      copyApplication,
+    );
+    await writeCanonicalJsonAtomic(installedIdentity, {
+      schema_version: 1,
+      version: options.version,
+    });
     await rm(bootstrapRoot, { force: true, recursive: true });
     if (!await pathMissing(bootstrapRoot)) {
       throw new TypeError("Lifecycle bootstrap was not destroyed after upgrade");
     }
-    phases.push({ phase: "upgrade", status: "PASS" });
-
-    await smokeInstalled(roots.installRoot, platform, roots.profileRoot);
-    phases.push({ phase: "launch", status: "PASS" });
+    await verifyProtected();
+    phases.push({
+      phase: "upgrade",
+      protected_user_data: "UNCHANGED",
+      status: "PASS",
+    });
 
     await verifyExplicitRollback(roots.installRoot, options.version);
-    phases.push({ phase: "rollback", status: "PASS" });
+    await verifyProtected();
+    phases.push({
+      phase: "rollback",
+      protected_user_data: "UNCHANGED",
+      status: "PASS",
+    });
 
-    await rm(roots.installRoot, { force: true, recursive: true });
+    await rm(installedApplication, { force: true, recursive: true });
+    installedApplication = await installCurrentApplication(
+      packageRoot,
+      roots.installRoot,
+      platform,
+      copyApplication,
+    );
+    await verifyProtected();
+    phases.push({
+      phase: "reinstall",
+      protected_user_data: "UNCHANGED",
+      status: "PASS",
+    });
+
+    await removeInstallation(roots.installRoot);
+    await verifyProtected();
     if (!await pathMissing(roots.installRoot) || !await pathMissing(installedApplication)) {
       throw new TypeError("Lifecycle uninstall retained installation content");
     }
-    await stat(join(roots.profileRoot, "retention-state.json"));
+    await stat(join(roots.onePixRoot, "data", "retention-state.json"));
     const retained = await exerciseRetention(api, fixture);
     if (Object.values(retained).some((value) => value !== true)) {
       throw new TypeError("Lifecycle uninstall did not retain application data");
     }
-    phases.push({ phase: "uninstall-retains-data", status: "PASS" });
+    await verifyProtected();
+    phases.push({
+      phase: "uninstall-retains-data",
+      protected_user_data: "UNCHANGED",
+      status: "PASS",
+    });
   } catch (error) {
     failure = error;
   }
@@ -472,7 +559,11 @@ export async function runCurrentLifecycle(options) {
   }
   if (cleanupFailure !== undefined) throw cleanupFailure;
   if (failure !== undefined) throw failure;
-  phases.push({ phase: "cleanup", status: "PASS" });
+  phases.push({
+    phase: "cleanup",
+    protected_user_data: "DESTROYED_TEST_FIXTURE",
+    status: "PASS",
+  });
 
   if (
     canonicalJson(phases.map(({ phase }) => phase)) !==

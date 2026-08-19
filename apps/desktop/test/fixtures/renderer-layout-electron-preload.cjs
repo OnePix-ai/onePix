@@ -1170,12 +1170,36 @@ contextBridge.exposeInMainWorld("onePix", {
     pending: async () => cloneFixture(libraryApprovals.slice(0, 16)),
   },
   providers: {
+    actionTransferCatalog: async () => [],
+    capabilityCatalog: async () => ipcRenderer.invoke(providerFixtureChannel, {
+      operation: "capabilityCatalog",
+    }),
     i2vCatalog: async () => [],
     catalog: async () => ipcRenderer.invoke(providerFixtureChannel, {
       operation: "catalog",
     }),
+    create: async (command) => ipcRenderer.invoke(providerFixtureChannel, {
+      command,
+      operation: "create",
+    }),
+    i2vCatalog: async () => [],
     list: async () => ipcRenderer.invoke(providerFixtureChannel, {
       operation: "list",
+    }),
+    refreshModels: async (profileId) =>
+      ipcRenderer.invoke(providerFixtureChannel, {
+        operation: "refreshModels",
+        profileId,
+      }),
+    refreshVoices: async (profileId, modelId) =>
+      ipcRenderer.invoke(providerFixtureChannel, {
+        modelId,
+        operation: "refreshVoices",
+        profileId,
+      }),
+    remove: async (command) => ipcRenderer.invoke(providerFixtureChannel, {
+      command,
+      operation: "remove",
     }),
     refreshWorkflows: async (profileId) =>
       ipcRenderer.invoke(providerFixtureChannel, {
@@ -1188,14 +1212,27 @@ contextBridge.exposeInMainWorld("onePix", {
         operation: "setCredential",
         profileId,
       }),
+    setDefault: async (command) => ipcRenderer.invoke(providerFixtureChannel, {
+      command,
+      operation: "setDefault",
+    }),
+    templates: async () => ipcRenderer.invoke(providerFixtureChannel, {
+      operation: "templates",
+    }),
     test: async (profileId) => ipcRenderer.invoke(providerFixtureChannel, {
       operation: "test",
       profileId,
     }),
-    upsert: async (profile) => ipcRenderer.invoke(providerFixtureChannel, {
-      operation: "upsert",
-      profile,
+    update: async (command) => ipcRenderer.invoke(providerFixtureChannel, {
+      command,
+      operation: "update",
     }),
+    voices: async (profileId, modelId) =>
+      ipcRenderer.invoke(providerFixtureChannel, {
+        modelId,
+        operation: "voices",
+        profileId,
+      }),
     workflowCatalog: async () => ipcRenderer.invoke(providerFixtureChannel, {
       operation: "workflowCatalog",
     }),

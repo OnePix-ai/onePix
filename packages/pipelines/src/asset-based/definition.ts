@@ -9,6 +9,11 @@ import {
 
 import { defaultRetryPolicy } from "../retry.js";
 import {
+  projectV1InputCheckpointContext,
+  recoverLegacyCheckpointContext,
+  type LegacyInputRecovery,
+} from "../checkpoint-compatibility.js";
+import {
   assetBasedContextSchema,
   assetBasedOutputSchema,
   type AssetBasedContextV1,
@@ -205,6 +210,7 @@ async function buildAssetBasedResult(
 
 export interface AssetBasedDefinitionOptions {
   readonly provider_snapshot: StandardProviderSnapshotTrace;
+  readonly recover_legacy_input?: LegacyInputRecovery<AssetBasedInput> | undefined;
 }
 
 export type AssetBasedDefinition = Omit<
@@ -222,11 +228,22 @@ export function createAssetBasedDefinition(
   options?: AssetBasedDefinitionOptions,
 ): AssetBasedDefinition {
   const providerSnapshot = options === undefined
+    || options.provider_snapshot === undefined
     ? null
     : standardProviderSnapshotTraceSchema.parse(options.provider_snapshot);
+  const recoverLegacyInput = options?.recover_legacy_input;
+  if (recoverLegacyInput !== undefined && providerSnapshot === null) {
+    throw new TypeError(
+      "AssetBased V1 recovery requires a retained Provider snapshot",
+    );
+  }
   const contextSchema = Object.freeze({
     parse(value: unknown): AssetBasedJsonContext {
-      const context = jsonContext(value);
+      const context = jsonContext(recoverLegacyCheckpointContext(
+        value,
+        assetBasedContextSchema,
+        recoverLegacyInput,
+      ));
       const actual = context.provider_snapshot;
       const matches = providerSnapshot === null
         ? actual === null
@@ -247,6 +264,7 @@ export function createAssetBasedDefinition(
     id: "asset-based",
     inputSchema: assetBasedInputSchema,
     outputSchema: Object.freeze({ parse: jsonOutput }),
+    projectCheckpointContext: projectV1InputCheckpointContext,
     steps: Object.freeze([
       setupEnvironmentStep,
       determineTitleStep,

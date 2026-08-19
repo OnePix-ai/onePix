@@ -101,6 +101,10 @@ import type {
   UtilityBatchProgressObserver,
   UtilityBatchService,
 } from "./batch/service.js";
+import type {
+  ProviderRemovalReservationBarrier,
+  ProviderRetainedReferenceQueries,
+} from "./provider/profile-references.js";
 
 export interface UtilityClock {
   now(): Date;
@@ -145,6 +149,11 @@ export interface UtilityRuntimeOptions {
   providerHost?: ProviderUtilityControl & {
     dispose?(): void;
   };
+  providerReferences?: ProviderRetainedReferenceQueries;
+  providerRemovals?: Pick<
+    ProviderRemovalReservationBarrier,
+    "assertProtected" | "dispose" | "protect" | "release" | "renew" | "reserveCredential" | "reserveProfile"
+  >;
   renderBridge?: {
     attach(command: UtilityCommand, port: UtilityBridgeMessagePort): void;
     dispose(): void;
@@ -338,9 +347,43 @@ interface ExecutionObserverState {
 export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
   readonly #active = new Map<TaskId, AbortController>();
   readonly #dependencies: UtilityPipelineExecutionDependencies;
+  readonly #pinnedProviderLeases = new Map<TaskId, ProviderRegistryLease>();
 
   constructor(dependencies: UtilityPipelineExecutionDependencies) {
     this.#dependencies = dependencies;
+  }
+
+  retainForTasks(taskIds: readonly TaskId[]): { release(): void } {
+    const providerTasks = this.#dependencies.providerTasks;
+    const uniqueTaskIds = new Set(taskIds);
+    if (
+      uniqueTaskIds.size !== taskIds.length ||
+      taskIds.some((taskId) =>
+        this.#active.has(taskId) || this.#pinnedProviderLeases.has(taskId)
+      )
+    ) {
+      throw pipelineFailure;
+    }
+    if (providerTasks === undefined) {
+      return Object.freeze({ release() {} });
+    }
+    const lease = providerTasks.providers.retainCurrent();
+    for (const taskId of taskIds) {
+      this.#pinnedProviderLeases.set(taskId, lease);
+    }
+    let released = false;
+    return Object.freeze({
+      release: () => {
+        if (released) return;
+        released = true;
+        for (const taskId of taskIds) {
+          if (this.#pinnedProviderLeases.get(taskId) === lease) {
+            this.#pinnedProviderLeases.delete(taskId);
+          }
+        }
+        lease.release();
+      },
+    });
   }
 
   async start(
@@ -478,7 +521,13 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
           lease = await providerTasks.providers.restore(snapshot, taskId);
           leasedSnapshot = lease.snapshot;
         } else {
-          lease = providerTasks.providers.retainCurrent();
+          const pinned = this.#pinnedProviderLeases.get(taskId);
+          if (pinned === undefined) {
+            lease = providerTasks.providers.retainCurrent();
+          } else {
+            this.#pinnedProviderLeases.delete(taskId);
+            lease = pinned.retain();
+          }
           leasedSnapshot = lease.snapshot;
           throwIfExecutionCancelled(controller.signal);
           await providerTasks.snapshots.saveForTask(taskId, lease.snapshot);
@@ -856,6 +905,7 @@ export function createUtilityRuntime(
       activePreviews.clear();
       options.credentialBridge?.dispose();
       options.agentService?.dispose();
+      options.providerRemovals?.dispose();
       options.providerHost?.dispose?.();
       options.renderBridge?.dispose();
     }
@@ -1433,12 +1483,160 @@ export function createUtilityRuntime(
     const state: ProviderRequestState = {
       controller:
         command.type === "provider.test" ||
+          command.type === "provider.model-refresh" ||
+          command.type === "provider.voice-refresh" ||
           command.type === "provider.workflow-refresh"
           ? new AbortController()
           : undefined,
       terminal: false,
     };
     providerRequests.set(command.request_id, state);
+    if (
+      command.type === "provider.profile-removal-reserve" ||
+      command.type === "provider.credential-removal-reserve" ||
+      command.type === "provider.removal-protect" ||
+      command.type === "provider.removal-release" ||
+      command.type === "provider.removal-renew"
+    ) {
+      const removals = options.providerRemovals;
+      if (removals === undefined) {
+        finishProviderRequest(state, () => {
+          postProviderFailure(command.request_id, {
+            code: "PROVIDER_REMOVAL_UNAVAILABLE",
+          });
+        });
+        return;
+      }
+      if (command.type === "provider.removal-release") {
+        try {
+          removals.release(command.reservation_id);
+          finishProviderRequest(state, () => {
+            post({
+              request_id: command.request_id,
+              reservation_id: command.reservation_id,
+              schema_version: 1,
+              timestamp: clock.now().toISOString(),
+              type: "provider.removal-released",
+            });
+          });
+        } catch (error) {
+          finishProviderRequest(state, () =>
+            postProviderFailure(command.request_id, error)
+          );
+        }
+        return;
+      }
+      if (command.type === "provider.removal-protect") {
+        try {
+          removals.protect(command.reservation_id);
+          finishProviderRequest(state, () => {
+            post({
+              request_id: command.request_id,
+              reservation_id: command.reservation_id,
+              schema_version: 1,
+              timestamp: clock.now().toISOString(),
+              type: "provider.removal-protected",
+            });
+          });
+        } catch (error) {
+          finishProviderRequest(state, () =>
+            postProviderFailure(command.request_id, error)
+          );
+        }
+        return;
+      }
+      if (command.type === "provider.removal-renew") {
+        try {
+          removals.renew(command.reservation_id);
+          finishProviderRequest(state, () => {
+            post({
+              request_id: command.request_id,
+              reservation_id: command.reservation_id,
+              schema_version: 1,
+              timestamp: clock.now().toISOString(),
+              type: "provider.removal-renewed",
+            });
+          });
+        } catch (error) {
+          finishProviderRequest(state, () =>
+            postProviderFailure(command.request_id, error)
+          );
+        }
+        return;
+      }
+      const activeTaskIds = Object.freeze([...activeTasks.keys()].sort());
+      void Promise.resolve().then(async () => {
+        const result = command.type === "provider.profile-removal-reserve"
+          ? await removals.reserveProfile(command.profile_id, activeTaskIds)
+          : await removals.reserveCredential(
+              command.credential_ref,
+              activeTaskIds,
+            );
+        if (result.referenced || result.reservation_id === undefined) {
+          throw {
+            code: command.type === "provider.profile-removal-reserve"
+              ? "PROVIDER_PROFILE_REFERENCED"
+              : "PROVIDER_CREDENTIAL_REFERENCED",
+          };
+        }
+        finishProviderRequest(state, () => {
+          post({
+            request_id: command.request_id,
+            reservation_id: result.reservation_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "provider.removal-reserved",
+          });
+        });
+      }).catch((error: unknown) => {
+        finishProviderRequest(state, () =>
+          postProviderFailure(command.request_id, error)
+        );
+      });
+      return;
+    }
+    if (
+      command.type === "provider.profile-references" ||
+      command.type === "provider.credential-references"
+    ) {
+      const references = options.providerReferences;
+      if (references === undefined) {
+        finishProviderRequest(state, () => {
+          postProviderFailure(command.request_id, {
+            code: "PROVIDER_REFERENCES_UNAVAILABLE",
+          });
+        });
+        return;
+      }
+      const activeTaskIds = Object.freeze([...activeTasks.keys()].sort());
+      void Promise.resolve().then(async () => {
+        const referenced = command.type === "provider.profile-references"
+          ? await references.hasProfileReferences(
+              command.profile_id,
+              activeTaskIds,
+            )
+          : await references.hasCredentialReferences(
+              command.credential_ref,
+              activeTaskIds,
+            );
+        finishProviderRequest(state, () => {
+          post({
+            referenced,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: command.type === "provider.profile-references"
+              ? "provider.profile-referenced"
+              : "provider.credential-referenced",
+          });
+        });
+      }).catch((error: unknown) => {
+        finishProviderRequest(state, () =>
+          postProviderFailure(command.request_id, error)
+        );
+      });
+      return;
+    }
     const host = options.providerHost;
     if (host === undefined) {
       finishProviderRequest(state, () => {
@@ -1467,6 +1665,24 @@ export function createUtilityRuntime(
             return;
           }
           case "provider.activate": {
+            const activated = await host.activatePrepared(command.prepared_id);
+            finishProviderRequest(state, () => {
+              post({
+                ...activated,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.activated",
+              });
+            });
+            return;
+          }
+          case "provider.removal-activate": {
+            const removals = options.providerRemovals;
+            if (removals === undefined) {
+              throw { code: "PROVIDER_REMOVAL_UNAVAILABLE" };
+            }
+            removals.assertProtected(command.reservation_id);
             const activated = await host.activatePrepared(command.prepared_id);
             finishProviderRequest(state, () => {
               post({
@@ -1572,6 +1788,59 @@ export function createUtilityRuntime(
                 schema_version: 1,
                 timestamp: clock.now().toISOString(),
                 type: "provider.workflow-refreshed",
+              });
+            });
+            return;
+          }
+          case "provider.model-refresh": {
+            const refreshed = await host.refreshModels(
+              command.profile_id,
+              controller!.signal,
+            );
+            finishProviderRequest(state, () => {
+              post({
+                ...refreshed,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.models-refreshed",
+              });
+            });
+            return;
+          }
+          case "provider.voice-list": {
+            const listed = await host.listVoices(
+              command.profile_id,
+              command.model_id,
+            );
+            finishProviderRequest(state, () => {
+              post({
+                ...listed,
+                model_id: command.model_id,
+                profile_id: command.profile_id,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.voices-listed",
+              });
+            });
+            return;
+          }
+          case "provider.voice-refresh": {
+            const refreshed = await host.refreshVoices(
+              command.profile_id,
+              command.model_id,
+              controller!.signal,
+            );
+            finishProviderRequest(state, () => {
+              post({
+                ...refreshed,
+                model_id: command.model_id,
+                profile_id: command.profile_id,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.voices-refreshed",
               });
             });
             return;
@@ -1730,8 +1999,19 @@ export function createUtilityRuntime(
         return;
       case "provider.prepare":
       case "provider.activate":
+      case "provider.removal-activate":
       case "provider.discard":
+      case "provider.profile-references":
+      case "provider.credential-references":
+      case "provider.profile-removal-reserve":
+      case "provider.credential-removal-reserve":
+      case "provider.removal-protect":
+      case "provider.removal-release":
+      case "provider.removal-renew":
       case "provider.test":
+      case "provider.model-refresh":
+      case "provider.voice-list":
+      case "provider.voice-refresh":
       case "provider.connection-capabilities":
       case "provider.action-transfer-catalog":
       case "provider.i2v-catalog":

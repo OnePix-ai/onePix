@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type SpeechArtifactWriterPort,
   type SpeechSynthesisRequest,
   type SpeechTransportPort,
@@ -31,6 +31,8 @@ const CLOCK: ProviderSemaphoreClock = {
 
 const PROFILE = {
   adapter: ADAPTER,
+  alias: "edge-speech",
+  config: {},
   credential_kind: "none",
   display_name: "Edge Speech",
   enabled: true,
@@ -63,7 +65,9 @@ const PROFILE = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "edge-speech",
   result_origins: [],
-} satisfies SafeProviderProfile;
+  template_id: "edge-speech",
+  template_version: 1,
+} satisfies SafeProviderProfileV4;
 
 function request(): SpeechSynthesisRequest {
   return {
@@ -118,11 +122,15 @@ function registryFor(
     registrations: [registration],
     snapshot: createProviderConfigSnapshot({
       defaults: {
-        speech: { model_id: MODEL_ID, provider_id: "edge-speech" },
+        speech: {
+          model_id: MODEL_ID,
+          profile_id: PROFILE.profile_id,
+          provider_id: "edge-speech",
+        },
       },
       profiles: [PROFILE],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
     }),
   });
 }
@@ -151,6 +159,7 @@ describe("Edge Speech registration", () => {
 
     const port = registryFor(registration).resolveSpeech({
       model_id: MODEL_ID,
+      profile_id: PROFILE.profile_id,
       provider_id: "edge-speech",
     });
     expect(port).toBeInstanceOf(ProviderSpeechAdapter);
@@ -177,7 +186,11 @@ describe("Edge Speech registration", () => {
     };
     const port = registryFor(
       createEdgeSpeechRegistration(PROFILE, dependencies(transport)),
-    ).resolveSpeech({ model_id: MODEL_ID, provider_id: "edge-speech" });
+    ).resolveSpeech({
+      model_id: MODEL_ID,
+      profile_id: PROFILE.profile_id,
+      provider_id: "edge-speech",
+    });
 
     await expect(port.synthesize(request(), new AbortController().signal))
       .resolves.toMatchObject({ diagnostics: [
@@ -200,6 +213,7 @@ describe("Edge Speech registration", () => {
     );
     const port = registryFor(registration).resolveSpeech({
       model_id: MODEL_ID,
+      profile_id: PROFILE.profile_id,
       provider_id: "edge-speech",
     });
 
@@ -228,7 +242,7 @@ describe("Edge Speech registration", () => {
 
     for (const profile of cases) {
       expect(() => createEdgeSpeechRegistration(
-        profile as SafeProviderProfile,
+        profile as SafeProviderProfileV4,
         dependencies(),
       )).toThrow("Edge Speech registration configuration is invalid");
     }
@@ -245,7 +259,7 @@ describe("Edge Speech registration", () => {
         defaults: {},
         profiles: [PROFILE],
         revision: 1,
-        schema_version: 3,
+        schema_version: 4,
       }).snapshot_id,
     };
 

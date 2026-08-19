@@ -1,11 +1,18 @@
 import {
   credentialRefSchema,
+  credentialPurposeSchema,
   providerProfileIdSchema,
   type CredentialPurpose,
   type CredentialRef,
   type ProviderProfileId,
 } from "@onepix/model-ports";
+import type { ProviderRemovalReservationId } from "@onepix/contracts";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
+
+import {
+  withProviderRemovalLease,
+  type ProviderRemovalLeaseOptions,
+} from "./provider-removal-lease.js";
 
 const MAX_SECRET_BYTES = 65_536;
 const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9.-]{0,63}$/u;
@@ -16,8 +23,23 @@ interface CredentialStore {
   save(plaintext: string): Promise<void>;
 }
 
+interface ProviderCredentialRetainedReferences {
+  protectRemovalReservation(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void>;
+  releaseRemovalReservation(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void>;
+  renewRemovalReservation(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void>;
+  reserveCredentialRemoval(
+    reference: CredentialRef,
+  ): Promise<ProviderRemovalReservationId>;
+}
+
 interface ProviderCredentialRecordV1 {
-  readonly credential_kind?: "kling-access-secret";
+  readonly credential_kind?: "api-key" | "kling-access-secret";
   readonly profile_id: ProviderProfileId;
   readonly provider_id: string;
   readonly secret: string;
@@ -25,6 +47,10 @@ interface ProviderCredentialRecordV1 {
 
 export type ProviderCredentialInput =
   | string
+  | {
+      readonly kind: "api-key";
+      readonly secret: string;
+    }
   | {
       readonly access_key: string;
       readonly kind: "kling-access-secret";
@@ -58,6 +84,10 @@ export class ProviderCredentialServiceError extends Error {
 export class PersistentProviderCredentialService {
   readonly #credentials: CredentialStore;
   readonly #nextCredentialRef: () => string;
+  readonly #retainedReferences: ProviderCredentialRetainedReferences;
+  readonly #removalLeaseOptions:
+    | Omit<ProviderRemovalLeaseOptions, "settleFailure">
+    | undefined;
   readonly #knownRefs = new Set<CredentialRef>();
   #bundleExpected = false;
   #writes: Promise<void> = Promise.resolve();
@@ -65,9 +95,24 @@ export class PersistentProviderCredentialService {
   constructor(
     credentials: CredentialStore,
     nextCredentialRef: () => string,
+    retainedReferences: ProviderCredentialRetainedReferences = {
+      async protectRemovalReservation() {
+        throw new TypeError("Provider credential removal is unavailable");
+      },
+      async releaseRemovalReservation() {},
+      async renewRemovalReservation() {
+        throw new TypeError("Provider credential removal is unavailable");
+      },
+      async reserveCredentialRemoval() {
+        throw new TypeError("Provider credential removal is unavailable");
+      },
+    },
+    removalLeaseOptions?: Omit<ProviderRemovalLeaseOptions, "settleFailure">,
   ) {
     this.#credentials = credentials;
     this.#nextCredentialRef = nextCredentialRef;
+    this.#retainedReferences = retainedReferences;
+    this.#removalLeaseOptions = removalLeaseOptions;
   }
 
   set(
@@ -77,6 +122,20 @@ export class PersistentProviderCredentialService {
   ): Promise<CredentialRef> {
     const operation = this.#writes.then(() =>
       this.#performSet(profileId, providerId, credential)
+    );
+    this.#writes = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
+  removeUnreferenced(
+    reference: CredentialRef,
+    liveReferences: readonly CredentialRef[],
+  ): Promise<boolean> {
+    const operation = this.#writes.then(() =>
+      this.#performRemoveUnreferenced(reference, liveReferences)
     );
     this.#writes = operation.then(
       () => undefined,
@@ -99,7 +158,8 @@ export class PersistentProviderCredentialService {
     }
     if (
       record.profile_id !== parsedPurpose.profile_id ||
-      record.provider_id !== parsedPurpose.provider_id
+      record.provider_id !== parsedPurpose.provider_id ||
+      parsedPurpose.authorization !== authorizationForRecord(record)
     ) {
       throw failure("CREDENTIAL_INVALID");
     }
@@ -168,6 +228,100 @@ export class PersistentProviderCredentialService {
     return reference;
   }
 
+  async #performRemoveUnreferenced(
+    referenceValue: CredentialRef,
+    liveReferenceValues: readonly CredentialRef[],
+  ): Promise<boolean> {
+    let reference: CredentialRef;
+    let liveReferences: readonly CredentialRef[];
+    try {
+      reference = parseCredentialRef(referenceValue);
+      if (!Array.isArray(liveReferenceValues)) {
+        throw failure("CREDENTIAL_INVALID");
+      }
+      liveReferences = liveReferenceValues.map(parseCredentialRef);
+    } catch {
+      return false;
+    }
+    if (liveReferences.includes(reference)) return false;
+    let reservationId: ProviderRemovalReservationId;
+    try {
+      reservationId = await this.#retainedReferences.reserveCredentialRemoval(
+        reference,
+      );
+    } catch {
+      return false;
+    }
+    try {
+      let originalBundle: ProviderCredentialBundleV1 | undefined;
+      let deletionAttempted = false;
+      let recoveryState:
+        | "coherent"
+        | "incoherent"
+        | "not-needed"
+        | "restoring" = "not-needed";
+      const settleFailure = async (): Promise<
+        "safe-to-release" | "unsafe-to-release"
+      > => {
+        if (recoveryState === "incoherent" || recoveryState === "restoring") {
+          return "unsafe-to-release";
+        }
+        if (recoveryState === "coherent") return "safe-to-release";
+        if (!deletionAttempted) return "safe-to-release";
+        if (originalBundle === undefined) return "unsafe-to-release";
+        recoveryState = "restoring";
+        try {
+          await this.#credentials.save(JSON.stringify(originalBundle));
+          this.#knownRefs.add(reference);
+          this.#bundleExpected = true;
+          recoveryState = "coherent";
+          return "safe-to-release";
+        } catch {
+          recoveryState = "incoherent";
+          return "unsafe-to-release";
+        }
+      };
+      return await withProviderRemovalLease(
+        this.#retainedReferences,
+        reservationId,
+        async (signal) => {
+          let bundle: ProviderCredentialBundleV1;
+          try {
+            bundle = await this.#loadBundle(reference);
+          } catch {
+            return false;
+          }
+          originalBundle = bundle;
+          signal.throwIfAborted();
+          if (bundle.records[reference] === undefined) return false;
+          const records: Record<CredentialRef, ProviderCredentialRecordV1> = {
+            ...bundle.records,
+          };
+          delete records[reference];
+          await this.#retainedReferences.renewRemovalReservation(
+            reservationId,
+          );
+          signal.throwIfAborted();
+          deletionAttempted = true;
+          await this.#credentials.save(JSON.stringify({
+            records,
+            schema_version: 1,
+          } satisfies ProviderCredentialBundleV1));
+          signal.throwIfAborted();
+          this.#knownRefs.delete(reference);
+          this.#bundleExpected = true;
+          return true;
+        },
+        {
+          ...this.#removalLeaseOptions,
+          settleFailure,
+        },
+      );
+    } catch {
+      return false;
+    }
+  }
+
   async #loadBundle(
     expectedReference?: CredentialRef,
   ): Promise<ProviderCredentialBundleV1> {
@@ -217,13 +371,13 @@ function parseBundle(value: unknown): ProviderCredentialBundleV1 {
       "provider_id",
       "secret",
     ]);
-    const kling = hasExactKeys(candidateRecord, [
+    const tagged = hasExactKeys(candidateRecord, [
       "credential_kind",
       "profile_id",
       "provider_id",
       "secret",
     ]);
-    if (!bearer && !kling) {
+    if (!bearer && !tagged) {
       throw new TypeError("Invalid bundle");
     }
     const secret = candidateRecord.secret;
@@ -235,14 +389,17 @@ function parseBundle(value: unknown): ProviderCredentialBundleV1 {
       throw new TypeError("Invalid bundle");
     }
     const credentialKind = candidateRecord.credential_kind;
-    if (kling) {
-      if (credentialKind !== "kling-access-secret") {
+    if (tagged) {
+      if (
+        credentialKind !== "api-key" &&
+        credentialKind !== "kling-access-secret"
+      ) {
         throw new TypeError("Invalid bundle");
       }
-      parseKlingEnvelope(secret);
+      if (credentialKind === "kling-access-secret") parseKlingEnvelope(secret);
     }
     records[reference] = {
-      ...(credentialKind === "kling-access-secret"
+      ...(credentialKind === "api-key" || credentialKind === "kling-access-secret"
         ? { credential_kind: credentialKind }
         : {}),
       profile_id: parseProfileId(candidateRecord.profile_id),
@@ -254,7 +411,7 @@ function parseBundle(value: unknown): ProviderCredentialBundleV1 {
 }
 
 function parseCredentialInput(input: unknown): {
-  readonly kind?: "kling-access-secret";
+  readonly kind?: "api-key" | "kling-access-secret";
   readonly secret: string;
 } {
   if (typeof input === "string") {
@@ -262,6 +419,17 @@ function parseCredentialInput(input: unknown): {
       throw failure("CREDENTIAL_INVALID");
     }
     return { secret: input };
+  }
+  if (hasExactKeys(input, ["kind", "secret"])) {
+    if (
+      input.kind !== "api-key" ||
+      typeof input.secret !== "string" ||
+      input.secret.length === 0 ||
+      utf8ByteLength(input.secret) > MAX_SECRET_BYTES
+    ) {
+      throw failure("CREDENTIAL_INVALID");
+    }
+    return { kind: "api-key", secret: input.secret };
   }
   if (!hasExactKeys(input, ["access_key", "kind", "secret_key"])) {
     throw failure("CREDENTIAL_INVALID");
@@ -328,24 +496,22 @@ function parseKlingEnvelope(serialized: string): void {
 }
 
 function parsePurpose(value: unknown): CredentialPurpose {
-  if (
-    !hasExactKeys(value, [
-      "authorization",
-      "kind",
-      "profile_id",
-      "provider_id",
-    ]) ||
-    value.authorization !== "bearer" ||
-    value.kind !== "provider-http"
-  ) {
+  const parsed = credentialPurposeSchema.safeParse(value);
+  if (!parsed.success) {
     throw failure("CREDENTIAL_INVALID");
   }
   return {
-    authorization: "bearer",
+    authorization: parsed.data.authorization,
     kind: "provider-http",
-    profile_id: parseProfileId(value.profile_id),
-    provider_id: parseProviderId(value.provider_id),
+    profile_id: parseProfileId(parsed.data.profile_id),
+    provider_id: parseProviderId(parsed.data.provider_id),
   };
+}
+
+function authorizationForRecord(
+  record: ProviderCredentialRecordV1,
+): CredentialPurpose["authorization"] {
+  return record.credential_kind === "api-key" ? "api-key" : "bearer";
 }
 
 function parseCredentialRef(value: unknown): CredentialRef {

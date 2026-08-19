@@ -1,5 +1,9 @@
 export { productIdentity, type ProductIdentity } from "./brand.js";
 export {
+  providerVoiceCatalogResultSchema,
+  type ProviderVoiceCatalogResult,
+} from "./provider-voice-catalog.js";
+export {
   agentApprovalDecisionIpcSchema,
   agentAvailabilitySchema,
   agentChannelNames,
@@ -43,7 +47,7 @@ export {
   desktopBatchGenerateConfigurationSchema,
   type BatchActivityItemV1,
   type BatchActivityV1,
-  type DesktopBatchCreateInputV1,
+  type DesktopBatchCreateInputV2,
 } from "./batch.js";
 export {
   actionTransferCapabilityEntrySchema,
@@ -138,8 +142,10 @@ export {
   ipcContract,
   ipcErrorSchema,
   isSensitiveSettingKey,
-  rendererProviderProfileDraftSchema,
+  rendererCapabilityCatalogEntrySchema,
+  rendererCapabilityCatalogValueSchema,
   rendererProviderProfileSchema,
+  rendererProviderTemplateSchema,
   templateParameterSummarySchema,
   templatePreviewRequestSchema,
   templateSummarySchema,
@@ -147,8 +153,10 @@ export {
   type IpcChannel,
   type IpcRequest,
   type IpcResponse,
+  type RendererCapabilityCatalog,
+  type RendererCapabilityCatalogEntry,
   type RendererProviderProfile,
-  type RendererProviderProfileDraft,
+  type RendererProviderTemplate,
   type TemplateParameterSummary,
   type TemplateSummary,
   type WorkflowAvailabilitySummary,
@@ -229,6 +237,7 @@ export {
 } from "./render-bridge.js";
 export {
   preparedProviderRegistryIdSchema,
+  providerRemovalReservationIdSchema,
   providerConnectionCapabilitySummarySchema,
   utilityCommandSchema,
   utilityEventSchema,
@@ -238,6 +247,11 @@ export {
   type ProviderActivationResult,
   type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
+  type ProviderModelCatalogRefresh,
+  type ProviderVoiceCatalogRefresh,
+  type ProviderRemovalReservationId,
+  providerRemovalReservationLeaseTimeoutMs,
+  providerRemovalReservationRenewIntervalMs,
   type ProviderUtilityClient,
   type ProviderUtilityControl,
   type UtilityCommand,

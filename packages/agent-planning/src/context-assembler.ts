@@ -1,4 +1,5 @@
 import {
+  agentCapabilityCatalogSchema,
   agentContextScopeSchema,
   agentContextV2Schema,
   agentPlanRequestV2Schema,
@@ -50,6 +51,7 @@ const assemblyInputSafetyOptions: JsonPreflightOptions = {
 const contextAssemblyInputDataSchema = z
   .object({
     available_pipelines: z.array(pipelineReferenceSchema).max(64),
+    capability_catalog: agentCapabilityCatalogSchema,
     max_context_bytes: z
       .number()
       .int()
@@ -206,6 +208,7 @@ export class ContextAssembler {
       .sort((left, right) => compareText(referenceKey(left), referenceKey(right)));
     const skillSetDigest = await canonicalSha256(skillManifests);
     const registryDigest = await canonicalSha256({
+      capability_catalog: input.capability_catalog,
       pipelines: availablePipelines,
       skills: availableSkills,
       tools,
@@ -219,6 +222,7 @@ export class ContextAssembler {
         available_pipelines: availablePipelines,
         available_skills: availableSkills,
         available_tools: tools,
+        capability_catalog: input.capability_catalog,
         context_digest: "0".repeat(64),
         context_items: retained
           .map(({ item }) => item)

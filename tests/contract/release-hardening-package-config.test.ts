@@ -40,6 +40,10 @@ describe("ReleaseHardening package configuration split", () => {
   });
 
   it("extends local config with exactly three protected release targets", async () => {
+    const local = parseYaml(await readFile(
+      join(repositoryRoot, "electron-builder.yml"),
+      "utf8",
+    ));
     const release = parseYaml(await readFile(
       join(repositoryRoot, "electron-builder.release.yml"),
       "utf8",
@@ -56,6 +60,13 @@ describe("ReleaseHardening package configuration split", () => {
       { target: "zip" },
     ]);
     expect(release.win.target).toEqual([{ target: "nsis" }]);
+    expect(local.nsis).toEqual({
+      allowToChangeInstallationDirectory: false,
+      deleteAppDataOnUninstall: false,
+      oneClick: false,
+      perMachine: false,
+    });
+    expect(release.nsis).toBeUndefined();
     expect(release.win.signExts).toEqual([".exe"]);
     expect(release.mac).toMatchObject({
       entitlements: "../../build/entitlements.mac.plist",

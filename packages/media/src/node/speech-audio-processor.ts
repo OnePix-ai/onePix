@@ -45,6 +45,7 @@ export interface SpeechAudioProcessRequest {
   readonly bytes: Uint8Array;
   readonly correlation_id: string;
   readonly format: "mp3" | "wav";
+  readonly input_format: "auto" | "pcm-s16le-24000-mono";
   readonly task_id: TaskId;
 }
 
@@ -171,7 +172,7 @@ export class VerifiedSpeechAudioProcessor {
       assertLive(signal, request.correlation_id);
       const runner = this.#supervisorFactory(workspace.root, runtime);
       const processResult = await runner.run({
-        argv: ffmpegArgv(request.format, candidate.path),
+        argv: ffmpegArgv(request.input_format, request.format, candidate.path),
         binaryInput: {
           bytes: request.bytes,
           maxBytes: request.budget.max_bytes,
@@ -397,9 +398,13 @@ function parseSpeechDurationProgress(value: string): number {
 }
 
 function ffmpegArgv(
+  inputFormat: SpeechAudioProcessRequest["input_format"],
   format: "mp3" | "wav",
   candidatePath: string,
 ): readonly string[] {
+  const input = inputFormat === "pcm-s16le-24000-mono"
+    ? ["-f", "s16le", "-ar", "24000", "-ac", "1", "-i", "pipe:0"]
+    : ["-i", "pipe:0"];
   const codec = format === "wav"
     ? ["-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le"]
     : [
@@ -408,7 +413,7 @@ function ffmpegArgv(
       ];
   return Object.freeze([
     "-nostdin", "-hide_banner", "-loglevel", "error",
-    "-i", "pipe:0", "-map_metadata", "-1", "-vn", "-sn", "-dn",
+    ...input, "-map_metadata", "-1", "-vn", "-sn", "-dn",
     ...codec,
     candidatePath,
   ]);
@@ -420,6 +425,7 @@ function ownRequest(value: unknown): OwnedSpeechAudioProcessRequest {
     "bytes",
     "correlation_id",
     "format",
+    "input_format",
     "task_id",
   ]);
   const budget = exactRecord(record.budget, [
@@ -430,6 +436,7 @@ function ownRequest(value: unknown): OwnedSpeechAudioProcessRequest {
   const maxDuration = budget.max_duration_seconds;
   const correlationId = record.correlation_id;
   const format = record.format;
+  const inputFormat = record.input_format;
   const taskId = record.task_id;
   if (
     typeof maxBytes !== "number" ||
@@ -443,6 +450,7 @@ function ownRequest(value: unknown): OwnedSpeechAudioProcessRequest {
     typeof correlationId !== "string" ||
     !correlationIdPattern.test(correlationId) ||
     (format !== "mp3" && format !== "wav") ||
+    (inputFormat !== "auto" && inputFormat !== "pcm-s16le-24000-mono") ||
     typeof taskId !== "string" ||
     !taskIdPattern.test(taskId)
   ) {
@@ -457,6 +465,7 @@ function ownRequest(value: unknown): OwnedSpeechAudioProcessRequest {
     bytes,
     correlation_id: correlationId,
     format,
+    input_format: inputFormat,
     task_id: taskId as TaskId,
   });
 }

@@ -206,7 +206,7 @@ export async function produceAssetBasedAssets(
               max_text_characters: 20_000,
             },
             correlation_id: speechCorrelationId(frameIndex, narrationIndex),
-            format: "mp3",
+            format: "wav",
             ...(context.input.speech.reference_audio === null
               ? {}
               : { reference_audio: context.input.speech.reference_audio }),
@@ -215,9 +215,7 @@ export async function produceAssetBasedAssets(
             text,
             voice: context.input.speech.voice_id,
             }),
-            selection: context.input.speech.mode === "workflow"
-              ? context.input.speech.selection
-              : null,
+            selection: context.input.speech.selection,
             workflow_key: `frame.${String(frameIndex)}.speech.${String(narrationIndex)}`,
           }, signal, runtime),
           context.task_id,

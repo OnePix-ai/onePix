@@ -1,7 +1,7 @@
 import type {
   ModelDescriptor,
   ProviderConfigSnapshot,
-  SafeProviderProfile,
+  SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   createProviderConfigSnapshot,
@@ -123,7 +123,7 @@ describe("Utility direct-media composition", () => {
   });
 
   it("keeps a disabled exact profile catalogued but non-runnable", () => {
-    const disabled = { ...openAiProfile(), enabled: false } as SafeProviderProfile;
+    const disabled: SafeProviderProfileV4 = { ...openAiProfile(), enabled: false };
     const selectedSnapshot = providerSnapshot(disabled, 10);
     const composition = compositionFixture();
 
@@ -211,14 +211,14 @@ function materializer(): DirectMediaResultMaterializer {
 }
 
 function providerSnapshot(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   revision: number,
 ): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
     defaults: {},
     profiles: [profile],
     revision,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -226,10 +226,12 @@ function model(input: Omit<ModelDescriptor, "verified">): ModelDescriptor {
   return { ...input, verified: true };
 }
 
-function openAiProfile(): SafeProviderProfile {
+function openAiProfile(): SafeProviderProfileV4 {
   const adapter = { id: "openai-image", version: "1.0.0" } as const;
   return {
     adapter,
+    alias: "OpenAI Image",
+    config: {},
     credential_kind: "bearer",
     credential_ref: CREDENTIAL_REF,
     display_name: "OpenAI Image",
@@ -249,10 +251,12 @@ function openAiProfile(): SafeProviderProfile {
     profile_id: PROFILE_ID,
     provider_id: "openai-image",
     result_origins: [],
+    template_id: "openai-image",
+    template_version: 1,
   };
 }
 
-function dashScopeProfile(): SafeProviderProfile {
+function dashScopeProfile(): SafeProviderProfileV4 {
   const adapter = { id: "dashscope-media", version: "1.0.0" } as const;
   const visionParameters = dashScopeVisionParameterValidator(
     "qwen3.5-plus-2026-02-15",
@@ -263,6 +267,8 @@ function dashScopeProfile(): SafeProviderProfile {
   )!;
   return {
     adapter,
+    alias: "DashScope",
+    config: {},
     credential_kind: "bearer",
     credential_ref: CREDENTIAL_REF,
     display_name: "DashScope",
@@ -308,13 +314,17 @@ function dashScopeProfile(): SafeProviderProfile {
     profile_id: PROFILE_ID,
     provider_id: "dashscope",
     result_origins: ["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com"],
+    template_id: "dashscope-media",
+    template_version: 1,
   };
 }
 
-function arkProfile(): SafeProviderProfile {
+function arkProfile(): SafeProviderProfileV4 {
   const adapter = { id: "volcengine-ark-media", version: "1.0.0" } as const;
   return {
     adapter,
+    alias: "Volcengine Ark",
+    config: {},
     credential_kind: "bearer",
     credential_ref: CREDENTIAL_REF,
     display_name: "Volcengine Ark",
@@ -350,13 +360,17 @@ function arkProfile(): SafeProviderProfile {
     profile_id: PROFILE_ID,
     provider_id: "volcengine-ark",
     result_origins: ["https://ark.cn-beijing.volces.com"],
+    template_id: "volcengine-ark-media",
+    template_version: 1,
   };
 }
 
-function klingProfile(): SafeProviderProfile {
+function klingProfile(): SafeProviderProfileV4 {
   const adapter = { id: "kling-video", version: "1.0.0" } as const;
   return {
     adapter,
+    alias: "Kling Video",
+    config: {},
     credential_kind: "kling-access-secret",
     credential_ref: CREDENTIAL_REF,
     display_name: "Kling Video",
@@ -380,5 +394,7 @@ function klingProfile(): SafeProviderProfile {
     profile_id: PROFILE_ID,
     provider_id: "kling",
     result_origins: ["https://cdn.klingai.com"],
+    template_id: "kling-video",
+    template_version: 1,
   };
 }

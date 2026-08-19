@@ -1,6 +1,8 @@
 import {
   modelDescriptorSchema,
+  providerProfileIdSchema,
   type ModelDescriptor,
+  type ProviderProfileId,
 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
@@ -16,12 +18,14 @@ import {
 
 export interface DirectMediaModelBinding {
   readonly parameters: DirectMediaParameterValidator;
+  readonly profile_id: ProviderProfileId;
   readonly protocol: DirectMediaProtocolBinding;
 }
 
 export interface CreateDirectMediaModelBindingInput {
   readonly model: ModelDescriptor;
   readonly parameters: DirectMediaParameterValidator;
+  readonly profile_id: ProviderProfileId;
   readonly protocol: DirectMediaProtocolBinding;
 }
 
@@ -30,9 +34,10 @@ export function createDirectMediaModelBinding(
 ): DirectMediaModelBinding {
   const binding = verifyDirectMediaModelBinding({
     parameters: input.parameters,
+    profile_id: input.profile_id,
     protocol: input.protocol,
   });
-  if (!directMediaModelBindingMatchesModel(binding, input.model)) {
+  if (!directMediaModelBindingMatchesModel(binding, input.profile_id, input.model)) {
     throw new TypeError("Direct media model binding is invalid");
   }
   return binding;
@@ -42,12 +47,13 @@ export function verifyDirectMediaModelBinding(value: unknown): DirectMediaModelB
   if (
     value === null ||
     typeof value !== "object" ||
-    !hasExactKeys(value, ["parameters", "protocol"])
+    !hasExactKeys(value, ["parameters", "profile_id", "protocol"])
   ) {
     throw new TypeError("Direct media model binding is invalid");
   }
   const candidate = value as {
     readonly parameters?: unknown;
+    readonly profile_id?: unknown;
     readonly protocol?: unknown;
   };
   if (!isDirectMediaParameterValidator(candidate.parameters)) {
@@ -55,18 +61,22 @@ export function verifyDirectMediaModelBinding(value: unknown): DirectMediaModelB
   }
   return Object.freeze({
     parameters: candidate.parameters,
+    profile_id: providerProfileIdSchema.parse(candidate.profile_id),
     protocol: verifyDirectMediaProtocolBinding(candidate.protocol),
   });
 }
 
 export function directMediaModelBindingMatchesModel(
   bindingValue: DirectMediaModelBinding,
+  profileIdValue: ProviderProfileId,
   modelValue: ModelDescriptor,
 ): boolean {
   try {
     const binding = verifyDirectMediaModelBinding(bindingValue);
+    const profileId = providerProfileIdSchema.parse(profileIdValue);
     const model = modelDescriptorSchema.parse(modelValue) as ModelDescriptor;
     return (
+      binding.profile_id === profileId &&
       binding.protocol.provider_id === model.provider_id &&
       binding.protocol.model_id === model.model_id &&
       binding.protocol.model_version === model.version &&
@@ -84,6 +94,7 @@ export function directMediaModelBindingMatchesModel(
 export function directMediaModelBindingKey(bindingValue: DirectMediaModelBinding): string {
   const binding = verifyDirectMediaModelBinding(bindingValue);
   return directMediaModelBindingIdentityKey(
+    binding.profile_id,
     binding.protocol.provider_id,
     binding.protocol.model_id,
     binding.protocol.model_version,
@@ -93,10 +104,12 @@ export function directMediaModelBindingKey(bindingValue: DirectMediaModelBinding
 }
 
 export function directMediaModelBindingKeyForModel(
+  profileId: ProviderProfileId,
   model: ModelDescriptor,
   capability: DirectMediaCapability,
 ): string {
   return directMediaModelBindingIdentityKey(
+    profileId,
     model.provider_id,
     model.model_id,
     model.version,
@@ -106,6 +119,7 @@ export function directMediaModelBindingKeyForModel(
 }
 
 function directMediaModelBindingIdentityKey(
+  profileId: string,
   providerId: string,
   modelId: string,
   modelVersion: string,
@@ -113,6 +127,7 @@ function directMediaModelBindingIdentityKey(
   capability: DirectMediaCapability,
 ): string {
   return [
+    profileId,
     providerId,
     modelId,
     modelVersion,

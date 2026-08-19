@@ -1,13 +1,13 @@
 import {
   modelDescriptorSchema,
   ProviderOperationError,
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   visionAnalysisRequestSchema,
   visionAnalysisResultSchema,
   type ModelDescriptor,
   type ProviderFailureCode,
   type ProviderSnapshotId,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type VisionAnalysisPort,
   type VisionAnalysisRequest,
   type VisionAnalysisResult,
@@ -55,16 +55,16 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
   readonly #binding: DirectMediaModelBinding;
   readonly #dependencies: DashScopeVisionAdapterDependencies;
   readonly #model: ModelDescriptor;
-  readonly #profile: SafeProviderProfile;
+  readonly #profile: SafeProviderProfileV4;
 
   constructor(
-    profile: SafeProviderProfile,
+    profile: SafeProviderProfileV4,
     model: ModelDescriptor,
     binding: DirectMediaModelBinding,
     dependencies: DashScopeVisionAdapterDependencies,
   ) {
     try {
-      this.#profile = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+      this.#profile = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
       this.#model = modelDescriptorSchema.parse(model) as ModelDescriptor;
       this.#binding = binding;
       this.#dependencies = dependencies;
@@ -249,7 +249,11 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
       this.#model.model_id !== VISION_MODEL_ID ||
       this.#model.version !== VISION_MODEL_VERSION ||
       !this.#model.capabilities.includes("vision") ||
-      !directMediaModelBindingMatchesModel(this.#binding, this.#model) ||
+      !directMediaModelBindingMatchesModel(
+        this.#binding,
+        this.#profile.profile_id,
+        this.#model,
+      ) ||
       this.#binding.protocol.capability !== "vision" ||
       this.#binding.protocol.operation !== "dashscope-vision" ||
       this.#binding.protocol.output_policy !== "none" ||
@@ -264,6 +268,7 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
 
   #assertSelection(request: VisionAnalysisRequest): void {
     if (
+      request.selection.profile_id !== this.#profile.profile_id ||
       request.selection.provider_id !== this.#profile.provider_id ||
       request.selection.model_id !== this.#model.model_id ||
       request.response_format === "json" && (!this.#model.verified || !this.#model.output_modalities.includes("json"))
@@ -315,7 +320,9 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
     return this.#failure("UPSTREAM_UNAVAILABLE", correlationId, "connect", true);
   }
 
-  #concurrencyKey(): `${ProviderSnapshotId}:${string}:vision` { return `${this.#dependencies.snapshot_id}:${this.#profile.provider_id}:vision`; }
+  #concurrencyKey(): `${ProviderSnapshotId}:${string}:vision` {
+    return `${this.#dependencies.snapshot_id}:${this.#profile.profile_id}:vision`;
+  }
 }
 
 function safeCorrelationId(value: unknown): string {
