@@ -1592,7 +1592,7 @@ describe("Standard Quick Create", () => {
     const user = userEvent.setup();
     const sidebar = await screen.findByTestId("project-sidebar");
 
-    await user.click(within(sidebar).getByRole("button", {
+    await user.click(await within(sidebar).findByRole("button", {
       name: "Expand Spring launch",
     }));
     await user.click(await within(sidebar).findByRole("button", {
