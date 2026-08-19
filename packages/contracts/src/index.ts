@@ -146,6 +146,7 @@ export {
   rendererCapabilityCatalogValueSchema,
   rendererProviderProfileSchema,
   rendererProviderTemplateSchema,
+  renderStyleCatalogSchema,
   templateParameterSummarySchema,
   templatePreviewRequestSchema,
   templateSummarySchema,
@@ -157,11 +158,20 @@ export {
   type RendererCapabilityCatalogEntry,
   type RendererProviderProfile,
   type RendererProviderTemplate,
+  type RenderStyleCatalogV1,
   type TemplateParameterSummary,
   type TemplateSummary,
   type WorkflowAvailabilitySummary,
 } from "./ipc.js";
-export { taskIdSchema, type TaskId } from "@onepix/domain";
+export {
+  renderStyleAgentCatalogSnapshotSchema,
+  renderStyleAgentRequestSchema,
+  taskIdSchema,
+  type RenderStyleAgentCatalogSnapshotV1,
+  type RenderStyleAgentProposalV1,
+  type RenderStyleAgentRequestV1,
+  type TaskId,
+} from "@onepix/domain";
 export { progressEventSchema, type ProgressEvent } from "./progress-event.js";
 export {
   themePreferenceSchema,

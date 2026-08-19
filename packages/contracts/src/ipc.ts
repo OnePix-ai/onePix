@@ -2,6 +2,12 @@ import { z } from "zod";
 import {
   pipelineRequestSchema,
   previewRefSchema,
+  renderStyleAgentProposalSchema,
+  renderStyleAgentRequestSchema,
+  renderStyleCreateInputSchema,
+  renderStyleRecordSchema,
+  renderStyleRemoveInputSchema,
+  renderStyleUpdateInputSchema,
   resourceRefSchema,
   taskDisplayTitleSchema,
   taskIdSchema,
@@ -131,6 +137,11 @@ export const ipcChannels = {
   projectRelocate: "project:relocate",
   projectRemove: "project:remove",
   projectRename: "project:rename",
+  renderStyleAgentPropose: "render-style:agent-propose",
+  renderStyleCreate: "render-style:create",
+  renderStyleList: "render-style:list",
+  renderStyleRemove: "render-style:remove",
+  renderStyleUpdate: "render-style:update",
   providerActionTransferCatalog: "provider:action-transfer-catalog",
   providerCapabilityCatalog: "provider:capability-catalog",
   providerCatalog: "provider:catalog",
@@ -795,6 +806,11 @@ export const templateSummarySchema = z
   })
   .strict();
 
+export const renderStyleCatalogSchema = z.object({
+  builtins: z.array(templateSummarySchema).max(500),
+  managed: z.array(renderStyleRecordSchema).max(500),
+}).strict();
+
 const templateBundleIdentityIpcSchema = z
   .object({ ...templateBundleRefSchema.shape })
   .strict();
@@ -967,6 +983,26 @@ export const ipcContract = {
   [ipcChannels.projectRename]: {
     request: projectRenameRequestSchema,
     response: responseSchema(rendererProjectSummarySchema),
+  },
+  [ipcChannels.renderStyleAgentPropose]: {
+    request: renderStyleAgentRequestSchema,
+    response: responseSchema(renderStyleAgentProposalSchema),
+  },
+  [ipcChannels.renderStyleCreate]: {
+    request: renderStyleCreateInputSchema,
+    response: responseSchema(renderStyleRecordSchema),
+  },
+  [ipcChannels.renderStyleList]: {
+    request: emptyRequestSchema,
+    response: responseSchema(renderStyleCatalogSchema),
+  },
+  [ipcChannels.renderStyleRemove]: {
+    request: renderStyleRemoveInputSchema,
+    response: responseSchema(z.object({ removed: z.literal(true) }).strict()),
+  },
+  [ipcChannels.renderStyleUpdate]: {
+    request: renderStyleUpdateInputSchema,
+    response: responseSchema(renderStyleRecordSchema),
   },
   [ipcChannels.providerActionTransferCatalog]: {
     request: emptyRequestSchema,
@@ -1172,6 +1208,7 @@ export type TemplateParameterSummary = z.infer<
   typeof templateParameterSummarySchema
 >;
 export type TemplateSummary = z.infer<typeof templateSummarySchema>;
+export type RenderStyleCatalogV1 = z.infer<typeof renderStyleCatalogSchema>;
 export type RendererProviderProfile = z.infer<
   typeof rendererProviderProfileSchema
 >;

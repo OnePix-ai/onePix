@@ -15,6 +15,7 @@ export interface OnePixUserDataLayout {
   readonly projectsRoot: string;
   readonly providersBackupFile: string;
   readonly providersFile: string;
+  readonly renderStylesRoot: string;
   readonly root: string;
   readonly settingsBackupFile: string;
   readonly settingsFile: string;
@@ -75,6 +76,7 @@ function projectLayout(
     projectsRoot: paths.join(dataRoot, "projects"),
     providersBackupFile: paths.join(backupsRoot, "providers.json.previous"),
     providersFile: paths.join(configRoot, "providers.json"),
+    renderStylesRoot: paths.join(dataRoot, "render-styles"),
     root,
     settingsBackupFile: paths.join(backupsRoot, "settings.json.previous"),
     settingsFile: paths.join(configRoot, "settings.json"),

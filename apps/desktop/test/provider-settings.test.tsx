@@ -497,6 +497,13 @@ function harness(
         start: async (taskId) => ({ task_id: taskId }),
         subscribe: () => () => undefined,
       },
+      renderStyles: {
+        async create() { throw new Error("not needed"); },
+        async list() { return { builtins: [], managed: [] }; },
+        async propose() { throw new Error("not needed"); },
+        async remove() { return { removed: true as const }; },
+        async update() { throw new Error("not needed"); },
+      },
       taskTemplates: {
         create: async () => { throw new Error("not used"); },
         list: async () => [],

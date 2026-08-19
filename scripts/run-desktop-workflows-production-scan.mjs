@@ -16,11 +16,18 @@ const HISTORY_METHODS = Object.freeze([
   "saveVideo",
 ]);
 const TASK_TEMPLATE_METHODS = Object.freeze(["create", "list", "remove", "update"]);
+const RENDER_STYLE_METHODS = Object.freeze([
+  "create",
+  "list",
+  "propose",
+  "remove",
+  "update",
+]);
 const LOCALE_PREFERENCES = Object.freeze(["system", "en-US", "zh-CN"]);
 const NAVIGATION_COMPONENTS = Object.freeze([
   "NewTaskWorkspace",
   "HistoryWorkbench",
-  "TemplatePreview",
+  "RenderStyleWorkbench",
   "TaskTemplateWorkbench",
   "SettingsPanel",
 ]);
@@ -233,6 +240,14 @@ function assertPreloadMethods(source) {
     "library",
     HISTORY_METHODS,
     "History",
+  );
+  assertApiMethods(
+    source,
+    "renderStyles",
+    "taskTemplates",
+    "task",
+    RENDER_STYLE_METHODS,
+    "Render Style",
   );
   assertApiMethods(
     source,

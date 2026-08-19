@@ -14,6 +14,12 @@ export {
   type ImmutableTemplateCatalogEntry,
 } from "./template-catalog.js";
 export {
+  CompositeTemplateBundleLoader,
+  CompositeTemplateCatalog,
+  ManagedRenderStyleBundleCompiler,
+  type ManagedRenderStyleCompileInput,
+} from "./managed-render-style.js";
+export {
   createLocalServiceCapability,
   isLocalServiceCapability,
   type LocalServiceSettings,

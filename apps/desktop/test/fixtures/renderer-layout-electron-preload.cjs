@@ -1340,6 +1340,17 @@ contextBridge.exposeInMainWorld("onePix", {
       };
     },
   },
+  renderStyles: {
+    create: async () => { throw new Error("Fixture render-style writes are disabled"); },
+    list: async () => ({ builtins: [cloneFixture(template)], managed: [] }),
+    propose: async () => ({
+      explanation: "No managed styles",
+      kind: "query",
+      render_style_ids: [],
+    }),
+    remove: async () => { throw new Error("Fixture render-style writes are disabled"); },
+    update: async () => { throw new Error("Fixture render-style writes are disabled"); },
+  },
   taskTemplates: {
     create: async (input) => {
       const record = Object.freeze({

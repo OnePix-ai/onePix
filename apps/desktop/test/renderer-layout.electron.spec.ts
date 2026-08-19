@@ -883,6 +883,7 @@ describe("onePix renderer Electron layout fixture", () => {
           "library",
           "project",
           "providers",
+          "renderStyles",
           "resource",
           "settings",
           "task",
@@ -1247,6 +1248,107 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(libraryGeometry).toEqual({
         documentOverflow: false,
         outside: [],
+      });
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 30_000);
+
+  it("bounds render-style management and Agent review controls at 390px", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(390, 844);
+      const { page } = runtime;
+      await page.getByRole("button", { name: "Open projects" }).click();
+      await page.getByRole("button", { exact: true, name: "Styles" }).click();
+      const workbench = page.getByTestId("render-style-workbench");
+      await workbench.getByRole("heading", { name: "Render styles" }).waitFor();
+
+      const workbenchGeometry = await workbench.evaluate((surface) => {
+        const owner = surface.getBoundingClientRect();
+        const controls = [...surface.querySelectorAll<HTMLElement>("button")]
+          .filter((control) => {
+            const rect = control.getBoundingClientRect();
+            const style = getComputedStyle(control);
+            return rect.width > 0 && rect.height > 0 && style.visibility !== "hidden";
+          });
+        return {
+          controlsContained: controls.every((control) => {
+            const rect = control.getBoundingClientRect();
+            return rect.left >= owner.left - 0.5 && rect.right <= owner.right + 0.5;
+          }),
+          documentOverflow:
+            document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          sectionColumns: getComputedStyle(
+            surface.querySelector<HTMLElement>(".render-style-sections")!,
+          ).gridTemplateColumns.split(" ").length,
+        };
+      });
+      expect(workbenchGeometry).toEqual({
+        controlsContained: true,
+        documentOverflow: false,
+        sectionColumns: 1,
+      });
+
+      await workbench.getByRole("button", { name: "Copy Editorial" }).click();
+      const editor = page.getByRole("dialog", { name: "Create style" });
+      await editor.waitFor();
+      const editorGeometry = await editor.evaluate((dialog) => {
+        const owner = dialog.getBoundingClientRect();
+        const controls = [...dialog.querySelectorAll<HTMLElement>(
+          "input, select, textarea, button",
+        )].filter((control) => control.getBoundingClientRect().width > 0);
+        return {
+          contained: owner.left >= 15.5 && owner.right <= 374.5 &&
+            owner.top >= 15.5 && owner.bottom <= 828.5,
+          controlsContained: controls.every((control) => {
+            const rect = control.getBoundingClientRect();
+            return rect.left >= owner.left - 0.5 && rect.right <= owner.right + 0.5;
+          }),
+          documentOverflow:
+            document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          ordinaryControlHeights: controls
+            .filter(({ tagName }) => tagName !== "TEXTAREA")
+            .map((control) => control.getBoundingClientRect().height),
+        };
+      });
+      expect(editorGeometry.contained).toBe(true);
+      expect(editorGeometry.controlsContained).toBe(true);
+      expect(editorGeometry.documentOverflow).toBe(false);
+      expect(
+        editorGeometry.ordinaryControlHeights.every((height) =>
+          height >= 30 && height <= 40
+        ),
+        JSON.stringify(editorGeometry.ordinaryControlHeights),
+      ).toBe(true);
+      await editor.getByRole("button", { name: "Cancel" }).click();
+
+      await workbench.getByRole("button", { name: "Agent manage" }).click();
+      const agent = page.getByRole("dialog", { name: "Agent style management" });
+      await agent.waitFor();
+      await agent.getByRole("textbox", { name: "Agent instruction" })
+        .fill("List all managed styles and explain their purpose");
+      await agent.getByRole("button", { name: "Generate proposal" }).click();
+      await agent.getByText("Query result").waitFor();
+      const agentGeometry = await agent.evaluate((dialog) => {
+        const owner = dialog.getBoundingClientRect();
+        const actions = dialog.querySelector<HTMLElement>(".compact-dialog-actions")!
+          .getBoundingClientRect();
+        const instruction = dialog.querySelector<HTMLTextAreaElement>("textarea")!
+          .getBoundingClientRect();
+        return {
+          actionsContained: actions.left >= owner.left - 0.5 &&
+            actions.right <= owner.right + 0.5 && actions.bottom <= owner.bottom + 0.5,
+          contained: owner.left >= 15.5 && owner.right <= 374.5 &&
+            owner.top >= 15.5 && owner.bottom <= 828.5,
+          instructionContained: instruction.left >= owner.left - 0.5 &&
+            instruction.right <= owner.right + 0.5,
+        };
+      });
+      expect(agentGeometry).toEqual({
+        actionsContained: true,
+        contained: true,
+        instructionContained: true,
       });
     } finally {
       await closeRuntime(runtime);

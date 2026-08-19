@@ -26,3 +26,9 @@ export {
   type AgentPlanningRuntimeTraceV1,
   type OpenAiAgentsPlanningAdapterConfig,
 } from "./openai-agents-planning-adapter.js";
+export {
+  OpenAiAgentsRenderStyleAdapter,
+  RenderStyleAgentAdapterError,
+  type OpenAiAgentsRenderStyleAdapterConfig,
+  type RenderStyleAgentAdapterErrorCode,
+} from "./render-style-agent-adapter.js";

@@ -941,6 +941,13 @@ function createApiHarness(
         return dispose;
       },
     },
+    renderStyles: {
+      async create() { throw new Error("not needed"); },
+      async list() { return { builtins: [], managed: [] }; },
+      async propose() { throw new Error("not needed"); },
+      async remove() { return { removed: true as const }; },
+      async update() { throw new Error("not needed"); },
+    },
     taskTemplates: {
       create: async () => { throw new Error("Quick Create does not manage templates"); },
       list: taskTemplateList,
@@ -1420,7 +1427,7 @@ describe("Standard Quick Create", () => {
     expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
     expect(screen.getByText("Other")).toBeDefined();
     expect(screen.getByTestId("configuration-nav").textContent)
-      .toContain("TemplatesMemoryKnowledgeSkill librarySettings");
+      .toContain("TemplatesStylesMemoryKnowledgeSkill librarySettings");
     expect(screen.getAllByRole("separator")).toHaveLength(2);
 
     await user.click(await screen.findByRole("button", {
@@ -4017,6 +4024,7 @@ describe("Standard Quick Create", () => {
       "library",
       "project",
       "providers",
+      "renderStyles",
       "resource",
       "settings",
       "storage",

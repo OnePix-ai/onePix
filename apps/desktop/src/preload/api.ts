@@ -282,6 +282,23 @@ export interface OnePixApi {
     cacheStatus(): Promise<IpcSuccessValue<typeof ipcChannels.storageCacheStatus>>;
     clearCache(): Promise<IpcSuccessValue<typeof ipcChannels.storageCacheClear>>;
   };
+  renderStyles: {
+    create(
+      input: IpcRequest<typeof ipcChannels.renderStyleCreate>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.renderStyleCreate>>;
+    list(): Promise<IpcSuccessValue<typeof ipcChannels.renderStyleList>>;
+    propose(
+      instruction: IpcRequest<
+        typeof ipcChannels.renderStyleAgentPropose
+      >["instruction"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.renderStyleAgentPropose>>;
+    remove(
+      input: IpcRequest<typeof ipcChannels.renderStyleRemove>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.renderStyleRemove>>;
+    update(
+      input: IpcRequest<typeof ipcChannels.renderStyleUpdate>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.renderStyleUpdate>>;
+  };
   taskTemplates: {
     create(
       input: IpcRequest<typeof ipcChannels.taskTemplateCreate>,
@@ -972,6 +989,17 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
     storage: Object.freeze({
       cacheStatus: () => invoke(ipcChannels.storageCacheStatus, {}),
       clearCache: () => invoke(ipcChannels.storageCacheClear, {}),
+    }),
+    renderStyles: Object.freeze({
+      create: (input: IpcRequest<typeof ipcChannels.renderStyleCreate>) =>
+        invoke(ipcChannels.renderStyleCreate, input),
+      list: () => invoke(ipcChannels.renderStyleList, {}),
+      propose: (instruction: string) =>
+        invoke(ipcChannels.renderStyleAgentPropose, { instruction }),
+      remove: (input: IpcRequest<typeof ipcChannels.renderStyleRemove>) =>
+        invoke(ipcChannels.renderStyleRemove, input),
+      update: (input: IpcRequest<typeof ipcChannels.renderStyleUpdate>) =>
+        invoke(ipcChannels.renderStyleUpdate, input),
     }),
     task: Object.freeze({
       prepare: () => invoke(ipcChannels.taskPrepare, {}),

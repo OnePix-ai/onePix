@@ -2,6 +2,9 @@ import { z } from "zod";
 import {
   onePixErrorRecordSchema,
   pipelineRequestSchema,
+  renderStyleAgentProposalSchema,
+  renderStyleAgentCatalogSnapshotSchema,
+  renderStyleAgentRequestSchema,
   taskEventRecordSchema,
 } from "@onepix/domain";
 import {
@@ -129,6 +132,12 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     type: z.literal("agent.cancel"),
   }).strict(),
   z.object({ ...utilityEnvelope, type: z.literal("agent.current") }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    request: renderStyleAgentRequestSchema,
+    snapshot: renderStyleAgentCatalogSnapshotSchema,
+    type: z.literal("agent.render-style-propose"),
+  }).strict(),
   z.object({
     ...utilityEnvelope,
     request: agentDocumentRemoveRequestSchema,
@@ -337,6 +346,11 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
     ...utilityEnvelope,
     document_id: agentDocumentRemoveRequestSchema.shape.document_id,
     type: z.literal("agent.document-removed"),
+  }).strict(),
+  z.object({
+    ...utilityEnvelope,
+    proposal: renderStyleAgentProposalSchema,
+    type: z.literal("agent.render-style-proposed"),
   }).strict(),
   z.object({
     ...utilityEnvelope,

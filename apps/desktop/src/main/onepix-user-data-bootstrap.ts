@@ -13,6 +13,7 @@ const MANAGED_DIRECTORIES: ReadonlyArray<keyof OnePixUserDataLayout> = Object.fr
   "configRoot",
   "backupsRoot",
   "dataRoot",
+  "renderStylesRoot",
   "taskTemplatesRoot",
   "tasksRoot",
   "batchesRoot",

@@ -13,6 +13,7 @@ import {
   taskResourceUsageSchema,
   type IpcChannel,
 } from "@onepix/contracts";
+import { renderStyleCreateInputSchema } from "@onepix/domain";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -110,6 +111,29 @@ const TEMPLATE_PREVIEW_REQUEST = {
   },
   parameters: { accent: "#087d77" },
   resources: {},
+};
+const RENDER_STYLE_TOKENS = {
+  accent: "#FF5A36",
+  ink: "#171717",
+  muted: "#6B6B6B",
+  surface: "#FFFFFF",
+  title_size_px: 72,
+};
+const RENDER_STYLE_RECORD = {
+  base_bundle: TEMPLATE_PREVIEW_REQUEST.bundle,
+  bundle: {
+    digest: "c".repeat(64),
+    id: `onepix.1080x1920.user-${"r".repeat(26)}`,
+    version: "1.0.0",
+  },
+  created_at: "2026-08-20T00:00:00.000Z",
+  description: "暖色",
+  display_name: "暖阳",
+  render_style_id: `render_style_${"r".repeat(26)}`,
+  revision: 0,
+  schema_version: 1 as const,
+  tokens: RENDER_STYLE_TOKENS,
+  updated_at: "2026-08-20T00:00:00.000Z",
 };
 const PREVIEW_REF = {
   digest: "b".repeat(64),
@@ -727,6 +751,23 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: { removed: true } };
     case ipcChannels.taskTemplateUpdate:
       return { ok: true, value: { ...TASK_TEMPLATE_RECORD, revision: 1 } };
+    case ipcChannels.renderStyleList:
+      return { ok: true, value: { builtins: [TEMPLATE_SUMMARY], managed: [RENDER_STYLE_RECORD] } };
+    case ipcChannels.renderStyleCreate:
+      return { ok: true, value: RENDER_STYLE_RECORD };
+    case ipcChannels.renderStyleUpdate:
+      return { ok: true, value: { ...RENDER_STYLE_RECORD, revision: 1 } };
+    case ipcChannels.renderStyleRemove:
+      return { ok: true, value: { removed: true } };
+    case ipcChannels.renderStyleAgentPropose:
+      return {
+        ok: true,
+        value: {
+          explanation: "匹配暖阳",
+          kind: "query",
+          render_style_ids: [RENDER_STYLE_RECORD.render_style_id],
+        },
+      };
     case ipcChannels.templateList:
       return { ok: true, value: { templates: [TEMPLATE_SUMMARY] } };
     case ipcChannels.templatePreview:
@@ -1000,6 +1041,7 @@ describe("createOnePixApi", () => {
       "resource",
       "settings",
       "storage",
+      "renderStyles",
       "task",
       "taskTemplates",
       "templates",
@@ -1380,6 +1422,62 @@ describe("createOnePixApi", () => {
       { channel: ipcChannels.settingsUpdate, request: { settings: { theme: "light" } } },
       { channel: ipcChannels.templateList, request: {} },
       { channel: ipcChannels.templatePreview, request: TEMPLATE_PREVIEW_REQUEST },
+    ]);
+  });
+
+  it("exposes only bounded render-style CRUD and Agent proposal methods", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+    const createInput = renderStyleCreateInputSchema.parse({
+      base_bundle: TEMPLATE_PREVIEW_REQUEST.bundle,
+      description: "暖色",
+      display_name: "暖阳",
+      tokens: RENDER_STYLE_TOKENS,
+    });
+    await expect(api.renderStyles.list()).resolves.toEqual({
+      builtins: [TEMPLATE_SUMMARY],
+      managed: [RENDER_STYLE_RECORD],
+    });
+    await expect(api.renderStyles.create(createInput)).resolves.toEqual(RENDER_STYLE_RECORD);
+    await expect(api.renderStyles.update({
+      description: "更新",
+      display_name: "暖阳二",
+      expected_revision: 0,
+      render_style_id: RENDER_STYLE_RECORD.render_style_id,
+      tokens: RENDER_STYLE_TOKENS,
+    })).resolves.toMatchObject({ revision: 1 });
+    await expect(api.renderStyles.remove({
+      expected_revision: 1,
+      render_style_id: RENDER_STYLE_RECORD.render_style_id,
+    })).resolves.toEqual({ removed: true });
+    await expect(api.renderStyles.propose("查询暖色样式")).resolves.toMatchObject({
+      kind: "query",
+      render_style_ids: [RENDER_STYLE_RECORD.render_style_id],
+    });
+    expect(port.invocations).toEqual([
+      { channel: ipcChannels.renderStyleList, request: {} },
+      { channel: ipcChannels.renderStyleCreate, request: createInput },
+      {
+        channel: ipcChannels.renderStyleUpdate,
+        request: {
+          description: "更新",
+          display_name: "暖阳二",
+          expected_revision: 0,
+          render_style_id: RENDER_STYLE_RECORD.render_style_id,
+          tokens: RENDER_STYLE_TOKENS,
+        },
+      },
+      {
+        channel: ipcChannels.renderStyleRemove,
+        request: {
+          expected_revision: 1,
+          render_style_id: RENDER_STYLE_RECORD.render_style_id,
+        },
+      },
+      {
+        channel: ipcChannels.renderStyleAgentPropose,
+        request: { instruction: "查询暖色样式" },
+      },
     ]);
   });
 

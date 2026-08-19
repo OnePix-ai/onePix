@@ -12,6 +12,7 @@ export type ConfigurationDestination =
   | "memory"
   | "settings"
   | "skills"
+  | "styles"
   | "templates";
 
 export type WorkspaceDestination =

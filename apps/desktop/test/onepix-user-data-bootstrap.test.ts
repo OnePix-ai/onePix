@@ -29,6 +29,7 @@ describe("prepareOnePixUserDataLayout", () => {
       layout.configRoot,
       layout.backupsRoot,
       layout.dataRoot,
+      layout.renderStylesRoot,
       layout.taskTemplatesRoot,
       layout.tasksRoot,
       layout.batchesRoot,

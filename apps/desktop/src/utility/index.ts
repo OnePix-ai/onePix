@@ -64,6 +64,7 @@ import {
   FsHistoryDeletion,
   FsProjectOutputIntentStore,
   FsProjectRepository,
+  FsRenderStyleRepository,
   LegacyHistoryImporter,
   FsProviderSnapshotStore,
   FsTaskStore,
@@ -89,8 +90,8 @@ import {
   VerifiedSpeechAudioProcessor,
 } from "@onepix/media/node";
 import {
-  ImmutableTemplateBundleLoader,
-  ImmutableTemplateCatalog,
+  CompositeTemplateBundleLoader,
+  CompositeTemplateCatalog,
   createLocalServiceCapability,
 } from "@onepix/resources/node";
 import { DeterministicTokenRetriever } from "@onepix/retrieval";
@@ -104,6 +105,7 @@ import {
   createOnePixUserDataLayoutFromRoot,
   onePixPathFlavorForPlatform,
 } from "../shared/onepix-user-data-layout.js";
+import { createRenderStyleAgentPlanner } from "./agent/render-style-planner.js";
 import {
   createLibraryToolDefinitions,
   createMediaToolDefinitions,
@@ -289,6 +291,7 @@ const {
   mediaCacheRoot: mediaRoot,
   projectLeasesRoot: projectLeaseRoot,
   projectsRoot,
+  renderStylesRoot,
   tasksRoot,
 } = layout;
 await mkdir(mediaRoot, { mode: 0o700, recursive: true });
@@ -365,8 +368,13 @@ const projectOutputPublisher = new ProjectOutputPublisher({
 });
 const taskResourceStore = new TaskResourceStore(tasksRoot);
 const artifactManifest = new StandardArtifactManifestRegistry();
-const bundleLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
-const templateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
+const renderStyles = new FsRenderStyleRepository(renderStylesRoot);
+const bundleLoader = new CompositeTemplateBundleLoader(resourcesRoot, renderStylesRoot);
+const templateCatalog = new CompositeTemplateCatalog(
+  resourcesRoot,
+  renderStylesRoot,
+  renderStyles,
+);
 const renderBridge = new UtilityRenderBridgeClient({
   clock,
   publish: (event) =>
@@ -1175,6 +1183,7 @@ const agentService = new AgentUtilityService({
   nextOwnerToken: () => `agt_owner_${randomBytes(32).toString("hex")}`,
   publish: (event) => utilityPort.postMessage(utilityEventSchema.parse(event)),
   resourceUsage: agentTaskResourceUsageRecorder,
+  renderStyles: createRenderStyleAgentPlanner({ providerHost }),
   runtime: agentRuntime,
   sessions: agentSessions,
   workspace: agentWorkspaceBindings,

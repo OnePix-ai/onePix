@@ -43,12 +43,15 @@ import {
   webFrameMain,
 } from "electron";
 import {
-  ImmutableTemplateBundleLoader,
+  CompositeTemplateBundleLoader,
+  CompositeTemplateCatalog,
   ImmutableTemplateCatalog,
+  ManagedRenderStyleBundleCompiler,
 } from "@onepix/resources/node";
 import {
   FileDocumentStore,
   FsProjectRepository,
+  FsRenderStyleRepository,
   FsTaskTemplateRepository,
   FsTaskResourceUsageStore,
   FsTaskWorkspaceStore,
@@ -68,6 +71,7 @@ import {
   type MainWindowController,
 } from "./create-main-window.js";
 import { ResourceImportService } from "./resource-import-service.js";
+import { RenderStyleService } from "./render-style-service.js";
 import { CredentialService } from "./credential-service.js";
 import {
   ElectronIpcMainAdapter,
@@ -385,6 +389,7 @@ async function bootstrap(): Promise<void> {
   const taskResourceUsage = new FsTaskResourceUsageStore(tasksRoot);
   const taskWorkspaces = new FsTaskWorkspaceStore(tasksRoot);
   const projects = new FsProjectRepository(layout.projectsRoot);
+  const renderStyles = new FsRenderStyleRepository(layout.renderStylesRoot);
   const taskTemplates = new FsTaskTemplateRepository(layout.taskTemplatesRoot);
   const agentDocuments = new FileDocumentStore(layout.agentRoot);
   const projectPreviewProtocol = new ProjectPreviewProtocol({
@@ -440,6 +445,18 @@ async function bootstrap(): Promise<void> {
       `task_template_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
     projects,
     templates: taskTemplates,
+  });
+  const packagedTemplateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
+  const renderStyleService = new RenderStyleService({
+    builtins: packagedTemplateCatalog,
+    clock: { now: () => new Date() },
+    compiler: new ManagedRenderStyleBundleCompiler(
+      resourcesRoot,
+      layout.renderStylesRoot,
+    ),
+    nextRenderStyleId: () =>
+      `render_style_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    styles: renderStyles,
   });
   const resourceImport = new ResourceImportService({
     dialog: {
@@ -851,8 +868,15 @@ async function bootstrap(): Promise<void> {
   ownership.updateCoordinator = updateCoordinator;
 
   const renderGrantRegistry = new RenderGrantRegistry();
-  const templateLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
-  const templateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
+  const templateLoader = new CompositeTemplateBundleLoader(
+    resourcesRoot,
+    layout.renderStylesRoot,
+  );
+  const templateCatalog = new CompositeTemplateCatalog(
+    resourcesRoot,
+    layout.renderStylesRoot,
+    renderStyles,
+  );
   const renderBridge = new MainRenderBridge({
     clock: { now: () => new Date() },
     createChannel: createElectronRenderBridgeChannel,
@@ -1060,6 +1084,14 @@ async function bootstrap(): Promise<void> {
     playbackAccess,
     previewAccess,
     project: projectService,
+    renderStyles: {
+      create: (input, signal) => renderStyleService.create(input, signal),
+      list: (signal) => renderStyleService.list(signal),
+      propose: (request, snapshot, signal) =>
+        agentUtility.proposeRenderStyle(request, snapshot, signal),
+      remove: (input, signal) => renderStyleService.remove(input, signal),
+      update: (input, signal) => renderStyleService.update(input, signal),
+    },
     taskTemplates: taskTemplateService,
     providerCatalog,
     ...(standardPipelineE2eFixtures

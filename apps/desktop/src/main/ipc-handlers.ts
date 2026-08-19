@@ -64,12 +64,16 @@ import {
 import {
   onePixErrorCodeSchema,
   playbackRefSchema,
+  renderStyleAgentCatalogSnapshotSchema,
   resourceRefSchema,
   type ArtifactRef,
   type PipelineRequestV1,
   type PlaybackRef,
   type PreviewRef,
   type ResourceRef,
+  type RenderStyleAgentCatalogSnapshotV1,
+  type RenderStyleAgentProposalV1,
+  type RenderStyleAgentRequestV1,
   type TaskId,
 } from "@onepix/domain";
 import {
@@ -124,6 +128,7 @@ import type {
   TaskWorkspaceCreationReceipt,
 } from "./project-service.js";
 import type { TaskTemplateService } from "./task-template-service.js";
+import type { RenderStyleService } from "./render-style-service.js";
 
 type Dispose = () => void;
 
@@ -306,6 +311,13 @@ export interface IpcHandlerDependencies {
     | "rename"
     | "renameTask"
   >;
+  renderStyles: Pick<RenderStyleService, "create" | "list" | "remove" | "update"> & {
+    propose(
+      request: RenderStyleAgentRequestV1,
+      snapshot: RenderStyleAgentCatalogSnapshotV1,
+      signal?: AbortSignal,
+    ): Promise<RenderStyleAgentProposalV1>;
+  };
   taskTemplates: Pick<
     TaskTemplateService,
     "create" | "list" | "remove" | "update"
@@ -699,6 +711,36 @@ function taskTemplateIpcFailure(
     : undefined;
   return typeof code === "string" && taskTemplateFailureCodes.has(code)
     ? new IpcFailure(code, "Task template operation failed")
+    : undefined;
+}
+
+const renderStyleFailureCodes = new Set([
+  "RENDER_STYLE_AGENT_UNAVAILABLE",
+  "RENDER_STYLE_BASE_NOT_FOUND",
+  "RENDER_STYLE_CONFLICT",
+  "RENDER_STYLE_NAME_CONFLICT",
+  "RENDER_STYLE_NOT_FOUND",
+  "RENDER_STYLE_STORAGE_UNAVAILABLE",
+]);
+
+const renderStyleFailureChannels = new Set<IpcChannel>([
+  ipcChannels.renderStyleAgentPropose,
+  ipcChannels.renderStyleCreate,
+  ipcChannels.renderStyleList,
+  ipcChannels.renderStyleRemove,
+  ipcChannels.renderStyleUpdate,
+]);
+
+function renderStyleIpcFailure(
+  channel: IpcChannel,
+  error: unknown,
+): IpcFailure | undefined {
+  if (!renderStyleFailureChannels.has(channel)) return undefined;
+  const code = error !== null && typeof error === "object" && "code" in error
+    ? error.code
+    : undefined;
+  return typeof code === "string" && renderStyleFailureCodes.has(code)
+    ? new IpcFailure(code, "Render style operation failed")
     : undefined;
 }
 
@@ -1658,6 +1700,66 @@ class HandlerRegistration implements Registration {
             signal,
           )
         );
+      case ipcChannels.renderStyleList:
+        return this.#runProjectRequest(sender, frame, send, (signal) =>
+          this.#dependencies.renderStyles.list(signal)
+        );
+      case ipcChannels.renderStyleCreate:
+        return this.#runProjectRequest(sender, frame, send, async (signal) => {
+          const created = await this.#dependencies.renderStyles.create(
+            request as IpcRequest<typeof ipcChannels.renderStyleCreate>,
+            signal,
+          );
+          this.#templateCatalogPromise = undefined;
+          return created;
+        });
+      case ipcChannels.renderStyleUpdate:
+        return this.#runProjectRequest(sender, frame, send, async (signal) => {
+          const updated = await this.#dependencies.renderStyles.update(
+            request as IpcRequest<typeof ipcChannels.renderStyleUpdate>,
+            signal,
+          );
+          this.#templateCatalogPromise = undefined;
+          return updated;
+        });
+      case ipcChannels.renderStyleRemove:
+        return this.#runProjectRequest(sender, frame, send, async (signal) => {
+          const removed = await this.#dependencies.renderStyles.remove(
+            request as IpcRequest<typeof ipcChannels.renderStyleRemove>,
+            signal,
+          );
+          this.#templateCatalogPromise = undefined;
+          return removed;
+        });
+      case ipcChannels.renderStyleAgentPropose:
+        return this.#runProjectRequest(sender, frame, send, async (signal) => {
+          const catalog = await this.#dependencies.renderStyles.list(signal);
+          const snapshot = renderStyleAgentCatalogSnapshotSchema.parse({
+            builtins: catalog.builtins.map((style) => ({
+              bundle: {
+                digest: style.digest,
+                id: style.id,
+                version: style.version,
+              },
+              display_name: style.displayName,
+              summary: style.agentMetadata.summary,
+            })),
+            managed: catalog.managed,
+            schema_version: 1,
+          });
+          try {
+            return await this.#dependencies.renderStyles.propose(
+              request as IpcRequest<typeof ipcChannels.renderStyleAgentPropose>,
+              snapshot,
+              signal,
+            );
+          } catch {
+            throw new IpcFailure(
+              "RENDER_STYLE_AGENT_UNAVAILABLE",
+              "Render style Agent unavailable",
+            );
+          }
+        });
       case ipcChannels.templateList:
         this.#requireActive();
         return { templates: await this.#listTemplates() };
@@ -1759,6 +1861,10 @@ class HandlerRegistration implements Registration {
           taskTemplateFailure.code,
           taskTemplateFailure.message,
         );
+      }
+      const renderStyleFailure = renderStyleIpcFailure(channel, error);
+      if (renderStyleFailure !== undefined) {
+        return failure(channel, renderStyleFailure.code, renderStyleFailure.message);
       }
       return failure(channel, "DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
     }

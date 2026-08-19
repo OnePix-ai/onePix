@@ -1955,6 +1955,7 @@ export function createUtilityRuntime(
       case "agent.current":
       case "agent.document-remove":
       case "agent.plan":
+      case "agent.render-style-propose":
       case "agent.reject":
         if (!initialized || options.agentService === undefined) return;
         void options.agentService.handle(result.data).catch(() => {

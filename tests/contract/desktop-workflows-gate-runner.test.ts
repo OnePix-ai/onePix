@@ -318,8 +318,8 @@ describe("Desktop Workflows consolidated production scan", () => {
     },
     {
       file: "apps/desktop/src/renderer/src/App.tsx",
-      label: "duplicate Templates band",
-      mutate: duplicateTemplatePreview,
+      label: "duplicate Render Styles band",
+      mutate: duplicateRenderStyleWorkbench,
     },
     {
       file: "apps/desktop/src/renderer/src/App.tsx",
@@ -371,6 +371,14 @@ describe("Desktop Workflows consolidated production scan", () => {
         "  taskTemplates: {\n    openPath(): Promise<void>;\n    create(",
       ),
     },
+    {
+      file: "apps/desktop/src/preload/api.ts",
+      label: "Render Style Preload method expansion",
+      mutate: (source: string) => source.replace(
+        "  renderStyles: {\n    create(",
+        "  renderStyles: {\n    openPath(): Promise<void>;\n    create(",
+      ),
+    },
   ])("rejects $label", async ({ file, mutate }) => {
     const target = join(repositoryRoot, file);
     await expect(scanDesktopWorkflowsProductionSources(repositoryRoot, {
@@ -408,7 +416,7 @@ function mutateAfter(
     source.slice(index).replace(search, replacement);
 }
 
-function duplicateTemplatePreview(source: string): string {
-  const block = source.match(/\n      <TemplatePreview[\s\S]*?\n      \/>/u)?.[0];
+function duplicateRenderStyleWorkbench(source: string): string {
+  const block = source.match(/\n      <RenderStyleWorkbench[\s\S]*?\n      \/>/u)?.[0];
   return block === undefined ? source : source.replace(block, `${block}${block}`);
 }

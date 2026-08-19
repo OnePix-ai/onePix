@@ -119,3 +119,11 @@ export {
   type AgentTraceLinkV1,
 } from "./session.js";
 export { agentTraceSchema, type AgentTraceEventV1 } from "./trace.js";
+export {
+  renderStyleAgentCatalogSnapshotSchema,
+  renderStyleAgentProposalSchema,
+  renderStyleAgentRequestSchema,
+  type RenderStyleAgentCatalogSnapshotV1,
+  type RenderStyleAgentProposalV1,
+  type RenderStyleAgentRequestV1,
+} from "@onepix/domain";

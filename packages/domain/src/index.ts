@@ -36,6 +36,27 @@ export {
   type TaskWorkspaceRecordV1,
 } from "./project-workspace.js";
 export {
+  defaultRenderStyleTokens,
+  renderStyleAgentCatalogSnapshotSchema,
+  renderStyleAgentProposalSchema,
+  renderStyleAgentRequestSchema,
+  renderStyleCreateInputSchema,
+  renderStyleIdSchema,
+  renderStyleRecordSchema,
+  renderStyleRemoveInputSchema,
+  renderStyleTokensSchema,
+  renderStyleUpdateInputSchema,
+  type RenderStyleAgentProposalV1,
+  type RenderStyleAgentCatalogSnapshotV1,
+  type RenderStyleAgentRequestV1,
+  type RenderStyleCreateInputV1,
+  type RenderStyleId,
+  type RenderStyleRecordV1,
+  type RenderStyleRemoveInputV1,
+  type RenderStyleTokensV1,
+  type RenderStyleUpdateInputV1,
+} from "./render-style.js";
+export {
   artifactRefSchema,
   playbackRefSchema,
   previewRefSchema,

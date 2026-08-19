@@ -41,6 +41,13 @@ export {
   type TaskTemplateUpdateRecordV1,
 } from "./task-template-repository.js";
 export {
+  FsRenderStyleRepository,
+  RenderStyleRepositoryError,
+  type RenderStyleRepository,
+  type RenderStyleRepositoryErrorCode,
+  type RenderStyleUpdateRecordV1,
+} from "./render-style-repository.js";
+export {
   FsProjectOutputIntentStore,
   type ProjectOutputIntentPreparation,
   type ProjectOutputIntentRecordV1,

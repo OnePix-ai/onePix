@@ -854,6 +854,7 @@ function isProviderReferenceAdmission(command: UtilityCommand): boolean {
     command.type === "task.resume" ||
     command.type === "batch.start" ||
     command.type === "agent.plan" ||
+    command.type === "agent.render-style-propose" ||
     command.type === "agent.approve-and-start" ||
     command.type === "provider.test" ||
     command.type === "provider.model-refresh" ||

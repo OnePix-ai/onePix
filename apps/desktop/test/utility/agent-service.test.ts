@@ -1232,6 +1232,17 @@ describe("AgentUtilityService", () => {
           usageEffects.push("finish");
         },
       },
+      renderStyles: {
+        async propose(request, snapshot) {
+          expect(request).toEqual({ instruction: "查询样式" });
+          expect(snapshot).toEqual({ builtins: [], managed: [], schema_version: 1 });
+          return {
+            explanation: "当前没有自定义样式",
+            kind: "query" as const,
+            render_style_ids: [],
+          };
+        },
+      },
       runtime: {
         async availability() {
           return {
@@ -1270,6 +1281,20 @@ describe("AgentUtilityService", () => {
     }]);
     expect(usageEffects).toEqual(["finish", "capture"]);
     expect(events.at(-1)).toMatchObject({ type: "agent.status" });
+
+    await service.handle(utilityCommandSchema.parse({
+      request: { instruction: "查询样式" },
+      request_id: "agent_request_render_style",
+      schema_version: 1,
+      snapshot: { builtins: [], managed: [], schema_version: 1 },
+      timestamp: NOW,
+      type: "agent.render-style-propose",
+    }));
+    expect(events.at(-1)).toMatchObject({
+      proposal: { kind: "query", render_style_ids: [] },
+      request_id: "agent_request_render_style",
+      type: "agent.render-style-proposed",
+    });
   });
 
   it("marks a recovered approvable plan stale when its workspace binding is unavailable", async () => {

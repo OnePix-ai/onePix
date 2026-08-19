@@ -16,6 +16,8 @@ import {
 import { ProjectSidebar } from "./features/projects/ProjectSidebar.js";
 import { TaskTemplateWorkbench } from
   "./features/task-templates/TaskTemplateWorkbench.js";
+import { RenderStyleWorkbench } from
+  "./features/render-styles/RenderStyleWorkbench.js";
 import {
   taskTemplateEntryRequest,
   type TaskTemplateEntryRequest,
@@ -30,7 +32,6 @@ import { TaskResourceStatus } from "./features/tasks/TaskResourceStatus.js";
 import type { TaskFileReferenceTarget } from "./features/tasks/task-file-reference.js";
 import {
   TemplateContextPreview,
-  TemplatePreview,
   type TemplateContextProjection,
 } from "./features/templates/TemplatePreview.js";
 import { WorkspaceContextPanel } from "./features/workspace/WorkspaceContextPanel.js";
@@ -343,7 +344,7 @@ function Workbench(): React.JSX.Element {
       key={workspace.newTask.draftRevision}
       onActiveChange={workflowActiveChanged}
       onFileReferenceTargetChange={setFileReferenceTarget}
-      onOpenTemplates={() => navigate({ kind: "templates" })}
+      onOpenTemplates={() => navigate({ kind: "configuration", section: "styles" })}
       onOutputSelected={(outputPolicy) => dispatchWorkspace({
         output_policy: outputPolicy,
         type: "new-task.output-selected",
@@ -382,14 +383,16 @@ function Workbench(): React.JSX.Element {
   );
   const currentSurface = workspace.destination.kind === "new-task"
     ? newTaskSurface
-    : workspace.destination.kind === "templates"
+    : workspace.destination.kind === "templates" ||
+        (workspace.destination.kind === "configuration" &&
+          workspace.destination.section === "styles")
     ? (
-      <TemplatePreview
+      <RenderStyleWorkbench
         active={workflowActive}
         api={api}
         onContextChange={setTemplateContext}
         onUseTemplate={useTemplate}
-        showPreview={false}
+        useDisabled={workflowActive || workspace.newTask.locked}
         utilityReady={health === "ready"}
       />
     )
@@ -474,7 +477,10 @@ function Workbench(): React.JSX.Element {
           : "loading"}
       />
     )
-    : workspace.destination.kind === "templates" && templateContext !== undefined
+    : (workspace.destination.kind === "templates" ||
+        (workspace.destination.kind === "configuration" &&
+          workspace.destination.section === "styles")) &&
+        templateContext !== undefined
     ? <TemplateContextPreview projection={templateContext} />
     : workspace.destination.kind === "configuration" &&
         workspace.destination.section === "settings"
@@ -543,7 +549,7 @@ function Workbench(): React.JSX.Element {
 }
 
 function configurationLabel(
-  section: "knowledge" | "memory" | "settings" | "skills" | "templates",
+  section: "knowledge" | "memory" | "settings" | "skills" | "styles" | "templates",
   t: ReturnType<typeof useI18n>["t"],
 ): string {
   switch (section) {
@@ -555,6 +561,8 @@ function configurationLabel(
       return t("workspace.configuration.settings");
     case "skills":
       return t("workspace.configuration.skills");
+    case "styles":
+      return t("workspace.configuration.styles");
     case "templates":
       return t("workspace.configuration.templates");
   }

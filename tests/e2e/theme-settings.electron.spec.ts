@@ -122,17 +122,9 @@ test("restores and clamps panel widths without clobbering simultaneous language 
     await expect(context).toHaveAttribute("aria-valuenow", "292");
 
     await openSettings(page);
-    await page.evaluate(() => {
-      const button = (label: string): HTMLButtonElement => {
-        const candidate = [...document.querySelectorAll("button")].find((item) =>
-          item.textContent?.trim() === label
-        );
-        if (!(candidate instanceof HTMLButtonElement)) throw new Error("Settings button missing");
-        return candidate;
-      };
-      button("浅色").click();
-      button("Simplified Chinese").click();
-    });
+    await page.getByRole("button", { exact: true, name: "浅色" }).click();
+    await page.getByRole("combobox", { name: "Interface language" })
+      .selectOption("zh-CN");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("zh-CN");
 
@@ -185,6 +177,8 @@ async function expectPinnedNavigation(page: Page, compact: boolean): Promise<voi
   expect(Math.abs(after.y - before.y)).toBeLessThan(1);
   const labels = await configuration.getByRole("button").allTextContents();
   expect(labels.map((label) => label.trim())).toEqual([
+    "Templates",
+    "Styles",
     "Memory",
     "Knowledge",
     "Skill library",

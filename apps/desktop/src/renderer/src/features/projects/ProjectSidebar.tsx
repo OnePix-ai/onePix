@@ -8,6 +8,7 @@ import {
   Brain,
   FolderPlus,
   LayoutTemplate,
+  Palette,
   Plus,
   RotateCcw,
   Settings,
@@ -268,6 +269,11 @@ function configurationEntries(
       icon: <LayoutTemplate aria-hidden="true" size={16} />,
       label: t("workspace.configuration.templates"),
       section: "templates",
+    },
+    {
+      icon: <Palette aria-hidden="true" size={16} />,
+      label: t("workspace.configuration.styles"),
+      section: "styles",
     },
     {
       icon: <Brain aria-hidden="true" size={16} />,

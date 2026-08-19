@@ -84,6 +84,12 @@ export interface AgentUtilityServiceDependencies {
     finishPlanning(agentSessionId: string): void;
   };
   readonly runtime: { availability(): Promise<AgentAvailabilityV1> };
+  readonly renderStyles?: {
+    propose(
+      request: Extract<AgentCommand, { type: "agent.render-style-propose" }>["request"],
+      snapshot: Extract<AgentCommand, { type: "agent.render-style-propose" }>["snapshot"],
+    ): Promise<Extract<UtilityEvent, { type: "agent.render-style-proposed" }>["proposal"]>;
+  };
   readonly sessions: AgentUtilitySessionRepository;
   readonly workspace: {
     capturePlan(binding: AgentWorkspacePlanBinding): void;
@@ -461,6 +467,24 @@ export class AgentUtilityService {
           }
           this.#setCurrent(session);
           this.#postStatus(command.request_id, session);
+          return;
+        }
+        case "agent.render-style-propose": {
+          if (this.#dependencies.renderStyles === undefined) {
+            this.#postFailure(command.request_id, "unavailable", true);
+            return;
+          }
+          const proposal = await this.#dependencies.renderStyles.propose(
+            command.request,
+            command.snapshot,
+          );
+          this.#post({
+            proposal,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: this.#dependencies.clock.now(),
+            type: "agent.render-style-proposed",
+          });
           return;
         }
         case "agent.current": {

@@ -22,6 +22,7 @@ describe("onePix user data layout", () => {
       projectsRoot: "/Users/alice/.onepix/data/projects",
       providersBackupFile: "/Users/alice/.onepix/config/backups/providers.json.previous",
       providersFile: "/Users/alice/.onepix/config/providers.json",
+      renderStylesRoot: "/Users/alice/.onepix/data/render-styles",
       root: "/Users/alice/.onepix",
       settingsBackupFile: "/Users/alice/.onepix/config/backups/settings.json.previous",
       settingsFile: "/Users/alice/.onepix/config/settings.json",
@@ -47,6 +48,9 @@ describe("onePix user data layout", () => {
     );
     expect(layout.taskTemplatesRoot).toBe(
       "C:\\Users\\alice\\.onepix\\data\\task-templates",
+    );
+    expect(layout.renderStylesRoot).toBe(
+      "C:\\Users\\alice\\.onepix\\data\\render-styles",
     );
     expect(layout.voiceCatalogsFile).toBe(
       "C:\\Users\\alice\\.onepix\\config\\voice-catalogs.json",
