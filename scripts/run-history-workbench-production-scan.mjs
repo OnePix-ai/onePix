@@ -10,6 +10,7 @@ const HISTORY_METHODS = Object.freeze([
   "get",
   "importLegacy",
   "list",
+  "resourceUsage",
   "saveVideo",
 ]);
 
@@ -98,7 +99,7 @@ function assertHistoryApi(source) {
     /\n  history:\s*\{([\s\S]*?)\n  \};\n  providers:/u,
   )?.[1];
   const implementationBlock = source.match(
-    /\n    history:\s*Object\.freeze\(\{([\s\S]*?)\n    \}\),\n    providers:/u,
+    /\n    history:\s*Object\.freeze\(\{([\s\S]*?)\n    \}\),\n    library:/u,
   )?.[1];
   if (interfaceBlock === undefined || implementationBlock === undefined) {
     throw new Error("History Workbench strict History Preload surface is missing");

@@ -194,6 +194,28 @@ describe("TaskTemplateWorkbench", () => {
     expect(await screen.findByText("新品智能模板")).toBeDefined();
   });
 
+  it("keeps a newly created template when an older list request resolves later", async () => {
+    const { api } = harness([]);
+    let resolveList: ((records: readonly TaskTemplateRecordV1[]) => void) | undefined;
+    vi.mocked(api.list).mockImplementationOnce(() => new Promise((resolve) => {
+      resolveList = resolve;
+    }));
+    renderWorkbench(api);
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "手动创建" }));
+    const dialog = screen.getByRole("dialog", { name: "手动创建模板" });
+    await user.type(within(dialog).getByRole("textbox", { name: "模板名称" }), "并发创建模板");
+    await user.clear(within(dialog).getByRole("textbox", { name: "默认任务名称" }));
+    await user.type(within(dialog).getByRole("textbox", { name: "默认任务名称" }), "并发创建任务");
+    await user.click(within(dialog).getByRole("button", { name: "创建模板" }));
+
+    await waitFor(() => expect(api.create).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    resolveList?.([]);
+    expect(await screen.findByText("并发创建模板")).toBeDefined();
+  });
+
   it("edits with an optimistic revision and preserves the draft on conflict", async () => {
     const { api } = harness();
     vi.mocked(api.update).mockRejectedValueOnce(

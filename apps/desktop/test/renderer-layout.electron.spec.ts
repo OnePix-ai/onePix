@@ -559,7 +559,7 @@ describe("onePix renderer Electron layout fixture", () => {
         await navigateCentralSurface(runtime, "New task", width, height);
         const visitedSurfaces = ["tasks"];
         await page.getByRole("radio", { exact: true, name: "Manual" }).click();
-        await page.getByRole("combobox", { exact: true, name: "Template" }).waitFor();
+        await page.getByRole("combobox", { exact: true, name: "Rendering style" }).waitFor();
         await page.getByRole("button", { exact: true, name: "Batch" }).click();
         const layoutTopics = Array.from(
           { length: 100 },
@@ -640,7 +640,7 @@ describe("onePix renderer Electron layout fixture", () => {
           hasText: "cancelled",
         }).waitFor();
         await page.getByRole("button", { exact: true, name: "Script" }).click();
-        await page.getByRole("combobox", { exact: true, name: "Template" }).waitFor();
+        await page.getByRole("combobox", { exact: true, name: "Rendering style" }).waitFor();
         await expect.poll(() =>
           page.getByRole("button", { name: "Create video" }).isEnabled()
         ).toBe(true);

@@ -162,6 +162,7 @@ const EXPECTED_API_KEYS = [
   "resource",
   "settings",
   "task",
+  "taskTemplates",
   "templates",
   "updates",
 ];

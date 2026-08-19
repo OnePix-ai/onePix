@@ -1741,6 +1741,7 @@ describe("desktop package configuration", () => {
         "resource",
         "settings",
         "task",
+        "taskTemplates",
         "templates",
         "updates",
       ],

@@ -114,7 +114,7 @@ test("persists bilingual preferences and hands an exact template to Quick Create
     runtime = await launchRuntime(profilePath, errors);
     await expectPersisted(runtime.page, "en-US", "en-US");
     await selectPreference(runtime.page, 2, "zh-CN", "zh-CN");
-    await expect(runtime.page.getByRole("heading", { name: "模板预览" }))
+    await expect(runtime.page.getByRole("heading", { name: "渲染样式预览" }))
       .toBeVisible();
     await runtime.application.close();
     runtime = undefined;
@@ -134,7 +134,7 @@ test("persists bilingual preferences and hands an exact template to Quick Create
         version: selected.version,
       };
     });
-    const previewSelect = page.getByRole("combobox", { name: "预览模板" });
+    const previewSelect = page.getByRole("combobox", { name: "预览渲染样式" });
     await expect(previewSelect).toHaveValue(JSON.stringify([
       template.id,
       template.version,
@@ -146,7 +146,7 @@ test("persists bilingual preferences and hands an exact template to Quick Create
       .toBe("#tasks");
     await expect(page.getByRole("button", { exact: true, name: "文案" }))
       .toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByRole("combobox", { exact: true, name: "模板" })).toHaveValue(
+    await expect(page.getByRole("combobox", { exact: true, name: "渲染样式" })).toHaveValue(
       JSON.stringify([template.id, template.version, template.digest]),
     );
 

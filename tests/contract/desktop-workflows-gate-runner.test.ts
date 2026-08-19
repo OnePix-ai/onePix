@@ -342,6 +342,14 @@ describe("Desktop Workflows consolidated production scan", () => {
         "  batch: {\n    resume(): Promise<void>;\n    start(",
       ),
     },
+    {
+      file: "apps/desktop/src/preload/api.ts",
+      label: "Task Template Preload method expansion",
+      mutate: (source: string) => source.replace(
+        "  taskTemplates: {\n    create(",
+        "  taskTemplates: {\n    openPath(): Promise<void>;\n    create(",
+      ),
+    },
   ])("rejects $label", async ({ file, mutate }) => {
     const target = join(repositoryRoot, file);
     await expect(scanDesktopWorkflowsProductionSources(repositoryRoot, {

@@ -12,13 +12,16 @@ const HISTORY_METHODS = Object.freeze([
   "get",
   "importLegacy",
   "list",
+  "resourceUsage",
   "saveVideo",
 ]);
+const TASK_TEMPLATE_METHODS = Object.freeze(["create", "list", "remove", "update"]);
 const LOCALE_PREFERENCES = Object.freeze(["system", "en-US", "zh-CN"]);
 const NAVIGATION_COMPONENTS = Object.freeze([
-  "TaskWorkspace",
-  "TemplatePreview",
+  "NewTaskWorkspace",
   "HistoryWorkbench",
+  "TemplatePreview",
+  "TaskTemplateWorkbench",
   "SettingsPanel",
 ]);
 const UI_LITERAL_ATTRIBUTES = new Set([
@@ -223,16 +226,37 @@ function assertRendererAuthority(files, repositoryRoot) {
 
 function assertPreloadMethods(source) {
   assertApiMethods(source, "batch", "health", BATCH_METHODS, "Batch");
-  assertApiMethods(source, "history", "providers", HISTORY_METHODS, "History");
+  assertApiMethods(
+    source,
+    "history",
+    "providers",
+    HISTORY_METHODS,
+    "History",
+    "library",
+  );
+  assertApiMethods(
+    source,
+    "taskTemplates",
+    "templates",
+    TASK_TEMPLATE_METHODS,
+    "Task Template",
+  );
 }
 
-function assertApiMethods(source, name, nextName, expectedMethods, label) {
+function assertApiMethods(
+  source,
+  name,
+  nextName,
+  expectedMethods,
+  label,
+  implementationNextName = nextName,
+) {
   const interfaceBlock = source.match(new RegExp(
     `\\n  ${name}:\\s*\\{([\\s\\S]*?)\\n  \\};\\n  ${nextName}:`,
     "u",
   ))?.[1];
   const implementationBlock = source.match(new RegExp(
-    `\\n    ${name}:\\s*Object\\.freeze\\(\\{([\\s\\S]*?)\\n    \\}\\),\\n    ${nextName}:`,
+    `\\n    ${name}:\\s*Object\\.freeze\\(\\{([\\s\\S]*?)\\n    \\}\\),\\n    ${implementationNextName}:`,
     "u",
   ))?.[1];
   if (interfaceBlock === undefined || implementationBlock === undefined) {

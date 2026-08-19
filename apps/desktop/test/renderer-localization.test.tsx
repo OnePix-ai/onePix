@@ -203,8 +203,8 @@ describe("Renderer task localization", () => {
     expect(await screen.findByText("执行服务已就绪")).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "渲染样式" }));
-    expect(await screen.findByRole("heading", { name: "模板预览" })).toBeDefined();
-    expect(await screen.findByLabelText("预览模板")).toBeDefined();
+    expect(await screen.findByRole("heading", { name: "渲染样式预览" })).toBeDefined();
+    expect(await screen.findByLabelText("预览渲染样式")).toBeDefined();
     expect(screen.getByRole("button", { name: "用于快速创作" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "用于快速创作" }));

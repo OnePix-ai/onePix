@@ -50,6 +50,10 @@ export function TaskTemplateWorkbench({
   const [mutationError, setMutationError] = useState(false);
   const mounted = useRef(false);
   const listGeneration = useRef(0);
+  const localUpserts = useRef(new Map<
+    TaskTemplateRecordV1["task_template_id"],
+    { readonly afterGeneration: number; readonly record: TaskTemplateRecordV1 }
+  >());
 
   const load = useCallback(() => {
     const generation = ++listGeneration.current;
@@ -58,7 +62,19 @@ export function TaskTemplateWorkbench({
     void api.list().then(
       (next) => {
         if (mounted.current && generation === listGeneration.current) {
-          setRecords(next);
+          const merged = [...next];
+          for (const [taskTemplateId, upsert] of localUpserts.current) {
+            if (generation > upsert.afterGeneration) {
+              localUpserts.current.delete(taskTemplateId);
+              continue;
+            }
+            const index = merged.findIndex(({ task_template_id }) =>
+              task_template_id === taskTemplateId
+            );
+            if (index === -1) merged.push(upsert.record);
+            else merged[index] = upsert.record;
+          }
+          setRecords(merged);
           setLoading(false);
         }
       },
@@ -97,6 +113,10 @@ export function TaskTemplateWorkbench({
   );
 
   const replace = (saved: TaskTemplateRecordV1): void => {
+    localUpserts.current.set(saved.task_template_id, {
+      afterGeneration: listGeneration.current,
+      record: saved,
+    });
     setRecords((current) => {
       const existing = current?.some(({ task_template_id }) =>
         task_template_id === saved.task_template_id
@@ -118,6 +138,7 @@ export function TaskTemplateWorkbench({
     setMutationError(false);
     try {
       await api.remove(target.task_template_id, target.revision);
+      localUpserts.current.delete(target.task_template_id);
       setRecords((current) => current?.filter(({ task_template_id }) =>
         task_template_id !== target.task_template_id
       ));

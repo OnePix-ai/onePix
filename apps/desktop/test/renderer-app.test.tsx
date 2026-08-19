@@ -852,12 +852,12 @@ function renderSettingsWorkbench(harness = createApiHarness()) {
 }
 
 async function readyForm(): Promise<void> {
-  if (screen.queryByRole("combobox", { name: "Template" }) === null) {
+  if (screen.queryByRole("combobox", { name: "Rendering style" }) === null) {
     const manual = screen.getByRole("radio", { name: "Manual" });
     await waitFor(() => expect(manual).not.toHaveProperty("disabled", true));
     await userEvent.click(manual);
   }
-  const template = await screen.findByRole("combobox", { name: "Template" });
+  const template = await screen.findByRole("combobox", { name: "Rendering style" });
   await waitFor(() => expect(
     [...(template as HTMLSelectElement).options]
       .some((option) => option.textContent === "Editorial"),
@@ -1120,7 +1120,7 @@ describe("Standard Quick Create", () => {
     await userEvent.click(within(main).getByRole("button", {
       name: "Rendering styles",
     }));
-    expect(await within(main).findByRole("heading", { name: "Template preview" }))
+    expect(await within(main).findByRole("heading", { name: "Rendering style preview" }))
       .toBeDefined();
     const context = screen.getByRole("complementary", { name: "Workspace context" });
     expect(await within(context).findByRole("img", { name: "Editorial" })).toBeDefined();
@@ -1461,7 +1461,7 @@ describe("Standard Quick Create", () => {
     expect(document.querySelector("#templates")).not.toBeNull();
 
     const previewTemplate = await screen.findByRole("combobox", {
-      name: "Preview template",
+      name: "Preview rendering style",
     });
     const secondTemplateKey = JSON.stringify([
       SECOND_TEMPLATE.id,
@@ -1476,7 +1476,7 @@ describe("Standard Quick Create", () => {
     }));
 
     expect(window.location.hash).toBe("#tasks");
-    expect((screen.getByRole("combobox", { name: "Template" }) as HTMLSelectElement).value)
+    expect((screen.getByRole("combobox", { name: "Rendering style" }) as HTMLSelectElement).value)
       .toBe(JSON.stringify([
         SECOND_TEMPLATE.id,
         SECOND_TEMPLATE.version,
@@ -1493,7 +1493,7 @@ describe("Standard Quick Create", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "A short visual story.");
     await userEvent.type(screen.getByRole("textbox", { name: "Title" }), "Quiet city");
     await userEvent.selectOptions(
-      screen.getByRole("combobox", { name: "Template" }),
+      screen.getByRole("combobox", { name: "Rendering style" }),
       JSON.stringify([SECOND_TEMPLATE.id, SECOND_TEMPLATE.version, SECOND_TEMPLATE.digest]),
     );
     await userEvent.clear(screen.getByRole("spinbutton", { name: "Scenes" }));
@@ -2125,7 +2125,7 @@ describe("Standard Quick Create", () => {
     const promptPrefix = screen.getByRole("textbox", { name: "Prompt prefix" });
     expect(promptPrefix).toHaveProperty("readOnly", true);
     expect(promptPrefix).toHaveProperty("disabled", true);
-    expect(promptPrefix.getAttribute("placeholder")).toBe("From template");
+    expect(promptPrefix.getAttribute("placeholder")).toBe("From rendering style");
     await userEvent.click(screen.getByRole("button", { name: "Select reference audio" }));
     await screen.findByText("reference.wav");
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "BGM mode" }), "truncate");
@@ -2269,7 +2269,7 @@ describe("Standard Quick Create", () => {
     await userEvent.selectOptions(imageSelector, workflowKey(SECOND_VISUAL_WORKFLOW));
 
     await userEvent.selectOptions(
-      screen.getByRole("combobox", { name: "Template" }),
+      screen.getByRole("combobox", { name: "Rendering style" }),
       JSON.stringify([VIDEO_TEMPLATE.id, VIDEO_TEMPLATE.version, VIDEO_TEMPLATE.digest]),
     );
     await waitFor(() =>
@@ -2300,7 +2300,7 @@ describe("Standard Quick Create", () => {
       ),
     );
     await userEvent.selectOptions(
-      screen.getByRole("combobox", { name: "Template" }),
+      screen.getByRole("combobox", { name: "Rendering style" }),
       JSON.stringify([STATIC_TEMPLATE.id, STATIC_TEMPLATE.version, STATIC_TEMPLATE.digest]),
     );
     await waitFor(() =>

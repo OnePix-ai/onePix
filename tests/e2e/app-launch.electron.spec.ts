@@ -252,6 +252,7 @@ async function expectSecureLaunch(
       "resource",
       "settings",
       "task",
+      "taskTemplates",
       "templates",
       "updates",
     ],
@@ -441,22 +442,22 @@ previewTest("renders a production template through Main, Utility, and the previe
   await page.getByRole("radio", { exact: true, name: "Manual" }).click();
   const template = page.locator("#tasks").getByRole("combobox", {
     exact: true,
-    name: "Template",
+    name: "Rendering style",
   });
   await expect(template).toBeVisible();
   await expect(
     template.getByRole("option", { name: previewBundle.displayName }),
   ).toBeAttached();
 
-  await page.getByRole("button", { exact: true, name: "Templates" }).click();
+  await page.getByRole("button", { exact: true, name: "Rendering styles" }).click();
   await expect(page.getByRole("combobox", {
     exact: true,
-    name: "Preview template",
+    name: "Preview rendering style",
   })).toHaveValue(/onepix\.320x180\.static-e2e/u);
 
   const previewRegion = page.getByRole("region", {
     exact: true,
-    name: "Template visual preview",
+    name: "Rendering style visual preview",
   });
   const image = previewRegion.getByAltText(previewBundle.displayName, {
     exact: true,

@@ -55,7 +55,7 @@ interface CapabilityAudit {
 async function waitForReady(page: Page): Promise<void> {
   await expect(page.getByRole("status", { name: "Utility ready" })).toBeVisible();
   await expect
-    .poll(() => page.getByRole("combobox", { name: "Template" }).locator("option").count())
+    .poll(() => page.getByRole("combobox", { name: "Rendering style" }).locator("option").count())
     .toBeGreaterThan(0);
   await expect(page.getByRole("button", { name: "Create video" })).toBeEnabled();
 }
