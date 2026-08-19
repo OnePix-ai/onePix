@@ -85,3 +85,18 @@ export function assertProviderSelectionAvailable(
   }
   return parsed;
 }
+
+export function isProfileScopedVoiceSelection(
+  entries: readonly RendererCapabilityCatalogEntry[],
+  selection: CapabilitySelection | undefined,
+): boolean {
+  if (selection === undefined) return false;
+  const key = providerOptionKey(selection);
+  const matches = entries.filter((entry) =>
+    entry.capability === "speech" &&
+    entry.enabled &&
+    entry.verified &&
+    providerOptionKey(providerOptionSelection(entry)) === key
+  );
+  return matches.length === 1 && matches[0]?.voice_catalog === "profile-scoped";
+}

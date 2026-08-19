@@ -27,10 +27,34 @@ const PRESENTER = selected("image-provider", "presenter-model");
 const VIDEO = selected("video-provider", "video-model");
 const CATALOG = [
   { alias: "Text Production", capability: "text" as const, enabled: true, model_display_name: TEXT.model_id, ...TEXT, provider_display_name: "Text Provider", verified: true },
-  { alias: "Speech Production", capability: "speech" as const, enabled: true, model_display_name: SPEECH.model_id, ...SPEECH, provider_display_name: "Speech Provider", verified: true },
+  { alias: "Speech Production", capability: "speech" as const, enabled: true, model_display_name: SPEECH.model_id, ...SPEECH, provider_display_name: "Speech Provider", verified: true, voice_catalog: "profile-scoped" as const },
   { alias: "Image Production", capability: "image" as const, enabled: true, model_display_name: PRESENTER.model_id, ...PRESENTER, provider_display_name: "Image Provider", verified: true },
   { alias: "Video Production", capability: "video" as const, enabled: true, model_display_name: VIDEO.model_id, ...VIDEO, provider_display_name: "Video Provider", verified: true },
 ];
+const VOICE_AUTHORITY = {
+  result: {
+    catalog: {
+      model_id: SPEECH.model_id,
+      profile_id: SPEECH.profile_id,
+      provider_id: SPEECH.provider_id,
+      revision: 1,
+      schema_version: 1 as const,
+      stale: false,
+      voices: [{
+        display_name: "Narrator",
+        locales: ["zh-CN"],
+        model_id: SPEECH.model_id,
+        profile_id: SPEECH.profile_id,
+        provider_id: SPEECH.provider_id,
+        verified: true,
+        voice_id: "zh-CN-YunjianNeural",
+      }],
+    },
+    custom_voice_id_allowed: false,
+  },
+  selection: SPEECH,
+  voice_id: "zh-CN-YunjianNeural",
+};
 
 function exactDraft() {
   return {
@@ -38,6 +62,7 @@ function exactDraft() {
     speech: { mode: "direct" as const, selection: SPEECH, speed: 1.2, voice_id: "zh-CN-YunjianNeural" },
     textSelection: TEXT,
     videoSelection: VIDEO,
+    voiceAuthority: VOICE_AUTHORITY,
   };
 }
 
@@ -121,6 +146,21 @@ describe("Digital Human renderer request", () => {
       productName: "",
       script: "Narration",
       textSelection: VIDEO,
+    })).toThrow();
+  });
+
+  it("rejects a voice outside the exact profile-scoped catalog", () => {
+    expect(() => createDigitalHumanPipelineRequest({
+      character,
+      ...exactDraft(),
+      mode: "custom",
+      productName: "",
+      script: "Narration",
+      speech: {
+        mode: "direct",
+        selection: SPEECH,
+        voice_id: "voice-forged",
+      },
     })).toThrow();
   });
 });

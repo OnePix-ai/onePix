@@ -11,6 +11,7 @@ import {
   projectTaskActivity,
   progressEventSchema,
   rendererProviderTemplateSchema,
+  rendererCapabilityCatalogEntrySchema,
   taskActivitySchema,
   type IpcRequest,
   type IpcResponse,
@@ -19,6 +20,38 @@ import {
   utilityCommandSchema,
   utilityEventSchema,
 } from "../src/index.js";
+
+describe("Renderer capability catalog", () => {
+  const entry = {
+    alias: "Narration",
+    capability: "speech" as const,
+    enabled: true,
+    model_display_name: "Speech model",
+    model_id: "speech-model",
+    profile_id: "provider_profile_01j00000000000000000000000",
+    provider_display_name: "Speech provider",
+    provider_id: "speech-provider",
+    verified: true,
+  };
+
+  it("permits profile-scoped voices only on direct Speech entries", () => {
+    expect(rendererCapabilityCatalogEntrySchema.safeParse({
+      ...entry,
+      voice_catalog: "profile-scoped",
+    }).success).toBe(true);
+    expect(rendererCapabilityCatalogEntrySchema.safeParse({
+      ...entry,
+      capability: "text",
+      voice_catalog: "profile-scoped",
+    }).success).toBe(false);
+    expect(rendererCapabilityCatalogEntrySchema.safeParse({
+      ...entry,
+      voice_catalog: "profile-scoped",
+      workflow_display_name: "Speech workflow",
+      workflow_id: "workflow-speech",
+    }).success).toBe(false);
+  });
+});
 
 const PIPELINE_EVENT_BASE = {
   schema_version: 1 as const,

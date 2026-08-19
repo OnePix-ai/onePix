@@ -259,10 +259,12 @@ function harness(
   create: ReturnType<typeof vi.fn<OnePixApi["providers"]["create"]>>;
   remove: ReturnType<typeof vi.fn<OnePixApi["providers"]["remove"]>>;
   refreshModels: ReturnType<typeof vi.fn<OnePixApi["providers"]["refreshModels"]>>;
+  refreshVoices: ReturnType<typeof vi.fn<OnePixApi["providers"]["refreshVoices"]>>;
   setCredential: ReturnType<typeof vi.fn<OnePixApi["providers"]["setCredential"]>>;
   setDefault: ReturnType<typeof vi.fn<OnePixApi["providers"]["setDefault"]>>;
   test: ReturnType<typeof vi.fn<OnePixApi["providers"]["test"]>>;
   update: ReturnType<typeof vi.fn<OnePixApi["providers"]["update"]>>;
+  voices: ReturnType<typeof vi.fn<OnePixApi["providers"]["voices"]>>;
 } {
   const storedProfiles = [...profiles];
   const setCredential = vi.fn<OnePixApi["providers"]["setCredential"]>()
@@ -384,6 +386,10 @@ function harness(
       storedProfiles[index] = { ...current, models };
       return { models, profile_id: profileId, stale: false };
     });
+  const voices = vi.fn<OnePixApi["providers"]["voices"]>()
+    .mockResolvedValue({ catalog: null, custom_voice_id_allowed: false });
+  const refreshVoices = vi.fn<OnePixApi["providers"]["refreshVoices"]>()
+    .mockResolvedValue({ catalog: null, custom_voice_id_allowed: false });
   return {
     api: {
       agent: {
@@ -446,10 +452,7 @@ function harness(
         i2vCatalog: async () => [],
         list: async () => storedProfiles,
         refreshModels,
-        refreshVoices: async () => ({
-          catalog: null,
-          custom_voice_id_allowed: false,
-        }),
+        refreshVoices,
         remove,
         refreshWorkflows: async (profileId) => ({
           profile_id: profileId,
@@ -465,10 +468,7 @@ function harness(
         templates: async () => [...templates],
         test,
         update,
-        voices: async () => ({
-          catalog: null,
-          custom_voice_id_allowed: false,
-        }),
+        voices,
         workflowCatalog: async () => [],
       },
       resource: {
@@ -514,10 +514,12 @@ function harness(
     create,
     remove,
     refreshModels,
+    refreshVoices,
     setCredential,
     setDefault,
     test,
     update,
+    voices,
   };
 }
 
@@ -642,6 +644,123 @@ describe("ProviderSettings model refresh", () => {
     expect(screen.getByRole("button", { name: "Refresh models" }))
       .toHaveProperty("disabled", true);
     expect(fixture.refreshModels).not.toHaveBeenCalled();
+  });
+});
+
+describe("ProviderSettings voice catalog", () => {
+  it("lists and refreshes one enabled direct TTS profile without exposing raw provider data", async () => {
+    const speechProfile = profile({
+      adapter: { id: "direct-tts", version: "1.0.0" },
+      connection_mode: "remote-safe",
+      credential_configured: true,
+      credential_kind: "api-key",
+      display_name: "ElevenLabs",
+      enabled: true,
+      models: [{
+        adapter: { id: "direct-tts", version: "1.0.0" },
+        capabilities: ["speech"],
+        input_modalities: ["text"],
+        model_id: "eleven_multilingual_v2",
+        output_modalities: ["audio"],
+        parameter_schema: {},
+        provider_id: "elevenlabs",
+        verified: true,
+        version: "1.0.0",
+      }],
+      profile_id: `${PROFILE_ID.slice(0, -1)}9`,
+      provider_id: "elevenlabs",
+      template_id: "elevenlabs",
+    });
+    const voiceResult = (revision: number, voiceId: string) => ({
+      catalog: {
+        model_id: speechProfile.models[0]!.model_id,
+        profile_id: speechProfile.profile_id,
+        provider_id: speechProfile.provider_id,
+        revision,
+        schema_version: 1 as const,
+        stale: false,
+        voices: [{
+          display_name: voiceId === "voice-a" ? "Narrator Alpha" : "Narrator Beta",
+          locales: ["en-US"],
+          model_id: speechProfile.models[0]!.model_id,
+          profile_id: speechProfile.profile_id,
+          provider_id: speechProfile.provider_id,
+          verified: true,
+          voice_id: voiceId,
+        }],
+      },
+      custom_voice_id_allowed: false,
+    });
+    const fixture = harness([speechProfile], [providerTemplate(speechProfile)]);
+    fixture.voices.mockResolvedValueOnce(voiceResult(1, "voice-a"));
+    fixture.refreshVoices.mockResolvedValueOnce(voiceResult(2, "voice-b"));
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "ElevenLabs" }));
+    expect(await screen.findByText("Narrator Alpha")).toBeDefined();
+    expect(fixture.voices).toHaveBeenCalledWith(
+      speechProfile.profile_id,
+      speechProfile.models[0]!.model_id,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh voices" }));
+    expect(await screen.findByText("Narrator Beta")).toBeDefined();
+    expect(fixture.refreshVoices).toHaveBeenCalledWith(
+      speechProfile.profile_id,
+      speechProfile.models[0]!.model_id,
+    );
+    expect(document.body.textContent).not.toMatch(/credential_|private|secret|snapshot|path/iu);
+  });
+
+  it("rejects a voice catalog returned for another exact profile", async () => {
+    const speechProfile = profile({
+      adapter: { id: "direct-tts", version: "1.0.0" },
+      connection_mode: "remote-safe",
+      credential_configured: true,
+      credential_kind: "api-key",
+      display_name: "ElevenLabs",
+      enabled: true,
+      models: [{
+        adapter: { id: "direct-tts", version: "1.0.0" },
+        capabilities: ["speech"],
+        input_modalities: ["text"],
+        model_id: "eleven_multilingual_v2",
+        output_modalities: ["audio"],
+        parameter_schema: {},
+        provider_id: "elevenlabs",
+        verified: true,
+        version: "1.0.0",
+      }],
+      profile_id: `${PROFILE_ID.slice(0, -1)}9`,
+      provider_id: "elevenlabs",
+      template_id: "elevenlabs",
+    });
+    const fixture = harness([speechProfile], [providerTemplate(speechProfile)]);
+    fixture.voices.mockResolvedValueOnce({
+      catalog: {
+        model_id: speechProfile.models[0]!.model_id,
+        profile_id: PROFILE_ID,
+        provider_id: speechProfile.provider_id,
+        revision: 1,
+        schema_version: 1,
+        stale: false,
+        voices: [{
+          display_name: "Foreign voice",
+          locales: [],
+          model_id: speechProfile.models[0]!.model_id,
+          profile_id: PROFILE_ID,
+          provider_id: speechProfile.provider_id,
+          verified: true,
+          voice_id: "foreign-voice",
+        }],
+      },
+      custom_voice_id_allowed: false,
+    });
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "ElevenLabs" }));
+    expect(await screen.findByText("Voice catalog unavailable.")).toBeDefined();
+    expect(screen.queryByText("Foreign voice")).toBeNull();
   });
 });
 

@@ -14,6 +14,10 @@ import {
   assertProviderSelectionAvailable,
   type RendererCapabilityCatalogEntry,
 } from "../providers/provider-option.js";
+import {
+  assertSpeechVoiceAuthority,
+  type SpeechVoiceAuthority,
+} from "../providers/voice-authority.js";
 
 export const assetCreateTemplateId = "onepix.1080x1920.asset-default";
 
@@ -27,6 +31,7 @@ export interface AssetPipelineRequestDraft {
   readonly template: TemplateSummary;
   readonly textSelection: CapabilitySelection;
   readonly title: string;
+  readonly voiceAuthority?: SpeechVoiceAuthority | undefined;
 }
 
 export function createAssetPipelineRequest(
@@ -55,6 +60,7 @@ export function createAssetPipelineRequest(
     draft.speech.selection,
     ["speech"],
   );
+  assertSpeechVoiceAuthority(draft.catalog, draft.speech, draft.voiceAuthority);
   const input = createAssetBasedInput({
     analysis_selection: analysisSelection,
     assets: draft.assets,

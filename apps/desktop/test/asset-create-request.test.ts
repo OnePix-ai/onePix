@@ -39,15 +39,40 @@ const SPEECH = selected("speech-provider", "speech-model");
 const CATALOG = [
   { alias: "Vision Production", capability: "vision" as const, enabled: true, model_display_name: ANALYSIS.model_id, ...ANALYSIS, provider_display_name: "Vision Provider", verified: true },
   { alias: "Text Production", capability: "text" as const, enabled: true, model_display_name: TEXT.model_id, ...TEXT, provider_display_name: "Text Provider", verified: true },
-  { alias: "Speech Production", capability: "speech" as const, enabled: true, model_display_name: SPEECH.model_id, ...SPEECH, provider_display_name: "Speech Provider", verified: true },
+  { alias: "Speech Production", capability: "speech" as const, enabled: true, model_display_name: SPEECH.model_id, ...SPEECH, provider_display_name: "Speech Provider", verified: true, voice_catalog: "profile-scoped" as const },
 ];
+const VOICE_AUTHORITY = {
+  result: {
+    catalog: {
+      model_id: SPEECH.model_id,
+      profile_id: SPEECH.profile_id,
+      provider_id: SPEECH.provider_id,
+      revision: 1,
+      schema_version: 1 as const,
+      stale: false,
+      voices: [{
+        display_name: "Narrator",
+        locales: [],
+        model_id: SPEECH.model_id,
+        profile_id: SPEECH.profile_id,
+        provider_id: SPEECH.provider_id,
+        verified: true,
+        voice_id: "voice-a",
+      }],
+    },
+    custom_voice_id_allowed: false,
+  },
+  selection: SPEECH,
+  voice_id: "voice-a",
+};
 
 function exactDraft() {
   return {
     analysisSelection: ANALYSIS,
     catalog: CATALOG,
-    speech: { mode: "direct" as const, selection: SPEECH },
+    speech: { mode: "direct" as const, selection: SPEECH, voice_id: "voice-a" },
     textSelection: TEXT,
+    voiceAuthority: VOICE_AUTHORITY,
   };
 }
 
@@ -101,6 +126,18 @@ describe("Asset Create request", () => {
         ? { ...entry, enabled: false }
         : entry),
       intent: "",
+      targetDurationSeconds: 30,
+      template,
+      title: "",
+    })).toThrow();
+  });
+
+  it("rejects a voice outside the exact profile-scoped catalog", () => {
+    expect(() => createAssetPipelineRequest({
+      assets: [{ display_name: "portrait.webp", kind: "image", resource: resource(1) }],
+      ...exactDraft(),
+      intent: "",
+      speech: { mode: "direct", selection: SPEECH, voice_id: "voice-forged" },
       targetDurationSeconds: 30,
       template,
       title: "",

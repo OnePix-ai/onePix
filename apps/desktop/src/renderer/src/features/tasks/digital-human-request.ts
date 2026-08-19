@@ -12,6 +12,10 @@ import {
   assertProviderSelectionAvailable,
   type RendererCapabilityCatalogEntry,
 } from "../providers/provider-option.js";
+import {
+  assertSpeechVoiceAuthority,
+  type SpeechVoiceAuthority,
+} from "../providers/voice-authority.js";
 
 interface DigitalHumanPipelineRequestDraftCommon {
   readonly catalog: readonly RendererCapabilityCatalogEntry[];
@@ -24,6 +28,7 @@ interface DigitalHumanPipelineRequestDraftCommon {
   readonly textSelection: CapabilitySelection;
   readonly userDirection?: string | undefined;
   readonly videoSelection: CapabilitySelection;
+  readonly voiceAuthority?: SpeechVoiceAuthority | undefined;
 }
 
 export type DigitalHumanPipelineRequestDraft = DigitalHumanPipelineRequestDraftCommon & (
@@ -50,6 +55,7 @@ export function createDigitalHumanPipelineRequest(
     draft.speech.selection,
     ["speech"],
   );
+  assertSpeechVoiceAuthority(draft.catalog, draft.speech, draft.voiceAuthority);
   const videoSelection = assertProviderSelectionAvailable(
     draft.catalog,
     draft.videoSelection,

@@ -167,4 +167,31 @@ describe("projectRendererCapabilityCatalog", () => {
       /credential|config|endpoint|limits|origin|snapshot|result|private|secret|token/i,
     );
   });
+
+  it("marks only direct TTS speech entries as profile-scoped voice catalogs", () => {
+    const created = createProfileFromTemplate({
+      alias: "Narration",
+      profile_id: PROFILE_A,
+      template_id: "xiaomi-mimo-tts",
+    });
+    const profile = {
+      ...created,
+      credential_ref: `credential_${PROFILE_A.slice("provider_profile_".length)}`,
+      enabled: true,
+    };
+    const snapshot = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 3,
+      schema_version: 4,
+    });
+
+    expect(projectRendererCapabilityCatalog(snapshot, []).entries).toEqual([
+      expect.objectContaining({
+        capability: "speech",
+        profile_id: PROFILE_A,
+        voice_catalog: "profile-scoped",
+      }),
+    ]);
+  });
 });

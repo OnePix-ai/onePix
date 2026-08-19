@@ -17,15 +17,39 @@ const speechSelection = selection("speech-model", "speech-provider");
 const visualSelection = selection("image-model", "image-provider");
 const catalog = [
   { alias: "Text Production", capability: "text" as const, enabled: true, model_display_name: "text-model", ...textSelection, provider_display_name: "Text Provider", verified: true },
-  { alias: "Speech Production", capability: "speech" as const, enabled: true, model_display_name: "speech-model", ...speechSelection, provider_display_name: "Speech Provider", verified: true },
+  { alias: "Speech Production", capability: "speech" as const, enabled: true, model_display_name: "speech-model", ...speechSelection, provider_display_name: "Speech Provider", verified: true, voice_catalog: "profile-scoped" as const },
   { alias: "Image Production", capability: "image" as const, enabled: true, model_display_name: "image-model", ...visualSelection, provider_display_name: "Image Provider", verified: true },
 ];
+const voiceAuthority = {
+  result: {
+    catalog: {
+      model_id: speechSelection.model_id,
+      profile_id: speechSelection.profile_id,
+      provider_id: speechSelection.provider_id,
+      revision: 1,
+      schema_version: 1 as const,
+      stale: false,
+      voices: [{
+        display_name: "Narrator",
+        locales: ["en-US"],
+        model_id: speechSelection.model_id,
+        profile_id: speechSelection.profile_id,
+        provider_id: speechSelection.provider_id,
+        verified: true,
+        voice_id: "voice-a",
+      }],
+    },
+    custom_voice_id_allowed: false,
+  },
+  selection: speechSelection,
+  voice_id: "voice-a",
+};
 
 const draft: StandardDraftInputV2 = {
   mode: "generate",
   n_scenes: 2,
   schema_version: 2,
-  speech: { mode: "direct", selection: speechSelection },
+  speech: { mode: "direct", selection: speechSelection, voice_id: "voice-a" },
   template: TEMPLATE,
   text: "Create two scenes.",
   text_selection: textSelection,
@@ -37,6 +61,7 @@ describe("Quick Create request", () => {
     const request = createQuickCreatePipelineRequest(draft, {
       catalog,
       defaultTemplate: TEMPLATE,
+      voiceAuthority,
     });
     expect(request.input).toMatchObject({
       schema_version: 2,
@@ -44,6 +69,17 @@ describe("Quick Create request", () => {
       text_selection: { profile_id: PROFILE },
       visual: { profile_id: PROFILE },
     });
+  });
+
+  it("rejects a voice outside the exact profile-scoped catalog", () => {
+    expect(() => createQuickCreatePipelineRequest({
+      ...draft,
+      speech: { ...draft.speech, voice_id: "voice-forged" },
+    }, {
+      catalog,
+      defaultTemplate: TEMPLATE,
+      voiceAuthority,
+    })).toThrow();
   });
 
   it("rejects legacy, unavailable, and capability-mismatched selections", () => {

@@ -10,6 +10,11 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
 import { CapabilityProfileSelect } from
   "../providers/CapabilityProfileSelect.js";
+import { isProfileScopedVoiceSelection } from "../providers/provider-option.js";
+import {
+  VoiceSelect,
+  useProfileVoiceSelection,
+} from "../providers/VoiceSelect.js";
 import {
   createBatchInput,
   type BatchCreateDraft,
@@ -61,6 +66,11 @@ export function BatchCreateForm({
   const mounted = useRef(false);
   const startGeneration = useRef(0);
   const startInFlight = useRef(false);
+  const voice = useProfileVoiceSelection(
+    api.providers,
+    speechSelection,
+    isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
+  );
 
   useEffect(() => {
     mounted.current = true;
@@ -78,6 +88,7 @@ export function BatchCreateForm({
     if (
       textSelection === undefined ||
       speechSelection === undefined ||
+      voice.blocking ||
       visualSelection === undefined
     ) {
       setError("tasks.error.workflowUnavailable");
@@ -97,12 +108,21 @@ export function BatchCreateForm({
         narrationMinWords,
         nScenes,
         speech: speechSelection.workflow_id === undefined
-          ? { mode: "direct", selection: speechSelection }
-          : { mode: "workflow", selection: speechSelection },
+          ? {
+              mode: "direct",
+              selection: speechSelection,
+              ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
+            }
+          : {
+              mode: "workflow",
+              selection: speechSelection,
+              ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
+            },
         text,
         textSelection,
         titlePrefix,
         visual,
+        voiceAuthority: voice.authority,
       });
     } catch {
       setError("tasks.batch.error.values");
@@ -182,6 +202,14 @@ export function BatchCreateForm({
           onChange={setSpeechSelection}
           value={speechSelection}
         />
+        <VoiceSelect
+          disabled={controlsDisabled}
+          errorLabel={t("providers.voiceCatalogUnavailable")}
+          label={t("tasks.avatar.voice")}
+          loadingLabel={t("common.loading")}
+          staleLabel={t("providers.voiceCatalogStale")}
+          state={voice}
+        />
         <CapabilityProfileSelect
           capability={VISUAL_CAPABILITIES}
           disabled={controlsDisabled || capabilityCatalogLoading}
@@ -202,7 +230,7 @@ export function BatchCreateForm({
 
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
-        <button className="action-button" disabled={!utilityReady || capabilityCatalogLoading || textSelection === undefined || speechSelection === undefined || visualSelection === undefined || controlsDisabled} type="submit">
+        <button className="action-button" disabled={!utilityReady || capabilityCatalogLoading || textSelection === undefined || speechSelection === undefined || voice.blocking || visualSelection === undefined || controlsDisabled} type="submit">
           <Play aria-hidden="true" size={17} />
           <span>{t("tasks.batch.create")}</span>
         </button>

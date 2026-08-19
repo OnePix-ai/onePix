@@ -25,6 +25,11 @@ import {
 } from "../templates/template-entry.js";
 import { CapabilityProfileSelect } from
   "../providers/CapabilityProfileSelect.js";
+import { isProfileScopedVoiceSelection } from "../providers/provider-option.js";
+import {
+  VoiceSelect,
+  useProfileVoiceSelection,
+} from "../providers/VoiceSelect.js";
 import { createQuickCreatePipelineRequest } from "./quick-create-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
 import type { DirectFileReferenceValue } from "./task-file-reference.js";
@@ -224,6 +229,11 @@ export function QuickCreateForm({
   const visualMode = visualCapability === undefined
     ? "deterministic" as const
     : "registered" as const;
+  const voice = useProfileVoiceSelection(
+    api.providers,
+    speechSelection,
+    isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
+  );
 
   const selectAudio = useCallback(async (slot: "bgm" | "reference") => {
     const taskId = preparedTaskId;
@@ -276,6 +286,7 @@ export function QuickCreateForm({
     if (
       textSelection === undefined ||
       speechSelection === undefined ||
+      voice.blocking ||
       (visualMode === "registered" && visualSelection === undefined)
     ) {
       setError("tasks.error.workflowUnavailable");
@@ -290,7 +301,12 @@ export function QuickCreateForm({
           : { bgm: { mode: bgmMode, music: bgm.resource, volume: bgmVolume } }),
         execution: { runninghub_concurrency: concurrency },
         schema_version: 2 as const,
-        speech: speechDraft(speechSelection, speechSpeed, referenceAudio?.resource),
+        speech: speechDraft(
+          speechSelection,
+          speechSpeed,
+          referenceAudio?.resource,
+          voice.voiceId,
+        ),
         template: templateRef(selectedTemplate),
         text,
         text_selection: textSelection,
@@ -314,6 +330,7 @@ export function QuickCreateForm({
       request = createQuickCreatePipelineRequest(draft, {
         catalog: capabilityCatalog.entries,
         defaultTemplate: templateRef(selectedTemplate),
+        voiceAuthority: voice.authority,
       });
     } catch {
       setError("tasks.error.formValues");
@@ -432,6 +449,14 @@ export function QuickCreateForm({
           onChange={setSpeechSelection}
           value={speechSelection}
         />
+        <VoiceSelect
+          disabled={controlsDisabled}
+          errorLabel={t("providers.voiceCatalogUnavailable")}
+          label={t("tasks.avatar.voice")}
+          loadingLabel={t("common.loading")}
+          staleLabel={t("providers.voiceCatalogStale")}
+          state={voice}
+        />
         <label className="field-label">
           <span>{t("tasks.visual")}</span>
           <select disabled={controlsDisabled} onChange={() => undefined} value={visualMode}>
@@ -507,7 +532,7 @@ export function QuickCreateForm({
 
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
-        <button className="action-button" disabled={!utilityReady || capabilityCatalogLoading || loading || preparedTaskId === undefined || selectedTemplate === undefined || textSelection === undefined || speechSelection === undefined || (visualMode === "registered" && visualSelection === undefined) || controlsDisabled} type="submit">
+        <button className="action-button" disabled={!utilityReady || capabilityCatalogLoading || loading || preparedTaskId === undefined || selectedTemplate === undefined || textSelection === undefined || speechSelection === undefined || voice.blocking || (visualMode === "registered" && visualSelection === undefined) || controlsDisabled} type="submit">
           <Play aria-hidden="true" size={17} />
           <span>{t("common.createVideo")}</span>
         </button>
@@ -564,10 +589,17 @@ function speechDraft(
   selection: CapabilitySelection,
   speed: number,
   referenceAudio: ResourceRef | undefined,
+  voiceId: string | undefined,
 ): DraftSpeechInput {
+  const common = {
+    reference_audio: referenceAudio,
+    selection,
+    speed,
+    ...(voiceId === undefined ? {} : { voice_id: voiceId }),
+  };
   return selection.workflow_id === undefined
-    ? { mode: "direct", reference_audio: referenceAudio, selection, speed }
-    : { mode: "workflow", reference_audio: referenceAudio, selection, speed };
+    ? { ...common, mode: "direct" }
+    : { ...common, mode: "workflow" };
 }
 
 function templateKey(template: TemplateSummary): string {

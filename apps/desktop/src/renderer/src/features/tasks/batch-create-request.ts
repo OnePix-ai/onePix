@@ -8,6 +8,10 @@ import {
   assertProviderSelectionAvailable,
   type RendererCapabilityCatalogEntry,
 } from "../providers/provider-option.js";
+import {
+  assertSpeechVoiceAuthority,
+  type SpeechVoiceAuthority,
+} from "../providers/voice-authority.js";
 
 export interface BatchCreateDraft {
   readonly catalog: readonly RendererCapabilityCatalogEntry[];
@@ -19,6 +23,7 @@ export interface BatchCreateDraft {
   readonly textSelection: CapabilitySelection;
   readonly titlePrefix: string;
   readonly visual: DesktopBatchCreateInputV2["configuration"]["visual"];
+  readonly voiceAuthority?: SpeechVoiceAuthority | undefined;
 }
 
 export function createBatchInput(
@@ -26,6 +31,7 @@ export function createBatchInput(
 ): DesktopBatchCreateInputV2 {
   assertProviderSelectionAvailable(draft.catalog, draft.textSelection, ["text"]);
   assertProviderSelectionAvailable(draft.catalog, draft.speech.selection, ["speech"]);
+  assertSpeechVoiceAuthority(draft.catalog, draft.speech, draft.voiceAuthority);
   assertProviderSelectionAvailable(draft.catalog, draft.visual, ["image", "video"]);
   const titlePrefix = draft.titlePrefix.trim();
   const input = desktopBatchCreateInputSchema.parse({

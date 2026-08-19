@@ -31,6 +31,7 @@ type WorkflowAvailability = Awaited<
   ReturnType<Api["providers"]["refreshWorkflows"]>
 >["workflow_availability"];
 type ModelCatalogRefresh = Awaited<ReturnType<Api["providers"]["refreshModels"]>>;
+type VoiceCatalogResult = Awaited<ReturnType<Api["providers"]["voices"]>>;
 
 interface ProviderProfileCardProps {
   api: Api;
@@ -150,6 +151,9 @@ export function ProviderProfileCard({
   const [secret, setSecret] = useState("");
   const [status, setStatus] = useState<Status | undefined>();
   const [availability, setAvailability] = useState<WorkflowAvailability | undefined>();
+  const [voiceCatalog, setVoiceCatalog] = useState<VoiceCatalogResult>();
+  const [voiceCatalogError, setVoiceCatalogError] = useState(false);
+  const [voiceCatalogLoading, setVoiceCatalogLoading] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const mounted = useRef(true);
   const credentialRevision = useRef(0);
@@ -157,11 +161,13 @@ export function ProviderProfileCard({
   const aliasDirty = useRef(false);
   const fieldRevisions = useRef(new Map<string, number>());
   const dirtyFields = useRef(new Set<string>());
+  const voiceRequest = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      voiceRequest.current += 1;
     };
   }, []);
 
@@ -182,6 +188,12 @@ export function ProviderProfileCard({
   }, [profile, template]);
 
   const busy = operation !== undefined;
+  const voiceModel = profile.adapter.id === "direct-tts"
+    ? profile.models.find((model) =>
+        model.verified && model.capabilities.includes("speech")
+      )
+    : undefined;
+  const voiceCatalogSupported = voiceModel !== undefined;
   const modelRefreshSupported = template?.model_catalog?.mode === "refreshable";
   const profileEditorTemplate = modelRefreshSupported && template !== undefined
     ? {
@@ -432,6 +444,76 @@ export function ProviderProfileCard({
     });
   };
 
+  useEffect(() => {
+    const request = ++voiceRequest.current;
+    setVoiceCatalog(undefined);
+    setVoiceCatalogError(false);
+    if (!expanded || !profile.enabled || voiceModel === undefined) {
+      setVoiceCatalogLoading(false);
+      return;
+    }
+    setVoiceCatalogLoading(true);
+    void api.providers.voices(profile.profile_id, voiceModel.model_id).then(
+      (result) => {
+        if (mounted.current && request === voiceRequest.current) {
+          const valid = matchesVoiceCatalog(
+            result,
+            profile.profile_id,
+            profile.provider_id,
+            voiceModel.model_id,
+          );
+          setVoiceCatalog(valid ? result : undefined);
+          setVoiceCatalogError(!valid);
+          setVoiceCatalogLoading(false);
+        }
+      },
+      () => {
+        if (mounted.current && request === voiceRequest.current) {
+          setVoiceCatalogError(true);
+          setVoiceCatalogLoading(false);
+        }
+      },
+    );
+  }, [api, expanded, profile.enabled, profile.profile_id, voiceModel?.model_id]);
+
+  const refreshVoices = async (): Promise<void> => {
+    if (
+      busy ||
+      !profile.enabled ||
+      voiceModel === undefined ||
+      lacksRequiredCredential(profile, credentialConfigured)
+    ) return;
+    const modelId = voiceModel.model_id;
+    await run("refresh", "providers.refreshingVoices", async (token) => {
+      try {
+        const result = await api.providers.refreshVoices(
+          profile.profile_id,
+          modelId,
+        );
+        if (mounted.current && isOperationCurrent(token)) {
+          const valid = matchesVoiceCatalog(
+            result,
+            profile.profile_id,
+            profile.provider_id,
+            modelId,
+          );
+          setVoiceCatalog(valid ? result : undefined);
+          setVoiceCatalogError(!valid);
+          setStatus({
+            kind: valid ? "success" : "error",
+            message: valid
+              ? "providers.voicesRefreshed"
+              : "providers.voiceRefreshFailed",
+          });
+        }
+      } catch {
+        if (mounted.current && isOperationCurrent(token)) {
+          setStatus({ kind: "error", message: "providers.voiceRefreshFailed" });
+        }
+      }
+    });
+  };
+
   const setDefault = async (capability: string, selectedModelId: string): Promise<void> => {
     if (busy || capability === "workflow") return;
     await run("default", "providers.settingDefault", async (token) => {
@@ -570,6 +652,30 @@ export function ProviderProfileCard({
                 <input readOnly type="number" value={profile.limits.concurrency} />
               </label>
             )}
+            {!voiceCatalogSupported ? null : (
+              <div className="provider-models provider-voices" data-provider-voices>
+                <span className="provider-models__label">{t("providers.voices")}</span>
+                {voiceCatalogLoading ? (
+                  <small>{t("common.loading")}</small>
+                ) : voiceCatalogError ? (
+                  <small>{t("providers.voiceCatalogUnavailable")}</small>
+                ) : voiceCatalog?.catalog === null || voiceCatalog === undefined ? (
+                  <small>{t("providers.noVoices")}</small>
+                ) : (
+                  <>
+                    <ul>{voiceCatalog.catalog.voices.map((voice) => (
+                      <li key={voice.voice_id}>{voice.display_name}</li>
+                    ))}</ul>
+                    {voiceCatalog.catalog.stale ? (
+                      <small>{t("providers.voiceCatalogStale")}</small>
+                    ) : null}
+                  </>
+                )}
+                {voiceCatalog?.custom_voice_id_allowed ? (
+                  <small>{t("providers.customVoiceAllowed")}</small>
+                ) : null}
+              </div>
+            )}
             {!isLocalEndpoint(profile) && !isEdgeSpeech(profile) ? (
               <>
                 <label className="field-label">
@@ -659,6 +765,20 @@ export function ProviderProfileCard({
                 <RefreshCw aria-hidden="true" size={17} /> {t("providers.refreshModels")}
               </button>
             ) : null}
+            {voiceCatalogSupported ? (
+              <button
+                className="secondary-button provider-refresh-button"
+                disabled={
+                  busy ||
+                  !profile.enabled ||
+                  lacksRequiredCredential(profile, credentialConfigured)
+                }
+                onClick={() => void refreshVoices()}
+                type="button"
+              >
+                <RefreshCw aria-hidden="true" size={17} /> {t("providers.refreshVoices")}
+              </button>
+            ) : null}
             <button
               aria-label={t(isRemoteSafe(profile) ? "providers.testNamed" : "providers.validateNamed", { provider: profile.alias })}
               className="secondary-button provider-test-button"
@@ -728,5 +848,18 @@ export function ProviderProfileCard({
         </form>
       ) : null}
     </li>
+  );
+}
+
+function matchesVoiceCatalog(
+  result: VoiceCatalogResult,
+  profileId: string,
+  providerId: string,
+  modelId: string,
+): boolean {
+  return result.catalog === null || (
+    result.catalog.profile_id === profileId &&
+    result.catalog.provider_id === providerId &&
+    result.catalog.model_id === modelId
   );
 }

@@ -670,6 +670,7 @@ interface ApiHarness {
   >;
   readonly providerTest: ReturnType<typeof vi.fn<OnePixApi["providers"]["test"]>>;
   readonly providerUpsert: ReturnType<typeof vi.fn<OnePixApi["providers"]["update"]>>;
+  readonly voices: ReturnType<typeof vi.fn<OnePixApi["providers"]["voices"]>>;
   readonly projectRemove: ReturnType<typeof vi.fn<OnePixApi["project"]["remove"]>>;
   readonly resourceSelect: ReturnType<typeof vi.fn<OnePixApi["resource"]["select"]>>;
   readonly resourceSelectAssets: ReturnType<
@@ -777,6 +778,8 @@ function createApiHarness(
     });
   const providerUpsert = vi.fn<OnePixApi["providers"]["update"]>()
     .mockResolvedValue(CONFIGURED_PROVIDER_PROFILE);
+  const voices = vi.fn<OnePixApi["providers"]["voices"]>()
+    .mockResolvedValue({ catalog: null, custom_voice_id_allowed: false });
   const api: OnePixApi = {
     agent: {
       approveAndStart: async () => { throw new Error("Quick Create does not use Agent mode"); },
@@ -879,10 +882,7 @@ function createApiHarness(
       templates: async () => [...PROVIDER_TEMPLATES],
       test: providerTest,
       update: providerUpsert,
-      voices: async () => ({
-        catalog: null,
-        custom_voice_id_allowed: false,
-      }),
+      voices,
       workflowCatalog,
     },
     resource: {
@@ -954,6 +954,7 @@ function createApiHarness(
     resume,
     start,
     subscriptions,
+    voices,
   };
 }
 
@@ -1256,6 +1257,62 @@ describe("Batch Quick Create", () => {
 });
 
 describe("Standard Quick Create", () => {
+  it("requires one exact profile-scoped voice before starting a Direct TTS task", async () => {
+    const harness = createApiHarness();
+    harness.capabilityCatalog.mockResolvedValue({
+      ...CAPABILITY_CATALOG,
+      entries: CAPABILITY_CATALOG.entries.map((entry) =>
+        entry.capability === "speech" &&
+          exactSelectionKey(entry) === exactSelectionKey(SPEECH_SELECTION)
+          ? { ...entry, voice_catalog: "profile-scoped" as const }
+          : entry
+      ),
+    });
+    harness.voices.mockResolvedValue({
+      catalog: {
+        model_id: SPEECH_SELECTION.model_id,
+        profile_id: SPEECH_SELECTION.profile_id,
+        provider_id: SPEECH_SELECTION.provider_id,
+        revision: 1,
+        schema_version: 1,
+        stale: false,
+        voices: [{
+          display_name: "Studio Narrator",
+          locales: ["en-US"],
+          model_id: SPEECH_SELECTION.model_id,
+          profile_id: SPEECH_SELECTION.profile_id,
+          provider_id: SPEECH_SELECTION.provider_id,
+          verified: true,
+          voice_id: "studio-narrator",
+        }],
+      },
+      custom_voice_id_allowed: false,
+    });
+    const workbench = renderWorkbench(harness);
+    if (screen.queryByRole("combobox", { name: "Template" }) === null) {
+      await userEvent.click(screen.getByRole("radio", { name: "Manual" }));
+    }
+
+    const voice = await screen.findByRole("combobox", { name: "Voice" });
+    expect(harness.voices).toHaveBeenCalledWith(
+      SPEECH_SELECTION.profile_id,
+      SPEECH_SELECTION.model_id,
+    );
+    expect(screen.getByRole("button", { name: "Create video" }))
+      .toHaveProperty("disabled", true);
+    await userEvent.selectOptions(voice, "studio-narrator");
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Exact voice task");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create video" }))
+      .not.toHaveProperty("disabled", true));
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+
+    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
+    expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
+      input: { speech: { voice_id: "studio-narrator" } },
+    });
+    workbench.unmount();
+  });
+
   it("keeps New Task free of an application or task status bar", () => {
     const workbench = renderWorkbench();
     expect(document.querySelector(".brand-icon")).toBeNull();

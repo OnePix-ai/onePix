@@ -527,6 +527,7 @@ export const rendererCapabilityCatalogEntrySchema = z.object({
   provider_display_name: z.string().min(1).max(256),
   provider_id: providerIdSchema,
   verified: z.boolean(),
+  voice_catalog: z.literal("profile-scoped").optional(),
   workflow_display_name: z.string().min(1).max(256).optional(),
   workflow_id: workflowIdSchema.optional(),
 }).strict().superRefine((entry, context) => {
@@ -535,6 +536,16 @@ export const rendererCapabilityCatalogEntrySchema = z.object({
       code: "custom",
       message: "Workflow identity and display name must appear together",
       path: ["workflow_id"],
+    });
+  }
+  if (
+    entry.voice_catalog !== undefined &&
+    (entry.capability !== "speech" || entry.workflow_id !== undefined)
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Voice catalogs are available only for direct Speech entries",
+      path: ["voice_catalog"],
     });
   }
 });

@@ -35,6 +35,9 @@ export function projectRendererCapabilityCatalog(
           provider_display_name: profile.display_name,
           provider_id: profile.provider_id,
           verified: model.verified,
+          ...(capability === "speech" && profile.adapter.id === "direct-tts"
+            ? { voice_catalog: "profile-scoped" as const }
+            : {}),
         });
       }
     }

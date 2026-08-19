@@ -8,6 +8,11 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
 import { CapabilityProfileSelect } from
   "../providers/CapabilityProfileSelect.js";
+import { isProfileScopedVoiceSelection } from "../providers/provider-option.js";
+import {
+  VoiceSelect,
+  useProfileVoiceSelection,
+} from "../providers/VoiceSelect.js";
 import { createDigitalHumanPipelineRequest } from
   "./digital-human-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
@@ -62,7 +67,6 @@ export function DigitalHumanForm({
   const [starting, setStarting] = useState(false);
   const [textSelection, setTextSelection] = useState<CapabilitySelection>();
   const [userDirection, setUserDirection] = useState("");
-  const [voiceId, setVoiceId] = useState("zh-CN-YunjianNeural");
   const [videoSelection, setVideoSelection] = useState<CapabilitySelection>();
   const appliedFileReference = useRef<DirectFileReferenceValue | undefined>(undefined);
   const importGeneration = useRef({ audio: 0, character: 0, product: 0 });
@@ -70,6 +74,11 @@ export function DigitalHumanForm({
   const prepareGeneration = useRef(0);
   const startGeneration = useRef(0);
   const startInFlight = useRef(false);
+  const voice = useProfileVoiceSelection(
+    api.providers,
+    speechSelection,
+    isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
+  );
 
   useEffect(() => {
     mounted.current = true;
@@ -194,6 +203,7 @@ export function DigitalHumanForm({
     }
     if (
       speechSelection === undefined ||
+      voice.blocking ||
       textSelection === undefined ||
       videoSelection === undefined
     ) {
@@ -214,17 +224,18 @@ export function DigitalHumanForm({
               mode: "direct" as const,
               selection: speechSelection,
               speed: speechSpeed,
-              voice_id: voiceId,
+              ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
             }
           : {
               mode: "workflow" as const,
               selection: speechSelection,
               speed: speechSpeed,
-              voice_id: voiceId,
+              ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
             },
         textSelection,
         userDirection,
         videoSelection,
+        voiceAuthority: voice.authority,
       };
       if (mode === "product") {
         if (presenterSelection === undefined) {
@@ -373,25 +384,17 @@ export function DigitalHumanForm({
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={t("tasks.speech")}
-          onChange={(next) => {
-            setSpeechSelection((current) => {
-              if (selectionIdentity(current) !== selectionIdentity(next)) {
-                setVoiceId("zh-CN-YunjianNeural");
-              }
-              return next;
-            });
-          }}
+          onChange={setSpeechSelection}
           value={speechSelection}
         />
-        <label className="field-label">
-          <span>{t("tasks.avatar.voice")}</span>
-          <input
-            disabled={controlsDisabled}
-            onChange={(event) => setVoiceId(event.currentTarget.value)}
-            type="text"
-            value={voiceId}
-          />
-        </label>
+        <VoiceSelect
+          disabled={controlsDisabled}
+          errorLabel={t("providers.voiceCatalogUnavailable")}
+          label={t("tasks.avatar.voice")}
+          loadingLabel={t("common.loading")}
+          staleLabel={t("providers.voiceCatalogStale")}
+          state={voice}
+        />
         <label className="field-label range-field">
           <span>{t("tasks.speechSpeed")}</span>
           <input
@@ -440,6 +443,7 @@ export function DigitalHumanForm({
             preparedTaskId === undefined ||
             (mode === "product" && presenterSelection === undefined) ||
             speechSelection === undefined ||
+            voice.blocking ||
             textSelection === undefined ||
             videoSelection === undefined ||
             controlsDisabled
@@ -452,17 +456,6 @@ export function DigitalHumanForm({
       </div>
     </form>
   );
-}
-
-function selectionIdentity(selection: CapabilitySelection | undefined): string {
-  return selection === undefined
-    ? ""
-    : JSON.stringify([
-        selection.profile_id,
-        selection.provider_id,
-        selection.model_id,
-        selection.workflow_id ?? null,
-      ]);
 }
 
 function RolePicker({
