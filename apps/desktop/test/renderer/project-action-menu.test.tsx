@@ -199,6 +199,7 @@ describe("project and task action menus", () => {
     await user.click(await screen.findByRole("button", { name: "春季新品更多操作" }));
     await user.click(screen.getByRole("menuitem", { name: "重命名项目" }));
     const input = screen.getByRole("textbox", { name: "重命名春季新品" });
+    expect(input.closest(".inline-rename--project")).not.toBeNull();
     await user.clear(input);
     await user.type(input, "品牌日常");
     await user.click(screen.getByRole("button", { name: "保存项目名称" }));

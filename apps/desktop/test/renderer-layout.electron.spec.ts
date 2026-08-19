@@ -674,7 +674,7 @@ describe("onePix renderer Electron layout fixture", () => {
         await expect.poll(() =>
           page.getByRole("button", { name: "Create video" }).isEnabled()
         ).toBe(true);
-        await page.getByRole("button", { exact: true, name: "Templates" }).click();
+        await page.getByRole("button", { exact: true, name: "Rendering styles" }).click();
         await page.locator("#templates").waitFor();
         visitedSurfaces.push("templates");
         if (layout === "wide") {
@@ -881,6 +881,7 @@ describe("onePix renderer Electron layout fixture", () => {
           "resource",
           "settings",
           "task",
+          "taskTemplates",
           "templates",
           "updates",
         ]);
@@ -1027,6 +1028,224 @@ describe("onePix renderer Electron layout fixture", () => {
     },
     45_000,
   );
+
+  it("keeps project rename inside one 184px sidebar row", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1280, 800);
+      const { page } = runtime;
+      await page.getByRole("button", { name: "Create folder project" }).click();
+      const createDialog = page.getByRole("dialog", { name: "Create folder project" });
+      await createDialog.waitFor();
+      await createDialog.getByRole("button", { name: "Create and open" }).click();
+      await page.getByRole("button", { name: "More actions for Spring launch" }).waitFor();
+
+      const sidebarResize = page.getByRole("separator", {
+        name: "Resize project sidebar",
+      });
+      await sidebarResize.focus();
+      await sidebarResize.press("Home");
+      expect(await sidebarResize.getAttribute("aria-valuenow")).toBe("184");
+      const baseRowHeight = await page.locator("[data-project-id] > .project-row")
+        .evaluate((row) =>
+        row.getBoundingClientRect().height
+      );
+
+      await page.getByRole("button", { name: "More actions for Spring launch" }).click();
+      await page.getByRole("menuitem", { name: "Rename project" }).click();
+      await page.getByRole("textbox", { name: "Rename Spring launch" }).waitFor();
+
+      const geometry = await page.evaluate(() => {
+        const sidebar = document.querySelector<HTMLElement>(".workspace-sidebar")!
+          .getBoundingClientRect();
+        const row = document.querySelector<HTMLElement>("[data-project-id] > .project-row")!
+          .getBoundingClientRect();
+        const input = document.querySelector<HTMLInputElement>(".inline-rename input")!
+          .getBoundingClientRect();
+        return {
+          documentOverflow:
+            document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          inputInsideSidebar: input.left >= sidebar.left - 0.5 &&
+            input.right <= sidebar.right + 0.5,
+          inputWidth: input.width,
+          rowHeight: row.height,
+          sidebarWidth: sidebar.width,
+        };
+      });
+
+      expect(geometry.sidebarWidth).toBeCloseTo(184, 0);
+      expect(baseRowHeight).toBeLessThanOrEqual(34);
+      expect(geometry.rowHeight).toBeLessThanOrEqual(34);
+      expect(geometry.inputWidth).toBeGreaterThan(0);
+      expect(geometry.inputInsideSidebar).toBe(true);
+      expect(geometry.documentOverflow).toBe(false);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 45_000);
+
+  it("centers and bounds the compact create-project dialog at 390px", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(390, 844);
+      const { page } = runtime;
+      await page.getByRole("button", { name: "Open projects" }).click();
+      await page.getByRole("button", { name: "Create folder project" }).click();
+      await page.getByRole("dialog", { name: "Create folder project" }).waitFor();
+
+      const geometry = await page.evaluate(() => {
+        const dialog = document.querySelector<HTMLDialogElement>(".compact-dialog")!;
+        const control = dialog.querySelector<HTMLInputElement>("input")!;
+        const dialogRect = dialog.getBoundingClientRect();
+        const controlRect = control.getBoundingClientRect();
+        return {
+          centerDelta: Math.abs(
+            (dialogRect.top + dialogRect.bottom) / 2 - window.innerHeight / 2,
+          ),
+          controlContained: controlRect.left >= dialogRect.left - 0.5 &&
+            controlRect.right <= dialogRect.right + 0.5,
+          controlHeight: controlRect.height,
+          dialogContained: dialogRect.left >= 15.5 && dialogRect.right <= 374.5 &&
+            dialogRect.top >= 15.5 && dialogRect.bottom <= 828.5,
+          documentOverflow:
+            document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        };
+      });
+
+      expect(geometry.centerDelta).toBeLessThanOrEqual(1);
+      expect(geometry.controlContained).toBe(true);
+      expect(geometry.controlHeight).toBeGreaterThanOrEqual(32);
+      expect(geometry.controlHeight).toBeLessThanOrEqual(36);
+      expect(geometry.dialogContained).toBe(true);
+      expect(geometry.documentOverflow).toBe(false);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it("bounds template editing, confirmation, and library controls at 390px", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(390, 844);
+      const { page } = runtime;
+      await page.getByRole("button", { name: "Open projects" }).click();
+      await page.getByRole("button", { name: "Create folder project" }).click();
+      await page.getByRole("dialog", { name: "Create folder project" })
+        .getByRole("button", { name: "Create and open" }).click();
+
+      await page.getByRole("button", { name: "Open projects" }).click();
+      await page.getByRole("button", { exact: true, name: "Templates" }).click();
+      await page.getByRole("heading", { name: "Task templates" }).waitFor();
+      await page.getByRole("button", { name: "Create manually" }).click();
+      const editor = page.getByRole("dialog", { name: "Create template manually" });
+      await editor.waitFor();
+      await editor.locator('select[aria-label="Creation mode"]')
+        .selectOption("script");
+
+      const editorGeometry = await page.evaluate(() => {
+        const dialog = document.querySelector<HTMLElement>(".task-template-dialog")!;
+        const scroll = dialog.querySelector<HTMLElement>(".task-template-editor-scroll")!;
+        const footer = dialog.querySelector<HTMLElement>(".task-template-dialog-actions")!;
+        const dialogRect = dialog.getBoundingClientRect();
+        const footerRect = footer.getBoundingClientRect();
+        const controls = [...dialog.querySelectorAll<HTMLElement>("input, select, textarea")];
+        return {
+          controlsContained: controls.every((control) => {
+            const rect = control.getBoundingClientRect();
+            return rect.width > 0 && rect.left >= dialogRect.left - 0.5 &&
+              rect.right <= dialogRect.right + 0.5;
+          }),
+          dialogContained: dialogRect.left >= 15.5 && dialogRect.right <= 374.5 &&
+            dialogRect.top >= 15.5 && dialogRect.bottom <= 828.5,
+          documentOverflow:
+            document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          footerContained: footerRect.left >= dialogRect.left - 0.5 &&
+            footerRect.right <= dialogRect.right + 0.5 &&
+            footerRect.bottom <= dialogRect.bottom + 0.5,
+          ordinaryControlHeights: controls
+            .filter(({ tagName }) => tagName !== "TEXTAREA")
+            .map((control) => control.getBoundingClientRect().height),
+          scrollable: getComputedStyle(scroll).overflowY === "auto" &&
+            scroll.scrollHeight > scroll.clientHeight + 1,
+        };
+      });
+      expect(editorGeometry.controlsContained).toBe(true);
+      expect(editorGeometry.dialogContained).toBe(true);
+      expect(editorGeometry.documentOverflow).toBe(false);
+      expect(editorGeometry.footerContained).toBe(true);
+      expect(editorGeometry.ordinaryControlHeights.every((height) =>
+        height >= 32 && height <= 36
+      )).toBe(true);
+      expect(editorGeometry.scrollable).toBe(true);
+
+      await editor.getByRole("textbox", { name: "Template name" }).fill("Layout preset");
+      await editor.getByRole("textbox", { name: "Default task title" })
+        .fill("Layout task");
+      await editor.getByRole("button", { name: "Create template" }).click();
+      await page.getByRole("button", { name: "Delete Layout preset" }).click();
+      const confirmation = page.getByRole("dialog", {
+        name: "Delete template Layout preset",
+      });
+      await confirmation.waitFor();
+      const confirmationGeometry = await confirmation.evaluate((dialog) => {
+        const rect = dialog.getBoundingClientRect();
+        const actions = dialog.querySelector<HTMLElement>(".compact-dialog-actions")!
+          .getBoundingClientRect();
+        return {
+          actionsContained: actions.left >= rect.left - 0.5 &&
+            actions.right <= rect.right + 0.5 && actions.bottom <= rect.bottom + 0.5,
+          centerDelta: Math.abs((rect.top + rect.bottom) / 2 - innerHeight / 2),
+          contained: rect.left >= 15.5 && rect.right <= 374.5 &&
+            rect.top >= 15.5 && rect.bottom <= 828.5,
+        };
+      });
+      expect(confirmationGeometry).toEqual({
+        actionsContained: true,
+        centerDelta: 0,
+        contained: true,
+      });
+      await confirmation.getByRole("button", { name: "Cancel" }).click();
+
+      await page.getByRole("button", { name: "Open projects" }).click();
+      await page.getByRole("button", { exact: true, name: "Memory" }).click();
+      await page.locator("[data-testid=library-workbench]").waitFor();
+      const libraryGeometry = await page.locator("[data-testid=library-workbench]")
+        .evaluate((workbench) => {
+          const owner = workbench.getBoundingClientRect();
+          const controls = [...workbench.querySelectorAll<HTMLElement>(
+            "input, select, textarea, button",
+          )].filter((control) => {
+            const style = getComputedStyle(control);
+            const rect = control.getBoundingClientRect();
+            return style.display !== "none" && style.visibility !== "hidden" &&
+              rect.width > 0 && rect.height > 0;
+          });
+          return {
+            outside: controls.flatMap((control) => {
+              const rect = control.getBoundingClientRect();
+              return rect.left >= owner.left - 0.5 && rect.right <= owner.right + 0.5
+                ? []
+                : [{
+                    label: control.getAttribute("aria-label") ??
+                      control.textContent?.trim() ?? control.tagName,
+                    left: rect.left,
+                    ownerLeft: owner.left,
+                    ownerRight: owner.right,
+                    right: rect.right,
+                  }];
+            }),
+            documentOverflow:
+              document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          };
+        });
+      expect(libraryGeometry).toEqual({
+        documentOverflow: false,
+        outside: [],
+      });
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 30_000);
 
   it("keeps film-still Agent-length copy clear of the footer", async () => {
     let runtime: LayoutRuntime | undefined;

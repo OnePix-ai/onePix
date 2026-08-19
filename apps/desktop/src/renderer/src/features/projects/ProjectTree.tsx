@@ -160,6 +160,7 @@ function ProjectGroup({
         {renaming ? (
           <InlineRename
             cancelLabel={t("workspace.project.cancelRename")}
+            className="inline-rename--project"
             initialValue={project.display_name}
             inputLabel={t("workspace.project.renameInput", { name: project.display_name })}
             onCancel={() => {
@@ -543,6 +544,7 @@ function TaskRow({
 
 function InlineRename({
   cancelLabel,
+  className,
   initialValue,
   inputLabel,
   onCancel,
@@ -550,6 +552,7 @@ function InlineRename({
   saveLabel,
 }: {
   readonly cancelLabel: string;
+  readonly className?: string;
   readonly initialValue: string;
   readonly inputLabel: string;
   readonly onCancel: () => void;
@@ -575,7 +578,7 @@ function InlineRename({
     if (!saved) setFocusAfterFailure(true);
   };
   return (
-    <span className="inline-rename">
+    <span className={`inline-rename${className === undefined ? "" : ` ${className}`}`}>
       <input
         aria-label={inputLabel}
         disabled={saving}
