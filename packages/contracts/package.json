@@ -3,12 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "license": "Apache-2.0",
+  "sideEffects": false,
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./agent": "./src/agent.ts",
     "./batch": "./src/batch.ts",
-    "./history": "./src/history.ts"
+    "./history": "./src/history.ts",
+    "./settings": "./src/settings.ts"
   },
   "dependencies": {
     "@onepix/agent-contracts": "workspace:*",

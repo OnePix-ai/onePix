@@ -125,6 +125,32 @@ const providerLimits = {
   retry_max_delay_ms: 5_000,
   total_timeout_ms: 60_000,
 };
+const fixtureCapabilitySelection = Object.freeze({
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+});
+const fixtureCapabilityCatalog = Object.freeze({
+  defaults: Object.freeze({
+    image: fixtureCapabilitySelection,
+    speech: fixtureCapabilitySelection,
+    text: fixtureCapabilitySelection,
+    vision: fixtureCapabilitySelection,
+  }),
+  entries: Object.freeze(["image", "speech", "text", "video", "vision"].map(
+    (capability) => Object.freeze({
+      alias: "Production",
+      capability,
+      enabled: true,
+      model_display_name: "fixture",
+      model_id: fixtureCapabilitySelection.model_id,
+      profile_id: fixtureCapabilitySelection.profile_id,
+      provider_display_name: "Deterministic",
+      provider_id: fixtureCapabilitySelection.provider_id,
+      verified: true,
+    }),
+  )),
+});
 function directModel(adapterId, providerId, modelId, capability) {
   return {
     adapter: { id: adapterId, version: "1.0.0" },
@@ -946,26 +972,7 @@ ipcMain.handle(historyFixtureChannel, (_event, request) => {
 ipcMain.handle(providerFixtureChannel, (_event, request) => {
   switch (request?.operation) {
     case "capabilityCatalog":
-      return Object.freeze({
-        defaults: Object.freeze({}),
-        entries: Object.freeze(providerProfiles.flatMap((profile) =>
-          profile.models.flatMap((model) => model.capabilities.flatMap((capability) =>
-            capability === "workflow"
-              ? []
-              : [Object.freeze({
-                  alias: profile.alias,
-                  capability,
-                  enabled: profile.enabled,
-                  model_display_name: model.model_id,
-                  model_id: model.model_id,
-                  profile_id: profile.profile_id,
-                  provider_display_name: profile.display_name,
-                  provider_id: profile.provider_id,
-                  verified: model.verified,
-                })]
-          ))
-        )),
-      });
+      return fixtureCapabilityCatalog;
     case "catalog":
       return [];
     case "templates":

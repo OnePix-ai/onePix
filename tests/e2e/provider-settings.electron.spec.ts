@@ -509,6 +509,10 @@ test("persists two same-named-LLM aliases with stable safe identities across res
   try {
     const first = await launch(profilePath, 1280, 800);
     firstApp = first.app;
+    await first.page.getByTestId("configuration-nav").getByRole("button", {
+      exact: true,
+      name: "Settings",
+    }).click();
     await expect(first.page.getByText("Utility ready")).toBeVisible();
 
     for (const alias of ["Production", "Staging"]) {
@@ -537,6 +541,10 @@ test("persists two same-named-LLM aliases with stable safe identities across res
     firstApp = undefined;
     const restarted = await launch(profilePath, 1280, 800);
     restartedApp = restarted.app;
+    await restarted.page.getByTestId("configuration-nav").getByRole("button", {
+      exact: true,
+      name: "Settings",
+    }).click();
     await expect(restarted.page.getByText("Utility ready")).toBeVisible();
     const afterRestart = await providerDiagnostics(restartedApp);
     const createdAfter = afterRestart.profileIdentities.filter(

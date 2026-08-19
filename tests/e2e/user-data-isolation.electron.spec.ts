@@ -81,7 +81,11 @@ test("persists authoritative settings only below home across Electron profile re
 
   const first = await launch(homeRoot, firstUserData);
   try {
-    await first.page.locator(".language-preference__control button").nth(2).click();
+    await first.page.getByRole("button", { name: /^(?:Settings|设置)$/u }).click();
+    await first.page.getByRole("combobox", {
+      name: /^(?:Interface language|界面语言)$/u,
+    })
+      .selectOption("zh-CN");
     await expect.poll(() =>
       first.page.evaluate(() => document.documentElement.lang)
     ).toBe("zh-CN");

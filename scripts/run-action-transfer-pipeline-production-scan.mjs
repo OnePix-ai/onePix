@@ -53,7 +53,7 @@ function assertActionTransferFixtureGuard(source) {
     throw new Error("Action Transfer pipeline Action Transfer local task guard is missing");
   }
   if (
-    !/providerTasks\s*:\s*fixtureCapabilities\s*\?\s*undefined\s*:\s*\{[\s\S]*?actionTransferTaskServices/u
+    !/providerTasks\s*:\s*fixtureCapabilities\s*&&\s*!providerTaskFixtures\s*\?\s*undefined\s*:\s*\{[\s\S]*?actionTransferTaskServices/u
       .test(source)
   ) {
     throw new Error("Action Transfer pipeline Action Transfer provider registration guard is missing");

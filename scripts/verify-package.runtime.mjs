@@ -96,12 +96,16 @@ const RAW_PROVIDER_MATERIAL =
 const AUTHORIZATION_VALUE =
   /(?:["'`]authorization\s*:\s*(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,}|authorization\s*=\s*["'`]\s*(?:basic|bearer)\s+[A-Za-z0-9._~+/=-]{4,})/iu;
 const KNOWN_PROVIDER_KEY =
-  /(?:sk-(?:proj-)?[A-Za-z0-9_-]{20,}|AIzaSy[A-Za-z0-9_-]{24,}|(?:AKIA|ASIA)[A-Z0-9]{16})/u;
+  /(?:sk-proj-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9]{20,}|AIzaSy[A-Za-z0-9_-]{24,}|(?:AKIA|ASIA)[A-Z0-9]{16})/u;
 const GOVERNED_PROVIDER_SOURCE_PATHS = new Set([
   ...PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST,
   ...WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS,
   ...DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS,
   ...SPEECH_PROVIDERS_PROVIDER_SOURCE_PATHS,
+]);
+const ALLOWED_MAIN_BUILD_RESOURCE_PATHS = new Set([
+  "resources/knowledge/creative-briefing.v1.json",
+  "resources/knowledge/video-storytelling.v1.json",
 ]);
 const SENSITIVE_RAW_PROPERTY = new Set([
   "rawbody",
@@ -162,6 +166,7 @@ const EXPECTED_API_KEYS = [
   "providers",
   "resource",
   "settings",
+  "storage",
   "task",
   "templates",
   "updates",
@@ -339,6 +344,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
     "elevate.exe",
     "ffmpeg",
     "licenses",
+    "native",
     "skills",
     "templates",
     "third-party",
@@ -348,6 +354,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
     "app.asar",
     "ffmpeg",
     "licenses",
+    "native",
     "skills",
     "templates",
     "third-party",
@@ -782,7 +789,8 @@ export function validateProviderCoreBuildInputManifest(
       typeof input !== "object" ||
       JSON.stringify(Object.keys(input).sort()) !== JSON.stringify(["path", "sha256"]) ||
       typeof input.path !== "string" ||
-      !/^(?:apps|packages|scripts)\/[A-Za-z0-9_./-]+\.(?:ts|tsx|js|mjs|cjs)$/u.test(input.path) ||
+      (!/^(?:apps|packages|scripts)\/[A-Za-z0-9_./-]+\.(?:ts|tsx|js|mjs|cjs)$/u.test(input.path) &&
+        !ALLOWED_MAIN_BUILD_RESOURCE_PATHS.has(input.path)) ||
       input.path.includes("..") ||
       input.path <= previous ||
       typeof input.sha256 !== "string" ||
@@ -5302,10 +5310,11 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
       ],
       {
         detached: false,
-        env: {
-          ...(context.environment ?? context.env),
-          ELECTRON_ENABLE_LOGGING: "1",
-        },
+        env: isolatedSmokeEnvironment(
+          context.platform,
+          profilePath,
+          context.environment ?? context.env ?? {},
+        ),
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
@@ -5364,6 +5373,29 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
     throw smokeFailure;
   }
   console.log(`Native unpacked-app smoke passed for ${executable}.`);
+}
+
+export function isolatedSmokeEnvironment(platform, profilePath, environment) {
+  if (
+    platform !== "darwin" &&
+    platform !== "linux" &&
+    platform !== "win32"
+  ) {
+    throw new TypeError("Packaged smoke platform is unsupported");
+  }
+  if (
+    typeof profilePath !== "string" ||
+    !isAbsolute(profilePath) ||
+    profilePath.includes("\0")
+  ) {
+    throw new TypeError("Packaged smoke home is invalid");
+  }
+  return Object.freeze({
+    ...environment,
+    ELECTRON_ENABLE_LOGGING: "1",
+    HOME: profilePath,
+    USERPROFILE: profilePath,
+  });
 }
 
 async function readExpectedTemplateIdentities() {
@@ -5941,7 +5973,6 @@ export async function waitForRendererHealth(
           ? "DevTools target list must contain exactly one page target and it must be the trusted Renderer"
           : "Trusted Renderer target has not settled";
     } catch (error) {
-      targetObservation = undefined;
       lastProbeError = error instanceof Error ? error.message : String(error);
     }
     const remaining = deadline - currentTime();

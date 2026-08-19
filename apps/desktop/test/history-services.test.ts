@@ -254,9 +254,12 @@ describe("desktop history projection", () => {
         run(taskId, "standard", createdAt, status),
         metadata(taskId, createStandardInput({
           mode: "fixed",
-          schema_version: 1,
+          schema_version: 2,
+          speech: { mode: "direct", selection: SELECTION },
           text: title,
+          text_selection: SELECTION,
           title,
+          visual: SELECTION,
         }, { defaultTemplate: TEMPLATE })),
         storyboard(taskId, title),
       ));
@@ -360,9 +363,12 @@ describe("desktop history projection", () => {
         run(taskId as TaskId, "standard", "2026-08-12T09:00:00.000Z", status),
         metadata(taskId as TaskId, createStandardInput({
           mode: "fixed",
-          schema_version: 1,
+          schema_version: 2,
+          speech: { mode: "direct", selection: SELECTION },
           text: title,
+          text_selection: SELECTION,
           title,
+          visual: SELECTION,
         }, { defaultTemplate: TEMPLATE })),
       ));
     }

@@ -35,7 +35,7 @@ const relativePathPattern =
   /(^|[\s'"(=]|:)(?:\.\.?[\\/]|(?:[A-Za-z0-9][A-Za-z0-9._-]*[\\/])+[A-Za-z0-9][A-Za-z0-9._-]*)/u;
 const timestampedTaskIdPattern = /^[0-9]{8}_[0-9]{6}_[a-z0-9]+$/u;
 const legacyTaskIdPattern = /^task[_-]+[a-z0-9][a-z0-9_-]*$/u;
-const credentialRefValuePattern = /^credential_[a-z0-9]{26}$/u;
+const forbiddenOpaqueValuePattern = /^credential_[a-z0-9]{26}$/u;
 const providerSnapshotIdPattern = /(?:^|\W)provider_snapshot_[a-z0-9]{64}(?:$|\W)/iu;
 const rendererRelativeEndpointPathPattern =
   /^\/v[1-9][0-9]*(?:\/[A-Za-z0-9._~-]+)*$/u;
@@ -163,12 +163,12 @@ function hasRendererSensitivePathSegment(value: string): boolean {
   return value.split("/").some((segment) =>
     legacyTaskIdPattern.test(segment) ||
     timestampedTaskIdPattern.test(segment) ||
-    credentialRefValuePattern.test(segment) ||
+    forbiddenOpaqueValuePattern.test(segment) ||
     providerSnapshotIdPattern.test(segment)
   );
 }
 
-function containsCredentialRefSegment(value: string): boolean {
+function containsForbiddenOpaqueSegment(value: string): boolean {
   return value.split(/[._:/-]+/u).some(isCredentialKey);
 }
 
@@ -437,7 +437,7 @@ export const opaqueExternalTaskRefSchema = z.string()
   .regex(/^[A-Za-z0-9._:/-]{1,256}$/u)
   .refine(
     (value) =>
-      !containsCredentialRefSegment(value) &&
+      !containsForbiddenOpaqueSegment(value) &&
       !isUnsafeContractString(value) &&
       !urlShapePattern.test(value),
     "Expected an opaque external task reference",

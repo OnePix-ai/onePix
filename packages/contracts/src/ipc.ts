@@ -10,18 +10,23 @@ import {
 } from "@onepix/domain";
 import { renderCanvasSchema } from "@onepix/media";
 import {
+  adapterIdentitySchema,
+  displayNameSchema,
   providerAliasSchema,
   providerCapabilitySchema,
+  providerCredentialKindSchema,
   providerDescriptorSchema,
+  providerEndpointSchema,
   providerExecutionLimitsSchema,
+  providerIdSchema,
   modelDescriptorSchema,
+  modelIdSchema,
   providerEditableFieldNameSchema,
   providerProfileIdSchema,
   providerTemplateIdSchema,
   providerTemplateSchema,
   cloneRendererSafeMetadataValue,
-  safeProviderProfileSchema,
-  safeProviderProfileV4Schema,
+  resultOriginsSchema,
   strictJsonRecordSchema,
   workflowIdSchema,
   workflowCatalogEntrySchema,
@@ -278,17 +283,17 @@ const cacheClearValueSchema = z.object({
   removed: cacheStatusSchema,
 }).strict();
 const providerProfileFields = {
-  adapter: safeProviderProfileV4Schema.shape.adapter,
+  adapter: adapterIdentitySchema,
   alias: providerAliasSchema,
-  credential_kind: safeProviderProfileV4Schema.shape.credential_kind,
-  credential_required: safeProviderProfileV4Schema.shape.credential_required,
-  display_name: safeProviderProfileV4Schema.shape.display_name,
-  enabled: safeProviderProfileV4Schema.shape.enabled,
-  limits: safeProviderProfileV4Schema.shape.limits,
-  models: safeProviderProfileV4Schema.shape.models,
-  endpoint: safeProviderProfileV4Schema.shape.endpoint,
-  provider_id: safeProviderProfileV4Schema.shape.provider_id,
-  result_origins: safeProviderProfileV4Schema.shape.result_origins,
+  credential_kind: providerCredentialKindSchema,
+  credential_required: z.literal(false).optional(),
+  display_name: displayNameSchema,
+  enabled: z.boolean(),
+  limits: providerExecutionLimitsSchema,
+  models: z.array(modelDescriptorSchema).min(1),
+  endpoint: providerEndpointSchema,
+  provider_id: providerIdSchema,
+  result_origins: resultOriginsSchema,
   template_id: providerTemplateIdSchema,
   template_version: z.number().int().safe().positive(),
 };
@@ -477,7 +482,7 @@ const providerSetDefaultRequestSchema = z.object({
   }
 });
 const providerSetDefaultValueSchema = providerSetDefaultRequestSchema.extend({
-  provider_id: safeProviderProfileSchema.shape.provider_id,
+  provider_id: providerIdSchema,
 }).strict();
 const providerCredentialInputSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -500,12 +505,12 @@ const providerCredentialSetRequestSchema = providerProfileIdRequestSchema.extend
 const providerConnectionTestValueSchema = z.object({
   mode: z.enum(["local-validation", "remote-safe"]),
   model_id: z.string().min(1).max(128),
-  provider_id: safeProviderProfileSchema.shape.provider_id,
+  provider_id: providerIdSchema,
 }).strict();
 const rendererCapabilitySelectionSchema = z.object({
-  model_id: safeProviderProfileV4Schema.shape.models.element.shape.model_id,
+  model_id: modelIdSchema,
   profile_id: providerProfileIdSchema,
-  provider_id: safeProviderProfileSchema.shape.provider_id,
+  provider_id: providerIdSchema,
   workflow_id: workflowIdSchema.optional(),
 }).strict();
 export const rendererCapabilityCatalogEntrySchema = z.object({
@@ -513,10 +518,10 @@ export const rendererCapabilityCatalogEntrySchema = z.object({
   capability: providerCapabilitySchema,
   enabled: z.boolean(),
   model_display_name: z.string().min(1).max(256),
-  model_id: safeProviderProfileV4Schema.shape.models.element.shape.model_id,
+  model_id: modelIdSchema,
   profile_id: providerProfileIdSchema,
   provider_display_name: z.string().min(1).max(256),
-  provider_id: safeProviderProfileSchema.shape.provider_id,
+  provider_id: providerIdSchema,
   verified: z.boolean(),
   workflow_display_name: z.string().min(1).max(256).optional(),
   workflow_id: workflowIdSchema.optional(),

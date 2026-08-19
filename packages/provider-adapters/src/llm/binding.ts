@@ -6,6 +6,11 @@ import {
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 
+import {
+  llmProviderCodecIds,
+  type LlmProviderCodecId,
+} from "./provider-codecs/contracts.js";
+
 const requiredBindingFieldNames = Object.freeze([
   "auth",
   "base_path",
@@ -60,7 +65,7 @@ const llmProtocolBindingObjectSchema = z.object({
   auth: z.enum(["bearer", "api-key", "none", "optional-bearer"]),
   base_path: providerBasePathSchema,
   chat_path: canonicalOperationPathSchema,
-  codec: z.enum(["openai-chat", "azure-openai-v1", "cloudflare-openai"]),
+  codec: z.enum(llmProviderCodecIds),
   credential_placement: llmCredentialPlacementSchema.nullable(),
   endpoint_policy: z.enum([
     "fixed-https",
@@ -95,7 +100,7 @@ export interface LlmProtocolBinding {
   readonly auth: "bearer" | "api-key" | "none" | "optional-bearer";
   readonly base_path: string;
   readonly chat_path: string;
-  readonly codec: "openai-chat" | "azure-openai-v1" | "cloudflare-openai";
+  readonly codec: LlmProviderCodecId;
   readonly credential_placement: LlmCredentialPlacement | null;
   readonly endpoint_policy:
     | "fixed-https"

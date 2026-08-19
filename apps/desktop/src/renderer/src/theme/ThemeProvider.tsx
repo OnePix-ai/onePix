@@ -1,5 +1,7 @@
-import type { ThemePreference } from "@onepix/contracts";
-import { themePreferenceSchema } from "@onepix/contracts";
+import {
+  themePreferenceSchema,
+  type ThemePreference,
+} from "@onepix/contracts/settings";
 import {
   createContext,
   useCallback,

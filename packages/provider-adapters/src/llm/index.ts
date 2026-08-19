@@ -26,5 +26,7 @@ export {
 } from "./response.js";
 export {
   codecFor,
+  llmProviderCodecIds,
   type LlmProviderCodec,
+  type LlmProviderCodecId,
 } from "./provider-codecs/index.js";

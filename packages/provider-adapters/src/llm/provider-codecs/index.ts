@@ -15,7 +15,11 @@ import type {
 } from "./contracts.js";
 import { openAiChatCodec } from "./openai-chat.js";
 
-export type { LlmProviderCodec } from "./contracts.js";
+export {
+  llmProviderCodecIds,
+  type LlmProviderCodec,
+  type LlmProviderCodecId,
+} from "./contracts.js";
 
 export function codecFor(bindingValue: LlmProtocolBinding): LlmProviderCodec {
   try {

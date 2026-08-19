@@ -11,14 +11,14 @@ import {
 import {
   providerCredentialKindSchema,
   type ProviderCredentialKind,
-} from "./credential.js";
+} from "./credential-kind.js";
 import {
   providerBasePathSchema,
   providerEndpointSchema,
   providerExecutionLimitsSchema,
   type ProviderEndpoint,
   type ProviderExecutionLimits,
-} from "./snapshot.js";
+} from "./endpoint.js";
 
 export const providerTemplateIdSchema = z.string()
   .regex(/^[a-z][a-z0-9.-]{0,63}$/u);

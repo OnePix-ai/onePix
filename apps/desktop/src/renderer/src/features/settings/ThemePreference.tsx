@@ -1,4 +1,6 @@
-import type { ThemePreference as ThemePreferenceValue } from "@onepix/contracts";
+import type {
+  ThemePreference as ThemePreferenceValue,
+} from "@onepix/contracts/settings";
 
 import { useSettings } from "../../settings/SettingsProvider.js";
 import { useTheme } from "../../theme/ThemeProvider.js";

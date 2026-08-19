@@ -16,6 +16,7 @@ import {
   createProfileFromTemplate,
   listLlmProtocolBindings,
   listProviderTemplates,
+  llmProviderCodecIds,
   llmBindingKey,
   llmProtocolBindingForProfile,
   llmProtocolBindingSchema,
@@ -109,6 +110,15 @@ const evidenceText = await readFile(
   "utf8",
 );
 const evidenceManifest = evidenceManifestSchema.parse(JSON.parse(evidenceText));
+
+it("publishes one frozen finite codec identity authority", () => {
+  expect(llmProviderCodecIds).toEqual([
+    "openai-chat",
+    "azure-openai-v1",
+    "cloudflare-openai",
+  ]);
+  expect(Object.isFrozen(llmProviderCodecIds)).toBe(true);
+});
 
 function bindingFacts(binding: ReturnType<typeof listLlmProtocolBindings>[number]) {
   const {
