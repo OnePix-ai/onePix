@@ -334,4 +334,73 @@ describe("Speech providers production boundaries", () => {
       await rm(aliasRoot, { force: true, recursive: true });
     }
   });
+
+  it("allows only the home-isolated Quick Create Electron fixture roots", async () => {
+    const playwrightRoot = join(repositoryRoot, "test-results", "playwright");
+    await mkdir(playwrightRoot, { recursive: true });
+    const storageRoot = await mkdtemp(join(
+      playwrightRoot,
+      "speech-providers-home-isolated-electron-",
+    ));
+    const fixture = join(
+      repositoryRoot,
+      "tests",
+      "e2e",
+      "fixtures",
+      "onepix-home-electron-main.cjs",
+    );
+    const externalRoot = await mkdtemp(join(
+      tmpdir(),
+      "onepix-speech-providers-home-isolated-external-",
+    ));
+    const home = join(storageRoot, "home");
+    const userData = join(storageRoot, "electron-user-data");
+    try {
+      const args = [
+        "--inspect=0",
+        "--remote-debugging-port=0",
+        "--force-color-profile=srgb",
+        "--lang=en-US",
+        fixture,
+        home,
+        userData,
+      ];
+      const context = { phase: "e2e", repositoryRoot };
+      const options = {
+        cwd: repositoryRoot,
+        env: {
+          ONEPIX_E2E_TEST_MODE: "1",
+          ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
+        },
+      };
+
+      expect(isProviderCoreQuickCreateElectronInvocationAllowed(context, args, options))
+        .toBe(true);
+      expect(isProviderCoreQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 5), args[6], args[5]],
+        options,
+      )).toBe(false);
+      expect(isProviderCoreQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 5), join(tmpdir(), "home"), join(tmpdir(), "electron-user-data")],
+        options,
+      )).toBe(false);
+      expect(isProviderCoreQuickCreateElectronInvocationAllowed(
+        context,
+        [...args.slice(0, 4), join(repositoryRoot, "package.json"), ...args.slice(5)],
+        options,
+      )).toBe(false);
+      await symlink(externalRoot, home, process.platform === "win32" ? "junction" : "dir");
+      expect(isProviderCoreQuickCreateElectronInvocationAllowed(context, args, options))
+        .toBe(false);
+      await rm(home, { force: true });
+      await symlink(externalRoot, userData, process.platform === "win32" ? "junction" : "dir");
+      expect(isProviderCoreQuickCreateElectronInvocationAllowed(context, args, options))
+        .toBe(false);
+    } finally {
+      await rm(storageRoot, { force: true, recursive: true });
+      await rm(externalRoot, { force: true, recursive: true });
+    }
+  });
 });

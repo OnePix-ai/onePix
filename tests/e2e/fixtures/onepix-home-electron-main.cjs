@@ -20,12 +20,59 @@ function exactAbsoluteRoot(value, label) {
 
 const home = exactAbsoluteRoot(homeRoot, "home");
 const userData = exactAbsoluteRoot(userDataRoot, "userData");
-if (home === userData || path.relative(home, userData) === ".onepix") {
+const storageRoot = path.dirname(home);
+if (
+  home === userData ||
+  path.dirname(userData) !== storageRoot ||
+  home !== path.join(storageRoot, "home") ||
+  userData !== path.join(storageRoot, "electron-user-data")
+) {
   throw new TypeError("onePix fixture roots must remain independent");
 }
 
-fs.mkdirSync(home, { mode: 0o700, recursive: true });
-fs.mkdirSync(userData, { mode: 0o700, recursive: true });
+function exactOwnedStorageRoot() {
+  const repositoryRoot = path.resolve(__dirname, "..", "..", "..");
+  const exactRepositoryRoot = fs.realpathSync(repositoryRoot);
+  const child = path.relative(repositoryRoot, storageRoot);
+  const segments = child.split(path.sep);
+  if (
+    child === "" ||
+    child === ".." ||
+    child.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(child) ||
+    segments.length < 3 ||
+    segments[0] !== "test-results" ||
+    segments[1] !== "playwright"
+  ) {
+    throw new TypeError("onePix fixture storage root is invalid");
+  }
+  let current = exactRepositoryRoot;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    const metadata = fs.lstatSync(current);
+    if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+      throw new TypeError("onePix fixture storage root is invalid");
+    }
+  }
+  return fs.realpathSync(storageRoot);
+}
+
+function createOwnedRoot(root, name) {
+  fs.mkdirSync(root, { mode: 0o700, recursive: true });
+  const exactStorageRoot = exactOwnedStorageRoot();
+  const metadata = fs.lstatSync(root);
+  if (
+    !metadata.isDirectory() ||
+    metadata.isSymbolicLink() ||
+    fs.realpathSync(root) !== path.join(exactStorageRoot, name)
+  ) {
+    throw new TypeError(`onePix ${name} fixture root is invalid`);
+  }
+}
+
+exactOwnedStorageRoot();
+createOwnedRoot(home, "home");
+createOwnedRoot(userData, "electron-user-data");
 
 app.setPath("home", home);
 app.setPath("userData", userData);

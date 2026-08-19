@@ -730,11 +730,23 @@ function hasOnlyNonSymlinkDirectories(root, candidate) {
   return true;
 }
 
+function isMissingOrExactNonSymlinkDirectory(path, expectedRealpath) {
+  try {
+    const metadata = lstatSync(path);
+    return metadata.isDirectory() &&
+      !metadata.isSymbolicLink() &&
+      realpathSync(path) === expectedRealpath;
+  } catch (error) {
+    return error !== null &&
+      typeof error === "object" &&
+      error.code === "ENOENT";
+  }
+}
+
 export function isProviderCoreQuickCreateElectronInvocationAllowed(context, args, options) {
   if (
     context?.phase !== "e2e" ||
     !Array.isArray(args) ||
-    args.length !== 6 ||
     args[0] !== "--inspect=0" ||
     args[1] !== "--remote-debugging-port=0" ||
     args[2] !== "--force-color-profile=srgb" ||
@@ -744,6 +756,59 @@ export function isProviderCoreQuickCreateElectronInvocationAllowed(context, args
   ) {
     return false;
   }
+  if (args.length === 7) {
+    try {
+      const repository = realpathSync(context.repositoryRoot);
+      const fixture = join(
+        repository,
+        "tests",
+        "e2e",
+        "fixtures",
+        "onepix-home-electron-main.cjs",
+      );
+      const exactFixture = exactNodeEntrypoint(args[4]);
+      const cwd = realpathSync(options.cwd);
+      const home = args[5];
+      const userData = args[6];
+      if (
+        typeof home !== "string" ||
+        typeof userData !== "string" ||
+        !isAbsolute(home) ||
+        !isAbsolute(userData) ||
+        resolve(home) !== home ||
+        resolve(userData) !== userData
+      ) {
+        return false;
+      }
+      const storageRoot = dirname(home);
+      const playwrightRootPath = join(repository, "test-results", "playwright");
+      const playwrightRoot = realpathSync(playwrightRootPath);
+      const exactStorageRoot = realpathSync(storageRoot);
+      const storageMetadata = lstatSync(storageRoot);
+      return args[4] === fixture &&
+        exactFixture === fixture &&
+        options.cwd === repository &&
+        cwd === repository &&
+        home === join(storageRoot, "home") &&
+        userData === join(storageRoot, "electron-user-data") &&
+        isExactPathDescendant(playwrightRootPath, storageRoot) &&
+        hasOnlyNonSymlinkDirectories(repository, storageRoot) &&
+        storageMetadata.isDirectory() &&
+        !storageMetadata.isSymbolicLink() &&
+        isExactPathDescendant(playwrightRoot, exactStorageRoot) &&
+        isMissingOrExactNonSymlinkDirectory(
+          home,
+          join(exactStorageRoot, "home"),
+        ) &&
+        isMissingOrExactNonSymlinkDirectory(
+          userData,
+          join(exactStorageRoot, "electron-user-data"),
+        );
+    } catch {
+      return false;
+    }
+  }
+  if (args.length !== 6) return false;
   const profileArgument = args[5];
   if (typeof profileArgument !== "string" || !profileArgument.startsWith("--user-data-dir=")) {
     return false;
