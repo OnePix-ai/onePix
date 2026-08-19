@@ -73,7 +73,7 @@ const DIRECT_FACTS = Object.freeze({
     formats: ["mp3", "wav"],
     request_codec: "gemini-tts",
     response_codec: "json-base64",
-    synthesize_path: "/models",
+    synthesize_path: "/interactions",
     voice_catalog: "builtin",
   },
   "minimax-tts": {

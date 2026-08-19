@@ -16,6 +16,8 @@ import {
   composeProviderRequestTarget,
   composeProviderResourceActionTarget,
 } from "../http/request-target.js";
+import { composeLocalProviderRequestTarget } from
+  "../internal/provider-local-http-authority.js";
 import type { DirectTtsProtocolBinding } from "./binding.js";
 import { directTtsProtocolBindingForProfile } from "./catalog.js";
 import {
@@ -117,7 +119,17 @@ export function validateTtsRequestAuthority(
 }
 
 function requestTarget(authority: TtsRequestAuthority): URL {
-  const { binding, model, profile, request } = authority;
+  const { binding, profile, request } = authority;
+  if (profile.endpoint.kind === "local-http") {
+    return composeLocalProviderRequestTarget(
+      profile.endpoint.origin,
+      binding.base_path,
+      binding.synthesize_path,
+      "POST",
+      "non-idempotent-submit",
+      { kind: "none" },
+    );
+  }
   if (binding.request_codec === "elevenlabs") {
     return composeProviderResourceActionTarget(
       profile.endpoint.origin,
@@ -127,12 +139,10 @@ function requestTarget(authority: TtsRequestAuthority): URL {
     );
   }
   if (binding.request_codec === "gemini-tts") {
-    return composeProviderResourceActionTarget(
+    return composeProviderRequestTarget(
       profile.endpoint.origin,
       binding.base_path,
       binding.synthesize_path,
-      model.model_id,
-      "generateContent",
     );
   }
   return composeProviderRequestTarget(
@@ -152,15 +162,12 @@ function buildRequestBody(authority: TtsRequestAuthority): Uint8Array {
       return jsonBody(buildOpenAiSpeechPayload(model.model_id, request));
     case "gemini-tts":
       return jsonBody({
-        contents: [{ parts: [{ text: request.text }] }],
-        generationConfig: {
-          responseModalities: ["AUDIO"],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: request.voice },
-            },
-          },
+        generation_config: {
+          speech_config: [{ voice: request.voice }],
         },
+        input: request.text,
+        model: model.model_id,
+        response_format: { type: "audio" },
       });
     case "mimo-audio-chat":
       return jsonBody({

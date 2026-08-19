@@ -14,7 +14,7 @@ const directDefinitions = [
   binding("azure-ai-speech", "api-key", "", { kind: "header-api-key", name: "ocp-apim-subscription-key" }, "resource-https", ["mp3", "wav"], "ssml", "binary", "/cognitiveservices/v1", "remote"),
   binding("chatterbox-local", "none", "/v1", null, "loopback", ["mp3", "wav"], "openai-speech", "binary", "/audio/speech", "validated-id"),
   binding("elevenlabs", "api-key", "/v1", { kind: "header-api-key", name: "xi-api-key" }, "fixed-https", ["mp3", "wav"], "elevenlabs", "binary", "/text-to-speech", "remote"),
-  binding("google-gemini-tts", "api-key", "/v1beta", { kind: "header-api-key", name: "x-goog-api-key" }, "fixed-https", ["mp3", "wav"], "gemini-tts", "json-base64", "/models", "builtin"),
+  binding("google-gemini-tts", "api-key", "/v1beta", { kind: "header-api-key", name: "x-goog-api-key" }, "fixed-https", ["mp3", "wav"], "gemini-tts", "json-base64", "/interactions", "builtin"),
   binding("minimax-tts", "bearer", "/v1", { kind: "bearer" }, "fixed-https", ["mp3", "wav"], "minimax-t2a", "json-hex", "/t2a_v2", "remote"),
   binding("siliconflow-speech", "bearer", "/v1", { kind: "bearer" }, "fixed-https", ["mp3", "wav"], "openai-speech", "binary", "/audio/speech", "validated-id"),
   binding("xiaomi-mimo-tts", "api-key", "/v1", { kind: "header-api-key", name: "api-key" }, "fixed-https", ["mp3", "wav"], "mimo-audio-chat", "audio-chat-json", "/chat/completions", "builtin"),

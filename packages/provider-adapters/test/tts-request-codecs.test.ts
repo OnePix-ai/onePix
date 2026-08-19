@@ -105,7 +105,7 @@ describe("bounded direct TTS request codecs", () => {
     ],
     [
       "google-gemini-tts",
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-tts-preview:generateContent",
+      "https://generativelanguage.googleapis.com/v1beta/interactions",
       [{ kind: "header-api-key", name: "x-goog-api-key" }],
       "application/json",
     ],
@@ -186,7 +186,7 @@ describe("bounded direct TTS request codecs", () => {
       '{"input":"Hello <world> & friends","model":"fnlp/MOSS-TTSD-v0.5","response_format":"wav","speed":1,"voice":"voice-test"}',
     );
     expect(build("google-gemini-tts")).toBe(
-      '{"contents":[{"parts":[{"text":"Hello <world> & friends"}]}],"generationConfig":{"responseModalities":["AUDIO"],"speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":"voice-test"}}}}}',
+      '{"generation_config":{"speech_config":[{"voice":"voice-test"}]},"input":"Hello <world> & friends","model":"gemini-3.1-flash-tts-preview","response_format":{"type":"audio"}}',
     );
     expect(build("xiaomi-mimo-tts")).toBe(
       '{"audio":{"format":"wav","voice":"voice-test"},"messages":[{"content":"Hello <world> & friends","role":"assistant"}],"model":"mimo-v2.5-tts","stream":false}',

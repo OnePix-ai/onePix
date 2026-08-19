@@ -20,3 +20,8 @@ export {
   validateTtsRequestAuthority,
   type TtsRequestDeadline,
 } from "./request.js";
+export {
+  decodeTtsResponse,
+  MAX_DIRECT_TTS_AUDIO_BYTES,
+  type DecodedTtsAudio,
+} from "./response.js";
