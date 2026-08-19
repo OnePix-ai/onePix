@@ -178,6 +178,7 @@ beforeAll(async () => {
     bytes: wav,
     correlation_id: correlation,
     format: "wav",
+    input_format: "auto",
     task_id: taskA,
   }, new AbortController().signal)).bytes;
   verifiedMp3 = (await processor.process({
@@ -185,6 +186,7 @@ beforeAll(async () => {
     bytes: wav,
     correlation_id: correlation,
     format: "mp3",
+    input_format: "auto",
     task_id: taskB,
   }, new AbortController().signal)).bytes;
   workflowCatalog = await loadUtilityWorkflowCatalog({

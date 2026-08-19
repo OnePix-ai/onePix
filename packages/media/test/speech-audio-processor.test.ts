@@ -161,6 +161,7 @@ function request(
     bytes: new Uint8Array([1, 2, 3, 4]),
     correlation_id: CORRELATION_ID,
     format,
+    input_format: "auto",
     task_id: TASK_ID,
     ...overrides,
   };
@@ -259,6 +260,22 @@ describe("VerifiedSpeechAudioProcessor", () => {
     expect(result.bytes).not.toBe(expectedBytes);
     expect(Object.isFrozen(result)).toBe(true);
     expect(workspace.cleanupCalls).toBe(1);
+  });
+
+  it("pins raw PCM input arguments before provider-controlled bytes", async () => {
+    const { processor, runner, workspace } = await fixture("wav");
+
+    await processor.process(request("wav", {
+      input_format: "pcm-s16le-24000-mono",
+    }), new AbortController().signal);
+
+    expect(runner.calls[0]?.argv).toEqual([
+      "-nostdin", "-hide_banner", "-loglevel", "error",
+      "-f", "s16le", "-ar", "24000", "-ac", "1", "-i", "pipe:0",
+      "-map_metadata", "-1", "-vn", "-sn", "-dn",
+      "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le",
+      workspace.candidate!.path,
+    ]);
   });
 
   it("rejects invalid bounds before allocating a workspace", async () => {
