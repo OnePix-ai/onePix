@@ -10,6 +10,7 @@ import {
   type ImageToVideoCapabilityEntry,
   type PreparedProviderWorkflowRefresh,
   type ProviderModelCatalogRefresh,
+  type ProviderVoiceCatalogResult,
   type ProviderUtilityControl,
   type WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
@@ -71,6 +72,7 @@ import {
 } from "./llm-composition.js";
 import {
   createUtilityTtsRegistration,
+  createUtilityTtsVoiceCatalogSource,
   isUtilityTtsTemplateIdentity,
 } from "./tts-composition.js";
 
@@ -141,6 +143,10 @@ interface RegistryBundle {
   readonly modelRefreshers: ReadonlyMap<
     string,
     (signal: AbortSignal) => Promise<readonly import("@onepix/model-ports").ModelDescriptor[]>
+  >;
+  readonly voiceCatalogs: ReadonlyMap<
+    string,
+    import("@onepix/provider-adapters").TtsVoiceCatalogSource
   >;
   readonly registry: ImmutableProviderRegistrySnapshot;
 }
@@ -260,6 +266,40 @@ export class UtilityProviderHost implements ProviderUtilityControl {
       });
     } catch (error) {
       throw normalizeHostError(error, "CONFIG_INVALID");
+    }
+  }
+
+  async listVoices(
+    profileId: ProviderProfileId,
+    modelId: string,
+  ): Promise<ProviderVoiceCatalogResult> {
+    this.#assertAvailable();
+    const source = this.#active?.voiceCatalogs.get(voiceCatalogKey(profileId, modelId));
+    if (source === undefined) throw new UtilityProviderHostError("CONFIG_INVALID");
+    try {
+      return source.list();
+    } catch (error) {
+      throw normalizeHostError(error, "CONFIG_INVALID");
+    }
+  }
+
+  async refreshVoices(
+    profileId: ProviderProfileId,
+    modelId: string,
+    signal: AbortSignal,
+  ): Promise<ProviderVoiceCatalogResult> {
+    this.#assertAvailable();
+    const active = this.#active;
+    const source = active?.voiceCatalogs.get(voiceCatalogKey(profileId, modelId));
+    if (active === undefined || source === undefined) {
+      throw new UtilityProviderHostError("CONFIG_INVALID");
+    }
+    try {
+      const refreshed = await source.refresh(signal);
+      if (this.#active !== active) throw new UtilityProviderHostError("CONFIG_INVALID");
+      return refreshed;
+    } catch (error) {
+      throw normalizeHostError(error, signal.aborted ? "CANCELLED" : "CONFIG_INVALID");
     }
   }
 
@@ -666,6 +706,10 @@ function buildRegistry(
     string,
     (signal: AbortSignal) => Promise<readonly import("@onepix/model-ports").ModelDescriptor[]>
   >();
+  const voiceCatalogs = new Map<
+    string,
+    import("@onepix/provider-adapters").TtsVoiceCatalogSource
+  >();
   const runningHubProviderDigests = new Set(snapshot.profiles.filter((profile) =>
     profile.provider_id === "runninghub" &&
     profile.adapter.id === "runninghub" &&
@@ -712,6 +756,18 @@ function buildRegistry(
         profile,
         snapshot,
       });
+      const voiceCatalog = createUtilityTtsVoiceCatalogSource({
+        clock: dependencies.clock,
+        concurrency,
+        ...(directSpeech === undefined ? {} : { http: directSpeech.http }),
+        profile,
+        snapshot,
+      });
+      if (voiceCatalog !== undefined) {
+        const model = profile.models[0];
+        if (model === undefined) throw new TypeError("Direct Speech model is unavailable");
+        voiceCatalogs.set(voiceCatalogKey(profile.profile_id, model.model_id), voiceCatalog);
+      }
       if (profile.enabled) {
         if (directSpeech === undefined) {
           throw new TypeError("Direct Speech dependencies are unavailable");
@@ -825,7 +881,11 @@ function buildRegistry(
     registrations: ordered,
     snapshot,
   });
-  return Object.freeze({ connectionTests, modelRefreshers, registry });
+  return Object.freeze({ connectionTests, modelRefreshers, registry, voiceCatalogs });
+}
+
+function voiceCatalogKey(profileId: string, modelId: string): string {
+  return JSON.stringify([profileId, modelId]);
 }
 
 function requiredSpeech(

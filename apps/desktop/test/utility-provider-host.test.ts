@@ -573,6 +573,171 @@ describe("UtilityProviderHost", () => {
     expect(http.requests).toEqual([]);
   });
 
+  it("lists repository voices and validated custom IDs without provider I/O", async () => {
+    const providerIds = ["xiaomi-mimo-tts", "siliconflow-speech"] as const;
+    const profiles = providerIds.map((providerId) => directTtsProfile(
+      DIRECT_TTS_BINDINGS.findIndex((binding) => binding.provider_id === providerId),
+      true,
+    ));
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles,
+      revision: 704,
+      schema_version: 4,
+    });
+    const speechRequests: ProviderHttpRequestInput[] = [];
+    const { host, http } = hostHarness({
+      directSpeech: {
+        finalizer: { async finalize(): Promise<never> { throw new Error("unused"); } },
+        http: {
+          async request(input): Promise<never> {
+            speechRequests.push(input);
+            throw new Error("Voice listing must not call HTTP");
+          },
+        },
+      },
+    });
+    await host.applyStartupSnapshot(configured);
+
+    const builtIn = await host.listVoices(
+      profiles[0]!.profile_id,
+      profiles[0]!.models[0]!.model_id,
+    );
+    const custom = await host.listVoices(
+      profiles[1]!.profile_id,
+      profiles[1]!.models[0]!.model_id,
+    );
+
+    expect(builtIn.custom_voice_id_allowed).toBe(false);
+    expect(builtIn.catalog?.voices.map(({ voice_id }) => voice_id)).toContain(
+      "mimo_default",
+    );
+    expect(custom).toMatchObject({
+      catalog: { stale: false, voices: [] },
+      custom_voice_id_allowed: true,
+    });
+    expect(speechRequests).toEqual([]);
+    expect(http.requests).toEqual([]);
+  });
+
+  it("refreshes one remote catalog through the exact Speech transport", async () => {
+    const bindingIndex = DIRECT_TTS_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "elevenlabs",
+    );
+    const profile = directTtsProfile(bindingIndex, true);
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 705,
+      schema_version: 4,
+    });
+    const speechRequests: ProviderHttpRequestInput[] = [];
+    const { host, http } = hostHarness({
+      directSpeech: {
+        finalizer: { async finalize(): Promise<never> { throw new Error("unused"); } },
+        http: {
+          async request(input) {
+            speechRequests.push(input);
+            return {
+              body: new TextEncoder().encode(JSON.stringify({
+                voices: [
+                  { name: "Zulu", voice_id: "voice-z" },
+                  { name: "Alpha", voice_id: "voice-a" },
+                  { name: "Duplicate", voice_id: "voice-a" },
+                ],
+              })),
+              headers: { "content-type": "application/json" },
+              status: 200,
+            };
+          },
+        },
+      },
+    });
+    await host.applyStartupSnapshot(configured);
+
+    await expect(host.listVoices(
+      profile.profile_id,
+      profile.models[0]!.model_id,
+    )).resolves.toEqual({ catalog: null, custom_voice_id_allowed: false });
+    const refreshed = await host.refreshVoices(
+      profile.profile_id,
+      profile.models[0]!.model_id,
+      new AbortController().signal,
+    );
+
+    expect(refreshed.catalog?.voices.map(({ voice_id }) => voice_id)).toEqual([
+      "voice-a",
+      "voice-z",
+    ]);
+    expect(refreshed.catalog?.voices.every((voice) =>
+      voice.profile_id === profile.profile_id &&
+      voice.provider_id === profile.provider_id &&
+      voice.model_id === profile.models[0]!.model_id
+    )).toBe(true);
+    expect(speechRequests).toHaveLength(1);
+    expect(speechRequests[0]).toMatchObject({ method: "GET", operation: "read" });
+    expect("target" in speechRequests[0]!
+      ? speechRequests[0].target.href
+      : undefined).toBe("https://api.elevenlabs.io/v1/voices");
+    expect(http.requests).toEqual([]);
+  });
+
+  it("rejects malformed, oversized, overlong, and pre-aborted remote voice catalogs", async () => {
+    const bindingIndex = DIRECT_TTS_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "elevenlabs",
+    );
+    const profile = directTtsProfile(bindingIndex, true);
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 706,
+      schema_version: 4,
+    });
+    let body = new Uint8Array();
+    let requests = 0;
+    const { host, http } = hostHarness({
+      directSpeech: {
+        finalizer: { async finalize(): Promise<never> { throw new Error("unused"); } },
+        http: {
+          async request() {
+            requests += 1;
+            return {
+              body,
+              headers: { "content-type": "application/json" },
+              status: 200,
+            };
+          },
+        },
+      },
+    });
+    await host.applyStartupSnapshot(configured);
+    const refresh = (signal = new AbortController().signal) =>
+      host.refreshVoices(
+        profile.profile_id,
+        profile.models[0]!.model_id,
+        signal,
+      );
+
+    for (const unsafeBody of [
+      new TextEncoder().encode('{"voices":[],"voices":[]}'),
+      new TextEncoder().encode(`{"voices":[],"padding":"${"x".repeat(1_048_576)}"}`),
+      new TextEncoder().encode(JSON.stringify({
+        voices: Array.from({ length: 10_001 }, (_, index) => ({
+          voice_id: `voice-${index}`,
+        })),
+      })),
+    ]) {
+      body = unsafeBody;
+      await expect(refresh()).rejects.toThrow();
+    }
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(refresh(controller.signal)).rejects.toThrow();
+    expect(requests).toBe(3);
+    expect(http.requests).toEqual([]);
+  });
+
   it("isolates two direct TTS instances by credential, concurrency lane, and task artifact", async () => {
     const bindingIndex = DIRECT_TTS_BINDINGS.findIndex(
       ({ provider_id }) => provider_id === "siliconflow-speech",

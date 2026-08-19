@@ -8,8 +8,10 @@ import {
   providerConfigSnapshotSchema,
   credentialRefSchema,
   modelDescriptorSchema,
+  modelIdSchema,
   providerProfileIdSchema,
   providerSnapshotIdSchema,
+  voiceCatalogSchema,
   workflowCatalogEntrySchema,
   type ProviderConfigSnapshot,
   type ModelDescriptor,
@@ -74,6 +76,7 @@ import {
   libraryUtilityCommandSchema,
   libraryUtilityEventSchema,
 } from "./library.js";
+import type { ProviderVoiceCatalogResult } from "./provider-voice-catalog.js";
 
 export const utilityStartupRequestId = "utility_startup";
 export const preparedProviderRegistryIdSchema = z.string().regex(
@@ -279,6 +282,18 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     ...providerUtilityEnvelope,
     profile_id: providerProfileIdSchema,
     type: z.literal("provider.model-refresh"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    model_id: modelIdSchema,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.voice-list"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    model_id: modelIdSchema,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.voice-refresh"),
   }).strict(),
   z.object({
     ...providerUtilityEnvelope,
@@ -529,6 +544,22 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({
     ...providerUtilityEnvelope,
+    catalog: voiceCatalogSchema.nullable(),
+    custom_voice_id_allowed: z.boolean(),
+    model_id: modelIdSchema,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.voices-listed"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
+    catalog: voiceCatalogSchema.nullable(),
+    custom_voice_id_allowed: z.boolean(),
+    model_id: modelIdSchema,
+    profile_id: providerProfileIdSchema,
+    type: z.literal("provider.voices-refreshed"),
+  }).strict(),
+  z.object({
+    ...providerUtilityEnvelope,
     capabilities: z.array(actionTransferCapabilityEntrySchema).max(256),
     type: z.literal("provider.action-transfer-cataloged"),
   }).strict(),
@@ -606,6 +637,8 @@ export interface ProviderModelCatalogRefresh {
   readonly stale: false;
 }
 
+export type ProviderVoiceCatalogRefresh = ProviderVoiceCatalogResult;
+
 export interface PreparedProviderWorkflowRefresh
 extends PreparedProviderRegistry {
   readonly profile_id: ProviderProfileId;
@@ -641,6 +674,15 @@ export interface ProviderUtilityControl {
     profile_id: ProviderProfileId,
     signal: AbortSignal,
   ): Promise<ProviderModelCatalogRefresh>;
+  listVoices(
+    profile_id: ProviderProfileId,
+    model_id: string,
+  ): Promise<ProviderVoiceCatalogResult>;
+  refreshVoices(
+    profile_id: ProviderProfileId,
+    model_id: string,
+    signal: AbortSignal,
+  ): Promise<ProviderVoiceCatalogRefresh>;
   prepareWorkflowRefresh(
     profile_id: ProviderProfileId,
     snapshot: ProviderConfigSnapshot,

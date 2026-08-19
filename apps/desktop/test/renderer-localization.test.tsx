@@ -131,6 +131,9 @@ function localizedApi(settings: OnePixApi["settings"] = {
       refreshModels: async () => {
         throw new Error("No provider");
       },
+      refreshVoices: async () => {
+        throw new Error("No provider");
+      },
       remove: async () => { throw new Error("No provider"); },
       refreshWorkflows: async () => {
         throw new Error("No provider");
@@ -144,6 +147,10 @@ function localizedApi(settings: OnePixApi["settings"] = {
       update: async () => {
         throw new Error("No provider");
       },
+      voices: async () => ({
+        catalog: null,
+        custom_voice_id_allowed: false,
+      }),
       workflowCatalog: async () => [],
     },
     resource: {

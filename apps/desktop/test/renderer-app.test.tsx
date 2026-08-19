@@ -865,6 +865,10 @@ function createApiHarness(
       i2vCatalog,
       list: providerList,
       refreshModels: providerRefreshModels,
+      refreshVoices: async () => ({
+        catalog: null,
+        custom_voice_id_allowed: false,
+      }),
       remove: async ({ profile_id }) => ({ profile_id }),
       refreshWorkflows: providerRefresh,
       setCredential: providerSetCredential,
@@ -875,6 +879,10 @@ function createApiHarness(
       templates: async () => [...PROVIDER_TEMPLATES],
       test: providerTest,
       update: providerUpsert,
+      voices: async () => ({
+        catalog: null,
+        custom_voice_id_allowed: false,
+      }),
       workflowCatalog,
     },
     resource: {

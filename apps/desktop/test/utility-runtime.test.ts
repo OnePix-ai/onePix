@@ -254,6 +254,10 @@ async function unusedModelRefresh(): Promise<never> {
   throw new Error("Model refresh is unused");
 }
 
+async function unusedVoiceCatalog(): Promise<never> {
+  throw new Error("Voice catalog is unused");
+}
+
 class FakeCoordinator implements TaskCoordinator {
   readonly calls: string[] = [];
   interrupted: readonly TaskId[] = [];
@@ -453,6 +457,22 @@ describe("createUtilityRuntime", () => {
           profile_id: profileId,
           stale: false,
         }),
+        listVoices: async () => ({
+          catalog: null,
+          custom_voice_id_allowed: false,
+        }),
+        refreshVoices: async (profileId, modelId) => ({
+          catalog: {
+            model_id: modelId,
+            profile_id: profileId,
+            provider_id: "elevenlabs",
+            revision: 1,
+            schema_version: 1,
+            stale: false,
+            voices: [],
+          },
+          custom_voice_id_allowed: false,
+        }),
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async (snapshot) => {
           calls.push(`prepare:${snapshot.snapshot_id}`);
@@ -597,6 +617,43 @@ describe("createUtilityRuntime", () => {
     expect(JSON.stringify(port.posted.at(-1))).not.toMatch(
       /credential|endpoint|path|proxy|secret|snapshot|https?:/iu,
     );
+
+    port.emit({
+      model_id: "eleven_multilingual_v2",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000011",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.voice-list",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      catalog: null,
+      custom_voice_id_allowed: false,
+      model_id: "eleven_multilingual_v2",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      type: "provider.voices-listed",
+    });
+
+    port.emit({
+      model_id: "eleven_multilingual_v2",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000012",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.voice-refresh",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      catalog: {
+        model_id: "eleven_multilingual_v2",
+        profile_id: "provider_profile_01j00000000000000000000000",
+      },
+      custom_voice_id_allowed: false,
+      model_id: "eleven_multilingual_v2",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      type: "provider.voices-refreshed",
+    });
 
     const postedBeforeDuplicate = port.posted.length;
     port.emit({
@@ -799,6 +856,8 @@ describe("createUtilityRuntime", () => {
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
         refreshModels: unusedModelRefresh,
+        listVoices: unusedVoiceCatalog,
+        refreshVoices: unusedVoiceCatalog,
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => ({
           prepared_id: "provider_prepared_01j00000000000000000000000",
@@ -860,6 +919,8 @@ describe("createUtilityRuntime", () => {
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
         refreshModels: unusedModelRefresh,
+        listVoices: unusedVoiceCatalog,
+        refreshVoices: unusedVoiceCatalog,
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: () => new Promise((_resolve, reject) => {
           rejectPrepare = reject;
@@ -912,6 +973,8 @@ describe("createUtilityRuntime", () => {
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
         refreshModels: unusedModelRefresh,
+        listVoices: unusedVoiceCatalog,
+        refreshVoices: unusedVoiceCatalog,
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => ({
           prepared_id: "provider_prepared_01j00000000000000000000000",
@@ -967,6 +1030,8 @@ describe("createUtilityRuntime", () => {
           snapshot_id: providerSnapshot.snapshot_id,
         }),
         refreshModels: unusedModelRefresh,
+        listVoices: unusedVoiceCatalog,
+        refreshVoices: unusedVoiceCatalog,
         prepareWorkflowRefresh: (_profileId, _snapshot, signal) => {
           refreshSignal = signal;
           return new Promise((_resolve, reject) => {
@@ -1015,6 +1080,8 @@ describe("createUtilityRuntime", () => {
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
         refreshModels: unusedModelRefresh,
+        listVoices: unusedVoiceCatalog,
+        refreshVoices: unusedVoiceCatalog,
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => {
           throw Object.assign(new Error("digest mismatch /private/path"), {

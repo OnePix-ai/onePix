@@ -19,6 +19,8 @@ export interface OnePixUserDataLayout {
   readonly settingsBackupFile: string;
   readonly settingsFile: string;
   readonly tasksRoot: string;
+  readonly voiceCatalogsBackupFile: string;
+  readonly voiceCatalogsFile: string;
   readonly workspaceRoot: string;
   readonly workflowMappingsFile: string;
 }
@@ -76,6 +78,11 @@ function projectLayout(
     settingsBackupFile: paths.join(backupsRoot, "settings.json.previous"),
     settingsFile: paths.join(configRoot, "settings.json"),
     tasksRoot: paths.join(dataRoot, "tasks"),
+    voiceCatalogsBackupFile: paths.join(
+      backupsRoot,
+      "voice-catalogs.json.previous",
+    ),
+    voiceCatalogsFile: paths.join(configRoot, "voice-catalogs.json"),
     workspaceRoot: paths.join(dataRoot, "workspace"),
     workflowMappingsFile: paths.join(dataRoot, "workflow-mappings.json"),
   };

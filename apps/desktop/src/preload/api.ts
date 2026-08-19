@@ -8,6 +8,8 @@ import {
   type IpcResponse,
   type BatchActivityV1,
   type ProviderModelCatalogRefresh,
+  providerVoiceCatalogResultSchema,
+  type ProviderVoiceCatalogResult,
   type LibraryMutationResultV1,
   type ProjectFilePageV1,
   type ProjectFilePreviewV1,
@@ -194,6 +196,14 @@ export interface OnePixApi {
         typeof ipcChannels.providerModelRefresh
       >["profile_id"],
     ): Promise<ProviderModelCatalogRefresh>;
+    refreshVoices(
+      profileId: IpcRequest<
+        typeof ipcChannels.providerVoiceRefresh
+      >["profile_id"],
+      modelId: IpcRequest<
+        typeof ipcChannels.providerVoiceRefresh
+      >["model_id"],
+    ): Promise<ProviderVoiceCatalogResult>;
     remove(
       command: IpcRequest<typeof ipcChannels.providerRemove>,
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerRemove>>;
@@ -217,6 +227,14 @@ export interface OnePixApi {
     update(
       command: IpcRequest<typeof ipcChannels.providerUpdate>,
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerList>["profiles"][number]>;
+    voices(
+      profileId: IpcRequest<
+        typeof ipcChannels.providerVoiceList
+      >["profile_id"],
+      modelId: IpcRequest<
+        typeof ipcChannels.providerVoiceList
+      >["model_id"],
+    ): Promise<ProviderVoiceCatalogResult>;
     workflowCatalog(): Promise<readonly WorkflowCatalogEntry[]>;
     refreshWorkflows(
       profileId: IpcRequest<
@@ -821,6 +839,26 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
           throw invalidResponse();
         }
       },
+      refreshVoices: async (
+        profileId: IpcRequest<
+          typeof ipcChannels.providerVoiceRefresh
+        >["profile_id"],
+        modelId: IpcRequest<
+          typeof ipcChannels.providerVoiceRefresh
+        >["model_id"],
+      ) => {
+        try {
+          return providerVoiceCatalogResultSchema.parse(
+            await invoke(ipcChannels.providerVoiceRefresh, {
+              model_id: modelId,
+              profile_id: profileId,
+            }),
+          );
+        } catch (error) {
+          if (error instanceof OnePixApiError) throw error;
+          throw invalidResponse();
+        }
+      },
       remove: (command: IpcRequest<typeof ipcChannels.providerRemove>) =>
         invoke(ipcChannels.providerRemove, command),
       setCredential: (
@@ -850,6 +888,26 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         );
         if (profile === undefined) throw invalidResponse();
         return profile;
+      },
+      voices: async (
+        profileId: IpcRequest<
+          typeof ipcChannels.providerVoiceList
+        >["profile_id"],
+        modelId: IpcRequest<
+          typeof ipcChannels.providerVoiceList
+        >["model_id"],
+      ) => {
+        try {
+          return providerVoiceCatalogResultSchema.parse(
+            await invoke(ipcChannels.providerVoiceList, {
+              model_id: modelId,
+              profile_id: profileId,
+            }),
+          );
+        } catch (error) {
+          if (error instanceof OnePixApiError) throw error;
+          throw invalidResponse();
+        }
       },
       workflowCatalog: async () =>
         (await invoke(ipcChannels.providerWorkflowCatalog, {})).workflows,

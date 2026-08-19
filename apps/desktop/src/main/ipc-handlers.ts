@@ -325,6 +325,14 @@ export interface IpcHandlerDependencies {
     refreshModels(
       profileId: ProviderProfileId,
     ): Promise<ProviderModelCatalogRefresh>;
+    listVoices(
+      profileId: ProviderProfileId,
+      modelId: string,
+    ): Promise<import("@onepix/contracts").ProviderVoiceCatalogResult>;
+    refreshVoices(
+      profileId: ProviderProfileId,
+      modelId: string,
+    ): Promise<import("@onepix/contracts").ProviderVoiceCatalogResult>;
     remove(command: ProviderProfileRemoveCommand): Promise<ProviderProfileRemovedResult>;
     setDefault(command: ProviderDefaultSetCommand): Promise<ProviderDefaultSetResult>;
     update(command: ProviderProfileUpdateCommand): Promise<ProviderProfileMutationResult>;
@@ -1406,6 +1414,33 @@ class HandlerRegistration implements Registration {
             .refreshModels(providerRequest.profile_id);
           this.#requireLiveEntry(entry);
           return refreshed;
+        });
+      case ipcChannels.providerVoiceList: {
+        this.#requireUtilityReady();
+        const entry = this.#getOrCreateEntry(sender, frame, send);
+        const providerRequest = request as IpcRequest<
+          typeof ipcChannels.providerVoiceList
+        >;
+        const result = await this.#dependencies.providerConfiguration.listVoices(
+          providerRequest.profile_id,
+          providerRequest.model_id,
+        );
+        this.#requireLiveEntry(entry);
+        return result;
+      }
+      case ipcChannels.providerVoiceRefresh:
+        return this.#serializeProviderWrite(async () => {
+          this.#requireUtilityReady();
+          const entry = this.#getOrCreateEntry(sender, frame, send);
+          const providerRequest = request as IpcRequest<
+            typeof ipcChannels.providerVoiceRefresh
+          >;
+          const result = await this.#dependencies.providerConfiguration.refreshVoices(
+            providerRequest.profile_id,
+            providerRequest.model_id,
+          );
+          this.#requireLiveEntry(entry);
+          return result;
         });
       case ipcChannels.providerWorkflowRefresh:
         return this.#serializeProviderWrite(async () => {

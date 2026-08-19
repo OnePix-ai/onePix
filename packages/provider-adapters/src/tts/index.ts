@@ -22,9 +22,16 @@ export {
 } from "./provider-codecs/index.js";
 export {
   buildTtsRequest,
+  buildTtsVoiceCatalogRequest,
   validateTtsRequestAuthority,
   type TtsRequestDeadline,
 } from "./request.js";
+export {
+  createTtsVoiceCatalogSource,
+  type TtsVoiceCatalogDependencies,
+  type TtsVoiceCatalogResult,
+  type TtsVoiceCatalogSource,
+} from "./voice-catalog.js";
 export {
   decodeTtsResponse,
   MAX_DIRECT_TTS_AUDIO_BYTES,

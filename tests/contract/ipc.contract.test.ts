@@ -125,6 +125,7 @@ describe("desktop IPC contract exports", () => {
       | "i2vCatalog"
       | "list"
       | "refreshModels"
+      | "refreshVoices"
       | "remove"
       | "refreshWorkflows"
       | "setCredential"
@@ -132,6 +133,7 @@ describe("desktop IPC contract exports", () => {
       | "templates"
       | "test"
       | "update"
+      | "voices"
       | "workflowCatalog"
     >();
     expectTypeOf<keyof OnePixApi["task"]>().toEqualTypeOf<

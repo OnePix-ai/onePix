@@ -1484,6 +1484,7 @@ export function createUtilityRuntime(
       controller:
         command.type === "provider.test" ||
           command.type === "provider.model-refresh" ||
+          command.type === "provider.voice-refresh" ||
           command.type === "provider.workflow-refresh"
           ? new AbortController()
           : undefined,
@@ -1807,6 +1808,43 @@ export function createUtilityRuntime(
             });
             return;
           }
+          case "provider.voice-list": {
+            const listed = await host.listVoices(
+              command.profile_id,
+              command.model_id,
+            );
+            finishProviderRequest(state, () => {
+              post({
+                ...listed,
+                model_id: command.model_id,
+                profile_id: command.profile_id,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.voices-listed",
+              });
+            });
+            return;
+          }
+          case "provider.voice-refresh": {
+            const refreshed = await host.refreshVoices(
+              command.profile_id,
+              command.model_id,
+              controller!.signal,
+            );
+            finishProviderRequest(state, () => {
+              post({
+                ...refreshed,
+                model_id: command.model_id,
+                profile_id: command.profile_id,
+                request_id: command.request_id,
+                schema_version: 1,
+                timestamp: clock.now().toISOString(),
+                type: "provider.voices-refreshed",
+              });
+            });
+            return;
+          }
         }
       })
       .catch((error: unknown) => {
@@ -1972,6 +2010,8 @@ export function createUtilityRuntime(
       case "provider.removal-renew":
       case "provider.test":
       case "provider.model-refresh":
+      case "provider.voice-list":
+      case "provider.voice-refresh":
       case "provider.connection-capabilities":
       case "provider.action-transfer-catalog":
       case "provider.i2v-catalog":

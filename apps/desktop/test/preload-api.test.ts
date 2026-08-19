@@ -597,6 +597,16 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
           stale: false,
         },
       };
+    case ipcChannels.providerVoiceList:
+      return {
+        ok: true,
+        value: { catalog: null, custom_voice_id_allowed: false },
+      };
+    case ipcChannels.providerVoiceRefresh:
+      return {
+        ok: true,
+        value: { catalog: null, custom_voice_id_allowed: true },
+      };
     case ipcChannels.providerWorkflowCatalog:
       return { ok: true, value: { workflows: WORKFLOW_CATALOG } };
     case ipcChannels.providerWorkflowRefresh:
@@ -1016,12 +1026,14 @@ describe("createOnePixApi", () => {
       "i2vCatalog",
       "list",
       "refreshModels",
+      "refreshVoices",
       "remove",
       "setCredential",
       "setDefault",
       "templates",
       "test",
       "update",
+      "voices",
       "workflowCatalog",
       "refreshWorkflows",
     ]);
@@ -1098,12 +1110,14 @@ describe("createOnePixApi", () => {
       "i2vCatalog",
       "list",
       "refreshModels",
+      "refreshVoices",
       "remove",
       "setCredential",
       "setDefault",
       "templates",
       "test",
       "update",
+      "voices",
       "workflowCatalog",
       "refreshWorkflows",
     ]);
@@ -1225,6 +1239,14 @@ describe("createOnePixApi", () => {
       profile_id: PROVIDER_PROFILE_ID,
       stale: false,
     });
+    await expect(api.providers.voices(
+      PROVIDER_PROFILE_ID,
+      "eleven_multilingual_v2",
+    )).resolves.toEqual({ catalog: null, custom_voice_id_allowed: false });
+    await expect(api.providers.refreshVoices(
+      PROVIDER_PROFILE_ID,
+      "eleven_multilingual_v2",
+    )).resolves.toEqual({ catalog: null, custom_voice_id_allowed: true });
     await expect(api.task.prepare()).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.start("task_1", PIPELINE_REQUEST, DEFAULT_WORKSPACE))
       .resolves.toEqual({ task_id: "task_1" });
@@ -1304,6 +1326,20 @@ describe("createOnePixApi", () => {
       {
         channel: ipcChannels.providerModelRefresh,
         request: { profile_id: PROVIDER_PROFILE_ID },
+      },
+      {
+        channel: ipcChannels.providerVoiceList,
+        request: {
+          model_id: "eleven_multilingual_v2",
+          profile_id: PROVIDER_PROFILE_ID,
+        },
+      },
+      {
+        channel: ipcChannels.providerVoiceRefresh,
+        request: {
+          model_id: "eleven_multilingual_v2",
+          profile_id: PROVIDER_PROFILE_ID,
+        },
       },
       { channel: ipcChannels.taskPrepare, request: {} },
       {

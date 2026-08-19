@@ -1215,6 +1215,8 @@ function createHarness(options: {
     providerMutations: [] as unknown[],
     providerI2vCatalog: 0,
     providerModelRefresh: [] as string[],
+    providerVoiceList: [] as Array<{ modelId: string; profileId: string }>,
+    providerVoiceRefresh: [] as Array<{ modelId: string; profileId: string }>,
     providerRefresh: [] as string[],
     providerTest: [] as Array<{ profileId: string; signal: AbortSignal }>,
     providerWorkflowCatalog: 0,
@@ -1522,6 +1524,14 @@ function createHarness(options: {
           profile_id: profileId,
           stale: false as const,
         };
+      },
+      listVoices: async (profileId, modelId) => {
+        effects.providerVoiceList.push({ modelId, profileId });
+        return { catalog: null, custom_voice_id_allowed: false };
+      },
+      refreshVoices: async (profileId, modelId) => {
+        effects.providerVoiceRefresh.push({ modelId, profileId });
+        return { catalog: null, custom_voice_id_allowed: true };
       },
       refreshWorkflows: async (profileId) => {
         effects.providerRefresh.push(profileId);
@@ -3258,6 +3268,39 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify(response)).not.toMatch(
       /credential|endpoint|prepared|proxy|secret|snapshot|https?:/iu,
     );
+  });
+
+  it("authorizes only profile-and-model voice operations", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const list = handlerFor(harness, ipcChannels.providerVoiceList);
+    const refresh = handlerFor(harness, ipcChannels.providerVoiceRefresh);
+    const request = {
+      model_id: "eleven_multilingual_v2",
+      profile_id: PROVIDER_PROFILE_ID,
+    };
+
+    await expect(refresh(harness.event, { ...request, raw_voices: [] }))
+      .resolves.toMatchObject({
+        error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+        ok: false,
+      });
+    await expect(list(harness.event, request)).resolves.toEqual({
+      ok: true,
+      value: { catalog: null, custom_voice_id_allowed: false },
+    });
+    await expect(refresh(harness.event, request)).resolves.toEqual({
+      ok: true,
+      value: { catalog: null, custom_voice_id_allowed: true },
+    });
+    expect(harness.effects.providerVoiceList).toEqual([{
+      modelId: "eleven_multilingual_v2",
+      profileId: PROVIDER_PROFILE_ID,
+    }]);
+    expect(harness.effects.providerVoiceRefresh).toEqual([{
+      modelId: "eleven_multilingual_v2",
+      profileId: PROVIDER_PROFILE_ID,
+    }]);
   });
 
   it("prepares and activates refresh for a disabled credentialed RunningHub profile", async () => {

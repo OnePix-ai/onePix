@@ -3,17 +3,20 @@ import type {
   PreparedProviderWorkflowRefresh,
   ProviderActivationResult,
   ProviderModelCatalogRefresh,
+  ProviderVoiceCatalogResult,
   ProviderRemovalReservationId,
   WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
 import {
   providerProfileDraftSchema,
+  voiceCatalogSchema,
   type CredentialRef,
   type ProviderConfigSnapshot,
   type ProviderProfileDraft,
   type ProviderProfileId,
   type ProviderSnapshotId,
   type SafeProviderProfileV4,
+  type VoiceCatalog,
 } from "@onepix/model-ports";
 import { canonicalProviderJson } from "@onepix/provider-adapters";
 
@@ -37,6 +40,8 @@ import {
   withProviderRemovalLease,
   type ProviderRemovalLeaseOptions,
 } from "./provider-removal-lease.js";
+import type { ProviderVoiceCatalogRecord } from
+  "./provider-voice-catalog-store.js";
 
 interface ProviderConfigurationUtility {
   activeSnapshotId(): ProviderSnapshotId | null;
@@ -68,6 +73,14 @@ interface ProviderConfigurationUtility {
   refreshModels?(
     profileId: ProviderProfileId,
   ): Promise<ProviderModelCatalogRefresh>;
+  listVoices?(
+    profileId: ProviderProfileId,
+    modelId: string,
+  ): Promise<ProviderVoiceCatalogResult>;
+  refreshVoices?(
+    profileId: ProviderProfileId,
+    modelId: string,
+  ): Promise<ProviderVoiceCatalogResult>;
   restartAndApply(
     snapshot: ProviderConfigSnapshot,
   ): Promise<ProviderActivationResult>;
@@ -86,12 +99,18 @@ export interface ProviderConfigurationCoordinatorDependencies {
   readonly removalLeaseOptions?: Omit<ProviderRemovalLeaseOptions, "settleFailure">;
   readonly settings: PersistentProviderSettingsServiceContract;
   readonly utility: ProviderConfigurationUtility;
+  readonly voiceCatalogs?: {
+    load(profileId: ProviderProfileId, modelId: string): Promise<ProviderVoiceCatalogRecord | undefined>;
+    markStale(profileId: ProviderProfileId, modelId: string): Promise<ProviderVoiceCatalogRecord | undefined>;
+    save(value: unknown): Promise<ProviderVoiceCatalogRecord>;
+  };
 }
 
 export class ProviderConfigurationCoordinator {
   readonly #credentials: ProviderCredentialGarbageCollector | undefined;
   readonly #settings: PersistentProviderSettingsServiceContract;
   readonly #utility: ProviderConfigurationUtility;
+  readonly #voiceCatalogs: ProviderConfigurationCoordinatorDependencies["voiceCatalogs"];
   readonly #removalLeaseOptions:
     | Omit<ProviderRemovalLeaseOptions, "settleFailure">
     | undefined;
@@ -102,6 +121,7 @@ export class ProviderConfigurationCoordinator {
     this.#credentials = dependencies.credentials;
     this.#settings = dependencies.settings;
     this.#utility = dependencies.utility;
+    this.#voiceCatalogs = dependencies.voiceCatalogs;
     this.#removalLeaseOptions = dependencies.removalLeaseOptions;
     this.#readySnapshotId = dependencies.initialSnapshotId;
   }
@@ -376,6 +396,140 @@ export class ProviderConfigurationCoordinator {
         stale: false as const,
       });
     });
+  }
+
+  listVoices(
+    profileId: ProviderProfileId,
+    modelId: string,
+  ): Promise<ProviderVoiceCatalogResult> {
+    return this.#enqueue(async () => {
+      const current = this.#assertVoiceCatalogAuthority(profileId, modelId);
+      const store = this.#voiceCatalogs;
+      if (store === undefined) throw providerConfigurationFailure();
+      const retained = await store.load(profileId, modelId).catch(() => {
+        throw providerConfigurationFailure();
+      });
+      if (retained !== undefined) {
+        this.#assertVoiceCatalogResult(
+          current,
+          profileId,
+          modelId,
+          retained,
+          false,
+          true,
+        );
+        return retained;
+      }
+      let listed: ProviderVoiceCatalogResult;
+      try {
+        listed = await (this.#utility.listVoices?.(profileId, modelId) ??
+          Promise.reject(providerConfigurationFailure()));
+      } catch {
+        throw providerConfigurationFailure();
+      }
+      this.#assertVoiceCatalogResult(current, profileId, modelId, listed, true);
+      if (listed.catalog === null) return Object.freeze({
+        catalog: null,
+        custom_voice_id_allowed: listed.custom_voice_id_allowed,
+      });
+      try {
+        return await store.save(listed);
+      } catch {
+        throw providerConfigurationFailure();
+      }
+    });
+  }
+
+  refreshVoices(
+    profileId: ProviderProfileId,
+    modelId: string,
+  ): Promise<ProviderVoiceCatalogResult> {
+    return this.#enqueue(async () => {
+      const current = this.#assertVoiceCatalogAuthority(profileId, modelId);
+      const store = this.#voiceCatalogs;
+      if (store === undefined) throw providerConfigurationFailure();
+      const retained = await store.load(profileId, modelId).catch(() => {
+        throw providerConfigurationFailure();
+      });
+      try {
+        const refreshed = await (this.#utility.refreshVoices?.(profileId, modelId) ??
+          Promise.reject(providerConfigurationFailure()));
+        this.#assertVoiceCatalogResult(
+          current,
+          profileId,
+          modelId,
+          refreshed,
+          false,
+        );
+        const catalog = voiceCatalogSchema.parse({
+          ...refreshed.catalog,
+          revision: (retained?.catalog.revision ?? 0) + 1,
+          stale: false,
+        });
+        return await store.save({
+          catalog,
+          custom_voice_id_allowed: refreshed.custom_voice_id_allowed,
+        });
+      } catch {
+        await store.markStale(profileId, modelId).catch(() => undefined);
+        throw providerConfigurationFailure();
+      }
+    });
+  }
+
+  #assertVoiceCatalogAuthority(
+    profileId: ProviderProfileId,
+    modelId: string,
+  ): ProviderConfigSnapshot {
+    const current = this.#settings.current();
+    if (
+      this.#readySnapshotId !== current.snapshot_id ||
+      this.#utility.activeSnapshotId() !== current.snapshot_id
+    ) {
+      throw providerConfigurationFailure();
+    }
+    const profile = current.profiles.find((candidate) =>
+      candidate.profile_id === profileId
+    );
+    const model = profile?.models.find((candidate) => candidate.model_id === modelId);
+    if (
+      profile === undefined ||
+      model === undefined ||
+      !profile.enabled ||
+      !model.verified ||
+      !model.capabilities.includes("speech") ||
+      model.provider_id !== profile.provider_id
+    ) {
+      throw providerConfigurationFailure();
+    }
+    return current;
+  }
+
+  #assertVoiceCatalogResult(
+    expectedSnapshot: ProviderConfigSnapshot,
+    profileId: ProviderProfileId,
+    modelId: string,
+    result: ProviderVoiceCatalogResult,
+    nullable: boolean,
+    staleAllowed = false,
+  ): void {
+    const profile = expectedSnapshot.profiles.find(({ profile_id }) =>
+      profile_id === profileId
+    );
+    const catalog: VoiceCatalog | null = result.catalog;
+    if (
+      this.#settings.current().snapshot_id !== expectedSnapshot.snapshot_id ||
+      profile === undefined ||
+      (!nullable && catalog === null) ||
+      (catalog !== null && (
+        catalog.profile_id !== profileId ||
+        catalog.provider_id !== profile.provider_id ||
+        catalog.model_id !== modelId ||
+        (!staleAllowed && catalog.stale)
+      ))
+    ) {
+      throw providerConfigurationFailure();
+    }
   }
 
   isReady(snapshotId: ProviderSnapshotId): boolean {

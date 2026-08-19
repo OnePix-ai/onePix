@@ -129,6 +129,8 @@ import { PersistentSettingsService } from "./settings-service.js";
 import { PersistentProviderCredentialService } from "./provider-credential-service.js";
 import { ProviderConfigurationCoordinator } from
   "./provider-configuration-coordinator.js";
+import { ProviderVoiceCatalogStore } from
+  "./provider-voice-catalog-store.js";
 import {
   ProviderCredentialBridgeHost,
   openProviderCredentialBridgeGeneration,
@@ -634,6 +636,14 @@ async function bootstrap(): Promise<void> {
     nextProfileId: () =>
       `provider_profile_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
   });
+  const providerVoiceCatalogs = new ProviderVoiceCatalogStore(
+    createAtomicFileAdapter(layout.configRoot, "voice-catalogs.json", {
+      previous: {
+        fileName: "voice-catalogs.json.previous",
+        root: layout.backupsRoot,
+      },
+    }),
+  );
   const supervisor = new UtilitySupervisor({
     clock: { now: () => new Date() },
     createChild: () =>
@@ -800,6 +810,7 @@ async function bootstrap(): Promise<void> {
     initialSnapshotId: providerSettings.current().snapshot_id,
     settings: providerSettings,
     utility: providerUtility,
+    voiceCatalogs: providerVoiceCatalogs,
   });
   const updateActivity = new WorkflowActivityGate({
     isReady: () => supervisor.isReady(),

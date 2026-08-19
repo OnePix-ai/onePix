@@ -69,6 +69,83 @@ export function buildTtsRequest(
   }
 }
 
+export function buildTtsVoiceCatalogRequest(
+  bindingValue: DirectTtsProtocolBinding,
+  profileValue: SafeProviderProfileV4,
+  deadlineValue: TtsRequestDeadline,
+): ProviderHttpRequestInput {
+  try {
+    const binding = pinTtsBinding(bindingValue);
+    const profile = assertProfileMatchesTemplate(pinTtsProfile(profileValue));
+    const deadline = snapshotDeadline(deadlineValue);
+    const catalogBinding = directTtsProtocolBindingForProfile(profile);
+    if (
+      canonicalProviderJson(catalogBinding) !== canonicalProviderJson(binding) ||
+      binding.template_id !== profile.template_id ||
+      binding.template_version !== profile.template_version ||
+      binding.provider_id !== profile.provider_id ||
+      binding.voice_catalog !== "remote" ||
+      profile.adapter.id !== "direct-tts" ||
+      profile.adapter.version !== "1.0.0" ||
+      !profile.enabled ||
+      !endpointMatchesPolicy(profile, binding.endpoint_policy) ||
+      !authMatchesProfile(binding, profile)
+    ) {
+      throw invalidTtsRequest();
+    }
+    const common = buildRequestCommon(binding, profile, deadline);
+    if (binding.provider_id === "azure-ai-speech") {
+      return Object.freeze({
+        ...common,
+        headers: Object.freeze({ accept: "application/json" }),
+        method: "GET" as const,
+        operation: "read" as const,
+        redirectPolicy: "reject" as const,
+        target: composeProviderRequestTarget(
+          profile.endpoint.origin,
+          "",
+          "/cognitiveservices/voices/list",
+        ),
+      });
+    }
+    if (binding.provider_id === "elevenlabs") {
+      return Object.freeze({
+        ...common,
+        headers: Object.freeze({ accept: "application/json" }),
+        method: "GET" as const,
+        operation: "read" as const,
+        redirectPolicy: "reject" as const,
+        target: composeProviderRequestTarget(
+          profile.endpoint.origin,
+          binding.base_path,
+          "/voices",
+        ),
+      });
+    }
+    if (binding.provider_id === "minimax-tts") {
+      return Object.freeze({
+        ...common,
+        body: jsonBody({ voice_type: "all" }),
+        headers: Object.freeze({
+          accept: "application/json",
+          "content-type": "application/json",
+        }),
+        method: "POST" as const,
+        operation: "read" as const,
+        redirectPolicy: "reject" as const,
+        target: composeProviderRequestTarget(
+          profile.endpoint.origin,
+          binding.base_path,
+          "/get_voice",
+        ),
+      });
+    }
+    throw invalidTtsRequest();
+  } catch {
+    throw invalidTtsRequest();
+  }
+}
+
 export function validateTtsRequestAuthority(
   bindingValue: DirectTtsProtocolBinding,
   profileValue: SafeProviderProfileV4,

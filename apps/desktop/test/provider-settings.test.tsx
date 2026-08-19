@@ -446,6 +446,10 @@ function harness(
         i2vCatalog: async () => [],
         list: async () => storedProfiles,
         refreshModels,
+        refreshVoices: async () => ({
+          catalog: null,
+          custom_voice_id_allowed: false,
+        }),
         remove,
         refreshWorkflows: async (profileId) => ({
           profile_id: profileId,
@@ -461,6 +465,10 @@ function harness(
         templates: async () => [...templates],
         test,
         update,
+        voices: async () => ({
+          catalog: null,
+          custom_voice_id_allowed: false,
+        }),
         workflowCatalog: async () => [],
       },
       resource: {

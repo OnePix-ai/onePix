@@ -26,6 +26,8 @@ describe("onePix user data layout", () => {
       settingsBackupFile: "/Users/alice/.onepix/config/backups/settings.json.previous",
       settingsFile: "/Users/alice/.onepix/config/settings.json",
       tasksRoot: "/Users/alice/.onepix/data/tasks",
+      voiceCatalogsBackupFile: "/Users/alice/.onepix/config/backups/voice-catalogs.json.previous",
+      voiceCatalogsFile: "/Users/alice/.onepix/config/voice-catalogs.json",
       workspaceRoot: "/Users/alice/.onepix/data/workspace",
       workflowMappingsFile: "/Users/alice/.onepix/data/workflow-mappings.json",
     });
@@ -41,6 +43,12 @@ describe("onePix user data layout", () => {
     );
     expect(layout.mediaCacheRoot).toBe(
       "C:\\Users\\alice\\.onepix\\cache\\media",
+    );
+    expect(layout.voiceCatalogsFile).toBe(
+      "C:\\Users\\alice\\.onepix\\config\\voice-catalogs.json",
+    );
+    expect(layout.voiceCatalogsBackupFile).toBe(
+      "C:\\Users\\alice\\.onepix\\config\\backups\\voice-catalogs.json.previous",
     );
   });
 

@@ -1,5 +1,9 @@
 export { productIdentity, type ProductIdentity } from "./brand.js";
 export {
+  providerVoiceCatalogResultSchema,
+  type ProviderVoiceCatalogResult,
+} from "./provider-voice-catalog.js";
+export {
   agentApprovalDecisionIpcSchema,
   agentAvailabilitySchema,
   agentChannelNames,
@@ -244,6 +248,7 @@ export {
   type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
   type ProviderModelCatalogRefresh,
+  type ProviderVoiceCatalogRefresh,
   type ProviderRemovalReservationId,
   providerRemovalReservationLeaseTimeoutMs,
   providerRemovalReservationRenewIntervalMs,

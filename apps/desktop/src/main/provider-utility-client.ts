@@ -1,11 +1,13 @@
 import {
   utilityCommandSchema,
+  providerVoiceCatalogResultSchema,
   type ActionTransferCapabilityEntry,
   type ImageToVideoCapabilityEntry,
   type ProviderActivationResult,
   type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
   type ProviderModelCatalogRefresh,
+  type ProviderVoiceCatalogResult,
   type ProviderRemovalReservationId,
   type PreparedProviderRegistry,
   type PreparedProviderWorkflowRefresh,
@@ -443,6 +445,68 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
         models: event.models,
         profile_id: event.profile_id,
         stale: false,
+      });
+    } catch {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+  }
+
+  async listVoices(
+    profileId: ProviderProfileId,
+    modelId: string,
+  ): Promise<ProviderVoiceCatalogResult> {
+    const event = await this.#request(
+      "provider.voices-listed",
+      (metadata) => ({
+        ...metadata,
+        model_id: modelId,
+        profile_id: profileId,
+        type: "provider.voice-list",
+      }),
+    );
+    if (
+      event.type !== "provider.voices-listed" ||
+      event.profile_id !== profileId ||
+      event.model_id !== modelId
+    ) {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    try {
+      return providerVoiceCatalogResultSchema.parse({
+        catalog: event.catalog,
+        custom_voice_id_allowed: event.custom_voice_id_allowed,
+      });
+    } catch {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+  }
+
+  async refreshVoices(
+    profileId: ProviderProfileId,
+    modelId: string,
+  ): Promise<ProviderVoiceCatalogResult> {
+    const event = await this.#request(
+      "provider.voices-refreshed",
+      (metadata) => ({
+        ...metadata,
+        model_id: modelId,
+        profile_id: profileId,
+        type: "provider.voice-refresh",
+      }),
+      undefined,
+      Math.max(this.#dependencies.requestTimeoutMs * 12, 60_000),
+    );
+    if (
+      event.type !== "provider.voices-refreshed" ||
+      event.profile_id !== profileId ||
+      event.model_id !== modelId
+    ) {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    try {
+      return providerVoiceCatalogResultSchema.parse({
+        catalog: event.catalog,
+        custom_voice_id_allowed: event.custom_voice_id_allowed,
       });
     } catch {
       throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");

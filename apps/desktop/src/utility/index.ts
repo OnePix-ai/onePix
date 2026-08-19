@@ -1371,8 +1371,11 @@ function fixtureProviderControl(
     listImageToVideoCapabilities: async () =>
       Object.freeze([fixtureImageToVideoCapability]),
     listWorkflowCatalog: () => host.listWorkflowCatalog(),
+    listVoices: (profileId, modelId) => host.listVoices(profileId, modelId),
     prepareSnapshot: (snapshot) => host.prepareSnapshot(snapshot),
     refreshModels: (profileId, signal) => host.refreshModels(profileId, signal),
+    refreshVoices: (profileId, modelId, signal) =>
+      host.refreshVoices(profileId, modelId, signal),
     prepareWorkflowRefresh: (profileId, snapshot, signal) =>
       host.prepareWorkflowRefresh(profileId, snapshot, signal),
     testConnection: (profileId, signal) => host.testConnection(profileId, signal),

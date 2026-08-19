@@ -32,6 +32,8 @@ import {
   workflowCatalogEntrySchema,
 } from "@onepix/model-ports";
 
+import { providerVoiceCatalogResultSchema } from "./provider-voice-catalog.js";
+
 import { taskActivitySchema } from "./task-activity.js";
 import { actionTransferCapabilityEntrySchema } from "./action-transfer.js";
 import { imageToVideoCapabilityEntrySchema } from "./image-to-video.js";
@@ -133,6 +135,8 @@ export const ipcChannels = {
   providerI2vCatalog: "provider:i2v-catalog",
   providerList: "provider:list",
   providerModelRefresh: "provider:model-refresh",
+  providerVoiceList: "provider:voice-list",
+  providerVoiceRefresh: "provider:voice-refresh",
   providerRemove: "provider:remove",
   providerSetDefault: "provider:set-default",
   providerTemplateList: "provider:template-list",
@@ -571,6 +575,10 @@ const providerModelRefreshValueSchema = z.object({
   profile_id: providerProfileIdSchema,
   stale: z.literal(false),
 }).strict();
+const providerVoiceCatalogRequestSchema = z.object({
+  model_id: modelIdSchema,
+  profile_id: providerProfileIdSchema,
+}).strict();
 const taskStartRequestSchema = z
   .object({
     input: pipelineRequestSchema,
@@ -983,6 +991,14 @@ export const ipcContract = {
   [ipcChannels.providerModelRefresh]: {
     request: providerProfileIdRequestSchema,
     response: responseSchema(providerModelRefreshValueSchema),
+  },
+  [ipcChannels.providerVoiceList]: {
+    request: providerVoiceCatalogRequestSchema,
+    response: responseSchema(providerVoiceCatalogResultSchema),
+  },
+  [ipcChannels.providerVoiceRefresh]: {
+    request: providerVoiceCatalogRequestSchema,
+    response: responseSchema(providerVoiceCatalogResultSchema),
   },
   [ipcChannels.providerRemove]: {
     request: providerProfileIdRequestSchema,

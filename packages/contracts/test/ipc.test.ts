@@ -567,6 +567,8 @@ describe("ipcContract", () => {
       providerTemplateList: "provider:template-list",
       providerTest: "provider:test",
       providerUpdate: "provider:update",
+      providerVoiceList: "provider:voice-list",
+      providerVoiceRefresh: "provider:voice-refresh",
       providerWorkflowCatalog: "provider:workflow-catalog",
       providerWorkflowRefresh: "provider:workflow-refresh",
       resourceSelect: "resource:select",

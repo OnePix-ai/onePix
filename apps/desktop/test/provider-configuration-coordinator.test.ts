@@ -20,6 +20,8 @@ import { describe, expect, it } from "vitest";
 
 import { ProviderConfigurationCoordinator } from
   "../src/main/provider-configuration-coordinator.js";
+import { ProviderVoiceCatalogStore } from
+  "../src/main/provider-voice-catalog-store.js";
 import type { AtomicFileAdapter } from
   "../src/main/credential-service.js";
 import {
@@ -1277,6 +1279,133 @@ describe("ProviderConfigurationCoordinator", () => {
       limits: harness.profile.limits,
       models: harness.refreshedModels,
     });
+  });
+
+  it("persists exact voices outside the provider snapshot and marks the last catalog stale", async () => {
+    const created = createProfileFromTemplate({
+      alias: "Narration",
+      profile_id: PROFILE_ID,
+      template_id: "elevenlabs",
+    });
+    const profile = assertProfileMatchesTemplate({
+      ...created,
+      credential_ref: CREDENTIAL_REF,
+      enabled: true,
+    });
+    const current = createProviderConfigSnapshot({
+      defaults: {
+        speech: {
+          model_id: profile.models[0]!.model_id,
+          profile_id: profile.profile_id,
+          provider_id: profile.provider_id,
+        },
+      },
+      profiles: [profile],
+      revision: 31,
+      schema_version: 4,
+    });
+    const voiceCatalogs = new ProviderVoiceCatalogStore(new MemoryFile());
+    let refreshFailure: "forged" | "none" | "throw" = "none";
+    let prepareCalls = 0;
+    const coordinator = new ProviderConfigurationCoordinator({
+      initialSnapshotId: current.snapshot_id,
+      settings: {
+        current: () => current,
+      } as never,
+      utility: {
+        activeSnapshotId: () => current.snapshot_id,
+        async listVoices() {
+          return { catalog: null, custom_voice_id_allowed: false };
+        },
+        async refreshVoices(profileId: ProviderProfileId, modelId: string) {
+          if (refreshFailure === "throw") throw new Error("remote refresh failed");
+          return {
+            catalog: {
+              model_id: modelId,
+              profile_id: profileId,
+              provider_id: refreshFailure === "forged"
+                ? "forged-provider"
+                : profile.provider_id,
+              revision: 1,
+              schema_version: 1 as const,
+              stale: false as const,
+              voices: [{
+                display_name: "Narrator",
+                locales: ["en-US"],
+                model_id: modelId,
+                profile_id: profileId,
+                provider_id: profile.provider_id,
+                verified: true,
+                voice_id: "voice-a",
+              }],
+            },
+            custom_voice_id_allowed: false,
+          };
+        },
+        async prepareSnapshot(): Promise<never> {
+          prepareCalls += 1;
+          throw new Error("Voice refresh must not prepare a provider snapshot");
+        },
+      } as never,
+      voiceCatalogs,
+    });
+
+    await expect(coordinator.listVoices(
+      profile.profile_id,
+      profile.models[0]!.model_id,
+    )).resolves.toEqual({ catalog: null, custom_voice_id_allowed: false });
+    const refreshed = await coordinator.refreshVoices(
+      profile.profile_id,
+      profile.models[0]!.model_id,
+    );
+    expect(refreshed.catalog).toMatchObject({ revision: 1, stale: false });
+    expect(refreshed.catalog?.voices[0]?.voice_id).toBe("voice-a");
+    expect(prepareCalls).toBe(0);
+    expect(current.profiles[0]).toEqual(profile);
+
+    refreshFailure = "forged";
+    await expect(coordinator.refreshVoices(
+      profile.profile_id,
+      profile.models[0]!.model_id,
+    )).rejects.toThrow("Provider configuration update failed");
+    await expect(coordinator.listVoices(
+      profile.profile_id,
+      profile.models[0]!.model_id,
+    )).resolves.toMatchObject({
+      catalog: { revision: 1, stale: true },
+    });
+
+    refreshFailure = "none";
+    await expect(coordinator.refreshVoices(
+      profile.profile_id,
+      profile.models[0]!.model_id,
+    )).resolves.toMatchObject({ catalog: { revision: 2, stale: false } });
+
+    refreshFailure = "throw";
+    await expect(coordinator.refreshVoices(
+      profile.profile_id,
+      profile.models[0]!.model_id,
+    )).rejects.toThrow("Provider configuration update failed");
+    await expect(coordinator.listVoices(
+      profile.profile_id,
+      profile.models[0]!.model_id,
+    )).resolves.toMatchObject({
+      catalog: { revision: 2, stale: true },
+      custom_voice_id_allowed: false,
+    });
+    await voiceCatalogs.save({
+      catalog: {
+        ...refreshed.catalog,
+        provider_id: "forged-provider",
+        voices: [],
+      },
+      custom_voice_id_allowed: false,
+    });
+    await expect(coordinator.listVoices(
+      profile.profile_id,
+      profile.models[0]!.model_id,
+    )).rejects.toThrow("Provider configuration update failed");
+    expect(prepareCalls).toBe(0);
   });
 
   it("fails a model refresh that omits the current default before persistence or activation", async () => {

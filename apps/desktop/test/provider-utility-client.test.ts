@@ -77,6 +77,23 @@ const ACTION_TRANSFER_CATALOG = [{
   },
   source: "direct" as const,
 }];
+const VOICE_CATALOG = {
+  model_id: "eleven_multilingual_v2",
+  profile_id: PROFILE_ID,
+  provider_id: "elevenlabs",
+  revision: 1,
+  schema_version: 1,
+  stale: false,
+  voices: [{
+    display_name: "Narrator",
+    locales: ["en-US"],
+    model_id: "eleven_multilingual_v2",
+    profile_id: PROFILE_ID,
+    provider_id: "elevenlabs",
+    verified: true,
+    voice_id: "voice-a",
+  }],
+} as const;
 
 class ManualTimer implements ProviderUtilityClientTimer {
   readonly scheduled: Array<{ callback: () => void; cleared: boolean; id: number }> = [];
@@ -541,6 +558,62 @@ describe("ProviderUtilityClient", () => {
     });
     await expect(mismatched).rejects.toMatchObject({
       code: "PROVIDER_UTILITY_INVALID_RESPONSE",
+    });
+  });
+
+  it("sends exact profile and model voice commands and clones safe results", async () => {
+    const { client, supervisor } = harness();
+    const listing = client.listVoices(PROFILE_ID, VOICE_CATALOG.model_id);
+    const listCommand = supervisor.commands.at(-1)!;
+    expect(listCommand).toEqual({
+      model_id: VOICE_CATALOG.model_id,
+      profile_id: PROFILE_ID,
+      request_id: "provider_request_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.voice-list",
+    });
+    supervisor.emit({
+      catalog: VOICE_CATALOG,
+      custom_voice_id_allowed: false,
+      model_id: VOICE_CATALOG.model_id,
+      profile_id: PROFILE_ID,
+      request_id: listCommand.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.voices-listed",
+    });
+    const listed = await listing;
+    expect(listed).toEqual({
+      catalog: VOICE_CATALOG,
+      custom_voice_id_allowed: false,
+    });
+    expect(listed.catalog).not.toBe(VOICE_CATALOG);
+    expect(Object.isFrozen(listed.catalog?.voices)).toBe(true);
+
+    const refreshing = client.refreshVoices(PROFILE_ID, VOICE_CATALOG.model_id);
+    const refreshCommand = supervisor.commands.at(-1)!;
+    expect(refreshCommand).toMatchObject({
+      model_id: VOICE_CATALOG.model_id,
+      profile_id: PROFILE_ID,
+      type: "provider.voice-refresh",
+    });
+    expect(JSON.stringify(refreshCommand)).not.toMatch(
+      /provider_id|endpoint|credential|secret|voices|snapshot|path/u,
+    );
+    supervisor.emit({
+      catalog: VOICE_CATALOG,
+      custom_voice_id_allowed: false,
+      model_id: VOICE_CATALOG.model_id,
+      profile_id: PROFILE_ID,
+      request_id: refreshCommand.request_id,
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.voices-refreshed",
+    });
+    await expect(refreshing).resolves.toEqual({
+      catalog: VOICE_CATALOG,
+      custom_voice_id_allowed: false,
     });
   });
 

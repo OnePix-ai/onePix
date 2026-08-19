@@ -6,6 +6,7 @@ import {
   assertProfileMatchesTemplate,
   canonicalProviderJson,
   createDirectTtsRegistration,
+  createTtsVoiceCatalogSource,
   directTtsProtocolBindingForProfile,
   listTtsProviderBindings,
   verifyProviderConfigSnapshot,
@@ -14,6 +15,7 @@ import {
   type ProviderAdapterRegistration,
   type ProviderConcurrencyRegistry,
   type ProviderSemaphoreClock,
+  type TtsVoiceCatalogSource,
 } from "@onepix/provider-adapters";
 
 export interface UtilityTtsRegistrationInput {
@@ -89,6 +91,39 @@ export function createUtilityTtsRegistration(
     finalizer: input.finalizer,
     http: input.http,
     profile,
+    snapshot_id: snapshot.snapshot_id,
+  });
+}
+
+export function createUtilityTtsVoiceCatalogSource(
+  input: UtilityTtsRegistrationInput,
+): TtsVoiceCatalogSource | undefined {
+  const snapshot = verifyProviderConfigSnapshot(input.snapshot);
+  const selected = snapshot.profiles.filter(
+    ({ profile_id }) => profile_id === input.profile.profile_id,
+  );
+  if (
+    selected.length !== 1 ||
+    canonicalProviderJson(selected[0]) !== canonicalProviderJson(input.profile)
+  ) {
+    throw invalidComposition();
+  }
+  const profile = assertProfileMatchesTemplate(selected[0]!);
+  const binding = directTtsProtocolBindingForProfile(profile);
+  const model = profile.models[0];
+  if (!profile.enabled) return undefined;
+  if (
+    model === undefined ||
+    input.clock === undefined ||
+    input.concurrency === undefined ||
+    input.http === undefined
+  ) {
+    throw invalidComposition();
+  }
+  return createTtsVoiceCatalogSource(profile, model, binding, {
+    clock: input.clock,
+    concurrency: input.concurrency,
+    http: input.http,
     snapshot_id: snapshot.snapshot_id,
   });
 }
