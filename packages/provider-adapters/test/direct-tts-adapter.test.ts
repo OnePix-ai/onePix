@@ -278,15 +278,6 @@ describe("DirectTtsAdapter", () => {
 
   it("registers one exact profile and rejects operational drift", async () => {
     const current = fixture();
-    const registration = createDirectTtsRegistration({
-      binding: current.binding,
-      clock: current.clock,
-      concurrency: new ProviderConcurrencyRegistry(current.clock),
-      finalizer: current.finalizer,
-      http: current.http,
-      profile: current.profile,
-      snapshot_id: SNAPSHOT_ID,
-    });
     const snapshot = createProviderConfigSnapshot({
       defaults: {
         speech: {
@@ -299,9 +290,23 @@ describe("DirectTtsAdapter", () => {
       revision: 1,
       schema_version: 4,
     });
+    const registration = createDirectTtsRegistration({
+      binding: current.binding,
+      clock: current.clock,
+      concurrency: new ProviderConcurrencyRegistry(current.clock),
+      finalizer: current.finalizer,
+      http: current.http,
+      profile: current.profile,
+      snapshot_id: snapshot.snapshot_id,
+    });
+    const genericRegistryHttp = {
+      request: vi.fn(async (): Promise<never> => {
+        throw new Error("Generic Registry HTTP must not replace the Speech boundary");
+      }),
+    };
     const registry = new ImmutableProviderRegistrySnapshot({
       concurrency: new ProviderConcurrencyRegistry(current.clock),
-      http: current.http as never,
+      http: genericRegistryHttp as never,
       registrations: [registration],
       snapshot,
     });
@@ -310,13 +315,15 @@ describe("DirectTtsAdapter", () => {
     expect(port).toBeInstanceOf(ProviderSpeechAdapter);
     await expect(port.synthesize(request(), new AbortController().signal))
       .resolves.toMatchObject({ artifact: { task_id: TASK_ID } });
+    expect(current.http.request).toHaveBeenCalledOnce();
+    expect(genericRegistryHttp.request).not.toHaveBeenCalled();
     expect(() => registration.createSpeech?.(
       { ...current.profile.models[0]!, version: "forged" },
       {
         concurrency: new ProviderConcurrencyRegistry(current.clock),
         http: current.http as never,
         profile: current.profile,
-        snapshot_id: SNAPSHOT_ID,
+        snapshot_id: snapshot.snapshot_id,
       },
     )).toThrow("Direct TTS registration configuration is invalid");
   });

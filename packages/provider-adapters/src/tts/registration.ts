@@ -69,7 +69,8 @@ export function createDirectTtsRegistration(
         const operationalModel = pinTtsModel(modelValue);
         if (
           canonicalProviderJson(operationalProfile) !== profileJson ||
-          canonicalProviderJson(operationalModel) !== pinnedModelJson
+          canonicalProviderJson(operationalModel) !== pinnedModelJson ||
+          context.snapshot_id !== dependencies.snapshot_id
         ) {
           throw invalidRegistration();
         }
@@ -79,10 +80,10 @@ export function createDirectTtsRegistration(
           binding,
           {
             clock: dependencies.clock,
-            concurrency: context.concurrency,
+            concurrency: dependencies.concurrency,
             finalizer: dependencies.finalizer,
-            http: context.http,
-            snapshot_id: context.snapshot_id,
+            http: dependencies.http,
+            snapshot_id: dependencies.snapshot_id,
           },
         );
         return new ProviderSpeechAdapter({

@@ -48,6 +48,8 @@ import {
   type RunningHubHttpTransportPort,
   type RunningHubWorkflowBundle,
   type DirectMediaTaskRecovery,
+  type DirectSpeechAudioFinalizerPort,
+  type DirectTtsHttpTransport,
   type WorkflowResourceResolver,
   type WorkflowResultMaterializer,
   type WorkflowSpeechArtifactFinalizerPort,
@@ -67,12 +69,20 @@ import {
   createUtilityLlmModelRefresher,
   isUtilityLlmTemplateIdentity,
 } from "./llm-composition.js";
+import {
+  createUtilityTtsRegistration,
+  isUtilityTtsTemplateIdentity,
+} from "./tts-composition.js";
 
 export interface UtilityProviderHostDependencies {
   readonly clock: ProviderSemaphoreClock;
   readonly credentialResolver: CredentialResolverPort;
   readonly createHttpTransport?: () => ProviderHttpTransport;
   readonly directMedia?: UtilityDirectMediaHostDependencies;
+  readonly directSpeech?: {
+    readonly finalizer: DirectSpeechAudioFinalizerPort;
+    readonly http: DirectTtsHttpTransport;
+  };
   readonly ids: {
     preparedProviderRegistryId(): string;
   };
@@ -688,6 +698,24 @@ function buildRegistry(
       const refresh = createUtilityLlmModelRefresher(input);
       if (refresh !== undefined) modelRefreshers.set(profile.profile_id, refresh);
       if (profile.enabled) {
+        connectionTests.set(profile.profile_id, registration.connection);
+      }
+    } else if (isUtilityTtsTemplateIdentity(profile)) {
+      const directSpeech = profile.enabled ? dependencies.directSpeech : undefined;
+      registration = createUtilityTtsRegistration({
+        clock: dependencies.clock,
+        concurrency,
+        ...(directSpeech === undefined ? {} : {
+          finalizer: directSpeech.finalizer,
+          http: directSpeech.http,
+        }),
+        profile,
+        snapshot,
+      });
+      if (profile.enabled) {
+        if (directSpeech === undefined) {
+          throw new TypeError("Direct Speech dependencies are unavailable");
+        }
         connectionTests.set(profile.profile_id, registration.connection);
       }
     } else if (identity === "openai-compatible@1.0.0") {

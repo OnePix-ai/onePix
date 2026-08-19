@@ -14,9 +14,12 @@ import {
   createDirectMediaProtocolBinding,
   createDormantLlmRegistration,
   createProviderConfigSnapshot,
+  listTtsProviderBindings,
   listLlmProtocolBindings,
   ProviderConcurrencyRegistry,
+  type DirectSpeechAudioFinalizerPort,
   type DirectMediaTaskRecovery,
+  type DirectTtsHttpTransport,
   type ProviderAdapterRegistration,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
@@ -50,6 +53,9 @@ const PREPARED_IDS = [
 ] as const;
 
 const NAMED_LLM_BINDINGS = listLlmProtocolBindings();
+const DIRECT_TTS_BINDINGS = listTtsProviderBindings().filter(
+  (binding) => binding.kind === "direct-http",
+);
 
 function indexedId(prefix: "credential" | "provider_profile", index: number): string {
   return `${prefix}_01j${String(index).padStart(23, "0")}`;
@@ -100,6 +106,32 @@ function namedLlmSnapshot(
     profiles: NAMED_LLM_BINDINGS.map((_, index) => namedLlmProfile(index, enabled)),
     revision,
     schema_version: 4,
+  });
+}
+
+function directTtsProfile(index: number, enabled: boolean): SafeProviderProfileV4 {
+  const binding = DIRECT_TTS_BINDINGS[index]!;
+  const created = createProfileFromTemplate({
+    alias: `Speech ${index + 1}`,
+    profile_id: indexedId("provider_profile", index + 700),
+    template_id: binding.template_id,
+  });
+  if (!enabled) return created;
+  return assertProfileMatchesTemplate({
+    ...created,
+    ...(created.credential_kind === "none"
+      ? {}
+      : { credential_ref: indexedId("credential", index + 700) }),
+    enabled: true,
+    ...(binding.provider_id === "azure-ai-speech"
+      ? {
+          endpoint: {
+            kind: "https" as const,
+            origin: "https://utility.tts.speech.microsoft.com",
+            proxy: null,
+          },
+        }
+      : {}),
   });
 }
 
@@ -309,6 +341,10 @@ const credentialResolver: CredentialResolverPort = {
 function hostHarness(options: {
   clock?: ManualClock;
   credentialResolver?: CredentialResolverPort;
+  directSpeech?: {
+    readonly finalizer: DirectSpeechAudioFinalizerPort;
+    readonly http: DirectTtsHttpTransport;
+  };
   http?: ScriptedHttp;
   removalReservations?: ProviderRemovalReservationBarrier;
 } = {}) {
@@ -323,6 +359,7 @@ function hostHarness(options: {
       transportConstructions += 1;
       return http as unknown as ProviderHttpTransport;
     },
+    ...(options.directSpeech === undefined ? {} : { directSpeech: options.directSpeech }),
     ids: {
       preparedProviderRegistryId: () => PREPARED_IDS[idIndex++]!,
     },
@@ -465,6 +502,162 @@ describe("UtilityProviderHost", () => {
     expect(http.requests).toEqual([]);
     expect(clock.timeoutCalls).toBe(0);
   }, 20_000);
+
+  it("composes every enabled direct TTS profile without replacing existing Speech routing", async () => {
+    const profiles = DIRECT_TTS_BINDINGS.map((_, index) => directTtsProfile(index, true));
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles,
+      revision: 701,
+      schema_version: 4,
+    });
+    const speechRequests: ProviderHttpRequestInput[] = [];
+    const { host, http } = hostHarness({
+      directSpeech: {
+        finalizer: {
+          async finalize(): Promise<never> {
+            throw new Error("Direct Speech execution is outside this composition test");
+          },
+        },
+        http: {
+          async request(input): Promise<never> {
+            speechRequests.push(input);
+            throw new Error("Direct Speech execution is outside this composition test");
+          },
+        },
+      },
+    });
+
+    await expect(host.applyStartupSnapshot(configured)).resolves.toEqual({
+      snapshot_id: configured.snapshot_id,
+    });
+    await expect(host.listConnectionCapabilities()).resolves.toEqual(
+      profiles.map(({ profile_id }) => ({ mode: "local-validation", profile_id })),
+    );
+    const lease = host.retainCurrent();
+    for (const profile of profiles) {
+      expect(lease.resolveSpeech({
+        model_id: profile.models[0]!.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      })).toBeDefined();
+    }
+    lease.release();
+    expect(speechRequests).toEqual([]);
+    expect(http.requests).toEqual([]);
+  });
+
+  it("validates dormant direct TTS profiles without constructing Speech resources", async () => {
+    const profiles = DIRECT_TTS_BINDINGS.map((_, index) => directTtsProfile(index, false));
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles,
+      revision: 702,
+      schema_version: 4,
+    });
+    const { host, http } = hostHarness();
+
+    await expect(host.applyStartupSnapshot(configured)).resolves.toEqual({
+      snapshot_id: configured.snapshot_id,
+    });
+    await expect(host.listConnectionCapabilities()).resolves.toEqual([]);
+    const lease = host.retainCurrent();
+    for (const profile of profiles) {
+      expect(() => lease.resolveSpeech({
+        model_id: profile.models[0]!.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      })).toThrow(ProviderOperationError);
+    }
+    lease.release();
+    expect(http.requests).toEqual([]);
+  });
+
+  it("isolates two direct TTS instances by credential, concurrency lane, and task artifact", async () => {
+    const bindingIndex = DIRECT_TTS_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "siliconflow-speech",
+    );
+    const canonical = directTtsProfile(bindingIndex, true);
+    const profiles = [0, 1].map((offset) => assertProfileMatchesTemplate({
+      ...canonical,
+      alias: `SiliconFlow ${offset + 1}`,
+      credential_ref: indexedId("credential", 800 + offset),
+      profile_id: indexedId("provider_profile", 800 + offset),
+    }));
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles,
+      revision: 703,
+      schema_version: 4,
+    });
+    const speechRequests: ProviderHttpRequestInput[] = [];
+    const releases: Array<(response: ProviderHttpResponse) => void> = [];
+    const finalizedTasks: string[] = [];
+    const { host, http } = hostHarness({
+      directSpeech: {
+        finalizer: {
+          async finalize(input) {
+            finalizedTasks.push(input.task_id);
+            return {
+              artifact: {
+                digest: "a".repeat(64),
+                id: `art_01j8${String(finalizedTasks.length).padStart(22, "0")}`,
+                kind: "audio",
+                schema_version: 1,
+                task_id: input.task_id,
+              },
+              channels: 1,
+              duration_seconds: 1,
+              format: input.requested_format,
+              sample_rate: 24_000,
+            };
+          },
+        },
+        http: {
+          request(input) {
+            speechRequests.push(input);
+            return new Promise((resolve) => releases.push(resolve));
+          },
+        },
+      },
+    });
+    await host.applyStartupSnapshot(configured);
+    const lease = host.retainCurrent();
+    const pending = profiles.map((profile, index) => lease.resolveSpeech({
+      model_id: profile.models[0]!.model_id,
+      profile_id: profile.profile_id,
+      provider_id: profile.provider_id,
+    }).synthesize({
+      budget: { max_duration_seconds: 30, max_text_characters: 1_000 },
+      correlation_id: `correlation_01j8${String(index).padStart(22, "0")}`,
+      format: "wav",
+      speed: 1,
+      task_id: `task_01j8${String(index).padStart(22, "0")}`,
+      text: `isolated-${index}`,
+      voice: "voice-safe",
+    }, new AbortController().signal));
+
+    await vi.waitFor(() => expect(speechRequests).toHaveLength(2));
+    expect(speechRequests.map((request) => request.credential?.purpose.profile_id))
+      .toEqual(profiles.map(({ profile_id }) => profile_id));
+    expect(speechRequests.map((request) => request.credential?.credential_ref))
+      .toEqual(profiles.map(({ credential_ref }) => credential_ref));
+    for (const release of releases) {
+      release({
+        body: Uint8Array.of(0x52, 0x49, 0x46, 0x46),
+        headers: { "content-type": "audio/wav" },
+        status: 200,
+      });
+    }
+    const results = await Promise.all(pending);
+    expect(results.map(({ artifact }) => artifact.task_id)).toEqual([
+      "task_01j80000000000000000000000",
+      "task_01j80000000000000000000001",
+    ]);
+    expect(finalizedTasks).toEqual(results.map(({ artifact }) => artifact.task_id));
+    expect(http.requests).toEqual([]);
+    lease.release();
+  });
 
   it("refreshes one exact active LLM profile through its reviewed models route", async () => {
     const openAiIndex = NAMED_LLM_BINDINGS.findIndex(

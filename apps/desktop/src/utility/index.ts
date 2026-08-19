@@ -82,6 +82,8 @@ import {
   ProviderEndpointPolicy,
   ProviderHttpTransport,
 } from "@onepix/provider-adapters/node";
+import { createProviderSpeechHttpBoundary } from
+  "@onepix/provider-adapters/node/utility-speech-http-boundary";
 import {
   FfmpegRuntimeResolver,
   VerifiedSpeechAudioProcessor,
@@ -163,6 +165,7 @@ import {
   createUtilityWorkflowSpeechFinalizer,
 } from "./speech/artifacts.js";
 import { createUtilityEdgeSpeechRuntime } from "./speech/edge-runtime.js";
+import { createUtilityDirectSpeechFinalizer } from "./speech/direct-finalizer.js";
 import { createUtilityStandardServices } from "./standard/services.js";
 import { createDesktopHistoryService } from "./history/services.js";
 import { HistoryExportService } from "./history/export-service.js";
@@ -393,6 +396,11 @@ const speechAudioProcessor = new VerifiedSpeechAudioProcessor({
   resolveRuntime: resolveFfmpegRuntime,
   utilityRoot: mediaRoot,
 });
+const directSpeechFinalizer = createUtilityDirectSpeechFinalizer({
+  artifactStore,
+  ids: standardIds,
+  processor: speechAudioProcessor,
+});
 const speechArtifactWriter = createUtilitySpeechArtifactWriter(
   artifactStore,
   standardIds,
@@ -451,6 +459,10 @@ const providerEndpointPolicy = new ProviderEndpointPolicy({
   },
 });
 const createProviderHttpTransport = () => new ProviderHttpTransport({
+  credentialResolver: credentialBridge,
+  endpointPolicy: providerEndpointPolicy,
+});
+const directSpeechHttp = createProviderSpeechHttpBoundary().createTransport({
   credentialResolver: credentialBridge,
   endpointPolicy: providerEndpointPolicy,
 });
@@ -513,6 +525,10 @@ const providerHost = new UtilityProviderHost({
   createHttpTransport: createProviderHttpTransport,
   credentialResolver: credentialBridge,
   directMedia,
+  directSpeech: {
+    finalizer: directSpeechFinalizer,
+    http: directSpeechHttp,
+  },
   ids: {
     preparedProviderRegistryId: () => nextOpaqueId("provider_prepared"),
   },
