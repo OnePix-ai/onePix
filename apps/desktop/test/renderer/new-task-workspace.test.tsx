@@ -104,6 +104,7 @@ function renderWorkspace(
   overrides: Partial<React.ComponentProps<typeof NewTaskWorkspace>> = {},
 ) {
   const harness = apiHarness();
+  const workspaceSelection = { draftRevision: 0, ...selection };
   const props: React.ComponentProps<typeof NewTaskWorkspace> = {
     api: harness.api,
     onActiveChange: vi.fn(),
@@ -113,7 +114,7 @@ function renderWorkspace(
     onTitleChanged: vi.fn(),
     onWorkspaceLocked: vi.fn(),
     projects: PROJECTS,
-    selection,
+    selection: workspaceSelection,
     utilityReady: true,
     workflowCatalogRevision: 0,
     ...overrides,
@@ -128,7 +129,10 @@ function renderWorkspace(
       }}
       systemLanguages={["zh-CN"]}
     >
-      <NewTaskWorkspace {...props} selection={nextSelection} />
+      <NewTaskWorkspace
+        {...props}
+        selection={{ draftRevision: 0, ...nextSelection }}
+      />
     </LocaleProvider>
   );
   const rendered = render(localized(selection));

@@ -30,6 +30,7 @@ interface ProjectSidebarProps {
   readonly newTaskDisabled: boolean;
   readonly onNavigate: (destination: WorkspaceDestination) => void;
   readonly onNewTask: () => void;
+  readonly onNewTaskForProject: (projectId: ProjectId) => void;
   readonly onProjectRemoved: (projectId: ProjectId) => void;
   readonly onProjectsChanged: (
     projects: readonly RendererProjectSummaryV1[],
@@ -43,6 +44,7 @@ export function ProjectSidebar({
   newTaskDisabled,
   onNavigate,
   onNewTask,
+  onNewTaskForProject,
   onProjectRemoved,
   onProjectsChanged,
 }: ProjectSidebarProps): React.JSX.Element {
@@ -204,7 +206,9 @@ export function ProjectSidebar({
           api={api}
           destination={destination}
           historyRefreshKey={`${historyRefreshRevision}:${projectHistoryRevision}`}
+          newTaskDisabled={newTaskDisabled}
           onNavigate={onNavigate}
+          onNewTaskForProject={onNewTaskForProject}
           onProjectRemoved={removeProject}
           onProjectUpdated={updateProject}
           projects={projects ?? []}

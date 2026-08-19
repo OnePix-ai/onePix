@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   Pencil,
+  Plus,
   RotateCcw,
   Save,
   Trash2,
@@ -31,7 +32,9 @@ interface ProjectTreeProps {
   readonly api: Pick<OnePixApi, "history" | "project">;
   readonly destination: WorkspaceDestination;
   readonly historyRefreshKey: string;
+  readonly newTaskDisabled: boolean;
   readonly onNavigate: (destination: WorkspaceDestination) => void;
+  readonly onNewTaskForProject: (projectId: ProjectId) => void;
   readonly onProjectRemoved: (projectId: ProjectId) => void;
   readonly onProjectUpdated: (
     expectedRevision: number,
@@ -44,7 +47,9 @@ export function ProjectTree({
   api,
   destination,
   historyRefreshKey,
+  newTaskDisabled,
   onNavigate,
+  onNewTaskForProject,
   onProjectRemoved,
   onProjectUpdated,
   projects,
@@ -57,7 +62,9 @@ export function ProjectTree({
           destination={destination}
           historyRefreshKey={historyRefreshKey}
           key={project.project_id}
+          newTaskDisabled={newTaskDisabled}
           onNavigate={onNavigate}
+          onNewTaskForProject={onNewTaskForProject}
           onProjectRemoved={onProjectRemoved}
           onProjectUpdated={onProjectUpdated}
           project={project}
@@ -77,7 +84,9 @@ function ProjectGroup({
   api,
   destination,
   historyRefreshKey,
+  newTaskDisabled,
   onNavigate,
+  onNewTaskForProject,
   onProjectRemoved,
   onProjectUpdated,
   project,
@@ -190,25 +199,39 @@ function ProjectGroup({
           </button>
         )}
         {renaming ? null : (
-          <RowActionMenu
-            actions={[
-              {
-                danger: false,
-                icon: <Pencil aria-hidden="true" size={15} />,
-                label: t("workspace.project.rename"),
-                run: () => setRenaming(true),
-              },
-              {
-                danger: true,
-                icon: <Trash2 aria-hidden="true" size={15} />,
-                label: t("workspace.project.remove"),
-                run: () => setRemoving(true),
-              },
-            ]}
-            menuLabel={t("workspace.project.menu", { name: project.display_name })}
-            triggerLabel={t("workspace.project.more", { name: project.display_name })}
-            triggerRef={menuTrigger}
-          />
+          <>
+            <button
+              aria-label={t("workspace.project.newTask", {
+                name: project.display_name,
+              })}
+              className="icon-button project-new-task-button"
+              disabled={newTaskDisabled}
+              onClick={() => onNewTaskForProject(project.project_id)}
+              title={t("workspace.project.newTask", { name: project.display_name })}
+              type="button"
+            >
+              <Plus aria-hidden="true" size={15} />
+            </button>
+            <RowActionMenu
+              actions={[
+                {
+                  danger: false,
+                  icon: <Pencil aria-hidden="true" size={15} />,
+                  label: t("workspace.project.rename"),
+                  run: () => setRenaming(true),
+                },
+                {
+                  danger: true,
+                  icon: <Trash2 aria-hidden="true" size={15} />,
+                  label: t("workspace.project.remove"),
+                  run: () => setRemoving(true),
+                },
+              ]}
+              menuLabel={t("workspace.project.menu", { name: project.display_name })}
+              triggerLabel={t("workspace.project.more", { name: project.display_name })}
+              triggerRef={menuTrigger}
+            />
+          </>
         )}
       </div>
       {unavailable ? (

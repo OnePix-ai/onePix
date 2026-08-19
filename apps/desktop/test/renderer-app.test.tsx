@@ -1127,6 +1127,13 @@ describe("Standard Quick Create", () => {
       .toContain("MemoryKnowledgeSkill librarySettings");
     expect(screen.getAllByRole("separator")).toHaveLength(2);
 
+    await user.click(await screen.findByRole("button", {
+      name: "Create a task in Spring launch",
+    }));
+    expect(screen.getByRole("combobox", { name: "Project (optional)" }))
+      .toHaveProperty("value", PROJECT_WORKSPACE_ID);
+    expect(window.location.hash).toBe("#tasks");
+
     const taskTitle = screen.getByRole("textbox", { name: "Task title" });
     await user.clear(taskTitle);
     await user.type(taskTitle, "Spring campaign short");
@@ -3675,6 +3682,7 @@ describe("Standard Quick Create", () => {
       "resource",
       "settings",
       "task",
+      "taskTemplates",
       "templates",
       "updates",
     ]);

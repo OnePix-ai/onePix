@@ -170,6 +170,7 @@ function renderSidebar(
     newTaskDisabled: false,
     onNavigate: vi.fn(),
     onNewTask: vi.fn(),
+    onNewTaskForProject: vi.fn(),
     onProjectRemoved: vi.fn(),
     onProjectsChanged: vi.fn(),
     ...overrides,
@@ -199,6 +200,20 @@ function renderSidebar(
 afterEach(() => cleanup());
 
 describe("ProjectSidebar", () => {
+  it("disables global and project quick creation while a task workflow is active", async () => {
+    const { api } = harness();
+    renderSidebar(api, { newTaskDisabled: true });
+
+    expect((await screen.findByRole("button", { name: "新任务" }) as HTMLButtonElement).disabled)
+      .toBe(true);
+    expect((screen.getByRole("button", {
+      name: "在春季新品中新建任务",
+    }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", {
+      name: "在失联目录中新建任务",
+    }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("loads projects and keeps New Task, the maximum scroll tree, Other, and bottom configuration in exact order", async () => {
     const { api } = harness();
     renderSidebar(api);

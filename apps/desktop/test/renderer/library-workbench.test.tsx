@@ -220,6 +220,7 @@ describe("LibraryWorkbench", () => {
         newTaskDisabled={false}
         onNavigate={() => undefined}
         onNewTask={() => undefined}
+        onNewTaskForProject={() => undefined}
         onProjectRemoved={() => undefined}
         onProjectsChanged={() => undefined}
       />,

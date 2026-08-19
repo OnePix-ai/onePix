@@ -127,6 +127,7 @@ function createHarness() {
 
 function renderSidebar(api: ReturnType<typeof createHarness>["api"]) {
   const onProjectRemoved = vi.fn();
+  const onNewTaskForProject = vi.fn();
   render(
     <LocaleProvider
       settings={{
@@ -141,17 +142,31 @@ function renderSidebar(api: ReturnType<typeof createHarness>["api"]) {
         newTaskDisabled={false}
         onNavigate={() => undefined}
         onNewTask={() => undefined}
+        onNewTaskForProject={onNewTaskForProject}
         onProjectRemoved={onProjectRemoved}
         onProjectsChanged={() => undefined}
       />
     </LocaleProvider>,
   );
-  return { onProjectRemoved };
+  return { onNewTaskForProject, onProjectRemoved };
 }
 
 afterEach(() => cleanup());
 
 describe("project and task action menus", () => {
+  it("starts a task from each real project plus without opening the more menu", async () => {
+    const { api } = createHarness();
+    const { onNewTaskForProject } = renderSidebar(api);
+    const user = userEvent.setup();
+
+    const add = await screen.findByRole("button", { name: "在春季新品中新建任务" });
+    expect(screen.queryByRole("button", { name: "在其他中新建任务" })).toBeNull();
+    await user.click(add);
+
+    expect(onNewTaskForProject).toHaveBeenCalledWith(PROJECT);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
   it("uses a MoreHorizontal trigger and an icon-only two-action menu with Escape focus return", async () => {
     const { api } = createHarness();
     renderSidebar(api);

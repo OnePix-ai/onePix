@@ -34,6 +34,7 @@ export interface WorkspacePanelWidths {
 }
 
 interface NewTaskState extends TaskWorkspaceSelectionV1 {
+  readonly draftRevision: number;
   readonly locked: boolean;
   readonly reconfirmOutput: boolean;
 }
@@ -63,6 +64,11 @@ export type WorkspaceAction =
   | { readonly type: "new-task.project-cleared" }
   | { readonly type: "new-task.project-selected"; readonly project_id: ProjectId }
   | { readonly type: "new-task.reset" }
+  | {
+    readonly display_title: string;
+    readonly project_id: ProjectId;
+    readonly type: "new-task.started-for-project" | "new-task.started-from-template";
+  }
   | { readonly type: "new-task.title-changed"; readonly display_title: string }
   | { readonly type: "panels.reset"; readonly viewport_width: number }
   | {
@@ -199,13 +205,18 @@ export function workspacePanelRange(
   };
 }
 
-function freshNewTask(): NewTaskState {
+function freshNewTask(
+  draftRevision: number,
+  overrides: Partial<TaskWorkspaceSelectionV1> = {},
+): NewTaskState {
   return {
     display_title: "新任务",
+    draftRevision,
     locked: false,
     output_policy: "global",
     project_id: undefined,
     reconfirmOutput: false,
+    ...overrides,
   };
 }
 
@@ -217,7 +228,7 @@ export function initialWorkspaceState(
     contextCollapsed: false,
     destination: { kind: "new-task" },
     drawer: undefined,
-    newTask: freshNewTask(),
+    newTask: freshNewTask(0),
     panelWidths: clampWorkspacePanelWidths(
       options.panelWidths ?? WORKSPACE_PANEL_DEFAULTS,
       viewportWidth,
@@ -310,8 +321,22 @@ export function reduceWorkspaceState(
         ...state,
         destination: { kind: "new-task" },
         drawer: undefined,
-        newTask: freshNewTask(),
+        newTask: freshNewTask(state.newTask.draftRevision + 1),
       };
+    case "new-task.started-for-project":
+    case "new-task.started-from-template":
+      return state.newTask.locked
+        ? state
+        : {
+          ...state,
+          destination: { kind: "new-task" },
+          drawer: undefined,
+          newTask: freshNewTask(state.newTask.draftRevision + 1, {
+            display_title: action.display_title,
+            output_policy: "project",
+            project_id: action.project_id,
+          }),
+        };
     case "new-task.title-changed":
       return state.newTask.locked
         ? state

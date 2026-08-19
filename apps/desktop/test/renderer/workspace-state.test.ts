@@ -201,12 +201,61 @@ describe("workspace state", () => {
 
     const reset = reduceWorkspaceState(ignoredOutput, { type: "new-task.reset" });
     expect(reset.newTask).toMatchObject({
+      draftRevision: 1,
       display_title: "新任务",
       locked: false,
       output_policy: "global",
       project_id: undefined,
       reconfirmOutput: false,
     });
+  });
+
+  test.each([
+    "new-task.started-for-project",
+    "new-task.started-from-template",
+  ] as const)("atomically starts a fresh project draft for %s", (type) => {
+    const edited = reduceWorkspaceState(
+      reduceWorkspaceState(initialWorkspaceState({ viewportWidth: 759 }), {
+        drawer: "projects",
+        type: "drawer.open",
+      }),
+      { display_title: "旧任务", type: "new-task.title-changed" },
+    );
+    const started = reduceWorkspaceState(edited, {
+      display_title: "春季新品任务",
+      project_id: PROJECT_A,
+      type,
+    });
+
+    expect(started.destination).toEqual({ kind: "new-task" });
+    expect(started.drawer).toBeUndefined();
+    expect(started.newTask).toEqual({
+      display_title: "春季新品任务",
+      draftRevision: 1,
+      locked: false,
+      output_policy: "project",
+      project_id: PROJECT_A,
+      reconfirmOutput: false,
+    });
+  });
+
+  test.each([
+    "new-task.started-for-project",
+    "new-task.started-from-template",
+  ] as const)("does not replace a locked running draft for %s", (type) => {
+    const locked = reduceWorkspaceState(
+      reduceWorkspaceState(initialWorkspaceState(), {
+        project_id: PROJECT_A,
+        type: "new-task.project-selected",
+      }),
+      { type: "draft.locked" },
+    );
+
+    expect(reduceWorkspaceState(locked, {
+      display_title: "不应替换",
+      project_id: PROJECT_B,
+      type,
+    })).toBe(locked);
   });
 
   test("clamps invalid and oversized restored widths before first render", () => {

@@ -189,9 +189,21 @@ function Workbench(): React.JSX.Element {
   }, [workflowActive]);
 
   const resetNewTask = useCallback(() => {
+    setTemplateEntry(undefined);
     dispatchWorkspace({ type: "new-task.reset" });
     window.location.hash = "tasks";
   }, []);
+
+  const newTaskForProject = useCallback((projectId: RendererProjectSummaryV1["project_id"]) => {
+    if (workflowActive) return;
+    setTemplateEntry(undefined);
+    dispatchWorkspace({
+      display_title: t("workspace.newTask"),
+      project_id: projectId,
+      type: "new-task.started-for-project",
+    });
+    window.location.hash = "tasks";
+  }, [t, workflowActive]);
 
   const workflowActiveChanged = useCallback((active: boolean) => {
     setWorkflowActive(active);
@@ -209,6 +221,7 @@ function Workbench(): React.JSX.Element {
       newTaskDisabled={workflowActive}
       onNavigate={navigate}
       onNewTask={resetNewTask}
+      onNewTaskForProject={newTaskForProject}
       onProjectRemoved={(projectId) => dispatchWorkspace({
         project_id: projectId,
         type: "project.removed",
@@ -286,6 +299,7 @@ function Workbench(): React.JSX.Element {
   const newTaskSurface = (
     <NewTaskWorkspace
       api={api}
+      key={workspace.newTask.draftRevision}
       onActiveChange={workflowActiveChanged}
       onFileReferenceTargetChange={setFileReferenceTarget}
       onOpenTemplates={() => navigate({ kind: "templates" })}
