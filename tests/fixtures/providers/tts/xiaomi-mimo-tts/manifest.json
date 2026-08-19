@@ -1,0 +1,24 @@
+{
+  "cases": ["success", "bad-request", "authentication", "permission", "rate-limit", "server", "malformed-response", "oversized-response", "invalid-audio", "timeout-before-acceptance", "cancellation-before-request", "cancellation-during-body", "cancellation-during-finalization"],
+  "protocol_source": {
+    "reviewed_at": "2026-08-19",
+    "url": "https://mimo.mi.com/docs/api/chat/openai-api"
+  },
+  "request": {
+    "body": "{\"audio\":{\"format\":\"wav\",\"voice\":\"voice-test\"},\"messages\":[{\"content\":\"Fixture narration.\",\"role\":\"assistant\"}],\"model\":\"mimo-v2.5-tts\",\"stream\":false}",
+    "credential_placement": { "kind": "header-api-key", "name": "api-key" },
+    "headers": { "accept": "application/json", "content-type": "application/json" },
+    "method": "POST",
+    "target": "https://api.xiaomimimo.com/v1/chat/completions"
+  },
+  "schema_version": 1,
+  "success": {
+    "body": "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"audio\":{\"data\":\"UklGRg==\",\"expires_at\":null,\"id\":\"audio-safe\",\"transcript\":null},\"content\":\"\",\"role\":\"assistant\",\"tool_calls\":null}}],\"created\":1787078400,\"id\":\"completion-safe\",\"model\":\"mimo-v2.5-tts\",\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":4,\"completion_tokens_details\":{\"reasoning_tokens\":0},\"prompt_tokens\":4,\"prompt_tokens_details\":null,\"total_tokens\":8}}",
+    "body_encoding": "utf8",
+    "headers": { "content-type": "application/json" },
+    "source_audio_format": "auto",
+    "status": 200
+  },
+  "template_id": "xiaomi-mimo-tts",
+  "template_version": 1
+}

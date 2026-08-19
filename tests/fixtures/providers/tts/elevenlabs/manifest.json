@@ -1,0 +1,24 @@
+{
+  "cases": ["success", "bad-request", "authentication", "permission", "rate-limit", "server", "malformed-response", "oversized-response", "invalid-audio", "timeout-before-acceptance", "cancellation-before-request", "cancellation-during-body", "cancellation-during-finalization"],
+  "protocol_source": {
+    "reviewed_at": "2026-08-19",
+    "url": "https://elevenlabs.io/docs/api-reference/text-to-speech/convert"
+  },
+  "request": {
+    "body": "{\"model_id\":\"eleven_multilingual_v2\",\"text\":\"Fixture narration.\",\"voice_settings\":{\"speed\":1}}",
+    "credential_placement": { "kind": "header-api-key", "name": "xi-api-key" },
+    "headers": { "accept": "audio/mpeg", "content-type": "application/json" },
+    "method": "POST",
+    "target": "https://api.elevenlabs.io/v1/text-to-speech/voice-test"
+  },
+  "schema_version": 1,
+  "success": {
+    "body": "UklGRg==",
+    "body_encoding": "base64",
+    "headers": { "content-type": "audio/wav" },
+    "source_audio_format": "auto",
+    "status": 200
+  },
+  "template_id": "elevenlabs",
+  "template_version": 1
+}

@@ -1,0 +1,24 @@
+{
+  "cases": ["success", "bad-request", "authentication", "permission", "rate-limit", "server", "malformed-response", "oversized-response", "invalid-audio", "timeout-before-acceptance", "cancellation-before-request", "cancellation-during-body", "cancellation-during-finalization"],
+  "protocol_source": {
+    "reviewed_at": "2026-08-19",
+    "url": "https://platform.minimax.io/docs/api-reference/speech-t2a-http"
+  },
+  "request": {
+    "body": "{\"audio_setting\":{\"bitrate\":128000,\"channel\":1,\"format\":\"wav\",\"sample_rate\":32000},\"model\":\"speech-2.8-hd\",\"output_format\":\"hex\",\"stream\":false,\"text\":\"Fixture narration.\",\"voice_setting\":{\"pitch\":0,\"speed\":1,\"vol\":1,\"voice_id\":\"voice-test\"}}",
+    "credential_placement": { "kind": "bearer" },
+    "headers": { "accept": "application/json", "content-type": "application/json" },
+    "method": "POST",
+    "target": "https://api.minimax.io/v1/t2a_v2"
+  },
+  "schema_version": 1,
+  "success": {
+    "body": "{\"base_resp\":{\"status_code\":0,\"status_msg\":\"success\"},\"data\":{\"audio\":\"52494646\",\"status\":2},\"extra_info\":{\"audio_channel\":1,\"audio_format\":\"mp3\",\"audio_length\":10,\"audio_sample_rate\":32000,\"audio_size\":4,\"bitrate\":128000,\"usage_characters\":18,\"word_count\":2},\"trace_id\":\"trace-safe\"}",
+    "body_encoding": "utf8",
+    "headers": { "content-type": "application/json" },
+    "source_audio_format": "auto",
+    "status": 200
+  },
+  "template_id": "minimax-tts",
+  "template_version": 1
+}
