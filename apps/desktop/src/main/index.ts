@@ -44,6 +44,7 @@ import {
 import {
   FileDocumentStore,
   FsProjectRepository,
+  FsTaskTemplateRepository,
   FsTaskResourceUsageStore,
   FsTaskWorkspaceStore,
   TaskResourceStore,
@@ -137,6 +138,7 @@ import {
 import { ProjectFileService } from "./project-file-service.js";
 import { ProjectPreviewProtocol } from "./project-preview-protocol.js";
 import { ProjectService } from "./project-service.js";
+import { TaskTemplateService } from "./task-template-service.js";
 import { NativeProjectMutationLease } from "./project-mutation-lease.js";
 import { resolveHistoryVideoSaveSelection } from
   "./history-video-save-selection.js";
@@ -353,6 +355,9 @@ async function bootstrap(): Promise<void> {
   const taskResourceUsage = new FsTaskResourceUsageStore(tasksRoot);
   const taskWorkspaces = new FsTaskWorkspaceStore(tasksRoot);
   const projects = new FsProjectRepository(join(userDataRoot, "onepix", "projects"));
+  const taskTemplates = new FsTaskTemplateRepository(
+    join(userDataRoot, "onepix", "task-templates"),
+  );
   const agentDocuments = new FileDocumentStore(join(userDataRoot, "onepix", "agent"));
   const projectPreviewProtocol = new ProjectPreviewProtocol({
     clock: { now: () => new Date() },
@@ -400,6 +405,13 @@ async function bootstrap(): Promise<void> {
     },
     projects,
     workspaces: taskWorkspaces,
+  });
+  const taskTemplateService = new TaskTemplateService({
+    clock: { now: () => new Date() },
+    nextTaskTemplateId: () =>
+      `task_template_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    projects,
+    templates: taskTemplates,
   });
   const resourceImport = new ResourceImportService({
     dialog: {
@@ -985,6 +997,7 @@ async function bootstrap(): Promise<void> {
     playbackAccess,
     previewAccess,
     project: projectService,
+    taskTemplates: taskTemplateService,
     providerCatalog,
     providerConfiguration,
     providerCredentials,

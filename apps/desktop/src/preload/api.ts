@@ -238,6 +238,27 @@ export interface OnePixApi {
       settings: IpcRequest<typeof ipcChannels.settingsUpdate>["settings"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.settingsUpdate>["settings"]>;
   };
+  taskTemplates: {
+    create(
+      input: IpcRequest<typeof ipcChannels.taskTemplateCreate>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.taskTemplateCreate>>;
+    list(
+      projectId?: ProjectId,
+    ): Promise<
+      IpcSuccessValue<typeof ipcChannels.taskTemplateList>["templates"]
+    >;
+    remove(
+      taskTemplateId: IpcRequest<
+        typeof ipcChannels.taskTemplateRemove
+      >["task_template_id"],
+      expectedRevision: IpcRequest<
+        typeof ipcChannels.taskTemplateRemove
+      >["expected_revision"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.taskTemplateRemove>>;
+    update(
+      input: IpcRequest<typeof ipcChannels.taskTemplateUpdate>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.taskTemplateUpdate>>;
+  };
   templates: {
     list(): Promise<
       IpcSuccessValue<typeof ipcChannels.templateList>["templates"]
@@ -283,6 +304,11 @@ const desktopFoundationFailureMessages = new Map<string, string>([
   ["PROJECT_INVALID_SELECTION", "Project operation failed"],
   ["PROJECT_NAME_CONFLICT", "Project operation failed"],
   ["PROJECT_UNAVAILABLE", "Project operation failed"],
+  ["TASK_TEMPLATE_CONFLICT", "Task template operation failed"],
+  ["TASK_TEMPLATE_NAME_CONFLICT", "Task template operation failed"],
+  ["TASK_TEMPLATE_NOT_FOUND", "Task template operation failed"],
+  ["TASK_TEMPLATE_PROJECT_NOT_FOUND", "Task template operation failed"],
+  ["TASK_TEMPLATE_STORAGE_UNAVAILABLE", "Task template operation failed"],
   ["NOT_FOUND", "Library record unavailable"],
   ["STORAGE_FAILED", "History task data is unavailable"],
   ["TASK_WORKSPACE_UNAVAILABLE", "Project operation failed"],
@@ -833,6 +859,30 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         sanitizeSettingsForRenderer(
           (await invoke(ipcChannels.settingsUpdate, { settings })).settings,
         ) as IpcSuccessValue<typeof ipcChannels.settingsUpdate>["settings"],
+    }),
+    taskTemplates: Object.freeze({
+      create: (
+        input: IpcRequest<typeof ipcChannels.taskTemplateCreate>,
+      ) => invoke(ipcChannels.taskTemplateCreate, input),
+      list: async (projectId?: ProjectId) =>
+        (await invoke(
+          ipcChannels.taskTemplateList,
+          projectId === undefined ? {} : { project_id: projectId },
+        )).templates,
+      remove: (
+        taskTemplateId: IpcRequest<
+          typeof ipcChannels.taskTemplateRemove
+        >["task_template_id"],
+        expectedRevision: IpcRequest<
+          typeof ipcChannels.taskTemplateRemove
+        >["expected_revision"],
+      ) => invoke(ipcChannels.taskTemplateRemove, {
+        expected_revision: expectedRevision,
+        task_template_id: taskTemplateId,
+      }),
+      update: (
+        input: IpcRequest<typeof ipcChannels.taskTemplateUpdate>,
+      ) => invoke(ipcChannels.taskTemplateUpdate, input),
     }),
     templates: Object.freeze({
       list: async () => (await invoke(ipcChannels.templateList, {})).templates,

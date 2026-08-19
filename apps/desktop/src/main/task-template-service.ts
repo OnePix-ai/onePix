@@ -6,7 +6,6 @@ import {
   taskTemplateUpdateInputSchema,
   type ProjectId,
   type TaskTemplateCreateInputV1,
-  type TaskTemplateId,
   type TaskTemplateRecordV1,
   type TaskTemplateRemoveInputV1,
   type TaskTemplateUpdateInputV1,

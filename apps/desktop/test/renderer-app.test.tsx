@@ -735,6 +735,12 @@ function createApiHarness(
         return dispose;
       },
     },
+    taskTemplates: {
+      create: async () => { throw new Error("Quick Create does not manage templates"); },
+      list: async () => [],
+      remove: async () => ({ removed: true }),
+      update: async () => { throw new Error("Quick Create does not manage templates"); },
+    },
     templates: {
       list: listTemplates,
       preview: async () => previewRefSchema.parse({

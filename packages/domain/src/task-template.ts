@@ -214,5 +214,8 @@ const defaults = Object.freeze({
 export function defaultTaskTemplateDraft<Kind extends TaskTemplateKind>(
   kind: Kind,
 ): Extract<TaskTemplateDraftV1, { readonly kind: Kind }> {
-  return defaults[kind] as Extract<TaskTemplateDraftV1, { readonly kind: Kind }>;
+  return defaults[kind] as unknown as Extract<
+    TaskTemplateDraftV1,
+    { readonly kind: Kind }
+  >;
 }

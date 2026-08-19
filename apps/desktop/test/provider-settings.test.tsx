@@ -302,6 +302,12 @@ function harness(profiles: RendererProviderProfile[] = PROFILES): {
         start: async (taskId) => ({ task_id: taskId }),
         subscribe: () => () => undefined,
       },
+      taskTemplates: {
+        create: async () => { throw new Error("not used"); },
+        list: async () => [],
+        remove: async () => ({ removed: true }),
+        update: async () => { throw new Error("not used"); },
+      },
       templates: {
         list: async () => [],
         preview: async () => {

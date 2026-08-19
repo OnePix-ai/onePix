@@ -111,6 +111,7 @@ import type {
   ProjectService,
   TaskWorkspaceCreationReceipt,
 } from "./project-service.js";
+import type { TaskTemplateService } from "./task-template-service.js";
 
 type Dispose = () => void;
 
@@ -285,6 +286,10 @@ export interface IpcHandlerDependencies {
     | "remove"
     | "rename"
     | "renameTask"
+  >;
+  taskTemplates: Pick<
+    TaskTemplateService,
+    "create" | "list" | "remove" | "update"
   >;
   providerCatalog: { list(): Promise<unknown> | unknown };
   providerConfiguration: {
@@ -589,6 +594,34 @@ function projectIpcFailure(
     : undefined;
   return typeof code === "string" && projectFailureCodes.has(code)
     ? new IpcFailure(code, "Project operation failed")
+    : undefined;
+}
+
+const taskTemplateFailureCodes = new Set([
+  "TASK_TEMPLATE_CONFLICT",
+  "TASK_TEMPLATE_NAME_CONFLICT",
+  "TASK_TEMPLATE_NOT_FOUND",
+  "TASK_TEMPLATE_PROJECT_NOT_FOUND",
+  "TASK_TEMPLATE_STORAGE_UNAVAILABLE",
+]);
+
+const taskTemplateFailureChannels = new Set<IpcChannel>([
+  ipcChannels.taskTemplateCreate,
+  ipcChannels.taskTemplateList,
+  ipcChannels.taskTemplateRemove,
+  ipcChannels.taskTemplateUpdate,
+]);
+
+function taskTemplateIpcFailure(
+  channel: IpcChannel,
+  error: unknown,
+): IpcFailure | undefined {
+  if (!taskTemplateFailureChannels.has(channel)) return undefined;
+  const code = error !== null && typeof error === "object" && "code" in error
+    ? error.code
+    : undefined;
+  return typeof code === "string" && taskTemplateFailureCodes.has(code)
+    ? new IpcFailure(code, "Task template operation failed")
     : undefined;
 }
 
@@ -1422,6 +1455,38 @@ class HandlerRegistration implements Registration {
         this.#addSubscription(sender, frame, send, taskId);
         return { task_id: taskId };
       }
+      case ipcChannels.taskTemplateList: {
+        const taskTemplateRequest = request as IpcRequest<
+          typeof ipcChannels.taskTemplateList
+        >;
+        return this.#runProjectRequest(sender, frame, send, async (signal) => ({
+          templates: await this.#dependencies.taskTemplates.list(
+            taskTemplateRequest.project_id,
+            signal,
+          ),
+        }));
+      }
+      case ipcChannels.taskTemplateCreate:
+        return this.#runProjectRequest(sender, frame, send, (signal) =>
+          this.#dependencies.taskTemplates.create(
+            request as IpcRequest<typeof ipcChannels.taskTemplateCreate>,
+            signal,
+          )
+        );
+      case ipcChannels.taskTemplateUpdate:
+        return this.#runProjectRequest(sender, frame, send, (signal) =>
+          this.#dependencies.taskTemplates.update(
+            request as IpcRequest<typeof ipcChannels.taskTemplateUpdate>,
+            signal,
+          )
+        );
+      case ipcChannels.taskTemplateRemove:
+        return this.#runProjectRequest(sender, frame, send, (signal) =>
+          this.#dependencies.taskTemplates.remove(
+            request as IpcRequest<typeof ipcChannels.taskTemplateRemove>,
+            signal,
+          )
+        );
       case ipcChannels.templateList:
         this.#requireActive();
         return { templates: await this.#listTemplates() };
@@ -1511,6 +1576,14 @@ class HandlerRegistration implements Registration {
       const projectFailure = projectIpcFailure(channel, error);
       if (projectFailure !== undefined) {
         return failure(channel, projectFailure.code, projectFailure.message);
+      }
+      const taskTemplateFailure = taskTemplateIpcFailure(channel, error);
+      if (taskTemplateFailure !== undefined) {
+        return failure(
+          channel,
+          taskTemplateFailure.code,
+          taskTemplateFailure.message,
+        );
       }
       return failure(channel, "DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
     }
