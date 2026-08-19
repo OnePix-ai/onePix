@@ -72,6 +72,48 @@ export function composeProviderRequestTarget(
   return target;
 }
 
+/**
+ * Composes a provider route whose final resource identifier and optional
+ * action are runtime values. Both are closed path atoms; callers cannot pass
+ * slashes, percent-encoding, query data, fragments, or arbitrary route text.
+ */
+export function composeProviderResourceActionTarget(
+  origin: string,
+  basePathValue: string,
+  collectionPath: string,
+  resourceId: string,
+  action?: string,
+): URL {
+  if (
+    !isExactProviderOrigin(origin) ||
+    !isCanonicalOperationPath(collectionPath) ||
+    !isCanonicalPathAtom(resourceId) ||
+    (action !== undefined && !isCanonicalPathAtom(action))
+  ) {
+    throw new TypeError("Provider request target is invalid");
+  }
+  const basePath = providerBasePathSchema.safeParse(basePathValue);
+  if (!basePath.success) throw new TypeError("Provider request target is invalid");
+  const pathname = `${basePath.data}${collectionPath}/${resourceId}${
+    action === undefined ? "" : `:${action}`
+  }`;
+  const href = `${origin}${pathname}`;
+  const target = new URL(pathname, origin);
+  if (
+    target.origin !== origin ||
+    target.pathname !== pathname ||
+    target.search !== "" ||
+    target.hash !== "" ||
+    target.username !== "" ||
+    target.password !== "" ||
+    target.href !== href
+  ) {
+    throw new TypeError("Provider request target is invalid");
+  }
+  composedProviderTargets.set(target, href);
+  return target;
+}
+
 export function snapshotComposedProviderRequestTarget(
   value: unknown,
 ): URL | undefined {
@@ -84,4 +126,12 @@ export function snapshotComposedProviderRequestTarget(
   } catch {
     return undefined;
   }
+}
+
+function isCanonicalPathAtom(value: string): boolean {
+  return value.length >= 1 &&
+    value.length <= 256 &&
+    /^[A-Za-z0-9._~-]+$/u.test(value) &&
+    value !== "." &&
+    value !== "..";
 }
