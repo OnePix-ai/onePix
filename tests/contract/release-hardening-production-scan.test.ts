@@ -8,6 +8,13 @@ import { scanReleaseHardeningProductionSources } from "../../scripts/run-release
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 
 describe("Release Hardening production scan", () => {
+  it("accepts keyboard property access without treating it as a signing-key path", async () => {
+    await expect(scanReleaseHardeningProductionSources(repositoryRoot, {
+      scanBaseline: async () => "pass",
+      validateWorkflow: () => undefined,
+    })).resolves.toBe("pass");
+  });
+
   it.each([
     {
       error: /updater import/iu,

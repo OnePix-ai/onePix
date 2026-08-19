@@ -4,7 +4,11 @@ import { isAbsolute, join, normalize, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { skillManifestSchema, SkillRegistry } from "@onepix/skills";
-import { createMediaToolDefinitions, ToolRegistry } from "@onepix/tools";
+import {
+  createLibraryToolDefinitions,
+  createMediaToolDefinitions,
+  ToolRegistry,
+} from "@onepix/tools";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 
 const reviewedSkills = Object.freeze({
@@ -37,6 +41,18 @@ const reviewedSkills = Object.freeze({
     file: "image-to-video.v1.json",
     pipeline: "image-to-video",
     tools: Object.freeze(["media.process", "media.render"]),
+  }),
+  "library-management": Object.freeze({
+    executionKind: "library-management",
+    file: "library-management.v1.json",
+    inputSchemaId: "onepix.library-management.request.v1",
+    pipeline: null,
+    retrievalScopes: Object.freeze([]),
+    tools: Object.freeze([
+      "library.read",
+      "library.draft-upsert",
+      "library.change-request",
+    ]),
   }),
   "script-to-video": Object.freeze({
     executionKind: "standard",
@@ -109,7 +125,18 @@ export async function compileAgentSkills({ acceptReviewedOutput, mode, repositor
   if (findings.length !== 0) {
     throw new TypeError(`Agent Skill contains executable syntax: ${findings[0]}`);
   }
-  new SkillRegistry(new ToolRegistry(createMediaToolDefinitions()), manifests);
+  const validationOnlyLibraryPort = Object.freeze({
+    async list() {
+      return Object.freeze([]);
+    },
+    async mutate(input) {
+      return Object.freeze({ record_id: input.record_id, status: "conflict" });
+    },
+  });
+  new SkillRegistry(new ToolRegistry([
+    ...createMediaToolDefinitions(),
+    ...createLibraryToolDefinitions(validationOnlyLibraryPort),
+  ]), manifests);
 
   if (mode === "write") {
     for (const [fileName, bytes] of outputs) {
@@ -130,17 +157,21 @@ export function scanExecutableSyntax(value) {
 
 function validateReviewedManifest(fileName, manifest) {
   const reviewed = reviewedSkills[manifest.id];
+  const pipelineMatches = reviewed?.pipeline === null
+    ? manifest.pipeline === undefined
+    : manifest.pipeline?.id === reviewed?.pipeline && manifest.pipeline?.version === "1.0.0";
+  const expectedInputSchemaId = reviewed?.inputSchemaId ?? `onepix.execution.${manifest.id}.v1`;
+  const expectedRetrievalScopes = reviewed?.retrievalScopes ?? retrievalScopes;
   if (
     reviewed === undefined ||
     reviewed.file !== fileName ||
     manifest.schema_version !== 1 ||
     manifest.version !== "1.0.0" ||
     manifest.approval_policy !== "explicit-before-start" ||
-    manifest.pipeline?.id !== reviewed.pipeline ||
-    manifest.pipeline?.version !== "1.0.0" ||
-    manifest.input_schema_id !== `onepix.execution.${manifest.id}.v1` ||
+    !pipelineMatches ||
+    manifest.input_schema_id !== expectedInputSchemaId ||
     manifest.output_schema_id !== "onepix.agent.plan-candidate.v2" ||
-    canonicalJson(manifest.retrieval_scopes) !== canonicalJson(retrievalScopes) ||
+    canonicalJson(manifest.retrieval_scopes ?? []) !== canonicalJson(expectedRetrievalScopes) ||
     canonicalJson(manifest.allowed_tools.map(({ id }) => id)) !== canonicalJson(reviewed.tools) ||
     manifest.allowed_tools.some(({ version }) => version !== "1.0.0") ||
     manifest.input_schema?.properties?.kind?.const !== reviewed.executionKind ||

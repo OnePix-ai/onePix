@@ -6,11 +6,14 @@ import {
   realpathSync,
 } from "node:fs";
 import {
+  link,
   lstat,
   mkdir,
   open,
+  readdir,
   realpath,
   rename,
+  rmdir,
   unlink,
   type FileHandle,
 } from "node:fs/promises";
@@ -38,6 +41,7 @@ export const STORAGE_FAILURE_MESSAGE = "Storage operation failed";
 
 const SAFE_FILE_NAME = /^[a-z][a-z0-9.-]{0,63}$/u;
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+const CREATE_ONLY_TEMP_SLOTS = 32;
 
 export interface DirectoryIdentityToken {
   readonly dev: number;
@@ -56,9 +60,207 @@ export interface TaskDirectoryReference {
 
 export type TasksRootReference = TaskDirectoryReference;
 
-interface FileIdentity {
+export interface FileIdentity {
   readonly dev: number;
   readonly ino: number;
+}
+
+declare const atomicJsonOwnershipBrand: unique symbol;
+export interface AtomicJsonOwnership {
+  readonly [atomicJsonOwnershipBrand]: true;
+}
+
+interface AtomicJsonOwnershipState {
+  readonly directory: DirectoryIdentityToken;
+  readonly fileName: string;
+  readonly file: FileIdentity;
+  readonly recoveryParent: DirectoryIdentityToken;
+  recovery: RecoveryReservationState | undefined;
+  status: "available" | "consumed" | "in_flight";
+  terminalResult: boolean | undefined;
+}
+
+const atomicJsonOwnershipState = new WeakMap<object, AtomicJsonOwnershipState>();
+
+export function atomicJsonOwnershipMatches(
+  ownership: AtomicJsonOwnership,
+  directory: DirectoryIdentityToken,
+  fileName: string,
+): boolean {
+  const state = atomicJsonOwnershipState.get(ownership);
+  return state !== undefined &&
+    state.fileName === fileName &&
+    state.directory.dev === directory.dev &&
+    state.directory.ino === directory.ino &&
+    state.directory.realPath === directory.realPath;
+}
+
+export interface AtomicJsonDeleteHooks {
+  readonly afterRename?: (paths: AtomicJsonDeletePaths) => Promise<void>;
+  readonly beforeRename?: (paths: AtomicJsonDeletePaths) => Promise<void>;
+  readonly beforeSlotReserve?: (paths: AtomicJsonDeleteRootPaths) => Promise<void>;
+  readonly beforeUnlink?: (paths: AtomicJsonDeletePaths) => Promise<void>;
+}
+export interface AtomicJsonDeleteRootPaths {
+  readonly recoveryRoot: string;
+  readonly target: string;
+}
+export interface AtomicJsonDeletePaths {
+  readonly quarantined: string;
+  readonly recoveryRoot: string;
+  readonly target: string;
+}
+
+export type AtomicJsonOwnedWriteOutcome =
+  | {
+      readonly ownership: AtomicJsonOwnership;
+      readonly status: "created";
+    }
+  | {
+      readonly error: StorageFailure;
+      readonly ownership?: AtomicJsonOwnership;
+      readonly status: "failed";
+    };
+
+export interface AtomicJsonCreateOnlyHooks {
+  readonly afterLink?: (paths: AtomicJsonCreateOnlyPaths) => Promise<void>;
+  readonly afterLinkBeforeSync?: (paths: AtomicJsonCreateOnlyPaths) => Promise<void>;
+}
+
+export interface AtomicJsonCreateOnlyPaths {
+  readonly target: string;
+  readonly temporary: string;
+}
+
+export type AtomicJsonCreateOnlyOutcome = Readonly<{
+  status: "created" | "exists";
+}>;
+
+type AtomicJsonWriteOutcome =
+  | {
+      readonly ownership?: AtomicJsonOwnership;
+      readonly status: "created";
+    }
+  | {
+      readonly error: StorageFailure;
+      readonly ownership?: AtomicJsonOwnership;
+      readonly status: "failed";
+    };
+
+export async function deleteAtomicJsonIfOwned(
+  ownership: AtomicJsonOwnership,
+  hooks: AtomicJsonDeleteHooks = {},
+): Promise<boolean> {
+  const state = atomicJsonOwnershipState.get(ownership);
+  if (state === undefined || state.status !== "available") {
+    throw new StorageFailure();
+  }
+  state.status = "in_flight";
+  const directory = state.directory.realPath;
+  const target = join(directory, state.fileName);
+  const hadRecovery = state.recovery !== undefined;
+  try {
+    const result = await withRecoveryReservation(state, hooks, async (reservation) =>
+      withDirectoryGuard(directory, async (guard) => {
+        let handle: FileHandle | undefined;
+        const paths = Object.freeze({
+          quarantined: reservation.target,
+          recoveryRoot: reservation.root,
+          target,
+        });
+        const completeWithoutDeletion = async (): Promise<false> => {
+          if (await pathExists(reservation.target)) throw new StorageFailure();
+          reservation.state.terminalResult = false;
+          state.terminalResult = false;
+          await reservation.privateGuard?.sync(true);
+          await reservation.guard?.sync(true);
+          await guard.sync(true);
+          return false;
+        };
+        try {
+          await assertRecoveryReservationStable(reservation);
+          if (await pathExists(reservation.target)) {
+            if (!await matchingOwnedPath(reservation.target, state.file)) {
+              await restoreMismatchedPath(reservation.target, target);
+              return completeWithoutDeletion();
+            }
+          } else {
+            if (!await matchingOwnedPath(target, state.file)) {
+              return completeWithoutDeletion();
+            }
+            await guard.assertStable(true);
+            await assertRecoveryReservationStable(reservation);
+            await hooks.beforeRename?.(paths);
+            try {
+              await rename(target, reservation.target);
+            } catch (error) {
+              if (errorCode(error) === "ENOENT") {
+                return completeWithoutDeletion();
+              }
+              throw error;
+            }
+            await hooks.afterRename?.(paths);
+          }
+          await guard.assertStable(true);
+          await assertRecoveryReservationStable(reservation);
+          if (!await matchingOwnedPath(reservation.target, state.file)) {
+            await restoreMismatchedPath(reservation.target, target);
+            return completeWithoutDeletion();
+          }
+          handle = await open(reservation.target, constants.O_RDONLY | noFollowFlag());
+          await assertOpenRegularFile(reservation.target, handle, state.file);
+          await hooks.beforeUnlink?.(paths);
+
+          // Trust boundary: the random private directory is nested inside a slot
+          // atomically reserved by this attempt. Other onePix instances skip the
+          // occupied fixed slot and never enter it. No callback or other app code
+          // runs after these root/slot/private/file checks and before unlink. A
+          // hostile same-UID process can still race POSIX pathname unlink; Node has
+          // no portable unlinkat-by-handle primitive, so that actor is outside the
+          // application-instance threat boundary.
+          await guard.assertStable(true);
+          await assertRecoveryReservationStable(reservation);
+          if (!await matchingOwnedPath(reservation.target, state.file)) {
+            await handle.close();
+            handle = undefined;
+            await restoreMismatchedPath(reservation.target, target);
+            return completeWithoutDeletion();
+          }
+          await assertOpenRegularFile(reservation.target, handle, state.file);
+          await unlink(reservation.target);
+          reservation.state.terminalResult = true;
+          state.terminalResult = true;
+          const unlinked = await handle.stat();
+          if (unlinked.dev !== state.file.dev || unlinked.ino !== state.file.ino) {
+            throw new StorageFailure();
+          }
+          await handle.close();
+          handle = undefined;
+          await reservation.privateGuard?.sync(true);
+          await reservation.guard?.sync(true);
+          await guard.sync(true);
+          return true;
+        } finally {
+          await handle?.close().catch(() => undefined);
+        }
+      }, state.directory)
+    );
+    state.status = "consumed";
+    return result;
+  } catch (error) {
+    const failure = asStorageFailure(error);
+    const exactRetryRemains = state.terminalResult === undefined && (
+      state.recovery !== undefined || hadRecovery
+    );
+    if (error instanceof AtomicJsonRetryableDeleteFailure || exactRetryRemains) {
+      state.status = "available";
+      throw error instanceof AtomicJsonRetryableDeleteFailure
+        ? error
+        : new AtomicJsonRetryableDeleteFailure();
+    }
+    state.status = "consumed";
+    throw failure;
+  }
 }
 
 interface TargetState extends FileIdentity {
@@ -71,6 +273,13 @@ export class StorageFailure extends Error {
 
   constructor() {
     super(STORAGE_FAILURE_MESSAGE);
+    this.name = "StorageFailure";
+  }
+}
+
+export class AtomicJsonRetryableDeleteFailure extends StorageFailure {
+  constructor() {
+    super();
     this.name = "StorageFailure";
   }
 }
@@ -447,6 +656,29 @@ export async function readAtomicJson<T>(
   return readAtomicJsonFile(directory, fileName, parse, expectedDirectory, false);
 }
 
+/**
+ * Reads a create-only JSON authority and recovers the sole private hard link
+ * left when its writer exited after publishing the target but before removing
+ * the temporary name. A temporary file is never adopted when the target is
+ * absent.
+ */
+export async function readCreateOnlyAtomicJson<T>(
+  directory: string,
+  fileName: string,
+  parse: (value: unknown) => T,
+  expectedDirectory?: DirectoryIdentityToken,
+): Promise<T | undefined> {
+  assertFileName(fileName);
+  try {
+    await withDirectoryGuard(directory, async (guard) => {
+      await recoverCreateOnlyLink(directory, fileName, guard);
+    }, expectedDirectory);
+    return await readAtomicJsonFile(directory, fileName, parse, expectedDirectory, false);
+  } catch (error) {
+    throw asStorageFailure(error);
+  }
+}
+
 export async function readAtomicRootIndexJson<T>(
   directory: string,
   parse: (value: unknown) => T,
@@ -516,14 +748,156 @@ export async function writeAtomicCanonicalJson(
   value: unknown,
   expectedDirectory?: DirectoryIdentityToken,
 ): Promise<void> {
-  return writeAtomicJsonFile(
+  const outcome = await writeAtomicJsonFileOwned(
     directory,
     fileName,
     value,
     expectedDirectory,
     false,
     canonicalJson,
+    false,
   );
+  if (outcome.status === "failed") throw outcome.error;
+}
+
+/**
+ * Publishes canonical JSON at a fixed name exactly once. The hard-link step is
+ * the portable create-if-absent linearization point; unlike rename it cannot
+ * replace an authority concurrently created by another onePix process.
+ */
+export async function writeAtomicCanonicalJsonIfAbsent(
+  directory: string,
+  fileName: string,
+  value: unknown,
+  expectedDirectory?: DirectoryIdentityToken,
+  hooks: AtomicJsonCreateOnlyHooks = {},
+): Promise<AtomicJsonCreateOnlyOutcome> {
+  assertFileName(fileName);
+  const target = join(directory, fileName);
+  let temporary: string | undefined;
+  let handle: FileHandle | undefined;
+  let temporaryCreated = false;
+  let temporaryIdentity: FileIdentity | undefined;
+  try {
+    return await withDirectoryGuard(directory, async (guard) => {
+      if (await recoverCreateOnlyLink(directory, fileName, guard)) {
+        return Object.freeze({ status: "exists" as const });
+      }
+      const serialized = canonicalJson(value);
+      const encoded = Buffer.from(`${serialized}\n`, "utf8");
+      if (encoded.byteLength > MAX_JSON_BYTES) throw new StorageFailure();
+
+      await guard.assertStable();
+      for (let slot = 0; slot < CREATE_ONLY_TEMP_SLOTS; slot += 1) {
+        const candidate = join(
+          directory,
+          `.${fileName}.create-${slot.toString().padStart(2, "0")}.tmp`,
+        );
+        try {
+          handle = await open(
+            candidate,
+            constants.O_CREAT |
+              constants.O_EXCL |
+              constants.O_WRONLY |
+              noFollowFlag(),
+            0o600,
+          );
+          temporary = candidate;
+          break;
+        } catch (error) {
+          if (errorCode(error) !== "EEXIST") throw error;
+        }
+      }
+      if (handle === undefined || temporary === undefined) throw new StorageFailure();
+      temporaryCreated = true;
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.nlink !== 1) throw new StorageFailure();
+      temporaryIdentity = { dev: opened.dev, ino: opened.ino };
+      await guard.assertStable();
+      await assertOpenRegularFile(temporary, handle, temporaryIdentity);
+      await handle.writeFile(encoded);
+      await guard.assertStable();
+      await assertOpenRegularFile(temporary, handle, temporaryIdentity);
+      await handle.sync();
+      await assertOpenRegularFile(temporary, handle, temporaryIdentity);
+      await handle.close();
+      handle = undefined;
+      await guard.assertStable();
+
+      let linked = false;
+      try {
+        await link(temporary, target);
+        linked = true;
+      } catch (error) {
+        if (await exactHardLinkPair(target, temporary, temporaryIdentity)) {
+          linked = true;
+        } else if (errorCode(error) === "EEXIST") {
+          await cleanupOwnedTemp(temporary, temporaryIdentity);
+          temporaryCreated = false;
+          if (!await recoverCreateOnlyLink(directory, fileName, guard)) {
+            throw new StorageFailure();
+          }
+          await guard.sync(true);
+          return Object.freeze({ status: "exists" as const });
+        } else {
+          throw error;
+        }
+      }
+      if (
+        !linked ||
+        (!await exactHardLinkPair(target, temporary, temporaryIdentity) &&
+          !await exactSingleLink(target, temporaryIdentity))
+      ) {
+        throw new StorageFailure();
+      }
+
+      // The target now names complete, fsynced bytes. Tests may stop before or
+      // after the directory sync; both leave the exact target as authority and
+      // the private hard link as bounded, recoverable cleanup state.
+      const paths = Object.freeze({ target, temporary });
+      await hooks.afterLinkBeforeSync?.(paths);
+      await guard.sync(true);
+      await hooks.afterLink?.(paths);
+      try {
+        await unlink(temporary);
+      } catch (error) {
+        if (errorCode(error) !== "ENOENT") throw error;
+      }
+      temporaryCreated = false;
+      await ownedRegularPath(target, temporaryIdentity);
+      await guard.sync(true);
+      return Object.freeze({ status: "created" as const });
+    }, expectedDirectory);
+  } catch (error) {
+    await handle?.close().catch(() => undefined);
+    if (temporaryCreated && temporary !== undefined) {
+      await cleanupOwnedTemp(temporary, temporaryIdentity);
+    }
+    throw asStorageFailure(error);
+  }
+}
+
+export async function writeAtomicCanonicalJsonOwned(
+  directory: string,
+  fileName: string,
+  value: unknown,
+  expectedDirectory?: DirectoryIdentityToken,
+  recoveryParent?: DirectoryIdentityToken,
+): Promise<AtomicJsonOwnedWriteOutcome> {
+  const outcome = await writeAtomicJsonFileOwned(
+    directory,
+    fileName,
+    value,
+    expectedDirectory,
+    false,
+    canonicalJson,
+    true,
+    recoveryParent,
+  );
+  if (outcome.status === "created" && outcome.ownership === undefined) {
+    return Object.freeze({ error: new StorageFailure(), status: "failed" });
+  }
+  return outcome as AtomicJsonOwnedWriteOutcome;
 }
 
 export async function writeAtomicRootIndexJson(
@@ -543,15 +917,41 @@ async function writeAtomicJsonFile(
   serialize: (value: unknown) => string | undefined = (input) =>
     JSON.stringify(input, undefined, 2),
 ): Promise<void> {
+  const outcome = await writeAtomicJsonFileOwned(
+    directory,
+    fileName,
+    value,
+    expectedDirectory,
+    allowRootIndex,
+    serialize,
+    false,
+  );
+  if (outcome.status === "failed") throw outcome.error;
+}
+
+async function writeAtomicJsonFileOwned(
+  directory: string,
+  fileName: string,
+  value: unknown,
+  expectedDirectory: DirectoryIdentityToken | undefined,
+  allowRootIndex: boolean,
+  serialize: (value: unknown) => string | undefined,
+  reserveOwnership: boolean,
+  recoveryParent?: DirectoryIdentityToken,
+): Promise<AtomicJsonWriteOutcome> {
   assertFileName(fileName, allowRootIndex);
   const target = join(directory, fileName);
   const temporary = join(directory, `.${fileName}.${randomUUID()}.tmp`);
   let handle: FileHandle | undefined;
   let temporaryCreated = false;
   let temporaryIdentity: FileIdentity | undefined;
+  let ownership: AtomicJsonOwnership | undefined;
   try {
     await withDirectoryGuard(directory, async (guard) => {
       const targetBefore = await regularTargetOrMissing(target);
+      if (reserveOwnership && targetBefore !== undefined) {
+        throw new StorageFailure();
+      }
       const serialized = serialize(value);
       if (serialized === undefined) {
         throw new StorageFailure();
@@ -594,17 +994,427 @@ async function writeAtomicJsonFile(
       await assertTargetState(target, targetBefore);
       await ownedRegularPath(temporary, temporaryIdentity);
       await rename(temporary, target);
+      if (reserveOwnership) {
+        ownership = createAtomicJsonOwnership({
+          directory: guard.identityToken(),
+          file: Object.freeze({ ...temporaryIdentity }),
+          fileName,
+          recoveryParent: recoveryParent ?? expectedDirectory ?? guard.identityToken(),
+          recovery: undefined,
+          status: "available",
+          terminalResult: undefined,
+        });
+      }
       await guard.assertStable();
       await ownedRegularPath(target, temporaryIdentity);
       await guard.sync();
       await guard.assertStable();
     }, expectedDirectory);
+    if (reserveOwnership && ownership === undefined) throw new StorageFailure();
+    return Object.freeze({
+      ...(ownership === undefined ? {} : { ownership }),
+      status: "created" as const,
+    });
   } catch (error) {
     await handle?.close().catch(() => undefined);
     if (temporaryCreated) {
       await cleanupOwnedTemp(temporary, temporaryIdentity);
     }
-    throw asStorageFailure(error);
+    return Object.freeze({
+      error: asStorageFailure(error),
+      ...(ownership === undefined ? {} : { ownership }),
+      status: "failed",
+    });
+  }
+}
+
+const MAX_RECOVERY_ENTRIES = 32;
+const RECOVERY_ROOT_NAME = ".onepix-owned-delete";
+const RECOVERY_SLOT_PATTERN = /^slot-(?:0[0-9]|1[0-9]|2[0-9]|3[01])$/u;
+const RECOVERY_PRIVATE_PATTERN = /^private-[a-f0-9-]{36}$/u;
+
+interface RecoveryReservationState {
+  privateDirectory: DirectoryIdentityToken | undefined;
+  privateRemoved?: true;
+  readonly privatePath: string;
+  readonly root: DirectoryIdentityToken;
+  slotCreated: boolean;
+  slot: DirectoryIdentityToken | undefined;
+  readonly slotPath: string;
+  slotRemoved?: true;
+  terminalResult?: boolean;
+}
+
+interface RecoveryReservation {
+  readonly directory: string;
+  readonly guard: DirectoryGuard | undefined;
+  readonly privateGuard: DirectoryGuard | undefined;
+  readonly root: string;
+  readonly rootGuard: DirectoryGuard;
+  readonly state: RecoveryReservationState;
+  readonly target: string;
+}
+
+function createAtomicJsonOwnership(state: AtomicJsonOwnershipState): AtomicJsonOwnership {
+  const ownership = Object.freeze({}) as AtomicJsonOwnership;
+  atomicJsonOwnershipState.set(ownership, state);
+  return ownership;
+}
+
+async function withRecoveryReservation<T>(
+  state: AtomicJsonOwnershipState,
+  hooks: AtomicJsonDeleteHooks,
+  operation: (reservation: RecoveryReservation) => Promise<T>,
+): Promise<T> {
+  const parent = state.recoveryParent.realPath;
+  const root = join(parent, RECOVERY_ROOT_NAME);
+  let parentGuard: DirectoryGuard | undefined;
+  let rootGuard: DirectoryGuard | undefined;
+  let slotGuard: DirectoryGuard | undefined;
+  let privateGuard: DirectoryGuard | undefined;
+  let result: T | undefined;
+  let operationError: unknown;
+  try {
+    parentGuard = await requireDirectoryGuard(parent, state.recoveryParent);
+    await parentGuard.assertStable(true);
+    try {
+      await mkdir(root, { mode: 0o700 });
+    } catch (error) {
+      if (errorCode(error) !== "EEXIST") throw error;
+    }
+    rootGuard = await requireDirectoryGuard(root);
+    assertDirectoryContainment(parentGuard, rootGuard);
+    const rootMetadata = await lstat(root);
+    if ((rootMetadata.mode & 0o777) !== 0o700) throw new StorageFailure();
+    await rootGuard.assertStable(true);
+    await validateRecoveryChildren(root);
+    let reservation = state.recovery === undefined
+      ? undefined
+      : await reopenRecoveryReservation(root, rootGuard, state);
+    if (reservation === undefined) {
+      if (state.recovery !== undefined) throw new StorageFailure();
+      await hooks.beforeSlotReserve?.(Object.freeze({ recoveryRoot: root, target: join(
+        state.directory.realPath,
+        state.fileName,
+      ) }));
+      reservation = await reserveRecoverySlot(root, rootGuard, state);
+      state.recovery = reservation.state;
+    }
+    slotGuard = reservation.guard;
+    privateGuard = reservation.privateGuard;
+    if (reservation.state.terminalResult === undefined) {
+      try {
+        result = await operation(reservation);
+      } catch (error) {
+        operationError = error;
+      }
+    } else {
+      result = reservation.state.terminalResult as T;
+    }
+    await closeDirectoryGuards(privateGuard, slotGuard, rootGuard, parentGuard);
+    privateGuard = undefined;
+    slotGuard = undefined;
+    rootGuard = undefined;
+    parentGuard = undefined;
+    if (operationError !== undefined && reservation.state.terminalResult === undefined) {
+      throw new AtomicJsonRetryableDeleteFailure();
+    }
+    try {
+      await removeRecoveryReservation(reservation);
+      state.recovery = undefined;
+      if (operationError !== undefined) throw operationError;
+      return result as T;
+    } catch (error) {
+      throw asStorageFailure(error);
+    }
+  } finally {
+    try {
+      await closeDirectoryGuards(privateGuard, slotGuard, rootGuard, parentGuard);
+    } catch {
+      if (state.terminalResult !== undefined) throw new StorageFailure();
+      throw new AtomicJsonRetryableDeleteFailure();
+    }
+  }
+}
+
+async function validateRecoveryChildren(root: string): Promise<void> {
+  const entries = await readdir(root, { withFileTypes: true });
+  if (
+    entries.length > MAX_RECOVERY_ENTRIES ||
+    entries.some(({ name }) => !RECOVERY_SLOT_PATTERN.test(name))
+  ) {
+    throw new StorageFailure();
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) throw new StorageFailure();
+    const path = join(root, entry.name);
+    const metadata = await lstat(path);
+    if ((metadata.mode & 0o777) !== 0o700) throw new StorageFailure();
+  }
+}
+
+async function reserveRecoverySlot(
+  root: string,
+  rootGuard: DirectoryGuard,
+  ownership: AtomicJsonOwnershipState,
+): Promise<RecoveryReservation> {
+  for (let index = 0; index < MAX_RECOVERY_ENTRIES; index += 1) {
+    const slot = join(root, recoverySlotName(index));
+    const privateDirectory = join(slot, `private-${randomUUID()}`);
+    try {
+      await mkdir(slot, { mode: 0o700 });
+    } catch (error) {
+      if (errorCode(error) === "EEXIST") continue;
+      throw error;
+    }
+    const state: RecoveryReservationState = {
+      privateDirectory: undefined,
+      privatePath: privateDirectory,
+      root: rootGuard.identityToken(),
+      slotCreated: true,
+      slot: undefined,
+      slotPath: slot,
+    };
+
+    // Attach the exact atomically-reserved slot before any open/stat/sync can
+    // fail. A retry must reclaim this slot instead of consuming another.
+    ownership.recovery = state;
+    let slotGuard: DirectoryGuard | undefined;
+    let privateGuard: DirectoryGuard | undefined;
+    try {
+      slotGuard = await openReservedSlot(rootGuard, state);
+      privateGuard = await openOrCreatePrivateReservation(slotGuard, state);
+      await privateGuard.assertStable();
+      await slotGuard.sync(true);
+      await rootGuard.sync(true);
+      return {
+        directory: privateDirectory,
+        guard: slotGuard,
+        privateGuard,
+        root,
+        rootGuard,
+        state,
+        target: join(privateDirectory, ownership.fileName),
+      };
+    } catch (error) {
+      await closeDirectoryGuards(privateGuard, slotGuard).catch(() => undefined);
+      throw error;
+    }
+  }
+  throw new StorageFailure();
+}
+
+async function reopenRecoveryReservation(
+  root: string,
+  rootGuard: DirectoryGuard,
+  ownership: AtomicJsonOwnershipState,
+): Promise<RecoveryReservation | undefined> {
+  const state = ownership.recovery;
+  if (state === undefined) return undefined;
+  const currentRoot = rootGuard.identityToken();
+  if (
+    currentRoot.dev !== state.root.dev ||
+    currentRoot.ino !== state.root.ino ||
+    currentRoot.realPath !== state.root.realPath
+  ) throw new StorageFailure();
+  const slotName = basename(state.slotPath);
+  const privateName = basename(state.privatePath);
+  if (
+    dirname(state.slotPath) !== root ||
+    dirname(state.privatePath) !== state.slotPath ||
+    !RECOVERY_SLOT_PATTERN.test(slotName) ||
+    !RECOVERY_PRIVATE_PATTERN.test(privateName)
+  ) {
+    throw new StorageFailure();
+  }
+  if (state.slotRemoved === true) {
+    return {
+      directory: state.privatePath,
+      guard: undefined,
+      privateGuard: undefined,
+      root,
+      rootGuard,
+      state,
+      target: join(state.privatePath, ownership.fileName),
+    };
+  }
+  const slotGuard = await openReservedSlot(rootGuard, state);
+  let privateGuard: DirectoryGuard | undefined;
+  try {
+    if (state.privateRemoved !== true) {
+      privateGuard = await openOrCreatePrivateReservation(slotGuard, state);
+      await privateGuard.assertStable(true);
+    }
+    return {
+      directory: state.privatePath,
+      guard: slotGuard,
+      privateGuard: privateGuard!,
+      root,
+      rootGuard,
+      state,
+      target: join(state.privatePath, ownership.fileName),
+    };
+  } catch (error) {
+    await closeDirectoryGuards(privateGuard, slotGuard).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function openReservedSlot(
+  rootGuard: DirectoryGuard,
+  state: RecoveryReservationState,
+): Promise<DirectoryGuard> {
+  if (state.slot === undefined && !state.slotCreated) throw new StorageFailure();
+  const slotGuard = await requireDirectoryGuard(state.slotPath, state.slot);
+  try {
+    assertDirectoryContainment(rootGuard, slotGuard);
+    const openedIdentity = slotGuard.identityToken();
+    if (state.slot === undefined) {
+      state.slot = openedIdentity;
+      state.slotCreated = false;
+    }
+    const slotMetadata = await lstat(state.slotPath);
+    if ((slotMetadata.mode & 0o777) !== 0o700) throw new StorageFailure();
+    await rootGuard.assertStable(true);
+    await slotGuard.assertStable(true);
+    return slotGuard;
+  } catch (error) {
+    await slotGuard.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function openOrCreatePrivateReservation(
+  slotGuard: DirectoryGuard,
+  state: RecoveryReservationState,
+): Promise<DirectoryGuard> {
+  if (state.privateDirectory === undefined) {
+    try {
+      await mkdir(state.privatePath, { mode: 0o700 });
+    } catch (error) {
+      // The preceding attempt may have created the directory but reported an
+      // ambiguous I/O failure. This exact random name lives inside our
+      // exclusively-reserved slot, so reopening it is safe after validation.
+      if (errorCode(error) !== "EEXIST" && !await pathExists(state.privatePath)) {
+        throw error;
+      }
+    }
+  }
+  const privateGuard = await requireDirectoryGuard(
+    state.privatePath,
+    state.privateDirectory,
+  );
+  try {
+    assertDirectoryContainment(slotGuard, privateGuard);
+    const privateMetadata = await lstat(state.privatePath);
+    if ((privateMetadata.mode & 0o777) !== 0o700) throw new StorageFailure();
+    await privateGuard.assertStable(true);
+    state.privateDirectory ??= privateGuard.identityToken();
+    return privateGuard;
+  } catch (error) {
+    await privateGuard.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function assertRecoveryReservationStable(
+  reservation: RecoveryReservation,
+): Promise<void> {
+  await reservation.rootGuard.assertStable(true);
+  if (reservation.guard === undefined || reservation.privateGuard === undefined) {
+    throw new StorageFailure();
+  }
+  await reservation.guard.assertStable(true);
+  await reservation.privateGuard.assertStable(true);
+}
+
+async function removeRecoveryReservation(reservation: RecoveryReservation): Promise<void> {
+  if (reservation.state.privateRemoved !== true) {
+    if (reservation.state.privateDirectory === undefined) throw new StorageFailure();
+    await requireEmptyDirectory(reservation.state.privateDirectory);
+    await rmdir(reservation.state.privatePath);
+    reservation.state.privateRemoved = true;
+    reservation.state.privateDirectory = undefined;
+  }
+  if (reservation.state.slotRemoved !== true) {
+    if (reservation.state.slot === undefined) throw new StorageFailure();
+    await requireEmptyDirectory(reservation.state.slot);
+    await rmdir(reservation.state.slotPath);
+    reservation.state.slotRemoved = true;
+  }
+  let rootGuard: DirectoryGuard | undefined;
+  try {
+    rootGuard = await DirectoryGuard.tryOpen(reservation.root, reservation.state.root);
+  } catch (error) {
+    if (!await pathExists(reservation.root)) return;
+    throw error;
+  }
+  if (rootGuard === undefined) return;
+  try {
+    await rootGuard.sync(true);
+  } finally {
+    await rootGuard.close();
+  }
+
+  // Keep the validated shared root stable. Removing it would race peers that
+  // have opened the same root but have not yet reserved a slot, and portable
+  // POSIX APIs cannot conditionally rmdir the pathname by the open identity.
+  // Empty fixed slots are the capacity-bearing objects and are always removed
+  // above (or retained in the receipt for an exact retry on cleanup failure).
+}
+
+async function requireEmptyDirectory(expected: DirectoryIdentityToken): Promise<void> {
+  const guard = await requireDirectoryGuard(expected.realPath, expected);
+  try {
+    const metadata = await lstat(expected.realPath);
+    if ((metadata.mode & 0o777) !== 0o700) throw new StorageFailure();
+    await guard.assertStable(true);
+    if ((await readdir(expected.realPath)).length !== 0) throw new StorageFailure();
+    await guard.assertStable(true);
+  } finally {
+    await guard.close();
+  }
+}
+
+function recoverySlotName(index: number): string {
+  return `slot-${index.toString().padStart(2, "0")}`;
+}
+
+async function restoreMismatchedPath(source: string, target: string): Promise<void> {
+  try {
+    await link(source, target);
+  } catch (error) {
+    if (errorCode(error) === "EEXIST") return;
+    throw error;
+  }
+  try {
+    await unlink(source);
+  } catch {
+    // Both hard links preserve the exact mismatched bytes for recovery.
+  }
+}
+
+async function matchingOwnedPath(path: string, expected: FileIdentity): Promise<boolean> {
+  try {
+    const metadata = await lstat(path);
+    return metadata.isFile() &&
+      !metadata.isSymbolicLink() &&
+      metadata.nlink === 1 &&
+      metadata.dev === expected.dev &&
+      metadata.ino === expected.ino;
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return false;
+    throw error;
   }
 }
 
@@ -867,6 +1677,117 @@ async function cleanupOwnedTemp(path: string, expected: FileIdentity | undefined
     }
     await unlink(path);
   } catch {}
+}
+
+async function exactHardLinkPair(
+  target: string,
+  temporary: string,
+  expected: FileIdentity,
+): Promise<boolean> {
+  try {
+    const [targetMetadata, temporaryMetadata] = await Promise.all([
+      lstat(target),
+      lstat(temporary),
+    ]);
+    return targetMetadata.isFile() &&
+      !targetMetadata.isSymbolicLink() &&
+      temporaryMetadata.isFile() &&
+      !temporaryMetadata.isSymbolicLink() &&
+      targetMetadata.nlink === 2 &&
+      temporaryMetadata.nlink === 2 &&
+      targetMetadata.dev === expected.dev &&
+      targetMetadata.ino === expected.ino &&
+      temporaryMetadata.dev === expected.dev &&
+      temporaryMetadata.ino === expected.ino;
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function exactSingleLink(path: string, expected: FileIdentity): Promise<boolean> {
+  try {
+    const metadata = await lstat(path);
+    return metadata.isFile() &&
+      !metadata.isSymbolicLink() &&
+      metadata.nlink === 1 &&
+      metadata.dev === expected.dev &&
+      metadata.ino === expected.ino;
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function recoverCreateOnlyLink(
+  directory: string,
+  fileName: string,
+  guard: DirectoryGuard,
+): Promise<boolean> {
+  const target = join(directory, fileName);
+  const candidates = await listCreateOnlyTemps(directory, fileName, guard);
+  let targetMetadata;
+  try {
+    targetMetadata = await lstat(target);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return false;
+    throw error;
+  }
+  if (targetMetadata.isSymbolicLink() || !targetMetadata.isFile()) {
+    throw new StorageFailure();
+  }
+  if (targetMetadata.nlink === 1) return true;
+  if (targetMetadata.nlink !== 2) throw new StorageFailure();
+
+  const matching: string[] = [];
+  for (const name of candidates) {
+    const path = join(directory, name);
+    const metadata = await lstat(path);
+    if (
+      metadata.isFile() &&
+      !metadata.isSymbolicLink() &&
+      metadata.nlink === 2 &&
+      metadata.dev === targetMetadata.dev &&
+      metadata.ino === targetMetadata.ino
+    ) {
+      matching.push(path);
+    }
+  }
+  if (matching.length !== 1) throw new StorageFailure();
+
+  await guard.assertStable(true);
+  try {
+    await unlink(matching[0]!);
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+  }
+  await ownedRegularPath(target, {
+    dev: targetMetadata.dev,
+    ino: targetMetadata.ino,
+  });
+  await guard.sync(true);
+  return true;
+}
+
+async function listCreateOnlyTemps(
+  directory: string,
+  fileName: string,
+  guard: DirectoryGuard,
+): Promise<string[]> {
+  const names: string[] = [];
+  await guard.assertStable(true);
+  for (let slot = 0; slot < CREATE_ONLY_TEMP_SLOTS; slot += 1) {
+    const name = `.${fileName}.create-${slot.toString().padStart(2, "0")}.tmp`;
+    try {
+      const metadata = await lstat(join(directory, name));
+      if (metadata.isSymbolicLink() || !metadata.isFile()) throw new StorageFailure();
+      names.push(name);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") throw error;
+    }
+  }
+  await guard.assertStable(true);
+  return names;
 }
 
 function directoryOpenFlags(): number {

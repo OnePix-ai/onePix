@@ -12,10 +12,20 @@ import {
 
 import { canonicalJson } from "./canonical.js";
 import type { ValidatedAgentPlanBundleV1 } from "./plan-validator.js";
-import type { AgentPlanningCoordinatorDependencies } from "./ports.js";
+import {
+  AgentExecutionStartRetryableError,
+  type AgentPlanningCoordinatorDependencies,
+} from "./ports.js";
 import { reduceAgentSession, type AgentSessionEvent } from "./session-machine.js";
 
+interface InFlightApprovalStart {
+  readonly binding: string;
+  readonly promise: Promise<AgentSessionV1>;
+}
+
 export class AgentPlanningCoordinator {
+  readonly #approvalStarts = new Map<string, InFlightApprovalStart>();
+  readonly #cancellations = new Map<string, Promise<AgentSessionV1>>();
   readonly #dependencies: AgentPlanningCoordinatorDependencies;
   readonly #planningControllers = new Map<string, AbortController>();
   #disposed = false;
@@ -107,16 +117,62 @@ export class AgentPlanningCoordinator {
     this.#planningControllers.clear();
   }
 
-  async cancel(agentSessionId: string): Promise<AgentSessionV1> {
+  cancel(agentSessionId: string): Promise<AgentSessionV1> {
     this.#planningControllers.get(agentSessionId)?.abort();
+    const current = this.#cancellations.get(agentSessionId);
+    if (current !== undefined) return current;
+    const activeApproval = this.#approvalStarts.get(agentSessionId)?.promise;
+    const cancellation = this.#cancel(agentSessionId, activeApproval);
+    let tracked!: Promise<AgentSessionV1>;
+    tracked = cancellation.finally(() => {
+      if (this.#cancellations.get(agentSessionId) === tracked) {
+        this.#cancellations.delete(agentSessionId);
+      }
+    });
+    this.#cancellations.set(agentSessionId, tracked);
+    return tracked;
+  }
+
+  async #cancel(
+    agentSessionId: string,
+    activeApproval: Promise<AgentSessionV1> | undefined,
+  ): Promise<AgentSessionV1> {
+    if (activeApproval !== undefined) {
+      try {
+        await activeApproval;
+      } catch {
+        // Cancellation still has to drain any cleanup retained by the failed start.
+      }
+    }
     const current = await this.#current(agentSessionId);
     if (["cancelled", "failed", "interrupted", "rejected", "stale", "started"].includes(current.status)) {
       return current;
     }
-    return this.#transition(current, {
+    let cleanupFailure: unknown;
+    if (current.status === "starting") {
+      if (current.bundle === undefined) {
+        throw new Error("Starting Agent session has no persisted plan bundle");
+      }
+      try {
+        await this.#dependencies.start.retryPending({
+          idempotency_key: current.bundle.bundle_digest,
+        });
+      } catch (error) {
+        if (error instanceof AgentExecutionStartRetryableError) throw error;
+        cleanupFailure = error;
+      }
+    }
+    const latest = await this.#current(agentSessionId);
+    if (["cancelled", "failed", "interrupted", "rejected", "stale", "started"].includes(latest.status)) {
+      if (cleanupFailure !== undefined) throw cleanupFailure;
+      return latest;
+    }
+    const cancelled = await this.#transition(latest, {
       timestamp: this.#dependencies.clock.now(),
       type: "session.cancelled",
     });
+    if (cleanupFailure !== undefined) throw cleanupFailure;
+    return cancelled;
   }
 
   async reject(agentSessionId: string): Promise<AgentSessionV1> {
@@ -150,64 +206,135 @@ export class AgentPlanningCoordinator {
     }
   }
 
-  async approveAndStart(rawDecision: AgentApprovalDecisionV1): Promise<AgentSessionV1> {
-    const decision = agentApprovalDecisionV1Schema.parse(rawDecision);
-    if (decision.decision !== "approved") {
-      throw new Error("Approval-and-start requires an approved decision");
+  approveAndStart(rawDecision: AgentApprovalDecisionV1): Promise<AgentSessionV1> {
+    let decision: AgentApprovalDecisionV1;
+    try {
+      decision = agentApprovalDecisionV1Schema.parse(rawDecision);
+    } catch (error) {
+      return Promise.reject(error);
     }
+    if (decision.decision !== "approved") {
+      return Promise.reject(new Error("Approval-and-start requires an approved decision"));
+    }
+    if (this.#cancellations.has(decision.agent_session_id)) {
+      return Promise.reject(new Error("Agent session cancellation is in progress"));
+    }
+    const binding = approvalStartBinding(decision);
+    const active = this.#approvalStarts.get(decision.agent_session_id);
+    if (active !== undefined) {
+      if (active.binding !== binding) {
+        return Promise.reject(new Error("Concurrent approval binding changed"));
+      }
+      return active.promise;
+    }
+    const operation = this.#approveAndStart(decision);
+    let tracked!: Promise<AgentSessionV1>;
+    tracked = operation.finally(() => {
+      if (this.#approvalStarts.get(decision.agent_session_id)?.promise === tracked) {
+        this.#approvalStarts.delete(decision.agent_session_id);
+      }
+    });
+    this.#approvalStarts.set(decision.agent_session_id, { binding, promise: tracked });
+    return tracked;
+  }
+
+  async #approveAndStart(
+    decision: Extract<AgentApprovalDecisionV1, { readonly decision: "approved" }>,
+  ): Promise<AgentSessionV1> {
     const current = await this.#current(decision.agent_session_id);
     if (current.bundle === undefined) {
       throw new Error("Agent session has no plan bundle to approve");
     }
     this.#assertApprovalBinding(decision, current.bundle);
-    if (current.status === "starting" || current.status === "started") {
-      return current;
-    }
-    if (current.status !== "awaiting_approval") {
+    if (current.status === "started") return current;
+    if (current.status !== "awaiting_approval" && current.status !== "starting") {
       throw new Error(`Agent session cannot start from ${current.status}`);
     }
-
+    if (current.status === "starting") {
+      try {
+        await this.#dependencies.start.retryPending({
+          idempotency_key: current.bundle.bundle_digest,
+        });
+      } catch (error) {
+        return this.#rethrowExecutionStartFailure(decision.agent_session_id, error);
+      }
+      if (this.#cancellations.has(decision.agent_session_id)) {
+        return this.#current(decision.agent_session_id);
+      }
+    }
     const validation = await this.#dependencies.validation.current(current);
-    const bundle = await this.#dependencies.validator.revalidateBundle(current.bundle, validation);
+    let bundle: ValidatedAgentPlanBundleV1;
+    try {
+      bundle = await this.#dependencies.validator.revalidateBundle(
+        current.bundle,
+        validation,
+      );
+    } catch {
+      throw new Error("Approved Agent plan bundle is stale");
+    }
     if (canonicalJson(bundle) !== canonicalJson(current.bundle)) {
       throw new Error("Approved Agent plan bundle is stale");
     }
-    const claim = await this.#tryTransition(current, {
-      timestamp: this.#dependencies.clock.now(),
-      type: "execution.starting",
-    });
-    if (!claim.committed) {
-      return claim.session;
+    if (this.#cancellations.has(decision.agent_session_id)) {
+      return this.#current(decision.agent_session_id);
     }
-    const starting = claim.session;
+    let starting: AgentSessionV1;
+    if (current.status === "starting") {
+      starting = current;
+    } else {
+      const claim = await this.#tryTransition(current, {
+        timestamp: this.#dependencies.clock.now(),
+        type: "execution.starting",
+      });
+      if (!claim.committed) return claim.session;
+      starting = claim.session;
+    }
+
+    const launchState = await this.#current(decision.agent_session_id);
+    if (
+      launchState.status !== "starting" ||
+      launchState.revision !== starting.revision ||
+      this.#cancellations.has(decision.agent_session_id)
+    ) {
+      return launchState;
+    }
 
     try {
       const started = await this.#dependencies.start.start(bundle.execution_request, {
-        idempotency_key: bundle.bundle_digest,
+        idempotency_key: current.bundle.bundle_digest,
       });
-      const completed = await this.#transition(starting, {
+      const completion = await this.#tryTransition(starting, {
         pipeline_task_id: started.pipeline_task_id,
         timestamp: this.#dependencies.clock.now(),
         type: "execution.started",
       });
-      if (completed.status === "started") {
+      const completed = completion.session;
+      if (completion.committed && completed.status === "started") {
         await this.#dependencies.trace.append(agentTraceLinkSchema.parse({
           agent_session_id: completed.agent_session_id,
-          bundle_digest: bundle.bundle_digest,
+          bundle_digest: current.bundle.bundle_digest,
           pipeline_task_id: completed.pipeline_task_id,
-          plan_id: bundle.plan_id,
+          plan_id: current.bundle.plan_id,
           schema_version: 1,
           type: "agent.pipeline-linked",
         }));
       }
       return completed;
     } catch (error) {
-      const latest = await this.#current(decision.agent_session_id);
-      if (latest.status === "starting") {
-        await this.#fail(latest, "internal_error", true);
-      }
-      throw error;
+      return this.#rethrowExecutionStartFailure(decision.agent_session_id, error);
     }
+  }
+
+  async #rethrowExecutionStartFailure(
+    agentSessionId: string,
+    error: unknown,
+  ): Promise<never> {
+    if (error instanceof AgentExecutionStartRetryableError) throw error;
+    const latest = await this.#current(agentSessionId);
+    if (latest.status === "starting") {
+      await this.#fail(latest, "internal_error", true);
+    }
+    throw error;
   }
 
   async #current(agentSessionId: string): Promise<AgentSessionV1> {
@@ -269,4 +396,18 @@ export class AgentPlanningCoordinator {
       throw new Error("Approval budget does not match the persisted bundle");
     }
   }
+}
+
+function approvalStartBinding(
+  decision: Extract<AgentApprovalDecisionV1, { readonly decision: "approved" }>,
+): string {
+  return canonicalJson({
+    agent_session_id: decision.agent_session_id,
+    budget: decision.budget,
+    bundle_digest: decision.bundle_digest,
+    context_digest: decision.context_digest,
+    decision: decision.decision,
+    plan_id: decision.plan_id,
+    schema_version: decision.schema_version,
+  });
 }

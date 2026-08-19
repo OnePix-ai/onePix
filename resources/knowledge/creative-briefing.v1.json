@@ -1,0 +1,24 @@
+{
+  "collection_id": "creative-briefing",
+  "description": "Practical guidance for turning an idea into a reviewable creative brief.",
+  "display_name": "Creative briefing",
+  "documents": [
+    {
+      "content": "Use the briefcraftmarker method: state the audience, the change the work should create, and the single promise the audience should remember. Separate evidence from aspiration. Write one sentence for the desired outcome, then list observable signals that would show the outcome was achieved. Keep assumptions explicit so a reviewer can challenge them without rewriting the whole brief.",
+      "display_name": "Outcome and audience.md",
+      "document_id": "brief.outcome"
+    },
+    {
+      "content": "Record deliverables, channels, aspect ratios, duration targets, language, accessibility needs, review owners, and the final decision date. Distinguish fixed constraints from preferences. Add a short out-of-scope list to prevent accidental expansion. When inputs conflict, surface the conflict and ask for a decision instead of silently choosing one.",
+      "display_name": "Constraints and deliverables.md",
+      "document_id": "brief.constraints"
+    },
+    {
+      "content": "Translate tone words into observable choices. For example, define calm through pacing, shot duration, spacing, and restrained transitions rather than relying on the adjective alone. Include two positive references and one anti-reference, explaining the specific quality to borrow or avoid. Confirm that all referenced assets are approved for the intended use.",
+      "display_name": "Tone and references.md",
+      "document_id": "brief.tone"
+    }
+  ],
+  "schema_version": 1,
+  "version": "1.0.0"
+}

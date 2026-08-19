@@ -3,6 +3,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Application,
   [Parameter(Mandatory = $true)][string]$Ffmpeg,
   [Parameter(Mandatory = $true)][string]$Ffprobe,
+  [Parameter(Mandatory = $true)][string]$NativeFsGuard,
   [Parameter(Mandatory = $true)][string]$ExpectedSubject,
   [Parameter(Mandatory = $true)][string]$ExpectedThumbprint
 )
@@ -33,7 +34,8 @@ $files = @(
   @{ Role = "installer"; Path = $Installer },
   @{ Role = "application"; Path = $Application },
   @{ Role = "ffmpeg"; Path = $Ffmpeg },
-  @{ Role = "ffprobe"; Path = $Ffprobe }
+  @{ Role = "ffprobe"; Path = $Ffprobe },
+  @{ Role = "native_fs_guard"; Path = $NativeFsGuard }
 )
 
 foreach ($file in $files) {

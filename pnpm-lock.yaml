@@ -170,6 +170,9 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../../packages/domain
+      '@onepix/library-management':
+        specifier: workspace:*
+        version: link:../../packages/library-management
       '@onepix/media':
         specifier: workspace:*
         version: link:../../packages/media
@@ -309,6 +312,9 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
+      '@onepix/library-management':
+        specifier: workspace:*
+        version: link:../library-management
       '@onepix/media':
         specifier: workspace:*
         version: link:../media
@@ -321,6 +327,27 @@ importers:
 
   packages/domain:
     dependencies:
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+
+  packages/library-management:
+    dependencies:
+      '@onepix/agent-contracts':
+        specifier: workspace:*
+        version: link:../agent-contracts
+      '@onepix/domain':
+        specifier: workspace:*
+        version: link:../domain
+      '@onepix/memory':
+        specifier: workspace:*
+        version: link:../memory
+      '@onepix/retrieval':
+        specifier: workspace:*
+        version: link:../retrieval
+      '@onepix/skills':
+        specifier: workspace:*
+        version: link:../skills
       zod:
         specifier: 4.4.3
         version: 4.4.3
@@ -378,6 +405,9 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
+      '@onepix/library-management':
+        specifier: workspace:*
+        version: link:../library-management
       '@onepix/memory':
         specifier: workspace:*
         version: link:../memory
@@ -1519,6 +1549,7 @@ packages:
   '@xmldom/xmldom@0.8.13':
     resolution: {integrity: sha512-KRYzxepc14G/CEpEGc3Yn+JKaAeT63smlDr+vjB8jRfgTBBI9wRj/nkQEO+ucV8p8I9bfKLWp37uHgFrbntPvw==}
     engines: {node: '>=10.0.0'}
+    deprecated: this version has critical issues, please update to the latest version
 
   abbrev@4.0.0:
     resolution: {integrity: sha512-a1wflyaL0tHtJSmLSOVybYhy22vRih4eduhhrkcjgrWGnRfrZtovJ2FRjxuTtkkj47O/baf0R86QU5OuYpz8fA==}

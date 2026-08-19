@@ -19,10 +19,13 @@ import {
   historyVideoSaveResultSchema,
   ipcChannels,
   ipcContract,
+  rendererLibraryDetailSchema,
+  rendererLibraryPageSchema,
   utilityCommandSchema,
   type UtilityCommand,
   type UtilityEvent,
   type HistoryMediaDescriptorV1,
+  type TaskResourceUsageV1,
 } from "@onepix/contracts";
 import {
   playbackRefSchema,
@@ -46,6 +49,10 @@ import {
   type ComfyUiTransportPort,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
+import {
+  FsProjectRepository,
+  FsTaskWorkspaceStore,
+} from "@onepix/persistence";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -56,6 +63,7 @@ import {
   type IpcSender,
   type SenderLifecycleAdapter,
 } from "../src/main/ipc-handlers.js";
+import { ProjectService } from "../src/main/project-service.js";
 import { resolveHistoryVideoSaveSelection } from
   "../src/main/history-video-save-selection.js";
 import { ProviderConfigurationCoordinator } from
@@ -222,6 +230,7 @@ class FakeIpcMain implements IpcMainAdapter {
 
 class FakeUtility {
   readonly commands: UtilityCommand[] = [];
+  readonly trace: string[] = [];
   readonly listeners = new Set<(event: unknown) => void>();
   emitOnUnsubscribe: unknown;
   failUnsubscribe = false;
@@ -236,6 +245,7 @@ class FakeUtility {
   }
 
   request(command: UtilityCommand): void {
+    this.trace.push(`utility:${command.type}`);
     if (this.requestFailure !== undefined) {
       throw this.requestFailure;
     }
@@ -291,6 +301,19 @@ const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
   schema_version: 2,
   topics: ["first", "second"],
 });
+const DEFAULT_WORKSPACE = {
+  display_title: "新任务",
+  output_policy: "global" as const,
+};
+const PROJECT_ID = `project_${"a".repeat(26)}` as const;
+const PROJECT_NODE_ID = `project_node_${"b".repeat(26)}` as const;
+const PROJECT_SUMMARY = {
+  availability: "available" as const,
+  display_name: "项目",
+  project_id: PROJECT_ID,
+  revision: 0,
+  schema_version: 1 as const,
+};
 const PREPARED_RESOURCE = resourceRefSchema.parse({
   digest: "d".repeat(64),
   id: "res_01j00000000000000000000000",
@@ -912,6 +935,17 @@ const PLAYBACK_REF = playbackRefSchema.parse({
   url: `onepix-media://playback_01j00000000000000000000000/${FINAL_VIDEO.digest}.mp4`,
 });
 const HISTORY_TASK_ID = "task_history_ipc";
+const TASK_RESOURCE_USAGE: TaskResourceUsageV1 = {
+  active_execution_ms: 125,
+  cache_eligible_lookups: 4,
+  cache_hits: 3,
+  first_response_ms: 42,
+  generation_requests: 2,
+  input_tokens: 120,
+  output_tokens: 48,
+  schema_version: 1,
+  token_reporting: "complete",
+};
 const HISTORY_SUMMARY = {
   completed_at: "2026-07-12T00:00:00.000Z",
   created_at: "2026-07-12T00:00:00.000Z",
@@ -1010,6 +1044,44 @@ const HISTORY_VIDEO_SAVE_RESULT = historyVideoSaveResultSchema.parse({
   schema_version: 1,
   status: "saved",
 });
+const LIBRARY_RECORD = {
+  content: "Keep responses concise.",
+  created_at: "2026-08-12T09:00:00.000Z",
+  id: "memory.preferences",
+  kind: "memory" as const,
+  name: "Preferences",
+  origin: "human-created" as const,
+  revision: 2,
+  schema_version: 1 as const,
+  scope: { kind: "global" as const },
+  status: "active" as const,
+  updated_at: "2026-08-12T09:00:00.000Z",
+};
+const LIBRARY_PAGE = rendererLibraryPageSchema.parse({
+  items: [{
+    display_name: "Preferences",
+    id: LIBRARY_RECORD.id,
+    kind: LIBRARY_RECORD.kind,
+    origin: LIBRARY_RECORD.origin,
+    revision: LIBRARY_RECORD.revision,
+    schema_version: 1,
+    scope: LIBRARY_RECORD.scope,
+    status: LIBRARY_RECORD.status,
+    updated_at: LIBRARY_RECORD.updated_at,
+  }],
+  schema_version: 1,
+  total: 1,
+});
+const LIBRARY_DETAIL = rendererLibraryDetailSchema.parse({
+  audit: [],
+  record: LIBRARY_RECORD,
+  schema_version: 1,
+});
+const LIBRARY_APPLIED = {
+  record: LIBRARY_RECORD,
+  schema_version: 1 as const,
+  status: "applied" as const,
+};
 
 function historyReference(
   descriptor: HistoryMediaDescriptorV1,
@@ -1120,6 +1192,12 @@ function createHarness(options: {
     historyExportSelections: 0,
     historyImports: [] as Array<{ grant: unknown; signal: AbortSignal }>,
     historyLists: [] as Array<{ query: unknown; signal: AbortSignal }>,
+    libraryCalls: [] as Array<{
+      method: string;
+      signal: AbortSignal;
+      value: unknown;
+    }>,
+    resourceUsageReads: [] as Array<{ signal: AbortSignal; taskId: string }>,
     historyPickerSelections: 0,
     historyVideoSaves: [] as Array<{ grant: unknown; signal: AbortSignal }>,
     historyVideoSaveSelections: 0,
@@ -1129,6 +1207,8 @@ function createHarness(options: {
     playbackRevocations: [] as unknown[],
     previewAccess: [] as unknown[],
     providerAttachCredential: [] as unknown[],
+    projectCalls: [] as Array<{ method: string; values: readonly unknown[] }>,
+    providerApply: [] as unknown[],
     providerCapabilities: 0,
     providerActionTransferCatalog: 0,
     providerCredentialSet: [] as unknown[],
@@ -1224,6 +1304,51 @@ function createHarness(options: {
         return HISTORY_VIDEO_SAVE_RESULT;
       },
     },
+    libraryUtility: {
+      async approve(value: string, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "approve", signal: signal!, value });
+        return LIBRARY_APPLIED;
+      },
+      async deny(value: string, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "deny", signal: signal!, value });
+        return { denied: true as const };
+      },
+      async get(value: string, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "get", signal: signal!, value });
+        return LIBRARY_DETAIL;
+      },
+      async history(value: string, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "history", signal: signal!, value });
+        return LIBRARY_DETAIL.audit;
+      },
+      async list(value: unknown, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "list", signal: signal!, value });
+        return LIBRARY_PAGE;
+      },
+      async mutate(value: unknown, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "mutate", signal: signal!, value });
+        return LIBRARY_APPLIED;
+      },
+      async pending(signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "pending", signal: signal!, value: undefined });
+        return [{
+          actor: "agent" as const,
+          approval_id: "approval.preference",
+          created_at: "2026-08-12T09:00:00.000Z",
+          expected_revision: 2,
+          expires_at: "2026-08-12T10:00:00.000Z",
+          operation: "delete" as const,
+          record_id: LIBRARY_RECORD.id,
+          schema_version: 1 as const,
+        }];
+      },
+    },
+    resourceUsage: {
+      async load(taskId: string, signal?: AbortSignal) {
+        effects.resourceUsageReads.push({ signal: signal!, taskId });
+        return TASK_RESOURCE_USAGE;
+      },
+    },
     historyImport: {
       async select() {
         effects.historyPickerSelections += 1;
@@ -1273,6 +1398,88 @@ function createHarness(options: {
         effects.previewAccess.push(preview);
       },
       revoke: () => undefined,
+    },
+    project: {
+      async deleteAgentReferenceIfOwned(ownership) {
+        effects.projectCalls.push({ method: "deleteAgentReferenceIfOwned", values: [ownership] });
+      },
+      async create(...values) {
+        effects.projectCalls.push({ method: "create", values });
+        return PROJECT_SUMMARY;
+      },
+      async createTaskWorkspaces(taskIds, workspace) {
+        effects.projectCalls.push({ method: "createTaskWorkspaces", values: [taskIds, workspace] });
+        return Object.freeze(Object.create(null)) as never;
+      },
+      async deleteTaskWorkspaces(receipt) {
+        effects.projectCalls.push({ method: "deleteTaskWorkspaces", values: [receipt] });
+      },
+      async list() {
+        effects.projectCalls.push({ method: "list", values: [] });
+        return [PROJECT_SUMMARY];
+      },
+      async listFiles(scope, parentNodeId, cursor) {
+        effects.projectCalls.push({ method: "listFiles", values: [scope, parentNodeId, cursor] });
+        return {
+          cursor: null,
+          items: [],
+          schema_version: 1,
+          scope,
+          scope_revision: 0,
+        };
+      },
+      async openFolder(scope) {
+        effects.projectCalls.push({ method: "openFolder", values: [scope] });
+      },
+      async pickFolder() {
+        effects.projectCalls.push({ method: "pickFolder", values: [] });
+        return undefined;
+      },
+      async previewFile(scope, nodeId) {
+        effects.projectCalls.push({ method: "previewFile", values: [scope, nodeId] });
+        return {
+          kind: "unsupported" as const,
+          label: "brief.txt",
+          node_id: nodeId,
+          schema_version: 1 as const,
+        };
+      },
+      async referenceFile(scope, nodeId, taskId) {
+        effects.projectCalls.push({ method: "referenceFile", values: [scope, nodeId, taskId] });
+        return { display_name: "clip.mp4", resource: PREPARED_VIDEO_RESOURCE };
+      },
+      async referenceFileForAgentOwned(scope, nodeId) {
+        effects.projectCalls.push({ method: "referenceFileForAgentOwned", values: [scope, nodeId] });
+        return { ownership: Object.freeze({ receipt: "agent-owned" }), view: {
+          display_label: "brief.txt",
+          document_id: "doc_1",
+          scope: { id: "global", kind: "user" as const },
+          source_sha256: "a".repeat(64),
+        } };
+      },
+      async relocate(...values) {
+        effects.projectCalls.push({ method: "relocate", values });
+        return { ...PROJECT_SUMMARY, revision: 1 };
+      },
+      async remove(...values) {
+        effects.projectCalls.push({ method: "remove", values });
+        return { removed: true };
+      },
+      async rename(...values) {
+        effects.projectCalls.push({ method: "rename", values });
+        return { ...PROJECT_SUMMARY, display_name: String(values[1]), revision: 1 };
+      },
+      async renameTask(taskId, displayName) {
+        effects.projectCalls.push({ method: "renameTask", values: [taskId, displayName] });
+        return {
+          created_at: "2026-07-12T00:00:00.000Z",
+          display_title: displayName,
+          output_policy: "global" as const,
+          schema_version: 1 as const,
+          task_id: taskId,
+          updated_at: "2026-07-12T00:00:00.000Z",
+        };
+      },
     },
     providerCatalog: {
       list: () => [PROVIDER_DESCRIPTOR],
@@ -1699,6 +1906,162 @@ describe("resolveHistoryVideoSaveSelection", () => {
 });
 
 describe("registerIpcHandlers", () => {
+  it("routes strict library requests only for a trusted current sender", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const query = { kind: "memory" as const, limit: 20, offset: 0 };
+
+    await expect(handlerFor(harness, ipcChannels.libraryList)(
+      harness.event,
+      query,
+    )).resolves.toEqual({ ok: true, value: LIBRARY_PAGE });
+    await expect(handlerFor(harness, ipcChannels.libraryPending)(
+      harness.event,
+      {},
+    )).resolves.toEqual({
+      ok: true,
+      value: [expect.objectContaining({
+        actor: "agent",
+        approval_id: "approval.preference",
+        operation: "delete",
+        record_id: LIBRARY_RECORD.id,
+      })],
+    });
+    await expect(handlerFor(harness, ipcChannels.libraryMutate)(
+      harness.event,
+      {
+        expected_revision: 2,
+        operation: "disable",
+        record_id: LIBRARY_RECORD.id,
+        schema_version: 1,
+      },
+    )).resolves.toEqual({ ok: true, value: LIBRARY_APPLIED });
+    expect(harness.effects.libraryCalls.map(({ method }) => method))
+      .toEqual(["list", "pending", "mutate"]);
+
+    await expect(handlerFor(harness, ipcChannels.libraryMutate)(
+      harness.event,
+      {
+        actor: "human",
+        expected_revision: 2,
+        operation: "delete",
+        record_id: LIBRARY_RECORD.id,
+        schema_version: 1,
+      },
+    )).resolves.toEqual({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", message: "Invalid request" },
+      ok: false,
+    });
+    await expect(handlerFor(harness, ipcChannels.libraryList)(
+      { sender: harness.sender, senderFrame: new FakeFrame() },
+      query,
+    )).resolves.toEqual({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER", message: "Untrusted sender" },
+      ok: false,
+    });
+    expect(harness.effects.libraryCalls).toHaveLength(3);
+  });
+
+  it.each(["navigation", "destroy"] as const)(
+    "aborts and suppresses deferred library results after sender %s",
+    async (lifecycle) => {
+      const harness = createHarness({ ready: true });
+      const read = deferred<typeof LIBRARY_PAGE>();
+      let signal: AbortSignal | undefined;
+      harness.dependencies.libraryUtility.list = (_query, requestSignal) => {
+        signal = requestSignal;
+        return read.promise;
+      };
+      registerIpcHandlers(harness.dependencies);
+
+      const pending = handlerFor(harness, ipcChannels.libraryList)(
+        harness.event,
+        { kind: "memory", limit: 20, offset: 0 },
+      );
+      await Promise.resolve();
+      if (lifecycle === "navigation") {
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      expect(signal?.aborted).toBe(true);
+      read.resolve(LIBRARY_PAGE);
+      const result = await pending;
+      expect(result).toEqual({
+        error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
+        ok: false,
+      });
+      expect(JSON.stringify(result)).not.toContain("Preferences");
+    },
+  );
+
+  it("rejects unsafe library projections before returning to Renderer", async () => {
+    const harness = createHarness({ ready: true });
+    harness.dependencies.libraryUtility.list = async () => ({
+      ...LIBRARY_PAGE,
+      root_path: "/Users/private/managed-library-records",
+    } as never);
+    registerIpcHandlers(harness.dependencies);
+
+    const result = await handlerFor(harness, ipcChannels.libraryList)(
+      harness.event,
+      { kind: "memory", limit: 20, offset: 0 },
+    );
+    expect(result).toEqual({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_RESPONSE", message: "Request failed" },
+      ok: false,
+    });
+    expect(JSON.stringify(result)).not.toMatch(/\/Users|managed-library-records/u);
+  });
+
+  it("reads one strict task resource aggregate through the closed task channel", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    await expect(handlerFor(harness, ipcChannels.taskResourceUsage)(
+      harness.event,
+      { task_id: HISTORY_TASK_ID },
+    )).resolves.toEqual({ ok: true, value: TASK_RESOURCE_USAGE });
+    expect(harness.effects.resourceUsageReads).toEqual([{
+      signal: expect.any(AbortSignal),
+      taskId: HISTORY_TASK_ID,
+    }]);
+  });
+
+  it.each(["navigation", "destroy"] as const)(
+    "suppresses a deferred resource aggregate after sender %s",
+    async (lifecycle) => {
+      const harness = createHarness({ ready: true });
+      const read = deferred<TaskResourceUsageV1 | undefined>();
+      let signal: AbortSignal | undefined;
+      harness.dependencies.resourceUsage.load = (_taskId, requestSignal) => {
+        signal = requestSignal;
+        return read.promise;
+      };
+      registerIpcHandlers(harness.dependencies);
+
+      const pending = handlerFor(harness, ipcChannels.taskResourceUsage)(
+        harness.event,
+        { task_id: HISTORY_TASK_ID },
+      );
+      await Promise.resolve();
+      if (lifecycle === "navigation") {
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      expect(signal?.aborted).toBe(true);
+      read.resolve(TASK_RESOURCE_USAGE);
+
+      const result = await pending;
+      expect(result).toEqual({
+        error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
+        ok: false,
+      });
+      expect(JSON.stringify(result)).not.toContain("active_execution_ms");
+    },
+  );
+
   it("lists history and atomically authorizes every detail media descriptor", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
@@ -2303,7 +2666,7 @@ describe("registerIpcHandlers", () => {
           },
         },
       };
-      await api.task.start(prepared.task_id, request);
+      await api.task.start(prepared.task_id, request, DEFAULT_WORKSPACE);
       const started = harness.utility.commands.find(({ type }) => type === "task.start");
       expect(started).toMatchObject({ input: request, type: "task.start" });
 
@@ -3036,6 +3399,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands.at(-1)).toMatchObject({
       input: STANDARD_PIPELINE_REQUEST,
@@ -3045,6 +3409,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toMatchObject({
       error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,
@@ -3052,6 +3417,95 @@ describe("registerIpcHandlers", () => {
     harness.senderLifecycle.emitNavigation(harness.sender);
     await settleIpc();
     expect(harness.effects.resourceCleanup).toEqual([]);
+  });
+
+  it("creates the direct workspace before Utility ownership and rolls it back only on synchronous rejection", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+    harness.utility.requestFailure = new Error("transport rejected");
+
+    await expect(handlerFor(harness, ipcChannels.taskStart)(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
+    })).resolves.toMatchObject({ ok: false });
+
+    expect(harness.effects.projectCalls.map(({ method }) => method)).toEqual([
+      "createTaskWorkspaces",
+      "deleteTaskWorkspaces",
+    ]);
+    expect(harness.effects.projectCalls[0]?.values).toEqual([
+      ["task_1"],
+      DEFAULT_WORKSPACE,
+    ]);
+    const receipt = harness.effects.projectCalls[1]?.values[0] as object;
+    expect(Reflect.ownKeys(receipt)).toEqual([]);
+    expect(JSON.stringify(receipt)).toBe("{}");
+    expect(harness.utility.commands).toEqual([]);
+  });
+
+  it("does not replace the primary direct dispatch failure with a rollback failure", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+    harness.utility.requestFailure = new Error("primary dispatch failed");
+    harness.dependencies.project.deleteTaskWorkspaces = async () => {
+      throw Object.assign(new Error("rollback failed"), {
+        code: "PROJECT_UNAVAILABLE",
+      });
+    };
+
+    await expect(handlerFor(harness, ipcChannels.taskStart)(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
+    })).resolves.toEqual({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INTERNAL", message: "Request failed" },
+      ok: false,
+    });
+  });
+
+  it("awaits direct workspace creation before Utility transfer and never rolls back after acceptance", async () => {
+    const harness = createHarness({ ready: true });
+    const trace: string[] = [];
+    const created = deferred<Awaited<ReturnType<
+      typeof harness.dependencies.project.createTaskWorkspaces
+    >>>();
+    harness.dependencies.project.createTaskWorkspaces = async () => {
+      trace.push("workspace:start");
+      const result = await created.promise;
+      trace.push("workspace:end");
+      return result;
+    };
+    harness.dependencies.project.deleteTaskWorkspaces = async () => {
+      trace.push("workspace:rollback");
+    };
+    harness.utility.request = (command) => {
+      trace.push(`utility:${command.type}`);
+      harness.utility.commands.push(command);
+    };
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+
+    const pending = handlerFor(harness, ipcChannels.taskStart)(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
+    });
+    await settleIpc();
+    expect(trace).toEqual(["workspace:start"]);
+    expect(harness.utility.commands).toEqual([]);
+    created.resolve(Object.freeze(Object.create(null)) as never);
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    expect(trace).toEqual([
+      "workspace:start",
+      "workspace:end",
+      "utility:task.start",
+    ]);
+    harness.utility.emit({ type: "late.invalid" });
+    await settleIpc();
+    expect(trace).not.toContain("workspace:rollback");
   });
 
   it("imports opaque visual assets under the same prepared-task lease", async () => {
@@ -3123,6 +3577,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: imageToVideoPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     await selectImages(harness.event, { task_id: "task_1" });
     await expect(start(harness.event, {
@@ -3137,6 +3592,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: imageToVideoPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands.at(-1)).toMatchObject({
       input: {
@@ -3166,11 +3622,13 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: actionTransferPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     await select(harness.event, { kind: "image", task_id: "task_1" });
     await expect(start(harness.event, {
       input: actionTransferPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     await select(harness.event, { kind: "video", task_id: "task_1" });
 
@@ -3232,6 +3690,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: actionTransferPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands.at(-1)).toMatchObject({
       input: {
@@ -3248,6 +3707,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: actionTransferPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
   });
 
@@ -3262,6 +3722,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: assetBasedPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toMatchObject({
       error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,
@@ -3272,6 +3733,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: assetBasedPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands.at(-1)).toMatchObject({
       input: { pipeline_id: "asset-based", pipeline_version: "1.0.0" },
@@ -3295,6 +3757,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: digitalHumanPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
 
     await expect(select(harness.event, {
@@ -3307,16 +3770,19 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: digitalHumanPipelineRequest({ referenceAudio: PREPARED_RESOURCE }),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     await expect(start(harness.event, {
       input: digitalHumanPipelineRequest({ product: PREPARED_RESOURCE }),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     expect(harness.utility.commands).toEqual([]);
 
     await expect(start(harness.event, {
       input: digitalHumanPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands.at(-1)).toMatchObject({
       input: { pipeline_id: "digital-human", pipeline_version: "1.0.0" },
@@ -3344,6 +3810,7 @@ describe("registerIpcHandlers", () => {
     await expect(start({ sender: otherSender, senderFrame: harness.frame }, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     await expect(start(harness.event, {
       input: {
@@ -3363,6 +3830,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     expect(harness.effects.resourceCleanup).toEqual(["task_1"]);
   });
@@ -3414,6 +3882,7 @@ describe("registerIpcHandlers", () => {
         },
       },
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     });
 
     expect(response).toEqual({
@@ -3449,6 +3918,7 @@ describe("registerIpcHandlers", () => {
           },
         },
         task_id: "task_1",
+        workspace: DEFAULT_WORKSPACE,
       },
     );
     await settleIpc();
@@ -3752,6 +4222,49 @@ describe("registerIpcHandlers", () => {
     },
   );
 
+  it("keeps stale Agent rejection primary when exact-owned compensation fails", async () => {
+    const harness = createHarness();
+    const referenced = deferred<{
+      readonly display_label: string;
+      readonly document_id: string;
+      readonly scope: { readonly id: string; readonly kind: "user" };
+      readonly source_sha256: string;
+    }>();
+    const ownership = Object.freeze({ receipt: "exact-created-document" });
+    harness.dependencies.project.referenceFileForAgentOwned = async () => ({
+      ownership,
+      view: await referenced.promise,
+    });
+    harness.dependencies.project.deleteAgentReferenceIfOwned = async () => {
+      throw new Error("compensation failed at /private/agent-store");
+    };
+    registerIpcHandlers(harness.dependencies);
+    const pending = handlerFor(
+      harness,
+      ipcChannels.projectFileAgentReference,
+    )(harness.event, {
+      node_id: PROJECT_NODE_ID,
+      scope: { kind: "global" },
+    });
+    await settleIpc();
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+    referenced.resolve({
+      display_label: "secret.txt",
+      document_id: "doc_secret",
+      scope: { id: "global", kind: "user" },
+      source_sha256: "e".repeat(64),
+    });
+
+    const response = await pending;
+
+    expect(response).toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(JSON.stringify(response)).not.toMatch(/secret|private|agent-store/u);
+    expect(harness.sender.sent).toEqual([]);
+  });
+
   it("settles only the exact preview terminal and sanitizes Utility failures", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
@@ -3802,6 +4315,7 @@ describe("registerIpcHandlers", () => {
     await settleIpc();
     await handlerFor(harness, ipcChannels.batchStart)(harness.event, {
       input: BATCH_INPUT,
+      workspace: DEFAULT_WORKSPACE,
     });
     await handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
       batch_id: "task_batch",
@@ -3826,6 +4340,7 @@ describe("registerIpcHandlers", () => {
 
     await expect(handlerFor(harness, ipcChannels.batchStart)(harness.event, {
       input: BATCH_INPUT,
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({
       ok: true,
       value: { batch_id: "task_batch" },
@@ -3839,6 +4354,13 @@ describe("registerIpcHandlers", () => {
       }),
     ]);
     expect(JSON.stringify(harness.utility.commands)).not.toMatch(/private_path|output/iu);
+    expect(harness.effects.projectCalls).toContainEqual({
+      method: "createTaskWorkspaces",
+      values: [
+        ["task_batch", "task_child_0", "task_child_1"],
+        DEFAULT_WORKSPACE,
+      ],
+    });
 
     harness.utility.emit(utilityBatchEvent());
     await settleIpc();
@@ -3876,7 +4398,7 @@ describe("registerIpcHandlers", () => {
     const taskIds = ["task_batch", "task_child_0", "task_child_1"];
     harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
     registerIpcHandlers(harness.dependencies);
-    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT });
+    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT, workspace: DEFAULT_WORKSPACE });
 
     const other = { sender: new FakeSender(), senderFrame: harness.frame };
     await expect(handlerFor(harness, ipcChannels.batchCancel)(other, {
@@ -3902,7 +4424,7 @@ describe("registerIpcHandlers", () => {
     const taskIds = ["task_batch", "task_child_0", "task_child_1"];
     harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
     registerIpcHandlers(harness.dependencies);
-    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT });
+    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT, workspace: DEFAULT_WORKSPACE });
     await handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
       batch_id: "task_batch",
     });
@@ -3925,7 +4447,7 @@ describe("registerIpcHandlers", () => {
     const taskIds = ["task_batch", "task_child_0", "task_child_1"];
     harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
     registerIpcHandlers(harness.dependencies);
-    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT });
+    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT, workspace: DEFAULT_WORKSPACE });
     await handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
       batch_id: "task_batch",
     });
@@ -3964,17 +4486,468 @@ describe("registerIpcHandlers", () => {
 
     await expect(handlerFor(harness, ipcChannels.batchStart)(harness.event, {
       input: BATCH_INPUT,
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toMatchObject({ ok: false });
     await expect(handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
       batch_id: "task_batch",
     })).resolves.toMatchObject({ ok: false });
+    expect(harness.effects.projectCalls.map(({ method }) => method)).toEqual([
+      "createTaskWorkspaces",
+      "deleteTaskWorkspaces",
+    ]);
+    const receipt = harness.effects.projectCalls[1]?.values[0] as object;
+    expect(Reflect.ownKeys(receipt)).toEqual([]);
+    expect(JSON.stringify(receipt)).toBe("{}");
     await expect(handlerFor(harness, ipcChannels.batchStart)({
       sender: harness.sender,
       senderFrame: undefined,
-    }, { input: BATCH_INPUT })).resolves.toMatchObject({
+    }, { input: BATCH_INPUT, workspace: DEFAULT_WORKSPACE })).resolves.toMatchObject({
       error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER" },
       ok: false,
     });
+  });
+
+  it("awaits batch root and child workspaces before Utility transfer", async () => {
+    const harness = createHarness({ ready: true });
+    const taskIds = ["task_batch", "task_child_0", "task_child_1"];
+    harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+    const trace: string[] = [];
+    const created = deferred<Awaited<ReturnType<
+      typeof harness.dependencies.project.createTaskWorkspaces
+    >>>();
+    harness.dependencies.project.createTaskWorkspaces = async (ids) => {
+      trace.push(`workspace:${ids.join(",")}:start`);
+      const result = await created.promise;
+      trace.push("workspace:end");
+      return result;
+    };
+    harness.utility.request = (command) => {
+      trace.push(`utility:${command.type}`);
+      harness.utility.commands.push(command);
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const pending = handlerFor(harness, ipcChannels.batchStart)(harness.event, {
+      input: BATCH_INPUT,
+      workspace: DEFAULT_WORKSPACE,
+    });
+    await settleIpc();
+    expect(trace).toEqual([
+      "workspace:task_batch,task_child_0,task_child_1:start",
+    ]);
+    created.resolve(Object.freeze(Object.create(null)) as never);
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    expect(trace).toEqual([
+      "workspace:task_batch,task_child_0,task_child_1:start",
+      "workspace:end",
+      "utility:batch.start",
+    ]);
+  });
+
+  it("retains every persisted batch workspace after Utility acceptance and a later failure", async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), "onepix-batch-workspaces-"));
+    const tasksRoot = join(storageRoot, "tasks");
+    const projectsRoot = join(storageRoot, "projects");
+    const taskIds = ["task_batch", "task_child_0", "task_child_1"];
+    const trace: string[] = [];
+    const accepted = deferred<void>();
+    try {
+      const workspaces = new FsTaskWorkspaceStore(tasksRoot);
+      const service = new ProjectService({
+        clock: { now: () => new Date("2026-08-13T00:00:00.000Z") },
+        files: {
+          deleteAgentReferenceIfOwned: async () => undefined,
+          invalidateScope: () => undefined,
+          list: vi.fn(),
+          openFolder: vi.fn(),
+          preview: vi.fn(),
+          reference: vi.fn(),
+          referenceForAgent: vi.fn(),
+        },
+        mutationLease: {
+          withLease: async (_projectId, operation) => await operation({
+            signal: new AbortController().signal,
+            verifyActive: async () => undefined,
+          }),
+        },
+        nextProjectId: () => PROJECT_ID,
+        nextSelectionId: () => `project_selection_${"s".repeat(26)}`,
+        picker: { showOpenDialog: vi.fn() },
+        projects: new FsProjectRepository(projectsRoot),
+        workspaces,
+      });
+      const harness = createHarness({ ready: true });
+      harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+      harness.dependencies.project.createTaskWorkspaces = async (ids, workspace) => {
+        trace.push(`workspace:${ids.join(",")}:start`);
+        const receipt = await service.createTaskWorkspaces(ids, workspace!);
+        trace.push("workspace:persisted");
+        return receipt;
+      };
+      harness.dependencies.project.deleteTaskWorkspaces = async (receipt) => {
+        trace.push("workspace:rollback");
+        await service.deleteTaskWorkspaces(receipt);
+      };
+      harness.utility.request = (command) => {
+        trace.push(`utility:${command.type}:accepted`);
+        harness.utility.commands.push(command);
+        accepted.resolve();
+      };
+      registerIpcHandlers(harness.dependencies);
+
+      const response = await handlerFor(harness, ipcChannels.batchStart)(harness.event, {
+        input: BATCH_INPUT,
+        workspace: DEFAULT_WORKSPACE,
+      });
+      await accepted.promise;
+      harness.utility.emit({ type: "late.invalid" });
+      await settleIpc();
+
+      expect(response).toMatchObject({ ok: true });
+      expect(trace).toEqual([
+        "workspace:task_batch,task_child_0,task_child_1:start",
+        "workspace:persisted",
+        "utility:batch.start:accepted",
+      ]);
+      for (const taskId of ["task_batch", "task_child_0", "task_child_1"] as const) {
+        await expect(workspaces.load(taskId)).resolves.toMatchObject({ task_id: taskId });
+      }
+      expect(trace).not.toContain("workspace:rollback");
+    } finally {
+      await rm(storageRoot, { force: true, recursive: true });
+    }
+  });
+
+  it.each(["navigation", "destroy"] as const)(
+    "rejects a stale %s sender after a deferred project operation without leaking its value",
+    async (lifecycle) => {
+      const harness = createHarness();
+      const listed = deferred<readonly typeof PROJECT_SUMMARY[]>();
+      harness.dependencies.project.list = () => listed.promise;
+      registerIpcHandlers(harness.dependencies);
+
+      const pending = handlerFor(harness, ipcChannels.projectList)(
+        harness.event,
+        {},
+      );
+      await settleIpc();
+      if (lifecycle === "navigation") {
+        harness.frame.frameToken = "stale-frame-token";
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      listed.resolve([{ ...PROJECT_SUMMARY, display_name: "/private/hidden" }]);
+
+      const response = await pending;
+      expect(response).toMatchObject({ ok: false });
+      expect(JSON.stringify(response)).not.toContain("/private/hidden");
+      expect(harness.sender.sent).toEqual([]);
+    },
+  );
+
+  it("cancels relocation after sender destruction while its folder picker is pending", async () => {
+    const harness = createHarness();
+    const pickerEntered = deferred<void>();
+    const pickerReturned = deferred<void>();
+    let mutations = 0;
+    let releases = 0;
+    let observedSignal: AbortSignal | undefined;
+    harness.dependencies.project.relocate = async (
+      _projectId,
+      _expectedRevision,
+      signal,
+    ) => {
+      observedSignal = signal;
+      try {
+        pickerEntered.resolve();
+        await pickerReturned.promise;
+        if (signal?.aborted) throw signal.reason;
+        mutations += 1;
+        return { ...PROJECT_SUMMARY, revision: 1 };
+      } finally {
+        releases += 1;
+      }
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const pending = handlerFor(harness, ipcChannels.projectRelocate)(
+      harness.event,
+      { expected_revision: 0, project_id: PROJECT_ID },
+    );
+    await pickerEntered.promise;
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+    pickerReturned.resolve();
+
+    await expect(pending).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(mutations).toBe(0);
+    expect(releases).toBe(1);
+    expect(harness.sender.sent).toEqual([]);
+  });
+
+  it("cancels relocation after sender destruction while native lease acquisition waits", async () => {
+    const harness = createHarness();
+    const leaseWaiting = deferred<void>();
+    const leaseAcquired = deferred<void>();
+    let mutations = 0;
+    let releases = 0;
+    let observedSignal: AbortSignal | undefined;
+    harness.dependencies.project.relocate = async (
+      _projectId,
+      _expectedRevision,
+      signal,
+    ) => {
+      observedSignal = signal;
+      leaseWaiting.resolve();
+      await leaseAcquired.promise;
+      try {
+        if (signal?.aborted) throw signal.reason;
+        mutations += 1;
+        return { ...PROJECT_SUMMARY, revision: 1 };
+      } finally {
+        releases += 1;
+      }
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const pending = handlerFor(harness, ipcChannels.projectRelocate)(
+      harness.event,
+      { expected_revision: 0, project_id: PROJECT_ID },
+    );
+    await leaseWaiting.promise;
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+    await settleIpc();
+    expect(mutations).toBe(0);
+    expect(releases).toBe(0);
+    leaseAcquired.resolve();
+
+    await expect(pending).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(mutations).toBe(0);
+    expect(releases).toBe(1);
+    expect(harness.sender.sent).toEqual([]);
+  });
+
+  it("does not undo a linearized removal when destruction occurs before response", async () => {
+    const harness = createHarness();
+    const mutated = deferred<void>();
+    const respond = deferred<void>();
+    let invalidations = 0;
+    let mutations = 0;
+    let releases = 0;
+    let observedSignal: AbortSignal | undefined;
+    harness.dependencies.project.remove = async (
+      _projectId,
+      _expectedRevision,
+      signal,
+    ) => {
+      observedSignal = signal;
+      try {
+        mutations += 1;
+        invalidations += 1;
+        mutated.resolve();
+        await respond.promise;
+        return { removed: true };
+      } finally {
+        releases += 1;
+      }
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const pending = handlerFor(harness, ipcChannels.projectRemove)(
+      harness.event,
+      { expected_revision: 0, project_id: PROJECT_ID },
+    );
+    await mutated.promise;
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+    respond.resolve();
+
+    await expect(pending).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(mutations).toBe(1);
+    expect(invalidations).toBe(1);
+    expect(releases).toBe(1);
+    expect(harness.sender.sent).toEqual([]);
+  });
+
+  it.each(["navigation", "destroy"] as const)(
+    "rejects a stale %s sender after deferred project resource forwarding",
+    async (lifecycle) => {
+      const harness = createHarness();
+      const referenced = deferred<{
+        readonly display_name: string;
+        readonly resource: typeof PREPARED_VIDEO_RESOURCE;
+      }>();
+      harness.dependencies.project.referenceFile = () => referenced.promise;
+      registerIpcHandlers(harness.dependencies);
+      await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+      const pending = handlerFor(harness, ipcChannels.projectFileReference)(
+        harness.event,
+        {
+          node_id: PROJECT_NODE_ID,
+          scope: { kind: "project", project_id: PROJECT_ID },
+          task_id: "task_1",
+        },
+      );
+      await settleIpc();
+      if (lifecycle === "navigation") {
+        harness.frame.frameToken = "stale-frame-token";
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      referenced.resolve({
+        display_name: "/private/hidden.mp4",
+        resource: PREPARED_VIDEO_RESOURCE,
+      });
+
+      const response = await pending;
+      expect(response).toMatchObject({ ok: false });
+      expect(JSON.stringify(response)).not.toContain("/private/hidden.mp4");
+      expect(harness.sender.sent).toEqual([]);
+    },
+  );
+
+  it.each(["navigation", "destroy"] as const)(
+    "compensates stale %s sender Agent ingestion without exposing the document",
+    async (lifecycle) => {
+      const harness = createHarness();
+      const referenced = deferred<{
+        readonly display_label: string;
+        readonly document_id: string;
+        readonly scope: { readonly id: string; readonly kind: "user" };
+        readonly source_sha256: string;
+      }>();
+      const ownership = Object.freeze({ receipt: `owned-${lifecycle}` });
+      harness.dependencies.project.referenceFileForAgentOwned = async () => ({
+        ownership,
+        view: await referenced.promise,
+      });
+      registerIpcHandlers(harness.dependencies);
+      const pending = handlerFor(
+        harness,
+        ipcChannels.projectFileAgentReference,
+      )(harness.event, {
+        node_id: PROJECT_NODE_ID,
+        scope: { kind: "global" },
+      });
+      await settleIpc();
+      if (lifecycle === "navigation") {
+        harness.frame.frameToken = "stale-frame-token";
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      referenced.resolve({
+        display_label: "/private/hidden.txt",
+        document_id: "doc_private",
+        scope: { id: "global", kind: "user" },
+        source_sha256: "a".repeat(64),
+      });
+
+      const response = await pending;
+      expect(response).toMatchObject({ ok: false });
+      expect(JSON.stringify(response)).not.toContain("doc_private");
+      expect(harness.effects.projectCalls).toContainEqual({
+        method: "deleteAgentReferenceIfOwned",
+        values: [ownership],
+      });
+      expect(harness.sender.sent).toEqual([]);
+    },
+  );
+
+  it("routes project methods only after trusted-sender and strict-request validation", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
+
+    await expect(handlerFor(harness, ipcChannels.projectList)(
+      { sender: harness.sender, senderFrame: undefined },
+      {},
+    )).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER" },
+      ok: false,
+    });
+    await expect(handlerFor(harness, ipcChannels.projectRename)(harness.event, {
+      display_name: "项目",
+      expected_revision: 0,
+      project_id: PROJECT_ID,
+      root_path: "/private/project",
+    })).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(harness.effects.projectCalls).toEqual([]);
+
+    await expect(handlerFor(harness, ipcChannels.projectList)(harness.event, {}))
+      .resolves.toEqual({ ok: true, value: { projects: [PROJECT_SUMMARY] } });
+    expect(harness.effects.projectCalls).toEqual([{ method: "list", values: [] }]);
+  });
+
+  it("binds project file references to the current prepared-task lease", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
+    const request = {
+      node_id: PROJECT_NODE_ID,
+      scope: { kind: "project" as const, project_id: PROJECT_ID },
+      task_id: "task_1",
+    };
+
+    await expect(handlerFor(harness, ipcChannels.projectFileReference)(
+      { sender: new FakeSender(), senderFrame: harness.frame },
+      request,
+    )).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(harness.effects.projectCalls).toEqual([]);
+
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+    await expect(handlerFor(harness, ipcChannels.projectFileReference)(
+      harness.event,
+      request,
+    )).resolves.toMatchObject({
+      ok: true,
+      value: { resource: PREPARED_VIDEO_RESOURCE },
+    });
+    expect(harness.effects.projectCalls).toEqual([{
+      method: "referenceFile",
+      values: [request.scope, PROJECT_NODE_ID, "task_1"],
+    }]);
+  });
+
+  it("preserves only sanitized project conflict codes across IPC", async () => {
+    const harness = createHarness();
+    harness.dependencies.project.rename = async () => {
+      throw Object.assign(new Error("/private/project"), {
+        code: "PROJECT_CONFLICT",
+      });
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const response = await handlerFor(harness, ipcChannels.projectRename)(
+      harness.event,
+      {
+        display_name: "项目",
+        expected_revision: 0,
+        project_id: PROJECT_ID,
+      },
+    );
+
+    expect(response).toEqual({
+      error: { code: "PROJECT_CONFLICT", message: "Project operation failed" },
+      ok: false,
+    });
+    expect(JSON.stringify(response)).not.toContain("/private/project");
   });
 
   it("reports Main-only subscription ownership across sender navigation", async () => {
@@ -4222,6 +5195,7 @@ describe("registerIpcHandlers", () => {
     expect(await start(harness.event, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).toEqual({
       error: { code: "DESKTOP_FOUNDATION_UTILITY_NOT_READY", message: "Service unavailable" },
       ok: false,
@@ -4243,6 +5217,7 @@ describe("registerIpcHandlers", () => {
     expect(await start(harness.event, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     }))
       .toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands).toHaveLength(1);
@@ -4263,6 +5238,7 @@ describe("registerIpcHandlers", () => {
       await handlerFor(invalid, ipcChannels.taskStart)(invalid.event, {
         input: STANDARD_PIPELINE_REQUEST,
         task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
       }),
     ).toEqual({
       error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_COMMAND", message: "Request failed" },
@@ -4418,6 +5394,7 @@ describe("registerIpcHandlers", () => {
     await expect(handlerFor(harness, ipcChannels.taskStart)(harness.event, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     harness.utility.emit(validTaskEvent);
     await settleIpc();

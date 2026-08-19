@@ -11,12 +11,15 @@ export interface OnePixUserDataLayout {
   readonly credentialsFile: string;
   readonly dataRoot: string;
   readonly mediaCacheRoot: string;
+  readonly projectLeasesRoot: string;
+  readonly projectsRoot: string;
   readonly providersBackupFile: string;
   readonly providersFile: string;
   readonly root: string;
   readonly settingsBackupFile: string;
   readonly settingsFile: string;
   readonly tasksRoot: string;
+  readonly workspaceRoot: string;
   readonly workflowMappingsFile: string;
 }
 
@@ -65,12 +68,15 @@ function projectLayout(
     credentialsFile: paths.join(configRoot, "credentials.bin"),
     dataRoot,
     mediaCacheRoot: paths.join(cacheRoot, "media"),
+    projectLeasesRoot: paths.join(dataRoot, "project-leases"),
+    projectsRoot: paths.join(dataRoot, "projects"),
     providersBackupFile: paths.join(backupsRoot, "providers.json.previous"),
     providersFile: paths.join(configRoot, "providers.json"),
     root,
     settingsBackupFile: paths.join(backupsRoot, "settings.json.previous"),
     settingsFile: paths.join(configRoot, "settings.json"),
     tasksRoot: paths.join(dataRoot, "tasks"),
+    workspaceRoot: paths.join(dataRoot, "workspace"),
     workflowMappingsFile: paths.join(dataRoot, "workflow-mappings.json"),
   };
 

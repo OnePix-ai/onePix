@@ -14,6 +14,7 @@ import {
   historyListQuerySchema,
   historyPageSchema,
   historyTaskSummarySchema,
+  taskResourceUsageSchema,
   historyVideoSaveResultSchema,
   normalizedRendererTextSchema,
 } from "./history.js";
@@ -161,6 +162,7 @@ export const historyUtilityDetailSchema = z.object({
   facts: z.array(historyFactSchema).max(64),
   final_media: historyMediaDescriptorSchema.optional(),
   frames: z.array(historyUtilityFrameSummarySchema).max(10_000),
+  resource_usage: taskResourceUsageSchema.optional(),
   schema_version: z.literal(1),
   summary: historyTaskSummarySchema,
   terminal_diagnostic: historyUtilityErrorSchema.nullable(),

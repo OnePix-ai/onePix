@@ -157,6 +157,8 @@ const EXPECTED_API_KEYS = [
   "batch",
   "health",
   "history",
+  "library",
+  "project",
   "providers",
   "resource",
   "settings",

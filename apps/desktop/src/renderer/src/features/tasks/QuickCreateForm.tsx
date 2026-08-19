@@ -11,6 +11,7 @@ import {
   templateBundleRefSchema,
   type PipelineRequestV1,
   type ResourceRef,
+  type TaskId,
   type TemplateBundleRef,
 } from "@onepix/domain";
 import { Music, Play, Upload } from "lucide-react";
@@ -25,8 +26,10 @@ import {
 import { CapabilityProfileSelect } from
   "../providers/CapabilityProfileSelect.js";
 import { createQuickCreatePipelineRequest } from "./quick-create-request.js";
+import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
-type Api = Window["onePix"];
+type Api = WorkspaceScopedOnePixApi;
 
 interface SelectedAudio {
   readonly displayName: string;
@@ -38,6 +41,8 @@ export interface QuickCreateFormProps {
   readonly api: Api;
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
+  readonly fileReference?: DirectFileReferenceValue;
+  readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -51,6 +56,8 @@ export function QuickCreateForm({
   api,
   capabilityCatalog,
   capabilityCatalogLoading,
+  fileReference,
+  onPreparedTaskIdChange,
   onStartFailed,
   onStarted,
   onStarting,
@@ -132,14 +139,17 @@ export function QuickCreateForm({
           return;
         }
         const visible = candidates.filter((template) => !template.hidden);
+        const requested = templateEntry === undefined
+          ? undefined
+          : visible.find((template) => matchesTemplateEntry(template, templateEntry));
         setTemplates(visible);
         const current = selectionKeyRef.current;
         updateTemplateSelection(
-          visible.some((template) => templateKey(template) === current)
+          requested === undefined && visible.some((template) => templateKey(template) === current)
             ? current
-            : visible[0] === undefined
+            : requested === undefined && visible[0] === undefined
               ? ""
-              : templateKey(visible[0]),
+              : templateKey(requested ?? visible[0]!),
           visible,
         );
       },
@@ -150,7 +160,7 @@ export function QuickCreateForm({
         }
       },
     );
-  }, [api, updateTemplateSelection]);
+  }, [api, templateEntry, updateTemplateSelection]);
 
   useEffect(() => {
     const generation = ++prepareGeneration.current;
@@ -177,6 +187,23 @@ export function QuickCreateForm({
     );
   }, [api, prepareCycle, recoveryCycle]);
 
+  useEffect(() => {
+    onPreparedTaskIdChange?.(preparedTaskId as TaskId | undefined);
+    return () => onPreparedTaskIdChange?.(undefined);
+  }, [onPreparedTaskIdChange, preparedTaskId]);
+
+  useEffect(() => {
+    if (
+      fileReference !== undefined &&
+      fileReference.mediaType.startsWith("audio/") &&
+      fileReference.resource.task_id === preparedTaskId
+    ) {
+      setReferenceAudio({
+        displayName: fileReference.displayName,
+        resource: fileReference.resource,
+      });
+    }
+  }, [fileReference, preparedTaskId]);
   const selectedTemplate = useMemo(
     () => templates.find((template) => templateKey(template) === selectionKey),
     [selectionKey, templates],

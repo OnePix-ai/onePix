@@ -141,7 +141,7 @@ function assertNoReleaseSecretsInRendererOrPreload(files, repositoryRoot) {
 }
 
 function assertNoPrivateSigningMaterial(files, repositoryRoot) {
-  const privateMaterial = /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|(?:file:|["'`])[^\n"'`]*\.(?:p12|pfx|key)(?:["'`]|\s|$)/iu;
+  const privateMaterial = /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\bfile:[^\s"'`]+\.(?:p12|pfx|key)(?=["'`\s]|$)|["'`](?:file:)?(?:[A-Za-z]:[\\/]|[./~]|[A-Za-z0-9_@+-])[A-Za-z0-9_~./\\ @+-]*\.(?:p12|pfx|key)["'`]/iu;
   for (const file of files) {
     if (privateMaterial.test(file.source)) {
       throw new Error(

@@ -75,6 +75,9 @@ export interface AgentRuntimeFactoryOptions {
   readonly fixtureCatalogDrifted?: (() => boolean) | undefined;
   readonly fixtureRuntime?: AgentRuntimePortV2;
   readonly providerHost: { retainCurrent(): ProviderRegistryLease };
+  readonly resourceUsage?: {
+    wrapText(agentSessionId: string, port: TextGenerationPort): TextGenerationPort;
+  };
   readonly runtimeBuilder?: (input: AgentRuntimeBuilderInput) => AgentRuntimePortV2;
   readonly useFixture?: boolean;
 }
@@ -137,11 +140,15 @@ export function createAgentRuntimeFactory(
         if (selected === undefined) {
           return { reason: "agent_disabled", status: "disabled" };
         }
-        const text = lease.resolveText({
+        const rawText = lease.resolveText({
           model_id: selected.model_id,
           profile_id: selected.profile_id,
           provider_id: selected.provider_id,
         });
+        const text = options.resourceUsage?.wrapText(
+          request.agent_session_id,
+          rawText,
+        ) ?? rawText;
         const adapter = runtimeBuilder({
           ...selected,
           prompt_version: request.prompt_version,

@@ -12,6 +12,7 @@ export const releaseRuntimeTargetSchema = z.enum([
   "darwin-x64",
   "darwin-arm64",
   "win32-x64",
+  "linux-x64",
 ]);
 
 const publicIdentitySchema = z.string().trim().min(1).max(512).refine(
@@ -29,7 +30,11 @@ export const signatureObservationV1Schema = z.discriminatedUnion("state", [
     state: z.literal("trusted_deferred"),
   }).strict(),
   z.object({
-    authority: z.enum(["apple_developer_id", "windows_authenticode"]),
+    authority: z.enum([
+      "apple_developer_id",
+      "linux_package_digest",
+      "windows_authenticode",
+    ]),
     identity: publicIdentitySchema,
     schema_version: z.literal(1),
     state: z.literal("verified"),

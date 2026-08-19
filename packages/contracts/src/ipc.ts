@@ -3,7 +3,9 @@ import {
   pipelineRequestSchema,
   previewRefSchema,
   resourceRefSchema,
+  taskDisplayTitleSchema,
   taskIdSchema,
+  taskWorkspaceRecordSchema,
   templateBundleRefSchema,
 } from "@onepix/domain";
 import { renderCanvasSchema } from "@onepix/media";
@@ -35,6 +37,7 @@ import {
   historyImportResultSchema,
   historyListQuerySchema,
   historyPageSchema,
+  taskResourceUsageSchema,
   historyVideoSaveResultSchema,
 } from "./history.js";
 import {
@@ -55,6 +58,28 @@ import {
   agentSessionViewSchema,
   agentStatusEventSchema,
 } from "./agent.js";
+import {
+  projectFileNodeSchema,
+  projectFilePageSchema,
+  projectFilePreviewSchema,
+  projectFolderSelectionSchema,
+  projectResourceValueSchema,
+  rendererProjectSummarySchema,
+  taskWorkspaceSelectionSchema,
+  workspaceFileScopeSchema,
+} from "./project.js";
+import {
+  libraryApprovalIdSchema,
+  libraryRecordIdSchema,
+  rendererLibraryAuditSchema,
+  rendererLibraryDeniedSchema,
+  rendererLibraryDetailSchema,
+  rendererLibraryListQuerySchema,
+  rendererLibraryMutationRequestSchema,
+  rendererLibraryMutationResultSchema,
+  rendererLibraryPageSchema,
+  rendererPendingLibraryApprovalSchema,
+} from "./library.js";
 
 export { taskIdSchema } from "@onepix/domain";
 
@@ -77,6 +102,24 @@ export const ipcChannels = {
   historyImportLegacy: "history:import-legacy",
   historyList: "history:list",
   historySaveVideo: "history:save-video",
+  libraryApprove: "library:approve",
+  libraryDeny: "library:deny",
+  libraryGet: "library:get",
+  libraryHistory: "library:history",
+  libraryList: "library:list",
+  libraryMutate: "library:mutate",
+  libraryPending: "library:pending",
+  projectCreate: "project:create",
+  projectFileAgentReference: "project-files:agent-reference",
+  projectFilePreview: "project-files:preview",
+  projectFileReference: "project-files:reference",
+  projectFilesList: "project-files:list",
+  projectFolderOpen: "project-folder:open",
+  projectList: "project:list",
+  projectPickFolder: "project:pick-folder",
+  projectRelocate: "project:relocate",
+  projectRemove: "project:remove",
+  projectRename: "project:rename",
   providerActionTransferCatalog: "provider:action-transfer-catalog",
   providerCapabilityCatalog: "provider:capability-catalog",
   providerCatalog: "provider:catalog",
@@ -101,6 +144,8 @@ export const ipcChannels = {
   storageCacheStatus: "storage:cache-status",
   taskCancel: "task:cancel",
   taskPrepare: "task:prepare",
+  taskResourceUsage: "task:resource-usage",
+  taskRename: "task:rename",
   taskResume: "task:resume",
   taskStart: "task:start",
   taskSubscribe: "task:subscribe",
@@ -162,10 +207,44 @@ const emptyRequestSchema = z.object({}).strict();
 const emptyValueSchema = z.object({}).strict();
 const taskRequestSchema = z.object({ task_id: taskIdSchema }).strict();
 const taskValueSchema = z.object({ task_id: taskIdSchema }).strict();
+const expectedRevisionSchema = z.number().int().safe().nonnegative();
+const projectIdRequestSchema = z.object({
+  project_id: rendererProjectSummarySchema.shape.project_id,
+}).strict();
+const projectRevisionRequestSchema = projectIdRequestSchema.extend({
+  expected_revision: expectedRevisionSchema,
+}).strict();
+const projectCreateRequestSchema = z.object({
+  display_name: rendererProjectSummarySchema.shape.display_name,
+  selection_id: projectFolderSelectionSchema.shape.selection_id,
+}).strict();
+const projectRenameRequestSchema = projectRevisionRequestSchema.extend({
+  display_name: rendererProjectSummarySchema.shape.display_name,
+}).strict();
+const projectFileListRequestSchema = z.object({
+  cursor: projectFilePageSchema.shape.cursor,
+  node_id: projectFileNodeSchema.shape.node_id.nullable(),
+  scope: workspaceFileScopeSchema,
+}).strict();
+const projectFileRequestSchema = z.object({
+  node_id: projectFileNodeSchema.shape.node_id,
+  scope: workspaceFileScopeSchema,
+}).strict();
+const projectFileReferenceRequestSchema = projectFileRequestSchema.extend({
+  task_id: taskIdSchema,
+}).strict();
+const projectFolderOpenRequestSchema = z.object({
+  scope: workspaceFileScopeSchema,
+}).strict();
+const taskRenameRequestSchema = z.object({
+  display_name: taskDisplayTitleSchema,
+  task_id: taskIdSchema,
+}).strict();
 const batchRequestSchema = z.object({ batch_id: taskIdSchema }).strict();
 const batchValueSchema = z.object({ batch_id: taskIdSchema }).strict();
 const batchStartRequestSchema = z.object({
   input: desktopBatchCreateInputSchema,
+  workspace: taskWorkspaceSelectionSchema,
 }).strict();
 const batchEventSchema = z.object({
   activity: batchActivitySchema,
@@ -491,6 +570,7 @@ const taskStartRequestSchema = z
   .object({
     input: pipelineRequestSchema,
     task_id: taskIdSchema,
+    workspace: taskWorkspaceSelectionSchema,
   })
   .strict();
 const resourceSelectRequestSchema = z
@@ -779,6 +859,80 @@ export const ipcContract = {
     request: taskRequestSchema,
     response: responseSchema(historyVideoSaveResultSchema),
   },
+  [ipcChannels.libraryApprove]: {
+    request: z.object({ approval_id: libraryApprovalIdSchema }).strict(),
+    response: responseSchema(rendererLibraryMutationResultSchema),
+  },
+  [ipcChannels.libraryDeny]: {
+    request: z.object({ approval_id: libraryApprovalIdSchema }).strict(),
+    response: responseSchema(rendererLibraryDeniedSchema),
+  },
+  [ipcChannels.libraryGet]: {
+    request: z.object({ record_id: libraryRecordIdSchema }).strict(),
+    response: responseSchema(rendererLibraryDetailSchema),
+  },
+  [ipcChannels.libraryHistory]: {
+    request: z.object({ record_id: libraryRecordIdSchema }).strict(),
+    response: responseSchema(z.array(rendererLibraryAuditSchema).max(200)),
+  },
+  [ipcChannels.libraryList]: {
+    request: rendererLibraryListQuerySchema,
+    response: responseSchema(rendererLibraryPageSchema),
+  },
+  [ipcChannels.libraryMutate]: {
+    request: rendererLibraryMutationRequestSchema,
+    response: responseSchema(rendererLibraryMutationResultSchema),
+  },
+  [ipcChannels.libraryPending]: {
+    request: emptyRequestSchema,
+    response: responseSchema(z.array(rendererPendingLibraryApprovalSchema).max(100)),
+  },
+  [ipcChannels.projectCreate]: {
+    request: projectCreateRequestSchema,
+    response: responseSchema(rendererProjectSummarySchema),
+  },
+  [ipcChannels.projectFileAgentReference]: {
+    request: projectFileRequestSchema,
+    response: responseSchema(agentDocumentViewSchema),
+  },
+  [ipcChannels.projectFilePreview]: {
+    request: projectFileRequestSchema,
+    response: responseSchema(projectFilePreviewSchema),
+  },
+  [ipcChannels.projectFileReference]: {
+    request: projectFileReferenceRequestSchema,
+    response: responseSchema(projectResourceValueSchema),
+  },
+  [ipcChannels.projectFilesList]: {
+    request: projectFileListRequestSchema,
+    response: responseSchema(projectFilePageSchema),
+  },
+  [ipcChannels.projectFolderOpen]: {
+    request: projectFolderOpenRequestSchema,
+    response: responseSchema(emptyValueSchema),
+  },
+  [ipcChannels.projectList]: {
+    request: emptyRequestSchema,
+    response: responseSchema(
+      z.object({ projects: z.array(rendererProjectSummarySchema).max(500) }).strict(),
+    ),
+  },
+  [ipcChannels.projectPickFolder]: {
+    request: emptyRequestSchema,
+    response: responseSchema(z.union([projectFolderSelectionSchema, emptyValueSchema])),
+  },
+  [ipcChannels.projectRelocate]: {
+    request: projectRevisionRequestSchema,
+    response: responseSchema(z.union([rendererProjectSummarySchema, emptyValueSchema])),
+  },
+  [ipcChannels.projectRemove]: {
+    request: projectRevisionRequestSchema,
+    response: responseSchema(z.object({ removed: z.boolean() }).strict()),
+  },
+  [ipcChannels.projectRename]: {
+    request: projectRenameRequestSchema,
+    response: responseSchema(rendererProjectSummarySchema),
+  },
   [ipcChannels.providerActionTransferCatalog]: {
     request: emptyRequestSchema,
     response: responseSchema(
@@ -892,6 +1046,14 @@ export const ipcContract = {
   [ipcChannels.taskPrepare]: {
     request: emptyRequestSchema,
     response: responseSchema(taskValueSchema),
+  },
+  [ipcChannels.taskResourceUsage]: {
+    request: taskRequestSchema,
+    response: responseSchema(taskResourceUsageSchema),
+  },
+  [ipcChannels.taskRename]: {
+    request: taskRenameRequestSchema,
+    response: responseSchema(taskWorkspaceRecordSchema),
   },
   [ipcChannels.taskResume]: {
     request: taskRequestSchema,

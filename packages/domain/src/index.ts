@@ -27,6 +27,15 @@ export {
   type TaskId,
 } from "./ids.js";
 export {
+  projectIdSchema,
+  taskDisplayTitleSchema,
+  taskOutputPolicySchema,
+  taskWorkspaceRecordSchema,
+  type ProjectId,
+  type TaskOutputPolicy,
+  type TaskWorkspaceRecordV1,
+} from "./project-workspace.js";
+export {
   artifactRefSchema,
   playbackRefSchema,
   previewRefSchema,
@@ -82,3 +91,7 @@ export {
   type TaskRunV1,
   type TaskStatus,
 } from "./task.js";
+export {
+  taskResourceUsageSchema,
+  type TaskResourceUsageV1,
+} from "./task-resource-usage.js";

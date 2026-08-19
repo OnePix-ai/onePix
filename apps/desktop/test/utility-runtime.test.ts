@@ -2456,6 +2456,62 @@ describe("UtilityPipelineExecutionAdapter", () => {
     })]);
   });
 
+  it("records pipeline active lifecycle before publishing each observed event", async () => {
+    const ordering: string[] = [];
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: (observer) => ({
+        run: async () => {
+          await observer.onEvent({
+            event: {
+              pipeline_id: "asset-based",
+              pipeline_version: "1.0.0",
+              schema_version: 1,
+              sequence: 0,
+              timestamp: "2026-07-11T12:34:56.000Z",
+              type: "pipeline.started",
+            },
+            kind: "pipeline",
+          });
+          await observer.onEvent({
+            event: {
+              output: null,
+              schema_version: 1,
+              sequence: 1,
+              timestamp: "2026-07-11T12:34:57.000Z",
+              type: "pipeline.completed",
+            },
+            kind: "pipeline",
+          });
+          return { output: null };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      registry: { get: () => ({}) },
+      resourceUsage: {
+        async observePipelineEvent(taskId, event) {
+          ordering.push(`usage:${taskId}:${event.type}`);
+        },
+      },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+
+    await expect(adapter.start("task_active_usage", PIPELINE_REQUEST, {
+      async onEvent(payload) {
+        if (payload.kind === "pipeline") {
+          ordering.push(`publish:${payload.event.type}`);
+        }
+      },
+    })).resolves.toMatchObject({ status: "completed" });
+    expect(ordering).toEqual([
+      "usage:task_active_usage:pipeline.started",
+      "publish:pipeline.started",
+      "usage:task_active_usage:pipeline.completed",
+      "publish:pipeline.completed",
+    ]);
+  });
+
   it("pairs exact local definitions and services for start and resume", async () => {
     const definition = Object.freeze({ pipeline: "asset fixture" });
     const services = Object.freeze({ services: "asset fixture" });

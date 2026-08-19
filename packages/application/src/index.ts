@@ -125,6 +125,7 @@ export {
   type TaskCoordinatorDependencies,
   type TaskEventPublisherPort,
 } from "./task-coordinator.js";
+export type { TaskCompletionPort } from "./task-completion.js";
 export {
   batchCancelledItemSchema,
   batchCountsSchema,

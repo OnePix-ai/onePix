@@ -12,6 +12,7 @@ import {
   pipelineRequestSchema,
   taskRunSchema,
   templateBundleRefSchema,
+  type TaskEventRecordV1,
   type TaskId,
   type TaskRunV1,
 } from "@onepix/domain";
@@ -310,12 +311,18 @@ describe("ProviderRetainedReferenceIndex", () => {
         });
         let startedTaskId: TaskId | undefined;
         let releaseExecution: (() => void) | undefined;
+        let journalSequence = 0;
         const started = Promise.withResolvers<void>();
         const coordinator = new DefaultTaskCoordinator({
           clock: { now: () => new Date("2026-08-15T00:00:00.000Z") },
           eventJournal: {
-            async append() {
-              throw new Error("The fixture execution emits no events");
+            async append(taskId, payload) {
+              return {
+                ...payload,
+                journal_sequence: journalSequence++,
+                schema_version: 1,
+                task_id: taskId,
+              } as TaskEventRecordV1;
             },
             async read() { return []; },
           },
@@ -381,6 +388,15 @@ describe("ProviderRetainedReferenceIndex", () => {
           const agent = new DesktopAgentExecutionStartPort({
             batches: { async start() {} },
             tasks: coordinator,
+            workspace: {
+              async bindBeforeStart() {},
+              ownsRollback(_value: unknown): _value is object {
+                return false;
+              },
+              async retryRollback() {
+                throw new Error("The fixture has no workspace rollback");
+              },
+            },
           });
           await agent.start({ input: standard, kind: "standard" }, {
             idempotency_key: "a".repeat(64),

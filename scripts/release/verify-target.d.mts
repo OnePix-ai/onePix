@@ -11,6 +11,7 @@ export function runWindowsSignatureVerification(
     readonly ffmpegPath: string;
     readonly ffprobePath: string;
     readonly installerPath: string;
+    readonly nativeFsGuardPath: string;
     readonly now?: () => Date;
     readonly verifierPath: string;
   },
@@ -23,7 +24,7 @@ export function createNativeSignatureRunner(options?: {
 
 export function verifyReleaseTarget(
   input: Record<string, unknown> & {
-    readonly target: "darwin-x64" | "darwin-arm64" | "win32-x64";
+    readonly target: "darwin-x64" | "darwin-arm64" | "win32-x64" | "linux-x64";
   },
   dependencies?: {
     readonly environment?: Readonly<Record<string, string | undefined>>;
@@ -34,11 +35,21 @@ export function verifyReleaseTarget(
 
 export interface ReleaseTargetVerificationV1 {
   readonly artifact_sha256: Readonly<Record<string, string>>;
+  readonly native_fs_guard: Readonly<{
+    readonly byte_size: number;
+    readonly helper_file: string;
+    readonly manifest_file: string;
+    readonly manifest_sha256: string;
+    readonly protocol_version: "1.1";
+    readonly sha256: string;
+    readonly state: "verified";
+    readonly target: "darwin-x64" | "darwin-arm64" | "win32-x64" | "linux-x64";
+  }>;
   readonly native_observation: Readonly<Record<string, unknown>>;
   readonly notarization: Readonly<Record<string, unknown>>;
   readonly schema_version: 1;
   readonly signatures: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-  readonly target: "darwin-x64" | "darwin-arm64" | "win32-x64";
+  readonly target: "darwin-x64" | "darwin-arm64" | "win32-x64" | "linux-x64";
 }
 
 export function validateReleaseTargetVerification(

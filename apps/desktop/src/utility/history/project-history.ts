@@ -16,6 +16,7 @@ import {
   type HistoryTaskSummaryV1,
   type HistoryUtilityDetailV1,
   type HistoryUtilityErrorV1,
+  type TaskResourceUsageV1,
 } from "@onepix/contracts";
 import {
   onePixErrorCodeSchema,
@@ -23,6 +24,7 @@ import {
   type Storyboard,
   type TaskEventRecordV1,
   type TaskRunV1,
+  type ProjectId,
 } from "@onepix/domain";
 import {
   actionTransferOutputSchema,
@@ -56,8 +58,15 @@ interface ProjectionCore {
   readonly title: string;
 }
 
+export interface HistoryProjectionContext {
+  readonly display_title?: string;
+  readonly project_id?: ProjectId;
+  readonly resource_usage?: TaskResourceUsageV1;
+}
+
 export function projectHistoryBundle(
   bundle: HistoryStoredBundle,
+  context: HistoryProjectionContext = {},
 ): HistoryUtilityDetailV1 {
   const core = projectCore(bundle);
   const output = projectKnownOutput(bundle);
@@ -79,11 +88,12 @@ export function projectHistoryBundle(
     has_final_video: finalMedia !== undefined,
     persistence_warning: persistenceWarning,
     pipeline_id: bundle.run.pipeline_id,
+    ...(context.project_id === undefined ? {} : { project_id: context.project_id }),
     resumable: bundle.run.status === "interrupted",
     schema_version: 1,
     status: bundle.run.status,
     task_id: bundle.run.task_id,
-    title: core.title,
+    title: context.display_title ?? core.title,
     updated_at: normalizedUpdatedAt(bundle.run),
   });
 
@@ -93,6 +103,9 @@ export function projectHistoryBundle(
     facts: core.facts,
     ...(finalMedia === undefined ? {} : { final_media: finalMedia }),
     frames,
+    ...(context.resource_usage === undefined
+      ? {}
+      : { resource_usage: context.resource_usage }),
     schema_version: 1,
     summary,
     terminal_diagnostic: terminalDiagnostic,
@@ -102,6 +115,7 @@ export function projectHistoryBundle(
 
 export function projectUnavailableHistorySummary(
   run: TaskRunV1,
+  context: HistoryProjectionContext = {},
 ): HistoryTaskSummaryV1 {
   const isTerminal = TERMINAL_STATUSES.has(run.status);
   return historyTaskSummarySchema.parse({
@@ -114,11 +128,12 @@ export function projectUnavailableHistorySummary(
     has_final_video: false,
     persistence_warning: true,
     pipeline_id: run.pipeline_id,
+    ...(context.project_id === undefined ? {} : { project_id: context.project_id }),
     resumable: run.status === "interrupted",
     schema_version: 1,
     status: run.status,
     task_id: run.task_id,
-    title: pipelineTitle(run.pipeline_id),
+    title: context.display_title ?? pipelineTitle(run.pipeline_id),
     updated_at: normalizedUpdatedAt(run),
   });
 }

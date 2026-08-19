@@ -190,7 +190,7 @@ async function launchNamedLlmApp(profilePath: string): Promise<{
 }
 
 async function waitForReady(page: Page): Promise<void> {
-  await expect(page.getByText("Utility ready")).toBeVisible();
+  await expect(page.getByRole("status", { name: "Utility ready" })).toBeVisible();
   await expect
     .poll(() => page.getByRole("combobox", { name: "Template" }).locator("option").count())
     .toBeGreaterThan(0);
@@ -198,10 +198,14 @@ async function waitForReady(page: Page): Promise<void> {
 }
 
 async function useEnglish(page: Page): Promise<void> {
+  await page.getByTestId("configuration-nav").getByRole("button", {
+    name: /^(?:Settings|设置)$/u,
+  }).click();
   await page.locator(".language-preference__control").waitFor();
   await page.getByRole("button", { exact: true, name: "English" }).click();
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
     .toBe("en-US");
+  await page.locator(".new-task-button").click();
 }
 
 async function playableDuration(page: Page): Promise<number> {
@@ -237,13 +241,14 @@ async function playableDuration(page: Page): Promise<number> {
 }
 
 async function layoutSnapshot(page: Page): Promise<LayoutSnapshot> {
+  await page.locator(".quick-create-actions .action-button")
+    .scrollIntoViewIfNeeded();
   return page.evaluate(() => {
     const form = document.querySelector(".quick-create-form")?.getBoundingClientRect();
     const activity = document.querySelector(".task-activity-card")?.getBoundingClientRect();
     const action = document.querySelector<HTMLButtonElement>(
       ".quick-create-actions .action-button",
     );
-    action?.scrollIntoView({ block: "center" });
     const actionBox = action?.getBoundingClientRect();
     const clippedControls = [
       ...document.querySelectorAll<HTMLElement>(
@@ -404,6 +409,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     const page = await app.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
     await waitForReady(page);
     await page.setViewportSize({ height: 800, width: 1280 });
     const browserWindow = await app.browserWindow(page);
@@ -416,6 +422,8 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "batch",
       "health",
       "history",
+      "library",
+      "project",
       "providers",
       "resource",
       "settings",

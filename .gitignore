@@ -30,3 +30,7 @@ test-results/
 *.blockmap
 *.p12
 *.pfx
+
+# Native filesystem guard build output
+/native/onepix-fs-guard/target/
+/.cache/native-fs-guard/

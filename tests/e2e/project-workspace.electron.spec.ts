@@ -1,0 +1,658 @@
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { _electron, expect, test, type ElectronApplication } from "@playwright/test";
+import react from "@vitejs/plugin-react";
+import { createServer, type ViteDevServer } from "vite";
+
+const require = createRequire(import.meta.url);
+const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const fixtureMain = join(
+  desktopRoot,
+  "test",
+  "fixtures",
+  "renderer-layout-electron-main.cjs",
+);
+const electronExecutable = require("electron") as string;
+const fixtureProjectId = `project_${"p".repeat(26)}`;
+
+let server: ViteDevServer | undefined;
+let origin = "";
+
+async function workspaceFixtureCalls(application: ElectronApplication): Promise<readonly {
+  readonly operation: string;
+  readonly scope?: { readonly kind: string; readonly project_id?: string };
+  readonly workspace?: { readonly output_policy: string; readonly project_id?: string };
+}[]> {
+  return application.evaluate(({ app }) => {
+    const hook = (app as typeof app & Record<symbol, unknown>)[
+      Symbol.for("onepix.test.project-workspace-fixture.v1")
+    ];
+    if (hook === null || typeof hook !== "object" ||
+      !("snapshot" in hook) || typeof hook.snapshot !== "function") {
+      throw new Error("Project workspace fixture diagnostics are unavailable");
+    }
+    return hook.snapshot().calls;
+  });
+}
+
+async function workspaceFixtureOpenedRoots(
+  application: ElectronApplication,
+): Promise<readonly string[]> {
+  return application.evaluate(({ app }) => {
+    const hook = (app as typeof app & Record<symbol, unknown>)[
+      Symbol.for("onepix.test.project-workspace-fixture.v1")
+    ];
+    if (hook === null || typeof hook !== "object" ||
+      !("snapshot" in hook) || typeof hook.snapshot !== "function") {
+      throw new Error("Project workspace fixture diagnostics are unavailable");
+    }
+    const snapshot: unknown = hook.snapshot();
+    if (snapshot === null || typeof snapshot !== "object" ||
+      !("openedRoots" in snapshot) || !Array.isArray(snapshot.openedRoots)) {
+      throw new Error("Project workspace fixture opened-root evidence is unavailable");
+    }
+    return snapshot.openedRoots as readonly string[];
+  });
+}
+
+async function transitionWorkspaceFixtureTask(
+  application: ElectronApplication,
+  title: string,
+  transition: "pause" | "resume",
+): Promise<void> {
+  await application.evaluate(({ app }, request) => {
+    const hook = (app as typeof app & Record<symbol, unknown>)[
+      Symbol.for("onepix.test.project-workspace-fixture.v1")
+    ];
+    if (hook === null || typeof hook !== "object" ||
+      !("transitionTask" in hook) || typeof hook.transitionTask !== "function") {
+      throw new Error("Project workspace fixture task controls are unavailable");
+    }
+    hook.transitionTask(request.title, request.transition);
+  }, { title, transition });
+}
+
+test.beforeAll(async () => {
+  server = await createServer({
+    configFile: false,
+    logLevel: "silent",
+    plugins: [react()],
+    root: desktopRoot,
+    server: { host: "127.0.0.1", port: 0, strictPort: false },
+  });
+  await server.listen();
+  const address = server.httpServer?.address();
+  if (address === null || address === undefined || typeof address === "string") {
+    throw new Error("Project workspace fixture server has no TCP address");
+  }
+  origin = `http://127.0.0.1:${address.port}`;
+});
+
+test.afterAll(async () => {
+  await server?.close();
+});
+
+async function launchWorkspaceFixture(
+  profile: string,
+  width = 1280,
+  height = 800,
+): Promise<ElectronApplication> {
+  return _electron.launch({
+    args: [fixtureMain, origin, profile, String(width), String(height)],
+    chromiumSandbox: true,
+    cwd: desktopRoot,
+    executablePath: electronExecutable,
+    timeout: 20_000,
+  });
+}
+
+async function createNamedProject(page: import("@playwright/test").Page, name: string): Promise<void> {
+  await page.getByRole("button", { exact: true, name: "Create folder project" }).click();
+  await page.getByLabel("Project name").fill(name);
+  await page.getByRole("button", { exact: true, name: "Create and open" }).click();
+  await expect(page.getByRole("button", { exact: true, name })).toBeVisible();
+}
+
+async function startBatchTask(
+  page: import("@playwright/test").Page,
+  title: string,
+  projectName?: string,
+): Promise<void> {
+  await page.getByRole("button", { exact: true, name: "New task" }).click();
+  await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+  await page.getByRole("textbox", { exact: true, name: "Task title" }).fill(title);
+  if (projectName !== undefined) {
+    await page.getByLabel("Project (optional)").selectOption({ label: projectName });
+  }
+  await page.getByRole("button", { exact: true, name: "Batch" }).click();
+  await page.getByRole("textbox", { name: "Topics" }).fill(`${title} topic`);
+  await page.getByRole("button", { name: "Create batch" }).click();
+  await page.getByRole("button", { name: "Cancel batch" }).click();
+}
+
+async function expectCompleteMetrics(
+  page: import("@playwright/test").Page,
+  activeDuration: string,
+): Promise<void> {
+  await expect(page.getByLabel("Requests")).toHaveText("12");
+  await expect(page.getByLabel("Input tokens")).toHaveText("12,345");
+  await expect(page.getByLabel("Output tokens")).toHaveText("6,789");
+  await expect(page.getByLabel("First-response latency")).toHaveText("842 ms");
+  await expect(page.getByLabel("Active execution duration")).toHaveText(activeDuration);
+  await expect(page.getByLabel("Cache hit rate")).toHaveText("75%");
+  await expect(page.getByLabel("Cache hit rate")).toHaveAttribute("title", /6\/8/u);
+}
+
+type FixtureRootState = "empty" | "large" | "normal" | "symlink" | "unreadable";
+
+async function prepareFixtureRoot(
+  profile: string,
+  state: FixtureRootState = "normal",
+): Promise<string> {
+  const root = join(profile, "selected-project-root");
+  await mkdir(root, { recursive: true });
+  if (state === "normal") {
+    await mkdir(join(root, "Source"), { recursive: true });
+    await writeFile(join(root, "brief.txt"), "Safe fixture preview", "utf8");
+    await writeFile(join(root, "reference.png"), "opaque fixture image", "utf8");
+    await writeFile(join(root, "Source", "reference.png"), "nested fixture image", "utf8");
+  } else if (state === "large") {
+    await Promise.all(Array.from({ length: 200 }, (_, index) => writeFile(
+      join(root, `asset-${String(index + 1).padStart(3, "0")}.txt`),
+      "x",
+      "utf8",
+    )));
+  } else if (state === "symlink") {
+    await writeFile(join(root, "safe-note.txt"), "safe", "utf8");
+    await symlink("safe-note.txt", join(root, "ignored-link.txt"));
+  } else if (state === "unreadable") {
+    await writeFile(join(root, "private.txt"), "private", "utf8");
+    await chmod(root, 0o000);
+  }
+  return root;
+}
+
+test("creates, restores, and browses an opaque folder-backed project through real Electron", async () => {
+  const profile = await mkdtemp(join(tmpdir(), "onepix-project-workspace-"));
+  let application: ElectronApplication | undefined;
+  try {
+    application = await launchWorkspaceFixture(profile);
+    const page = await application.firstWindow({ timeout: 20_000 });
+    await page.waitForLoadState("domcontentloaded");
+
+    await page.getByRole("button", { exact: true, name: "Create folder project" }).click();
+    await expect(page.getByRole("dialog", { name: "Create folder project" })).toBeVisible();
+    await page.getByRole("button", { exact: true, name: "Create and open" }).click();
+    await expect(page.getByRole("button", { exact: true, name: "Spring launch" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Project files" })).toBeVisible();
+    await page.getByRole("button", { exact: true, name: "Source" }).click();
+    await expect(page.getByTitle("Source/reference.png")).toBeVisible();
+    await page.getByRole("button", { exact: true, name: "brief.txt" }).click();
+    await expect(page.locator(".project-file-text-preview")).toHaveText("Safe fixture preview");
+    await page.getByRole("button", { exact: true, name: "Open project folder" }).click();
+    expect((await workspaceFixtureCalls(application)).findLast((call) =>
+      call.operation === "openFolder"
+    )).toMatchObject({ scope: { kind: "project" } });
+    expect(await workspaceFixtureOpenedRoots(application)).toEqual([
+      join(profile, "selected-project-root"),
+    ]);
+    await expect(page.locator("body")).not.toContainText(profile);
+
+    await application.close();
+    application = await launchWorkspaceFixture(profile);
+    const restarted = await application.firstWindow({ timeout: 20_000 });
+    await restarted.waitForLoadState("domcontentloaded");
+    await expect(restarted.getByRole("button", { exact: true, name: "Spring launch" }))
+      .toBeVisible();
+    await expect(restarted.locator("body")).not.toContainText(profile);
+  } finally {
+    await application?.close().catch(() => undefined);
+    await rm(profile, { force: true, recursive: true });
+  }
+});
+
+test("persists clamped wide separator widths after a real Electron restart", async () => {
+  const profile = await mkdtemp(join(tmpdir(), "onepix-project-layout-"));
+  let application: ElectronApplication | undefined;
+  try {
+    application = await launchWorkspaceFixture(profile);
+    const page = await application.firstWindow({ timeout: 20_000 });
+    const sidebar = page.getByRole("separator", { name: "Resize project sidebar" });
+    const context = page.getByRole("separator", { name: "Resize context panel" });
+    await expect(sidebar).toHaveAttribute("aria-valuenow", "220");
+    await expect(context).toHaveAttribute("aria-valuenow", "260");
+    const sidebarBox = await sidebar.boundingBox();
+    if (sidebarBox === null) throw new Error("Sidebar separator has no pointer hit target");
+    await page.mouse.move(sidebarBox.x + 2, sidebarBox.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(sidebarBox.x + 34, sidebarBox.y + 10);
+    await page.mouse.up();
+    await expect(sidebar).toHaveAttribute("aria-valuenow", "252");
+    await sidebar.dblclick();
+    await expect(sidebar).toHaveAttribute("aria-valuenow", "220");
+    await sidebar.focus();
+    await sidebar.press("Shift+ArrowRight");
+    await context.focus();
+    await context.press("Shift+ArrowLeft");
+    await expect(sidebar).toHaveAttribute("aria-valuenow", "252");
+    await expect(context).toHaveAttribute("aria-valuenow", "292");
+    await expect.poll(() => page.evaluate(() => ({
+      center: document.querySelector("main")?.getBoundingClientRect().width,
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    }))).toEqual({ center: 736, overflow: false });
+
+    await context.focus();
+    await context.press("End");
+    await sidebar.focus();
+    await sidebar.press("End");
+    await context.focus();
+    await context.press("Home");
+    await expect(sidebar).toHaveAttribute("aria-valuenow", "360");
+    await expect(context).toHaveAttribute("aria-valuenow", "278");
+    await expect.poll(() => page.evaluate(() => {
+      const sidebarWidth = Number(document.querySelector(
+        "[aria-label='Resize project sidebar']",
+      )?.getAttribute("aria-valuenow"));
+      const contextWidth = Number(document.querySelector(
+        "[aria-label='Resize context panel']",
+      )?.getAttribute("aria-valuenow"));
+      return {
+        centralBudget: innerWidth - sidebarWidth - contextWidth - 2,
+        centerAtLeastMinimum: (document.querySelector("main")?.getBoundingClientRect().width ?? 0) >= 640,
+        overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      };
+    })).toEqual({ centralBudget: 640, centerAtLeastMinimum: true, overflow: false });
+
+    await application.close();
+    application = await launchWorkspaceFixture(profile);
+    const restarted = await application.firstWindow({ timeout: 20_000 });
+    await expect(restarted.getByRole("separator", { name: "Resize project sidebar" }))
+      .toHaveAttribute("aria-valuenow", "360");
+    await expect(restarted.getByRole("separator", { name: "Resize context panel" }))
+      .toHaveAttribute("aria-valuenow", "278");
+
+    await application.close();
+    application = await launchWorkspaceFixture(profile, 1_100, 800);
+    const reclamped = await application.firstWindow({ timeout: 20_000 });
+    await expect(reclamped.getByRole("separator", { name: "Resize project sidebar" }))
+      .toHaveAttribute("aria-valuenow", "238");
+    await expect(reclamped.getByRole("separator", { name: "Resize context panel" }))
+      .toHaveAttribute("aria-valuenow", "220");
+    expect(await reclamped.evaluate(() => ({
+      centralBudget: innerWidth - 238 - 220 - 2,
+      centerAtLeastMinimum: (document.querySelector("main")?.getBoundingClientRect().width ?? 0) >= 640,
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    }))).toEqual({ centralBudget: 640, centerAtLeastMinimum: true, overflow: false });
+
+  } finally {
+    await application?.close().catch(() => undefined);
+    await rm(profile, { force: true, recursive: true });
+  }
+});
+
+test("fails closed after its real root moves, relocates it, and preserves root bytes", async () => {
+  const profile = await mkdtemp(join(tmpdir(), "onepix-project-unavailable-"));
+  const selectedRoot = await prepareFixtureRoot(profile);
+  const sentinel = join(selectedRoot, "user-sentinel.txt");
+  const movedRoot = join(profile, "relocated-project-root");
+  let application: ElectronApplication | undefined;
+  try {
+    await writeFile(sentinel, "preserve-me", "utf8");
+    application = await launchWorkspaceFixture(profile);
+    const page = await application.firstWindow({ timeout: 20_000 });
+    await createNamedProject(page, "Moved root");
+    await application.close();
+    await rename(selectedRoot, movedRoot);
+    application = await launchWorkspaceFixture(profile);
+    const moved = await application.firstWindow({ timeout: 20_000 });
+    await expect(moved.getByRole("button", { exact: true, name: "Moved root" })).toBeVisible();
+    await expect(moved.getByText("Folder unavailable")).toHaveCount(2);
+    await moved.getByRole("button", { exact: true, name: "Relocate Moved root" }).click();
+    await expect(moved.getByText("Folder unavailable")).toHaveCount(0);
+    await moved.getByRole("button", { exact: true, name: "Moved root" }).click();
+    await expect(moved.getByRole("button", { exact: true, name: "brief.txt" })).toBeVisible();
+    expect(await readFile(join(movedRoot, "user-sentinel.txt"), "utf8")).toBe("preserve-me");
+    expect((await workspaceFixtureCalls(application)).some((call) =>
+      call.operation === "relocate"
+    )).toBe(true);
+  } finally {
+    await application?.close().catch(() => undefined);
+    await rm(profile, { force: true, recursive: true });
+  }
+});
+
+for (const [state, name, expected] of [
+  ["empty", "Empty actual root", "This folder is empty"],
+  ["unreadable", "Unreadable actual root", "Folder unavailable"],
+  ["symlink", "Symlink-containing actual root", "safe-note.txt"],
+] as const) test(`handles ${name} root without exposing a filesystem path`, async () => {
+  const profile = await mkdtemp(join(tmpdir(), "onepix-project-root-state-"));
+  const root = await prepareFixtureRoot(profile, state);
+  let application: ElectronApplication | undefined;
+  try {
+    application = await launchWorkspaceFixture(profile);
+    const page = await application.firstWindow({ timeout: 20_000 });
+    await createNamedProject(page, name);
+    await expect(page.getByText(expected).first()).toBeVisible();
+    if (state === "symlink") {
+      await expect(page.getByText("ignored-link.txt", { exact: true })).toHaveCount(0);
+    }
+    const body = await page.locator("body").innerText();
+    expect(body).not.toContain(profile);
+    expect(body).not.toMatch(/\/(?:Users|private|tmp)\//u);
+  } finally {
+    await application?.close().catch(() => undefined);
+    await chmod(root, 0o700).catch(() => undefined);
+    await rm(profile, { force: true, recursive: true });
+  }
+});
+
+test("keeps a 200-entry fixture root bounded to its own file panel", async () => {
+  const profile = await mkdtemp(join(tmpdir(), "onepix-project-large-root-"));
+  await prepareFixtureRoot(profile, "large");
+  let application: ElectronApplication | undefined;
+  try {
+    application = await launchWorkspaceFixture(profile);
+    const page = await application.firstWindow({ timeout: 20_000 });
+    await createNamedProject(page, "Large root");
+    await expect(page.getByRole("button", { exact: true, name: "asset-200.txt" })).toBeVisible();
+    expect(await page.evaluate(() => ({
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      treeScrolls: (() => {
+        const tree = document.querySelector<HTMLElement>(".project-file-tree");
+        return tree !== null && tree.scrollHeight >= tree.clientHeight;
+      })(),
+    }))).toEqual({ overflow: false, treeScrolls: true });
+  } finally {
+    await application?.close().catch(() => undefined);
+    await rm(profile, { force: true, recursive: true });
+  }
+});
+
+test("starts one project task and one global task then groups them under the project and Other", async () => {
+  const profile = await mkdtemp(join(tmpdir(), "onepix-project-task-groups-"));
+  let application: ElectronApplication | undefined;
+  try {
+    application = await launchWorkspaceFixture(profile);
+    const page = await application.firstWindow({ timeout: 20_000 });
+    await createNamedProject(page, "Spring launch");
+    await page.getByRole("button", { exact: true, name: "New task" }).click();
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByRole("textbox", { exact: true, name: "Task title" }).fill("Project batch");
+    await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
+    await page.getByRole("button", { exact: true, name: "Batch" }).click();
+    await page.getByRole("textbox", { name: "Topics" }).fill("Project topic");
+    await page.getByRole("button", { name: "Create batch" }).click();
+    await page.getByRole("button", { name: "Cancel batch" }).click();
+    await page.getByRole("button", { exact: true, name: "New task" }).click();
+    await page.getByRole("textbox", { exact: true, name: "Task title" }).fill("Global batch");
+    await page.getByRole("button", { exact: true, name: "Batch" }).click();
+    await page.getByRole("textbox", { name: "Topics" }).fill("Global topic");
+    await page.getByRole("button", { name: "Create batch" }).click();
+    await page.getByRole("button", { name: "Cancel batch" }).click();
+    await page.getByRole("button", { exact: true, name: "Expand Spring launch" }).click();
+    await expect(page.getByRole("button", { exact: true, name: "Project batch" })).toBeVisible();
+    await expect(page.getByRole("button", { exact: true, name: "Global batch" })).toBeVisible();
+    const starts = (await workspaceFixtureCalls(application)).filter((call) =>
+      call.operation === "startTask"
+    );
+    expect(starts).toHaveLength(2);
+    expect(starts.map((call) => call.workspace)).toEqual([
+      { display_title: "Project batch", output_policy: "project", project_id: fixtureProjectId },
+      { display_title: "Global batch", output_policy: "global" },
+    ]);
+  } finally {
+    await application?.close().catch(() => undefined);
+    await rm(profile, { force: true, recursive: true });
+  }
+});
+
+test("explicitly references a project image into the prepared Motion task", async () => {
+  test.setTimeout(20_000);
+  const profile = await mkdtemp(join(tmpdir(), "onepix-project-direct-reference-"));
+  let application: ElectronApplication | undefined;
+  try {
+    application = await launchWorkspaceFixture(profile);
+    const page = await application.firstWindow({ timeout: 20_000 });
+    await createNamedProject(page, "Spring launch");
+    await page.getByRole("button", { exact: true, name: "New task" }).click();
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
+    await page.getByRole("button", { exact: true, name: "Motion" }).click({ timeout: 3_000 });
+    await expect.poll(async () => (await workspaceFixtureCalls(application!)).some((call) =>
+      call.operation === "listFiles" && call.scope?.kind === "project" &&
+        call.scope.project_id === fixtureProjectId,
+    ), { timeout: 3_000 }).toBe(true);
+    await page.getByRole("button", { exact: true, name: "reference.png" }).click({ timeout: 3_000 });
+    const reference = page.getByRole("button", { exact: true, name: "Reference in current task" });
+    await expect(reference).toBeEnabled({ timeout: 3_000 });
+    await reference.click();
+    expect((await workspaceFixtureCalls(application)).findLast((call) =>
+      call.operation === "referenceFile"
+    )).toMatchObject({
+      scope: { kind: "project", project_id: fixtureProjectId },
+    });
+  } finally {
+    await application?.close().catch(() => undefined);
+    await rm(profile, { force: true, recursive: true });
+  }
+});
+
+test("explicitly references a project document into Agent context", async () => {
+  const profile = await mkdtemp(join(tmpdir(), "onepix-project-agent-reference-"));
+  let application: ElectronApplication | undefined;
+  try {
+    application = await launchWorkspaceFixture(profile);
+    const page = await application.firstWindow({ timeout: 20_000 });
+    await createNamedProject(page, "Spring launch");
+    await page.getByRole("button", { exact: true, name: "New task" }).click();
+    await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
+    await page.getByRole("button", { exact: true, name: "brief.txt" }).click();
+    await page.getByRole("button", { exact: true, name: "Reference in Agent context" }).click();
+    expect((await workspaceFixtureCalls(application)).findLast((call) =>
+      call.operation === "referenceFileForAgent"
+    )).toMatchObject({ scope: { kind: "project", project_id: fixtureProjectId } });
+  } finally {
+    await application?.close().catch(() => undefined);
+    await rm(profile, { force: true, recursive: true });
+  }
+});
+
+test("renames then removes a project without changing an unrelated disk sentinel", async () => {
+  test.setTimeout(20_000);
+  const profile = await mkdtemp(join(tmpdir(), "onepix-project-remove-"));
+  const root = await prepareFixtureRoot(profile);
+  const sentinel = join(root, "sentinel.txt");
+  let application: ElectronApplication | undefined;
+  try {
+    await writeFile(sentinel, "keep", "utf8");
+    application = await launchWorkspaceFixture(profile);
+    const page = await application.firstWindow({ timeout: 20_000 });
+    await createNamedProject(page, "Spring launch");
+    await page.getByRole("button", { name: "More actions for Spring launch" }).click({ timeout: 3_000 });
+    await page.getByRole("menuitem", { exact: true, name: "Rename project" }).click({ timeout: 3_000 });
+    await page.getByRole("textbox", { name: "Rename Spring launch" }).fill("Renamed launch");
+    await page.getByRole("button", { exact: true, name: "Save project name" }).click({ timeout: 3_000 });
+    await expect(page.getByRole("button", { exact: true, name: "Renamed launch" })).toBeVisible();
+    await page.getByRole("button", { name: "More actions for Renamed launch" }).click({ timeout: 3_000 });
+    await page.getByRole("menuitem", { exact: true, name: "Remove project from onePix" }).click({ timeout: 3_000 });
+    await page.getByRole("button", { exact: true, name: "Remove" }).click({ timeout: 3_000 });
+    await expect(page.getByRole("button", { exact: true, name: "Renamed launch" })).toHaveCount(0);
+    expect(await readFile(sentinel, "utf8")).toBe("keep");
+  } finally {
+    await application?.close().catch(() => undefined);
+    await rm(profile, { force: true, recursive: true });
+  }
+});
+
+test("renames and deletes a completed task through icon-only task actions", async () => {
+  const profile = await mkdtemp(join(tmpdir(), "onepix-project-task-menu-"));
+  let application: ElectronApplication | undefined;
+  try {
+    application = await launchWorkspaceFixture(profile);
+    const page = await application.firstWindow({ timeout: 20_000 });
+    await createNamedProject(page, "Spring launch");
+    await page.getByRole("button", { exact: true, name: "New task" }).click();
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByRole("textbox", { exact: true, name: "Task title" }).fill("Completed task");
+    await page.getByLabel("Project (optional)").selectOption({ label: "Spring launch" });
+    await page.getByRole("button", { exact: true, name: "Batch" }).click();
+    await page.getByRole("textbox", { name: "Topics" }).fill("topic");
+    await page.getByRole("button", { name: "Create batch" }).click();
+    await page.getByRole("button", { name: "Cancel batch" }).click();
+    await page.getByRole("button", { exact: true, name: "Expand Spring launch" }).click();
+    await page.getByRole("button", { name: "More actions for Completed task" }).click();
+    await page.getByRole("menuitem", { exact: true, name: "Rename task" }).click();
+    await page.getByRole("textbox", { name: "Rename Completed task" }).fill("Final task");
+    await page.getByRole("button", { exact: true, name: "Save task name" }).click();
+    await page.getByRole("button", { name: "More actions for Final task" }).click();
+    await page.getByRole("menuitem", { exact: true, name: "Delete task" }).click();
+    await page.getByRole("button", { exact: true, name: "Delete task" }).click();
+    await expect(page.getByRole("button", { exact: true, name: "Final task" })).toHaveCount(0);
+  } finally {
+    await application?.close().catch(() => undefined);
+    await rm(profile, { force: true, recursive: true });
+  }
+});
+
+test("projects live and restored project/global usage without counting paused wait time", async () => {
+  test.setTimeout(60_000);
+  const profile = await mkdtemp(join(tmpdir(), "onepix-project-metrics-"));
+  let application: ElectronApplication | undefined;
+  try {
+    application = await launchWorkspaceFixture(profile);
+    const page = await application.firstWindow({ timeout: 20_000 });
+    await createNamedProject(page, "Spring launch");
+    await startBatchTask(page, "Completed project metrics", "Spring launch");
+    await startBatchTask(page, "Running project metrics", "Spring launch");
+    await startBatchTask(page, "Completed global metrics");
+    await startBatchTask(page, "Running global metrics");
+    await startBatchTask(page, "Partial metrics");
+    await startBatchTask(page, "Unavailable metrics");
+
+    await page.getByRole("button", { exact: true, name: "Expand Spring launch" }).click();
+    await page.getByRole("button", { exact: true, name: "Completed project metrics" }).click();
+    await expect(page.locator(".history-detail .history-status")).toHaveText("Completed");
+    await expect(page.getByText("Completed project metrics", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("Spring launch", { exact: true }).last()).toBeVisible();
+    await expectCompleteMetrics(page, "1m 5s");
+
+    await page.getByRole("button", { exact: true, name: "Running project metrics" }).click();
+    await expect(page.locator(".history-detail .history-status")).toHaveText("Running");
+    await expect(page.getByText("Running project metrics", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("Spring launch", { exact: true }).last()).toBeVisible();
+    await expectCompleteMetrics(page, "3s");
+
+    await page.getByRole("button", { exact: true, name: "Completed global metrics" }).click();
+    await expect(page.locator(".history-detail .history-status")).toHaveText("Completed");
+    await expect(page.getByText("Completed global metrics", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("Other", { exact: true }).last()).toBeVisible();
+    await expectCompleteMetrics(page, "1m 5s");
+
+    await page.getByRole("button", { exact: true, name: "Running global metrics" }).click();
+    await expect(page.locator(".history-detail .history-status")).toHaveText("Running");
+    await expect(page.getByText("Running global metrics", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("Other", { exact: true }).last()).toBeVisible();
+    await expectCompleteMetrics(page, "3s");
+    await transitionWorkspaceFixtureTask(application, "Running global metrics", "pause");
+    await expectCompleteMetrics(page, "3s");
+    await transitionWorkspaceFixtureTask(application, "Running global metrics", "resume");
+    await expectCompleteMetrics(page, "5s");
+
+    await page.getByRole("button", { exact: true, name: "Partial metrics" }).click();
+    await expect(page.getByLabel("Requests")).toHaveText("2");
+    await expect(page.getByLabel("Input tokens")).toHaveText("—");
+    await expect(page.getByLabel("Output tokens")).toHaveText("≥ 678");
+    await expect(page.getByLabel("First-response latency")).toHaveText("—");
+    await expect(page.getByLabel("Active execution duration")).toHaveText("4s");
+    await expect(page.getByLabel("Cache hit rate")).toHaveText("—");
+
+    await page.getByRole("button", { exact: true, name: "Unavailable metrics" }).click();
+    await expect(page.locator(".task-resource-status [role='status']"))
+      .toHaveText("Task resource status is unavailable");
+    for (const label of [
+      "Requests",
+      "Input tokens",
+      "Output tokens",
+      "First-response latency",
+      "Active execution duration",
+      "Cache hit rate",
+    ]) await expect(page.getByLabel(label)).toHaveText("—");
+    expect(await page.evaluate(async () => {
+      try {
+        await window.onePix.history.resourceUsage("task_fixture_unknown" as never);
+        return false;
+      } catch {
+        return true;
+      }
+    })).toBe(true);
+
+    await application.close();
+    application = await launchWorkspaceFixture(profile);
+    const restarted = await application.firstWindow({ timeout: 20_000 });
+    await restarted.getByRole("button", { exact: true, name: "Running global metrics" }).click();
+    await expect(restarted.getByText("Running global metrics", { exact: true }).first())
+      .toBeVisible();
+    await expect(restarted.getByText("Other", { exact: true }).last()).toBeVisible();
+    await expectCompleteMetrics(restarted, "5s");
+  } finally {
+    await application?.close().catch(() => undefined);
+    await rm(profile, { force: true, recursive: true });
+  }
+});
+
+test("uses a Files drawer without separators at 900px and returns focus", async () => {
+  const profile = await mkdtemp(join(tmpdir(), "onepix-project-medium-"));
+  let application: ElectronApplication | undefined;
+  try {
+    application = await launchWorkspaceFixture(profile, 900, 800);
+    const medium = await application.firstWindow({ timeout: 20_000 });
+    await expect(medium.locator("main")).toHaveAttribute("data-layout", "medium");
+    await expect(medium.getByRole("separator")).toHaveCount(0);
+    await medium.getByRole("button", { exact: true, name: "Open files" }).click();
+    await expect(medium.getByRole("dialog", { name: "Global files" })).toBeVisible();
+    await medium.getByRole("dialog", { name: "Global files" }).press("Escape");
+    await expect(medium.getByRole("button", { exact: true, name: "Open files" })).toBeFocused();
+
+  } finally {
+    await application?.close().catch(() => undefined);
+    await rm(profile, { force: true, recursive: true });
+  }
+});
+
+test("uses a Projects drawer without horizontal overflow at 390px", async () => {
+  test.setTimeout(12_000);
+  const profile = await mkdtemp(join(tmpdir(), "onepix-project-compact-"));
+  let application: ElectronApplication | undefined;
+  try {
+    application = await launchWorkspaceFixture(profile, 390, 844);
+    const compact = await application.firstWindow({ timeout: 3_000 });
+    await expect(compact.locator("main")).toHaveAttribute("data-layout", "compact", {
+      timeout: 3_000,
+    });
+    await compact.getByRole("button", { exact: true, name: "Open projects" })
+      .click({ timeout: 3_000 });
+    await expect(compact.getByRole("dialog", { name: "Project navigation" }))
+      .toBeVisible({ timeout: 3_000 });
+    expect(await compact.evaluate(() =>
+      document.documentElement.scrollWidth === document.documentElement.clientWidth,
+    )).toBe(true);
+  } finally {
+    await application?.close().catch(() => undefined);
+    await rm(profile, { force: true, recursive: true });
+  }
+});

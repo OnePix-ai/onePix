@@ -34,6 +34,21 @@ function npmSource(name, version) {
   return `https://registry.npmjs.org/${name}/-/${packageName}-${version}.tgz`;
 }
 
+const cargoLicenses = Object.freeze({
+  base64: "MIT OR Apache-2.0", "block-buffer": "MIT OR Apache-2.0", "cfg-if": "MIT OR Apache-2.0", cpufeatures: "MIT OR Apache-2.0", "crypto-common": "MIT OR Apache-2.0", digest: "MIT OR Apache-2.0", "generic-array": "MIT", itoa: "MIT OR Apache-2.0", libc: "MIT OR Apache-2.0", memchr: "Unlicense OR MIT", "proc-macro2": "MIT OR Apache-2.0", quote: "MIT OR Apache-2.0", serde: "MIT OR Apache-2.0", serde_core: "MIT OR Apache-2.0", serde_derive: "MIT OR Apache-2.0", serde_json: "MIT OR Apache-2.0", sha2: "MIT OR Apache-2.0", syn: "MIT OR Apache-2.0", typenum: "MIT OR Apache-2.0", "unicode-ident": "(Apache-2.0 OR MIT) AND Unicode-3.0", version_check: "MIT OR Apache-2.0", "windows-link": "MIT OR Apache-2.0", "windows-sys": "MIT OR Apache-2.0", zmij: "MIT OR Apache-2.0" });
+
+async function cargoComponents(repositoryRoot) {
+  const lock = await readFile(join(repositoryRoot, "native/onepix-fs-guard/Cargo.lock"), "utf8");
+  const packages = [...lock.matchAll(/\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"/gu)]
+    .map(([, name, version]) => ({ name, version }))
+    .filter(({ name }) => name !== "onepix-fs-guard");
+  return packages.map(({ name, version }) => {
+    const license = cargoLicenses[name];
+    if (license === undefined) throw new TypeError(`Supply chain Cargo license mapping is missing: ${name}@${version}`);
+    return { bom_ref: `pkg:cargo/${name}@${version}`, hashes: [], integrity: null, kind: "cargo", license, name, reviewed: true, source: `https://crates.io/crates/${name}/${version}`, version };
+  });
+}
+
 function versionFromReference(reference) {
   if (typeof reference !== "string" || reference.startsWith("link:")) {
     throw new TypeError(`Supply chain package reference is invalid: ${reference}`);
@@ -344,6 +359,31 @@ async function ffmpegComponents(repositoryRoot) {
   return components;
 }
 
+async function nativeFsGuardComponent(repositoryRoot) {
+  const policy = await readJson(join(
+    repositoryRoot,
+    "resources/native/onepix-fs-guard/policy.json",
+  ));
+  if (
+    policy.binary_version !== "0.1.0" ||
+    policy.protocol_version !== "1.1" ||
+    !/^[a-f0-9]{64}$/u.test(policy.reviewed_source_sha256)
+  ) {
+    throw new TypeError("Supply chain native filesystem guard policy is invalid");
+  }
+  return {
+    bom_ref: `pkg:generic/onepix-fs-guard@${policy.binary_version}`,
+    hashes: [{ algorithm: "SHA-256", value: policy.reviewed_source_sha256 }],
+    integrity: null,
+    kind: "native-fs-guard",
+    license: "Apache-2.0",
+    name: "onepix-fs-guard",
+    reviewed: true,
+    source: null,
+    version: policy.binary_version,
+  };
+}
+
 async function fontComponents(repositoryRoot) {
   const manifest = await readJson(join(repositoryRoot, "resources/fonts/LICENSE.json"));
   const components = [];
@@ -478,6 +518,8 @@ export async function generateSupplyChainArtifacts(repositoryRoot) {
       npmComponent(record, metadata, licenseOverrides)
     ),
     await electronComponent(lockfile, metadata, licenseOverrides),
+    ...await cargoComponents(root),
+    await nativeFsGuardComponent(root),
     ...await ffmpegComponents(root),
     ...await fontComponents(root),
     ...await templateComponents(root),

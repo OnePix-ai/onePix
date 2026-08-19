@@ -18,12 +18,15 @@ describe("onePix user data layout", () => {
       credentialsFile: "/Users/alice/.onepix/config/credentials.bin",
       dataRoot: "/Users/alice/.onepix/data",
       mediaCacheRoot: "/Users/alice/.onepix/cache/media",
+      projectLeasesRoot: "/Users/alice/.onepix/data/project-leases",
+      projectsRoot: "/Users/alice/.onepix/data/projects",
       providersBackupFile: "/Users/alice/.onepix/config/backups/providers.json.previous",
       providersFile: "/Users/alice/.onepix/config/providers.json",
       root: "/Users/alice/.onepix",
       settingsBackupFile: "/Users/alice/.onepix/config/backups/settings.json.previous",
       settingsFile: "/Users/alice/.onepix/config/settings.json",
       tasksRoot: "/Users/alice/.onepix/data/tasks",
+      workspaceRoot: "/Users/alice/.onepix/data/workspace",
       workflowMappingsFile: "/Users/alice/.onepix/data/workflow-mappings.json",
     });
     expect(Object.isFrozen(layout)).toBe(true);

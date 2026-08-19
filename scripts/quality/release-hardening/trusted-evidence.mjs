@@ -26,11 +26,13 @@ import {
 } from "./performance-report.mjs";
 import { createStartupReport } from "./startup.mjs";
 import { parseUpdateFixtureReport } from "./update-report.mjs";
+import { parseNativeFsGuardSmokeResult } from "../../native-fs-guard/smoke.mjs";
 
 export const RELEASE_HARDENING_TRUSTED_TARGETS = Object.freeze([
   "darwin-x64",
   "darwin-arm64",
   "win32-x64",
+  "linux-x64",
 ]);
 
 const candidatePattern = /^[a-f0-9]{40}$/u;
@@ -124,6 +126,7 @@ function parseAttestationSubjects(value) {
 function expectedAttestationSubjects(
   artifactManifest,
   artifactManifestSha256,
+  nativeFsGuard,
   targetVerificationSha256,
 ) {
   return Object.freeze([
@@ -136,13 +139,65 @@ function expectedAttestationSubjects(
       sha256: artifactManifestSha256,
     },
     {
+      name: nativeFsGuard.helper_file,
+      sha256: nativeFsGuard.sha256,
+    },
+    {
+      name: nativeFsGuard.manifest_file,
+      sha256: nativeFsGuard.manifest_sha256,
+    },
+    {
       name: `verification/${artifactManifest.runtime_target}.json`,
       sha256: targetVerificationSha256,
     },
   ].sort((left, right) => Buffer.compare(Buffer.from(left.name), Buffer.from(right.name))));
 }
 
-function parseReports(value) {
+function parseNativeFsGuardEvidence(value, target) {
+  exactKeys(value, [
+    "byte_size",
+    "helper_file",
+    "manifest_file",
+    "manifest_sha256",
+    "protocol_version",
+    "sha256",
+    "state",
+    "target",
+  ], "native filesystem guard evidence");
+  const prefix = target === "darwin-x64"
+    ? "mac/onePix.app/Contents/Resources"
+    : target === "darwin-arm64"
+      ? "mac-arm64/onePix.app/Contents/Resources"
+      : target === "win32-x64" ? "win-unpacked/resources" : "linux-unpacked/resources";
+  const directory = `${prefix}/native/onepix-fs-guard`;
+  const expectedHelper = `${directory}/${target === "win32-x64"
+    ? "onepix-fs-guard.exe"
+    : "onepix-fs-guard"}`;
+  if (value.target !== target || value.state !== "verified" || value.protocol_version !== "1.1" ||
+      !Number.isSafeInteger(value.byte_size) || value.byte_size <= 0 ||
+      value.byte_size > 16 * 1024 * 1024 || value.helper_file !== expectedHelper ||
+      value.manifest_file !== `${directory}/manifest.json`) {
+    fail("ReleaseHardening native filesystem guard evidence is invalid or misplaced");
+  }
+  return Object.freeze({
+    byte_size: value.byte_size,
+    helper_file: value.helper_file,
+    manifest_file: value.manifest_file,
+    manifest_sha256: digest(value.manifest_sha256, "native filesystem guard manifest"),
+    protocol_version: "1.1",
+    sha256: digest(value.sha256, "native filesystem guard"),
+    state: "verified",
+    target,
+  });
+}
+
+function parseReports(value, target) {
+  if (target === "linux-x64") {
+    exactKeys(value, ["native_smoke_sha256"], "trusted Linux report set");
+    return Object.freeze({
+      native_smoke_sha256: digest(value.native_smoke_sha256, "native smoke"),
+    });
+  }
   exactKeys(value, [
     "lifecycle_sha256",
     "performance_sha256",
@@ -156,10 +211,10 @@ function parseReports(value) {
 }
 
 function parseNotarization(value, target) {
-  if (target === "win32-x64") {
-    exactKeys(value, ["schema_version", "state"], "Windows notarization observation");
+  if (target === "win32-x64" || target === "linux-x64") {
+    exactKeys(value, ["schema_version", "state"], `${target} notarization observation`);
     if (value.schema_version !== 1 || value.state !== "not_applicable") {
-      fail("ReleaseHardening Windows notarization observation is invalid");
+      fail(`ReleaseHardening ${target} notarization observation is invalid`);
     }
     return Object.freeze({ schema_version: 1, state: "not_applicable" });
   }
@@ -219,7 +274,9 @@ function assertTargetIdentity(candidate, artifact) {
   }
   const expectedAuthority = artifact.runtime_target === "win32-x64"
     ? "windows_authenticode"
-    : "apple_developer_id";
+    : artifact.runtime_target === "linux-x64"
+      ? "linux_package_digest"
+      : "apple_developer_id";
   if (artifact.artifacts.some(({ signature }) =>
     signature.state !== "verified" || signature.authority !== expectedAuthority
   )) {
@@ -268,6 +325,26 @@ function assertPerformanceTarget(report, target) {
 }
 
 async function parseTrustedReports(paths, candidate, target) {
+  if (target === "linux-x64") {
+    exactKeys(paths, ["native_smoke_path"], "Linux target report paths");
+    const bytes = await readRegularFile(paths.native_smoke_path, "native smoke report");
+    const report = parseCanonicalJson(
+      bytes.toString("utf8"),
+      parseNativeFsGuardSmokeResult,
+      "native smoke report",
+    );
+    if (report.target !== target) {
+      fail("ReleaseHardening native smoke report runtime target is invalid");
+    }
+    return Object.freeze({ native_smoke_sha256: sha256(bytes) });
+  }
+  exactKeys(paths, [
+    "lifecycle_path",
+    "performance_path",
+    "stability_path",
+    "startup_path",
+    "update_path",
+  ], "target report paths");
   const definitions = [
     ["lifecycle", paths.lifecycle_path, parseLifecycleReport],
     ["performance", paths.performance_path, parsePerformanceReport],
@@ -304,6 +381,10 @@ export function createReleaseHardeningTrustedTargetRecord(input) {
   }
   assertTargetIdentity(candidate, artifact);
   const artifactManifestSha256 = canonicalFileSha256(artifact);
+  const nativeFsGuard = parseNativeFsGuardEvidence(
+    input.native_fs_guard,
+    artifact.runtime_target,
+  );
   const targetVerificationSha256 = digest(
     input.target_verification_sha256,
     "target verification",
@@ -314,6 +395,7 @@ export function createReleaseHardeningTrustedTargetRecord(input) {
       canonicalJson(expectedAttestationSubjects(
         artifact,
         artifactManifestSha256,
+        nativeFsGuard,
         targetVerificationSha256,
       ))
   ) {
@@ -332,8 +414,9 @@ export function createReleaseHardeningTrustedTargetRecord(input) {
       candidate.candidate_sha,
     ),
     notarization: parseNotarization(input.notarization, artifact.runtime_target),
+    native_fs_guard: nativeFsGuard,
     release_identity_sha256: releaseCandidateIdentity(candidate),
-    reports: parseReports(input.reports),
+    reports: parseReports(input.reports, artifact.runtime_target),
     runtime_target: artifact.runtime_target,
     schema_version: 1,
     status: "PASS",
@@ -361,6 +444,7 @@ export async function createReleaseHardeningTargetEvidenceBundle(input) {
     "created_at",
     "github",
     "inventory_sha256",
+    "native_fs_guard",
     "notarization",
     "output_root",
     "release_root",
@@ -370,13 +454,6 @@ export async function createReleaseHardeningTargetEvidenceBundle(input) {
     "target_verification_sha256",
     "update_metadata_paths",
   ], "target evidence bundle input");
-  exactKeys(input.report_paths, [
-    "lifecycle_path",
-    "performance_path",
-    "stability_path",
-    "startup_path",
-    "update_path",
-  ], "target report paths");
   const outputRoot = resolve(input.output_root);
   await mkdir(outputRoot, { recursive: true, mode: 0o700 });
   const artifactManifest = await createReleaseArtifactManifest({
@@ -399,12 +476,14 @@ export async function createReleaseHardeningTargetEvidenceBundle(input) {
     attestation_subjects: expectedAttestationSubjects(
       artifactManifest,
       artifactManifestSha256,
+      input.native_fs_guard,
       input.target_verification_sha256,
     ),
     candidate_manifest: input.candidate_manifest,
     created_at: input.created_at,
     github: input.github,
     notarization: input.notarization,
+    native_fs_guard: input.native_fs_guard,
     reports,
     target_verification_sha256: input.target_verification_sha256,
   });
@@ -426,6 +505,7 @@ export function validateReleaseHardeningTrustedTargetRecord(value, options) {
     "created_at",
     "github",
     "notarization",
+    "native_fs_guard",
     "release_identity_sha256",
     "reports",
     "runtime_target",
@@ -453,6 +533,7 @@ export function validateReleaseHardeningTrustedTargetRecord(value, options) {
     created_at: value.created_at,
     github: value.github,
     notarization: value.notarization,
+    native_fs_guard: value.native_fs_guard,
     reports: value.reports,
     target_verification_sha256: value.target_verification_sha256,
   });
@@ -468,7 +549,7 @@ export function validateReleaseHardeningTrustedTargetRecord(value, options) {
 
 export function validateReleaseHardeningTrustedTargetSet(values, options) {
   if (!Array.isArray(values) || values.length !== RELEASE_HARDENING_TRUSTED_TARGETS.length) {
-    fail("ReleaseHardening trusted target set must contain exactly three complete records");
+    fail("ReleaseHardening trusted target set must contain exactly four complete records");
   }
   const records = values.map((value) =>
     validateReleaseHardeningTrustedTargetRecord(value, options)
@@ -687,6 +768,7 @@ export async function createReleaseHardeningTargetEvidenceBundleFromRequest(valu
     github: value.github,
     inventory_sha256: sha256(inventoryBytes),
     notarization: verification.notarization,
+    native_fs_guard: verification.native_fs_guard,
     output_root: value.output_root,
     release_root: value.release_root,
     report_paths: value.report_paths,

@@ -14,8 +14,9 @@ import {
   createBatchInput,
   type BatchCreateDraft,
 } from "./batch-create-request.js";
+import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
 
-type Api = Window["onePix"];
+type Api = WorkspaceScopedOnePixApi;
 const VISUAL_CAPABILITIES = ["image", "video"] as const;
 
 export interface BatchCreateFormProps {

@@ -1,6 +1,8 @@
 import {
+  agentGoalRequestIpcSchema,
   MAX_DESKTOP_AGENT_GOAL_BYTES,
   type AgentPlanRequestIpcV1,
+  type AgentDocumentViewV1,
   type AgentSessionViewV1,
 } from "@onepix/contracts/agent";
 import { LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
@@ -18,10 +20,32 @@ const DEFAULT_BUDGET = Object.freeze({
   max_tool_calls: 32,
 });
 
+function referencedContextScopes(
+  documents: readonly AgentDocumentViewV1[],
+  projectId: string | undefined,
+): AgentPlanRequestIpcV1["request"]["context_scopes"] {
+  const globalScope = { id: "global", kind: "user" } as const;
+  const identities = new Set<string>(["user:global"]);
+  const scopes: AgentPlanRequestIpcV1["request"]["context_scopes"] = [globalScope];
+  if (projectId !== undefined) {
+    identities.add(`project:${projectId}`);
+    scopes.push({ id: projectId, kind: "project" });
+  }
+  for (const { scope } of documents) {
+    const identity = `${scope.kind}:${scope.id}`;
+    if (identities.has(identity)) continue;
+    identities.add(identity);
+    scopes.push(scope);
+  }
+  return scopes;
+}
+
 interface AgentPlanningWorkspaceProps {
   readonly api: AgentApi;
   readonly onActiveChange?: (active: boolean) => void;
   readonly onTaskStarted: (taskId: string) => void;
+  readonly projectId?: string;
+  readonly referencedDocument?: AgentDocumentViewV1;
   readonly utilityReady: boolean;
 }
 
@@ -29,6 +53,8 @@ export function AgentPlanningWorkspace({
   api,
   onActiveChange,
   onTaskStarted,
+  projectId,
+  referencedDocument,
   utilityReady,
 }: AgentPlanningWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
@@ -41,11 +67,16 @@ export function AgentPlanningWorkspace({
   const goalBytes = new TextEncoder().encode(goal.trim()).byteLength;
   const goalValid = goalBytes > 0 && goalBytes <= MAX_DESKTOP_AGENT_GOAL_BYTES;
   const busy = controller.operation !== undefined;
+  const creationActive = controller.active && controller.operation !== "loading";
   const available = utilityReady && controller.availability?.available === true;
 
   useEffect(() => {
-    onActiveChange?.(controller.active);
-  }, [controller.active, onActiveChange]);
+    if (referencedDocument !== undefined) controller.addDocument(referencedDocument);
+  }, [controller.addDocument, referencedDocument]);
+
+  useEffect(() => {
+    onActiveChange?.(creationActive);
+  }, [creationActive, onActiveChange]);
 
   useEffect(() => () => onActiveChange?.(false), [onActiveChange]);
 
@@ -69,25 +100,26 @@ export function AgentPlanningWorkspace({
 
   const plan = useCallback(async () => {
     if (!available || !goalValid) return;
-    const request: AgentPlanRequestIpcV1 = {
+    const request: AgentPlanRequestIpcV1["request"] = agentGoalRequestIpcSchema.parse({
       budget: DEFAULT_BUDGET,
       capability_requirements: [],
       constraints: {},
-      context_scopes: controller.documents.length === 0
-        ? []
-        : [{ id: "local", kind: "user" }],
+      context_scopes: referencedContextScopes(controller.documents, projectId),
       desired_artifact_kinds: ["video"],
       goal: goal.trim(),
       prompt_version: "1.0.0",
       schema_version: 1,
       skill_set_version: "1.0.0",
-    };
-    const next = await controller.plan(request);
+    });
+    const next = await controller.plan({
+      request,
+      workspace: { display_title: "新任务", output_policy: "global" },
+    });
     if (next?.status === "awaiting_approval") {
       editedSession.current = undefined;
       setEditing(false);
     }
-  }, [available, controller, goal, goalValid]);
+  }, [available, controller, goal, goalValid, projectId]);
 
   const revise = useCallback(() => {
     const sessionId = controller.session?.agent_session_id;

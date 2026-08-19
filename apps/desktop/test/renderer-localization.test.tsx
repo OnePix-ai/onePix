@@ -2,7 +2,7 @@
 
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   historyPageSchema,
@@ -58,7 +58,10 @@ const EMPTY_HISTORY = historyPageSchema.parse({
   total_pages: 0,
 });
 
-function localizedApi(): OnePixApi {
+function localizedApi(settings: OnePixApi["settings"] = {
+  get: async () => ({ ui_language: "zh-CN" }),
+  update: async (snapshot) => snapshot,
+}): OnePixApi {
   let prepared = 0;
   return {
     agent: {
@@ -80,6 +83,10 @@ function localizedApi(): OnePixApi {
       subscribe: () => () => undefined,
     },
     health: { get: async () => ({}) },
+    project: {
+      list: async () => [],
+      pickFolder: async () => undefined,
+    } as unknown as OnePixApi["project"],
     history: {
       deleteTask: async () => ({
         schema_version: 1,
@@ -92,7 +99,27 @@ function localizedApi(): OnePixApi {
       },
       importLegacy: async () => ({ schema_version: 1, status: "cancelled" }),
       list: async () => EMPTY_HISTORY,
+      resourceUsage: async () => ({
+        active_execution_ms: 0,
+        cache_eligible_lookups: null,
+        cache_hits: null,
+        first_response_ms: null,
+        generation_requests: 0,
+        input_tokens: null,
+        output_tokens: null,
+        schema_version: 1,
+        token_reporting: "not_applicable",
+      }),
       saveVideo: async () => ({ schema_version: 1, status: "cancelled" }),
+    },
+    library: {
+      approve: async () => { throw new Error("Library unavailable"); },
+      deny: async () => { throw new Error("Library unavailable"); },
+      get: async () => { throw new Error("Library unavailable"); },
+      history: async () => { throw new Error("Library unavailable"); },
+      list: async () => { throw new Error("Library unavailable"); },
+      mutate: async () => { throw new Error("Library unavailable"); },
+      pending: async () => [],
     },
     providers: {
       actionTransferCatalog: async () => [],
@@ -124,10 +151,7 @@ function localizedApi(): OnePixApi {
       selectAssets: async () => ({}),
       selectImages: async () => ({}),
     },
-    settings: {
-      get: async () => ({ ui_language: "zh-CN" }),
-      update: async (settings) => settings,
-    },
+    settings,
     storage: {
       cacheStatus: async () => ({ bytes: 0, entries: 0 }),
       clearCache: async () => ({ cleared: true, removed: { bytes: 0, entries: 0 } }),
@@ -177,26 +201,50 @@ describe("Renderer task localization", () => {
     render(<App />);
 
     expect(await screen.findByRole("main", { name: "onePix 工作台" })).toBeDefined();
-    expect(screen.getByRole("navigation", { name: "工作台导航" })).toBeDefined();
-    expect(screen.getByRole("link", { name: "模板" })).toBeDefined();
+    expect(screen.getByTestId("project-sidebar")).toBeDefined();
+    expect(screen.getByText("项目")).toBeDefined();
+    expect(screen.getByRole("button", { name: "新任务" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "记忆" })).toBeDefined();
     expect(await screen.findByRole("heading", { name: "执行服务" })).toBeDefined();
     expect(await screen.findByText("执行服务已就绪")).toBeDefined();
 
-    expect(screen.getByRole("heading", { name: "模板预览" })).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "模板" }));
+    expect(await screen.findByRole("heading", { name: "模板预览" })).toBeDefined();
     expect(await screen.findByLabelText("预览模板")).toBeDefined();
     expect(screen.getByRole("button", { name: "用于快速创作" })).toBeDefined();
 
-    expect(screen.getByRole("heading", { name: "历史" })).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "用于快速创作" }));
+    await userEvent.click(screen.getByRole("button", { name: "其他" }));
+    expect(await screen.findByRole("heading", { name: "历史" })).toBeDefined();
     expect(await screen.findByLabelText("搜索历史")).toBeDefined();
     expect(await screen.findByText("还没有历史任务")).toBeDefined();
     expect(screen.getAllByRole("button", { name: "导入旧版历史" }).length)
       .toBeGreaterThan(0);
 
-    expect(screen.getByRole("heading", { name: "服务商" })).toBeDefined();
-    expect(screen.getByRole("group", { name: "界面语言" })).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name: "设置" }));
+    expect(await screen.findByRole("heading", { name: "服务商" })).toBeDefined();
+    expect(screen.getByRole("combobox", { name: "界面语言" })).toBeDefined();
     expect(await screen.findByRole("heading", { name: "更新" })).toBeDefined();
     expect(screen.getByRole("button", { name: "检查更新" })).toBeDefined();
     expect(await screen.findByText("尚未配置服务商。")).toBeDefined();
+  });
+
+  it("uses a system-first language select and persists the chosen option", async () => {
+    const update = vi.fn<OnePixApi["settings"]["update"]>(async (snapshot) => snapshot);
+    Object.defineProperty(window, "onePix", {
+      configurable: true,
+      value: localizedApi({ get: async () => ({}), update }),
+    });
+    render(<App />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    const select = await screen.findByRole("combobox", { name: "Interface language" });
+    expect([...select.querySelectorAll("option")].map(({ value }) => value))
+      .toEqual(["system", "zh-CN", "en-US"]);
+    expect(select).toHaveProperty("value", "system");
+
+    await userEvent.selectOptions(select, "zh-CN");
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ ui_language: "zh-CN" }));
   });
 
   it("renders all six task creation sources in Simplified Chinese", async () => {
@@ -209,6 +257,9 @@ describe("Renderer task localization", () => {
     const taskBand = document.querySelector("#tasks");
     if (!(taskBand instanceof HTMLElement)) throw new Error("Tasks band missing");
     const tasks = within(taskBand);
+    const manual = await tasks.findByRole("radio", { name: "手动" });
+    await waitFor(() => expect(manual).not.toHaveProperty("disabled", true));
+    await userEvent.click(manual);
     expect(await tasks.findByRole("heading", { name: "快速创作" })).toBeDefined();
     await waitFor(() => expect(document.documentElement.lang).toBe("zh-CN"));
     expect(tasks.getByRole("group", { name: "创作来源" })).toBeDefined();

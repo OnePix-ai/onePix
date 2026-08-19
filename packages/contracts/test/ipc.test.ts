@@ -505,6 +505,7 @@ describe("ipcContract", () => {
       ipcContract[ipcChannels.taskStart].request.safeParse({
         input: pipelineRequest,
         task_id: preparedTaskId,
+        workspace: { display_title: "新任务", output_policy: "global" },
       }).success,
     ).toBe(true);
     expect(
@@ -535,6 +536,24 @@ describe("ipcContract", () => {
       historyImportLegacy: "history:import-legacy",
       historyList: "history:list",
       historySaveVideo: "history:save-video",
+      libraryApprove: "library:approve",
+      libraryDeny: "library:deny",
+      libraryGet: "library:get",
+      libraryHistory: "library:history",
+      libraryList: "library:list",
+      libraryMutate: "library:mutate",
+      libraryPending: "library:pending",
+      projectCreate: "project:create",
+      projectFileAgentReference: "project-files:agent-reference",
+      projectFilePreview: "project-files:preview",
+      projectFileReference: "project-files:reference",
+      projectFilesList: "project-files:list",
+      projectFolderOpen: "project-folder:open",
+      projectList: "project:list",
+      projectPickFolder: "project:pick-folder",
+      projectRelocate: "project:relocate",
+      projectRemove: "project:remove",
+      projectRename: "project:rename",
       providerActionTransferCatalog: "provider:action-transfer-catalog",
       providerCapabilityCatalog: "provider:capability-catalog",
       providerCatalog: "provider:catalog",
@@ -559,6 +578,8 @@ describe("ipcContract", () => {
       storageCacheStatus: "storage:cache-status",
       taskCancel: "task:cancel",
       taskPrepare: "task:prepare",
+      taskResourceUsage: "task:resource-usage",
+      taskRename: "task:rename",
       taskResume: "task:resume",
       taskStart: "task:start",
       taskSubscribe: "task:subscribe",
@@ -592,6 +613,130 @@ describe("ipcContract", () => {
       ok: true,
       value: { cleared: true, path: "/private/cache", removed: { bytes: 12, entries: 3 } },
     }).success).toBe(false);
+  });
+
+  it("defines strict path-free project and task routes", () => {
+    const projectId = "project_01k00000000000000000000000";
+    const nodeId = "project_node_01k00000000000000000000000";
+    const selectionId = "project_selection_01k00000000000000000000000";
+    const scope = { kind: "project" as const, project_id: projectId };
+    const summary = {
+      availability: "available" as const,
+      display_name: "春季新品",
+      project_id: projectId,
+      revision: 3,
+      schema_version: 1 as const,
+    };
+    const requests = [
+      [ipcChannels.projectPickFolder, {}],
+      [ipcChannels.projectCreate, { display_name: "春季新品", selection_id: selectionId }],
+      [ipcChannels.projectList, {}],
+      [ipcChannels.projectRelocate, { expected_revision: 3, project_id: projectId }],
+      [ipcChannels.projectRemove, { expected_revision: 3, project_id: projectId }],
+      [ipcChannels.projectRename, {
+        display_name: "新品项目",
+        expected_revision: 3,
+        project_id: projectId,
+      }],
+      [ipcChannels.projectFilesList, { cursor: null, node_id: null, scope }],
+      [ipcChannels.projectFilePreview, { node_id: nodeId, scope }],
+      [ipcChannels.projectFileReference, {
+        node_id: nodeId,
+        scope,
+        task_id: "task_7f3e",
+      }],
+      [ipcChannels.projectFileAgentReference, { node_id: nodeId, scope }],
+      [ipcChannels.projectFolderOpen, { scope }],
+      [ipcChannels.taskRename, { display_name: "新标题", task_id: "task_7f3e" }],
+    ] as const;
+
+    for (const [channel, request] of requests) {
+      expect(ipcContract[channel].request.safeParse(request).success).toBe(true);
+      expect(ipcContract[channel].request.safeParse({
+        ...request,
+        path: "/private/project",
+      }).success).toBe(false);
+    }
+
+    expect(ipcContract[ipcChannels.projectPickFolder].response.safeParse({
+      ok: true,
+      value: {},
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.projectPickFolder].response.safeParse({
+      ok: true,
+      value: {
+        derived_display_name: "春季新品",
+        expires_at: "2026-08-12T10:05:00.000+08:00",
+        selection_id: selectionId,
+      },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.projectCreate].response.safeParse({
+      ok: true,
+      value: summary,
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.projectList].response.safeParse({
+      ok: true,
+      value: { projects: [summary] },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.projectRelocate].response.safeParse({
+      ok: true,
+      value: {},
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.projectRemove].response.safeParse({
+      ok: true,
+      value: { removed: true },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.projectRename].response.safeParse({
+      ok: true,
+      value: summary,
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.projectFilesList].response.safeParse({
+      ok: true,
+      value: {
+        cursor: null,
+        items: [],
+        scope,
+        scope_revision: 3,
+        schema_version: 1,
+      },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.projectFolderOpen].response.safeParse({
+      ok: true,
+      value: {},
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.projectFilePreview].response.safeParse({
+      ok: true,
+      value: {
+        kind: "unsupported",
+        label: "archive.zip",
+        node_id: nodeId,
+        schema_version: 1,
+      },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.projectFileReference].response.safeParse({
+      ok: true,
+      value: { display_name: "brief.md", resource },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.projectFileAgentReference].response.safeParse({
+      ok: true,
+      value: {
+        display_label: "brief.md",
+        document_id: "project-brief",
+        scope: { id: "project-one", kind: "project" },
+        source_sha256: "a".repeat(64),
+      },
+    }).success).toBe(true);
+    expect(ipcContract[ipcChannels.taskRename].response.safeParse({
+      ok: true,
+      value: {
+        created_at: "2026-08-12T10:00:00.000+08:00",
+        display_title: "新标题",
+        output_policy: "global",
+        schema_version: 1,
+        task_id: "task_7f3e",
+        updated_at: "2026-08-12T10:01:00.000+08:00",
+      },
+    }).success).toBe(true);
   });
 
   it("defines six fixed strict history routes", () => {
@@ -1575,6 +1720,7 @@ describe("ipcContract", () => {
       ipcContract[ipcChannels.taskStart].request.safeParse({
         input: pipelineRequest,
         task_id: preparedTaskId,
+        workspace: { display_title: "新任务", output_policy: "global" },
       }).success,
     ).toBe(true);
     expect(
@@ -1768,7 +1914,9 @@ describe("Batch IPC contracts", () => {
 
   it("accepts the three exact Batch IPC methods", () => {
     expect(desktopBatchCreateInputSchema.parse(input)).toEqual(input);
-    expect(ipcContract[ipcChannels.batchStart].request.parse({ input })).toEqual({ input });
+    const workspace = { display_title: "新任务", output_policy: "global" };
+    expect(ipcContract[ipcChannels.batchStart].request.parse({ input, workspace }))
+      .toEqual({ input, workspace });
     expect(ipcContract[ipcChannels.batchStart].response.parse({
       ok: true,
       value: { batch_id: "task_batch" },

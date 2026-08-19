@@ -70,6 +70,10 @@ import {
   agentSessionRequestSchema,
   agentStatusEventSchema,
 } from "./agent.js";
+import {
+  libraryUtilityCommandSchema,
+  libraryUtilityEventSchema,
+} from "./library.js";
 
 export const utilityStartupRequestId = "utility_startup";
 export const preparedProviderRegistryIdSchema = z.string().regex(
@@ -199,6 +203,7 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
   historyExportCommandSchema,
   historyVideoSaveCommandSchema,
   historyDeleteCommandSchema,
+  ...libraryUtilityCommandSchema.options,
   z
     .object({
       ...providerUtilityEnvelope,
@@ -382,6 +387,7 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   historyVideoSavedEventSchema,
   historyDeletedEventSchema,
   historyFailedEventSchema,
+  ...libraryUtilityEventSchema.options,
   z
     .object({
       ...utilityEnvelope,

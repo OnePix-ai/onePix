@@ -10,7 +10,9 @@ import {
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
 import {
+  AgentExecutionStartRetryableError,
   AgentPlanningCoordinator,
+  type AgentExecutionStartPort,
   type AgentPlanValidatorPort,
   type AgentPlanningCoordinatorDependencies,
   type AgentSessionStore,
@@ -154,7 +156,11 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function coordinatorFixture(runtime: AgentRuntimePortV2 = new FixtureRuntime()) {
+function coordinatorFixture(
+  runtime: AgentRuntimePortV2 = new FixtureRuntime(),
+  startImplementation?: AgentExecutionStartPort["start"],
+  retryPendingImplementation?: AgentExecutionStartPort["retryPending"],
+) {
   const sessions = new MemorySessionStore();
   const validator = new FixtureValidator();
   const starts: unknown[] = [];
@@ -166,8 +172,14 @@ function coordinatorFixture(runtime: AgentRuntimePortV2 = new FixtureRuntime()) 
     runtime,
     sessions,
     start: {
+      async retryPending(options) {
+        await retryPendingImplementation?.(options);
+      },
       async start(request, options) {
         starts.push({ options, request });
+        if (startImplementation !== undefined) {
+          return startImplementation(request, options);
+        }
         return { pipeline_task_id: "task_started" };
       },
     },
@@ -288,6 +300,240 @@ describe("AgentPlanningCoordinator", () => {
     });
   });
 
+  test("does not append a trace when another transition wins completion persistence", async () => {
+    let fixture!: ReturnType<typeof coordinatorFixture>;
+    fixture = coordinatorFixture(new FixtureRuntime(), async () => {
+      const starting = await fixture.sessions.get(sessionId);
+      if (starting === undefined) throw new Error("missing starting session");
+      fixture.sessions.records.set(sessionId, agentSessionSchema.parse({
+        ...starting,
+        revision: starting.revision + 1,
+        status: "cancelled",
+        updated_at: now,
+      }));
+      return { pipeline_task_id: "task_lost_completion_cas" };
+    });
+    await fixture.coordinator.plan(goal);
+
+    await expect(fixture.coordinator.approveAndStart(approval())).resolves.toMatchObject({
+      status: "cancelled",
+    });
+
+    expect(fixture.starts).toHaveLength(1);
+    expect(fixture.links).toHaveLength(0);
+  });
+
+  test("re-enters a typed retryable start and coalesces exact concurrent approvals", async () => {
+    const retryEntered = deferred<void>();
+    const retryRelease = deferred<void>();
+    let attempts = 0;
+    let cleanupAttempts = 0;
+    let retryValidated = false;
+    const fixture = coordinatorFixture(
+      new FixtureRuntime(),
+      async () => {
+        attempts += 1;
+        if (attempts === 1) throw new AgentExecutionStartRetryableError();
+        if (!retryValidated) throw new Error("start bypassed stale validation");
+        retryEntered.resolve();
+        await retryRelease.promise;
+        return { pipeline_task_id: "task_retried" };
+      },
+      async () => {
+        cleanupAttempts += 1;
+      },
+    );
+    await fixture.coordinator.plan(goal);
+
+    const firstFailure = await captureFailure(
+      fixture.coordinator.approveAndStart(approval()),
+    );
+    expect(firstFailure).toBeInstanceOf(AgentExecutionStartRetryableError);
+    expect(firstFailure.cause).toBeUndefined();
+    expect(firstFailure.message).toBe("agent_execution_start_retryable");
+    expect(firstFailure.stack).toBe(
+      "AgentExecutionStartRetryableError: agent_execution_start_retryable",
+    );
+    expect(JSON.stringify(firstFailure)).toBe("{}");
+    const starting = await fixture.sessions.get(sessionId);
+    expect(starting).toMatchObject({ status: "starting" });
+    expect(starting).not.toHaveProperty("error");
+
+    fixture.validator.stale = true;
+    await expect(fixture.coordinator.approveAndStart(approval()))
+      .rejects.toThrow(/stale/i);
+    expect(attempts).toBe(1);
+    expect(cleanupAttempts).toBe(1);
+    expect(await fixture.sessions.get(sessionId)).toMatchObject({ status: "starting" });
+    fixture.validator.stale = false;
+    retryValidated = true;
+
+    const firstRetry = fixture.coordinator.approveAndStart(approval());
+    const concurrentRetry = fixture.coordinator.approveAndStart(approval({
+      approval_id: "approval-2",
+    }));
+    await retryEntered.promise;
+    await expect(fixture.coordinator.approveAndStart(approval({
+      context_digest: "0".repeat(64),
+    }))).rejects.toThrow(/binding/i);
+    expect(attempts).toBe(2);
+    expect(cleanupAttempts).toBe(2);
+    expect(fixture.starts).toHaveLength(2);
+    retryRelease.resolve();
+
+    const retried = await Promise.all([firstRetry, concurrentRetry]);
+    expect(retried).toEqual([
+      expect.objectContaining({ pipeline_task_id: "task_retried", status: "started" }),
+      expect.objectContaining({ pipeline_task_id: "task_retried", status: "started" }),
+    ]);
+    expect(fixture.links).toHaveLength(1);
+    expect(await fixture.sessions.get(sessionId)).toMatchObject({
+      pipeline_task_id: "task_retried",
+      status: "started",
+    });
+  });
+
+  test("drains retained cleanup before cancelling a retryable starting session", async () => {
+    let cleanupAttempts = 0;
+    const fixture = coordinatorFixture(
+      new FixtureRuntime(),
+      async () => {
+        throw new AgentExecutionStartRetryableError();
+      },
+      async () => {
+        cleanupAttempts += 1;
+      },
+    );
+    await fixture.coordinator.plan(goal);
+    await expect(fixture.coordinator.approveAndStart(approval()))
+      .rejects.toBeInstanceOf(AgentExecutionStartRetryableError);
+
+    await expect(fixture.coordinator.cancel(sessionId)).resolves.toMatchObject({
+      status: "cancelled",
+    });
+
+    expect(cleanupAttempts).toBe(1);
+    expect(fixture.starts).toHaveLength(1);
+    await expect(fixture.coordinator.approveAndStart(approval()))
+      .rejects.toThrow(/cannot start from cancelled/i);
+  });
+
+  test("serializes cancellation with successful cleanup and prevents a late start", async () => {
+    const cleanupEntered = deferred<void>();
+    const cleanupRelease = deferred<void>();
+    let cleanupAttempts = 0;
+    let startAttempts = 0;
+    const fixture = coordinatorFixture(
+      new FixtureRuntime(),
+      async () => {
+        startAttempts += 1;
+        if (startAttempts === 1) throw new AgentExecutionStartRetryableError();
+        return { pipeline_task_id: "task_started_too_late" };
+      },
+      async () => {
+        cleanupAttempts += 1;
+        if (cleanupAttempts === 1) {
+          cleanupEntered.resolve();
+          await cleanupRelease.promise;
+        }
+      },
+    );
+    await fixture.coordinator.plan(goal);
+    await expect(fixture.coordinator.approveAndStart(approval()))
+      .rejects.toBeInstanceOf(AgentExecutionStartRetryableError);
+
+    const retry = fixture.coordinator.approveAndStart(approval());
+    await cleanupEntered.promise;
+    const cancellation = fixture.coordinator.cancel(sessionId);
+    cleanupRelease.resolve();
+
+    await expect(retry).resolves.toMatchObject({ status: "starting" });
+    await expect(cancellation).resolves.toMatchObject({ status: "cancelled" });
+    expect(cleanupAttempts).toBe(2);
+    expect(startAttempts).toBe(1);
+    expect(fixture.starts).toHaveLength(1);
+    expect(fixture.links).toHaveLength(0);
+  });
+
+  test("keeps cleanup reachable when cancellation overlaps retryable failure", async () => {
+    const cleanupEntered = deferred<void>();
+    const cleanupRelease = deferred<void>();
+    let cleanupAttempts = 0;
+    const fixture = coordinatorFixture(
+      new FixtureRuntime(),
+      async () => {
+        throw new AgentExecutionStartRetryableError();
+      },
+      async () => {
+        cleanupAttempts += 1;
+        if (cleanupAttempts === 1) {
+          cleanupEntered.resolve();
+          await cleanupRelease.promise;
+        }
+        if (cleanupAttempts < 3) throw new AgentExecutionStartRetryableError();
+      },
+    );
+    await fixture.coordinator.plan(goal);
+    await expect(fixture.coordinator.approveAndStart(approval()))
+      .rejects.toBeInstanceOf(AgentExecutionStartRetryableError);
+
+    const retry = fixture.coordinator.approveAndStart(approval());
+    await cleanupEntered.promise;
+    const cancellation = fixture.coordinator.cancel(sessionId);
+    cleanupRelease.resolve();
+
+    await expect(retry).rejects.toBeInstanceOf(AgentExecutionStartRetryableError);
+    await expect(cancellation).rejects.toBeInstanceOf(AgentExecutionStartRetryableError);
+    expect(await fixture.sessions.get(sessionId)).toMatchObject({ status: "starting" });
+    expect(cleanupAttempts).toBe(2);
+    expect(fixture.starts).toHaveLength(1);
+
+    await expect(fixture.coordinator.cancel(sessionId)).resolves.toMatchObject({
+      status: "cancelled",
+    });
+    expect(cleanupAttempts).toBe(3);
+  });
+
+  test("reports terminal retained cleanup while completing cancellation", async () => {
+    const cleanupFailure = new Error("terminal cleanup failure");
+    let cleanupAttempts = 0;
+    const fixture = coordinatorFixture(
+      new FixtureRuntime(),
+      async () => {
+        throw new AgentExecutionStartRetryableError();
+      },
+      async () => {
+        cleanupAttempts += 1;
+        throw cleanupFailure;
+      },
+    );
+    await fixture.coordinator.plan(goal);
+    await expect(fixture.coordinator.approveAndStart(approval()))
+      .rejects.toBeInstanceOf(AgentExecutionStartRetryableError);
+
+    await expect(fixture.coordinator.cancel(sessionId)).rejects.toBe(cleanupFailure);
+
+    expect(cleanupAttempts).toBe(1);
+    expect(await fixture.sessions.get(sessionId)).toMatchObject({ status: "cancelled" });
+    await expect(fixture.coordinator.approveAndStart(approval()))
+      .rejects.toThrow(/cannot start from cancelled/i);
+  });
+
+  test("keeps an unclassified execution-start failure terminal", async () => {
+    const primary = new Error("ordinary start failure");
+    const fixture = coordinatorFixture(new FixtureRuntime(), async () => {
+      throw primary;
+    });
+    await fixture.coordinator.plan(goal);
+
+    await expect(fixture.coordinator.approveAndStart(approval())).rejects.toBe(primary);
+
+    expect(await fixture.sessions.get(sessionId)).toMatchObject({
+      error: { code: "internal_error", retryable: true },
+      status: "failed",
+    });
+  });
+
   test("rejects stale approval binding before start", async () => {
     const fixture = coordinatorFixture();
     await fixture.coordinator.plan(goal);
@@ -318,3 +564,13 @@ describe("AgentPlanningCoordinator", () => {
     expect(fixture.starts).toHaveLength(0);
   });
 });
+
+async function captureFailure(promise: Promise<unknown>): Promise<Error> {
+  try {
+    await promise;
+  } catch (error) {
+    if (error instanceof Error) return error;
+    throw new Error("expected Error rejection");
+  }
+  throw new Error("expected promise rejection");
+}

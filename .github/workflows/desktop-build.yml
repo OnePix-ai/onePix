@@ -102,12 +102,19 @@ jobs:
           - package_script: mac:x64
             runner: macos-15-intel
             runtime_target: darwin-x64
+            rust_target: x86_64-apple-darwin
           - package_script: mac:arm64
             runner: macos-15
             runtime_target: darwin-arm64
+            rust_target: aarch64-apple-darwin
           - package_script: win:x64
             runner: windows-2025
             runtime_target: win32-x64
+            rust_target: x86_64-pc-windows-msvc
+          - package_script: linux:x64
+            runner: ubuntu-24.04
+            runtime_target: linux-x64
+            rust_target: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -122,23 +129,43 @@ jobs:
           node-version: "24"
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.85.1 --profile minimal --target ${{ matrix.rust_target }}
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Install Electron binary
         run: pnpm electron:install
       - name: Provision target FFmpeg
+        if: matrix.runtime_target != 'linux-x64'
         run: pnpm ffmpeg:provision -- --target ${{ matrix.runtime_target }}
       - name: Verify target media runtime
+        if: matrix.runtime_target != 'linux-x64'
         run: pnpm ffmpeg:verify -- --target ${{ matrix.runtime_target }}
+      - name: Fetch locked native dependencies
+        run: cargo +1.85.1 fetch --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target ${{ matrix.rust_target }}
+      - name: Test native filesystem guard
+        run: cargo +1.85.1 test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target ${{ matrix.rust_target }}
+      - name: Build native filesystem guard
+        run: pnpm native-fs-guard:build -- --target ${{ matrix.runtime_target }}
+      - name: Verify native filesystem guard
+        run: pnpm native-fs-guard:verify -- --target ${{ matrix.runtime_target }}
+      - name: Smoke native filesystem guard
+        run: >-
+          pnpm native-fs-guard:smoke -- --target ${{ matrix.runtime_target }}
+          --output trusted/${{ matrix.runtime_target }}/native-smoke.json
+      - name: Verify native supply-chain inventory
+        run: pnpm supply-chain:check
       - name: Check production templates
         run: pnpm templates:check
       - name: Build desktop application
         run: pnpm --filter @onepix/desktop build
       - name: Package release candidate
         run: pnpm package:release:${{ matrix.package_script }}
+      - name: Verify release target
+        run: node --import ./scripts/register-typescript-relative-loader.mjs scripts/release/verify-target.mjs verify target-verification-request.json
       - name: Verify target and collect lifecycle evidence
+        if: matrix.runtime_target != 'linux-x64'
         run: |
-          node --import ./scripts/register-typescript-relative-loader.mjs scripts/release/verify-target.mjs verify target-verification-request.json
           node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/lifecycle.mjs
           node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/check.mjs update-fixture
           node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/startup.mjs

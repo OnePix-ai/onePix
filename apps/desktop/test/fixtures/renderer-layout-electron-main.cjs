@@ -20,12 +20,15 @@ app.setPath("userData", userDataDirectory);
 let layoutWindow;
 const providerFixtureChannel = "onepix-test:provider-fixture";
 const historyFixtureChannel = "onepix-test:history-fixture";
+const taskEventChannel = "onepix-test:layout-task-event";
+const workspaceFixtureChannel = "onepix-test:project-workspace-fixture";
 const updateCheckChannel = "onepix-test:update-check";
 const updateDownloadChannel = "onepix-test:update-download";
 const updateGetChannel = "onepix-test:update-get";
 const updateInstallChannel = "onepix-test:update-install";
 const updateStatusChannel = "onepix-test:update-status";
 const providerDiagnosticsKey = Symbol.for("onepix.test.provider-fixture.v1");
+const workspaceDiagnosticsKey = Symbol.for("onepix.test.project-workspace-fixture.v1");
 const updateDiagnosticsKey = Symbol.for("onepix.test.update-fixture.v1");
 const updateIdle = Object.freeze({
   current_version: "0.1.0",
@@ -433,14 +436,420 @@ Object.defineProperty(app, providerDiagnosticsKey, {
 
 let historyAvailable = true;
 
+const fixtureProjectId = `project_${"p".repeat(26)}`;
+const fixtureSelectionId = `project_selection_${"s".repeat(26)}`;
+const fixtureProjectStatePath = path.join(userDataDirectory, "project-workspace-fixture.json");
+const fixtureSelectedProjectRoot = path.join(userDataDirectory, "selected-project-root");
+const fixtureRelocatedProjectRoot = path.join(userDataDirectory, "relocated-project-root");
+const workspaceFixtureCalls = [];
+const openedFixtureRoots = [];
+
+function recordWorkspaceFixtureCall(operation, details = {}) {
+  workspaceFixtureCalls.push(Object.freeze({ operation, ...details }));
+}
+
+Object.defineProperty(app, workspaceDiagnosticsKey, {
+  configurable: true,
+  value: Object.freeze({
+    snapshot: () => Object.freeze({
+      calls: Object.freeze([...workspaceFixtureCalls]),
+      openedRoots: Object.freeze([...openedFixtureRoots]),
+      state: readFixtureProjectState(),
+    }),
+    transitionTask: (title, transition) => transitionFixtureTask(title, transition),
+  }),
+});
+
+function readFixtureProjectState() {
+  try {
+    const value = JSON.parse(fs.readFileSync(fixtureProjectStatePath, "utf8"));
+    return value !== null && typeof value === "object" ? value : { project: undefined, tasks: [] };
+  } catch {
+    return { project: undefined, tasks: [] };
+  }
+}
+
+function writeFixtureProjectState(state) {
+  fs.mkdirSync(userDataDirectory, { recursive: true });
+  fs.writeFileSync(fixtureProjectStatePath, JSON.stringify(state), "utf8");
+}
+
+function ensureDefaultFixtureRoot() {
+  if (fs.existsSync(fixtureSelectedProjectRoot)) return;
+  fs.mkdirSync(path.join(fixtureSelectedProjectRoot, "Source"), { recursive: true });
+  fs.writeFileSync(
+    path.join(fixtureSelectedProjectRoot, "brief.txt"),
+    "Safe fixture preview",
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(fixtureSelectedProjectRoot, "reference.png"),
+    "opaque fixture image",
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(fixtureSelectedProjectRoot, "Source", "reference.png"),
+    "nested fixture image",
+    "utf8",
+  );
+}
+
+function fixtureProjectRoot(project) {
+  return project?.root_location === "relocated"
+    ? fixtureRelocatedProjectRoot
+    : fixtureSelectedProjectRoot;
+}
+
+function fixtureProjectAvailability(project) {
+  if (project === undefined) return "missing";
+  const root = fixtureProjectRoot(project);
+  try {
+    const stats = fs.statSync(root);
+    if (!stats.isDirectory()) return "missing";
+    if ((stats.mode & 0o444) === 0) return "unreadable";
+    fs.accessSync(root, fs.constants.R_OK);
+    return "available";
+  } catch (error) {
+    return error?.code === "EACCES" ? "unreadable" : "missing";
+  }
+}
+
+function fixtureProjectSummary(project) {
+  return Object.freeze({
+    availability: fixtureProjectAvailability(project),
+    display_name: project.display_name,
+    project_id: fixtureProjectId,
+    revision: project.revision,
+    schema_version: 1,
+  });
+}
+
+function completeFixtureUsage(activeExecutionMs = 65_432) {
+  return Object.freeze({
+    active_execution_ms: activeExecutionMs,
+    cache_eligible_lookups: 8,
+    cache_hits: 6,
+    first_response_ms: 842,
+    generation_requests: 12,
+    input_tokens: 12_345,
+    output_tokens: 6_789,
+    schema_version: 1,
+    token_reporting: "complete",
+  });
+}
+
+function fixtureUsageForTitle(title) {
+  if (title.includes("Unavailable")) return undefined;
+  if (title.includes("Partial")) {
+    return Object.freeze({
+      active_execution_ms: 4_000,
+      cache_eligible_lookups: null,
+      cache_hits: null,
+      first_response_ms: null,
+      generation_requests: 2,
+      input_tokens: null,
+      output_tokens: 678,
+      schema_version: 1,
+      token_reporting: "partial",
+    });
+  }
+  return completeFixtureUsage(title.includes("Running") ? 3_000 : 65_432);
+}
+
+function fixtureHistorySummary(task) {
+  return Object.freeze({
+    completed_at: task.completed_at,
+    created_at: task.created_at,
+    diagnostic_code: task.diagnostic_code,
+    duration_seconds: task.duration_seconds,
+    export_available: task.export_available,
+    frame_count: task.frame_count,
+    has_final_video: task.has_final_video,
+    persistence_warning: task.persistence_warning,
+    pipeline_id: task.pipeline_id,
+    ...(task.project_id === undefined ? {} : { project_id: task.project_id }),
+    resumable: task.resumable,
+    schema_version: 1,
+    status: task.status,
+    task_id: task.task_id,
+    title: task.title,
+    updated_at: task.updated_at,
+  });
+}
+
+function transitionFixtureTask(title, transition) {
+  const state = readFixtureProjectState();
+  const index = (state.tasks ?? []).findIndex((task) => task.title === title);
+  if (index < 0) throw new Error("Project workspace fixture task is unavailable");
+  const task = state.tasks[index];
+  if (task.status !== "running" || task.resource_usage === undefined) {
+    throw new Error("Project workspace fixture task cannot transition");
+  }
+  if (transition === "pause" && task.usage_phase !== "running") {
+    throw new Error("Project workspace fixture task is not running");
+  }
+  if (transition === "resume" && task.usage_phase !== "paused") {
+    throw new Error("Project workspace fixture task is not paused");
+  }
+  if (transition !== "pause" && transition !== "resume") {
+    throw new Error("Project workspace fixture transition is invalid");
+  }
+  const next = Object.freeze({
+    ...task,
+    resource_usage: transition === "resume"
+      ? Object.freeze({
+        ...task.resource_usage,
+        active_execution_ms: task.resource_usage.active_execution_ms + 2_000,
+      })
+      : task.resource_usage,
+    simulated_elapsed_ms: task.simulated_elapsed_ms +
+      (transition === "pause" ? 60_000 : 2_000),
+    updated_at: transition === "pause"
+      ? "2026-08-15T00:01:00.000Z"
+      : "2026-08-15T00:01:02.000Z",
+    usage_phase: transition === "pause" ? "paused" : "running",
+  });
+  const tasks = [...state.tasks];
+  tasks[index] = next;
+  writeFixtureProjectState({ ...state, tasks });
+  recordWorkspaceFixtureCall(transition === "pause" ? "pauseTask" : "resumeTask", {
+    task_id: task.task_id,
+  });
+  if (layoutWindow !== undefined && !layoutWindow.isDestroyed()) {
+    layoutWindow.webContents.send(taskEventChannel, Object.freeze({
+      action: "Fixture resource usage changed",
+      event_type: "progress",
+      progress: 0.5,
+    }));
+  }
+}
+
+function fixtureProjectFiles(scope, parentNodeId, cursor) {
+  const project = readFixtureProjectState().project;
+  if (scope?.kind === "project" && (
+    project === undefined || scope.project_id !== fixtureProjectId ||
+    fixtureProjectAvailability(project) !== "available"
+  )) {
+    throw new Error("Project fixture root is unavailable");
+  }
+  const root = parentNodeId === null;
+  const sourceNode = `project_node_${"d".repeat(26)}`;
+  const noteNode = `project_node_${"t".repeat(26)}`;
+  const imageNode = `project_node_${"i".repeat(26)}`;
+  const directory = scope?.kind === "project" && project !== undefined
+    ? parentNodeId === sourceNode
+      ? path.join(fixtureProjectRoot(project), "Source")
+      : parentNodeId === null ? fixtureProjectRoot(project) : undefined
+    : undefined;
+  const relativeParent = parentNodeId === sourceNode ? "Source" : "";
+  const items = directory === undefined || cursor !== null
+    ? []
+    : fs.readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => !entry.isSymbolicLink())
+      .sort((left, right) => left.name.localeCompare(right.name))
+      .map((entry, index) => {
+        const entryPath = path.join(directory, entry.name);
+        const relativePath = relativeParent.length === 0
+          ? entry.name
+          : `${relativeParent}/${entry.name}`;
+        const nodeId = entry.name === "Source" ? sourceNode
+          : entry.name === "brief.txt" || entry.name === "safe-note.txt" ? noteNode
+          : entry.name === "reference.png" ? imageNode
+          : `project_node_${String(index + 1).padStart(26, "0")}`;
+        return Object.freeze({
+          expandable: entry.isDirectory(),
+          kind: entry.isDirectory() ? "directory" : "file",
+          label: entry.name,
+          ...(entry.name.endsWith(".png") ? { media_type: "image/png" } : {}),
+          node_id: nodeId,
+          relative_path: relativePath,
+          schema_version: 1,
+          ...(entry.isFile() ? { size: fs.statSync(entryPath).size } : {}),
+        });
+      });
+  return Object.freeze({
+    cursor: null,
+    items: Object.freeze(items),
+    schema_version: 1,
+    scope,
+    scope_revision: scope?.kind === "global" ? 0 : project?.revision ?? 0,
+  });
+}
+
+ipcMain.handle(workspaceFixtureChannel, (_event, request) => {
+  const state = readFixtureProjectState();
+  const project = state.project;
+  switch (request?.operation) {
+    case "pickFolder":
+      ensureDefaultFixtureRoot();
+      return Object.freeze({
+        derived_display_name: "Spring launch",
+        expires_at: "2099-01-01T00:00:00.000Z",
+        selection_id: fixtureSelectionId,
+      });
+    case "create": {
+      if (request.selectionId !== fixtureSelectionId) throw new Error("Invalid fixture selection");
+      const created = {
+        display_name: request.displayName,
+        revision: 0,
+        root_location: "selected",
+      };
+      recordWorkspaceFixtureCall("create", { selection_id: request.selectionId });
+      writeFixtureProjectState({ ...state, project: created });
+      return fixtureProjectSummary(created);
+    }
+    case "list":
+      recordWorkspaceFixtureCall("list");
+      return Object.freeze(project === undefined ? [] : [fixtureProjectSummary(project)]);
+    case "rename": {
+      recordWorkspaceFixtureCall("rename", { project_id: request.projectId });
+      if (project === undefined || request.projectId !== fixtureProjectId ||
+          request.expectedRevision !== project.revision) throw new Error("Project fixture revision conflict");
+      const next = { ...project, display_name: request.displayName, revision: project.revision + 1 };
+      writeFixtureProjectState({ ...state, project: next });
+      return fixtureProjectSummary(next);
+    }
+    case "remove":
+      recordWorkspaceFixtureCall("remove", { project_id: request.projectId });
+      if (project === undefined || request.projectId !== fixtureProjectId ||
+          request.expectedRevision !== project.revision) throw new Error("Project fixture revision conflict");
+      writeFixtureProjectState({ ...state, project: undefined });
+      return Object.freeze({ removed: true });
+    case "relocate": {
+      recordWorkspaceFixtureCall("relocate", { project_id: request.projectId });
+      if (project === undefined || request.projectId !== fixtureProjectId ||
+          request.expectedRevision !== project.revision) return undefined;
+      if (fixtureProjectAvailability({ ...project, root_location: "relocated" }) !== "available") {
+        return undefined;
+      }
+      const next = {
+        ...project,
+        revision: project.revision + 1,
+        root_location: "relocated",
+      };
+      writeFixtureProjectState({ ...state, project: next });
+      return fixtureProjectSummary(next);
+    }
+    case "listFiles":
+      recordWorkspaceFixtureCall("listFiles", { parent_node_id: request.parentNodeId, scope: request.scope });
+      return fixtureProjectFiles(request.scope, request.parentNodeId, request.cursor);
+    case "previewFile":
+      recordWorkspaceFixtureCall("previewFile", { node_id: request.nodeId, scope: request.scope });
+      return Object.freeze({
+        kind: "text",
+        label: "brief.txt",
+        node_id: request.nodeId,
+        schema_version: 1,
+        text: "Safe fixture preview",
+      });
+    case "referenceFile":
+      recordWorkspaceFixtureCall("referenceFile", { node_id: request.nodeId, scope: request.scope });
+      return Object.freeze({
+        display_name: "reference.png",
+        resource: Object.freeze({
+          digest: "c".repeat(64),
+          id: `res_${"r".repeat(26)}`,
+          schema_version: 1,
+          task_id: request.taskId,
+        }),
+      });
+    case "referenceFileForAgent":
+      recordWorkspaceFixtureCall("referenceFileForAgent", { node_id: request.nodeId, scope: request.scope });
+      return Object.freeze({
+        display_label: "brief.txt",
+        document_id: "project_fixture_document",
+        scope: Object.freeze({ id: fixtureProjectId, kind: "project" }),
+        source_sha256: "c".repeat(64),
+      });
+    case "openFolder":
+      recordWorkspaceFixtureCall("openFolder", { scope: request.scope });
+      if (request.scope?.kind === "project") {
+        if (project === undefined || request.scope.project_id !== fixtureProjectId ||
+            fixtureProjectAvailability(project) !== "available") {
+          throw new Error("Project fixture root is unavailable");
+        }
+        openedFixtureRoots.push(fixtureProjectRoot(project));
+      }
+      return undefined;
+    case "renameTask":
+      recordWorkspaceFixtureCall("renameTask", { task_id: request.taskId });
+      writeFixtureProjectState({
+        ...state,
+        tasks: (state.tasks ?? []).map((task) => task.task_id === request.taskId
+          ? { ...task, title: request.displayName }
+          : task),
+      });
+      return Object.freeze({
+        created_at: "2026-08-15T00:00:00.000Z",
+        display_title: request.displayName,
+        output_policy: "global",
+        schema_version: 1,
+        task_id: request.taskId,
+        updated_at: "2026-08-15T00:00:00.000Z",
+      });
+    case "startTask": {
+      recordWorkspaceFixtureCall("startTask", { workspace: request.workspace });
+      const workspace = request.workspace ?? { output_policy: "global" };
+      const title = workspace.display_title ?? request.taskId;
+      const running = title.includes("Running");
+      const resourceUsage = fixtureUsageForTitle(title);
+      const task = Object.freeze({
+        completed_at: running ? null : "2026-08-15T00:02:00.000Z",
+        created_at: "2026-08-15T00:00:00.000Z",
+        diagnostic_code: null,
+        duration_seconds: running ? null : 2,
+        export_available: false,
+        frame_count: 0,
+        has_final_video: false,
+        persistence_warning: false,
+        pipeline_id: "fixture-project-workspace",
+        project_id: workspace.project_id,
+        resource_usage: resourceUsage,
+        resumable: false,
+        schema_version: 1,
+        simulated_elapsed_ms: running ? 3_000 : 65_432,
+        status: running ? "running" : "completed",
+        task_id: request.taskId,
+        title,
+        updated_at: running ? "2026-08-15T00:00:03.000Z" : "2026-08-15T00:02:00.000Z",
+        usage_phase: running ? "running" : "completed",
+      });
+      writeFixtureProjectState({
+        ...state,
+        tasks: [...(state.tasks ?? []).filter((item) => item.task_id !== task.task_id), task],
+      });
+      return Object.freeze({ task_id: request.taskId });
+    }
+    case "resourceUsage": {
+      const task = (state.tasks ?? []).find((item) => item.task_id === request.taskId);
+      recordWorkspaceFixtureCall("resourceUsage", { task_id: request.taskId });
+      if (request.taskId === historyTaskId) return completeFixtureUsage();
+      if (task === undefined || task.resource_usage === undefined) {
+        throw new Error("Fixture usage unavailable");
+      }
+      return task.resource_usage;
+    }
+    default:
+      throw new Error("Unknown project workspace fixture operation");
+  }
+});
+
 function historyPage(query = {}) {
-  const matches = historyAvailable &&
-    (query.pipeline_id === undefined || query.pipeline_id === historySummary.pipeline_id) &&
-    (query.status === undefined || query.status === historySummary.status) &&
-    (query.search === undefined || historyTitle.toLowerCase().includes(
-      String(query.search).toLowerCase(),
-    ));
-  const allItems = matches ? [historySummary] : [];
+  const workspace = readFixtureProjectState();
+  const fixtureTasks = (workspace.tasks ?? []).map(fixtureHistorySummary);
+  const candidates = historyAvailable ? [historySummary, ...fixtureTasks] : fixtureTasks;
+  const allItems = candidates.filter((item) => {
+    const unresolvedProject = item.project_id !== undefined && workspace.project === undefined;
+    const groupMatches = query.group === undefined || query.group.kind === "other"
+      ? item.project_id === undefined || unresolvedProject
+      : item.project_id === query.group.project_id;
+    return groupMatches &&
+      (query.pipeline_id === undefined || query.pipeline_id === item.pipeline_id) &&
+      (query.status === undefined || query.status === item.status) &&
+      (query.search === undefined || item.title.toLowerCase().includes(
+        String(query.search).toLowerCase(),
+      ));
+  });
   const page = Number.isSafeInteger(query.page) ? query.page : 1;
   const pageSize = Number.isSafeInteger(query.page_size) ? query.page_size : 20;
   const offset = (page - 1) * pageSize;
@@ -451,13 +860,13 @@ function historyPage(query = {}) {
     schema_version: 1,
     stats: Object.freeze({
       cancelled: 0,
-      completed: historyAvailable ? 1 : 0,
+      completed: allItems.filter((item) => item.status === "completed").length,
       failed: 0,
       interrupted: 0,
       pending: 0,
-      running: 0,
+      running: allItems.filter((item) => item.status === "running").length,
       schema_version: 1,
-      total: historyAvailable ? 1 : 0,
+      total: allItems.length,
     }),
     total: allItems.length,
     total_pages: allItems.length === 0 ? 0 : Math.ceil(allItems.length / pageSize),
@@ -467,12 +876,22 @@ function historyPage(query = {}) {
 ipcMain.handle(historyFixtureChannel, (_event, request) => {
   switch (request?.operation) {
     case "deleteTask":
+      {
+        const state = readFixtureProjectState();
+        if ((state.tasks ?? []).some((task) => task.task_id === request.taskId)) {
+          writeFixtureProjectState({
+            ...state,
+            tasks: state.tasks.filter((task) => task.task_id !== request.taskId),
+          });
+        } else {
       historyAvailable = false;
+        }
       return Object.freeze({
         schema_version: 1,
         status: "deleted",
         task_id: request.taskId,
       });
+      }
     case "exportTask":
       return Object.freeze({
         display_name: "layout-history.zip",
@@ -480,6 +899,17 @@ ipcMain.handle(historyFixtureChannel, (_event, request) => {
         status: "exported",
       });
     case "get":
+      if (request.taskId !== historyTaskId) {
+        const task = (readFixtureProjectState().tasks ?? []).find(
+          (candidate) => candidate.task_id === request.taskId,
+        );
+        if (task !== undefined) {
+          return Object.freeze({
+            ...historyDetail,
+            summary: fixtureHistorySummary(task),
+          });
+        }
+      }
       if (!historyAvailable || request.taskId !== historyTaskId) {
         throw new Error("History fixture task is unavailable");
       }
@@ -819,6 +1249,7 @@ app.whenReady().then(async () => {
 app.on("window-all-closed", () => app.quit());
 app.on("will-quit", () => {
   ipcMain.removeHandler(historyFixtureChannel);
+  ipcMain.removeHandler(workspaceFixtureChannel);
   ipcMain.removeHandler(providerFixtureChannel);
   ipcMain.removeHandler(updateCheckChannel);
   ipcMain.removeHandler(updateDownloadChannel);
@@ -827,5 +1258,6 @@ app.on("will-quit", () => {
   updateRuntimeUnsubscribe?.();
   void updateRuntime?.dispose();
   Reflect.deleteProperty(app, providerDiagnosticsKey);
+  Reflect.deleteProperty(app, workspaceDiagnosticsKey);
   Reflect.deleteProperty(app, updateDiagnosticsKey);
 });

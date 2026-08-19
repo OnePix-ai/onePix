@@ -8,6 +8,9 @@ import {
   historyPageSchema,
   historyVideoSaveResultSchema,
   ipcChannels,
+  rendererLibraryDetailSchema,
+  rendererLibraryPageSchema,
+  taskResourceUsageSchema,
   type IpcChannel,
 } from "@onepix/contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -55,6 +58,20 @@ const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
   schema_version: 2,
   topics: ["first", "second"],
 });
+const DEFAULT_WORKSPACE = {
+  display_title: "新任务",
+  output_policy: "global" as const,
+};
+const PROJECT_ID = `project_${"a".repeat(26)}` as const;
+const PROJECT_SELECTION_ID = `project_selection_${"b".repeat(26)}`;
+const PROJECT_NODE_ID = `project_node_${"c".repeat(26)}`;
+const PROJECT_SUMMARY = {
+  availability: "available" as const,
+  display_name: "春季新品",
+  project_id: PROJECT_ID,
+  revision: 0,
+  schema_version: 1 as const,
+};
 const BATCH_ACTIVITY = batchActivitySchema.parse({
   active_index: 0,
   batch_id: "task_batch",
@@ -102,6 +119,65 @@ const PREVIEW_REF = {
   task_id: "task_01j00000000000000000000000",
 };
 const HISTORY_TASK_ID = "task_history_preload";
+const LIBRARY_RECORD = {
+  content: "Keep responses concise.",
+  created_at: "2026-08-12T09:00:00.000Z",
+  id: "memory.preferences",
+  kind: "memory" as const,
+  name: "Preferences",
+  origin: "human-created" as const,
+  revision: 2,
+  schema_version: 1 as const,
+  scope: { kind: "global" as const },
+  status: "active" as const,
+  updated_at: "2026-08-12T09:00:00.000Z",
+};
+const LIBRARY_PAGE = rendererLibraryPageSchema.parse({
+  items: [{
+    display_name: "Preferences",
+    id: LIBRARY_RECORD.id,
+    kind: LIBRARY_RECORD.kind,
+    origin: LIBRARY_RECORD.origin,
+    revision: LIBRARY_RECORD.revision,
+    schema_version: 1,
+    scope: LIBRARY_RECORD.scope,
+    status: LIBRARY_RECORD.status,
+    updated_at: LIBRARY_RECORD.updated_at,
+  }],
+  schema_version: 1,
+  total: 1,
+});
+const LIBRARY_DETAIL = rendererLibraryDetailSchema.parse({
+  audit: [],
+  record: LIBRARY_RECORD,
+  schema_version: 1,
+});
+const LIBRARY_APPLIED = {
+  record: LIBRARY_RECORD,
+  schema_version: 1 as const,
+  status: "applied" as const,
+};
+const LIBRARY_PENDING = [{
+  actor: "agent" as const,
+  approval_id: "approval.preference",
+  created_at: "2026-08-12T09:00:00.000Z",
+  expected_revision: 2,
+  expires_at: "2026-08-12T10:00:00.000Z",
+  operation: "delete" as const,
+  record_id: LIBRARY_RECORD.id,
+  schema_version: 1 as const,
+}];
+const TASK_RESOURCE_USAGE = taskResourceUsageSchema.parse({
+  active_execution_ms: 125,
+  cache_eligible_lookups: 4,
+  cache_hits: 3,
+  first_response_ms: 42,
+  generation_requests: 2,
+  input_tokens: 120,
+  output_tokens: 48,
+  schema_version: 1,
+  token_reporting: "complete",
+});
 const HISTORY_SUMMARY = {
   completed_at: "2026-07-18T00:00:00.000Z",
   created_at: "2026-07-18T00:00:00.000Z",
@@ -382,6 +458,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: HISTORY_PAGE };
     case ipcChannels.historyGet:
       return { ok: true, value: HISTORY_DETAIL };
+    case ipcChannels.taskResourceUsage:
+      return { ok: true, value: TASK_RESOURCE_USAGE };
     case ipcChannels.historyImportLegacy:
       return { ok: true, value: HISTORY_IMPORT_RESULT };
     case ipcChannels.historyExportTask:
@@ -390,6 +468,83 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: HISTORY_DELETE_RESULT };
     case ipcChannels.historySaveVideo:
       return { ok: true, value: HISTORY_VIDEO_SAVE_RESULT };
+    case ipcChannels.libraryList:
+      return { ok: true, value: LIBRARY_PAGE };
+    case ipcChannels.libraryPending:
+      return { ok: true, value: LIBRARY_PENDING };
+    case ipcChannels.libraryGet:
+      return { ok: true, value: LIBRARY_DETAIL };
+    case ipcChannels.libraryHistory:
+      return { ok: true, value: LIBRARY_DETAIL.audit };
+    case ipcChannels.libraryMutate:
+    case ipcChannels.libraryApprove:
+      return { ok: true, value: LIBRARY_APPLIED };
+    case ipcChannels.libraryDeny:
+      return { ok: true, value: { denied: true } };
+    case ipcChannels.projectCreate:
+    case ipcChannels.projectRename:
+      return { ok: true, value: PROJECT_SUMMARY };
+    case ipcChannels.projectList:
+      return { ok: true, value: { projects: [PROJECT_SUMMARY] } };
+    case ipcChannels.projectPickFolder:
+      return {
+        ok: true,
+        value: {
+          derived_display_name: "春季新品",
+          expires_at: "2026-08-12T09:05:00.000Z",
+          selection_id: PROJECT_SELECTION_ID,
+        },
+      };
+    case ipcChannels.projectRelocate:
+      return { ok: true, value: { ...PROJECT_SUMMARY, revision: 1 } };
+    case ipcChannels.projectRemove:
+      return { ok: true, value: { removed: true } };
+    case ipcChannels.projectFilesList:
+      return {
+        ok: true,
+        value: {
+          cursor: null,
+          items: [],
+          schema_version: 1,
+          scope: { kind: "project", project_id: PROJECT_ID },
+          scope_revision: 0,
+        },
+      };
+    case ipcChannels.projectFilePreview:
+      return {
+        ok: true,
+        value: {
+          kind: "unsupported",
+          label: "brief.txt",
+          node_id: PROJECT_NODE_ID,
+          schema_version: 1,
+        },
+      };
+    case ipcChannels.projectFileReference:
+      return {
+        ok: true,
+        value: {
+          display_name: "clip.mp4",
+          resource: {
+            digest: "d".repeat(64),
+            id: `res_${"e".repeat(26)}`,
+            schema_version: 1,
+            task_id: "task_1",
+          },
+        },
+      };
+    case ipcChannels.projectFileAgentReference:
+      return {
+        ok: true,
+        value: {
+          display_label: "brief.txt",
+          document_id: "doc_1",
+          scope: { id: PROJECT_ID, kind: "project" },
+          source_sha256: "f".repeat(64),
+        },
+      };
+    case ipcChannels.projectFolderOpen:
+      return { ok: true, value: {} };
     case ipcChannels.providerCatalog:
       return { ok: true, value: { providers: [PROVIDER_DESCRIPTOR] } };
     case ipcChannels.providerCapabilityCatalog:
@@ -528,6 +683,18 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: request };
     case ipcChannels.taskPrepare:
       return { ok: true, value: { task_id: "task_1" } };
+    case ipcChannels.taskRename:
+      return {
+        ok: true,
+        value: {
+          created_at: "2026-08-12T09:00:00.000Z",
+          display_title: "新标题",
+          output_policy: "global",
+          schema_version: 1,
+          task_id: "task_1",
+          updated_at: "2026-08-12T09:01:00.000Z",
+        },
+      };
     case ipcChannels.taskStart:
       return { ok: true, value: { task_id: "task_1" } };
     case ipcChannels.templateList:
@@ -570,6 +737,156 @@ function taskEvent(action: string, progress = 0.5): unknown {
 }
 
 describe("createOnePixApi", () => {
+  it("exposes the closed library API with strict request and response validation", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    await expect(api.library.list({ kind: "memory", limit: 20, offset: 0 }))
+      .resolves.toEqual(LIBRARY_PAGE);
+    await expect(api.library.get(LIBRARY_RECORD.id)).resolves.toEqual(LIBRARY_DETAIL);
+    await expect(api.library.history(LIBRARY_RECORD.id)).resolves.toEqual([]);
+    await expect(api.library.pending()).resolves.toEqual(LIBRARY_PENDING);
+    await expect(api.library.mutate({
+      expected_revision: 2,
+      operation: "disable",
+      record_id: LIBRARY_RECORD.id,
+      schema_version: 1,
+    })).resolves.toEqual(LIBRARY_APPLIED);
+    await expect(api.library.approve("library_approval_request"))
+      .resolves.toEqual(LIBRARY_APPLIED);
+    await expect(api.library.deny("library_approval_request"))
+      .resolves.toEqual({ denied: true });
+
+    expect(port.invocations.map(({ channel }) => channel)).toEqual([
+      ipcChannels.libraryList,
+      ipcChannels.libraryGet,
+      ipcChannels.libraryHistory,
+      ipcChannels.libraryPending,
+      ipcChannels.libraryMutate,
+      ipcChannels.libraryApprove,
+      ipcChannels.libraryDeny,
+    ]);
+    expect(JSON.stringify(port.invocations)).not.toMatch(
+      /actor|origin|approval_id.*mutate|root_path|namespace|\/Users/u,
+    );
+  });
+
+  it("rejects unsafe library authority before invoke and unsafe projections after invoke", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+    await expect(api.library.mutate({
+      actor: "human",
+      expected_revision: 2,
+      operation: "delete",
+      record_id: LIBRARY_RECORD.id,
+      schema_version: 1,
+    } as never)).rejects.toMatchObject({
+      code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST",
+      message: "Invalid request",
+    });
+    expect(port.invocations).toEqual([]);
+
+    port.nextResponse = {
+      ok: true,
+      value: { ...LIBRARY_PAGE, root_path: "/Users/private/library" },
+    };
+    let error: unknown;
+    try {
+      await api.library.list({ kind: "memory", limit: 20, offset: 0 });
+    } catch (caught) {
+      error = caught;
+    }
+    expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_RESPONSE", "Request failed", [
+      "/Users/private/library",
+      "root_path",
+    ]);
+  });
+
+  it("maps library failures to fixed domain-safe messages without diagnostics", async () => {
+    const port = new FakeIpcRendererPort();
+    port.nextResponse = {
+      error: {
+        code: "STORAGE_FAILED",
+        message: "failed at /Users/private/library.json: provider-secret",
+      },
+      ok: false,
+    };
+    const api = createOnePixApi(port);
+
+    let error: unknown;
+    try {
+      await api.library.list({ kind: "memory", limit: 20, offset: 0 });
+    } catch (caught) {
+      error = caught;
+    }
+    expectFailure(error, "STORAGE_FAILED", "Library operation failed", [
+      "/Users/private/library.json",
+      "provider-secret",
+      "History",
+    ]);
+  });
+
+  it("serializes the closed project API without paths or raw handles", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+    const scope = { kind: "project" as const, project_id: PROJECT_ID };
+
+    await expect(api.project.pickFolder()).resolves.toMatchObject({
+      selection_id: PROJECT_SELECTION_ID,
+    });
+    await expect(api.project.create(PROJECT_SELECTION_ID, "春季新品"))
+      .resolves.toEqual(PROJECT_SUMMARY);
+    await expect(api.project.list()).resolves.toEqual([PROJECT_SUMMARY]);
+    await expect(api.project.relocate(PROJECT_ID, 0)).resolves.toMatchObject({
+      revision: 1,
+    });
+    await expect(api.project.remove(PROJECT_ID, 1)).resolves.toEqual({
+      removed: true,
+    });
+    await api.project.rename(PROJECT_ID, "新品", 0);
+    await api.project.listFiles(scope, null, null);
+    await api.project.previewFile(scope, PROJECT_NODE_ID);
+    await api.project.referenceFile(scope, PROJECT_NODE_ID, "task_1");
+    await api.project.referenceFileForAgent(scope, PROJECT_NODE_ID);
+    await expect(api.project.openFolder(scope)).resolves.toBeUndefined();
+    await api.project.renameTask("task_1", "新标题");
+
+    expect(JSON.stringify(port.invocations)).not.toMatch(
+      /root_path|filePaths|directoryHandle|\/Users\//u,
+    );
+  });
+
+  it("rejects unknown project, scope, and workspace fields before invoke", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    await expect(api.project.listFiles(
+      { kind: "project", project_id: PROJECT_ID, root_path: "/private/project" } as never,
+      null,
+      null,
+    )).rejects.toMatchObject({ code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST" });
+    await expect(api.task.start("task_1", PIPELINE_REQUEST, {
+      ...DEFAULT_WORKSPACE,
+      unexpected: true,
+    } as never)).rejects.toMatchObject({ code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST" });
+    await expect(api.batch.start(BATCH_INPUT, {
+      ...DEFAULT_WORKSPACE,
+      root_path: "/private/project",
+    } as never)).rejects.toMatchObject({ code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST" });
+    expect(port.invocations).toEqual([]);
+  });
+
+  it("rejects task and batch starts that omit an explicit workspace", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    await expect(Reflect.apply(api.task.start, api.task, ["task_1", PIPELINE_REQUEST]))
+      .rejects.toMatchObject({ code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST" });
+    await expect(Reflect.apply(api.batch.start, api.batch, [BATCH_INPUT]))
+      .rejects.toMatchObject({ code: "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST" });
+    expect(port.invocations).toEqual([]);
+  });
+
   it("maps prepared Quick Create and opaque resource selection to fixed channels", async () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);
@@ -579,7 +896,7 @@ describe("createOnePixApi", () => {
     await api.resource.select(prepared.task_id, "video");
     const selectedAssets = await api.resource.selectAssets(prepared.task_id);
     const selectedImages = await api.resource.selectImages(prepared.task_id);
-    await api.task.start(prepared.task_id, PIPELINE_REQUEST);
+    await api.task.start(prepared.task_id, PIPELINE_REQUEST, DEFAULT_WORKSPACE);
 
     expect(prepared).toEqual({ task_id: "task_1" });
     expect(selected).toEqual({
@@ -630,7 +947,11 @@ describe("createOnePixApi", () => {
       },
       {
         channel: ipcChannels.taskStart,
-        request: { input: PIPELINE_REQUEST, task_id: "task_1" },
+        request: {
+          input: PIPELINE_REQUEST,
+          task_id: "task_1",
+          workspace: DEFAULT_WORKSPACE,
+        },
       },
     ]);
     expect(JSON.stringify(selected)).not.toMatch(/\/private|\/media|path/i);
@@ -643,6 +964,8 @@ describe("createOnePixApi", () => {
       "batch",
       "health",
       "history",
+      "library",
+      "project",
       "providers",
       "task",
       "resource",
@@ -659,7 +982,31 @@ describe("createOnePixApi", () => {
       "get",
       "importLegacy",
       "list",
+      "resourceUsage",
       "saveVideo",
+    ]);
+    expect(Object.keys(api.library).sort()).toEqual([
+      "approve",
+      "deny",
+      "get",
+      "history",
+      "list",
+      "mutate",
+      "pending",
+    ]);
+    expect(Object.keys(api.project)).toEqual([
+      "pickFolder",
+      "create",
+      "list",
+      "relocate",
+      "remove",
+      "rename",
+      "listFiles",
+      "previewFile",
+      "referenceFile",
+      "referenceFileForAgent",
+      "openFolder",
+      "renameTask",
     ]);
     expect(Object.keys(api.providers)).toEqual([
       "actionTransferCatalog",
@@ -829,6 +1176,9 @@ describe("createOnePixApi", () => {
       sort: "created_desc",
     })).resolves.toEqual(HISTORY_PAGE);
     await expect(api.history.get(HISTORY_TASK_ID)).resolves.toEqual(HISTORY_DETAIL);
+    await expect(api.history.resourceUsage(HISTORY_TASK_ID)).resolves.toEqual(
+      TASK_RESOURCE_USAGE,
+    );
     await expect(api.history.importLegacy()).resolves.toEqual(HISTORY_IMPORT_RESULT);
     await expect(api.history.exportTask(HISTORY_TASK_ID)).resolves.toEqual(
       HISTORY_EXPORT_RESULT,
@@ -876,7 +1226,8 @@ describe("createOnePixApi", () => {
       stale: false,
     });
     await expect(api.task.prepare()).resolves.toEqual({ task_id: "task_1" });
-    await expect(api.task.start("task_1", PIPELINE_REQUEST)).resolves.toEqual({ task_id: "task_1" });
+    await expect(api.task.start("task_1", PIPELINE_REQUEST, DEFAULT_WORKSPACE))
+      .resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.cancel("task_1")).resolves.toEqual({ task_id: "task_1" });
     await expect(api.task.resume("task_1")).resolves.toEqual({ task_id: "task_1" });
     await expect(api.resource.selectAssets("task_1")).resolves.toMatchObject({
@@ -905,6 +1256,10 @@ describe("createOnePixApi", () => {
       },
       {
         channel: ipcChannels.historyGet,
+        request: { task_id: HISTORY_TASK_ID },
+      },
+      {
+        channel: ipcChannels.taskResourceUsage,
         request: { task_id: HISTORY_TASK_ID },
       },
       { channel: ipcChannels.historyImportLegacy, request: {} },
@@ -953,7 +1308,11 @@ describe("createOnePixApi", () => {
       { channel: ipcChannels.taskPrepare, request: {} },
       {
         channel: ipcChannels.taskStart,
-        request: { input: PIPELINE_REQUEST, task_id: "task_1" },
+        request: {
+          input: PIPELINE_REQUEST,
+          task_id: "task_1",
+          workspace: DEFAULT_WORKSPACE,
+        },
       },
       { channel: ipcChannels.taskCancel, request: { task_id: "task_1" } },
       { channel: ipcChannels.taskResume, request: { task_id: "task_1" } },
@@ -1155,11 +1514,19 @@ describe("createOnePixApi", () => {
       ]);
       return true;
     });
-    await expect(api.task.start("task_1", { source: "clip.mov" } as never)).rejects.toSatisfy((error: unknown) => {
+    await expect(api.task.start(
+      "task_1",
+      { source: "clip.mov" } as never,
+      DEFAULT_WORKSPACE,
+    )).rejects.toSatisfy((error: unknown) => {
       expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST", "Invalid request");
       return true;
     });
-    await expect(api.task.start("Task_1" as never, PIPELINE_REQUEST)).rejects.toSatisfy((error: unknown) => {
+    await expect(api.task.start(
+      "Task_1" as never,
+      PIPELINE_REQUEST,
+      DEFAULT_WORKSPACE,
+    )).rejects.toSatisfy((error: unknown) => {
       expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST", "Invalid request");
       return true;
     });
@@ -1186,7 +1553,11 @@ describe("createOnePixApi", () => {
       error: { code: "DESKTOP_FOUNDATION_UTILITY_NOT_READY", message: "/private/provider-secret" },
       ok: false,
     };
-    await expect(api.task.start("task_1", PIPELINE_REQUEST)).rejects.toSatisfy((error: unknown) => {
+    await expect(api.task.start(
+      "task_1",
+      PIPELINE_REQUEST,
+      DEFAULT_WORKSPACE,
+    )).rejects.toSatisfy((error: unknown) => {
       expectFailure(error, "DESKTOP_FOUNDATION_UTILITY_NOT_READY", "Service unavailable", [
         "/private",
         "provider-secret",
@@ -1687,17 +2058,20 @@ describe("createOnePixApi", () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);
 
-    await expect(api.batch.start(BATCH_INPUT)).resolves.toEqual({
+    await expect(api.batch.start(BATCH_INPUT, DEFAULT_WORKSPACE)).resolves.toEqual({
       batch_id: "task_batch",
     });
     await expect(api.batch.cancel("task_batch")).resolves.toEqual({
       batch_id: "task_batch",
     });
     expect(port.invocations).toEqual([
-      { channel: ipcChannels.batchStart, request: { input: BATCH_INPUT } },
+      {
+        channel: ipcChannels.batchStart,
+        request: { input: BATCH_INPUT, workspace: DEFAULT_WORKSPACE },
+      },
       { channel: ipcChannels.batchCancel, request: { batch_id: "task_batch" } },
     ]);
-    expect(JSON.stringify(await api.batch.start(BATCH_INPUT))).not.toMatch(
+    expect(JSON.stringify(await api.batch.start(BATCH_INPUT, DEFAULT_WORKSPACE))).not.toMatch(
       /child_task_ids|output|path/iu,
     );
   });

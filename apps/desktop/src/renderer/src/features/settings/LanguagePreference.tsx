@@ -5,8 +5,8 @@ import type { LocalePreference } from "../../localization/core.js";
 
 const PREFERENCES: readonly LocalePreference[] = [
   "system",
-  "en-US",
   "zh-CN",
+  "en-US",
 ];
 
 export function LanguagePreference(): React.JSX.Element {
@@ -27,23 +27,21 @@ export function LanguagePreference(): React.JSX.Element {
         <Languages aria-hidden="true" size={17} />
         <span>{t("settings.language")}</span>
       </div>
-      <div
+      <select
         aria-label={t("settings.languageGroup")}
-        className="segmented-control language-preference__control"
-        role="group"
+        className="language-preference__control"
+        disabled={disabled}
+        onChange={(event) => {
+          void setPreference(event.currentTarget.value as LocalePreference);
+        }}
+        value={preference}
       >
         {PREFERENCES.map((candidate) => (
-          <button
-            aria-pressed={preference === candidate}
-            disabled={disabled}
-            key={candidate}
-            onClick={() => void setPreference(candidate)}
-            type="button"
-          >
+          <option key={candidate} value={candidate}>
             {t(`settings.language.${candidate}`)}
-          </button>
+          </option>
         ))}
-      </div>
+      </select>
       {settingsState === "loading" ? (
         <span className="quiet-text" role="status">
           {t("settings.language.loading")}

@@ -1,0 +1,127 @@
+import type {
+  HistoryDetailV1,
+  HistoryFrameSummaryV1,
+} from "@onepix/contracts";
+import { useEffect, useRef, useState } from "react";
+
+import { useI18n } from "../../localization/LocaleProvider.js";
+import { nextFrameLimit } from "./history-controller.js";
+import type { HistoryDetailState } from "./HistoryWorkbench.js";
+
+const INITIAL_FRAME_LIMIT = 24;
+
+export interface HistoryPreviewPanelProps {
+  readonly detail: HistoryDetailV1 | undefined;
+  readonly onMediaFailure: () => void;
+  readonly state?: HistoryDetailState;
+}
+
+export function HistoryPreviewPanel({
+  detail,
+  onMediaFailure,
+  state = detail === undefined ? "empty" : "ready",
+}: HistoryPreviewPanelProps): React.JSX.Element {
+  const { t } = useI18n();
+  const refreshedTask = useRef<string | undefined>(undefined);
+  const [visibleFrames, setVisibleFrames] = useState(INITIAL_FRAME_LIMIT);
+  const taskId = detail?.summary.task_id;
+  useEffect(() => {
+    setVisibleFrames(INITIAL_FRAME_LIMIT);
+    refreshedTask.current = undefined;
+  }, [taskId]);
+
+  if (detail === undefined) {
+    const failed = state === "error";
+    return (
+      <section aria-labelledby="history-preview-heading" className="history-preview-panel">
+        <h2 id="history-preview-heading">{t("history.previewHeading")}</h2>
+        <div
+          className="history-media-unavailable"
+          role={failed ? "alert" : "status"}
+        >
+          {t(failed
+            ? "history.error.detail"
+            : state === "loading"
+            ? "history.loadingDetail"
+            : "history.previewUnavailable")}
+        </div>
+      </section>
+    );
+  }
+
+  const refreshMedia = (): void => {
+    if (refreshedTask.current === detail.summary.task_id) return;
+    refreshedTask.current = detail.summary.task_id;
+    onMediaFailure();
+  };
+
+  return (
+    <section aria-labelledby="history-preview-heading" className="history-preview-panel">
+      <h2 id="history-preview-heading">{t("history.previewHeading")}</h2>
+      {detail.final_media === undefined ? (
+        <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
+      ) : (
+        <video
+          aria-label={t("history.finalVideo")}
+          controls
+          onError={refreshMedia}
+          preload="metadata"
+          src={detail.final_media.url}
+        />
+      )}
+      <div className="history-preview-frames">
+        {detail.frames.slice(0, visibleFrames).map((frame) => (
+          <HistoryPreviewFrame
+            frame={frame}
+            key={frame.index}
+            onMediaFailure={refreshMedia}
+          />
+        ))}
+      </div>
+      {visibleFrames >= detail.frames.length ? null : (
+        <button
+          className="secondary-button history-preview-more"
+          onClick={() => setVisibleFrames((current) =>
+            nextFrameLimit(current, detail.frames.length)
+          )}
+          type="button"
+        >
+          {t("history.showMoreFrames")}
+        </button>
+      )}
+    </section>
+  );
+}
+
+function HistoryPreviewFrame({
+  frame,
+  onMediaFailure,
+}: {
+  readonly frame: HistoryFrameSummaryV1;
+  readonly onMediaFailure: () => void;
+}): React.JSX.Element {
+  const { t } = useI18n();
+  const number = frame.index + 1;
+  if (frame.media === undefined || frame.media_kind === null) {
+    return <span>{t("history.previewUnavailable")}</span>;
+  }
+  if (frame.media_kind === "video") {
+    return (
+      <video
+        aria-label={t("history.framePreview", { number })}
+        controls
+        onError={onMediaFailure}
+        preload="metadata"
+        src={frame.media.url}
+      />
+    );
+  }
+  return (
+    <img
+      alt={t("history.framePreview", { number })}
+      loading="lazy"
+      onError={onMediaFailure}
+      src={frame.media.url}
+    />
+  );
+}

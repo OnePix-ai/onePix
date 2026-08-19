@@ -3,7 +3,7 @@ import type {
   ImageToVideoCapabilityEntry,
   RendererCapabilityCatalog,
 } from "@onepix/contracts";
-import type { ResourceRef } from "@onepix/domain";
+import type { ResourceRef, TaskId } from "@onepix/domain";
 import { Images, Play } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -14,14 +14,18 @@ import { CapabilityProfileSelect } from
 import { providerOptionKey } from "../providers/provider-option.js";
 import { createImageToVideoPipelineRequest } from
   "./image-to-video-request.js";
+import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
-type Api = Window["onePix"];
+type Api = WorkspaceScopedOnePixApi;
 
 export interface ImageToVideoFormProps {
   readonly active: boolean;
   readonly api: Api;
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
+  readonly fileReference?: DirectFileReferenceValue;
+  readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -35,6 +39,8 @@ export function ImageToVideoForm({
   api,
   capabilityCatalog,
   capabilityCatalogLoading,
+  fileReference,
+  onPreparedTaskIdChange,
   onStartFailed,
   onStarted,
   onStarting,
@@ -131,6 +137,22 @@ export function ImageToVideoForm({
       },
     );
   }, [api, prepareCycle, recoveryCycle]);
+
+  useEffect(() => {
+    onPreparedTaskIdChange?.(preparedTaskId as TaskId | undefined);
+    return () => onPreparedTaskIdChange?.(undefined);
+  }, [onPreparedTaskIdChange, preparedTaskId]);
+
+  useEffect(() => {
+    if (
+      fileReference === undefined ||
+      fileReference.resource.task_id !== preparedTaskId ||
+      !fileReference.mediaType.startsWith("image/")
+    ) return;
+    setImages((current) => current.some(({ id }) => id === fileReference.resource.id)
+      ? current
+      : [...current, fileReference.resource].slice(0, 16));
+  }, [fileReference, preparedTaskId]);
 
   const selectImages = useCallback(async () => {
     const taskId = preparedTaskId;

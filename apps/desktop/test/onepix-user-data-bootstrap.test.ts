@@ -32,6 +32,9 @@ describe("prepareOnePixUserDataLayout", () => {
       layout.tasksRoot,
       layout.batchesRoot,
       layout.agentRoot,
+      layout.projectsRoot,
+      layout.workspaceRoot,
+      layout.projectLeasesRoot,
       layout.cacheRoot,
       layout.mediaCacheRoot,
     ]) {
