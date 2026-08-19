@@ -76,6 +76,24 @@ const repeatAttemptPattern = /^(?:[1-9]|1[0-9]|20)$/u;
 const repeatGenerationPattern =
   /^provider-core-generation-[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
 const repeatNoncePattern = /^[a-z0-9]{8,32}$/u;
+const providerCoreQuickCreateE2EProfileNames = Object.freeze([
+  "quick-create-direct-tts",
+  "quick-create-named-llm",
+  "quick-create-profile",
+  "quick-create-provider-instances",
+]);
+const providerCoreProjectDirectoryEnumerationScript = Object.freeze([
+  "const fs=require('node:fs');",
+  "const first=fs.statSync('.');",
+  "fs.writeSync(1,JSON.stringify({dev:String(first.dev),ino:String(first.ino)})+'\\n');",
+  "const directory=fs.opendirSync('.');let count=0;let entry;",
+  "while((entry=directory.readSync())!==null){",
+  "if(++count>5000){directory.closeSync();process.exit(76);}",
+  "fs.writeSync(1,JSON.stringify(entry.name)+'\\n');}",
+  "directory.closeSync();",
+  "const second=fs.statSync('.');",
+  "if(first.dev!==second.dev||first.ino!==second.ino)process.exit(75);",
+]).join("");
 const repeatWrapperPath = join(
   repositoryRoot,
   "scripts",
@@ -848,6 +866,58 @@ export function isProviderCoreQuickCreateElectronInvocationAllowed(context, args
   }
 }
 
+export function isProviderCoreOwnedDirectoryScanInvocationAllowed(context, args, options) {
+  try {
+    const capturedOptionKeys = options?.[childOptionOwnKeys];
+    const optionKeys = Array.isArray(capturedOptionKeys)
+      ? capturedOptionKeys
+      : Reflect.ownKeys(options ?? {});
+    if (
+      context?.phase !== "e2e" ||
+      !Array.isArray(args) ||
+      args.length !== 2 ||
+      args[0] !== "-e" ||
+      args[1] !== providerCoreProjectDirectoryEnumerationScript ||
+      optionKeys.some((key) => typeof key !== "string") ||
+      !sameArguments([...optionKeys].sort(), [
+        "cwd",
+        "encoding",
+        "env",
+        "maxBuffer",
+        "timeout",
+      ]) ||
+      options.encoding !== "utf8" ||
+      options.maxBuffer !== 2 * 1_024 * 1_024 ||
+      options.timeout !== 30_000 ||
+      typeof options.cwd !== "string" ||
+      !sameEnvironment(options.env, {
+        ...context.environment,
+        ELECTRON_RUN_AS_NODE: "1",
+      })
+    ) {
+      return false;
+    }
+    const repository = realpathSync(context.repositoryRoot);
+    if (repository !== context.repositoryRoot) return false;
+    const playwrightRoot = join(repository, "test-results", "playwright");
+    const cwd = realpathSync(options.cwd);
+    if (cwd !== options.cwd || !isExactPathDescendant(playwrightRoot, cwd)) {
+      return false;
+    }
+    const segments = relative(playwrightRoot, cwd).split(sep);
+    return segments.length >= 6 &&
+      /^e2e-quick-create\.electron-[A-Za-z0-9._-]+$/u.test(segments[0] ?? "") &&
+      providerCoreQuickCreateE2EProfileNames.includes(segments[1]) &&
+      segments[2] === "home" &&
+      segments[3] === ".onepix" &&
+      segments[4] === "data" &&
+      segments[5] === "workspace" &&
+      hasOnlyNonSymlinkDirectories(repository, cwd);
+  } catch {
+    return false;
+  }
+}
+
 function authorizeEsbuildArguments(
   context,
   boundary,
@@ -972,24 +1042,27 @@ function ownedE2EMediaPath(context, path, options = {}) {
     const child = relative(root, exact);
     const segments = child.split(sep);
     const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+    const homeLayout = segments.length === 9 &&
+      providerCoreQuickCreateE2EProfileNames.includes(segments[1]) &&
+      segments[2] === "home" &&
+      segments[3] === ".onepix" &&
+      segments[4] === "cache" &&
+      segments[5] === "media";
     if (
       child === "" ||
       child === ".." ||
       child.startsWith(`..${sep}`) ||
       isAbsolute(child) ||
-      segments.length !== 7 ||
-      segments[1] !== "quick-create-profile" ||
-      segments[2] !== "onepix" ||
-      segments[3] !== "media-workspaces" ||
-      !segments[4]?.startsWith("media-task-") ||
-      !uuid.test(segments[4].slice("media-task-".length))
+      !homeLayout ||
+      !segments[6]?.startsWith("media-task-") ||
+      !uuid.test(segments[6].slice("media-task-".length))
     ) {
       return false;
     }
     if (candidate) {
       if (
-        !segments[5]?.startsWith("candidate-") ||
-        !uuid.test(segments[5].slice("candidate-".length)) ||
+        !segments[7]?.startsWith("candidate-") ||
+        !uuid.test(segments[7].slice("candidate-".length)) ||
         basename(path) !== options.basename
       ) {
         return false;
@@ -1005,7 +1078,7 @@ function ownedE2EMediaPath(context, path, options = {}) {
         return error?.code === "ENOENT";
       }
     }
-    if (segments[5] !== "inputs") return false;
+    if (segments[7] !== "inputs") return false;
     const metadata = lstatSync(path);
     return metadata.isFile() && !metadata.isSymbolicLink();
   } catch {
@@ -1703,6 +1776,16 @@ function authorizeChildExecutable(
         nodeArgs,
         options,
       );
+      return resolved;
+    }
+    if (
+      boundary === "child_process.execFile" &&
+      isProviderCoreOwnedDirectoryScanInvocationAllowed(
+        context,
+        nodeArgs,
+        options,
+      )
+    ) {
       return resolved;
     }
     if (

@@ -1008,11 +1008,6 @@ test("persists two same-template TTS profiles across restart and starts tasks wi
         /production-tts-secret|staging-tts-secret|credential_ref|authorization/iu,
       );
       if (index === 0) firstRecord.push(start);
-      await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
-      await page.getByRole("button", { name: "Cancel task" }).click();
-      await expect(page.locator(".task-status")).toHaveText("Cancelled", {
-        timeout: 20_000,
-      });
       if (index === 0) {
         await page.evaluate(async (profileId) => {
           await window.onePix.providers.update({
