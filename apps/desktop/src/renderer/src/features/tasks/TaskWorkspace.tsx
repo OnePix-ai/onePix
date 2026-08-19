@@ -592,7 +592,7 @@ export function TaskWorkspace({
               type="button"
             >
               <SwatchBook aria-hidden="true" size={15} />
-              {t("nav.templates")}
+              {t("nav.renderStyles")}
             </button>
           )}
         </div>

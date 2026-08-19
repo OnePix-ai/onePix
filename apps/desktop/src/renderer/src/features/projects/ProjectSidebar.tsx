@@ -7,6 +7,7 @@ import {
   BookOpen,
   Brain,
   FolderPlus,
+  LayoutTemplate,
   Plus,
   RotateCcw,
   Settings,
@@ -263,6 +264,11 @@ function configurationEntries(
   readonly section: ConfigurationDestination;
 }[] {
   return [
+    {
+      icon: <LayoutTemplate aria-hidden="true" size={16} />,
+      label: t("workspace.configuration.templates"),
+      section: "templates",
+    },
     {
       icon: <Brain aria-hidden="true" size={16} />,
       label: t("workspace.configuration.memory"),

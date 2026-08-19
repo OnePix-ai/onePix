@@ -25,6 +25,7 @@ import {
   resourceRefSchema,
   templateBundleRefSchema,
   type ResourceRef,
+  type TaskTemplateRecordV1,
 } from "@onepix/domain";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -96,6 +97,32 @@ const EMPTY_HISTORY_PAGE = historyPageSchema.parse({
   total_pages: 0,
 });
 const PROJECT_WORKSPACE_ID = `project_${"a".repeat(26)}`;
+const PROJECT_TASK_TEMPLATE = {
+  created_at: "2026-08-19T00:00:00.000Z",
+  description: "Spring launch script",
+  display_name: "Spring launch preset",
+  draft: {
+    bgm_mode: "loop",
+    bgm_volume: 0.2,
+    concurrency: 1,
+    fps: 30,
+    kind: "script",
+    max_prompt_words: 60,
+    min_prompt_words: 30,
+    mode: "generate",
+    n_scenes: 5,
+    speech_speed: 1.2,
+    split_mode: "paragraph",
+    text: "Template launch story",
+    title: "Launch story",
+  },
+  project_id: PROJECT_WORKSPACE_ID,
+  revision: 0,
+  schema_version: 1,
+  task_display_title: "Spring launch task",
+  task_template_id: `task_template_${"p".repeat(26)}`,
+  updated_at: "2026-08-19T00:00:00.000Z",
+} as const satisfies TaskTemplateRecordV1;
 const PROJECT_HISTORY_TASK = historyTaskSummarySchema.parse({
   completed_at: "2026-08-15T02:01:05.000Z",
   created_at: "2026-08-15T02:00:00.000Z",
@@ -544,6 +571,9 @@ interface ApiHarness {
     readonly listener: (event: TaskEvent) => void;
     readonly taskId: string;
   }>;
+  readonly taskTemplateList: ReturnType<
+    typeof vi.fn<OnePixApi["taskTemplates"]["list"]>
+  >;
 }
 
 function deferred<Value>(): Deferred<Value> {
@@ -578,6 +608,8 @@ function createApiHarness(
     .mockImplementation(async (taskId) => ({ task_id: taskId }));
   const listTemplates = vi.fn<OnePixApi["templates"]["list"]>()
     .mockResolvedValue([TEMPLATE, SECOND_TEMPLATE, ASSET_TEMPLATE]);
+  const taskTemplateList = vi.fn<OnePixApi["taskTemplates"]["list"]>()
+    .mockResolvedValue([]);
   const resourceSelect = vi.fn<OnePixApi["resource"]["select"]>()
     .mockResolvedValue({ display_name: "audio.wav", resource: BGM });
   const resourceSelectAssets = vi.fn<OnePixApi["resource"]["selectAssets"]>()
@@ -737,7 +769,7 @@ function createApiHarness(
     },
     taskTemplates: {
       create: async () => { throw new Error("Quick Create does not manage templates"); },
-      list: async () => [],
+      list: taskTemplateList,
       remove: async () => ({ removed: true }),
       update: async () => { throw new Error("Quick Create does not manage templates"); },
     },
@@ -785,6 +817,7 @@ function createApiHarness(
     resume,
     start,
     subscriptions,
+    taskTemplateList,
   };
 }
 
@@ -1084,7 +1117,9 @@ describe("Standard Quick Create", () => {
       .toBeDefined();
     expect(within(main).queryByRole("heading", { name: "History" })).toBeNull();
 
-    await userEvent.click(within(main).getByRole("button", { name: "Templates" }));
+    await userEvent.click(within(main).getByRole("button", {
+      name: "Rendering styles",
+    }));
     expect(await within(main).findByRole("heading", { name: "Template preview" }))
       .toBeDefined();
     const context = screen.getByRole("complementary", { name: "Workspace context" });
@@ -1124,7 +1159,7 @@ describe("Standard Quick Create", () => {
     expect(screen.getByRole("button", { name: "New task" })).toBeDefined();
     expect(screen.getByText("Other")).toBeDefined();
     expect(screen.getByTestId("configuration-nav").textContent)
-      .toContain("MemoryKnowledgeSkill librarySettings");
+      .toContain("TemplatesMemoryKnowledgeSkill librarySettings");
     expect(screen.getAllByRole("separator")).toHaveLength(2);
 
     await user.click(await screen.findByRole("button", {
@@ -1162,6 +1197,29 @@ describe("Standard Quick Create", () => {
     expect(document.querySelector("#history")).toBeNull();
     expect(document.querySelector("#settings")).toBeNull();
     expect(screen.getByRole("heading", { name: "Project files" })).toBeDefined();
+    workbench.unmount();
+  });
+
+  it("opens project task templates from the pinned sidebar and applies one fresh draft", async () => {
+    const harness = createApiHarness();
+    harness.taskTemplateList.mockResolvedValue([PROJECT_TASK_TEMPLATE]);
+    const workbench = renderWorkbench(harness);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Templates" }));
+    expect(await screen.findByRole("heading", { name: "Task templates" })).toBeDefined();
+    await user.click(screen.getByRole("button", {
+      name: "Use for task: Spring launch preset",
+    }));
+
+    expect(await screen.findByRole("heading", { name: "Quick Create" })).toBeDefined();
+    expect(screen.getByRole("textbox", { name: "Task title" }))
+      .toHaveProperty("value", "Spring launch task");
+    expect(screen.getByRole("combobox", { name: "Project (optional)" }))
+      .toHaveProperty("value", PROJECT_WORKSPACE_ID);
+    expect(screen.getByRole("textbox", { name: "Script" }))
+      .toHaveProperty("value", "Template launch story");
+    expect(window.location.hash).toBe("#tasks");
     workbench.unmount();
   });
 
@@ -1398,7 +1456,7 @@ describe("Standard Quick Create", () => {
 
     expect(document.querySelector("#templates")).toBeNull();
     expect(document.querySelector("#tasks")).not.toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Templates" }));
+    await userEvent.click(screen.getByRole("button", { name: "Rendering styles" }));
     expect(document.querySelector("#tasks")).toBeNull();
     expect(document.querySelector("#templates")).not.toBeNull();
 
@@ -2480,7 +2538,7 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Create video" }));
     await screen.findByRole("progressbar", { name: "Task progress" });
     await waitFor(() => expect(
-      screen.getByRole("button", { name: "Templates" }),
+      screen.getByRole("button", { name: "Rendering styles" }),
     ).toHaveProperty("disabled", true));
 
     emit(workbench.harness, {
@@ -2548,7 +2606,7 @@ describe("Standard Quick Create", () => {
         .filter(([query]) => query.group?.kind === "other"),
     ).toHaveLength(otherHistoryCallsBeforeCompletion + 1));
     await waitFor(() => expect(
-      screen.getByRole("button", { name: "Templates" }),
+      screen.getByRole("button", { name: "Rendering styles" }),
     ).not.toHaveProperty("disabled", true));
     workbench.unmount();
   });

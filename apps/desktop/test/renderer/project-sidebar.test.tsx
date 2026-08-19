@@ -225,7 +225,7 @@ describe("ProjectSidebar", () => {
     expect(within(sidebar).getByText("其他")).toBeDefined();
     const configuration = within(sidebar).getByTestId("configuration-nav");
     expect([...configuration.querySelectorAll("button")].map(({ textContent }) => textContent))
-      .toEqual(["记忆", "知识库", "技能库", "设置"]);
+      .toEqual(["模板", "记忆", "知识库", "技能库", "设置"]);
     expect(within(sidebar).queryByText("配置")).toBeNull();
     expect(sidebar.children[2]?.classList.contains("project-scroll-region")).toBe(true);
     expect(sidebar.children[3]).toBe(configuration);

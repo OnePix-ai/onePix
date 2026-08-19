@@ -11,7 +11,8 @@ export type ConfigurationDestination =
   | "knowledge"
   | "memory"
   | "settings"
-  | "skills";
+  | "skills"
+  | "templates";
 
 export type WorkspaceDestination =
   | { readonly kind: "new-task" }
