@@ -1,6 +1,8 @@
 import {
+  modelDescriptorSchema,
   safeProviderProfileV4Schema,
   speechRequestSchema,
+  type ModelDescriptor,
   type SafeProviderProfileV4,
   type SpeechSynthesisRequest,
 } from "@onepix/model-ports";
@@ -23,6 +25,10 @@ export function pinTtsBinding(value: unknown): DirectTtsProtocolBinding {
 
 export function pinTtsProfile(value: unknown): SafeProviderProfileV4 {
   return pinWithSchema(value, safeProviderProfileV4Schema);
+}
+
+export function pinTtsModel(value: unknown): ModelDescriptor {
+  return pinWithSchema(value, modelDescriptorSchema);
 }
 
 export function pinTtsRequest(value: unknown): SpeechSynthesisRequest {

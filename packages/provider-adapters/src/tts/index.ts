@@ -1,4 +1,9 @@
 export {
+  DirectTtsAdapter,
+  snapshotDirectTtsAdapterDependencies,
+  type DirectTtsAdapterDependencies,
+} from "./adapter.js";
+export {
   directTtsProtocolBindingSchema,
   ttsBindingKey,
   type DirectTtsCredentialPlacement,
@@ -23,5 +28,10 @@ export {
 export {
   decodeTtsResponse,
   MAX_DIRECT_TTS_AUDIO_BYTES,
+  snapshotTtsHttpResponseMetadata,
   type DecodedTtsAudio,
 } from "./response.js";
+export {
+  createDirectTtsRegistration,
+  type DirectTtsRegistrationOptions,
+} from "./registration.js";

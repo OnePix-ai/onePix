@@ -70,7 +70,43 @@ export function decodeTtsResponse(
   }
 }
 
+export function snapshotTtsHttpResponseMetadata(
+  response: ProviderHttpResponse,
+): Readonly<Pick<ProviderHttpResponse, "headers" | "status">> {
+  try {
+    const snapshot = inspectTtsHttpResponse(response);
+    return Object.freeze({
+      headers: snapshot.headers,
+      status: snapshot.status,
+    });
+  } catch {
+    throw invalidResponse();
+  }
+}
+
 function snapshotTtsHttpResponse(response: ProviderHttpResponse): ProviderHttpResponse {
+  const inspected = inspectTtsHttpResponse(response);
+  if (
+    inspected.body_byte_length < 1 ||
+    inspected.body_byte_length > MAX_DIRECT_TTS_AUDIO_BYTES
+  ) {
+    throw invalidResponse();
+  }
+  const body = new Uint8Array(inspected.body_byte_length);
+  Uint8Array.prototype.set.call(body, inspected.body);
+  return Object.freeze({
+    body,
+    headers: inspected.headers,
+    status: inspected.status,
+  });
+}
+
+function inspectTtsHttpResponse(response: ProviderHttpResponse): Readonly<{
+  body: Uint8Array;
+  body_byte_length: number;
+  headers: Readonly<Record<string, string>>;
+  status: number;
+}> {
   if (!isPlainRecord(response)) throw invalidResponse();
   const expected = ["body", "headers", "status"] as const;
   const keys = Reflect.ownKeys(response);
@@ -89,8 +125,7 @@ function snapshotTtsHttpResponse(response: ProviderHttpResponse): ProviderHttpRe
   if (
     !(bodyValue instanceof Uint8Array) ||
     typeof byteLength !== "number" ||
-    byteLength < 1 ||
-    byteLength > MAX_DIRECT_TTS_AUDIO_BYTES ||
+    byteLength < 0 ||
     typeof status !== "number" ||
     !Number.isSafeInteger(status) ||
     status < 100 ||
@@ -98,10 +133,9 @@ function snapshotTtsHttpResponse(response: ProviderHttpResponse): ProviderHttpRe
   ) {
     throw invalidResponse();
   }
-  const body = new Uint8Array(byteLength);
-  Uint8Array.prototype.set.call(body, bodyValue);
   return Object.freeze({
-    body,
+    body: bodyValue,
+    body_byte_length: byteLength,
     headers: snapshotHeaders(headersValue),
     status,
   });

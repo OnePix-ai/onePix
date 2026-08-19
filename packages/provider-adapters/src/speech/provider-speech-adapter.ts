@@ -118,6 +118,23 @@ export class ProviderSpeechAdapter implements SpeechSynthesisPort {
         "Speech provider operation failed",
       );
     }
+    if (
+      error instanceof ProviderOperationError &&
+      error.failure.adapter.id === this.#adapter.id &&
+      error.failure.adapter.version === this.#adapter.version &&
+      error.failure.correlation_id === request.correlation_id &&
+      error.failure.model_id === this.#modelId &&
+      error.failure.provider_id === this.#providerId
+    ) {
+      return this.#failure(
+        error.failure.code,
+        request.correlation_id,
+        error.failure.phase,
+        error.failure.retryable,
+        "Speech provider operation failed",
+        error.failure.retry_after_ms,
+      );
+    }
     return this.#failure(
       "UPSTREAM_UNAVAILABLE",
       request.correlation_id,
@@ -143,6 +160,7 @@ export class ProviderSpeechAdapter implements SpeechSynthesisPort {
     phase: ProviderFailurePhase,
     retryable: boolean,
     detail: string,
+    retryAfterMs?: number,
   ): ProviderOperationError {
     return new ProviderOperationError(createProviderFailure({
       adapter: this.#adapter,
@@ -152,6 +170,7 @@ export class ProviderSpeechAdapter implements SpeechSynthesisPort {
       model_id: this.#modelId,
       phase,
       provider_id: this.#providerId,
+      ...(retryAfterMs === undefined ? {} : { retry_after_ms: retryAfterMs }),
       retryable,
     }));
   }
