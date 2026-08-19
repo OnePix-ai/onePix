@@ -144,6 +144,7 @@ describe("inline Agent planning workspace", () => {
     const user = userEvent.setup();
     const { container, unmount } = render(
       <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
         api={harness.api}
         utilityReady
         workflowCatalogRevision={0}
@@ -203,6 +204,7 @@ describe("inline Agent planning workspace", () => {
     const user = userEvent.setup();
     render(
       <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
         api={harness.api}
         utilityReady
         workflowCatalogRevision={0}
@@ -226,6 +228,7 @@ describe("inline Agent planning workspace", () => {
     const user = userEvent.setup();
     render(
       <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
         api={harness.api}
         utilityReady
         workflowCatalogRevision={0}
@@ -244,6 +247,7 @@ describe("inline Agent planning workspace", () => {
     const user = userEvent.setup();
     render(
       <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
         api={harness.api}
         utilityReady
         workflowCatalogRevision={0}
@@ -266,6 +270,7 @@ describe("inline Agent planning workspace", () => {
     const user = userEvent.setup();
     render(
       <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
         api={harness.api}
         utilityReady
         workflowCatalogRevision={0}

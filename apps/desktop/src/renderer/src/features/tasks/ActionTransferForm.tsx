@@ -1,5 +1,10 @@
 import type { ActionTransferCapabilityEntry } from "@onepix/contracts";
-import type { ResourceRef, TaskId } from "@onepix/domain";
+import {
+  defaultTaskTemplateDraft,
+  type ResourceRef,
+  type TaskId,
+  type TaskTemplateDraftV1,
+} from "@onepix/domain";
 import { Image, Play, Video } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -16,6 +21,7 @@ export interface ActionTransferFormProps {
   readonly active: boolean;
   readonly api: Api;
   readonly fileReference?: DirectFileReferenceValue;
+  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "transfer" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -29,6 +35,7 @@ export function ActionTransferForm({
   active,
   api,
   fileReference,
+  initialDraft,
   onPreparedTaskIdChange,
   onStartFailed,
   onStarted,
@@ -38,6 +45,7 @@ export function ActionTransferForm({
   workflowCatalogRevision,
 }: ActionTransferFormProps): React.JSX.Element {
   const { t } = useI18n();
+  const draft = initialDraft ?? defaultTaskTemplateDraft("transfer");
   const [capabilities, setCapabilities] = useState<
     readonly ActionTransferCapabilityEntry[]
   >([]);
@@ -46,7 +54,7 @@ export function ActionTransferForm({
   const [error, setError] = useState<MessageKey>();
   const [loading, setLoading] = useState(true);
   const [preparedTaskId, setPreparedTaskId] = useState<string>();
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(draft.prompt);
   const [recoveryCycle, setRecoveryCycle] = useState(0);
   const [referenceVideo, setReferenceVideo] = useState<ResourceRef>();
   const [selectedCapabilityKey, setSelectedCapabilityKey] = useState("");

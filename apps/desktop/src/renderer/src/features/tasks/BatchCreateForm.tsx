@@ -1,4 +1,8 @@
 import type { DesktopBatchCreateInputV1 } from "@onepix/contracts";
+import {
+  defaultTaskTemplateDraft,
+  type TaskTemplateDraftV1,
+} from "@onepix/domain";
 import { Play } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -18,6 +22,7 @@ type WorkflowCatalogEntry = Awaited<
 export interface BatchCreateFormProps {
   readonly active: boolean;
   readonly api: Api;
+  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "batch" }>;
   readonly onStartFailed: (input: DesktopBatchCreateInputV1) => void;
   readonly onStarted: (
     batchId: string,
@@ -31,6 +36,7 @@ export interface BatchCreateFormProps {
 export function BatchCreateForm({
   active,
   api,
+  initialDraft,
   onStartFailed,
   onStarted,
   onStarting,
@@ -38,15 +44,20 @@ export function BatchCreateForm({
   workflowCatalogRevision,
 }: BatchCreateFormProps): React.JSX.Element {
   const { t } = useI18n();
+  const draft = initialDraft ?? defaultTaskTemplateDraft("batch");
   const [error, setError] = useState<MessageKey>();
-  const [maxPromptWords, setMaxPromptWords] = useState(60);
-  const [minPromptWords, setMinPromptWords] = useState(30);
-  const [narrationMaxWords, setNarrationMaxWords] = useState(24);
-  const [narrationMinWords, setNarrationMinWords] = useState(8);
-  const [nScenes, setNScenes] = useState(5);
+  const [maxPromptWords, setMaxPromptWords] = useState(draft.max_prompt_words);
+  const [minPromptWords, setMinPromptWords] = useState(draft.min_prompt_words);
+  const [narrationMaxWords, setNarrationMaxWords] = useState(
+    draft.narration_max_words,
+  );
+  const [narrationMinWords, setNarrationMinWords] = useState(
+    draft.narration_min_words,
+  );
+  const [nScenes, setNScenes] = useState(draft.n_scenes);
   const [starting, setStarting] = useState(false);
-  const [text, setText] = useState("");
-  const [titlePrefix, setTitlePrefix] = useState("");
+  const [text, setText] = useState(draft.topics);
+  const [titlePrefix, setTitlePrefix] = useState(draft.title_prefix);
   const [visualMode, setVisualMode] = useState<"deterministic" | "registered">(
     "deterministic",
   );

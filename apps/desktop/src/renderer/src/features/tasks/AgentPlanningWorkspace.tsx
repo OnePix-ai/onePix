@@ -5,6 +5,11 @@ import {
   type AgentDocumentViewV1,
   type AgentSessionViewV1,
 } from "@onepix/contracts/agent";
+import type { TaskWorkspaceSelectionV1 } from "@onepix/contracts";
+import {
+  defaultTaskTemplateDraft,
+  type TaskTemplateDraftV1,
+} from "@onepix/domain";
 import { LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -42,25 +47,31 @@ function referencedContextScopes(
 
 interface AgentPlanningWorkspaceProps {
   readonly api: AgentApi;
+  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "agent" }>;
   readonly onActiveChange?: (active: boolean) => void;
   readonly onTaskStarted: (taskId: string) => void;
   readonly projectId?: string;
   readonly referencedDocument?: AgentDocumentViewV1;
   readonly utilityReady: boolean;
+  readonly workspace: TaskWorkspaceSelectionV1;
 }
 
 export function AgentPlanningWorkspace({
   api,
+  initialDraft,
   onActiveChange,
   onTaskStarted,
   projectId,
   referencedDocument,
   utilityReady,
+  workspace,
 }: AgentPlanningWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
   const controller = useAgentSession(api);
   const [editing, setEditing] = useState(true);
-  const [goal, setGoal] = useState("");
+  const [goal, setGoal] = useState(
+    (initialDraft ?? defaultTaskTemplateDraft("agent")).goal,
+  );
   const editedSession = useRef<string | undefined>(undefined);
   const goalRef = useRef<HTMLTextAreaElement>(null);
   const startedTask = useRef<string | undefined>(undefined);
@@ -113,13 +124,13 @@ export function AgentPlanningWorkspace({
     });
     const next = await controller.plan({
       request,
-      workspace: { display_title: "新任务", output_policy: "global" },
+      workspace,
     });
     if (next?.status === "awaiting_approval") {
       editedSession.current = undefined;
       setEditing(false);
     }
-  }, [available, controller, goal, goalValid, projectId]);
+  }, [available, controller, goal, goalValid, projectId, workspace]);
 
   const revise = useCallback(() => {
     const sessionId = controller.session?.agent_session_id;

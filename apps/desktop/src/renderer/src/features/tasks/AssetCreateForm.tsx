@@ -1,6 +1,10 @@
 import type { AssetBasedAssetInputV1 } from "@onepix/application";
 import type { TemplateSummary } from "@onepix/contracts";
-import type { TaskId } from "@onepix/domain";
+import {
+  defaultTaskTemplateDraft,
+  type TaskId,
+  type TaskTemplateDraftV1,
+} from "@onepix/domain";
 import { FileImage, Film, Images, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -19,6 +23,7 @@ export interface AssetCreateFormProps {
   readonly active: boolean;
   readonly api: Api;
   readonly fileReference?: DirectFileReferenceValue;
+  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "assets" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -31,6 +36,7 @@ export function AssetCreateForm({
   active,
   api,
   fileReference,
+  initialDraft,
   onPreparedTaskIdChange,
   onStartFailed,
   onStarted,
@@ -39,16 +45,19 @@ export function AssetCreateForm({
   utilityReady,
 }: AssetCreateFormProps): React.JSX.Element {
   const { t } = useI18n();
+  const draft = initialDraft ?? defaultTaskTemplateDraft("assets");
   const [assets, setAssets] = useState<readonly AssetBasedAssetInputV1[]>([]);
   const [error, setError] = useState<MessageKey>();
-  const [intent, setIntent] = useState("");
+  const [intent, setIntent] = useState(draft.intent);
   const [loading, setLoading] = useState(true);
   const [preparedTaskId, setPreparedTaskId] = useState<string>();
   const [recoveryCycle, setRecoveryCycle] = useState(0);
   const [starting, setStarting] = useState(false);
-  const [targetDurationSeconds, setTargetDurationSeconds] = useState(30);
+  const [targetDurationSeconds, setTargetDurationSeconds] = useState(
+    draft.target_duration_seconds,
+  );
   const [template, setTemplate] = useState<TemplateSummary>();
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(draft.title);
   const importGeneration = useRef(0);
   const mounted = useRef(false);
   const prepareGeneration = useRef(0);

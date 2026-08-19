@@ -1,4 +1,9 @@
-import type { ResourceRef, TaskId } from "@onepix/domain";
+import {
+  defaultTaskTemplateDraft,
+  type ResourceRef,
+  type TaskId,
+  type TaskTemplateDraftV1,
+} from "@onepix/domain";
 import { AudioLines, Image, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -16,6 +21,7 @@ export interface DigitalHumanFormProps {
   readonly active: boolean;
   readonly api: Api;
   readonly fileReference?: DirectFileReferenceValue;
+  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "avatar" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -28,6 +34,7 @@ export function DigitalHumanForm({
   active,
   api,
   fileReference,
+  initialDraft,
   onPreparedTaskIdChange,
   onStartFailed,
   onStarted,
@@ -36,20 +43,21 @@ export function DigitalHumanForm({
   utilityReady,
 }: DigitalHumanFormProps): React.JSX.Element {
   const { t } = useI18n();
+  const draft = initialDraft ?? defaultTaskTemplateDraft("avatar");
   const [character, setCharacter] = useState<ResourceRef>();
   const [error, setError] = useState<MessageKey>();
   const [loading, setLoading] = useState(true);
-  const [mode, setMode] = useState<"custom" | "product">("product");
+  const [mode, setMode] = useState<"custom" | "product">(draft.mode);
   const [preparedTaskId, setPreparedTaskId] = useState<string>();
   const [product, setProduct] = useState<ResourceRef>();
-  const [productName, setProductName] = useState("");
+  const [productName, setProductName] = useState(draft.product_name);
   const [recoveryCycle, setRecoveryCycle] = useState(0);
   const [referenceAudio, setReferenceAudio] = useState<ResourceRef>();
-  const [script, setScript] = useState("");
-  const [speechSpeed, setSpeechSpeed] = useState(1.2);
+  const [script, setScript] = useState(draft.script);
+  const [speechSpeed, setSpeechSpeed] = useState(draft.speech_speed);
   const [starting, setStarting] = useState(false);
-  const [userDirection, setUserDirection] = useState("");
-  const [voiceId, setVoiceId] = useState("zh-CN-YunjianNeural");
+  const [userDirection, setUserDirection] = useState(draft.user_direction);
+  const [voiceId, setVoiceId] = useState(draft.voice_id);
   const appliedFileReference = useRef<DirectFileReferenceValue | undefined>(undefined);
   const importGeneration = useRef({ audio: 0, character: 0, product: 0 });
   const mounted = useRef(false);

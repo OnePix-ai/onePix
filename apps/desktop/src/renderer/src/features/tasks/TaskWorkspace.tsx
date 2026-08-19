@@ -1,5 +1,8 @@
 import type { BatchEvent, TaskEvent } from "../../../../preload/api.js";
-import type { DesktopBatchCreateInputV1 } from "@onepix/contracts";
+import type {
+  DesktopBatchCreateInputV1,
+  TaskWorkspaceSelectionV1,
+} from "@onepix/contracts";
 import type { AgentDocumentViewV1 } from "@onepix/contracts";
 import type { TaskId } from "@onepix/domain";
 import {
@@ -16,6 +19,8 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { TemplateEntryRequest } from "../templates/template-entry.js";
+import type { TaskTemplateEntryRequest } from
+  "../task-templates/task-template-entry.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AssetCreateForm } from "./AssetCreateForm.js";
 import { ActionTransferForm } from "./ActionTransferForm.js";
@@ -43,6 +48,7 @@ import type {
 type Api = WorkspaceScopedOnePixApi;
 
 interface TaskWorkspaceProps {
+  readonly agentWorkspace: TaskWorkspaceSelectionV1;
   readonly api: Api;
   readonly contextControls?: React.ReactNode;
   readonly defaultCreationSurface?: "agent" | "direct";
@@ -52,6 +58,7 @@ interface TaskWorkspaceProps {
   ) => void) | undefined;
   readonly onOpenTemplates?: (() => void) | undefined;
   readonly projectId?: string;
+  readonly taskTemplateEntry?: TaskTemplateEntryRequest;
   readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision: number;
@@ -77,6 +84,7 @@ interface BatchSubscriptionOwner extends SubscriptionOwnerBase {
 type SubscriptionOwner = BatchSubscriptionOwner | TaskSubscriptionOwner;
 
 export function TaskWorkspace({
+  agentWorkspace,
   api,
   contextControls,
   defaultCreationSurface = "direct",
@@ -84,20 +92,26 @@ export function TaskWorkspace({
   onFileReferenceTargetChange,
   onOpenTemplates,
   projectId,
+  taskTemplateEntry,
   templateEntry,
   utilityReady,
   workflowCatalogRevision,
 }: TaskWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
+  const initialTaskDraft = taskTemplateEntry?.template.draft;
   const [activity, setActivity] = useState<TaskActivityState>();
   const [batchActivity, setBatchActivity] = useState<BatchActivityState>();
   const [agentActive, setAgentActive] = useState(false);
   const [creationSurface, setCreationSurface] = useState<"agent" | "direct">(
-    defaultCreationSurface,
+    initialTaskDraft === undefined
+      ? defaultCreationSurface
+      : initialTaskDraft.kind === "agent" ? "agent" : "direct",
   );
   const [creationKind, setCreationKind] = useState<
     "assets" | "avatar" | "batch" | "motion" | "script" | "transfer"
-  >("script");
+  >(initialTaskDraft === undefined || initialTaskDraft.kind === "agent"
+    ? "script"
+    : initialTaskDraft.kind);
   const [prepareCycle, setPrepareCycle] = useState(0);
   const [preparedTaskId, setPreparedTaskId] = useState<TaskId>();
   const [directFileReference, setDirectFileReference] =
@@ -656,16 +670,23 @@ export function TaskWorkspace({
         {creationSurface === "agent" ? (
           <AgentPlanningWorkspace
             api={api.agent}
+            {...(initialTaskDraft?.kind === "agent"
+              ? { initialDraft: initialTaskDraft }
+              : {})}
             onActiveChange={setAgentActive}
             onTaskStarted={onStarted}
             {...(projectId === undefined ? {} : { projectId })}
             {...(agentDocument === undefined ? {} : { referencedDocument: agentDocument })}
             utilityReady={utilityReady}
+            workspace={agentWorkspace}
           />
         ) : creationKind === "script" ? (
           <QuickCreateForm
             active={active}
             api={api}
+            {...(initialTaskDraft?.kind === "script"
+              ? { initialDraft: initialTaskDraft }
+              : {})}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -680,6 +701,9 @@ export function TaskWorkspace({
           <AssetCreateForm
             active={active}
             api={api}
+            {...(initialTaskDraft?.kind === "assets"
+              ? { initialDraft: initialTaskDraft }
+              : {})}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -692,6 +716,9 @@ export function TaskWorkspace({
           <DigitalHumanForm
             active={active}
             api={api}
+            {...(initialTaskDraft?.kind === "avatar"
+              ? { initialDraft: initialTaskDraft }
+              : {})}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -704,6 +731,9 @@ export function TaskWorkspace({
           <ImageToVideoForm
             active={active}
             api={api}
+            {...(initialTaskDraft?.kind === "motion"
+              ? { initialDraft: initialTaskDraft }
+              : {})}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -717,6 +747,9 @@ export function TaskWorkspace({
           <ActionTransferForm
             active={active}
             api={api}
+            {...(initialTaskDraft?.kind === "transfer"
+              ? { initialDraft: initialTaskDraft }
+              : {})}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -730,6 +763,9 @@ export function TaskWorkspace({
           <BatchCreateForm
             active={active}
             api={api}
+            {...(initialTaskDraft?.kind === "batch"
+              ? { initialDraft: initialTaskDraft }
+              : {})}
             onStartFailed={onBatchStartFailed}
             onStarted={onBatchStarted}
             onStarting={onBatchStarting}

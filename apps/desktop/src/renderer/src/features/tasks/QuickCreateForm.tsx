@@ -1,11 +1,13 @@
 import { createStandardInput, type StandardDraftInputV1 } from "@onepix/application";
 import type { TemplateSummary } from "@onepix/contracts";
 import {
+  defaultTaskTemplateDraft,
   pipelineRequestSchema,
   templateBundleRefSchema,
   type PipelineRequestV1,
   type ResourceRef,
   type TaskId,
+  type TaskTemplateDraftV1,
   type TemplateBundleRef,
 } from "@onepix/domain";
 import { Music, Play, Upload } from "lucide-react";
@@ -34,6 +36,7 @@ export interface QuickCreateFormProps {
   readonly active: boolean;
   readonly api: Api;
   readonly fileReference?: DirectFileReferenceValue;
+  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "script" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -48,6 +51,7 @@ export function QuickCreateForm({
   active,
   api,
   fileReference,
+  initialDraft,
   onPreparedTaskIdChange,
   onStartFailed,
   onStarted,
@@ -58,29 +62,32 @@ export function QuickCreateForm({
   workflowCatalogRevision,
 }: QuickCreateFormProps): React.JSX.Element {
   const { t } = useI18n();
+  const draft = initialDraft ?? defaultTaskTemplateDraft("script");
   const [bgm, setBgm] = useState<SelectedAudio>();
-  const [bgmMode, setBgmMode] = useState<"loop" | "truncate">("loop");
-  const [bgmVolume, setBgmVolume] = useState(0.2);
-  const [concurrency, setConcurrency] = useState(1);
+  const [bgmMode, setBgmMode] = useState<"loop" | "truncate">(draft.bgm_mode);
+  const [bgmVolume, setBgmVolume] = useState(draft.bgm_volume);
+  const [concurrency, setConcurrency] = useState(draft.concurrency);
   const [error, setError] = useState<MessageKey>();
-  const [fps, setFps] = useState(30);
+  const [fps, setFps] = useState(draft.fps);
   const [loading, setLoading] = useState(true);
-  const [maxPromptWords, setMaxPromptWords] = useState(60);
-  const [minPromptWords, setMinPromptWords] = useState(30);
-  const [mode, setMode] = useState<"fixed" | "generate">("generate");
-  const [nScenes, setNScenes] = useState(5);
+  const [maxPromptWords, setMaxPromptWords] = useState(draft.max_prompt_words);
+  const [minPromptWords, setMinPromptWords] = useState(draft.min_prompt_words);
+  const [mode, setMode] = useState<"fixed" | "generate">(draft.mode);
+  const [nScenes, setNScenes] = useState(draft.n_scenes);
   const [preparedTaskId, setPreparedTaskId] = useState<string>();
   const [referenceAudio, setReferenceAudio] = useState<SelectedAudio>();
   const [recoveryCycle, setRecoveryCycle] = useState(0);
   const [selectionKey, setSelectionKey] = useState("");
   const [speechMode, setSpeechMode] = useState<"local" | "workflow">("local");
   const [speechWorkflowKey, setSpeechWorkflowKey] = useState("");
-  const [speechSpeed, setSpeechSpeed] = useState(1.2);
-  const [splitMode, setSplitMode] = useState<"line" | "paragraph" | "sentence">("paragraph");
+  const [speechSpeed, setSpeechSpeed] = useState(draft.speech_speed);
+  const [splitMode, setSplitMode] = useState<"line" | "paragraph" | "sentence">(
+    draft.split_mode,
+  );
   const [starting, setStarting] = useState(false);
   const [templates, setTemplates] = useState<readonly TemplateSummary[]>([]);
-  const [text, setText] = useState("");
-  const [title, setTitle] = useState("");
+  const [text, setText] = useState(draft.text);
+  const [title, setTitle] = useState(draft.title);
   const [visualMode, setVisualMode] = useState<"deterministic" | "registered">("deterministic");
   const [visualWorkflowKey, setVisualWorkflowKey] = useState("");
   const [workflowCatalog, setWorkflowCatalog] = useState<readonly WorkflowCatalogEntry[]>([]);
