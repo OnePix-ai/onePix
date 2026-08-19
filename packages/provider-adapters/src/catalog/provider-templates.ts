@@ -21,6 +21,10 @@ import {
   type LlmProtocolBinding,
 } from "../llm/binding.js";
 import { listLlmProtocolBindings } from "../llm/catalog.js";
+import {
+  listTtsProviderBindings,
+  type DirectTtsProtocolBinding,
+} from "../tts/index.js";
 
 const BUILT_IN_VERSION = "1.0.0";
 const TEMPLATE_VERSION = 1;
@@ -231,6 +235,150 @@ function edgeSpeechTemplate(): ProviderTemplate {
     provider_id: "edge-speech",
     template_id: "edge-speech",
     template_version: TEMPLATE_VERSION,
+  });
+}
+
+interface DirectTtsTemplateMetadata {
+  readonly credentialKind: ProviderTemplate["profile_defaults"]["credential_kind"];
+  readonly displayName: string;
+  readonly endpoint: ProviderTemplate["profile_defaults"]["endpoint"];
+  readonly fields?: ProviderTemplate["editable_fields"];
+  readonly modelId: string;
+}
+
+const DIRECT_TTS_ADAPTER = { id: "direct-tts", version: BUILT_IN_VERSION } as const;
+const directTtsTemplateMetadata: Readonly<Record<string, DirectTtsTemplateMetadata>> =
+  Object.freeze({
+    "azure-ai-speech": {
+      credentialKind: "api-key",
+      displayName: "Azure AI Speech",
+      endpoint: {
+        kind: "https",
+        origin: "https://replace-me.tts.speech.microsoft.com",
+        proxy: null,
+      },
+      fields: [{
+        endpoint_policy: "single-label-https-suffix",
+        hostname_suffixes: ["tts.speech.microsoft.com"],
+        kind: "origin",
+        name: "origin",
+        placeholder: "https://replace-me.tts.speech.microsoft.com",
+      }],
+      modelId: "azure-neural-tts",
+    },
+    "chatterbox-local": {
+      credentialKind: "none",
+      displayName: "Chatterbox Local",
+      endpoint: {
+        kind: "local-http",
+        origin: "http://127.0.0.1:5001",
+        proxy: null,
+      },
+      fields: [{ kind: "origin", name: "origin" }],
+      modelId: "chatterbox",
+    },
+    elevenlabs: {
+      credentialKind: "api-key",
+      displayName: "ElevenLabs",
+      endpoint: {
+        kind: "https",
+        origin: "https://api.elevenlabs.io",
+        proxy: null,
+      },
+      modelId: "eleven_multilingual_v2",
+    },
+    "google-gemini-tts": {
+      credentialKind: "api-key",
+      displayName: "Google Gemini TTS",
+      endpoint: {
+        kind: "https",
+        origin: "https://generativelanguage.googleapis.com",
+        proxy: null,
+      },
+      modelId: "gemini-3.1-flash-tts-preview",
+    },
+    "minimax-tts": {
+      credentialKind: "bearer",
+      displayName: "MiniMax TTS",
+      endpoint: {
+        kind: "https",
+        origin: "https://api.minimax.io",
+        proxy: null,
+      },
+      fields: [{
+        kind: "origin",
+        name: "origin",
+        options: [
+          "https://api-bj.minimaxi.com",
+          "https://api-uw.minimax.io",
+          "https://api.minimax.io",
+          "https://api.minimaxi.com",
+        ],
+      }],
+      modelId: "speech-2.8-hd",
+    },
+    "siliconflow-speech": {
+      credentialKind: "bearer",
+      displayName: "SiliconFlow Speech",
+      endpoint: {
+        kind: "https",
+        origin: "https://api.siliconflow.cn",
+        proxy: null,
+      },
+      modelId: "fnlp/MOSS-TTSD-v0.5",
+    },
+    "xiaomi-mimo-tts": {
+      credentialKind: "api-key",
+      displayName: "Xiaomi MiMo TTS",
+      endpoint: {
+        kind: "https",
+        origin: "https://api.xiaomimimo.com",
+        proxy: null,
+      },
+      modelId: "mimo-v2.5-tts",
+    },
+  });
+
+function directTtsTemplate(binding: DirectTtsProtocolBinding): ProviderTemplate {
+  const metadata = directTtsTemplateMetadata[binding.provider_id];
+  if (metadata === undefined) {
+    throw new TypeError("Direct TTS template metadata is unavailable");
+  }
+  return providerTemplateSchema.parse({
+    capabilities: ["speech"],
+    display_name: metadata.displayName,
+    editable_fields: [
+      {
+        default: binding.base_path,
+        kind: "enum",
+        name: "base_path",
+        options: [binding.base_path],
+      },
+      ...(metadata.fields ?? []),
+      { kind: "model-id", name: "model_id" },
+    ],
+    profile_defaults: {
+      adapter: DIRECT_TTS_ADAPTER,
+      credential_kind: metadata.credentialKind,
+      enabled: false,
+      endpoint: metadata.endpoint,
+      limits: { ...DEFAULT_LIMITS, concurrency: 1 },
+      models: [model(
+        DIRECT_TTS_ADAPTER,
+        binding.provider_id,
+        metadata.modelId,
+        "provider-managed",
+        "speech",
+        ["text"],
+        ["audio"],
+        {},
+        true,
+      )],
+      result_origins: [],
+    },
+    provider_id: binding.provider_id,
+    template_id: binding.template_id,
+    template_version: binding.template_version,
   });
 }
 
@@ -628,6 +776,9 @@ const providerTemplates = Object.freeze([
   runningHubTemplate(),
   volcengineArkTemplate(),
   ...listLlmProtocolBindings().map(namedLlmTemplate),
+  ...listTtsProviderBindings()
+    .filter((binding): binding is DirectTtsProtocolBinding => binding.kind === "direct-http")
+    .map(directTtsTemplate),
 ].sort((left, right) =>
   left.template_id < right.template_id
     ? -1
