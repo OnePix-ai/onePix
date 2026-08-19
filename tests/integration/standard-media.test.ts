@@ -56,6 +56,12 @@ const net = require("node:net") as typeof import("node:net");
 const tls = require("node:tls") as typeof import("node:tls");
 const execFileAsync = promisify(execFile);
 const runningHubTaskId = "task_00000000000000000000000004";
+const fixtureProfileId = "provider_profile_00000000000000000000000000";
+const fixtureSelection = Object.freeze({
+  model_id: "fixture",
+  profile_id: fixtureProfileId,
+  provider_id: "deterministic",
+});
 
 describe("Standard real-media Utility integration", () => {
   let artifactStore: FsArtifactStore;
@@ -278,6 +284,7 @@ describe("Standard real-media Utility integration", () => {
       text: "First workflow segment.\n\nSecond workflow segment.",
       visual: {
         model_id: "fixture",
+        profile_id: fixtureProfileId,
         provider_id: "runninghub",
         workflow_id: "workflow.image.runninghub",
       },
@@ -311,14 +318,23 @@ describe("Standard real-media Utility integration", () => {
           : 1,
       },
       mode: "fixed" as const,
-      schema_version: 1 as const,
+      schema_version: 2 as const,
+      speech: {
+        mode: "direct" as const,
+        selection: fixtureSelection,
+      },
       template: {
         digest: entry.digest,
         id: entry.id,
         version: entry.version,
       },
       text: scenario.text,
-      ...("visual" in scenario ? { visual: scenario.visual } : {}),
+      text_selection: fixtureSelection,
+      visual: "visual" in scenario
+        ? scenario.visual
+        : scenario.templateId.includes(".static-")
+          ? { mode: "none" as const }
+          : fixtureSelection,
     };
     const input = createStandardInput(draft, {
       defaultTemplate: templateBundleRefSchema.parse({

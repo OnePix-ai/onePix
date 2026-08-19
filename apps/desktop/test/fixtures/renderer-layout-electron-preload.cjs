@@ -1189,6 +1189,12 @@ contextBridge.exposeInMainWorld("onePix", {
         operation: "refreshModels",
         profileId,
       }),
+    refreshVoices: async (profileId, modelId) =>
+      ipcRenderer.invoke(providerFixtureChannel, {
+        modelId,
+        operation: "refreshVoices",
+        profileId,
+      }),
     remove: async (command) => ipcRenderer.invoke(providerFixtureChannel, {
       command,
       operation: "remove",
@@ -1219,6 +1225,12 @@ contextBridge.exposeInMainWorld("onePix", {
       command,
       operation: "update",
     }),
+    voices: async (profileId, modelId) =>
+      ipcRenderer.invoke(providerFixtureChannel, {
+        modelId,
+        operation: "voices",
+        profileId,
+      }),
     workflowCatalog: async () => ipcRenderer.invoke(providerFixtureChannel, {
       operation: "workflowCatalog",
     }),

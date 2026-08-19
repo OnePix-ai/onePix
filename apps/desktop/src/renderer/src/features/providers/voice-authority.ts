@@ -1,9 +1,11 @@
 import type { CapabilitySelection, DraftSpeechInput } from "@onepix/application";
+import type {
+  RendererCapabilityCatalogEntry,
+} from "@onepix/contracts";
 import {
   providerVoiceCatalogResultSchema,
   type ProviderVoiceCatalogResult,
-  type RendererCapabilityCatalogEntry,
-} from "@onepix/contracts";
+} from "@onepix/contracts/provider-voice-catalog";
 import { voiceIdSchema, type VoiceId } from "@onepix/model-ports";
 
 import { isProfileScopedVoiceSelection } from "./provider-option.js";

@@ -73,21 +73,29 @@ async function crashUtility(app: ElectronApplication): Promise<void> {
 }
 
 async function waitForReady(page: Page): Promise<void> {
-  await expect(page.getByText("Utility ready")).toBeVisible({ timeout: 20_000 });
+  await expect.poll(() => page.evaluate(async () => {
+    try {
+      await window.onePix.health.get();
+      return true;
+    } catch {
+      return false;
+    }
+  }), { timeout: 20_000 }).toBe(true);
 }
 
 async function useEnglish(page: Page): Promise<void> {
-  await page.locator("[data-onepix-workbench='ready']").waitFor();
-  await page.evaluate(async () => {
-    const current = await window.onePix.settings.get();
-    await window.onePix.settings.update({ ...current, ui_language: "en-US" });
-  });
-  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.getByTestId("configuration-nav").getByRole("button", {
+    name: /^(?:Settings|设置)$/u,
+  }).click();
+  const language = page.locator(".language-preference__control");
+  await language.waitFor();
+  await language.selectOption("en-US");
   await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
+  await page.locator(".new-task-button").click();
 }
 
 async function enterAgent(page: Page): Promise<void> {
-  await page.getByRole("radio", { name: "Agent" }).click();
+  await page.getByRole("radio", { exact: true, name: "Smart" }).click();
   await expect(page.getByRole("textbox", {
     name: "Describe what you want to create",
   })).toBeVisible();
@@ -237,17 +245,13 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     await expect.poll(async () => (await diagnostics(app)).utilityReady, {
       timeout: 20_000,
     }).toBe(true);
-    await page.reload({ waitUntil: "domcontentloaded" });
     await waitForReady(page);
-    await expect.poll(async () => (await diagnostics(app)).activeAgentSubscriptions).toBe(0);
-    await enterAgent(page);
-    await expect(page.getByRole("heading", { name: "Plan review" })).toBeVisible({
+    await expect.poll(async () => (await diagnostics(app)).activeAgentSubscriptions).toBe(1);
+    await expect(page.getByText("Plan needs revision")).toBeVisible({
       timeout: 20_000,
     });
-    await expect(page.getByText("Exact provider profile unavailable"))
-      .toHaveCount(3);
     await expect(page.getByRole("button", { name: "Approve and run" }))
-      .toBeDisabled();
+      .toHaveCount(0);
     const authoritativeRejection = await page.evaluate(async () => {
       const current = await window.onePix.agent.current();
       const session = current.session;
@@ -273,8 +277,7 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
       }
     });
     expect(authoritativeRejection).toEqual({ accepted: false });
-    await expect(page.getByText("Exact provider profile unavailable"))
-      .toHaveCount(3);
+    await expect(page.getByText("Plan needs revision")).toBeVisible();
     expect((await diagnostics(app)).taskStarts).toHaveLength(0);
 
     await app.evaluate(() => {
@@ -284,9 +287,9 @@ test("runs the inline Agent flow offline with cancellation and restart recovery"
     await expect.poll(async () => (await diagnostics(app)).utilityReady, {
       timeout: 20_000,
     }).toBe(true);
-    await page.reload({ waitUntil: "domcontentloaded" });
     await waitForReady(page);
-    await enterAgent(page);
+    await expect(page.getByRole("button", { name: "Plan" })).toBeEnabled();
+    await page.getByRole("button", { name: "Plan" }).click();
     await waitForReview(page);
     await expect(page.getByText(/^Production —/u)).toHaveCount(3);
     await expect(page.getByText(AGENT_SELECTION.profile_id, { exact: true }))
@@ -361,7 +364,7 @@ test("keeps Direct creation available when Agent planning has no provider", asyn
     await enterAgent(page);
     await expect(page.getByText("Agent planning unavailable")).toBeVisible();
     await expect(page.getByRole("button", { name: "Plan" })).toBeDisabled();
-    await page.getByRole("radio", { name: "Direct" }).click();
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
     await expect(page.getByRole("group", { name: "Source type" })).toBeVisible();
   } finally {
     await electronApp?.close();

@@ -58,7 +58,7 @@ export function AgentPlanningWorkspace({
   utilityReady,
 }: AgentPlanningWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
-  const controller = useAgentSession(api);
+  const controller = useAgentSession(api, utilityReady);
   const [editing, setEditing] = useState(true);
   const [goal, setGoal] = useState("");
   const editedSession = useRef<string | undefined>(undefined);

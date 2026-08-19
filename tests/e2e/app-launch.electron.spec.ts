@@ -54,8 +54,9 @@ async function useEnglish(page: Page): Promise<void> {
   await page.getByTestId("configuration-nav").getByRole("button", {
     name: /^(?:Settings|设置)$/u,
   }).click();
-  await page.locator(".language-preference__control").waitFor();
-  await page.getByRole("button", { exact: true, name: "English" }).click();
+  const language = page.locator(".language-preference__control");
+  await language.waitFor();
+  await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
     .toBe("en-US");
 }
@@ -67,6 +68,7 @@ interface ElectronFixtures {
   profilePath: string;
   resourcesPath: string | undefined;
   runtimeLog: string[];
+  standardPipelineFixtureCapabilities: boolean;
 }
 
 interface MainDiagnosticsSnapshot {
@@ -159,7 +161,15 @@ const test = base.extend<ElectronFixtures>({
   runtimeLog: async ({}, use) => {
     await use([]);
   },
-  electronApp: async ({ profilePath, resourcesPath, runtimeLog }, use) => {
+  standardPipelineFixtureCapabilities: async ({}, use) => {
+    await use(false);
+  },
+  electronApp: async ({
+    profilePath,
+    resourcesPath,
+    runtimeLog,
+    standardPipelineFixtureCapabilities,
+  }, use) => {
     const electronApp = await electron.launch({
       args: onePixElectronArgs(profilePath, [
         "--force-color-profile=srgb",
@@ -170,6 +180,9 @@ const test = base.extend<ElectronFixtures>({
       env: {
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
+        ...(standardPipelineFixtureCapabilities
+          ? { ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1" }
+          : {}),
         ...(resourcesPath === undefined
           ? {}
           : { ONEPIX_E2E_RESOURCES_ROOT: resourcesPath }),
@@ -211,6 +224,12 @@ const previewTest = test.extend({
     );
     await writePreviewBundle(resourcesPath);
     await use(resourcesPath);
+  },
+});
+
+const failureTest = test.extend({
+  standardPipelineFixtureCapabilities: async ({}, use) => {
+    await use(true);
   },
 });
 
@@ -567,10 +586,10 @@ test("persists provider settings and encrypted credentials without echo", async 
 
   const directUpdate = await page.evaluate(
     async ({ providerUrl: url, secret: apiKey }) => {
-      const profile = (await window.onePix.providers.list())[0];
-      if (profile === undefined) {
-        throw new Error("Provider profile is unavailable");
-      }
+      const profile = await window.onePix.providers.create({
+        alias: "Persistent custom provider",
+        template_id: "openai-compatible",
+      });
       const credential = await window.onePix.providers.setCredential(
         profile.profile_id,
         { kind: "bearer", secret: apiKey },
@@ -607,7 +626,7 @@ test("persists provider settings and encrypted credentials without echo", async 
   await page.evaluate(() => window.history.replaceState(null, "", "/index.html"));
   await page.reload({ waitUntil: "domcontentloaded" });
   await expectSecureLaunch(electronApp, page);
-  await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
+  await page.getByRole("button", { name: /^Persistent custom provider/u }).click();
   await expect(page.getByLabel("Base URL")).toHaveValue(providerUrl);
   await expect(page.getByLabel("API key")).toHaveValue("");
   expect(await page.locator("body").textContent()).not.toContain(secret);
@@ -674,16 +693,18 @@ test("persists provider settings and encrypted credentials without echo", async 
   expect(await filesContaining(profilePath, secret)).toEqual([]);
 });
 
-previewTest("survives a Utility crash after a task failure", async ({
+failureTest("survives a Utility crash after a task failure", async ({
   electronApp,
   page,
 }, testInfo) => {
-  previewTest.setTimeout(120_000);
+  failureTest.setTimeout(120_000);
   await expectSecureLaunch(electronApp, page);
   await page.locator(".new-task-button").click();
   await page.getByRole("radio", { exact: true, name: "Manual" }).click();
 
-  await page.getByRole("textbox", { name: "Script" }).fill("Utility crash recovery");
+  await page.getByRole("textbox", { name: "Script" }).fill(
+    "[onepix-fixture-fail-until-resume] Utility crash recovery",
+  );
   await page.getByRole("button", { name: "Create video" }).click();
   await expect(page.locator(".task-status")).toHaveText("Failed");
   await expect(page.getByRole("heading", { name: "Pipeline failed" })).toBeVisible();

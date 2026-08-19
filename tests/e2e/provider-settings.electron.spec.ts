@@ -502,7 +502,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
   }
 });
 
-test("persists two same-named-LLM aliases with stable safe identities across restart", async ({}, testInfo) => {
+test("persists same-template LLM and TTS aliases with stable safe identities across restart", async ({}, testInfo) => {
   const profilePath = testInfo.outputPath("aliased-provider-profile");
   let firstApp: ElectronApplication | undefined;
   let restartedApp: ElectronApplication | undefined;
@@ -527,6 +527,27 @@ test("persists two same-named-LLM aliases with stable safe identities across res
         .toHaveCount(0);
     }
 
+    for (const alias of ["Narration Production", "Narration Staging"]) {
+      await first.page.getByRole("button", { name: "Add provider" }).click();
+      await first.page.getByLabel("Provider type").selectOption("chatterbox-local");
+      await first.page.getByLabel("Alias").fill(alias);
+      await expect(first.page.getByLabel("Base URL")).toHaveValue(
+        "http://127.0.0.1:5001",
+      );
+      await first.page.getByRole("button", { name: "Create provider" }).click();
+      const row = first.page.getByRole("button", { name: new RegExp(`^${alias}`, "u") });
+      await expect(row).toBeVisible();
+      await expect(first.page.getByRole("form", { name: "Add provider" }))
+        .toHaveCount(0);
+      const enable = first.page.getByRole("button", { name: `Enable ${alias}` });
+      if (await enable.count() === 0) await row.click();
+      await enable.click();
+      await expect(first.page.locator("[data-provider-status]")).toHaveText("Enabled");
+      await expect(first.page.getByText("Custom voice IDs are supported.")).toBeVisible();
+      await expect(first.page.getByRole("button", { name: "Refresh voices" })).toBeEnabled();
+      await row.click();
+    }
+
     const beforeRestart = await providerDiagnostics(firstApp);
     const createdBefore = beforeRestart.profileIdentities.filter(
       ({ provider_id }) => provider_id === "openai",
@@ -535,6 +556,14 @@ test("persists two same-named-LLM aliases with stable safe identities across res
     expect(new Set(createdBefore.map(({ profile_id }) => profile_id)).size).toBe(2);
     expect(createdBefore.every(({ model_id, provider_id }) =>
       model_id === "openai-fixture-model" && provider_id === "openai"
+    )).toBe(true);
+    const speechBefore = beforeRestart.profileIdentities.filter(
+      ({ provider_id }) => provider_id === "chatterbox-local",
+    );
+    expect(speechBefore).toHaveLength(2);
+    expect(new Set(speechBefore.map(({ profile_id }) => profile_id)).size).toBe(2);
+    expect(speechBefore.every(({ model_id, provider_id }) =>
+      model_id === "chatterbox" && provider_id === "chatterbox-local"
     )).toBe(true);
 
     await firstApp.close();
@@ -550,6 +579,9 @@ test("persists two same-named-LLM aliases with stable safe identities across res
     const createdAfter = afterRestart.profileIdentities.filter(
       ({ provider_id }) => provider_id === "openai",
     );
+    const speechAfter = afterRestart.profileIdentities.filter(
+      ({ provider_id }) => provider_id === "chatterbox-local",
+    );
 
     expect(createdAfter.map(({ model_id, profile_id, provider_id }) => ({
       model_id,
@@ -557,6 +589,16 @@ test("persists two same-named-LLM aliases with stable safe identities across res
       provider_id,
     })).sort((left, right) => left.profile_id.localeCompare(right.profile_id)))
       .toEqual(createdBefore.map(({ model_id, profile_id, provider_id }) => ({
+        model_id,
+        profile_id,
+        provider_id,
+      })).sort((left, right) => left.profile_id.localeCompare(right.profile_id)));
+    expect(speechAfter.map(({ model_id, profile_id, provider_id }) => ({
+      model_id,
+      profile_id,
+      provider_id,
+    })).sort((left, right) => left.profile_id.localeCompare(right.profile_id)))
+      .toEqual(speechBefore.map(({ model_id, profile_id, provider_id }) => ({
         model_id,
         profile_id,
         provider_id,
@@ -579,6 +621,10 @@ test("persists two same-named-LLM aliases with stable safe identities across res
     await expect(restarted.page.getByRole("button", { name: /^Production/u }))
       .toBeVisible();
     await expect(restarted.page.getByRole("button", { name: /^Staging/u }))
+      .toBeVisible();
+    await expect(restarted.page.getByRole("button", { name: /^Narration Production/u }))
+      .toBeVisible();
+    await expect(restarted.page.getByRole("button", { name: /^Narration Staging/u }))
       .toBeVisible();
   } finally {
     await firstApp?.close();

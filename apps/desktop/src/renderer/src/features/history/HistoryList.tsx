@@ -56,7 +56,11 @@ export function HistoryList({
   }
 
   const empty = page.items.length === 0;
-  const firstUse = empty && page.stats.total === 0;
+  const firstUse = empty && page.stats.total === 0 &&
+    query.page === 1 &&
+    query.pipeline_id === undefined &&
+    query.search === undefined &&
+    query.status === undefined;
   const previousDisabled = loading || query.page <= 1;
   const nextDisabled = loading || page.total_pages === 0 ||
     query.page >= page.total_pages;

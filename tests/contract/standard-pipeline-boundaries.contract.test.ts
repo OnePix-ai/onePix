@@ -243,6 +243,10 @@ describe("Standard pipeline version, ownership, and architecture boundaries", ()
           schema_version: 1,
         },
         task_id: taskId,
+        workspace: {
+          display_title: "New task",
+          output_policy: "global",
+        },
       }).input.schema_version,
     ).toBe(1);
   });

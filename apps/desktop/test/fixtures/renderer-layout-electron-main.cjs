@@ -338,6 +338,7 @@ let providerProfiles = [{
 }];
 const providerStatePath = path.join(userDataDirectory, "provider-fixture-profiles.json");
 const providerTemplateIds = Object.freeze({
+  "chatterbox-local": "chatterbox-local",
   "comfyui.local": "comfyui-local",
   dashscope: "dashscope-media",
   "edge-speech": "edge-speech",
@@ -393,6 +394,37 @@ const namedOpenAiTemplate = Object.freeze({
   template_id: "openai",
   template_version: 1,
 });
+const chatterboxTemplate = Object.freeze({
+  capabilities: ["speech"],
+  display_name: "Chatterbox Local",
+  editable_fields: [
+    { default: "/v1", kind: "enum", name: "base_path", options: ["/v1"] },
+    { kind: "origin", name: "origin" },
+    { kind: "model-id", name: "model_id" },
+  ],
+  profile_defaults: {
+    adapter: { id: "direct-tts", version: "1.0.0" },
+    credential_kind: "none",
+    enabled: false,
+    endpoint: { kind: "local-http", origin: "http://127.0.0.1:5001", proxy: null },
+    limits: { ...providerLimits, concurrency: 1 },
+    models: [{
+      adapter: { id: "direct-tts", version: "1.0.0" },
+      capabilities: ["speech"],
+      input_modalities: ["text"],
+      model_id: "chatterbox",
+      output_modalities: ["audio"],
+      parameter_schema: {},
+      provider_id: "chatterbox-local",
+      verified: true,
+      version: "provider-managed",
+    }],
+    result_origins: [],
+  },
+  provider_id: "chatterbox-local",
+  template_id: "chatterbox-local",
+  template_version: 1,
+});
 const providerTemplates = Object.freeze([...providerProfiles.map((profile) => ({
   capabilities: [...new Set(profile.models.flatMap(({ capabilities }) => capabilities))],
   display_name: profile.display_name,
@@ -416,7 +448,7 @@ const providerTemplates = Object.freeze([...providerProfiles.map((profile) => ({
   provider_id: profile.provider_id,
   template_id: profile.template_id,
   template_version: 1,
-})), namedOpenAiTemplate]);
+})), namedOpenAiTemplate, chatterboxTemplate]);
 try {
   const persistedProfiles = JSON.parse(fs.readFileSync(providerStatePath, "utf8"));
   if (Array.isArray(persistedProfiles)) {
@@ -981,6 +1013,24 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
       return providerProfiles;
     case "workflowCatalog":
       return [];
+    case "voices":
+    case "refreshVoices": {
+      const profile = providerProfiles.find(({ profile_id }) =>
+        profile_id === request.profileId
+      );
+      if (
+        profile?.provider_id !== "chatterbox-local" ||
+        !profile.enabled ||
+        profile.models.length !== 1 ||
+        profile.models[0].model_id !== request.modelId
+      ) {
+        throw new Error("Provider voice catalog unavailable");
+      }
+      return Object.freeze({
+        catalog: null,
+        custom_voice_id_allowed: true,
+      });
+    }
     case "setCredential":
       {
         const index = providerProfiles.findIndex(({ profile_id }) =>

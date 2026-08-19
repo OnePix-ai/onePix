@@ -76,6 +76,7 @@ interface MainDiagnostics {
     readonly speechMode: string;
     readonly taskId: string;
     readonly visualProvider: string | null;
+    readonly voiceId?: string | undefined;
   }[];
   readonly utilityReady: boolean;
   readonly windowId: number | undefined;
@@ -185,12 +186,20 @@ async function launchNamedLlmApp(profilePath: string): Promise<{
   const page = await app.firstWindow({ timeout: 20_000 });
   await page.waitForLoadState("domcontentloaded");
   await useEnglish(page);
+  await page.getByRole("radio", { exact: true, name: "Manual" }).click();
   await waitForReady(page);
   return { app, page };
 }
 
 async function waitForReady(page: Page): Promise<void> {
-  await expect(page.getByRole("status", { name: "Utility ready" })).toBeVisible();
+  await expect.poll(() => page.evaluate(async () => {
+    try {
+      await window.onePix.health.get();
+      return true;
+    } catch {
+      return false;
+    }
+  })).toBe(true);
   await expect
     .poll(() => page.getByRole("combobox", { name: "Template" }).locator("option").count())
     .toBeGreaterThan(0);
@@ -201,8 +210,9 @@ async function useEnglish(page: Page): Promise<void> {
   await page.getByTestId("configuration-nav").getByRole("button", {
     name: /^(?:Settings|设置)$/u,
   }).click();
-  await page.locator(".language-preference__control").waitFor();
-  await page.getByRole("button", { exact: true, name: "English" }).click();
+  const language = page.locator(".language-preference__control");
+  await language.waitFor();
+  await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
     .toBe("en-US");
   await page.locator(".new-task-button").click();
@@ -372,7 +382,7 @@ async function capabilityOperationCount(
 ): Promise<number> {
   try {
     const text = await readFile(
-      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter((line) =>
@@ -427,6 +437,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "providers",
       "resource",
       "settings",
+      "storage",
       "task",
       "templates",
       "updates",
@@ -611,7 +622,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     expect(manifest.resources[0]?.task_id).toBe(snapshot.taskStarts[0]?.taskId);
 
     const auditText = await readFile(
-      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     const audit = auditText.trim().split("\n").map(
@@ -629,7 +640,9 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     const firstTaskArtifacts = JSON.parse(await readFile(
       join(
         profilePath,
-        "onepix",
+        "home",
+        ".onepix",
+        "data",
         "tasks",
         snapshot.taskStarts[0]!.taskId,
         "artifacts.json",
@@ -640,7 +653,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       .toEqual(new Set(["audio", "image", "video"]));
 
     const utilityAuditText = await readFile(
-      join(profilePath, "onepix", "standard-pipeline-fixture-utility-events.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-utility-events.jsonl"),
       "utf8",
     );
     expect(utilityAuditText).not.toMatch(
@@ -702,6 +715,7 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
     const page = await app.firstWindow({ timeout: 20_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
     await waitForReady(page);
 
     const textProvider = page.getByRole("combobox", { name: "Script provider" });
@@ -760,6 +774,7 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
         "speechMode",
         "taskId",
         "visualProvider",
+        "voiceId",
       ]);
       for (const selection of start.selections) {
         expect(Object.keys(selection).sort()).toEqual(["purpose", "selection"]);
@@ -893,5 +908,127 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
   } finally {
     await electronApp?.close().catch(() => undefined);
     await fixture.close().catch(() => undefined);
+  }
+});
+
+test("persists two same-template TTS profiles across restart and starts tasks with exact voices", async ({}, testInfo) => {
+  test.setTimeout(120_000);
+  let electronApp: ElectronApplication | undefined;
+  const profilePath = testInfo.outputPath("quick-create-direct-tts");
+  await rm(profilePath, { force: true, recursive: true });
+  await mkdir(profilePath, { recursive: true });
+  try {
+    const launched = await launchNamedLlmApp(profilePath);
+    let app = launched.app;
+    electronApp = app;
+    let page = launched.page;
+    const profiles = await page.evaluate(async () => {
+      const created = [];
+      for (const [alias, secret] of [
+        ["Narration Production", "production-tts-secret"],
+        ["Narration Staging", "staging-tts-secret"],
+      ] as const) {
+        const profile = await window.onePix.providers.create({
+          alias,
+          template_id: "siliconflow-speech",
+        });
+        await window.onePix.providers.setCredential(profile.profile_id, {
+          kind: "bearer",
+          secret,
+        });
+        await window.onePix.providers.update({
+          enabled: true,
+          profile_id: profile.profile_id,
+        });
+        created.push({ alias, profile_id: profile.profile_id });
+      }
+      return created;
+    });
+    expect(profiles).toHaveLength(2);
+    expect(profiles[0]?.profile_id).not.toBe(profiles[1]?.profile_id);
+
+    await app.close();
+    electronApp = undefined;
+    const restarted = await launchNamedLlmApp(profilePath);
+    app = restarted.app;
+    electronApp = app;
+    page = restarted.page;
+
+    const modelId = "fnlp/MOSS-TTSD-v0.5";
+    const selections = profiles.map(({ profile_id }) => ({
+      model_id: modelId,
+      profile_id,
+      provider_id: "siliconflow-speech",
+    }));
+    await expect.poll(async () => {
+      const catalog = await page.evaluate(() => window.onePix.providers.capabilityCatalog());
+      return selections.every((selection) => catalog.entries.some((entry) =>
+        entry.capability === "speech" &&
+        entry.voice_catalog === "profile-scoped" &&
+        entry.profile_id === selection.profile_id &&
+        entry.provider_id === selection.provider_id &&
+        entry.model_id === selection.model_id
+      ));
+    }).toBe(true);
+
+    const firstRecord: MainDiagnostics["taskStarts"][number][] = [];
+    for (const [index, selection] of selections.entries()) {
+      const speech = page.getByRole("combobox", { name: "Speech" });
+      const speechKey = JSON.stringify([
+        selection.profile_id,
+        selection.provider_id,
+        selection.model_id,
+        null,
+      ]);
+      await speech.selectOption(speechKey);
+      await expect(speech).toHaveValue(speechKey);
+      await expect.poll(async () => page.evaluate(async ({ modelId: selectedModelId, profileId }) =>
+        window.onePix.providers.voices(profileId, selectedModelId)
+      , { modelId: selection.model_id, profileId: selection.profile_id })).toMatchObject({
+        custom_voice_id_allowed: true,
+      });
+      const voice = page.locator('input[aria-label="Voice"]');
+      await expect(voice).toBeVisible();
+      await voice.fill(
+        index === 0 ? "voice-production" : "voice-staging",
+      );
+      await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
+      await page.getByRole("textbox", { name: "Script" }).fill(
+        `[onepix-fixture-delay-once] Exact TTS voice ${String(index + 1)}.`,
+      );
+      await page.getByRole("button", { name: "Create video" }).click();
+      await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
+        .toBe(index + 1);
+      const start = structuredClone((await diagnostics(app)).taskStarts.at(-1)!);
+      expect(start.selections.find(({ purpose }) => purpose === "speech"))
+        .toEqual({ purpose: "speech", selection });
+      expect(start.voiceId).toBe(index === 0 ? "voice-production" : "voice-staging");
+      expect(start.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+      expect(JSON.stringify(start)).not.toMatch(
+        /production-tts-secret|staging-tts-secret|credential_ref|authorization/iu,
+      );
+      if (index === 0) firstRecord.push(start);
+      await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
+      await page.getByRole("button", { name: "Cancel task" }).click();
+      await expect(page.locator(".task-status")).toHaveText("Cancelled", {
+        timeout: 20_000,
+      });
+      if (index === 0) {
+        await page.evaluate(async (profileId) => {
+          await window.onePix.providers.update({
+            alias: "Narration Staging after restart",
+            profile_id: profileId,
+          });
+        }, selections[1]!.profile_id);
+        await page.locator(".new-task-button").click();
+        await waitForReady(page);
+      }
+    }
+    const snapshot = await diagnostics(app);
+    expect(snapshot.taskStarts[0]).toEqual(firstRecord[0]);
+    expect(snapshot.taskStarts[1]?.providerSnapshotId)
+      .not.toBe(snapshot.taskStarts[0]?.providerSnapshotId);
+  } finally {
+    await electronApp?.close().catch(() => undefined);
   }
 });

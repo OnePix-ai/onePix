@@ -218,6 +218,7 @@ const e2eNavigationState = {
     speechMode: string;
     taskId: string;
     visualProvider: string | null;
+    voiceId?: string;
   }>,
   trustedDocumentGeneration: 0,
 };
@@ -1150,6 +1151,9 @@ async function bootstrap(): Promise<void> {
                   : input.animation.mode === "provider"
                     ? input.animation.selection.provider_id
                     : null,
+                ...(input.speech.voice_id === undefined
+                  ? {}
+                  : { voiceId: input.speech.voice_id }),
               });
             }
             supervisor.request(command);
@@ -1559,6 +1563,7 @@ function snapshotDesktopDiagnostics(): {
     speechMode: string;
     taskId: string;
     visualProvider: string | null;
+    voiceId?: string;
   }[];
   trustedDocumentGeneration: number;
   utilityReady: boolean;

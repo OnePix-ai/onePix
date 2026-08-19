@@ -67,6 +67,11 @@ const fixtureVisualSelection = Object.freeze({
   profile_id: fixtureProfileId,
   provider_id: "deterministic",
 }) satisfies CapabilitySelection;
+const fixtureImageAliasSelection = Object.freeze({
+  model_id: "wan2.7-image",
+  profile_id: "provider_profile_00000000000000000000000001",
+  provider_id: "dashscope",
+}) satisfies CapabilitySelection;
 
 function standardDraft(
   text: string,
@@ -437,6 +442,28 @@ describe("Utility Standard service assembly", () => {
         record.kind === left.artifact.kind
       ),
     ).toBe(true);
+  });
+
+  it("routes the exact E2E image profile through the deterministic fixture port", async () => {
+    const operations: string[] = [];
+    const fixture = utilityStandardFixture({
+      audit: (operation) => operations.push(operation),
+      fixtureCapabilities: true,
+    });
+
+    await expect(fixture.services.assets.generateImage({
+      correlation_id: "correlation_01k00000000000000000000000",
+      height: 32,
+      inputs: [],
+      parameters: {},
+      prompt: "An exact offline image fixture.",
+      selection: fixtureImageAliasSelection,
+      task_id: taskId,
+      width: 32,
+    }, new AbortController().signal)).resolves.toMatchObject({
+      artifact: { kind: "image", task_id: taskId },
+    });
+    expect(operations).toEqual(["image.generate"]);
   });
 
   it("audits deterministic fixture calls without external or paid providers", async () => {

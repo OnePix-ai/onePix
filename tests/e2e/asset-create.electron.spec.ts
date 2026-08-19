@@ -29,10 +29,15 @@ const DETERMINISTIC_SELECTION_KEY = JSON.stringify([
 ]);
 
 async function useEnglish(page: Page): Promise<void> {
-  await page.locator(".language-preference__control").waitFor();
-  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await page.getByTestId("configuration-nav").getByRole("button", {
+    name: /^(?:Settings|设置)$/u,
+  }).click();
+  const language = page.locator(".language-preference__control");
+  await language.waitFor();
+  await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
     .toBe("en-US");
+  await page.locator(".new-task-button").click();
 }
 
 interface MainDiagnostics {
@@ -96,7 +101,7 @@ async function capabilityOperationCount(
 ): Promise<number> {
   try {
     const text = await readFile(
-      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter((line) =>
@@ -108,7 +113,14 @@ async function capabilityOperationCount(
 }
 
 async function waitForAssetForm(page: Page): Promise<void> {
-  await expect(page.getByText("Utility ready")).toBeVisible();
+  await expect.poll(() => page.evaluate(async () => {
+    try {
+      await window.onePix.health.get();
+      return true;
+    } catch {
+      return false;
+    }
+  })).toBe(true);
   const select = page.getByRole("button", { name: "Select assets" });
   await expect(select).toBeVisible();
   await expect(select).toBeEnabled();
@@ -240,16 +252,18 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await page.setViewportSize({ height: 800, width: 1280 });
-    await expect(page.getByText("Utility ready")).toBeVisible();
+    await expect.poll(async () => (await diagnostics(app)).utilityReady).toBe(true);
     const initialWindow = await app.evaluate(
       ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
     );
 
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
     await page.getByRole("button", { name: "Assets" }).click();
     await waitForAssetForm(page);
     await selectAssetPair(page);
     await replaceDirection(page, "Create a measured story from these assets.");
-    await page.getByRole("textbox", { name: "Title" }).fill("Asset collection");
+    await page.getByRole("textbox", { exact: true, name: "Title" })
+      .fill("Asset collection");
     await page.getByRole("spinbutton", { name: "Duration (seconds)" }).fill("15");
     await page.getByRole("button", { name: "Create video" }).click();
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
@@ -343,7 +357,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     )).toBe(1);
 
     const auditText = await readFile(
-      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     const audit = auditText.trim().split("\n").map(
@@ -360,7 +374,9 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     const artifacts = JSON.parse(await readFile(
       join(
         profilePath,
-        "onepix",
+        "home",
+        ".onepix",
+        "data",
         "tasks",
         snapshot.taskStarts[0]!.taskId,
         "artifacts.json",

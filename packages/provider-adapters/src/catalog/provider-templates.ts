@@ -21,10 +21,8 @@ import {
   type LlmProtocolBinding,
 } from "../llm/binding.js";
 import { listLlmProtocolBindings } from "../llm/catalog.js";
-import {
-  listTtsProviderBindings,
-  type DirectTtsProtocolBinding,
-} from "../tts/index.js";
+import type { DirectTtsProtocolBinding } from "../tts/binding.js";
+import { listTtsProviderBindings } from "../tts/catalog.js";
 
 const BUILT_IN_VERSION = "1.0.0";
 const TEMPLATE_VERSION = 1;

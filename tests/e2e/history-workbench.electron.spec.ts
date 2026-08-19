@@ -93,8 +93,12 @@ async function makeWritable(root: string): Promise<void> {
 }
 
 async function useEnglish(page: Page): Promise<void> {
-  await page.locator(".language-preference__control").waitFor();
-  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await page.getByTestId("configuration-nav").getByRole("button", {
+    name: /^(?:Settings|设置)$/u,
+  }).click();
+  const language = page.locator(".language-preference__control");
+  await language.waitFor();
+  await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
     .toBe("en-US");
 }
@@ -142,7 +146,7 @@ test("runs the production History Workbench offline without leaking native paths
     await useEnglish(page);
     const initial = await diagnostics(electronApp);
 
-    await page.getByRole("link", { name: "History" }).click();
+    await page.getByRole("button", { exact: true, name: "Other" }).click();
     await expect(page.getByText("No history yet")).toBeVisible();
     await page.getByRole("button", { name: "Import legacy history" }).first().click();
     await expect(page.getByText(/1 imported/iu)).toBeVisible();
@@ -154,7 +158,7 @@ test("runs the production History Workbench offline without leaking native paths
 
     await page.getByLabel("Search history").fill("missing task");
     await expect(page.getByText("No matching history")).toBeVisible();
-    await expect(page.getByText("1 tasks")).toBeVisible();
+    await expect(page.getByText("0 tasks")).toBeVisible();
     await page.getByLabel("Search history").fill("Legacy");
     await page.getByRole("button", { name: "Open Legacy fixture" }).click();
     const finalVideo = page.locator('video[aria-label="Final video"]');
@@ -180,7 +184,7 @@ test("runs the production History Workbench offline without leaking native paths
       .toBeGreaterThan(0);
 
     await page.getByRole("button", { name: "Delete task" }).click();
-    await expect(page.getByText("No history yet")).toBeVisible();
+    await expect(page.getByText("No matching history")).toBeVisible();
     await expect(page.getByText("Deleted Legacy fixture")).toBeVisible();
 
     const bodyText = await page.locator("body").innerText();

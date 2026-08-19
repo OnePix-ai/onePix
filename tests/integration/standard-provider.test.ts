@@ -631,7 +631,7 @@ describe("Standard Provider filesystem integration", () => {
       await original.taskStore.saveRun(taskRun(taskA));
       pendingA = original.execution.start(
         taskA,
-        original.request,
+        await original.requestFor(snapshotA),
         observer(eventsA),
       );
       await providerHttpsBoundary.firstRequestStarted;
@@ -646,7 +646,7 @@ describe("Standard Provider filesystem integration", () => {
       await original.taskStore.saveRun(taskRun(taskB));
       const outcomeB = await original.execution.start(
         taskB,
-        original.request,
+        await original.requestFor(snapshotB),
         observer(eventsB),
       );
       expect(outcomeB.status).toBe("completed");
@@ -826,7 +826,7 @@ describe("Standard Provider filesystem integration", () => {
       expect(transportDispatches).toHaveLength(callsBeforeCapability);
       expect(
         await recovery.snapshotStore.loadForTask(taskMissingCapability),
-      ).toEqual(snapshotWithoutCapability);
+      ).toBeUndefined();
 
       await recovery.taskStore.saveRun(taskRun(taskMissingSnapshot));
       const callsBeforeMissing = transportDispatches.length;
@@ -916,26 +916,40 @@ async function createHarness(
     templateCatalog: catalog,
     utilityRoot: join(root, "media"),
   });
-  const input = await assembly.requests.create({
-    mode: "generate",
-    n_scenes: 1,
-    narration_max_words: 20,
-    narration_min_words: 1,
-    schema_version: 1,
-    template: templateBundleRefSchema.parse({
-      digest: template.digest,
-      id: template.id,
-      version: template.version,
-    }),
-    text: "Provider filesystem fixture.",
-    title: "Provider fixture",
-  });
-  const request: PipelineRequestV1 = pipelineRequestSchema.parse({
-    input,
-    pipeline_id: "standard",
-    pipeline_version: "1.0.0",
-    schema_version: 1,
-  });
+  const requestFor = async (
+    snapshotValue: ProviderConfigSnapshot,
+  ): Promise<PipelineRequestV1> => {
+    const textSelection = snapshotValue.defaults.text;
+    if (textSelection === undefined) {
+      throw new TypeError("Provider snapshot has no exact Text selection");
+    }
+    const input = await assembly.requests.create({
+      mode: "fixed",
+      schema_version: 2,
+      speech: {
+        mode: "direct",
+        selection: {
+          model_id: "fixture",
+          profile_id: "provider_profile_00000000000000000000000000",
+          provider_id: "deterministic",
+        },
+      },
+      template: templateBundleRefSchema.parse({
+        digest: template.digest,
+        id: template.id,
+        version: template.version,
+      }),
+      text: "Provider filesystem fixture.",
+      text_selection: textSelection,
+      visual: { mode: "none" },
+    });
+    return pipelineRequestSchema.parse({
+      input,
+      pipeline_id: "standard",
+      pipeline_version: "1.0.0",
+      schema_version: 1,
+    });
+  };
   const execution = new UtilityPipelineExecutionAdapter({
     clock: pipelineClock,
     createRunner(observer) {
@@ -957,10 +971,7 @@ async function createHarness(
             value as Parameters<PipelineRunner["resume"]>[0],
           ),
         run: (value) =>
-          runner.run({
-            ...value,
-            input,
-          } as Parameters<PipelineRunner["run"]>[0]),
+          runner.run(value as Parameters<PipelineRunner["run"]>[0]),
       };
     },
     providerTasks: {
@@ -976,7 +987,7 @@ async function createHarness(
   return {
     checkpointStore,
     execution,
-    request,
+    requestFor,
     snapshotStore,
     taskStore,
   };

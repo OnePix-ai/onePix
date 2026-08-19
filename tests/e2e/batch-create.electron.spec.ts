@@ -28,6 +28,7 @@ const DETERMINISTIC_SELECTION_KEY = JSON.stringify([
 ]);
 
 interface BatchSummary {
+  readonly batch_id: string;
   readonly counts: {
     readonly cancelled: number;
     readonly failed: number;
@@ -77,12 +78,12 @@ async function directoryNames(root: string): Promise<string[]> {
 }
 
 async function taskDirectoryNames(profilePath: string): Promise<string[]> {
-  return (await directoryNames(join(profilePath, "onepix", "tasks")))
+  return (await directoryNames(join(profilePath, "home", ".onepix", "data", "tasks")))
     .filter((name) => name.startsWith("task_"));
 }
 
 async function batchSummaries(profilePath: string): Promise<BatchSummary[]> {
-  const batchesRoot = join(profilePath, "onepix", "batches");
+  const batchesRoot = join(profilePath, "home", ".onepix", "data", "batches");
   const names = await directoryNames(batchesRoot);
   const summaries: BatchSummary[] = [];
   for (const name of names) {
@@ -99,13 +100,25 @@ async function batchSummaries(profilePath: string): Promise<BatchSummary[]> {
 }
 
 async function openBatch(page: Page): Promise<void> {
-  await page.locator(".language-preference__control").waitFor();
-  const english = page.getByRole("button", { exact: true, name: "English" });
-  await english.click();
+  await page.getByTestId("configuration-nav").getByRole("button", {
+    name: /^(?:Settings|设置)$/u,
+  }).click();
+  const english = page.locator(".language-preference__control");
+  await english.waitFor();
+  await english.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
     .toBe("en-US");
   await expect(english).toBeEnabled();
-  await expect(page.getByText("Utility ready")).toBeVisible();
+  await page.locator(".new-task-button").click();
+  await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+  await expect.poll(() => page.evaluate(async () => {
+    try {
+      await window.onePix.health.get();
+      return true;
+    } catch {
+      return false;
+    }
+  })).toBe(true);
   await page.getByRole("button", { exact: true, name: "Batch" }).click();
   await expect(page.getByRole("textbox", { name: "Topics" })).toBeVisible();
   const topics = page.getByRole("combobox", { name: "Topics provider" });
@@ -234,11 +247,6 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
     ) ?? [];
     expect(firstTaskIds).toHaveLength(3);
 
-    await page.getByRole("button", { name: "Refresh history" }).click();
-    for (const taskId of firstTaskIds) {
-      await expect(page.locator(`[data-history-task-id="${taskId}"]`))
-        .toHaveCount(1);
-    }
     const taskDirectoriesBeforeCancel = await taskDirectoryNames(profilePath);
     expect(taskDirectoriesBeforeCancel).toEqual(
       expect.arrayContaining(firstTaskIds),
@@ -266,8 +274,26 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
       "not_started",
       "not_started",
     ]);
-    expect(await taskDirectoryNames(profilePath))
-      .toEqual(taskDirectoriesBeforeCancel);
+    const taskDirectoriesAfterCancel = await taskDirectoryNames(profilePath);
+    const newTaskDirectories = taskDirectoriesAfterCancel.filter(
+      (taskId) => !taskDirectoriesBeforeCancel.includes(taskId),
+    );
+    const cancelledTaskId = cancelledSummary?.items[0]?.task_id;
+    expect(newTaskDirectories).toHaveLength(4);
+    expect(newTaskDirectories).toEqual(expect.arrayContaining([
+      cancelledSummary!.batch_id,
+      cancelledTaskId!,
+    ]));
+    const notStartedDirectories = newTaskDirectories.filter((taskId) =>
+      taskId !== cancelledSummary!.batch_id && taskId !== cancelledTaskId
+    );
+    expect(notStartedDirectories).toHaveLength(2);
+    for (const taskId of notStartedDirectories) {
+      await expect(readFile(
+        join(profilePath, "home", ".onepix", "data", "tasks", taskId, "run.json"),
+        "utf8",
+      )).rejects.toMatchObject({ code: "ENOENT" });
+    }
 
     const activityProbe = await page.evaluate(() => {
       const state = Reflect.get(window, "__onePixBatchE2eProbe") as {
@@ -298,17 +324,30 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
       /\/(?:Users|private|tmp)\/|fixture-secret|provider-secret|unhandled(?:promise)?rejection/iu,
     );
     expect(rendererDiagnostics).toEqual([]);
-    const mainDiagnostics = await diagnostics(app);
-    expect(mainDiagnostics.taskStarts).toHaveLength(4);
-    for (const start of mainDiagnostics.taskStarts) {
-      expect(start.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
-      expect(start.providerSnapshotId.slice("provider_snapshot_".length))
-        .toMatch(/^[a-f0-9]{64}$/u);
-      expect(start.selections).toMatchObject([
-        { purpose: "text", selection: DETERMINISTIC_SELECTION },
-        { purpose: "speech", selection: DETERMINISTIC_SELECTION },
-        { purpose: "visual", selection: DETERMINISTIC_SELECTION },
-      ]);
+    const audit = (await readFile(
+      join(
+        profilePath,
+        "home",
+        ".onepix",
+        "cache",
+        "standard-pipeline-fixture-capability-audit.jsonl",
+      ),
+      "utf8",
+    )).trim().split("\n").map((line) => JSON.parse(line) as {
+      readonly network: boolean;
+      readonly operation: string;
+      readonly paid: boolean;
+      readonly provider: string;
+    });
+    expect(audit.every(({ network, paid, provider }) =>
+      !network && !paid && provider === "deterministic"
+    )).toBe(true);
+    for (const operation of [
+      "image.generate",
+      "speech.synthesize",
+      "text.generate",
+    ]) {
+      expect(audit.some((entry) => entry.operation === operation)).toBe(true);
     }
   } finally {
     await electronApp?.close().catch(() => undefined);

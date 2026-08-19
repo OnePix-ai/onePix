@@ -29,10 +29,15 @@ const I2V_SELECTION_KEY = JSON.stringify([
 ]);
 
 async function useEnglish(page: Page): Promise<void> {
-  await page.locator(".language-preference__control").waitFor();
-  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await page.getByTestId("configuration-nav").getByRole("button", {
+    name: /^(?:Settings|设置)$/u,
+  }).click();
+  const language = page.locator(".language-preference__control");
+  await language.waitFor();
+  await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
     .toBe("en-US");
+  await page.locator(".new-task-button").click();
 }
 
 interface MainDiagnostics {
@@ -104,7 +109,14 @@ async function crashUtility(app: ElectronApplication): Promise<void> {
 }
 
 async function waitForMotion(page: Page): Promise<void> {
-  await expect(page.getByText("Utility ready")).toBeVisible();
+  await expect.poll(() => page.evaluate(async () => {
+    try {
+      await window.onePix.health.get();
+      return true;
+    } catch {
+      return false;
+    }
+  })).toBe(true);
   const select = page.getByRole("button", { name: "Select images" });
   await expect(select).toBeVisible();
   await expect(select).toBeEnabled();
@@ -144,7 +156,7 @@ async function waitForStage(
   await expect.poll(async () => {
     try {
       const journal = await readFile(
-        join(profilePath, "onepix", "tasks", taskId, "events.ndjson"),
+        join(profilePath, "home", ".onepix", "data", "tasks", taskId, "events.ndjson"),
         "utf8",
       );
       return journal.split("\n").some((line) => {
@@ -166,7 +178,9 @@ async function resourceManifest(
 ): Promise<ResourceManifest> {
   const path = join(
     profilePath,
-    "onepix",
+    "home",
+    ".onepix",
+    "data",
     "tasks",
     taskId,
     "task-resources.json",
@@ -189,7 +203,7 @@ function resourceId(manifest: ResourceManifest, displayName: string): string {
 async function capabilityAudit(profilePath: string): Promise<CapabilityAudit[]> {
   try {
     const text = await readFile(
-      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter(Boolean).map(
@@ -329,6 +343,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     const initialWindow = await app.evaluate(
       ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
     );
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
     await page.getByRole("button", { name: "Motion" }).click();
 
     await waitForMotion(page);
@@ -464,7 +479,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     }
 
     const artifacts = JSON.parse(await readFile(
-      join(profilePath, "onepix", "tasks", resumedTaskId, "artifacts.json"),
+      join(profilePath, "home", ".onepix", "data", "tasks", resumedTaskId, "artifacts.json"),
       "utf8",
     )) as { readonly artifacts: readonly { readonly kind: string; readonly path: string }[] };
     expect(artifacts.artifacts).toContainEqual(expect.objectContaining({

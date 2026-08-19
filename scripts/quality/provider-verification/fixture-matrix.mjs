@@ -9,6 +9,7 @@ const file = Object.freeze({
   dashscopeVision: "packages/provider-adapters/test/dashscope-vision.test.ts",
   directAsync: "packages/provider-adapters/test/direct-media-async-runtime.test.ts",
   directSchema: "packages/provider-adapters/test/direct-media-schema-hardening.test.ts",
+  directTtsMatrix: "packages/provider-adapters/test/direct-tts-provider-matrix.test.ts",
   download: "packages/media/test/download-adapter.test.ts",
   downloadPolicy: "packages/resources/test/download-policy.test.ts",
   fixture: "packages/testing/test/provider-fixture.test.ts",
@@ -56,6 +57,7 @@ export const PROVIDER_VERIFICATION_FIXTURE_TEST_FILES = Object.freeze([
   file.llmSpecial,
   file.llmLocalProxy,
   file.llmMatrix,
+  file.directTtsMatrix,
 ]);
 
 function requirement(capability, id, phase, testFile, testName) {
@@ -195,6 +197,22 @@ export const PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS = Object.freeze([
     matrixCase,
     file.llmMatrix,
     `LLM provider matrix seals ${providerId} ${matrixCase}`,
+  ))),
+  ...[
+    "azure-ai-speech", "chatterbox-local", "elevenlabs",
+    "google-gemini-tts", "minimax-tts", "siliconflow-speech",
+    "xiaomi-mimo-tts",
+  ].flatMap((providerId) => [
+    "success", "bad-request", "authentication", "permission", "rate-limit",
+    "server", "malformed-response", "oversized-response", "invalid-audio",
+    "timeout-before-acceptance", "cancellation-before-request",
+    "cancellation-during-body", "cancellation-during-finalization",
+  ].map((matrixCase) => requirement(
+    "speech",
+    `tts.${providerId}.${matrixCase}`,
+    matrixCase,
+    file.directTtsMatrix,
+    `repository-owned direct TTS provider matrix runs ${providerId} / ${matrixCase} without external I/O`,
   ))),
 ]);
 

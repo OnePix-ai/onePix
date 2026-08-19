@@ -206,7 +206,7 @@ export async function produceAssetBasedAssets(
               max_text_characters: 20_000,
             },
             correlation_id: speechCorrelationId(frameIndex, narrationIndex),
-            format: "mp3",
+            format: "wav",
             ...(context.input.speech.reference_audio === null
               ? {}
               : { reference_audio: context.input.speech.reference_audio }),

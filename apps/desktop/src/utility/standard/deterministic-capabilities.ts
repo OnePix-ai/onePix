@@ -36,6 +36,10 @@ import type {
 const adapter = Object.freeze({ id: "deterministic", version: "1.0.0" });
 export const deterministicProviderProfileId =
   "provider_profile_00000000000000000000000000";
+const deterministicImageAliasProfileId =
+  "provider_profile_00000000000000000000000001";
+const deterministicVideoAliasProfileId =
+  "provider_profile_00000000000000000000000002";
 
 export interface DeterministicStandardCapabilityDependencies {
   readonly artifactManifest: StandardArtifactManifestRegistry;
@@ -126,6 +130,40 @@ export function createDeterministicStandardCapabilities(
           supports_cancel: false,
         },
         profile_id: deterministicProviderProfileId,
+        video,
+      },
+      {
+        descriptor: {
+          adapter,
+          execution: "direct",
+          media_kind: "image",
+          registry_identity: null,
+          runninghub_eligible: false,
+          selection: {
+            model_id: "wan2.7-image",
+            profile_id: deterministicImageAliasProfileId,
+            provider_id: "dashscope",
+          },
+          supports_cancel: false,
+        },
+        image,
+        profile_id: deterministicImageAliasProfileId,
+      },
+      {
+        descriptor: {
+          adapter,
+          execution: "direct",
+          media_kind: "video",
+          registry_identity: null,
+          runninghub_eligible: false,
+          selection: {
+            model_id: "wan2.7-r2v-2026-06-12",
+            profile_id: deterministicVideoAliasProfileId,
+            provider_id: "dashscope",
+          },
+          supports_cancel: false,
+        },
+        profile_id: deterministicVideoAliasProfileId,
         video,
       },
       registration("image", "workflow.image.default"),

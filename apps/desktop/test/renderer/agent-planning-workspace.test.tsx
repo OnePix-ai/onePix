@@ -274,6 +274,55 @@ describe("inline Agent planning workspace", () => {
       .toHaveProperty("disabled", true);
   });
 
+  it("revalidates a reviewed plan after Utility restarts", async () => {
+    const harness = createWorkspaceApi(AWAITING);
+    const user = userEvent.setup();
+    const view = render(
+      <TaskWorkspace
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
+    expect(await screen.findByRole("button", { name: "Approve and run" }))
+      .toBeDefined();
+    harness.agent.current.mockResolvedValue({
+      availability: {
+        available: true,
+        capability_catalog: [{
+          ...CAPABILITY_CATALOG[0],
+          alias: "Replacement",
+          profile_id: "provider_profile_01j00000000000000000000001",
+        }],
+        provider_profile_id: "provider_profile_01j00000000000000000000001",
+      },
+      session: AWAITING,
+    });
+
+    view.rerender(
+      <TaskWorkspace
+        api={harness.api}
+        utilityReady={false}
+        workflowCatalogRevision={0}
+      />,
+    );
+    view.rerender(
+      <TaskWorkspace
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    expect(await screen.findByText("Exact provider profile unavailable"))
+      .toBeDefined();
+    expect(screen.getByRole("button", { name: "Approve and run" }))
+      .toHaveProperty("disabled", true);
+    expect(harness.agent.current.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
   it("renders a reviewed slash-delimited model identity from the safe catalog", async () => {
     const modelId = "org/model-name";
     const session = agentSessionViewSchema.parse({

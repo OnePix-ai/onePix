@@ -75,6 +75,12 @@ const expectedTests = [
   "packages/provider-adapters/test/llm-fixed-bearer-providers.test.ts",
   "packages/provider-adapters/test/llm-special-policy-providers.test.ts",
   "packages/provider-adapters/test/llm-local-proxy-providers.test.ts",
+  "packages/provider-adapters/test/tts-binding-catalog.test.ts",
+  "packages/provider-adapters/test/tts-request-codecs.test.ts",
+  "packages/provider-adapters/test/tts-response-codecs.test.ts",
+  "packages/provider-adapters/test/speech-http-transport.test.ts",
+  "packages/provider-adapters/test/direct-tts-adapter.test.ts",
+  "packages/provider-adapters/test/direct-tts-provider-matrix.test.ts",
   "packages/persistence/test/provider-snapshot-store.test.ts",
   "packages/testing/test/provider-fixture.test.ts",
   "packages/contracts/test/utility.test.ts",
@@ -89,6 +95,7 @@ const expectedTests = [
   "apps/desktop/test/electron-utility-child.test.ts",
   "apps/desktop/test/utility-supervisor.test.ts",
   "apps/desktop/test/utility-runtime.test.ts",
+  "apps/desktop/test/utility-direct-speech-finalizer.test.ts",
   "apps/desktop/test/utility-provider-host.test.ts",
   "apps/desktop/test/provider-utility-client.test.ts",
   "apps/desktop/test/standard-services.test.ts",
@@ -99,6 +106,7 @@ const expectedTests = [
   "tests/contract/provider-core-boundaries.contract.test.ts",
   "tests/contract/provider-http.contract.test.ts",
   "tests/contract/llm-provider-matrix.test.ts",
+  "tests/contract/direct-tts-provider-matrix.test.ts",
   "tests/contract/ipc.contract.test.ts",
 ] as const;
 

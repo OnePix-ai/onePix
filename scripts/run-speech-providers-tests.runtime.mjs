@@ -47,12 +47,19 @@ export const SPEECH_PROVIDERS_SPEECH_CONTRACT_TESTS = Object.freeze([
   "packages/model-ports/test/speech.test.ts",
   "packages/provider-adapters/test/comfyui-workflow.test.ts",
   "packages/provider-adapters/test/edge-speech-registration.test.ts",
+  "packages/provider-adapters/test/tts-binding-catalog.test.ts",
+  "packages/provider-adapters/test/tts-request-codecs.test.ts",
+  "packages/provider-adapters/test/tts-response-codecs.test.ts",
+  "packages/provider-adapters/test/speech-http-transport.test.ts",
+  "packages/provider-adapters/test/direct-tts-adapter.test.ts",
+  "packages/provider-adapters/test/direct-tts-provider-matrix.test.ts",
   "packages/provider-adapters/test/provider-speech-adapter.test.ts",
   "packages/provider-adapters/test/registry.test.ts",
   "packages/provider-adapters/test/workflow-bundle.test.ts",
   "packages/provider-adapters/test/workflow-speech-adapter.test.ts",
   "tests/contract/speech-providers-production-boundaries.test.ts",
   "tests/contract/speech-providers-runtime.contract.test.ts",
+  "tests/contract/direct-tts-provider-matrix.test.ts",
 ]);
 
 export const SPEECH_PROVIDERS_COVERAGE_ARGS = Object.freeze([
@@ -72,6 +79,7 @@ export const SPEECH_PROVIDERS_TESTS = Object.freeze([
   "apps/desktop/test/utility-execution-mode.test.ts",
   "apps/desktop/test/utility-edge-speech-runtime.test.ts",
   "apps/desktop/test/utility-edge-speech-websocket.test.ts",
+  "apps/desktop/test/utility-direct-speech-finalizer.test.ts",
   "apps/desktop/test/utility-provider-host.test.ts",
   "apps/desktop/test/utility-runtime.test.ts",
   "apps/desktop/test/utility-speech-adapters.test.ts",

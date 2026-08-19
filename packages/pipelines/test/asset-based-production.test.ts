@@ -290,6 +290,7 @@ describe("AssetBased production", () => {
 
     expect(fixture.calls.speech).toHaveLength(3);
     expect(fixture.calls.speech[0]).toMatchObject({
+      format: "wav",
       selection: SPEECH_SELECTION,
       workflow_key: "frame.0.speech.0",
     });
