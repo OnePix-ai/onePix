@@ -261,7 +261,7 @@ Document the five resource families, approval matrix, durable ledger, settlement
 
 Run typecheck, Agent/Tool/Skill/library/template/style suites, supply-chain update/check, package configuration, and the full Vitest suite with required FFmpeg/Electron runtime assets.
 
-- [ ] **Step 4: Request final code review and address verified findings**
+- [x] **Step 4: Request final code review and address verified findings**
 
 Use the code-review workflow against the final diff, rerun affected tests after every accepted fix, then complete the plan checklist.
 

@@ -2,10 +2,10 @@
 
 ## Status
 
-Implementation is complete and awaiting independent review. The authoritative task
-baseline is `22b125f9`; the immediate reviewed Task 6 base was `b325ed7c`.
-The Task 7 implementation commits are `836bfdd3`, `c12844fd`, and the final-review
-fix `ef9ba000`.
+Implementation and independent review are complete. The authoritative task baseline
+is `22b125f9`; the immediate reviewed Task 6 base was `b325ed7c`. The final Task 7
+implementation/report head is `1ae18cbf`, and independent approval is recorded at
+`54248b79`.
 
 ## Delivered
 
@@ -134,8 +134,9 @@ CI=1 pnpm exec vitest run tests/contract/action-transfer-pipeline-characterizati
 ## Ledger
 
 Task 6 is marked complete with implementation/report head `0f9b1071` and review
-approval `b325ed7`. Task 7 remains unchecked pending independent review and no final
-Task 7 head is recorded there.
+approval `b325ed7`. Task 7 is complete with final implementation/report head
+`1ae18cbf` and independent review approval `54248b79`. The ledger preserves the
+explicit non-green full-suite caveat and makes no full-green release claim.
 
 ## Review-fix evidence
 
