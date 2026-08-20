@@ -69,3 +69,40 @@ Implementation commit: `0cfea906a6f35af22d9e2c4512927d598d0ac596` (`feat(tools):
 ## Open issues
 
 None for Task 1. Task 2 still needs to adapt its native `AbortSignal` into the `ToolCancellationToken` required by this port.
+
+## Review response — P2 fixes
+
+### Bounded processing before validation
+
+`task-template.list` now slices the raw authoritative port array to its first 500 items before mapping or domain-record parsing. `render-style.list` separately slices both raw `builtins` and raw `managed` arrays before validating either array or parsing managed records. The port contract now documents deterministic authoritative ordering and this first-500 projection.
+
+Regression tests put malformed entries at position 501. Both list Tools return the first 500 valid records, proving no authoritative parsing/validation reaches the malformed later entries. The render-style test independently covers both builtin and managed arrays.
+
+### Cancellation-before-delegation
+
+Parameterized coverage now invokes every one of the eight Tools with a cancelled `ToolCancellationToken` and a real in-memory port that records method entry but deliberately does not inspect the token. Every execution rejects with `ABORTED` and the entry log remains empty, proving the Tool-level check prevents delegation independently of port behavior.
+
+### Port capture hardening
+
+The factory now accepts only an object with exactly the eight expected own data-property callables, rejects extra/inherited/accessor properties, captures the callables once, and exposes them through a frozen, authority-free adapter. Regression coverage verifies rejected authority shapes and that later replacement of a source-port callable cannot alter an already-created Tool definition.
+
+### Fix verification
+
+RED evidence after adding the review regressions:
+
+```sh
+CI=1 pnpm exec vitest run packages/tools/test/configuration-tools.test.ts
+```
+
+Result: exit `1`; three regressions failed. The task-template and render-style list tests each reached their malformed 501st record, and the extra-authority port was accepted.
+
+GREEN evidence:
+
+```sh
+CI=1 pnpm exec vitest run packages/tools/test/configuration-tools.test.ts && CI=1 pnpm typecheck
+CI=1 pnpm exec vitest run packages/tools/test && CI=1 pnpm typecheck && git diff --check
+```
+
+Result: both commands exited `0`; focused suite reported `1 passed`, `17 passed`; full Tool suite reported `4 passed`, `115 passed`; TypeScript reported no errors; whitespace check was clean.
+
+Review-fix implementation commit: `69283b9ce116cf547267b102ee0f9c094be81fa8` (`fix(tools): bound configuration catalog processing`).
