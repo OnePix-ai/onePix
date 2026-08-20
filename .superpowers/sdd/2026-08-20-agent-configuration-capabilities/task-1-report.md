@@ -106,3 +106,18 @@ CI=1 pnpm exec vitest run packages/tools/test && CI=1 pnpm typecheck && git diff
 Result: both commands exited `0`; focused suite reported `1 passed`, `17 passed`; full Tool suite reported `4 passed`, `115 passed`; TypeScript reported no errors; whitespace check was clean.
 
 Review-fix implementation commit: `69283b9ce116cf547267b102ee0f9c094be81fa8` (`fix(tools): bound configuration catalog processing`).
+
+## Re-review response — strict-input test isolation
+
+The default fixture now supplies `new InMemoryConfigurationPort().asPort()`, which is the same exact-own-callable capability shape required by the hardened factory. The CRUD strictness loop resolves each Tool before entering its assertion, parses a valid payload first, and then asserts that only `inputSchema.parse` rejects the authority-bearing extra property. The rejection assertion checks the stable `Unrecognized key` schema-validation signal.
+
+Verification:
+
+```sh
+CI=1 pnpm exec vitest run packages/tools/test/configuration-tools.test.ts
+CI=1 pnpm exec vitest run packages/tools/test && CI=1 pnpm typecheck && git diff --check
+```
+
+Result: both commands exited `0`; focused suite reported `1 passed`, `17 passed`; full Tool suite reported `4 passed`, `115 passed`; TypeScript reported no errors; whitespace check was clean.
+
+Re-review test-fix commit: `82bcc2e8ff320b99c675e63eac947c637af658ab` (`test(tools): isolate configuration schema assertions`).
