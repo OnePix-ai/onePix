@@ -3,7 +3,7 @@ import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createAgentConfigurationPlan } from "@onepix/agent-contracts";
+import { configurationCatalogDigest, createAgentConfigurationPlan } from "@onepix/agent-contracts";
 import {
   AgentCapabilityRunner,
   AgentCommandRegistry,
@@ -20,6 +20,7 @@ import {
   FileLibraryRecordRepository,
 } from "@onepix/persistence";
 import { z } from "zod";
+import { libraryDraftUpsertToolInputSchema } from "@onepix/tools";
 import { describe, expect, test } from "vitest";
 
 import { FileAgentRunStore } from "../../src/utility/agent/run-store.js";
@@ -110,7 +111,7 @@ describe("Desktop AgentRun composition", () => {
       });
 
       const calls: string[] = [];
-      const command: AgentCommandDefinition<{ readonly record_id: string }, {
+      const command: AgentCommandDefinition<z.infer<typeof libraryDraftUpsertToolInputSchema>, {
         readonly record_id: string;
         readonly revision: number;
         readonly status: "applied";
@@ -123,7 +124,7 @@ describe("Desktop AgentRun composition", () => {
         },
         id: "library.draft-upsert",
         idempotency: "keyed",
-        inputSchema: z.object({ record_id: z.string() }).strict(),
+        inputSchema: libraryDraftUpsertToolInputSchema,
         outputSchema: z.object({
           record_id: z.string(),
           revision: z.number().int(),
@@ -133,22 +134,41 @@ describe("Desktop AgentRun composition", () => {
         version: "1.0.0",
       };
       const configurationBudget = { ...budget, max_cost_microunits: 0 };
+      const configurationCatalogValue = {
+        library_records: [],
+        query: { library_scope: "global" as const },
+        render_style_builtins: [],
+        render_styles: [],
+        schema_version: 1 as const,
+        task_templates: [],
+      };
+      const configurationCatalog = {
+        ...configurationCatalogValue,
+        catalog_digest: await configurationCatalogDigest(configurationCatalogValue),
+      };
       const plan = await createAgentConfigurationPlan({
         budget: configurationBudget,
-        catalog_digest: "9".repeat(64),
+        catalog_digest: configurationCatalog.catalog_digest,
         goal: "Persist one approved configuration run.",
         schema_version: 1,
         steps: [{
           command: { id: command.id, version: command.version },
           depends_on: [],
-          input: { record_id: "memory.durable-composition" },
+          input: {
+            record: {
+              content: "Persist one approved configuration run.",
+              kind: "memory",
+              name: "Durable composition",
+              scope: "global",
+            },
+            record_id: "memory.durable-composition",
+          },
           step_id: `cfgstep_${"a".repeat(32)}`,
         }],
       });
       const configuration = new AgentCapabilityRunner({
         catalog: {
-          async currentDigest() { return plan.catalog_digest; },
-          async learningScope() { return { library_scope: "global" as const }; },
+          async currentSnapshot() { return configurationCatalog; },
         },
         clock: { now: () => "2026-08-20T00:00:00.000Z" },
         commands: new AgentCommandRegistry([command]),

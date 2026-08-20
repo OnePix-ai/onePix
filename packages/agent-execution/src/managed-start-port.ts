@@ -242,6 +242,7 @@ export class ManagedAgentExecutionStartPort implements AgentExecutionStartPort {
       goal: "Execute the user-approved onePix creation plan.",
       learning_context: {
         admitted_commands: policy.allowed_commands,
+        configuration_facts: [],
         library_scope: { kind: "global" },
         pipeline: pipelineFor(request.kind),
         render_styles: [],

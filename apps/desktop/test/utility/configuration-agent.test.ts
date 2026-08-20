@@ -21,6 +21,7 @@ import {
   FileLibraryAuditStore,
   FileLibraryRecordRepository,
 } from "@onepix/persistence";
+import { libraryDraftUpsertToolInputSchema } from "@onepix/tools";
 
 import {
   createUtilityConfigurationAgent,
@@ -29,18 +30,18 @@ import {
 import { createUtilityConfigurationCapabilities } from "../../src/utility/agent/configuration-capabilities.js";
 import { createE2eConfigurationPlanningFixture } from "../../src/utility/agent/e2e-fixture-configuration-planning.js";
 
-const CATALOG = "a".repeat(64);
+const CATALOG = "5917a997e4268d541b0993788f7d77f4108e2d5c7c7efc0dc9423f12d011f70b";
 const STEP = `cfgstep_${"1".repeat(32)}`;
 const budget = { max_approval_points: 1, max_cost_microunits: 0, max_time_ms: 60_000, max_tool_calls: 1 };
 
-function command(execute = vi.fn(async () => ({ record_id: "memory.proposed", revision: 1, status: "applied" as const }))): AgentCommandDefinition<{ record_id: string }, { record_id: string; revision: number; status: "applied" }> {
+function command(execute = vi.fn(async () => ({ record_id: "memory.proposed", revision: 1, status: "applied" as const }))): AgentCommandDefinition<z.infer<typeof libraryDraftUpsertToolInputSchema>, { record_id: string; revision: number; status: "applied" }> {
   return {
     approval: "conditional",
     description: "Create a Memory draft.",
     execute,
     id: "library.draft-upsert",
     idempotency: "keyed",
-    inputSchema: z.object({ record_id: z.string() }).strict(),
+    inputSchema: libraryDraftUpsertToolInputSchema,
     outputSchema: z.object({ record_id: z.string(), revision: z.number().int(), status: z.literal("applied") }).strict(),
     sideEffect: "local-write",
     version: "1.0.0",
@@ -56,6 +57,13 @@ function snapshot() {
     render_styles: [],
     schema_version: 1 as const,
     task_templates: [],
+  };
+}
+
+function memoryDraftInput() {
+  return {
+    record: { content: "Remember the proposed setting.", kind: "memory" as const, name: "Proposed", scope: "global" },
+    record_id: "memory.proposed",
   };
 }
 
@@ -97,7 +105,7 @@ describe("Utility ConfigurationAgent", () => {
       steps: [{
         command: { id: definition.id, version: definition.version },
         depends_on: [],
-        input: { record_id: "memory.proposed" },
+        input: memoryDraftInput(),
         step_id: STEP,
       }],
     });
@@ -105,8 +113,7 @@ describe("Utility ConfigurationAgent", () => {
     const agent = createUtilityConfigurationAgent({
       catalog: {
         capture: vi.fn(async () => snapshot()),
-        currentDigest: vi.fn(async () => CATALOG),
-        learningScope: vi.fn(async () => ({ library_scope: "global" as const })),
+        currentSnapshot: vi.fn(async () => snapshot()),
       },
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: [definition],
@@ -161,14 +168,13 @@ describe("Utility ConfigurationAgent", () => {
       catalog_digest: CATALOG,
       goal: "Create a Memory draft.",
       schema_version: 1,
-      steps: [{ command: { id: definition.id, version: definition.version }, depends_on: [], input: { record_id: "memory.proposed" }, step_id: STEP }],
+      steps: [{ command: { id: definition.id, version: definition.version }, depends_on: [], input: memoryDraftInput(), step_id: STEP }],
     });
     const propose = vi.fn(async () => plan);
     const agent = createUtilityConfigurationAgent({
       catalog: {
         async capture() { return snapshot(); },
-        async currentDigest() { return CATALOG; },
-        async learningScope() { return { library_scope: "global" as const }; },
+        async currentSnapshot() { return snapshot(); },
       },
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: [definition],
@@ -198,15 +204,14 @@ describe("Utility ConfigurationAgent", () => {
       steps: [{
         command: { id: definition.id, version: definition.version },
         depends_on: [],
-        input: { record_id: "memory.proposed" },
+        input: memoryDraftInput(),
         step_id: STEP,
       }],
     });
     const agent = createUtilityConfigurationAgent({
       catalog: {
         async capture() { return snapshot(); },
-        async currentDigest() { return CATALOG; },
-        async learningScope() { return { library_scope: "global" as const }; },
+        async currentSnapshot() { return snapshot(); },
       },
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: [definition],
@@ -272,10 +277,6 @@ describe("Utility ConfigurationAgent", () => {
         new AbortController().signal,
       );
       expect(projectSnapshot.catalog_digest).not.toBe(globalSnapshot.catalog_digest);
-      await expect(catalog.learningScope(globalSnapshot.catalog_digest, new AbortController().signal))
-        .resolves.toEqual({ library_scope: "global" });
-      await expect(catalog.learningScope(projectSnapshot.catalog_digest, new AbortController().signal))
-        .resolves.toEqual({ library_scope: projectId, project_id: projectId });
       await expect(catalog.capture(
         { project_id: projectId, scope: "global" },
         new AbortController().signal,
@@ -284,11 +285,11 @@ describe("Utility ConfigurationAgent", () => {
         { project_id: `project_${"b".repeat(26)}`, scope: projectId },
         new AbortController().signal,
       )).rejects.toThrow(/project/iu);
-      await expect(catalog.currentDigest(globalSnapshot.catalog_digest, new AbortController().signal))
-        .resolves.toBe(globalSnapshot.catalog_digest);
-      await expect(catalog.currentDigest(projectSnapshot.catalog_digest, new AbortController().signal))
-        .resolves.toBe(projectSnapshot.catalog_digest);
-      await expect(catalog.currentDigest("f".repeat(64), new AbortController().signal))
+      await expect(catalog.currentSnapshot(globalSnapshot.catalog_digest, new AbortController().signal))
+        .resolves.toEqual(globalSnapshot);
+      await expect(catalog.currentSnapshot(projectSnapshot.catalog_digest, new AbortController().signal))
+        .resolves.toEqual(projectSnapshot);
+      await expect(catalog.currentSnapshot("f".repeat(64), new AbortController().signal))
         .rejects.toThrow(/query is unavailable/iu);
       const agent = createUtilityConfigurationAgent({
         catalog,
@@ -343,5 +344,88 @@ describe("Utility ConfigurationAgent", () => {
     } finally {
       await rm(root, { force: true, recursive: true });
     }
+  });
+
+  test("rejects command scope drift before any configuration effect or learning evidence", async () => {
+    const projectId = `project_${"s".repeat(26)}`;
+    let effects = 0;
+    let evidence = 0;
+    const capabilities = createUtilityConfigurationCapabilities({
+      clock: { now: () => new Date("2026-08-20T00:00:00.000Z") },
+      library: {
+        async get() { return undefined; },
+        async list() { return []; },
+        async mutate(command) {
+          effects += 1;
+          return { record: "record" in command ? command.record : null, status: "applied" } as never;
+        },
+      },
+      monitor: { async report() {} },
+      renderStyles: {
+        async create() { throw new Error("unexpected render effect"); },
+        async list() { return { builtins: [], managed: [] }; },
+        async remove() { throw new Error("unexpected render effect"); },
+        async update() { throw new Error("unexpected render effect"); },
+      },
+      taskTemplates: {
+        async create() { throw new Error("unexpected template effect"); },
+        async list() { return []; },
+        async remove() { throw new Error("unexpected template effect"); },
+        async update() { throw new Error("unexpected template effect"); },
+      },
+      trace: { async emit() {} },
+    });
+    const agent = createUtilityConfigurationAgent({
+      catalog: createUtilityConfigurationCatalogPort(capabilities.commandRegistry),
+      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      commands: capabilities.commands,
+      planner: {
+        async propose(request) {
+          return createAgentConfigurationPlan({
+            budget: request.budget,
+            catalog_digest: request.catalog.catalog_digest,
+            goal: request.goal,
+            schema_version: 1,
+            steps: [{
+              command: { id: "library.draft-upsert", version: "1.0.0" },
+              depends_on: [],
+              input: {
+                record: { content: "Never execute this drifted write.", kind: "memory", name: "Drift", scope: "global" },
+                record_id: "memory.scope-drift",
+              },
+              step_id: STEP,
+            }],
+          });
+        },
+      },
+      registry: capabilities.commandRegistry,
+      settlement: Object.freeze({
+        async recordCompletedRun() { evidence += 1; },
+      }),
+      store: new InMemoryAgentRunStore(),
+      skill: {
+        allowed_commands: capabilities.commands.map(({ id, version }) => ({ id, version })),
+        completion_artifact_kinds: ["configuration-receipt"],
+        max_retries: 0,
+        max_turns: 2,
+        worker_role: "configuration-management-worker",
+      },
+    });
+    const plan = await agent.propose({
+      agent_session_id: `agt_${"f".repeat(32)}`,
+      budget,
+      goal: "Reject a scope-drifted library draft.",
+      project_id: projectId,
+      scope: projectId,
+    }, { signal: new AbortController().signal });
+
+    await expect(agent.executeApproved(plan, {
+      approval_id: "approval-scope-drift",
+      approved_commands: [{ id: "library.draft-upsert", version: "1.0.0" }],
+      budget,
+      bundle_digest: plan.digest,
+    }, { signal: new AbortController().signal })).rejects.toThrow(/scope/iu);
+    expect(effects).toBe(0);
+    expect(evidence).toBe(0);
   });
 });

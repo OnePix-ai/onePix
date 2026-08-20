@@ -47,6 +47,7 @@ function snapshot(revision: number, summary = "Running fixture."): AgentRunV1 {
       goal: "Exercise the durable Agent run store.",
       learning_context: {
         admitted_commands: [{ id: "fixture.read", version: "1.0.0" }],
+        configuration_facts: [],
         library_scope: { kind: "global" },
         render_styles: [],
         schema_version: 1,

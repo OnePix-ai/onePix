@@ -66,6 +66,7 @@ function request(maxToolCalls = 4): AgentRunRequestV1 {
     goal: "Produce two dependent video artifacts.",
     learning_context: {
       admitted_commands: [{ id: produceArtifact.id, version: produceArtifact.version }],
+      configuration_facts: [],
       library_scope: { kind: "global" },
       render_styles: [],
       schema_version: 1,

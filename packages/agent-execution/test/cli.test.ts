@@ -28,6 +28,7 @@ function runArtifact() {
     goal: "Create one video.",
     learning_context: {
       admitted_commands: [{ id: "pipeline.execute", version: "1.0.0" }],
+      configuration_facts: [],
       library_scope: { kind: "global" },
       pipeline: { id: "standard", version: "1.0.0" },
       render_styles: [],

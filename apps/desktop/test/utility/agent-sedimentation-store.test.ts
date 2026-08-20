@@ -35,6 +35,7 @@ async function temporaryRoot(): Promise<string> {
 function context() {
   return agentLearningContextSchema.parse({
     admitted_commands: [{ id: "pipeline.execute", version: "1.0.0" }],
+    configuration_facts: [],
     library_scope: { kind: "global" },
     pipeline: { id: "standard", version: "1.0.0" },
     render_styles: [],
@@ -88,11 +89,16 @@ describe("FileAgentLearningEvidenceStore", () => {
 
     const restarted = new FileAgentLearningEvidenceStore(root);
     await restarted.record(evidence("2"));
-    await restarted.markSettled(one.fact_digest, ["sediment.memory.fixture"]);
+    const publicationIds = [
+      `sediment-memory-${one.fact_digest}`,
+      `sediment-knowledge-${one.fact_digest}`,
+      `sediment-skill-${one.fact_digest}`,
+    ];
+    await restarted.markSettled(one.fact_digest, publicationIds);
     await restarted.record(evidence("3"));
 
     await expect(new FileAgentLearningEvidenceStore(root).get(one.fact_digest)).resolves.toMatchObject({
-      publication_ids: ["sediment.memory.fixture"],
+      publication_ids: publicationIds,
       settled: true,
       source_run_ids: [one.source_run_id, `run_${"2".repeat(32)}`],
     });
@@ -110,6 +116,22 @@ describe("FileAgentLearningEvidenceStore", () => {
       `run_${"4".repeat(32)}`,
       `run_${"5".repeat(32)}`,
     ]);
+  });
+
+  it("rejects a valid-shaped settled file whose IDs are not deterministic for its fact", async () => {
+    const root = await temporaryRoot();
+    const store = new FileAgentLearningEvidenceStore(root);
+    const item = evidence("9");
+    await store.record(item);
+    const target = join(root, "learning-evidence", agentLearningEvidenceFileName(item.fact_digest));
+    const state = JSON.parse(await readFile(target, "utf8")) as Record<string, unknown>;
+    await writeFile(target, `${JSON.stringify({
+      ...state,
+      publication_ids: [`sediment-memory-${item.fact_digest}`],
+      settled: true,
+    })}\n`, { encoding: "utf8", mode: 0o600 });
+
+    await expect(store.get(item.fact_digest)).rejects.toThrow("Agent learning evidence storage unavailable");
   });
 
   it("rejects duplicate-key, symlink, and non-private evidence through the shared atomic boundary", async () => {

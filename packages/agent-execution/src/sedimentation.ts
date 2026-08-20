@@ -118,7 +118,12 @@ export const agentLearningEvidenceStateSchema = z.object({
   if (new Set(state.publication_ids).size !== state.publication_ids.length) {
     refinement.addIssue({ code: "custom", message: "Agent learning evidence state contains a duplicate publication" });
   }
-  if (state.settled !== (state.publication_ids.length > 0)) {
+  const expectedPublicationIds = deterministicPublicationIds(state.context, state.fact_digest);
+  if (
+    state.settled
+      ? canonical(state.publication_ids) !== canonical(expectedPublicationIds)
+      : state.publication_ids.length !== 0
+  ) {
     refinement.addIssue({ code: "custom", message: "Agent learning evidence settlement state is invalid" });
   }
 });
@@ -305,6 +310,7 @@ function canonicalContext(rawContext: AgentLearningContextV1): AgentLearningCont
   return immutableContext({
     ...context,
     admitted_commands: [...context.admitted_commands].sort((left, right) => referenceKey(left).localeCompare(referenceKey(right))),
+    configuration_facts: [...context.configuration_facts].sort((left, right) => canonical(left).localeCompare(canonical(right))),
     render_styles: [...context.render_styles].sort((left, right) => canonical(left).localeCompare(canonical(right))),
     skills: [...context.skills].sort((left, right) => referenceKey(left).localeCompare(referenceKey(right))),
     task_templates: [...context.task_templates].sort((left, right) => left.task_template_id.localeCompare(right.task_template_id)),
@@ -318,17 +324,18 @@ function factDigest(context: AgentLearningContextV1): string {
 
 function publicationsFor(state: AgentLearningEvidenceStateV1): readonly AgentLearningPublicationV1[] {
   const suffix = state.fact_digest;
-  const recipe = structuralRecipe(state.context);
+  const fullRecipe = structuralRecipe(state.context, 3_900);
+  const knowledgeRecipe = structuralRecipe(state.context, 900);
   const common = {
     fact_digest: state.fact_digest,
     scope: state.context.library_scope,
     schema_version: 1 as const,
   };
   const publications: AgentLearningPublicationV1[] = [];
-  if (state.context.template_bundles.length > 0 || state.context.render_styles.length > 0 || state.context.task_templates.length > 0) {
+  if (isMemoryEligible(state.context)) {
     publications.push(agentLearningPublicationSchema.parse({
       ...common,
-      content: `Repeated structural preference: ${recipe}`,
+      content: `Repeated structural preference: ${structuralRecipe(state.context, 16_000)}`,
       kind: "memory",
       name: `onePix structural preference ${suffix.slice(0, 8)}`,
       record_id: `sediment-memory-${suffix}`,
@@ -337,14 +344,14 @@ function publicationsFor(state: AgentLearningEvidenceStateV1): readonly AgentLea
   }
   publications.push(agentLearningPublicationSchema.parse({
     ...common,
-    description: `Reviewable structural recipe: ${recipe}`,
+    description: `Reviewable structural recipe: ${knowledgeRecipe}`,
     display_name: `onePix learned recipe ${suffix.slice(0, 8)}`,
     kind: "knowledge",
     record_id: `sediment-knowledge-${suffix}`,
     status: "disabled",
     version: "1.0.0",
   }));
-  const pipelineOnly = state.context.admitted_commands.every((entry) => entry.id === "pipeline.execute");
+  const pipelineBacked = state.context.pipeline !== undefined;
   publications.push(agentLearningPublicationSchema.parse({
     ...common,
     kind: "skill",
@@ -353,15 +360,15 @@ function publicationsFor(state: AgentLearningEvidenceStateV1): readonly AgentLea
       approval_policy: "explicit-before-start",
       execution: {
         allowed_commands: state.context.admitted_commands,
-        completion_artifact_kinds: [pipelineOnly ? "pipeline-task" : "configuration-receipt"],
+        completion_artifact_kinds: [pipelineBacked ? "pipeline-task" : "configuration-receipt"],
         max_retries: 1,
         max_turns: 8,
         worker_role: "learned-workflow-worker",
       },
       id: `learned-${suffix.slice(0, 40)}`,
       input_schema: closedKindSchema("learned-workflow"),
-      instructions: `Apply only this reviewable structural recipe: ${recipe}`,
-      output_schema: closedKindSchema(pipelineOnly ? "pipeline-task" : "configuration-receipt"),
+      instructions: `Apply only this reviewable structural recipe: ${fullRecipe}`,
+      output_schema: closedKindSchema(pipelineBacked ? "pipeline-task" : "configuration-receipt"),
       ...(state.context.pipeline === undefined ? {} : { pipeline: state.context.pipeline }),
       retrieval_scopes: [],
       schema_version: 1,
@@ -373,7 +380,19 @@ function publicationsFor(state: AgentLearningEvidenceStateV1): readonly AgentLea
   return Object.freeze(publications);
 }
 
-function structuralRecipe(context: AgentLearningContextV1): string {
+function deterministicPublicationIds(context: AgentLearningContextV1, factDigestValue: string): readonly string[] {
+  return Object.freeze([
+    ...(isMemoryEligible(context) ? [`sediment-memory-${factDigestValue}`] : []),
+    `sediment-knowledge-${factDigestValue}`,
+    `sediment-skill-${factDigestValue}`,
+  ]);
+}
+
+function isMemoryEligible(context: AgentLearningContextV1): boolean {
+  return context.template_bundles.length > 0 || context.render_styles.length > 0 || context.task_templates.length > 0;
+}
+
+function structuralRecipe(context: AgentLearningContextV1, maximumLength: number): string {
   const references = [
     ...(context.pipeline === undefined ? [] : [`pipeline=${context.pipeline.id}@${context.pipeline.version}`]),
     ...context.skills.map((entry) => `skill=${entry.id}@${entry.version}`),
@@ -382,9 +401,47 @@ function structuralRecipe(context: AgentLearningContextV1): string {
     ...context.render_styles.map((entry) => entry.kind === "managed"
       ? `render-style=${entry.render_style_id}@${entry.revision}`
       : `render-bundle=${entry.bundle.id}@${entry.bundle.version}#${entry.bundle.digest}`),
+    ...context.configuration_facts.map(configurationFactRecipe),
     ...context.admitted_commands.map((entry) => `command=${entry.id}@${entry.version}`),
   ];
-  return references.join("; ");
+  const complete = references.join("; ");
+  if (complete.length <= maximumLength) return complete;
+  const suffix = `; omitted-structure=sha256:${createHash("sha256").update(complete, "utf8").digest("hex")}`;
+  const retained: string[] = [];
+  for (const reference of references) {
+    const candidate = [...retained, reference].join("; ");
+    if (candidate.length + suffix.length > maximumLength) break;
+    retained.push(reference);
+  }
+  return `${retained.join("; ")}${suffix}`;
+}
+
+function configurationFactRecipe(fact: AgentLearningContextV1["configuration_facts"][number]): string {
+  const scope = "scope" in fact
+    ? fact.scope.kind === "global" ? "global" : fact.scope.project_id
+    : undefined;
+  switch (fact.command) {
+    case "task-template.list":
+      return fact.project_id === undefined ? "task-template.list(project=all)" : `task-template.list(project=${fact.project_id})`;
+    case "task-template.create":
+      return `task-template.create(project=${fact.project_id})`;
+    case "task-template.update":
+    case "task-template.remove":
+      return `${fact.command}(id=${fact.task_template_id},revision=${fact.expected_revision},project=${fact.project_id})`;
+    case "render-style.list":
+      return "render-style.list";
+    case "render-style.create":
+      return `render-style.create(bundle=${fact.base_bundle.id}@${fact.base_bundle.version}#${fact.base_bundle.digest})`;
+    case "render-style.update":
+    case "render-style.remove":
+      return `${fact.command}(id=${fact.render_style_id},revision=${fact.expected_revision})`;
+    case "library.read":
+      return `library.read(kind=${fact.library_kind},scope=${scope})`;
+    case "library.draft-upsert":
+      return `library.draft-upsert(kind=${fact.record_kind},id=${fact.record_id},revision=${fact.expected_revision ?? "new"},scope=${scope})`;
+    case "library.change-request":
+      return `library.change-request(kind=${fact.library_kind},id=${fact.record_id},revision=${fact.expected_revision},operation=${fact.operation},scope=${scope})`;
+  }
 }
 
 function closedKindSchema(kind: string): Record<string, unknown> {

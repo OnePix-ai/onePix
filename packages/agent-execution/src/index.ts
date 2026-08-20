@@ -100,7 +100,7 @@ export {
 } from "./managed-start-port.js";
 export {
   AgentCapabilityRunner,
-  type AgentCapabilityCatalogDigestPort,
+  type AgentCapabilityCatalogSnapshotPort,
   type AgentCapabilityExecutionPolicyV1,
   type AgentCapabilityRunnerDependencies,
   type AgentCapabilityRunResult,

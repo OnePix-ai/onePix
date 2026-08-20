@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  agentLearningContextSchema,
   managerDecisionSchema,
   parseAgentRunRequest,
   type AgentTaskV1,
@@ -49,6 +50,7 @@ function request() {
     goal: "Create and verify a launch video.",
     learning_context: {
       admitted_commands: [{ id: "pipeline.execute", version: "1.0.0" }],
+      configuration_facts: [],
       library_scope: { kind: "global" as const },
       pipeline: { id: "standard", version: "1.0.0" },
       render_styles: [],
@@ -65,6 +67,62 @@ function request() {
 }
 
 describe("Agent execution contracts", () => {
+  it("accepts only bounded typed configuration facts for the complete command matrix", () => {
+    const projectId = `project_${"p".repeat(26)}`;
+    const taskTemplateId = `task_template_${"t".repeat(26)}`;
+    const renderStyleId = `render_style_${"r".repeat(26)}`;
+    const scope = { kind: "project" as const, project_id: projectId };
+    const facts = [
+      { command: "task-template.list", project_id: projectId },
+      { command: "task-template.create", project_id: projectId },
+      { command: "task-template.update", expected_revision: 3, project_id: projectId, task_template_id: taskTemplateId },
+      { command: "task-template.remove", expected_revision: 3, project_id: projectId, task_template_id: taskTemplateId },
+      { command: "render-style.list" },
+      { base_bundle: { digest: "a".repeat(64), id: "onepix.16x9.review", version: "1.0.0" }, command: "render-style.create" },
+      { command: "render-style.update", expected_revision: 4, render_style_id: renderStyleId },
+      { command: "render-style.remove", expected_revision: 4, render_style_id: renderStyleId },
+      { command: "library.read", library_kind: "memory", scope },
+      { command: "library.draft-upsert", expected_revision: null, record_id: "memory.review", record_kind: "memory", scope },
+      { command: "library.change-request", expected_revision: 5, library_kind: "memory", operation: "disable", record_id: "memory.review", scope },
+    ] as const;
+    const parsed = agentLearningContextSchema.parse({
+      ...request().learning_context,
+      admitted_commands: facts.map((fact) => ({ id: fact.command, version: "1.0.0" as const })),
+      configuration_facts: facts,
+      library_scope: scope,
+      pipeline: undefined,
+    });
+    expect(parsed.configuration_facts).toEqual(facts);
+    expect(Object.isFrozen(parsed.configuration_facts)).toBe(true);
+    expect(() => agentLearningContextSchema.parse({
+      ...parsed,
+      configuration_facts: [{
+        ...facts[9],
+        content: "raw body must never enter learning evidence",
+      }],
+    })).toThrow();
+    expect(() => agentLearningContextSchema.parse({
+      ...parsed,
+      configuration_facts: [facts[8], facts[8]],
+    })).toThrow(/duplicate/iu);
+    expect(() => agentLearningContextSchema.parse({
+      ...parsed,
+      configuration_facts: [{ command: "task-template.list" }],
+    })).toThrow(/scope/iu);
+    expect(() => agentLearningContextSchema.parse({
+      ...parsed,
+      configuration_facts: facts.slice(0, -1),
+    })).toThrow(/exact/iu);
+    expect(() => agentLearningContextSchema.parse({
+      ...request().learning_context,
+      admitted_commands: [
+        ...request().learning_context.admitted_commands,
+        { id: "render-style.list", version: "1.0.0" },
+      ],
+      configuration_facts: [{ command: "render-style.list" }],
+    })).toThrow(/pipeline/iu);
+  });
+
   it("accepts a bounded acyclic manager/worker run", () => {
     const parsed = parseAgentRunRequest(request());
 

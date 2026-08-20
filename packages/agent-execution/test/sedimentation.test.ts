@@ -4,6 +4,7 @@ import {
   AgentSedimentationService,
   InMemoryAgentLearningEvidenceStore,
   agentLearningContextSchema,
+  agentLearningEvidenceStateCodec,
   agentRunSchema,
   captureAgentLearningEvidenceStore,
   parseAgentRunRequest,
@@ -21,6 +22,7 @@ const PROJECT_ID = `project_${"p".repeat(26)}`;
 function learningContext(scope: "global" | typeof PROJECT_ID = "global") {
   return agentLearningContextSchema.parse({
     admitted_commands: [{ id: "pipeline.execute", version: "1.0.0" }],
+    configuration_facts: [],
     library_scope: scope === "global"
       ? { kind: "global" }
       : { kind: "project", project_id: scope },
@@ -33,7 +35,51 @@ function learningContext(scope: "global" | typeof PROJECT_ID = "global") {
   });
 }
 
-function completedRun(runId: string, scope: "global" | typeof PROJECT_ID = "global"): AgentRunV1 {
+function configurationContext(reverse = false, libraryKind: "knowledge" | "memory" | "skill" = "memory") {
+  const facts = [
+    { command: "library.read" as const, library_kind: libraryKind, scope: { kind: "global" as const } },
+    { command: "render-style.list" as const },
+  ];
+  const commands = [
+    { id: "library.read", version: "1.0.0" as const },
+    { id: "render-style.list", version: "1.0.0" as const },
+  ];
+  return agentLearningContextSchema.parse({
+    admitted_commands: reverse ? [...commands].reverse() : commands,
+    configuration_facts: reverse ? [...facts].reverse() : facts,
+    library_scope: { kind: "global" },
+    render_styles: [],
+    schema_version: 1,
+    skills: [{ id: "configuration-management", version: "1.0.0" }],
+    task_templates: [],
+    template_bundles: [],
+  });
+}
+
+function maximumConfigurationContext() {
+  return agentLearningContextSchema.parse({
+    admitted_commands: [{ id: "library.draft-upsert", version: "1.0.0" }],
+    configuration_facts: Array.from({ length: 64 }, (_, index) => ({
+      command: "library.draft-upsert" as const,
+      expected_revision: null,
+      record_id: `memory.bound-${index.toString().padStart(2, "0")}`,
+      record_kind: "memory" as const,
+      scope: { kind: "global" as const },
+    })),
+    library_scope: { kind: "global" },
+    render_styles: [],
+    schema_version: 1,
+    skills: [{ id: "configuration-management", version: "1.0.0" }],
+    task_templates: [],
+    template_bundles: [],
+  });
+}
+
+function completedRun(
+  runId: string,
+  scope: "global" | typeof PROJECT_ID = "global",
+  context = learningContext(scope),
+): AgentRunV1 {
   const taskId = `agtask_${runId.slice(-32)}`;
   const budget = {
     max_approval_points: 0,
@@ -41,23 +87,24 @@ function completedRun(runId: string, scope: "global" | typeof PROJECT_ID = "glob
     max_time_ms: 60_000,
     max_tool_calls: 1,
   };
+  const artifactKind = context.pipeline === undefined ? "configuration-receipt" : "pipeline-task";
   const specification = {
     allocated_write_paths: [],
-    allowed_commands: [{ id: "pipeline.execute", version: "1.0.0" as const }],
+    allowed_commands: context.admitted_commands,
     depends_on: [],
     goal: "Execute the approved workflow.",
     id: taskId,
     max_retries: 0,
     max_turns: 2,
-    required_artifact_kinds: ["pipeline-task"],
-    skill: { id: "script-to-video", version: "1.0.0" as const },
+    required_artifact_kinds: [artifactKind],
+    skill: context.skills[0]!,
     worker_role: "pipeline-worker",
   };
   return {
     artifacts: [{
       artifact_id: `artifact_pipeline-${runId.slice(-8)}`,
       digest: "b".repeat(64),
-      kind: "pipeline-task",
+      kind: artifactKind,
       label: `task_${"c".repeat(26)}`,
     }],
     created_at: "2026-08-20T00:00:00.000Z",
@@ -75,8 +122,8 @@ function completedRun(runId: string, scope: "global" | typeof PROJECT_ID = "glob
       },
       budget,
       goal: "This raw goal must never become evidence.",
-      learning_context: learningContext(scope),
-      required_artifact_kinds: ["pipeline-task"],
+      learning_context: context,
+      required_artifact_kinds: [artifactKind],
       run_id: runId,
       schema_version: 1,
       tasks: [specification],
@@ -187,6 +234,11 @@ describe("Agent evidence-driven sedimentation", () => {
       `run_${"2".repeat(32)}`,
     ]);
     expect(state?.settled).toBe(true);
+    expect(state?.publication_ids).toEqual([
+      `sediment-memory-${state?.fact_digest}`,
+      `sediment-knowledge-${state?.fact_digest}`,
+      `sediment-skill-${state?.fact_digest}`,
+    ]);
     expect(order.lastIndexOf("evidence.record")).toBeLessThan(order.indexOf("library.publish"));
 
     await service.recordCompletedRun(completedRun(`run_${"e".repeat(32)}`), signal);
@@ -194,6 +246,128 @@ describe("Agent evidence-driven sedimentation", () => {
     await expect(backing.get([...library.records.values()][0]!.fact_digest)).resolves.toMatchObject({
       source_run_ids: [`run_${"1".repeat(32)}`, `run_${"2".repeat(32)}`],
     });
+  });
+
+  it("rejects valid-shaped settlement IDs that are not the exact deterministic publication set", async () => {
+    const evidence = new InMemoryAgentLearningEvidenceStore();
+    let state: Awaited<ReturnType<typeof evidence.record>> | undefined;
+    const service = new AgentSedimentationService({
+      evidence: Object.freeze({
+        get: evidence.get,
+        markSettled: evidence.markSettled,
+        async record(item: Parameters<typeof evidence.record>[0]) {
+          state = await evidence.record(item);
+          return state;
+        },
+      }),
+      library: new RecordingLibrary().port,
+    });
+    await service.recordCompletedRun(
+      completedRun(`run_${"1".repeat(32)}`),
+      new AbortController().signal,
+    );
+    expect(state).toBeDefined();
+    if (state === undefined) throw new Error("expected evidence state");
+    const wrongIds = [
+      `sediment-knowledge-${state.fact_digest}`,
+      `sediment-memory-${state.fact_digest}`,
+      `sediment-skill-${state.fact_digest}`,
+    ];
+    expect(() => agentLearningEvidenceStateCodec.parse({
+      ...state,
+      publication_ids: wrongIds,
+      settled: true,
+    })).toThrow(/settlement state/iu);
+    await expect(evidence.markSettled(state.fact_digest, wrongIds)).rejects.toThrow(/settlement state/iu);
+  });
+
+  it("canonicalizes fact order and renders retained configuration facts into reviewable recipes", async () => {
+    const evidence = new InMemoryAgentLearningEvidenceStore();
+    const library = new RecordingLibrary();
+    const service = new AgentSedimentationService({ evidence, library: library.port });
+    const signal = new AbortController().signal;
+
+    await service.recordCompletedRun(completedRun(
+      `run_${"3".repeat(32)}`,
+      "global",
+      configurationContext(false),
+    ), signal);
+    await service.recordCompletedRun(completedRun(
+      `run_${"4".repeat(32)}`,
+      "global",
+      configurationContext(true),
+    ), signal);
+
+    expect(library.operations).toEqual(["publish:knowledge", "publish:skill"]);
+    const rendered = JSON.stringify([...library.records.values()]);
+    expect(rendered).toContain("library.read(kind=memory,scope=global)");
+    expect(rendered).toContain("render-style.list");
+    const learnedSkill = [...library.records.values()].find((entry) => entry.kind === "skill");
+    const instructions = learnedSkill?.kind === "skill" ? learnedSkill.manifest.instructions : "";
+    expect(instructions.indexOf("library.read(kind=memory,scope=global)"))
+      .toBeLessThan(instructions.indexOf("render-style.list"));
+    expect(instructions.length).toBeLessThanOrEqual(4_096);
+    const factDigest = [...library.records.values()][0]!.fact_digest;
+    await expect(evidence.get(factDigest)).resolves.toMatchObject({
+      publication_ids: [
+        `sediment-knowledge-${factDigest}`,
+        `sediment-skill-${factDigest}`,
+      ],
+      settled: true,
+    });
+  });
+
+  it("keeps the maximum typed configuration recipe bounded without retaining raw bodies", async () => {
+    const evidence = new InMemoryAgentLearningEvidenceStore();
+    const library = new RecordingLibrary();
+    const service = new AgentSedimentationService({ evidence, library: library.port });
+    const signal = new AbortController().signal;
+    await service.recordCompletedRun(completedRun(
+      `run_${"8".repeat(32)}`,
+      "global",
+      maximumConfigurationContext(),
+    ), signal);
+    await service.recordCompletedRun(completedRun(
+      `run_${"9".repeat(32)}`,
+      "global",
+      maximumConfigurationContext(),
+    ), signal);
+
+    const publications = [...library.records.values()];
+    const knowledge = publications.find((entry) => entry.kind === "knowledge");
+    const skill = publications.find((entry) => entry.kind === "skill");
+    expect(knowledge?.kind === "knowledge" && knowledge.description.length).toBeLessThanOrEqual(1_024);
+    expect(skill?.kind === "skill" && skill.manifest.instructions.length).toBeLessThanOrEqual(4_096);
+    expect(JSON.stringify(publications)).toContain("omitted-structure=sha256:");
+    expect(JSON.stringify(publications)).not.toContain("content\":");
+  });
+
+  it("does not coalesce different retained configuration kinds at the distinct-run threshold", async () => {
+    const evidence = new InMemoryAgentLearningEvidenceStore();
+    const library = new RecordingLibrary();
+    const service = new AgentSedimentationService({ evidence, library: library.port });
+    const signal = new AbortController().signal;
+    await service.recordCompletedRun(completedRun(
+      `run_${"5".repeat(32)}`,
+      "global",
+      configurationContext(false, "memory"),
+    ), signal);
+    await service.recordCompletedRun(completedRun(
+      `run_${"6".repeat(32)}`,
+      "global",
+      configurationContext(false, "knowledge"),
+    ), signal);
+    expect(library.operations).toEqual([]);
+
+    await service.recordCompletedRun(completedRun(
+      `run_${"7".repeat(32)}`,
+      "global",
+      configurationContext(false, "memory"),
+    ), signal);
+    expect(library.operations).toEqual(["publish:knowledge", "publish:skill"]);
+    const rendered = JSON.stringify([...library.records.values()]);
+    expect(rendered).toContain("library.read(kind=memory,scope=global)");
+    expect(rendered).not.toContain("library.read(kind=knowledge,scope=global)");
   });
 
   it("publishes only active Memory, disabled Knowledge, and draft declarative Skill records", async () => {

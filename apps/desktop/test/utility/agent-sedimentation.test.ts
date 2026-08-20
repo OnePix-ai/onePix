@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import {
   AgentSedimentationService,
@@ -14,8 +16,8 @@ import {
   type LibraryRecordRepository,
   type ManagedLibraryRecordV1,
 } from "@onepix/library-management";
-import { DynamicSkillCatalog, SkillRegistry } from "@onepix/skills";
-import { ToolRegistry } from "@onepix/tools";
+import { DynamicSkillCatalog, SkillRegistry, skillManifestSchema } from "@onepix/skills";
+import { createMediaToolDefinitions, ToolRegistry } from "@onepix/tools";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -32,6 +34,15 @@ const TEMPLATE = {
   id: "onepix.16x9.editorial",
   version: "1.0.0" as const,
 };
+const PACKAGED_MEDIA_SKILL = skillManifestSchema.parse(JSON.parse(readFileSync(
+  join(process.cwd(), "resources/skills/script-to-video.v1.json"),
+  "utf8",
+)));
+const PACKAGED_MEDIA_EXECUTION = (() => {
+  const execution = PACKAGED_MEDIA_SKILL.execution;
+  if (execution === undefined) throw new Error("Packaged media Skill must be executable");
+  return execution;
+})();
 
 class Records implements LibraryRecordRepository {
   readonly values = new Map<string, ManagedLibraryRecordV1>();
@@ -59,9 +70,9 @@ class Records implements LibraryRecordRepository {
   }
 }
 
-function createRealLibrary() {
+function createRealLibrary(options: { readonly media?: boolean } = {}) {
   const records = new Records();
-  const tools = new ToolRegistry([{
+  const configurationTool = {
     approval: "conditional",
     async execute(input: { readonly record_id: string }) { return input; },
     id: "library.draft-upsert",
@@ -70,11 +81,18 @@ function createRealLibrary() {
     outputSchema: z.object({ record_id: z.string() }).strict(),
     sideEffect: "local-write",
     version: "1.0.0",
-  }]);
-  const catalog = new DynamicSkillCatalog(new SkillRegistry(tools, [], [
-    { id: "library.draft-upsert", version: "1.0.0" },
-    { id: "pipeline.execute", version: "1.0.0" },
-  ]));
+  } as const;
+  const tools = new ToolRegistry(options.media === true
+    ? createMediaToolDefinitions()
+    : [configurationTool]);
+  const registeredCommands = options.media === true
+    ? PACKAGED_MEDIA_EXECUTION.allowed_commands
+    : [{ id: "library.draft-upsert", version: "1.0.0" as const }];
+  const catalog = new DynamicSkillCatalog(new SkillRegistry(
+    tools,
+    options.media === true ? [PACKAGED_MEDIA_SKILL] : [],
+    registeredCommands,
+  ));
   const skills = new UtilitySkillCatalogService({
     catalog,
     packaged: [],
@@ -120,12 +138,13 @@ function createRealLibrary() {
 
 function mediaContext() {
   return agentLearningContextSchema.parse({
-    admitted_commands: [{ id: "pipeline.execute", version: "1.0.0" }],
+    admitted_commands: PACKAGED_MEDIA_EXECUTION.allowed_commands,
+    configuration_facts: [],
     library_scope: { kind: "global" },
-    pipeline: { id: "standard", version: "1.0.0" },
+    pipeline: PACKAGED_MEDIA_SKILL.pipeline,
     render_styles: [],
     schema_version: 1,
-    skills: [{ id: "script-to-video", version: "1.0.0" }],
+    skills: [{ id: PACKAGED_MEDIA_SKILL.id, version: PACKAGED_MEDIA_SKILL.version }],
     task_templates: [],
     template_bundles: [TEMPLATE],
   });
@@ -134,6 +153,13 @@ function mediaContext() {
 function configurationContext() {
   return agentLearningContextSchema.parse({
     admitted_commands: [{ id: "library.draft-upsert", version: "1.0.0" }],
+    configuration_facts: [{
+      command: "library.draft-upsert",
+      expected_revision: null,
+      record_id: "memory.configuration",
+      record_kind: "memory",
+      scope: { kind: "global" },
+    }],
     library_scope: { kind: "global" },
     render_styles: [],
     schema_version: 1,
@@ -210,7 +236,7 @@ function completedRun(digit: string, context: AgentLearningContextV1): AgentRunV
 
 describe("Desktop Agent sedimentation library", () => {
   it("publishes through the real Library service and leaves a valid declarative Skill draft inactive", async () => {
-    const { catalog, library } = createRealLibrary();
+    const { catalog, library } = createRealLibrary({ media: true });
     const settlement = new AgentSedimentationService({
       evidence: new InMemoryAgentLearningEvidenceStore(),
       library: new DesktopAgentSedimentationLibrary({
@@ -233,7 +259,12 @@ describe("Desktop Agent sedimentation library", () => {
       manifest: {
         allowed_tools: [],
         execution: {
-          allowed_commands: [{ id: "pipeline.execute", version: "1.0.0" }],
+          allowed_commands: [
+            { id: "pipeline.execute", version: "1.0.0" },
+            { id: "workspace.list", version: "1.0.0" },
+            { id: "workspace.read-text", version: "1.0.0" },
+            { id: "workspace.write-text", version: "1.0.0" },
+          ],
           completion_artifact_kinds: ["pipeline-task"],
         },
         pipeline: { id: "standard", version: "1.0.0" },

@@ -138,8 +138,76 @@ const learningRenderStyleReferenceSchema = z.discriminatedUnion("kind", [
   }).strict(),
 ]);
 
+const learningRevisionSchema = z.number().int().safe().nonnegative();
+const learningRecordIdSchema = z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u);
+const learningConfigurationCommandIds = new Set([
+  "task-template.list",
+  "task-template.create",
+  "task-template.update",
+  "task-template.remove",
+  "render-style.list",
+  "render-style.create",
+  "render-style.update",
+  "render-style.remove",
+  "library.read",
+  "library.draft-upsert",
+  "library.change-request",
+]);
+const learningConfigurationFactSchema = z.discriminatedUnion("command", [
+  z.object({ command: z.literal("task-template.list"), project_id: projectIdSchema.optional() }).strict(),
+  z.object({ command: z.literal("task-template.create"), project_id: projectIdSchema }).strict(),
+  z.object({
+    command: z.literal("task-template.update"),
+    expected_revision: learningRevisionSchema,
+    project_id: projectIdSchema,
+    task_template_id: taskTemplateIdSchema,
+  }).strict(),
+  z.object({
+    command: z.literal("task-template.remove"),
+    expected_revision: learningRevisionSchema,
+    project_id: projectIdSchema,
+    task_template_id: taskTemplateIdSchema,
+  }).strict(),
+  z.object({ command: z.literal("render-style.list") }).strict(),
+  z.object({
+    base_bundle: templateBundleRefSchema,
+    command: z.literal("render-style.create"),
+  }).strict(),
+  z.object({
+    command: z.literal("render-style.update"),
+    expected_revision: learningRevisionSchema,
+    render_style_id: renderStyleIdSchema,
+  }).strict(),
+  z.object({
+    command: z.literal("render-style.remove"),
+    expected_revision: learningRevisionSchema,
+    render_style_id: renderStyleIdSchema,
+  }).strict(),
+  z.object({
+    command: z.literal("library.read"),
+    library_kind: z.enum(["knowledge", "memory", "skill"]),
+    scope: learningLibraryScopeSchema,
+  }).strict(),
+  z.object({
+    command: z.literal("library.draft-upsert"),
+    expected_revision: learningRevisionSchema.nullable(),
+    record_id: learningRecordIdSchema,
+    record_kind: z.enum(["knowledge-collection", "knowledge-document", "memory", "skill"]),
+    scope: learningLibraryScopeSchema,
+  }).strict(),
+  z.object({
+    command: z.literal("library.change-request"),
+    expected_revision: learningRevisionSchema,
+    library_kind: z.enum(["knowledge", "memory", "skill"]),
+    operation: z.enum(["activate", "delete", "disable", "restore"]),
+    record_id: learningRecordIdSchema,
+    scope: learningLibraryScopeSchema,
+  }).strict(),
+]);
+
 const agentLearningContextDataSchema = z.object({
   admitted_commands: z.array(toolReferenceSchema).min(1).max(64),
+  configuration_facts: z.array(learningConfigurationFactSchema).max(64),
   library_scope: learningLibraryScopeSchema,
   pipeline: pipelineReferenceSchema.optional(),
   render_styles: z.array(learningRenderStyleReferenceSchema).max(64),
@@ -155,6 +223,73 @@ const agentLearningContextDataSchema = z.object({
   assertUniqueReferences(context.render_styles, "Learning context contains a duplicate render style", refinement, (entry) => entry.kind === "managed"
     ? `managed:${entry.render_style_id}`
     : `compiled:${entry.bundle.id}@${entry.bundle.version}:${entry.bundle.digest}`);
+  const admittedCommandIds = new Set(context.admitted_commands.map((entry) => entry.id));
+  const configurationFactKeys = context.configuration_facts.map((fact) => JSON.stringify(fact));
+  if (new Set(configurationFactKeys).size !== configurationFactKeys.length) {
+    refinement.addIssue({ code: "custom", message: "Learning context contains a duplicate configuration fact" });
+  }
+  if (context.configuration_facts.some((fact) => !admittedCommandIds.has(fact.command))) {
+    refinement.addIssue({
+      code: "custom",
+      message: "Learning context configuration fact is outside its admitted command grant",
+    });
+  }
+  if (context.pipeline !== undefined && context.configuration_facts.length > 0) {
+    refinement.addIssue({
+      code: "custom",
+      message: "Pipeline-backed learning context cannot retain configuration facts",
+    });
+  } else if (context.pipeline === undefined) {
+    const expectedFactCommands = [...admittedCommandIds].filter((id) => learningConfigurationCommandIds.has(id)).sort();
+    const actualFactCommands = [...new Set(context.configuration_facts.map((fact) => fact.command))].sort();
+    if (JSON.stringify(expectedFactCommands) !== JSON.stringify(actualFactCommands)) {
+      refinement.addIssue({
+        code: "custom",
+        message: "Learning context configuration facts must exactly cover admitted configuration commands",
+      });
+    }
+  }
+  if (context.configuration_facts.some((fact) =>
+    "scope" in fact && JSON.stringify(fact.scope) !== JSON.stringify(context.library_scope)
+  )) {
+    refinement.addIssue({
+      code: "custom",
+      message: "Learning context configuration fact scope drifted from its trusted scope",
+    });
+  }
+  const taskFactProjects = context.configuration_facts.flatMap((fact) => {
+    switch (fact.command) {
+      case "task-template.list":
+        return fact.project_id === undefined ? [] : [fact.project_id];
+      case "task-template.create":
+      case "task-template.update":
+      case "task-template.remove":
+        return [fact.project_id];
+      default:
+        return [];
+    }
+  });
+  const trustedProjectId = context.library_scope.kind === "project"
+    ? context.library_scope.project_id
+    : undefined;
+  if (
+    taskFactProjects.length > 0 &&
+    (trustedProjectId === undefined || taskFactProjects.some((projectId) => projectId !== trustedProjectId))
+  ) {
+    refinement.addIssue({
+      code: "custom",
+      message: "Learning context task-template fact drifted from its trusted scope",
+    });
+  }
+  if (
+    context.library_scope.kind === "project" &&
+    context.configuration_facts.some((fact) => fact.command === "task-template.list" && fact.project_id === undefined)
+  ) {
+    refinement.addIssue({
+      code: "custom",
+      message: "Learning context task-template list fact drifted from its trusted scope",
+    });
+  }
   if (context.task_templates.length > 0) {
     const scope = context.library_scope;
     if (scope.kind !== "project") {

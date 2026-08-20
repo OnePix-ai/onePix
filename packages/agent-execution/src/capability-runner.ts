@@ -4,11 +4,12 @@ import {
   canonicalSha256,
 } from "@onepix/agent-planning";
 import {
+  agentConfigurationCatalogSnapshotSchema,
+  configurationCatalogDigest,
   verifyAgentConfigurationPlanDigest,
+  type AgentConfigurationCatalogSnapshotV1,
   type AgentConfigurationPlanV1,
 } from "@onepix/agent-contracts";
-import { projectIdSchema } from "@onepix/domain";
-import { z } from "zod";
 
 import { AgentCommandRegistry } from "./command-registry.js";
 import type {
@@ -30,26 +31,9 @@ import {
   type AgentRunSettlementPort,
 } from "./sedimentation.js";
 
-export interface AgentCapabilityCatalogDigestPort {
-  currentDigest(expectedDigest: string, signal: AbortSignal): Promise<string>;
-  learningScope(expectedDigest: string, signal: AbortSignal): Promise<{
-    readonly library_scope: "global" | `project_${string}`;
-    readonly project_id?: `project_${string}`;
-  }>;
+export interface AgentCapabilityCatalogSnapshotPort {
+  currentSnapshot(expectedDigest: string, signal: AbortSignal): Promise<AgentConfigurationCatalogSnapshotV1>;
 }
-
-const configurationLearningScopeSchema = z.object({
-  library_scope: z.union([z.literal("global"), projectIdSchema]),
-  project_id: projectIdSchema.optional(),
-}).strict().superRefine((scope, context) => {
-  if (scope.library_scope === "global") {
-    if (scope.project_id !== undefined) {
-      context.addIssue({ code: "custom", message: "Global learning scope cannot name a project" });
-    }
-  } else if (scope.project_id !== scope.library_scope) {
-    context.addIssue({ code: "custom", message: "Project learning scope must bind the same project" });
-  }
-});
 
 export interface AgentCapabilityExecutionPolicyV1 {
   readonly allowed_commands: readonly { readonly id: string; readonly version: string }[];
@@ -60,7 +44,7 @@ export interface AgentCapabilityExecutionPolicyV1 {
 }
 
 export interface AgentCapabilityRunnerDependencies {
-  readonly catalog: AgentCapabilityCatalogDigestPort;
+  readonly catalog: AgentCapabilityCatalogSnapshotPort;
   readonly clock: AgentExecutionClock;
   readonly commands: AgentCommandRegistry;
   readonly settlement: AgentRunSettlementPort;
@@ -73,7 +57,7 @@ export type AgentCapabilityRunResult =
   | { readonly reason: "catalog_changed"; readonly status: "replan_required" };
 
 export class AgentCapabilityRunner {
-  readonly #catalog: AgentCapabilityCatalogDigestPort;
+  readonly #catalog: AgentCapabilityCatalogSnapshotPort;
   readonly #clock: AgentExecutionClock;
   readonly #commands: AgentCommandRegistry;
   readonly #skill: AgentCapabilityExecutionPolicyV1;
@@ -101,18 +85,17 @@ export class AgentCapabilityRunner {
     assertPlanAdmission(plan, this.#commands, this.#skill);
     assertPlanToolBudget(plan);
     await assertPlanInputs(plan, this.#commands);
-    if (!options.signal.aborted) {
-      const currentCatalogDigest = await this.#catalog.currentDigest(plan.catalog_digest, options.signal);
-      if (!/^[a-f0-9]{64}$/u.test(currentCatalogDigest)) {
-        throw new Error("Agent capability catalog returned an invalid digest");
-      }
-      if (currentCatalogDigest !== plan.catalog_digest) {
-        return Object.freeze({ reason: "catalog_changed", status: "replan_required" });
-      }
-    }
-    const trustedScope = parseConfigurationLearningScope(
-      await this.#catalog.learningScope(plan.catalog_digest, options.signal),
+    const currentCatalog = agentConfigurationCatalogSnapshotSchema.parse(
+      await this.#catalog.currentSnapshot(plan.catalog_digest, options.signal),
     );
+    const { catalog_digest: claimedDigest, ...currentCatalogValue } = currentCatalog;
+    if (await configurationCatalogDigest(currentCatalogValue) !== claimedDigest) {
+      throw new Error("Agent capability catalog returned an invalid digest");
+    }
+    if (claimedDigest !== plan.catalog_digest) {
+      return Object.freeze({ reason: "catalog_changed", status: "replan_required" });
+    }
+    const learningContext = configurationLearningContext(plan, currentCatalog);
 
     const receiptArtifacts = new Map<string, {
       readonly artifact_id: string;
@@ -213,7 +196,7 @@ export class AgentCapabilityRunner {
       },
       budget: plan.budget,
       goal: plan.goal,
-      learning_context: configurationLearningContext(plan, trustedScope),
+      learning_context: learningContext,
       required_artifact_kinds: ["configuration-receipt"],
       run_id: `run_${hash(`run:${plan.digest}`).slice(0, 32)}`,
       schema_version: 1,
@@ -240,11 +223,10 @@ function captureDependencies(dependencies: AgentCapabilityRunnerDependencies): A
     Reflect.ownKeys(dependencies).some((key) =>
       key !== "catalog" && key !== "clock" && key !== "commands" && key !== "settlement" && key !== "skill" && key !== "store"
     ) ||
-    typeof dependencies.catalog?.currentDigest !== "function" ||
-    typeof dependencies.catalog?.learningScope !== "function" ||
     typeof dependencies.clock?.now !== "function" ||
     !(dependencies.commands instanceof AgentCommandRegistry)
   ) throw new Error("Agent capability runner dependencies are invalid");
+  const catalog = captureCatalog(dependencies.catalog);
   const skill = dependencies.skill;
   if (
     skill === null || typeof skill !== "object" || Array.isArray(skill) ||
@@ -256,10 +238,7 @@ function captureDependencies(dependencies: AgentCapabilityRunnerDependencies): A
     typeof skill.worker_role !== "string" || !/^[a-z][a-z0-9.-]*$/u.test(skill.worker_role)
   ) throw new Error("Agent capability runner Skill must require configuration-receipt");
   return Object.freeze({
-    catalog: Object.freeze({
-      currentDigest: dependencies.catalog.currentDigest.bind(dependencies.catalog),
-      learningScope: dependencies.catalog.learningScope.bind(dependencies.catalog),
-    }),
+    catalog,
     clock: Object.freeze({ now: dependencies.clock.now.bind(dependencies.clock) }),
     commands: dependencies.commands,
     settlement: captureAgentRunSettlement(dependencies.settlement),
@@ -274,13 +253,29 @@ function captureDependencies(dependencies: AgentCapabilityRunnerDependencies): A
   });
 }
 
+function captureCatalog(raw: AgentCapabilityCatalogSnapshotPort): AgentCapabilityCatalogSnapshotPort {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("Agent capability runner dependencies are invalid");
+  }
+  const keys = Reflect.ownKeys(raw);
+  const descriptor = Object.getOwnPropertyDescriptor(raw, "currentSnapshot");
+  if (
+    keys.length !== 1 || keys[0] !== "currentSnapshot" ||
+    descriptor === undefined || !("value" in descriptor) || typeof descriptor.value !== "function"
+  ) throw new Error("Agent capability runner dependencies are invalid");
+  const currentSnapshot = descriptor.value as AgentCapabilityCatalogSnapshotPort["currentSnapshot"];
+  return Object.freeze({
+    async currentSnapshot(expectedDigest: string, signal: AbortSignal) {
+      return Reflect.apply(currentSnapshot, undefined, [expectedDigest, signal]);
+    },
+  });
+}
+
 function configurationLearningContext(
   plan: AgentConfigurationPlanV1,
-  trusted: {
-    readonly library_scope: "global" | `project_${string}`;
-    readonly project_id?: `project_${string}`;
-  },
+  catalog: AgentConfigurationCatalogSnapshotV1,
 ) {
+  const trusted = catalog.query;
   const libraryScope = trusted.library_scope === "global"
     ? { kind: "global" as const }
     : { kind: "project" as const, project_id: trusted.library_scope };
@@ -288,38 +283,99 @@ function configurationLearningContext(
   const templateBundles = new Map<string, unknown>();
   const taskTemplates = new Map<string, unknown>();
   const renderStyles = new Map<string, unknown>();
+  const configurationFacts = new Map<string, unknown>();
+  const retainFact = (fact: Readonly<Record<string, unknown>>) => {
+    configurationFacts.set(JSON.stringify(fact), fact);
+  };
   for (const step of plan.steps) {
     commandByKey.set(commandKey(step.command), step.command);
     const input = plainInput(step.input);
-    if (step.command.id === "render-style.create") {
+    if (step.command.id === "task-template.list") {
+      assertProjectInputScope(input.project_id, trusted.project_id);
+      retainFact({ command: step.command.id, ...(trusted.project_id === undefined ? {} : { project_id: trusted.project_id }) });
+    } else if (step.command.id === "task-template.create") {
+      assertProjectInputScope(input.project_id, trusted.project_id);
+      if (trusted.project_id === undefined) throw scopeDrift();
+      retainFact({ command: step.command.id, project_id: trusted.project_id });
+    } else if (step.command.id === "task-template.update" || step.command.id === "task-template.remove") {
+      const member = exactMember(
+        catalog.task_templates,
+        "task_template_id",
+        input.task_template_id,
+        input.expected_revision,
+      );
+      if (trusted.project_id === undefined || member.project_id !== trusted.project_id) throw scopeDrift();
+      const fact = {
+        command: step.command.id,
+        expected_revision: member.revision,
+        project_id: member.project_id,
+        task_template_id: member.task_template_id,
+      };
+      retainFact(fact);
+      taskTemplates.set(member.task_template_id, {
+        project_id: member.project_id,
+        revision: member.revision,
+        task_template_id: member.task_template_id,
+      });
+    } else if (step.command.id === "render-style.list") {
+      retainFact({ command: step.command.id });
+    } else if (step.command.id === "render-style.create") {
       const bundle = input.base_bundle;
-      if (isPlainRecord(bundle)) templateBundles.set(JSON.stringify(bundle), bundle);
-    }
-    if (step.command.id === "render-style.update" || step.command.id === "render-style.remove") {
-      if (typeof input.render_style_id === "string" && Number.isSafeInteger(input.expected_revision)) {
-        renderStyles.set(input.render_style_id, {
-          kind: "managed",
-          render_style_id: input.render_style_id,
-          revision: input.expected_revision,
-        });
-      }
-    }
-    if (step.command.id === "task-template.update" || step.command.id === "task-template.remove") {
-      if (
-        trusted.project_id !== undefined &&
-        typeof input.task_template_id === "string" &&
-        Number.isSafeInteger(input.expected_revision)
-      ) {
-        taskTemplates.set(input.task_template_id, {
-          project_id: trusted.project_id,
-          revision: input.expected_revision,
-          task_template_id: input.task_template_id,
-        });
-      }
+      if (!isPlainRecord(bundle) || catalog.render_style_builtins.filter((entry) =>
+        JSON.stringify(entry.bundle) === JSON.stringify(bundle)
+      ).length !== 1) throw catalogMembershipFailure();
+      retainFact({ base_bundle: bundle, command: step.command.id });
+      templateBundles.set(JSON.stringify(bundle), bundle);
+    } else if (step.command.id === "render-style.update" || step.command.id === "render-style.remove") {
+      const member = exactMember(
+        catalog.render_styles,
+        "render_style_id",
+        input.render_style_id,
+        input.expected_revision,
+      );
+      const fact = {
+        command: step.command.id,
+        expected_revision: member.revision,
+        render_style_id: member.render_style_id,
+      };
+      retainFact(fact);
+      renderStyles.set(member.render_style_id, {
+        kind: "managed",
+        render_style_id: member.render_style_id,
+        revision: member.revision,
+      });
+    } else if (step.command.id === "library.read") {
+      assertLibraryInputScope(input.scope, trusted.library_scope);
+      retainFact({
+        command: step.command.id,
+        library_kind: input.kind,
+        scope: libraryScope,
+      });
+    } else if (step.command.id === "library.draft-upsert") {
+      const record = plainInput(input.record);
+      assertLibraryInputScope(record.scope, trusted.library_scope);
+      retainFact({
+        command: step.command.id,
+        expected_revision: input.expected_revision ?? null,
+        record_id: input.record_id,
+        record_kind: record.kind,
+        scope: libraryScope,
+      });
+    } else if (step.command.id === "library.change-request") {
+      const member = exactMember(catalog.library_records, "id", input.record_id, input.expected_revision);
+      retainFact({
+        command: step.command.id,
+        expected_revision: member.revision,
+        library_kind: member.kind,
+        operation: input.operation,
+        record_id: member.id,
+        scope: libraryScope,
+      });
     }
   }
   return agentLearningContextSchema.parse({
     admitted_commands: [...commandByKey.values()],
+    configuration_facts: [...configurationFacts.values()],
     library_scope: libraryScope,
     render_styles: [...renderStyles.values()],
     schema_version: 1 as const,
@@ -329,14 +385,29 @@ function configurationLearningContext(
   });
 }
 
-function parseConfigurationLearningScope(raw: unknown): {
-  readonly library_scope: "global" | `project_${string}`;
-  readonly project_id?: `project_${string}`;
-} {
-  const parsed = configurationLearningScopeSchema.parse(raw);
-  if (parsed.library_scope === "global") return Object.freeze({ library_scope: "global" as const });
-  const projectId = projectIdSchema.parse(parsed.library_scope) as `project_${string}`;
-  return Object.freeze({ library_scope: projectId, project_id: projectId });
+function assertProjectInputScope(actual: unknown, expected: string | undefined): void {
+  if (actual !== expected) throw scopeDrift();
+}
+
+function assertLibraryInputScope(actual: unknown, expected: string): void {
+  if (actual !== expected) throw scopeDrift();
+}
+
+function exactMember<
+  T extends { readonly revision: number },
+  K extends keyof T,
+>(members: readonly T[], key: K, identity: unknown, revision: unknown): T {
+  const matches = members.filter((member) => member[key] === identity && member.revision === revision);
+  if (matches.length !== 1) throw catalogMembershipFailure();
+  return matches[0]!;
+}
+
+function scopeDrift(): Error {
+  return new Error("Agent configuration plan scope drifted from the digest-bound catalog");
+}
+
+function catalogMembershipFailure(): Error {
+  return new Error("Agent configuration plan target is not an exact digest-bound catalog member");
 }
 
 function plainInput(value: unknown): Readonly<Record<string, unknown>> {

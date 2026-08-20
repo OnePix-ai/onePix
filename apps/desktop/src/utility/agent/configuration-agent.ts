@@ -62,29 +62,12 @@ const proposalRequestSchema = z.object({
   ...configurationScopeFields,
 }).strict().superRefine(refineConfigurationScope);
 
-const learningScopeSchema = z.object({
-  library_scope: z.union([z.literal("global"), projectIdSchema]),
-  project_id: projectIdSchema.optional(),
-}).strict().superRefine((scope, context) => {
-  if (scope.library_scope === "global") {
-    if (scope.project_id !== undefined) {
-      context.addIssue({ code: "custom", message: "Global learning scope cannot name a project" });
-    }
-  } else if (scope.project_id !== scope.library_scope) {
-    context.addIssue({ code: "custom", message: "Project learning scope must bind the same project" });
-  }
-});
-
 export interface UtilityConfigurationAgentCatalogPort {
   capture(
     request: { readonly project_id?: string; readonly scope: string },
     signal: AbortSignal,
   ): Promise<AgentConfigurationCatalogSnapshotV1>;
-  currentDigest(expectedDigest: string, signal: AbortSignal): Promise<string>;
-  learningScope(expectedDigest: string, signal: AbortSignal): Promise<{
-    readonly library_scope: "global" | `project_${string}`;
-    readonly project_id?: `project_${string}`;
-  }>;
+  currentSnapshot(expectedDigest: string, signal: AbortSignal): Promise<AgentConfigurationCatalogSnapshotV1>;
 }
 
 export function createUtilityConfigurationCatalogPort(
@@ -201,23 +184,10 @@ export function createUtilityConfigurationCatalogPort(
 
   const port: UtilityConfigurationAgentCatalogPort = {
     capture,
-    async currentDigest(expectedDigest: string, signal: AbortSignal) {
+    async currentSnapshot(expectedDigest: string, signal: AbortSignal) {
       const query = queries.get(expectedDigest);
       if (query === undefined) throw new Error("Utility configuration catalog query is unavailable");
-      return (await capture(query, signal)).catalog_digest;
-    },
-    async learningScope(expectedDigest: string) {
-      const query = queries.get(expectedDigest);
-      if (query === undefined) throw new Error("Utility configuration catalog query is unavailable");
-      const parsed = learningScopeSchema.parse({
-        library_scope: query.scope,
-        ...(query.project_id === undefined ? {} : { project_id: query.project_id }),
-      });
-      if (parsed.library_scope === "global") {
-        return Object.freeze({ library_scope: "global" as const });
-      }
-      const projectId = projectIdSchema.parse(parsed.library_scope) as `project_${string}`;
-      return Object.freeze({ library_scope: projectId, project_id: projectId });
+      return capture(query, signal);
     },
   };
   return Object.freeze(port);
@@ -257,7 +227,7 @@ export function createUtilityConfigurationAgent(
 ): UtilityConfigurationAgent {
   const captured = captureDependencies(dependencies);
   const runner = new AgentCapabilityRunner({
-    catalog: captured.catalog,
+    catalog: Object.freeze({ currentSnapshot: captured.catalog.currentSnapshot }),
     clock: captured.clock,
     commands: captured.registry,
     settlement: captured.settlement,
@@ -346,8 +316,7 @@ function captureDependencies(dependencies: UtilityConfigurationAgentDependencies
       key !== "registry" && key !== "settlement" && key !== "skill" && key !== "store"
     ) ||
     typeof dependencies.catalog?.capture !== "function" ||
-    typeof dependencies.catalog?.currentDigest !== "function" ||
-    typeof dependencies.catalog?.learningScope !== "function" ||
+    typeof dependencies.catalog?.currentSnapshot !== "function" ||
     typeof dependencies.clock?.now !== "function" ||
     !Array.isArray(dependencies.commands) || dependencies.commands.length === 0 ||
     typeof dependencies.planner?.propose !== "function" ||
@@ -368,9 +337,12 @@ function captureDependencies(dependencies: UtilityConfigurationAgentDependencies
   }
   return Object.freeze({
     catalog: Object.freeze({
-      capture: dependencies.catalog.capture.bind(dependencies.catalog),
-      currentDigest: dependencies.catalog.currentDigest.bind(dependencies.catalog),
-      learningScope: dependencies.catalog.learningScope.bind(dependencies.catalog),
+      async capture(request: { readonly project_id?: string; readonly scope: string }, signal: AbortSignal) {
+        return Reflect.apply(dependencies.catalog.capture, undefined, [request, signal]);
+      },
+      async currentSnapshot(expectedDigest: string, signal: AbortSignal) {
+        return Reflect.apply(dependencies.catalog.currentSnapshot, undefined, [expectedDigest, signal]);
+      },
     }),
     clock: Object.freeze({ now: dependencies.clock.now.bind(dependencies.clock) }),
     commandMap,
