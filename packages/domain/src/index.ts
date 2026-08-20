@@ -117,6 +117,12 @@ export {
   type TaskResourceUsageV1,
 } from "./task-resource-usage.js";
 export {
+  defaultTaskCreationDraft,
+  taskCreationDraftSchema,
+  type TaskCreationDraftV1,
+  type TaskCreationKind,
+} from "./task-creation-draft.js";
+export {
   defaultTaskTemplateDraft,
   taskTemplateCreateInputSchema,
   taskTemplateDescriptionSchema,

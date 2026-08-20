@@ -4,10 +4,10 @@ import type {
   RendererCapabilityCatalog,
 } from "@onepix/contracts";
 import {
-  defaultTaskTemplateDraft,
+  defaultTaskCreationDraft,
   type ResourceRef,
   type TaskId,
-  type TaskTemplateDraftV1,
+  type TaskCreationDraftV1,
 } from "@onepix/domain";
 import { Images, Play } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -30,7 +30,7 @@ export interface ImageToVideoFormProps {
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
-  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "motion" }>;
+  readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "motion" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -56,7 +56,7 @@ export function ImageToVideoForm({
   workflowCatalogRevision,
 }: ImageToVideoFormProps): React.JSX.Element {
   const { t } = useI18n();
-  const draft = initialDraft ?? defaultTaskTemplateDraft("motion");
+  const draft = initialDraft ?? defaultTaskCreationDraft("motion");
   const [capabilities, setCapabilities] = useState<
     readonly ImageToVideoCapabilityEntry[]
   >([]);

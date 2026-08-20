@@ -7,9 +7,9 @@ import type {
   TemplateSummary,
 } from "@onepix/contracts";
 import {
-  defaultTaskTemplateDraft,
+  defaultTaskCreationDraft,
   type TaskId,
-  type TaskTemplateDraftV1,
+  type TaskCreationDraftV1,
 } from "@onepix/domain";
 import { FileImage, Film, Images, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -38,7 +38,7 @@ export interface AssetCreateFormProps {
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
-  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "assets" }>;
+  readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "assets" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -62,7 +62,7 @@ export function AssetCreateForm({
   utilityReady,
 }: AssetCreateFormProps): React.JSX.Element {
   const { t } = useI18n();
-  const draft = initialDraft ?? defaultTaskTemplateDraft("assets");
+  const draft = initialDraft ?? defaultTaskCreationDraft("assets");
   const [analysisSelection, setAnalysisSelection] =
     useState<CapabilitySelection>();
   const [assets, setAssets] = useState<readonly AssetBasedAssetInputV2[]>([]);

@@ -4,10 +4,10 @@ import type {
   RendererCapabilityCatalog,
 } from "@onepix/contracts";
 import {
-  defaultTaskTemplateDraft,
+  defaultTaskCreationDraft,
   type ResourceRef,
   type TaskId,
-  type TaskTemplateDraftV1,
+  type TaskCreationDraftV1,
 } from "@onepix/domain";
 import { Image, Play, Video } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -30,7 +30,7 @@ export interface ActionTransferFormProps {
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
-  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "transfer" }>;
+  readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "transfer" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -56,7 +56,7 @@ export function ActionTransferForm({
   workflowCatalogRevision,
 }: ActionTransferFormProps): React.JSX.Element {
   const { t } = useI18n();
-  const draft = initialDraft ?? defaultTaskTemplateDraft("transfer");
+  const draft = initialDraft ?? defaultTaskCreationDraft("transfer");
   const [capabilities, setCapabilities] = useState<
     readonly ActionTransferCapabilityEntry[]
   >([]);

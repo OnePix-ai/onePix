@@ -4,8 +4,8 @@ import type {
   RendererCapabilityCatalog,
 } from "@onepix/contracts";
 import {
-  defaultTaskTemplateDraft,
-  type TaskTemplateDraftV1,
+  defaultTaskCreationDraft,
+  type TaskCreationDraftV1,
 } from "@onepix/domain";
 import { Play } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -31,7 +31,7 @@ const VISUAL_CAPABILITIES = ["image", "video"] as const;
 export interface BatchCreateFormProps {
   readonly active: boolean;
   readonly api: Api;
-  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "batch" }>;
+  readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "batch" }>;
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
   readonly onStartFailed: (input: DesktopBatchCreateInputV2) => void;
@@ -55,7 +55,7 @@ export function BatchCreateForm({
   utilityReady,
 }: BatchCreateFormProps): React.JSX.Element {
   const { t } = useI18n();
-  const draft = initialDraft ?? defaultTaskTemplateDraft("batch");
+  const draft = initialDraft ?? defaultTaskCreationDraft("batch");
   const [error, setError] = useState<MessageKey>();
   const [maxPromptWords, setMaxPromptWords] = useState(draft.max_prompt_words);
   const [minPromptWords, setMinPromptWords] = useState(draft.min_prompt_words);

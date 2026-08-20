@@ -1,10 +1,10 @@
 import type { CapabilitySelection } from "@onepix/application";
 import type { RendererCapabilityCatalog } from "@onepix/contracts";
 import {
-  defaultTaskTemplateDraft,
+  defaultTaskCreationDraft,
   type ResourceRef,
   type TaskId,
-  type TaskTemplateDraftV1,
+  type TaskCreationDraftV1,
 } from "@onepix/domain";
 import { AudioLines, Image, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -32,7 +32,7 @@ export interface DigitalHumanFormProps {
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
-  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "avatar" }>;
+  readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "avatar" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -56,7 +56,7 @@ export function DigitalHumanForm({
   utilityReady,
 }: DigitalHumanFormProps): React.JSX.Element {
   const { t } = useI18n();
-  const draft = initialDraft ?? defaultTaskTemplateDraft("avatar");
+  const draft = initialDraft ?? defaultTaskCreationDraft("avatar");
   const [character, setCharacter] = useState<ResourceRef>();
   const [error, setError] = useState<MessageKey>();
   const [loading, setLoading] = useState(true);

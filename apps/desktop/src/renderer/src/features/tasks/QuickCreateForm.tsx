@@ -8,12 +8,12 @@ import type {
   TemplateSummary,
 } from "@onepix/contracts";
 import {
-  defaultTaskTemplateDraft,
+  defaultTaskCreationDraft,
   templateBundleRefSchema,
   type PipelineRequestV1,
   type ResourceRef,
   type TaskId,
-  type TaskTemplateDraftV1,
+  type TaskCreationDraftV1,
   type TemplateBundleRef,
 } from "@onepix/domain";
 import { Music, Play, Upload } from "lucide-react";
@@ -49,7 +49,7 @@ export interface QuickCreateFormProps {
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
-  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "script" }>;
+  readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "script" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -75,7 +75,7 @@ export function QuickCreateForm({
   utilityReady,
 }: QuickCreateFormProps): React.JSX.Element {
   const { t } = useI18n();
-  const draft = initialDraft ?? defaultTaskTemplateDraft("script");
+  const draft = initialDraft ?? defaultTaskCreationDraft("script");
   const [bgm, setBgm] = useState<SelectedAudio>();
   const [bgmMode, setBgmMode] = useState<"loop" | "truncate">(draft.bgm_mode);
   const [bgmVolume, setBgmVolume] = useState(draft.bgm_volume);
