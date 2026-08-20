@@ -1,8 +1,8 @@
 # Task 5 implementation report — durable AgentRun snapshots
 
-Status: DONE
+Status: DONE — all independent-review findings addressed
 
-Implementation commit: `0f7c150`
+Implementation commits: `0f7c150`, `b065c70`
 
 ## Scope delivered
 
@@ -74,6 +74,36 @@ AGENT_SKILLS_CHECK_PASS manifests=8
 git diff --check
 ```
 
+### Independent-review fix loop
+
+The independent review of `94aa357` found three Important durability gaps. Precise regressions were added before the production fixes:
+
+```text
+CI=1 pnpm exec vitest run \
+  packages/agent-execution/test/orchestrator.test.ts \
+  apps/desktop/test/utility/agent-run-store-io.test.ts
+
+Test Files: 2 failed
+Tests: 7 failed, 17 passed
+```
+
+The RED failures proved:
+
+- a timeout between worker turns durably passed through `cancelled` before `failed`;
+- caller-aborted, timed-out, and non-abort verifier rejections escaped without the required terminal snapshot;
+- an early temp-path `lstat` failure leaked the exclusively created owned temp;
+- Windows `EPERM` and POSIX `EOPNOTSUPP` directory-sync results incorrectly rejected an already installed target.
+
+After the minimal fixes, the focused suite passed 24/24. Fresh final review-fix verification passed:
+
+```text
+Task 5 focused review-fix suites: 2 files, 24 tests passed
+Full agent-execution plus relevant Desktop suites: 19 files, 234 tests passed
+CI=1 pnpm typecheck: passed
+CI=1 pnpm agent-skills:check: passed (manifests=8)
+git diff --check: passed
+```
+
 ## Behavioral and security coverage
 
 - Store-first event ordering for `run`, `task`, and `command` events, including identical-revision `command.started` observations.
@@ -84,6 +114,8 @@ git diff --check
 - Unique temp creation with `O_CREAT | O_EXCL | O_NOFOLLOW`, complete write, file sync before rename, directory sync after rename, pre-rename replacement rejection, post-rename inode revalidation, and owned-temp cleanup.
 - Concurrent direct readers observe only complete old/new JSON; concurrent `store.get()` calls are serialized with root operations and return only valid old/new snapshots.
 - One real `FileAgentRunStore` instance persists both a managed media run and a configuration capability run to separate completed JSON ledgers.
+- Aggregate worker cancellation and timeout always use one terminal finalizer: caller abort stores `cancelled`, while time-budget expiry stores only `failed`; verifier rejection cannot leave a running ledger.
+- Early post-open temp failures clean only the inode owned by the writer, and platform-supported directory-fsync-unavailable results do not turn an atomically installed target into a reported failure.
 
 ## Implementation decisions
 
@@ -92,6 +124,9 @@ git diff --check
 3. Reads and writes share one module-level per-root queue across store instances. Atomic rename already protects bytes, while serialization also prevents safe-open path identity checks from producing transient reader failures during a local rename.
 4. The exported snapshot boundary is one frozen codec object rather than unrelated canonicalization/freezing helpers, keeping package exports narrow while allowing the Desktop adapter to share strict semantics.
 5. File-store errors collapse to `Agent run storage unavailable`; core in-memory errors remain fixed and diagnostic (`snapshot is invalid`, `revision conflict`, invalid port/ID).
+6. Worker execution retains the original caller signal alongside the aggregate caller-or-timeout signal. The original signal is used only to classify the terminal state; all aggregate exits share the same store-first finalizer.
+7. A non-abort artifact-verifier rejection becomes the fixed bounded failure `The worker Agent artifact verification failed.` Private verifier details are not persisted.
+8. Temp ownership is pinned from the opened handle's first successful `stat`, before path checks or chmod. Directory sync uses the repository's platform-aware unsupported policy: Windows also accepts `EPERM`, POSIX also accepts `EOPNOTSUPP`, and real I/O failures still reject.
 
 ## Self-review
 
@@ -102,4 +137,4 @@ git diff --check
 
 ## Open issues
 
-None within Task 5. Task 6 remains responsible for learning context and settlement after this durable boundary.
+No known implementation issue within Task 5. The review-fix commit remains subject to the controller's independent re-review. Task 6 remains responsible for learning context and settlement after this durable boundary.
