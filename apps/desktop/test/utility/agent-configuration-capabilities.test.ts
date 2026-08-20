@@ -1,13 +1,25 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import {
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
-import type { JsonValue } from "@onepix/agent-contracts";
+import type { AgentTraceEventV1, JsonValue } from "@onepix/agent-contracts";
 import { AgentCommandRegistry } from "@onepix/agent-execution";
 import { TaskTemplateService } from "@onepix/application";
 import type { UtilityCommand, UtilityEvent } from "@onepix/contracts";
+import type { TaskTemplateRecordV1 } from "@onepix/domain";
 import { LibraryManagementService } from "@onepix/library-management";
 import {
   FileLibraryApprovalStore,
@@ -18,7 +30,10 @@ import {
 } from "@onepix/persistence";
 import { SkillRegistry, skillManifestSchema } from "@onepix/skills";
 
-import { createUtilityConfigurationCapabilities } from "../../src/utility/agent/configuration-capabilities.js";
+import {
+  FileAgentTraceSink,
+  createUtilityConfigurationCapabilities,
+} from "../../src/utility/agent/configuration-capabilities.js";
 import { createUtilityRuntime, type UtilityPort } from "../../src/utility/runtime.js";
 
 const taskId = `agtask_${"a".repeat(32)}`;
@@ -35,7 +50,11 @@ function request(id: string, input: JsonValue, keyed = false) {
   };
 }
 
-function context(ids: readonly string[], approved = ids) {
+function context(
+  ids: readonly string[],
+  approved = ids,
+  signal: AbortSignal = new AbortController().signal,
+) {
   return {
     approval: {
       approval_id: "approval-configuration",
@@ -44,7 +63,7 @@ function context(ids: readonly string[], approved = ids) {
       bundle_digest: "d".repeat(64),
     },
     autonomy: { allow_safe_local_reads: true, allow_safe_local_writes: true, max_parallel_workers: 1 },
-    signal: new AbortController().signal,
+    signal,
     task: {
       allocated_write_paths: [],
       allowed_commands: ids.map((id) => ({ id, version: "1.0.0" as const })),
@@ -57,6 +76,28 @@ function context(ids: readonly string[], approved = ids) {
       skill: { id: "configuration-management", version: "1.0.0" as const },
       worker_role: "configuration-management-worker",
     },
+  };
+}
+
+function traceEvent(index = 0): AgentTraceEventV1 {
+  return {
+    approval: { approval_id: "approval-configuration", decision: "approved" },
+    arguments: { index },
+    budget_consumption: {
+      approval_requests: 0,
+      cost_microunits: 0,
+      time_ms: 0,
+      tool_calls: 1,
+    },
+    model: {
+      id: "agent-command-adapter",
+      prompt_hash: "0".repeat(64),
+      prompt_version: "1.0.0",
+    },
+    pipeline_task_id: `agent_${taskId}`,
+    schema_version: 1,
+    skill: { id: "configuration-management", version: "1.0.0" },
+    tool: { id: "task-template.create", version: "1.0.0" },
   };
 }
 
@@ -187,6 +228,110 @@ describe("Utility configuration capabilities", () => {
     });
     await expect(capabilities.configurationPort.listTaskTemplates(undefined, cancellation))
       .rejects.toThrow("cancelled");
+  });
+
+  it.each([
+    {
+      id: "task-template.create",
+      input: {
+        description: "Created",
+        display_name: "Created",
+        draft: { goal: "Created", kind: "agent" },
+        project_id: `project_${"a".repeat(26)}`,
+        task_display_title: "Created",
+      },
+      output: {
+        created_at: "2026-08-20T00:00:00.000Z",
+        description: "Created",
+        display_name: "Created",
+        draft: { goal: "Created", kind: "agent" },
+        project_id: `project_${"a".repeat(26)}`,
+        revision: 0,
+        schema_version: 1,
+        task_display_title: "Created",
+        task_template_id: `task_template_${"e".repeat(26)}`,
+        updated_at: "2026-08-20T00:00:00.000Z",
+      },
+    },
+    {
+      id: "task-template.update",
+      input: {
+        description: "Updated",
+        display_name: "Updated",
+        draft: { kind: "motion", prompt: "Updated" },
+        expected_revision: 0,
+        task_display_title: "Updated",
+        task_template_id: `task_template_${"e".repeat(26)}`,
+      },
+      output: {
+        created_at: "2026-08-20T00:00:00.000Z",
+        description: "Updated",
+        display_name: "Updated",
+        draft: { kind: "motion", prompt: "Updated" },
+        project_id: `project_${"a".repeat(26)}`,
+        revision: 1,
+        schema_version: 1,
+        task_display_title: "Updated",
+        task_template_id: `task_template_${"e".repeat(26)}`,
+        updated_at: "2026-08-20T00:00:01.000Z",
+      },
+    },
+    {
+      id: "task-template.remove",
+      input: {
+        expected_revision: 1,
+        task_template_id: `task_template_${"e".repeat(26)}`,
+      },
+      output: { removed: true },
+    },
+  ] as const)("returns and traces the committed $id receipt exactly once after cancellation", async ({
+    id,
+    input,
+    output,
+  }) => {
+    const controller = new AbortController();
+    let mutationCalls = 0;
+    const commit = () => {
+      mutationCalls += 1;
+      controller.abort();
+    };
+    const traces: AgentTraceEventV1[] = [];
+    const capabilities = createUtilityConfigurationCapabilities({
+      clock: { now: () => new Date("2026-08-20T00:00:00.000Z") },
+      library: { async get() { return undefined; }, async list() { return []; }, async mutate() { return { current: null, schema_version: 1 as const, status: "conflict" as const }; } },
+      monitor: { async report() {} },
+      renderStyles: harness().renderStyles,
+      taskTemplates: {
+        async create() {
+          commit();
+          return output as unknown as TaskTemplateRecordV1;
+        },
+        async list() { return []; },
+        async remove() {
+          commit();
+          return output as unknown as { readonly removed: true };
+        },
+        async update() {
+          commit();
+          return output as unknown as TaskTemplateRecordV1;
+        },
+      },
+      trace: { async emit(event) { traces.push(event); } },
+    });
+    const command = request(id, input as JsonValue, true);
+    await expect(capabilities.commandRegistry.execute(
+      command,
+      context([id], [id], controller.signal),
+    )).resolves.toEqual(output);
+    expect(controller.signal.aborted).toBe(true);
+    expect(traces).toHaveLength(1);
+
+    await expect(capabilities.commandRegistry.execute(
+      command,
+      context([id]),
+    )).resolves.toEqual(output);
+    expect(mutationCalls).toBe(1);
+    expect(traces).toHaveLength(1);
   });
 
   it("aborts manual RPC with the real service AbortSignal on duplicate cancellation", async () => {
@@ -350,5 +495,104 @@ describe("Utility configuration capabilities", () => {
       [manifest],
       capabilities.commands,
     )).toThrow("Unknown Agent command");
+  });
+});
+
+describe("FileAgentTraceSink", () => {
+  it("requires a normalized absolute trusted root", () => {
+    expect(() => new FileAgentTraceSink("relative-agent-root")).toThrow();
+    expect(() => new FileAgentTraceSink("/tmp/onepix/child/../agent")).toThrow();
+  });
+
+  it("rejects a preplaced symlink without modifying its target", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-trace-symlink-")));
+    const target = join(root, "target.jsonl");
+    const agentRoot = join(root, "agent");
+    try {
+      await mkdir(agentRoot, { mode: 0o700 });
+      await writeFile(target, "untouched\n", { mode: 0o600 });
+      await symlink(target, join(agentRoot, "tool-traces.v1.jsonl"));
+      const sink = new FileAgentTraceSink(agentRoot);
+      await expect(sink.emit(traceEvent())).rejects.toThrow();
+      await expect(readFile(target, "utf8")).resolves.toBe("untouched\n");
+      await rm(join(agentRoot, "tool-traces.v1.jsonl"));
+      await expect(sink.emit(traceEvent(1))).resolves.toBeUndefined();
+      const recovered = await readFile(join(agentRoot, "tool-traces.v1.jsonl"), "utf8");
+      expect(JSON.parse(recovered).arguments.index).toBe(1);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("rejects symlinked roots, multiply-linked files, and non-regular trace targets", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-trace-links-")));
+    const realAgentRoot = join(root, "agent");
+    const linkedAgentRoot = join(root, "agent-link");
+    const hardLinkSource = join(root, "hard-link-source.jsonl");
+    try {
+      await mkdir(realAgentRoot, { mode: 0o700 });
+      await symlink(realAgentRoot, linkedAgentRoot);
+      await expect(new FileAgentTraceSink(linkedAgentRoot).emit(traceEvent())).rejects.toThrow();
+
+      await writeFile(hardLinkSource, "", { mode: 0o600 });
+      await link(hardLinkSource, join(realAgentRoot, "tool-traces.v1.jsonl"));
+      await expect(new FileAgentTraceSink(realAgentRoot).emit(traceEvent())).rejects.toThrow();
+      expect((await lstat(hardLinkSource)).nlink).toBe(2);
+      await expect(readFile(hardLinkSource, "utf8")).resolves.toBe("");
+
+      await rm(join(realAgentRoot, "tool-traces.v1.jsonl"));
+      await mkdir(join(realAgentRoot, "tool-traces.v1.jsonl"));
+      await expect(new FileAgentTraceSink(realAgentRoot).emit(traceEvent())).rejects.toThrow();
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("repairs existing directory and regular-file permissions", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-trace-mode-")));
+    const agentRoot = join(root, "agent");
+    const tracePath = join(agentRoot, "tool-traces.v1.jsonl");
+    try {
+      await mkdir(agentRoot, { mode: 0o755 });
+      await chmod(agentRoot, 0o755);
+      await writeFile(tracePath, "", { mode: 0o644 });
+      await chmod(tracePath, 0o644);
+      await new FileAgentTraceSink(agentRoot).emit(traceEvent());
+      expect((await lstat(agentRoot)).mode & 0o777).toBe(0o700);
+      expect((await lstat(tracePath)).mode & 0o777).toBe(0o600);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("serializes concurrent validated events into complete ordered JSONL records", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-trace-concurrent-")));
+    const agentRoot = join(root, "agent");
+    try {
+      const sink = new FileAgentTraceSink(agentRoot);
+      await Promise.all(Array.from({ length: 64 }, (_, index) => sink.emit(traceEvent(index))));
+      const lines = (await readFile(join(agentRoot, "tool-traces.v1.jsonl"), "utf8"))
+        .trimEnd().split("\n");
+      expect(lines).toHaveLength(64);
+      expect(lines.map((line) => JSON.parse(line).arguments.index))
+        .toEqual(Array.from({ length: 64 }, (_, index) => index));
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("rejects an invalid event without poisoning the serialized queue", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-trace-invalid-")));
+    const agentRoot = join(root, "agent");
+    try {
+      const sink = new FileAgentTraceSink(agentRoot);
+      await expect(sink.emit({ schema_version: 1 } as never)).rejects.toThrow();
+      await expect(lstat(join(agentRoot, "tool-traces.v1.jsonl"))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(sink.emit(traceEvent(1))).resolves.toBeUndefined();
+      const line = await readFile(join(agentRoot, "tool-traces.v1.jsonl"), "utf8");
+      expect(JSON.parse(line).arguments.index).toBe(1);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 });

@@ -32,15 +32,16 @@ class Supervisor implements ConfigurationUtilityClientSupervisor {
   request(command: UtilityCommand) { this.commands.push(command); }
   subscribe(listener: (event: UtilityEvent) => void) { this.events.add(listener); return () => this.events.delete(listener); }
   emit(event: UtilityEvent) { for (const listener of this.events) listener(event); }
+  markDisposed() { for (const listener of this.disposed) listener(); }
   markReady() { for (const listener of this.ready) listener(); }
 }
 
-function harness() {
+function harness(nextRequestId = () => `configuration_request_${"a".repeat(26)}`) {
   const supervisor = new Supervisor();
   const timer = new Timer();
   const client = new ConfigurationUtilityClient({
     clock: { now: () => new Date(timestamp) },
-    nextRequestId: () => `configuration_request_${"a".repeat(26)}`,
+    nextRequestId,
     supervisor,
     timer,
   });
@@ -101,5 +102,47 @@ describe("ConfigurationUtilityClient", () => {
     });
     client.dispose();
     expect(supervisor.events.size).toBe(0);
+  });
+
+  it("resets issued request capacity only after the active generation is disposed", async () => {
+    let sequence = 0;
+    const { client, supervisor } = harness(() =>
+      `configuration_request_${(sequence++).toString(36).padStart(26, "0")}`
+    );
+    supervisor.markReady();
+    for (let index = 0; index < 4_095; index += 1) {
+      const pending = client.listRenderStyles();
+      const command = supervisor.commands.at(-1)!;
+      supervisor.emit({
+        request_id: command.request_id,
+        schema_version: 1,
+        styles: { builtins: [], managed: [] },
+        timestamp,
+        type: "configuration.render-style.listed",
+      });
+      await expect(pending).resolves.toEqual({ builtins: [], managed: [] });
+    }
+
+    const oldGenerationPending = client.listRenderStyles();
+    expect(supervisor.commands).toHaveLength(4_096);
+    supervisor.markDisposed();
+    await expect(oldGenerationPending).rejects.toMatchObject({
+      code: "TASK_INTERRUPTED",
+      retryable: true,
+    });
+
+    supervisor.markReady();
+    const nextGenerationPending = client.listRenderStyles();
+    if (supervisor.commands.length === 4_097) {
+      supervisor.emit({
+        request_id: supervisor.commands.at(-1)!.request_id,
+        schema_version: 1,
+        styles: { builtins: [], managed: [] },
+        timestamp,
+        type: "configuration.render-style.listed",
+      });
+    }
+    await expect(nextGenerationPending).resolves.toEqual({ builtins: [], managed: [] });
+    expect(supervisor.commands).toHaveLength(4_097);
   });
 });

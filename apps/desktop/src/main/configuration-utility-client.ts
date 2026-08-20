@@ -344,6 +344,7 @@ export class ConfigurationUtilityClient {
     if (this.#disposed) return;
     this.#ready = false;
     this.#rejectPending(clientError("TASK_INTERRUPTED", true));
+    this.#issuedRequestIds.clear();
   }
 
   #handleGenerationReady(): void {

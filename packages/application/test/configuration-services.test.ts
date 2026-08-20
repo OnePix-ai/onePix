@@ -194,6 +194,148 @@ describe("process-neutral configuration services", () => {
     })).resolves.toEqual({ removed: true });
     await expect(service.list()).resolves.toMatchObject({ managed: [] });
   });
+
+  it.each(["create", "update", "remove"] as const)(
+    "returns a committed task-template %s receipt when cancellation arrives after persistence",
+    async (operation) => {
+      const controller = new AbortController();
+      const current: TaskTemplateRecordV1 = {
+        created_at: timestamp,
+        description: "Current",
+        display_name: "Current",
+        draft: { goal: "Current", kind: "agent" },
+        project_id: projectId,
+        revision: 0,
+        schema_version: 1,
+        task_display_title: "Current",
+        task_template_id: taskTemplateId,
+        updated_at: timestamp,
+      };
+      const templates: TaskTemplateRepositoryPort = {
+        async create(record) { controller.abort(); return record; },
+        async get(id) { return id === taskTemplateId ? current : undefined; },
+        async list() { return [current]; },
+        async remove() { controller.abort(); return true; },
+        async update(_id, _revision, replacement) {
+          controller.abort();
+          return { ...current, ...replacement, revision: 1 };
+        },
+      };
+      const service = new TaskTemplateService({
+        clock: { now: () => new Date(timestamp) },
+        nextTaskTemplateId: () => taskTemplateId,
+        projects: {
+          async get(id) { return id === projectId ? { project_id: projectId } : undefined; },
+          async list() { return [{ project_id: projectId }]; },
+        },
+        templates,
+      });
+      const result = operation === "create"
+        ? service.create({
+            description: "Created",
+            display_name: "Created",
+            draft: { goal: "Created", kind: "agent" },
+            project_id: projectId,
+            task_display_title: "Created",
+          }, controller.signal)
+        : operation === "update"
+          ? service.update({
+              description: "Updated",
+              display_name: "Updated",
+              draft: { kind: "motion", prompt: "Updated" },
+              expected_revision: 0,
+              task_display_title: "Updated",
+              task_template_id: taskTemplateId,
+            }, controller.signal)
+          : service.remove({
+              expected_revision: 0,
+              task_template_id: taskTemplateId,
+            }, controller.signal);
+      if (operation === "create") {
+        await expect(result).resolves.toMatchObject({ revision: 0, task_template_id: taskTemplateId });
+      } else if (operation === "update") {
+        await expect(result).resolves.toMatchObject({ revision: 1, task_template_id: taskTemplateId });
+      } else {
+        await expect(result).resolves.toEqual({ removed: true });
+      }
+      expect(controller.signal.aborted).toBe(true);
+    },
+  );
+
+  it.each(["create", "update", "remove"] as const)(
+    "returns a committed render-style %s receipt when cancellation arrives after persistence",
+    async (operation) => {
+      const controller = new AbortController();
+      const current: RenderStyleRecordV1 = {
+        base_bundle: baseBundle,
+        bundle: templateBundleRefSchema.parse({
+          digest: "d".repeat(64),
+          id: `onepix.1080x1920.user-${"c".repeat(26)}`,
+          version: "1.0.0",
+        }),
+        created_at: timestamp,
+        description: "Current",
+        display_name: "Current",
+        render_style_id: renderStyleId,
+        revision: 0,
+        schema_version: 1,
+        tokens,
+        updated_at: timestamp,
+      };
+      const styles: RenderStyleRepositoryPort = {
+        async create(record) { controller.abort(); return record; },
+        async get(id) { return id === renderStyleId ? current : undefined; },
+        async list() { return [current]; },
+        async remove() { controller.abort(); return true; },
+        async update(_id, _revision, replacement) {
+          controller.abort();
+          return { ...current, ...replacement, revision: 1 };
+        },
+      };
+      const service = new RenderStyleService({
+        builtins: { async list() { return [base]; } },
+        clock: { now: () => new Date(timestamp) },
+        compiler: {
+          async compile({ revision }) {
+            return templateBundleRefSchema.parse({
+              digest: revision === 0 ? "d".repeat(64) : "e".repeat(64),
+              id: `onepix.1080x1920.user-${"c".repeat(26)}`,
+              version: `1.0.${revision}`,
+            });
+          },
+        },
+        nextRenderStyleId: () => renderStyleId,
+        styles,
+      });
+      const result = operation === "create"
+        ? service.create({
+            base_bundle: baseBundle,
+            description: "Created",
+            display_name: "Created",
+            tokens,
+          }, controller.signal)
+        : operation === "update"
+          ? service.update({
+              description: "Updated",
+              display_name: "Updated",
+              expected_revision: 0,
+              render_style_id: renderStyleId,
+              tokens: { ...tokens, title_size_px: 90 },
+            }, controller.signal)
+          : service.remove({
+              expected_revision: 0,
+              render_style_id: renderStyleId,
+            }, controller.signal);
+      if (operation === "create") {
+        await expect(result).resolves.toMatchObject({ render_style_id: renderStyleId, revision: 0 });
+      } else if (operation === "update") {
+        await expect(result).resolves.toMatchObject({ render_style_id: renderStyleId, revision: 1 });
+      } else {
+        await expect(result).resolves.toEqual({ removed: true });
+      }
+      expect(controller.signal.aborted).toBe(true);
+    },
+  );
 });
 
 const projectA = `project_${"d".repeat(26)}` as ProjectId;

@@ -1,5 +1,6 @@
-import { appendFile, mkdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { constants, type Stats } from "node:fs";
+import { chmod, lstat, mkdir, open, realpath } from "node:fs/promises";
+import { isAbsolute, join, normalize, resolve } from "node:path";
 
 import { agentTraceSchema, type AgentTraceEventV1 } from "@onepix/agent-contracts";
 import {
@@ -91,21 +92,135 @@ export interface UtilityConfigurationCapabilities {
 }
 
 export class FileAgentTraceSink implements ToolTraceSink {
+  readonly #agentRoot: string;
   readonly #path: string;
+  #tail: Promise<void> = Promise.resolve();
 
   constructor(agentRoot: string) {
+    if (
+      typeof agentRoot !== "string" ||
+      !isAbsolute(agentRoot) ||
+      normalize(agentRoot) !== agentRoot ||
+      resolve(agentRoot) !== agentRoot
+    ) throw traceStorageUnavailable();
+    this.#agentRoot = agentRoot;
     this.#path = join(agentRoot, "tool-traces.v1.jsonl");
   }
 
   async emit(value: AgentTraceEventV1): Promise<void> {
     const event = agentTraceSchema.parse(value);
-    await mkdir(dirname(this.#path), { mode: 0o700, recursive: true });
-    await appendFile(this.#path, `${JSON.stringify(event)}\n`, {
-      encoding: "utf8",
-      flag: "a",
-      mode: 0o600,
-    });
+    const record = Buffer.from(`${JSON.stringify(event)}\n`, "utf8");
+    const pending = this.#tail.then(() => this.#append(record));
+    this.#tail = pending.catch(() => undefined);
+    return pending;
   }
+
+  async #append(record: Buffer): Promise<void> {
+    try {
+      await mkdir(this.#agentRoot, { mode: 0o700, recursive: true });
+      const rootIdentity = await this.#secureRoot();
+      const previous = await optionalLstat(this.#path);
+      if (previous !== undefined) assertPrivateTraceTarget(previous);
+      const handle = await open(
+        this.#path,
+        constants.O_WRONLY |
+          constants.O_APPEND |
+          constants.O_CREAT |
+          constants.O_NOFOLLOW,
+        0o600,
+      );
+      let recordWritten = false;
+      try {
+        const opened = await handle.stat();
+        const pathBeforeWrite = await lstat(this.#path);
+        assertPrivateTraceTarget(opened);
+        assertPrivateTraceTarget(pathBeforeWrite);
+        assertSameIdentity(opened, pathBeforeWrite);
+        if (previous !== undefined) assertSameIdentity(previous, opened);
+        await handle.chmod(0o600);
+        await this.#revalidateRoot(rootIdentity);
+        const secured = await handle.stat();
+        const securedPath = await lstat(this.#path);
+        assertPrivateTraceTarget(secured);
+        assertPrivateTraceTarget(securedPath);
+        assertMode(secured, 0o600);
+        assertMode(securedPath, 0o600);
+        assertSameIdentity(opened, secured);
+        assertSameIdentity(secured, securedPath);
+        await handle.writeFile(record);
+        recordWritten = true;
+        const written = await handle.stat();
+        const writtenPath = await lstat(this.#path);
+        assertPrivateTraceTarget(written);
+        assertPrivateTraceTarget(writtenPath);
+        assertMode(written, 0o600);
+        assertMode(writtenPath, 0o600);
+        assertSameIdentity(opened, written);
+        assertSameIdentity(written, writtenPath);
+        await this.#revalidateRoot(rootIdentity);
+      } finally {
+        try {
+          await handle.close();
+        } catch (error) {
+          if (!recordWritten) throw error;
+        }
+      }
+    } catch {
+      throw traceStorageUnavailable();
+    }
+  }
+
+  async #secureRoot(): Promise<Stats> {
+    const root = await lstat(this.#agentRoot);
+    if (root.isSymbolicLink() || !root.isDirectory()) throw traceStorageUnavailable();
+    if (await realpath(this.#agentRoot) !== this.#agentRoot) throw traceStorageUnavailable();
+    await chmod(this.#agentRoot, 0o700);
+    await this.#revalidateRoot(root);
+    return root;
+  }
+
+  async #revalidateRoot(expected: Stats): Promise<void> {
+    const current = await lstat(this.#agentRoot);
+    if (current.isSymbolicLink() || !current.isDirectory()) throw traceStorageUnavailable();
+    assertSameIdentity(expected, current);
+    assertMode(current, 0o700);
+    if (await realpath(this.#agentRoot) !== this.#agentRoot) throw traceStorageUnavailable();
+  }
+}
+
+async function optionalLstat(path: string): Promise<Stats | undefined> {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if (errorCode(error) === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function assertPrivateTraceTarget(metadata: Stats): void {
+  if (metadata.isSymbolicLink() || !metadata.isFile() || metadata.nlink !== 1) {
+    throw traceStorageUnavailable();
+  }
+}
+
+function assertSameIdentity(expected: Stats, actual: Stats): void {
+  if (expected.dev !== actual.dev || expected.ino !== actual.ino) {
+    throw traceStorageUnavailable();
+  }
+}
+
+function assertMode(metadata: Stats, expected: number): void {
+  if ((metadata.mode & 0o777) !== expected) throw traceStorageUnavailable();
+}
+
+function errorCode(error: unknown): unknown {
+  return error !== null && typeof error === "object" && "code" in error
+    ? error.code
+    : undefined;
+}
+
+function traceStorageUnavailable(): Error {
+  return new Error("Agent trace storage unavailable");
 }
 
 export function createUtilityConfigurationCapabilities(
@@ -143,13 +258,13 @@ function createConfigurationPort(
 ): AgentConfigurationManagementPort {
   const port: AgentConfigurationManagementPort = {
     async createRenderStyle(input, cancellation) {
-      return checked(cancellation, () => renderStyles.create(input));
+      return mutation(cancellation, () => renderStyles.create(input));
     },
     async createTaskTemplate(input, cancellation) {
-      return checked(cancellation, () => taskTemplates.create(input));
+      return mutation(cancellation, () => taskTemplates.create(input));
     },
     async listRenderStyles(cancellation) {
-      const catalog = await checked(cancellation, () => renderStyles.list());
+      const catalog = await read(cancellation, () => renderStyles.list());
       return Object.freeze({
         builtins: Object.freeze(catalog.builtins.map((entry) => Object.freeze({
           bundle: templateBundleRefSchema.parse({
@@ -164,27 +279,27 @@ function createConfigurationPort(
       });
     },
     async listTaskTemplates(projectId, cancellation) {
-      return checked(cancellation, () =>
+      return read(cancellation, () =>
         taskTemplates.list(projectId as ProjectId | undefined)
       );
     },
     async removeRenderStyle(input, cancellation) {
-      return checked(cancellation, () => renderStyles.remove(input));
+      return mutation(cancellation, () => renderStyles.remove(input));
     },
     async removeTaskTemplate(input, cancellation) {
-      return checked(cancellation, () => taskTemplates.remove(input));
+      return mutation(cancellation, () => taskTemplates.remove(input));
     },
     async updateRenderStyle(input, cancellation) {
-      return checked(cancellation, () => renderStyles.update(input));
+      return mutation(cancellation, () => renderStyles.update(input));
     },
     async updateTaskTemplate(input, cancellation) {
-      return checked(cancellation, () => taskTemplates.update(input));
+      return mutation(cancellation, () => taskTemplates.update(input));
     },
   };
   return Object.freeze(port);
 }
 
-async function checked<T>(
+async function read<T>(
   cancellation: ToolCancellationToken,
   operation: () => Promise<T>,
 ): Promise<T> {
@@ -192,6 +307,14 @@ async function checked<T>(
   const result = await operation();
   cancellation.throwIfAborted();
   return result;
+}
+
+async function mutation<T>(
+  cancellation: ToolCancellationToken,
+  operation: () => Promise<T>,
+): Promise<T> {
+  cancellation.throwIfAborted();
+  return operation();
 }
 
 function createLibraryPort(

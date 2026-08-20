@@ -132,7 +132,6 @@ export class RenderStyleService<Entry extends RenderStyleBuiltinCatalogEntry> {
         schema_version: 1,
         updated_at: timestamp,
       });
-      signal?.throwIfAborted();
       return created;
     } catch (error) {
       throw closed(error);
@@ -171,7 +170,6 @@ export class RenderStyleService<Entry extends RenderStyleBuiltinCatalogEntry> {
           updated_at: new Date(this.#now()).toISOString(),
         },
       );
-      signal?.throwIfAborted();
       return updated;
     } catch (error) {
       throw closed(error);
@@ -193,7 +191,6 @@ export class RenderStyleService<Entry extends RenderStyleBuiltinCatalogEntry> {
         input.render_style_id,
         input.expected_revision,
       )) throw notFound();
-      signal?.throwIfAborted();
       return Object.freeze({ removed: true as const });
     } catch (error) {
       throw closed(error);

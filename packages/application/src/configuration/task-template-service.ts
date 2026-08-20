@@ -119,7 +119,6 @@ export class TaskTemplateService {
         task_template_id: taskTemplateId,
         updated_at: timestamp,
       });
-      signal?.throwIfAborted();
       return created;
     } catch (error) {
       throw closed(error);
@@ -151,7 +150,6 @@ export class TaskTemplateService {
           updated_at: new Date(this.#now()).toISOString(),
         },
       );
-      signal?.throwIfAborted();
       return updated;
     } catch (error) {
       throw closed(error);
@@ -173,7 +171,6 @@ export class TaskTemplateService {
         input.task_template_id,
         input.expected_revision,
       );
-      signal?.throwIfAborted();
       if (!removed) throw notFound();
       return Object.freeze({ removed: true as const });
     } catch (error) {
