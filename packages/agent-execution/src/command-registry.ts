@@ -1,4 +1,5 @@
 import { toolReferenceSchema, type ContractVersion } from "@onepix/domain";
+import type { JsonValue } from "@onepix/agent-contracts";
 import { z, type ZodType } from "zod";
 
 import {
@@ -91,6 +92,17 @@ export class AgentCommandRegistry {
     })).sort((left, right) =>
       left.id.localeCompare(right.id) || left.version.localeCompare(right.version)
     ));
+  }
+
+  validateInput(
+    rawReference: { readonly id: string; readonly version: ContractVersion },
+    input: unknown,
+  ): JsonValue {
+    const reference = toolReferenceSchema.parse(rawReference);
+    const definition = this.#commands.get(commandKey(reference));
+    if (definition === undefined) throw new Error("Unknown Agent command");
+    const normalized = definition.inputSchema.parse(input);
+    return deepFreeze(agentCommandRequestSchema.shape.input.parse(normalized));
   }
 
   async execute(rawRequest: AgentCommandRequestV1, context: AgentCommandRunContext): Promise<unknown> {
@@ -215,4 +227,13 @@ function validateDefinition(rawDefinition: RegisteredDefinition): RegisteredDefi
     throw new Error("Invalid Agent command definition");
   }
   return Object.freeze({ ...rawDefinition, id: reference.id, version: reference.version });
+}
+
+function deepFreeze<T>(value: T, visited = new WeakSet<object>()): T {
+  if (value === null || typeof value !== "object" || visited.has(value)) return value;
+  visited.add(value);
+  for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) {
+    if ("value" in descriptor) deepFreeze(descriptor.value, visited);
+  }
+  return Object.freeze(value);
 }

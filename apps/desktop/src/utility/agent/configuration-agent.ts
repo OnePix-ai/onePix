@@ -1,6 +1,7 @@
 import {
   agentConfigurationCatalogSnapshotSchema,
   agentConfigurationPlanningRequestSchema,
+  agentSessionIdSchema,
   configurationCatalogDigest,
   verifyAgentConfigurationPlanDigest,
   type AgentConfigurationCatalogSnapshotV1,
@@ -25,6 +26,7 @@ import { projectIdSchema } from "@onepix/domain";
 import { z } from "zod";
 
 const proposalRequestSchema = z.object({
+  agent_session_id: agentSessionIdSchema,
   budget: z.object({
     max_approval_points: z.number().int().nonnegative(),
     max_cost_microunits: z.number().int().nonnegative(),
@@ -179,6 +181,7 @@ export interface UtilityConfigurationAgentDependencies {
 export interface UtilityConfigurationAgent {
   propose(
     request: {
+      readonly agent_session_id: string;
       readonly budget: BudgetPolicy;
       readonly goal: string;
       readonly project_id?: string;
@@ -213,6 +216,7 @@ export function createUtilityConfigurationAgent(
     },
     async propose(
       rawRequest: {
+        readonly agent_session_id: string;
         readonly budget: BudgetPolicy;
         readonly goal: string;
         readonly project_id?: string;
@@ -230,6 +234,7 @@ export function createUtilityConfigurationAgent(
       );
       if (options.signal.aborted) throw abortError();
       const planningRequest = agentConfigurationPlanningRequestSchema.parse({
+        agent_session_id: request.agent_session_id,
         budget: request.budget,
         catalog,
         commands: captured.commands.map((command) => ({
@@ -249,6 +254,9 @@ export function createUtilityConfigurationAgent(
         plan.goal !== request.goal ||
         JSON.stringify(plan.budget) !== JSON.stringify(request.budget)
       ) throw new Error("Agent configuration proposal drifted from the trusted request");
+      if (plan.budget.max_tool_calls < plan.steps.length) {
+        throw new Error("Agent configuration proposal has an insufficient tool budget");
+      }
       for (const step of plan.steps) {
         const command = captured.commandMap.get(commandKey(step.command));
         if (command === undefined) throw new Error("Agent configuration proposal names an unavailable command");

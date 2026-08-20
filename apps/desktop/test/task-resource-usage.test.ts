@@ -3,7 +3,10 @@ import type {
   TextGenerationPort,
   WorkflowExecutionPort,
 } from "@onepix/model-ports";
-import { FsTaskResourceUsageStore } from "@onepix/persistence";
+import {
+  FsTaskResourceUsageStore,
+  type TaskResourceUsageStore,
+} from "@onepix/persistence";
 import {
   mkdir,
   mkdtemp,
@@ -394,5 +397,130 @@ describe("TaskResourceUsageRecorder", () => {
       token_reporting: "complete",
     });
     expect(await recorder.load(`task_${"e".repeat(26)}`)).toBeUndefined();
+  });
+
+  it("settles configuration planning usage to one typed owner task and releases provisional state", async () => {
+    const agentSessionId = `agt_${"1".repeat(32)}`;
+    const configurationTaskId = `task_${"2".repeat(26)}`;
+    const provisional = new AgentTaskResourceUsageRecorder({
+      clock: { now: () => monotonic },
+      epoch_id: `task_usage_epoch_${"f".repeat(26)}`,
+      store: new FsTaskResourceUsageStore(tasksRoot),
+    });
+    const raw: TextGenerationPort = {
+      async generate(request) {
+        monotonic = 35;
+        return {
+          adapter: { id: "fixture", version: "1.0.0" },
+          diagnostics: [],
+          response: { accepted: true },
+          response_format: request.response_format,
+          usage: { input_tokens: 7, output_tokens: 3, total_tokens: 10 },
+        } as never;
+      },
+    };
+
+    monotonic = 10;
+    provisional.beginPlanning(agentSessionId);
+    monotonic = 20;
+    await provisional.wrapText(agentSessionId, raw).generate({
+      correlation_id: `correlation_${"3".repeat(26)}`,
+      max_output_tokens: 32,
+      prompt: "plan configuration safely",
+      response_format: "json",
+      selection: {
+        model_id: "fixture-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "fixture-provider",
+      },
+      task_id: `task_${"4".repeat(26)}`,
+      temperature: 0,
+    }, new AbortController().signal);
+    monotonic = 40;
+    provisional.finishPlanning(agentSessionId);
+    await provisional.settlePlanning(agentSessionId, configurationTaskId);
+
+    expect(await recorder.load(configurationTaskId)).toEqual({
+      active_execution_ms: 30,
+      cache_eligible_lookups: null,
+      cache_hits: null,
+      first_response_ms: 15,
+      generation_requests: 1,
+      input_tokens: 7,
+      output_tokens: 3,
+      schema_version: 1,
+      token_reporting: "complete",
+    });
+    expect(await recorder.load(`task_${"4".repeat(26)}`)).toBeUndefined();
+    await expect(provisional.settlePlanning(agentSessionId, configurationTaskId))
+      .rejects.toThrow(/session_unavailable/iu);
+  });
+
+  it("retains inactive provisional usage for an idempotent retry after a partial settlement failure", async () => {
+    const agentSessionId = `agt_${"5".repeat(32)}`;
+    const configurationTaskId = `task_${"6".repeat(26)}`;
+    const persisted = new FsTaskResourceUsageStore(tasksRoot);
+    let failSecondObservation = true;
+    let observations = 0;
+    const faultInjected: TaskResourceUsageStore = {
+      delete: (taskId) => persisted.delete(taskId),
+      load: (taskId) => persisted.load(taskId),
+      async observe(taskId, mutation) {
+        observations += 1;
+        if (failSecondObservation && observations === 2) throw new Error("settlement interrupted");
+        return persisted.observe(taskId, mutation);
+      },
+    };
+    const provisional = new AgentTaskResourceUsageRecorder({
+      clock: { now: () => monotonic },
+      epoch_id: `task_usage_epoch_${"f".repeat(26)}`,
+      store: faultInjected,
+    });
+    const raw: TextGenerationPort = {
+      async generate(request) {
+        monotonic = 35;
+        return {
+          adapter: { id: "fixture", version: "1.0.0" },
+          diagnostics: [],
+          response: { accepted: true },
+          response_format: request.response_format,
+          usage: { input_tokens: 5, output_tokens: 2, total_tokens: 7 },
+        } as never;
+      },
+    };
+    monotonic = 10;
+    provisional.beginPlanning(agentSessionId);
+    monotonic = 20;
+    await provisional.wrapText(agentSessionId, raw).generate({
+      correlation_id: `correlation_${"7".repeat(26)}`,
+      max_output_tokens: 32,
+      prompt: "plan configuration safely",
+      response_format: "json",
+      selection: {
+        model_id: "fixture-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "fixture-provider",
+      },
+      task_id: `task_${"8".repeat(26)}`,
+      temperature: 0,
+    }, new AbortController().signal);
+    monotonic = 40;
+    provisional.finishPlanning(agentSessionId);
+
+    await expect(provisional.settlePlanning(agentSessionId, configurationTaskId))
+      .rejects.toThrow("settlement interrupted");
+    failSecondObservation = false;
+    await expect(provisional.settlePlanning(agentSessionId, `task_${"9".repeat(26)}`))
+      .rejects.toThrow(/binding_changed/iu);
+    await expect(provisional.settlePlanning(agentSessionId, configurationTaskId)).resolves.toBeUndefined();
+    expect(await persisted.load(configurationTaskId)).toMatchObject({
+      active_execution_ms: 30,
+      generation_requests: 1,
+      input_tokens: 5,
+      output_tokens: 2,
+      token_reporting: "complete",
+    });
+    await expect(provisional.settlePlanning(agentSessionId, configurationTaskId))
+      .rejects.toThrow(/session_unavailable/iu);
   });
 });

@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { z } from "zod";
 import { describe, expect, test, vi } from "vitest";
 
-import { createAgentConfigurationPlan } from "@onepix/agent-contracts";
+import {
+  agentConfigurationPlanningRequestSchema,
+  createAgentConfigurationPlan,
+} from "@onepix/agent-contracts";
 import {
   AgentCommandRegistry,
   type AgentCommandDefinition,
@@ -22,6 +25,7 @@ import {
   createUtilityConfigurationCatalogPort,
 } from "../../src/utility/agent/configuration-agent.js";
 import { createUtilityConfigurationCapabilities } from "../../src/utility/agent/configuration-capabilities.js";
+import { createE2eConfigurationPlanningFixture } from "../../src/utility/agent/e2e-fixture-configuration-planning.js";
 
 const CATALOG = "a".repeat(64);
 const STEP = `cfgstep_${"1".repeat(32)}`;
@@ -54,6 +58,32 @@ function snapshot() {
 }
 
 describe("Utility ConfigurationAgent", () => {
+  test("provides a deterministic bounded offline configuration-planning fixture", async () => {
+    const fixture = createE2eConfigurationPlanningFixture();
+    const request = agentConfigurationPlanningRequestSchema.parse({
+      agent_session_id: `agt_${"d".repeat(32)}`,
+      budget,
+      catalog: snapshot(),
+      commands: [{
+        command: { id: "task-template.list", version: "1.0.0" },
+        description: "List task templates.",
+        input_schema: { additionalProperties: false, properties: {}, type: "object" },
+        side_effect: "none",
+      }],
+      goal: "List task templates.",
+      schema_version: 1,
+    });
+    const first = await fixture.propose(request, { signal: new AbortController().signal });
+    const second = await fixture.propose(request, { signal: new AbortController().signal });
+    expect(second).toEqual(first);
+    expect(first.steps).toEqual([{
+      command: { id: "task-template.list", version: "1.0.0" },
+      depends_on: [],
+      input: {},
+      step_id: `cfgstep_${"0".repeat(31)}1`,
+    }]);
+  });
+
   test("separates safe proposal from approved execution over the same command catalog", async () => {
     const effect = vi.fn(async () => ({ record_id: "memory.proposed", revision: 1, status: "applied" as const }));
     const definition = command(effect);
@@ -86,6 +116,7 @@ describe("Utility ConfigurationAgent", () => {
     });
 
     const frozen = await agent.propose({
+      agent_session_id: `agt_${"c".repeat(32)}`,
       budget,
       goal: "Create a Memory draft.",
       project_id: `project_${"a".repeat(26)}`,
@@ -132,6 +163,37 @@ describe("Utility ConfigurationAgent", () => {
       bundle_digest: plan.digest,
     }, { signal: new AbortController().signal });
     expect(propose).not.toHaveBeenCalled();
+  });
+
+  test("rejects an underfunded injected proposal before exposing it for approval", async () => {
+    const definition = command();
+    const underfundedBudget = { ...budget, max_tool_calls: 0 };
+    const proposed = await createAgentConfigurationPlan({
+      budget: underfundedBudget,
+      catalog_digest: CATALOG,
+      goal: "Create a Memory draft.",
+      schema_version: 1,
+      steps: [{
+        command: { id: definition.id, version: definition.version },
+        depends_on: [],
+        input: { record_id: "memory.proposed" },
+        step_id: STEP,
+      }],
+    });
+    const agent = createUtilityConfigurationAgent({
+      catalog: { async capture() { return snapshot(); }, async currentDigest() { return CATALOG; } },
+      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      commands: [definition],
+      planner: { async propose() { return proposed; } },
+      registry: new AgentCommandRegistry([definition]),
+      skill: { allowed_commands: [{ id: definition.id, version: definition.version }], completion_artifact_kinds: ["configuration-receipt"], max_retries: 0, max_turns: 2, worker_role: "configuration-management-worker" },
+    });
+    await expect(agent.propose({
+      agent_session_id: `agt_${"e".repeat(32)}`,
+      budget: underfundedBudget,
+      goal: proposed.goal,
+      scope: "global",
+    }, { signal: new AbortController().signal })).rejects.toThrow(/tool budget/iu);
   });
 
   test("captures safe snapshots and executes a real LibraryManagementService mutation through Task 3 capabilities", async () => {
@@ -214,7 +276,12 @@ describe("Utility ConfigurationAgent", () => {
         registry: capabilities.commandRegistry,
         skill,
       });
-      const plan = await agent.propose({ budget, goal: "Remember concise generation.", scope: "global" }, {
+      const plan = await agent.propose({
+        agent_session_id: `agt_${"c".repeat(32)}`,
+        budget,
+        goal: "Remember concise generation.",
+        scope: "global",
+      }, {
         signal: new AbortController().signal,
       });
       expect(plan.catalog_digest).toMatch(/^[a-f0-9]{64}$/u);

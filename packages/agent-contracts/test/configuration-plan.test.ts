@@ -61,6 +61,7 @@ function candidate(): AgentConfigurationPlanCandidateV1 {
 
 function planningRequest(): AgentConfigurationPlanningRequestV1 {
   return {
+    agent_session_id: `agt_${"c".repeat(32)}`,
     budget,
     catalog: {
       catalog_digest: CATALOG_DIGEST,
@@ -114,6 +115,10 @@ function planningRequest(): AgentConfigurationPlanningRequestV1 {
 describe("Agent configuration proposal contracts", () => {
   test("accepts only strict bounded snapshots and a unique closed command schema catalog", () => {
     expect(agentConfigurationPlanningRequestSchema.parse(planningRequest())).toEqual(planningRequest());
+    expect(() => agentConfigurationPlanningRequestSchema.parse({
+      ...planningRequest(),
+      agent_session_id: "configuration-owner",
+    })).toThrow();
     expect(() => agentConfigurationPlanningRequestSchema.parse({
       ...planningRequest(),
       commands: [...planningRequest().commands, planningRequest().commands[0]],

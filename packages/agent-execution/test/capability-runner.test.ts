@@ -96,6 +96,7 @@ function approval(digest: string, commands = ["task-template.create", "library.d
 
 function runner(options: { catalog?: string; corruptReceipt?: boolean; semanticFailure?: boolean } = {}) {
   const calls: { id: string; input: unknown; key?: string }[] = [];
+  const catalogReads: string[] = [];
   const registered = definitions(calls);
   if (options.corruptReceipt === true) {
     registered[0].execute = async (input, context) => {
@@ -111,8 +112,12 @@ function runner(options: { catalog?: string; corruptReceipt?: boolean; semanticF
   }
   return {
     calls,
+    catalogReads,
     value: new AgentCapabilityRunner({
-      catalog: { async currentDigest() { return options.catalog ?? CATALOG; } },
+      catalog: { async currentDigest(expectedDigest) {
+        catalogReads.push(expectedDigest);
+        return options.catalog ?? CATALOG;
+      } },
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: new AgentCommandRegistry(registered),
       skill: {
@@ -176,6 +181,27 @@ describe("AgentCapabilityRunner", () => {
       approval(frozen.digest),
       { signal: new AbortController().signal },
     )).resolves.toEqual({ reason: "catalog_changed", status: "replan_required" });
+    expect(harness.calls).toEqual([]);
+  });
+
+  test("prevalidates every frozen input before the catalog read or any mutation", async () => {
+    const frozen = await createAgentConfigurationPlan({
+      budget,
+      catalog_digest: CATALOG,
+      goal: "Reject a later invalid step before executing the valid first step.",
+      schema_version: 1,
+      steps: [
+        { command: { id: "task-template.create", version: "1.0.0" }, depends_on: [], input: { value: "template.one" }, step_id: FIRST },
+        { command: { id: "library.draft-upsert", version: "1.0.0" }, depends_on: [FIRST], input: { value: 42 }, step_id: SECOND },
+      ],
+    });
+    const harness = runner();
+    await expect(harness.value.executeApproved(
+      frozen,
+      approval(frozen.digest),
+      { signal: new AbortController().signal },
+    )).rejects.toThrow(/command input/iu);
+    expect(harness.catalogReads).toEqual([]);
     expect(harness.calls).toEqual([]);
   });
 
@@ -273,7 +299,7 @@ describe("AgentCapabilityRunner", () => {
     })).toThrow(/configuration-receipt/iu);
   });
 
-  test("honours cancellation and the approved command budget", async () => {
+  test("honours cancellation and pre-admits the complete command budget", async () => {
     const frozen = await plan();
     const cancelled = runner();
     const controller = new AbortController();
@@ -289,12 +315,12 @@ describe("AgentCapabilityRunner", () => {
     const { digest: _digest, ...candidate } = frozen;
     const boundedPlan = await createAgentConfigurationPlan({ ...candidate, budget: { ...budget, max_tool_calls: 1 } });
     const bounded = runner();
-    const boundedResult = await bounded.value.executeApproved(
+    await expect(bounded.value.executeApproved(
       boundedPlan,
       { ...approval(boundedPlan.digest), budget: boundedPlan.budget },
       { signal: new AbortController().signal },
-    );
-    expect(boundedResult.status).toBe("failed");
-    expect(bounded.calls).toHaveLength(1);
+    )).rejects.toThrow(/tool budget/iu);
+    expect(bounded.catalogReads).toEqual([]);
+    expect(bounded.calls).toEqual([]);
   });
 });

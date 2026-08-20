@@ -1,11 +1,14 @@
 import {
+  createAgentConfigurationPlan,
   agentGoalRequestSchema,
   agentPlanBundleSchema,
   agentSessionSchema,
   MAX_AGENT_CONTEXT_BYTES,
+  type AgentConfigurationPlanningRequestV1,
   type AgentRuntimePortV2,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
+import { createHash } from "node:crypto";
 import type { AgentExecutionRequestV1 } from "@onepix/agent-planning";
 import { createStandardInput } from "@onepix/application";
 import {
@@ -22,7 +25,9 @@ import {
   TaskWorkspaceRetryableDeleteError,
   type TaskWorkspaceOwnership,
 } from "@onepix/persistence";
+import type { TextGenerationPort } from "@onepix/model-ports";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import {
   AgentWorkspaceBindingStore,
@@ -37,6 +42,7 @@ import {
   createAgentRuntimeFactory,
 } from "../../src/utility/agent/runtime-factory.js";
 import { createE2eAgentRuntime } from "../../src/utility/agent/e2e-fixture-runtime.js";
+import { createE2eConfigurationPlanningFixture } from "../../src/utility/agent/e2e-fixture-configuration-planning.js";
 import {
   createUtilityRuntime,
   type UtilityPort,
@@ -242,6 +248,52 @@ async function captureFailure(promise: Promise<unknown>): Promise<Error> {
   throw new Error("expected promise rejection");
 }
 
+const CONFIGURATION_COMMANDS = Object.freeze([{
+  command: { id: "task-template.list", version: "1.0.0" as const },
+  input_schema: z.object({}).strict(),
+}]);
+
+function configurationPlanningRequest(
+  agentSessionId = `agt_${"c".repeat(32)}`,
+): AgentConfigurationPlanningRequestV1 {
+  return {
+    agent_session_id: agentSessionId,
+    budget: { ...BUDGET, max_tool_calls: 1 },
+    catalog: {
+      catalog_digest: "a".repeat(64),
+      library_records: [],
+      query: { library_scope: "global" },
+      render_style_builtins: [],
+      render_styles: [],
+      schema_version: 1,
+      task_templates: [],
+    },
+    commands: [{
+      command: { id: "task-template.list", version: "1.0.0" },
+      description: "List task templates.",
+      input_schema: { additionalProperties: false, properties: {}, type: "object" },
+      side_effect: "none",
+    }],
+    goal: "List task templates.",
+    schema_version: 1,
+  };
+}
+
+async function configurationPlan(request: AgentConfigurationPlanningRequestV1) {
+  return createAgentConfigurationPlan({
+    budget: request.budget,
+    catalog_digest: request.catalog.catalog_digest,
+    goal: request.goal,
+    schema_version: 1,
+    steps: [{
+      command: { id: "task-template.list", version: "1.0.0" },
+      depends_on: [],
+      input: {},
+      step_id: `cfgstep_${"0".repeat(31)}1`,
+    }],
+  });
+}
+
 describe("Agent runtime factory", () => {
   it("freezes exact fixture selections into its Standard V2 execution request", async () => {
     const runtime = createE2eAgentRuntime(templateBundleRefSchema.parse({
@@ -386,6 +438,52 @@ describe("Agent runtime factory", () => {
       reason: "provider_unavailable",
     });
     expect(fixtureCalls).toHaveLength(0);
+  });
+
+  it("uses the typed configuration fixture only under the explicit development fixture guard", async () => {
+    const request = configurationPlanningRequest();
+    const proposed = await configurationPlan(request);
+    let developmentRetains = 0;
+    const configurationFixture = createE2eConfigurationPlanningFixture();
+    const creativeFixture: AgentRuntimePortV2 = {
+      async plan() { return { reason: "agent_disabled", status: "disabled" }; },
+    };
+    const development = createAgentRuntimeFactory({
+      configurationPlanningFixture: configurationFixture,
+      executionMode: "development",
+      fixtureRuntime: creativeFixture,
+      providerHost: {
+        retainCurrent() {
+          developmentRetains += 1;
+          throw new Error("development fixture must not retain a provider");
+        },
+      },
+      useFixture: true,
+    });
+    await expect(development.configurationPlanning(CONFIGURATION_COMMANDS).propose(
+      request,
+      { signal: new AbortController().signal },
+    )).resolves.toEqual(proposed);
+    expect(developmentRetains).toBe(0);
+
+    let packagedRetains = 0;
+    const packaged = createAgentRuntimeFactory({
+      configurationPlanningFixture: configurationFixture,
+      executionMode: "packaged",
+      fixtureRuntime: creativeFixture,
+      providerHost: {
+        retainCurrent() {
+          packagedRetains += 1;
+          throw new Error("packaged provider selected");
+        },
+      },
+      useFixture: true,
+    });
+    await expect(packaged.configurationPlanning(CONFIGURATION_COMMANDS).propose(
+      request,
+      { signal: new AbortController().signal },
+    )).rejects.toThrow("packaged provider selected");
+    expect(packagedRetains).toBe(1);
   });
 
   it("projects a distinct exact fixture profile when the E2E catalog drifts", async () => {
@@ -555,6 +653,9 @@ describe("Agent runtime factory", () => {
         },
       },
       resourceUsage: {
+        beginPlanning() {},
+        finishPlanning() {},
+        async settlePlanning() {},
         wrapText(sessionId, text) {
           expect(text).toBe(rawText);
           effects.push(`usage:wrap:${sessionId}`);
@@ -584,6 +685,142 @@ describe("Agent runtime factory", () => {
       "lease:release",
     ]);
   });
+
+  it.each(["success", "error", "cancel"] as const)(
+    "records and settles configuration planning ownership on %s",
+    async (outcome) => {
+      const effects: string[] = [];
+      const settledTaskIds: string[] = [];
+      const rawText = { async generate() { throw new Error("raw text must be wrapped"); } };
+      const wrappedText = { async generate() { throw new Error("builder controls the fixture result"); } };
+      const factory = createAgentRuntimeFactory({
+        configurationPlanningBuilder(input: { readonly text_generation: TextGenerationPort }) {
+          expect(input.text_generation).toBe(wrappedText);
+          return {
+            async propose(request, options) {
+              effects.push("planner:propose");
+              if (outcome === "cancel") options.signal.throwIfAborted();
+              if (outcome === "error") throw new Error("configuration planning failed");
+              return configurationPlan(request);
+            },
+          };
+        },
+        executionMode: "packaged",
+        providerHost: {
+          retainCurrent() {
+            effects.push("provider:retain");
+            const lease = providerLeaseFixture(
+              () => { effects.push("lease:release"); },
+            ) as unknown as Record<string, unknown>;
+            return {
+              ...lease,
+              resolveText() {
+                effects.push("provider:resolve");
+                return rawText;
+              },
+            } as never;
+          },
+        },
+        resourceUsage: {
+          beginPlanning(owner) { effects.push(`usage:begin:${owner}`); },
+          finishPlanning(owner) { effects.push(`usage:finish:${owner}`); },
+          async settlePlanning(owner, taskId) {
+            effects.push(`usage:settle:${owner}`);
+            settledTaskIds.push(taskId);
+          },
+          wrapText(owner, text) {
+            expect(text).toBe(rawText);
+            effects.push(`usage:wrap:${owner}`);
+            return wrappedText;
+          },
+        },
+      });
+      const request = configurationPlanningRequest();
+      const controller = new AbortController();
+      if (outcome === "cancel") controller.abort();
+      const expected = outcome === "success" ? await configurationPlan(request) : undefined;
+      const proposal = factory.configurationPlanning(CONFIGURATION_COMMANDS).propose(
+        request,
+        { signal: controller.signal },
+      );
+      if (outcome === "success") await expect(proposal).resolves.toEqual(expected);
+      if (outcome === "error") await expect(proposal).rejects.toThrow("configuration planning failed");
+      if (outcome === "cancel") await expect(proposal).rejects.toMatchObject({ name: "AbortError" });
+
+      expect(effects).toEqual([
+        `usage:begin:${request.agent_session_id}`,
+        "provider:retain",
+        "provider:resolve",
+        `usage:wrap:${request.agent_session_id}`,
+        "planner:propose",
+        "lease:release",
+        `usage:finish:${request.agent_session_id}`,
+        `usage:settle:${request.agent_session_id}`,
+      ]);
+      expect(settledTaskIds).toHaveLength(1);
+      expect(settledTaskIds).toEqual([`task_${createHash("sha256")
+        .update(request.agent_session_id, "utf8")
+        .digest("hex")
+        .slice(0, 26)}`]);
+    },
+  );
+
+  it.each(["success", "planner-error"] as const)(
+    "surfaces a fixed configuration usage settlement failure after %s",
+    async (outcome) => {
+      const effects: string[] = [];
+      const factory = createAgentRuntimeFactory({
+        configurationPlanningBuilder() {
+          return {
+            async propose(request) {
+              effects.push("planner:propose");
+              if (outcome === "planner-error") throw new Error("private planner detail");
+              return configurationPlan(request);
+            },
+          };
+        },
+        executionMode: "packaged",
+        providerHost: {
+          retainCurrent() {
+            effects.push("provider:retain");
+            const lease = providerLeaseFixture(
+              () => { effects.push("lease:release"); },
+            ) as unknown as Record<string, unknown>;
+            return {
+              ...lease,
+              resolveText() { return { async generate() { throw new Error("unused"); } }; },
+            } as never;
+          },
+        },
+        resourceUsage: {
+          beginPlanning() { effects.push("usage:begin"); },
+          finishPlanning() { effects.push("usage:finish"); },
+          async settlePlanning() {
+            effects.push("usage:settle");
+            throw new Error("private persistence detail");
+          },
+          wrapText(_owner, text) { return text; },
+        },
+      });
+
+      const failure = await captureFailure(factory.configurationPlanning(
+        CONFIGURATION_COMMANDS,
+      ).propose(configurationPlanningRequest(), {
+        signal: new AbortController().signal,
+      }));
+
+      expect(failure.message).toBe("Agent configuration usage settlement failed");
+      expect(failure.message).not.toContain("private");
+      expect(effects).toEqual([
+        "usage:begin",
+        "provider:retain",
+        "planner:propose",
+        "lease:release",
+        "usage:finish",
+        "usage:settle",
+      ]);
+    },
+  );
 });
 
 describe("DesktopAgentExecutionStartPort", () => {

@@ -136,13 +136,18 @@ export class OpenAiAgentsConfigurationPlanningAdapter implements AgentConfigurat
       if (options.signal.aborted) throw abortError();
       const candidate = parseAgentConfigurationPlanCandidate(output.finalOutput);
       assertRequestBinding(candidate, request);
+      const normalizedSteps = [];
       for (const step of candidate.steps) {
         const definition = this.#commands.get(commandKey(step.command));
         if (definition === undefined) throw new Error("Agent configuration proposal names an unknown command");
         const input = definition.inputSchema.safeParse(step.input);
         if (!input.success) throw new Error("Agent configuration proposal contains invalid command input");
+        normalizedSteps.push({ ...step, input: input.data });
       }
-      return await createAgentConfigurationPlan(candidate);
+      if (candidate.budget.max_tool_calls < candidate.steps.length) {
+        throw new Error("Agent configuration proposal has an insufficient tool budget");
+      }
+      return await createAgentConfigurationPlan({ ...candidate, steps: normalizedSteps });
     } catch (error) {
       if (isAbortError(error)) throw error;
       if (
@@ -154,7 +159,11 @@ export class OpenAiAgentsConfigurationPlanningAdapter implements AgentConfigurat
       ) throw new Error("Agent configuration proposal names an unknown command");
       if (
         error instanceof Error &&
-        (error.message.includes("unknown command") || error.message.includes("invalid command input"))
+        (
+          error.message.includes("unknown command") ||
+          error.message.includes("invalid command input") ||
+          error.message.includes("tool budget")
+        )
       ) throw error;
       throw new Error("Agent configuration proposal is invalid");
     }

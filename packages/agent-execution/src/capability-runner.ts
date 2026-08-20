@@ -65,6 +65,8 @@ export class AgentCapabilityRunner {
     const approval = agentApprovalGrantSchema.parse(rawApproval);
     assertApproval(plan, approval, this.#commands);
     assertPlanAdmission(plan, this.#commands, this.#skill);
+    assertPlanToolBudget(plan);
+    await assertPlanInputs(plan, this.#commands);
     if (!options.signal.aborted) {
       const currentCatalogDigest = await this.#catalog.currentDigest(plan.catalog_digest, options.signal);
       if (!/^[a-f0-9]{64}$/u.test(currentCatalogDigest)) {
@@ -262,6 +264,29 @@ function assertPlanAdmission(
     const key = commandKey(step.command);
     if (!registered.has(key)) throw new Error("Configuration plan command is not registered");
     if (!allowed.has(key)) throw new Error("Configuration plan command is outside the Skill grant");
+  }
+}
+
+function assertPlanToolBudget(plan: AgentConfigurationPlanV1): void {
+  if (plan.budget.max_tool_calls < plan.steps.length) {
+    throw new Error("Agent configuration plan tool budget cannot execute every frozen step");
+  }
+}
+
+async function assertPlanInputs(
+  plan: AgentConfigurationPlanV1,
+  registry: AgentCommandRegistry,
+): Promise<void> {
+  for (const step of plan.steps) {
+    let normalized: unknown;
+    try {
+      normalized = registry.validateInput(step.command, step.input);
+    } catch {
+      throw new Error("Agent configuration plan contains invalid command input");
+    }
+    if (await canonicalSha256(normalized) !== await canonicalSha256(step.input)) {
+      throw new Error("Agent configuration plan command input is not normalized");
+    }
   }
 }
 

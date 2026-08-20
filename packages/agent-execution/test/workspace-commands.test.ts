@@ -114,6 +114,22 @@ describe("Agent workspace command boundary", () => {
     expect(harness.calls).toEqual(["read:brief.md:64"]);
   });
 
+  it("admits and freezes bounded command input without exposing execution", () => {
+    const harness = workspace();
+    const registry = new AgentCommandRegistry(createWorkspaceCommandDefinitions(harness.port));
+    const admitted = registry.validateInput(
+      { id: "workspace.read-text", version: "1.0.0" },
+      { max_bytes: 64, path: "brief.md" },
+    );
+    expect(admitted).toEqual({ max_bytes: 64, path: "brief.md" });
+    expect(Object.isFrozen(admitted)).toBe(true);
+    expect(() => registry.validateInput(
+      { id: "workspace.read-text", version: "1.0.0" },
+      { max_bytes: 0, path: "brief.md" },
+    )).toThrow();
+    expect(harness.calls).toEqual([]);
+  });
+
   it("denies commands outside the worker Skill allowlist", async () => {
     const harness = workspace();
     const registry = new AgentCommandRegistry(createWorkspaceCommandDefinitions(harness.port));

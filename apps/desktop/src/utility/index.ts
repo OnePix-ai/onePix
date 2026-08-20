@@ -218,6 +218,7 @@ import { DesktopAgentExecutionStartPort } from
   "./agent/execution-start-port.js";
 import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
 import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
+import { createE2eConfigurationPlanningFixture } from "./agent/e2e-fixture-configuration-planning.js";
 import {
   FileAgentTraceSink,
   createUtilityConfigurationCapabilities,
@@ -1123,6 +1124,7 @@ const agentRuntime = createAgentRuntimeFactory({
     ? {
         fixtureCatalogDrifted: () =>
           process.env.ONEPIX_E2E_AGENT_CATALOG_DRIFT === "1",
+        configurationPlanningFixture: createE2eConfigurationPlanningFixture(),
         fixtureRuntime: createE2eAgentRuntime(templateBundleRefSchema.parse({
           digest: defaultBatchTemplateCandidate.digest,
           id: defaultBatchTemplateCandidate.id,

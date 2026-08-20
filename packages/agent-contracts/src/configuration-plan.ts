@@ -11,6 +11,7 @@ import { z } from "zod";
 
 import { budgetPolicySchema } from "./budget.js";
 import { portableJsonSchemaSchema } from "./json-schema.js";
+import { agentSessionIdSchema } from "./session.js";
 import {
   canonicalJsonValue,
   preflightSafeJsonValue,
@@ -120,6 +121,7 @@ export const agentConfigurationPlanningCommandSchema = z.object({
 }).strict();
 
 export const agentConfigurationPlanningRequestSchema = z.object({
+  agent_session_id: agentSessionIdSchema,
   budget: budgetPolicySchema,
   catalog: agentConfigurationCatalogSnapshotSchema,
   commands: z.array(agentConfigurationPlanningCommandSchema)

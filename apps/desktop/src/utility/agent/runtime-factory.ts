@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import {
   agentCapabilityCatalogSchema,
+  agentConfigurationPlanningRequestSchema,
   agentPlanCandidateV2Schema,
   type AgentCapability,
   type AgentCapabilityCatalogV1,
@@ -25,6 +26,7 @@ import type {
   ProviderRegistryLease,
   TextGenerationPort,
 } from "@onepix/model-ports";
+import { taskIdSchema, type TaskId } from "@onepix/domain";
 
 import type { UtilityExecutionMode } from "../../utility-execution-mode.js";
 
@@ -69,6 +71,14 @@ export interface AgentRuntimeBuilderInput extends AgentRuntimeSelectionV1 {
   readonly text_generation: TextGenerationPort;
 }
 
+export interface AgentConfigurationPlanningBuilderInput {
+  readonly commands: readonly ConfigurationPlanningInputDefinition[];
+  readonly model_id: string;
+  readonly profile_id: string;
+  readonly provider_id: string;
+  readonly text_generation: TextGenerationPort;
+}
+
 export interface AgentRuntimeFactory {
   readonly runtime: AgentRuntimePortV2;
   availability(): Promise<AgentAvailabilityV1>;
@@ -79,11 +89,18 @@ export interface AgentRuntimeFactory {
 }
 
 export interface AgentRuntimeFactoryOptions {
+  readonly configurationPlanningBuilder?: (
+    input: AgentConfigurationPlanningBuilderInput,
+  ) => AgentConfigurationPlanningPort;
+  readonly configurationPlanningFixture?: AgentConfigurationPlanningPort;
   readonly executionMode: UtilityExecutionMode;
   readonly fixtureCatalogDrifted?: (() => boolean) | undefined;
   readonly fixtureRuntime?: AgentRuntimePortV2;
   readonly providerHost: { retainCurrent(): ProviderRegistryLease };
   readonly resourceUsage?: {
+    beginPlanning(agentSessionId: string): void;
+    finishPlanning(agentSessionId: string): void;
+    settlePlanning(agentSessionId: string, taskId: TaskId): Promise<void>;
     wrapText(agentSessionId: string, port: TextGenerationPort): TextGenerationPort;
   };
   readonly runtimeBuilder?: (input: AgentRuntimeBuilderInput) => AgentRuntimePortV2;
@@ -96,6 +113,8 @@ export function createAgentRuntimeFactory(
   const fixtureEnabled = options.executionMode === "development" &&
     options.useFixture === true && options.fixtureRuntime !== undefined;
   const runtimeBuilder = options.runtimeBuilder ?? defaultRuntimeBuilder;
+  const configurationPlanningBuilder = options.configurationPlanningBuilder ??
+    defaultConfigurationPlanningBuilder;
 
   const fixtureSelection = (): AgentRuntimeSelectionV1 => {
     return Object.freeze({
@@ -220,34 +239,78 @@ export function createAgentRuntimeFactory(
       })));
       return Object.freeze({
         async propose(
-          request: AgentConfigurationPlanningRequestV1,
+          rawRequest: AgentConfigurationPlanningRequestV1,
           runOptions: { readonly signal: AbortSignal },
         ): Promise<AgentConfigurationPlanV1> {
+          const request = agentConfigurationPlanningRequestSchema.parse(rawRequest);
+          if (fixtureEnabled) {
+            if (options.configurationPlanningFixture === undefined) {
+              throw new Error("Agent configuration planning fixture is unavailable");
+            }
+            return options.configurationPlanningFixture.propose(request, runOptions);
+          }
+          const owner = request.agent_session_id;
+          const usage = options.resourceUsage;
+          usage?.beginPlanning(owner);
           let lease: ProviderRegistryLease | undefined;
+          let result: AgentConfigurationPlanV1 | undefined;
+          let primaryFailure: { readonly error: unknown } | undefined;
           try {
             lease = options.providerHost.retainCurrent();
             const selected = selectionFromLease(lease);
             if (selected === undefined) throw new Error("Agent configuration model is unavailable");
-            const text = lease.resolveText({
+            const rawText = lease.resolveText({
               model_id: selected.model_id,
               profile_id: selected.profile_id,
               provider_id: selected.provider_id,
             });
-            const modelProvider = createOnePixAgentsModelProvider({
-              max_output_tokens: 32_768,
+            const text = usage?.wrapText(owner, rawText) ?? rawText;
+            result = await configurationPlanningBuilder({
+              commands: capturedCommands,
               model_id: selected.model_id,
               profile_id: selected.profile_id,
               provider_id: selected.provider_id,
               text_generation: text,
-            });
-            return await new OpenAiAgentsConfigurationPlanningAdapter({
-              commands: capturedCommands,
-              model_id: selected.model_id,
-              model_provider: modelProvider,
             }).propose(request, runOptions);
+          } catch (error) {
+            primaryFailure = { error };
           } finally {
-            lease?.release();
+            let cleanupFailure: { readonly error: unknown } | undefined;
+            let settlementFailure: { readonly error: unknown } | undefined;
+            try {
+              lease?.release();
+            } catch (error) {
+              cleanupFailure = { error };
+            }
+            if (usage !== undefined) {
+              try {
+                usage.finishPlanning(owner);
+              } catch (error) {
+                cleanupFailure ??= { error };
+              }
+              try {
+                await usage.settlePlanning(owner, configurationPlanningTaskId(owner));
+              } catch (error) {
+                settlementFailure = { error };
+              }
+            }
+            if (settlementFailure !== undefined) {
+              const causes = [
+                primaryFailure?.error,
+                cleanupFailure?.error,
+                settlementFailure.error,
+              ].filter((error) => error !== undefined);
+              throw new Error("Agent configuration usage settlement failed", {
+                cause: causes.length === 1
+                  ? causes[0]
+                  : new AggregateError(causes, "Agent configuration lifecycle failed"),
+              });
+            }
+            if (primaryFailure !== undefined) throw primaryFailure.error;
+            if (cleanupFailure !== undefined) throw cleanupFailure.error;
           }
+          if (result === undefined) throw new Error("Agent configuration planning returned no result");
+          return result;
         },
       });
     },
@@ -398,4 +461,26 @@ function defaultRuntimeBuilder(input: AgentRuntimeBuilderInput): AgentRuntimePor
     model_provider: modelProvider,
     prompt_version: input.prompt_version,
   });
+}
+
+function defaultConfigurationPlanningBuilder(
+  input: AgentConfigurationPlanningBuilderInput,
+): AgentConfigurationPlanningPort {
+  const modelProvider = createOnePixAgentsModelProvider({
+    max_output_tokens: 32_768,
+    model_id: input.model_id,
+    profile_id: input.profile_id,
+    provider_id: input.provider_id,
+    text_generation: input.text_generation,
+  });
+  return new OpenAiAgentsConfigurationPlanningAdapter({
+    commands: input.commands,
+    model_id: input.model_id,
+    model_provider: modelProvider,
+  });
+}
+
+function configurationPlanningTaskId(agentSessionId: string): TaskId {
+  const digest = createHash("sha256").update(agentSessionId, "utf8").digest("hex");
+  return taskIdSchema.parse(`task_${digest.slice(0, 26)}`);
 }

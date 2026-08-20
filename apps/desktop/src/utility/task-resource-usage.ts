@@ -243,6 +243,28 @@ export class AgentTaskResourceUsageRecorder {
     state.active = false;
   }
 
+  async settlePlanning(
+    agentSessionIdValue: string,
+    taskIdValue: TaskId,
+  ): Promise<void> {
+    const agentSessionId = agentSessionIdSchema.parse(agentSessionIdValue);
+    const taskId = taskIdSchema.parse(taskIdValue);
+    const state = this.#sessions.get(agentSessionId);
+    if (
+      state === undefined ||
+      state.active ||
+      state.bundle_digest !== undefined
+    ) throw new Error("agent_resource_usage_session_unavailable");
+    if (state.bound_task_id !== undefined && state.bound_task_id !== taskId) {
+      throw new Error("agent_resource_usage_settlement_binding_changed");
+    }
+    state.bound_task_id = taskId;
+    for (const mutation of state.mutations) {
+      await this.#store.observe(taskId, mutation);
+    }
+    this.#sessions.delete(agentSessionId);
+  }
+
   wrapText(agentSessionIdValue: string, port: TextGenerationPort): TextGenerationPort {
     const agentSessionId = agentSessionIdSchema.parse(agentSessionIdValue);
     const state = this.#sessions.get(agentSessionId);
