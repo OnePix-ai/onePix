@@ -143,6 +143,21 @@ function worker(options: { failFirst?: boolean } = {}) {
   };
 }
 
+function recordingStore() {
+  const memory = new InMemoryAgentRunStore();
+  const snapshots: AgentRunV1[] = [];
+  return {
+    port: {
+      get: memory.get,
+      async put(run: AgentRunV1) {
+        snapshots.push(structuredClone(run));
+        await memory.put(run);
+      },
+    },
+    snapshots,
+  };
+}
+
 describe("Agent manager/worker orchestration", () => {
   it("delegates dependency-ordered workers and completes from verified artifacts", async () => {
     const events: string[] = [];
@@ -263,6 +278,112 @@ describe("Agent manager/worker orchestration", () => {
 
     expect(run.status).toBe("failed");
     expect(run.summary).toContain("time budget");
+  });
+
+  it("uses one timeout finalizer between worker turns without ever storing cancelled", async () => {
+    const bounded = request();
+    bounded.budget.max_time_ms = 50;
+    bounded.approval.budget.max_time_ms = 50;
+    const recorded = recordingStore();
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      events: {
+        async emit(event) {
+          if (event.type === "command.completed") {
+            await new Promise((resolve) => setTimeout(resolve, 75));
+          }
+        },
+      },
+      manager: manager(),
+      store: recorded.port,
+      worker: worker(),
+    });
+
+    const run = await orchestrator.run(bounded, { signal: new AbortController().signal });
+
+    expect(run.status).toBe("failed");
+    expect(run.summary).toContain("time budget");
+    expect(recorded.snapshots.some(({ tasks }) => tasks[0]?.observations[0]?.status === "completed")).toBe(true);
+    expect(recorded.snapshots.map(({ status }) => status)).not.toContain("cancelled");
+    expect(recorded.snapshots.at(-1)).toEqual(run);
+  });
+
+  it("persists caller cancellation when artifact verification rejects on abort", async () => {
+    const controller = new AbortController();
+    const recorded = recordingStore();
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: {
+        async verify() {
+          controller.abort();
+          throw new DOMException("verification aborted", "AbortError");
+        },
+      },
+      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      manager: manager(),
+      store: recorded.port,
+      worker: worker(),
+    });
+
+    const run = await orchestrator.run(request(), { signal: controller.signal });
+
+    expect(run.status).toBe("cancelled");
+    expect(recorded.snapshots.at(-1)).toEqual(run);
+  });
+
+  it("persists time-budget failure when artifact verification rejects on timeout", async () => {
+    const bounded = request();
+    bounded.budget.max_time_ms = 50;
+    bounded.approval.budget.max_time_ms = 50;
+    const recorded = recordingStore();
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: {
+        async verify(_artifact, signal) {
+          await new Promise<void>((_resolve, reject) => {
+            if (signal.aborted) {
+              reject(signal.reason);
+              return;
+            }
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+          return false;
+        },
+      },
+      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      manager: manager(),
+      store: recorded.port,
+      worker: worker(),
+    });
+
+    const run = await orchestrator.run(bounded, { signal: new AbortController().signal });
+
+    expect(run.status).toBe("failed");
+    expect(run.summary).toContain("time budget");
+    expect(recorded.snapshots.map(({ status }) => status)).not.toContain("cancelled");
+    expect(recorded.snapshots.at(-1)).toEqual(run);
+  });
+
+  it("persists a bounded failed task and run when artifact verification rejects without abort", async () => {
+    const recorded = recordingStore();
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { async verify() { throw new Error("private verifier detail"); } },
+      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      manager: manager(),
+      store: recorded.port,
+      worker: worker(),
+    });
+
+    const run = await orchestrator.run(request(), { signal: new AbortController().signal });
+
+    expect(run.status).toBe("failed");
+    expect(run.summary).toBe("The worker Agent artifact verification failed.");
+    expect(recorded.snapshots.some(({ tasks }) => tasks[0]?.status === "failed")).toBe(true);
+    expect(recorded.snapshots.at(-1)).toEqual(run);
+    expect(JSON.stringify(run)).not.toContain("private verifier detail");
   });
 
   it("refuses an approval pause outside the run approval budget", async () => {

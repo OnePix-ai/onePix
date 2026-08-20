@@ -111,6 +111,7 @@ export class FileAgentRunStore implements AgentRunStorePort {
       );
       try {
         const opened = await handle.stat();
+        temporaryIdentity = opened;
         const pathOpened = await lstat(temporary);
         assertPrivateFile(opened);
         assertPrivateFile(pathOpened);
@@ -125,7 +126,6 @@ export class FileAgentRunStore implements AgentRunStorePort {
         assertMode(pathSecured, 0o600);
         assertSameIdentity(opened, secured);
         assertSameIdentity(secured, pathSecured);
-        temporaryIdentity = secured;
         await writeComplete(handle, Buffer.from(canonical, "utf8"));
         await handle.sync();
         const written = await handle.stat();
@@ -376,12 +376,17 @@ function noFollowFlag(): number {
 }
 
 function directoryFlag(): number {
-  return typeof constants.O_DIRECTORY === "number" ? constants.O_DIRECTORY : 0;
+  return process.platform === "win32" || typeof constants.O_DIRECTORY !== "number"
+    ? 0
+    : constants.O_DIRECTORY;
 }
 
 function isUnsupportedDirectorySync(error: unknown): boolean {
   const code = errorCode(error);
-  return code === "EINVAL" || code === "ENOTSUP" || code === "EBADF";
+  if (process.platform === "win32") {
+    return code === "EBADF" || code === "EINVAL" || code === "ENOTSUP" || code === "EPERM";
+  }
+  return code === "EINVAL" || code === "ENOTSUP" || code === "EOPNOTSUPP";
 }
 
 function errorCode(error: unknown): unknown {

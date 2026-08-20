@@ -20,6 +20,8 @@ import { agentRunSchema, type AgentRunV1 } from "@onepix/agent-execution";
 const io = vi.hoisted(() => ({
   afterRenameReplacement: false,
   beforeTargetReplacement: false,
+  directorySyncErrorCode: undefined as string | undefined,
+  earlyTemporaryLstatFailure: false,
   operations: [] as { readonly flags?: number; readonly kind: string; readonly path: string }[],
   targetLstats: 0,
 }));
@@ -35,6 +37,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     async lstat(path: Parameters<typeof actual.lstat>[0], ...rest: unknown[]) {
       const text = String(path);
+      if (io.earlyTemporaryLstatFailure && text.includes(".tmp-")) {
+        io.earlyTemporaryLstatFailure = false;
+        throw Object.assign(new Error("injected early temp lstat failure"), { code: "EIO" });
+      }
       if (io.beforeTargetReplacement && text.endsWith(".v1.json")) {
         io.targetLstats += 1;
         if (io.targetLstats === 5) {
@@ -66,6 +72,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
                 kind: text.endsWith("/runs") ? "directory-sync" : "file-sync",
                 path: text,
               });
+              if (text.endsWith("/runs") && io.directorySyncErrorCode !== undefined) {
+                throw Object.assign(new Error("injected directory sync failure"), {
+                  code: io.directorySyncErrorCode,
+                });
+              }
               return target.sync();
             };
           }
@@ -140,6 +151,8 @@ function target(agentRoot: string): string {
 beforeEach(() => {
   io.afterRenameReplacement = false;
   io.beforeTargetReplacement = false;
+  io.directorySyncErrorCode = undefined;
+  io.earlyTemporaryLstatFailure = false;
   io.operations.splice(0);
   io.targetLstats = 0;
 });
@@ -181,6 +194,16 @@ describe("FileAgentRunStore guarded I/O", () => {
     expect((await lstat(temporary)).isSymbolicLink()).toBe(true);
   });
 
+  test("cleans its owned temp when the first path lstat fails after exclusive open", async () => {
+    const agentRoot = await root("early-temp-failure");
+    io.earlyTemporaryLstatFailure = true;
+
+    await expect(new FileAgentRunStore(agentRoot).put(snapshot(1)))
+      .rejects.toThrow(/^Agent run storage unavailable$/u);
+
+    expect((await readdir(join(agentRoot, "runs"))).filter((entry) => entry.includes(".tmp-"))).toEqual([]);
+  });
+
   test("rejects a target replaced after the safe read and cleans its owned temp", async () => {
     const agentRoot = await root("before-replace");
     const store = new FileAgentRunStore(agentRoot);
@@ -205,5 +228,41 @@ describe("FileAgentRunStore guarded I/O", () => {
     expect(await readFile(target(agentRoot), "utf8")).toBe("{}");
     expect(io.operations.map((entry) => entry.kind)).toContain("rename");
     expect(io.operations.map((entry) => entry.kind)).not.toContain("directory-sync");
+  });
+
+  test("accepts EPERM when Windows cannot sync a directory handle after atomic rename", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    const agentRoot = await root("windows-directory-sync");
+    io.directorySyncErrorCode = "EPERM";
+    try {
+      const store = new FileAgentRunStore(agentRoot);
+      await expect(store.put(snapshot(1))).resolves.toBeUndefined();
+      expect(await store.get(RUN_ID)).toEqual(snapshot(1));
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  test("accepts EOPNOTSUPP when a POSIX filesystem cannot sync the directory", async () => {
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const agentRoot = await root("posix-directory-sync");
+    io.directorySyncErrorCode = "EOPNOTSUPP";
+    try {
+      const store = new FileAgentRunStore(agentRoot);
+      await expect(store.put(snapshot(1))).resolves.toBeUndefined();
+      expect(await store.get(RUN_ID)).toEqual(snapshot(1));
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
+  test("still rejects a real directory sync I/O failure", async () => {
+    const agentRoot = await root("directory-sync-io-failure");
+    io.directorySyncErrorCode = "EIO";
+
+    await expect(new FileAgentRunStore(agentRoot).put(snapshot(1)))
+      .rejects.toThrow(/^Agent run storage unavailable$/u);
+
+    expect(JSON.parse(await readFile(target(agentRoot), "utf8"))).toEqual(snapshot(1));
   });
 });

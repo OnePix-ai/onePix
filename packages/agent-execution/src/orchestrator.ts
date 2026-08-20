@@ -141,6 +141,7 @@ export class AgentExecutionOrchestrator {
         await transitions.emit(run, "run.failed");
         return run;
       }
+      if (signal.aborted) return this.#finishAbortedRun(run, options.signal, transitions);
 
       if (decision.type === "delegate") {
         if (!readyTaskIds.includes(decision.task_id)) {
@@ -156,10 +157,12 @@ export class AgentExecutionOrchestrator {
           decision.task_id,
           commandCalls,
           signal,
+          options.signal,
           transitions,
         );
         run = execution.run;
         commandCalls = execution.commandCalls;
+        if (execution.terminal) return run;
         continue;
       }
       if (decision.type === "request_approval") {
@@ -222,8 +225,12 @@ export class AgentExecutionOrchestrator {
     taskId: string,
     initialCommandCalls: number,
     signal: AbortSignal,
+    callerSignal: AbortSignal,
     transitions: AgentRunTransitions,
-  ): Promise<{ readonly commandCalls: number; readonly run: AgentRunV1 }> {
+  ): Promise<AgentWorkerExecutionResult> {
+    if (signal.aborted) {
+      return this.#finalizeWorkerAbort(startingRun, initialCommandCalls, callerSignal, transitions);
+    }
     let run = replaceTask(startingRun, taskId, (task) => ({
       ...task,
       attempts: task.attempts + 1,
@@ -235,9 +242,7 @@ export class AgentExecutionOrchestrator {
 
     for (let turn = 0; turn < taskById(run, taskId).specification.max_turns; turn += 1) {
       if (signal.aborted) {
-        run = cancelRun(run, this.#dependencies.clock.now());
-        await transitions.persist(run);
-        return { commandCalls, run };
+        return this.#finalizeWorkerAbort(run, commandCalls, callerSignal, transitions);
       }
       const task = taskById(run, taskId);
       let decision: WorkerDecisionV1;
@@ -247,18 +252,27 @@ export class AgentExecutionOrchestrator {
           { signal },
         ));
       } catch {
+        if (signal.aborted) {
+          return this.#finalizeWorkerAbort(run, commandCalls, callerSignal, transitions);
+        }
         run = failTask(run, taskId, "The worker Agent returned an invalid decision.", this.#dependencies.clock.now());
         await transitions.emit(run, "task.failed", taskId);
-        return { commandCalls, run };
+        return { commandCalls, run, terminal: false };
+      }
+      if (signal.aborted) {
+        return this.#finalizeWorkerAbort(run, commandCalls, callerSignal, transitions);
       }
 
       if (decision.type === "command") {
         if (commandCalls >= run.request.budget.max_tool_calls) {
           run = failTask(run, taskId, "The Agent command budget was exhausted.", this.#dependencies.clock.now());
           await transitions.emit(run, "task.failed", taskId);
-          return { commandCalls, run };
+          return { commandCalls, run, terminal: false };
         }
         await transitions.emit(run, "command.started", taskId, decision.request.command_id);
+        if (signal.aborted) {
+          return this.#finalizeWorkerAbort(run, commandCalls, callerSignal, transitions);
+        }
         let outcome: { readonly ok: true; readonly output: unknown } | { readonly ok: false };
         try {
           outcome = { ok: true, output: await this.#dependencies.commands.execute(decision.request, {
@@ -271,6 +285,9 @@ export class AgentExecutionOrchestrator {
           outcome = { ok: false };
         }
         commandCalls += 1;
+        if (!outcome.ok && signal.aborted) {
+          return this.#finalizeWorkerAbort(run, commandCalls, callerSignal, transitions);
+        }
         if (outcome.ok) {
           run = replaceTask(run, taskId, (current) => ({
             ...current,
@@ -310,22 +327,33 @@ export class AgentExecutionOrchestrator {
             summary: undefined,
           }), this.#dependencies.clock.now());
           await transitions.emit(run, "task.retrying", taskId);
-          return { commandCalls, run };
+          return { commandCalls, run, terminal: false };
         }
         run = failTask(run, taskId, `The worker Agent stopped: ${decision.code}.`, this.#dependencies.clock.now());
         await transitions.emit(run, "task.failed", taskId);
-        return { commandCalls, run };
+        return { commandCalls, run, terminal: false };
       }
 
-      const completionFailure = await this.#validateWorkerCompletion(
-        task.specification,
-        decision.artifacts,
-        signal,
-      );
+      let completionFailure: string | undefined;
+      try {
+        completionFailure = await this.#validateWorkerCompletion(
+          task.specification,
+          decision.artifacts,
+          signal,
+        );
+      } catch {
+        if (signal.aborted) {
+          return this.#finalizeWorkerAbort(run, commandCalls, callerSignal, transitions);
+        }
+        completionFailure = "The worker Agent artifact verification failed.";
+      }
+      if (signal.aborted) {
+        return this.#finalizeWorkerAbort(run, commandCalls, callerSignal, transitions);
+      }
       if (completionFailure !== undefined) {
         run = failTask(run, taskId, completionFailure, this.#dependencies.clock.now());
         await transitions.emit(run, "task.failed", taskId);
-        return { commandCalls, run };
+        return { commandCalls, run, terminal: false };
       }
       const completedTasks = run.tasks.map((current) => current.specification.id === taskId
         ? {
@@ -340,12 +368,12 @@ export class AgentExecutionOrchestrator {
         tasks: completedTasks,
       }, this.#dependencies.clock.now());
       await transitions.emit(run, "task.completed", taskId);
-      return { commandCalls, run };
+      return { commandCalls, run, terminal: false };
     }
 
     run = failTask(run, taskId, "The worker Agent exceeded its bounded turn limit.", this.#dependencies.clock.now());
     await transitions.emit(run, "task.failed", taskId);
-    return { commandCalls, run };
+    return { commandCalls, run, terminal: false };
   }
 
   async #validateWorkerCompletion(
@@ -379,6 +407,25 @@ export class AgentExecutionOrchestrator {
     await transitions.emit(failed, "run.failed");
     return failed;
   }
+
+  async #finalizeWorkerAbort(
+    run: AgentRunV1,
+    commandCalls: number,
+    callerSignal: AbortSignal,
+    transitions: AgentRunTransitions,
+  ): Promise<AgentWorkerExecutionResult> {
+    return {
+      commandCalls,
+      run: await this.#finishAbortedRun(run, callerSignal, transitions),
+      terminal: true,
+    };
+  }
+}
+
+interface AgentWorkerExecutionResult {
+  readonly commandCalls: number;
+  readonly run: AgentRunV1;
+  readonly terminal: boolean;
 }
 
 interface AgentRunTransitions {
