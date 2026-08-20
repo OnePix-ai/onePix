@@ -524,25 +524,34 @@ describe("FileAgentTraceSink", () => {
     }
   });
 
-  it("rejects symlinked roots, multiply-linked files, and non-regular trace targets", async () => {
+  it("rejects a symlinked trace root", async () => {
     const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-trace-links-")));
     const realAgentRoot = join(root, "agent");
     const linkedAgentRoot = join(root, "agent-link");
-    const hardLinkSource = join(root, "hard-link-source.jsonl");
     try {
       await mkdir(realAgentRoot, { mode: 0o700 });
       await symlink(realAgentRoot, linkedAgentRoot);
       await expect(new FileAgentTraceSink(linkedAgentRoot).emit(traceEvent())).rejects.toThrow();
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
 
+  it("rejects multiply-linked files and non-regular trace targets", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-trace-targets-")));
+    const agentRoot = join(root, "agent");
+    const hardLinkSource = join(root, "hard-link-source.jsonl");
+    try {
+      await mkdir(agentRoot, { mode: 0o700 });
       await writeFile(hardLinkSource, "", { mode: 0o600 });
-      await link(hardLinkSource, join(realAgentRoot, "tool-traces.v1.jsonl"));
-      await expect(new FileAgentTraceSink(realAgentRoot).emit(traceEvent())).rejects.toThrow();
+      await link(hardLinkSource, join(agentRoot, "tool-traces.v1.jsonl"));
+      await expect(new FileAgentTraceSink(agentRoot).emit(traceEvent())).rejects.toThrow();
       expect((await lstat(hardLinkSource)).nlink).toBe(2);
       await expect(readFile(hardLinkSource, "utf8")).resolves.toBe("");
 
-      await rm(join(realAgentRoot, "tool-traces.v1.jsonl"));
-      await mkdir(join(realAgentRoot, "tool-traces.v1.jsonl"));
-      await expect(new FileAgentTraceSink(realAgentRoot).emit(traceEvent())).rejects.toThrow();
+      await rm(join(agentRoot, "tool-traces.v1.jsonl"));
+      await mkdir(join(agentRoot, "tool-traces.v1.jsonl"));
+      await expect(new FileAgentTraceSink(agentRoot).emit(traceEvent())).rejects.toThrow();
     } finally {
       await rm(root, { force: true, recursive: true });
     }
