@@ -35,6 +35,8 @@ Tool context, trace event, and monitor event.
   terminal keyed-command marker and cache behavior.
 - Updated `packages/agent-execution/test/workspace-commands.test.ts` with the
   ordinary keyed-failure retry regression.
+- Added `packages/agent-execution/test/index.test.ts` to keep terminal
+  idempotency classification outside the package-root export boundary.
 
 ## RED
 
@@ -56,6 +58,10 @@ zero Tool-call consumption, an uncorrelated trace ID, a keyed mutation replay
 after an invalid receipt, silent trace-sink failure, and missing automatic
 `trace: "input"` emission for `library.read`.
 
+The final P2 boundary RED test found all three terminal marker APIs exposed
+from `@onepix/agent-execution`; removing those root exports made the boundary
+test GREEN while preserving the internal registry-to-adapter import.
+
 ## GREEN
 
 Fresh final verification used the installed workspace binaries after restoring
@@ -63,13 +69,14 @@ dependencies:
 
 ```text
 CI=1 ./node_modules/.bin/vitest run \
+  packages/agent-execution/test/index.test.ts \
   packages/agent-execution/test/tool-command-adapter.test.ts \
-  packages/agent-execution/test/workspace-commands.test.ts
+  packages/agent-execution/test/workspace-commands.test.ts \
   packages/agent-execution/test/orchestrator.test.ts
-3 files passed, 23 tests passed
+4 files passed, 24 tests passed
 
 CI=1 ./node_modules/.bin/vitest run packages/agent-execution/test
-6 files passed, 39 tests passed
+7 files passed, 40 tests passed
 
 CI=1 ./node_modules/.bin/tsc -p tsconfig.json --noEmit --pretty false
 exit 0
@@ -95,6 +102,7 @@ keyed receipt failures, trace-monitor failures, and legacy workspace retries.
 
 Initial implementation: `feat(agent-execution): adapt closed tools for agents`.
 Review follow-up: `fix(agent-execution): retain terminal tool outcomes`.
+Boundary follow-up: `fix(agent-execution): keep terminal marker internal`.
 
 ## Self-review
 
@@ -120,6 +128,10 @@ Review follow-up: `fix(agent-execution): retain terminal tool outcomes`.
 - The `AgentTerminalCommandError` marker changes keyed cache eviction only for
   explicit terminal errors. Existing workspace and Pipeline commands continue
   to retry ordinary failures; the workspace regression proves that behavior.
+- Terminal marker construction and detection stay internal to
+  `command-registry.ts` and `tool-command-adapter.ts`; they are intentionally
+  absent from the package-root API so downstream command definitions cannot
+  poison a keyed cache with an arbitrary terminal classification.
 
 ## Rulings
 
@@ -154,6 +166,8 @@ once after output validation, matching ToolExecutor ordering. The real
   using it in Tool context, trace, and monitor events.
 - Controller budget ruling: resolved with frozen `{ tool_calls: 1 }`
   consumption in context and trace events.
+- P2 package-boundary finding: resolved by removing terminal marker APIs from
+  `src/index.ts`; the dedicated root-export regression protects that boundary.
 
 ## Open issues
 

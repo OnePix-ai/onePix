@@ -32,9 +32,6 @@ export {
   type AgentCommandExecutionContext,
   type AgentCommandRunContext,
   type AgentCommandMetadataV1,
-  AgentTerminalCommandError,
-  isTerminalAgentCommandError,
-  terminalAgentCommandError,
 } from "./command-registry.js";
 
 export {
