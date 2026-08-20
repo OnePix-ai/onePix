@@ -180,7 +180,7 @@ class InMemoryConfigurationPort implements AgentConfigurationManagementPort {
   }
 }
 
-function fixture(port: AgentConfigurationManagementPort = new InMemoryConfigurationPort()) {
+function fixture(port: AgentConfigurationManagementPort = new InMemoryConfigurationPort().asPort()) {
   return { port, registry: new ToolRegistry(createConfigurationToolDefinitions(port)) };
 }
 
@@ -219,15 +219,19 @@ describe("Agent configuration Tool policy", () => {
     expect(() => taskTemplateListToolInputSchema.parse({ project_id: projectId, root_path: "/private" })).toThrow();
     expect(() => renderStyleListToolInputSchema.parse({ actor: "agent" })).toThrow();
 
-    for (const [id, input] of [
-      ["task-template.create", { ...taskTemplateCreate, approval_id: "forged" }],
-      ["task-template.update", { ...taskTemplateCreate, expected_revision: 0, task_template_id: taskTemplateId, root_path: "/private" }],
-      ["task-template.remove", { expected_revision: 0, task_template_id: taskTemplateId, actor: "agent" }],
-      ["render-style.create", { ...renderStyleCreate, credential: "forged" }],
-      ["render-style.update", { ...renderStyleCreate, expected_revision: 0, render_style_id: renderStyleId, root_path: "/private" }],
-      ["render-style.remove", { expected_revision: 0, render_style_id: renderStyleId, actor: "agent" }],
+    const { project_id: _projectId, ...taskTemplateUpdate } = taskTemplateCreate;
+    const { base_bundle: _baseBundle, ...renderStyleUpdate } = renderStyleCreate;
+    for (const [id, validInput, invalidInput] of [
+      ["task-template.create", taskTemplateCreate, { ...taskTemplateCreate, approval_id: "forged" }],
+      ["task-template.update", { ...taskTemplateUpdate, expected_revision: 0, task_template_id: taskTemplateId }, { ...taskTemplateUpdate, expected_revision: 0, root_path: "/private", task_template_id: taskTemplateId }],
+      ["task-template.remove", { expected_revision: 0, task_template_id: taskTemplateId }, { actor: "agent", expected_revision: 0, task_template_id: taskTemplateId }],
+      ["render-style.create", renderStyleCreate, { ...renderStyleCreate, credential: "forged" }],
+      ["render-style.update", { ...renderStyleUpdate, expected_revision: 0, render_style_id: renderStyleId }, { ...renderStyleUpdate, expected_revision: 0, render_style_id: renderStyleId, root_path: "/private" }],
+      ["render-style.remove", { expected_revision: 0, render_style_id: renderStyleId }, { actor: "agent", expected_revision: 0, render_style_id: renderStyleId }],
     ] as const) {
-      expect(() => definition(id).inputSchema.parse(input)).toThrow();
+      const tool = definition(id);
+      expect(tool.inputSchema.parse(validInput)).toEqual(validInput);
+      expect(() => tool.inputSchema.parse(invalidInput)).toThrow(/Unrecognized key/u);
     }
   });
 });
