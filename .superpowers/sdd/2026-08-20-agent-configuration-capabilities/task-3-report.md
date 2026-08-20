@@ -42,7 +42,7 @@ The configuration command/event contract is strict, request-correlated, operatio
 - deleted `apps/desktop/test/task-template-service.test.ts`
 - deleted `apps/desktop/test/main/render-style-service.test.ts`
 
-The Main client follows the existing library/history lifecycle pattern: readiness gating, strict event correlation, 30-second reads, five-minute mutations, unique request IDs, maximum 64 pending requests, generation disposal, timeout/caller cancellation, duplicate-command cancellation signaling, and closed errors. An ownership test asserts that Main constructs no writable configuration service and Utility constructs exactly one of each.
+The Main client follows the existing library/history lifecycle pattern: readiness gating, strict event correlation, 30-second reads, five-minute mutations, unique request IDs, maximum 64 pending requests, generation disposal, timeout/caller cancellation, duplicate-command cancellation signaling, and closed errors. Issued request-ID history is bounded within one Utility generation and is reset only after generation disposal closes pending requests. An ownership test asserts that Main constructs no writable configuration service and Utility constructs exactly one of each.
 
 Manual IPC response shapes remain unchanged. Render-style proposal still obtains the catalog through the configuration client and delegates proposal to the existing Agent Utility client.
 
@@ -54,9 +54,9 @@ Manual IPC response shapes remain unchanged. Render-style proposal still obtains
 - `resources/skills/configuration-management.v1.json`
 - `scripts/compile-agent-skills.mjs`
 
-The Utility capability exposes frozen Tool and Agent-command catalogs. It uses the eight configuration Tools plus `library.read`, `library.draft-upsert`, and `library.change-request`. Tool cancellation is checked immediately before and after configuration service calls without fabricating an `AbortSignal`. Manual RPC receives a real `AbortSignal` owned by Utility runtime.
+The Utility capability exposes frozen Tool and Agent-command catalogs. It uses the eight configuration Tools plus `library.read`, `library.draft-upsert`, and `library.change-request`. Read Tools check cancellation immediately before and after their service call. Mutation Tools check cancellation before admission to the non-cancellable commit boundary and return a validated committed receipt once persistence succeeds. No Tool path fabricates an `AbortSignal`. Manual RPC receives a real `AbortSignal` owned by Utility runtime, and the application mutation services likewise return successful repository receipts without replacing them with post-commit cancellation.
 
-`FileAgentTraceSink` validates every event through the closed Agent trace schema and appends JSONL under the Agent root with private file/directory modes. The adapter monitor writes only the schema-bounded code, command ID, pipeline task ID, Tool reference, and a fixed diagnostic event name to stderr; it does not serialize errors, inputs, record content, paths, credentials, or secrets.
+`FileAgentTraceSink` validates every event through the closed Agent trace schema and serializes complete JSONL record writes through a sink-owned queue. It requires a normalized absolute root, rejects parent/root symlinks through canonical `realpath` checks, pins and revalidates directory/file identity, rejects symlink/non-regular/multiply-linked targets, opens with `O_NOFOLLOW | O_APPEND`, and repairs/revalidates directory mode `0700` and regular-file mode `0600`. A failed validation or append does not poison subsequent queued writes. A successful full-record write is not reported as failed merely because closing the already-written handle fails. The adapter monitor writes only the schema-bounded code, command ID, pipeline task ID, Tool reference, and a fixed diagnostic event name to stderr; it does not serialize errors, inputs, record content, paths, credentials, or secrets.
 
 `SkillRegistry` can now validate execution commands against a supplied closed catalog. Its existing constructor behavior remains compatible when no command catalog is supplied.
 
@@ -81,7 +81,7 @@ It failed for the intended missing behavior:
 
 One test fixture initially used an invalid caller-owned builtin shape; that test-only setup error was corrected before implementation and was not counted as product RED evidence.
 
-A cancellation mutation check supplied additional RED evidence. After temporarily removing the post-service `ToolCancellationToken.throwIfAborted()` call, the focused test `checks Tool cancellation before and after` failed because the promise resolved to `[]` instead of rejecting. Restoring the post-call check returned the suite to GREEN.
+An initial cancellation mutation check supplied additional RED evidence for read operations. After temporarily removing the post-service `ToolCancellationToken.throwIfAborted()` call, the focused list test failed because the promise resolved to `[]` instead of rejecting. The later review-fix loop retained that before/after policy only for reads and added separate committed-mutation tests described below.
 
 ## GREEN
 
@@ -107,7 +107,7 @@ The focused coverage includes:
 - exact frozen eleven-entry Tool/command catalogs;
 - approval denial before mutation through `AgentCommandRegistry`;
 - manual RPC and Agent commands reaching the same service object;
-- before/after Tool cancellation with no invented signal;
+- before/after read cancellation with no invented signal;
 - duplicate manual request cancellation reaching the real service signal;
 - real `LibraryManagementService` draft integration;
 - real configuration persistence with stale-revision rejection through `AgentCommandRegistry`;
@@ -144,6 +144,65 @@ passed
 
 Static boundary checks also confirmed that the new application configuration sources do not import persistence, resources, contracts, or Electron; only `configuration-management.v1.json` contains task-template/render-style grants; and no plan or ledger file changed.
 
+## Review-fix loop
+
+The final Task 3 review identified three required defects: post-commit cancellation could discard valid mutation receipts, Main request-ID history was bounded for client lifetime rather than Utility generation, and the trace sink followed unsafe filesystem entries while lacking serialized/private append guarantees.
+
+### Review RED
+
+Tests were added before production fixes and run with:
+
+```text
+CI=1 pnpm exec vitest run \
+  packages/application/test/configuration-services.test.ts \
+  apps/desktop/test/utility/agent-configuration-capabilities.test.ts \
+  apps/desktop/test/main/configuration-utility-client.test.ts
+```
+
+Result: 3 files failed, 15 tests failed, 22 passed. The failures were the intended behaviors:
+
+- all six task-template/render-style create/update/remove application service cases rejected with `AbortError` after the fake repository had committed;
+- all three representative Agent task-template mutation cases returned `AgentTerminalCommandError` rather than the committed receipt, with no trace available for the caller;
+- a new Utility generation was denied after the prior generation consumed the 4,096-ID capacity;
+- relative/non-normalized roots were accepted;
+- a preplaced trace symlink was followed;
+- a symlinked root was accepted;
+- existing `0755`/`0644` permissions were not repaired; and
+- 64 concurrent emits produced valid lines in nondeterministic order rather than a sink-serialized audit sequence.
+
+After separating the root-symlink and hard-link cases, a mutation check temporarily removed the `nlink === 1` guard. The targeted multiply-linked test then failed because the sink appended through the hard link; restoring the guard returned the targeted test to GREEN.
+
+### Review GREEN
+
+Fresh focused verification after the fixes:
+
+```text
+4 files passed, 40 tests passed
+```
+
+The new coverage proves:
+
+- create/update/remove return their validated application receipts after persistence succeeds even if the real signal flips during the repository call;
+- Agent create/update/remove return and trace their committed receipts, and replaying the same keyed command returns the cached receipt without a second mutation or trace;
+- read cancellation still checks after the service call;
+- 4,095 completed requests plus one pending request are closed by generation disposal, after which the ready next generation accepts fresh capacity;
+- trace roots are absolute and canonical, parent/root symlinks are rejected, symlink/non-regular/multiply-linked targets are rejected without target modification, existing modes are repaired, and concurrent emits produce 64 complete ordered JSONL lines;
+- schema-invalid and queued filesystem failures do not poison the trace queue.
+
+Self-review also confirmed that the sink marks a record complete only after the serialized full-record write resolves. A later handle-close failure is ignored for that completed record, so an already-written trace is not misreported as a write failure.
+
+Fresh review regression verification:
+
+```text
+8 files passed, 152 tests passed
+CI=1 pnpm typecheck
+CI=1 pnpm agent-skills:check
+AGENT_SKILLS_CHECK_PASS manifests=8
+git diff --check
+```
+
+The 152 tests cover Utility runtime, configuration/library/history Utility clients, the Utility configuration capability, application configuration services, configuration Tools, and the Tool-to-Agent-command adapter.
+
 ## Controller Rulings Applied
 
 - Utility constructs the sole writable `TaskTemplateService` and `RenderStyleService` instances. Main retains only the allowed read-only render-style repository needed by non-mutating template infrastructure.
@@ -152,7 +211,7 @@ Static boundary checks also confirmed that the new application configuration sou
 - Configuration Utility contracts live in a dedicated file and participate in the central Utility unions and runtime.
 - The Main client mirrors library/history request ID, timeout, generation, disposal, cancellation, and closed-error behavior.
 - One Utility capability composes exactly eight configuration and three library Tools, with frozen Tool and command catalogs.
-- Agent configuration Tools check `ToolCancellationToken` before and after calls and do not fabricate `AbortSignal` authority. Manual RPC uses the runtime-owned real signal.
+- Agent configuration reads check `ToolCancellationToken` before and after calls. Mutations check before admission and preserve successful committed receipts. No Tool fabricates `AbortSignal` authority; manual RPC uses the runtime-owned real signal and application mutations preserve successful repository receipts.
 - Approval denial is enforced by `AgentCommandRegistry` before mutation. Skills are checked against the registered Agent command catalog.
 - The configuration Skill is packaged and canonical, grants exactly eleven Tools/commands, requires `configuration-receipt`, uses `explicit-before-start`, has no retrieval/media/workspace/pipeline authority, and was not added to media Skill grants.
 - Old Main service coverage was moved rather than silently reduced.
@@ -162,7 +221,7 @@ Static boundary checks also confirmed that the new application configuration sou
 - Ownership: searched Main and Utility construction sites; Main has zero writable configuration service constructors, Utility has exactly one of each.
 - Dependency direction: application configuration production sources import only `@onepix/domain`.
 - Renderer safety: no Renderer source or preload API gained Node, filesystem, arbitrary IPC, or unrestricted channel access.
-- Cancellation: Tool and manual RPC paths intentionally differ by authority; post-call Tool cancellation is mutation-tested, and manual cancellation observes the real Utility signal.
+- Cancellation: Tool and manual RPC paths intentionally differ by authority. Reads retain post-call cancellation, while both Tool and application mutation boundaries preserve validated receipts after commit. Agent keyed replay returns the same receipt without repeating the mutation or trace, and manual cancellation still observes the real Utility signal before commit.
 - Correlation and bounds: configuration request IDs are strict and unique, pending/active/request-history collections are bounded, mismatched terminal event types close the request, and duplicate IDs cannot start a second mutation.
 - Failure closure: service, runtime, and client errors expose fixed codes and fixed messages rather than storage/provider error text.
 - Trace/diagnostics: trace events are schema-validated; stderr diagnostics are bounded and omit arbitrary failure/input data.
@@ -173,6 +232,8 @@ Static boundary checks also confirmed that the new application configuration sou
 ## Commits
 
 - `2321cdb` — `feat: centralize configuration capabilities in Utility`
+- `10232bb` — `fix: close configuration capability review findings`
+- `a744501` — `test: isolate trace target hardening coverage`
 - report commit — the commit containing this report
 
 ## Open Issues
