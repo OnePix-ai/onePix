@@ -121,6 +121,10 @@ export type AgentRenderStyleCatalogV1 = Readonly<{
  * adapter. It deliberately uses the repository-owned cancellation token.
  */
 export interface AgentConfigurationManagementPort {
+  /**
+   * The port returns deterministic authoritative order. The Tool projects only
+   * the first 500 entries, without inspecting later entries.
+   */
   listTaskTemplates(
     projectId: string | undefined,
     cancellation: ToolCancellationToken,
@@ -137,6 +141,10 @@ export interface AgentConfigurationManagementPort {
     input: TaskTemplateRemoveInputV1,
     cancellation: ToolCancellationToken,
   ): Promise<{ readonly removed: true }>;
+  /**
+   * Both catalog arrays use deterministic authoritative order. The Tool
+   * projects only the first 500 entries of each array independently.
+   */
   listRenderStyles(cancellation: ToolCancellationToken): Promise<AgentRenderStyleCatalogV1>;
   createRenderStyle(
     input: RenderStyleCreateInputV1,
@@ -166,10 +174,45 @@ function configurationPort(port: AgentConfigurationManagementPort): AgentConfigu
     "updateRenderStyle",
     "removeRenderStyle",
   ] as const;
-  for (const method of methods) {
-    if (typeof port[method] !== "function") throw new Error("Invalid Agent configuration port");
+  const keys = Reflect.ownKeys(port);
+  if (keys.length !== methods.length || keys.some((key) => typeof key !== "string" || !methods.includes(key as typeof methods[number]))) {
+    throw new Error("Invalid Agent configuration port");
   }
-  return port;
+  const captured = {} as Record<typeof methods[number], (...argumentsValue: readonly unknown[]) => unknown>;
+  for (const method of methods) {
+    const descriptor = Object.getOwnPropertyDescriptor(port, method);
+    if (descriptor === undefined || !("value" in descriptor) || typeof descriptor.value !== "function") {
+      throw new Error("Invalid Agent configuration port");
+    }
+    captured[method] = descriptor.value as (...argumentsValue: readonly unknown[]) => unknown;
+  }
+
+  return Object.freeze({
+    async createRenderStyle(input: RenderStyleCreateInputV1, cancellation: ToolCancellationToken) {
+      return await Reflect.apply(captured.createRenderStyle, undefined, [input, cancellation]) as RenderStyleRecordV1;
+    },
+    async createTaskTemplate(input: TaskTemplateCreateInputV1, cancellation: ToolCancellationToken) {
+      return await Reflect.apply(captured.createTaskTemplate, undefined, [input, cancellation]) as TaskTemplateRecordV1;
+    },
+    async listRenderStyles(cancellation: ToolCancellationToken) {
+      return await Reflect.apply(captured.listRenderStyles, undefined, [cancellation]) as AgentRenderStyleCatalogV1;
+    },
+    async listTaskTemplates(projectId: string | undefined, cancellation: ToolCancellationToken) {
+      return await Reflect.apply(captured.listTaskTemplates, undefined, [projectId, cancellation]) as readonly TaskTemplateRecordV1[];
+    },
+    async removeRenderStyle(input: RenderStyleRemoveInputV1, cancellation: ToolCancellationToken) {
+      return await Reflect.apply(captured.removeRenderStyle, undefined, [input, cancellation]) as { readonly removed: true };
+    },
+    async removeTaskTemplate(input: TaskTemplateRemoveInputV1, cancellation: ToolCancellationToken) {
+      return await Reflect.apply(captured.removeTaskTemplate, undefined, [input, cancellation]) as { readonly removed: true };
+    },
+    async updateRenderStyle(input: RenderStyleUpdateInputV1, cancellation: ToolCancellationToken) {
+      return await Reflect.apply(captured.updateRenderStyle, undefined, [input, cancellation]) as RenderStyleRecordV1;
+    },
+    async updateTaskTemplate(input: TaskTemplateUpdateInputV1, cancellation: ToolCancellationToken) {
+      return await Reflect.apply(captured.updateTaskTemplate, undefined, [input, cancellation]) as TaskTemplateRecordV1;
+    },
+  });
 }
 
 function mutationTrace(toolOperation: string, recordId: string, revision?: number) {
@@ -193,7 +236,7 @@ export function createConfigurationToolDefinitions(portValue: AgentConfiguration
     approval: "never",
     async execute(input: TaskTemplateListToolInput, context: ToolContext) {
       context.cancellation.throwIfAborted();
-      const templates = await port.listTaskTemplates(input.project_id, context.cancellation);
+      const templates = (await port.listTaskTemplates(input.project_id, context.cancellation)).slice(0, maximumListItems);
       return taskTemplateListToolOutputSchema.parse({ templates: templates.map((record) => taskTemplateRecordSchema.parse(record)) });
     },
     id: "task-template.list",
@@ -260,9 +303,11 @@ export function createConfigurationToolDefinitions(portValue: AgentConfiguration
     async execute(_input: RenderStyleListToolInput, context: ToolContext) {
       context.cancellation.throwIfAborted();
       const catalog = await port.listRenderStyles(context.cancellation);
+      const builtins = catalog.builtins.slice(0, maximumListItems);
+      const managed = catalog.managed.slice(0, maximumListItems);
       return renderStyleListToolOutputSchema.parse({
-        builtins: catalog.builtins,
-        managed: catalog.managed.map((record) => renderStyleRecordSchema.parse(record)),
+        builtins,
+        managed: managed.map((record) => renderStyleRecordSchema.parse(record)),
       });
     },
     id: "render-style.list",
