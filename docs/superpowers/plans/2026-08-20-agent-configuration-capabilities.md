@@ -136,7 +136,7 @@ Move the pure task-template/render-style orchestration into `@onepix/application
 
 - [ ] **Step 4: Verify GREEN**
 
-Run the focused integration tests, Utility runtime/client tests, Skill registry tests, and `CI=1 pnpm skill:check`.
+Run the focused integration tests, Utility runtime/client tests, Skill registry tests, and `CI=1 pnpm agent-skills:check`.
 
 ---
 
