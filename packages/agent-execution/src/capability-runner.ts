@@ -18,6 +18,10 @@ import {
   AgentExecutionOrchestrator,
   type AgentExecutionClock,
 } from "./orchestrator.js";
+import {
+  captureAgentRunStore,
+  type AgentRunStorePort,
+} from "./run-store.js";
 
 export interface AgentCapabilityCatalogDigestPort {
   currentDigest(expectedDigest: string, signal: AbortSignal): Promise<string>;
@@ -36,6 +40,7 @@ export interface AgentCapabilityRunnerDependencies {
   readonly clock: AgentExecutionClock;
   readonly commands: AgentCommandRegistry;
   readonly skill: AgentCapabilityExecutionPolicyV1;
+  readonly store: AgentRunStorePort;
 }
 
 export type AgentCapabilityRunResult =
@@ -47,6 +52,7 @@ export class AgentCapabilityRunner {
   readonly #clock: AgentExecutionClock;
   readonly #commands: AgentCommandRegistry;
   readonly #skill: AgentCapabilityExecutionPolicyV1;
+  readonly #store: AgentRunStorePort;
 
   constructor(dependencies: AgentCapabilityRunnerDependencies) {
     const captured = captureDependencies(dependencies);
@@ -54,6 +60,7 @@ export class AgentCapabilityRunner {
     this.#clock = captured.clock;
     this.#commands = captured.commands;
     this.#skill = captured.skill;
+    this.#store = captured.store;
   }
 
   async executeApproved(
@@ -116,6 +123,7 @@ export class AgentCapabilityRunner {
           };
         },
       },
+      store: this.#store,
       worker: {
         async decide({ task }) {
           const step = stepByTaskId.get(task.specification.id);
@@ -198,7 +206,7 @@ function captureDependencies(dependencies: AgentCapabilityRunnerDependencies): A
   if (
     dependencies === null || typeof dependencies !== "object" || Array.isArray(dependencies) ||
     Reflect.ownKeys(dependencies).some((key) =>
-      key !== "catalog" && key !== "clock" && key !== "commands" && key !== "skill"
+      key !== "catalog" && key !== "clock" && key !== "commands" && key !== "skill" && key !== "store"
     ) ||
     typeof dependencies.catalog?.currentDigest !== "function" ||
     typeof dependencies.clock?.now !== "function" ||
@@ -225,6 +233,7 @@ function captureDependencies(dependencies: AgentCapabilityRunnerDependencies): A
       max_turns: skill.max_turns,
       worker_role: skill.worker_role,
     }),
+    store: captureAgentRunStore(dependencies.store),
   });
 }
 

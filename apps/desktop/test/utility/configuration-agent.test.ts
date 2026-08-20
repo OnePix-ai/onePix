@@ -11,6 +11,7 @@ import {
 } from "@onepix/agent-contracts";
 import {
   AgentCommandRegistry,
+  InMemoryAgentRunStore,
   type AgentCommandDefinition,
 } from "@onepix/agent-execution";
 import { LibraryManagementService } from "@onepix/library-management";
@@ -106,6 +107,7 @@ describe("Utility ConfigurationAgent", () => {
       commands: [definition],
       planner,
       registry: new AgentCommandRegistry([definition]),
+      store: new InMemoryAgentRunStore(),
       skill: {
         allowed_commands: [{ id: definition.id, version: definition.version }],
         completion_artifact_kinds: ["configuration-receipt"],
@@ -154,6 +156,7 @@ describe("Utility ConfigurationAgent", () => {
       commands: [definition],
       planner: { propose },
       registry: new AgentCommandRegistry([definition]),
+      store: new InMemoryAgentRunStore(),
       skill: { allowed_commands: [{ id: definition.id, version: definition.version }], completion_artifact_kinds: ["configuration-receipt"], max_retries: 0, max_turns: 2, worker_role: "configuration-management-worker" },
     });
     await agent.executeApproved(plan, {
@@ -186,6 +189,7 @@ describe("Utility ConfigurationAgent", () => {
       commands: [definition],
       planner: { async propose() { return proposed; } },
       registry: new AgentCommandRegistry([definition]),
+      store: new InMemoryAgentRunStore(),
       skill: { allowed_commands: [{ id: definition.id, version: definition.version }], completion_artifact_kinds: ["configuration-receipt"], max_retries: 0, max_turns: 2, worker_role: "configuration-management-worker" },
     });
     await expect(agent.propose({
@@ -274,6 +278,7 @@ describe("Utility ConfigurationAgent", () => {
           },
         },
         registry: capabilities.commandRegistry,
+        store: new InMemoryAgentRunStore(),
         skill,
       });
       const plan = await agent.propose({

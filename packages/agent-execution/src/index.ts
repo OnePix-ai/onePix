@@ -62,6 +62,13 @@ export {
 } from "./orchestrator.js";
 
 export {
+  InMemoryAgentRunStore,
+  agentRunSnapshotCodec,
+  captureAgentRunStore,
+  type AgentRunStorePort,
+} from "./run-store.js";
+
+export {
   createPipelineCommandDefinition,
   type ApprovedPipelineExecutionPort,
 } from "./pipeline-command.js";

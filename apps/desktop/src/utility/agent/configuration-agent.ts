@@ -11,11 +11,13 @@ import {
 import {
   AgentCapabilityRunner,
   AgentCommandRegistry,
+  captureAgentRunStore,
   type AgentApprovalGrantV1,
   type AgentCapabilityExecutionPolicyV1,
   type AgentCapabilityRunResult,
   type AgentCommandDefinition,
   type AgentExecutionClock,
+  type AgentRunStorePort,
 } from "@onepix/agent-execution";
 import {
   portableJsonSchemaFromZod,
@@ -176,6 +178,7 @@ export interface UtilityConfigurationAgentDependencies {
   readonly planner: AgentConfigurationPlanningPort;
   readonly registry: AgentCommandRegistry;
   readonly skill: AgentCapabilityExecutionPolicyV1;
+  readonly store: AgentRunStorePort;
 }
 
 export interface UtilityConfigurationAgent {
@@ -205,6 +208,7 @@ export function createUtilityConfigurationAgent(
     clock: captured.clock,
     commands: captured.registry,
     skill: captured.skill,
+    store: captured.store,
   });
   const agent: UtilityConfigurationAgent = {
     async executeApproved(
@@ -278,12 +282,13 @@ function captureDependencies(dependencies: UtilityConfigurationAgentDependencies
   readonly planner: AgentConfigurationPlanningPort;
   readonly registry: AgentCommandRegistry;
   readonly skill: AgentCapabilityExecutionPolicyV1;
+  readonly store: AgentRunStorePort;
 } {
   if (
     dependencies === null || typeof dependencies !== "object" || Array.isArray(dependencies) ||
     Reflect.ownKeys(dependencies).some((key) =>
       key !== "catalog" && key !== "clock" && key !== "commands" && key !== "planner" &&
-      key !== "registry" && key !== "skill"
+      key !== "registry" && key !== "skill" && key !== "store"
     ) ||
     typeof dependencies.catalog?.capture !== "function" ||
     typeof dependencies.catalog?.currentDigest !== "function" ||
@@ -316,6 +321,7 @@ function captureDependencies(dependencies: UtilityConfigurationAgentDependencies
     planner: Object.freeze({ propose: dependencies.planner.propose.bind(dependencies.planner) }),
     registry: dependencies.registry,
     skill: dependencies.skill,
+    store: captureAgentRunStore(dependencies.store),
   });
 }
 

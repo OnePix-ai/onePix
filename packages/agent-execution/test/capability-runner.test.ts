@@ -5,6 +5,7 @@ import { createAgentConfigurationPlan } from "@onepix/agent-contracts";
 import {
   AgentCapabilityRunner,
   AgentCommandRegistry,
+  InMemoryAgentRunStore,
   type AgentApprovalGrantV1,
   type AgentCommandDefinition,
 } from "../src/index.js";
@@ -120,6 +121,7 @@ function runner(options: { catalog?: string; corruptReceipt?: boolean; semanticF
       } },
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: new AgentCommandRegistry(registered),
+      store: new InMemoryAgentRunStore(),
       skill: {
         allowed_commands: registered.map(({ id, version }) => ({ id, version })),
         completion_artifact_kinds: ["configuration-receipt"],
@@ -289,6 +291,7 @@ describe("AgentCapabilityRunner", () => {
       catalog: { async currentDigest() { return CATALOG; } },
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: new AgentCommandRegistry(registered),
+      store: new InMemoryAgentRunStore(),
       skill: {
         allowed_commands: registered.map(({ id, version }) => ({ id, version })),
         completion_artifact_kinds: ["video"],

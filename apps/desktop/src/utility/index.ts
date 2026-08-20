@@ -227,6 +227,7 @@ import {
   createUtilityConfigurationAgent,
   createUtilityConfigurationCatalogPort,
 } from "./agent/configuration-agent.js";
+import { FileAgentRunStore } from "./agent/run-store.js";
 import { ProjectOutputPublisher } from "./project-output-publisher.js";
 import {
   UtilityLibraryMaterializationService,
@@ -980,6 +981,7 @@ const runtimeProviderHost = fixtureCapabilities
 
 const agentWorkspacesRoot = join(agentRoot, "workspaces");
 await mkdir(agentWorkspacesRoot, { mode: 0o700, recursive: true });
+const agentRuns = new FileAgentRunStore(agentRoot);
 const agentSessions = new FileAgentSessionStore(agentRoot);
 const agentTraces = new FileAgentTraceStore(agentRoot);
 const agentDocuments = new FileDocumentStore(agentRoot);
@@ -1153,6 +1155,7 @@ const configurationAgent = createUtilityConfigurationAgent({
   }))),
   registry: configurationCapabilities.commandRegistry,
   skill: configurationSkill,
+  store: agentRuns,
 });
 // The strict propose/executeApproved port is retained at the Utility composition
 // root; exposing it later must reuse this instance rather than add an IPC writer.
@@ -1206,6 +1209,7 @@ const managedAgentStart = new ManagedAgentExecutionStartPort({
       return agentSkills.resolve(reference)?.execution;
     },
   },
+  store: agentRuns,
   async workspaceForRun(runId) {
     const root = join(agentWorkspacesRoot, runId);
     await mkdir(root, { mode: 0o700, recursive: true });

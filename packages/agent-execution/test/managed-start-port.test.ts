@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   ManagedAgentExecutionStartPort,
+  InMemoryAgentRunStore,
   type AgentRunEventV1,
   type AgentWorkspacePort,
 } from "../src/index.js";
@@ -95,6 +96,7 @@ describe("managed Agent execution start", () => {
           } as const;
         },
       },
+      store: new InMemoryAgentRunStore(),
       async workspaceForRun(runId) {
         workspaceRoots.push(runId);
         return workspace;
@@ -132,6 +134,7 @@ describe("managed Agent execution start", () => {
         },
       },
       skills: pipelineSkillResolver,
+      store: new InMemoryAgentRunStore(),
     });
 
     await expect(port.start(executionRequest, {
@@ -149,6 +152,7 @@ describe("managed Agent execution start", () => {
         async start() { return { pipeline_task_id: "task_agent_managed" }; },
       },
       skills: pipelineSkillResolver,
+      store: new InMemoryAgentRunStore(),
     });
     const key = "9".repeat(64);
     await port.start(executionRequest, startOptions(key));
@@ -179,6 +183,7 @@ describe("managed Agent execution start", () => {
           } as const;
         },
       },
+      store: new InMemoryAgentRunStore(),
     });
 
     await expect(port.start(executionRequest, startOptions("6".repeat(64))))
@@ -194,6 +199,7 @@ describe("managed Agent execution start", () => {
         async start() { throw new Error("must not start"); },
       },
       skills: pipelineSkillResolver,
+      store: new InMemoryAgentRunStore(),
     });
 
     await port.retryPending({ idempotency_key: "5".repeat(64) });

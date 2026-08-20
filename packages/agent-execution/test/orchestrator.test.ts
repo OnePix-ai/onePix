@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   AgentCommandRegistry,
   AgentExecutionOrchestrator,
+  InMemoryAgentRunStore,
   agentArtifactSchema,
   type AgentCommandDefinition,
   type AgentRunRequestV1,
@@ -145,12 +146,20 @@ function worker(options: { failFirst?: boolean } = {}) {
 describe("Agent manager/worker orchestration", () => {
   it("delegates dependency-ordered workers and completes from verified artifacts", async () => {
     const events: string[] = [];
+    const persistedRevisions: number[] = [];
+    const store = new InMemoryAgentRunStore();
     const orchestrator = new AgentExecutionOrchestrator({
       artifacts: { verify: async () => true },
       clock: { now: () => "2026-08-15T00:00:00.000Z" },
       commands: new AgentCommandRegistry([produceArtifact]),
-      events: { emit: async (event) => { events.push(event.type); } },
+      events: { emit: async (event) => {
+        events.push(event.type);
+        const persisted = await store.get(event.run_id);
+        if (persisted === undefined) throw new Error("event preceded durable state");
+        persistedRevisions.push(persisted.revision);
+      } },
       manager: manager(),
+      store,
       worker: worker(),
     });
 
@@ -174,6 +183,7 @@ describe("Agent manager/worker orchestration", () => {
       "task.completed",
       "run.completed",
     ]);
+    expect(persistedRevisions).toEqual([1, 2, 2, 3, 4, 5, 5, 6, 7, 8]);
   });
 
   it("retries a retryable worker failure within the task ceiling", async () => {
@@ -182,6 +192,7 @@ describe("Agent manager/worker orchestration", () => {
       clock: { now: () => "2026-08-15T00:00:00.000Z" },
       commands: new AgentCommandRegistry([produceArtifact]),
       manager: manager(),
+      store: new InMemoryAgentRunStore(),
       worker: worker({ failFirst: true }),
     });
 
@@ -197,6 +208,7 @@ describe("Agent manager/worker orchestration", () => {
       clock: { now: () => "2026-08-15T00:00:00.000Z" },
       commands: new AgentCommandRegistry([produceArtifact]),
       manager: manager(),
+      store: new InMemoryAgentRunStore(),
       worker: worker(),
     });
 
@@ -211,11 +223,13 @@ describe("Agent manager/worker orchestration", () => {
     let managerCalls = 0;
     const controller = new AbortController();
     controller.abort();
+    const store = new InMemoryAgentRunStore();
     const orchestrator = new AgentExecutionOrchestrator({
       artifacts: { verify: async () => true },
       clock: { now: () => "2026-08-15T00:00:00.000Z" },
       commands: new AgentCommandRegistry([produceArtifact]),
       manager: { async decide() { managerCalls += 1; throw new Error("unexpected"); } },
+      store,
       worker: worker(),
     });
 
@@ -223,6 +237,7 @@ describe("Agent manager/worker orchestration", () => {
 
     expect(run.status).toBe("cancelled");
     expect(managerCalls).toBe(0);
+    await expect(store.get(RUN_ID)).resolves.toEqual(run);
   });
 
   it("fails the run when a worker exhausts the total time budget", async () => {
@@ -233,6 +248,7 @@ describe("Agent manager/worker orchestration", () => {
       clock: { now: () => "2026-08-15T00:00:00.000Z" },
       commands: new AgentCommandRegistry([produceArtifact]),
       manager: manager(),
+      store: new InMemoryAgentRunStore(),
       worker: {
         async decide(_input, options) {
           await new Promise<void>((_resolve, reject) => {
@@ -266,6 +282,7 @@ describe("Agent manager/worker orchestration", () => {
           };
         },
       },
+      store: new InMemoryAgentRunStore(),
       worker: worker(),
     });
 
@@ -300,6 +317,7 @@ describe("Agent manager/worker orchestration", () => {
           };
         },
       },
+      store: new InMemoryAgentRunStore(),
       worker: worker(),
     });
 
@@ -307,5 +325,147 @@ describe("Agent manager/worker orchestration", () => {
 
     expect(run.status).toBe("failed");
     expect(run.summary).toContain("unverified artifact");
+  });
+
+  it("stores every transition before its public event and persists approval pauses without an event", async () => {
+    const snapshots: AgentRunV1[] = [];
+    const byRun = new Map<string, AgentRunV1>();
+    const store = {
+      async get(runId: string) { return byRun.get(runId); },
+      async put(run: AgentRunV1) { byRun.set(run.request.run_id, structuredClone(run)); },
+    };
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      events: { async emit(event) {
+        const stored = await store.get(event.run_id);
+        if (stored === undefined) throw new Error("event preceded durable state");
+        snapshots.push(stored);
+      } },
+      manager: {
+        async decide({ ready_task_ids }) {
+          return {
+            reason: "Request the remaining approved authority.",
+            schema_version: 1,
+            task_id: ready_task_ids[0]!,
+            type: "request_approval" as const,
+          };
+        },
+      },
+      store,
+      worker: worker(),
+    });
+    const withApproval = request();
+    withApproval.budget.max_approval_points = 1;
+    withApproval.approval.budget.max_approval_points = 1;
+
+    const run = await orchestrator.run(withApproval, { signal: new AbortController().signal });
+
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]).toMatchObject({ revision: 1, status: "running" });
+    expect(run.status).toBe("awaiting_approval");
+    await expect(store.get(RUN_ID)).resolves.toEqual(run);
+  });
+
+  it("does not emit the transition whose persistence fails", async () => {
+    const events: string[] = [];
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      events: { emit(event) { events.push(event.type); } },
+      manager: manager(),
+      store: {
+        async get() { return undefined; },
+        async put(run) {
+          if (run.revision >= 2) throw new Error("fixture persistence rejected");
+        },
+      },
+      worker: worker(),
+    });
+
+    await expect(orchestrator.run(request(), { signal: new AbortController().signal }))
+      .rejects.toThrow("fixture persistence rejected");
+    expect(events).toEqual(["run.started"]);
+  });
+
+  it("does not reinterpret a post-effect persistence rejection as a command failure", async () => {
+    const events: string[] = [];
+    let effects = 0;
+    const effectful = { ...produceArtifact, async execute(input: { readonly task_id: string }) {
+      effects += 1;
+      return artifact(input.task_id);
+    } };
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([effectful]),
+      events: { emit(event) { events.push(event.type); } },
+      manager: manager(),
+      store: {
+        async get() { return undefined; },
+        async put(run) {
+          if (run.revision >= 3) throw new Error("fixture post-effect persistence rejected");
+        },
+      },
+      worker: worker(),
+    });
+
+    await expect(orchestrator.run(request(), { signal: new AbortController().signal }))
+      .rejects.toThrow("fixture post-effect persistence rejected");
+    expect(effects).toBe(1);
+    expect(events).toEqual(["run.started", "task.delegated", "command.started"]);
+  });
+
+  it("keeps event sequences run-local when one orchestrator is reused concurrently", async () => {
+    const sequences = new Map<string, number[]>();
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      events: { emit(event) {
+        const observed = sequences.get(event.run_id) ?? [];
+        observed.push(event.sequence);
+        sequences.set(event.run_id, observed);
+      } },
+      manager: { async decide() { return { code: "quality_failed", retryable: false, schema_version: 1, type: "fail" as const }; } },
+      store: new InMemoryAgentRunStore(),
+      worker: worker(),
+    });
+    const first = request();
+    const second = structuredClone(first);
+    second.run_id = `run_${"e".repeat(32)}`;
+
+    await Promise.all([
+      orchestrator.run(first, { signal: new AbortController().signal }),
+      orchestrator.run(second, { signal: new AbortController().signal }),
+    ]);
+
+    expect(sequences.get(first.run_id)).toEqual([0, 1]);
+    expect(sequences.get(second.run_id)).toEqual([0, 1]);
+  });
+
+  it("requires a closed own-method run store", () => {
+    const common = {
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      manager: manager(),
+      worker: worker(),
+    };
+    expect(() => new AgentExecutionOrchestrator({
+      ...common,
+      store: { async get() { return undefined; }, async put() {}, clear() {} },
+    } as never)).toThrow("Agent run store port is invalid");
+    const inherited = Object.create({ async get() { return undefined; }, async put() {} });
+    expect(() => new AgentExecutionOrchestrator({ ...common, store: inherited } as never))
+      .toThrow("Agent run store port is invalid");
+    const accessor = {
+      get get() { return async () => undefined; },
+      async put() {},
+    };
+    expect(() => new AgentExecutionOrchestrator({ ...common, store: accessor } as never))
+      .toThrow("Agent run store port is invalid");
   });
 });

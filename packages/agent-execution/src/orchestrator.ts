@@ -13,6 +13,10 @@ import {
   type WorkerDecisionV1,
 } from "./contracts.js";
 import { AgentCommandRegistry } from "./command-registry.js";
+import {
+  captureAgentRunStore,
+  type AgentRunStorePort,
+} from "./run-store.js";
 
 export interface AgentManagerTurnInput {
   readonly ready_task_ids: readonly string[];
@@ -69,26 +73,33 @@ export interface AgentExecutionOrchestratorDependencies {
   readonly commands: AgentCommandRegistry;
   readonly events?: AgentRunEventSink;
   readonly manager: AgentManagerDecisionPort;
+  readonly store: AgentRunStorePort;
   readonly worker: AgentWorkerDecisionPort;
 }
 
 export class AgentExecutionOrchestrator {
   readonly #dependencies: AgentExecutionOrchestratorDependencies;
-  #sequence = 0;
 
   constructor(dependencies: AgentExecutionOrchestratorDependencies) {
-    this.#dependencies = dependencies;
+    this.#dependencies = Object.freeze({
+      ...dependencies,
+      store: captureAgentRunStore(dependencies.store),
+    });
   }
 
   async run(
     rawRequest: AgentRunRequestV1,
     options: { readonly signal: AbortSignal },
   ): Promise<AgentRunV1> {
+    const transitions = createRunTransitions(
+      this.#dependencies.store,
+      this.#dependencies.events,
+    );
     const request = parseAgentRunRequest(rawRequest);
     let run = initialRun(request, this.#dependencies.clock.now());
     if (options.signal.aborted) {
       run = updateRun(run, { status: "cancelled", summary: "Agent run was cancelled." }, this.#dependencies.clock.now());
-      await this.#emit(run, "run.cancelled");
+      await transitions.emit(run, "run.cancelled");
       return run;
     }
     const signal = AbortSignal.any([
@@ -96,7 +107,7 @@ export class AgentExecutionOrchestrator {
       AbortSignal.timeout(request.budget.max_time_ms),
     ]);
     run = updateRun(run, { status: "running" }, this.#dependencies.clock.now());
-    await this.#emit(run, "run.started");
+    await transitions.emit(run, "run.started");
     let commandCalls = 0;
     const maxManagerTurns = request.tasks.reduce(
       (sum, task) => sum + (task.max_retries + 1) * (task.max_turns + 1),
@@ -104,14 +115,14 @@ export class AgentExecutionOrchestrator {
     );
 
     for (let managerTurn = 0; managerTurn < maxManagerTurns; managerTurn += 1) {
-      if (signal.aborted) return this.#finishAbortedRun(run, options.signal);
+      if (signal.aborted) return this.#finishAbortedRun(run, options.signal, transitions);
       const failed = run.tasks.find((task) => task.status === "failed");
       if (failed !== undefined) {
         run = updateRun(run, {
           status: "failed",
           summary: failed.summary ?? "A worker task failed.",
         }, this.#dependencies.clock.now());
-        await this.#emit(run, "run.failed", failed.specification.id);
+        await transitions.emit(run, "run.failed", failed.specification.id);
         return run;
       }
       const readyTaskIds = readyTasks(run).map((task) => task.specification.id);
@@ -122,12 +133,12 @@ export class AgentExecutionOrchestrator {
           run,
         }, { signal }));
       } catch {
-        if (signal.aborted) return this.#finishAbortedRun(run, options.signal);
+        if (signal.aborted) return this.#finishAbortedRun(run, options.signal, transitions);
         run = updateRun(run, {
           status: "failed",
           summary: "The manager Agent returned an invalid decision.",
         }, this.#dependencies.clock.now());
-        await this.#emit(run, "run.failed");
+        await transitions.emit(run, "run.failed");
         return run;
       }
 
@@ -137,7 +148,7 @@ export class AgentExecutionOrchestrator {
             status: "failed",
             summary: "The manager Agent delegated a task before its dependencies were ready.",
           }, this.#dependencies.clock.now());
-          await this.#emit(run, "run.failed", decision.task_id);
+          await transitions.emit(run, "run.failed", decision.task_id);
           return run;
         }
         const execution = await this.#executeWorker(
@@ -145,6 +156,7 @@ export class AgentExecutionOrchestrator {
           decision.task_id,
           commandCalls,
           signal,
+          transitions,
         );
         run = execution.run;
         commandCalls = execution.commandCalls;
@@ -156,7 +168,7 @@ export class AgentExecutionOrchestrator {
             status: "failed",
             summary: "The manager Agent requested approval for an unavailable task.",
           }, this.#dependencies.clock.now());
-          await this.#emit(run, "run.failed", decision.task_id);
+          await transitions.emit(run, "run.failed", decision.task_id);
           return run;
         }
         if (run.request.budget.max_approval_points < 1) {
@@ -164,26 +176,28 @@ export class AgentExecutionOrchestrator {
             status: "failed",
             summary: "The Agent run approval budget was exhausted.",
           }, this.#dependencies.clock.now());
-          await this.#emit(run, "run.failed", decision.task_id);
+          await transitions.emit(run, "run.failed", decision.task_id);
           return run;
         }
-        return updateRun(run, {
+        run = updateRun(run, {
           status: "awaiting_approval",
           summary: decision.reason,
         }, this.#dependencies.clock.now());
+        await transitions.persist(run);
+        return run;
       }
       if (decision.type === "fail") {
         run = updateRun(run, {
           status: "failed",
           summary: `The manager Agent stopped the run: ${decision.code}.`,
         }, this.#dependencies.clock.now());
-        await this.#emit(run, "run.failed");
+        await transitions.emit(run, "run.failed");
         return run;
       }
       const completionFailure = validateCompletion(run, decision.artifacts);
       if (completionFailure !== undefined) {
         run = updateRun(run, { status: "failed", summary: completionFailure }, this.#dependencies.clock.now());
-        await this.#emit(run, "run.failed");
+        await transitions.emit(run, "run.failed");
         return run;
       }
       run = updateRun(run, {
@@ -191,7 +205,7 @@ export class AgentExecutionOrchestrator {
         status: "completed",
         summary: decision.summary,
       }, this.#dependencies.clock.now());
-      await this.#emit(run, "run.completed");
+      await transitions.emit(run, "run.completed");
       return run;
     }
 
@@ -199,7 +213,7 @@ export class AgentExecutionOrchestrator {
       status: "failed",
       summary: "The manager Agent exceeded its bounded turn limit.",
     }, this.#dependencies.clock.now());
-    await this.#emit(run, "run.failed");
+    await transitions.emit(run, "run.failed");
     return run;
   }
 
@@ -208,6 +222,7 @@ export class AgentExecutionOrchestrator {
     taskId: string,
     initialCommandCalls: number,
     signal: AbortSignal,
+    transitions: AgentRunTransitions,
   ): Promise<{ readonly commandCalls: number; readonly run: AgentRunV1 }> {
     let run = replaceTask(startingRun, taskId, (task) => ({
       ...task,
@@ -215,11 +230,15 @@ export class AgentExecutionOrchestrator {
       status: "running",
       summary: undefined,
     }), this.#dependencies.clock.now());
-    await this.#emit(run, "task.delegated", taskId);
+    await transitions.emit(run, "task.delegated", taskId);
     let commandCalls = initialCommandCalls;
 
     for (let turn = 0; turn < taskById(run, taskId).specification.max_turns; turn += 1) {
-      if (signal.aborted) return { commandCalls, run: cancelRun(run, this.#dependencies.clock.now()) };
+      if (signal.aborted) {
+        run = cancelRun(run, this.#dependencies.clock.now());
+        await transitions.persist(run);
+        return { commandCalls, run };
+      }
       const task = taskById(run, taskId);
       let decision: WorkerDecisionV1;
       try {
@@ -229,39 +248,43 @@ export class AgentExecutionOrchestrator {
         ));
       } catch {
         run = failTask(run, taskId, "The worker Agent returned an invalid decision.", this.#dependencies.clock.now());
-        await this.#emit(run, "task.failed", taskId);
+        await transitions.emit(run, "task.failed", taskId);
         return { commandCalls, run };
       }
 
       if (decision.type === "command") {
         if (commandCalls >= run.request.budget.max_tool_calls) {
           run = failTask(run, taskId, "The Agent command budget was exhausted.", this.#dependencies.clock.now());
-          await this.#emit(run, "task.failed", taskId);
+          await transitions.emit(run, "task.failed", taskId);
           return { commandCalls, run };
         }
-        await this.#emit(run, "command.started", taskId, decision.request.command_id);
+        await transitions.emit(run, "command.started", taskId, decision.request.command_id);
+        let outcome: { readonly ok: true; readonly output: unknown } | { readonly ok: false };
         try {
-          const output = await this.#dependencies.commands.execute(decision.request, {
+          outcome = { ok: true, output: await this.#dependencies.commands.execute(decision.request, {
             approval: run.request.approval,
             autonomy: run.request.autonomy,
             signal,
             task: task.specification,
-          });
-          commandCalls += 1;
+          }) };
+        } catch {
+          outcome = { ok: false };
+        }
+        commandCalls += 1;
+        if (outcome.ok) {
           run = replaceTask(run, taskId, (current) => ({
             ...current,
             observations: [...current.observations, agentCommandObservationSchema.parse({
               attempt: current.attempts,
               command_id: decision.request.command_id,
-              output,
+              output: outcome.output,
               schema_version: 1,
               status: "completed",
               task_id: taskId,
             })],
           }), this.#dependencies.clock.now());
-          await this.#emit(run, "command.completed", taskId, decision.request.command_id);
-        } catch {
-          commandCalls += 1;
+          await transitions.emit(run, "command.completed", taskId, decision.request.command_id);
+        } else {
           run = replaceTask(run, taskId, (current) => ({
             ...current,
             observations: [...current.observations, agentCommandObservationSchema.parse({
@@ -273,7 +296,7 @@ export class AgentExecutionOrchestrator {
               task_id: taskId,
             })],
           }), this.#dependencies.clock.now());
-          await this.#emit(run, "command.failed", taskId, decision.request.command_id);
+          await transitions.emit(run, "command.failed", taskId, decision.request.command_id);
         }
         continue;
       }
@@ -286,11 +309,11 @@ export class AgentExecutionOrchestrator {
             status: "pending",
             summary: undefined,
           }), this.#dependencies.clock.now());
-          await this.#emit(run, "task.retrying", taskId);
+          await transitions.emit(run, "task.retrying", taskId);
           return { commandCalls, run };
         }
         run = failTask(run, taskId, `The worker Agent stopped: ${decision.code}.`, this.#dependencies.clock.now());
-        await this.#emit(run, "task.failed", taskId);
+        await transitions.emit(run, "task.failed", taskId);
         return { commandCalls, run };
       }
 
@@ -301,24 +324,27 @@ export class AgentExecutionOrchestrator {
       );
       if (completionFailure !== undefined) {
         run = failTask(run, taskId, completionFailure, this.#dependencies.clock.now());
-        await this.#emit(run, "task.failed", taskId);
+        await transitions.emit(run, "task.failed", taskId);
         return { commandCalls, run };
       }
-      run = replaceTask(run, taskId, (current) => ({
-        ...current,
-        artifacts: [...decision.artifacts],
-        status: "completed",
-        summary: decision.summary,
-      }), this.#dependencies.clock.now());
+      const completedTasks = run.tasks.map((current) => current.specification.id === taskId
+        ? {
+            ...current,
+            artifacts: [...decision.artifacts],
+            status: "completed" as const,
+            summary: decision.summary,
+          }
+        : current);
       run = updateRun(run, {
-        artifacts: [...mergeArtifacts(run.tasks.flatMap((entry) => entry.artifacts))],
+        artifacts: [...mergeArtifacts(completedTasks.flatMap((entry) => entry.artifacts))],
+        tasks: completedTasks,
       }, this.#dependencies.clock.now());
-      await this.#emit(run, "task.completed", taskId);
+      await transitions.emit(run, "task.completed", taskId);
       return { commandCalls, run };
     }
 
     run = failTask(run, taskId, "The worker Agent exceeded its bounded turn limit.", this.#dependencies.clock.now());
-    await this.#emit(run, "task.failed", taskId);
+    await transitions.emit(run, "task.failed", taskId);
     return { commandCalls, run };
   }
 
@@ -339,34 +365,60 @@ export class AgentExecutionOrchestrator {
     return undefined;
   }
 
-  async #finishAbortedRun(run: AgentRunV1, callerSignal: AbortSignal): Promise<AgentRunV1> {
+  async #finishAbortedRun(
+    run: AgentRunV1,
+    callerSignal: AbortSignal,
+    transitions: AgentRunTransitions,
+  ): Promise<AgentRunV1> {
     if (callerSignal.aborted) {
       const cancelled = cancelRun(run, this.#dependencies.clock.now());
-      await this.#emit(cancelled, "run.cancelled");
+      await transitions.emit(cancelled, "run.cancelled");
       return cancelled;
     }
     const failed = exhaustTimeBudget(run, this.#dependencies.clock.now());
-    await this.#emit(failed, "run.failed");
+    await transitions.emit(failed, "run.failed");
     return failed;
   }
+}
 
-  async #emit(
+interface AgentRunTransitions {
+  emit(
     run: AgentRunV1,
     type: AgentRunEventV1["type"],
     taskId?: string,
     commandId?: string,
-  ): Promise<void> {
-    if (this.#dependencies.events === undefined) return;
-    const event: AgentRunEventV1 = {
-      ...(commandId === undefined ? {} : { command_id: commandId }),
-      run_id: run.request.run_id,
-      sequence: this.#sequence,
-      ...(taskId === undefined ? {} : { task_id: taskId }),
-      type,
-    };
-    this.#sequence += 1;
-    await this.#dependencies.events.emit(Object.freeze(event));
-  }
+  ): Promise<void>;
+  persist(run: AgentRunV1): Promise<void>;
+}
+
+function createRunTransitions(
+  store: AgentRunStorePort,
+  events: AgentRunEventSink | undefined,
+): AgentRunTransitions {
+  let sequence = 0;
+  return Object.freeze({
+    async emit(
+      run: AgentRunV1,
+      type: AgentRunEventV1["type"],
+      taskId?: string,
+      commandId?: string,
+    ) {
+      await store.put(run);
+      if (events === undefined) return;
+      const event: AgentRunEventV1 = {
+        ...(commandId === undefined ? {} : { command_id: commandId }),
+        run_id: run.request.run_id,
+        sequence,
+        ...(taskId === undefined ? {} : { task_id: taskId }),
+        type,
+      };
+      sequence += 1;
+      await events.emit(Object.freeze(event));
+    },
+    async persist(run: AgentRunV1) {
+      await store.put(run);
+    },
+  });
 }
 
 function initialRun(request: AgentRunRequestV1, timestamp: string): AgentRunV1 {

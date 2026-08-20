@@ -24,11 +24,16 @@ import {
   createWorkspaceCommandDefinitions,
   type AgentWorkspacePort,
 } from "./workspace-commands.js";
+import {
+  captureAgentRunStore,
+  type AgentRunStorePort,
+} from "./run-store.js";
 
 export interface ManagedAgentExecutionStartDependencies {
   readonly delegate: AgentExecutionStartPort;
   readonly events?: AgentRunEventSink;
   readonly skills: ManagedAgentSkillExecutionResolver;
+  readonly store: AgentRunStorePort;
   readonly workspaceForRun?: (runId: string) => Promise<AgentWorkspacePort>;
 }
 
@@ -68,7 +73,10 @@ export class ManagedAgentExecutionStartPort implements AgentExecutionStartPort {
   }>();
 
   constructor(dependencies: ManagedAgentExecutionStartDependencies) {
-    this.#dependencies = dependencies;
+    this.#dependencies = Object.freeze({
+      ...dependencies,
+      store: captureAgentRunStore(dependencies.store),
+    });
   }
 
   retryPending(options: { readonly idempotency_key: string }): Promise<void> {
@@ -176,6 +184,7 @@ export class ManagedAgentExecutionStartPort implements AgentExecutionStartPort {
           };
         },
       },
+      store: this.#dependencies.store,
       worker: {
         async decide({ task }) {
           const observation = task.observations.find((entry) => entry.attempt === task.attempts);
