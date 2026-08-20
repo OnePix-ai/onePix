@@ -52,11 +52,7 @@ const managed = renderStyleRecordSchema.parse({
 
 afterEach(() => cleanup());
 
-function renderWorkbench(proposal: unknown = {
-  explanation: "删除暖阳",
-  input: { expected_revision: 0, render_style_id: managed.render_style_id },
-  kind: "remove",
-}) {
+function renderWorkbench() {
   const api = {
     renderStyles: {
       create: vi.fn(async (input) => renderStyleRecordSchema.parse({
@@ -69,7 +65,7 @@ function renderWorkbench(proposal: unknown = {
         updated_at: managed.updated_at,
       })),
       list: vi.fn(async () => ({ builtins: [builtin], managed: [managed] })),
-      propose: vi.fn(async () => proposal),
+      propose: vi.fn(async () => { throw new Error("not exposed by this workbench"); }),
       remove: vi.fn(async () => ({ removed: true as const })),
       update: vi.fn(async () => managed),
     },
@@ -99,6 +95,13 @@ function renderWorkbench(proposal: unknown = {
 }
 
 describe("RenderStyleWorkbench", () => {
+  it("does not expose a dedicated Agent management entry", async () => {
+    renderWorkbench();
+    await screen.findByRole("heading", { name: "渲染样式" });
+    expect(screen.queryByRole("button", { name: "Agent 管理" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Agent 样式管理" })).toBeNull();
+  });
+
   it("copies a built-in style through the bounded manual editor", async () => {
     const api = renderWorkbench();
     fireEvent.click(await screen.findByRole("button", { name: "复制杂志" }));
@@ -110,96 +113,4 @@ describe("RenderStyleWorkbench", () => {
     ));
   });
 
-  it("requires confirmation before applying an Agent mutation", async () => {
-    const api = renderWorkbench();
-    fireEvent.click(await screen.findByRole("button", { name: "Agent 管理" }));
-    fireEvent.change(screen.getByLabelText("Agent 指令"), {
-      target: { value: "删除暖阳" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "生成提案" }));
-    const dialog = await screen.findByRole("dialog", { name: "Agent 样式管理" });
-    await screen.findByText("删除提案");
-    expect(dialog.textContent).toContain("暖阳");
-    expect(dialog.textContent).toContain(managed.render_style_id);
-    expect(dialog.textContent).toContain("0");
-    expect(api.renderStyles.remove).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "确认执行" }));
-    await waitFor(() => expect(api.renderStyles.remove).toHaveBeenCalledWith({
-      expected_revision: 0,
-      render_style_id: managed.render_style_id,
-    }));
-  });
-
-  it("shows every normalized create field before confirming an Agent proposal", async () => {
-    const api = renderWorkbench({
-      explanation: "创建醒目的暖色样式",
-      input: {
-        base_bundle: bundle,
-        description: "Agent 描述",
-        display_name: "Agent 新样式",
-        tokens,
-      },
-      kind: "create",
-    });
-    fireEvent.click(await screen.findByRole("button", { name: "Agent 管理" }));
-    fireEvent.change(screen.getByLabelText("Agent 指令"), {
-      target: { value: "创建醒目的暖色样式" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "生成提案" }));
-
-    const dialog = await screen.findByRole("dialog", { name: "Agent 样式管理" });
-    await screen.findByText("创建提案");
-    for (const value of [
-      builtin.displayName,
-      bundle.id,
-      bundle.version,
-      bundle.digest,
-      "Agent 新样式",
-      "Agent 描述",
-      tokens.accent,
-      tokens.ink,
-      tokens.muted,
-      tokens.surface,
-      String(tokens.title_size_px),
-    ]) {
-      expect(dialog.textContent).toContain(value);
-    }
-    expect(api.renderStyles.create).not.toHaveBeenCalled();
-  });
-
-  it("shows the exact target, revision, and replacement fields for an Agent update", async () => {
-    const nextTokens = { ...tokens, accent: "#3366FF", title_size_px: 80 };
-    const api = renderWorkbench({
-      explanation: "更新暖阳",
-      input: {
-        description: "更新后的描述",
-        display_name: "暖阳新版",
-        expected_revision: managed.revision,
-        render_style_id: managed.render_style_id,
-        tokens: nextTokens,
-      },
-      kind: "update",
-    });
-    fireEvent.click(await screen.findByRole("button", { name: "Agent 管理" }));
-    fireEvent.change(screen.getByLabelText("Agent 指令"), { target: { value: "更新暖阳" } });
-    fireEvent.click(screen.getByRole("button", { name: "生成提案" }));
-
-    const dialog = await screen.findByRole("dialog", { name: "Agent 样式管理" });
-    await screen.findByText("更新提案");
-    for (const value of [
-      managed.display_name,
-      managed.render_style_id,
-      String(managed.revision),
-      "暖阳新版",
-      "更新后的描述",
-      nextTokens.accent,
-      nextTokens.ink,
-      nextTokens.muted,
-      nextTokens.surface,
-      String(nextTokens.title_size_px),
-    ]) {
-      expect(dialog.textContent).toContain(value);
-    }
-    expect(api.renderStyles.update).not.toHaveBeenCalled();
-  });
 });

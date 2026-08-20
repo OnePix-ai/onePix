@@ -27,14 +27,5 @@
 .render-style-color-field { align-items: center; display: grid; gap: 8px; grid-template-columns: 48px minmax(0, 1fr); }
 .render-style-dialog .render-style-color-field input[type="color"] { height: 38px; min-height: 38px; padding: 3px; }
 .render-style-color-field code { color: var(--color-text-muted); font-size: .78rem; }
-.render-style-proposal { background: var(--color-surface-subtle); border: 1px solid var(--color-border); border-radius: 10px; margin-top: 14px; padding: 12px; }
-.render-style-proposal p { margin: 6px 0 0; }
-.render-style-proposal-details { display: grid; gap: 8px; margin: 12px 0 0; }
-.render-style-proposal-details > div { display: grid; gap: 10px; grid-template-columns: minmax(100px, auto) minmax(0, 1fr); }
-.render-style-proposal-details dt { color: var(--color-text-muted); font-size: .75rem; font-weight: 650; }
-.render-style-proposal-details dd { display: grid; gap: 3px; margin: 0; min-width: 0; }
-.render-style-proposal-details code, .render-style-proposal-query code { font-size: .72rem; overflow-wrap: anywhere; white-space: normal; }
-.render-style-proposal-query { display: grid; gap: 8px; list-style: none; margin: 12px 0 0; padding: 0; }
-.render-style-proposal-query li { display: grid; gap: 3px; }
 @media (max-width: 880px) { .render-style-sections { grid-template-columns: 1fr; } }
-@media (max-width: 620px) { .render-style-heading { align-items: stretch; flex-direction: column; } .render-style-heading-actions { width: 100%; } .render-style-heading-actions > button { flex: 1 1 140px; } .render-style-row { align-items: flex-start; grid-template-columns: auto minmax(0, 1fr); } .render-style-row-actions { grid-column: 1 / -1; justify-content: flex-end; } .render-style-editor-grid, .render-style-proposal-details > div { grid-template-columns: 1fr; } .render-style-wide-field { grid-column: auto; } }
+@media (max-width: 620px) { .render-style-heading { align-items: stretch; flex-direction: column; } .render-style-heading-actions { width: 100%; } .render-style-heading-actions > button { flex: 1 1 140px; } .render-style-row { align-items: flex-start; grid-template-columns: auto minmax(0, 1fr); } .render-style-row-actions { grid-column: 1 / -1; justify-content: flex-end; } .render-style-editor-grid { grid-template-columns: 1fr; } .render-style-wide-field { grid-column: auto; } }

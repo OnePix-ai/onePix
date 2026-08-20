@@ -2,12 +2,10 @@ import type { TemplateSummary } from "@onepix/contracts";
 import {
   defaultRenderStyleTokens,
   templateBundleRefSchema,
-  type RenderStyleAgentProposalV1,
   type RenderStyleRecordV1,
   type RenderStyleTokensV1,
 } from "@onepix/domain";
 import {
-  Bot,
   Copy,
   Palette,
   Pencil,
@@ -53,7 +51,6 @@ export function RenderStyleWorkbench({
   const [revision, setRevision] = useState(0);
   const [editor, setEditor] = useState<EditorState>();
   const [deleteTarget, setDeleteTarget] = useState<RenderStyleRecordV1>();
-  const [agentOpen, setAgentOpen] = useState(false);
   const mounted = useRef(false);
   const generation = useRef(0);
 
@@ -88,7 +85,6 @@ export function RenderStyleWorkbench({
   const changed = (): void => {
     setEditor(undefined);
     setDeleteTarget(undefined);
-    setAgentOpen(false);
     setRevision((value) => value + 1);
   };
 
@@ -113,10 +109,6 @@ export function RenderStyleWorkbench({
             <p>{t("renderStyles.description")}</p>
           </div>
           <div className="render-style-heading-actions">
-            <button className="secondary-button" onClick={() => setAgentOpen(true)} type="button">
-              <Bot aria-hidden="true" size={16} />
-              {t("renderStyles.agent")}
-            </button>
             <button
               className="action-button"
               disabled={(catalog?.builtins.length ?? 0) === 0}
@@ -208,14 +200,6 @@ export function RenderStyleWorkbench({
           onCancel={() => setDeleteTarget(undefined)}
           onRemoved={changed}
           record={deleteTarget}
-        />
-      )}
-      {!agentOpen || catalog === undefined ? null : (
-        <RenderStyleAgentDialog
-          api={api.renderStyles}
-          catalog={catalog}
-          onCancel={() => setAgentOpen(false)}
-          onChanged={changed}
         />
       )}
     </section>
@@ -377,115 +361,6 @@ function DeleteDialog({ api, onCancel, onRemoved, record }: { readonly api: OneP
     }
   };
   return <div aria-label={t("renderStyles.deleteDialog", { name: record.display_name })} aria-modal="true" className="compact-dialog render-style-dialog" role="dialog"><h2>{t("renderStyles.deleteTitle")}</h2><p>{t("renderStyles.deleteCopy")}</p>{failed ? <p className="inline-error" role="alert">{t("renderStyles.deleteFailed")}</p> : null}<div className="compact-dialog-actions"><button className="secondary-button" disabled={busy} onClick={onCancel} type="button">{t("common.cancel")}</button><button className="danger-button" disabled={busy} onClick={() => void remove()} type="button">{t("common.delete")}</button></div></div>;
-}
-
-function RenderStyleAgentDialog({ api, catalog, onCancel, onChanged }: { readonly api: OnePixApi["renderStyles"]; readonly catalog: Awaited<ReturnType<OnePixApi["renderStyles"]["list"]>>; readonly onCancel: () => void; readonly onChanged: () => void }): React.JSX.Element {
-  const { t } = useI18n();
-  const [instruction, setInstruction] = useState("");
-  const [proposal, setProposal] = useState<RenderStyleAgentProposalV1>();
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const propose = async (): Promise<void> => {
-    if (instruction.trim() === "") return;
-    setBusy(true); setFailed(false); setProposal(undefined);
-    try { setProposal(await api.propose(instruction)); } catch { setFailed(true); } finally { setBusy(false); }
-  };
-  const execute = async (): Promise<void> => {
-    if (proposal === undefined || proposal.kind === "query") return;
-    setBusy(true); setFailed(false);
-    try {
-      if (proposal.kind === "create") await api.create(proposal.input);
-      else if (proposal.kind === "update") await api.update(proposal.input);
-      else await api.remove(proposal.input);
-      onChanged();
-    } catch { setFailed(true); setBusy(false); }
-  };
-  return (
-    <div aria-label={t("renderStyles.agentDialog")} aria-modal="true" className="compact-dialog render-style-dialog" role="dialog">
-      <h2>{t("renderStyles.agent")}</h2>
-      <p>{t("renderStyles.agentCopy")}</p>
-      <label>
-        <span>{t("renderStyles.agentInstruction")}</span>
-        <textarea aria-label={t("renderStyles.agentInstruction")} maxLength={4000} onChange={(event) => setInstruction(event.currentTarget.value)} rows={4} value={instruction} />
-      </label>
-      {proposal === undefined ? null : (
-        <div className="render-style-proposal">
-          <strong>{t(`renderStyles.proposal.${proposal.kind}`)}</strong>
-          <p>{proposal.explanation}</p>
-          <RenderStyleProposalDetails catalog={catalog} proposal={proposal} />
-        </div>
-      )}
-      {failed ? <p className="inline-error" role="alert">{t("renderStyles.agentFailed")}</p> : null}
-      <div className="compact-dialog-actions">
-        <button className="secondary-button" disabled={busy} onClick={onCancel} type="button">{t("common.cancel")}</button>
-        {proposal === undefined ? (
-          <button className="action-button" disabled={busy || instruction.trim() === ""} onClick={() => void propose()} type="button">{t("renderStyles.generateProposal")}</button>
-        ) : proposal.kind === "query" ? null : (
-          <button className="action-button" disabled={busy} onClick={() => void execute()} type="button">{t("renderStyles.confirmProposal")}</button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function RenderStyleProposalDetails({
-  catalog,
-  proposal,
-}: {
-  readonly catalog: Awaited<ReturnType<OnePixApi["renderStyles"]["list"]>>;
-  readonly proposal: RenderStyleAgentProposalV1;
-}): React.JSX.Element {
-  const { t } = useI18n();
-
-  if (proposal.kind === "query") {
-    return (
-      <ul className="render-style-proposal-query">
-        {proposal.render_style_ids.map((id) => {
-          const record = catalog.managed.find((style) => style.render_style_id === id);
-          return <li key={id}><span>{record?.display_name ?? t("renderStyles.proposal.unknownTarget")}</span><code>{id}</code></li>;
-        })}
-      </ul>
-    );
-  }
-
-  const rows: Array<{ readonly label: string; readonly value: React.ReactNode }> = [];
-  if (proposal.kind === "create") {
-    const base = catalog.builtins.find((style) => bundleKey(style) === bundleKey(proposal.input.base_bundle));
-    rows.push(
-      {
-        label: t("renderStyles.proposal.base"),
-        value: <><span>{base?.displayName ?? t("renderStyles.proposal.unknownTarget")}</span><code>{proposal.input.base_bundle.id}@{proposal.input.base_bundle.version}</code></>,
-      },
-      { label: t("renderStyles.proposal.digest"), value: <code>{proposal.input.base_bundle.digest}</code> },
-    );
-  } else {
-    const target = catalog.managed.find((style) => style.render_style_id === proposal.input.render_style_id);
-    rows.push(
-      {
-        label: t("renderStyles.proposal.target"),
-        value: <><span>{target?.display_name ?? t("renderStyles.proposal.unknownTarget")}</span><code>{proposal.input.render_style_id}</code></>,
-      },
-      { label: t("renderStyles.proposal.revision"), value: <code>{proposal.input.expected_revision}</code> },
-    );
-  }
-
-  if (proposal.kind === "create" || proposal.kind === "update") {
-    rows.push(
-      { label: t("renderStyles.field.name"), value: proposal.input.display_name },
-      { label: t("renderStyles.field.description"), value: proposal.input.description || t("renderStyles.proposal.noDescription") },
-      { label: t("renderStyles.field.accent"), value: <code>{proposal.input.tokens.accent}</code> },
-      { label: t("renderStyles.field.ink"), value: <code>{proposal.input.tokens.ink}</code> },
-      { label: t("renderStyles.field.muted"), value: <code>{proposal.input.tokens.muted}</code> },
-      { label: t("renderStyles.field.surface"), value: <code>{proposal.input.tokens.surface}</code> },
-      { label: t("renderStyles.field.titleSize"), value: <code>{proposal.input.tokens.title_size_px}</code> },
-    );
-  }
-
-  return (
-    <dl className="render-style-proposal-details">
-      {rows.map((row) => <div key={row.label}><dt>{row.label}</dt><dd>{row.value}</dd></div>)}
-    </dl>
-  );
 }
 
 function templateForRecord(record: RenderStyleRecordV1, builtins: readonly TemplateSummary[]): TemplateSummary | undefined {

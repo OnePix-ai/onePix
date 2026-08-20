@@ -1322,34 +1322,7 @@ describe("onePix renderer Electron layout fixture", () => {
         JSON.stringify(editorGeometry.ordinaryControlHeights),
       ).toBe(true);
       await editor.getByRole("button", { name: "Cancel" }).click();
-
-      await workbench.getByRole("button", { name: "Agent manage" }).click();
-      const agent = page.getByRole("dialog", { name: "Agent style management" });
-      await agent.waitFor();
-      await agent.getByRole("textbox", { name: "Agent instruction" })
-        .fill("List all managed styles and explain their purpose");
-      await agent.getByRole("button", { name: "Generate proposal" }).click();
-      await agent.getByText("Query result").waitFor();
-      const agentGeometry = await agent.evaluate((dialog) => {
-        const owner = dialog.getBoundingClientRect();
-        const actions = dialog.querySelector<HTMLElement>(".compact-dialog-actions")!
-          .getBoundingClientRect();
-        const instruction = dialog.querySelector<HTMLTextAreaElement>("textarea")!
-          .getBoundingClientRect();
-        return {
-          actionsContained: actions.left >= owner.left - 0.5 &&
-            actions.right <= owner.right + 0.5 && actions.bottom <= owner.bottom + 0.5,
-          contained: owner.left >= 15.5 && owner.right <= 374.5 &&
-            owner.top >= 15.5 && owner.bottom <= 828.5,
-          instructionContained: instruction.left >= owner.left - 0.5 &&
-            instruction.right <= owner.right + 0.5,
-        };
-      });
-      expect(agentGeometry).toEqual({
-        actionsContained: true,
-        contained: true,
-        instructionContained: true,
-      });
+      expect(await workbench.getByRole("button", { name: "Agent manage" }).count()).toBe(0);
     } finally {
       await closeRuntime(runtime);
     }
