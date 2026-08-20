@@ -680,13 +680,10 @@ describe("onePix renderer Electron layout fixture", () => {
           page.getByRole("button", { name: "Create video" }).isEnabled()
         ).toBe(true);
         await page.getByRole("button", { exact: true, name: "Rendering styles" }).click();
-        await page.locator("#templates").waitFor();
-        visitedSurfaces.push("templates");
-        if (layout === "wide") {
-          await page.locator(".template-context-preview").waitFor();
-        } else {
-          expect(await page.locator(".template-context-preview").count()).toBe(0);
-        }
+        await page.getByTestId("render-style-workbench").waitFor();
+        visitedSurfaces.push("styles");
+        await page.locator(".template-context-preview").waitFor();
+        expect(await page.locator(".template-context-preview").count()).toBe(1);
         await navigateCentralSurface(runtime, "Other", width, height);
         visitedSurfaces.push("history");
         const historyRow = page.getByRole("button", {
@@ -999,7 +996,7 @@ describe("onePix renderer Electron layout fixture", () => {
         });
         await navigateCentralSurface(runtime, "Settings", width, height);
         visitedSurfaces.push("settings");
-        expect(visitedSurfaces).toEqual(["tasks", "templates", "history", "settings"]);
+        expect(visitedSurfaces).toEqual(["tasks", "styles", "history", "settings"]);
         const chineseLanguageSelect = page.getByRole("combobox", {
           name: "Interface language",
         });
@@ -1180,7 +1177,7 @@ describe("onePix renderer Electron layout fixture", () => {
     }
   }, 30_000);
 
-  it("bounds render-style management and Agent review controls at 390px", async () => {
+  it("bounds unified render-style management controls at 390px", async () => {
     let runtime: LayoutRuntime | undefined;
     try {
       runtime = await launchRuntime(390, 844);
@@ -1206,7 +1203,7 @@ describe("onePix renderer Electron layout fixture", () => {
           documentOverflow:
             document.documentElement.scrollWidth > document.documentElement.clientWidth,
           sectionColumns: getComputedStyle(
-            surface.querySelector<HTMLElement>(".render-style-sections")!,
+            surface.querySelector<HTMLElement>(".render-style-master-detail")!,
           ).gridTemplateColumns.split(" ").length,
         };
       });
@@ -1233,14 +1230,21 @@ describe("onePix renderer Electron layout fixture", () => {
           }),
           documentOverflow:
             document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          moodControlHeights: [...dialog.querySelectorAll<HTMLElement>(
+            ".render-style-moods label",
+          )].map((control) => control.getBoundingClientRect().height),
           ordinaryControlHeights: controls
-            .filter(({ tagName }) => tagName !== "TEXTAREA")
+            .filter((control) => control.tagName !== "TEXTAREA" &&
+              !(control instanceof HTMLInputElement && control.type === "checkbox"))
             .map((control) => control.getBoundingClientRect().height),
         };
       });
       expect(editorGeometry.contained).toBe(true);
       expect(editorGeometry.controlsContained).toBe(true);
       expect(editorGeometry.documentOverflow).toBe(false);
+      expect(editorGeometry.moodControlHeights.every((height) =>
+        height >= 30 && height <= 40
+      )).toBe(true);
       expect(
         editorGeometry.ordinaryControlHeights.every((height) =>
           height >= 30 && height <= 40

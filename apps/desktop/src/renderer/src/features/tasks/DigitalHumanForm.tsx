@@ -24,6 +24,10 @@ import {
 import { createDigitalHumanPipelineRequest } from
   "./digital-human-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import {
+  resolveTaskCreationSelection,
+  type TaskCreationSelectionSlot,
+} from "./task-creation-preset.js";
 import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
 type Api = WorkspaceScopedOnePixApi;
@@ -38,6 +42,7 @@ export interface DigitalHumanFormProps {
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "avatar" }>;
   readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "avatar" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -54,6 +59,7 @@ export function DigitalHumanForm({
   initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
+  omittedSelections = [],
   onStartFailed,
   onStarted,
   onStarting,
@@ -371,7 +377,12 @@ export function DigitalHumanForm({
         </label>
         <CapabilityProfileSelect
           capability="text"
-          defaultSelection={initialConfiguration?.text_selection ?? capabilityCatalog.defaults.text}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.text_selection,
+            fallback: capabilityCatalog.defaults.text,
+            omittedSelections,
+            slot: "avatar.text",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("tasks.avatar.narration")} provider`}
@@ -381,7 +392,12 @@ export function DigitalHumanForm({
         {mode === "product" ? (
           <CapabilityProfileSelect
             capability="image"
-            defaultSelection={initialConfiguration?.presenter?.selection ?? capabilityCatalog.defaults.image}
+            defaultSelection={resolveTaskCreationSelection({
+              configured: initialConfiguration?.presenter?.selection,
+              fallback: capabilityCatalog.defaults.image,
+              omittedSelections,
+              slot: "avatar.presenter",
+            })}
             disabled={controlsDisabled || capabilityCatalogLoading}
             entries={capabilityCatalog.entries}
             label={`${t("tasks.avatar.character")} provider`}
@@ -391,7 +407,12 @@ export function DigitalHumanForm({
         ) : null}
         <CapabilityProfileSelect
           capability="video"
-          defaultSelection={initialConfiguration?.video.selection ?? capabilityCatalog.defaults.video}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.video.selection,
+            fallback: capabilityCatalog.defaults.video,
+            omittedSelections,
+            slot: "avatar.video",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("common.createVideo")} provider`}
@@ -400,7 +421,12 @@ export function DigitalHumanForm({
         />
         <CapabilityProfileSelect
           capability="speech"
-          defaultSelection={initialConfiguration?.speech.selection ?? capabilityCatalog.defaults.speech}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.speech.selection,
+            fallback: capabilityCatalog.defaults.speech,
+            omittedSelections,
+            slot: "avatar.speech",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={t("tasks.speech")}

@@ -21,6 +21,10 @@ import { providerOptionKey } from "../providers/provider-option.js";
 import { createImageToVideoPipelineRequest } from
   "./image-to-video-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import {
+  resolveTaskCreationSelection,
+  type TaskCreationSelectionSlot,
+} from "./task-creation-preset.js";
 import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
 type Api = WorkspaceScopedOnePixApi;
@@ -34,6 +38,7 @@ export interface ImageToVideoFormProps {
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "motion" }>;
   readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "motion" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -51,6 +56,7 @@ export function ImageToVideoForm({
   initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
+  omittedSelections = [],
   onStartFailed,
   onStarted,
   onStarting,
@@ -299,7 +305,12 @@ export function ImageToVideoForm({
         </label>
         <CapabilityProfileSelect
           capability="video"
-          defaultSelection={initialConfiguration?.selection ?? capabilityCatalog.defaults.video}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.selection,
+            fallback: capabilityCatalog.defaults.video,
+            omittedSelections,
+            slot: "motion.video",
+          })}
           disabled={catalogLoading || capabilityCatalogLoading || controlsDisabled}
           entries={eligibleCatalog}
           label={t("tasks.motion.capability")}

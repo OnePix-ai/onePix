@@ -23,7 +23,6 @@ export type WorkspaceDestination =
     readonly kind: "task";
     readonly task_id: TaskId;
   }
-  | { readonly kind: "templates" }
   | {
     readonly kind: "configuration";
     readonly section: ConfigurationDestination;

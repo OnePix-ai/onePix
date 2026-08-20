@@ -39,7 +39,7 @@ export {
   RenderStyleRepositoryError,
   type RenderStyleRepository,
   type RenderStyleRepositoryErrorCode,
-  type RenderStyleUpdateRecordV1,
+  type RenderStyleUpdateRecordV2,
 } from "./render-style-repository.js";
 export {
   FsProjectOutputIntentStore,

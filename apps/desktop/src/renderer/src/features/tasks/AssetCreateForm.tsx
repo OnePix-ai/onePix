@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
+import { matchesTemplateBundle } from "../templates/template-entry.js";
 import { CapabilityProfileSelect } from
   "../providers/CapabilityProfileSelect.js";
 import { isProfileScopedVoiceSelection } from "../providers/provider-option.js";
@@ -29,6 +30,10 @@ import {
   createAssetPipelineRequest,
 } from "./asset-create-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import {
+  resolveTaskCreationSelection,
+  type TaskCreationSelectionSlot,
+} from "./task-creation-preset.js";
 import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
 type Api = WorkspaceScopedOnePixApi;
@@ -42,6 +47,7 @@ export interface AssetCreateFormProps {
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "assets" }>;
   readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "assets" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -58,6 +64,7 @@ export function AssetCreateForm({
   initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
+  omittedSelections = [],
   onStartFailed,
   onStarted,
   onStarting,
@@ -113,9 +120,18 @@ export function AssetCreateForm({
     void api.templates.list().then(
       (candidates) => {
         if (!mounted.current || generation !== templateGeneration.current) return;
-        const selected = candidates.find(({ id }) => id === assetCreateTemplateId);
+        const selected = initialConfiguration === undefined
+          ? candidates.find(({ id }) => id === assetCreateTemplateId)
+          : candidates.find((candidate) =>
+            candidate.id === assetCreateTemplateId &&
+            matchesTemplateBundle(candidate, initialConfiguration.template)
+          );
         setTemplate(selected);
-        if (selected === undefined) setError("tasks.assets.error.unavailable");
+        if (selected === undefined) {
+          setError(initialConfiguration === undefined
+            ? "tasks.assets.error.unavailable"
+            : "tasks.assets.error.sourceStyleUnavailable");
+        }
       },
       () => {
         if (mounted.current && generation === templateGeneration.current) {
@@ -124,7 +140,7 @@ export function AssetCreateForm({
         }
       },
     );
-  }, [api]);
+  }, [api, initialConfiguration]);
 
   useEffect(() => {
     const generation = ++prepareGeneration.current;
@@ -236,7 +252,8 @@ export function AssetCreateForm({
             },
         targetDurationSeconds,
         template,
-        ...(initialConfiguration === undefined
+        ...(initialConfiguration === undefined ||
+            !matchesTemplateBundle(template, initialConfiguration.template)
           ? {}
           : {
             animation: initialConfiguration.animation,
@@ -346,7 +363,12 @@ export function AssetCreateForm({
         />
         <CapabilityProfileSelect
           capability="vision"
-          defaultSelection={initialConfiguration?.analysis_selection ?? capabilityCatalog.defaults.vision}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.analysis_selection,
+            fallback: capabilityCatalog.defaults.vision,
+            omittedSelections,
+            slot: "assets.analysis",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("tasks.assets.label")} analysis provider`}
@@ -355,7 +377,12 @@ export function AssetCreateForm({
         />
         <CapabilityProfileSelect
           capability="text"
-          defaultSelection={initialConfiguration?.text_selection ?? capabilityCatalog.defaults.text}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.text_selection,
+            fallback: capabilityCatalog.defaults.text,
+            omittedSelections,
+            slot: "assets.text",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("tasks.assets.direction")} provider`}
@@ -364,7 +391,12 @@ export function AssetCreateForm({
         />
         <CapabilityProfileSelect
           capability="speech"
-          defaultSelection={initialConfiguration?.speech.selection ?? capabilityCatalog.defaults.speech}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.speech.selection,
+            fallback: capabilityCatalog.defaults.speech,
+            omittedSelections,
+            slot: "assets.speech",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={t("tasks.speech")}

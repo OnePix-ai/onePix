@@ -189,13 +189,13 @@ function assertNavigation(appSource, rendererSources, repositoryRoot) {
         node.name?.type === "JSXIdentifier" &&
         node.name.name === "id" &&
         node.value?.type === "StringLiteral" &&
-        ["tasks", "templates", "history", "settings"].includes(node.value.value)
+        ["tasks", "styles", "history", "settings"].includes(node.value.value)
       ) {
         bandIds.push(node.value.value);
       }
     });
   }
-  if ([...bandIds].sort().join("\n") !== "history\nsettings\ntasks\ntemplates") {
+  if ([...bandIds].sort().join("\n") !== "history\nsettings\nstyles\ntasks") {
     throw new Error("Desktop Workflows document bands are missing or duplicated");
   }
 }

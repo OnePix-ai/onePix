@@ -8,6 +8,7 @@ import {
   type HistoryProjectGroupV1,
   type HistoryTaskSummaryV1,
   type RendererProjectSummaryV1,
+  type TaskCreationPresetV1,
 } from "@onepix/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -18,6 +19,24 @@ import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvid
 const PROJECT_A = `project_${"a".repeat(26)}`;
 const PROJECT_B = `project_${"b".repeat(26)}`;
 const SELECTION = `project_selection_${"c".repeat(26)}`;
+const SIMILAR_PRESET: TaskCreationPresetV1 = {
+  configuration: {
+    kind: "motion",
+    parameters: { duration: 5 },
+    selection: {
+      model_id: "motion-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "motion-provider",
+    },
+  },
+  draft: { kind: "motion", prompt: "缓慢推近" },
+  kind: "motion",
+  project_id: PROJECT_A,
+  schema_version: 1,
+  source_task_id: "task_sidebar_completed",
+  task_display_title: "品牌短片 v2 · 新任务",
+  warnings: ["images_omitted"],
+};
 
 function deferred<Value>(): {
   readonly promise: Promise<Value>;
@@ -99,7 +118,10 @@ function harness(options: {
     project(PROJECT_B, "失联目录", "missing", 4),
   ];
   const taskByGroup = new Map<string, readonly HistoryTaskSummaryV1[]>([
-    [`project:${PROJECT_A}`, [task({ project_id: PROJECT_A })]],
+    [`project:${PROJECT_A}`, [task({
+      project_id: PROJECT_A,
+      similar_task_available: true,
+    })]],
     ["other", [task({
       completed_at: null,
       duration_seconds: null,
@@ -125,6 +147,9 @@ function harness(options: {
       list: vi.fn<OnePixApi["history"]["list"]>(async (query) =>
         page(taskByGroup.get(groupKey(query.group)) ?? [])
       ),
+      get: vi.fn<OnePixApi["history"]["get"]>(async () => ({
+        creation_preset: SIMILAR_PRESET,
+      } as never)),
     } as unknown as OnePixApi["history"],
     project: {
       create: vi.fn<OnePixApi["project"]["create"]>(async (_selection, name) =>
@@ -225,7 +250,7 @@ describe("ProjectSidebar", () => {
     expect(within(sidebar).getByText("其他")).toBeDefined();
     const configuration = within(sidebar).getByTestId("configuration-nav");
     expect([...configuration.querySelectorAll("button")].map(({ textContent }) => textContent))
-      .toEqual(["模板", "样式", "记忆", "知识", "技能", "设置"]);
+      .toEqual(["样式", "记忆", "知识", "技能", "设置"]);
     expect(within(sidebar).queryByText("配置")).toBeNull();
     expect(sidebar.children[2]?.classList.contains("project-scroll-region")).toBe(true);
     expect(sidebar.children[3]).toBe(configuration);
@@ -275,6 +300,31 @@ describe("ProjectSidebar", () => {
       schema_version: 1,
       sort: "created_desc",
     });
+  });
+
+  it("places reusable-task creation before the overflow menu and loads the exact preset", async () => {
+    const { api } = harness();
+    const onCreateSimilar = vi.fn(() => true);
+    renderSidebar(api, { onCreateSimilar });
+
+    await userEvent.click(await screen.findByRole("button", { name: "展开春季新品" }));
+    const create = await screen.findByRole("button", {
+      name: "基于 品牌短片 v2 新建同类任务",
+    });
+    const menu = screen.getByRole("button", { name: "品牌短片 v2更多操作" });
+    const menuShell = menu.closest(".row-action-menu");
+    const row = create.closest(".project-task-row");
+    expect(row).not.toBeNull();
+    expect(menuShell).not.toBeNull();
+    expect([...row!.children].indexOf(create)).toBeLessThan(
+      [...row!.children].indexOf(menuShell!),
+    );
+
+    await userEvent.click(create);
+    await waitFor(() => expect(api.history.get).toHaveBeenCalledWith(
+      "task_sidebar_completed",
+    ));
+    expect(onCreateSimilar).toHaveBeenCalledWith(SIMILAR_PRESET);
   });
 
   it("creates a folder project only after confirmation and selects the returned opaque project", async () => {

@@ -1179,7 +1179,7 @@ export type TemplateParameterSummary = z.infer<
   typeof templateParameterSummarySchema
 >;
 export type TemplateSummary = z.infer<typeof templateSummarySchema>;
-export type RenderStyleCatalogV1 = z.infer<typeof renderStyleCatalogSchema>;
+export type RenderStyleCatalogV2 = z.infer<typeof renderStyleCatalogSchema>;
 export type RendererProviderProfile = z.infer<
   typeof rendererProviderProfileSchema
 >;

@@ -314,7 +314,7 @@ function ControlledHistoryWorkbench({
 }: {
   readonly api: OnePixApi["history"];
   readonly group?: NonNullable<HistoryListQueryV1["group"]>;
-  readonly onCreateSimilar?: (preset: TaskCreationPresetV1) => void;
+  readonly onCreateSimilar?: (preset: TaskCreationPresetV1) => boolean;
   readonly utilityReady: boolean;
 }): React.JSX.Element {
   const [selectedTaskId, setSelectedTaskId] = useState<
@@ -455,7 +455,7 @@ describe("HistoryToolbar", () => {
 
 describe("HistoryList", () => {
   it("offers a separate similar-task action only for reusable rows", async () => {
-    const onCreateSimilar = vi.fn();
+    const onCreateSimilar = vi.fn(() => true);
     render(<HistoryList
       error={undefined}
       loading={false}
@@ -842,7 +842,7 @@ describe("HistoryWorkbench", () => {
       summary({ similar_task_available: true }),
     ]));
     harness.get.mockResolvedValue(detail({ creation_preset: preset }));
-    const onCreateSimilar = vi.fn();
+    const onCreateSimilar = vi.fn(() => true);
     render(<ControlledHistoryWorkbench
       api={harness.api}
       onCreateSimilar={onCreateSimilar}

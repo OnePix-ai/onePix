@@ -201,6 +201,9 @@ describe("NewTaskWorkspace", () => {
     expect((screen.getByRole("textbox", { name: "动作提示词" }) as HTMLTextAreaElement).value)
       .toBe("缓慢推近并轻微环绕");
     expect(screen.getByText("尚未选择图片").isConnected).toBe(true);
+    expect(await screen.findByText(
+      "来源任务的部分能力已不可用，已忽略；创建前请重新选择当前能力。",
+    )).toBeDefined();
   });
 
   it("publishes only the current Agent/direct file target and writes explicit references into visible inputs", async () => {

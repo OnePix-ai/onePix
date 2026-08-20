@@ -2,6 +2,7 @@ import type {
   HistoryListQueryV1,
   HistoryTaskSummaryV1,
   RendererProjectSummaryV1,
+  TaskCreationPresetV1,
 } from "@onepix/contracts";
 import type { ProjectId, TaskId } from "@onepix/domain";
 import {
@@ -34,6 +35,7 @@ interface ProjectTreeProps {
   readonly historyRefreshKey: string;
   readonly newTaskDisabled: boolean;
   readonly onNavigate: (destination: WorkspaceDestination) => void;
+  readonly onCreateSimilar?: (preset: TaskCreationPresetV1) => boolean;
   readonly onNewTaskForProject: (projectId: ProjectId) => void;
   readonly onProjectRemoved: (projectId: ProjectId) => void;
   readonly onProjectUpdated: (
@@ -49,6 +51,7 @@ export function ProjectTree({
   historyRefreshKey,
   newTaskDisabled,
   onNavigate,
+  onCreateSimilar,
   onNewTaskForProject,
   onProjectRemoved,
   onProjectUpdated,
@@ -64,6 +67,7 @@ export function ProjectTree({
           key={project.project_id}
           newTaskDisabled={newTaskDisabled}
           onNavigate={onNavigate}
+          {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
           onNewTaskForProject={onNewTaskForProject}
           onProjectRemoved={onProjectRemoved}
           onProjectUpdated={onProjectUpdated}
@@ -75,6 +79,8 @@ export function ProjectTree({
         destination={destination}
         historyRefreshKey={historyRefreshKey}
         onNavigate={onNavigate}
+        {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
+        newTaskDisabled={newTaskDisabled}
       />
     </div>
   );
@@ -86,6 +92,7 @@ function ProjectGroup({
   historyRefreshKey,
   newTaskDisabled,
   onNavigate,
+  onCreateSimilar,
   onNewTaskForProject,
   onProjectRemoved,
   onProjectUpdated,
@@ -257,6 +264,8 @@ function ProjectGroup({
           group={{ kind: "project", project_id: project.project_id }}
           historyRefreshKey={historyRefreshKey}
           onNavigate={onNavigate}
+          {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
+          similarDisabled={newTaskDisabled || unavailable}
         />
       ) : null}
       {removing ? (
@@ -281,9 +290,12 @@ function OtherGroup({
   destination,
   historyRefreshKey,
   onNavigate,
+  onCreateSimilar,
+  newTaskDisabled,
 }: Pick<
   ProjectTreeProps,
-  "api" | "destination" | "historyRefreshKey" | "onNavigate"
+  "api" | "destination" | "historyRefreshKey" | "newTaskDisabled" |
+    "onCreateSimilar" | "onNavigate"
 >): React.JSX.Element {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(true);
@@ -324,6 +336,8 @@ function OtherGroup({
           group={{ kind: "other" }}
           historyRefreshKey={historyRefreshKey}
           onNavigate={onNavigate}
+          {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
+          similarDisabled={newTaskDisabled}
         />
       ) : null}
     </section>
@@ -336,11 +350,15 @@ function GroupTasks({
   group,
   historyRefreshKey,
   onNavigate,
+  onCreateSimilar,
+  similarDisabled,
 }: Pick<
   ProjectTreeProps,
-  "api" | "destination" | "historyRefreshKey" | "onNavigate"
+  "api" | "destination" | "historyRefreshKey" | "onCreateSimilar" |
+    "onNavigate"
 > & {
   readonly group: NonNullable<HistoryListQueryV1["group"]>;
+  readonly similarDisabled: boolean;
 }): React.JSX.Element {
   const { t } = useI18n();
   const [tasks, setTasks] = useState<readonly HistoryTaskSummaryV1[]>();
@@ -405,10 +423,12 @@ function GroupTasks({
             current?.filter(({ task_id }) => task_id !== taskId)
           )}
           onNavigate={onNavigate}
+          {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
           onRenamed={(taskId, title) => setTasks((current) => current?.map((item) =>
             item.task_id === taskId ? { ...item, title } : item
           ))}
           selected={destination.kind === "task" && destination.task_id === task.task_id}
+          similarDisabled={similarDisabled}
           task={task}
         />
       ))}
@@ -421,16 +441,20 @@ function TaskRow({
   group,
   onDeleted,
   onNavigate,
+  onCreateSimilar,
   onRenamed,
   selected,
+  similarDisabled,
   task,
 }: {
   readonly api: Pick<OnePixApi, "history" | "project">;
   readonly group: NonNullable<HistoryListQueryV1["group"]>;
   readonly onDeleted: (taskId: TaskId) => void;
   readonly onNavigate: (destination: WorkspaceDestination) => void;
+  readonly onCreateSimilar?: (preset: TaskCreationPresetV1) => boolean;
   readonly onRenamed: (taskId: TaskId, title: string) => void;
   readonly selected: boolean;
+  readonly similarDisabled: boolean;
   readonly task: HistoryTaskSummaryV1;
 }): React.JSX.Element {
   const { t } = useI18n();
@@ -440,6 +464,25 @@ function TaskRow({
   const [error, setError] = useState<string>();
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const deleteDisabled = task.status === "running" || task.status === "pending";
+
+  const createSimilar = async (): Promise<void> => {
+    if (busy || similarDisabled || onCreateSimilar === undefined) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const detail = await api.history.get(task.task_id);
+      if (
+        detail.creation_preset === undefined ||
+        !onCreateSimilar(detail.creation_preset)
+      ) {
+        setError(t("history.operation.similarFailed"));
+      }
+    } catch {
+      setError(t("history.operation.similarFailed"));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const remove = async (): Promise<void> => {
     if (busy) return;
@@ -500,26 +543,40 @@ function TaskRow({
           </button>
         )}
         {renaming ? null : (
-          <RowActionMenu
-            actions={[
-              {
-                danger: false,
-                icon: <Pencil aria-hidden="true" size={14} />,
-                label: t("workspace.task.rename"),
-                run: () => setRenaming(true),
-              },
-              {
-                danger: true,
-                disabled: deleteDisabled,
-                icon: <Trash2 aria-hidden="true" size={14} />,
-                label: t("workspace.task.delete"),
-                run: () => setDeleting(true),
-              },
-            ]}
-            menuLabel={t("workspace.project.menu", { name: task.title })}
-            triggerLabel={t("workspace.project.more", { name: task.title })}
-            triggerRef={menuTrigger}
-          />
+          <>
+            {task.similar_task_available === true && onCreateSimilar !== undefined ? (
+              <button
+                aria-label={t("history.createSimilar", { title: task.title })}
+                className="icon-button project-task-similar-button"
+                disabled={busy || similarDisabled}
+                onClick={() => void createSimilar()}
+                title={t("history.createSimilar", { title: task.title })}
+                type="button"
+              >
+                <Plus aria-hidden="true" size={14} />
+              </button>
+            ) : null}
+            <RowActionMenu
+              actions={[
+                {
+                  danger: false,
+                  icon: <Pencil aria-hidden="true" size={14} />,
+                  label: t("workspace.task.rename"),
+                  run: () => setRenaming(true),
+                },
+                {
+                  danger: true,
+                  disabled: deleteDisabled,
+                  icon: <Trash2 aria-hidden="true" size={14} />,
+                  label: t("workspace.task.delete"),
+                  run: () => setDeleting(true),
+                },
+              ]}
+              menuLabel={t("workspace.project.menu", { name: task.title })}
+              triggerLabel={t("workspace.project.more", { name: task.title })}
+              triggerRef={menuTrigger}
+            />
+          </>
         )}
       </div>
       {error === undefined ? null : <p className="inline-error" role="alert">{error}</p>}

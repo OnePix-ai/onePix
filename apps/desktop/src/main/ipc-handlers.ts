@@ -71,9 +71,9 @@ import {
   type PlaybackRef,
   type PreviewRef,
   type ResourceRef,
-  type RenderStyleAgentCatalogSnapshotV1,
-  type RenderStyleAgentProposalV1,
-  type RenderStyleAgentRequestV1,
+  type RenderStyleAgentCatalogSnapshotV2,
+  type RenderStyleAgentProposalV2,
+  type RenderStyleAgentRequestV2,
   type TaskId,
 } from "@onepix/domain";
 import {
@@ -312,10 +312,10 @@ export interface IpcHandlerDependencies {
   >;
   renderStyles: Pick<RenderStyleService, "create" | "list" | "remove" | "update"> & {
     propose(
-      request: RenderStyleAgentRequestV1,
-      snapshot: RenderStyleAgentCatalogSnapshotV1,
+      request: RenderStyleAgentRequestV2,
+      snapshot: RenderStyleAgentCatalogSnapshotV2,
       signal?: AbortSignal,
-    ): Promise<RenderStyleAgentProposalV1>;
+    ): Promise<RenderStyleAgentProposalV2>;
   };
   providerCatalog: { list(): Promise<unknown> | unknown };
   rendererCapabilityCatalog?: { current(): unknown } | undefined;
@@ -1669,18 +1669,32 @@ class HandlerRegistration implements Registration {
       case ipcChannels.renderStyleAgentPropose:
         return this.#runProjectRequest(sender, frame, send, async (signal) => {
           const catalog = await this.#dependencies.renderStyles.list(signal);
+          const builtins = catalog.builtins.map((style) => ({
+            bundle: {
+              digest: style.digest,
+              id: style.id,
+              version: style.version,
+            },
+            canvas: style.canvas,
+            category: style.category,
+            compatible_inputs: style.agentMetadata.compatibleInputs,
+            display_name: style.displayName,
+            summary: style.agentMetadata.summary,
+            tags: style.agentMetadata.tags,
+            visual_traits: style.agentMetadata.visualTraits,
+          }));
           const snapshot = renderStyleAgentCatalogSnapshotSchema.parse({
-            builtins: catalog.builtins.map((style) => ({
-              bundle: {
-                digest: style.digest,
-                id: style.id,
-                version: style.version,
-              },
-              display_name: style.displayName,
-              summary: style.agentMetadata.summary,
-            })),
-            managed: catalog.managed,
-            schema_version: 1,
+            builtins,
+            managed: catalog.managed.map((record) => {
+              const base = builtins.find(({ bundle }) =>
+                bundle.digest === record.base_bundle.digest &&
+                bundle.id === record.base_bundle.id &&
+                bundle.version === record.base_bundle.version
+              );
+              if (base === undefined) throw new Error("render_style_base_unavailable");
+              return { base, record };
+            }),
+            schema_version: 2,
           });
           try {
             return await this.#dependencies.renderStyles.propose(

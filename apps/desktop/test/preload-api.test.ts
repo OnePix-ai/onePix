@@ -13,7 +13,11 @@ import {
   taskResourceUsageSchema,
   type IpcChannel,
 } from "@onepix/contracts";
-import { renderStyleCreateInputSchema } from "@onepix/domain";
+import {
+  defaultRenderStyleIntent,
+  defaultRenderStyleSpec,
+  renderStyleCreateInputSchema,
+} from "@onepix/domain";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -112,13 +116,8 @@ const TEMPLATE_PREVIEW_REQUEST = {
   parameters: { accent: "#087d77" },
   resources: {},
 };
-const RENDER_STYLE_TOKENS = {
-  accent: "#FF5A36",
-  ink: "#171717",
-  muted: "#6B6B6B",
-  surface: "#FFFFFF",
-  title_size_px: 72,
-};
+const RENDER_STYLE_SPEC = defaultRenderStyleSpec;
+const RENDER_STYLE_INTENT = defaultRenderStyleIntent;
 const RENDER_STYLE_RECORD = {
   base_bundle: TEMPLATE_PREVIEW_REQUEST.bundle,
   bundle: {
@@ -129,10 +128,11 @@ const RENDER_STYLE_RECORD = {
   created_at: "2026-08-20T00:00:00.000Z",
   description: "暖色",
   display_name: "暖阳",
+  intent: RENDER_STYLE_INTENT,
   render_style_id: `render_style_${"r".repeat(26)}`,
   revision: 0,
-  schema_version: 1 as const,
-  tokens: RENDER_STYLE_TOKENS,
+  schema_version: 2 as const,
+  spec: RENDER_STYLE_SPEC,
   updated_at: "2026-08-20T00:00:00.000Z",
 };
 const PREVIEW_REF = {
@@ -745,7 +745,10 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
         value: {
           explanation: "匹配暖阳",
           kind: "query",
-          render_style_ids: [RENDER_STYLE_RECORD.render_style_id],
+          matches: [{
+            kind: "custom",
+            render_style_id: RENDER_STYLE_RECORD.render_style_id,
+          }],
         },
       };
     case ipcChannels.templateList:
@@ -1410,7 +1413,8 @@ describe("createOnePixApi", () => {
       base_bundle: TEMPLATE_PREVIEW_REQUEST.bundle,
       description: "暖色",
       display_name: "暖阳",
-      tokens: RENDER_STYLE_TOKENS,
+      intent: RENDER_STYLE_INTENT,
+      spec: RENDER_STYLE_SPEC,
     });
     await expect(api.renderStyles.list()).resolves.toEqual({
       builtins: [TEMPLATE_SUMMARY],
@@ -1421,8 +1425,9 @@ describe("createOnePixApi", () => {
       description: "更新",
       display_name: "暖阳二",
       expected_revision: 0,
+      intent: RENDER_STYLE_INTENT,
       render_style_id: RENDER_STYLE_RECORD.render_style_id,
-      tokens: RENDER_STYLE_TOKENS,
+      spec: RENDER_STYLE_SPEC,
     })).resolves.toMatchObject({ revision: 1 });
     await expect(api.renderStyles.remove({
       expected_revision: 1,
@@ -1430,7 +1435,10 @@ describe("createOnePixApi", () => {
     })).resolves.toEqual({ removed: true });
     await expect(api.renderStyles.propose("查询暖色样式")).resolves.toMatchObject({
       kind: "query",
-      render_style_ids: [RENDER_STYLE_RECORD.render_style_id],
+      matches: [{
+        kind: "custom",
+        render_style_id: RENDER_STYLE_RECORD.render_style_id,
+      }],
     });
     expect(port.invocations).toEqual([
       { channel: ipcChannels.renderStyleList, request: {} },
@@ -1441,8 +1449,9 @@ describe("createOnePixApi", () => {
           description: "更新",
           display_name: "暖阳二",
           expected_revision: 0,
+          intent: RENDER_STYLE_INTENT,
           render_style_id: RENDER_STYLE_RECORD.render_style_id,
-          tokens: RENDER_STYLE_TOKENS,
+          spec: RENDER_STYLE_SPEC,
         },
       },
       {

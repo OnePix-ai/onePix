@@ -1235,11 +1235,11 @@ describe("AgentUtilityService", () => {
       renderStyles: {
         async propose(request, snapshot) {
           expect(request).toEqual({ instruction: "查询样式" });
-          expect(snapshot).toEqual({ builtins: [], managed: [], schema_version: 1 });
+          expect(snapshot).toEqual({ builtins: [], managed: [], schema_version: 2 });
           return {
             explanation: "当前没有自定义样式",
             kind: "query" as const,
-            render_style_ids: [],
+            matches: [],
           };
         },
       },
@@ -1286,12 +1286,12 @@ describe("AgentUtilityService", () => {
       request: { instruction: "查询样式" },
       request_id: "agent_request_render_style",
       schema_version: 1,
-      snapshot: { builtins: [], managed: [], schema_version: 1 },
+      snapshot: { builtins: [], managed: [], schema_version: 2 },
       timestamp: NOW,
       type: "agent.render-style-propose",
     }));
     expect(events.at(-1)).toMatchObject({
-      proposal: { kind: "query", render_style_ids: [] },
+      proposal: { kind: "query", matches: [] },
       request_id: "agent_request_render_style",
       type: "agent.render-style-proposed",
     });

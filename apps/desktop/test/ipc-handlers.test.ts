@@ -28,6 +28,8 @@ import {
   type TaskResourceUsageV1,
 } from "@onepix/contracts";
 import {
+  defaultRenderStyleIntent,
+  defaultRenderStyleSpec,
   playbackRefSchema,
   renderStyleRecordSchema,
   resourceRefSchema,
@@ -564,8 +566,12 @@ const TEMPLATE_SUMMARY = {
   agentMetadata: {
     compatibleInputs: ["image" as const],
     summary: "A quiet editorial image layout",
-    tags: ["editorial"],
-    visualTraits: ["minimal"],
+    tags: ["editorial", "graphic-story"],
+    visualTraits: [
+      "composition:graphic-story-panels",
+      "accent:#e85d4a",
+      "panel-grid",
+    ],
   },
   canvas: { dpr: 1 as const, height: 1920, width: 1080 },
   category: "image" as const,
@@ -578,13 +584,8 @@ const TEMPLATE_SUMMARY = {
   },
   version: "1.0.0",
 };
-const RENDER_STYLE_TOKENS = {
-  accent: "#FF5A36",
-  ink: "#171717",
-  muted: "#6B6B6B",
-  surface: "#FFFFFF",
-  title_size_px: 72,
-};
+const RENDER_STYLE_SPEC = defaultRenderStyleSpec;
+const RENDER_STYLE_INTENT = defaultRenderStyleIntent;
 const RENDER_STYLE_RECORD = renderStyleRecordSchema.parse({
   base_bundle: {
     digest: TEMPLATE_SUMMARY.digest,
@@ -599,10 +600,11 @@ const RENDER_STYLE_RECORD = renderStyleRecordSchema.parse({
   created_at: "2026-08-20T00:00:00.000Z",
   description: "暖色",
   display_name: "暖阳",
+  intent: RENDER_STYLE_INTENT,
   render_style_id: `render_style_${"r".repeat(26)}`,
   revision: 0,
-  schema_version: 1,
-  tokens: RENDER_STYLE_TOKENS,
+  schema_version: 2,
+  spec: RENDER_STYLE_SPEC,
   updated_at: "2026-08-20T00:00:00.000Z",
 });
 const TEMPLATE_PREVIEW_REQUEST = {
@@ -1530,7 +1532,10 @@ function createHarness(options: {
         return {
           explanation: "匹配暖阳",
           kind: "query" as const,
-          render_style_ids: [RENDER_STYLE_RECORD.render_style_id],
+          matches: [{
+            kind: "custom" as const,
+            render_style_id: RENDER_STYLE_RECORD.render_style_id,
+          }],
         };
       },
       async remove(value, signal) {
@@ -4080,15 +4085,17 @@ describe("registerIpcHandlers", () => {
       base_bundle: RENDER_STYLE_RECORD.base_bundle,
       description: "暖色",
       display_name: "暖阳",
-      tokens: RENDER_STYLE_TOKENS,
+      intent: RENDER_STYLE_INTENT,
+      spec: RENDER_STYLE_SPEC,
     };
     await handlerFor(harness, ipcChannels.renderStyleCreate)(harness.event, createInput);
     await handlerFor(harness, ipcChannels.renderStyleUpdate)(harness.event, {
       description: "更新",
       display_name: "暖阳二",
       expected_revision: 0,
+      intent: RENDER_STYLE_INTENT,
       render_style_id: RENDER_STYLE_RECORD.render_style_id,
-      tokens: RENDER_STYLE_TOKENS,
+      spec: RENDER_STYLE_SPEC,
     });
     await handlerFor(harness, ipcChannels.renderStyleRemove)(harness.event, {
       expected_revision: 0,
@@ -4099,7 +4106,13 @@ describe("registerIpcHandlers", () => {
       { instruction: "查询暖色样式" },
     )).resolves.toMatchObject({
       ok: true,
-      value: { kind: "query", render_style_ids: [RENDER_STYLE_RECORD.render_style_id] },
+      value: {
+        kind: "query",
+        matches: [{
+          kind: "custom",
+          render_style_id: RENDER_STYLE_RECORD.render_style_id,
+        }],
+      },
     });
 
     expect(harness.effects.renderStyleCalls.map(({ method }) => method)).toEqual([
@@ -4109,8 +4122,12 @@ describe("registerIpcHandlers", () => {
       snapshot: { builtins: readonly unknown[]; managed: readonly unknown[] };
     };
     expect(proposed.snapshot).toMatchObject({
-      builtins: [{ display_name: TEMPLATE_SUMMARY.displayName }],
-      managed: [RENDER_STYLE_RECORD],
+      builtins: [{
+        canvas: TEMPLATE_SUMMARY.canvas,
+        compatible_inputs: TEMPLATE_SUMMARY.agentMetadata.compatibleInputs,
+        display_name: TEMPLATE_SUMMARY.displayName,
+      }],
+      managed: [{ record: RENDER_STYLE_RECORD }],
     });
     expect(JSON.stringify(proposed)).not.toMatch(/\/private|file_path|root/u);
   });

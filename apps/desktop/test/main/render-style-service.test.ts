@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  defaultRenderStyleIntent,
+  defaultRenderStyleSpec,
   templateBundleRefSchema,
-  type RenderStyleRecordV1,
+  type RenderStyleRecordV2,
 } from "@onepix/domain";
 import { RenderStyleService } from "../../src/main/render-style-service.js";
 
@@ -22,13 +24,8 @@ const base = {
   parameters: {},
   version: "1.0.0",
 };
-const tokens = {
-  accent: "#FF5A36",
-  ink: "#171717",
-  muted: "#6B6B6B",
-  surface: "#FFFFFF",
-  title_size_px: 72,
-};
+const spec = defaultRenderStyleSpec;
+const intent = defaultRenderStyleIntent;
 const baseRef = templateBundleRefSchema.parse({
   digest: base.digest,
   id: base.id,
@@ -36,7 +33,7 @@ const baseRef = templateBundleRefSchema.parse({
 });
 
 function harness() {
-  const records: RenderStyleRecordV1[] = [];
+  const records: RenderStyleRecordV2[] = [];
   const compiler = {
     compile: vi.fn(async ({ render_style_id, revision }: {
       render_style_id: string;
@@ -48,7 +45,7 @@ function harness() {
     })),
   };
   const repository = {
-    create: vi.fn(async (record: RenderStyleRecordV1) => {
+    create: vi.fn(async (record: RenderStyleRecordV2) => {
       records.push(record);
       return record;
     }),
@@ -64,7 +61,7 @@ function harness() {
       const index = records.findIndex((record) => record.render_style_id === id && record.revision === revision);
       if (index < 0) throw Object.assign(new Error(), { code: "RENDER_STYLE_CONFLICT" });
       const current = records[index]!;
-      const updated = { ...current, ...replacement, revision: revision + 1 } as RenderStyleRecordV1;
+      const updated = { ...current, ...replacement, revision: revision + 1 } as RenderStyleRecordV2;
       records[index] = updated;
       return updated;
     }),
@@ -86,7 +83,8 @@ describe("RenderStyleService", () => {
       base_bundle: baseRef,
       description: "暖色",
       display_name: "暖阳",
-      tokens,
+      intent,
+      spec,
     });
     expect(compiler.compile).toHaveBeenCalledBefore(repository.create);
     expect(created.revision).toBe(0);
@@ -103,7 +101,8 @@ describe("RenderStyleService", () => {
       }),
       description: "",
       display_name: "伪造",
-      tokens,
+      intent,
+      spec,
     })).rejects.toMatchObject({ code: "RENDER_STYLE_BASE_NOT_FOUND" });
   });
 
@@ -113,14 +112,16 @@ describe("RenderStyleService", () => {
       base_bundle: baseRef,
       description: "",
       display_name: "暖阳",
-      tokens,
+      intent,
+      spec,
     });
     const updated = await service.update({
       description: "更醒目",
       display_name: "暖阳",
       expected_revision: 0,
+      intent: { content_focus: "visual", moods: ["warm"], use_cases: ["launch"] },
       render_style_id: created.render_style_id,
-      tokens: { ...tokens, title_size_px: 90 },
+      spec: { ...spec, typography: { ...spec.typography, title_size_px: 90 } },
     });
     expect(updated.bundle.version).toBe("1.0.1");
     expect(compiler.compile).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 1 }), undefined);

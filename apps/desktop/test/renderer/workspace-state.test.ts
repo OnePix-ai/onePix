@@ -85,7 +85,7 @@ describe("workspace state", () => {
     expect(collapsed.panelWidths.context).toBe(418);
 
     const navigated = reduceWorkspaceState(collapsed, {
-      destination: { kind: "templates" },
+      destination: { kind: "configuration", section: "styles" },
       type: "destination.navigate",
     });
     expect(navigated.contextCollapsed).toBe(true);

@@ -10,7 +10,11 @@ import {
   type UtilityEvent,
 } from "@onepix/contracts";
 import { describe, expect, it } from "vitest";
-import { renderStyleAgentCatalogSnapshotSchema } from "@onepix/domain";
+import {
+  defaultRenderStyleIntent,
+  defaultRenderStyleSpec,
+  renderStyleAgentCatalogSnapshotSchema,
+} from "@onepix/domain";
 
 import {
   AgentIpcHandlers,
@@ -281,9 +285,18 @@ describe("AgentUtilityClient", () => {
       version: "1.0.0",
     };
     const snapshot = renderStyleAgentCatalogSnapshotSchema.parse({
-      builtins: [{ bundle, display_name: "杂志", summary: "编辑布局" }],
+      builtins: [{
+        bundle,
+        canvas: { dpr: 1, height: 1920, width: 1080 },
+        category: "image",
+        compatible_inputs: ["image"],
+        display_name: "杂志",
+        summary: "编辑布局",
+        tags: ["editorial"],
+        visual_traits: ["warm"],
+      }],
       managed: [],
-      schema_version: 1,
+      schema_version: 2,
     });
     const proposal = {
       explanation: "创建暖色副本",
@@ -291,13 +304,8 @@ describe("AgentUtilityClient", () => {
         base_bundle: bundle,
         description: "",
         display_name: "暖阳",
-        tokens: {
-          accent: "#FF5A36",
-          ink: "#171717",
-          muted: "#6B6B6B",
-          surface: "#FFFFFF",
-          title_size_px: 72,
-        },
+        intent: defaultRenderStyleIntent,
+        spec: defaultRenderStyleSpec,
       },
       kind: "create" as const,
     };

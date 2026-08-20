@@ -1,6 +1,7 @@
 import type {
   ProjectFolderSelectionV1,
   RendererProjectSummaryV1,
+  TaskCreationPresetV1,
 } from "@onepix/contracts";
 import type { ProjectId } from "@onepix/domain";
 import {
@@ -32,6 +33,7 @@ interface ProjectSidebarProps {
   readonly onNavigate: (destination: WorkspaceDestination) => void;
   readonly onNewTask: () => void;
   readonly onNewTaskForProject: (projectId: ProjectId) => void;
+  readonly onCreateSimilar?: (preset: TaskCreationPresetV1) => boolean;
   readonly onProjectRemoved: (projectId: ProjectId) => void;
   readonly onProjectsChanged: (
     projects: readonly RendererProjectSummaryV1[],
@@ -44,6 +46,7 @@ export function ProjectSidebar({
   historyRefreshRevision = 0,
   newTaskDisabled,
   onNavigate,
+  onCreateSimilar,
   onNewTask,
   onNewTaskForProject,
   onProjectRemoved,
@@ -209,6 +212,7 @@ export function ProjectSidebar({
           historyRefreshKey={`${historyRefreshRevision}:${projectHistoryRevision}`}
           newTaskDisabled={newTaskDisabled}
           onNavigate={onNavigate}
+          {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
           onNewTaskForProject={onNewTaskForProject}
           onProjectRemoved={removeProject}
           onProjectUpdated={updateProject}

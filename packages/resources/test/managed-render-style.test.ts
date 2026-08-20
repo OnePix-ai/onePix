@@ -5,9 +5,11 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  defaultRenderStyleIntent,
+  defaultRenderStyleSpec,
   renderStyleRecordSchema,
   templateBundleRefSchema,
-  type RenderStyleRecordV1,
+  type RenderStyleRecordV2,
 } from "@onepix/domain";
 import {
   CompositeTemplateBundleLoader,
@@ -19,12 +21,19 @@ import {
 const roots: string[] = [];
 const packagedRoot = resolve("resources");
 const styleId = `render_style_${"b".repeat(26)}` as const;
-const tokens = {
-  accent: "#FF5A36",
-  ink: "#171717",
-  muted: "#6B6B6B",
-  surface: "#FFFFFF",
-  title_size_px: 80,
+const spec = {
+  colors: { ...defaultRenderStyleSpec.colors, accent: "#FF5A36" },
+  composition: { density: "compact" as const, text_align: "center" as const },
+  media: { corner_radius_px: 18, fit: "contain" as const, position: "top" as const },
+  typography: {
+    ...defaultRenderStyleSpec.typography,
+    body_line_height: 1.4,
+    body_size_px: 30,
+    letter_spacing_em: 0.02,
+    title_line_height: 1.12,
+    title_size_px: 80,
+    title_weight: 750,
+  },
 };
 
 async function managedRoot(): Promise<string> {
@@ -54,14 +63,14 @@ describe("managed render style bundles", () => {
       display_name: "暖阳",
       render_style_id: styleId,
       revision: 0,
-      tokens,
+      spec,
     });
     const second = await compiler.compile({
       base_bundle: baseRef,
       display_name: "暖阳",
       render_style_id: styleId,
       revision: 0,
-      tokens,
+      spec,
     });
     expect(second).toEqual(first);
     expect(first.id).toMatch(/^onepix\.[1-9][0-9]*x[1-9][0-9]*\.user-[a-z0-9]{26}$/u);
@@ -70,6 +79,11 @@ describe("managed render style bundles", () => {
     const css = bundle.files.find(({ path }) => path === "styles/variant.css")!;
     expect(new TextDecoder().decode(css.readBytes())).toContain("--accent: #FF5A36");
     expect(new TextDecoder().decode(css.readBytes())).toContain("--title-size: 80px");
+    expect(new TextDecoder().decode(css.readBytes())).toContain("font-weight: 750");
+    expect(new TextDecoder().decode(css.readBytes())).toContain("line-height: 1.12");
+    expect(new TextDecoder().decode(css.readBytes())).toContain("object-fit: contain");
+    expect(new TextDecoder().decode(css.readBytes())).toContain("object-position: top");
+    expect(new TextDecoder().decode(css.readBytes())).toContain("border-radius: 18px");
     expect(new TextDecoder().decode(css.readBytes())).not.toContain("url(");
   });
 
@@ -88,14 +102,17 @@ describe("managed render style bundles", () => {
       display_name: "暖阳",
       render_style_id: styleId,
       revision: 0,
-      tokens,
+      spec,
     });
     const second = await compiler.compile({
       base_bundle: baseRef,
       display_name: "暖阳二",
       render_style_id: styleId,
       revision: 1,
-      tokens: { ...tokens, title_size_px: 90 },
+      spec: {
+        ...spec,
+        typography: { ...spec.typography, title_size_px: 90 },
+      },
     });
     const record = renderStyleRecordSchema.parse({
       base_bundle: baseRef,
@@ -103,12 +120,16 @@ describe("managed render style bundles", () => {
       created_at: "2026-08-20T00:00:00.000Z",
       description: "",
       display_name: "暖阳二",
+      intent: defaultRenderStyleIntent,
       render_style_id: styleId,
       revision: 1,
-      schema_version: 1,
-      tokens: { ...tokens, title_size_px: 90 },
+      schema_version: 2,
+      spec: {
+        ...spec,
+        typography: { ...spec.typography, title_size_px: 90 },
+      },
       updated_at: "2026-08-20T00:00:01.000Z",
-    }) as RenderStyleRecordV1;
+    }) as RenderStyleRecordV2;
     const loader = new CompositeTemplateBundleLoader(packagedRoot, root);
     await expect(loader.load(first.id, first.version, first.digest)).resolves.toBeDefined();
     const catalog = new CompositeTemplateCatalog(packagedRoot, root, {

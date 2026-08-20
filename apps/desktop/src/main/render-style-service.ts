@@ -4,15 +4,15 @@ import {
   renderStyleRemoveInputSchema,
   renderStyleUpdateInputSchema,
   templateBundleRefSchema,
-  type RenderStyleCreateInputV1,
-  type RenderStyleRecordV1,
-  type RenderStyleRemoveInputV1,
-  type RenderStyleUpdateInputV1,
+  type RenderStyleCreateInputV2,
+  type RenderStyleRecordV2,
+  type RenderStyleRemoveInputV2,
+  type RenderStyleUpdateInputV2,
   type TemplateBundleRef,
 } from "@onepix/domain";
 import type {
   RenderStyleRepository,
-  RenderStyleUpdateRecordV1,
+  RenderStyleUpdateRecordV2,
 } from "@onepix/persistence";
 import type {
   ImmutableTemplateCatalogEntry,
@@ -35,9 +35,9 @@ export class RenderStyleServiceError extends Error {
   }
 }
 
-export interface RenderStyleServiceCatalogV1 {
+export interface RenderStyleServiceCatalogV2 {
   readonly builtins: readonly ImmutableTemplateCatalogEntry[];
-  readonly managed: readonly RenderStyleRecordV1[];
+  readonly managed: readonly RenderStyleRecordV2[];
 }
 
 interface RenderStyleServiceDependencies {
@@ -63,7 +63,7 @@ export class RenderStyleService {
     this.#dependencies = dependencies;
   }
 
-  async list(signal?: AbortSignal): Promise<RenderStyleServiceCatalogV1> {
+  async list(signal?: AbortSignal): Promise<RenderStyleServiceCatalogV2> {
     try {
       signal?.throwIfAborted();
       const [builtins, managed] = await Promise.all([
@@ -78,9 +78,9 @@ export class RenderStyleService {
   }
 
   async create(
-    value: RenderStyleCreateInputV1,
+    value: RenderStyleCreateInputV2,
     signal?: AbortSignal,
-  ): Promise<RenderStyleRecordV1> {
+  ): Promise<RenderStyleRecordV2> {
     try {
       signal?.throwIfAborted();
       const input = renderStyleCreateInputSchema.parse(value);
@@ -92,7 +92,7 @@ export class RenderStyleService {
         display_name: input.display_name,
         render_style_id: id,
         revision: 0,
-        tokens: input.tokens,
+        spec: input.spec,
       }, signal));
       signal?.throwIfAborted();
       return await this.#dependencies.styles.create({
@@ -101,7 +101,7 @@ export class RenderStyleService {
         created_at: timestamp,
         render_style_id: id,
         revision: 0,
-        schema_version: 1,
+        schema_version: 2,
         updated_at: timestamp,
       });
     } catch (error) {
@@ -110,9 +110,9 @@ export class RenderStyleService {
   }
 
   async update(
-    value: RenderStyleUpdateInputV1,
+    value: RenderStyleUpdateInputV2,
     signal?: AbortSignal,
-  ): Promise<RenderStyleRecordV1> {
+  ): Promise<RenderStyleRecordV2> {
     try {
       signal?.throwIfAborted();
       const input = renderStyleUpdateInputSchema.parse(value);
@@ -126,15 +126,16 @@ export class RenderStyleService {
         display_name: input.display_name,
         render_style_id: current.render_style_id,
         revision,
-        tokens: input.tokens,
+        spec: input.spec,
       }, signal));
       signal?.throwIfAborted();
-      const replacement: RenderStyleUpdateRecordV1 = {
+      const replacement: RenderStyleUpdateRecordV2 = {
         bundle,
         description: input.description,
         display_name: input.display_name,
-        schema_version: 1,
-        tokens: input.tokens,
+        intent: input.intent,
+        schema_version: 2,
+        spec: input.spec,
         updated_at: new Date(this.#now()).toISOString(),
       };
       return await this.#dependencies.styles.update(
@@ -148,7 +149,7 @@ export class RenderStyleService {
   }
 
   async remove(
-    value: RenderStyleRemoveInputV1,
+    value: RenderStyleRemoveInputV2,
     signal?: AbortSignal,
   ): Promise<{ readonly removed: true }> {
     try {

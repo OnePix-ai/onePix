@@ -44,7 +44,7 @@ export interface HistoryWorkbenchProps {
   readonly api: OnePixApi["history"];
   readonly group: HistoryProjectGroupV1;
   readonly onDetailChange: (detail: HistoryDetailV1 | undefined) => void;
-  readonly onCreateSimilar?: (preset: TaskCreationPresetV1) => void;
+  readonly onCreateSimilar?: (preset: TaskCreationPresetV1) => boolean;
   readonly onDetailStateChange?: (
     taskId: TaskId | undefined,
     state: HistoryDetailState,
@@ -241,7 +241,9 @@ export function HistoryWorkbench({
           setNotice({ key: "history.operation.similarFailed" });
           return;
         }
-        onCreateSimilar(nextDetail.creation_preset);
+        if (!onCreateSimilar(nextDetail.creation_preset)) {
+          setNotice({ key: "history.operation.similarFailed" });
+        }
       },
       () => {
         if (mounted.current) {

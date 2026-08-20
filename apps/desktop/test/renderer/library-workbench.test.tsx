@@ -228,7 +228,7 @@ describe("LibraryWorkbench", () => {
 
     const navigation = await screen.findByTestId("configuration-nav");
     expect([...navigation.querySelectorAll("button")].map(({ textContent }) => textContent))
-      .toEqual(["模板", "样式", "记忆", "知识", "技能", "设置"]);
+      .toEqual(["样式", "记忆", "知识", "技能", "设置"]);
     expect(within(navigation).queryByText("配置")).toBeNull();
   });
 });

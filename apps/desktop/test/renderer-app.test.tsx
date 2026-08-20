@@ -203,6 +203,15 @@ const SECOND_TEMPLATE = templateSummarySchema.parse({
   displayName: "Landscape",
   id: "onepix.1920x1080.image-landscape",
 });
+const PARAMETERIZED_STYLE_TEMPLATE = templateSummarySchema.parse({
+  ...SECOND_TEMPLATE,
+  digest: "d".repeat(64),
+  displayName: "Product launch",
+  id: "onepix.1080x1920.image-product-launch",
+  parameters: {
+    accent: { default: "#087D77", type: "string" },
+  },
+});
 const VIDEO_TEMPLATE = templateSummarySchema.parse({
   ...TEMPLATE,
   agentMetadata: {
@@ -719,7 +728,12 @@ function createApiHarness(
   const resume = vi.fn<OnePixApi["task"]["resume"]>()
     .mockImplementation(async (taskId) => ({ task_id: taskId }));
   const listTemplates = vi.fn<OnePixApi["templates"]["list"]>()
-    .mockResolvedValue([TEMPLATE, SECOND_TEMPLATE, ASSET_TEMPLATE]);
+    .mockResolvedValue([
+      TEMPLATE,
+      SECOND_TEMPLATE,
+      ASSET_TEMPLATE,
+      PARAMETERIZED_STYLE_TEMPLATE,
+    ]);
   const resourceSelect = vi.fn<OnePixApi["resource"]["select"]>()
     .mockResolvedValue({ display_name: "audio.wav", resource: BGM });
   const resourceSelectAssets = vi.fn<OnePixApi["resource"]["selectAssets"]>()
@@ -911,7 +925,12 @@ function createApiHarness(
     },
     renderStyles: {
       async create() { throw new Error("not needed"); },
-      async list() { return { builtins: [], managed: [] }; },
+      async list() {
+        return {
+          builtins: [TEMPLATE, SECOND_TEMPLATE, PARAMETERIZED_STYLE_TEMPLATE],
+          managed: [],
+        };
+      },
       async propose() { throw new Error("not needed"); },
       async remove() { return { removed: true as const }; },
       async update() { throw new Error("not needed"); },
@@ -1328,7 +1347,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("routes New Task, Template, grouped History, and Settings through one adaptive workspace", async () => {
+  it("routes New Task, Styles, grouped History, and Settings through one adaptive workspace", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
     const workbench = renderWorkbench();
     await readyForm();
@@ -1348,11 +1367,12 @@ describe("Standard Quick Create", () => {
     await userEvent.click(within(main).getByRole("button", {
       name: "Rendering styles",
     }));
-    expect(await within(main).findByRole("heading", { name: "Rendering style preview" }))
+    expect(await within(main).findByRole("heading", { name: "Render styles" }))
       .toBeDefined();
     const context = screen.getByRole("complementary", { name: "Workspace context" });
-    expect(await within(context).findByRole("img", { name: "Editorial" })).toBeDefined();
-    await userEvent.click(within(main).getByRole("button", { name: "Use in Quick Create" }));
+    expect(await within(main).findByRole("img", { name: "Editorial" })).toBeDefined();
+    expect(within(context).queryByRole("img", { name: "Editorial" })).toBeNull();
+    await userEvent.click(within(main).getByRole("button", { name: "Use for task" }));
     expect(await within(main).findByRole("heading", { name: "Quick Create" }))
       .toBeDefined();
 
@@ -1426,6 +1446,160 @@ describe("Standard Quick Create", () => {
     expect(document.querySelector("#history")).toBeNull();
     expect(document.querySelector("#settings")).toBeNull();
     expect(screen.getByRole("heading", { name: "Project files" })).toBeDefined();
+    workbench.unmount();
+  });
+
+  it("fails closed for an obsolete historical style revision and never reuses its parameters", async () => {
+    const harness = createApiHarness();
+    const reusableSummary = historyTaskSummarySchema.parse({
+      ...PROJECT_HISTORY_TASK,
+      similar_task_available: true,
+    });
+    const staleTemplate = templateBundleRefSchema.parse({
+      ...TEMPLATE_REF,
+      digest: "e".repeat(64),
+    });
+    const reusableDetail = historyDetailSchema.parse({
+      ...PROJECT_HISTORY_DETAIL,
+      creation_preset: {
+        configuration: {
+          kind: "script",
+          speech: {
+            mode: "direct",
+            selection: SPEECH_SELECTION,
+            speed: 1,
+            voice_id: "alloy",
+          },
+          template: staleTemplate,
+          template_params: { accent: "#BADBAD" },
+          text_selection: TEXT_SELECTION,
+          visual: {
+            max_prompt_words: 60,
+            min_prompt_words: 30,
+            mode: "none",
+          },
+        },
+        draft: {
+          bgm_mode: "loop",
+          bgm_volume: 0.5,
+          concurrency: 1,
+          fps: 30,
+          kind: "script",
+          max_prompt_words: 60,
+          min_prompt_words: 30,
+          mode: "generate",
+          n_scenes: 5,
+          speech_speed: 1,
+          split_mode: "paragraph",
+          text: "Reuse the safe source text.",
+          title: "Historical task",
+        },
+        kind: "script",
+        project_id: PROJECT_WORKSPACE_ID,
+        schema_version: 1,
+        source_task_id: reusableSummary.task_id,
+        task_display_title: "Campaign status · New task",
+        warnings: [],
+      },
+      summary: reusableSummary,
+    });
+    harness.historyList.mockImplementation(async (query) =>
+      query.group?.kind === "project"
+        ? historyPageSchema.parse({
+          ...PROJECT_HISTORY_PAGE,
+          items: [reusableSummary],
+        })
+        : EMPTY_HISTORY_PAGE
+    );
+    harness.historyGet.mockResolvedValue(reusableDetail);
+    const workbench = renderWorkbench(harness);
+    const sidebar = await screen.findByTestId("project-sidebar");
+
+    await userEvent.click(within(sidebar).getByRole("button", {
+      name: "Expand Spring launch",
+    }));
+    await userEvent.click(await within(sidebar).findByRole("button", {
+      name: "Create a similar task from Campaign status",
+    }));
+
+    const style = await screen.findByRole("combobox", { name: "Rendering style" });
+    await waitFor(() => expect(style).toHaveProperty("value", ""));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(
+      "source rendering style revision is unavailable",
+    ));
+    expect(screen.getByRole("button", { name: "Create video" }))
+      .toHaveProperty("disabled", true);
+
+    await userEvent.selectOptions(style, JSON.stringify([
+      TEMPLATE.id,
+      TEMPLATE.version,
+      TEMPLATE.digest,
+    ]));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create video" }))
+      .not.toHaveProperty("disabled", true));
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
+    expect(JSON.stringify(harness.start.mock.calls[0]?.[1])).not.toContain("#BADBAD");
+    expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
+      input: { template: TEMPLATE_REF },
+    });
+    workbench.unmount();
+  });
+
+  it("does not convert a similar task from an unavailable project into a global draft", async () => {
+    const harness = createApiHarness();
+    vi.mocked(harness.api.project.list).mockResolvedValue([{
+      availability: "missing",
+      display_name: "Spring launch",
+      project_id: PROJECT_WORKSPACE_ID,
+      revision: 2,
+      schema_version: 1,
+    }]);
+    const reusableSummary = historyTaskSummarySchema.parse({
+      ...PROJECT_HISTORY_TASK,
+      similar_task_available: true,
+    });
+    const reusableDetail = historyDetailSchema.parse({
+      ...PROJECT_HISTORY_DETAIL,
+      creation_preset: {
+        configuration: {
+          kind: "motion",
+          parameters: { duration: 5 },
+          selection: VIDEO_SELECTION,
+        },
+        draft: { kind: "motion", prompt: "Slow push in" },
+        kind: "motion",
+        project_id: PROJECT_WORKSPACE_ID,
+        schema_version: 1,
+        source_task_id: reusableSummary.task_id,
+        task_display_title: "Campaign status · New task",
+        warnings: ["images_omitted"],
+      },
+      summary: reusableSummary,
+    });
+    harness.historyList.mockImplementation(async (query) =>
+      query.group?.kind === "project"
+        ? historyPageSchema.parse({
+          ...PROJECT_HISTORY_PAGE,
+          items: [reusableSummary],
+        })
+        : EMPTY_HISTORY_PAGE
+    );
+    harness.historyGet.mockResolvedValue(reusableDetail);
+    const workbench = renderWorkbench(harness);
+    const sidebar = await screen.findByTestId("project-sidebar");
+
+    await userEvent.click(within(sidebar).getByRole("button", { name: "Spring launch" }));
+    const main = screen.getByRole("main", { name: "onePix workbench" });
+    await userEvent.click(await within(main).findByRole("button", {
+      name: "Create a similar task from Campaign status",
+    }));
+
+    expect(await within(main).findByText(
+      "This task can no longer be reused.",
+    )).toBeDefined();
+    expect(within(main).queryByRole("heading", { name: "Quick Create" })).toBeNull();
+    expect(window.location.hash).toBe("#history");
     workbench.unmount();
   });
 
@@ -1656,7 +1830,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("immediately enters Quick Create from one exact preview template", async () => {
+  it("immediately enters Quick Create from one exact render style", async () => {
     const workbench = renderWorkbench();
     await readyForm();
 
@@ -1664,32 +1838,31 @@ describe("Standard Quick Create", () => {
     expect(document.querySelector("#tasks")).not.toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Rendering styles" }));
     expect(document.querySelector("#tasks")).toBeNull();
-    expect(document.querySelector("#templates")).not.toBeNull();
+    expect(screen.getByTestId("render-style-workbench")).toBeDefined();
 
-    const previewTemplate = await screen.findByRole("combobox", {
-      name: "Preview rendering style",
-    });
-    const secondTemplateKey = JSON.stringify([
-      SECOND_TEMPLATE.id,
-      SECOND_TEMPLATE.version,
-      SECOND_TEMPLATE.digest,
-    ]);
-    await userEvent.selectOptions(previewTemplate, secondTemplateKey);
-    await waitFor(() => expect((previewTemplate as HTMLSelectElement).value)
-      .toBe(secondTemplateKey));
-    await userEvent.click(screen.getByRole("button", {
-      name: "Use in Quick Create",
+    await userEvent.click(await screen.findByRole("button", {
+      name: "Select Product launch",
     }));
+    await userEvent.click(screen.getByRole("button", { name: "Use for task" }));
 
     expect(window.location.hash).toBe("#tasks");
     expect((screen.getByRole("combobox", { name: "Rendering style" }) as HTMLSelectElement).value)
       .toBe(JSON.stringify([
-        SECOND_TEMPLATE.id,
-        SECOND_TEMPLATE.version,
-        SECOND_TEMPLATE.digest,
+        PARAMETERIZED_STYLE_TEMPLATE.id,
+        PARAMETERIZED_STYLE_TEMPLATE.version,
+        PARAMETERIZED_STYLE_TEMPLATE.digest,
       ]));
     expect(screen.getByRole("button", { name: "Script" }).getAttribute("aria-pressed"))
       .toBe("true");
+    await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Reuse this style.");
+    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await waitFor(() => expect(workbench.harness.start).toHaveBeenCalledWith(
+      "task_quick_b",
+      expect.objectContaining({
+        input: expect.objectContaining({ template_params: { accent: "#087D77" } }),
+      }),
+      GLOBAL_WORKSPACE,
+    ));
     workbench.unmount();
   });
 
