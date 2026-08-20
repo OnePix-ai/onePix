@@ -1,18 +1,39 @@
-import type { ResourceRef } from "@onepix/domain";
+import type { CapabilitySelection } from "@onepix/application";
+import type { RendererCapabilityCatalog } from "@onepix/contracts";
+import {
+  defaultTaskTemplateDraft,
+  type ResourceRef,
+  type TaskId,
+  type TaskTemplateDraftV1,
+} from "@onepix/domain";
 import { AudioLines, Image, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
+import { CapabilityProfileSelect } from
+  "../providers/CapabilityProfileSelect.js";
+import { isProfileScopedVoiceSelection } from "../providers/provider-option.js";
+import {
+  VoiceSelect,
+  useProfileVoiceSelection,
+} from "../providers/VoiceSelect.js";
 import { createDigitalHumanPipelineRequest } from
   "./digital-human-request.js";
+import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
-type Api = Window["onePix"];
+type Api = WorkspaceScopedOnePixApi;
 type ImageRole = "character" | "product";
 
 export interface DigitalHumanFormProps {
   readonly active: boolean;
   readonly api: Api;
+  readonly capabilityCatalog: RendererCapabilityCatalog;
+  readonly capabilityCatalogLoading: boolean;
+  readonly fileReference?: DirectFileReferenceValue;
+  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "avatar" }>;
+  readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -23,6 +44,11 @@ export interface DigitalHumanFormProps {
 export function DigitalHumanForm({
   active,
   api,
+  capabilityCatalog,
+  capabilityCatalogLoading,
+  fileReference,
+  initialDraft,
+  onPreparedTaskIdChange,
   onStartFailed,
   onStarted,
   onStarting,
@@ -30,25 +56,38 @@ export function DigitalHumanForm({
   utilityReady,
 }: DigitalHumanFormProps): React.JSX.Element {
   const { t } = useI18n();
+  const draft = initialDraft ?? defaultTaskTemplateDraft("avatar");
   const [character, setCharacter] = useState<ResourceRef>();
   const [error, setError] = useState<MessageKey>();
   const [loading, setLoading] = useState(true);
-  const [mode, setMode] = useState<"custom" | "product">("product");
+  const [mode, setMode] = useState<"custom" | "product">(draft.mode);
   const [preparedTaskId, setPreparedTaskId] = useState<string>();
+  const [presenterSelection, setPresenterSelection] =
+    useState<CapabilitySelection>();
   const [product, setProduct] = useState<ResourceRef>();
-  const [productName, setProductName] = useState("");
+  const [productName, setProductName] = useState(draft.product_name);
   const [recoveryCycle, setRecoveryCycle] = useState(0);
   const [referenceAudio, setReferenceAudio] = useState<ResourceRef>();
-  const [script, setScript] = useState("");
-  const [speechSpeed, setSpeechSpeed] = useState(1.2);
+  const [script, setScript] = useState(draft.script);
+  const [speechSpeed, setSpeechSpeed] = useState(draft.speech_speed);
+  const [speechSelection, setSpeechSelection] =
+    useState<CapabilitySelection>();
   const [starting, setStarting] = useState(false);
-  const [userDirection, setUserDirection] = useState("");
-  const [voiceId, setVoiceId] = useState("zh-CN-YunjianNeural");
+  const [textSelection, setTextSelection] = useState<CapabilitySelection>();
+  const [userDirection, setUserDirection] = useState(draft.user_direction);
+  const [videoSelection, setVideoSelection] = useState<CapabilitySelection>();
+  const appliedFileReference = useRef<DirectFileReferenceValue | undefined>(undefined);
   const importGeneration = useRef({ audio: 0, character: 0, product: 0 });
   const mounted = useRef(false);
   const prepareGeneration = useRef(0);
   const startGeneration = useRef(0);
   const startInFlight = useRef(false);
+  const voice = useProfileVoiceSelection(
+    api.providers,
+    speechSelection,
+    isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
+    initialDraft?.voice_id,
+  );
 
   useEffect(() => {
     mounted.current = true;
@@ -87,6 +126,26 @@ export function DigitalHumanForm({
       },
     );
   }, [api, prepareCycle, recoveryCycle]);
+
+  useEffect(() => {
+    onPreparedTaskIdChange?.(preparedTaskId as TaskId | undefined);
+    return () => onPreparedTaskIdChange?.(undefined);
+  }, [onPreparedTaskIdChange, preparedTaskId]);
+
+  useEffect(() => {
+    if (
+      fileReference === undefined ||
+      fileReference.resource.task_id !== preparedTaskId ||
+      appliedFileReference.current === fileReference
+    ) return;
+    appliedFileReference.current = fileReference;
+    if (fileReference.mediaType.startsWith("audio/")) {
+      setReferenceAudio(fileReference.resource);
+    } else if (fileReference.mediaType.startsWith("image/")) {
+      if (character === undefined) setCharacter(fileReference.resource);
+      else setProduct(fileReference.resource);
+    }
+  }, [character, fileReference, preparedTaskId]);
 
   const selectImage = useCallback(async (role: ImageRole) => {
     const taskId = preparedTaskId;
@@ -151,19 +210,55 @@ export function DigitalHumanForm({
       setError("tasks.avatar.error.product");
       return;
     }
+    if (
+      speechSelection === undefined ||
+      voice.blocking ||
+      textSelection === undefined ||
+      videoSelection === undefined
+    ) {
+      setError("tasks.error.workflowUnavailable");
+      return;
+    }
     let request;
     try {
-      request = createDigitalHumanPipelineRequest({
+      const commonDraft = {
+        catalog: capabilityCatalog.entries,
         character,
-        mode,
         product,
         productName,
         referenceAudio,
         script,
-        speechSpeed,
+        speech: speechSelection.workflow_id === undefined
+          ? {
+              mode: "direct" as const,
+              selection: speechSelection,
+              speed: speechSpeed,
+              ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
+            }
+          : {
+              mode: "workflow" as const,
+              selection: speechSelection,
+              speed: speechSpeed,
+              ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
+            },
+        textSelection,
         userDirection,
-        voiceId,
-      });
+        videoSelection,
+        voiceAuthority: voice.authority,
+      };
+      if (mode === "product") {
+        if (presenterSelection === undefined) {
+          setError("tasks.error.workflowUnavailable");
+          return;
+        }
+        request = createDigitalHumanPipelineRequest({
+          ...commonDraft,
+          mode,
+          presenterSelection,
+        });
+      } else {
+        request = createDigitalHumanPipelineRequest({ ...commonDraft, mode });
+      }
     } catch {
       setError("tasks.error.formValues");
       return;
@@ -263,15 +358,52 @@ export function DigitalHumanForm({
             value={script}
           />
         </label>
-        <label className="field-label">
-          <span>{t("tasks.avatar.voice")}</span>
-          <input
-            disabled={controlsDisabled}
-            onChange={(event) => setVoiceId(event.currentTarget.value)}
-            type="text"
-            value={voiceId}
+        <CapabilityProfileSelect
+          capability="text"
+          defaultSelection={capabilityCatalog.defaults.text}
+          disabled={controlsDisabled || capabilityCatalogLoading}
+          entries={capabilityCatalog.entries}
+          label={`${t("tasks.avatar.narration")} provider`}
+          onChange={setTextSelection}
+          value={textSelection}
+        />
+        {mode === "product" ? (
+          <CapabilityProfileSelect
+            capability="image"
+            defaultSelection={capabilityCatalog.defaults.image}
+            disabled={controlsDisabled || capabilityCatalogLoading}
+            entries={capabilityCatalog.entries}
+            label={`${t("tasks.avatar.character")} provider`}
+            onChange={setPresenterSelection}
+            value={presenterSelection}
           />
-        </label>
+        ) : null}
+        <CapabilityProfileSelect
+          capability="video"
+          defaultSelection={capabilityCatalog.defaults.video}
+          disabled={controlsDisabled || capabilityCatalogLoading}
+          entries={capabilityCatalog.entries}
+          label={`${t("common.createVideo")} provider`}
+          onChange={setVideoSelection}
+          value={videoSelection}
+        />
+        <CapabilityProfileSelect
+          capability="speech"
+          defaultSelection={capabilityCatalog.defaults.speech}
+          disabled={controlsDisabled || capabilityCatalogLoading}
+          entries={capabilityCatalog.entries}
+          label={t("tasks.speech")}
+          onChange={setSpeechSelection}
+          value={speechSelection}
+        />
+        <VoiceSelect
+          disabled={controlsDisabled}
+          errorLabel={t("providers.voiceCatalogUnavailable")}
+          label={t("tasks.avatar.voice")}
+          loadingLabel={t("common.loading")}
+          staleLabel={t("providers.voiceCatalogStale")}
+          state={voice}
+        />
         <label className="field-label range-field">
           <span>{t("tasks.speechSpeed")}</span>
           <input
@@ -315,8 +447,14 @@ export function DigitalHumanForm({
           className="action-button"
           disabled={
             !utilityReady ||
+            capabilityCatalogLoading ||
             loading ||
             preparedTaskId === undefined ||
+            (mode === "product" && presenterSelection === undefined) ||
+            speechSelection === undefined ||
+            voice.blocking ||
+            textSelection === undefined ||
+            videoSelection === undefined ||
             controlsDisabled
           }
           type="submit"

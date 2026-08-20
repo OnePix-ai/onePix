@@ -8,7 +8,7 @@ const shaPatterns = Object.freeze({
   "SHA-256": /^[a-f0-9]{64}$/u,
   "SHA-512": /^[a-f0-9]{128}$/u,
 });
-const binaryKinds = new Set(["ffmpeg-runtime", "font", "template"]);
+const binaryKinds = new Set(["ffmpeg-runtime", "font", "native-fs-guard", "template"]);
 const forbiddenLicenses = new Set([
   "NOASSERTION",
   "NONE",

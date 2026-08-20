@@ -7,7 +7,7 @@ import {
   type CredentialLease,
   type GenerationArtifactRef,
   type ModelDescriptor,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type WorkflowCancelRequest,
   type WorkflowCollectRequest,
   type WorkflowSubmitRequest,
@@ -54,8 +54,10 @@ const MODEL: ModelDescriptor = {
   version: "2026-07-31",
 };
 
-const PROFILE: SafeProviderProfile = {
+const PROFILE: SafeProviderProfileV4 = {
   adapter: ADAPTER,
+  alias: "runninghub",
+  config: {},
   credential_kind: "bearer",
   credential_ref: "credential_01j00000000000000000000000",
   display_name: "RunningHub",
@@ -79,6 +81,8 @@ const PROFILE: SafeProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "runninghub",
   result_origins: ["https://www.runninghub.cn"],
+  template_id: "runninghub",
+  template_version: 1,
 };
 
 const SOURCE_RESULT = compileRunningHubSource({
@@ -260,7 +264,7 @@ const BUNDLE_TAMPERS: readonly {
 async function refreshedBundle(
   http: FakeHttp,
   options: Parameters<typeof prompt>[0] = {},
-  profile: SafeProviderProfile = PROFILE,
+  profile: SafeProviderProfileV4 = PROFILE,
 ): Promise<RunningHubWorkflowBundle> {
   http.responses.push(jsonResponse({ code: 0, data: { prompt: prompt(options) }, msg: "SUCCESS" }));
   return refreshRunningHubWorkflow(
@@ -280,6 +284,7 @@ function submitRequest(overrides: Partial<WorkflowSubmitRequest> = {}): Workflow
     resources: [RESOURCE],
     selection: {
       model_id: MODEL.model_id,
+      profile_id: PROFILE.profile_id,
       provider_id: MODEL.provider_id,
       workflow_id: SOURCE.workflow_id,
     },
@@ -292,6 +297,7 @@ function collectRequest(overrides: Partial<WorkflowCollectRequest> = {}): Workfl
   return {
     correlation_id: CORRELATION_ID,
     external_task_ref: REMOTE_TASK_ID,
+    profile_id: PROFILE.profile_id,
     task_id: TASK_ID,
     ...overrides,
   };
@@ -301,6 +307,7 @@ function cancelRequest(overrides: Partial<WorkflowCancelRequest> = {}): Workflow
   return {
     correlation_id: CORRELATION_ID,
     external_task_ref: REMOTE_TASK_ID,
+    profile_id: PROFILE.profile_id,
     task_id: TASK_ID,
     ...overrides,
   };
@@ -407,7 +414,7 @@ describe("RunningHub metadata refresh", () => {
     const digest = runningHubProviderDigest(PROFILE);
     expect(runningHubProviderDigest({ ...PROFILE, enabled: false })).toBe(digest);
 
-    const changedProfiles: readonly SafeProviderProfile[] = [
+    const changedProfiles: readonly SafeProviderProfileV4[] = [
       { ...PROFILE, credential_ref: "credential_01j00000000000000000000001" },
       { ...PROFILE, display_name: "RunningHub renamed" },
       {
@@ -936,7 +943,7 @@ describe("RunningHub workflow execution", () => {
     const shortProfile = {
       ...PROFILE,
       limits: { ...PROFILE.limits, total_timeout_ms: 60 },
-    } satisfies SafeProviderProfile;
+    } satisfies SafeProviderProfileV4;
     const bundle = await refreshedBundle(http, { includeResource: false }, shortProfile);
     http.responses.push(jsonResponse({ code: 0, data: { taskId: REMOTE_TASK_ID }, msg: "success" }));
     for (let index = 0; index < 10; index += 1) {
@@ -965,6 +972,7 @@ describe("RunningHub workflow execution", () => {
     await bindings.bind({
       adapter: ADAPTER,
       external_task_ref: REMOTE_TASK_ID,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       submitted_at: new Date(1_752_000_000_000).toISOString(),
       task_id: TASK_ID,
@@ -1014,7 +1022,7 @@ describe("RunningHub workflow execution", () => {
           mapping: { descriptor: { digest: bundle.descriptor.digest } },
         },
       }],
-      schema_version: 2,
+      schema_version: 3,
     });
     expect(JSON.stringify(value)).not.toMatch(
       /api.?key|authorization|credential_ref|secret/iu,
@@ -1048,6 +1056,7 @@ describe("RunningHub workflow execution", () => {
     await bindings.bind({
       adapter: ADAPTER,
       external_task_ref: REMOTE_TASK_ID,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       submitted_at: new Date(clock.now()).toISOString(),
       task_id: TASK_ID,
@@ -1092,6 +1101,7 @@ describe("RunningHub workflow execution", () => {
     await bindings.bind({
       adapter: ADAPTER,
       external_task_ref: secondExternalTaskRef,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       submitted_at: new Date(clock.now()).toISOString(),
       task_id: OTHER_TASK_ID,
@@ -1144,6 +1154,7 @@ describe("RunningHub workflow execution", () => {
     await bindings.bind({
       adapter: ADAPTER,
       external_task_ref: REMOTE_TASK_ID,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       submitted_at: new Date(1_752_000_000_000).toISOString(),
       task_id: OTHER_TASK_ID,

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { lstat, mkdir, realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, normalize } from "node:path";
 
 import {
@@ -9,16 +9,26 @@ import {
   digitalHumanInputSchema,
   imageToVideoInputSchema,
   standardInputSchema,
+  type CapabilitySelection,
 } from "@onepix/application";
-import { createProviderConfigSnapshot } from "@onepix/provider-adapters";
+import {
+  createProviderConfigSnapshot,
+  listProviderTemplates,
+} from "@onepix/provider-adapters";
 import {
   productIdentity,
   utilityCommandSchema,
   type HistoryMediaDescriptorV1,
   type HistoryMediaRefV1,
   type UtilityCommand,
+  type UtilityEvent,
 } from "@onepix/contracts";
-import type { ArtifactRef, PlaybackRef, PreviewRef } from "@onepix/domain";
+import {
+  resourceRefSchema,
+  type ArtifactRef,
+  type PlaybackRef,
+  type PreviewRef,
+} from "@onepix/domain";
 import {
   BrowserWindow,
   MessageChannelMain,
@@ -28,17 +38,31 @@ import {
   protocol,
   safeStorage,
   session,
+  shell,
   utilityProcess,
   webFrameMain,
 } from "electron";
 import {
-  ImmutableTemplateBundleLoader,
+  CompositeTemplateBundleLoader,
+  CompositeTemplateCatalog,
   ImmutableTemplateCatalog,
+  ManagedRenderStyleBundleCompiler,
 } from "@onepix/resources/node";
-import { resourceRefSchema } from "@onepix/domain";
-import { FileDocumentStore, TaskResourceStore } from "@onepix/persistence";
+import {
+  FileDocumentStore,
+  FsProjectRepository,
+  FsRenderStyleRepository,
+  FsTaskTemplateRepository,
+  FsTaskResourceUsageStore,
+  FsTaskWorkspaceStore,
+  TaskResourceStore,
+  type DocumentCreationReceipt,
+} from "@onepix/persistence";
 
 import { createAtomicFileAdapter } from "./atomic-file-adapter.js";
+import { prepareOnePixUserDataLayout } from "./onepix-user-data-bootstrap.js";
+import { OnePixCacheService } from "./onepix-cache-service.js";
+import { ingestProjectAgentDocument } from "./project-agent-ingestion.js";
 import { applyDeterministicElectronColorProfile } from "./electron-color-profile.js";
 import {
   createMainWindow,
@@ -47,6 +71,7 @@ import {
   type MainWindowController,
 } from "./create-main-window.js";
 import { ResourceImportService } from "./resource-import-service.js";
+import { RenderStyleService } from "./render-style-service.js";
 import { CredentialService } from "./credential-service.js";
 import {
   ElectronIpcMainAdapter,
@@ -65,6 +90,8 @@ import {
   registerIpcHandlers,
   type IpcHandlerDependencies,
 } from "./ipc-handlers.js";
+import { createE2eRendererCapabilityCatalog } from
+  "./provider-capability-catalog.js";
 import {
   canonicalizeProtocolRoot,
   registerProtocolHandlers,
@@ -107,19 +134,26 @@ import { PersistentSettingsService } from "./settings-service.js";
 import { PersistentProviderCredentialService } from "./provider-credential-service.js";
 import { ProviderConfigurationCoordinator } from
   "./provider-configuration-coordinator.js";
+import { ProviderVoiceCatalogStore } from
+  "./provider-voice-catalog-store.js";
 import {
   ProviderCredentialBridgeHost,
   openProviderCredentialBridgeGeneration,
 } from "./provider-credential-bridge-host.js";
-import { migrateLegacyProviderSettings } from "./provider-settings-migration.js";
 import { PersistentProviderSettingsService } from "./provider-settings-service.js";
 import { ProviderUtilityClient } from "./provider-utility-client.js";
 import { HistoryUtilityClient } from "./history-utility-client.js";
+import { LibraryUtilityClient } from "./library-utility-client.js";
 import { AgentUtilityClient } from "./agent-utility-client.js";
 import {
   AgentDocumentGrantReader,
   AgentDocumentImportService,
 } from "./agent-document-import-service.js";
+import { ProjectFileService } from "./project-file-service.js";
+import { ProjectPreviewProtocol } from "./project-preview-protocol.js";
+import { ProjectService } from "./project-service.js";
+import { TaskTemplateService } from "./task-template-service.js";
+import { NativeProjectMutationLease } from "./project-mutation-lease.js";
 import { resolveHistoryVideoSaveSelection } from
   "./history-video-save-selection.js";
 import { UtilitySupervisor } from "./utility-supervisor.js";
@@ -141,6 +175,8 @@ import {
   type CredentialBridgeMessagePort,
 } from "../shared/provider-credential-bridge.js";
 import { readUtilityFixtureCapabilitySetting } from "../utility-execution-mode.js";
+import { NativeFsGuardClient } from "../native-fs-guard/client.js";
+import { nativeFsGuardTarget } from "../native-fs-guard/startup.js";
 
 declare const __ONEPIX_UPDATE_SIGNATURE_POLICY__: UpdateSignaturePolicy;
 
@@ -160,6 +196,9 @@ const providerCatalog = Object.freeze({
     transport_kinds: Object.freeze(["https"] as const),
   })]),
 });
+const providerTemplateCatalog = Object.freeze({
+  list: () => listProviderTemplates(),
+});
 
 const e2eNavigationState = {
   blockedNavigationUrls: [] as string[],
@@ -178,12 +217,18 @@ const e2eNavigationState = {
     pipelineId: string;
     pipelineVersion: string;
     providerSnapshotId: string;
+    selections: Array<{
+      purpose: string;
+      selection: CapabilitySelection;
+    }>;
     speechMode: string;
     taskId: string;
     visualProvider: string | null;
+    voiceId?: string;
   }>,
   trustedDocumentGeneration: 0,
 };
+const e2eAgentTaskIds = new Set<string>();
 
 protocol.registerSchemesAsPrivileged(privilegedProtocolSchemes);
 
@@ -203,6 +248,7 @@ interface DesktopOwnership {
   ipc: ReturnType<typeof registerIpcHandlers> | undefined;
   historyMediaAccess: HistoryMediaAccessController | undefined;
   historyUtility: HistoryUtilityClient | undefined;
+  libraryUtility: LibraryUtilityClient | undefined;
   playbackAccess: PlaybackAccessController | undefined;
   previewAccess: PreviewAccessController | undefined;
   providerUtility: ProviderUtilityClient | undefined;
@@ -224,6 +270,7 @@ const ownership: DesktopOwnership = {
   ipc: undefined,
   historyMediaAccess: undefined,
   historyUtility: undefined,
+  libraryUtility: undefined,
   playbackAccess: undefined,
   previewAccess: undefined,
   providerUtility: undefined,
@@ -267,7 +314,11 @@ async function bootstrap(): Promise<void> {
     ),
   );
 
-  const appRoot = normalize(app.getAppPath());
+  const appRoot = normalize(
+    app.isPackaged
+      ? app.getAppPath()
+      : join(import.meta.dirname, "..", ".."),
+  );
   const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
     app.isPackaged ? "packaged" : "development",
     process.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES,
@@ -315,10 +366,98 @@ async function bootstrap(): Promise<void> {
           : join(appRoot, "..", "..", "resources"),
       ),
   );
-  const userDataRoot = normalize(app.getPath("userData"));
-  const tasksRoot = join(userDataRoot, "onepix", "tasks");
-  await mkdir(tasksRoot, { recursive: true });
+  const layout = await prepareOnePixUserDataLayout(app.getPath("home"));
+  const cacheService = new OnePixCacheService({
+    cacheRoot: layout.cacheRoot,
+    async confirm(status) {
+      const result = await dialog.showMessageBox({
+        buttons: ["Clear cache", "Cancel"],
+        cancelId: 1,
+        defaultId: 1,
+        detail: `${status.entries} entries, ${status.bytes} bytes`,
+        message: "Clear onePix cache?",
+        noLink: true,
+        type: "warning",
+      });
+      return result.response === 0;
+    },
+  });
+  const tasksRoot = layout.tasksRoot;
+  const globalWorkspaceRoot = layout.workspaceRoot;
+  const projectLeaseRoot = layout.projectLeasesRoot;
   const taskResourceStore = new TaskResourceStore(tasksRoot);
+  const taskResourceUsage = new FsTaskResourceUsageStore(tasksRoot);
+  const taskWorkspaces = new FsTaskWorkspaceStore(tasksRoot);
+  const projects = new FsProjectRepository(layout.projectsRoot);
+  const renderStyles = new FsRenderStyleRepository(layout.renderStylesRoot);
+  const taskTemplates = new FsTaskTemplateRepository(layout.taskTemplatesRoot);
+  const agentDocuments = new FileDocumentStore(layout.agentRoot);
+  const projectPreviewProtocol = new ProjectPreviewProtocol({
+    clock: { now: () => new Date() },
+    globalWorkspaceRoot,
+    nextPreviewId: () =>
+      `project_preview_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    projects,
+  });
+  const projectFiles = new ProjectFileService({
+    agentDocuments: {
+      deleteIfOwned: (ownership) =>
+        agentDocuments.deleteIfOwned(ownership as DocumentCreationReceipt),
+      ingest: (input) => ingestProjectAgentDocument(agentDocuments, input),
+    },
+    globalWorkspaceRoot,
+    previewProtocol: projectPreviewProtocol,
+    projects,
+    resources: taskResourceStore,
+    shell: {
+      openPath: (path) => shell.openPath(path),
+    },
+  });
+  const projectMutationLease = new NativeProjectMutationLease(
+    new NativeFsGuardClient({
+      leaseRoot: projectLeaseRoot,
+      resourcesRoot,
+      target: nativeFsGuardTarget(process.platform, process.arch),
+    }),
+  );
+  const projectService = new ProjectService({
+    clock: { now: () => new Date() },
+    files: projectFiles,
+    nextProjectId: () =>
+      `project_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    nextSelectionId: () =>
+      `project_selection_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    mutationLease: projectMutationLease,
+    picker: {
+      async showOpenDialog() {
+        const result = await dialog.showOpenDialog({
+          properties: ["openDirectory"],
+        });
+        return { canceled: result.canceled, filePaths: [...result.filePaths] };
+      },
+    },
+    projects,
+    workspaces: taskWorkspaces,
+  });
+  const taskTemplateService = new TaskTemplateService({
+    clock: { now: () => new Date() },
+    nextTaskTemplateId: () =>
+      `task_template_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    projects,
+    templates: taskTemplates,
+  });
+  const packagedTemplateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
+  const renderStyleService = new RenderStyleService({
+    builtins: packagedTemplateCatalog,
+    clock: { now: () => new Date() },
+    compiler: new ManagedRenderStyleBundleCompiler(
+      resourcesRoot,
+      layout.renderStylesRoot,
+    ),
+    nextRenderStyleId: () =>
+      `render_style_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    styles: renderStyles,
+  });
   const resourceImport = new ResourceImportService({
     dialog: {
       showOpenDialog: async (options) => {
@@ -450,6 +589,7 @@ async function bootstrap(): Promise<void> {
     previewMediaHandler: createPreviewProtocolHandler({
       registry: previewRegistry,
     }),
+    projectPreviewHandler: projectPreviewProtocol.handle,
     protocol: {
       handle: (scheme, handler) => {
         protocol.handle(scheme, (request) =>
@@ -476,41 +616,68 @@ async function bootstrap(): Promise<void> {
       new Uint8Array(safeStorage.encryptString(plaintext)),
     isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
   };
-  const legacyCredentialService = new CredentialService(
-    safeStorageAdapter,
-    createAtomicFileAdapter(userDataRoot, "credentials.bin"),
-  );
+  let providerRemovalControl: ProviderUtilityClient | undefined;
   const providerCredentials = new PersistentProviderCredentialService(
     new CredentialService(
       safeStorageAdapter,
-      createAtomicFileAdapter(userDataRoot, "provider-credentials.bin"),
+      createAtomicFileAdapter(layout.configRoot, "credentials.bin"),
     ),
     () => `credential_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    {
+      protectRemovalReservation: (reservationId) => {
+        if (providerRemovalControl === undefined) {
+          return Promise.reject(new Error("Provider Utility is unavailable"));
+        }
+        return providerRemovalControl.protectRemovalReservation(reservationId);
+      },
+      releaseRemovalReservation: (reservationId) => {
+        if (providerRemovalControl === undefined) return Promise.resolve();
+        return providerRemovalControl.releaseRemovalReservation(reservationId);
+      },
+      renewRemovalReservation: (reservationId) => {
+        if (providerRemovalControl === undefined) {
+          return Promise.reject(new Error("Provider Utility is unavailable"));
+        }
+        return providerRemovalControl.renewRemovalReservation(reservationId);
+      },
+      reserveCredentialRemoval: (reference) => {
+        if (providerRemovalControl === undefined) {
+          return Promise.reject(new Error("Provider Utility is unavailable"));
+        }
+        return providerRemovalControl.reserveCredentialRemoval(reference);
+      },
+    },
   );
-  const ordinarySettings = new PersistentSettingsService(
-    createAtomicFileAdapter(userDataRoot, "settings.json"),
-  );
+  const settingsFile = createAtomicFileAdapter(layout.configRoot, "settings.json", {
+    previous: { fileName: "settings.json.previous", root: layout.backupsRoot },
+  });
+  await settingsFile.writeNewAtomic(new TextEncoder().encode("{}"));
+  const ordinarySettings = new PersistentSettingsService(settingsFile);
   const providerSettings = await PersistentProviderSettingsService.create({
     createSnapshot: createProviderConfigSnapshot,
     credentials: providerCredentials,
-    file: createAtomicFileAdapter(userDataRoot, "providers.json"),
+    file: createAtomicFileAdapter(layout.configRoot, "providers.json", {
+      previous: { fileName: "providers.json.previous", root: layout.backupsRoot },
+    }),
     nextPreparedSettingsId: () =>
       `prepared_provider_settings_${randomUUID()}`,
     nextProfileId: () =>
       `provider_profile_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
   });
-  await migrateLegacyProviderSettings({
-    credentials: providerCredentials,
-    legacyCredentials: legacyCredentialService,
-    ordinarySettings,
-    providers: providerSettings,
-  });
+  const providerVoiceCatalogs = new ProviderVoiceCatalogStore(
+    createAtomicFileAdapter(layout.configRoot, "voice-catalogs.json", {
+      previous: {
+        fileName: "voice-catalogs.json.previous",
+        root: layout.backupsRoot,
+      },
+    }),
+  );
   const supervisor = new UtilitySupervisor({
     clock: { now: () => new Date() },
     createChild: () =>
       forkElectronUtilityChild(
         appRoot,
-        userDataRoot,
+        layout.root,
         resourcesRoot,
         app.isPackaged,
         utilityProcess as unknown as UtilityProcessForkAdapter,
@@ -563,6 +730,10 @@ async function bootstrap(): Promise<void> {
       onGenerationDisposed: (listener) =>
         supervisor.onGenerationDisposed(listener),
       onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+      protectProviderRemoval: (reservationId) =>
+        supervisor.protectProviderRemoval(reservationId),
+      releaseProviderRemoval: (reservationId) =>
+        supervisor.releaseProviderRemoval(reservationId),
       request: (command) => supervisor.request(command),
       restart() {
         if (!supervisor.crashCurrentChild()) {
@@ -576,6 +747,7 @@ async function bootstrap(): Promise<void> {
       setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
     },
   });
+  providerRemovalControl = providerUtility;
   ownership.providerUtility = providerUtility;
   const historyUtility = new HistoryUtilityClient({
     clock: { now: () => new Date() },
@@ -595,6 +767,23 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.historyUtility = historyUtility;
+  const libraryUtility = new LibraryUtilityClient({
+    clock: { now: () => new Date() },
+    nextRequestId: () =>
+      `library_request_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    supervisor: {
+      onGenerationDisposed: (listener) =>
+        supervisor.onGenerationDisposed(listener),
+      onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+      request: (command) => supervisor.request(command),
+      subscribe: (listener) => supervisor.subscribe(listener),
+    },
+    timer: {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    },
+  });
+  ownership.libraryUtility = libraryUtility;
   const agentUtility = new AgentUtilityClient({
     clock: { now: () => new Date() },
     nextRequestId: () =>
@@ -613,7 +802,6 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.agentUtility = agentUtility;
-  const agentDocuments = new FileDocumentStore(join(userDataRoot, "onepix", "agent"));
   const agentDocumentImport = new AgentDocumentImportService({
     documents: agentDocuments,
     nextDocumentId: () =>
@@ -646,9 +834,11 @@ async function bootstrap(): Promise<void> {
   );
   await providerUtility.waitUntilReady(providerSettings.current().snapshot_id);
   const providerConfiguration = new ProviderConfigurationCoordinator({
+    credentials: providerCredentials,
     initialSnapshotId: providerSettings.current().snapshot_id,
     settings: providerSettings,
     utility: providerUtility,
+    voiceCatalogs: providerVoiceCatalogs,
   });
   const updateActivity = new WorkflowActivityGate({
     isReady: () => supervisor.isReady(),
@@ -678,8 +868,15 @@ async function bootstrap(): Promise<void> {
   ownership.updateCoordinator = updateCoordinator;
 
   const renderGrantRegistry = new RenderGrantRegistry();
-  const templateLoader = new ImmutableTemplateBundleLoader(resourcesRoot);
-  const templateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
+  const templateLoader = new CompositeTemplateBundleLoader(
+    resourcesRoot,
+    layout.renderStylesRoot,
+  );
+  const templateCatalog = new CompositeTemplateCatalog(
+    resourcesRoot,
+    layout.renderStylesRoot,
+    renderStyles,
+  );
   const renderBridge = new MainRenderBridge({
     clock: { now: () => new Date() },
     createChannel: createElectronRenderBridgeChannel,
@@ -732,7 +929,7 @@ async function bootstrap(): Promise<void> {
   ownership.renderSubscription = supervisor.subscribe((event) => {
     if (standardPipelineE2eFixtures) {
       appendFileSync(
-        join(userDataRoot, "onepix", "standard-pipeline-fixture-utility-events.jsonl"),
+        join(layout.cacheRoot, "standard-pipeline-fixture-utility-events.jsonl"),
         `${JSON.stringify(event)}\n`,
         "utf8",
       );
@@ -758,6 +955,7 @@ async function bootstrap(): Promise<void> {
       documentImport: agentDocumentImport,
     },
     appOrigin: trustedAppOrigin,
+    cacheService,
     clock: { now: () => new Date() },
     frameResolver: createElectronCurrentFrameResolver(webFrameMain),
     ipcMain: ipcAdapter,
@@ -866,6 +1064,15 @@ async function bootstrap(): Promise<void> {
       },
     },
     historyUtility,
+    libraryUtility,
+    resourceUsage: {
+      async load(taskId, signal) {
+        signal?.throwIfAborted();
+        const usage = await taskResourceUsage.load(taskId);
+        signal?.throwIfAborted();
+        return usage;
+      },
+    },
     nextHistoryExportGrantId: () =>
       `history_grant_${randomUUID().replaceAll("-", "")}`,
     nextHistoryImportGrantId: () =>
@@ -876,7 +1083,27 @@ async function bootstrap(): Promise<void> {
     nextTaskId,
     playbackAccess,
     previewAccess,
+    project: projectService,
+    renderStyles: {
+      create: (input, signal) => renderStyleService.create(input, signal),
+      list: (signal) => renderStyleService.list(signal),
+      propose: (request, snapshot, signal) =>
+        agentUtility.proposeRenderStyle(request, snapshot, signal),
+      remove: (input, signal) => renderStyleService.remove(input, signal),
+      update: (input, signal) => renderStyleService.update(input, signal),
+    },
+    taskTemplates: taskTemplateService,
     providerCatalog,
+    ...(standardPipelineE2eFixtures
+      ? {
+          rendererCapabilityCatalog: {
+            current: () => createE2eRendererCapabilityCatalog(
+              providerSettings.current(),
+            ),
+          },
+        }
+      : {}),
+    providerTemplateCatalog,
     providerConfiguration,
     providerCredentials,
     providerSettings,
@@ -900,6 +1127,7 @@ async function bootstrap(): Promise<void> {
                   pipelineId: command.input.pipeline_id,
                   pipelineVersion: command.input.pipeline_version,
                   providerSnapshotId: providerSettings.current().snapshot_id,
+                  selections: [diagnosticSelection("video", input.selection)],
                   speechMode: "none",
                   taskId: command.task_id,
                   visualProvider: input.selection.provider_id,
@@ -914,6 +1142,7 @@ async function bootstrap(): Promise<void> {
                   pipelineId: command.input.pipeline_id,
                   pipelineVersion: command.input.pipeline_version,
                   providerSnapshotId: providerSettings.current().snapshot_id,
+                  selections: [diagnosticSelection("video", input.selection)],
                   speechMode: "none",
                   taskId: command.task_id,
                   visualProvider: input.selection.provider_id,
@@ -926,11 +1155,34 @@ async function bootstrap(): Promise<void> {
                 : command.input.pipeline_id === "digital-human"
                   ? digitalHumanInputSchema.parse(command.input.input)
                   : standardInputSchema.parse(command.input.input);
+              const selections = "analysis_selection" in input
+                ? [
+                    diagnosticSelection("analysis", input.analysis_selection),
+                    diagnosticSelection("text", input.text_selection),
+                    diagnosticSelection("speech", input.speech.selection),
+                  ]
+                : "video" in input
+                ? [
+                    diagnosticSelection("text", input.text_selection),
+                    diagnosticSelection("speech", input.speech.selection),
+                    ...(input.mode === "product"
+                      ? [diagnosticSelection("presenter", input.presenter.selection)]
+                      : []),
+                    diagnosticSelection("video", input.video.selection),
+                  ]
+                : [
+                    diagnosticSelection("text", input.text_selection),
+                    diagnosticSelection("speech", input.speech.selection),
+                    ...("mode" in input.visual
+                      ? []
+                      : [diagnosticSelection("visual", input.visual)]),
+                  ];
               e2eNavigationState.taskStarts.push({
                 mode: "mode" in input ? input.mode : "asset-based",
                 pipelineId: command.input.pipeline_id,
                 pipelineVersion: command.input.pipeline_version,
                 providerSnapshotId: providerSettings.current().snapshot_id,
+                selections,
                 speechMode: input.speech.mode,
                 taskId: command.task_id,
                 visualProvider: "video" in input
@@ -942,11 +1194,20 @@ async function bootstrap(): Promise<void> {
                   : input.animation.mode === "provider"
                     ? input.animation.selection.provider_id
                     : null,
+                ...(input.speech.voice_id === undefined
+                  ? {}
+                  : { voiceId: input.speech.voice_id }),
               });
             }
             supervisor.request(command);
           },
-          subscribe: (listener) => supervisor.subscribe(listener),
+          subscribe: (listener) => supervisor.subscribe((event) => {
+            recordE2eAgentTaskStart(
+              event,
+              providerSettings.current().snapshot_id,
+            );
+            listener(event);
+          }),
         }
       : supervisor,
     utilityHealth: {
@@ -999,7 +1260,7 @@ async function shutdownDesktop(): Promise<void> {
   const ipc = ownership.ipc;
   ownership.ipc = undefined;
   try {
-    ipc?.dispose();
+    await ipc?.closeAndDrainProviderWrites();
   } catch {
     logger.error("desktop.ipc_cleanup_failed");
   }
@@ -1042,6 +1303,14 @@ async function shutdownDesktop(): Promise<void> {
     historyUtility?.dispose();
   } catch {
     logger.error("history.utility_cleanup_failed");
+  }
+
+  const libraryUtility = ownership.libraryUtility;
+  ownership.libraryUtility = undefined;
+  try {
+    libraryUtility?.dispose();
+  } catch {
+    logger.error("library.utility_cleanup_failed");
   }
 
   const historyMediaAccess = ownership.historyMediaAccess;
@@ -1330,9 +1599,14 @@ function snapshotDesktopDiagnostics(): {
     pipelineId: string;
     pipelineVersion: string;
     providerSnapshotId: string;
+    selections: readonly {
+      purpose: string;
+      selection: CapabilitySelection;
+    }[];
     speechMode: string;
     taskId: string;
     visualProvider: string | null;
+    voiceId?: string;
   }[];
   trustedDocumentGeneration: number;
   utilityReady: boolean;
@@ -1359,12 +1633,74 @@ function snapshotDesktopDiagnostics(): {
       e2eNavigationState.historyVideoSaveFixtureCapabilities,
     historyVideoSaveSelections: e2eNavigationState.historyVideoSaveSelections,
     restoreFailures: e2eNavigationState.restoreFailures,
-    taskStarts: e2eNavigationState.taskStarts.map((start) => ({ ...start })),
+    taskStarts: e2eNavigationState.taskStarts.map((start) => ({
+      ...start,
+      selections: start.selections.map(({ purpose, selection }) => ({
+        purpose,
+        selection: { ...selection },
+      })),
+    })),
     trustedDocumentGeneration: e2eNavigationState.trustedDocumentGeneration,
     utilityReady: ownership.supervisor?.isReady() ?? false,
     webContentsId: window?.webContents.id,
     windowId: window?.id,
   };
+}
+
+function diagnosticSelection(
+  purpose: string,
+  selection: CapabilitySelection,
+): { purpose: string; selection: CapabilitySelection } {
+  return {
+    purpose,
+    selection: {
+      model_id: selection.model_id,
+      profile_id: selection.profile_id,
+      provider_id: selection.provider_id,
+      ...(selection.workflow_id === undefined
+        ? {}
+        : { workflow_id: selection.workflow_id }),
+    },
+  };
+}
+
+function recordE2eAgentTaskStart(
+  event: UtilityEvent,
+  providerSnapshotId: string,
+): void {
+  if (event.type !== "agent.status") return;
+  const session = event.event.session;
+  if (
+    session.status !== "started" ||
+    session.pipeline_task_id === undefined ||
+    session.plan === undefined ||
+    e2eAgentTaskIds.has(session.pipeline_task_id)
+  ) {
+    return;
+  }
+  e2eAgentTaskIds.add(session.pipeline_task_id);
+  const selections = session.plan.capability_selections.map((planned) => {
+    const { purpose, ...selection } = planned;
+    return diagnosticSelection(purpose, selection);
+  });
+  const speech = session.plan.capability_selections.find(
+    ({ purpose }) => purpose === "speech",
+  );
+  const visual = session.plan.capability_selections.find(({ purpose }) =>
+    purpose === "visual" || purpose === "video" || purpose === "animation"
+  );
+  e2eNavigationState.taskStarts.push({
+    mode: "agent",
+    pipelineId: session.plan.pipeline.id,
+    pipelineVersion: session.plan.pipeline.version,
+    providerSnapshotId,
+    selections,
+    speechMode: speech === undefined
+      ? "none"
+      : speech.workflow_id === undefined ? "direct" : "workflow",
+    taskId: session.pipeline_task_id,
+    visualProvider: visual?.provider_id ?? null,
+  });
 }
 
 async function canonicalE2eFixtureDirectory(value: unknown): Promise<string> {

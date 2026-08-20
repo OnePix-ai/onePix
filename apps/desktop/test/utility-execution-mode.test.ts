@@ -5,6 +5,7 @@ import {
   readUtilityAgentFixtureSetting,
   readUtilityBatchFixtureSetting,
   readUtilityFixtureCapabilitySetting,
+  readUtilityProviderTaskFixtureSetting,
 } from "../src/utility-execution-mode.js";
 
 describe("Utility execution mode", () => {
@@ -82,6 +83,34 @@ describe("Utility execution mode", () => {
     }
     expect(() => readUtilityAgentFixtureSetting("development", "1", "true"))
       .toThrow("Utility Agent fixture setting is invalid");
+  });
+
+  it("enables provider-task fixtures only behind every unpackaged E2E guard", () => {
+    expect(readUtilityProviderTaskFixtureSetting(
+      "development",
+      "1",
+      true,
+      "1",
+    )).toBe(true);
+    for (const candidate of [
+      ["packaged", "1", true, "1"],
+      ["development", undefined, true, "1"],
+      ["development", "1", false, "1"],
+      ["development", "1", true, undefined],
+    ] as const) {
+      expect(readUtilityProviderTaskFixtureSetting(
+        candidate[0],
+        candidate[1],
+        candidate[2],
+        candidate[3],
+      )).toBe(false);
+    }
+    expect(() => readUtilityProviderTaskFixtureSetting(
+      "development",
+      "1",
+      true,
+      "true",
+    )).toThrow("Utility provider-task fixture setting is invalid");
   });
 
   it("rejects malformed active Batch fixture values", () => {

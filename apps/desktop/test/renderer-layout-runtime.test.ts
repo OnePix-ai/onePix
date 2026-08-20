@@ -58,8 +58,8 @@ describe("renderer layout runtime", () => {
     expect(source).toContain("timeout: electronLaunchTimeout");
     expect(source).toContain('document.querySelector(".history-toolbar")');
     expect(source).toContain('document.querySelector(".history-detail")');
-    expect(source).toContain('document.querySelector(".history-final-media")');
-    expect(source).toContain('document.querySelectorAll(".history-frame")');
+    expect(source).toContain('document.querySelector(".history-preview-panel > video")');
+    expect(source).toContain('document.querySelectorAll(".history-preview-frames > *")');
     expect(source).not.toContain("await page.close()");
     expect(source).not.toContain("chromium.executablePath");
     expect(source).not.toContain("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH");
@@ -93,6 +93,10 @@ describe("renderer layout runtime", () => {
     }
     expect(layoutPreload).toContain("batch: {");
     for (const method of ["cancel", "start", "subscribe"]) {
+      expect(layoutPreload).toContain(`${method}:`);
+    }
+    expect(layoutPreload).toContain("taskTemplates: {");
+    for (const method of ["create", "list", "remove", "update"]) {
       expect(layoutPreload).toContain(`${method}:`);
     }
     expect(source).toContain('name: "Batch items"');

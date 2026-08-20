@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
 import {
   chmod,
+  mkdir,
   mkdtemp,
   open,
   readFile,
   readdir,
+  rename,
   rm,
   stat,
   writeFile,
@@ -24,6 +26,8 @@ import {
   recoverInterruptedAgentStoreWrites,
 } from "@onepix/persistence";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+
+import { AgentStoreError, recordFileName } from "../src/agent-record-file.js";
 
 let root: string;
 
@@ -211,6 +215,411 @@ describe("file-backed Agent stores", () => {
     await expect(store.get("agent-document.chunk-0002")).resolves.toBeUndefined();
     await expect(store.get("other-document.chunk-0001")).resolves.toBeDefined();
     await expect(store.deleteDocument("agent-document")).resolves.toBe(false);
+  });
+
+  test("deletes only exact library-owned projections across revisions and scopes", async () => {
+    const store = new FileDocumentStore(root);
+    const document = (
+      documentId: string,
+      content: string,
+      scope: "user:global" | "user:local" | `project:${string}` = "user:local",
+    ) => ({
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: `${documentId}.md`,
+      document_id: documentId,
+      id: `${documentId}.chunk-0001`,
+      schema_version: 1 as const,
+      scope,
+      source_sha256: "a".repeat(64),
+    });
+    const foreign = document("managed-note", "foreign exact-id import");
+    const first = document("managed-note.r0", "revision zero", "user:global");
+    const second = document("managed-note.r12", "revision twelve", "project:owned");
+    await store.put(foreign);
+    await store.putManagedDocumentProjection({
+      documents: [first],
+      record_id: "managed-note",
+      revision: 0,
+      scope: "user:global",
+    });
+    await store.putManagedDocumentProjection({
+      documents: [second],
+      record_id: "managed-note",
+      revision: 12,
+      scope: "project:owned",
+    });
+
+    await expect(store.deleteManagedDocumentProjections("managed-note")).resolves.toBe(true);
+    await expect(store.get(first.id)).resolves.toBeUndefined();
+    await expect(store.get(second.id)).resolves.toBeUndefined();
+    await expect(store.get(foreign.id)).resolves.toEqual(foreign);
+    await expect(store.deleteManagedDocumentProjections("managed-note")).resolves.toBe(false);
+    await expect(store.putManagedDocumentProjection({
+      documents: [first],
+      record_id: "managed-note",
+      revision: Number.MAX_SAFE_INTEGER + 1,
+      scope: "user:global",
+    })).rejects.toThrow("invalid_document_projection");
+  });
+
+  test("persists registration before writes and cleans an interrupted projection after restart", async () => {
+    const content = "interrupted";
+    const document = {
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "interrupted.md",
+      document_id: "interrupted.r0",
+      id: "interrupted.r0.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:global" as const,
+      source_sha256: "a".repeat(64),
+    };
+    const store = new FileDocumentStore(root, {
+      beforeManagedProjectionWrite: async () => { throw new Error("simulated_crash"); },
+    });
+    await expect(store.putManagedDocumentProjection({
+      documents: [document],
+      record_id: "interrupted",
+      revision: 0,
+      scope: "user:global",
+    })).rejects.toThrow("storage_failed");
+
+    const restarted = new FileDocumentStore(root);
+    await expect(restarted.deleteManagedDocumentProjections("interrupted")).resolves.toBe(false);
+    await expect(restarted.deleteManagedDocumentProjections("interrupted")).resolves.toBe(false);
+  });
+
+  test("rolls back a published chunk when put reports failure with ownership", async () => {
+    const content = "published before durability failure";
+    const document = {
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "failed-owned.md",
+      document_id: "failed-owned.r0",
+      id: "failed-owned.r0.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:global" as const,
+      source_sha256: "a".repeat(64),
+    };
+    let store: FileDocumentStore;
+    store = new FileDocumentStore(root, {
+      managedProjectionPutOwned: async (candidate) => {
+        const published = await store.putOwned(candidate);
+        if (published.status !== "created") return published;
+        return {
+          error: new AgentStoreError("storage_failed"),
+          ownership: published.ownership,
+          status: "failed" as const,
+        };
+      },
+    });
+
+    await expect(store.putManagedDocumentProjection({
+      documents: [document],
+      record_id: "failed-owned",
+      revision: 0,
+      scope: "user:global",
+    })).rejects.toThrow("storage_failed");
+    await expect(store.get(document.id)).resolves.toBeUndefined();
+    await expect(store.deleteManagedDocumentProjections("failed-owned")).resolves.toBe(false);
+  });
+
+  test("fails closed on a corrupt managed projection index", async () => {
+    const content = "indexed chunk must survive index corruption";
+    const document = {
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "corrupt-index.md",
+      document_id: "corrupt-index.r0",
+      id: "corrupt-index.r0.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:global" as const,
+      source_sha256: "a".repeat(64),
+    };
+    const store = new FileDocumentStore(root);
+    await store.putManagedDocumentProjection({
+      documents: [document],
+      record_id: "corrupt-index",
+      revision: 0,
+      scope: "user:global",
+    });
+    await writeFile(join(
+      root,
+      "managed-library-document-projections",
+      recordFileName("corrupt-index.r0"),
+    ), "{}", { mode: 0o600 });
+
+    await expect(store.deleteManagedDocumentProjections("corrupt-index"))
+      .rejects.toThrow("record_quarantined");
+    await expect(store.get(document.id)).resolves.toEqual(document);
+  });
+
+  test("fails closed if the repository root is replaced during projection deletion", async () => {
+    const movedRoot = `${root}-family-delete-observed`;
+    const content = "original";
+    const replacementContent = "replacement";
+    const document = (value: string) => ({
+      content: value,
+      content_sha256: createHash("sha256").update(value, "utf8").digest("hex"),
+      display_label: "root-replacement.md",
+      document_id: "root-replacement.r0",
+      id: "root-replacement.r0.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:local" as const,
+      source_sha256: "a".repeat(64),
+    });
+    let replaced = false;
+    const store = new FileDocumentStore(root, {
+      beforeOwnedDelete: async () => {
+        if (replaced) return;
+        replaced = true;
+        await rename(root, movedRoot);
+        await mkdir(root);
+        await new FileDocumentStore(root).put(document(replacementContent));
+      },
+    });
+    await store.putManagedDocumentProjection({
+      documents: [document(content)],
+      record_id: "root-replacement",
+      revision: 0,
+      scope: "user:local",
+    });
+
+    try {
+      await expect(store.deleteManagedDocumentProjections("root-replacement")).rejects.toThrow(
+        "storage_failed",
+      );
+      await expect(new FileDocumentStore(root).get(document(content).id)).resolves.toMatchObject({
+        content: replacementContent,
+      });
+    } finally {
+      await rm(movedRoot, { force: true, recursive: true });
+    }
+  });
+
+  test("deletes an exact repository-owned document chunk by receipt", async () => {
+    const store = new FileDocumentStore(root);
+    const content = "owned chunk";
+    const document = {
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "owned.md",
+      document_id: "owned-document",
+      id: "owned-document.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:local" as const,
+      source_sha256: "b".repeat(64),
+    };
+    const outcome = await store.putOwned(document);
+    if (outcome.status !== "created") throw outcome.error;
+    expect(await readdir(root)).not.toContain(".onepix-owned-delete");
+
+    const receipt = store.createReceipt(document.document_id, [outcome.ownership]);
+    expect(() => store.createReceipt(document.document_id, [outcome.ownership]))
+      .toThrowError("invalid_ownership");
+    expect(Object.keys(receipt)).toEqual([]);
+    expect(JSON.stringify(receipt)).toBe("{}");
+    expect(Reflect.ownKeys(receipt)).toEqual([]);
+    expect(() => structuredClone(receipt)).not.toThrow();
+    await expect(store.deleteIfOwned(structuredClone(receipt))).rejects.toMatchObject({
+      code: "invalid_ownership",
+    });
+    await expect(store.deleteIfOwned(Object.freeze(Object.create(null)))).rejects.toMatchObject({
+      code: "invalid_ownership",
+    });
+    const otherStore = new FileDocumentStore(root);
+    await expect(otherStore.deleteIfOwned(receipt)).rejects.toMatchObject({
+      code: "invalid_ownership",
+    });
+    await expect(() => otherStore.createReceipt(document.document_id, [outcome.ownership]))
+      .toThrowError("invalid_ownership");
+    await expect(store.get(document.id)).resolves.toEqual(document);
+    await expect(store.deleteIfOwned(receipt)).resolves.toBe(true);
+    await expect(store.deleteIfOwned(receipt)).rejects.toMatchObject({
+      code: "invalid_ownership",
+    });
+    await expect(store.get(document.id)).resolves.toBeUndefined();
+  });
+
+  test("claims a document receipt before awaiting exact chunk deletion", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const deleteEntries: string[] = [];
+    const store = new FileDocumentStore(root, {
+      beforeOwnedDelete: async (identifier) => {
+        deleteEntries.push(identifier);
+        entered.resolve();
+        await release.promise;
+      },
+    });
+    const content = "concurrent owned chunk";
+    const document = {
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "concurrent.md",
+      document_id: "concurrent-document",
+      id: "concurrent-document.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:local" as const,
+      source_sha256: "e".repeat(64),
+    };
+    const outcome = await store.putOwned(document);
+    if (outcome.status !== "created") throw outcome.error;
+    const receipt = store.createReceipt(document.document_id, [outcome.ownership]);
+
+    const first = store.deleteIfOwned(receipt);
+    await entered.promise;
+    let secondStatus: "pending" | "fulfilled" | "rejected" = "pending";
+    const second = store.deleteIfOwned(receipt);
+    void second.then(
+      () => { secondStatus = "fulfilled"; },
+      () => { secondStatus = "rejected"; },
+    );
+    try {
+      await Promise.resolve();
+      expect(secondStatus).toBe("rejected");
+      expect(deleteEntries).toEqual([document.id]);
+    } finally {
+      release.resolve();
+    }
+
+    await expect(first).resolves.toBe(true);
+    await expect(second).rejects.toMatchObject({ code: "invalid_ownership" });
+    await expect(store.deleteIfOwned(receipt)).rejects.toMatchObject({
+      code: "invalid_ownership",
+    });
+    expect(deleteEntries).toEqual([document.id]);
+  });
+
+  test("races only one retry over the exact chunks retained by partial cleanup", async () => {
+    const retryEntered = Promise.withResolvers<void>();
+    const retryRelease = Promise.withResolvers<void>();
+    const attempts: string[] = [];
+    let failMiddle = true;
+    let pauseRetry = false;
+    const store = new FileDocumentStore(root, {
+      beforeOwnedDelete: async (identifier) => {
+        attempts.push(identifier);
+        if (identifier.endsWith("0002") && failMiddle) {
+          failMiddle = false;
+          throw new Error("transient cleanup failure");
+        }
+        if (identifier.endsWith("0002") && pauseRetry) {
+          retryEntered.resolve();
+          await retryRelease.promise;
+        }
+      },
+    });
+    const ownerships: Array<Parameters<FileDocumentStore["createReceipt"]>[1][number]> = [];
+    for (const [index, content] of ["first", "second", "third"].entries()) {
+      const identifier = `partial-document.chunk-${String(index + 1).padStart(4, "0")}`;
+      const outcome = await store.putOwned({
+        content,
+        content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+        display_label: "partial.md",
+        document_id: "partial-document",
+        id: identifier,
+        schema_version: 1,
+        scope: "user:local",
+        source_sha256: "f".repeat(64),
+      });
+      if (outcome.status !== "created") throw outcome.error;
+      ownerships.push(outcome.ownership);
+    }
+    const receipt = store.createReceipt("partial-document", ownerships);
+
+    await expect(store.deleteIfOwned(receipt)).rejects.toMatchObject({
+      code: "storage_failed",
+    });
+    expect(attempts.map((identifier) => identifier.slice(-4)))
+      .toEqual(["0003", "0002", "0001"]);
+    await expect(store.get("partial-document.chunk-0001")).resolves.toBeUndefined();
+    await expect(store.get("partial-document.chunk-0002")).resolves.toBeDefined();
+    await expect(store.get("partial-document.chunk-0003")).resolves.toBeUndefined();
+
+    pauseRetry = true;
+    const firstRetry = store.deleteIfOwned(receipt);
+    await retryEntered.promise;
+    let secondRetryStatus: "pending" | "fulfilled" | "rejected" = "pending";
+    const secondRetry = store.deleteIfOwned(receipt);
+    void secondRetry.then(
+      () => { secondRetryStatus = "fulfilled"; },
+      () => { secondRetryStatus = "rejected"; },
+    );
+    try {
+      await Promise.resolve();
+      expect(secondRetryStatus).toBe("rejected");
+      expect(attempts.map((identifier) => identifier.slice(-4)))
+        .toEqual(["0003", "0002", "0001", "0002"]);
+    } finally {
+      retryRelease.resolve();
+    }
+
+    await expect(firstRetry).resolves.toBe(true);
+    await expect(secondRetry).rejects.toMatchObject({ code: "invalid_ownership" });
+    await expect(store.deleteIfOwned(receipt)).rejects.toMatchObject({
+      code: "invalid_ownership",
+    });
+    await expect(store.get("partial-document.chunk-0002")).resolves.toBeUndefined();
+  });
+
+  test("preserves a replacement document and compensates remaining owned chunks", async () => {
+    const store = new FileDocumentStore(root);
+    const makeDocument = (id: string, content: string) => ({
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "multi.md",
+      document_id: "multi-document",
+      id,
+      schema_version: 1 as const,
+      scope: "user:local" as const,
+      source_sha256: "c".repeat(64),
+    });
+    const first = await store.putOwned(makeDocument("multi-document.chunk-0001", "first"));
+    const second = await store.putOwned(makeDocument("multi-document.chunk-0002", "second"));
+    if (first.status !== "created" || second.status !== "created") {
+      throw new Error("fixture ownership unavailable");
+    }
+    const firstPath = join(
+      root,
+      "agent-documents",
+      recordFileName("multi-document.chunk-0001"),
+    );
+    const movedOwned = `${firstPath}.owned`;
+    const replacementBytes = "replacement-document-bytes";
+    await rename(firstPath, movedOwned);
+    await writeFile(firstPath, replacementBytes);
+
+    await expect(store.deleteIfOwned(store.createReceipt(
+      "multi-document",
+      [first.ownership, second.ownership],
+    ))).resolves.toBe(true);
+    await expect(readFile(firstPath, "utf8")).resolves.toBe(replacementBytes);
+    await expect(store.get("multi-document.chunk-0002")).resolves.toBeUndefined();
+    await expect(readFile(movedOwned)).resolves.toBeDefined();
+  });
+
+  test("returns no ownership for a preexisting document conflict", async () => {
+    const store = new FileDocumentStore(root);
+    const content = "preexisting";
+    const document = {
+      content,
+      content_sha256: createHash("sha256").update(content, "utf8").digest("hex"),
+      display_label: "preexisting.md",
+      document_id: "preexisting-document",
+      id: "preexisting-document.chunk-0001",
+      schema_version: 1 as const,
+      scope: "user:local" as const,
+      source_sha256: "d".repeat(64),
+    };
+    await store.put(document);
+
+    const outcome = await store.putOwned({ ...document, display_label: "replacement.md" });
+
+    expect(outcome.status).toBe("failed");
+    expect(outcome.ownership).toBeUndefined();
+    await expect(store.get(document.id)).resolves.toEqual(document);
   });
 
   test("quarantines interrupted temporary files during recovery", async () => {

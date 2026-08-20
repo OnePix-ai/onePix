@@ -27,6 +27,8 @@ import { describe, expect, it } from "vitest";
 
 import { productionTemplateCatalog } from "../../resources/template-sources/catalog.js";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
+import { PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST } from "../../scripts/quality/provider-core/sensitive-source-policy.mjs";
+// @ts-expect-error Executable package policy intentionally has no declaration file.
 import { WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/workflow-providers/provider-source-paths.mjs";
 // @ts-expect-error Executable package policy intentionally has no declaration file.
 import { DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS } from "../../scripts/quality/direct-media-providers/provider-source-paths.mjs";
@@ -215,31 +217,12 @@ const reviewedFsPathCases = [...reviewedFsPathArgumentIndexes].flatMap(
     });
   }),
 );
-const governedProviderSourcePaths = Object.freeze([
-  "packages/provider-adapters/src/core/canonical-json.ts",
-  "packages/provider-adapters/src/core/failure.ts",
-  "packages/provider-adapters/src/core/index.ts",
-  "packages/provider-adapters/src/core/operation.ts",
-  "packages/provider-adapters/src/core/registry.ts",
-  "packages/provider-adapters/src/core/semaphore.ts",
-  "packages/provider-adapters/src/core/snapshot.ts",
-  "packages/provider-adapters/src/http/contracts.ts",
-  "packages/provider-adapters/src/http/endpoint-policy.ts",
-  "packages/provider-adapters/src/http/index.ts",
-  "packages/provider-adapters/src/index.ts",
-  "packages/provider-adapters/src/internal/provider-http-redirect.ts",
-  "packages/provider-adapters/src/internal/provider-http-transport-test-seam.ts",
-  "packages/provider-adapters/src/internal/test-only-provider-http-grant.ts",
-  "packages/provider-adapters/src/node/http-transport.ts",
-  "packages/provider-adapters/src/node/index.ts",
-  "packages/provider-adapters/src/openai-compatible/index.ts",
-  "packages/provider-adapters/src/openai-compatible/registration.ts",
-  "packages/provider-adapters/src/openai-compatible/schemas.ts",
-  "packages/provider-adapters/src/openai-compatible/text-adapter.ts",
+const governedProviderSourcePaths = Object.freeze([...new Set([
+  ...PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST,
   ...WORKFLOW_PROVIDERS_PROVIDER_SOURCE_PATHS,
   ...DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS,
   ...SPEECH_PROVIDERS_PROVIDER_SOURCE_PATHS,
-]);
+])]);
 
 interface BuilderConfig {
   appId: string;
@@ -253,10 +236,19 @@ interface BuilderConfig {
     to: string;
   }>;
   files: string[];
+  linux: {
+    extraResources: Array<{ filter?: string[]; from: string; to: string }>;
+  };
   mac: {
     extraResources: Array<{ from: string; to: string }>;
     identity: null;
     target: Array<{ target: string }>;
+  };
+  nsis: {
+    allowToChangeInstallationDirectory: false;
+    deleteAppDataOnUninstall: false;
+    oneClick: false;
+    perMachine: false;
   };
   productName: string;
   publish?: unknown;
@@ -510,6 +502,11 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
   await cp(join(repositoryRoot, ".cache", "ffmpeg", target), join(packagedRoot, "ffmpeg"), {
     recursive: true,
   });
+  await cp(
+    join(repositoryRoot, ".cache", "native-fs-guard", target),
+    join(packagedRoot, "native", "onepix-fs-guard"),
+    { recursive: true },
+  );
   await cp(join(repositoryRoot, "resources", "templates"), join(packagedRoot, "templates"), {
     recursive: true,
   });
@@ -1026,6 +1023,44 @@ describe("desktop package configuration", () => {
     }
   }, 60_000);
 
+  it("accepts only the two repository-owned knowledge resources as Main build inputs", async () => {
+    const fixture = await createArchiveFixture();
+    const knowledgeInputs = [
+      "resources/knowledge/creative-briefing.v1.json",
+      "resources/knowledge/video-storytelling.v1.json",
+    ] as const;
+    try {
+      await writeFile(
+        join(fixture.archiveSource, "out", "main", "provider-core-build-inputs.json"),
+        await buildInputManifest([], knowledgeInputs),
+        "utf8",
+      );
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+      await installPackagedResources(fixture.fixtureRoot);
+
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).resolves.toMatchObject({
+        stdout: expect.stringContaining("Verified 1 app.asar archive"),
+      });
+
+      const unknown = "resources/template-sources/catalog.ts";
+      await writeFile(
+        join(fixture.archiveSource, "out", "main", "provider-core-build-inputs.json"),
+        await buildInputManifest([], [unknown]),
+        "utf8",
+      );
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+      await expect(execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+        cwd: repositoryRoot,
+      })).rejects.toMatchObject({
+        stderr: expect.stringContaining("build-input manifest is invalid"),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
+    }
+  }, 60_000);
+
   it("emits one sorted candidate-owned Main build-input manifest", async () => {
     const imported = await import(`${pathToFileURL(electronViteConfigPath).href}?provider-core-manifest=${Date.now()}`) as {
       default: ElectronViteConfig;
@@ -1229,6 +1264,12 @@ describe("desktop package configuration", () => {
     expect(installedElectronVersion).toBe("43.1.0");
     expect(config.mac.target).toEqual([{ target: "dmg" }]);
     expect(config.win.target).toEqual([{ target: "nsis" }]);
+    expect(config.nsis).toEqual({
+      allowToChangeInstallationDirectory: false,
+      deleteAppDataOnUninstall: false,
+      oneClick: false,
+      perMachine: false,
+    });
     expect(config.extraResources).toEqual([
       {
         filter: ["*.v1.json"],
@@ -1261,14 +1302,32 @@ describe("desktop package configuration", () => {
       },
     ]);
     expect(config.mac.extraResources).toEqual([
+      {
+        filter: ["onepix-fs-guard", "manifest.json"],
+        from: "../../.cache/native-fs-guard/darwin-${arch}",
+        to: "native/onepix-fs-guard",
+      },
       { from: "../../.cache/ffmpeg/darwin-${arch}", to: "ffmpeg" },
       { from: "../../resources/templates", to: "templates" },
       { from: "../../resources/third-party/ffmpeg", to: "third-party/ffmpeg" },
     ]);
     expect(config.win.extraResources).toEqual([
+      {
+        filter: ["onepix-fs-guard.exe", "manifest.json"],
+        from: "../../.cache/native-fs-guard/win32-${arch}",
+        to: "native/onepix-fs-guard",
+      },
       { from: "../../.cache/ffmpeg/win32-${arch}", to: "ffmpeg" },
       { from: "../../resources/templates", to: "templates" },
       { from: "../../resources/third-party/ffmpeg", to: "third-party/ffmpeg" },
+    ]);
+    expect(config.linux.extraResources).toEqual([
+      {
+        filter: ["onepix-fs-guard", "manifest.json"],
+        from: "../../.cache/native-fs-guard/linux-${arch}",
+        to: "native/onepix-fs-guard",
+      },
+      { from: "../../resources/templates", to: "templates" },
     ]);
     expect(config.files).toEqual(["out/**", "package.json", "!node_modules/**"]);
     expect(config.files.join("\n")).not.toMatch(/python|\.py/i);
@@ -1457,16 +1516,25 @@ describe("desktop package configuration", () => {
         package_script: "mac:x64",
         runner: "macos-15-intel",
         runtime_target: "darwin-x64",
+        rust_target: "x86_64-apple-darwin",
       },
       {
         package_script: "mac:arm64",
         runner: "macos-15",
         runtime_target: "darwin-arm64",
+        rust_target: "aarch64-apple-darwin",
       },
       {
         package_script: "win:x64",
         runner: "windows-2025",
         runtime_target: "win32-x64",
+        rust_target: "x86_64-pc-windows-msvc",
+      },
+      {
+        package_script: "linux:x64",
+        runner: "ubuntu-24.04",
+        runtime_target: "linux-x64",
+        rust_target: "x86_64-unknown-linux-gnu",
       },
     ]);
     const checkout = target.steps.filter((step: WorkflowStep) =>
@@ -1692,7 +1760,7 @@ describe("desktop package configuration", () => {
   });
 
   it("uses a language-independent workbench marker for packaged smoke", async () => {
-    const [appSource, verifierSource] = await Promise.all([
+    const [workspaceShellSource, verifierSource] = await Promise.all([
       readFile(join(
         repositoryRoot,
         "apps",
@@ -1700,12 +1768,14 @@ describe("desktop package configuration", () => {
         "src",
         "renderer",
         "src",
-        "App.tsx",
+        "features",
+        "workspace",
+        "WorkspaceShell.tsx",
       ), "utf8"),
       readFile(verifierRuntimePath, "utf8"),
     ]);
 
-    expect(appSource).toContain('data-onepix-workbench="ready"');
+    expect(workspaceShellSource).toContain('data-onepix-workbench="ready"');
     expect(verifierSource).toContain(
       `querySelector('main[data-onepix-workbench="ready"]')`,
     );
@@ -1735,10 +1805,14 @@ describe("desktop package configuration", () => {
         "batch",
         "health",
         "history",
+        "library",
+        "project",
         "providers",
         "resource",
         "settings",
+        "storage",
         "task",
+        "taskTemplates",
         "templates",
         "updates",
       ],
@@ -1789,6 +1863,36 @@ describe("desktop package configuration", () => {
         verifier.validateRendererProbe(invalidProbe, expectedTemplates)
       ).toThrow();
     }
+  });
+
+  it("isolates packaged smoke from the user's real onePix home", async () => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierRuntimePath).href}?smoke-home=${Date.now()}`
+    )) as {
+      isolatedSmokeEnvironment(
+        platform: string,
+        profilePath: string,
+        environment: Record<string, string>,
+      ): Readonly<Record<string, string>>;
+    };
+    const source = { HOME: "/Users/real", USERPROFILE: "C:\\Users\\real", SAFE: "kept" };
+    const profile = join(tmpdir(), "onepix-isolated-home");
+
+    expect(verifier.isolatedSmokeEnvironment("darwin", profile, source)).toMatchObject({
+      ELECTRON_ENABLE_LOGGING: "1",
+      HOME: profile,
+      SAFE: "kept",
+      USERPROFILE: profile,
+    });
+    expect(verifier.isolatedSmokeEnvironment("win32", profile, source)).toMatchObject({
+      HOME: profile,
+      USERPROFILE: profile,
+    });
+    expect(source).toEqual({
+      HOME: "/Users/real",
+      SAFE: "kept",
+      USERPROFILE: "C:\\Users\\real",
+    });
   });
 
   it("waits 250ms before evaluating a first-seen trusted renderer target", async () => {
@@ -1911,6 +2015,45 @@ describe("desktop package configuration", () => {
         validateRendererProbe: () => undefined,
       },
     )).rejects.toThrow(/Timed out.*exactly one page/iu);
+  });
+
+  it("keeps probing a stable renderer after a validation failure", async () => {
+    const verifier = (await import(
+      `${pathToFileURL(verifierRuntimePath).href}?renderer-validation-retry=${Date.now()}`
+    )) as {
+      waitForRendererHealth(
+        child: { exitCode: number | null; signalCode: string | null },
+        output: string[],
+        expectedTemplates: unknown[],
+        dependencies: Readonly<Record<string, unknown>>,
+      ): Promise<void>;
+    };
+    const target = {
+      id: "trusted-renderer-1",
+      type: "page",
+      url: "onepix://app/index.html",
+      webSocketDebuggerUrl:
+        "ws://127.0.0.1:45123/devtools/page/trusted-renderer-1",
+    };
+    let clock = 0;
+    let evaluations = 0;
+
+    await expect(verifier.waitForRendererHealth(
+      { exitCode: null, signalCode: null },
+      ["DevTools listening on ws://127.0.0.1:45123/devtools/browser/id"],
+      [],
+      {
+        delay: async (milliseconds: number) => { clock += milliseconds; },
+        evaluateRendererProbe: async () => {
+          evaluations += 1;
+          return {};
+        },
+        fetch: async () => ({ json: async () => [target], ok: true }),
+        now: () => clock,
+        validateRendererProbe: () => { throw new Error("probe invalid"); },
+      },
+    )).rejects.toThrow(/probe invalid/iu);
+    expect(evaluations).toBeGreaterThan(70);
   });
 
   it("restarts renderer settling when the trusted target disappears or changes", async () => {
@@ -3306,6 +3449,24 @@ ${cleanupScript}
     )).not.toThrow();
   });
 
+  it("does not mistake a semantic sk-prefixed CSS class for a provider key", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/assets/index.css",
+      Buffer.from(".sk-resource-metric-label { display: block; }"),
+    )).not.toThrow();
+  });
+
+  it("still rejects actual provider key shapes in packaged CSS", () => {
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/assets/index.css",
+      Buffer.from(".value::after { content: 'sk-abcdefghijklmnopqrstuvwx'; }"),
+    )).toThrow(/provider key/iu);
+    expect(() => assertNoProviderTestMaterial(
+      "out/renderer/assets/index.css",
+      Buffer.from(".value::after { content: 'sk-proj-abcdefghijklmnopqrstuvwx'; }"),
+    )).toThrow(/provider key/iu);
+  });
+
   it("uses only the first HTML base element for runtime URL resolution", () => {
     expect(() => assertNoProviderTestMaterial(
       "out/renderer/index.html",
@@ -3936,6 +4097,31 @@ ${cleanupScript}
         rm(fixtureRoot, { force: true, recursive: true }),
         rm(archiveSource, { force: true, recursive: true }),
       ]);
+    }
+  });
+
+  it("applies the provider expansion boundary to the sealed ASAR inventory", async () => {
+    const fixture = await createArchiveFixture();
+    try {
+      await writeFile(
+        join(fixture.archiveSource, "out", "main", "index.js"),
+        'import { spawn } from "node:child_process"; spawn("node", ["provider-sidecar.js"]);',
+        "utf8",
+      );
+      await rm(fixture.archivePath);
+      await createPackage(fixture.archiveSource, fixture.archivePath);
+
+      await expect(
+        execFileAsync(process.execPath, [verifierPath, fixture.fixtureRoot], {
+          cwd: repositoryRoot,
+        }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(
+          /provider expansion boundary sidecar-command.*archive\/app\.asar\/out\/main\/index\.js/iu,
+        ),
+      });
+    } finally {
+      await removeArchiveFixture(fixture);
     }
   });
 

@@ -1,0 +1,24 @@
+{
+  "cases": ["success", "bad-request", "authentication", "permission", "rate-limit", "server", "malformed-response", "oversized-response", "invalid-audio", "timeout-before-acceptance", "cancellation-before-request", "cancellation-during-body", "cancellation-during-finalization"],
+  "protocol_source": {
+    "reviewed_at": "2026-08-19",
+    "url": "https://github.com/resemble-ai/chatterbox"
+  },
+  "request": {
+    "body": "{\"input\":\"Fixture narration.\",\"model\":\"chatterbox\",\"response_format\":\"wav\",\"speed\":1,\"voice\":\"voice-test\"}",
+    "credential_placement": null,
+    "headers": { "accept": "audio/mpeg", "content-type": "application/json" },
+    "method": "POST",
+    "target": "http://127.0.0.1:5001/v1/audio/speech"
+  },
+  "schema_version": 1,
+  "success": {
+    "body": "UklGRg==",
+    "body_encoding": "base64",
+    "headers": { "content-type": "audio/wav" },
+    "source_audio_format": "auto",
+    "status": 200
+  },
+  "template_id": "chatterbox-local",
+  "template_version": 1
+}

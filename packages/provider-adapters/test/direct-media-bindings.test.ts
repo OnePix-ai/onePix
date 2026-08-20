@@ -266,11 +266,12 @@ describe("direct media model bindings", () => {
     const binding = createDirectMediaModelBinding({
       model,
       parameters,
+      profile_id: "provider_profile_01j00000000000000000000000",
       protocol: protocol(),
     });
 
     expect(directMediaModelBindingKey(binding)).toBe(
-      "dashscope\u0000wan2.7-image\u00002026-01-01\u0000dashscope-media\u00001.0.0\u0000image",
+      "provider_profile_01j00000000000000000000000\u0000dashscope\u0000wan2.7-image\u00002026-01-01\u0000dashscope-media\u00001.0.0\u0000image",
     );
     expect(Object.isFrozen(binding)).toBe(true);
     expect(Object.isFrozen(binding.protocol)).toBe(true);
@@ -299,6 +300,7 @@ describe("direct media model bindings", () => {
     expect(() => createDirectMediaModelBinding({
       model,
       parameters,
+      profile_id: "provider_profile_01j00000000000000000000000",
       protocol: protocol(override),
     })).toThrow();
   });
@@ -319,6 +321,7 @@ describe("direct media model bindings", () => {
     expect(() => createDirectMediaModelBinding({
       model,
       parameters,
+      profile_id: "provider_profile_01j00000000000000000000000",
       protocol: protocol(),
     })).toThrow();
   });

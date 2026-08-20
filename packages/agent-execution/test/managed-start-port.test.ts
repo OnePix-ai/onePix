@@ -13,13 +13,25 @@ const template = templateBundleRefSchema.parse({
   id: "onepix.1080x1920.agent-managed-start",
   version: "1.0.0",
 });
+const selection = {
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+} as const;
+
+function standardInput(text: string) {
+  return createStandardInput({
+    mode: "fixed",
+    schema_version: 2,
+    speech: { mode: "direct", selection },
+    text,
+    text_selection: selection,
+    visual: selection,
+  }, { defaultTemplate: template });
+}
 
 const executionRequest = {
-  input: createStandardInput({
-    mode: "fixed",
-    schema_version: 1,
-    text: "Create a concise launch video.",
-  }, { defaultTemplate: template }),
+  input: standardInput("Create a concise launch video."),
   kind: "standard" as const,
 };
 
@@ -63,6 +75,7 @@ describe("managed Agent execution start", () => {
     };
     const port = new ManagedAgentExecutionStartPort({
       delegate: {
+        async retryPending() {},
         async start(request, options) {
           calls.push({ options, request });
           return { pipeline_task_id: "task_agent_managed" };
@@ -112,6 +125,7 @@ describe("managed Agent execution start", () => {
     let calls = 0;
     const port = new ManagedAgentExecutionStartPort({
       delegate: {
+        async retryPending() {},
         async start() {
           calls += 1;
           return { pipeline_task_id: "task_unexpected" };
@@ -131,6 +145,7 @@ describe("managed Agent execution start", () => {
   it("rejects reuse of a managed idempotency key for a different request", async () => {
     const port = new ManagedAgentExecutionStartPort({
       delegate: {
+        async retryPending() {},
         async start() { return { pipeline_task_id: "task_agent_managed" }; },
       },
       skills: pipelineSkillResolver,
@@ -139,11 +154,7 @@ describe("managed Agent execution start", () => {
     await port.start(executionRequest, startOptions(key));
     const changed = {
       ...executionRequest,
-      input: createStandardInput({
-        mode: "fixed",
-        schema_version: 1,
-        text: "Create a different launch video.",
-      }, { defaultTemplate: template }),
+      input: standardInput("Create a different launch video."),
     };
 
     await expect(port.start(changed, startOptions(key)))
@@ -154,6 +165,7 @@ describe("managed Agent execution start", () => {
     let calls = 0;
     const port = new ManagedAgentExecutionStartPort({
       delegate: {
+        async retryPending() {},
         async start() {
           calls += 1;
           return { pipeline_task_id: "task_unexpected" };
@@ -172,5 +184,20 @@ describe("managed Agent execution start", () => {
     await expect(port.start(executionRequest, startOptions("6".repeat(64))))
       .rejects.toThrow("unregistered command");
     expect(calls).toBe(0);
+  });
+
+  it("forwards retained Pipeline cleanup without starting a new Agent run", async () => {
+    const keys: string[] = [];
+    const port = new ManagedAgentExecutionStartPort({
+      delegate: {
+        async retryPending(options) { keys.push(options.idempotency_key); },
+        async start() { throw new Error("must not start"); },
+      },
+      skills: pipelineSkillResolver,
+    });
+
+    await port.retryPending({ idempotency_key: "5".repeat(64) });
+
+    expect(keys).toEqual(["5".repeat(64)]);
   });
 });

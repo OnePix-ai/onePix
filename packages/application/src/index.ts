@@ -34,8 +34,11 @@ export {
 export { sanitizeJsonObject, sanitizeJsonValue } from "./sanitize.js";
 export {
   capabilitySelectionSchema,
+  exactCapabilitySelectionSchema,
   type CapabilitySelection,
+  type ExactCapabilitySelection,
 } from "./capability.js";
+export { resolveLegacyCapabilitySelection } from "./capability-compatibility.js";
 export {
   draftSpeechSchema,
   normalizeSpeechInput,
@@ -45,6 +48,7 @@ export {
 } from "./speech.js";
 export {
   createStandardInput,
+  recoverStandardInputV1,
   isStandardSafeJsonValue,
   standardDraftInputSchema,
   standardGenerateConfigurationSchema,
@@ -52,9 +56,11 @@ export {
   standardSafeJsonRecordSchema,
   standardSafeJsonValueSchema,
   type CreateStandardInputOptions,
-  type StandardDraftInputV1,
-  type StandardGenerateInputV1,
-  type StandardInputV1,
+  type StandardV1RetainedSnapshot,
+  type StandardV1VisualRecoveryContext,
+  type StandardDraftInputV2,
+  type StandardGenerateInputV2,
+  type StandardInputV2,
   type StandardSafeJsonRecord,
   type StandardSafeJsonValue,
 } from "./standard/index.js";
@@ -63,34 +69,41 @@ export {
   assetBasedDraftInputSchema,
   assetBasedInputSchema,
   createAssetBasedInput,
-  type AssetBasedAssetInputV1,
-  type AssetBasedDraftInputV1,
-  type AssetBasedInputV1,
+  recoverAssetBasedInputV1,
+  type AssetBasedV1RetainedSnapshot,
+  type AssetBasedAssetInputV2,
+  type AssetBasedDraftInputV2,
+  type AssetBasedInputV2,
   type CreateAssetBasedInputOptions,
 } from "./asset-based/index.js";
 export {
   createDigitalHumanInput,
   digitalHumanDraftInputSchema,
   digitalHumanInputSchema,
-  type CreateDigitalHumanInputOptions,
-  type DigitalHumanCustomInputV1,
-  type DigitalHumanDraftInputV1,
-  type DigitalHumanInputV1,
-  type DigitalHumanProductInputV1,
+  recoverDigitalHumanInputV1,
+  type DigitalHumanV1RetainedSnapshot,
+  type DigitalHumanCustomInputV2,
+  type DigitalHumanDraftInputV2,
+  type DigitalHumanInputV2,
+  type DigitalHumanProductInputV2,
 } from "./digital-human/index.js";
 export {
   createImageToVideoInput,
   imageToVideoDraftInputSchema,
   imageToVideoInputSchema,
-  type ImageToVideoDraftInputV1,
-  type ImageToVideoInputV1,
+  recoverImageToVideoInputV1,
+  type ImageToVideoV1RetainedSnapshot,
+  type ImageToVideoDraftInputV2,
+  type ImageToVideoInputV2,
 } from "./image-to-video/index.js";
 export {
   actionTransferDraftInputSchema,
   actionTransferInputSchema,
   createActionTransferInput,
-  type ActionTransferDraftInputV1,
-  type ActionTransferInputV1,
+  recoverActionTransferInputV1,
+  type ActionTransferV1RetainedSnapshot,
+  type ActionTransferDraftInputV2,
+  type ActionTransferInputV2,
 } from "./action-transfer/index.js";
 export type {
   MediaProcessOptions,
@@ -112,6 +125,7 @@ export {
   type TaskCoordinatorDependencies,
   type TaskEventPublisherPort,
 } from "./task-coordinator.js";
+export type { TaskCompletionPort } from "./task-completion.js";
 export {
   batchCancelledItemSchema,
   batchCountsSchema,
@@ -128,7 +142,7 @@ export {
   type BatchChildExecutionPort,
   type BatchChildOutcome,
   type BatchChildRequest,
-  type BatchCreateInputV1,
+  type BatchCreateInputV2,
   type BatchCreateOutputV1,
   type BatchItemV1,
   type BatchSummaryStore,

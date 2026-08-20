@@ -1,14 +1,21 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { z } from "zod";
 
 import {
   agentApprovalDecisionV1Schema,
   agentGoalRequestSchema,
   agentPlanRequestV2Schema,
+  agentSessionIdSchema,
   agentSessionSchema,
+  MAX_AGENT_CONTEXT_BYTES,
   type AgentGoalRequestV1 as InternalAgentGoalRequestV1,
   type AgentToolMetadataV1,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
+import {
+  parseAgentExecutionRequest,
+  type AgentExecutionRequestV1,
+} from "@onepix/agent-planning";
 import type {
   AgentPlanningCoordinator,
   AgentPlanningPreparerPort,
@@ -20,18 +27,28 @@ import {
   agentOwnerTokenSchema,
   agentSessionViewSchema,
   agentStatusEventSchema,
+  taskWorkspaceSelectionSchema,
   utilityCommandSchema,
   utilityEventSchema,
   type AgentAvailabilityV1,
+  type AgentPlanSummaryV1,
   type AgentSessionViewV1,
+  type TaskWorkspaceSelectionV1,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
 import {
   pipelineReferenceSchema,
+  taskIdSchema,
+  taskWorkspaceRecordSchema,
   type ContractVersion,
+  type TaskId,
+  type TaskWorkspaceRecordV1,
 } from "@onepix/domain";
-
+import {
+  TaskWorkspaceRetryableDeleteError,
+  type TaskWorkspaceOwnership,
+} from "@onepix/persistence";
 import {
   recoverAgentSessions,
   type AgentRecoveryResult,
@@ -39,9 +56,9 @@ import {
 import type {
   AgentRuntimeFactory,
 } from "./runtime-factory.js";
+import { desktopBatchCreateInputSchema } from "@onepix/contracts/batch";
 
-const MAX_DESKTOP_AGENT_CONTEXT_BYTES = 4_096;
-
+const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 type AgentCommand = Extract<UtilityCommand, { type: `agent.${string}` }>;
 
 export interface AgentUtilitySessionRepository {
@@ -60,8 +77,211 @@ export interface AgentUtilityServiceDependencies {
   readonly execution: { dispose(): void };
   readonly nextOwnerToken: () => string;
   readonly publish: (event: UtilityEvent) => void;
+  readonly resourceUsage?: {
+    capturePlan(agentSessionId: string, bundleDigest: string): void;
+    discard(agentSessionId: string): void;
+    dispose(): void;
+    finishPlanning(agentSessionId: string): void;
+  };
   readonly runtime: { availability(): Promise<AgentAvailabilityV1> };
+  readonly renderStyles?: {
+    propose(
+      request: Extract<AgentCommand, { type: "agent.render-style-propose" }>["request"],
+      snapshot: Extract<AgentCommand, { type: "agent.render-style-propose" }>["snapshot"],
+    ): Promise<Extract<UtilityEvent, { type: "agent.render-style-proposed" }>["proposal"]>;
+  };
   readonly sessions: AgentUtilitySessionRepository;
+  readonly workspace: {
+    capturePlan(binding: AgentWorkspacePlanBinding): void;
+  };
+}
+
+export interface AgentWorkspacePlanBinding {
+  readonly agent_session_id: string;
+  readonly bundle_digest: string;
+  readonly workspace: TaskWorkspaceSelectionV1;
+}
+
+interface CapturedAgentWorkspacePlan extends AgentWorkspacePlanBinding {
+  status: "available" | "bound";
+  task_id?: TaskId;
+}
+
+type AgentWorkspaceCreateOutcome =
+  | { readonly ownership: TaskWorkspaceOwnership; readonly status: "created" }
+  | {
+      readonly error: Error;
+      readonly ownership?: TaskWorkspaceOwnership;
+      readonly status: "failed";
+    };
+
+interface AgentWorkspaceRollbackState {
+  readonly pending: TaskWorkspaceOwnership[];
+  readonly primary: Error;
+  status: "available" | "consumed" | "in_flight";
+}
+
+export class AgentWorkspaceBindingStore {
+  readonly #clock: { now(): string };
+  readonly #plans = new Map<string, CapturedAgentWorkspacePlan>();
+  readonly #rollbacks = new WeakMap<object, AgentWorkspaceRollbackState>();
+  readonly #sessions: Pick<AgentUtilitySessionRepository, "get">;
+  readonly #workspaces: {
+    createOwned(record: TaskWorkspaceRecordV1): Promise<AgentWorkspaceCreateOutcome>;
+    deleteIfOwned(ownership: TaskWorkspaceOwnership): Promise<boolean>;
+  };
+
+  constructor(dependencies: {
+    readonly clock: { now(): string };
+    readonly sessions: Pick<AgentUtilitySessionRepository, "get">;
+    readonly workspaces: {
+      createOwned(record: TaskWorkspaceRecordV1): Promise<AgentWorkspaceCreateOutcome>;
+      deleteIfOwned(ownership: TaskWorkspaceOwnership): Promise<boolean>;
+    };
+  }) {
+    this.#clock = dependencies.clock;
+    this.#sessions = dependencies.sessions;
+    this.#workspaces = dependencies.workspaces;
+  }
+
+  capturePlan(binding: AgentWorkspacePlanBinding): void {
+    const workspace = taskWorkspaceSelectionSchema.parse(binding.workspace);
+    const digest = sha256Schema.parse(binding.bundle_digest);
+    const sessionId = agentSessionIdSchema.parse(binding.agent_session_id);
+    if (this.#plans.has(digest)) throw new Error("agent_workspace_binding_changed");
+    this.#plans.set(digest, {
+      agent_session_id: sessionId,
+      bundle_digest: digest,
+      status: "available",
+      workspace,
+    });
+  }
+
+  async bindBeforeStart(idempotencyKey: string, rawTaskId: TaskId): Promise<void> {
+    const digest = sha256Schema.parse(idempotencyKey);
+    const taskId = taskIdSchema.parse(rawTaskId);
+    const binding = this.#plans.get(digest);
+    if (binding === undefined) throw new Error("agent_workspace_binding_missing");
+    const session = await this.#sessions.get(binding.agent_session_id);
+    if (
+      session?.bundle?.bundle_digest !== digest ||
+      !["awaiting_approval", "starting", "started"].includes(session.status)
+    ) {
+      throw new Error("agent_workspace_binding_changed");
+    }
+    if (binding.status === "bound") {
+      if (binding.task_id !== taskId) throw new Error("agent_workspace_binding_changed");
+      return;
+    }
+    const request = session.bundle.execution_request;
+    const taskIds = request.kind === "batch"
+      ? [
+          taskId,
+          ...desktopBatchCreateInputSchema.parse(request.input).topics.map((_topic, index) =>
+            stableAgentTaskId(digest, `child-${index}`)
+          ),
+        ]
+      : [taskId];
+    const timestamp = this.#clock.now();
+    const ownerships: TaskWorkspaceOwnership[] = [];
+    try {
+      for (const workspaceTaskId of taskIds) {
+        const outcome = await this.#workspaces.createOwned(taskWorkspaceRecordSchema.parse({
+          created_at: timestamp,
+          display_title: binding.workspace.display_title,
+          output_policy: binding.workspace.output_policy,
+          ...(binding.workspace.project_id === undefined
+            ? {}
+            : { project_id: binding.workspace.project_id }),
+          schema_version: 1,
+          task_id: workspaceTaskId,
+          updated_at: timestamp,
+        }));
+        if (outcome.ownership !== undefined) ownerships.push(outcome.ownership);
+        if (outcome.status === "failed") throw outcome.error;
+      }
+    } catch (error) {
+      const primary = error instanceof Error
+        ? error
+        : new Error("agent_workspace_creation_failed");
+      if (ownerships.length === 0) {
+        throw sanitizedWorkspaceFailure("agent_workspace_binding_failed", primary);
+      }
+      const rollback = sanitizedWorkspaceFailure(
+        "agent_workspace_rollback_failed",
+        primary,
+      );
+      this.#rollbacks.set(rollback, {
+        pending: [...ownerships],
+        primary,
+        status: "available",
+      });
+      try {
+        await this.retryRollback(rollback);
+      } catch (cleanupError) {
+        throw cleanupError;
+      }
+      throw sanitizedWorkspaceFailure("agent_workspace_binding_failed", primary);
+    }
+    binding.status = "bound";
+    binding.task_id = taskId;
+  }
+
+  ownsRollback(value: unknown): value is object {
+    if ((typeof value !== "object" && typeof value !== "function") || value === null) {
+      return false;
+    }
+    return this.#rollbacks.get(value)?.status === "available";
+  }
+
+  retryRollback(rollback: object): Promise<void> {
+    const state = this.#rollbacks.get(rollback);
+    if (state === undefined || state.status !== "available") {
+      return Promise.reject(new Error("agent_workspace_rollback_unavailable"));
+    }
+    state.status = "in_flight";
+    return this.#retryRollback(rollback, state);
+  }
+
+  async #retryRollback(
+    rollback: object,
+    state: AgentWorkspaceRollbackState,
+  ): Promise<void> {
+    let failed = false;
+    for (let index = state.pending.length - 1; index >= 0; index -= 1) {
+      try {
+        await this.#workspaces.deleteIfOwned(state.pending[index]!);
+        state.pending.splice(index, 1);
+      } catch (error) {
+        if (!(error instanceof TaskWorkspaceRetryableDeleteError)) {
+          state.pending.splice(index, 1);
+        }
+        failed = true;
+      }
+    }
+    if (failed) {
+      if (state.pending.length === 0) {
+        state.status = "consumed";
+        this.#rollbacks.delete(rollback);
+      } else {
+        state.status = "available";
+      }
+      throw rollback;
+    }
+    state.status = "consumed";
+    this.#rollbacks.delete(rollback);
+  }
+}
+
+function sanitizedWorkspaceFailure(message: string, cause: Error): Error {
+  const failure = new Error(message, { cause });
+  failure.stack = `Error: ${message}`;
+  return Object.freeze(failure);
+}
+
+function stableAgentTaskId(key: string, scope: string): TaskId {
+  const digest = createHash("sha256").update(`${key}:${scope}`, "utf8").digest("hex");
+  return taskIdSchema.parse(`task_${digest.slice(0, 26)}`);
 }
 
 export interface DesktopAgentPlanningPreparerDependencies {
@@ -71,6 +291,10 @@ export interface DesktopAgentPlanningPreparerDependencies {
     readonly version: ContractVersion;
   }[];
   readonly promptDigest: string;
+  readonly resourceUsage?: {
+    beginPlanning(agentSessionId: string): void;
+    finishPlanning(agentSessionId: string): void;
+  };
   readonly runtime: Pick<AgentRuntimeFactory, "selection">;
   readonly toolMetadata: readonly AgentToolMetadataV1[];
 }
@@ -119,26 +343,33 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort {
         path: `agent/${agentSessionId}/output-${String(index + 1).padStart(2, "0")}.${artifactExtension(kind)}`,
       })),
     });
-    const selection = await this.#dependencies.runtime.selection();
-    if (selection === undefined) throw new Error("agent_provider_unavailable");
-    const assembled = await this.#dependencies.context.assemble({
-      available_pipelines: pipelines,
-      max_context_bytes: MAX_DESKTOP_AGENT_CONTEXT_BYTES,
-      prompt_digest: this.#dependencies.promptDigest,
-      request,
-      selected_skills: [selectedSkill],
-      tool_metadata: [...this.#dependencies.toolMetadata],
-    });
-    return Object.freeze({
-      context: assembled.context,
-      expected_model_digest: selection.model_digest,
-      request,
-      validation: Object.freeze({
+    this.#dependencies.resourceUsage?.beginPlanning(agentSessionId);
+    try {
+      const selection = await this.#dependencies.runtime.selection();
+      if (selection === undefined) throw new Error("agent_provider_unavailable");
+      const assembled = await this.#dependencies.context.assemble({
+        available_pipelines: pipelines,
+        capability_catalog: selection.capability_catalog,
+        max_context_bytes: MAX_AGENT_CONTEXT_BYTES,
+        prompt_digest: this.#dependencies.promptDigest,
+        request,
+        selected_skills: [selectedSkill],
+        tool_metadata: [...this.#dependencies.toolMetadata],
+      });
+      return Object.freeze({
         context: assembled.context,
         expected_model_digest: selection.model_digest,
         request,
-      }),
-    });
+        validation: Object.freeze({
+          context: assembled.context,
+          expected_model_digest: selection.model_digest,
+          request,
+        }),
+      });
+    } catch (error) {
+      this.#dependencies.resourceUsage?.finishPlanning(agentSessionId);
+      throw error;
+    }
   }
 }
 
@@ -159,6 +390,7 @@ export class AgentUtilityService {
       now: () => this.#dependencies.clock.now(),
       revalidate: async (session) => {
         await this.#dependencies.coordinator.replay(session.agent_session_id);
+        throw new Error("agent_workspace_binding_not_recoverable");
       },
       save: (session, expectedRevision) =>
         this.#dependencies.sessions.save(session, expectedRevision),
@@ -177,6 +409,12 @@ export class AgentUtilityService {
 
   publishTransition(session: AgentSessionV1): void {
     if (this.#disposed) return;
+    if (session.status === "awaiting_approval") {
+      this.#dependencies.resourceUsage?.finishPlanning(session.agent_session_id);
+    } else if (["cancelled", "failed", "rejected", "stale"].includes(session.status)) {
+      this.#dependencies.resourceUsage?.finishPlanning(session.agent_session_id);
+      this.#dependencies.resourceUsage?.discard(session.agent_session_id);
+    }
     this.#setCurrent(session);
     this.#postStatus(`transition_${session.agent_session_id}`, session);
   }
@@ -208,9 +446,45 @@ export class AgentUtilityService {
             this.#postFailure(command.request_id, "unavailable", true);
             return;
           }
-          const session = await this.#dependencies.coordinator.plan(command.request);
+          const session = await this.#dependencies.coordinator.plan(command.request.request);
+          if (session.bundle === undefined || session.status !== "awaiting_approval") {
+            this.#dependencies.resourceUsage?.discard(session.agent_session_id);
+            throw new Error("agent_workspace_bundle_unavailable");
+          }
+          this.#dependencies.resourceUsage?.capturePlan(
+            session.agent_session_id,
+            session.bundle.bundle_digest,
+          );
+          try {
+            this.#dependencies.workspace.capturePlan(Object.freeze({
+              agent_session_id: session.agent_session_id,
+              bundle_digest: session.bundle.bundle_digest,
+              workspace: command.request.workspace,
+            }));
+          } catch (error) {
+            this.#dependencies.resourceUsage?.discard(session.agent_session_id);
+            throw error;
+          }
           this.#setCurrent(session);
           this.#postStatus(command.request_id, session);
+          return;
+        }
+        case "agent.render-style-propose": {
+          if (this.#dependencies.renderStyles === undefined) {
+            this.#postFailure(command.request_id, "unavailable", true);
+            return;
+          }
+          const proposal = await this.#dependencies.renderStyles.propose(
+            command.request,
+            command.snapshot,
+          );
+          this.#post({
+            proposal,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: this.#dependencies.clock.now(),
+            type: "agent.render-style-proposed",
+          });
           return;
         }
         case "agent.current": {
@@ -232,6 +506,7 @@ export class AgentUtilityService {
         case "agent.cancel": {
           this.#assertOwner(command.agent_session_id, command.owner_token);
           const session = await this.#dependencies.coordinator.cancel(command.agent_session_id);
+          this.#dependencies.resourceUsage?.discard(session.agent_session_id);
           this.#setCurrent(session);
           this.#postStatus(command.request_id, session);
           return;
@@ -241,12 +516,26 @@ export class AgentUtilityService {
           const session = await this.#dependencies.coordinator.reject(
             command.request.agent_session_id,
           );
+          this.#dependencies.resourceUsage?.discard(session.agent_session_id);
           this.#setCurrent(session);
           this.#postStatus(command.request_id, session);
           return;
         }
         case "agent.approve-and-start": {
           this.#assertOwner(command.decision.agent_session_id, command.decision.owner_token);
+          const current = await this.#dependencies.sessions.get(
+            command.decision.agent_session_id,
+          );
+          if (
+            current === undefined ||
+            !reviewedSelectionsAreAvailable(
+              current,
+              await this.availability(),
+            )
+          ) {
+            this.#postFailure(command.request_id, "unavailable", true);
+            return;
+          }
           const { owner_token: _ownerToken, ...decision } = command.decision;
           const approved = agentApprovalDecisionV1Schema.parse(decision);
           if (approved.decision !== "approved") throw new Error("agent_decision_invalid");
@@ -284,6 +573,7 @@ export class AgentUtilityService {
     this.#disposed = true;
     this.#dependencies.coordinator.dispose();
     this.#dependencies.execution.dispose();
+    this.#dependencies.resourceUsage?.dispose();
     const sessionId = this.#currentSessionId;
     if (sessionId !== undefined) {
       void this.#dependencies.coordinator.cancel(sessionId).catch(() => undefined);
@@ -386,6 +676,9 @@ export function projectAgentSessionView(
             approval_points: bundle.plan.approval_points,
             budget: bundle.plan.budget,
             bundle_digest: bundle.bundle_digest,
+            capability_selections: projectCapabilitySelections(
+              parseAgentExecutionRequest(bundle.execution_request),
+            ),
             capability_requirements: bundle.plan.capability_requirements,
             citations: bundle.citations,
             context_digest: bundle.context_digest,
@@ -408,6 +701,98 @@ export function projectAgentSessionView(
     status: session.status,
     updated_at: session.updated_at,
   });
+}
+
+type PlannedCapabilityPurpose =
+  AgentPlanSummaryV1["capability_selections"][number]["purpose"];
+
+function projectCapabilitySelections(execution: AgentExecutionRequestV1) {
+  const selection = (
+    purpose: PlannedCapabilityPurpose,
+    value: {
+      readonly model_id: string;
+      readonly profile_id: string;
+      readonly provider_id: string;
+      readonly workflow_id?: string | undefined;
+    },
+  ) => ({
+    model_id: value.model_id,
+    profile_id: value.profile_id,
+    provider_id: value.provider_id,
+    purpose,
+    ...(value.workflow_id === undefined ? {} : { workflow_id: value.workflow_id }),
+  });
+  switch (execution.kind) {
+    case "standard":
+      return [
+        selection("text", execution.input.text_selection),
+        selection("speech", execution.input.speech.selection),
+        ...("mode" in execution.input.visual
+          ? []
+          : [selection("visual", execution.input.visual)]),
+      ];
+    case "batch":
+      return [
+        selection("text", execution.input.configuration.text_selection),
+        selection("speech", execution.input.configuration.speech.selection),
+        selection("visual", execution.input.configuration.visual),
+      ];
+    case "asset-based":
+      return [
+        selection("analysis", execution.input.analysis_selection),
+        selection("text", execution.input.text_selection),
+        selection("speech", execution.input.speech.selection),
+        ...(execution.input.animation.mode === "provider"
+          ? [selection("animation", execution.input.animation.selection)]
+          : []),
+      ];
+    case "digital-human":
+      return [
+        selection("text", execution.input.text_selection),
+        selection("speech", execution.input.speech.selection),
+        selection("video", execution.input.video.selection),
+        ...(execution.input.mode === "product"
+          ? [selection("presenter", execution.input.presenter.selection)]
+          : []),
+      ];
+    case "image-to-video":
+    case "action-transfer":
+      return [selection("video", execution.input.selection)];
+  }
+}
+
+function reviewedSelectionsAreAvailable(
+  rawSession: AgentSessionV1,
+  availability: AgentAvailabilityV1,
+): boolean {
+  const session = agentSessionSchema.parse(rawSession);
+  if (!availability.available || session.bundle === undefined) return false;
+  const reviewed = projectCapabilitySelections(
+    parseAgentExecutionRequest(session.bundle.execution_request),
+  );
+  return reviewed.every((selection) =>
+    availability.capability_catalog.some((entry) =>
+      entry.profile_id === selection.profile_id &&
+      entry.provider_id === selection.provider_id &&
+      entry.model_id === selection.model_id &&
+      entry.workflow?.workflow_id === selection.workflow_id &&
+      entry.capabilities.includes(capabilityForPurpose(selection.purpose))
+    )
+  );
+}
+
+function capabilityForPurpose(
+  purpose: PlannedCapabilityPurpose,
+): "image" | "speech" | "text" | "video" | "vision" {
+  switch (purpose) {
+    case "analysis": return "vision";
+    case "presenter":
+    case "visual": return "image";
+    case "animation":
+    case "video": return "video";
+    case "speech": return "speech";
+    case "text": return "text";
+  }
 }
 
 function compareSessions(left: AgentSessionV1, right: AgentSessionV1): number {

@@ -9,7 +9,7 @@ import {
   ProviderOperationError,
   type GenerationArtifactRef,
   type ModelDescriptor,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type SpeechSynthesisRequest,
   type WorkflowCancelRequest,
   type WorkflowCollectRequest,
@@ -66,6 +66,8 @@ const MODEL: ModelDescriptor = {
 
 const PROFILE = {
   adapter: ADAPTER,
+  alias: "comfyui",
+  config: {},
   credential_kind: "none",
   display_name: "Local ComfyUI",
   enabled: true,
@@ -89,7 +91,9 @@ const PROFILE = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "comfyui.local",
   result_origins: [],
-} satisfies SafeProviderProfile;
+  template_id: "comfyui-local",
+  template_version: 1,
+} satisfies SafeProviderProfileV4;
 
 const SPEECH_MODEL: ModelDescriptor = {
   ...MODEL,
@@ -100,7 +104,7 @@ const SPEECH_MODEL: ModelDescriptor = {
 const SPEECH_PROFILE = {
   ...PROFILE,
   models: [SPEECH_MODEL],
-} satisfies SafeProviderProfile;
+} satisfies SafeProviderProfileV4;
 
 const BUNDLE = compileComfyUiBundle({
   path: "selfhost/image_fixture.json",
@@ -298,6 +302,7 @@ function submitRequest(overrides: Partial<WorkflowSubmitRequest> = {}): Workflow
     resources: [RESOURCE],
     selection: {
       model_id: MODEL.model_id,
+      profile_id: PROFILE.profile_id,
       provider_id: MODEL.provider_id,
       workflow_id: BUNDLE.descriptor.workflow_id,
     },
@@ -323,6 +328,7 @@ function collectRequest(overrides: Partial<WorkflowCollectRequest> = {}): Workfl
   return {
     correlation_id: CORRELATION_ID,
     external_task_ref: PROMPT_ID,
+    profile_id: PROFILE.profile_id,
     task_id: TASK_ID,
     ...overrides,
   };
@@ -332,6 +338,7 @@ function cancelRequest(overrides: Partial<WorkflowCancelRequest> = {}): Workflow
   return {
     correlation_id: CORRELATION_ID,
     external_task_ref: PROMPT_ID,
+    profile_id: PROFILE.profile_id,
     task_id: TASK_ID,
     ...overrides,
   };
@@ -351,7 +358,7 @@ function adapterFor(
   options: {
     readonly clock?: TestClock;
     readonly materialize?: (input: ComfyUiWorkflowMaterializeRequest, signal: AbortSignal) => Promise<GenerationArtifactRef>;
-    readonly profile?: SafeProviderProfile;
+    readonly profile?: SafeProviderProfileV4;
     readonly bindings?: WorkflowTaskBindingStore;
     readonly bundle?: ComfyUiWorkflowBundle;
     readonly concurrency?: ProviderConcurrencyRegistry;
@@ -541,12 +548,13 @@ describe("ComfyUI workflow adapter", () => {
       defaults: {
         speech: {
           model_id: SPEECH_MODEL.model_id,
+          profile_id: SPEECH_PROFILE.profile_id,
           provider_id: SPEECH_MODEL.provider_id,
         },
       },
       profiles: [SPEECH_PROFILE],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
     });
     const registry = new ImmutableProviderRegistrySnapshot({
       concurrency,
@@ -556,11 +564,13 @@ describe("ComfyUI workflow adapter", () => {
     });
     const resolved = registry.resolveSpeech({
       model_id: SPEECH_MODEL.model_id,
+      profile_id: SPEECH_PROFILE.profile_id,
       provider_id: SPEECH_MODEL.provider_id,
     });
     expect(resolved).toBeInstanceOf(WorkflowSpeechAdapter);
     expect(registry.resolveWorkflow({
       model_id: SPEECH_MODEL.model_id,
+      profile_id: SPEECH_PROFILE.profile_id,
       provider_id: SPEECH_MODEL.provider_id,
       workflow_id: BUNDLE.descriptor.workflow_id,
     }, BUNDLE.descriptor.workflow_id)).toBeInstanceOf(ComfyUiWorkflowAdapter);
@@ -654,12 +664,14 @@ describe("ComfyUI workflow adapter", () => {
     await expect(bindings.require({
       adapter: ADAPTER,
       external_task_ref: PROMPT_ID,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       task_id: TASK_ID,
       workflow_digest: BUNDLE.descriptor.digest,
     })).resolves.toMatchObject({
       client_id: CLIENT_ID,
       external_task_ref: PROMPT_ID,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       task_id: TASK_ID,
       workflow_digest: BUNDLE.descriptor.digest,
@@ -758,7 +770,7 @@ describe("ComfyUI workflow adapter", () => {
         progress: "websocket",
         proxy: null,
       },
-    } satisfies SafeProviderProfile;
+    } satisfies SafeProviderProfileV4;
 
     const success = new FakeTransport();
     const successAdapter = await submittedAdapter(success, { profile: websocketProfile });
@@ -790,7 +802,7 @@ describe("ComfyUI workflow adapter", () => {
         progress: "websocket",
         proxy: null,
       },
-    } satisfies SafeProviderProfile;
+    } satisfies SafeProviderProfileV4;
     const transport = new FakeTransport();
     transport.waitImplementation = () => Promise.reject(new ComfyUiConnectionLostError());
     const adapter = await submittedAdapter(transport, { profile });
@@ -810,7 +822,7 @@ describe("ComfyUI workflow adapter", () => {
         progress: "websocket",
         proxy: null,
       },
-    } satisfies SafeProviderProfile;
+    } satisfies SafeProviderProfileV4;
     const transport = new FakeTransport();
     transport.waitImplementation = () => Promise.reject(new ProviderOperationError({
       adapter: ADAPTER,
@@ -915,7 +927,7 @@ describe("ComfyUI workflow adapter", () => {
   });
 
   it("returns CANCEL_UNSAFE without a mutation when interrupt ownership is not provable", async () => {
-    const cases: Array<{ readonly profile: SafeProviderProfile; readonly queue: ComfyUiQueueState }> = [
+    const cases: Array<{ readonly profile: SafeProviderProfileV4; readonly queue: ComfyUiQueueState }> = [
       {
         profile: PROFILE,
         queue: { pending_prompt_ids: [], running_prompt_ids: [PROMPT_ID, "other_prompt"] },
@@ -982,7 +994,7 @@ describe("ComfyUI workflow adapter", () => {
         idle_timeout_ms: 2_000,
         total_timeout_ms: 500,
       },
-    } satisfies SafeProviderProfile;
+    } satisfies SafeProviderProfileV4;
     const timeoutAdapter = adapterFor(transportFor(server), { profile }).adapter;
     await expectFailure(
       timeoutAdapter.submit(submitRequest(), new AbortController().signal),
@@ -1123,6 +1135,7 @@ describe("ComfyUI workflow adapter", () => {
       adapter: ADAPTER,
       client_id: "existing_client",
       external_task_ref: PROMPT_ID,
+      profile_id: PROFILE.profile_id,
       snapshot_id: SNAPSHOT_ID,
       submitted_at: new Date(1_752_000_000_000).toISOString(),
       task_id: OTHER_TASK_ID,
@@ -1197,7 +1210,7 @@ describe("ComfyUI exact-loopback transport", () => {
       ...PROFILE,
       endpoint: { ...PROFILE.endpoint, origin: server.origin },
       limits: { ...PROFILE.limits, total_timeout_ms: 25 },
-    } satisfies SafeProviderProfile;
+    } satisfies SafeProviderProfileV4;
     const transport = new ComfyUiLocalTransport({
       capability: capabilityFor(server.origin),
       limits: profile.limits,

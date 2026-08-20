@@ -26,6 +26,11 @@ export async function setupEnvironment(
   ) {
     throw standardPlanningStateFailure;
   }
+  const noProviderVisual = "mode" in input.visual &&
+    input.visual.mode === "none";
+  if ((template.category === "static") !== noProviderVisual) {
+    throw standardPlanningStateFailure;
+  }
   const parsed = standardContextSchema.safeParse({
     final_probe: null,
     final_video: null,

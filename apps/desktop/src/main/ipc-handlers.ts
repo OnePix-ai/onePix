@@ -20,12 +20,15 @@ import {
   ipcContract,
   legacyImportGrantSchema,
   projectTaskActivity,
+  rendererCapabilityCatalogValueSchema,
+  taskResourceUsageSchema,
   taskActivitySchema,
   utilityCommandSchema,
   utilityEventSchema,
   type IpcChannel,
   type IpcRequest,
   type AgentIpcChannel,
+  type AgentDocumentViewV1,
   type HistoryDeleteResultV1,
   type HistoryExportGrantV1,
   type HistoryExportResultV1,
@@ -38,12 +41,20 @@ import {
   type HistoryUtilityDetailV1,
   type HistoryVideoSaveGrantV1,
   type HistoryVideoSaveResultV1,
+  type LibraryMutationResultV1,
+  type RendererLibraryAuditV1,
+  type RendererLibraryDetailV1,
+  type RendererLibraryListQueryV1,
+  type RendererLibraryMutationRequestV1,
+  type RendererLibraryPageV1,
+  type RendererPendingLibraryApprovalV1,
   type LegacyImportGrantV1,
   type ProviderConnectionTestResult,
+  type ProviderModelCatalogRefresh,
   type ProviderUtilityClient,
-  type RendererProviderProfileDraft,
   type BatchActivityV1,
   type TaskActivity,
+  type TaskResourceUsageV1,
   type TemplateSummary,
   type UtilityCommand,
   type UtilityEvent,
@@ -53,12 +64,16 @@ import {
 import {
   onePixErrorCodeSchema,
   playbackRefSchema,
+  renderStyleAgentCatalogSnapshotSchema,
   resourceRefSchema,
   type ArtifactRef,
   type PipelineRequestV1,
   type PlaybackRef,
   type PreviewRef,
   type ResourceRef,
+  type RenderStyleAgentCatalogSnapshotV1,
+  type RenderStyleAgentProposalV1,
+  type RenderStyleAgentRequestV1,
   type TaskId,
 } from "@onepix/domain";
 import {
@@ -68,12 +83,12 @@ import {
   imageToVideoOutputSchema,
   standardOutputSchema,
 } from "@onepix/pipelines";
-import type {
-  CredentialRef,
-  ProviderConfigSnapshot,
-  ProviderProfileDraft,
-  ProviderProfileId,
-  SafeProviderProfile,
+import {
+  type CredentialRef,
+  type ProviderConfigSnapshot,
+  type ProviderProfileId,
+  type ProviderTemplate,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   validateTemplateParameters,
@@ -90,6 +105,15 @@ import {
   type AgentIpcHandlerDependencies,
 } from "./agent-ipc-handlers.js";
 import type { ProviderCredentialInput } from "./provider-credential-service.js";
+import type {
+  ProviderDefaultSetCommand,
+  ProviderDefaultSetResult,
+  ProviderProfileCreateCommand,
+  ProviderProfileMutationResult,
+  ProviderProfileRemoveCommand,
+  ProviderProfileRemovedResult,
+  ProviderProfileUpdateCommand,
+} from "./provider-profile-mutations.js";
 import {
   sanitizeProviderProfileForRenderer,
   sanitizeSettingsForRenderer,
@@ -97,6 +121,14 @@ import {
 import type { ActivePlaybackAccess } from "./protocols/playback-protocol.js";
 import type { ActiveHistoryMediaAccess } from
   "./protocols/history-media-protocol.js";
+import { projectRendererCapabilityCatalog } from
+  "./provider-capability-catalog.js";
+import type {
+  ProjectService,
+  TaskWorkspaceCreationReceipt,
+} from "./project-service.js";
+import type { TaskTemplateService } from "./task-template-service.js";
+import type { RenderStyleService } from "./render-style-service.js";
 
 type Dispose = () => void;
 
@@ -131,6 +163,13 @@ export interface SenderLifecycleAdapter {
 }
 
 export interface IpcHandlerDependencies {
+  cacheService?: {
+    clear(): Promise<{
+      readonly cleared: boolean;
+      readonly removed: { readonly bytes: number; readonly entries: number };
+    }>;
+    status(): Promise<{ readonly bytes: number; readonly entries: number }>;
+  };
   agent: Omit<
     AgentIpcHandlerDependencies,
     "appOrigin" | "frameResolver" | "senderLifecycle"
@@ -172,6 +211,39 @@ export interface IpcHandlerDependencies {
       grant: HistoryVideoSaveGrantV1,
       signal?: AbortSignal,
     ): Promise<HistoryVideoSaveResultV1>;
+  };
+  libraryUtility: {
+    approve(
+      approvalId: string,
+      signal?: AbortSignal,
+    ): Promise<LibraryMutationResultV1>;
+    deny(
+      approvalId: string,
+      signal?: AbortSignal,
+    ): Promise<{ readonly denied: true }>;
+    get(
+      recordId: string,
+      signal?: AbortSignal,
+    ): Promise<RendererLibraryDetailV1>;
+    history(
+      recordId: string,
+      signal?: AbortSignal,
+    ): Promise<readonly RendererLibraryAuditV1[]>;
+    list(
+      query: RendererLibraryListQueryV1,
+      signal?: AbortSignal,
+    ): Promise<RendererLibraryPageV1>;
+    mutate(
+      request: RendererLibraryMutationRequestV1,
+      signal?: AbortSignal,
+    ): Promise<LibraryMutationResultV1>;
+    pending(signal?: AbortSignal): Promise<readonly RendererPendingLibraryApprovalV1[]>;
+  };
+  resourceUsage: {
+    load(
+      taskId: TaskId,
+      signal?: AbortSignal,
+    ): Promise<TaskResourceUsageV1 | undefined>;
   };
   historyImport: {
     select(signal: AbortSignal): Promise<string | undefined>;
@@ -221,15 +293,66 @@ export interface IpcHandlerDependencies {
     authorize(preview: PreviewRef): Promise<void>;
     revoke(previewId: string): void;
   };
+  project: Pick<
+    ProjectService,
+    | "create"
+    | "createTaskWorkspaces"
+    | "deleteAgentReferenceIfOwned"
+    | "deleteTaskWorkspaces"
+    | "list"
+    | "listFiles"
+    | "openFolder"
+    | "pickFolder"
+    | "previewFile"
+    | "referenceFile"
+    | "referenceFileForAgentOwned"
+    | "relocate"
+    | "remove"
+    | "rename"
+    | "renameTask"
+  >;
+  renderStyles: Pick<RenderStyleService, "create" | "list" | "remove" | "update"> & {
+    propose(
+      request: RenderStyleAgentRequestV1,
+      snapshot: RenderStyleAgentCatalogSnapshotV1,
+      signal?: AbortSignal,
+    ): Promise<RenderStyleAgentProposalV1>;
+  };
+  taskTemplates: Pick<
+    TaskTemplateService,
+    "create" | "list" | "remove" | "update"
+  >;
   providerCatalog: { list(): Promise<unknown> | unknown };
+  rendererCapabilityCatalog?: { current(): unknown } | undefined;
+  providerTemplateCatalog: {
+    list(): Promise<readonly ProviderTemplate[]> | readonly ProviderTemplate[];
+  };
   providerConfiguration: {
-    apply(draft: ProviderProfileDraft): Promise<SafeProviderProfile>;
+    attachCredential(
+      profileId: ProviderProfileId,
+      credentialRef: CredentialRef,
+    ): Promise<void>;
+    create(command: ProviderProfileCreateCommand): Promise<ProviderProfileMutationResult>;
     refreshWorkflows(
       profileId: ProviderProfileId,
     ): Promise<{
       readonly profile_id: ProviderProfileId;
       readonly workflow_availability: WorkflowAvailabilitySummary;
     }>;
+    refreshModels(
+      profileId: ProviderProfileId,
+    ): Promise<ProviderModelCatalogRefresh>;
+    listVoices(
+      profileId: ProviderProfileId,
+      modelId: string,
+    ): Promise<import("@onepix/contracts").ProviderVoiceCatalogResult>;
+    refreshVoices(
+      profileId: ProviderProfileId,
+      modelId: string,
+    ): Promise<import("@onepix/contracts").ProviderVoiceCatalogResult>;
+    remove(command: ProviderProfileRemoveCommand): Promise<ProviderProfileRemovedResult>;
+    setDefault(command: ProviderDefaultSetCommand): Promise<ProviderDefaultSetResult>;
+    update(command: ProviderProfileUpdateCommand): Promise<ProviderProfileMutationResult>;
   };
   providerCredentials: {
     set(
@@ -240,7 +363,7 @@ export interface IpcHandlerDependencies {
   };
   providerSettings: {
     current(): ProviderConfigSnapshot;
-    list(): readonly SafeProviderProfile[];
+    list(): readonly SafeProviderProfileV4[];
   };
   providerUtility: Pick<
     ProviderUtilityClient,
@@ -302,12 +425,14 @@ export interface IpcHandlerDependencies {
 
 interface Registration {
   readonly routes: ReadonlyMap<IpcChannel, IpcHandler>;
+  closeAndDrainProviderWrites(): Promise<void>;
   debugSnapshot(): {
     activeAgentSubscriptions: number;
     activeBatchSubscriptions: number;
     activeSenders: number;
     activeTaskSubscriptions: number;
   };
+  drainProviderWrites(): Promise<void>;
   dispose(): void;
   revokeHistoryTask(taskId: string): void;
   retireAfterReplacement(): void;
@@ -319,9 +444,11 @@ interface SenderEntry {
   readonly frame: TrustedSenderSnapshot;
   readonly historyMediaAccesses: Map<string, Set<ActiveHistoryMediaAccess>>;
   readonly historyRequests: Map<AbortController, string | null>;
+  readonly libraryRequests: Set<AbortController>;
   readonly pendingBatchEvents: Map<string, unknown[]>;
   pendingPreview: PendingPreview | undefined;
   readonly playbackAccesses: Map<string, ActivePlaybackAccess>;
+  readonly projectRequests: Set<AbortController>;
   readonly providerTests: Set<AbortController>;
   readonly preparedTasks: Map<string, PreparedTask>;
   readonly pendingTaskEvents: Map<string, unknown[]>;
@@ -360,6 +487,40 @@ class IpcFailure extends Error {
     super(message);
     this.code = code;
   }
+}
+
+const providerMutationChannels = new Set<IpcChannel>([
+  ipcChannels.providerCreate,
+  ipcChannels.providerCredentialSet,
+  ipcChannels.providerRemove,
+  ipcChannels.providerSetDefault,
+  ipcChannels.providerUpdate,
+]);
+const providerMutationErrorCodes = new Set([
+  "PROVIDER_ALIAS_CONFLICT",
+  "PROVIDER_ALIAS_EXHAUSTED",
+  "PROVIDER_CONFIGURATION_FAILED",
+  "PROVIDER_CREDENTIAL_INVALID",
+  "PROVIDER_DEFAULT_INVALID",
+  "PROVIDER_PROFILE_CREATE_INVALID",
+  "PROVIDER_PROFILE_DEFAULT",
+  "PROVIDER_PROFILE_NOT_FOUND",
+  "PROVIDER_PROFILE_REFERENCED",
+  "PROVIDER_PROFILE_REMOVE_INVALID",
+  "PROVIDER_PROFILE_UPDATE_INVALID",
+]);
+
+function providerMutationFailure(
+  channel: IpcChannel,
+  error: unknown,
+): IpcFailure | undefined {
+  if (!providerMutationChannels.has(channel) || error === null || typeof error !== "object") {
+    return undefined;
+  }
+  const code = "code" in error ? error.code : undefined;
+  return typeof code === "string" && providerMutationErrorCodes.has(code)
+    ? new IpcFailure(code, "Provider mutation rejected")
+    : undefined;
 }
 
 const registrations = new WeakMap<IpcMainAdapter, HandlerRegistration>();
@@ -464,6 +625,125 @@ function historyIpcFailure(error: unknown): IpcFailure {
   return new IpcFailure(code, message);
 }
 
+function libraryIpcFailure(error: unknown): IpcFailure {
+  const code = error !== null && typeof error === "object" && "code" in error
+    ? error.code
+    : undefined;
+  switch (code) {
+    case "APPROVAL_FAILED":
+      return new IpcFailure(code, "Library approval unavailable");
+    case "INPUT_INVALID":
+      return new IpcFailure(code, "Invalid request");
+    case "NOT_FOUND":
+      return new IpcFailure(code, "Library record unavailable");
+    case "TASK_CANCELLED":
+      return new IpcFailure(code, "Library request cancelled");
+    case "TASK_INTERRUPTED":
+      return new IpcFailure(code, "Library service unavailable");
+    default:
+      return new IpcFailure("STORAGE_FAILED", "Library operation failed");
+  }
+}
+
+const projectFailureCodes = new Set([
+  "PROJECT_CONFLICT",
+  "PROJECT_FILE_INVALID_NODE",
+  "PROJECT_FILE_SCAN_LIMIT",
+  "PROJECT_FILE_UNAVAILABLE",
+  "PROJECT_INVALID_SELECTION",
+  "PROJECT_NAME_CONFLICT",
+  "PROJECT_UNAVAILABLE",
+  "TASK_WORKSPACE_UNAVAILABLE",
+]);
+
+const projectFailureChannels = new Set<IpcChannel>([
+  ipcChannels.batchStart,
+  ipcChannels.projectCreate,
+  ipcChannels.projectFilesList,
+  ipcChannels.projectFolderOpen,
+  ipcChannels.projectFilePreview,
+  ipcChannels.projectFileReference,
+  ipcChannels.projectFileAgentReference,
+  ipcChannels.projectList,
+  ipcChannels.projectPickFolder,
+  ipcChannels.projectRelocate,
+  ipcChannels.projectRemove,
+  ipcChannels.projectRename,
+  ipcChannels.taskRename,
+  ipcChannels.taskStart,
+]);
+
+function projectIpcFailure(
+  channel: IpcChannel,
+  error: unknown,
+): IpcFailure | undefined {
+  if (!projectFailureChannels.has(channel)) return undefined;
+  const code = error !== null && typeof error === "object" && "code" in error
+    ? error.code
+    : undefined;
+  return typeof code === "string" && projectFailureCodes.has(code)
+    ? new IpcFailure(code, "Project operation failed")
+    : undefined;
+}
+
+const taskTemplateFailureCodes = new Set([
+  "TASK_TEMPLATE_CONFLICT",
+  "TASK_TEMPLATE_NAME_CONFLICT",
+  "TASK_TEMPLATE_NOT_FOUND",
+  "TASK_TEMPLATE_PROJECT_NOT_FOUND",
+  "TASK_TEMPLATE_STORAGE_UNAVAILABLE",
+]);
+
+const taskTemplateFailureChannels = new Set<IpcChannel>([
+  ipcChannels.taskTemplateCreate,
+  ipcChannels.taskTemplateList,
+  ipcChannels.taskTemplateRemove,
+  ipcChannels.taskTemplateUpdate,
+]);
+
+function taskTemplateIpcFailure(
+  channel: IpcChannel,
+  error: unknown,
+): IpcFailure | undefined {
+  if (!taskTemplateFailureChannels.has(channel)) return undefined;
+  const code = error !== null && typeof error === "object" && "code" in error
+    ? error.code
+    : undefined;
+  return typeof code === "string" && taskTemplateFailureCodes.has(code)
+    ? new IpcFailure(code, "Task template operation failed")
+    : undefined;
+}
+
+const renderStyleFailureCodes = new Set([
+  "RENDER_STYLE_AGENT_UNAVAILABLE",
+  "RENDER_STYLE_BASE_NOT_FOUND",
+  "RENDER_STYLE_CONFLICT",
+  "RENDER_STYLE_NAME_CONFLICT",
+  "RENDER_STYLE_NOT_FOUND",
+  "RENDER_STYLE_STORAGE_UNAVAILABLE",
+]);
+
+const renderStyleFailureChannels = new Set<IpcChannel>([
+  ipcChannels.renderStyleAgentPropose,
+  ipcChannels.renderStyleCreate,
+  ipcChannels.renderStyleList,
+  ipcChannels.renderStyleRemove,
+  ipcChannels.renderStyleUpdate,
+]);
+
+function renderStyleIpcFailure(
+  channel: IpcChannel,
+  error: unknown,
+): IpcFailure | undefined {
+  if (!renderStyleFailureChannels.has(channel)) return undefined;
+  const code = error !== null && typeof error === "object" && "code" in error
+    ? error.code
+    : undefined;
+  return typeof code === "string" && renderStyleFailureCodes.has(code)
+    ? new IpcFailure(code, "Render style operation failed")
+    : undefined;
+}
+
 class HandlerRegistration implements Registration {
   readonly #agentHandlers: AgentIpcHandlers;
   readonly #batchActivities = new Map<string, BatchActivityV1>();
@@ -563,6 +843,14 @@ class HandlerRegistration implements Registration {
     });
   }
 
+  async closeAndDrainProviderWrites(): Promise<void> {
+    try {
+      this.dispose();
+    } finally {
+      await this.drainProviderWrites();
+    }
+  }
+
   dispose(): void {
     this.#deactivate();
     this.#releaseOwnedRoutes();
@@ -571,6 +859,10 @@ class HandlerRegistration implements Registration {
     }
     this.#retryDeferredCleanup();
     this.#retainPendingCleanup();
+  }
+
+  drainProviderWrites(): Promise<void> {
+    return this.#providerWriteLane;
   }
 
   revokeHistoryTask(taskId: string): void {
@@ -660,10 +952,12 @@ class HandlerRegistration implements Registration {
       frame,
       historyMediaAccesses: new Map(),
       historyRequests: new Map(),
+      libraryRequests: new Set(),
       pendingBatchEvents: new Map(),
       pendingPreview: undefined,
       pendingTaskEvents: new Map(),
       playbackAccesses: new Map(),
+      projectRequests: new Set(),
       providerTests: new Set(),
       preparedTasks: new Map(),
       readyBatches: new Set(),
@@ -784,6 +1078,9 @@ class HandlerRegistration implements Registration {
         this.#requireUtilityReady();
         const entry = this.#getOrCreateEntry(sender, frame, send);
         const input = (request as IpcRequest<typeof ipcChannels.batchStart>).input;
+        const workspace = (
+          request as IpcRequest<typeof ipcChannels.batchStart>
+        ).workspace;
         const ids = Array.from(
           { length: input.topics.length + 1 },
           () => this.#dependencies.nextTaskId(),
@@ -801,6 +1098,7 @@ class HandlerRegistration implements Registration {
         }
         this.#requireLiveEntry(entry);
         this.#claimBatch(entry, command.batch_id);
+        let workspaceReceipt: TaskWorkspaceCreationReceipt | undefined;
         try {
           this.#batchActivities.set(command.batch_id, batchActivitySchema.parse({
             active_index: null,
@@ -814,8 +1112,18 @@ class HandlerRegistration implements Registration {
             schema_version: 1,
             total: command.input.topics.length,
           }));
+          workspaceReceipt = await this.#dependencies.project.createTaskWorkspaces(
+            [command.batch_id, ...command.child_task_ids],
+            workspace,
+          );
+          this.#requireLiveEntry(entry);
           this.#dependencies.utility.request(command);
         } catch (error) {
+          if (workspaceReceipt !== undefined) {
+            try {
+              await this.#dependencies.project.deleteTaskWorkspaces(workspaceReceipt);
+            } catch {}
+          }
           this.#releaseBatchCapture(entry, command.batch_id);
           throw error;
         }
@@ -871,6 +1179,13 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
+      case ipcChannels.taskResourceUsage:
+        return this.#readTaskResourceUsage(
+          (request as IpcRequest<typeof ipcChannels.taskResourceUsage>).task_id,
+          sender,
+          frame,
+          send,
+        );
       case ipcChannels.historyImportLegacy:
         return this.#importLegacy(sender, frame, send);
       case ipcChannels.historyExportTask:
@@ -894,9 +1209,180 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
+      case ipcChannels.libraryList:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.list(
+            request as RendererLibraryListQueryV1,
+            signal,
+          )
+        );
+      case ipcChannels.libraryGet:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.get(
+            (request as IpcRequest<typeof ipcChannels.libraryGet>).record_id,
+            signal,
+          )
+        );
+      case ipcChannels.libraryHistory:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.history(
+            (request as IpcRequest<typeof ipcChannels.libraryHistory>).record_id,
+            signal,
+          )
+        );
+      case ipcChannels.libraryMutate:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.mutate(
+            request as RendererLibraryMutationRequestV1,
+            signal,
+          )
+        );
+      case ipcChannels.libraryApprove:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.approve(
+            (request as IpcRequest<typeof ipcChannels.libraryApprove>).approval_id,
+            signal,
+          )
+        );
+      case ipcChannels.libraryDeny:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.deny(
+            (request as IpcRequest<typeof ipcChannels.libraryDeny>).approval_id,
+            signal,
+          )
+        );
+      case ipcChannels.libraryPending:
+        return this.#runLibraryRequest(sender, frame, send, (signal) =>
+          this.#dependencies.libraryUtility.pending(signal)
+        );
+      case ipcChannels.projectPickFolder:
+        return await this.#runProjectRequest(sender, frame, send, async () =>
+          await this.#dependencies.project.pickFolder() ?? {}
+        );
+      case ipcChannels.projectCreate: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectCreate
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.create(
+            projectRequest.selection_id,
+            projectRequest.display_name,
+          )
+        );
+      }
+      case ipcChannels.projectList:
+        return this.#runProjectRequest(sender, frame, send, async () => ({
+          projects: await this.#dependencies.project.list(),
+        }));
+      case ipcChannels.projectRelocate: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectRelocate
+        >;
+        return this.#runProjectRequest(sender, frame, send, async (signal) =>
+          await this.#dependencies.project.relocate(
+            projectRequest.project_id,
+            projectRequest.expected_revision,
+            signal,
+          ) ?? {}
+        );
+      }
+      case ipcChannels.projectRemove: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectRemove
+        >;
+        return this.#runProjectRequest(sender, frame, send, (signal) =>
+          this.#dependencies.project.remove(
+            projectRequest.project_id,
+            projectRequest.expected_revision,
+            signal,
+          )
+        );
+      }
+      case ipcChannels.projectRename: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectRename
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.rename(
+            projectRequest.project_id,
+            projectRequest.display_name,
+            projectRequest.expected_revision,
+          )
+        );
+      }
+      case ipcChannels.projectFilesList: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFilesList
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.listFiles(
+            projectRequest.scope,
+            projectRequest.node_id,
+            projectRequest.cursor,
+          )
+        );
+      }
+      case ipcChannels.projectFilePreview: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFilePreview
+        >;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.previewFile(
+            projectRequest.scope,
+            projectRequest.node_id,
+          )
+        );
+      }
+      case ipcChannels.projectFileReference: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFileReference
+        >;
+        return this.#referenceProjectFile(
+          projectRequest,
+          sender,
+          frame,
+          send,
+        );
+      }
+      case ipcChannels.projectFileAgentReference: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFileAgentReference
+        >;
+        return this.#referenceProjectFileForAgent(
+          projectRequest,
+          sender,
+          frame,
+          send,
+        );
+      }
+      case ipcChannels.projectFolderOpen: {
+        const projectRequest = request as IpcRequest<
+          typeof ipcChannels.projectFolderOpen
+        >;
+        return this.#runProjectRequest(sender, frame, send, async () => {
+          await this.#dependencies.project.openFolder(projectRequest.scope);
+          return {};
+        });
+      }
       case ipcChannels.providerCatalog:
         this.#requireActive();
         return { providers: await this.#dependencies.providerCatalog.list() };
+      case ipcChannels.providerCapabilityCatalog:
+        this.#requireUtilityReady();
+        if (this.#dependencies.rendererCapabilityCatalog !== undefined) {
+          return rendererCapabilityCatalogValueSchema.parse(
+            this.#dependencies.rendererCapabilityCatalog.current(),
+          );
+        }
+        return projectRendererCapabilityCatalog(
+          this.#dependencies.providerSettings.current(),
+          await this.#dependencies.providerUtility.listWorkflowCatalog(),
+        );
+      case ipcChannels.providerTemplateList:
+        this.#requireActive();
+        return {
+          templates: await this.#dependencies.providerTemplateCatalog.list(),
+        };
       case ipcChannels.providerActionTransferCatalog:
         this.#requireUtilityReady();
         return {
@@ -931,25 +1417,54 @@ class HandlerRegistration implements Registration {
             credential,
           );
           this.#requireLiveEntry(entry);
-          const latest = this.#findProviderProfile(providerRequest.profile_id);
-          await this.#dependencies.providerConfiguration.apply({
-            ...latest,
-            credential_ref: credentialRef,
-          });
+          await this.#dependencies.providerConfiguration.attachCredential(
+            current.profile_id,
+            credentialRef,
+          );
           this.#requireLiveEntry(entry);
           return { credential_configured: true };
         });
       case ipcChannels.providerList:
         this.#requireActive();
         const connectionModes = await this.#connectionModes();
+        const templates = new Map((await this.#dependencies.providerTemplateCatalog.list())
+          .map((template) => [template.template_id, template] as const));
         return {
           profiles: this.#dependencies.providerSettings.list().map(
-            (profile) => sanitizeProviderProfileForRenderer(
-              profile,
-              connectionModes.get(profile.profile_id),
-            ),
+            (profile) => {
+              const template = templates.get(profile.template_id);
+              if (template === undefined) {
+                throw new IpcFailure(
+                  "DESKTOP_FOUNDATION_IPC_INVALID_RESPONSE",
+                  "Invalid response",
+                );
+              }
+              return sanitizeProviderProfileForRenderer(
+                profile,
+                template,
+                connectionModes.get(profile.profile_id),
+              );
+            },
           ),
         };
+      case ipcChannels.providerCreate:
+        return this.#serializeProviderWrite(() =>
+          this.#dependencies.providerConfiguration.create(
+            request as IpcRequest<typeof ipcChannels.providerCreate>,
+          )
+        );
+      case ipcChannels.providerRemove:
+        return this.#serializeProviderWrite(() =>
+          this.#dependencies.providerConfiguration.remove(
+            request as IpcRequest<typeof ipcChannels.providerRemove>,
+          )
+        );
+      case ipcChannels.providerSetDefault:
+        return this.#serializeProviderWrite(() =>
+          this.#dependencies.providerConfiguration.setDefault(
+            request as IpcRequest<typeof ipcChannels.providerSetDefault>,
+          )
+        );
       case ipcChannels.providerTest:
         return this.#testProviderConnection(
           request as IpcRequest<typeof ipcChannels.providerTest>,
@@ -957,25 +1472,50 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
-      case ipcChannels.providerUpsert:
+      case ipcChannels.providerUpdate:
+        return this.#serializeProviderWrite(() =>
+          this.#dependencies.providerConfiguration.update(
+            request as IpcRequest<typeof ipcChannels.providerUpdate>,
+          )
+        );
+      case ipcChannels.providerModelRefresh:
         return this.#serializeProviderWrite(async () => {
+          this.#requireUtilityReady();
           const entry = this.#getOrCreateEntry(sender, frame, send);
-          const rendererDraft = (
-            request as IpcRequest<typeof ipcChannels.providerUpsert>
-          ).profile;
-          const internalDraft = this.#mergeCurrentCredential(rendererDraft);
-          const profile = await this.#dependencies.providerConfiguration.apply(
-            internalDraft,
+          const providerRequest = request as IpcRequest<
+            typeof ipcChannels.providerModelRefresh
+          >;
+          const refreshed = await this.#dependencies.providerConfiguration
+            .refreshModels(providerRequest.profile_id);
+          this.#requireLiveEntry(entry);
+          return refreshed;
+        });
+      case ipcChannels.providerVoiceList: {
+        this.#requireUtilityReady();
+        const entry = this.#getOrCreateEntry(sender, frame, send);
+        const providerRequest = request as IpcRequest<
+          typeof ipcChannels.providerVoiceList
+        >;
+        const result = await this.#dependencies.providerConfiguration.listVoices(
+          providerRequest.profile_id,
+          providerRequest.model_id,
+        );
+        this.#requireLiveEntry(entry);
+        return result;
+      }
+      case ipcChannels.providerVoiceRefresh:
+        return this.#serializeProviderWrite(async () => {
+          this.#requireUtilityReady();
+          const entry = this.#getOrCreateEntry(sender, frame, send);
+          const providerRequest = request as IpcRequest<
+            typeof ipcChannels.providerVoiceRefresh
+          >;
+          const result = await this.#dependencies.providerConfiguration.refreshVoices(
+            providerRequest.profile_id,
+            providerRequest.model_id,
           );
           this.#requireLiveEntry(entry);
-          const modes = await this.#connectionModes();
-          this.#requireLiveEntry(entry);
-          return {
-            profile: sanitizeProviderProfileForRenderer(
-              profile,
-              modes.get(profile.profile_id),
-            ),
-          };
+          return result;
         });
       case ipcChannels.providerWorkflowRefresh:
         return this.#serializeProviderWrite(async () => {
@@ -1026,6 +1566,18 @@ class HandlerRegistration implements Registration {
             ),
           ),
         };
+      case ipcChannels.storageCacheStatus:
+        this.#requireActive();
+        if (this.#dependencies.cacheService === undefined) {
+          throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
+        }
+        return this.#dependencies.cacheService.status();
+      case ipcChannels.storageCacheClear:
+        this.#requireActive();
+        if (this.#dependencies.cacheService === undefined) {
+          throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
+        }
+        return this.#dependencies.cacheService.clear();
       case ipcChannels.taskStart: {
         this.#requireUtilityReady();
         const taskId = (request as IpcRequest<typeof ipcChannels.taskStart>).task_id;
@@ -1035,6 +1587,9 @@ class HandlerRegistration implements Registration {
           throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
         }
         const pipelineRequest = (request as IpcRequest<typeof ipcChannels.taskStart>).input;
+        const workspace = (
+          request as IpcRequest<typeof ipcChannels.taskStart>
+        ).workspace;
         this.#validatePreparedPipelineRequest(prepared, pipelineRequest);
         const command = parseCommand({
           ...this.#commandMetadata(),
@@ -1044,12 +1599,23 @@ class HandlerRegistration implements Registration {
         });
         this.#requireActive();
         let ownershipConsumed = false;
+        let workspaceReceipt: TaskWorkspaceCreationReceipt | undefined;
         try {
           this.#consumePrepared(entry, prepared);
           ownershipConsumed = true;
           this.#addSubscription(sender, frame, send, taskId, false);
+          workspaceReceipt = await this.#dependencies.project.createTaskWorkspaces(
+            [taskId],
+            workspace,
+          );
+          this.#requireLiveEntry(entry);
           this.#dependencies.utility.request(command);
         } catch (error) {
+          if (workspaceReceipt !== undefined) {
+            try {
+              await this.#dependencies.project.deleteTaskWorkspaces(workspaceReceipt);
+            } catch {}
+          }
           if (ownershipConsumed) {
             this.#removeTaskCapture(sender, taskId);
             this.#scheduleResourceCleanup(taskId);
@@ -1057,6 +1623,15 @@ class HandlerRegistration implements Registration {
           throw error;
         }
         return { task_id: taskId };
+      }
+      case ipcChannels.taskRename: {
+        const taskRequest = request as IpcRequest<typeof ipcChannels.taskRename>;
+        return this.#runProjectRequest(sender, frame, send, () =>
+          this.#dependencies.project.renameTask(
+            taskRequest.task_id,
+            taskRequest.display_name,
+          )
+        );
       }
       case ipcChannels.taskPrepare:
         return this.#prepareTask(sender, frame, send);
@@ -1093,6 +1668,98 @@ class HandlerRegistration implements Registration {
         this.#addSubscription(sender, frame, send, taskId);
         return { task_id: taskId };
       }
+      case ipcChannels.taskTemplateList: {
+        const taskTemplateRequest = request as IpcRequest<
+          typeof ipcChannels.taskTemplateList
+        >;
+        return this.#runProjectRequest(sender, frame, send, async (signal) => ({
+          templates: await this.#dependencies.taskTemplates.list(
+            taskTemplateRequest.project_id,
+            signal,
+          ),
+        }));
+      }
+      case ipcChannels.taskTemplateCreate:
+        return this.#runProjectRequest(sender, frame, send, (signal) =>
+          this.#dependencies.taskTemplates.create(
+            request as IpcRequest<typeof ipcChannels.taskTemplateCreate>,
+            signal,
+          )
+        );
+      case ipcChannels.taskTemplateUpdate:
+        return this.#runProjectRequest(sender, frame, send, (signal) =>
+          this.#dependencies.taskTemplates.update(
+            request as IpcRequest<typeof ipcChannels.taskTemplateUpdate>,
+            signal,
+          )
+        );
+      case ipcChannels.taskTemplateRemove:
+        return this.#runProjectRequest(sender, frame, send, (signal) =>
+          this.#dependencies.taskTemplates.remove(
+            request as IpcRequest<typeof ipcChannels.taskTemplateRemove>,
+            signal,
+          )
+        );
+      case ipcChannels.renderStyleList:
+        return this.#runProjectRequest(sender, frame, send, (signal) =>
+          this.#dependencies.renderStyles.list(signal)
+        );
+      case ipcChannels.renderStyleCreate:
+        return this.#runProjectRequest(sender, frame, send, async (signal) => {
+          const created = await this.#dependencies.renderStyles.create(
+            request as IpcRequest<typeof ipcChannels.renderStyleCreate>,
+            signal,
+          );
+          this.#templateCatalogPromise = undefined;
+          return created;
+        });
+      case ipcChannels.renderStyleUpdate:
+        return this.#runProjectRequest(sender, frame, send, async (signal) => {
+          const updated = await this.#dependencies.renderStyles.update(
+            request as IpcRequest<typeof ipcChannels.renderStyleUpdate>,
+            signal,
+          );
+          this.#templateCatalogPromise = undefined;
+          return updated;
+        });
+      case ipcChannels.renderStyleRemove:
+        return this.#runProjectRequest(sender, frame, send, async (signal) => {
+          const removed = await this.#dependencies.renderStyles.remove(
+            request as IpcRequest<typeof ipcChannels.renderStyleRemove>,
+            signal,
+          );
+          this.#templateCatalogPromise = undefined;
+          return removed;
+        });
+      case ipcChannels.renderStyleAgentPropose:
+        return this.#runProjectRequest(sender, frame, send, async (signal) => {
+          const catalog = await this.#dependencies.renderStyles.list(signal);
+          const snapshot = renderStyleAgentCatalogSnapshotSchema.parse({
+            builtins: catalog.builtins.map((style) => ({
+              bundle: {
+                digest: style.digest,
+                id: style.id,
+                version: style.version,
+              },
+              display_name: style.displayName,
+              summary: style.agentMetadata.summary,
+            })),
+            managed: catalog.managed,
+            schema_version: 1,
+          });
+          try {
+            return await this.#dependencies.renderStyles.propose(
+              request as IpcRequest<typeof ipcChannels.renderStyleAgentPropose>,
+              snapshot,
+              signal,
+            );
+          } catch {
+            throw new IpcFailure(
+              "RENDER_STYLE_AGENT_UNAVAILABLE",
+              "Render style Agent unavailable",
+            );
+          }
+        });
       case ipcChannels.templateList:
         this.#requireActive();
         return { templates: await this.#listTemplates() };
@@ -1179,6 +1846,26 @@ class HandlerRegistration implements Registration {
       if (error instanceof IpcFailure) {
         return failure(channel, error.code, error.message);
       }
+      const providerFailure = providerMutationFailure(channel, error);
+      if (providerFailure !== undefined) {
+        return failure(channel, providerFailure.code, providerFailure.message);
+      }
+      const projectFailure = projectIpcFailure(channel, error);
+      if (projectFailure !== undefined) {
+        return failure(channel, projectFailure.code, projectFailure.message);
+      }
+      const taskTemplateFailure = taskTemplateIpcFailure(channel, error);
+      if (taskTemplateFailure !== undefined) {
+        return failure(
+          channel,
+          taskTemplateFailure.code,
+          taskTemplateFailure.message,
+        );
+      }
+      const renderStyleFailure = renderStyleIpcFailure(channel, error);
+      if (renderStyleFailure !== undefined) {
+        return failure(channel, renderStyleFailure.code, renderStyleFailure.message);
+      }
       return failure(channel, "DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
     }
   }
@@ -1212,12 +1899,24 @@ class HandlerRegistration implements Registration {
       }
     }
     entry.providerTests.clear();
+    for (const controller of entry.projectRequests) {
+      if (!controller.signal.aborted) {
+        controller.abort(new DOMException("Project request revoked", "AbortError"));
+      }
+    }
+    entry.projectRequests.clear();
     for (const controller of entry.historyRequests.keys()) {
       if (!controller.signal.aborted) {
         controller.abort(new DOMException("History request revoked", "AbortError"));
       }
     }
     entry.historyRequests.clear();
+    for (const controller of entry.libraryRequests) {
+      if (!controller.signal.aborted) {
+        controller.abort(new DOMException("Library request revoked", "AbortError"));
+      }
+    }
+    entry.libraryRequests.clear();
     for (const accesses of entry.historyMediaAccesses.values()) {
       for (const access of accesses) this.#revokeHistoryMedia(access);
     }
@@ -1347,6 +2046,35 @@ class HandlerRegistration implements Registration {
           for (const access of accesses) this.#revokeHistoryMedia(access);
           throw error;
         }
+      },
+    );
+  }
+
+  async #readTaskResourceUsage(
+    taskId: TaskId,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<TaskResourceUsageV1> {
+    return this.#runHistoryRequest(
+      taskId,
+      sender,
+      frame,
+      send,
+      async (entry, signal) => {
+        const usage = await this.#dependencies.resourceUsage.load(taskId, signal);
+        this.#requireLiveEntry(entry);
+        return taskResourceUsageSchema.parse(usage ?? {
+          active_execution_ms: 0,
+          cache_eligible_lookups: null,
+          cache_hits: null,
+          first_response_ms: null,
+          generation_requests: 0,
+          input_tokens: null,
+          output_tokens: null,
+          schema_version: 1,
+          token_reporting: "not_applicable",
+        });
       },
     );
   }
@@ -1537,6 +2265,31 @@ class HandlerRegistration implements Registration {
     }
   }
 
+  async #runLibraryRequest<T>(
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    this.#requireUtilityReady();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const controller = new AbortController();
+    entry.libraryRequests.add(controller);
+    try {
+      const value = await operation(controller.signal);
+      this.#requireLiveEntry(entry);
+      return value;
+    } catch (error) {
+      if (!entry.active) {
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
+      }
+      if (error instanceof IpcFailure) throw error;
+      throw libraryIpcFailure(error);
+    } finally {
+      entry.libraryRequests.delete(controller);
+    }
+  }
+
   #revokeHistoryMedia(access: ActiveHistoryMediaAccess): void {
     try {
       this.#dependencies.historyMediaAccess.revoke(access);
@@ -1554,7 +2307,7 @@ class HandlerRegistration implements Registration {
     return result;
   }
 
-  #findProviderProfile(profileId: ProviderProfileId): SafeProviderProfile {
+  #findProviderProfile(profileId: ProviderProfileId): SafeProviderProfileV4 {
     const profile = this.#dependencies.providerSettings.current().profiles.find(
       (candidate) => candidate.profile_id === profileId,
     );
@@ -1562,21 +2315,6 @@ class HandlerRegistration implements Registration {
       throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
     return profile;
-  }
-
-  #mergeCurrentCredential(
-    draft: RendererProviderProfileDraft,
-  ): ProviderProfileDraft {
-    const { profile_id: profileId, ...fields } = draft;
-    if (profileId === undefined) return fields;
-    const current = this.#findProviderProfile(profileId);
-    const identifiedDraft: ProviderProfileDraft = {
-      ...fields,
-      profile_id: profileId,
-    };
-    return current.credential_ref === undefined
-      ? identifiedDraft
-      : { ...identifiedDraft, credential_ref: current.credential_ref };
   }
 
   async #connectionModes(): Promise<ReadonlyMap<ProviderProfileId, "local-validation" | "remote-safe">> {
@@ -1726,6 +2464,93 @@ class HandlerRegistration implements Registration {
       throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INTERNAL", "Request failed");
     } finally {
       prepared.selectionInFlight = false;
+    }
+  }
+
+  async #runProjectRequest<T>(
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+    operation: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    this.#requireActive();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const controller = new AbortController();
+    entry.projectRequests.add(controller);
+    try {
+      const result = await operation(controller.signal);
+      this.#requireLiveEntry(entry);
+      return result;
+    } catch (error) {
+      this.#requireLiveEntry(entry);
+      throw error;
+    } finally {
+      entry.projectRequests.delete(controller);
+    }
+  }
+
+  async #referenceProjectFile(
+    request: IpcRequest<typeof ipcChannels.projectFileReference>,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<{ readonly display_name: string; readonly resource: ResourceRef }> {
+    this.#requireActive();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const prepared = this.#requirePrepared(entry, request.task_id);
+    if (prepared.selectionInFlight) {
+      throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
+    }
+    prepared.selectionInFlight = true;
+    try {
+      const selected = await this.#dependencies.project.referenceFile(
+        request.scope,
+        request.node_id,
+        request.task_id,
+      );
+      if (
+        !this.#active ||
+        !entry.active ||
+        entry.preparedTasks.get(prepared.taskId) !== prepared ||
+        this.#isSenderDestroyed(entry.sender) ||
+        !this.#isCurrentFrame(entry.frame) ||
+        this.#isPreparedExpired(prepared)
+      ) {
+        this.#releasePrepared(entry, prepared, true);
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
+      }
+      const resource = resourceRefSchema.parse(selected.resource);
+      if (resource.task_id !== prepared.taskId) {
+        this.#releasePrepared(entry, prepared, true);
+        throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
+      }
+      prepared.resources.set(resourceIdentity(resource), resource);
+      return { display_name: selected.display_name, resource };
+    } finally {
+      prepared.selectionInFlight = false;
+    }
+  }
+
+  async #referenceProjectFileForAgent(
+    request: IpcRequest<typeof ipcChannels.projectFileAgentReference>,
+    sender: IpcSender,
+    frame: TrustedSenderSnapshot,
+    send: (channel: string, value: unknown) => void,
+  ): Promise<AgentDocumentViewV1> {
+    this.#requireActive();
+    const entry = this.#getOrCreateEntry(sender, frame, send);
+    const reference = await this.#dependencies.project.referenceFileForAgentOwned(
+      request.scope,
+      request.node_id,
+    );
+    try {
+      this.#requireLiveEntry(entry);
+      return reference.view;
+    } catch (error) {
+      await this.#dependencies.project.deleteAgentReferenceIfOwned(
+        reference.ownership,
+      ).catch(() => undefined);
+      throw error;
     }
   }
 
@@ -2730,16 +3555,20 @@ class HandlerRegistration implements Registration {
 }
 
 function credentialForProfile(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   credential: IpcRequest<
     typeof ipcChannels.providerCredentialSet
   >["credential"],
 ): ProviderCredentialInput {
   if (
-    profile.credential_kind === "bearer" &&
-    credential.kind === "bearer"
+    profile.credential_kind === "bearer" && credential.kind === "bearer"
   ) {
     return credential.secret;
+  }
+  if (
+    profile.credential_kind === "api-key" && credential.kind === "api-key"
+  ) {
+    return { kind: "api-key", secret: credential.secret };
   }
   if (
     profile.credential_kind === "kling-access-secret" &&

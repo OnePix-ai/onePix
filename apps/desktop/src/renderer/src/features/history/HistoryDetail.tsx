@@ -36,6 +36,7 @@ export interface HistoryDetailProps {
   readonly onMediaFailure: () => void;
   readonly onRetry: () => void;
   readonly onSaveVideo: () => void;
+  readonly showMedia?: boolean;
 }
 
 export function HistoryDetail({
@@ -50,6 +51,7 @@ export function HistoryDetail({
   onMediaFailure,
   onRetry,
   onSaveVideo,
+  showMedia = true,
 }: HistoryDetailProps): React.JSX.Element {
   const { t } = useI18n();
   const [visibleFrames, setVisibleFrames] = useState(INITIAL_FRAME_LIMIT);
@@ -190,7 +192,7 @@ export function HistoryDetail({
         </section>
       )}
 
-      <section className="history-detail-section" aria-labelledby="history-final-video-heading">
+      {showMedia ? <section className="history-detail-section" aria-labelledby="history-final-video-heading">
         <h4 id="history-final-video-heading">{t("history.finalVideo")}</h4>
         {detail.final_media === undefined ? (
           <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
@@ -205,7 +207,7 @@ export function HistoryDetail({
             />
           </div>
         )}
-      </section>
+      </section> : null}
 
       <section className="history-detail-section" aria-labelledby="history-facts-heading">
         <h4 id="history-facts-heading">{t("history.facts")}</h4>
@@ -219,7 +221,7 @@ export function HistoryDetail({
         </dl>
       </section>
 
-      <section className="history-detail-section" aria-labelledby="history-frames-heading">
+      {showMedia ? <section className="history-detail-section" aria-labelledby="history-frames-heading">
         <div className="history-section-heading">
           <h4 id="history-frames-heading">{t("history.frames")}</h4>
           <span>{String(detail.frames.length)}</span>
@@ -248,7 +250,7 @@ export function HistoryDetail({
             {t("history.showMoreFrames")}
           </button>
         )}
-      </section>
+      </section> : null}
     </section>
   );
 }

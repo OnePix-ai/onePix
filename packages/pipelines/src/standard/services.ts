@@ -27,20 +27,42 @@ import { z } from "zod";
 
 import type {
   StandardCapabilityResolveRequest,
+  StandardCapabilityDescriptor,
   StandardTemplateDescriptor,
 } from "./descriptors.js";
+
+type StandardSelectedCapability = NonNullable<
+  StandardCapabilityDescriptor["selection"]
+>;
+type StandardImageGenerationRequest = Omit<
+  ImageGenerationRequest,
+  "selection"
+> & { readonly selection: StandardSelectedCapability };
+type StandardVideoGenerationRequest = Omit<
+  VideoGenerationRequest,
+  "selection"
+> & { readonly selection: StandardSelectedCapability };
+type StandardWorkflowSubmitRequest = Omit<
+  WorkflowSubmitRequest,
+  "selection"
+> & { readonly selection: StandardSelectedCapability };
+type StandardSpeechSynthesisRequest = SpeechSynthesisRequest & {
+  readonly selection?: StandardSelectedCapability;
+};
 
 export interface StandardNarrationPlanRequest {
   readonly max_words: number;
   readonly min_words: number;
   readonly n_scenes: number;
   readonly source_text: string;
+  readonly selection: StandardSelectedCapability;
 }
 
 export interface StandardTitlePlanRequest {
   readonly narrations: readonly string[];
   readonly source_text: string;
   readonly strategy: "automatic" | "characterized-llm";
+  readonly selection: StandardSelectedCapability;
 }
 
 export interface StandardVisualPromptPlanRequest {
@@ -49,6 +71,7 @@ export interface StandardVisualPromptPlanRequest {
   readonly min_words: number;
   readonly narrations: readonly string[];
   readonly source_text: string;
+  readonly selection: StandardSelectedCapability;
 }
 
 export interface StandardContentPort {
@@ -111,25 +134,25 @@ export interface StandardStaticPublicationRequest
 
 export interface StandardWorkflowCollectRequest {
   readonly external_task_ref: WorkflowSubmission["external_task_ref"];
-  readonly request: WorkflowSubmitRequest;
+  readonly request: StandardWorkflowSubmitRequest;
 }
 
 export interface StandardWorkflowCancelRequest {
   readonly external_task_ref: WorkflowSubmission["external_task_ref"];
-  readonly request: WorkflowSubmitRequest;
+  readonly request: StandardWorkflowSubmitRequest;
 }
 
 export interface StandardAssetPort {
   synthesizeSpeech(
-    request: SpeechSynthesisRequest,
+    request: StandardSpeechSynthesisRequest,
     signal: AbortSignal,
   ): Promise<StandardMeasuredPublishedArtifact>;
   generateImage(
-    request: ImageGenerationRequest,
+    request: StandardImageGenerationRequest,
     signal: AbortSignal,
   ): Promise<StandardPublishedArtifact>;
   generateVideo(
-    request: VideoGenerationRequest,
+    request: StandardVideoGenerationRequest,
     signal: AbortSignal,
   ): Promise<StandardMeasuredPublishedArtifact>;
   publishStatic(
@@ -141,7 +164,7 @@ export interface StandardAssetPort {
     signal: AbortSignal,
   ): Promise<StandardRenderedArtifact>;
   submitWorkflow(
-    request: WorkflowSubmitRequest,
+    request: StandardWorkflowSubmitRequest,
     signal: AbortSignal,
   ): Promise<WorkflowSubmission>;
   collectWorkflow(

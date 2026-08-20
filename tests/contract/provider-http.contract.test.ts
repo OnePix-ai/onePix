@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type CredentialResolverPort,
   ProviderOperationError,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type TextGenerationRequest,
 } from "@onepix/model-ports";
 import {
@@ -38,7 +38,11 @@ const REQUEST: TextGenerationRequest = {
   max_output_tokens: 64,
   prompt: "Private fixture prompt",
   response_format: "text",
-  selection: { model_id: MODEL.model_id, provider_id: MODEL.provider_id },
+  selection: {
+    model_id: MODEL.model_id,
+    profile_id: "provider_profile_01j00000000000000000000000",
+    provider_id: MODEL.provider_id,
+  },
   task_id: "task_01j00000000000000000000000",
   temperature: 0,
 };
@@ -59,10 +63,12 @@ afterEach(async () => {
 
 function profileFor(
   origin: string,
-  overrides: Partial<SafeProviderProfile["limits"]> = {},
-): SafeProviderProfile {
+  overrides: Partial<SafeProviderProfileV4["limits"]> = {},
+): SafeProviderProfileV4 {
   return {
     adapter: ADAPTER,
+    alias: "fixture-text",
+    config: {},
     credential_kind: "bearer",
     credential_ref: "credential_01j00000000000000000000000",
     display_name: "Fixture Text",
@@ -79,11 +85,13 @@ function profileFor(
       ...overrides,
     },
     models: [MODEL],
-    endpoint: { kind: "https", origin, proxy: null },
+    endpoint: { kind: "local-http", origin, proxy: null },
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: MODEL.provider_id,
-    result_origins: [origin],
-  } as SafeProviderProfile;
+    result_origins: [],
+    template_id: "openai-compatible",
+    template_version: 1,
+  };
 }
 
 const credentialResolver: CredentialResolverPort = {
@@ -113,7 +121,10 @@ async function fixtureFor(
   return fixture;
 }
 
-function adapterFor(fixture: ProviderFixtureServer, limits: Partial<SafeProviderProfile["limits"]> = {}) {
+function adapterFor(
+  fixture: ProviderFixtureServer,
+  limits: Partial<SafeProviderProfileV4["limits"]> = {},
+) {
   const profile = profileFor(fixture.origin, limits);
   const http = new ProviderHttpTransport({
     credentialResolver,

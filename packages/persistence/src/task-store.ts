@@ -73,6 +73,30 @@ export class FsTaskStore implements TaskStore {
     return storyboard;
   }
 
+  async listTaskIds(): Promise<readonly TaskId[]> {
+    try {
+      const root = await getExistingTasksRoot(this.#tasksRoot);
+      if (root === undefined) return Object.freeze([]);
+      return await withDirectoryGuard(root.path, async (rootGuard) => {
+        await rootGuard.assertStable();
+        const entries = await readdir(root.path, { withFileTypes: true });
+        await rootGuard.assertStable();
+        const taskIds: TaskId[] = [];
+        for (const entry of entries) {
+          const parsed = taskIdSchema.safeParse(entry.name);
+          if (!parsed.success) continue;
+          if (entry.isSymbolicLink()) throw new StorageFailure();
+          if (entry.isDirectory()) taskIds.push(parsed.data);
+        }
+        taskIds.sort();
+        await rootGuard.assertStable();
+        return Object.freeze(taskIds);
+      }, root.identity);
+    } catch (error) {
+      throw asStorageFailure(error);
+    }
+  }
+
   async saveMetadata(taskId: TaskId, value: TaskMetadata): Promise<void> {
     try {
       const parsedTaskId = validateTaskId(taskId);

@@ -4,14 +4,14 @@ import {
   modelDescriptorSchema,
   ProviderOperationError,
   providerSnapshotIdSchema,
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   type ImageGenerationPort,
   type ImageGenerationRequest,
   type ImageGenerationResult,
   type ModelDescriptor,
   type ProviderFailureCode,
   type ProviderSnapshotId,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type StrictJsonRecord,
 } from "@onepix/model-ports";
 
@@ -85,16 +85,16 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
   readonly #binding: DirectMediaModelBinding;
   readonly #dependencies: OpenAiImageAdapterDependencies;
   readonly #model: ModelDescriptor;
-  readonly #profile: SafeProviderProfile;
+  readonly #profile: SafeProviderProfileV4;
 
   constructor(
-    profile: SafeProviderProfile,
+    profile: SafeProviderProfileV4,
     model: ModelDescriptor,
     binding: DirectMediaModelBinding,
     dependencies: OpenAiImageAdapterDependencies,
   ) {
     try {
-      this.#profile = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+      this.#profile = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
       this.#model = modelDescriptorSchema.parse(model) as ModelDescriptor;
       this.#binding = verifyDirectMediaModelBinding(binding);
       providerSnapshotIdSchema.parse(dependencies.snapshot_id);
@@ -412,7 +412,11 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       !this.#model.verified ||
       canonicalProviderJson(this.#model.parameter_schema) !==
         canonicalProviderJson(openAiImageParameterValidator.parameter_schema) ||
-      !directMediaModelBindingMatchesModel(this.#binding, this.#model) ||
+      !directMediaModelBindingMatchesModel(
+        this.#binding,
+        this.#profile.profile_id,
+        this.#model,
+      ) ||
       this.#binding.protocol.capability !== "image" ||
       this.#binding.protocol.operation !== "openai-image" ||
       this.#binding.protocol.output_policy !== "base64-only" ||
@@ -440,6 +444,7 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
 
   #assertSelection(request: ImageGenerationRequest): void {
     if (
+      request.selection.profile_id !== this.#profile.profile_id ||
       request.selection.provider_id !== this.#profile.provider_id ||
       request.selection.model_id !== this.#model.model_id
     ) throw new TypeError();
@@ -534,12 +539,12 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
   }
 
   #concurrencyKey(): `${ProviderSnapshotId}:${string}:image` {
-    return `${this.#dependencies.snapshot_id}:${this.#profile.provider_id}:image`;
+    return `${this.#dependencies.snapshot_id}:${this.#profile.profile_id}:image`;
   }
 }
 
 export async function probeOpenAiImageModel(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   dependencies: OpenAiImageProbeDependencies,
   signal: AbortSignal,
 ): Promise<void> {
@@ -740,7 +745,7 @@ function matchesImageResource(resource: DirectMediaResolvedResource): boolean {
   );
 }
 
-function providerCredential(profile: SafeProviderProfile) {
+function providerCredential(profile: SafeProviderProfileV4) {
   return {
     credential_ref: profile.credential_ref!,
     placements: [{ kind: "bearer" as const }],

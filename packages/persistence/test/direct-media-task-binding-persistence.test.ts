@@ -13,7 +13,7 @@ import { FsDirectMediaTaskBindingPersistence } from "@onepix/persistence";
 import type {
   ModelDescriptor,
   ProviderConfigSnapshot,
-  SafeProviderProfile,
+  SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   createDirectMediaParameterValidator,
@@ -46,9 +46,11 @@ function model(): ModelDescriptor {
   };
 }
 
-function profile(selectedModel: ModelDescriptor): SafeProviderProfile {
+function profile(selectedModel: ModelDescriptor): SafeProviderProfileV4 {
   return {
     adapter: ADAPTER,
+    alias: "dashscope",
+    config: {},
     credential_kind: "bearer",
     credential_ref: CREDENTIAL_REF,
     display_name: "DashScope",
@@ -72,20 +74,23 @@ function profile(selectedModel: ModelDescriptor): SafeProviderProfile {
     profile_id: PROFILE_ID,
     provider_id: "dashscope",
     result_origins: ["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com"],
+    template_id: "dashscope-media",
+    template_version: 1,
   };
 }
 
-function snapshot(selectedProfile: SafeProviderProfile): ProviderConfigSnapshot {
+function snapshot(selectedProfile: SafeProviderProfileV4): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
     defaults: {
       image: {
         model_id: selectedProfile.models[0]!.model_id,
+        profile_id: selectedProfile.profile_id,
         provider_id: selectedProfile.provider_id,
       },
     },
     profiles: [selectedProfile],
     revision: 7,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -196,7 +201,7 @@ describe("FsDirectMediaTaskBindingPersistence", () => {
     })));
 
     await expect(new FsDirectMediaTaskBindingPersistence(tasksRoot).load())
-      .resolves.toEqual({ bindings: [], schema_version: 1 });
+      .resolves.toEqual({ bindings: [], schema_version: 2 });
   }, 15_000);
 
   it("rejects symlink replacement without exposing outside content", async () => {

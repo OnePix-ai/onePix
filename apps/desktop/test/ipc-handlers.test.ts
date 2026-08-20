@@ -19,13 +19,17 @@ import {
   historyVideoSaveResultSchema,
   ipcChannels,
   ipcContract,
+  rendererLibraryDetailSchema,
+  rendererLibraryPageSchema,
   utilityCommandSchema,
   type UtilityCommand,
   type UtilityEvent,
   type HistoryMediaDescriptorV1,
+  type TaskResourceUsageV1,
 } from "@onepix/contracts";
 import {
   playbackRefSchema,
+  renderStyleRecordSchema,
   resourceRefSchema,
   type ResourceRef,
 } from "@onepix/domain";
@@ -35,15 +39,21 @@ import type {
   ProviderConfigSnapshot,
   ProviderProfileDraft,
   ProviderSnapshotId,
-  SafeProviderProfile,
+  ProviderTemplate,
+  SafeProviderProfileV4,
   WorkflowDescriptor,
 } from "@onepix/model-ports";
 import {
   createProviderConfigSnapshot,
+  providerTemplateById,
   WorkflowTaskBindingStore,
   type ComfyUiTransportPort,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
+import {
+  FsProjectRepository,
+  FsTaskWorkspaceStore,
+} from "@onepix/persistence";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -54,10 +64,15 @@ import {
   type IpcSender,
   type SenderLifecycleAdapter,
 } from "../src/main/ipc-handlers.js";
+import { ProjectService } from "../src/main/project-service.js";
 import { resolveHistoryVideoSaveSelection } from
   "../src/main/history-video-save-selection.js";
 import { ProviderConfigurationCoordinator } from
   "../src/main/provider-configuration-coordinator.js";
+import { createAtomicFileAdapter } from
+  "../src/main/atomic-file-adapter.js";
+import { PersistentProviderSettingsService } from
+  "../src/main/provider-settings-service.js";
 import {
   ProviderUtilityClient,
   type ProviderUtilityClientSupervisor,
@@ -216,6 +231,7 @@ class FakeIpcMain implements IpcMainAdapter {
 
 class FakeUtility {
   readonly commands: UtilityCommand[] = [];
+  readonly trace: string[] = [];
   readonly listeners = new Set<(event: unknown) => void>();
   emitOnUnsubscribe: unknown;
   failUnsubscribe = false;
@@ -230,6 +246,7 @@ class FakeUtility {
   }
 
   request(command: UtilityCommand): void {
+    this.trace.push(`utility:${command.type}`);
     if (this.requestFailure !== undefined) {
       throw this.requestFailure;
     }
@@ -261,11 +278,55 @@ const PIPELINE_REQUEST = {
 const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
   configuration: {
     n_scenes: 3,
-    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+    speech: {
+      mode: "direct",
+      selection: {
+        model_id: "speech-a",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "provider-a",
+      },
+    },
+    text_selection: {
+      model_id: "text-a",
+      profile_id: "provider_profile_01j00000000000000000000002",
+      provider_id: "provider-a",
+    },
+    visual: {
+      max_prompt_words: 60,
+      min_prompt_words: 30,
+      model_id: "visual-a",
+      profile_id: "provider_profile_01j00000000000000000000003",
+      provider_id: "provider-a",
+    },
   },
-  schema_version: 1,
+  schema_version: 2,
   topics: ["first", "second"],
 });
+const DEFAULT_WORKSPACE = {
+  display_title: "新任务",
+  output_policy: "global" as const,
+};
+const PROJECT_ID = `project_${"a".repeat(26)}` as const;
+const PROJECT_NODE_ID = `project_node_${"b".repeat(26)}` as const;
+const PROJECT_SUMMARY = {
+  availability: "available" as const,
+  display_name: "项目",
+  project_id: PROJECT_ID,
+  revision: 0,
+  schema_version: 1 as const,
+};
+const TASK_TEMPLATE_RECORD = {
+  created_at: "2026-08-19T00:00:00.000Z",
+  description: "可复用任务草稿",
+  display_name: "春季发布",
+  draft: { goal: "制作新品发布视频", kind: "agent" as const },
+  project_id: PROJECT_ID,
+  revision: 0,
+  schema_version: 1 as const,
+  task_display_title: "春季发布任务",
+  task_template_id: `task_template_${"t".repeat(26)}` as const,
+  updated_at: "2026-08-19T00:00:00.000Z",
+};
 const PREPARED_RESOURCE = resourceRefSchema.parse({
   digest: "d".repeat(64),
   id: "res_01j00000000000000000000000",
@@ -310,10 +371,15 @@ const STANDARD_PIPELINE_REQUEST = {
     n_scenes: 5,
     narration_max_words: 20,
     narration_min_words: 5,
-    schema_version: 1,
+    schema_version: 2,
     speech: {
-      mode: "local",
+      mode: "direct",
       reference_audio: null,
+      selection: {
+        model_id: "speech-a",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "provider-a",
+      },
       speed: 1.2,
       voice_id: "zh-CN-YunjianNeural",
     },
@@ -324,8 +390,19 @@ const STANDARD_PIPELINE_REQUEST = {
     },
     template_params: null,
     text: "A safe Quick Create request.",
+    text_selection: {
+      model_id: "text-a",
+      profile_id: "provider_profile_01j00000000000000000000002",
+      provider_id: "provider-a",
+    },
     video_fps: 30,
-    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+    visual: {
+      max_prompt_words: 60,
+      min_prompt_words: 30,
+      model_id: "visual-a",
+      profile_id: "provider_profile_01j00000000000000000000003",
+      provider_id: "provider-a",
+    },
   },
   pipeline_id: "standard",
   pipeline_version: "1.0.0",
@@ -334,16 +411,25 @@ const STANDARD_PIPELINE_REQUEST = {
 function assetBasedPipelineRequest(resource = PREPARED_ASSET_RESOURCE) {
   return {
     input: {
-      analysis: { model_id: "qwen-vl-max", provider_id: "dashscope" },
+      analysis_selection: {
+        model_id: "qwen-vl-max",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "dashscope",
+      },
       animation: { mode: "none" as const },
       assets: [{ display_name: "cover.png", kind: "image" as const, resource }],
       bgm: { mode: "none" as const, music: null, volume: 0 },
       execution: { runninghub_concurrency: 1 },
       intent: "Introduce the collection",
-      schema_version: 1 as const,
+      schema_version: 2 as const,
       speech: {
-        mode: "local" as const,
+        mode: "direct" as const,
         reference_audio: null,
+        selection: {
+          model_id: "speech-model",
+          profile_id: "provider_profile_01j00000000000000000000002",
+          provider_id: "fixture",
+        },
         speed: 1.2,
         voice_id: "zh-CN-YunjianNeural",
       },
@@ -354,6 +440,11 @@ function assetBasedPipelineRequest(resource = PREPARED_ASSET_RESOURCE) {
         version: "1.0.0",
       },
       template_params: null,
+      text_selection: {
+        model_id: "text-model",
+        profile_id: "provider_profile_01j00000000000000000000003",
+        provider_id: "fixture",
+      },
       title: "Collection",
       video_fps: 30,
     },
@@ -374,9 +465,10 @@ function imageToVideoPipelineRequest(
       images,
       parameters: {},
       prompt: "Slow camera push-in",
-      schema_version: 1,
+      schema_version: 2,
       selection: {
         model_id: "wan2.7-i2v-2026-04-25",
+        profile_id: "provider_profile_01j00000000000000000000001",
         provider_id: "dashscope",
       },
     }),
@@ -395,9 +487,10 @@ function actionTransferPipelineRequest(options: {
       character_image: options.characterImage ?? PREPARED_ASSET_RESOURCE,
       prompt: "Follow the reference movement",
       reference_video: options.referenceVideo ?? PREPARED_VIDEO_RESOURCE,
-      schema_version: 1,
+      schema_version: 2,
       selection: {
         model_id: "wan2.7-videoedit",
+        profile_id: "provider_profile_01j00000000000000000000001",
         provider_id: "dashscope",
       },
     }),
@@ -415,18 +508,29 @@ function digitalHumanPipelineRequest(options: {
   const character = options.character ?? PREPARED_ASSET_RESOURCE;
   const common = {
     character,
-    schema_version: 1 as const,
+    schema_version: 2 as const,
     speech: {
-      mode: "local" as const,
+      mode: "direct" as const,
       reference_audio: options.referenceAudio ?? null,
+      selection: {
+        model_id: "speech-model",
+        profile_id: "provider_profile_01j00000000000000000000002",
+        provider_id: "fixture",
+      },
       speed: 1.2,
       voice_id: "zh-CN-YunjianNeural",
     },
     user_direction: "",
+    text_selection: {
+      model_id: "text-model",
+      profile_id: "provider_profile_01j00000000000000000000001",
+      provider_id: "fixture",
+    },
     video: {
       parameters: {},
       selection: {
         model_id: "wan2.7-r2v-2026-06-12",
+        profile_id: "provider_profile_01j00000000000000000000003",
         provider_id: "dashscope",
       },
     },
@@ -441,6 +545,7 @@ function digitalHumanPipelineRequest(options: {
           parameters: {},
           selection: {
             model_id: "wan2.7-image",
+            profile_id: "provider_profile_01j00000000000000000000004",
             provider_id: "dashscope",
           },
         },
@@ -456,11 +561,13 @@ function digitalHumanPipelineRequest(options: {
 
 function workflowTuple(descriptor: WorkflowDescriptor): {
   readonly model_id: string;
+  readonly profile_id: string;
   readonly provider_id: string;
   readonly workflow_id: string;
 } {
   return {
     model_id: descriptor.model_id,
+    profile_id: COMFYUI_PROFILE.profile_id,
     provider_id: descriptor.provider_id,
     workflow_id: descriptor.workflow_id,
   };
@@ -483,6 +590,33 @@ const TEMPLATE_SUMMARY = {
   },
   version: "1.0.0",
 };
+const RENDER_STYLE_TOKENS = {
+  accent: "#FF5A36",
+  ink: "#171717",
+  muted: "#6B6B6B",
+  surface: "#FFFFFF",
+  title_size_px: 72,
+};
+const RENDER_STYLE_RECORD = renderStyleRecordSchema.parse({
+  base_bundle: {
+    digest: TEMPLATE_SUMMARY.digest,
+    id: TEMPLATE_SUMMARY.id,
+    version: TEMPLATE_SUMMARY.version,
+  },
+  bundle: {
+    digest: "c".repeat(64),
+    id: `onepix.1080x1920.user-${"r".repeat(26)}`,
+    version: "1.0.0",
+  },
+  created_at: "2026-08-20T00:00:00.000Z",
+  description: "暖色",
+  display_name: "暖阳",
+  render_style_id: `render_style_${"r".repeat(26)}`,
+  revision: 0,
+  schema_version: 1,
+  tokens: RENDER_STYLE_TOKENS,
+  updated_at: "2026-08-20T00:00:00.000Z",
+});
 const TEMPLATE_PREVIEW_REQUEST = {
   bundle: {
     digest: TEMPLATE_SUMMARY.digest,
@@ -503,6 +637,8 @@ const PROVIDER_PROFILE_ID = "provider_profile_01j00000000000000000000000" as con
 const PROVIDER_CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
 const PROVIDER_PROFILE = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
+  alias: "OpenAI-compatible Text",
+  config: {},
   credential_kind: "bearer" as const,
   credential_ref: PROVIDER_CREDENTIAL_REF,
   display_name: "OpenAI-compatible Text",
@@ -532,21 +668,70 @@ const PROVIDER_PROFILE = {
   profile_id: PROVIDER_PROFILE_ID,
   provider_id: "openai-compatible",
   result_origins: ["https://api.openai.com"],
-};
+  template_id: "openai-compatible",
+  template_version: 1,
+} satisfies SafeProviderProfileV4;
+const {
+  config: _providerConfig,
+  credential_ref: _providerCredentialRef,
+  ...SAFE_PROVIDER_RENDERER_FIELDS
+} = PROVIDER_PROFILE;
 const PROVIDER_RENDERER_PROFILE = {
-  ...PROVIDER_PROFILE,
+  ...SAFE_PROVIDER_RENDERER_FIELDS,
   connection_mode: "local-validation" as const,
   credential_configured: true,
-  credential_ref: undefined,
+  editable_config: {},
+  editable_limits: {},
 };
-delete (PROVIDER_RENDERER_PROFILE as { credential_ref?: unknown }).credential_ref;
-const PROVIDER_DRAFT = {
-  ...PROVIDER_RENDERER_PROFILE,
-  connection_mode: undefined,
-  credential_configured: undefined,
+const PROVIDER_TEMPLATE = {
+  capabilities: ["text" as const],
+  display_name: "OpenAI-compatible Text",
+  editable_fields: [{ kind: "origin" as const, name: "origin" }],
+  profile_defaults: {
+    adapter: { id: "openai-compatible", version: "1.0.0" },
+    credential_kind: "bearer" as const,
+    enabled: false,
+    endpoint: { kind: "https" as const, origin: "https://api.openai.com", proxy: null },
+    limits: PROVIDER_PROFILE.limits,
+    models: PROVIDER_PROFILE.models,
+    result_origins: ["https://api.openai.com"],
+  },
+  provider_id: "openai-compatible",
+  template_id: "openai-compatible",
+  template_version: 1,
 };
-delete (PROVIDER_DRAFT as { connection_mode?: unknown }).connection_mode;
-delete (PROVIDER_DRAFT as { credential_configured?: unknown }).credential_configured;
+const LOCAL_HTTP_PROVIDER_TEMPLATE = {
+  capabilities: ["text" as const],
+  display_name: "Local Text Runtime",
+  editable_fields: [
+    { kind: "origin" as const, name: "origin" },
+    { kind: "model-id" as const, name: "model_id" },
+    { kind: "single-line" as const, minimum: 1, name: "region" },
+    { default: 7, kind: "integer" as const, maximum: 10, minimum: 0, name: "seed" },
+    { kind: "integer" as const, maximum: 8, minimum: 1, name: "concurrency" },
+  ],
+  profile_defaults: {
+    adapter: { id: "local-text", version: "1.0.0" },
+    credential_kind: "none" as const,
+    enabled: false,
+    endpoint: {
+      kind: "local-http" as const,
+      origin: "http://127.0.0.1:11434",
+      proxy: null,
+    },
+    limits: { ...PROVIDER_PROFILE.limits, concurrency: 1 },
+    models: [{
+      ...PROVIDER_PROFILE.models[0]!,
+      adapter: { id: "local-text", version: "1.0.0" },
+      model_id: "local-text-model",
+      provider_id: "local-text",
+    }],
+    result_origins: [],
+  },
+  provider_id: "local-text",
+  template_id: "local-text",
+  template_version: 1,
+} satisfies ProviderTemplate;
 const PROVIDER_DESCRIPTOR = {
   adapter: { id: "openai-compatible", version: "1.0.0" },
   capabilities: ["text" as const],
@@ -557,9 +742,10 @@ const PROVIDER_DESCRIPTOR = {
 };
 const RUNNINGHUB_PROFILE_ID =
   "provider_profile_01j00000000000000000000002" as const;
-const RUNNINGHUB_PROFILE: SafeProviderProfile = {
+const RUNNINGHUB_PROFILE: SafeProviderProfileV4 = {
   ...PROVIDER_PROFILE,
   adapter: { id: "runninghub", version: "1.0.0" },
+  alias: "RunningHub Workflows",
   display_name: "RunningHub Workflows",
   models: [{
     ...PROVIDER_PROFILE.models[0],
@@ -576,12 +762,14 @@ const RUNNINGHUB_PROFILE: SafeProviderProfile = {
   profile_id: RUNNINGHUB_PROFILE_ID,
   provider_id: "runninghub",
   result_origins: ["https://www.runninghub.cn"],
+  template_id: "runninghub",
 };
 const { credential_ref: _runningHubCredential, ...CREDENTIAL_FREE_WORKFLOW } =
   RUNNINGHUB_PROFILE;
-const COMFYUI_PROFILE: SafeProviderProfile = {
+const COMFYUI_PROFILE: SafeProviderProfileV4 = {
   ...CREDENTIAL_FREE_WORKFLOW,
   adapter: { id: "comfyui", version: "1.0.0" },
+  alias: "Local ComfyUI",
   credential_kind: "none",
   display_name: "Local ComfyUI",
   endpoint: {
@@ -600,6 +788,7 @@ const COMFYUI_PROFILE: SafeProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000003",
   provider_id: "comfyui.local",
   result_origins: [],
+  template_id: "comfyui-local",
 };
 
 const FINAL_VIDEO = {
@@ -750,7 +939,11 @@ const IMAGE_TO_VIDEO_OUTPUT = {
   prompt: "A slow camera orbit.",
   schema_version: 1 as const,
   selected_image_count: 2,
-  selection: { model_id: "fixture-i2v", provider_id: "fixture" },
+  selection: {
+    model_id: "fixture-i2v",
+    profile_id: "provider_profile_01j00000000000000000000001",
+    provider_id: "fixture",
+  },
   task_id: "task_1",
   warnings: [],
 };
@@ -765,6 +958,7 @@ const ACTION_TRANSFER_OUTPUT = {
   schema_version: 1 as const,
   selection: {
     model_id: "fixture-action-transfer",
+    profile_id: "provider_profile_01j00000000000000000000001",
     provider_id: "fixture",
   },
   source: "direct" as const,
@@ -781,6 +975,17 @@ const PLAYBACK_REF = playbackRefSchema.parse({
   url: `onepix-media://playback_01j00000000000000000000000/${FINAL_VIDEO.digest}.mp4`,
 });
 const HISTORY_TASK_ID = "task_history_ipc";
+const TASK_RESOURCE_USAGE: TaskResourceUsageV1 = {
+  active_execution_ms: 125,
+  cache_eligible_lookups: 4,
+  cache_hits: 3,
+  first_response_ms: 42,
+  generation_requests: 2,
+  input_tokens: 120,
+  output_tokens: 48,
+  schema_version: 1,
+  token_reporting: "complete",
+};
 const HISTORY_SUMMARY = {
   completed_at: "2026-07-12T00:00:00.000Z",
   created_at: "2026-07-12T00:00:00.000Z",
@@ -879,6 +1084,44 @@ const HISTORY_VIDEO_SAVE_RESULT = historyVideoSaveResultSchema.parse({
   schema_version: 1,
   status: "saved",
 });
+const LIBRARY_RECORD = {
+  content: "Keep responses concise.",
+  created_at: "2026-08-12T09:00:00.000Z",
+  id: "memory.preferences",
+  kind: "memory" as const,
+  name: "Preferences",
+  origin: "human-created" as const,
+  revision: 2,
+  schema_version: 1 as const,
+  scope: { kind: "global" as const },
+  status: "active" as const,
+  updated_at: "2026-08-12T09:00:00.000Z",
+};
+const LIBRARY_PAGE = rendererLibraryPageSchema.parse({
+  items: [{
+    display_name: "Preferences",
+    id: LIBRARY_RECORD.id,
+    kind: LIBRARY_RECORD.kind,
+    origin: LIBRARY_RECORD.origin,
+    revision: LIBRARY_RECORD.revision,
+    schema_version: 1,
+    scope: LIBRARY_RECORD.scope,
+    status: LIBRARY_RECORD.status,
+    updated_at: LIBRARY_RECORD.updated_at,
+  }],
+  schema_version: 1,
+  total: 1,
+});
+const LIBRARY_DETAIL = rendererLibraryDetailSchema.parse({
+  audit: [],
+  record: LIBRARY_RECORD,
+  schema_version: 1,
+});
+const LIBRARY_APPLIED = {
+  record: LIBRARY_RECORD,
+  schema_version: 1 as const,
+  status: "applied" as const,
+};
 
 function historyReference(
   descriptor: HistoryMediaDescriptorV1,
@@ -954,17 +1197,25 @@ const WORKFLOW_CATALOG = [{
 }];
 const I2V_CATALOG = [{
   display_name: "wan2.7-i2v (DashScope)",
-  selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+  selection: {
+    model_id: "wan2.7-i2v",
+    profile_id: PROVIDER_PROFILE_ID,
+    provider_id: "dashscope",
+  },
   source: "direct" as const,
 }];
 const ACTION_TRANSFER_CATALOG = [{
   display_name: "wan2.7-videoedit (DashScope)",
-  selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+  selection: {
+    model_id: "wan2.7-videoedit",
+    profile_id: PROVIDER_PROFILE_ID,
+    provider_id: "dashscope",
+  },
   source: "direct" as const,
 }];
 
 function createHarness(options: {
-  profile?: SafeProviderProfile;
+  profile?: SafeProviderProfileV4;
   ready?: boolean;
 } = {}) {
   const frame = new FakeFrame();
@@ -981,6 +1232,12 @@ function createHarness(options: {
     historyExportSelections: 0,
     historyImports: [] as Array<{ grant: unknown; signal: AbortSignal }>,
     historyLists: [] as Array<{ query: unknown; signal: AbortSignal }>,
+    libraryCalls: [] as Array<{
+      method: string;
+      signal: AbortSignal;
+      value: unknown;
+    }>,
+    resourceUsageReads: [] as Array<{ signal: AbortSignal; taskId: string }>,
     historyPickerSelections: 0,
     historyVideoSaves: [] as Array<{ grant: unknown; signal: AbortSignal }>,
     historyVideoSaveSelections: 0,
@@ -989,11 +1246,17 @@ function createHarness(options: {
     playbackAccess: [] as unknown[],
     playbackRevocations: [] as unknown[],
     previewAccess: [] as unknown[],
+    providerAttachCredential: [] as unknown[],
+    projectCalls: [] as Array<{ method: string; values: readonly unknown[] }>,
     providerApply: [] as unknown[],
     providerCapabilities: 0,
     providerActionTransferCatalog: 0,
     providerCredentialSet: [] as unknown[],
+    providerMutations: [] as unknown[],
     providerI2vCatalog: 0,
+    providerModelRefresh: [] as string[],
+    providerVoiceList: [] as Array<{ modelId: string; profileId: string }>,
+    providerVoiceRefresh: [] as Array<{ modelId: string; profileId: string }>,
     providerRefresh: [] as string[],
     providerTest: [] as Array<{ profileId: string; signal: AbortSignal }>,
     providerWorkflowCatalog: 0,
@@ -1005,8 +1268,18 @@ function createHarness(options: {
     }>,
     resourceSelectAssets: [] as Array<{ signal: AbortSignal; taskId: string }>,
     resourceSelectImages: [] as Array<{ signal: AbortSignal; taskId: string }>,
+    renderStyleCalls: [] as Array<{
+      method: string;
+      signal: AbortSignal;
+      value: unknown;
+    }>,
     settingsGet: 0,
     settingsUpdate: 0,
+    taskTemplateCalls: [] as Array<{
+      method: string;
+      signal: AbortSignal;
+      value: unknown;
+    }>,
     templateList: 0,
   };
   let now = new Date("2026-07-12T00:00:00.000Z").getTime();
@@ -1015,7 +1288,7 @@ function createHarness(options: {
   const resolver: CurrentFrameResolver = {
     resolveCurrent: (eventFrame) => (eventFrame === frame ? frame : undefined),
   };
-  let currentProviderProfile: SafeProviderProfile =
+  let currentProviderProfile: SafeProviderProfileV4 =
     options.profile ?? PROVIDER_PROFILE;
   const dependencies: IpcHandlerDependencies = {
     agent: {
@@ -1083,6 +1356,51 @@ function createHarness(options: {
         return HISTORY_VIDEO_SAVE_RESULT;
       },
     },
+    libraryUtility: {
+      async approve(value: string, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "approve", signal: signal!, value });
+        return LIBRARY_APPLIED;
+      },
+      async deny(value: string, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "deny", signal: signal!, value });
+        return { denied: true as const };
+      },
+      async get(value: string, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "get", signal: signal!, value });
+        return LIBRARY_DETAIL;
+      },
+      async history(value: string, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "history", signal: signal!, value });
+        return LIBRARY_DETAIL.audit;
+      },
+      async list(value: unknown, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "list", signal: signal!, value });
+        return LIBRARY_PAGE;
+      },
+      async mutate(value: unknown, signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "mutate", signal: signal!, value });
+        return LIBRARY_APPLIED;
+      },
+      async pending(signal?: AbortSignal) {
+        effects.libraryCalls.push({ method: "pending", signal: signal!, value: undefined });
+        return [{
+          actor: "agent" as const,
+          approval_id: "approval.preference",
+          created_at: "2026-08-12T09:00:00.000Z",
+          expected_revision: 2,
+          expires_at: "2026-08-12T10:00:00.000Z",
+          operation: "delete" as const,
+          record_id: LIBRARY_RECORD.id,
+          schema_version: 1 as const,
+        }];
+      },
+    },
+    resourceUsage: {
+      async load(taskId: string, signal?: AbortSignal) {
+        effects.resourceUsageReads.push({ signal: signal!, taskId });
+        return TASK_RESOURCE_USAGE;
+      },
+    },
     historyImport: {
       async select() {
         effects.historyPickerSelections += 1;
@@ -1133,17 +1451,188 @@ function createHarness(options: {
       },
       revoke: () => undefined,
     },
+    project: {
+      async deleteAgentReferenceIfOwned(ownership) {
+        effects.projectCalls.push({ method: "deleteAgentReferenceIfOwned", values: [ownership] });
+      },
+      async create(...values) {
+        effects.projectCalls.push({ method: "create", values });
+        return PROJECT_SUMMARY;
+      },
+      async createTaskWorkspaces(taskIds, workspace) {
+        effects.projectCalls.push({ method: "createTaskWorkspaces", values: [taskIds, workspace] });
+        return Object.freeze(Object.create(null)) as never;
+      },
+      async deleteTaskWorkspaces(receipt) {
+        effects.projectCalls.push({ method: "deleteTaskWorkspaces", values: [receipt] });
+      },
+      async list() {
+        effects.projectCalls.push({ method: "list", values: [] });
+        return [PROJECT_SUMMARY];
+      },
+      async listFiles(scope, parentNodeId, cursor) {
+        effects.projectCalls.push({ method: "listFiles", values: [scope, parentNodeId, cursor] });
+        return {
+          cursor: null,
+          items: [],
+          schema_version: 1,
+          scope,
+          scope_revision: 0,
+        };
+      },
+      async openFolder(scope) {
+        effects.projectCalls.push({ method: "openFolder", values: [scope] });
+      },
+      async pickFolder() {
+        effects.projectCalls.push({ method: "pickFolder", values: [] });
+        return undefined;
+      },
+      async previewFile(scope, nodeId) {
+        effects.projectCalls.push({ method: "previewFile", values: [scope, nodeId] });
+        return {
+          kind: "unsupported" as const,
+          label: "brief.txt",
+          node_id: nodeId,
+          schema_version: 1 as const,
+        };
+      },
+      async referenceFile(scope, nodeId, taskId) {
+        effects.projectCalls.push({ method: "referenceFile", values: [scope, nodeId, taskId] });
+        return { display_name: "clip.mp4", resource: PREPARED_VIDEO_RESOURCE };
+      },
+      async referenceFileForAgentOwned(scope, nodeId) {
+        effects.projectCalls.push({ method: "referenceFileForAgentOwned", values: [scope, nodeId] });
+        return { ownership: Object.freeze({ receipt: "agent-owned" }), view: {
+          display_label: "brief.txt",
+          document_id: "doc_1",
+          scope: { id: "global", kind: "user" as const },
+          source_sha256: "a".repeat(64),
+        } };
+      },
+      async relocate(...values) {
+        effects.projectCalls.push({ method: "relocate", values });
+        return { ...PROJECT_SUMMARY, revision: 1 };
+      },
+      async remove(...values) {
+        effects.projectCalls.push({ method: "remove", values });
+        return { removed: true };
+      },
+      async rename(...values) {
+        effects.projectCalls.push({ method: "rename", values });
+        return { ...PROJECT_SUMMARY, display_name: String(values[1]), revision: 1 };
+      },
+      async renameTask(taskId, displayName) {
+        effects.projectCalls.push({ method: "renameTask", values: [taskId, displayName] });
+        return {
+          created_at: "2026-07-12T00:00:00.000Z",
+          display_title: displayName,
+          output_policy: "global" as const,
+          schema_version: 1 as const,
+          task_id: taskId,
+          updated_at: "2026-07-12T00:00:00.000Z",
+        };
+      },
+    },
+    renderStyles: {
+      async create(value, signal) {
+        effects.renderStyleCalls.push({ method: "create", signal: signal!, value });
+        return RENDER_STYLE_RECORD;
+      },
+      async list(signal) {
+        effects.renderStyleCalls.push({ method: "list", signal: signal!, value: {} });
+        return { builtins: [TEMPLATE_SUMMARY], managed: [RENDER_STYLE_RECORD] };
+      },
+      async propose(value, snapshot, signal) {
+        effects.renderStyleCalls.push({ method: "propose", signal: signal!, value: { snapshot, value } });
+        return {
+          explanation: "匹配暖阳",
+          kind: "query" as const,
+          render_style_ids: [RENDER_STYLE_RECORD.render_style_id],
+        };
+      },
+      async remove(value, signal) {
+        effects.renderStyleCalls.push({ method: "remove", signal: signal!, value });
+        return { removed: true as const };
+      },
+      async update(value, signal) {
+        effects.renderStyleCalls.push({ method: "update", signal: signal!, value });
+        return { ...RENDER_STYLE_RECORD, revision: 1, ...value };
+      },
+    },
+    taskTemplates: {
+      async create(value, signal) {
+        effects.taskTemplateCalls.push({ method: "create", signal: signal!, value });
+        return TASK_TEMPLATE_RECORD;
+      },
+      async list(value, signal) {
+        effects.taskTemplateCalls.push({ method: "list", signal: signal!, value });
+        return [TASK_TEMPLATE_RECORD];
+      },
+      async remove(value, signal) {
+        effects.taskTemplateCalls.push({ method: "remove", signal: signal!, value });
+        return { removed: true as const };
+      },
+      async update(value, signal) {
+        effects.taskTemplateCalls.push({ method: "update", signal: signal!, value });
+        return {
+          ...TASK_TEMPLATE_RECORD,
+          description: value.description,
+          display_name: value.display_name,
+          draft: value.draft,
+          revision: 1,
+          task_display_title: value.task_display_title,
+        };
+      },
+    },
     providerCatalog: {
       list: () => [PROVIDER_DESCRIPTOR],
     },
+    providerTemplateCatalog: {
+      list: () => [PROVIDER_TEMPLATE],
+    },
     providerConfiguration: {
-      apply: async (draft: ProviderProfileDraft) => {
-        effects.providerApply.push(draft);
-        currentProviderProfile = {
-          ...draft,
-          profile_id: draft.profile_id ?? PROVIDER_PROFILE_ID,
+      attachCredential: async (...values: unknown[]) => {
+        effects.providerAttachCredential.push(values);
+      },
+      create: async (command: unknown) => {
+        effects.providerMutations.push({ command, type: "create" });
+        return {
+          alias: currentProviderProfile.alias,
+          enabled: currentProviderProfile.enabled,
+          profile_id: currentProviderProfile.profile_id,
         };
-        return currentProviderProfile;
+      },
+      remove: async (command: unknown) => {
+        effects.providerMutations.push({ command, type: "remove" });
+        return command as { profile_id: typeof PROVIDER_PROFILE_ID };
+      },
+      setDefault: async (command) => {
+        effects.providerMutations.push({ command, type: "set-default" });
+        return { ...command, provider_id: currentProviderProfile.provider_id };
+      },
+      update: async (command) => {
+        effects.providerMutations.push({ command, type: "update" });
+        return {
+          alias: currentProviderProfile.alias,
+          enabled: command.enabled ?? currentProviderProfile.enabled,
+          profile_id: currentProviderProfile.profile_id,
+        };
+      },
+      refreshModels: async (profileId) => {
+        effects.providerModelRefresh.push(profileId);
+        return {
+          models: currentProviderProfile.models,
+          profile_id: profileId,
+          stale: false as const,
+        };
+      },
+      listVoices: async (profileId, modelId) => {
+        effects.providerVoiceList.push({ modelId, profileId });
+        return { catalog: null, custom_voice_id_allowed: false };
+      },
+      refreshVoices: async (profileId, modelId) => {
+        effects.providerVoiceRefresh.push({ modelId, profileId });
+        return { catalog: null, custom_voice_id_allowed: true };
       },
       refreshWorkflows: async (profileId) => {
         effects.providerRefresh.push(profileId);
@@ -1169,12 +1658,13 @@ function createHarness(options: {
         defaults: {
           text: {
             model_id: "gpt-4.1-mini",
+            profile_id: currentProviderProfile.profile_id,
             provider_id: "openai-compatible",
           },
         },
         profiles: [currentProviderProfile],
         revision: 1,
-        schema_version: 3 as const,
+        schema_version: 4 as const,
         snapshot_id: `provider_snapshot_${"a".repeat(64)}` as const,
       }),
       list: () => [currentProviderProfile],
@@ -1527,6 +2017,162 @@ describe("resolveHistoryVideoSaveSelection", () => {
 });
 
 describe("registerIpcHandlers", () => {
+  it("routes strict library requests only for a trusted current sender", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const query = { kind: "memory" as const, limit: 20, offset: 0 };
+
+    await expect(handlerFor(harness, ipcChannels.libraryList)(
+      harness.event,
+      query,
+    )).resolves.toEqual({ ok: true, value: LIBRARY_PAGE });
+    await expect(handlerFor(harness, ipcChannels.libraryPending)(
+      harness.event,
+      {},
+    )).resolves.toEqual({
+      ok: true,
+      value: [expect.objectContaining({
+        actor: "agent",
+        approval_id: "approval.preference",
+        operation: "delete",
+        record_id: LIBRARY_RECORD.id,
+      })],
+    });
+    await expect(handlerFor(harness, ipcChannels.libraryMutate)(
+      harness.event,
+      {
+        expected_revision: 2,
+        operation: "disable",
+        record_id: LIBRARY_RECORD.id,
+        schema_version: 1,
+      },
+    )).resolves.toEqual({ ok: true, value: LIBRARY_APPLIED });
+    expect(harness.effects.libraryCalls.map(({ method }) => method))
+      .toEqual(["list", "pending", "mutate"]);
+
+    await expect(handlerFor(harness, ipcChannels.libraryMutate)(
+      harness.event,
+      {
+        actor: "human",
+        expected_revision: 2,
+        operation: "delete",
+        record_id: LIBRARY_RECORD.id,
+        schema_version: 1,
+      },
+    )).resolves.toEqual({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", message: "Invalid request" },
+      ok: false,
+    });
+    await expect(handlerFor(harness, ipcChannels.libraryList)(
+      { sender: harness.sender, senderFrame: new FakeFrame() },
+      query,
+    )).resolves.toEqual({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER", message: "Untrusted sender" },
+      ok: false,
+    });
+    expect(harness.effects.libraryCalls).toHaveLength(3);
+  });
+
+  it.each(["navigation", "destroy"] as const)(
+    "aborts and suppresses deferred library results after sender %s",
+    async (lifecycle) => {
+      const harness = createHarness({ ready: true });
+      const read = deferred<typeof LIBRARY_PAGE>();
+      let signal: AbortSignal | undefined;
+      harness.dependencies.libraryUtility.list = (_query, requestSignal) => {
+        signal = requestSignal;
+        return read.promise;
+      };
+      registerIpcHandlers(harness.dependencies);
+
+      const pending = handlerFor(harness, ipcChannels.libraryList)(
+        harness.event,
+        { kind: "memory", limit: 20, offset: 0 },
+      );
+      await Promise.resolve();
+      if (lifecycle === "navigation") {
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      expect(signal?.aborted).toBe(true);
+      read.resolve(LIBRARY_PAGE);
+      const result = await pending;
+      expect(result).toEqual({
+        error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
+        ok: false,
+      });
+      expect(JSON.stringify(result)).not.toContain("Preferences");
+    },
+  );
+
+  it("rejects unsafe library projections before returning to Renderer", async () => {
+    const harness = createHarness({ ready: true });
+    harness.dependencies.libraryUtility.list = async () => ({
+      ...LIBRARY_PAGE,
+      root_path: "/Users/private/managed-library-records",
+    } as never);
+    registerIpcHandlers(harness.dependencies);
+
+    const result = await handlerFor(harness, ipcChannels.libraryList)(
+      harness.event,
+      { kind: "memory", limit: 20, offset: 0 },
+    );
+    expect(result).toEqual({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_RESPONSE", message: "Request failed" },
+      ok: false,
+    });
+    expect(JSON.stringify(result)).not.toMatch(/\/Users|managed-library-records/u);
+  });
+
+  it("reads one strict task resource aggregate through the closed task channel", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    await expect(handlerFor(harness, ipcChannels.taskResourceUsage)(
+      harness.event,
+      { task_id: HISTORY_TASK_ID },
+    )).resolves.toEqual({ ok: true, value: TASK_RESOURCE_USAGE });
+    expect(harness.effects.resourceUsageReads).toEqual([{
+      signal: expect.any(AbortSignal),
+      taskId: HISTORY_TASK_ID,
+    }]);
+  });
+
+  it.each(["navigation", "destroy"] as const)(
+    "suppresses a deferred resource aggregate after sender %s",
+    async (lifecycle) => {
+      const harness = createHarness({ ready: true });
+      const read = deferred<TaskResourceUsageV1 | undefined>();
+      let signal: AbortSignal | undefined;
+      harness.dependencies.resourceUsage.load = (_taskId, requestSignal) => {
+        signal = requestSignal;
+        return read.promise;
+      };
+      registerIpcHandlers(harness.dependencies);
+
+      const pending = handlerFor(harness, ipcChannels.taskResourceUsage)(
+        harness.event,
+        { task_id: HISTORY_TASK_ID },
+      );
+      await Promise.resolve();
+      if (lifecycle === "navigation") {
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      expect(signal?.aborted).toBe(true);
+      read.resolve(TASK_RESOURCE_USAGE);
+
+      const result = await pending;
+      expect(result).toEqual({
+        error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE", message: "Service unavailable" },
+        ok: false,
+      });
+      expect(JSON.stringify(result)).not.toContain("active_execution_ms");
+    },
+  );
+
   it("lists history and atomically authorizes every detail media descriptor", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
@@ -1863,8 +2509,8 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify(response)).not.toContain("onepix-media://");
   });
 
-  it("lists and catalogs only strict renderer-safe provider values", async () => {
-    const harness = createHarness();
+  it("lists only safe provider profiles and template defaults", async () => {
+    const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
 
     const listed = await handlerFor(harness, ipcChannels.providerList)(
@@ -1872,6 +2518,14 @@ describe("registerIpcHandlers", () => {
       {},
     );
     const catalog = await handlerFor(harness, ipcChannels.providerCatalog)(
+      harness.event,
+      {},
+    );
+    const capabilityCatalog = await handlerFor(
+      harness,
+      ipcChannels.providerCapabilityCatalog,
+    )(harness.event, {});
+    const templates = await handlerFor(harness, ipcChannels.providerTemplateList)(
       harness.event,
       {},
     );
@@ -1884,8 +2538,35 @@ describe("registerIpcHandlers", () => {
       ok: true,
       value: { providers: [PROVIDER_DESCRIPTOR] },
     });
-    expect(JSON.stringify({ catalog, listed })).not.toMatch(
-      /credential_ref|provider-secret|snapshot_id|MessagePort/,
+    expect(capabilityCatalog).toEqual({
+      ok: true,
+      value: {
+        defaults: {
+          text: {
+            model_id: "gpt-4.1-mini",
+            profile_id: PROVIDER_PROFILE_ID,
+            provider_id: "openai-compatible",
+          },
+        },
+        entries: [{
+          alias: "OpenAI-compatible Text",
+          capability: "text",
+          enabled: true,
+          model_display_name: "gpt-4.1-mini",
+          model_id: "gpt-4.1-mini",
+          profile_id: PROVIDER_PROFILE_ID,
+          provider_display_name: "OpenAI-compatible Text",
+          provider_id: "openai-compatible",
+          verified: true,
+        }],
+      },
+    });
+    expect(templates).toEqual({
+      ok: true,
+      value: { templates: [PROVIDER_TEMPLATE] },
+    });
+    expect(JSON.stringify({ capabilityCatalog, catalog, listed, templates })).not.toMatch(
+      /credential_ref|provider-secret|snapshot_id|MessagePort|\/private/,
     );
     expect(harness.effects.providerCapabilities).toBe(1);
   });
@@ -1924,7 +2605,7 @@ describe("registerIpcHandlers", () => {
     });
     expect(harness.effects.providerI2vCatalog).toBe(1);
     expect(JSON.stringify(catalog)).not.toMatch(
-      /binding|digest|endpoint|graph|mapping|profile|remote|credential|proxy/,
+      /"(?:binding|digest|endpoint|graph|mapping|profile|remote|credential|proxy)"\s*:/,
     );
   });
 
@@ -1943,15 +2624,15 @@ describe("registerIpcHandlers", () => {
     });
     expect(harness.effects.providerActionTransferCatalog).toBe(1);
     expect(JSON.stringify(catalog)).not.toMatch(
-      /binding|digest|duration_policy|endpoint|graph|mapping|profile|remote|credential|proxy/,
+      /"(?:binding|digest|duration_policy|endpoint|graph|mapping|profile|remote|credential|proxy)"\s*:/,
     );
   });
 
   it("composes a real Registry catalog through Utility, Main, preload, and exact task start", async () => {
     const userDataRoot = await mkdtemp(join(tmpdir(), "onepix-workflow-boundary-"));
     const catalog = await loadUtilityWorkflowCatalog({
+      onePixRoot: userDataRoot,
       resourcesRoot: join(process.cwd(), "resources"),
-      userDataRoot,
     });
     const unused = async (): Promise<never> => {
       throw new Error("Workflow execution is outside this boundary test");
@@ -2001,7 +2682,7 @@ describe("registerIpcHandlers", () => {
       defaults: {},
       profiles: [COMFYUI_PROFILE],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
     });
     await host.applyStartupSnapshot(activeSnapshot);
     const oldLease = host.retainCurrent();
@@ -2074,6 +2755,7 @@ describe("registerIpcHandlers", () => {
         const descriptor = selected[capability];
         expect(() => oldLease.resolveWorkflow({
           model_id: descriptor.model_id,
+          profile_id: COMFYUI_PROFILE.profile_id,
           provider_id: descriptor.provider_id,
           workflow_id: descriptor.workflow_id,
         }, descriptor.workflow_id)).not.toThrow();
@@ -2095,7 +2777,7 @@ describe("registerIpcHandlers", () => {
           },
         },
       };
-      await api.task.start(prepared.task_id, request);
+      await api.task.start(prepared.task_id, request, DEFAULT_WORKSPACE);
       const started = harness.utility.commands.find(({ type }) => type === "task.start");
       expect(started).toMatchObject({ input: request, type: "task.start" });
 
@@ -2103,7 +2785,7 @@ describe("registerIpcHandlers", () => {
         defaults: {},
         profiles: [],
         revision: 2,
-        schema_version: 3,
+        schema_version: 4,
       }));
       await expect(api.providers.workflowCatalog()).resolves.toEqual([]);
       expect(harness.utility.commands.filter(({ type }) => type === "task.start"))
@@ -2120,6 +2802,7 @@ describe("registerIpcHandlers", () => {
         const descriptor = selected[capability];
         expect(() => oldLease.resolveWorkflow({
           model_id: descriptor.model_id,
+          profile_id: COMFYUI_PROFILE.profile_id,
           provider_id: descriptor.provider_id,
           workflow_id: descriptor.workflow_id,
         }, descriptor.workflow_id)).not.toThrow();
@@ -2132,26 +2815,346 @@ describe("registerIpcHandlers", () => {
     }
   });
 
-  it("merges only the current credential reference for a strict provider upsert", async () => {
+  it("routes only strict narrow provider mutations and rejects Renderer authority", async () => {
     const harness = createHarness();
     registerIpcHandlers(harness.dependencies);
 
-    const response = await handlerFor(harness, ipcChannels.providerUpsert)(
+    const response = await handlerFor(harness, ipcChannels.providerUpdate)(
       harness.event,
-      { profile: { ...PROVIDER_DRAFT, display_name: "Updated Text" } },
+      { enabled: false, profile_id: PROVIDER_PROFILE_ID },
     );
 
-    expect(harness.effects.providerApply).toEqual([{
-      ...PROVIDER_PROFILE,
-      display_name: "Updated Text",
+    expect(harness.effects.providerMutations).toEqual([{
+      command: { enabled: false, profile_id: PROVIDER_PROFILE_ID },
+      type: "update",
     }]);
     expect(response).toEqual({
       ok: true,
       value: {
-        profile: { ...PROVIDER_RENDERER_PROFILE, display_name: "Updated Text" },
+        alias: "OpenAI-compatible Text",
+        enabled: false,
+        profile_id: PROVIDER_PROFILE_ID,
       },
     });
-    expect(JSON.stringify(response)).not.toMatch(/credential_[a-z0-9]{26}/);
+    await expect(handlerFor(harness, ipcChannels.providerUpdate)(
+      harness.event,
+      {
+        adapter: { id: "attacker", version: "9.9.9" },
+        enabled: true,
+        profile_id: PROVIDER_PROFILE_ID,
+      },
+    )).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(harness.effects.providerMutations).toHaveLength(1);
+  });
+
+  it("preserves only normalized provider mutation codes across IPC", async () => {
+    const harness = createHarness();
+    harness.dependencies.providerConfiguration.create = async () => {
+      throw Object.assign(
+        new Error("/private/provider.json Authorization: Bearer secret"),
+        { code: "PROVIDER_ALIAS_CONFLICT" },
+      );
+    };
+    harness.dependencies.providerConfiguration.remove = async () => {
+      throw Object.assign(new Error("retained task task_private"), {
+        code: "PROVIDER_PROFILE_REFERENCED",
+      });
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const createResponse = await handlerFor(harness, ipcChannels.providerCreate)(
+      harness.event,
+      { alias: "Production", template_id: "openai-compatible" },
+    );
+    const removeResponse = await handlerFor(harness, ipcChannels.providerRemove)(
+      harness.event,
+      { profile_id: PROVIDER_PROFILE_ID },
+    );
+
+    expect(createResponse).toEqual({
+      error: { code: "PROVIDER_ALIAS_CONFLICT", message: "Provider mutation rejected" },
+      ok: false,
+    });
+    expect(removeResponse).toEqual({
+      error: { code: "PROVIDER_PROFILE_REFERENCED", message: "Provider mutation rejected" },
+      ok: false,
+    });
+    expect(JSON.stringify([createResponse, removeResponse])).not.toMatch(
+      /private|Authorization|secret|task_private/u,
+    );
+  });
+
+  it("drains an in-flight provider write after closing IPC admission and before owner teardown", async () => {
+    const harness = createHarness();
+    const writeStarted = Promise.withResolvers<void>();
+    const writeGate = Promise.withResolvers<void>();
+    harness.dependencies.providerConfiguration.remove = async (command) => {
+      writeStarted.resolve();
+      await writeGate.promise;
+      return command;
+    };
+    const registration = registerIpcHandlers(harness.dependencies);
+    const removing = handlerFor(harness, ipcChannels.providerRemove)(
+      harness.event,
+      { profile_id: PROVIDER_PROFILE_ID },
+    );
+    await writeStarted.promise;
+
+    registration.dispose();
+    let drained = false;
+    const draining = registration.drainProviderWrites().then(() => {
+      drained = true;
+    });
+    await Promise.resolve();
+    expect(drained).toBe(false);
+
+    writeGate.resolve();
+    await expect(removing).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    await draining;
+    expect(drained).toBe(true);
+  });
+
+  it("still drains the provider lane when synchronous IPC disposal cleanup throws", async () => {
+    const harness = createHarness();
+    const writeStarted = Promise.withResolvers<void>();
+    const writeGate = Promise.withResolvers<void>();
+    harness.dependencies.providerConfiguration.remove = async (command) => {
+      writeStarted.resolve();
+      await writeGate.promise;
+      return command;
+    };
+    const registration = registerIpcHandlers(harness.dependencies);
+    const removing = handlerFor(harness, ipcChannels.providerRemove)(
+      harness.event,
+      { profile_id: PROVIDER_PROFILE_ID },
+    );
+    await writeStarted.promise;
+    const dispose = registration.dispose.bind(registration);
+    Object.defineProperty(registration, "dispose", {
+      value: () => {
+        dispose();
+        throw new Error("IPC cleanup failed after admission closed");
+      },
+    });
+
+    let closeSettled = false;
+    const closing = registration.closeAndDrainProviderWrites().finally(() => {
+      closeSettled = true;
+    });
+    await Promise.resolve();
+    expect(closeSettled).toBe(false);
+
+    writeGate.resolve();
+    await expect(removing).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    await expect(closing).rejects.toThrow(
+      "IPC cleanup failed after admission closed",
+    );
+    expect(closeSettled).toBe(true);
+  });
+
+  it("saves a built-in through Renderer, preload, IPC, and the real settings service", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-renderer-provider-save-"));
+    try {
+      let preparedSequence = 0;
+      const settings = await PersistentProviderSettingsService.create({
+        createSnapshot: createProviderConfigSnapshot,
+        credentials: { async configured() { return false; } },
+        file: createAtomicFileAdapter(root, "providers.json"),
+        nextPreparedSettingsId: () =>
+          `prepared_provider_settings_renderer_save_${++preparedSequence}`,
+        nextProfileId: () => PROVIDER_PROFILE_ID,
+      });
+      const created = await settings.prepareCreate({
+        template_id: "openai-compatible",
+      });
+      await settings.commitPrepared(created.prepared_settings_id);
+      const originalDefaults = settings.current().defaults;
+      const originalLimits = settings.current().profiles[0]!.limits;
+      let activeSnapshotId = settings.current().snapshot_id;
+      let utilityCandidate: ProviderConfigSnapshot | undefined;
+      const utility = {
+        activeSnapshotId: () => activeSnapshotId,
+        async activatePrepared() {
+          activeSnapshotId = utilityCandidate!.snapshot_id;
+          return { snapshot_id: activeSnapshotId };
+        },
+        async discardPrepared() {},
+        async prepareSnapshot(snapshot: ProviderConfigSnapshot) {
+          utilityCandidate = snapshot;
+          return {
+            prepared_id: "provider_prepared_01j00000000000000000000000",
+            snapshot_id: snapshot.snapshot_id,
+          };
+        },
+        async prepareWorkflowRefresh() {
+          throw new Error("Workflow refresh is outside this regression");
+        },
+        async restartAndApply(snapshot: ProviderConfigSnapshot) {
+          activeSnapshotId = snapshot.snapshot_id;
+          return { snapshot_id: activeSnapshotId };
+        },
+      };
+      const coordinator = new ProviderConfigurationCoordinator({
+        initialSnapshotId: activeSnapshotId,
+        settings,
+        utility,
+      });
+      const harness = createHarness({ profile: created.profile, ready: true });
+      harness.dependencies.providerConfiguration = coordinator;
+      harness.dependencies.providerSettings = settings;
+      registerIpcHandlers(harness.dependencies);
+      const api = createOnePixApi({
+        invoke: (channel, request) =>
+          handlerFor(harness, channel)(harness.event, request),
+        subscribe: () => () => undefined,
+      });
+      const profile = (await api.providers.list())[0]!;
+
+      await expect(api.providers.update({
+        alias: profile.alias,
+        endpoint: { origin: profile.endpoint.origin },
+        model_ids: profile.models.map(({ model_id }) => model_id),
+        profile_id: profile.profile_id,
+      })).resolves.toMatchObject({ profile_id: PROVIDER_PROFILE_ID });
+      expect(settings.current().profiles[0]!.limits).toEqual(originalLimits);
+      expect(settings.current().defaults).toEqual(originalDefaults);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("creates, lists, and reloads an exact-loopback profile through real IPC", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-renderer-local-provider-"));
+    try {
+      const file = createAtomicFileAdapter(root, "providers.json");
+      let preparedSequence = 0;
+      const options = {
+        createSnapshot: createProviderConfigSnapshot,
+        credentials: { async configured() { return false; } },
+        file,
+        nextPreparedSettingsId: () =>
+          `prepared_provider_settings_local_${++preparedSequence}`,
+        nextProfileId: () => PROVIDER_PROFILE_ID,
+        templateById: (templateId: string) => templateId === "local-text"
+          ? LOCAL_HTTP_PROVIDER_TEMPLATE
+          : providerTemplateById(templateId),
+      };
+      const openApi = (settings: PersistentProviderSettingsService) => {
+        let activeSnapshotId = settings.current().snapshot_id;
+        let utilityCandidate: ProviderConfigSnapshot | undefined;
+        const utility = {
+          activeSnapshotId: () => activeSnapshotId,
+          async activatePrepared() {
+            activeSnapshotId = utilityCandidate!.snapshot_id;
+            return { snapshot_id: activeSnapshotId };
+          },
+          async discardPrepared() {},
+          async prepareSnapshot(snapshot: ProviderConfigSnapshot) {
+            utilityCandidate = snapshot;
+            return {
+              prepared_id: "provider_prepared_01j00000000000000000000000",
+              snapshot_id: snapshot.snapshot_id,
+            };
+          },
+          async prepareWorkflowRefresh() {
+            throw new Error("Workflow refresh is outside this regression");
+          },
+          async restartAndApply(snapshot: ProviderConfigSnapshot) {
+            activeSnapshotId = snapshot.snapshot_id;
+            return { snapshot_id: activeSnapshotId };
+          },
+        };
+        const harness = createHarness({ ready: true });
+        harness.dependencies.providerConfiguration =
+          new ProviderConfigurationCoordinator({
+            initialSnapshotId: activeSnapshotId,
+            settings,
+            utility,
+          });
+        harness.dependencies.providerSettings = settings;
+        harness.dependencies.providerTemplateCatalog = {
+          list: () => [LOCAL_HTTP_PROVIDER_TEMPLATE],
+        };
+        const registration = registerIpcHandlers(harness.dependencies);
+        return {
+          api: createOnePixApi({
+            invoke: (channel, request) =>
+              handlerFor(harness, channel)(harness.event, request),
+            subscribe: () => () => undefined,
+          }),
+          registration,
+        };
+      };
+
+      const settings = await PersistentProviderSettingsService.create(options);
+      const first = openApi(settings);
+      await expect(first.api.providers.create({
+        alias: "Local Text",
+        config: { region: "east" },
+        endpoint: { origin: "http://127.0.0.1:11434" },
+        limits: { concurrency: 1 },
+        model_ids: ["local-text-model"],
+        template_id: "local-text",
+      })).resolves.toEqual({
+        alias: "Local Text",
+        enabled: false,
+        profile_id: PROVIDER_PROFILE_ID,
+      });
+      const listed = await first.api.providers.list();
+      expect(listed).toMatchObject([{
+        alias: "Local Text",
+        credential_configured: false,
+        editable_config: { region: "east", seed: 7 },
+        editable_limits: { concurrency: 1 },
+        endpoint: {
+          kind: "local-http",
+          origin: "http://127.0.0.1:11434",
+          proxy: null,
+        },
+        profile_id: PROVIDER_PROFILE_ID,
+      }]);
+      expect(listed[0]).not.toHaveProperty("config");
+      expect(listed[0]).not.toHaveProperty("credential_ref");
+      await expect(first.api.providers.update({
+        config: { region: "west", seed: 9 },
+        limits: { concurrency: 2 },
+        profile_id: PROVIDER_PROFILE_ID,
+      })).resolves.toMatchObject({ profile_id: PROVIDER_PROFILE_ID });
+      await expect(first.api.providers.list()).resolves.toMatchObject([{
+        editable_config: { region: "west", seed: 9 },
+        editable_limits: { concurrency: 2 },
+        profile_id: PROVIDER_PROFILE_ID,
+      }]);
+      first.registration.dispose();
+      await first.registration.drainProviderWrites();
+
+      const reopened = await PersistentProviderSettingsService.create({
+        ...options,
+        nextProfileId: () => {
+          throw new Error("Reload must preserve the stored profile ID");
+        },
+      });
+      const second = openApi(reopened);
+      await expect(second.api.providers.list()).resolves.toMatchObject([{
+        alias: "Local Text",
+        editable_config: { region: "west", seed: 9 },
+        editable_limits: { concurrency: 2 },
+        profile_id: PROVIDER_PROFILE_ID,
+      }]);
+      second.registration.dispose();
+      await second.registration.drainProviderWrites();
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 
   it("stores a credential once, applies its immutable reference, and never echoes it", async () => {
@@ -2171,10 +3174,10 @@ describe("registerIpcHandlers", () => {
       "openai-compatible",
       "provider-secret",
     ]]);
-    expect(harness.effects.providerApply).toEqual([{
-      ...PROVIDER_PROFILE,
-      credential_ref: "credential_01j00000000000000000000001",
-    }]);
+    expect(harness.effects.providerAttachCredential).toEqual([[
+      PROVIDER_PROFILE_ID,
+      "credential_01j00000000000000000000001",
+    ]]);
     expect(response).toEqual({
       ok: true,
       value: { credential_configured: true },
@@ -2182,6 +3185,32 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify(response)).not.toMatch(
       /provider-secret|credential_[a-z0-9]{26}/,
     );
+  });
+
+  it("accepts an API-key credential only for an exact API-key profile", async () => {
+    const harness = createHarness({
+      profile: { ...PROVIDER_PROFILE, credential_kind: "api-key" },
+    });
+    registerIpcHandlers(harness.dependencies);
+
+    const response = await handlerFor(
+      harness,
+      ipcChannels.providerCredentialSet,
+    )(harness.event, {
+      credential: { kind: "api-key", secret: "provider-api-key" },
+      profile_id: PROVIDER_PROFILE_ID,
+    });
+
+    expect(response).toEqual({
+      ok: true,
+      value: { credential_configured: true },
+    });
+    expect(harness.effects.providerCredentialSet).toEqual([[
+      PROVIDER_PROFILE_ID,
+      "openai-compatible",
+      { kind: "api-key", secret: "provider-api-key" },
+    ]]);
+    expect(JSON.stringify(response)).not.toContain("provider-api-key");
   });
 
   it("requires exact readiness and cancels a correlated provider test on navigation", async () => {
@@ -2305,6 +3334,76 @@ describe("registerIpcHandlers", () => {
     );
   });
 
+  it("authorizes a profile-only model refresh and rejects Renderer authority fields", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const refresh = handlerFor(harness, ipcChannels.providerModelRefresh);
+
+    for (const extra of [
+      { provider_id: PROVIDER_PROFILE.provider_id },
+      { endpoint: PROVIDER_PROFILE.endpoint },
+      { models: PROVIDER_PROFILE.models },
+    ]) {
+      await expect(refresh(harness.event, {
+        ...extra,
+        profile_id: PROVIDER_PROFILE_ID,
+      })).resolves.toMatchObject({
+        error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+        ok: false,
+      });
+    }
+    expect(harness.effects.providerModelRefresh).toEqual([]);
+
+    const response = await refresh(harness.event, {
+      profile_id: PROVIDER_PROFILE_ID,
+    });
+    expect(harness.effects.providerModelRefresh).toEqual([PROVIDER_PROFILE_ID]);
+    expect(response).toEqual({
+      ok: true,
+      value: {
+        models: PROVIDER_PROFILE.models,
+        profile_id: PROVIDER_PROFILE_ID,
+        stale: false,
+      },
+    });
+    expect(JSON.stringify(response)).not.toMatch(
+      /credential|endpoint|prepared|proxy|secret|snapshot|https?:/iu,
+    );
+  });
+
+  it("authorizes only profile-and-model voice operations", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    const list = handlerFor(harness, ipcChannels.providerVoiceList);
+    const refresh = handlerFor(harness, ipcChannels.providerVoiceRefresh);
+    const request = {
+      model_id: "eleven_multilingual_v2",
+      profile_id: PROVIDER_PROFILE_ID,
+    };
+
+    await expect(refresh(harness.event, { ...request, raw_voices: [] }))
+      .resolves.toMatchObject({
+        error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+        ok: false,
+      });
+    await expect(list(harness.event, request)).resolves.toEqual({
+      ok: true,
+      value: { catalog: null, custom_voice_id_allowed: false },
+    });
+    await expect(refresh(harness.event, request)).resolves.toEqual({
+      ok: true,
+      value: { catalog: null, custom_voice_id_allowed: true },
+    });
+    expect(harness.effects.providerVoiceList).toEqual([{
+      modelId: "eleven_multilingual_v2",
+      profileId: PROVIDER_PROFILE_ID,
+    }]);
+    expect(harness.effects.providerVoiceRefresh).toEqual([{
+      modelId: "eleven_multilingual_v2",
+      profileId: PROVIDER_PROFILE_ID,
+    }]);
+  });
+
   it("prepares and activates refresh for a disabled credentialed RunningHub profile", async () => {
     const oldSnapshotId = `provider_snapshot_${"c".repeat(64)}` as ProviderSnapshotId;
     const newSnapshotId = `provider_snapshot_${"d".repeat(64)}` as ProviderSnapshotId;
@@ -2313,7 +3412,7 @@ describe("registerIpcHandlers", () => {
       defaults: {},
       profiles: [disabledProfile],
       revision: 4,
-      schema_version: 3,
+      schema_version: 4,
       snapshot_id: oldSnapshotId,
     };
     const newSnapshot: ProviderConfigSnapshot = {
@@ -2423,7 +3522,7 @@ describe("registerIpcHandlers", () => {
       ok: false,
     });
     expect(harness.effects.providerCredentialSet).toEqual([]);
-    expect(harness.effects.providerApply).toEqual([]);
+    expect(harness.effects.providerAttachCredential).toEqual([]);
   });
   it("binds a five-minute prepared task to one sender/frame and consumes it once", async () => {
     const harness = createHarness({ ready: true });
@@ -2444,6 +3543,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands.at(-1)).toMatchObject({
       input: STANDARD_PIPELINE_REQUEST,
@@ -2453,6 +3553,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toMatchObject({
       error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,
@@ -2460,6 +3561,95 @@ describe("registerIpcHandlers", () => {
     harness.senderLifecycle.emitNavigation(harness.sender);
     await settleIpc();
     expect(harness.effects.resourceCleanup).toEqual([]);
+  });
+
+  it("creates the direct workspace before Utility ownership and rolls it back only on synchronous rejection", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+    harness.utility.requestFailure = new Error("transport rejected");
+
+    await expect(handlerFor(harness, ipcChannels.taskStart)(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
+    })).resolves.toMatchObject({ ok: false });
+
+    expect(harness.effects.projectCalls.map(({ method }) => method)).toEqual([
+      "createTaskWorkspaces",
+      "deleteTaskWorkspaces",
+    ]);
+    expect(harness.effects.projectCalls[0]?.values).toEqual([
+      ["task_1"],
+      DEFAULT_WORKSPACE,
+    ]);
+    const receipt = harness.effects.projectCalls[1]?.values[0] as object;
+    expect(Reflect.ownKeys(receipt)).toEqual([]);
+    expect(JSON.stringify(receipt)).toBe("{}");
+    expect(harness.utility.commands).toEqual([]);
+  });
+
+  it("does not replace the primary direct dispatch failure with a rollback failure", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+    harness.utility.requestFailure = new Error("primary dispatch failed");
+    harness.dependencies.project.deleteTaskWorkspaces = async () => {
+      throw Object.assign(new Error("rollback failed"), {
+        code: "PROJECT_UNAVAILABLE",
+      });
+    };
+
+    await expect(handlerFor(harness, ipcChannels.taskStart)(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
+    })).resolves.toEqual({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INTERNAL", message: "Request failed" },
+      ok: false,
+    });
+  });
+
+  it("awaits direct workspace creation before Utility transfer and never rolls back after acceptance", async () => {
+    const harness = createHarness({ ready: true });
+    const trace: string[] = [];
+    const created = deferred<Awaited<ReturnType<
+      typeof harness.dependencies.project.createTaskWorkspaces
+    >>>();
+    harness.dependencies.project.createTaskWorkspaces = async () => {
+      trace.push("workspace:start");
+      const result = await created.promise;
+      trace.push("workspace:end");
+      return result;
+    };
+    harness.dependencies.project.deleteTaskWorkspaces = async () => {
+      trace.push("workspace:rollback");
+    };
+    harness.utility.request = (command) => {
+      trace.push(`utility:${command.type}`);
+      harness.utility.commands.push(command);
+    };
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+
+    const pending = handlerFor(harness, ipcChannels.taskStart)(harness.event, {
+      input: STANDARD_PIPELINE_REQUEST,
+      task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
+    });
+    await settleIpc();
+    expect(trace).toEqual(["workspace:start"]);
+    expect(harness.utility.commands).toEqual([]);
+    created.resolve(Object.freeze(Object.create(null)) as never);
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    expect(trace).toEqual([
+      "workspace:start",
+      "workspace:end",
+      "utility:task.start",
+    ]);
+    harness.utility.emit({ type: "late.invalid" });
+    await settleIpc();
+    expect(trace).not.toContain("workspace:rollback");
   });
 
   it("imports opaque visual assets under the same prepared-task lease", async () => {
@@ -2531,6 +3721,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: imageToVideoPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     await selectImages(harness.event, { task_id: "task_1" });
     await expect(start(harness.event, {
@@ -2545,6 +3736,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: imageToVideoPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands.at(-1)).toMatchObject({
       input: {
@@ -2574,11 +3766,13 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: actionTransferPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     await select(harness.event, { kind: "image", task_id: "task_1" });
     await expect(start(harness.event, {
       input: actionTransferPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     await select(harness.event, { kind: "video", task_id: "task_1" });
 
@@ -2640,6 +3834,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: actionTransferPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands.at(-1)).toMatchObject({
       input: {
@@ -2656,6 +3851,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: actionTransferPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
   });
 
@@ -2670,6 +3866,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: assetBasedPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toMatchObject({
       error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,
@@ -2680,6 +3877,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: assetBasedPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands.at(-1)).toMatchObject({
       input: { pipeline_id: "asset-based", pipeline_version: "1.0.0" },
@@ -2703,6 +3901,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: digitalHumanPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
 
     await expect(select(harness.event, {
@@ -2715,16 +3914,19 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: digitalHumanPipelineRequest({ referenceAudio: PREPARED_RESOURCE }),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     await expect(start(harness.event, {
       input: digitalHumanPipelineRequest({ product: PREPARED_RESOURCE }),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     expect(harness.utility.commands).toEqual([]);
 
     await expect(start(harness.event, {
       input: digitalHumanPipelineRequest(),
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands.at(-1)).toMatchObject({
       input: { pipeline_id: "digital-human", pipeline_version: "1.0.0" },
@@ -2752,6 +3954,7 @@ describe("registerIpcHandlers", () => {
     await expect(start({ sender: otherSender, senderFrame: harness.frame }, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     await expect(start(harness.event, {
       input: {
@@ -2771,6 +3974,7 @@ describe("registerIpcHandlers", () => {
     await expect(start(harness.event, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual(invalid);
     expect(harness.effects.resourceCleanup).toEqual(["task_1"]);
   });
@@ -2822,6 +4026,7 @@ describe("registerIpcHandlers", () => {
         },
       },
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     });
 
     expect(response).toEqual({
@@ -2857,6 +4062,7 @@ describe("registerIpcHandlers", () => {
           },
         },
         task_id: "task_1",
+        workspace: DEFAULT_WORKSPACE,
       },
     );
     await settleIpc();
@@ -2901,6 +4107,54 @@ describe("registerIpcHandlers", () => {
       ok: false,
     });
     expect(JSON.stringify(leaking)).not.toContain("/private/templates");
+  });
+
+  it("routes render style CRUD and Agent proposals through one bounded service", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    await expect(handlerFor(harness, ipcChannels.renderStyleList)(harness.event, {}))
+      .resolves.toEqual({
+        ok: true,
+        value: { builtins: [TEMPLATE_SUMMARY], managed: [RENDER_STYLE_RECORD] },
+      });
+    const createInput = {
+      base_bundle: RENDER_STYLE_RECORD.base_bundle,
+      description: "暖色",
+      display_name: "暖阳",
+      tokens: RENDER_STYLE_TOKENS,
+    };
+    await handlerFor(harness, ipcChannels.renderStyleCreate)(harness.event, createInput);
+    await handlerFor(harness, ipcChannels.renderStyleUpdate)(harness.event, {
+      description: "更新",
+      display_name: "暖阳二",
+      expected_revision: 0,
+      render_style_id: RENDER_STYLE_RECORD.render_style_id,
+      tokens: RENDER_STYLE_TOKENS,
+    });
+    await handlerFor(harness, ipcChannels.renderStyleRemove)(harness.event, {
+      expected_revision: 0,
+      render_style_id: RENDER_STYLE_RECORD.render_style_id,
+    });
+    await expect(handlerFor(harness, ipcChannels.renderStyleAgentPropose)(
+      harness.event,
+      { instruction: "查询暖色样式" },
+    )).resolves.toMatchObject({
+      ok: true,
+      value: { kind: "query", render_style_ids: [RENDER_STYLE_RECORD.render_style_id] },
+    });
+
+    expect(harness.effects.renderStyleCalls.map(({ method }) => method)).toEqual([
+      "list", "create", "update", "remove", "list", "propose",
+    ]);
+    const proposed = harness.effects.renderStyleCalls.at(-1)?.value as {
+      snapshot: { builtins: readonly unknown[]; managed: readonly unknown[] };
+    };
+    expect(proposed.snapshot).toMatchObject({
+      builtins: [{ display_name: TEMPLATE_SUMMARY.displayName }],
+      managed: [RENDER_STYLE_RECORD],
+    });
+    expect(JSON.stringify(proposed)).not.toMatch(/\/private|file_path|root/u);
   });
 
   it("routes a validated preview intent through Utility and authorizes only its opaque ref", async () => {
@@ -3160,6 +4414,49 @@ describe("registerIpcHandlers", () => {
     },
   );
 
+  it("keeps stale Agent rejection primary when exact-owned compensation fails", async () => {
+    const harness = createHarness();
+    const referenced = deferred<{
+      readonly display_label: string;
+      readonly document_id: string;
+      readonly scope: { readonly id: string; readonly kind: "user" };
+      readonly source_sha256: string;
+    }>();
+    const ownership = Object.freeze({ receipt: "exact-created-document" });
+    harness.dependencies.project.referenceFileForAgentOwned = async () => ({
+      ownership,
+      view: await referenced.promise,
+    });
+    harness.dependencies.project.deleteAgentReferenceIfOwned = async () => {
+      throw new Error("compensation failed at /private/agent-store");
+    };
+    registerIpcHandlers(harness.dependencies);
+    const pending = handlerFor(
+      harness,
+      ipcChannels.projectFileAgentReference,
+    )(harness.event, {
+      node_id: PROJECT_NODE_ID,
+      scope: { kind: "global" },
+    });
+    await settleIpc();
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+    referenced.resolve({
+      display_label: "secret.txt",
+      document_id: "doc_secret",
+      scope: { id: "global", kind: "user" },
+      source_sha256: "e".repeat(64),
+    });
+
+    const response = await pending;
+
+    expect(response).toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(JSON.stringify(response)).not.toMatch(/secret|private|agent-store/u);
+    expect(harness.sender.sent).toEqual([]);
+  });
+
   it("settles only the exact preview terminal and sanitizes Utility failures", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
@@ -3210,6 +4507,7 @@ describe("registerIpcHandlers", () => {
     await settleIpc();
     await handlerFor(harness, ipcChannels.batchStart)(harness.event, {
       input: BATCH_INPUT,
+      workspace: DEFAULT_WORKSPACE,
     });
     await handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
       batch_id: "task_batch",
@@ -3234,6 +4532,7 @@ describe("registerIpcHandlers", () => {
 
     await expect(handlerFor(harness, ipcChannels.batchStart)(harness.event, {
       input: BATCH_INPUT,
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({
       ok: true,
       value: { batch_id: "task_batch" },
@@ -3247,6 +4546,13 @@ describe("registerIpcHandlers", () => {
       }),
     ]);
     expect(JSON.stringify(harness.utility.commands)).not.toMatch(/private_path|output/iu);
+    expect(harness.effects.projectCalls).toContainEqual({
+      method: "createTaskWorkspaces",
+      values: [
+        ["task_batch", "task_child_0", "task_child_1"],
+        DEFAULT_WORKSPACE,
+      ],
+    });
 
     harness.utility.emit(utilityBatchEvent());
     await settleIpc();
@@ -3284,7 +4590,7 @@ describe("registerIpcHandlers", () => {
     const taskIds = ["task_batch", "task_child_0", "task_child_1"];
     harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
     registerIpcHandlers(harness.dependencies);
-    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT });
+    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT, workspace: DEFAULT_WORKSPACE });
 
     const other = { sender: new FakeSender(), senderFrame: harness.frame };
     await expect(handlerFor(harness, ipcChannels.batchCancel)(other, {
@@ -3310,7 +4616,7 @@ describe("registerIpcHandlers", () => {
     const taskIds = ["task_batch", "task_child_0", "task_child_1"];
     harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
     registerIpcHandlers(harness.dependencies);
-    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT });
+    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT, workspace: DEFAULT_WORKSPACE });
     await handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
       batch_id: "task_batch",
     });
@@ -3333,7 +4639,7 @@ describe("registerIpcHandlers", () => {
     const taskIds = ["task_batch", "task_child_0", "task_child_1"];
     harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
     registerIpcHandlers(harness.dependencies);
-    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT });
+    await handlerFor(harness, ipcChannels.batchStart)(harness.event, { input: BATCH_INPUT, workspace: DEFAULT_WORKSPACE });
     await handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
       batch_id: "task_batch",
     });
@@ -3372,17 +4678,587 @@ describe("registerIpcHandlers", () => {
 
     await expect(handlerFor(harness, ipcChannels.batchStart)(harness.event, {
       input: BATCH_INPUT,
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toMatchObject({ ok: false });
     await expect(handlerFor(harness, ipcChannels.batchSubscribe)(harness.event, {
       batch_id: "task_batch",
     })).resolves.toMatchObject({ ok: false });
+    expect(harness.effects.projectCalls.map(({ method }) => method)).toEqual([
+      "createTaskWorkspaces",
+      "deleteTaskWorkspaces",
+    ]);
+    const receipt = harness.effects.projectCalls[1]?.values[0] as object;
+    expect(Reflect.ownKeys(receipt)).toEqual([]);
+    expect(JSON.stringify(receipt)).toBe("{}");
     await expect(handlerFor(harness, ipcChannels.batchStart)({
       sender: harness.sender,
       senderFrame: undefined,
-    }, { input: BATCH_INPUT })).resolves.toMatchObject({
+    }, { input: BATCH_INPUT, workspace: DEFAULT_WORKSPACE })).resolves.toMatchObject({
       error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER" },
       ok: false,
     });
+  });
+
+  it("awaits batch root and child workspaces before Utility transfer", async () => {
+    const harness = createHarness({ ready: true });
+    const taskIds = ["task_batch", "task_child_0", "task_child_1"];
+    harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+    const trace: string[] = [];
+    const created = deferred<Awaited<ReturnType<
+      typeof harness.dependencies.project.createTaskWorkspaces
+    >>>();
+    harness.dependencies.project.createTaskWorkspaces = async (ids) => {
+      trace.push(`workspace:${ids.join(",")}:start`);
+      const result = await created.promise;
+      trace.push("workspace:end");
+      return result;
+    };
+    harness.utility.request = (command) => {
+      trace.push(`utility:${command.type}`);
+      harness.utility.commands.push(command);
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const pending = handlerFor(harness, ipcChannels.batchStart)(harness.event, {
+      input: BATCH_INPUT,
+      workspace: DEFAULT_WORKSPACE,
+    });
+    await settleIpc();
+    expect(trace).toEqual([
+      "workspace:task_batch,task_child_0,task_child_1:start",
+    ]);
+    created.resolve(Object.freeze(Object.create(null)) as never);
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    expect(trace).toEqual([
+      "workspace:task_batch,task_child_0,task_child_1:start",
+      "workspace:end",
+      "utility:batch.start",
+    ]);
+  });
+
+  it("retains every persisted batch workspace after Utility acceptance and a later failure", async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), "onepix-batch-workspaces-"));
+    const tasksRoot = join(storageRoot, "tasks");
+    const projectsRoot = join(storageRoot, "projects");
+    const taskIds = ["task_batch", "task_child_0", "task_child_1"];
+    const trace: string[] = [];
+    const accepted = deferred<void>();
+    try {
+      const workspaces = new FsTaskWorkspaceStore(tasksRoot);
+      const service = new ProjectService({
+        clock: { now: () => new Date("2026-08-13T00:00:00.000Z") },
+        files: {
+          deleteAgentReferenceIfOwned: async () => undefined,
+          invalidateScope: () => undefined,
+          list: vi.fn(),
+          openFolder: vi.fn(),
+          preview: vi.fn(),
+          reference: vi.fn(),
+          referenceForAgent: vi.fn(),
+        },
+        mutationLease: {
+          withLease: async (_projectId, operation) => await operation({
+            signal: new AbortController().signal,
+            verifyActive: async () => undefined,
+          }),
+        },
+        nextProjectId: () => PROJECT_ID,
+        nextSelectionId: () => `project_selection_${"s".repeat(26)}`,
+        picker: { showOpenDialog: vi.fn() },
+        projects: new FsProjectRepository(projectsRoot),
+        workspaces,
+      });
+      const harness = createHarness({ ready: true });
+      harness.dependencies.nextTaskId = () => taskIds.shift() ?? "task_extra";
+      harness.dependencies.project.createTaskWorkspaces = async (ids, workspace) => {
+        trace.push(`workspace:${ids.join(",")}:start`);
+        const receipt = await service.createTaskWorkspaces(ids, workspace!);
+        trace.push("workspace:persisted");
+        return receipt;
+      };
+      harness.dependencies.project.deleteTaskWorkspaces = async (receipt) => {
+        trace.push("workspace:rollback");
+        await service.deleteTaskWorkspaces(receipt);
+      };
+      harness.utility.request = (command) => {
+        trace.push(`utility:${command.type}:accepted`);
+        harness.utility.commands.push(command);
+        accepted.resolve();
+      };
+      registerIpcHandlers(harness.dependencies);
+
+      const response = await handlerFor(harness, ipcChannels.batchStart)(harness.event, {
+        input: BATCH_INPUT,
+        workspace: DEFAULT_WORKSPACE,
+      });
+      await accepted.promise;
+      harness.utility.emit({ type: "late.invalid" });
+      await settleIpc();
+
+      expect(response).toMatchObject({ ok: true });
+      expect(trace).toEqual([
+        "workspace:task_batch,task_child_0,task_child_1:start",
+        "workspace:persisted",
+        "utility:batch.start:accepted",
+      ]);
+      for (const taskId of ["task_batch", "task_child_0", "task_child_1"] as const) {
+        await expect(workspaces.load(taskId)).resolves.toMatchObject({ task_id: taskId });
+      }
+      expect(trace).not.toContain("workspace:rollback");
+    } finally {
+      await rm(storageRoot, { force: true, recursive: true });
+    }
+  });
+
+  it.each(["navigation", "destroy"] as const)(
+    "rejects a stale %s sender after a deferred project operation without leaking its value",
+    async (lifecycle) => {
+      const harness = createHarness();
+      const listed = deferred<readonly typeof PROJECT_SUMMARY[]>();
+      harness.dependencies.project.list = () => listed.promise;
+      registerIpcHandlers(harness.dependencies);
+
+      const pending = handlerFor(harness, ipcChannels.projectList)(
+        harness.event,
+        {},
+      );
+      await settleIpc();
+      if (lifecycle === "navigation") {
+        harness.frame.frameToken = "stale-frame-token";
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      listed.resolve([{ ...PROJECT_SUMMARY, display_name: "/private/hidden" }]);
+
+      const response = await pending;
+      expect(response).toMatchObject({ ok: false });
+      expect(JSON.stringify(response)).not.toContain("/private/hidden");
+      expect(harness.sender.sent).toEqual([]);
+    },
+  );
+
+  it("cancels relocation after sender destruction while its folder picker is pending", async () => {
+    const harness = createHarness();
+    const pickerEntered = deferred<void>();
+    const pickerReturned = deferred<void>();
+    let mutations = 0;
+    let releases = 0;
+    let observedSignal: AbortSignal | undefined;
+    harness.dependencies.project.relocate = async (
+      _projectId,
+      _expectedRevision,
+      signal,
+    ) => {
+      observedSignal = signal;
+      try {
+        pickerEntered.resolve();
+        await pickerReturned.promise;
+        if (signal?.aborted) throw signal.reason;
+        mutations += 1;
+        return { ...PROJECT_SUMMARY, revision: 1 };
+      } finally {
+        releases += 1;
+      }
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const pending = handlerFor(harness, ipcChannels.projectRelocate)(
+      harness.event,
+      { expected_revision: 0, project_id: PROJECT_ID },
+    );
+    await pickerEntered.promise;
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+    pickerReturned.resolve();
+
+    await expect(pending).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(mutations).toBe(0);
+    expect(releases).toBe(1);
+    expect(harness.sender.sent).toEqual([]);
+  });
+
+  it("cancels relocation after sender destruction while native lease acquisition waits", async () => {
+    const harness = createHarness();
+    const leaseWaiting = deferred<void>();
+    const leaseAcquired = deferred<void>();
+    let mutations = 0;
+    let releases = 0;
+    let observedSignal: AbortSignal | undefined;
+    harness.dependencies.project.relocate = async (
+      _projectId,
+      _expectedRevision,
+      signal,
+    ) => {
+      observedSignal = signal;
+      leaseWaiting.resolve();
+      await leaseAcquired.promise;
+      try {
+        if (signal?.aborted) throw signal.reason;
+        mutations += 1;
+        return { ...PROJECT_SUMMARY, revision: 1 };
+      } finally {
+        releases += 1;
+      }
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const pending = handlerFor(harness, ipcChannels.projectRelocate)(
+      harness.event,
+      { expected_revision: 0, project_id: PROJECT_ID },
+    );
+    await leaseWaiting.promise;
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+    await settleIpc();
+    expect(mutations).toBe(0);
+    expect(releases).toBe(0);
+    leaseAcquired.resolve();
+
+    await expect(pending).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(mutations).toBe(0);
+    expect(releases).toBe(1);
+    expect(harness.sender.sent).toEqual([]);
+  });
+
+  it("does not undo a linearized removal when destruction occurs before response", async () => {
+    const harness = createHarness();
+    const mutated = deferred<void>();
+    const respond = deferred<void>();
+    let invalidations = 0;
+    let mutations = 0;
+    let releases = 0;
+    let observedSignal: AbortSignal | undefined;
+    harness.dependencies.project.remove = async (
+      _projectId,
+      _expectedRevision,
+      signal,
+    ) => {
+      observedSignal = signal;
+      try {
+        mutations += 1;
+        invalidations += 1;
+        mutated.resolve();
+        await respond.promise;
+        return { removed: true };
+      } finally {
+        releases += 1;
+      }
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const pending = handlerFor(harness, ipcChannels.projectRemove)(
+      harness.event,
+      { expected_revision: 0, project_id: PROJECT_ID },
+    );
+    await mutated.promise;
+    harness.senderLifecycle.emitDestroyed(harness.sender);
+    respond.resolve();
+
+    await expect(pending).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNAVAILABLE" },
+      ok: false,
+    });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(mutations).toBe(1);
+    expect(invalidations).toBe(1);
+    expect(releases).toBe(1);
+    expect(harness.sender.sent).toEqual([]);
+  });
+
+  it.each(["navigation", "destroy"] as const)(
+    "rejects a stale %s sender after deferred project resource forwarding",
+    async (lifecycle) => {
+      const harness = createHarness();
+      const referenced = deferred<{
+        readonly display_name: string;
+        readonly resource: typeof PREPARED_VIDEO_RESOURCE;
+      }>();
+      harness.dependencies.project.referenceFile = () => referenced.promise;
+      registerIpcHandlers(harness.dependencies);
+      await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+      const pending = handlerFor(harness, ipcChannels.projectFileReference)(
+        harness.event,
+        {
+          node_id: PROJECT_NODE_ID,
+          scope: { kind: "project", project_id: PROJECT_ID },
+          task_id: "task_1",
+        },
+      );
+      await settleIpc();
+      if (lifecycle === "navigation") {
+        harness.frame.frameToken = "stale-frame-token";
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      referenced.resolve({
+        display_name: "/private/hidden.mp4",
+        resource: PREPARED_VIDEO_RESOURCE,
+      });
+
+      const response = await pending;
+      expect(response).toMatchObject({ ok: false });
+      expect(JSON.stringify(response)).not.toContain("/private/hidden.mp4");
+      expect(harness.sender.sent).toEqual([]);
+    },
+  );
+
+  it.each(["navigation", "destroy"] as const)(
+    "compensates stale %s sender Agent ingestion without exposing the document",
+    async (lifecycle) => {
+      const harness = createHarness();
+      const referenced = deferred<{
+        readonly display_label: string;
+        readonly document_id: string;
+        readonly scope: { readonly id: string; readonly kind: "user" };
+        readonly source_sha256: string;
+      }>();
+      const ownership = Object.freeze({ receipt: `owned-${lifecycle}` });
+      harness.dependencies.project.referenceFileForAgentOwned = async () => ({
+        ownership,
+        view: await referenced.promise,
+      });
+      registerIpcHandlers(harness.dependencies);
+      const pending = handlerFor(
+        harness,
+        ipcChannels.projectFileAgentReference,
+      )(harness.event, {
+        node_id: PROJECT_NODE_ID,
+        scope: { kind: "global" },
+      });
+      await settleIpc();
+      if (lifecycle === "navigation") {
+        harness.frame.frameToken = "stale-frame-token";
+        harness.senderLifecycle.emitNavigation(harness.sender);
+      } else {
+        harness.senderLifecycle.emitDestroyed(harness.sender);
+      }
+      referenced.resolve({
+        display_label: "/private/hidden.txt",
+        document_id: "doc_private",
+        scope: { id: "global", kind: "user" },
+        source_sha256: "a".repeat(64),
+      });
+
+      const response = await pending;
+      expect(response).toMatchObject({ ok: false });
+      expect(JSON.stringify(response)).not.toContain("doc_private");
+      expect(harness.effects.projectCalls).toContainEqual({
+        method: "deleteAgentReferenceIfOwned",
+        values: [ownership],
+      });
+      expect(harness.sender.sent).toEqual([]);
+    },
+  );
+
+  it("routes project methods only after trusted-sender and strict-request validation", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
+
+    await expect(handlerFor(harness, ipcChannels.projectList)(
+      { sender: harness.sender, senderFrame: undefined },
+      {},
+    )).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER" },
+      ok: false,
+    });
+    await expect(handlerFor(harness, ipcChannels.projectRename)(harness.event, {
+      display_name: "项目",
+      expected_revision: 0,
+      project_id: PROJECT_ID,
+      root_path: "/private/project",
+    })).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(harness.effects.projectCalls).toEqual([]);
+
+    await expect(handlerFor(harness, ipcChannels.projectList)(harness.event, {}))
+      .resolves.toEqual({ ok: true, value: { projects: [PROJECT_SUMMARY] } });
+    expect(harness.effects.projectCalls).toEqual([{ method: "list", values: [] }]);
+  });
+
+  it("routes strict task-template CRUD through the sender lifecycle", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
+
+    await expect(handlerFor(harness, ipcChannels.taskTemplateList)(
+      { sender: harness.sender, senderFrame: undefined },
+      {},
+    )).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER" },
+      ok: false,
+    });
+    await expect(handlerFor(harness, ipcChannels.taskTemplateCreate)(
+      harness.event,
+      { ...TASK_TEMPLATE_RECORD, file_path: "/private/source.mov" },
+    )).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(harness.effects.taskTemplateCalls).toEqual([]);
+
+    await expect(handlerFor(harness, ipcChannels.taskTemplateList)(
+      harness.event,
+      { project_id: PROJECT_ID },
+    )).resolves.toEqual({
+      ok: true,
+      value: { templates: [TASK_TEMPLATE_RECORD] },
+    });
+    await expect(handlerFor(harness, ipcChannels.taskTemplateCreate)(
+      harness.event,
+      {
+        description: TASK_TEMPLATE_RECORD.description,
+        display_name: TASK_TEMPLATE_RECORD.display_name,
+        draft: TASK_TEMPLATE_RECORD.draft,
+        project_id: PROJECT_ID,
+        task_display_title: TASK_TEMPLATE_RECORD.task_display_title,
+      },
+    )).resolves.toEqual({ ok: true, value: TASK_TEMPLATE_RECORD });
+    await expect(handlerFor(harness, ipcChannels.taskTemplateUpdate)(
+      harness.event,
+      {
+        description: "更新后的草稿",
+        display_name: "春季发布 2026",
+        draft: { kind: "motion", prompt: "镜头缓慢推进" },
+        expected_revision: 0,
+        task_display_title: "春季发布任务 2026",
+        task_template_id: TASK_TEMPLATE_RECORD.task_template_id,
+      },
+    )).resolves.toMatchObject({ ok: true, value: { revision: 1 } });
+    await expect(handlerFor(harness, ipcChannels.taskTemplateRemove)(
+      harness.event,
+      {
+        expected_revision: 0,
+        task_template_id: TASK_TEMPLATE_RECORD.task_template_id,
+      },
+    )).resolves.toEqual({ ok: true, value: { removed: true } });
+
+    expect(harness.effects.taskTemplateCalls.map(({ method, value }) => ({ method, value })))
+      .toEqual([
+        { method: "list", value: PROJECT_ID },
+        {
+          method: "create",
+          value: {
+            description: TASK_TEMPLATE_RECORD.description,
+            display_name: TASK_TEMPLATE_RECORD.display_name,
+            draft: TASK_TEMPLATE_RECORD.draft,
+            project_id: PROJECT_ID,
+            task_display_title: TASK_TEMPLATE_RECORD.task_display_title,
+          },
+        },
+        {
+          method: "update",
+          value: {
+            description: "更新后的草稿",
+            display_name: "春季发布 2026",
+            draft: { kind: "motion", prompt: "镜头缓慢推进" },
+            expected_revision: 0,
+            task_display_title: "春季发布任务 2026",
+            task_template_id: TASK_TEMPLATE_RECORD.task_template_id,
+          },
+        },
+        {
+          method: "remove",
+          value: {
+            expected_revision: 0,
+            task_template_id: TASK_TEMPLATE_RECORD.task_template_id,
+          },
+        },
+      ]);
+    for (const call of harness.effects.taskTemplateCalls) {
+      expect(call.signal.aborted).toBe(false);
+    }
+  });
+
+  it.each([
+    "TASK_TEMPLATE_CONFLICT",
+    "TASK_TEMPLATE_NAME_CONFLICT",
+    "TASK_TEMPLATE_NOT_FOUND",
+    "TASK_TEMPLATE_PROJECT_NOT_FOUND",
+    "TASK_TEMPLATE_STORAGE_UNAVAILABLE",
+  ])("preserves only sanitized %s task-template failures", async (code) => {
+    const harness = createHarness();
+    harness.dependencies.taskTemplates.list = async () => {
+      throw Object.assign(new Error("/private/task-templates.json provider-secret"), { code });
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const response = await handlerFor(harness, ipcChannels.taskTemplateList)(
+      harness.event,
+      {},
+    );
+
+    expect(response).toEqual({
+      error: { code, message: "Task template operation failed" },
+      ok: false,
+    });
+    expect(JSON.stringify(response)).not.toContain("private");
+    expect(JSON.stringify(response)).not.toContain("provider-secret");
+  });
+
+  it("binds project file references to the current prepared-task lease", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
+    const request = {
+      node_id: PROJECT_NODE_ID,
+      scope: { kind: "project" as const, project_id: PROJECT_ID },
+      task_id: "task_1",
+    };
+
+    await expect(handlerFor(harness, ipcChannels.projectFileReference)(
+      { sender: new FakeSender(), senderFrame: harness.frame },
+      request,
+    )).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(harness.effects.projectCalls).toEqual([]);
+
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+    await expect(handlerFor(harness, ipcChannels.projectFileReference)(
+      harness.event,
+      request,
+    )).resolves.toMatchObject({
+      ok: true,
+      value: { resource: PREPARED_VIDEO_RESOURCE },
+    });
+    expect(harness.effects.projectCalls).toEqual([{
+      method: "referenceFile",
+      values: [request.scope, PROJECT_NODE_ID, "task_1"],
+    }]);
+  });
+
+  it("preserves only sanitized project conflict codes across IPC", async () => {
+    const harness = createHarness();
+    harness.dependencies.project.rename = async () => {
+      throw Object.assign(new Error("/private/project"), {
+        code: "PROJECT_CONFLICT",
+      });
+    };
+    registerIpcHandlers(harness.dependencies);
+
+    const response = await handlerFor(harness, ipcChannels.projectRename)(
+      harness.event,
+      {
+        display_name: "项目",
+        expected_revision: 0,
+        project_id: PROJECT_ID,
+      },
+    );
+
+    expect(response).toEqual({
+      error: { code: "PROJECT_CONFLICT", message: "Project operation failed" },
+      ok: false,
+    });
+    expect(JSON.stringify(response)).not.toContain("/private/project");
   });
 
   it("reports Main-only subscription ownership across sender navigation", async () => {
@@ -3530,6 +5406,38 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.settingsGet).toBe(1);
   });
 
+  it("exposes path-free cache status and clear routes", async () => {
+    const harness = createHarness();
+    let clearCalls = 0;
+    registerIpcHandlers({
+      ...harness.dependencies,
+      cacheService: {
+        clear: async () => {
+          clearCalls += 1;
+          return { cleared: true, removed: { bytes: 12, entries: 3 } };
+        },
+        status: async () => ({ bytes: 12, entries: 3 }),
+      },
+    });
+
+    await expect(handlerFor(harness, ipcChannels.storageCacheStatus)(harness.event, {}))
+      .resolves.toEqual({ ok: true, value: { bytes: 12, entries: 3 } });
+    await expect(handlerFor(harness, ipcChannels.storageCacheClear)(harness.event, {}))
+      .resolves.toEqual({
+        ok: true,
+        value: { cleared: true, removed: { bytes: 12, entries: 3 } },
+      });
+    expect(clearCalls).toBe(1);
+    await expect(handlerFor(harness, ipcChannels.storageCacheClear)(
+      harness.event,
+      { path: "/private/cache" },
+    )).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(clearCalls).toBe(1);
+  });
+
   it("retains successful-disposal route and unsubscribe cleanup in the adapter barrier", async () => {
     const harness = createHarness();
     const registration = registerIpcHandlers(harness.dependencies);
@@ -3598,6 +5506,7 @@ describe("registerIpcHandlers", () => {
     expect(await start(harness.event, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).toEqual({
       error: { code: "DESKTOP_FOUNDATION_UTILITY_NOT_READY", message: "Service unavailable" },
       ok: false,
@@ -3619,6 +5528,7 @@ describe("registerIpcHandlers", () => {
     expect(await start(harness.event, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     }))
       .toEqual({ ok: true, value: { task_id: "task_1" } });
     expect(harness.utility.commands).toHaveLength(1);
@@ -3639,6 +5549,7 @@ describe("registerIpcHandlers", () => {
       await handlerFor(invalid, ipcChannels.taskStart)(invalid.event, {
         input: STANDARD_PIPELINE_REQUEST,
         task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
       }),
     ).toEqual({
       error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_COMMAND", message: "Request failed" },
@@ -3794,6 +5705,7 @@ describe("registerIpcHandlers", () => {
     await expect(handlerFor(harness, ipcChannels.taskStart)(harness.event, {
       input: STANDARD_PIPELINE_REQUEST,
       task_id: "task_1",
+      workspace: DEFAULT_WORKSPACE,
     })).resolves.toEqual({ ok: true, value: { task_id: "task_1" } });
     harness.utility.emit(validTaskEvent);
     await settleIpc();

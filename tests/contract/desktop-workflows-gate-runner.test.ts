@@ -49,6 +49,8 @@ describe("Desktop Workflows local candidate gate", () => {
       "apps/desktop/test/action-transfer-request.test.ts",
       "apps/desktop/test/asset-create-request.test.ts",
       "apps/desktop/test/batch-create-request.test.ts",
+      "apps/desktop/test/cache-settings.test.tsx",
+      "apps/desktop/test/capability-profile-select.test.tsx",
       "apps/desktop/test/digital-human-request.test.ts",
       "apps/desktop/test/history-controller.test.ts",
       "apps/desktop/test/history-workbench.test.tsx",
@@ -58,7 +60,26 @@ describe("Desktop Workflows local candidate gate", () => {
       "apps/desktop/test/provider-settings.test.tsx",
       "apps/desktop/test/renderer-app.test.tsx",
       "apps/desktop/test/renderer-localization.test.tsx",
+      "apps/desktop/test/renderer/agent-planning-workspace.test.tsx",
+      "apps/desktop/test/renderer/focus-drawer.test.tsx",
+      "apps/desktop/test/renderer/knowledge-workbench.test.tsx",
+      "apps/desktop/test/renderer/library-workbench.test.tsx",
+      "apps/desktop/test/renderer/memory-workbench.test.tsx",
+      "apps/desktop/test/renderer/new-task-workspace.test.tsx",
+      "apps/desktop/test/renderer/project-action-menu.test.tsx",
+      "apps/desktop/test/renderer/project-file-tree.test.tsx",
+      "apps/desktop/test/renderer/project-sidebar.test.tsx",
+      "apps/desktop/test/renderer/settings-provider.test.tsx",
+      "apps/desktop/test/renderer/skill-workbench.test.tsx",
+      "apps/desktop/test/renderer/task-resource-status.test.tsx",
+      "apps/desktop/test/renderer/theme-provider.test.tsx",
+      "apps/desktop/test/renderer/workspace-context-panel.test.tsx",
+      "apps/desktop/test/renderer/workspace-navigation.test.tsx",
+      "apps/desktop/test/renderer/workspace-shell.test.tsx",
+      "apps/desktop/test/renderer/workspace-state.test.ts",
       "apps/desktop/test/template-entry.test.tsx",
+      "apps/desktop/test/update-status.test.tsx",
+      "apps/desktop/test/voice-select.test.tsx",
     ]);
     expect(desktopWorkflowsCoverageConfig.test?.coverage?.reporter).toEqual([
       "text",
@@ -297,8 +318,8 @@ describe("Desktop Workflows consolidated production scan", () => {
     },
     {
       file: "apps/desktop/src/renderer/src/App.tsx",
-      label: "duplicate Templates band",
-      mutate: duplicateTemplatePreview,
+      label: "duplicate Render Styles band",
+      mutate: duplicateRenderStyleWorkbench,
     },
     {
       file: "apps/desktop/src/renderer/src/App.tsx",
@@ -342,6 +363,22 @@ describe("Desktop Workflows consolidated production scan", () => {
         "  batch: {\n    resume(): Promise<void>;\n    start(",
       ),
     },
+    {
+      file: "apps/desktop/src/preload/api.ts",
+      label: "Task Template Preload method expansion",
+      mutate: (source: string) => source.replace(
+        "  taskTemplates: {\n    create(",
+        "  taskTemplates: {\n    openPath(): Promise<void>;\n    create(",
+      ),
+    },
+    {
+      file: "apps/desktop/src/preload/api.ts",
+      label: "Render Style Preload method expansion",
+      mutate: (source: string) => source.replace(
+        "  renderStyles: {\n    create(",
+        "  renderStyles: {\n    openPath(): Promise<void>;\n    create(",
+      ),
+    },
   ])("rejects $label", async ({ file, mutate }) => {
     const target = join(repositoryRoot, file);
     await expect(scanDesktopWorkflowsProductionSources(repositoryRoot, {
@@ -379,7 +416,7 @@ function mutateAfter(
     source.slice(index).replace(search, replacement);
 }
 
-function duplicateTemplatePreview(source: string): string {
-  const block = source.match(/\n      <TemplatePreview[\s\S]*?\n      \/>/u)?.[0];
+function duplicateRenderStyleWorkbench(source: string): string {
+  const block = source.match(/\n      <RenderStyleWorkbench[\s\S]*?\n      \/>/u)?.[0];
   return block === undefined ? source : source.replace(block, `${block}${block}`);
 }

@@ -45,7 +45,7 @@ export const imageToVideoDraftInputSchema = z.object({
   images: imageListSchema,
   parameters: standardSafeJsonRecordSchema.optional(),
   prompt: motionPromptSchema,
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   selection: capabilitySelectionSchema,
 }).strict();
 
@@ -54,12 +54,12 @@ export const imageToVideoInputSchema = z.object({
   images: imageListSchema,
   parameters: standardSafeJsonRecordSchema,
   prompt: motionPromptSchema,
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   selection: capabilitySelectionSchema,
   width: z.literal(1_280),
 }).strict();
 
-export type ImageToVideoDraftInputV1 = z.output<
+export type ImageToVideoDraftInputV2 = z.output<
   typeof imageToVideoDraftInputSchema
 >;
-export type ImageToVideoInputV1 = z.output<typeof imageToVideoInputSchema>;
+export type ImageToVideoInputV2 = z.output<typeof imageToVideoInputSchema>;

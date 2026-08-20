@@ -12,6 +12,7 @@
     "@onepix/agent-planning": "workspace:*",
     "@onepix/application": "workspace:*",
     "@onepix/domain": "workspace:*",
+    "@onepix/library-management": "workspace:*",
     "@onepix/memory": "workspace:*",
     "@onepix/model-ports": "workspace:*",
     "@onepix/retrieval": "workspace:*",

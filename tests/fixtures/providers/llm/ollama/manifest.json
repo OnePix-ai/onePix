@@ -1,0 +1,15 @@
+{
+  "authority": {
+    "binding": { "auth": "none", "base_path": "/v1", "chat_path": "/chat/completions", "codec": "openai-chat", "credential_placement": null, "endpoint_policy": "loopback", "models_path": "/models", "redirect_policy": "reject", "stream": false },
+    "template": { "credential_kind": "none", "default_origin": "http://127.0.0.1:11434", "endpoint_kind": "local-http" }
+  },
+  "credential_modes": ["none"],
+  "endpoint_origin": "http://127.0.0.1:11434",
+  "https_origin": null,
+  "model_id": "ollama-fixture-model",
+  "protocol_source": { "reviewed_at": "2026-08-15", "url": "https://docs.ollama.com/api/openai-compatibility" },
+  "request": { "body": "{\"max_tokens\":64,\"messages\":[{\"content\":\"Return one quiet city.\",\"role\":\"user\"}],\"model\":\"ollama-fixture-model\",\"n\":1,\"stream\":false,\"temperature\":0.25}", "credential_placement": null, "headers": { "accept": "application/json", "content-type": "application/json" }, "method": "POST", "target": "http://127.0.0.1:11434/v1/chat/completions" },
+  "response": { "body": "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Quiet city\",\"role\":\"assistant\"}}],\"model\":\"ollama-fixture-model\",\"usage\":{\"completion_tokens\":2,\"prompt_tokens\":4,\"total_tokens\":6}}", "expected": { "adapter": { "id": "llm-text", "version": "1.0.0" }, "diagnostics": [], "response": "Quiet city", "response_format": "text", "usage": { "input_tokens": 4, "output_tokens": 2, "total_tokens": 6 } }, "headers": {}, "status": 200 },
+  "template_id": "ollama",
+  "template_version": 1
+}

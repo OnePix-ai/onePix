@@ -1,9 +1,9 @@
 import {
   ProviderOperationError,
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   workflowDescriptorSchema,
   type ProviderFailureCode,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type WorkflowDescriptor,
 } from "@onepix/model-ports";
 
@@ -42,17 +42,17 @@ export interface RunningHubMetadataDependencies {
 }
 
 export async function refreshRunningHubWorkflow(
-  untrustedProfile: SafeProviderProfile,
+  untrustedProfile: SafeProviderProfileV4,
   untrustedSource: CompiledRunningHubWorkflowSource,
   untrustedDescriptor: WorkflowDescriptor,
   dependencies: RunningHubMetadataDependencies,
   signal: AbortSignal,
 ): Promise<RunningHubWorkflowBundle> {
-  let profile: SafeProviderProfile;
+  let profile: SafeProviderProfileV4;
   let source: CompiledRunningHubWorkflowSource;
   let descriptor: WorkflowDescriptor;
   try {
-    profile = freezeValue(safeProviderProfileSchema.parse(untrustedProfile)) as SafeProviderProfile;
+    profile = freezeValue(safeProviderProfileV4Schema.parse(untrustedProfile)) as SafeProviderProfileV4;
     source = freezeValue(compiledRunningHubWorkflowSourceSchema.parse(untrustedSource)) as CompiledRunningHubWorkflowSource;
     descriptor = freezeValue(workflowDescriptorSchema.parse(untrustedDescriptor)) as WorkflowDescriptor;
     assertRefreshSelection(profile, source, descriptor);
@@ -131,7 +131,7 @@ export async function refreshRunningHubWorkflow(
 }
 
 function assertRefreshSelection(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   source: CompiledRunningHubWorkflowSource,
   descriptor: WorkflowDescriptor,
 ): void {
@@ -167,7 +167,7 @@ function resourceMediaKind(node: unknown): "audio" | "image" | "video" | undefin
 }
 
 export function credentialFor(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   includeJsonApiKey: boolean,
   includeMultipartApiKey = false,
 ): NonNullable<ProviderHttpRequest["credential"]> {
@@ -189,7 +189,7 @@ export function credentialFor(
 }
 
 export function httpLimits(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   remainingMs = profile.limits.total_timeout_ms,
 ): ProviderHttpRequest["limits"] {
   if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0) {

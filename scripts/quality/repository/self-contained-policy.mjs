@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 import { parse as parseJavaScript } from "@babel/parser";
 import { parse as parseYaml } from "yaml";
 
+import { scanProviderExpansionBoundary } from "./provider-expansion-boundary.mjs";
+
 const execFileAsync = promisify(execFile);
 const MAX_TRACKED_FILE_BYTES = 8 * 1024 * 1024;
 const EXECUTABLE_SOURCE = /\.(?:[cm]?js|jsx|tsx?|[cm]?ts)$/iu;
@@ -83,8 +85,21 @@ export function scanTrackedFiles(files) {
     if (RAW_SIBLING_PATH.test(source) || executableAnalysis?.decodedSiblingPath) {
       violations.push({ code: "sibling-path", path: normalized });
     }
-    if (hasPythonExecution(normalized, source, executableAnalysis)) {
+    const pythonExecution = hasPythonExecution(normalized, source, executableAnalysis);
+    if (pythonExecution) {
       violations.push({ code: "python-execution", path: normalized });
+    }
+    const providerExpansionFindings = scanProviderExpansionBoundary([
+      { path: normalized, text: source },
+    ]);
+    for (const finding of providerExpansionFindings) {
+      if (
+        (finding.code === "unsupported-runtime-file" && normalized.endsWith(".py")) ||
+        finding.code === "interpreter-command"
+      ) {
+        continue;
+      }
+      violations.push(finding);
     }
   }
   return Object.freeze(violations.map((value) => Object.freeze(value)));

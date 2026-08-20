@@ -4,6 +4,7 @@ export const releasePackageSizeBudgets = Object.freeze({
   app_asar: 8 * MEBIBYTE,
   dmg: 400 * MEBIBYTE,
   installed_app: 600 * MEBIBYTE,
+  native_fs_guard: 16 * MEBIBYTE,
   nsis: 400 * MEBIBYTE,
   update_metadata: 256 * 1024,
   zip: 400 * MEBIBYTE,

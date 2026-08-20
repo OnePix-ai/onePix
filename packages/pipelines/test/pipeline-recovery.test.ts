@@ -2,6 +2,7 @@ import { z } from "zod";
 import { describe, expect, it } from "vitest";
 
 import {
+  type JsonObject,
   sanitizeJsonValue,
   type PipelineDefinition,
   type PipelineRuntime,
@@ -366,6 +367,92 @@ describe("PipelineRunner recovery lifecycle", () => {
       next_stage: "produce_assets",
       external_task_refs: { "frame.0.image": "job_fixture_01" },
     });
+  });
+
+  it("projects every resumed stage and external-reference checkpoint from one immutable source context", async () => {
+    const sourceContext = {
+      legacy_input: { schema_version: 1, selection: "provider-without-profile" },
+      value: 2,
+    };
+    const before = structuredClone(sourceContext);
+    const checkpoints = new MemoryCheckpointStore();
+    checkpoints.values.set(TASK_ID, checkpoint({ context: sourceContext }));
+    const { runner } = createHarness({ checkpoints });
+    const base = createDefinition(async (
+      stage,
+      _attempt,
+      context,
+      _services,
+      _signal,
+      runtime,
+    ) => {
+      if (stage === "determine_title") {
+        await runtime.registerExternalTaskRef("frame.0.image", "job_fixture_01");
+      }
+      return { value: context.value + 1 };
+    });
+    const definition = {
+      ...base,
+      contextSchema: {
+        parse(value: unknown) {
+          if (
+            value !== null && typeof value === "object" &&
+            "value" in value
+          ) {
+            return { value: z.number().int().parse(value.value) };
+          }
+          return base.contextSchema.parse(value);
+        },
+      },
+      projectCheckpointContext(
+        context: JsonObject,
+        source: JsonObject | undefined,
+      ) {
+        if (
+          source === undefined || !("legacy_input" in source)
+        ) {
+          return context;
+        }
+        return { ...context, legacy_input: source.legacy_input };
+      },
+    };
+
+    await runner.resume({
+      definition,
+      services: createServices(),
+      signal: new AbortController().signal,
+      taskId: TASK_ID,
+    });
+
+    expect(checkpoints.saves.length).toBeGreaterThan(1);
+    expect(checkpoints.saves.some(({ external_task_refs }) =>
+      external_task_refs["frame.0.image"] === "job_fixture_01"
+    )).toBe(true);
+    for (const saved of checkpoints.saves) {
+      expect(saved.context.legacy_input).toEqual(sourceContext.legacy_input);
+    }
+    expect(sourceContext).toEqual(before);
+    expect(Object.isFrozen(sourceContext)).toBe(false);
+  });
+
+  it("fails closed when checkpoint context projection rejects", async () => {
+    const checkpoints = new MemoryCheckpointStore();
+    checkpoints.values.set(TASK_ID, checkpoint());
+    const { runner } = createHarness({ checkpoints });
+    const definition = {
+      ...createDefinition(),
+      projectCheckpointContext() {
+        throw new Error("Invalid recovered checkpoint projection");
+      },
+    };
+
+    await expect(runner.resume({
+      definition,
+      services: createServices(),
+      signal: new AbortController().signal,
+      taskId: TASK_ID,
+    })).rejects.toThrow("Invalid recovered checkpoint projection");
+    expect(checkpoints.saves).toEqual([]);
   });
 
   it("rejects a regressing stage progress update without emitting it", async () => {

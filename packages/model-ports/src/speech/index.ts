@@ -34,6 +34,14 @@ export {
   type SpeechTransportPort,
   type VerifiedEdgeSpeechProbePort,
 } from "./edge-adapter.js";
+export {
+  voiceCatalogSchema,
+  voiceDescriptorSchema,
+  voiceIdSchema,
+  type VoiceCatalog,
+  type VoiceDescriptor,
+  type VoiceId,
+} from "./voice.js";
 import {
   speechDiagnostic,
   SpeechSynthesisError,

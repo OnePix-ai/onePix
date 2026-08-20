@@ -8,7 +8,9 @@ import {
 
 const DEADLINE = 10_000;
 const SNAPSHOT_ID = `provider_snapshot_${"a".repeat(64)}` as const;
-const KEY = `${SNAPSHOT_ID}:openai:text` as const;
+const PROFILE_A = "provider_profile_01j00000000000000000000000";
+const PROFILE_B = "provider_profile_01j00000000000000000000001";
+const KEY = `${SNAPSHOT_ID}:${PROFILE_A}:text` as const;
 
 function deferred<T>(): {
   promise: Promise<T>;
@@ -455,6 +457,47 @@ describe("FairProviderSemaphore", () => {
 });
 
 describe("ProviderConcurrencyRegistry", () => {
+  it("isolates two profiles while sharing one profile operation limit", async () => {
+    const registry = new ProviderConcurrencyRegistry(manualClock());
+    const firstGate = deferred<void>();
+    const secondGate = deferred<void>();
+    const starts: string[] = [];
+    const request = {
+      deadline_at_ms: DEADLINE,
+      signal: new AbortController().signal,
+    };
+    const first = registry.run(KEY, 1, request, async () => {
+      starts.push("profile-a:first");
+      await firstGate.promise;
+    });
+    const queued = registry.run(KEY, 1, request, async () => {
+      starts.push("profile-a:second");
+    });
+    const independent = registry.run(
+      `${SNAPSHOT_ID}:${PROFILE_B}:text`,
+      1,
+      request,
+      async () => {
+        starts.push("profile-b:first");
+        await secondGate.promise;
+      },
+    );
+
+    expect(starts).toEqual(["profile-a:first", "profile-b:first"]);
+    firstGate.resolve();
+    await expect(queued).resolves.toBeUndefined();
+    expect(starts).toEqual([
+      "profile-a:first",
+      "profile-b:first",
+      "profile-a:second",
+    ]);
+    secondGate.resolve();
+    await expect(Promise.all([first, independent])).resolves.toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
   it("rejects a reused snapshot provider capability key with a different limit", async () => {
     const registry = new ProviderConcurrencyRegistry(manualClock());
     await expect(registry.run(

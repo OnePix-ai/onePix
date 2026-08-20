@@ -11,3 +11,7 @@ export {
   type SkillToolReference,
 } from "./manifest.js";
 export { SkillRegistry } from "./registry.js";
+export {
+  DynamicSkillCatalog,
+  type SkillCatalogPort,
+} from "./dynamic-catalog.js";

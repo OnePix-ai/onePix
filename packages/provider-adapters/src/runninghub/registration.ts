@@ -1,7 +1,7 @@
 import {
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   type ModelDescriptor,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type WorkflowDescriptor,
 } from "@onepix/model-ports";
 
@@ -42,7 +42,7 @@ export interface RunningHubRegistration extends ProviderAdapterRegistration {
 }
 
 export function createRunningHubRegistration(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   bundles: readonly RunningHubWorkflowBundle[],
   sources: readonly CompiledRunningHubWorkflowSource[],
   dependencies: RunningHubRegistrationDependencies,
@@ -90,6 +90,7 @@ export function createRunningHubRegistration(
     }),
     dispose() {},
     models: pinnedProfile.models,
+    profile_id: pinnedProfile.profile_id,
     workflows: Object.freeze(pinnedBundles.map(({ descriptor }) => descriptor)),
   });
 }
@@ -109,9 +110,9 @@ function pinSources(
   }
 }
 
-function pinProfile(profile: SafeProviderProfile): SafeProviderProfile {
+function pinProfile(profile: SafeProviderProfileV4): SafeProviderProfileV4 {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (
       parsed.adapter.id !== ADAPTER.id ||
       parsed.adapter.version !== ADAPTER.version ||
@@ -126,7 +127,7 @@ function pinProfile(profile: SafeProviderProfile): SafeProviderProfile {
         !model.capabilities.includes("workflow")
       )
     ) throw invalidRegistration();
-    return freezeValue(parsed) as SafeProviderProfile;
+    return freezeValue(parsed) as SafeProviderProfileV4;
   } catch {
     throw invalidRegistration();
   }
@@ -134,7 +135,7 @@ function pinProfile(profile: SafeProviderProfile): SafeProviderProfile {
 
 function pinBundles(
   bundles: readonly RunningHubWorkflowBundle[],
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   sources: readonly CompiledRunningHubWorkflowSource[],
 ): readonly RunningHubWorkflowBundle[] {
   try {
@@ -170,15 +171,15 @@ function pinBundles(
 }
 
 function assertOperationalContext(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   model: ModelDescriptor,
   workflow: WorkflowDescriptor,
-  pinnedProfile: SafeProviderProfile,
+  pinnedProfile: SafeProviderProfileV4,
   bundles: readonly RunningHubWorkflowBundle[],
   profileJson: string,
 ): void {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (canonicalProviderJson(parsed) !== profileJson) throw invalidRegistration();
     const pinnedModel = pinnedProfile.models.find(({ model_id }) => model_id === model.model_id);
     const bundle = bundles.find(({ descriptor }) => descriptor.workflow_id === workflow.workflow_id);

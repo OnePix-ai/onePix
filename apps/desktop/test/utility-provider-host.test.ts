@@ -4,28 +4,41 @@ import {
   type CredentialResolverPort,
   type ProviderConfigSnapshot,
   type ProviderProfileId,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
+  assertProfileMatchesTemplate,
+  createProfileFromTemplate,
   createDirectMediaModelBinding,
   createDirectMediaParameterValidator,
   createDirectMediaProtocolBinding,
+  createDormantLlmRegistration,
   createProviderConfigSnapshot,
+  listTtsProviderBindings,
+  listLlmProtocolBindings,
+  ProviderConcurrencyRegistry,
+  type DirectSpeechAudioFinalizerPort,
   type DirectMediaTaskRecovery,
+  type DirectTtsHttpTransport,
   type ProviderAdapterRegistration,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
+import * as publicProviderAdapters from "@onepix/provider-adapters";
 import type {
-  ProviderHttpRequest,
+  ProviderHttpRequestInput,
   ProviderHttpResponse,
   ProviderHttpTransport,
 } from "@onepix/provider-adapters/node";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   UtilityProviderHost,
   type UtilityProviderHostDependencies,
 } from "../src/utility/provider/host.js";
+import { createUtilityLlmModelRefresher } from
+  "../src/utility/provider/llm-composition.js";
+import { ProviderRemovalReservationBarrier } from
+  "../src/utility/provider/profile-references.js";
 
 const ADAPTER = { id: "openai-compatible", version: "1.0.0" } as const;
 const PROFILE_ID =
@@ -39,13 +52,102 @@ const PREPARED_IDS = [
   "provider_prepared_01j00000000000000000000003",
 ] as const;
 
+const NAMED_LLM_BINDINGS = listLlmProtocolBindings();
+const DIRECT_TTS_BINDINGS = listTtsProviderBindings().filter(
+  (binding) => binding.kind === "direct-http",
+);
+
+function indexedId(prefix: "credential" | "provider_profile", index: number): string {
+  return `${prefix}_01j${String(index).padStart(23, "0")}`;
+}
+
+function namedLlmProfile(index: number, enabled: boolean): SafeProviderProfileV4 {
+  const binding = NAMED_LLM_BINDINGS[index]!;
+  const created = createProfileFromTemplate({
+    alias: `LLM ${index + 1}`,
+    profile_id: indexedId("provider_profile", index + 100),
+    template_id: binding.template_id,
+  });
+  if (!enabled) return created;
+
+  const profile = {
+    ...created,
+    config: binding.provider_id === "cloudflare-workers-ai"
+      ? { ...created.config, account_id: "utility-account" }
+      : created.config,
+    enabled: true,
+    endpoint: binding.provider_id === "azure-openai"
+      ? {
+        kind: "https" as const,
+        origin: "https://utility.openai.azure.com",
+        proxy: null,
+      }
+      : created.endpoint,
+    models: created.models.map((modelValue) => ({
+      ...modelValue,
+      model_id: `utility-model-${index + 1}`,
+      verified: true,
+    })),
+  };
+  return created.credential_kind === "none"
+    ? assertProfileMatchesTemplate(profile)
+    : assertProfileMatchesTemplate({
+      ...profile,
+      credential_ref: indexedId("credential", index + 100),
+    });
+}
+
+function namedLlmSnapshot(
+  revision: number,
+  enabled: boolean,
+): ProviderConfigSnapshot {
+  return createProviderConfigSnapshot({
+    defaults: {},
+    profiles: NAMED_LLM_BINDINGS.map((_, index) => namedLlmProfile(index, enabled)),
+    revision,
+    schema_version: 4,
+  });
+}
+
+function directTtsProfile(index: number, enabled: boolean): SafeProviderProfileV4 {
+  const binding = DIRECT_TTS_BINDINGS[index]!;
+  const created = createProfileFromTemplate({
+    alias: `Speech ${index + 1}`,
+    profile_id: indexedId("provider_profile", index + 700),
+    template_id: binding.template_id,
+  });
+  if (!enabled) return created;
+  return assertProfileMatchesTemplate({
+    ...created,
+    ...(created.credential_kind === "none"
+      ? {}
+      : { credential_ref: indexedId("credential", index + 700) }),
+    enabled: true,
+    ...(binding.provider_id === "azure-ai-speech"
+      ? {
+          endpoint: {
+            kind: "https" as const,
+            origin: "https://utility.tts.speech.microsoft.com",
+            proxy: null,
+          },
+        }
+      : {}),
+  });
+}
+
 function snapshot(revision: number, modelId = `fixture-text-${revision}`): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
     defaults: {
-      text: { model_id: modelId, provider_id: "fixture-provider" },
+      text: {
+        model_id: modelId,
+        profile_id: PROFILE_ID,
+        provider_id: "fixture-provider",
+      },
     },
     profiles: [{
       adapter: ADAPTER,
+      alias: "Fixture Text",
+      config: {},
       credential_kind: "bearer",
       credential_ref: "credential_01j00000000000000000000000",
       display_name: "Fixture Text",
@@ -75,9 +177,11 @@ function snapshot(revision: number, modelId = `fixture-text-${revision}`): Provi
       profile_id: PROFILE_ID,
       provider_id: "fixture-provider",
       result_origins: ["https://fixture.example"],
+      template_id: "openai-compatible",
+      template_version: 1,
     }],
     revision,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -98,6 +202,7 @@ const DIRECT_MODEL = Object.freeze({
 const DIRECT_BINDING = createDirectMediaModelBinding({
   model: DIRECT_MODEL,
   parameters: DIRECT_PARAMETERS,
+  profile_id: "provider_profile_01j00000000000000000000002",
   protocol: createDirectMediaProtocolBinding({
     adapter: DIRECT_MODEL.adapter,
     capability: "image",
@@ -115,6 +220,8 @@ const DIRECT_BINDING = createDirectMediaModelBinding({
 });
 const DIRECT_PROFILE = Object.freeze({
   adapter: DIRECT_MODEL.adapter,
+  alias: "OpenAI Image",
+  config: {},
   credential_kind: "bearer" as const,
   credential_ref: "credential_01j00000000000000000000001",
   display_name: "OpenAI Image",
@@ -125,18 +232,24 @@ const DIRECT_PROFILE = Object.freeze({
   profile_id: "provider_profile_01j00000000000000000000002",
   provider_id: "openai-image",
   result_origins: [],
-});
+  template_id: "openai-image",
+  template_version: 1,
+} satisfies SafeProviderProfileV4);
 const DIRECT_SNAPSHOT_A = createProviderConfigSnapshot({
-  defaults: { image: { model_id: DIRECT_MODEL.model_id, provider_id: DIRECT_MODEL.provider_id } },
+  defaults: { image: {
+    model_id: DIRECT_MODEL.model_id,
+    profile_id: DIRECT_PROFILE.profile_id,
+    provider_id: DIRECT_MODEL.provider_id,
+  } },
   profiles: [DIRECT_PROFILE],
   revision: 20,
-  schema_version: 3,
+  schema_version: 4,
 });
 const DIRECT_SNAPSHOT_B = createProviderConfigSnapshot({
   defaults: DIRECT_SNAPSHOT_A.defaults,
   profiles: DIRECT_SNAPSHOT_A.profiles,
   revision: 21,
-  schema_version: 3,
+  schema_version: 4,
 });
 const INCOMPATIBLE_CREDENTIAL_SNAPSHOT = createProviderConfigSnapshot({
   defaults: SNAPSHOT_A.defaults,
@@ -145,7 +258,7 @@ const INCOMPATIBLE_CREDENTIAL_SNAPSHOT = createProviderConfigSnapshot({
     credential_kind: "kling-access-secret",
   }],
   revision: 3,
-  schema_version: 3,
+  schema_version: 4,
 });
 const INVALID_SNAPSHOT = {
   ...SNAPSHOT_B,
@@ -157,6 +270,7 @@ const { credential_ref: _fixtureCredential, ...DORMANT_BASE_PROFILE } =
 const DORMANT_RUNNINGHUB_PROFILE = {
   ...DORMANT_BASE_PROFILE,
   adapter: { id: "runninghub", version: "1.0.0" },
+  alias: "RunningHub Workflows",
   display_name: "RunningHub Workflows",
   enabled: false,
   endpoint: { kind: "https", origin: "https://www.runninghub.cn", proxy: null },
@@ -174,28 +288,31 @@ const DORMANT_RUNNINGHUB_PROFILE = {
   profile_id: DORMANT_PROFILE_ID,
   provider_id: "runninghub",
   result_origins: ["https://www.runninghub.cn"],
+  template_id: "runninghub",
 } as const;
 
 const SNAPSHOT_WITH_DORMANT_RUNNINGHUB = createProviderConfigSnapshot({
   defaults: SNAPSHOT_A.defaults,
   profiles: [...SNAPSHOT_A.profiles, DORMANT_RUNNINGHUB_PROFILE],
   revision: 3,
-  schema_version: 3,
+  schema_version: 4,
 });
 
 class ManualClock implements ProviderSemaphoreClock {
   nowMs = 0;
+  timeoutCalls = 0;
   clearTimeout(): void {}
   now(): number { return this.nowMs; }
   setTimeout(callback: () => void, delayMs: number): unknown {
+    this.timeoutCalls += 1;
     return setTimeout(callback, delayMs);
   }
 }
 
 class ScriptedHttp {
-  readonly requests: ProviderHttpRequest[] = [];
+  readonly requests: ProviderHttpRequestInput[] = [];
   operation: (
-    request: ProviderHttpRequest,
+    request: ProviderHttpRequestInput,
     signal: AbortSignal,
   ) => Promise<ProviderHttpResponse> = async () => ({
     body: new TextEncoder().encode(JSON.stringify({
@@ -206,7 +323,10 @@ class ScriptedHttp {
     status: 200,
   });
 
-  async request(request: ProviderHttpRequest, signal: AbortSignal): Promise<ProviderHttpResponse> {
+  async request(
+    request: ProviderHttpRequestInput,
+    signal: AbortSignal,
+  ): Promise<ProviderHttpResponse> {
     this.requests.push(request);
     return this.operation(request, signal);
   }
@@ -218,21 +338,34 @@ const credentialResolver: CredentialResolverPort = {
   },
 };
 
-function hostHarness(options: { clock?: ManualClock; http?: ScriptedHttp } = {}) {
+function hostHarness(options: {
+  clock?: ManualClock;
+  credentialResolver?: CredentialResolverPort;
+  directSpeech?: {
+    readonly finalizer: DirectSpeechAudioFinalizerPort;
+    readonly http: DirectTtsHttpTransport;
+  };
+  http?: ScriptedHttp;
+  removalReservations?: ProviderRemovalReservationBarrier;
+} = {}) {
   const clock = options.clock ?? new ManualClock();
   const http = options.http ?? new ScriptedHttp();
   let idIndex = 0;
   let transportConstructions = 0;
   const dependencies: UtilityProviderHostDependencies = {
     clock,
-    credentialResolver,
+    credentialResolver: options.credentialResolver ?? credentialResolver,
     createHttpTransport() {
       transportConstructions += 1;
       return http as unknown as ProviderHttpTransport;
     },
+    ...(options.directSpeech === undefined ? {} : { directSpeech: options.directSpeech }),
     ids: {
       preparedProviderRegistryId: () => PREPARED_IDS[idIndex++]!,
     },
+    ...(options.removalReservations === undefined
+      ? {}
+      : { removalReservations: options.removalReservations }),
   };
   return {
     clock,
@@ -242,7 +375,7 @@ function hostHarness(options: { clock?: ManualClock; http?: ScriptedHttp } = {})
   };
 }
 
-function directRegistration(profile: SafeProviderProfile): ProviderAdapterRegistration {
+function directRegistration(profile: SafeProviderProfileV4): ProviderAdapterRegistration {
   return Object.freeze({
     connection: Object.freeze({ mode: "local-validation" as const }),
     createImage() {
@@ -259,6 +392,7 @@ function directRegistration(profile: SafeProviderProfile): ProviderAdapterRegist
     directMediaBindings: Object.freeze([DIRECT_BINDING]),
     dispose() {},
     models: profile.models,
+    profile_id: profile.profile_id,
   });
 }
 
@@ -294,6 +428,944 @@ function directHostHarness() {
 }
 
 describe("UtilityProviderHost", () => {
+  it("exposes only the reviewed validation factory beside the strict LLM registration factory", () => {
+    expect(Object.keys(publicProviderAdapters).filter((name) =>
+      name.includes("Llm") && name.endsWith("Registration")
+    ).sort()).toEqual([
+      "createDormantLlmRegistration",
+      "createLlmRegistration",
+    ]);
+  });
+
+  it("rejects an enabled credentialless profile at the dormant public factory without resources", () => {
+    const { credential_ref: _credentialRef, ...enabledWithoutCredential } =
+      namedLlmProfile(0, true);
+    const clock = new ManualClock();
+    const http = new ScriptedHttp();
+
+    expect(createDormantLlmRegistration).toBeTypeOf("function");
+    expect(() => createDormantLlmRegistration(
+      enabledWithoutCredential,
+      NAMED_LLM_BINDINGS[0]!,
+      {
+        clock,
+        concurrency: new ProviderConcurrencyRegistry(clock),
+        http,
+        snapshot_id: namedLlmSnapshot(69, false).snapshot_id,
+      },
+    )).toThrow(TypeError);
+    expect(http.requests).toEqual([]);
+    expect(clock.timeoutCalls).toBe(0);
+  });
+
+  it("treats every named LLM model as protocol-verified while rejecting enabled sentinels", () => {
+    expect(NAMED_LLM_BINDINGS).toHaveLength(20);
+
+    for (const [index, binding] of NAMED_LLM_BINDINGS.entries()) {
+      const dormant = createProfileFromTemplate({
+        alias: `Authority ${index + 1}`,
+        profile_id: indexedId("provider_profile", index + 200),
+        template_id: binding.template_id,
+      });
+      expect(dormant.models).toHaveLength(1);
+      expect(dormant.models[0]!.verified).toBe(true);
+      expect(namedLlmProfile(index, true).models[0]!.verified).toBe(true);
+      expect(() => assertProfileMatchesTemplate({
+        ...dormant,
+        enabled: true,
+      })).toThrow(TypeError);
+    }
+  });
+
+  it("composes and resolves all twenty enabled named LLM templates without construction I/O", async () => {
+    const { clock, host, http } = hostHarness();
+    const enabled = namedLlmSnapshot(70, true);
+
+    await expect(host.applyStartupSnapshot(enabled)).resolves.toEqual({
+      snapshot_id: enabled.snapshot_id,
+    });
+    await expect(host.listConnectionCapabilities()).resolves.toEqual(
+      enabled.profiles.map(({ profile_id }) => ({ mode: "remote-safe", profile_id })),
+    );
+    expect(http.requests).toEqual([]);
+    expect(clock.timeoutCalls).toBe(0);
+
+    const lease = host.retainCurrent();
+    for (const profile of enabled.profiles) {
+      expect(lease.resolveText({
+        model_id: profile.models[0]!.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      })).toBeDefined();
+    }
+    lease.release();
+    expect(http.requests).toEqual([]);
+    expect(clock.timeoutCalls).toBe(0);
+  }, 20_000);
+
+  it("composes every enabled direct TTS profile without replacing existing Speech routing", async () => {
+    const profiles = DIRECT_TTS_BINDINGS.map((_, index) => directTtsProfile(index, true));
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles,
+      revision: 701,
+      schema_version: 4,
+    });
+    const speechRequests: ProviderHttpRequestInput[] = [];
+    const { host, http } = hostHarness({
+      directSpeech: {
+        finalizer: {
+          async finalize(): Promise<never> {
+            throw new Error("Direct Speech execution is outside this composition test");
+          },
+        },
+        http: {
+          async request(input): Promise<never> {
+            speechRequests.push(input);
+            throw new Error("Direct Speech execution is outside this composition test");
+          },
+        },
+      },
+    });
+
+    await expect(host.applyStartupSnapshot(configured)).resolves.toEqual({
+      snapshot_id: configured.snapshot_id,
+    });
+    await expect(host.listConnectionCapabilities()).resolves.toEqual(
+      profiles.map(({ profile_id }) => ({ mode: "local-validation", profile_id })),
+    );
+    const lease = host.retainCurrent();
+    for (const profile of profiles) {
+      expect(lease.resolveSpeech({
+        model_id: profile.models[0]!.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      })).toBeDefined();
+    }
+    lease.release();
+    expect(speechRequests).toEqual([]);
+    expect(http.requests).toEqual([]);
+  });
+
+  it("validates dormant direct TTS profiles without constructing Speech resources", async () => {
+    const profiles = DIRECT_TTS_BINDINGS.map((_, index) => directTtsProfile(index, false));
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles,
+      revision: 702,
+      schema_version: 4,
+    });
+    const { host, http } = hostHarness();
+
+    await expect(host.applyStartupSnapshot(configured)).resolves.toEqual({
+      snapshot_id: configured.snapshot_id,
+    });
+    await expect(host.listConnectionCapabilities()).resolves.toEqual([]);
+    const lease = host.retainCurrent();
+    for (const profile of profiles) {
+      expect(() => lease.resolveSpeech({
+        model_id: profile.models[0]!.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      })).toThrow(ProviderOperationError);
+    }
+    lease.release();
+    expect(http.requests).toEqual([]);
+  });
+
+  it("lists repository voices and validated custom IDs without provider I/O", async () => {
+    const providerIds = ["xiaomi-mimo-tts", "siliconflow-speech"] as const;
+    const profiles = providerIds.map((providerId) => directTtsProfile(
+      DIRECT_TTS_BINDINGS.findIndex((binding) => binding.provider_id === providerId),
+      true,
+    ));
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles,
+      revision: 704,
+      schema_version: 4,
+    });
+    const speechRequests: ProviderHttpRequestInput[] = [];
+    const { host, http } = hostHarness({
+      directSpeech: {
+        finalizer: { async finalize(): Promise<never> { throw new Error("unused"); } },
+        http: {
+          async request(input): Promise<never> {
+            speechRequests.push(input);
+            throw new Error("Voice listing must not call HTTP");
+          },
+        },
+      },
+    });
+    await host.applyStartupSnapshot(configured);
+
+    const builtIn = await host.listVoices(
+      profiles[0]!.profile_id,
+      profiles[0]!.models[0]!.model_id,
+    );
+    const custom = await host.listVoices(
+      profiles[1]!.profile_id,
+      profiles[1]!.models[0]!.model_id,
+    );
+
+    expect(builtIn.custom_voice_id_allowed).toBe(false);
+    expect(builtIn.catalog?.voices.map(({ voice_id }) => voice_id)).toContain(
+      "mimo_default",
+    );
+    expect(custom).toMatchObject({
+      catalog: { stale: false, voices: [] },
+      custom_voice_id_allowed: true,
+    });
+    expect(speechRequests).toEqual([]);
+    expect(http.requests).toEqual([]);
+  });
+
+  it("refreshes one remote catalog through the exact Speech transport", async () => {
+    const bindingIndex = DIRECT_TTS_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "elevenlabs",
+    );
+    const profile = directTtsProfile(bindingIndex, true);
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 705,
+      schema_version: 4,
+    });
+    const speechRequests: ProviderHttpRequestInput[] = [];
+    const { host, http } = hostHarness({
+      directSpeech: {
+        finalizer: { async finalize(): Promise<never> { throw new Error("unused"); } },
+        http: {
+          async request(input) {
+            speechRequests.push(input);
+            return {
+              body: new TextEncoder().encode(JSON.stringify({
+                voices: [
+                  { name: "Zulu", voice_id: "voice-z" },
+                  { name: "Alpha", voice_id: "voice-a" },
+                  { name: "Duplicate", voice_id: "voice-a" },
+                ],
+              })),
+              headers: { "content-type": "application/json" },
+              status: 200,
+            };
+          },
+        },
+      },
+    });
+    await host.applyStartupSnapshot(configured);
+
+    await expect(host.listVoices(
+      profile.profile_id,
+      profile.models[0]!.model_id,
+    )).resolves.toEqual({ catalog: null, custom_voice_id_allowed: false });
+    const refreshed = await host.refreshVoices(
+      profile.profile_id,
+      profile.models[0]!.model_id,
+      new AbortController().signal,
+    );
+
+    expect(refreshed.catalog?.voices.map(({ voice_id }) => voice_id)).toEqual([
+      "voice-a",
+      "voice-z",
+    ]);
+    expect(refreshed.catalog?.voices.every((voice) =>
+      voice.profile_id === profile.profile_id &&
+      voice.provider_id === profile.provider_id &&
+      voice.model_id === profile.models[0]!.model_id
+    )).toBe(true);
+    expect(speechRequests).toHaveLength(1);
+    expect(speechRequests[0]).toMatchObject({ method: "GET", operation: "read" });
+    expect("target" in speechRequests[0]!
+      ? speechRequests[0].target.href
+      : undefined).toBe("https://api.elevenlabs.io/v1/voices");
+    expect(http.requests).toEqual([]);
+  });
+
+  it("rejects malformed, oversized, overlong, and pre-aborted remote voice catalogs", async () => {
+    const bindingIndex = DIRECT_TTS_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "elevenlabs",
+    );
+    const profile = directTtsProfile(bindingIndex, true);
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 706,
+      schema_version: 4,
+    });
+    let body = new Uint8Array();
+    let requests = 0;
+    const { host, http } = hostHarness({
+      directSpeech: {
+        finalizer: { async finalize(): Promise<never> { throw new Error("unused"); } },
+        http: {
+          async request() {
+            requests += 1;
+            return {
+              body,
+              headers: { "content-type": "application/json" },
+              status: 200,
+            };
+          },
+        },
+      },
+    });
+    await host.applyStartupSnapshot(configured);
+    const refresh = (signal = new AbortController().signal) =>
+      host.refreshVoices(
+        profile.profile_id,
+        profile.models[0]!.model_id,
+        signal,
+      );
+
+    for (const unsafeBody of [
+      new TextEncoder().encode('{"voices":[],"voices":[]}'),
+      new TextEncoder().encode(`{"voices":[],"padding":"${"x".repeat(1_048_576)}"}`),
+      new TextEncoder().encode(JSON.stringify({
+        voices: Array.from({ length: 10_001 }, (_, index) => ({
+          voice_id: `voice-${index}`,
+        })),
+      })),
+    ]) {
+      body = unsafeBody;
+      await expect(refresh()).rejects.toThrow();
+    }
+
+    const controller = new AbortController();
+    controller.abort();
+    await expect(refresh(controller.signal)).rejects.toThrow();
+    expect(requests).toBe(3);
+    expect(http.requests).toEqual([]);
+  });
+
+  it("isolates two direct TTS instances by credential, concurrency lane, and task artifact", async () => {
+    const bindingIndex = DIRECT_TTS_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "siliconflow-speech",
+    );
+    const canonical = directTtsProfile(bindingIndex, true);
+    const profiles = [0, 1].map((offset) => assertProfileMatchesTemplate({
+      ...canonical,
+      alias: `SiliconFlow ${offset + 1}`,
+      credential_ref: indexedId("credential", 800 + offset),
+      profile_id: indexedId("provider_profile", 800 + offset),
+    }));
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles,
+      revision: 703,
+      schema_version: 4,
+    });
+    const speechRequests: ProviderHttpRequestInput[] = [];
+    const releases: Array<(response: ProviderHttpResponse) => void> = [];
+    const finalizedTasks: string[] = [];
+    const { host, http } = hostHarness({
+      directSpeech: {
+        finalizer: {
+          async finalize(input) {
+            finalizedTasks.push(input.task_id);
+            return {
+              artifact: {
+                digest: "a".repeat(64),
+                id: `art_01j8${String(finalizedTasks.length).padStart(22, "0")}`,
+                kind: "audio",
+                schema_version: 1,
+                task_id: input.task_id,
+              },
+              channels: 1,
+              duration_seconds: 1,
+              format: input.requested_format,
+              sample_rate: 24_000,
+            };
+          },
+        },
+        http: {
+          request(input) {
+            speechRequests.push(input);
+            return new Promise((resolve) => releases.push(resolve));
+          },
+        },
+      },
+    });
+    await host.applyStartupSnapshot(configured);
+    const lease = host.retainCurrent();
+    const pending = profiles.map((profile, index) => lease.resolveSpeech({
+      model_id: profile.models[0]!.model_id,
+      profile_id: profile.profile_id,
+      provider_id: profile.provider_id,
+    }).synthesize({
+      budget: { max_duration_seconds: 30, max_text_characters: 1_000 },
+      correlation_id: `correlation_01j8${String(index).padStart(22, "0")}`,
+      format: "wav",
+      speed: 1,
+      task_id: `task_01j8${String(index).padStart(22, "0")}`,
+      text: `isolated-${index}`,
+      voice: "voice-safe",
+    }, new AbortController().signal));
+
+    await vi.waitFor(() => expect(speechRequests).toHaveLength(2));
+    expect(speechRequests.map((request) => request.credential?.purpose.profile_id))
+      .toEqual(profiles.map(({ profile_id }) => profile_id));
+    expect(speechRequests.map((request) => request.credential?.credential_ref))
+      .toEqual(profiles.map(({ credential_ref }) => credential_ref));
+    for (const release of releases) {
+      release({
+        body: Uint8Array.of(0x52, 0x49, 0x46, 0x46),
+        headers: { "content-type": "audio/wav" },
+        status: 200,
+      });
+    }
+    const results = await Promise.all(pending);
+    expect(results.map(({ artifact }) => artifact.task_id)).toEqual([
+      "task_01j80000000000000000000000",
+      "task_01j80000000000000000000001",
+    ]);
+    expect(finalizedTasks).toEqual(results.map(({ artifact }) => artifact.task_id));
+    expect(http.requests).toEqual([]);
+    lease.release();
+  });
+
+  it("refreshes one exact active LLM profile through its reviewed models route", async () => {
+    const openAiIndex = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "openai",
+    );
+    const profile = namedLlmProfile(openAiIndex, true);
+    const active = createProviderConfigSnapshot({
+      defaults: {
+        text: {
+          model_id: profile.models[0]!.model_id,
+          profile_id: profile.profile_id,
+          provider_id: profile.provider_id,
+        },
+      },
+      profiles: [profile],
+      revision: 73,
+      schema_version: 4,
+    });
+    const http = new ScriptedHttp();
+    http.operation = async () => ({
+      body: new TextEncoder().encode(JSON.stringify({
+        data: [
+          { id: "zeta-model", object: "model" },
+          { id: profile.models[0]!.model_id, object: "model" },
+          { id: "alpha-model", object: "model" },
+          { id: "zeta-model", object: "model" },
+        ],
+        object: "list",
+      })),
+      headers: {},
+      status: 200,
+    });
+    const { host } = hostHarness({ http });
+    await host.applyStartupSnapshot(active);
+
+    const refreshed = await host.refreshModels(
+      profile.profile_id,
+      new AbortController().signal,
+    );
+
+    expect(refreshed).toMatchObject({
+      profile_id: profile.profile_id,
+      stale: false,
+    });
+    expect(refreshed.models.map(({ model_id }) => model_id)).toEqual([
+      "alpha-model",
+      profile.models[0]!.model_id,
+      "zeta-model",
+    ].sort());
+    expect(refreshed.models).toEqual(refreshed.models.map((modelValue) => ({
+      ...profile.models[0],
+      model_id: modelValue.model_id,
+    })));
+    expect(http.requests).toHaveLength(1);
+    expect(http.requests[0]).toMatchObject({
+      method: "GET",
+      operation: "read",
+    });
+    expect(http.requests[0]).not.toHaveProperty("body");
+  });
+
+  it("fails a null models route before HTTP and keeps the active profile catalog", async () => {
+    const unsupportedIndex = NAMED_LLM_BINDINGS.findIndex(
+      ({ models_path }) => models_path === null,
+    );
+    const profile = namedLlmProfile(unsupportedIndex, true);
+    const active = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 74,
+      schema_version: 4,
+    });
+    const { host, http } = hostHarness();
+    await host.applyStartupSnapshot(active);
+
+    await expect(host.refreshModels(
+      profile.profile_id,
+      new AbortController().signal,
+    )).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+
+    expect(http.requests).toEqual([]);
+    const lease = host.retainCurrent();
+    expect(lease.catalog.map(({ model }) => model.model_id)).toEqual([
+      profile.models[0]!.model_id,
+    ]);
+    lease.release();
+  });
+
+  it("filters invalid model IDs while keeping the valid remainder sorted and unique", async () => {
+    const index = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "openai",
+    );
+    const profile = namedLlmProfile(index, true);
+    const active = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 75,
+      schema_version: 4,
+    });
+    const http = new ScriptedHttp();
+    http.operation = async () => ({
+      body: new TextEncoder().encode(JSON.stringify({
+        data: [
+          { id: "b-model", object: "model" },
+          { id: "x".repeat(129), object: "model" },
+          { id: "a-model", object: "model" },
+          { id: "b-model", object: "model" },
+        ],
+        object: "list",
+      })),
+      headers: {},
+      status: 200,
+    });
+    const { host } = hostHarness({ http });
+    await host.applyStartupSnapshot(active);
+
+    const refreshed = await host.refreshModels(
+      profile.profile_id,
+      new AbortController().signal,
+    );
+
+    expect(refreshed.models.map(({ model_id }) => model_id)).toEqual([
+      "a-model",
+      "b-model",
+    ]);
+    expect(http.requests).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      body: new TextEncoder().encode(JSON.stringify({
+        data: Array.from({ length: 10_001 }, (_, index) => ({
+          id: `model-${String(index).padStart(5, "0")}`,
+          object: "model",
+        })),
+        object: "list",
+      })),
+      label: "more than 10,000 strict entries",
+    },
+    {
+      body: new Uint8Array(1_048_577),
+      label: "a body larger than 1 MiB",
+    },
+    {
+      body: new TextEncoder().encode(JSON.stringify({
+        data: [{ id: "x".repeat(129), object: "model" }],
+        object: "list",
+      })),
+      label: "no valid model ID",
+    },
+    {
+      body: new TextEncoder().encode(JSON.stringify({
+        data: [{ id: "model-a", object: "model", owner: "unreviewed" }],
+        object: "list",
+      })),
+      label: "an entry with an unreviewed field",
+    },
+  ])("rejects $label and leaves the last valid active catalog unchanged", async ({ body }) => {
+    const index = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "openai",
+    );
+    const profile = namedLlmProfile(index, true);
+    const active = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 76,
+      schema_version: 4,
+    });
+    const http = new ScriptedHttp();
+    http.operation = async () => ({ body, headers: {}, status: 200 });
+    const { host } = hostHarness({ http });
+    await host.applyStartupSnapshot(active);
+
+    await expect(host.refreshModels(
+      profile.profile_id,
+      new AbortController().signal,
+    )).rejects.toMatchObject({ code: "OUTPUT_INVALID" });
+
+    expect(http.requests).toHaveLength(1);
+    const lease = host.retainCurrent();
+    expect(lease.catalog.map(({ model }) => model.model_id)).toEqual([
+      profile.models[0]!.model_id,
+    ]);
+    lease.release();
+  });
+
+  it("honors a pre-aborted refresh without issuing the reviewed models request", async () => {
+    const index = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "openai",
+    );
+    const profile = namedLlmProfile(index, true);
+    const active = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 77,
+      schema_version: 4,
+    });
+    const { host, http } = hostHarness();
+    await host.applyStartupSnapshot(active);
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(host.refreshModels(profile.profile_id, controller.signal))
+      .rejects.toMatchObject({ code: "CANCELLED" });
+    expect(http.requests).toEqual([]);
+  });
+
+  it("validates twenty disabled named LLM profiles without credentials, connections, I/O, or concurrency", async () => {
+    let credentialResolutions = 0;
+    const dormantResolver: CredentialResolverPort = {
+      async resolve(): Promise<CredentialLease> {
+        credentialResolutions += 1;
+        throw new Error("Disabled profiles must not resolve credentials");
+      },
+    };
+    const { clock, host, http } = hostHarness({ credentialResolver: dormantResolver });
+    const dormant = namedLlmSnapshot(71, false);
+
+    await expect(host.applyStartupSnapshot(dormant)).resolves.toEqual({
+      snapshot_id: dormant.snapshot_id,
+    });
+    await expect(host.listConnectionCapabilities()).resolves.toEqual([]);
+    expect(credentialResolutions).toBe(0);
+    expect(http.requests).toEqual([]);
+    expect(clock.timeoutCalls).toBe(0);
+
+    const lease = host.retainCurrent();
+    expect(lease.catalog).toHaveLength(20);
+    for (const profile of dormant.profiles) {
+      expect(() => lease.resolveText({
+        model_id: profile.models[0]!.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      })).toThrow(ProviderOperationError);
+    }
+    lease.release();
+    expect(credentialResolutions).toBe(0);
+    expect(http.requests).toEqual([]);
+    expect(clock.timeoutCalls).toBe(0);
+  });
+
+  it("does not resolve adapter dependencies for a disabled model catalog", async () => {
+    const index = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "openai",
+    );
+    const profile = namedLlmProfile(index, false);
+    const active = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 78,
+      schema_version: 4,
+    });
+    let dependencyReads = 0;
+    const dependencies = {
+      get clock(): never {
+        dependencyReads += 1;
+        throw new Error("Adapter dependencies must remain lazy");
+      },
+      get concurrency(): never {
+        dependencyReads += 1;
+        throw new Error("Adapter dependencies must remain lazy");
+      },
+      get http(): never {
+        dependencyReads += 1;
+        throw new Error("Adapter dependencies must remain lazy");
+      },
+      profile,
+      snapshot: active,
+    };
+
+    expect(createUtilityLlmModelRefresher(dependencies)).toBeUndefined();
+    expect(dependencyReads).toBe(0);
+  });
+
+  it.each([false, true])(
+    "rejects a dormant required-credential refresh before HTTP (credential=%s)",
+    async (credentialConfigured) => {
+      const index = NAMED_LLM_BINDINGS.findIndex(
+        ({ provider_id }) => provider_id === "openai",
+      );
+      const dormant = namedLlmProfile(index, false);
+      const profile = credentialConfigured
+        ? assertProfileMatchesTemplate({
+            ...dormant,
+            credential_ref: indexedId("credential", index + 100),
+          })
+        : dormant;
+      const active = createProviderConfigSnapshot({
+        defaults: {},
+        profiles: [profile],
+        revision: 79,
+        schema_version: 4,
+      });
+      const { host, http } = hostHarness();
+      await host.applyStartupSnapshot(active);
+      expect(http.requests).toEqual([]);
+
+      await expect(host.refreshModels(
+        profile.profile_id,
+        new AbortController().signal,
+      )).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+      expect(http.requests).toEqual([]);
+    },
+  );
+
+  it("rejects a disabled no-auth profile before HTTP", async () => {
+    const index = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "ollama",
+    );
+    const profile = namedLlmProfile(index, false);
+    const active = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 80,
+      schema_version: 4,
+    });
+    const http = new ScriptedHttp();
+    const { host } = hostHarness({ http });
+    await host.applyStartupSnapshot(active);
+    expect(http.requests).toEqual([]);
+
+    await expect(host.refreshModels(
+      profile.profile_id,
+      new AbortController().signal,
+    )).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+
+    expect(http.requests).toEqual([]);
+  });
+
+  it("keeps two OneAPI profiles isolated by exact endpoint, credential purpose, and concurrency lane", async () => {
+    const oneApiIndex = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "oneapi",
+    );
+    expect(oneApiIndex).toBeGreaterThanOrEqual(0);
+    const canonical = namedLlmProfile(oneApiIndex, true);
+    const profiles = [0, 1].map((offset) => assertProfileMatchesTemplate({
+      ...canonical,
+      alias: `OneAPI ${offset + 1}`,
+      credential_ref: indexedId("credential", 400 + offset),
+      endpoint: {
+        kind: "local-http" as const,
+        origin: `http://127.0.0.1:${4101 + offset}`,
+        proxy: null,
+      },
+      profile_id: indexedId("provider_profile", 400 + offset),
+    }));
+    const isolated = createProviderConfigSnapshot({
+      defaults: {},
+      profiles,
+      revision: 72,
+      schema_version: 4,
+    });
+    const http = new ScriptedHttp();
+    const releases: Array<(response: ProviderHttpResponse) => void> = [];
+    http.operation = async () => new Promise((resolve) => releases.push(resolve));
+    const { host } = hostHarness({ http });
+    await host.applyStartupSnapshot(isolated);
+
+    const lease = host.retainCurrent();
+    const pending = profiles.map((profile, index) => {
+      const selection = {
+        model_id: profile.models[0]!.model_id,
+        profile_id: profile.profile_id,
+        provider_id: profile.provider_id,
+      };
+      return lease.resolveText(selection).generate({
+        correlation_id: `correlation_01j7${String(index).padStart(22, "0")}`,
+        max_output_tokens: 64,
+        prompt: `isolation-${index}`,
+        response_format: "text",
+        selection,
+        task_id: `task_01j7${String(index).padStart(22, "0")}`,
+        temperature: 0.2,
+      }, new AbortController().signal);
+    });
+    await vi.waitFor(() => expect(http.requests).toHaveLength(2));
+    expect(http.requests.map((request) =>
+      "target" in request ? request.target.origin : undefined
+    )).toEqual([
+      "http://127.0.0.1:4101",
+      "http://127.0.0.1:4102",
+    ]);
+    expect(http.requests.map((request) => request.credential?.purpose.profile_id)).toEqual(
+      profiles.map(({ profile_id }) => profile_id),
+    );
+    expect(http.requests.map((request) => request.credential?.credential_ref)).toEqual(
+      profiles.map(({ credential_ref }) => credential_ref),
+    );
+    for (const release of releases) {
+      release({
+        body: new TextEncoder().encode(JSON.stringify({
+          choices: [{
+            finish_reason: "stop",
+            index: 0,
+            message: { content: "isolated", role: "assistant" },
+          }],
+          model: canonical.models[0]!.model_id,
+        })),
+        headers: {},
+        status: 200,
+      });
+    }
+    await expect(Promise.all(pending)).resolves.toHaveLength(2);
+    lease.release();
+  });
+
+  it("routes simultaneous named LLM connection probes by exact profile identity", async () => {
+    const openAiIndex = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "openai",
+    );
+    expect(openAiIndex).toBeGreaterThanOrEqual(0);
+    const canonical = namedLlmProfile(openAiIndex, true);
+    const profiles = [0, 1].map((offset) => assertProfileMatchesTemplate({
+      ...canonical,
+      alias: `OpenAI ${offset + 1}`,
+      credential_ref: indexedId("credential", 500 + offset),
+      profile_id: indexedId("provider_profile", 500 + offset),
+    }));
+    const configured = createProviderConfigSnapshot({
+      defaults: {},
+      profiles,
+      revision: 73,
+      schema_version: 4,
+    });
+    const http = new ScriptedHttp();
+    const releases: Array<(response: ProviderHttpResponse) => void> = [];
+    http.operation = async () => new Promise((resolve) => releases.push(resolve));
+    const { host } = hostHarness({ http });
+    await host.applyStartupSnapshot(configured);
+
+    const signal = new AbortController().signal;
+    const pending = profiles.map(({ profile_id }) =>
+      host.testConnection(profile_id, signal)
+    );
+    await vi.waitFor(() => expect(http.requests).toHaveLength(2));
+    expect(http.requests.map((request) => request.credential?.purpose.profile_id)).toEqual(
+      profiles.map(({ profile_id }) => profile_id),
+    );
+    expect(http.requests.map((request) => request.credential?.credential_ref)).toEqual(
+      profiles.map(({ credential_ref }) => credential_ref),
+    );
+    for (const release of releases) {
+      release({
+        body: new TextEncoder().encode(JSON.stringify({
+          data: [{ id: canonical.models[0]!.model_id, object: "model" }],
+          object: "list",
+        })),
+        headers: {},
+        status: 200,
+      });
+    }
+    await expect(Promise.all(pending)).resolves.toEqual(
+      profiles.map((profile) => ({
+        mode: "remote-safe",
+        model_id: profile.models[0]!.model_id,
+        provider_id: "openai",
+      })),
+    );
+  });
+
+  it("rejects mismatched named LLM adapter, provider, or template version before resources", async () => {
+    const canonical = namedLlmProfile(0, true);
+    const candidates: SafeProviderProfileV4[] = [
+      {
+        ...canonical,
+        adapter: ADAPTER,
+        models: canonical.models.map((modelValue) => ({
+          ...modelValue,
+          adapter: ADAPTER,
+        })),
+      },
+      {
+        ...canonical,
+        models: canonical.models.map((modelValue) => ({
+          ...modelValue,
+          provider_id: "moonshot",
+        })),
+        provider_id: "moonshot",
+      },
+      { ...canonical, template_version: 2 },
+    ];
+
+    for (const [index, candidate] of candidates.entries()) {
+      let credentialResolutions = 0;
+      const http = new ScriptedHttp();
+      const clock = new ManualClock();
+      const host = hostHarness({
+        clock,
+        credentialResolver: {
+          async resolve(): Promise<CredentialLease> {
+            credentialResolutions += 1;
+            throw new Error("Mismatched authority must not resolve credentials");
+          },
+        },
+        http,
+      }).host;
+      const mismatched = createProviderConfigSnapshot({
+        defaults: {},
+        profiles: [candidate],
+        revision: 80 + index,
+        schema_version: 4,
+      });
+      await expect(host.applyStartupSnapshot(mismatched)).rejects.toMatchObject({
+        code: "CONFIG_INVALID",
+      });
+      expect(credentialResolutions).toBe(0);
+      expect(http.requests).toEqual([]);
+      expect(clock.timeoutCalls).toBe(0);
+    }
+  });
+
+  it("tracks every retained/restored lease against a removal reservation", async () => {
+    const reservations = new ProviderRemovalReservationBarrier({
+      nextReservationId: () =>
+        "provider_removal_01j00000000000000000000000",
+      references: {
+        async hasCredentialReferences() { return false; },
+        async hasProfileReferences() { return false; },
+      },
+      reservationTimeoutMs: 5_000,
+      timer: {
+        clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+        setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+      },
+    });
+    const { host } = hostHarness({ removalReservations: reservations });
+    await host.applyStartupSnapshot(SNAPSHOT_A);
+
+    const active = host.retainCurrent();
+    await expect(reservations.reserveProfile(PROFILE_ID, []))
+      .resolves.toEqual({ referenced: true });
+    active.release();
+
+    const reserved = await reservations.reserveProfile(PROFILE_ID, []);
+    expect(reserved.referenced).toBe(false);
+    expect(() => host.retainCurrent()).toThrow();
+    await expect(host.restore(SNAPSHOT_A)).rejects.toThrow();
+
+    reservations.release(reserved.reservation_id!);
+    const restored = await host.restore(SNAPSHOT_A);
+    restored.release();
+  });
+
   it("prepares without activation and activates only the selected token", async () => {
     const { host } = hostHarness();
     const prepared = await host.prepareSnapshot(SNAPSHOT_A);
@@ -353,7 +1425,11 @@ describe("UtilityProviderHost", () => {
     const initial = host.retainCurrent();
     expect(initial.catalog).toEqual([]);
     try {
-      initial.resolveText({ model_id: "none", provider_id: "none" });
+      initial.resolveText({
+        model_id: "none",
+        profile_id: "provider_profile_01j00000000000000000000999",
+        provider_id: "none",
+      });
       throw new Error("Expected the empty Registry to reject Text resolution");
     } catch (error) {
       expect(error).toBeInstanceOf(ProviderOperationError);
@@ -376,13 +1452,14 @@ describe("UtilityProviderHost", () => {
 
     expect(http.requests).toEqual([]);
     const lease = host.retainCurrent();
-    expect(lease.catalog.map(({ provider_id }) => provider_id)).toEqual([
+    expect(lease.catalog.map(({ model }) => model.provider_id)).toEqual([
       "fixture-provider",
       "runninghub",
     ]);
     expect(lease.workflow_catalog).toEqual([]);
     expect(() => lease.resolveWorkflow({
       model_id: "workflow-runtime",
+      profile_id: DORMANT_PROFILE_ID,
       provider_id: "runninghub",
       workflow_id: "image-flux",
     }, "image-flux")).toThrow(ProviderOperationError);
@@ -448,7 +1525,7 @@ describe("UtilityProviderHost", () => {
     await host.applyStartupSnapshot(DIRECT_SNAPSHOT_B);
 
     expect(oldLease.snapshot_id).toBe(DIRECT_SNAPSHOT_A.snapshot_id);
-    expect(oldLease.catalog.map(({ model_id }) => model_id)).toEqual([
+    expect(oldLease.catalog.map(({ model }) => model.model_id)).toEqual([
       DIRECT_MODEL.model_id,
     ]);
     const restored = await host.restore(

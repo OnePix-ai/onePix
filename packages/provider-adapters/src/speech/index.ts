@@ -7,6 +7,7 @@ export {
   type EdgeSpeechRegistrationDependencies,
 } from "./edge-registration.js";
 export type {
+  DirectSpeechAudioFinalizerPort,
   WorkflowSpeechArtifactFinalizerPort,
 } from "./contracts.js";
 export {

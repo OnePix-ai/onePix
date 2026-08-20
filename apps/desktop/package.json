@@ -12,6 +12,7 @@
     "package": "electron-builder --config ../../electron-builder.yml --publish never",
     "package:release:mac:arm64": "node ../../scripts/release/package-policy.mjs --package darwin-arm64",
     "package:release:mac:x64": "node ../../scripts/release/package-policy.mjs --package darwin-x64",
+    "package:release:linux:x64": "node ../../scripts/release/package-policy.mjs --package linux-x64",
     "package:release:win:x64": "node ../../scripts/release/package-policy.mjs --package win32-x64",
     "prepackage": "node ../../scripts/release/package-policy.mjs --mode local",
     "preview": "electron-vite preview -- --force-color-profile=srgb"
@@ -24,6 +25,7 @@
     "@onepix/application": "workspace:*",
     "@onepix/contracts": "workspace:*",
     "@onepix/domain": "workspace:*",
+    "@onepix/library-management": "workspace:*",
     "@onepix/media": "workspace:*",
     "@onepix/memory": "workspace:*",
     "@onepix/model-ports": "workspace:*",

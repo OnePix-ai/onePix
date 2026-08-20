@@ -7,7 +7,7 @@ import {
   ProviderOperationError,
   type ImageGenerationRequest,
   type ModelDescriptor,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   createDirectMediaModelBinding,
@@ -63,8 +63,10 @@ const MODEL: ModelDescriptor = {
   version: "2026-04-21",
 };
 
-const PROFILE: SafeProviderProfile = {
+const PROFILE: SafeProviderProfileV4 = {
   adapter: ADAPTER,
+  alias: "openai-image",
+  config: {},
   credential_kind: "bearer",
   credential_ref: "credential_01j00000000000000000000000",
   display_name: "OpenAI Image",
@@ -84,6 +86,8 @@ const PROFILE: SafeProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "openai-image",
   result_origins: [],
+  template_id: "openai-image",
+  template_version: 1,
 };
 
 const REQUEST = imageGenerationRequestSchema.parse({
@@ -92,7 +96,11 @@ const REQUEST = imageGenerationRequestSchema.parse({
   inputs: [],
   parameters: { quality: "high" },
   prompt: "paper collage",
-  selection: { model_id: MODEL.model_id, provider_id: MODEL.provider_id },
+  selection: {
+    model_id: MODEL.model_id,
+    profile_id: PROFILE.profile_id,
+    provider_id: MODEL.provider_id,
+  },
   task_id: TASK_ID,
   width: 1024,
 });
@@ -171,6 +179,7 @@ function binding(sourceModel = MODEL, protocolVersion = "1.0.0") {
   return createDirectMediaModelBinding({
     model: sourceModel,
     parameters: PARAMETERS,
+    profile_id: PROFILE.profile_id,
     protocol: createDirectMediaProtocolBinding({
       adapter: ADAPTER,
       capability: "image",
@@ -266,7 +275,7 @@ function adapterFor(
     readonly clock?: ManualClock;
     readonly concurrency?: ProviderConcurrencyRegistry;
     readonly model?: ModelDescriptor;
-    readonly profile?: SafeProviderProfile;
+    readonly profile?: SafeProviderProfileV4;
     readonly protocol?: ReturnType<typeof binding>;
     readonly resources?: DirectMediaResourceResolver;
     readonly resultMaterializer?: DirectMediaResultMaterializer;
@@ -329,7 +338,7 @@ describe("OpenAI Image binding catalog", () => {
   });
 
   it("rejects model schema, version, modality, identity, and duplicate drift", () => {
-    const invalidProfiles: SafeProviderProfile[] = [
+    const invalidProfiles: SafeProviderProfileV4[] = [
       { ...PROFILE, models: [{ ...MODEL, parameter_schema: {} }] },
       { ...PROFILE, models: [{ ...MODEL, version: "2026-04-22" }] },
       { ...PROFILE, models: [{ ...MODEL, input_modalities: ["text"] }] },
@@ -475,7 +484,7 @@ describe("OpenAI Image registration", () => {
       materializer: materializer().value, resources: resourceResolver().resolver,
     };
     const { credential_ref: _credentialRef, ...profileWithoutCredential } = PROFILE;
-    const cases: Array<readonly [SafeProviderProfile, ReturnType<typeof binding>]> = [
+    const cases: Array<readonly [SafeProviderProfileV4, ReturnType<typeof binding>]> = [
       [{ ...PROFILE, provider_id: "openai" }, binding()],
       [{ ...profileWithoutCredential, credential_kind: "none" }, binding()],
       [PROFILE, { ...binding(), protocol: { ...binding().protocol, output_policy: "same-origin" } } as never],
@@ -499,7 +508,7 @@ describe("OpenAI Image registration", () => {
     const resources: DirectMediaResourceResolver = {
       async resolve() { resolves += 1; throw new Error("unreachable"); },
     };
-    const profile = { ...PROFILE, models: [model] } as SafeProviderProfile;
+    const profile = { ...PROFILE, models: [model] } as SafeProviderProfileV4;
     const exactBinding = binding(model as ModelDescriptor);
     const dependencies = {
       clock: new ManualClock(), control: new ScriptedControlHttp(imageReply()),
@@ -560,10 +569,14 @@ describe("OpenAI Image registration", () => {
       resources: resourceResolver().resolver,
     });
     const snapshot = createProviderConfigSnapshot({
-      defaults: { image: { model_id: MODEL.model_id, provider_id: MODEL.provider_id } },
+      defaults: { image: {
+        model_id: MODEL.model_id,
+        profile_id: PROFILE.profile_id,
+        provider_id: MODEL.provider_id,
+      } },
       profiles: [PROFILE],
       revision: 1,
-      schema_version: 3,
+      schema_version: 4,
     });
     const registry = new ImmutableProviderRegistrySnapshot({
       concurrency: new ProviderConcurrencyRegistry(clock),
@@ -922,7 +935,11 @@ describe("OpenAI Image input validation", () => {
     const http = new ScriptedMediaHttp(imageReply());
     const { adapter } = adapterFor(http, { resources: { async resolve() { resolves += 1; throw new Error(); } } });
     await expectFailure(adapter.generate({
-      ...editRequest(1), selection: { model_id: "gpt-image-1", provider_id: PROFILE.provider_id },
+      ...editRequest(1), selection: {
+        model_id: "gpt-image-1",
+        profile_id: PROFILE.profile_id,
+        provider_id: PROFILE.provider_id,
+      },
     }, new AbortController().signal), "CAPABILITY_UNAVAILABLE", false);
     expect(resolves).toBe(0);
     expect(http.requests).toHaveLength(0);
@@ -933,7 +950,7 @@ describe("OpenAI Image output and failure boundaries", () => {
   it("preserves provider-core CONFIG_INVALID semantics", async () => {
     const clock = new ManualClock();
     const concurrency = new ProviderConcurrencyRegistry(clock);
-    const concurrencyKey = `${SNAPSHOT_ID}:${PROFILE.provider_id}:image` as const;
+    const concurrencyKey = `${SNAPSHOT_ID}:${PROFILE.profile_id}:image` as const;
     await concurrency.run(
       concurrencyKey,
       2,

@@ -1,7 +1,7 @@
 import {
   capabilitySelectionSchema,
   imageToVideoInputSchema,
-  type ImageToVideoInputV1,
+  type ImageToVideoInputV2,
 } from "@onepix/application";
 import {
   artifactRefSchema,
@@ -101,6 +101,7 @@ function sameSelection(
   right: z.output<typeof capabilitySelectionSchema>,
 ): boolean {
   return left.model_id === right.model_id &&
+    left.profile_id === right.profile_id &&
     left.provider_id === right.provider_id &&
     left.workflow_id === right.workflow_id;
 }
@@ -287,7 +288,7 @@ export const imageToVideoOutputSchema = z.object({
 });
 
 export type ImageToVideoContextV1 = z.output<typeof imageToVideoContextSchema>;
-export type ImageToVideoInput = ImageToVideoInputV1;
+export type ImageToVideoInput = ImageToVideoInputV2;
 export type ImageToVideoIntendedVideo = z.output<
   typeof imageToVideoIntendedVideoSchema
 >;

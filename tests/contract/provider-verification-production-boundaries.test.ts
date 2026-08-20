@@ -339,6 +339,45 @@ describe("Provider verification production and local-only boundaries", () => {
     expect(source).not.toContain(`../${legacyProjectName}/reference`);
   });
 
+  it("integrates the exact LLM matrix through the existing runner authorities", async () => {
+    const expected = [
+      "packages/provider-adapters/test/llm-binding-catalog.test.ts",
+      "packages/provider-adapters/test/llm-fixed-bearer-providers.test.ts",
+      "packages/provider-adapters/test/llm-special-policy-providers.test.ts",
+      "packages/provider-adapters/test/llm-local-proxy-providers.test.ts",
+      "tests/contract/llm-provider-matrix.test.ts",
+    ];
+    const [core, verification, fixtureMatrix] = await Promise.all([
+      readFile(join(repositoryRoot, "scripts", "run-provider-core-tests.runtime.mjs"), "utf8"),
+      readFile(join(repositoryRoot, "scripts", "run-provider-verification-tests.runtime.mjs"), "utf8"),
+      readFile(join(
+        repositoryRoot,
+        "scripts",
+        "quality",
+        "provider-verification",
+        "fixture-matrix.mjs",
+      ), "utf8"),
+    ]);
+    for (const path of expected) {
+      expect(core, `provider-core must own ${path}`).toContain(path);
+      expect(fixtureMatrix, `provider-verification must own ${path}`).toContain(path);
+    }
+    expect(verification).toContain("PROVIDER_VERIFICATION_FIXTURE_TEST_FILES");
+    expect(verification).toContain('"tests/e2e/provider-settings.electron.spec.ts"');
+    expect(verification).toContain('"tests/e2e/quick-create.electron.spec.ts"');
+    expect(verification).not.toMatch(/llm-provider.*(?:spawn|exec|runner)/iu);
+  });
+
+  it("keeps the shared LLM kernel inside the production diagnostics boundary", async () => {
+    const runtime = await loadRuntime();
+    if (runtime === undefined) return;
+    const path = "packages/provider-adapters/src/llm/adapter.ts";
+    const source = await readFile(join(repositoryRoot, path));
+
+    expect(() => runtime.assertNoProviderVerificationProductionMaterial(path, source))
+      .not.toThrow();
+  });
+
   it("publishes the five exact local package commands", async () => {
     const manifest = JSON.parse(await readFile(join(repositoryRoot, "package.json"), "utf8"));
     expect(manifest.scripts).toMatchObject({

@@ -45,7 +45,16 @@ const windowsCredentialNames = Object.freeze([
   "WINDOWS_CERTIFICATE_SHA1",
   "WINDOWS_CERTIFICATE_SUBJECT",
 ]);
-const targets = Object.freeze(["darwin-x64", "darwin-arm64", "win32-x64"]);
+const linuxCredentialNames = Object.freeze([
+  "RELEASE_CANDIDATE_MANIFEST",
+  "RELEASE_PROTECTED",
+]);
+export const releasePackageTargets = Object.freeze([
+  "darwin-x64",
+  "darwin-arm64",
+  "win32-x64",
+  "linux-x64",
+]);
 
 function hasValue(environment, name) {
   return typeof environment[name] === "string" && environment[name].length > 0;
@@ -59,12 +68,14 @@ export function assertPackageEnvironment(input) {
     }
     return Object.freeze({ mode: "local" });
   }
-  if (input.mode !== "release" || !targets.includes(input.target)) {
+  if (input.mode !== "release" || !releasePackageTargets.includes(input.target)) {
     throw new TypeError("Package mode or target is invalid");
   }
   const required = input.target.startsWith("darwin-")
     ? macCredentialNames
-    : windowsCredentialNames;
+    : input.target === "win32-x64"
+      ? windowsCredentialNames
+      : linuxCredentialNames;
   if (
     environment.RELEASE_PROTECTED !== "1" ||
     required.some((name) => !hasValue(environment, name))
@@ -137,7 +148,9 @@ function electronBuilderInvocation(repositoryRoot, target) {
     ".bin",
     process.platform === "win32" ? "electron-builder.cmd" : "electron-builder",
   );
-  const platform = target.startsWith("darwin-") ? "--mac" : "--win";
+  const platform = target.startsWith("darwin-")
+    ? "--mac"
+    : target === "win32-x64" ? "--win" : "--linux";
   const architecture = target === "darwin-arm64" ? "--arm64" : "--x64";
   return {
     args: [
@@ -182,7 +195,7 @@ function parseCli(args) {
   if (values.length === 2 && values[0] === "--mode" && values[1] === "local") {
     return { mode: "local" };
   }
-  if (values.length === 2 && values[0] === "--package" && targets.includes(values[1])) {
+  if (values.length === 2 && values[0] === "--package" && releasePackageTargets.includes(values[1])) {
     return { mode: "package", target: values[1] };
   }
   throw new TypeError("Usage: package-policy.mjs --mode local | --package <runtime-target>");

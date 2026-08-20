@@ -123,9 +123,28 @@ const ACTION_TRANSFER_REQUEST: PipelineRequestV1 = {
 const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
   configuration: {
     n_scenes: 3,
-    visual: { max_prompt_words: 60, min_prompt_words: 30 },
+    speech: {
+      mode: "direct",
+      selection: {
+        model_id: "speech-a",
+        profile_id: "provider_profile_01j00000000000000000000001",
+        provider_id: "provider-a",
+      },
+    },
+    text_selection: {
+      model_id: "text-a",
+      profile_id: "provider_profile_01j00000000000000000000002",
+      provider_id: "provider-a",
+    },
+    visual: {
+      max_prompt_words: 60,
+      min_prompt_words: 30,
+      model_id: "visual-a",
+      profile_id: "provider_profile_01j00000000000000000000003",
+      provider_id: "provider-a",
+    },
   },
-  schema_version: 1,
+  schema_version: 2,
   topics: ["first", "second", "third"],
 });
 const HISTORY_TASK_ID = "task_history_runtime" as TaskId;
@@ -229,6 +248,14 @@ async function unusedWorkflowRefresh(
       unsupported_output: 0,
     },
   };
+}
+
+async function unusedModelRefresh(): Promise<never> {
+  throw new Error("Model refresh is unused");
+}
+
+async function unusedVoiceCatalog(): Promise<never> {
+  throw new Error("Voice catalog is unused");
 }
 
 class FakeCoordinator implements TaskCoordinator {
@@ -362,7 +389,7 @@ describe("createUtilityRuntime", () => {
     defaults: {},
     profiles: [],
     revision: 1,
-    schema_version: 3,
+    schema_version: 4,
   });
 
   it("routes Provider controls, ignores completed duplicate IDs, and emits sanitized strict events", async () => {
@@ -384,12 +411,20 @@ describe("createUtilityRuntime", () => {
         }],
         listActionTransferCapabilities: async () => [{
           display_name: "wan2.7-videoedit (DashScope)",
-          selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+          selection: {
+            model_id: "wan2.7-videoedit",
+            profile_id: "provider_profile_01j00000000000000000000000",
+            provider_id: "dashscope",
+          },
           source: "direct" as const,
         }],
         listImageToVideoCapabilities: async () => [{
           display_name: "wan2.7-i2v (DashScope)",
-          selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+          selection: {
+            model_id: "wan2.7-i2v",
+            profile_id: "provider_profile_01j00000000000000000000000",
+            provider_id: "dashscope",
+          },
           source: "direct" as const,
         }],
         listWorkflowCatalog: async () => [{
@@ -407,6 +442,37 @@ describe("createUtilityRuntime", () => {
             workflow_id: "image-flux",
           },
         }],
+        refreshModels: async (profileId) => ({
+          models: [{
+            adapter: { id: "openai-compatible", version: "1.0.0" },
+            capabilities: ["text"],
+            input_modalities: ["text"],
+            model_id: "gpt-4.1-mini",
+            output_modalities: ["text", "json"],
+            parameter_schema: {},
+            provider_id: "openai",
+            verified: true,
+            version: "provider-managed",
+          }],
+          profile_id: profileId,
+          stale: false,
+        }),
+        listVoices: async () => ({
+          catalog: null,
+          custom_voice_id_allowed: false,
+        }),
+        refreshVoices: async (profileId, modelId) => ({
+          catalog: {
+            model_id: modelId,
+            profile_id: profileId,
+            provider_id: "elevenlabs",
+            revision: 1,
+            schema_version: 1,
+            stale: false,
+            voices: [],
+          },
+          custom_voice_id_allowed: false,
+        }),
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async (snapshot) => {
           calls.push(`prepare:${snapshot.snapshot_id}`);
@@ -423,6 +489,7 @@ describe("createUtilityRuntime", () => {
         },
       },
     });
+    await settleBackground();
     port.emit({
       request_id: "provider_request_01j00000000000000000000000",
       schema_version: 1,
@@ -466,7 +533,11 @@ describe("createUtilityRuntime", () => {
     expect(port.posted.at(-1)).toEqual({
       capabilities: [{
         display_name: "wan2.7-i2v (DashScope)",
-        selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+        selection: {
+          model_id: "wan2.7-i2v",
+          profile_id: "provider_profile_01j00000000000000000000000",
+          provider_id: "dashscope",
+        },
         source: "direct",
       }],
       request_id: "provider_request_01j00000000000000000000006",
@@ -485,7 +556,11 @@ describe("createUtilityRuntime", () => {
     expect(port.posted.at(-1)).toEqual({
       capabilities: [{
         display_name: "wan2.7-videoedit (DashScope)",
-        selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+        selection: {
+          model_id: "wan2.7-videoedit",
+          profile_id: "provider_profile_01j00000000000000000000000",
+          provider_id: "dashscope",
+        },
         source: "direct",
       }],
       request_id: "provider_request_01j00000000000000000000007",
@@ -525,6 +600,61 @@ describe("createUtilityRuntime", () => {
       /secret body|private\/provider|fixture\.example/iu,
     );
 
+    port.emit({
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000008",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.model-refresh",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      models: [{ model_id: "gpt-4.1-mini", provider_id: "openai" }],
+      profile_id: "provider_profile_01j00000000000000000000000",
+      stale: false,
+      type: "provider.models-refreshed",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toMatch(
+      /credential|endpoint|path|proxy|secret|snapshot|https?:/iu,
+    );
+
+    port.emit({
+      model_id: "eleven_multilingual_v2",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000011",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.voice-list",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      catalog: null,
+      custom_voice_id_allowed: false,
+      model_id: "eleven_multilingual_v2",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      type: "provider.voices-listed",
+    });
+
+    port.emit({
+      model_id: "eleven_multilingual_v2",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000012",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.voice-refresh",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      catalog: {
+        model_id: "eleven_multilingual_v2",
+        profile_id: "provider_profile_01j00000000000000000000000",
+      },
+      custom_voice_id_allowed: false,
+      model_id: "eleven_multilingual_v2",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      type: "provider.voices-refreshed",
+    });
+
     const postedBeforeDuplicate = port.posted.length;
     port.emit({
       request_id: "provider_request_01j00000000000000000000000",
@@ -539,6 +669,243 @@ describe("createUtilityRuntime", () => {
     expect(port.posted.every((event) => utilityEventSchema.safeParse(event).success)).toBe(true);
   });
 
+  it("reports active and retained references with a boolean-only payload", async () => {
+    const port = new FakeUtilityPort();
+    const calls: Array<{ active: readonly TaskId[]; value: string }> = [];
+    const coordinator = new FakeCoordinator();
+    let releaseTask!: () => void;
+    coordinator.startOperation = () => new Promise<void>((resolve) => {
+      releaseTask = resolve;
+    });
+    createUtilityRuntime(port, clock, {
+      coordinator,
+      providerReferences: {
+        async hasCredentialReferences(value, active) {
+          calls.push({ active, value });
+          return true;
+        },
+        async hasProfileReferences(value, active) {
+          calls.push({ active, value });
+          return true;
+        },
+      },
+    });
+    await settleBackground();
+    port.emit({
+      input: PIPELINE_REQUEST,
+      request_id: "request_active_reference",
+      schema_version: 1,
+      task_id: "task_active_reference",
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "task.start",
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    port.emit({
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000010",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.profile-references",
+    });
+    port.emit({
+      credential_ref: "credential_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000011",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.credential-references",
+    });
+    await settleBackground();
+
+    const posted = port.posted.filter((event) =>
+      event.type === "provider.profile-referenced" ||
+      event.type === "provider.credential-referenced"
+    );
+    expect(posted).toEqual([
+      expect.objectContaining({ referenced: true, type: "provider.profile-referenced" }),
+      expect.objectContaining({ referenced: true, type: "provider.credential-referenced" }),
+    ]);
+    for (const event of posted) {
+      expect(event).not.toHaveProperty("task_ids");
+      expect(event).not.toHaveProperty("path");
+      expect(event).not.toHaveProperty("snapshot");
+      expect(event).not.toHaveProperty("credential_ref");
+      expect(event).not.toHaveProperty("profile_id");
+    }
+    expect(calls).toEqual([
+      {
+        active: ["task_active_reference"],
+        value: "provider_profile_01j00000000000000000000000",
+      },
+      {
+        active: ["task_active_reference"],
+        value: "credential_01j00000000000000000000000",
+      },
+    ]);
+    releaseTask();
+  });
+
+  it("holds an opaque removal reservation across Utility control commands", async () => {
+    const port = new FakeUtilityPort();
+    const calls: unknown[] = [];
+    createUtilityRuntime(port, clock, {
+      providerRemovals: {
+        assertProtected(reservationId) {
+          calls.push(["assert-protected", reservationId]);
+        },
+        dispose() {},
+        protect(reservationId) {
+          calls.push(["protect", reservationId]);
+        },
+        release(reservationId) {
+          calls.push(["release", reservationId]);
+        },
+        renew(reservationId) {
+          calls.push(["renew", reservationId]);
+        },
+        async reserveCredential() {
+          throw new Error("credential reservation is not used");
+        },
+        async reserveProfile(profileId, activeTaskIds) {
+          calls.push(["reserve", profileId, activeTaskIds]);
+          return {
+            referenced: false,
+            reservation_id:
+              "provider_removal_01j00000000000000000000000",
+          };
+        },
+      },
+    });
+    await settleBackground();
+
+    port.emit({
+      profile_id: "provider_profile_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000020",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.profile-removal-reserve",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-reserved",
+    });
+
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000021",
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-renew",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-renewed",
+    });
+
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000022",
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-protect",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-protected",
+    });
+
+    port.emit({
+      request_id: "provider_request_01j00000000000000000000023",
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-release",
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      type: "provider.removal-released",
+    });
+    expect(calls).toEqual([
+      ["reserve", "provider_profile_01j00000000000000000000000", []],
+      ["renew", "provider_removal_01j00000000000000000000000"],
+      ["protect", "provider_removal_01j00000000000000000000000"],
+      ["release", "provider_removal_01j00000000000000000000000"],
+    ]);
+    expect(JSON.stringify(port.posted.slice(-4))).not.toMatch(
+      /task_ids|snapshot|path|credential_ref|profile_id/u,
+    );
+  });
+
+  it("rejects removal activation when its exact reservation fence is lost", async () => {
+    const port = new FakeUtilityPort();
+    let activations = 0;
+    createUtilityRuntime(port, clock, {
+      providerHost: {
+        activatePrepared: async () => {
+          activations += 1;
+          return { snapshot_id: providerSnapshot.snapshot_id };
+        },
+        applyStartupSnapshot: async () => ({ snapshot_id: providerSnapshot.snapshot_id }),
+        discardPrepared: async () => undefined,
+        listActionTransferCapabilities: async () => [],
+        listConnectionCapabilities: async () => [],
+        listImageToVideoCapabilities: async () => [],
+        listWorkflowCatalog: async () => [],
+        refreshModels: unusedModelRefresh,
+        listVoices: unusedVoiceCatalog,
+        refreshVoices: unusedVoiceCatalog,
+        prepareWorkflowRefresh: unusedWorkflowRefresh,
+        prepareSnapshot: async () => ({
+          prepared_id: "provider_prepared_01j00000000000000000000000",
+          snapshot_id: providerSnapshot.snapshot_id,
+        }),
+        testConnection: async () => ({
+          mode: "local-validation",
+          model_id: "unused",
+          provider_id: "unused",
+        }),
+      },
+      providerRemovals: {
+        assertProtected() {
+          throw { code: "PROVIDER_REMOVAL_RESERVATION_INVALID" };
+        },
+        dispose() {},
+        protect() {},
+        release() {},
+        renew() {},
+        async reserveCredential() {
+          return { referenced: true };
+        },
+        async reserveProfile() {
+          return { referenced: true };
+        },
+      },
+    });
+    await settleBackground();
+    port.emit({
+      prepared_id: "provider_prepared_01j00000000000000000000000",
+      request_id: "provider_request_01j00000000000000000000024",
+      reservation_id: "provider_removal_01j00000000000000000000000",
+      schema_version: 1,
+      timestamp: "2026-07-29T00:00:00.000Z",
+      type: "provider.removal-activate",
+    });
+    await settleBackground();
+
+    expect(activations).toBe(0);
+    expect(port.posted.at(-1)).toMatchObject({
+      error: { code: "PROVIDER_REMOVAL_RESERVATION_INVALID" },
+      type: "provider.failed",
+    });
+    expect(JSON.stringify(port.posted.at(-1))).not.toMatch(
+      /task_ids|snapshot|path|secret/u,
+    );
+  });
+
   it("emits exactly one sanitized terminal event for an in-flight duplicate Provider request", async () => {
     const port = new FakeUtilityPort();
     let rejectPrepare!: (error: unknown) => void;
@@ -551,6 +918,9 @@ describe("createUtilityRuntime", () => {
         listConnectionCapabilities: async () => [],
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
+        refreshModels: unusedModelRefresh,
+        listVoices: unusedVoiceCatalog,
+        refreshVoices: unusedVoiceCatalog,
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: () => new Promise((_resolve, reject) => {
           rejectPrepare = reject;
@@ -602,6 +972,9 @@ describe("createUtilityRuntime", () => {
         listConnectionCapabilities: async () => [],
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
+        refreshModels: unusedModelRefresh,
+        listVoices: unusedVoiceCatalog,
+        refreshVoices: unusedVoiceCatalog,
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => ({
           prepared_id: "provider_prepared_01j00000000000000000000000",
@@ -656,6 +1029,9 @@ describe("createUtilityRuntime", () => {
           prepared_id: "provider_prepared_01j00000000000000000000000",
           snapshot_id: providerSnapshot.snapshot_id,
         }),
+        refreshModels: unusedModelRefresh,
+        listVoices: unusedVoiceCatalog,
+        refreshVoices: unusedVoiceCatalog,
         prepareWorkflowRefresh: (_profileId, _snapshot, signal) => {
           refreshSignal = signal;
           return new Promise((_resolve, reject) => {
@@ -703,6 +1079,9 @@ describe("createUtilityRuntime", () => {
         listConnectionCapabilities: async () => [],
         listImageToVideoCapabilities: async () => [],
         listWorkflowCatalog: async () => [],
+        refreshModels: unusedModelRefresh,
+        listVoices: unusedVoiceCatalog,
+        refreshVoices: unusedVoiceCatalog,
         prepareWorkflowRefresh: unusedWorkflowRefresh,
         prepareSnapshot: async () => {
           throw Object.assign(new Error("digest mismatch /private/path"), {
@@ -2144,6 +2523,62 @@ describe("UtilityPipelineExecutionAdapter", () => {
     })]);
   });
 
+  it("records pipeline active lifecycle before publishing each observed event", async () => {
+    const ordering: string[] = [];
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: (observer) => ({
+        run: async () => {
+          await observer.onEvent({
+            event: {
+              pipeline_id: "asset-based",
+              pipeline_version: "1.0.0",
+              schema_version: 1,
+              sequence: 0,
+              timestamp: "2026-07-11T12:34:56.000Z",
+              type: "pipeline.started",
+            },
+            kind: "pipeline",
+          });
+          await observer.onEvent({
+            event: {
+              output: null,
+              schema_version: 1,
+              sequence: 1,
+              timestamp: "2026-07-11T12:34:57.000Z",
+              type: "pipeline.completed",
+            },
+            kind: "pipeline",
+          });
+          return { output: null };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      registry: { get: () => ({}) },
+      resourceUsage: {
+        async observePipelineEvent(taskId, event) {
+          ordering.push(`usage:${taskId}:${event.type}`);
+        },
+      },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+
+    await expect(adapter.start("task_active_usage", PIPELINE_REQUEST, {
+      async onEvent(payload) {
+        if (payload.kind === "pipeline") {
+          ordering.push(`publish:${payload.event.type}`);
+        }
+      },
+    })).resolves.toMatchObject({ status: "completed" });
+    expect(ordering).toEqual([
+      "usage:task_active_usage:pipeline.started",
+      "publish:pipeline.started",
+      "usage:task_active_usage:pipeline.completed",
+      "publish:pipeline.completed",
+    ]);
+  });
+
   it("pairs exact local definitions and services for start and resume", async () => {
     const definition = Object.freeze({ pipeline: "asset fixture" });
     const services = Object.freeze({ services: "asset fixture" });
@@ -2454,6 +2889,7 @@ describe("UtilityPipelineExecutionAdapter", () => {
     const snapshot = providerTaskSnapshot(11);
     const speechSelection = {
       model_id: "speech-snapshot-11",
+      profile_id: "provider_profile_01j00000000000000000000011",
       provider_id: "speech-provider-11",
     };
     const lease = providerTaskLease(snapshot, lifecycle, {
@@ -2524,6 +2960,133 @@ describe("UtilityPipelineExecutionAdapter", () => {
       "release",
       "remove",
     ]);
+  });
+
+  it("runs every pinned Batch child against one retained snapshot after active settings change", async () => {
+    const firstSnapshot = providerTaskSnapshot(31);
+    const secondSnapshot = providerTaskSnapshot(32);
+    const factorySnapshots: string[] = [];
+    const savedSnapshots: string[] = [];
+    const retainSnapshots: string[] = [];
+    let activeSnapshot = firstSnapshot;
+    const leaseFor = (snapshot: ProviderConfigSnapshot): ProviderRegistryLease => {
+      let released = false;
+      return {
+        catalog: [],
+        defaults: {},
+        release() {
+          if (released) throw new Error("Lease released more than once");
+          released = true;
+        },
+        resolveImage() { throw new TypeError("Unexpected image resolution"); },
+        resolveSpeech() { throw new TypeError("Unexpected speech resolution"); },
+        resolveText() { throw new TypeError("Unexpected text resolution"); },
+        resolveVideo() { throw new TypeError("Unexpected video resolution"); },
+        resolveVision() { throw new TypeError("Unexpected vision resolution"); },
+        resolveWorkflow() { throw new TypeError("Unexpected workflow resolution"); },
+        retain: () => leaseFor(snapshot),
+        snapshot,
+        snapshot_id: snapshot.snapshot_id,
+        videoInputRoles() { throw new TypeError("Unexpected video role resolution"); },
+        workflow_catalog: [],
+      } as ProviderRegistryLease;
+    };
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
+      createRunner: () => ({
+        run: async () => ({ output: null }),
+        resume: async () => ({ output: null }),
+      }),
+      providerTasks: {
+        bindings: new WorkflowTaskBindingStore(),
+        providers: {
+          restore: async () => {
+            throw new TypeError("Unexpected restore");
+          },
+          retainCurrent: () => {
+            retainSnapshots.push(activeSnapshot.snapshot_id);
+            return leaseFor(activeSnapshot);
+          },
+        },
+        snapshots: {
+          loadForTask: async () => undefined,
+          removeForTask: async () => undefined,
+          saveForTask: async (_taskId, snapshot) => {
+            savedSnapshots.push(snapshot.snapshot_id);
+          },
+        },
+        standardTaskServices: {
+          create(lease) {
+            factorySnapshots.push(lease.snapshot_id);
+            return {
+              definition: { id: "provider-standard" },
+              lease,
+              services: {},
+              snapshot: lease.snapshot,
+            } as never;
+          },
+        },
+      },
+      registry: { get: () => ({ id: "shared-standard" }) },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+    const retained = adapter.retainForTasks([
+      "task_batch_first",
+      "task_batch_second",
+    ]);
+    activeSnapshot = secondSnapshot;
+
+    try {
+      await adapter.start(
+        "task_batch_first",
+        STANDARD_REQUEST,
+        { onEvent: async () => undefined },
+      );
+      await adapter.start(
+        "task_batch_second",
+        STANDARD_REQUEST,
+        { onEvent: async () => undefined },
+      );
+    } finally {
+      retained.release();
+    }
+
+    expect(retainSnapshots).toEqual([firstSnapshot.snapshot_id]);
+    expect(savedSnapshots).toEqual([
+      firstSnapshot.snapshot_id,
+      firstSnapshot.snapshot_id,
+    ]);
+    expect(factorySnapshots).toEqual([
+      firstSnapshot.snapshot_id,
+      firstSnapshot.snapshot_id,
+    ]);
+  });
+
+  it("uses an idempotent no-op Batch retention in deterministic local fixture execution", async () => {
+    const harness = createExecutionHarness();
+
+    expect(() => harness.adapter.retainForTasks([
+      "task_fixture_duplicate",
+      "task_fixture_duplicate",
+    ])).toThrow();
+    const retained = harness.adapter.retainForTasks([
+      "task_fixture_first",
+      "task_fixture_second",
+    ]);
+    retained.release();
+    retained.release();
+
+    await expect(harness.adapter.start(
+      "task_fixture_first",
+      STANDARD_REQUEST,
+      harness.observer,
+    )).resolves.toMatchObject({ status: "completed" });
+    await expect(harness.adapter.start(
+      "task_fixture_second",
+      STANDARD_REQUEST,
+      harness.observer,
+    )).resolves.toMatchObject({ status: "completed" });
   });
 
   it("routes asset-based tasks through their snapshot-bound service factory", async () => {
@@ -3221,7 +3784,7 @@ function providerTaskSnapshot(revision: number): ProviderConfigSnapshot {
     defaults: {},
     profiles: [],
     revision,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -3232,6 +3795,7 @@ function providerTaskBinding(
   return {
     adapter: { id: "comfyui", version: "1.0.0" },
     external_task_ref: externalTaskRef,
+    profile_id: "provider_profile_01j00000000000000000000000",
     snapshot_id: providerTaskSnapshot(14).snapshot_id,
     submitted_at: "2026-08-01T00:00:00.000Z",
     task_id: taskId,
@@ -3243,6 +3807,7 @@ function providerTaskOwnership(binding: WorkflowTaskBinding): WorkflowTaskOwners
   return {
     adapter: binding.adapter,
     external_task_ref: binding.external_task_ref,
+    profile_id: binding.profile_id,
     snapshot_id: binding.snapshot_id,
     task_id: binding.task_id,
     workflow_digest: binding.workflow_digest,

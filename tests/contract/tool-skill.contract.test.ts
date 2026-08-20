@@ -5,6 +5,7 @@ import { toolReferenceSchema, type ContractVersion } from "@onepix/domain";
 import { describe, expect, test } from "vitest";
 
 import {
+  createLibraryToolDefinitions,
   ToolExecutor,
   ToolRegistry,
   toolExecutionRequestSchema,
@@ -205,5 +206,34 @@ describe("declarative Skill boundary", () => {
       // @ts-expect-error Registered Skill snapshots are immutable.
       resolved.instructions = "mutated";
     }
+  });
+
+  test("loads the packaged library-management Skill with only narrow library Tools", () => {
+    const resourcePath = fileURLToPath(new URL(
+      "../../resources/skills/library-management.v1.json",
+      import.meta.url,
+    ));
+    const definitions = createLibraryToolDefinitions({
+      async list() {
+        return [];
+      },
+      async mutate(input) {
+        return { record_id: input.record_id, status: "conflict" };
+      },
+    });
+    const registry = new SkillRegistry(new ToolRegistry(definitions), [readJson(resourcePath)]);
+    const manifest = registry.resolve({ id: "library-management", version: "1.0.0" });
+
+    expect(manifest).toMatchObject({
+      allowed_tools: [
+        { id: "library.read", version: "1.0.0" },
+        { id: "library.draft-upsert", version: "1.0.0" },
+        { id: "library.change-request", version: "1.0.0" },
+      ],
+      approval_policy: "explicit-before-start",
+      id: "library-management",
+      schema_version: 1,
+      version: "1.0.0",
+    });
   });
 });

@@ -38,6 +38,29 @@ const CLOCK: ProviderSemaphoreClock = {
 };
 const CONCURRENCY = new ProviderConcurrencyRegistry(CLOCK);
 const HTTP = {} as never;
+const PROFILE_A = "provider_profile_01j00000000000000000000000";
+const PROFILE_B = "provider_profile_01j00000000000000000000001";
+
+function profileId(entry: Pick<ModelDescriptor, "model_id" | "provider_id">): string {
+  const identity = `${entry.provider_id}\u0000${entry.model_id}`;
+  let bucket = 0;
+  for (const character of identity) {
+    bucket = (bucket * 31 + character.charCodeAt(0)) % 1_000_000;
+  }
+  return `provider_profile_01j${String(bucket).padStart(23, "0")}`;
+}
+
+function selection(
+  entry: Pick<ModelDescriptor, "model_id" | "provider_id">,
+  workflow_id?: string,
+) {
+  return {
+    model_id: entry.model_id,
+    profile_id: profileId(entry),
+    provider_id: entry.provider_id,
+    ...(workflow_id === undefined ? {} : { workflow_id }),
+  };
+}
 
 function model(input: {
   readonly adapter?: { readonly id: string; readonly version: string };
@@ -78,13 +101,25 @@ function descriptor(input: {
 
 function snapshot(
   profiles: readonly ModelDescriptor[],
-  defaults: ProviderConfigSnapshot["defaults"] = {},
+  defaults: Readonly<Partial<Record<ProviderCapability, {
+    readonly model_id: string;
+    readonly provider_id: string;
+    readonly workflow_id?: string;
+  }>>> = {},
   revision = 1,
 ): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
-    defaults,
+    defaults: Object.fromEntries(Object.entries(defaults).map(([capability, value]) => {
+      const profile = profiles.find((entry) =>
+        entry.model_id === value.model_id && entry.provider_id === value.provider_id
+      );
+      if (profile === undefined) return [capability, { ...value, profile_id: PROFILE_A }];
+      return [capability, { ...value, profile_id: profileId(profile) }];
+    })),
     profiles: profiles.map((entry, index) => ({
       adapter: entry.adapter,
+      alias: `${entry.provider_id}-${entry.model_id}`,
+      config: {},
       credential_kind: "bearer" as const,
       credential_ref: `credential_01j0000000000000000000000${index}`,
       display_name: entry.provider_id,
@@ -101,12 +136,14 @@ function snapshot(
       },
       models: [entry],
       endpoint: { kind: "https", origin: `https://${entry.provider_id}.example`, proxy: null },
-      profile_id: `provider_profile_01j0000000000000000000000${index}`,
+      profile_id: profileId(entry),
       provider_id: entry.provider_id,
       result_origins: [`https://${entry.provider_id}.example`],
+      template_id: `template-${index}`,
+      template_version: 1,
     })),
     revision,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -128,6 +165,7 @@ function registration(
       context: ProviderAdapterContext,
     ) => WorkflowExecutionPort;
     readonly workflows?: readonly WorkflowDescriptor[];
+    readonly profile_id?: string;
   } = {},
 ): ProviderAdapterRegistration {
   return {
@@ -138,6 +176,7 @@ function registration(
       provider_id: entry.provider_id,
     }),
     models: [entry],
+    profile_id: options.profile_id ?? profileId(entry),
     dispose: options.dispose ?? (() => undefined),
     ...(entry.capabilities.includes("text")
       ? {
@@ -179,7 +218,7 @@ function workflow(
 function build(
   config: ProviderConfigSnapshot,
   registrations: readonly ProviderAdapterRegistration[] = config.profiles.map((profile) =>
-    registration(profile.models[0]!),
+    registration(profile.models[0]!, { profile_id: profile.profile_id }),
   ),
 ): ImmutableProviderRegistrySnapshot {
   return new ImmutableProviderRegistrySnapshot({
@@ -211,6 +250,116 @@ function expectUnavailableState(action: () => unknown): void {
 }
 
 describe("ImmutableProviderRegistrySnapshot", () => {
+  it("resolves the same provider and model through two profile registrations", () => {
+    const configured = model();
+    const profiles = [
+      { alias: "Production", profile_id: PROFILE_A },
+      { alias: "Staging", profile_id: PROFILE_B },
+    ] as const;
+    const config = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: profiles.map(({ alias, profile_id }) => ({
+        adapter: configured.adapter,
+        alias,
+        config: {},
+        credential_kind: "bearer" as const,
+        credential_ref: "credential_01j00000000000000000000000",
+        display_name: configured.provider_id,
+        enabled: true,
+        endpoint: { kind: "https" as const, origin: "https://provider-a.example", proxy: null },
+        limits: {
+          concurrency: 1,
+          connect_timeout_ms: 1_000,
+          first_byte_timeout_ms: 1_000,
+          idle_timeout_ms: 1_000,
+          max_attempts: 1,
+          retry_base_delay_ms: 1,
+          retry_max_delay_ms: 1,
+          total_timeout_ms: 1_000,
+        },
+        models: [configured],
+        profile_id,
+        provider_id: configured.provider_id,
+        result_origins: ["https://provider-a.example"],
+        template_id: "provider-a",
+        template_version: 1,
+      })),
+      revision: 1,
+      schema_version: 4,
+    });
+    const textA = {} as TextGenerationPort;
+    const textB = {} as TextGenerationPort;
+    const registrations = [
+      {
+        ...registration(configured, { createText: () => textA }),
+        profile_id: PROFILE_A,
+      },
+      {
+        ...registration(configured, { createText: () => textB }),
+        profile_id: PROFILE_B,
+      },
+    ];
+    const registry = build(config, registrations);
+
+    expect(registry.resolveText({
+      model_id: configured.model_id,
+      profile_id: PROFILE_A,
+      provider_id: configured.provider_id,
+    })).toBe(textA);
+    expect(registry.resolveText({
+      model_id: configured.model_id,
+      profile_id: PROFILE_B,
+      provider_id: configured.provider_id,
+    })).toBe(textB);
+    expect(registry.catalog.map(({ alias, profile_id }) => ({ alias, profile_id })))
+      .toEqual(profiles);
+  });
+
+  it("rejects a profile/provider mismatch without searching another instance", () => {
+    const configured = model();
+    const config = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [{
+        adapter: configured.adapter,
+        alias: "Production",
+        config: {},
+        credential_kind: "bearer",
+        credential_ref: "credential_01j00000000000000000000000",
+        display_name: configured.provider_id,
+        enabled: true,
+        endpoint: { kind: "https", origin: "https://provider-a.example", proxy: null },
+        limits: {
+          concurrency: 1,
+          connect_timeout_ms: 1_000,
+          first_byte_timeout_ms: 1_000,
+          idle_timeout_ms: 1_000,
+          max_attempts: 1,
+          retry_base_delay_ms: 1,
+          retry_max_delay_ms: 1,
+          total_timeout_ms: 1_000,
+        },
+        models: [configured],
+        profile_id: PROFILE_A,
+        provider_id: configured.provider_id,
+        result_origins: ["https://provider-a.example"],
+        template_id: "provider-a",
+        template_version: 1,
+      }],
+      revision: 1,
+      schema_version: 4,
+    });
+    const registry = build(config, [{
+      ...registration(configured),
+      profile_id: PROFILE_A,
+    }]);
+
+    expectCapabilityUnavailable(() => registry.resolveText({
+      model_id: configured.model_id,
+      profile_id: PROFILE_A,
+      provider_id: "other",
+    }));
+  });
+
   it("sorts and freezes its catalog while passing the exact registration context to Text", () => {
     const alpha = model({ model_id: "alpha", provider_id: "provider-a" });
     const beta = model({
@@ -238,10 +387,10 @@ describe("ImmutableProviderRegistrySnapshot", () => {
       }),
     ]);
 
-    registry.resolveText({ model_id: "alpha", provider_id: "provider-a" });
+    registry.resolveText(selection(alpha));
 
-    expect(registry.catalog.map((entry) => `${entry.provider_id}:${entry.model_id}`))
-      .toEqual(["provider-a:alpha", "provider-b:beta"]);
+    expect(registry.catalog.map(({ model: entry }) => `${entry.provider_id}:${entry.model_id}`))
+      .toEqual(["provider-b:beta", "provider-a:alpha"]);
     expect(created).toEqual({
       model_id: "alpha",
       profile: registry.snapshot.profiles.find(({ provider_id }) => provider_id === "provider-a"),
@@ -254,7 +403,8 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     expect(Object.isFrozen(registry.catalog[0]!)).toBe(true);
     expect(Object.isFrozen(registry.defaults)).toBe(true);
     expect(Object.isFrozen(registry.snapshot.profiles[0]!.adapter)).toBe(true);
-    expect(() => (registry.catalog as ModelDescriptor[]).push(alpha)).toThrow();
+    expect(() => Reflect.apply(Array.prototype.push, registry.catalog, [registry.catalog[0]]))
+      .toThrow();
   });
 
   it("rejects duplicate registration providers and duplicate configured model identities", () => {
@@ -270,7 +420,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const safe = snapshot([configured]);
     const missing = {
       ...safe,
-      defaults: { text: { model_id: "missing", provider_id: configured.provider_id } },
+      defaults: { text: { model_id: "missing", profile_id: profileId(configured), provider_id: configured.provider_id } },
     } as ProviderConfigSnapshot;
     const disabled = {
       ...safe,
@@ -285,8 +435,8 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     } as ProviderConfigSnapshot;
 
     expect(() => build(missing)).toThrow();
-    expect(() => build({ ...disabled, defaults: { text: { model_id: configured.model_id, provider_id: configured.provider_id } } })).toThrow();
-    expect(() => build({ ...unverified, defaults: { text: { model_id: configured.model_id, provider_id: configured.provider_id } } })).toThrow();
+    expect(() => build({ ...disabled, defaults: { text: selection(configured) } })).toThrow();
+    expect(() => build({ ...unverified, defaults: { text: selection(configured) } })).toThrow();
   });
 
   it("does not resolve a disabled profile", () => {
@@ -300,6 +450,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
 
     expectCapabilityUnavailable(() => registry.resolveText({
       model_id: configured.model_id,
+      profile_id: profileId(configured),
       provider_id: configured.provider_id,
     }));
   });
@@ -315,6 +466,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const registry = build(snapshot([configured]));
     expectCapabilityUnavailable(() => registry.resolveText({
       model_id: "other",
+      profile_id: profileId(configured),
       provider_id: configured.provider_id,
     }));
   });
@@ -343,13 +495,13 @@ describe("ImmutableProviderRegistrySnapshot", () => {
 
   it("returns typed capability failures for every non-Text registry resolver", () => {
     const registry = build(snapshot([model()]));
-    const selection = { model_id: "model-a", provider_id: "provider-a" };
+    const unavailableSelection = selection(model());
 
-    expectCapabilityUnavailable(() => registry.resolveVision(selection));
-    expectCapabilityUnavailable(() => registry.resolveImage(selection));
-    expectCapabilityUnavailable(() => registry.resolveVideo(selection));
-    expectCapabilityUnavailable(() => registry.resolveSpeech(selection));
-    expectCapabilityUnavailable(() => registry.resolveWorkflow(selection, "image-flux"));
+    expectCapabilityUnavailable(() => registry.resolveVision(unavailableSelection));
+    expectCapabilityUnavailable(() => registry.resolveImage(unavailableSelection));
+    expectCapabilityUnavailable(() => registry.resolveVideo(unavailableSelection));
+    expectCapabilityUnavailable(() => registry.resolveSpeech(unavailableSelection));
+    expectCapabilityUnavailable(() => registry.resolveWorkflow(unavailableSelection, "image-flux"));
   });
 
   it("resolves Vision, Image, Video, and Speech only through their exact factories", () => {
@@ -372,6 +524,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     }) => createDirectMediaModelBinding({
       model: configured,
       parameters,
+      profile_id: profileId(configured),
       protocol: createDirectMediaProtocolBinding({
         adapter: configured.adapter,
         capability: input.capability,
@@ -407,12 +560,12 @@ describe("ImmutableProviderRegistrySnapshot", () => {
         protocol({ capability: "video", operation: "dashscope-video", protocol: "dashscope-video-async", submission: "async-task" }),
       ],
     })]);
-    const selection = { model_id: configured.model_id, provider_id: configured.provider_id };
+    const configuredSelection = selection(configured);
 
-    expect(registry.resolveVision(selection)).toBe(visionPort);
-    expect(registry.resolveImage(selection)).toBe(imagePort);
-    expect(registry.resolveVideo(selection)).toBe(videoPort);
-    expect(registry.resolveSpeech(selection)).toBe(speechPort);
+    expect(registry.resolveVision(configuredSelection)).toBe(visionPort);
+    expect(registry.resolveImage(configuredSelection)).toBe(imagePort);
+    expect(registry.resolveVideo(configuredSelection)).toBe(videoPort);
+    expect(registry.resolveSpeech(configuredSelection)).toBe(speechPort);
   });
 
   it("returns frozen exact video input roles only for a resolvable direct model", () => {
@@ -428,6 +581,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const binding = createDirectMediaModelBinding({
       model: configured,
       parameters,
+      profile_id: profileId(configured),
       protocol: createDirectMediaProtocolBinding({
         adapter: configured.adapter,
         capability: "video",
@@ -447,29 +601,25 @@ describe("ImmutableProviderRegistrySnapshot", () => {
       createVideo: () => ({} as VideoGenerationPort),
       directMediaBindings: [binding],
     })]);
-    const selection = {
-      model_id: configured.model_id,
-      provider_id: configured.provider_id,
-    };
+    const configuredSelection = selection(configured);
 
-    const roles = registry.videoInputRoles(selection);
+    const roles = registry.videoInputRoles(configuredSelection);
 
     expect(roles).toEqual(["first_frame", "last_frame", "driving_audio"]);
     expect(Object.isFrozen(roles)).toBe(true);
     expect(() => (roles as string[]).push("reference_image")).toThrow();
     expectCapabilityUnavailable(() => registry.videoInputRoles({
-      ...selection,
+      ...configuredSelection,
       workflow_id: "i2v-ltx2",
     }));
 
     const unverified = { ...configured, verified: false };
-    const unverifiedRegistry = build(snapshot([unverified]), [
+    expect(() => build(snapshot([unverified]), [
       registration(configured, {
         createVideo: () => ({} as VideoGenerationPort),
         directMediaBindings: [binding],
       }),
-    ]);
-    expectCapabilityUnavailable(() => unverifiedRegistry.videoInputRoles(selection));
+    ])).toThrow();
   });
 
   it("rejects missing, duplicate, or identity-mismatched direct-media bindings and factories", () => {
@@ -485,6 +635,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const exact = createDirectMediaModelBinding({
       model: configured,
       parameters,
+      profile_id: profileId(configured),
       protocol: createDirectMediaProtocolBinding({
         adapter: configured.adapter,
         capability: "image",
@@ -505,6 +656,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const other = createDirectMediaModelBinding({
       model: otherModel,
       parameters,
+      profile_id: profileId(otherModel),
       protocol: createDirectMediaProtocolBinding({
         ...otherProtocolBody,
         model_id: otherModel.model_id,
@@ -541,6 +693,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const binding = createDirectMediaModelBinding({
       model: registered,
       parameters,
+      profile_id: profileId(registered),
       protocol: createDirectMediaProtocolBinding({
         adapter: registered.adapter,
         capability: "image",
@@ -611,32 +764,36 @@ describe("ImmutableProviderRegistrySnapshot", () => {
       }),
     ]);
 
-    expect(registry.workflow_catalog.map((entry) => `${entry.provider_id}:${entry.model_id}:${entry.workflow_id}`))
-      .toEqual(["provider-a:workflow-runtime:image-alpha", "provider-b:workflow-runtime:image-beta"]);
+    expect(registry.workflow_catalog.map(({ workflow: entry }) =>
+      `${entry.provider_id}:${entry.model_id}:${entry.workflow_id}`
+    ))
+      .toEqual(["provider-b:workflow-runtime:image-beta", "provider-a:workflow-runtime:image-alpha"]);
     expect(Object.isFrozen(registry.workflow_catalog)).toBe(true);
     expect(Object.isFrozen(registry.workflow_catalog[0])).toBe(true);
-    expect(registry.resolveWorkflow({
-      model_id: alpha.model_id,
-      provider_id: alpha.provider_id,
-      workflow_id: alphaWorkflow.workflow_id,
-    }, alphaWorkflow.workflow_id)).toBe(alphaPort);
+    expect(registry.resolveWorkflow(
+      selection(alpha, alphaWorkflow.workflow_id),
+      alphaWorkflow.workflow_id,
+    )).toBe(alphaPort);
     expect(created).toEqual({
-      model: registry.catalog[0],
+      model: alpha,
       profile: registry.snapshot.profiles.find(({ provider_id }) => provider_id === alpha.provider_id),
-      workflow: registry.workflow_catalog[0],
+      workflow: alphaWorkflow,
     });
 
     expectCapabilityUnavailable(() => registry.resolveWorkflow({
       model_id: alpha.model_id,
+      profile_id: profileId(alpha),
       provider_id: alpha.provider_id,
     }, alphaWorkflow.workflow_id));
     expectCapabilityUnavailable(() => registry.resolveWorkflow({
       model_id: alpha.model_id,
+      profile_id: profileId(alpha),
       provider_id: alpha.provider_id,
       workflow_id: betaWorkflow.workflow_id,
     }, alphaWorkflow.workflow_id));
     expectCapabilityUnavailable(() => registry.resolveWorkflow({
       model_id: alpha.model_id,
+      profile_id: profileId(alpha),
       provider_id: alpha.provider_id,
       workflow_id: "missing-workflow",
     }, "missing-workflow"));
@@ -709,15 +866,12 @@ describe("ImmutableProviderRegistrySnapshot", () => {
         models: profile.models.map((entry) => ({ ...entry, capabilities: ["image"] })),
       })),
     } as ProviderConfigSnapshot;
-    const selection = {
-      model_id: configured.model_id,
-      provider_id: configured.provider_id,
-      workflow_id: ready.workflow_id,
-    };
+    const configuredSelection = selection(configured, ready.workflow_id);
 
-    expectCapabilityUnavailable(() => build(disabled, [registrationWithWorkflow]).resolveWorkflow(selection, ready.workflow_id));
-    expectCapabilityUnavailable(() => build(unverified, [registrationWithWorkflow]).resolveWorkflow(selection, ready.workflow_id));
-    expectCapabilityUnavailable(() => build(capabilityMismatched, [registrationWithWorkflow]).resolveWorkflow(selection, ready.workflow_id));
+    expectCapabilityUnavailable(() => build(disabled, [registrationWithWorkflow])
+      .resolveWorkflow(configuredSelection, ready.workflow_id));
+    expect(() => build(unverified, [registrationWithWorkflow])).toThrow();
+    expect(() => build(capabilityMismatched, [registrationWithWorkflow])).toThrow();
   });
 
   it("includes only fully ready workflows in the catalog", () => {
@@ -751,10 +905,10 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     });
 
     expect(build(disabled, [readyRegistration]).workflow_catalog).toEqual([]);
-    expect(build(unverified, [readyRegistration]).workflow_catalog).toEqual([]);
-    expect(build(capabilityMismatched, [readyRegistration]).workflow_catalog).toEqual([]);
+    expect(() => build(unverified, [readyRegistration])).toThrow();
+    expect(() => build(capabilityMismatched, [readyRegistration])).toThrow();
     expect(build(disabled, [deferred]).workflow_catalog).toEqual([]);
-    expect(build(unverified, [deferred]).workflow_catalog).toEqual([]);
+    expect(() => build(unverified, [deferred])).toThrow();
   });
 
   it("rejects active workflow-capable models without a ready workflow", () => {
@@ -788,37 +942,27 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const betaPort = {} as WorkflowExecutionPort;
     const gammaPort = {} as WorkflowExecutionPort;
     const registry = build(snapshot([gamma, beta, alpha]), [
-      {
-        connection: Object.freeze({ mode: "local-validation" as const }),
-        createWorkflow: (registered) => registered.model_id === alpha.model_id ? alphaPort : betaPort,
-        descriptor: descriptor({ capabilities: ["workflow"], provider_id: alpha.provider_id }),
-        dispose: () => undefined,
-        models: [alpha, beta],
-        workflows: [workflow(alpha, workflowId), workflow(beta, workflowId)],
-      },
       registration(gamma, {
         createWorkflow: () => gammaPort,
         workflows: [workflow(gamma, workflowId)],
       }),
+      registration(beta, {
+        createWorkflow: () => betaPort,
+        workflows: [workflow(beta, workflowId)],
+      }),
+      registration(alpha, {
+        createWorkflow: () => alphaPort,
+        workflows: [workflow(alpha, workflowId)],
+      }),
     ]);
 
-    expect(registry.workflow_catalog.map((entry) => `${entry.provider_id}:${entry.model_id}:${entry.workflow_id}`))
-      .toEqual(["provider-a:alpha:image-shared", "provider-a:beta:image-shared", "provider-b:alpha:image-shared"]);
-    expect(registry.resolveWorkflow({
-      model_id: alpha.model_id,
-      provider_id: alpha.provider_id,
-      workflow_id: workflowId,
-    }, workflowId)).toBe(alphaPort);
-    expect(registry.resolveWorkflow({
-      model_id: beta.model_id,
-      provider_id: beta.provider_id,
-      workflow_id: workflowId,
-    }, workflowId)).toBe(betaPort);
-    expect(registry.resolveWorkflow({
-      model_id: gamma.model_id,
-      provider_id: gamma.provider_id,
-      workflow_id: workflowId,
-    }, workflowId)).toBe(gammaPort);
+    expect(registry.workflow_catalog.map(({ workflow: entry }) =>
+      `${entry.provider_id}:${entry.model_id}:${entry.workflow_id}`
+    ))
+      .toEqual(["provider-a:beta:image-shared", "provider-b:alpha:image-shared", "provider-a:alpha:image-shared"]);
+    expect(registry.resolveWorkflow(selection(alpha, workflowId), workflowId)).toBe(alphaPort);
+    expect(registry.resolveWorkflow(selection(beta, workflowId), workflowId)).toBe(betaPort);
+    expect(registry.resolveWorkflow(selection(gamma, workflowId), workflowId)).toBe(gammaPort);
   });
 
   it("rejects text defaults that registered capabilities or factories cannot resolve", () => {
@@ -833,6 +977,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
       descriptor: registered.descriptor,
       dispose: registered.dispose,
       models: registered.models,
+      profile_id: registered.profile_id,
     };
 
     expect(() => build(withTextDefault, [registration(registeredWithoutText)])).toThrow();
@@ -851,13 +996,13 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     lease.release();
     lease.release();
 
-    const selection = { model_id: configured.model_id, provider_id: configured.provider_id };
-    expectUnavailableState(() => lease.resolveText(selection));
-    expectUnavailableState(() => lease.resolveVision(selection));
-    expectUnavailableState(() => lease.resolveImage(selection));
-    expectUnavailableState(() => lease.resolveVideo(selection));
-    expectUnavailableState(() => lease.resolveSpeech(selection));
-    expectUnavailableState(() => lease.resolveWorkflow(selection, "image-flux"));
+    const configuredSelection = selection(configured);
+    expectUnavailableState(() => lease.resolveText(configuredSelection));
+    expectUnavailableState(() => lease.resolveVision(configuredSelection));
+    expectUnavailableState(() => lease.resolveImage(configuredSelection));
+    expectUnavailableState(() => lease.resolveVideo(configuredSelection));
+    expectUnavailableState(() => lease.resolveSpeech(configuredSelection));
+    expectUnavailableState(() => lease.resolveWorkflow(configuredSelection, "image-flux"));
     expectUnavailableState(() => lease.retain());
     expect(disposeCalls).toBe(1);
   });
@@ -869,19 +1014,16 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const oldLease = manager.retainCurrent();
     manager.activate(build(snapshot([model({ model_id: "next" })], {}, 2)));
 
-    expect(oldLease.resolveText({
-      model_id: configured.model_id,
-      provider_id: configured.provider_id,
-    })).toBeDefined();
+    expect(oldLease.resolveText(selection(configured))).toBeDefined();
 
     oldLease.release();
-    const selection = { model_id: configured.model_id, provider_id: configured.provider_id };
-    expectUnavailableState(() => original.resolveText(selection));
-    expectUnavailableState(() => original.resolveVision(selection));
-    expectUnavailableState(() => original.resolveImage(selection));
-    expectUnavailableState(() => original.resolveVideo(selection));
-    expectUnavailableState(() => original.resolveSpeech(selection));
-    expectUnavailableState(() => original.resolveWorkflow(selection, "image-flux"));
+    const configuredSelection = selection(configured);
+    expectUnavailableState(() => original.resolveText(configuredSelection));
+    expectUnavailableState(() => original.resolveVision(configuredSelection));
+    expectUnavailableState(() => original.resolveImage(configuredSelection));
+    expectUnavailableState(() => original.resolveVideo(configuredSelection));
+    expectUnavailableState(() => original.resolveSpeech(configuredSelection));
+    expectUnavailableState(() => original.resolveWorkflow(configuredSelection, "image-flux"));
   });
 
   it("keeps a retired workflow factory usable through its retained lease until release", () => {
@@ -899,20 +1041,18 @@ describe("ImmutableProviderRegistrySnapshot", () => {
 
     manager.activate(build(snapshot([model({ model_id: "next" })], {}, 2)));
 
-    expect(oldLease.resolveWorkflow({
-      model_id: configured.model_id,
-      provider_id: configured.provider_id,
-      workflow_id: ready.workflow_id,
-    }, ready.workflow_id)).toBe(workflowPort);
+    expect(oldLease.resolveWorkflow(
+      selection(configured, ready.workflow_id),
+      ready.workflow_id,
+    )).toBe(workflowPort);
     expect(disposeCalls).toBe(0);
 
     oldLease.release();
     expect(disposeCalls).toBe(1);
-    expectUnavailableState(() => oldLease.resolveWorkflow({
-      model_id: configured.model_id,
-      provider_id: configured.provider_id,
-      workflow_id: ready.workflow_id,
-    }, ready.workflow_id));
+    expectUnavailableState(() => oldLease.resolveWorkflow(
+      selection(configured, ready.workflow_id),
+      ready.workflow_id,
+    ));
   });
 });
 
@@ -948,10 +1088,7 @@ describe("ProviderRegistryManager", () => {
 
     const lease = manager.retainCurrent();
     expect(lease.snapshot_id).toBe(candidate.snapshot_id);
-    expect(lease.resolveText({
-      model_id: second.model_id,
-      provider_id: second.provider_id,
-    })).toBeDefined();
+    expect(lease.resolveText(selection(second))).toBeDefined();
     lease.release();
   });
 

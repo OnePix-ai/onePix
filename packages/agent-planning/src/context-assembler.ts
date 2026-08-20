@@ -1,4 +1,5 @@
 import {
+  agentCapabilityCatalogSchema,
   agentContextScopeSchema,
   agentContextV2Schema,
   agentPlanRequestV2Schema,
@@ -28,7 +29,7 @@ import {
   type RetrievalResultV1,
   type Retriever,
 } from "@onepix/retrieval";
-import type { SkillRegistry } from "@onepix/skills";
+import type { SkillCatalogPort } from "@onepix/skills";
 import type { ToolRegistry } from "@onepix/tools";
 import { z } from "zod";
 
@@ -50,6 +51,7 @@ const assemblyInputSafetyOptions: JsonPreflightOptions = {
 const contextAssemblyInputDataSchema = z
   .object({
     available_pipelines: z.array(pipelineReferenceSchema).max(64),
+    capability_catalog: agentCapabilityCatalogSchema,
     max_context_bytes: z
       .number()
       .int()
@@ -159,7 +161,7 @@ export interface ContextAssemblerDependencies {
   readonly documents: DocumentStore;
   readonly memory: MemoryStore;
   readonly retriever: Retriever;
-  readonly skills: SkillRegistry;
+  readonly skills: SkillCatalogPort;
   readonly tools: ToolRegistry;
 }
 
@@ -206,6 +208,7 @@ export class ContextAssembler {
       .sort((left, right) => compareText(referenceKey(left), referenceKey(right)));
     const skillSetDigest = await canonicalSha256(skillManifests);
     const registryDigest = await canonicalSha256({
+      capability_catalog: input.capability_catalog,
       pipelines: availablePipelines,
       skills: availableSkills,
       tools,
@@ -219,6 +222,7 @@ export class ContextAssembler {
         available_pipelines: availablePipelines,
         available_skills: availableSkills,
         available_tools: tools,
+        capability_catalog: input.capability_catalog,
         context_digest: "0".repeat(64),
         context_items: retained
           .map(({ item }) => item)
@@ -257,15 +261,18 @@ export class ContextAssembler {
   }
 
   async #skillMetadata(input: ContextAssemblyInput): Promise<readonly AgentSkillMetadataV1[]> {
-    const manifests: AgentSkillMetadataV1[] = [];
-    for (const reference of input.selected_skills) {
+    const resolved = input.selected_skills.map((reference) => {
       const manifest = this.#dependencies.skills.resolve(reference);
       if (manifest === undefined) {
         throw new Error(`Selected Skill is absent from the registry: ${referenceKey(reference)}`);
       }
+      return { manifest, reference };
+    });
+    const manifests: AgentSkillMetadataV1[] = [];
+    for (const { manifest } of resolved) {
       manifests.push(agentSkillMetadataSchema.parse({
         allowed_tools: manifest.allowed_tools,
-        execution: manifest.execution,
+        ...(manifest.execution === undefined ? {} : { execution: manifest.execution }),
         id: manifest.id,
         input_schema_digest: await canonicalSha256(manifest.input_schema),
         instructions: manifest.instructions,

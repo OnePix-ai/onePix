@@ -11,17 +11,47 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
+import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const DETERMINISTIC_SELECTION = {
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+} as const;
+const PRESENTER_SELECTION = {
+  model_id: "wan2.7-image",
+  profile_id: "provider_profile_00000000000000000000000001",
+  provider_id: "dashscope",
+} as const;
+const VIDEO_SELECTION = {
+  model_id: "wan2.7-r2v-2026-06-12",
+  profile_id: "provider_profile_00000000000000000000000002",
+  provider_id: "dashscope",
+} as const;
+const optionKey = (selection: {
+  readonly model_id: string;
+  readonly profile_id: string;
+  readonly provider_id: string;
+}) => JSON.stringify([
+  selection.profile_id,
+  selection.provider_id,
+  selection.model_id,
+  null,
+]);
 
 async function useEnglish(page: Page): Promise<void> {
-  await page.locator(".language-preference__control").waitFor();
-  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await page.getByTestId("configuration-nav").getByRole("button", {
+    name: /^(?:Settings|设置)$/u,
+  }).click();
+  const language = page.locator(".language-preference__control");
+  await language.waitFor();
+  await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
     .toBe("en-US");
+  await page.locator(".new-task-button").click();
 }
 
 interface MainDiagnostics {
@@ -31,9 +61,19 @@ interface MainDiagnostics {
     readonly mode: string;
     readonly pipelineId: string;
     readonly pipelineVersion: string;
+    readonly providerSnapshotId: string;
+    readonly selections: readonly {
+      readonly purpose: string;
+      readonly selection: {
+        readonly model_id: string;
+        readonly profile_id: string;
+        readonly provider_id: string;
+      };
+    }[];
     readonly speechMode: string;
     readonly taskId: string;
     readonly visualProvider: string | null;
+    readonly voiceId?: string | undefined;
   }[];
   readonly utilityReady: boolean;
   readonly windowId: number | undefined;
@@ -77,7 +117,7 @@ async function crashUtility(app: ElectronApplication): Promise<void> {
 async function capabilityAudit(profilePath: string): Promise<CapabilityAudit[]> {
   try {
     const text = await readFile(
-      join(profilePath, "onepix", "standard-pipeline-fixture-capability-audit.jsonl"),
+      join(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-capability-audit.jsonl"),
       "utf8",
     );
     return text.trim().split("\n").filter(Boolean).map(
@@ -95,10 +135,26 @@ async function operationCount(profilePath: string, operation: string): Promise<n
 }
 
 async function waitForAvatar(page: Page): Promise<void> {
-  await expect(page.getByText("Utility ready")).toBeVisible();
+  await expect.poll(() => page.evaluate(async () => {
+    try {
+      await window.onePix.health.get();
+      return true;
+    } catch {
+      return false;
+    }
+  })).toBe(true);
   const selectCharacter = page.getByRole("button", { name: "Select character" });
   await expect(selectCharacter).toBeVisible();
   await expect(selectCharacter).toBeEnabled();
+  for (const [name, selection] of [
+    ["Narration provider", DETERMINISTIC_SELECTION],
+    ["Create video provider", VIDEO_SELECTION],
+    ["Speech", DETERMINISTIC_SELECTION],
+  ] as const) {
+    const capability = page.getByRole("combobox", { name });
+    await capability.selectOption(optionKey(selection));
+    await expect(capability).toHaveValue(optionKey(selection));
+  }
 }
 
 async function selectRole(page: Page, role: "character" | "product"): Promise<void> {
@@ -113,6 +169,11 @@ async function useMode(page: Page, mode: "Custom" | "Product"): Promise<void> {
   const button = page.getByRole("button", { name: mode, exact: true });
   await button.click();
   await expect(button).toHaveAttribute("aria-pressed", "true");
+  if (mode === "Product") {
+    const capability = page.getByRole("combobox", { name: "Character provider" });
+    await capability.selectOption(optionKey(PRESENTER_SELECTION));
+    await expect(capability).toHaveValue(optionKey(PRESENTER_SELECTION));
+  }
 }
 
 async function replaceText(page: Page, name: string, value: string): Promise<void> {
@@ -137,7 +198,7 @@ async function waitForStage(
   await expect.poll(async () => {
     try {
       const journal = await readFile(
-        join(profilePath, "onepix", "tasks", taskId, "events.ndjson"),
+        join(profilePath, "home", ".onepix", "data", "tasks", taskId, "events.ndjson"),
         "utf8",
       );
       return journal.split("\n").some((line) => {
@@ -245,12 +306,10 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
   await mkdir(profilePath, { recursive: true });
   try {
     const app = await _electron.launch({
-      args: [
+      args: onePixElectronArgs(profilePath, [
         "--force-color-profile=srgb",
         "--lang=en-US",
-        desktopRoot,
-        `--user-data-dir=${profilePath}`,
-      ],
+      ]),
       chromiumSandbox: true,
       cwd: repositoryRoot,
       executablePath: electronExecutable,
@@ -266,10 +325,11 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await page.setViewportSize({ height: 800, width: 1280 });
-    await expect(page.getByText("Utility ready")).toBeVisible();
+    await expect.poll(async () => (await diagnostics(app)).utilityReady).toBe(true);
     const initialWindow = await app.evaluate(
       ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.id,
     );
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
     await page.getByRole("button", { name: "Avatar" }).click();
 
     await waitForAvatar(page);
@@ -279,6 +339,20 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await replaceText(page, "Product name", "OnePix Camera");
     await replaceText(page, "Narration", "A supplied product narration.");
     await page.getByRole("button", { name: "Create video" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
+    const exactFirstStart = (await diagnostics(app)).taskStarts.at(-1)!;
+    expect(exactFirstStart.providerSnapshotId)
+      .toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+    expect(exactFirstStart.providerSnapshotId.slice("provider_snapshot_".length))
+      .toMatch(/^[a-f0-9]{64}$/u);
+    expect(exactFirstStart).toMatchObject({
+      selections: [
+        { purpose: "text", selection: DETERMINISTIC_SELECTION },
+        { purpose: "speech", selection: DETERMINISTIC_SELECTION },
+        { purpose: "presenter", selection: PRESENTER_SELECTION },
+        { purpose: "video", selection: VIDEO_SELECTION },
+      ],
+    });
     expect(await terminalStatus(page)).toBe("Completed");
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
@@ -300,6 +374,67 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     expect(await terminalStatus(page)).toBe("Completed");
     expect(await operationCount(profilePath, "text.generate"))
       .toBeGreaterThan(textCallsBeforeGeneration);
+
+    const directTts = await page.evaluate(async () => {
+      const profile = await window.onePix.providers.create({
+        alias: "Digital narration",
+        template_id: "chatterbox-local",
+      });
+      await window.onePix.providers.update({
+        enabled: true,
+        profile_id: profile.profile_id,
+      });
+      return {
+        model_id: "chatterbox",
+        profile_id: profile.profile_id,
+        provider_id: "chatterbox-local",
+      };
+    });
+    await expect.poll(async () => {
+      const catalog = await page.evaluate(() => window.onePix.providers.capabilityCatalog());
+      return catalog.entries.some((entry) =>
+        entry.capability === "speech" &&
+        entry.voice_catalog === "profile-scoped" &&
+        entry.profile_id === directTts.profile_id &&
+        entry.provider_id === directTts.provider_id &&
+        entry.model_id === directTts.model_id
+      );
+    }).toBe(true);
+    await page.getByTestId("configuration-nav").getByRole("button", {
+      exact: true,
+      name: "Settings",
+    }).click();
+    const directTtsRow = page.getByRole("button", { name: /^Digital narration/u });
+    await expect(directTtsRow).toBeVisible();
+    await directTtsRow.click();
+    await page.getByRole("button", { name: "Disable Digital narration" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText("Disabled");
+    await page.getByRole("button", { name: "Enable Digital narration" }).click();
+    await expect(page.locator("[data-provider-status]")).toHaveText("Enabled");
+    await page.locator(".new-task-button").click();
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+    await page.getByRole("button", { name: "Avatar" }).click();
+    await waitForAvatar(page);
+    await useMode(page, "Custom");
+    await selectRole(page, "character");
+    await replaceText(page, "Narration", "[onepix-fixture-delay-once] Direct voice.");
+    const directSpeech = page.getByRole("combobox", { name: "Speech" });
+    await directSpeech.selectOption(optionKey(directTts));
+    await expect(directSpeech).toHaveValue(optionKey(directTts));
+    const directVoice = page.locator('input[aria-label="Voice"]');
+    await expect(directVoice).toBeVisible();
+    await directVoice.fill("digital-human-voice");
+    const startsBeforeDirectVoice = (await diagnostics(app)).taskStarts.length;
+    await page.getByRole("button", { name: "Create video" }).click();
+    await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
+      .toBe(startsBeforeDirectVoice + 1);
+    const directVoiceStart = (await diagnostics(app)).taskStarts.at(-1)!;
+    expect(directVoiceStart.selections.find(({ purpose }) => purpose === "speech"))
+      .toEqual({ purpose: "speech", selection: directTts });
+    expect(directVoiceStart.voiceId).toBe("digital-human-voice");
+    await expect(page.getByRole("button", { name: "Cancel task" })).toBeVisible();
+    await page.getByRole("button", { name: "Cancel task" }).click();
+    await expect(page.locator(".task-status")).toHaveText("Cancelled", { timeout: 20_000 });
 
     await waitForAvatar(page);
     await useMode(page, "Custom");
@@ -371,23 +506,43 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
 
     const snapshot = await diagnostics(app);
     expect(snapshot.fixtureCapabilities).toBe(true);
-    expect(snapshot.fixtureDialogSelections).toBe(7);
+    expect(snapshot.fixtureDialogSelections).toBe(8);
     expect(snapshot.windowId).toBe(initialWindow);
-    expect(snapshot.taskStarts).toHaveLength(5);
+    expect(snapshot.taskStarts).toHaveLength(6);
     expect(snapshot.taskStarts.map(({ mode }) => mode)).toEqual([
       "product",
       "custom",
       "product",
       "custom",
       "custom",
+      "custom",
     ]);
     for (const start of snapshot.taskStarts) {
+      expect(start.providerSnapshotId).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
+      expect(start.providerSnapshotId.slice("provider_snapshot_".length))
+        .toMatch(/^[a-f0-9]{64}$/u);
+      const speechSelection = start.voiceId === "digital-human-voice"
+        ? directTts
+        : DETERMINISTIC_SELECTION;
       expect(start).toMatchObject({
         pipelineId: "digital-human",
         pipelineVersion: "1.0.0",
-        speechMode: "local",
+        selections: [
+          { purpose: "text", selection: DETERMINISTIC_SELECTION },
+          { purpose: "speech", selection: speechSelection },
+          ...(start.mode === "product"
+            ? [{ purpose: "presenter", selection: PRESENTER_SELECTION }]
+            : []),
+          { purpose: "video", selection: VIDEO_SELECTION },
+        ],
+        speechMode: "direct",
         visualProvider: "dashscope",
       });
+      expect(start.voiceId).toBe(
+        speechSelection === directTts
+          ? "digital-human-voice"
+          : "zh-CN-YunjianNeural",
+      );
     }
     expect(await app.evaluate(
       ({ BrowserWindow }) =>

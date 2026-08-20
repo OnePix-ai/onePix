@@ -20,10 +20,42 @@ export { historyJsonValueSchema } from "./history.js";
 export {
   contractVersionSchema,
   isoDateTimeSchema,
+  providerProfileIdSchema,
   taskIdSchema,
   type ContractVersion,
+  type ProviderProfileId,
   type TaskId,
 } from "./ids.js";
+export {
+  projectIdSchema,
+  taskDisplayTitleSchema,
+  taskOutputPolicySchema,
+  taskWorkspaceRecordSchema,
+  type ProjectId,
+  type TaskOutputPolicy,
+  type TaskWorkspaceRecordV1,
+} from "./project-workspace.js";
+export {
+  defaultRenderStyleTokens,
+  renderStyleAgentCatalogSnapshotSchema,
+  renderStyleAgentProposalSchema,
+  renderStyleAgentRequestSchema,
+  renderStyleCreateInputSchema,
+  renderStyleIdSchema,
+  renderStyleRecordSchema,
+  renderStyleRemoveInputSchema,
+  renderStyleTokensSchema,
+  renderStyleUpdateInputSchema,
+  type RenderStyleAgentProposalV1,
+  type RenderStyleAgentCatalogSnapshotV1,
+  type RenderStyleAgentRequestV1,
+  type RenderStyleCreateInputV1,
+  type RenderStyleId,
+  type RenderStyleRecordV1,
+  type RenderStyleRemoveInputV1,
+  type RenderStyleTokensV1,
+  type RenderStyleUpdateInputV1,
+} from "./render-style.js";
 export {
   artifactRefSchema,
   playbackRefSchema,
@@ -80,3 +112,25 @@ export {
   type TaskRunV1,
   type TaskStatus,
 } from "./task.js";
+export {
+  taskResourceUsageSchema,
+  type TaskResourceUsageV1,
+} from "./task-resource-usage.js";
+export {
+  defaultTaskTemplateDraft,
+  taskTemplateCreateInputSchema,
+  taskTemplateDescriptionSchema,
+  taskTemplateDraftSchema,
+  taskTemplateIdSchema,
+  taskTemplateNameSchema,
+  taskTemplateRecordSchema,
+  taskTemplateRemoveInputSchema,
+  taskTemplateUpdateInputSchema,
+  type TaskTemplateCreateInputV1,
+  type TaskTemplateDraftV1,
+  type TaskTemplateId,
+  type TaskTemplateKind,
+  type TaskTemplateRecordV1,
+  type TaskTemplateRemoveInputV1,
+  type TaskTemplateUpdateInputV1,
+} from "./task-template.js";

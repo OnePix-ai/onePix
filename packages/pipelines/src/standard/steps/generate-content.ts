@@ -33,6 +33,7 @@ export async function generateContent(
       min_words: input.narration_min_words,
       n_scenes: input.n_scenes,
       source_text: input.text,
+      selection: input.text_selection,
     }, signal),
   );
   if (!generated.success) throw narrationFailure;

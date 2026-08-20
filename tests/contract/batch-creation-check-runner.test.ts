@@ -191,8 +191,8 @@ describe("Batch Creation production scan", () => {
       file: "apps/desktop/src/utility/index.ts",
       label: "fixture guard",
       mutate: (source: string) => source.replace(
-        "  process.env.ONEPIX_E2E_TEST_MODE,",
-        "  undefined,",
+        "const batchFixtureSetting = readUtilityBatchFixtureSetting(\n  executionMode,\n  process.env.ONEPIX_E2E_TEST_MODE,",
+        "const batchFixtureSetting = readUtilityBatchFixtureSetting(\n  executionMode,\n  undefined,",
       ),
     },
     {

@@ -22,6 +22,8 @@ import type { UtilityWorkflowCatalog } from
   "../src/utility/provider/workflow-catalog.js";
 
 const adapter = { id: "dashscope-media", version: "1.0.0" } as const;
+const PROFILE_A = "provider_profile_01j00000000000000000000000";
+const PROFILE_B = "provider_profile_01j00000000000000000000001";
 const durationSchema = {
   additionalProperties: false,
   properties: {
@@ -62,6 +64,8 @@ const snapshot = createProviderConfigSnapshot({
   defaults: {},
   profiles: [{
     adapter,
+    alias: "Production",
+    config: {},
     credential_kind: "bearer",
     credential_ref: "credential_01j00000000000000000000000",
     display_name: "DashScope Direct Media",
@@ -85,9 +89,11 @@ const snapshot = createProviderConfigSnapshot({
     profile_id: "provider_profile_01j00000000000000000000000",
     provider_id: "dashscope",
     result_origins: ["https://dashscope-result.example"],
+    template_id: "dashscope-media",
+    template_version: 1,
   }],
   revision: 1,
-  schema_version: 3,
+  schema_version: 4,
 });
 
 const mapping: RunningHubWorkflowBundle = {
@@ -134,12 +140,15 @@ const mapping: RunningHubWorkflowBundle = {
 
 function registry(options: {
   actionRoles?: readonly ("first_clip" | "reference_image" | "reference_video")[];
-  catalog?: readonly ModelDescriptor[];
-  workflows?: readonly WorkflowDescriptor[];
+  catalog?: ProviderRegistrySnapshot["catalog"];
+  workflows?: ProviderRegistrySnapshot["workflow_catalog"];
 } = {}): ProviderRegistrySnapshot {
   const unsupported = () => { throw new Error("unused"); };
   return {
-    catalog: options.catalog ?? [i2vModel, actionModel],
+    catalog: options.catalog ?? [
+      { alias: "Production", model: i2vModel, profile_id: PROFILE_A },
+      { alias: "Production", model: actionModel, profile_id: PROFILE_A },
+    ],
     defaults: {},
     resolveImage: unsupported,
     resolveSpeech: unsupported,
@@ -155,7 +164,11 @@ function registry(options: {
         ? Object.freeze(options.actionRoles ?? ["first_clip", "reference_image"])
         : Object.freeze(["reference_image"]);
     },
-    workflow_catalog: options.workflows ?? [workflow],
+    workflow_catalog: options.workflows ?? [{
+      alias: "runninghub",
+      profile_id: PROFILE_B,
+      workflow,
+    }],
   };
 }
 
@@ -171,6 +184,45 @@ function workflowCatalog(
 }
 
 describe("Action Transfer capability catalog", () => {
+  it("retains two same-provider aliases and profile identities", () => {
+    const value = registry({ catalog: [] });
+    const configured = {
+      ...value,
+      catalog: [
+        { alias: "Production", model: actionModel, profile_id: PROFILE_A },
+        { alias: "Staging", model: actionModel, profile_id: PROFILE_B },
+      ],
+      snapshot: {
+        ...snapshot,
+        profiles: [
+          snapshot.profiles[0]!,
+          { ...snapshot.profiles[0]!, alias: "Staging", profile_id: PROFILE_B },
+        ],
+      },
+    } satisfies ProviderRegistrySnapshot;
+
+    expect(createActionTransferCapabilityCatalog(configured)).toEqual([
+      {
+        display_name: "wan2.7-videoedit (Production)",
+        selection: {
+          model_id: actionModel.model_id,
+          profile_id: PROFILE_A,
+          provider_id: actionModel.provider_id,
+        },
+        source: "direct",
+      },
+      {
+        display_name: "wan2.7-videoedit (Staging)",
+        selection: {
+          model_id: actionModel.model_id,
+          profile_id: PROFILE_B,
+          provider_id: actionModel.provider_id,
+        },
+        source: "direct",
+      },
+    ]);
+  });
+
   it("keeps exact direct roles and canonical ready workflows", () => {
     const catalog = createActionTransferCapabilityCatalog(
       registry(),
@@ -179,9 +231,10 @@ describe("Action Transfer capability catalog", () => {
 
     expect(catalog).toEqual([
       {
-        display_name: "wan2.7-videoedit (DashScope Direct Media)",
+        display_name: "wan2.7-videoedit (Production)",
         selection: {
           model_id: "wan2.7-videoedit",
+          profile_id: PROFILE_A,
           provider_id: "dashscope",
         },
         source: "direct",
@@ -190,6 +243,7 @@ describe("Action Transfer capability catalog", () => {
         display_name: "AF Scail (runninghub)",
         selection: {
           model_id: "workflow-runtime",
+          profile_id: PROFILE_B,
           provider_id: "runninghub",
           workflow_id: "af-scail",
         },
@@ -274,7 +328,11 @@ describe("Action Transfer capability catalog", () => {
   it("rejects source mismatches and unsafe Renderer fields", () => {
     const direct = {
       display_name: "Direct Action Transfer",
-      selection: { model_id: "model", provider_id: "provider" },
+      selection: {
+        model_id: "model",
+        profile_id: PROFILE_A,
+        provider_id: "provider",
+      },
       source: "direct" as const,
     };
 

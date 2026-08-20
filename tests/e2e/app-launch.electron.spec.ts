@@ -16,11 +16,13 @@ import { productIdentity } from "@onepix/contracts";
 import { computeTemplateBundleDigest } from "@onepix/resources";
 
 import { trustedAppUrl } from "../../apps/desktop/src/main/security-policy.js";
+import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutablePath = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
+const electronLaunchTimeout = 30_000;
 const previewBundle = {
   displayName: "E2E preview",
   id: "onepix.320x180.static-e2e",
@@ -49,8 +51,12 @@ async function expectedDesktopIdentity(): Promise<{
 }
 
 async function useEnglish(page: Page): Promise<void> {
-  await page.locator(".language-preference__control").waitFor();
-  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await page.getByTestId("configuration-nav").getByRole("button", {
+    name: /^(?:Settings|设置)$/u,
+  }).click();
+  const language = page.locator(".language-preference__control");
+  await language.waitFor();
+  await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
     .toBe("en-US");
 }
@@ -62,6 +68,7 @@ interface ElectronFixtures {
   profilePath: string;
   resourcesPath: string | undefined;
   runtimeLog: string[];
+  standardPipelineFixtureCapabilities: boolean;
 }
 
 interface MainDiagnosticsSnapshot {
@@ -154,19 +161,28 @@ const test = base.extend<ElectronFixtures>({
   runtimeLog: async ({}, use) => {
     await use([]);
   },
-  electronApp: async ({ profilePath, resourcesPath, runtimeLog }, use) => {
+  standardPipelineFixtureCapabilities: async ({}, use) => {
+    await use(false);
+  },
+  electronApp: async ({
+    profilePath,
+    resourcesPath,
+    runtimeLog,
+    standardPipelineFixtureCapabilities,
+  }, use) => {
     const electronApp = await electron.launch({
-      args: [
+      args: onePixElectronArgs(profilePath, [
         "--force-color-profile=srgb",
         "--lang=en-US",
-        desktopRoot,
-        `--user-data-dir=${profilePath}`,
-      ],
+      ]),
       cwd: repositoryRoot,
       executablePath: electronExecutablePath,
       env: {
         ...process.env,
         ONEPIX_E2E_TEST_MODE: "1",
+        ...(standardPipelineFixtureCapabilities
+          ? { ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1" }
+          : {}),
         ...(resourcesPath === undefined
           ? {}
           : { ONEPIX_E2E_RESOURCES_ROOT: resourcesPath }),
@@ -185,7 +201,9 @@ const test = base.extend<ElectronFixtures>({
     }
   },
   page: async ({ electronApp }, use) => {
-    const page = await electronApp.firstWindow({ timeout: 10_000 });
+    const page = await electronApp.firstWindow({
+      timeout: electronLaunchTimeout,
+    });
     await use(page);
   },
 });
@@ -206,6 +224,12 @@ const previewTest = test.extend({
     );
     await writePreviewBundle(resourcesPath);
     await use(resourcesPath);
+  },
+});
+
+const failureTest = test.extend({
+  standardPipelineFixtureCapabilities: async ({}, use) => {
+    await use(true);
   },
 });
 
@@ -240,10 +264,14 @@ async function expectSecureLaunch(
       "batch",
       "health",
       "history",
+      "library",
+      "project",
       "providers",
       "resource",
       "settings",
+      "storage",
       "task",
+      "taskTemplates",
       "templates",
       "updates",
     ],
@@ -259,6 +287,7 @@ async function expectSecureLaunch(
     "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: onepix-media: onepix-resource:; media-src 'self' onepix-media:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'",
   );
   expect(effectiveMetaPolicy).not.toContain("'unsafe-inline'");
+  const routedAppUrl = page.url();
   const frameIdentity = await electronApp.evaluate(
     ({ BrowserWindow, webFrameMain }, expectedUrl) => {
       const matchingWindows = BrowserWindow.getAllWindows().filter(
@@ -283,7 +312,7 @@ async function expectSecureLaunch(
         url: frame.url,
       } as const;
     },
-    trustedAppUrl,
+    routedAppUrl,
   );
   expect(frameIdentity).toEqual({
     constructorName: "WebFrameMain",
@@ -292,7 +321,7 @@ async function expectSecureLaunch(
     matchingWindows: 1,
     origin: "onepix://app",
     topMatches: true,
-    url: trustedAppUrl,
+    url: routedAppUrl,
     webFrameMainType: "object",
   });
   await expect
@@ -426,19 +455,28 @@ previewTest("renders a production template through Main, Utility, and the previe
   electronApp,
   page,
 }) => {
+  previewTest.setTimeout(120_000);
   await expectSecureLaunch(electronApp, page);
+  await page.locator(".new-task-button").click();
+  await page.getByRole("radio", { exact: true, name: "Manual" }).click();
   const template = page.locator("#tasks").getByRole("combobox", {
     exact: true,
-    name: "Template",
+    name: "Rendering style",
   });
   await expect(template).toBeVisible();
   await expect(
     template.getByRole("option", { name: previewBundle.displayName }),
   ).toBeAttached();
 
+  await page.getByRole("button", { exact: true, name: "Rendering styles" }).click();
+  await expect(page.getByRole("combobox", {
+    exact: true,
+    name: "Preview rendering style",
+  })).toHaveValue(/onepix\.320x180\.static-e2e/u);
+
   const previewRegion = page.getByRole("region", {
     exact: true,
-    name: "Template preview",
+    name: "Rendering style visual preview",
   });
   const image = previewRegion.getByAltText(previewBundle.displayName, {
     exact: true,
@@ -475,6 +513,7 @@ test("blocks hostile navigation and restores a later trusted document", async ({
   electronApp,
   page,
 }) => {
+  test.setTimeout(120_000);
   await expectSecureLaunch(electronApp, page);
   const initial = await mainDiagnostics(electronApp);
   expect(initial.windowId).toBeGreaterThan(0);
@@ -541,29 +580,25 @@ test("persists provider settings and encrypted credentials without echo", async 
   profilePath,
   runtimeLog,
 }) => {
+  test.setTimeout(120_000);
   await expectSecureLaunch(electronApp, page);
   const providerUrl = "https://persisted.onepix.invalid";
   const secret = "onepix-e2e-provider-secret-7f93c2";
 
   const directUpdate = await page.evaluate(
     async ({ providerUrl: url, secret: apiKey }) => {
-      const profile = (await window.onePix.providers.list())[0];
-      if (profile === undefined) {
-        throw new Error("Provider profile is unavailable");
-      }
+      const profile = await window.onePix.providers.create({
+        alias: "Persistent custom provider",
+        template_id: "openai-compatible",
+      });
       const credential = await window.onePix.providers.setCredential(
         profile.profile_id,
         { kind: "bearer", secret: apiKey },
       );
-      const {
-        connection_mode: _connectionMode,
-        credential_configured: _credentialConfigured,
-        ...draft
-      } = profile;
-      const updated = await window.onePix.providers.upsert({
-        ...draft,
+      const updated = await window.onePix.providers.update({
         enabled: true,
-        endpoint: { kind: "https", origin: url, proxy: null },
+        endpoint: { origin: url },
+        profile_id: profile.profile_id,
       });
       return {
         credential,
@@ -589,9 +624,10 @@ test("persists provider settings and encrypted credentials without echo", async 
   ]));
   expect(JSON.stringify(directUpdate)).not.toContain(secret);
 
+  await page.evaluate(() => window.history.replaceState(null, "", "/index.html"));
   await page.reload({ waitUntil: "domcontentloaded" });
   await expectSecureLaunch(electronApp, page);
-  await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
+  await page.getByRole("button", { name: /^Persistent custom provider/u }).click();
   await expect(page.getByLabel("Base URL")).toHaveValue(providerUrl);
   await expect(page.getByLabel("API key")).toHaveValue("");
   expect(await page.locator("body").textContent()).not.toContain(secret);
@@ -612,12 +648,10 @@ test("persists provider settings and encrypted credentials without echo", async 
 
   const relaunchLog: string[] = [];
   const relaunched = await electron.launch({
-    args: [
+    args: onePixElectronArgs(profilePath, [
       "--force-color-profile=srgb",
       "--lang=en-US",
-      desktopRoot,
-      `--user-data-dir=${profilePath}`,
-    ],
+    ]),
     cwd: repositoryRoot,
     executablePath: electronExecutablePath,
     env: {
@@ -631,7 +665,9 @@ test("persists provider settings and encrypted credentials without echo", async 
   };
   stderr?.on("data", captureStderr);
   try {
-    const relaunchedPage = await relaunched.firstWindow({ timeout: 10_000 });
+    const relaunchedPage = await relaunched.firstWindow({
+      timeout: electronLaunchTimeout,
+    });
     await expectSecureLaunch(relaunched, relaunchedPage);
     await expect.poll(() =>
       relaunchedPage.evaluate(async () => {
@@ -658,13 +694,18 @@ test("persists provider settings and encrypted credentials without echo", async 
   expect(await filesContaining(profilePath, secret)).toEqual([]);
 });
 
-previewTest("survives a Utility crash after a task failure", async ({
+failureTest("survives a Utility crash after a task failure", async ({
   electronApp,
   page,
 }, testInfo) => {
+  failureTest.setTimeout(120_000);
   await expectSecureLaunch(electronApp, page);
+  await page.locator(".new-task-button").click();
+  await page.getByRole("radio", { exact: true, name: "Manual" }).click();
 
-  await page.getByRole("textbox", { name: "Script" }).fill("Utility crash recovery");
+  await page.getByRole("textbox", { name: "Script" }).fill(
+    "[onepix-fixture-fail-until-resume] Utility crash recovery",
+  );
   await page.getByRole("button", { name: "Create video" }).click();
   await expect(page.locator(".task-status")).toHaveText("Failed");
   await expect(page.getByRole("heading", { name: "Pipeline failed" })).toBeVisible();

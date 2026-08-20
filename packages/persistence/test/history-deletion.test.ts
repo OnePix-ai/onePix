@@ -183,4 +183,66 @@ describe("FsHistoryDeletion", () => {
     expect(await readdir(join(tasksRoot, ".trash"))).toEqual([]);
     expect(await readFile(outside, "utf8")).toBe("keep");
   });
+
+  it("commits History deletion before workspace and resource-usage cleanup", async () => {
+    const taskId = "task_delete_resource_usage" as TaskId;
+    await createTask(tasksRoot, taskId, "completed");
+    const order: string[] = [];
+    const deletion = new FsHistoryDeletion(tasksRoot, {
+      cleanup: {
+        async deleteResourceUsage(id) {
+          order.push(`usage:${id}`);
+        },
+        async deleteWorkspace(id) {
+          order.push(`workspace:${id}`);
+        },
+      },
+      index: {
+        async removeFromIndex(id) {
+          order.push(`commit:${id}`);
+        },
+      },
+      nextTrashId: () => "trash_resource_usage",
+    });
+
+    await expect(deletion.delete(taskId, SIGNAL)).resolves.toEqual({
+      schema_version: 1,
+      status: "deleted",
+      task_id: taskId,
+    });
+    expect(order).toEqual([
+      `commit:${taskId}`,
+      `workspace:${taskId}`,
+      `usage:${taskId}`,
+    ]);
+  });
+
+  it("keeps deletion committed and returns a bounded warning when post-commit cleanup fails", async () => {
+    const taskId = "task_delete_cleanup_warning" as TaskId;
+    await createTask(tasksRoot, taskId, "completed");
+    const cleanupCalls: string[] = [];
+    const deletion = new FsHistoryDeletion(tasksRoot, {
+      cleanup: {
+        async deleteResourceUsage() {
+          cleanupCalls.push("usage");
+        },
+        async deleteWorkspace() {
+          cleanupCalls.push("workspace");
+          throw new Error("/private/provider-secret");
+        },
+      },
+      nextTrashId: () => "trash_cleanup_warning",
+    });
+
+    await expect(deletion.delete(taskId, SIGNAL)).resolves.toEqual({
+      persistence_warning: true,
+      schema_version: 1,
+      status: "deleted",
+      task_id: taskId,
+    });
+    expect(cleanupCalls).toEqual(["workspace", "usage"]);
+    await expect(access(join(tasksRoot, taskId))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
 });

@@ -1,0 +1,28 @@
+{
+  "cases": ["success", "bad-request", "authentication", "permission", "rate-limit", "server", "malformed-response", "oversized-response", "invalid-audio", "timeout-before-acceptance", "cancellation-before-request", "cancellation-during-body", "cancellation-during-finalization"],
+  "protocol_source": {
+    "reviewed_at": "2026-08-19",
+    "url": "https://learn.microsoft.com/en-us/azure/ai-services/speech-service/rest-text-to-speech"
+  },
+  "request": {
+    "body": "<speak version=\"1.0\" xml:lang=\"en-US\"><voice name=\"voice-test\"><prosody rate=\"+0%\">Fixture narration.</prosody></voice></speak>",
+    "credential_placement": { "kind": "header-api-key", "name": "ocp-apim-subscription-key" },
+    "headers": {
+      "accept": "audio/wav",
+      "content-type": "application/ssml+xml",
+      "x-microsoft-outputformat": "riff-24khz-16bit-mono-pcm"
+    },
+    "method": "POST",
+    "target": "https://eastus.tts.speech.microsoft.com/cognitiveservices/v1"
+  },
+  "schema_version": 1,
+  "success": {
+    "body": "UklGRg==",
+    "body_encoding": "base64",
+    "headers": { "content-type": "audio/wav" },
+    "source_audio_format": "auto",
+    "status": 200
+  },
+  "template_id": "azure-ai-speech",
+  "template_version": 1
+}

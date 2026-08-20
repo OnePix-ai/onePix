@@ -10,6 +10,7 @@ import {
   type UtilityEvent,
 } from "@onepix/contracts";
 import { describe, expect, it } from "vitest";
+import { renderStyleAgentCatalogSnapshotSchema } from "@onepix/domain";
 
 import {
   AgentIpcHandlers,
@@ -32,6 +33,7 @@ const NOW = "2026-08-05T09:00:00.000Z";
 const SESSION_ID = `agt_${"6".repeat(32)}`;
 const OWNER_TOKEN = `agt_owner_${"7".repeat(64)}`;
 const GOAL = agentPlanRequestIpcSchema.parse({
+  request: {
   budget: {
     max_approval_points: 0,
     max_cost_microunits: 0,
@@ -46,7 +48,9 @@ const GOAL = agentPlanRequestIpcSchema.parse({
   preferred_pipeline: { id: "standard", version: "1.0.0" },
   prompt_version: "1.0.0",
   schema_version: 1,
-  skill_set_version: "1.0.0",
+    skill_set_version: "1.0.0",
+  },
+  workspace: { display_title: "新任务", output_policy: "global" },
 });
 const SESSION = agentSessionViewSchema.parse({
   agent_session_id: SESSION_ID,
@@ -259,6 +263,60 @@ describe("AgentUtilityClient", () => {
     await completeCurrent();
 
     expect(supervisor.commands).toHaveLength(2);
+    client.dispose();
+  });
+
+  it("correlates a structured render-style proposal without executing it", async () => {
+    const supervisor = new FakeSupervisor();
+    const client = new AgentUtilityClient({
+      clock: { now: () => new Date(NOW) },
+      nextRequestId: () => "agent_request_render_style",
+      requestTimeoutMs: 1_000,
+      supervisor,
+      timer: { clearTimeout() {}, setTimeout() { return 1; } },
+    });
+    const bundle = {
+      digest: "a".repeat(64),
+      id: "onepix.1080x1920.editorial",
+      version: "1.0.0",
+    };
+    const snapshot = renderStyleAgentCatalogSnapshotSchema.parse({
+      builtins: [{ bundle, display_name: "杂志", summary: "编辑布局" }],
+      managed: [],
+      schema_version: 1,
+    });
+    const proposal = {
+      explanation: "创建暖色副本",
+      input: {
+        base_bundle: bundle,
+        description: "",
+        display_name: "暖阳",
+        tokens: {
+          accent: "#FF5A36",
+          ink: "#171717",
+          muted: "#6B6B6B",
+          surface: "#FFFFFF",
+          title_size_px: 72,
+        },
+      },
+      kind: "create" as const,
+    };
+    supervisor.generationReady();
+    const pending = client.proposeRenderStyle({ instruction: "创建暖色样式" }, snapshot);
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toMatchObject({
+      request: { instruction: "创建暖色样式" },
+      snapshot,
+      type: "agent.render-style-propose",
+    });
+    supervisor.emit(utilityEventSchema.parse({
+      proposal,
+      request_id: command.request_id,
+      schema_version: 1,
+      timestamp: NOW,
+      type: "agent.render-style-proposed",
+    }));
+    await expect(pending).resolves.toEqual(proposal);
     client.dispose();
   });
 });

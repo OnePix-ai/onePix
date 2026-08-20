@@ -6,6 +6,7 @@ import {
   type GenerationResourceRef,
   type GenerationTaskId,
   type ProviderSnapshotId,
+  type ProviderProfileId,
   workflowCatalogEntrySchema,
   workflowDescriptorSchema,
   type WorkflowCatalogEntry,
@@ -44,6 +45,7 @@ export interface WorkflowTaskBinding {
   readonly adapter: AdapterIdentity;
   readonly client_id?: string;
   readonly external_task_ref: string;
+  readonly profile_id: ProviderProfileId;
   readonly snapshot_id: ProviderSnapshotId;
   readonly submitted_at: string;
   readonly task_id: GenerationTaskId;

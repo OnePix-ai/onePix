@@ -48,6 +48,21 @@ const referenceAudio = resourceRefSchema.parse({
 });
 const fixedClock: Clock = { now: () => new Date("2026-07-26T09:10:11.000Z") };
 const signal = new AbortController().signal;
+const textSelection = Object.freeze({
+  model_id: "text-reviewed",
+  profile_id: "provider_profile_01k00000000000000000000001",
+  provider_id: "deterministic",
+});
+const speechSelection = Object.freeze({
+  model_id: "voice-reviewed",
+  profile_id: "provider_profile_01k00000000000000000000002",
+  provider_id: "deterministic",
+});
+const visualSelection = Object.freeze({
+  model_id: "image-reviewed",
+  profile_id: "provider_profile_01k00000000000000000000003",
+  provider_id: "replicate",
+});
 const runningHubWorkflowDescriptor = {
   adapter: { id: "runninghub", version: "1.0.0" },
   execution: "workflow",
@@ -56,6 +71,7 @@ const runningHubWorkflowDescriptor = {
   runninghub_eligible: true,
   selection: {
     model_id: "video-reviewed",
+    profile_id: "provider_profile_01k00000000000000000000004",
     provider_id: "runninghub",
     workflow_id: "workflow.video.reviewed",
   },
@@ -87,6 +103,7 @@ const providerDirectDescriptor = {
   runninghub_eligible: false,
   selection: {
     model_id: "image-reviewed",
+    profile_id: "provider_profile_01k00000000000000000000005",
     provider_id: "replicate",
   },
   supports_cancel: false,
@@ -103,7 +120,7 @@ type FixtureOverrides = {
   readonly generatedNarrations?: unknown;
   readonly generatedTitle?: unknown;
   readonly generatedVisualPrompts?: unknown;
-  readonly speech_mode?: "local" | "workflow";
+  readonly speech_mode?: "direct" | "workflow";
   readonly speech_workflow_id?: string;
 };
 
@@ -122,30 +139,50 @@ function planningFixture(overrides: FixtureOverrides = {}) {
       reference_audio: referenceAudio,
       selection: {
         model_id: "voice-reviewed",
+        profile_id: speechSelection.profile_id,
         provider_id: "runninghub",
         ...(overrides.speech_workflow_id === undefined
           ? {}
           : { workflow_id: overrides.speech_workflow_id }),
       },
     }
-    : { mode: "local" as const, reference_audio: referenceAudio };
+    : {
+      mode: "direct" as const,
+      reference_audio: referenceAudio,
+      selection: speechSelection,
+    };
   const input = createStandardInput(
     overrides.mode === "fixed"
       ? {
-        schema_version: 1 as const,
+        schema_version: 2 as const,
         mode: "fixed" as const,
         split_mode: overrides.split_mode ?? "paragraph",
         text: overrides.text ?? "First.\n\nSecond.",
         ...(overrides.title === undefined ? {} : { title: overrides.title }),
         speech,
+        text_selection: textSelection,
+        visual: category === "static"
+          ? { mode: "none" as const }
+          : visualSelection,
       }
       : {
-        schema_version: 1 as const,
+        schema_version: 2 as const,
         mode: "generate" as const,
         n_scenes: overrides.n_scenes ?? 2,
         text: overrides.text ?? "A short source.",
         ...(overrides.title === undefined ? {} : { title: overrides.title }),
-        visual: { max_prompt_words: 4, min_prompt_words: 2 },
+        text_selection: textSelection,
+        visual: category === "static"
+          ? {
+            max_prompt_words: 4,
+            min_prompt_words: 2,
+            mode: "none" as const,
+          }
+          : {
+            ...visualSelection,
+            max_prompt_words: 4,
+            min_prompt_words: 2,
+          },
         speech,
       },
     { defaultTemplate: template },
@@ -278,6 +315,32 @@ describe("Standard planning stages", () => {
     expect(context.storyboard?.frames.map(({ index }) => index)).toEqual([0, 1]);
   });
 
+  it("matches explicit no-provider visual input only to static templates", async () => {
+    const staticFixture = planningFixture({ template_category: "static" });
+    await expect(setupEnvironment(
+      { ...staticFixture.input, visual: visualSelection },
+      staticFixture.services,
+      signal,
+      staticFixture.runtime,
+    )).rejects.toEqual({
+      code: "WORKFLOW_FAILED",
+      message: "Standard planning state is invalid",
+      retryable: false,
+    });
+
+    const imageFixture = planningFixture({ template_category: "image" });
+    await expect(setupEnvironment(
+      { ...imageFixture.input, visual: { mode: "none" } },
+      imageFixture.services,
+      signal,
+      imageFixture.runtime,
+    )).rejects.toEqual({
+      code: "WORKFLOW_FAILED",
+      message: "Standard planning state is invalid",
+      retryable: false,
+    });
+  });
+
   it("selects exactly n_scenes generated narrations in source order", async () => {
     const fixture = planningFixture({ n_scenes: 2, generatedNarrations: ["One.", "Two.", "Three."] });
     const context = await runPlanningStages(fixture);
@@ -286,6 +349,7 @@ describe("Standard planning stages", () => {
       max_words: 20,
       min_words: 5,
       n_scenes: 2,
+      selection: textSelection,
       source_text: "A short source.",
     }]);
   });
@@ -306,6 +370,7 @@ describe("Standard planning stages", () => {
     const fixedContext = await runPlanningStages(fixed);
     expect(fixed.calls.title).toEqual([{
       narrations: ["First.", "Second."],
+      selection: textSelection,
       source_text: "First.\n\nSecond.",
       strategy: "characterized-llm",
     }]);
@@ -315,6 +380,7 @@ describe("Standard planning stages", () => {
     await runPlanningStages(generated);
     expect(generated.calls.title).toEqual([{
       narrations: ["Generated first.", "Generated second."],
+      selection: textSelection,
       source_text: "A short source.",
       strategy: "automatic",
     }]);
@@ -328,6 +394,7 @@ describe("Standard planning stages", () => {
       max_words: 4,
       min_words: 2,
       narrations: ["Generated first.", "Generated second."],
+      selection: textSelection,
       source_text: "A short source.",
     }]);
     expect(context.visual_prompts).toEqual(["Cinematic: first visual", "Cinematic: second visual"]);
@@ -375,7 +442,7 @@ describe("Standard planning stages", () => {
     const fixture = planningFixture();
     const setup = await setupEnvironment(fixture.input, fixture.services, signal, fixture.runtime);
     expect(setup.template).toMatchObject({ bundle: template, category: "image" });
-    expect(() => setupEnvironment(fixture.input, {
+    await expect(setupEnvironment(fixture.input, {
       ...fixture.services,
       templates: {
         async describe() {
@@ -586,8 +653,7 @@ describe("Standard planning stages", () => {
     expect((await runPlanningStages(registered)).storyboard?.config.tts_workflow)
       .toBe("workflow.speech.reviewed");
 
-    const absent = planningFixture({ speech_mode: "workflow" });
-    expect((await runPlanningStages(absent)).storyboard?.config.tts_workflow).toBeNull();
+    expect(() => planningFixture({ speech_mode: "workflow" })).toThrow();
 
     const pathShaped = planningFixture({
       speech_mode: "workflow",
@@ -651,6 +717,7 @@ describe("Standard planning stages", () => {
       registry_identity: "workflow.video.reviewed",
       selection: {
         model_id: "video-reviewed",
+        profile_id: runningHubWorkflowDescriptor.selection.profile_id,
         provider_id: "runninghub",
       },
     } as const;
@@ -682,6 +749,7 @@ describe("Standard planning stages", () => {
       adapter: { id: "dashscope-media", version: "1.0.0" },
       selection: {
         ...providerDirectDescriptor.selection,
+        profile_id: "provider_profile_01k00000000000000000000006",
         provider_id: "dashscope",
       },
     } as const;
@@ -728,6 +796,7 @@ describe("Standard planning stages", () => {
       registry_identity: "workflow.video.reviewed",
       selection: {
         model_id: "video-reviewed",
+        profile_id: runningHubWorkflowDescriptor.selection.profile_id,
         provider_id: "replicate",
       },
     }, runningHubWorkflowDescriptor],
@@ -736,6 +805,7 @@ describe("Standard planning stages", () => {
       registry_identity: "workflow.video.reviewed",
       selection: {
         model_id: "video-other",
+        profile_id: runningHubWorkflowDescriptor.selection.profile_id,
         provider_id: "runninghub",
       },
     }, runningHubWorkflowDescriptor],
@@ -744,6 +814,7 @@ describe("Standard planning stages", () => {
       registry_identity: null,
       selection: {
         model_id: "video-reviewed",
+        profile_id: runningHubWorkflowDescriptor.selection.profile_id,
         provider_id: "runninghub",
       },
     }, runningHubWorkflowDescriptor],

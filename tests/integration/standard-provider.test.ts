@@ -233,10 +233,16 @@ function snapshot(
   const adapter = { id: "openai-compatible", version: "1.0.0" } as const;
   return createProviderConfigSnapshot({
     defaults: {
-      text: { model_id: modelId, provider_id: "fixture-provider" },
+      text: {
+        model_id: modelId,
+        profile_id: profileId,
+        provider_id: "fixture-provider",
+      },
     },
     profiles: [{
       adapter,
+      alias: `fixture-${modelId}`,
+      config: {},
       credential_kind: "bearer",
       credential_ref: credentialRef,
       display_name: `Fixture ${modelId}`,
@@ -266,9 +272,11 @@ function snapshot(
       profile_id: profileId,
       provider_id: "fixture-provider",
       result_origins: [origin],
+      template_id: "openai-compatible",
+      template_version: 1,
     }],
     revision,
-    schema_version: 3,
+    schema_version: 4,
   });
 }
 
@@ -276,7 +284,7 @@ const snapshotWithoutCapability = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 103,
-  schema_version: 3,
+  schema_version: 4,
 });
 
 function taskRun(taskId: TaskId) {
@@ -381,7 +389,7 @@ describe("Standard Provider filesystem integration", () => {
     const workflowPort = {} as WorkflowExecutionPort;
     const lease = {
       catalog: [],
-      defaults: { text: { model_id: "text", provider_id: "text" } },
+      defaults: { text: { model_id: "text", profile_id: profileId, provider_id: "text" } },
       release() {},
       resolveImage() { throw new Error("unused"); },
       resolveSpeech() { throw new Error("unused"); },
@@ -392,6 +400,7 @@ describe("Standard Provider filesystem integration", () => {
       resolveWorkflow(selection, workflowId) {
         expect(selection).toEqual({
           model_id: "workflow-runtime",
+          profile_id: profileId,
           provider_id: "comfyui.local",
           workflow_id: "image-lease",
         });
@@ -401,7 +410,7 @@ describe("Standard Provider filesystem integration", () => {
       retain() { return this; },
       snapshot: snapshotWithoutCapability,
       snapshot_id: snapshotWithoutCapability.snapshot_id,
-      workflow_catalog: [workflow],
+      workflow_catalog: [{ alias: "local-comfyui", profile_id: profileId, workflow }],
     } satisfies ProviderRegistryLease;
 
     const task = assembly.taskServices.create(lease);
@@ -410,6 +419,7 @@ describe("Standard Provider filesystem integration", () => {
       registry_identity: "image-lease",
       selection: {
         model_id: "workflow-runtime",
+        profile_id: profileId,
         provider_id: "comfyui.local",
         workflow_id: "image-lease",
       },
@@ -421,6 +431,7 @@ describe("Standard Provider filesystem integration", () => {
       runninghub_eligible: false,
       selection: {
         model_id: "workflow-runtime",
+        profile_id: profileId,
         provider_id: "comfyui.local",
         workflow_id: "image-lease",
       },
@@ -458,6 +469,7 @@ describe("Standard Provider filesystem integration", () => {
     });
     const speechSelection = {
       model_id: "speech-exact",
+      profile_id: profileId,
       provider_id: "speech-provider",
     };
     const resolvedSelections: unknown[] = [];
@@ -491,10 +503,24 @@ describe("Standard Provider filesystem integration", () => {
       throw new Error("Unexpected capability resolution");
     };
     const lease = {
-      catalog: [],
+      catalog: [{
+        alias: "Exact Speech",
+        model: {
+          adapter: { id: "fixture-speech", version: "1.0.0" },
+          capabilities: ["speech"],
+          input_modalities: ["text"],
+          model_id: speechSelection.model_id,
+          output_modalities: ["audio"],
+          parameter_schema: {},
+          provider_id: speechSelection.provider_id,
+          verified: true,
+          version: "2026-08-15",
+        },
+        profile_id: speechSelection.profile_id,
+      }],
       defaults: {
         speech: speechSelection,
-        text: { model_id: "text", provider_id: "text" },
+        text: { model_id: "text", profile_id: profileId, provider_id: "text" },
       },
       release() {},
       resolveImage: unsupported,
@@ -522,6 +548,7 @@ describe("Standard Provider filesystem integration", () => {
       budget: { max_duration_seconds: 60, max_text_characters: 1_000 },
       correlation_id: "correlation_01k00000000000000000000031",
       format: "wav",
+      selection: speechSelection,
       speed: 1,
       task_id: taskA,
       text: "Exact retained Speech.",
@@ -604,7 +631,7 @@ describe("Standard Provider filesystem integration", () => {
       await original.taskStore.saveRun(taskRun(taskA));
       pendingA = original.execution.start(
         taskA,
-        original.request,
+        await original.requestFor(snapshotA),
         observer(eventsA),
       );
       await providerHttpsBoundary.firstRequestStarted;
@@ -619,7 +646,7 @@ describe("Standard Provider filesystem integration", () => {
       await original.taskStore.saveRun(taskRun(taskB));
       const outcomeB = await original.execution.start(
         taskB,
-        original.request,
+        await original.requestFor(snapshotB),
         observer(eventsB),
       );
       expect(outcomeB.status).toBe("completed");
@@ -799,7 +826,7 @@ describe("Standard Provider filesystem integration", () => {
       expect(transportDispatches).toHaveLength(callsBeforeCapability);
       expect(
         await recovery.snapshotStore.loadForTask(taskMissingCapability),
-      ).toEqual(snapshotWithoutCapability);
+      ).toBeUndefined();
 
       await recovery.taskStore.saveRun(taskRun(taskMissingSnapshot));
       const callsBeforeMissing = transportDispatches.length;
@@ -889,26 +916,40 @@ async function createHarness(
     templateCatalog: catalog,
     utilityRoot: join(root, "media"),
   });
-  const input = await assembly.requests.create({
-    mode: "generate",
-    n_scenes: 1,
-    narration_max_words: 20,
-    narration_min_words: 1,
-    schema_version: 1,
-    template: templateBundleRefSchema.parse({
-      digest: template.digest,
-      id: template.id,
-      version: template.version,
-    }),
-    text: "Provider filesystem fixture.",
-    title: "Provider fixture",
-  });
-  const request: PipelineRequestV1 = pipelineRequestSchema.parse({
-    input,
-    pipeline_id: "standard",
-    pipeline_version: "1.0.0",
-    schema_version: 1,
-  });
+  const requestFor = async (
+    snapshotValue: ProviderConfigSnapshot,
+  ): Promise<PipelineRequestV1> => {
+    const textSelection = snapshotValue.defaults.text;
+    if (textSelection === undefined) {
+      throw new TypeError("Provider snapshot has no exact Text selection");
+    }
+    const input = await assembly.requests.create({
+      mode: "fixed",
+      schema_version: 2,
+      speech: {
+        mode: "direct",
+        selection: {
+          model_id: "fixture",
+          profile_id: "provider_profile_00000000000000000000000000",
+          provider_id: "deterministic",
+        },
+      },
+      template: templateBundleRefSchema.parse({
+        digest: template.digest,
+        id: template.id,
+        version: template.version,
+      }),
+      text: "Provider filesystem fixture.",
+      text_selection: textSelection,
+      visual: { mode: "none" },
+    });
+    return pipelineRequestSchema.parse({
+      input,
+      pipeline_id: "standard",
+      pipeline_version: "1.0.0",
+      schema_version: 1,
+    });
+  };
   const execution = new UtilityPipelineExecutionAdapter({
     clock: pipelineClock,
     createRunner(observer) {
@@ -930,10 +971,7 @@ async function createHarness(
             value as Parameters<PipelineRunner["resume"]>[0],
           ),
         run: (value) =>
-          runner.run({
-            ...value,
-            input,
-          } as Parameters<PipelineRunner["run"]>[0]),
+          runner.run(value as Parameters<PipelineRunner["run"]>[0]),
       };
     },
     providerTasks: {
@@ -949,7 +987,7 @@ async function createHarness(
   return {
     checkpointStore,
     execution,
-    request,
+    requestFor,
     snapshotStore,
     taskStore,
   };

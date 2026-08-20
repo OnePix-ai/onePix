@@ -59,6 +59,21 @@ const template = templateBundleRefSchema.parse({
   version: "1.0.0",
 });
 const taskId = "task_01j00000000000000000000000";
+const textSelection = Object.freeze({
+  model_id: "fixture-text",
+  profile_id: "provider_profile_01k00000000000000000000001",
+  provider_id: "deterministic",
+});
+const speechSelection = Object.freeze({
+  model_id: "fixture-speech",
+  profile_id: "provider_profile_01k00000000000000000000002",
+  provider_id: "deterministic",
+});
+const visualSelection = Object.freeze({
+  model_id: "fixture-visual",
+  profile_id: "provider_profile_01k00000000000000000000003",
+  provider_id: "deterministic",
+});
 
 afterEach(async () => {
   await Promise.all(
@@ -177,30 +192,36 @@ function canonicalDependencies(repositoryRoot: string, overrides: {
 }
 
 describe("Standard pipeline version, ownership, and architecture boundaries", () => {
-  it("locks Standard, Batch, Model, and IPC schemas to version 1", () => {
-    expect(
-      standardDraftInputSchema.parse({
-        mode: "fixed",
-        schema_version: 1,
-        text: "Versioned.",
-      }).schema_version,
-    ).toBe(1);
+  it("locks Standard and Batch creation to V2 while checkpoint and IPC envelopes stay V1", () => {
+    const standard = {
+      mode: "fixed" as const,
+      schema_version: 2 as const,
+      speech: { mode: "direct" as const, selection: speechSelection },
+      text: "Versioned.",
+      text_selection: textSelection,
+      visual: visualSelection,
+    };
+    expect(standardDraftInputSchema.parse(standard).schema_version).toBe(2);
     expect(() =>
       standardDraftInputSchema.parse({
-        mode: "fixed",
-        schema_version: 2,
-        text: "Versioned.",
+        ...standard,
+        schema_version: 1,
       }),
     ).toThrow();
-    expect(
-      batchCreateInputSchema.parse({
-        configuration: {
-          visual: { model_id: "fixture", provider_id: "deterministic" },
-        },
-        schema_version: 1,
-        topics: ["One"],
-      }).schema_version,
-    ).toBe(1);
+    const batch = {
+      configuration: {
+        speech: { mode: "direct" as const, selection: speechSelection },
+        text_selection: textSelection,
+        visual: visualSelection,
+      },
+      schema_version: 2 as const,
+      topics: ["One"],
+    };
+    expect(batchCreateInputSchema.parse(batch).schema_version).toBe(2);
+    expect(() => batchCreateInputSchema.parse({
+      ...batch,
+      schema_version: 1,
+    })).toThrow();
     expect(
       imageGenerationRequestSchema.parse({
         correlation_id: "correlation_01j00000000000000000000000",
@@ -208,7 +229,7 @@ describe("Standard pipeline version, ownership, and architecture boundaries", ()
         inputs: [],
         parameters: {},
         prompt: "Prompt",
-        selection: { model_id: "fixture", provider_id: "deterministic" },
+        selection: visualSelection,
         task_id: taskId,
         width: 1080,
       }).task_id,
@@ -222,6 +243,10 @@ describe("Standard pipeline version, ownership, and architecture boundaries", ()
           schema_version: 1,
         },
         task_id: taskId,
+        workspace: {
+          display_title: "New task",
+          output_policy: "global",
+        },
       }).input.schema_version,
     ).toBe(1);
   });
@@ -256,8 +281,11 @@ describe("Standard pipeline version, ownership, and architecture boundaries", ()
       {
         execution: { runninghub_concurrency: 8 },
         mode: "fixed",
-        schema_version: 1,
+        schema_version: 2,
+        speech: { mode: "direct", selection: speechSelection },
         text: "Owned.",
+        text_selection: textSelection,
+        visual: visualSelection,
       },
       { defaultTemplate: template },
     );
@@ -267,8 +295,11 @@ describe("Standard pipeline version, ownership, and architecture boundaries", ()
         {
           execution: { runninghub_concurrency: 9 },
           mode: "fixed",
-          schema_version: 1,
+          schema_version: 2,
+          speech: { mode: "direct", selection: speechSelection },
           text: "Owned.",
+          text_selection: textSelection,
+          visual: visualSelection,
         },
         { defaultTemplate: template },
       ),

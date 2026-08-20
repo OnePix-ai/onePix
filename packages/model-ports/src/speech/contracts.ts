@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { voiceIdSchema } from "./voice.js";
+
 const maxSpeechCharacters = 20_000;
 const maxSpeechDurationSeconds = 3_600;
 const diagnosticDetailLimit = 1_024;
@@ -42,7 +44,7 @@ export const speechRequestSchema = z
     speed: z.number().finite().transform((value) => Math.max(0.5, Math.min(2, value))),
     task_id: taskIdSchema,
     text: z.string().min(1).max(maxSpeechCharacters),
-    voice: z.string().min(1).max(128).regex(/^[A-Za-z0-9._-]+$/u),
+    voice: voiceIdSchema,
   })
   .strict()
   .superRefine((value, context) => {

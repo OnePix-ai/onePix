@@ -12,6 +12,9 @@ import {
 describe("release budgets", () => {
   it("uses binary MiB ceilings and rejects one byte over budget", () => {
     expect(releasePackageSizeBudgets.app_asar).toBe(8 * 1024 * 1024);
+    expect(releasePackageSizeBudgets.native_fs_guard).toBe(16 * 1024 * 1024);
+    expect(evaluatePackageSizeBudget("native_fs_guard", 16 * 1024 * 1024).pass).toBe(true);
+    expect(evaluatePackageSizeBudget("native_fs_guard", 16 * 1024 * 1024 + 1).pass).toBe(false);
     expect(evaluatePackageSizeBudget("app_asar", 8 * 1024 * 1024).pass).toBe(true);
     expect(evaluatePackageSizeBudget("app_asar", 8 * 1024 * 1024 + 1).pass).toBe(false);
     expect(evaluatePackageSizeBudget("installed_app", 600 * 1024 * 1024).pass).toBe(true);

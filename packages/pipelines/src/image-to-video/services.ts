@@ -1,8 +1,4 @@
-import type {
-  CapabilitySelection,
-  Clock,
-  PipelineStepRuntime,
-} from "@onepix/application";
+import type { Clock, PipelineStepRuntime } from "@onepix/application";
 import type { ArtifactRef, ResourceRef, TaskId } from "@onepix/domain";
 
 import type {
@@ -17,7 +13,7 @@ import type {
 } from "./contracts.js";
 
 export interface ImageToVideoCapabilityResolveRequest {
-  readonly selection: CapabilitySelection;
+  readonly selection: ImageToVideoInput["selection"];
   readonly task_id: TaskId;
 }
 
@@ -31,7 +27,7 @@ export interface ImageToVideoGenerationRequest {
   readonly height: ImageToVideoInput["height"];
   readonly parameters: ImageToVideoInput["parameters"];
   readonly prompt: string;
-  readonly selection: CapabilitySelection;
+  readonly selection: ImageToVideoResolvedCapability["selection"];
   readonly source: ImageToVideoResolvedCapability["source"];
   readonly task_id: TaskId;
   readonly width: ImageToVideoInput["width"];

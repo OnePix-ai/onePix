@@ -279,7 +279,7 @@ describe("SkillRegistry", () => {
     expect(Object.isFrozen(resolved?.allowed_tools)).toBe(true);
     expect(Object.isFrozen(resolved?.allowed_tools[0])).toBe(true);
     expect(Object.isFrozen(resolved?.execution)).toBe(true);
-    expect(Object.isFrozen(resolved?.execution.allowed_commands)).toBe(true);
+    expect(Object.isFrozen(resolved?.execution?.allowed_commands)).toBe(true);
     expect(Object.isFrozen(resolved?.input_schema)).toBe(true);
     expect(Object.isFrozen(resolved?.output_schema)).toBe(true);
     expect(Object.isFrozen(resolved?.retrieval_scopes)).toBe(true);

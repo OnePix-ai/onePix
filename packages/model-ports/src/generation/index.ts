@@ -1,11 +1,13 @@
 export {
   adapterIdentitySchema,
+  cloneRendererSafeMetadataValue,
   correlationIdSchema,
   generationArtifactRefSchema,
   generationCapabilitySelectionSchema,
   generationDiagnosticSchema,
   generationResourceRefSchema,
   generationTaskIdSchema,
+  isRendererSafeMetadataValue,
   opaqueExternalTaskRefSchema,
   redactGenerationDetail,
   safeGenerationDetailSchema,

@@ -20,11 +20,11 @@ import {
   type ElectronApplication,
   type Page,
 } from "@playwright/test";
+import { onePixElectronArgs } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutable = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const desktopRoot = join(repositoryRoot, "apps", "desktop");
 const legacyFixture = join(
   repositoryRoot,
   "tests",
@@ -144,7 +144,14 @@ async function prepareLegacySource(sourceRoot: string): Promise<void> {
 }
 
 async function prepareActiveTask(profilePath: string): Promise<void> {
-  const taskRoot = join(profilePath, "onepix", "tasks", RECOVERED_TASK_ID);
+  const taskRoot = join(
+    profilePath,
+    "home",
+    ".onepix",
+    "data",
+    "tasks",
+    RECOVERED_TASK_ID,
+  );
   await mkdir(taskRoot, { recursive: true });
   await writeFile(join(taskRoot, "run.json"), `${JSON.stringify({
     created_at: "2026-08-04T01:00:00.000Z",
@@ -184,8 +191,12 @@ async function listHistory(page: Page, overrides: Record<string, unknown> = {}) 
 }
 
 async function useEnglish(page: Page): Promise<void> {
-  await page.locator(".language-preference__control").waitFor();
-  await page.getByRole("button", { exact: true, name: "English" }).click();
+  await page.getByTestId("configuration-nav").getByRole("button", {
+    name: /^(?:Settings|设置)$/u,
+  }).click();
+  const language = page.locator(".language-preference__control");
+  await language.waitFor();
+  await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
     .toBe("en-US");
 }
@@ -210,11 +221,9 @@ test("runs the offline history data plane through the trusted Preload API", asyn
 
   try {
     electronApp = await _electron.launch({
-      args: [
+      args: onePixElectronArgs(profilePath, [
         "--force-color-profile=srgb",
-        desktopRoot,
-        `--user-data-dir=${profilePath}`,
-      ],
+      ]),
       chromiumSandbox: true,
       cwd: repositoryRoot,
       executablePath: electronExecutable,
@@ -331,6 +340,8 @@ test("runs the offline history data plane through the trusted Preload API", asyn
       LEGACY_TASK_ID,
     )).toEqual({ schema_version: 1, status: "cancelled" });
 
+    await page.locator(".new-task-button").click();
+    await page.getByRole("radio", { exact: true, name: "Manual" }).click();
     await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
     await page.getByRole("textbox", { name: "Script" }).fill(
       "[onepix-fixture-delay-once] Keep this history task active.",
@@ -360,7 +371,9 @@ test("runs the offline history data plane through the trusted Preload API", asyn
     });
     const activeRunPath = join(
       profilePath,
-      "onepix",
+      "home",
+      ".onepix",
+      "data",
       "tasks",
       activeTaskId,
       "run.json",

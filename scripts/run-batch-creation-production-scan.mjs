@@ -163,7 +163,7 @@ function assertFixtureGuard(indexSource, modeSource) {
 
 function assertActivityProjection(source) {
   const activityBlock = source.match(
-    /const indexedBatchItem[\s\S]*?export type DesktopBatchCreateInputV1/u,
+    /const indexedBatchItem[\s\S]*?export type DesktopBatchCreateInputV2/u,
   )?.[0];
   if (activityBlock === undefined) {
     throw new Error("Batch Creation Batch activity contract is missing");

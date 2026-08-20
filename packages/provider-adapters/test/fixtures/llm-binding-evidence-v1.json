@@ -1,0 +1,505 @@
+{
+  "providers": [
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "fixed-https",
+        "models_path": "/models",
+        "stream": false
+      },
+      "provider_id": "aihubmix",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://docs.aihubmix.com/en/quick-start"],
+        "base_path": ["https://docs.aihubmix.com/en/quick-start"],
+        "chat_path": ["https://docs.aihubmix.com/en/api/Aihubmix-Integration"],
+        "codec": ["https://docs.aihubmix.com/en/api/Aihubmix-Integration"],
+        "models_path": ["https://docs.aihubmix.com/en/api/Models-API"],
+        "origin": ["https://docs.aihubmix.com/en/quick-start"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "https://aihubmix.com", "endpoint_kind": "https" },
+      "template_id": "aihubmix",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "fixed-https",
+        "models_path": null,
+        "stream": false
+      },
+      "provider_id": "aimlapi",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://docs.aimlapi.com/api-references/text-models-llm/openai/o1-preview"],
+        "base_path": ["https://docs.aimlapi.com/quickstart/setting-up"],
+        "chat_path": ["https://docs.aimlapi.com/api-references/text-models-llm/openai/o1-preview"],
+        "codec": ["https://docs.aimlapi.com/api-references/text-models-llm/openai/o1-preview"],
+        "models_path": ["https://docs.aimlapi.com/quickstart/setting-up"],
+        "origin": ["https://docs.aimlapi.com/quickstart/setting-up"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "https://api.aimlapi.com", "endpoint_kind": "https" },
+      "template_id": "aimlapi",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "/compatible-mode/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "fixed-https",
+        "models_path": null,
+        "stream": false
+      },
+      "provider_id": "alibaba-qwen",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://help.aliyun.com/en/model-studio/compatibility-of-openai-with-dashscope"],
+        "base_path": ["https://help.aliyun.com/en/model-studio/compatibility-of-openai-with-dashscope"],
+        "chat_path": ["https://help.aliyun.com/en/model-studio/compatibility-of-openai-with-dashscope"],
+        "codec": ["https://help.aliyun.com/en/model-studio/compatibility-of-openai-with-dashscope"],
+        "models_path": ["https://help.aliyun.com/en/model-studio/compatibility-of-openai-with-dashscope"],
+        "origin": ["https://help.aliyun.com/en/model-studio/compatibility-of-openai-with-dashscope", "https://help.aliyun.com/en/model-studio/base-url"]
+      },
+      "template": { "allowed_origins": ["https://dashscope.aliyuncs.com", "https://dashscope-intl.aliyuncs.com", "https://dashscope-us.aliyuncs.com"], "credential_kind": "bearer", "default_origin": "https://dashscope-us.aliyuncs.com", "endpoint_kind": "https" },
+      "template_id": "alibaba-qwen",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "api-key",
+        "base_path": "/openai/v1",
+        "chat_path": "/chat/completions",
+        "codec": "azure-openai-v1",
+        "credential_placement": { "kind": "header-api-key", "name": "api-key" },
+        "endpoint_policy": "resource-https",
+        "models_path": "/models",
+        "stream": false
+      },
+      "provider_id": "azure-openai",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/chat"],
+        "base_path": ["https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle"],
+        "chat_path": ["https://learn.microsoft.com/en-us/rest/api/microsoft-foundry/azureopenai/chat"],
+        "codec": ["https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle"],
+        "models_path": ["https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/endpoints"],
+        "origin": ["https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/endpoints", "https://learn.microsoft.com/en-us/azure/foundry/openai/api-version-lifecycle"]
+      },
+      "template": { "credential_kind": "api-key", "default_origin": "https://resource.openai.azure.com", "endpoint_kind": "https" },
+      "template_id": "azure-openai",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "/client/v4/accounts",
+        "chat_path": "/ai/v1/chat/completions",
+        "codec": "cloudflare-openai",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "resource-https",
+        "models_path": null,
+        "stream": false
+      },
+      "provider_id": "cloudflare-workers-ai",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/"],
+        "base_path": ["https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/"],
+        "chat_path": ["https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/"],
+        "codec": ["https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/"],
+        "models_path": ["https://developers.cloudflare.com/api/resources/ai/subresources/models/methods/list/"],
+        "origin": ["https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "https://api.cloudflare.com", "endpoint_kind": "https" },
+      "template_id": "cloudflare-workers-ai",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "fixed-https",
+        "models_path": "/models",
+        "stream": false
+      },
+      "provider_id": "deepseek",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://api-docs.deepseek.com/api/create-chat-completion"],
+        "base_path": ["https://api-docs.deepseek.com/zh-cn/"],
+        "chat_path": ["https://api-docs.deepseek.com/api/create-chat-completion"],
+        "codec": ["https://api-docs.deepseek.com/zh-cn/"],
+        "models_path": ["https://api-docs.deepseek.com/api/list-models"],
+        "origin": ["https://api-docs.deepseek.com/zh-cn/"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "https://api.deepseek.com", "endpoint_kind": "https" },
+      "template_id": "deepseek",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "fixed-https",
+        "models_path": null,
+        "stream": false
+      },
+      "provider_id": "evolink",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://evolink.ai/docs/en/api-manual/language-series/evolink-auto/evolink-auto-quickstart"],
+        "base_path": ["https://evolink.ai/docs/en/api-manual/language-series/evolink-auto/evolink-auto-quickstart"],
+        "chat_path": ["https://evolink.ai/docs/en/api-manual/language-series/evolink-auto/evolink-auto-quickstart"],
+        "codec": ["https://evolink.ai/docs/en/api-manual/language-series/evolink-auto/evolink-auto-quickstart"],
+        "models_path": ["https://docs.evolink.ai/en/quickstart"],
+        "origin": ["https://evolink.ai/docs/en/api-manual/language-series/evolink-auto/evolink-auto-quickstart"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "https://direct.evolink.ai", "endpoint_kind": "https" },
+      "template_id": "evolink",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "api-key",
+        "base_path": "/v1beta/openai",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "header-api-key", "name": "x-goog-api-key" },
+        "endpoint_policy": "fixed-https",
+        "models_path": "/models",
+        "stream": false
+      },
+      "provider_id": "google-gemini",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://ai.google.dev/gemini-api/docs/api-key"],
+        "base_path": ["https://ai.google.dev/gemini-api/docs/openai"],
+        "chat_path": ["https://ai.google.dev/gemini-api/docs/openai"],
+        "codec": ["https://ai.google.dev/gemini-api/docs/openai"],
+        "models_path": ["https://ai.google.dev/gemini-api/docs/openai"],
+        "origin": ["https://ai.google.dev/gemini-api/docs/openai"]
+      },
+      "template": { "credential_kind": "api-key", "default_origin": "https://generativelanguage.googleapis.com", "endpoint_kind": "https" },
+      "template_id": "google-gemini",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "/openai/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "fixed-https",
+        "models_path": "/models",
+        "stream": false
+      },
+      "provider_id": "groq",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://console.groq.com/docs/api-reference"],
+        "base_path": ["https://console.groq.com/docs/overview"],
+        "chat_path": ["https://console.groq.com/docs/api-reference"],
+        "codec": ["https://console.groq.com/docs/overview"],
+        "models_path": ["https://console.groq.com/docs/api-reference"],
+        "origin": ["https://console.groq.com/docs/overview"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "https://api.groq.com", "endpoint_kind": "https" },
+      "template_id": "groq",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "optional-bearer",
+        "base_path": "/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "https-or-loopback",
+        "models_path": null,
+        "stream": false
+      },
+      "provider_id": "litellm-proxy",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://docs.litellm.ai/docs/proxy/user_keys"],
+        "base_path": ["https://docs.litellm.ai/docs/proxy/user_keys"],
+        "chat_path": ["https://docs.litellm.ai/docs/proxy/user_keys"],
+        "codec": ["https://docs.litellm.ai/"],
+        "models_path": ["https://docs.litellm.ai/docs/proxy/virtual_keys"],
+        "origin": ["https://docs.litellm.ai/docs/proxy/user_keys"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "http://127.0.0.1:4000", "endpoint_kind": "local-http" },
+      "template_id": "litellm-proxy",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "fixed-https",
+        "models_path": "/models",
+        "stream": false
+      },
+      "provider_id": "minimax",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://platform.minimax.io/docs/api-reference/text-chat-openai"],
+        "base_path": ["https://platform.minimax.io/docs/api-reference/text-chat-openai"],
+        "chat_path": ["https://platform.minimax.io/docs/api-reference/text-chat-openai"],
+        "codec": ["https://platform.minimax.io/docs/api-reference/text-chat-openai"],
+        "models_path": ["https://platform.minimax.io/docs/api-reference/models/openai/list-models"],
+        "origin": ["https://platform.minimax.io/docs/token-plan/cursor", "https://platform.minimaxi.com/docs/api-reference/text-chat-openai"]
+      },
+      "template": { "allowed_origins": ["https://api.minimax.io", "https://api.minimaxi.com"], "credential_kind": "bearer", "default_origin": "https://api.minimax.io", "endpoint_kind": "https" },
+      "template_id": "minimax",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "fixed-https",
+        "models_path": null,
+        "stream": false
+      },
+      "provider_id": "modelscope",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://www.modelscope.cn/models/MusePublic/FLUX.1-Kontext-Dev"],
+        "base_path": ["https://www.modelscope.cn/learn/5046"],
+        "chat_path": ["https://www.modelscope.cn/learn/5046"],
+        "codec": ["https://www.modelscope.cn/learn/5046"],
+        "models_path": ["https://modelscope.cn/docs/model-service/API-Inference/intro"],
+        "origin": ["https://www.modelscope.cn/learn/5046"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "https://api-inference.modelscope.cn", "endpoint_kind": "https" },
+      "template_id": "modelscope",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "fixed-https",
+        "models_path": "/models",
+        "stream": false
+      },
+      "provider_id": "moonshot",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://platform.kimi.ai/docs/api/overview"],
+        "base_path": ["https://platform.kimi.ai/docs/api/overview"],
+        "chat_path": ["https://platform.kimi.ai/docs/api/chat"],
+        "codec": ["https://platform.kimi.ai/docs/api/overview"],
+        "models_path": ["https://platform.kimi.ai/docs/api/list-models"],
+        "origin": ["https://platform.kimi.ai/docs/api/overview"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "https://api.moonshot.ai", "endpoint_kind": "https" },
+      "template_id": "moonshot",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "none",
+        "base_path": "/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": null,
+        "endpoint_policy": "loopback",
+        "models_path": "/models",
+        "stream": false
+      },
+      "provider_id": "ollama",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://docs.ollama.com/api/openai-compatibility"],
+        "base_path": ["https://docs.ollama.com/api/openai-compatibility"],
+        "chat_path": ["https://docs.ollama.com/api/openai-compatibility"],
+        "codec": ["https://docs.ollama.com/api/openai-compatibility"],
+        "models_path": ["https://docs.ollama.com/api/openai-compatibility"],
+        "origin": ["https://docs.ollama.com/api/openai-compatibility"]
+      },
+      "template": { "credential_kind": "none", "default_origin": "http://127.0.0.1:11434", "endpoint_kind": "local-http" },
+      "template_id": "ollama",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "optional-bearer",
+        "base_path": "/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "https-or-loopback",
+        "models_path": null,
+        "stream": false
+      },
+      "provider_id": "oneapi",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://github.com/songquanpeng/one-api/blob/main/README.en.md"],
+        "base_path": ["https://github.com/songquanpeng/one-api/blob/main/README.en.md"],
+        "chat_path": ["https://github.com/songquanpeng/one-api/blob/main/README.en.md"],
+        "codec": ["https://github.com/songquanpeng/one-api/blob/main/README.en.md"],
+        "models_path": ["https://github.com/songquanpeng/one-api/blob/main/README.en.md"],
+        "origin": ["https://github.com/songquanpeng/one-api/blob/main/README.en.md"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "http://127.0.0.1:3000", "endpoint_kind": "local-http" },
+      "template_id": "oneapi",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "fixed-https",
+        "models_path": "/models",
+        "stream": false
+      },
+      "provider_id": "openai",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://developers.openai.com/api/reference/overview#authentication"],
+        "base_path": ["https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create"],
+        "chat_path": ["https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create"],
+        "codec": ["https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create"],
+        "models_path": ["https://developers.openai.com/api/reference/resources/models/methods/list"],
+        "origin": ["https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "https://api.openai.com", "endpoint_kind": "https" },
+      "template_id": "openai",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "fixed-https",
+        "models_path": "/models",
+        "stream": false
+      },
+      "provider_id": "pollinations",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://github.com/pollinations/pollinations/blob/main/APIDOCS.md"],
+        "base_path": ["https://github.com/pollinations/pollinations/blob/main/APIDOCS.md"],
+        "chat_path": ["https://github.com/pollinations/pollinations/blob/main/APIDOCS.md"],
+        "codec": ["https://github.com/pollinations/pollinations/blob/main/APIDOCS.md"],
+        "models_path": ["https://github.com/pollinations/pollinations/blob/main/APIDOCS.md"],
+        "origin": ["https://gen.pollinations.ai/docs"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "https://gen.pollinations.ai", "endpoint_kind": "https" },
+      "template_id": "pollinations",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "/api/v3",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "fixed-https",
+        "models_path": null,
+        "stream": false
+      },
+      "provider_id": "volcengine-ark",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://api.volcengine.com/api-docs/view?action=ChatCompletions&serviceCode=ark&version=2024-01-01"],
+        "base_path": ["https://www.volcengine.com/docs/82379/1795150"],
+        "chat_path": ["https://api.volcengine.com/api-docs/view?action=ChatCompletions&serviceCode=ark&version=2024-01-01"],
+        "codec": ["https://www.volcengine.com/docs/82379/1795150"],
+        "models_path": ["https://www.volcengine.com/docs/82379/1795150"],
+        "origin": ["https://www.volcengine.com/docs/82379/1795150"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "https://ark.cn-beijing.volces.com", "endpoint_kind": "https" },
+      "template_id": "volcengine-ark",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "bearer",
+        "base_path": "/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "bearer" },
+        "endpoint_policy": "fixed-https",
+        "models_path": "/models",
+        "stream": false
+      },
+      "provider_id": "xai",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://docs.x.ai/developers/rest-api-reference/inference"],
+        "base_path": ["https://docs.x.ai/developers/rest-api-reference/inference/chat"],
+        "chat_path": ["https://docs.x.ai/developers/rest-api-reference/inference/chat"],
+        "codec": ["https://docs.x.ai/developers/rest-api-reference/inference"],
+        "models_path": ["https://docs.x.ai/developers/rest-api-reference/inference/models"],
+        "origin": ["https://docs.x.ai/developers/rest-api-reference/inference"]
+      },
+      "template": { "credential_kind": "bearer", "default_origin": "https://api.x.ai", "endpoint_kind": "https" },
+      "template_id": "xai",
+      "template_version": 1
+    },
+    {
+      "binding": {
+        "auth": "api-key",
+        "base_path": "/v1",
+        "chat_path": "/chat/completions",
+        "codec": "openai-chat",
+        "credential_placement": { "kind": "header-api-key", "name": "api-key" },
+        "endpoint_policy": "fixed-https",
+        "models_path": "/models",
+        "stream": false
+      },
+      "provider_id": "xiaomi-mimo",
+      "reviewed_at": "2026-08-15",
+      "sources": {
+        "auth": ["https://mimo.mi.com/docs/en-US/api/chat/openai-api"],
+        "base_path": ["https://mimo.mi.com/docs/en-US/quick-start/summary/first-api-call"],
+        "chat_path": ["https://mimo.mi.com/docs/en-US/api/chat/openai-api"],
+        "codec": ["https://mimo.mi.com/docs/en-US/api/chat/openai-api"],
+        "models_path": ["https://mimo.mi.com/docs/en-US/api/model/list-models"],
+        "origin": ["https://mimo.mi.com/docs/en-US/quick-start/summary/first-api-call"]
+      },
+      "template": { "credential_kind": "api-key", "default_origin": "https://api.xiaomimimo.com", "endpoint_kind": "https" },
+      "template_id": "xiaomi-mimo",
+      "template_version": 1
+    }
+  ],
+  "schema_version": 1
+}

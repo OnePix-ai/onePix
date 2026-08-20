@@ -35,6 +35,25 @@ export function readUtilityAgentFixtureSetting(
   throw new TypeError("Utility Agent fixture setting is invalid");
 }
 
+export function readUtilityProviderTaskFixtureSetting(
+  modeValue: unknown,
+  e2eModeValue: unknown,
+  fixtureCapabilities: boolean,
+  value: unknown,
+): boolean {
+  const mode = parseUtilityExecutionMode(modeValue);
+  if (
+    mode === "packaged" ||
+    e2eModeValue !== "1" ||
+    fixtureCapabilities !== true
+  ) {
+    return false;
+  }
+  if (value === undefined || value === "") return false;
+  if (value === "1") return true;
+  throw new TypeError("Utility provider-task fixture setting is invalid");
+}
+
 export function readUtilityBatchFixtureSetting(
   modeValue: unknown,
   e2eModeValue: unknown,

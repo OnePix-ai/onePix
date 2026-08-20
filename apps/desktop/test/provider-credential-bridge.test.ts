@@ -20,6 +20,8 @@ import {
   ProviderCredentialBridgeClient,
   type CredentialBridgeClientTimer,
 } from "../src/utility/provider/credential-bridge-client.js";
+import { ProviderRemovalReservationBarrier } from
+  "../src/utility/provider/profile-references.js";
 
 const CREDENTIAL_REF =
   "credential_01j00000000000000000000000" as CredentialRef;
@@ -30,6 +32,10 @@ const PURPOSE: CredentialPurpose = {
   kind: "provider-http",
   profile_id: PROFILE_ID,
   provider_id: "openai-compatible",
+};
+const API_KEY_PURPOSE: CredentialPurpose = {
+  ...PURPOSE,
+  authorization: "api-key",
 };
 const KLING_PURPOSE: CredentialPurpose = {
   authorization: "bearer",
@@ -153,10 +159,14 @@ function createClient(
   port: CredentialBridgeMessagePort,
   timer = new ManualTimer(),
   nextRequestId = ids(),
+  removalReservations?: ProviderRemovalReservationBarrier,
 ): ProviderCredentialBridgeClient {
   const client = new ProviderCredentialBridgeClient({
     nextRequestId,
     requestTimeoutMs: 5_000,
+    ...(removalReservations === undefined
+      ? {}
+      : { removalReservations }),
     timer,
   });
   client.attach(BRIDGE_COMMAND, port);
@@ -168,6 +178,64 @@ async function settle(): Promise<void> {
 }
 
 describe("provider credential bridge protocol", () => {
+  it("serializes pending and leased credential resolution against removal", async () => {
+    let resolveSecret: ((bytes: Uint8Array) => void) | undefined;
+    const reservations = new ProviderRemovalReservationBarrier({
+      nextReservationId: () =>
+        "provider_removal_01j00000000000000000000000",
+      references: {
+        async hasCredentialReferences() { return false; },
+        async hasProfileReferences() { return false; },
+      },
+      reservationTimeoutMs: 5_000,
+      timer: {
+        clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+        setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+      },
+    });
+    const ports = channel();
+    const host = new ProviderCredentialBridgeHost({
+      async resolve() {
+        return await new Promise<Uint8Array>((resolve) => {
+          resolveSecret = resolve;
+        });
+      },
+    });
+    host.attach(ports.hostPort);
+    const client = createClient(
+      ports.utilityPort,
+      new ManualTimer(),
+      ids(),
+      reservations,
+    );
+
+    const pending = client.resolve(
+      CREDENTIAL_REF,
+      PURPOSE,
+      new AbortController().signal,
+    );
+    await settle();
+    await expect(reservations.reserveCredential(CREDENTIAL_REF, []))
+      .resolves.toEqual({ referenced: true });
+
+    resolveSecret?.(new TextEncoder().encode("provider-secret"));
+    const lease = await pending;
+    await expect(reservations.reserveCredential(CREDENTIAL_REF, []))
+      .resolves.toEqual({ referenced: true });
+    await lease.use(async () => undefined);
+
+    const reserved = await reservations.reserveCredential(CREDENTIAL_REF, []);
+    expect(reserved.referenced).toBe(false);
+    await expect(client.resolve(
+      CREDENTIAL_REF,
+      PURPOSE,
+      new AbortController().signal,
+    )).rejects.toMatchObject({ code: "CREDENTIAL_REMOVAL_RESERVED" });
+    reservations.release(reserved.reservation_id!);
+    client.dispose();
+    host.dispose();
+  });
+
   it("accepts only exact bounded Main/Utility messages and is not publicly exported", () => {
     expect(credentialBridgeRequestSchema.parse({
       purpose: PURPOSE,
@@ -178,6 +246,17 @@ describe("provider credential bridge protocol", () => {
       purpose: PURPOSE,
       reference: CREDENTIAL_REF,
       request_id: REQUEST_IDS[0],
+      type: "credential.resolve",
+    });
+    expect(credentialBridgeRequestSchema.parse({
+      purpose: API_KEY_PURPOSE,
+      reference: CREDENTIAL_REF,
+      request_id: REQUEST_IDS[1],
+      type: "credential.resolve",
+    })).toEqual({
+      purpose: API_KEY_PURPOSE,
+      reference: CREDENTIAL_REF,
+      request_id: REQUEST_IDS[1],
       type: "credential.resolve",
     });
     expect(() => credentialBridgeRequestSchema.parse({
@@ -239,6 +318,39 @@ describe("provider credential bridge protocol", () => {
     expect([...source]).toEqual(new Array(source.byteLength).fill(0));
     expect(JSON.stringify([BRIDGE_COMMAND])).not.toContain("provider-secret");
     expect(JSON.stringify(events)).not.toContain("provider-secret");
+    client.dispose();
+    host.dispose();
+  });
+
+  it("reports only the exact credential reference while a bridge resolution is pending", async () => {
+    let release: ((bytes: Uint8Array) => void) | undefined;
+    const ports = channel();
+    const host = new ProviderCredentialBridgeHost({
+      async resolve() {
+        return await new Promise<Uint8Array>((resolve) => {
+          release = resolve;
+        });
+      },
+    });
+    host.attach(ports.hostPort);
+    const client = createClient(ports.utilityPort);
+
+    const pendingLease = client.resolve(
+      CREDENTIAL_REF,
+      PURPOSE,
+      new AbortController().signal,
+    );
+    await settle();
+
+    expect(host.hasPendingReference(CREDENTIAL_REF)).toBe(true);
+    expect(host.hasPendingReference(
+      "credential_01j00000000000000000000999" as CredentialRef,
+    )).toBe(false);
+
+    release?.(new TextEncoder().encode("provider-secret"));
+    const lease = await pendingLease;
+    await lease.use(async () => undefined);
+    expect(host.hasPendingReference(CREDENTIAL_REF)).toBe(false);
     client.dispose();
     host.dispose();
   });

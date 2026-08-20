@@ -4,7 +4,7 @@ import {
   MousePointerClick,
   RefreshCw,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   IpcRequest,
@@ -21,10 +21,21 @@ type PreviewRequest = IpcRequest<typeof ipcChannels.templatePreview>;
 type PreviewState = "error" | "idle" | "loading" | "ready";
 type CatalogState = "error" | "loading" | "ready";
 
+export interface TemplateContextProjection {
+  readonly canvasName: string | undefined;
+  readonly onError: () => void;
+  readonly onLoad: () => void;
+  readonly preview: Awaited<ReturnType<Api["templates"]["preview"]>> | undefined;
+  readonly selected: TemplateSummary | undefined;
+  readonly state: PreviewState;
+}
+
 interface TemplatePreviewProps {
   active: boolean;
   api: Api;
+  readonly onContextChange?: (projection: TemplateContextProjection) => void;
   onUseTemplate(template: TemplateSummary): void;
+  readonly showPreview?: boolean;
   utilityReady: boolean;
 }
 
@@ -150,7 +161,9 @@ function ParameterControl({
 export function TemplatePreview({
   active,
   api,
+  onContextChange,
   onUseTemplate,
+  showPreview = true,
   utilityReady,
 }: TemplatePreviewProps): React.JSX.Element {
   const { t } = useI18n();
@@ -287,6 +300,27 @@ export function TemplatePreview({
     selected === undefined
       ? undefined
       : `${selected.canvas.width}x${selected.canvas.height}`;
+  const previewLoaded = useCallback((): void => setPreviewState("ready"), []);
+  const previewFailed = useCallback((): void => setPreviewState("error"), []);
+
+  useEffect(() => {
+    onContextChange?.({
+      canvasName,
+      onError: previewFailed,
+      onLoad: previewLoaded,
+      preview,
+      selected,
+      state: previewState,
+    });
+  }, [
+    canvasName,
+    onContextChange,
+    preview,
+    previewFailed,
+    previewLoaded,
+    previewState,
+    selected,
+  ]);
 
   return (
     <section
@@ -334,7 +368,7 @@ export function TemplatePreview({
         ) : null}
 
         {catalogState === "ready" && selected !== undefined ? (
-          <div className="template-grid">
+          <div className={`template-grid${showPreview ? "" : " template-grid--catalog-only"}`}>
             <div className="template-controls">
               <label className="parameter-field">
                 <span>{t("templates.selection")}</span>
@@ -374,38 +408,58 @@ export function TemplatePreview({
               </button>
             </div>
 
-            <div
-              aria-busy={previewState === "loading"}
-              className="preview-stage"
-              data-canvas={canvasName}
-            >
-              {preview === undefined ? null : (
-                <img
-                  alt={selected.displayName}
-                  onError={() => setPreviewState("error")}
-                  onLoad={() => setPreviewState("ready")}
-                  src={previewUrl(preview.id, preview.digest)}
-                />
-              )}
-              {previewState === "loading" ? (
-                <div className="preview-state" role="status">
-                  <LoaderCircle aria-hidden="true" className="spin" size={20} />
-                  <span>{t("templates.rendering")}</span>
-                </div>
-              ) : null}
-              {previewState === "idle" ? (
-                <div className="preview-state">
-                  <ImageOff aria-hidden="true" size={20} />
-                  <span>{t("templates.previewUnavailable")}</span>
-                </div>
-              ) : null}
-              {previewState === "error" ? (
-                <div className="preview-state" role="alert">
-                  <ImageOff aria-hidden="true" size={20} />
-                  <span>{t("templates.previewFailed")}</span>
-                </div>
-              ) : null}
-            </div>
+            {showPreview ? <TemplateContextPreview projection={{
+              canvasName,
+              onError: previewFailed,
+              onLoad: previewLoaded,
+              preview,
+              selected,
+              state: previewState,
+            }} /> : null}
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+export function TemplateContextPreview({
+  projection,
+}: {
+  readonly projection: TemplateContextProjection;
+}): React.JSX.Element {
+  const { t } = useI18n();
+  return (
+    <section aria-label={t("templates.contextPreview")} className="template-context-preview">
+      <div
+        aria-busy={projection.state === "loading"}
+        className="preview-stage"
+        data-canvas={projection.canvasName}
+      >
+        {projection.preview === undefined || projection.selected === undefined ? null : (
+          <img
+            alt={projection.selected.displayName}
+            onError={projection.onError}
+            onLoad={projection.onLoad}
+            src={previewUrl(projection.preview.id, projection.preview.digest)}
+          />
+        )}
+        {projection.state === "loading" ? (
+          <div className="preview-state" role="status">
+            <LoaderCircle aria-hidden="true" className="spin" size={20} />
+            <span>{t("templates.rendering")}</span>
+          </div>
+        ) : null}
+        {projection.state === "idle" ? (
+          <div className="preview-state">
+            <ImageOff aria-hidden="true" size={20} />
+            <span>{t("templates.previewUnavailable")}</span>
+          </div>
+        ) : null}
+        {projection.state === "error" ? (
+          <div className="preview-state" role="alert">
+            <ImageOff aria-hidden="true" size={20} />
+            <span>{t("templates.previewFailed")}</span>
           </div>
         ) : null}
       </div>

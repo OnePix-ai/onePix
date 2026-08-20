@@ -11,6 +11,7 @@ import {
   providerSnapshotIdSchema,
   ProviderOperationError,
   safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   type CredentialRef,
   type GenerationArtifactRef,
   type GenerationTaskId,
@@ -19,6 +20,7 @@ import {
   type ProviderProfileId,
   type ProviderSnapshotId,
   type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import { z } from "zod";
 
@@ -38,7 +40,8 @@ const MAX_SNAPSHOT_DEPTH = 64;
 const MAX_SNAPSHOT_NODES = 100_000;
 const MAX_ARRAY_ITEMS = 10_000;
 const MAX_STRING_LENGTH = 1_048_576;
-const SCHEMA_VERSION = 1 as const;
+const LEGACY_SCHEMA_VERSION = 1 as const;
+const SCHEMA_VERSION = 2 as const;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const trustedDocuments = new WeakSet<object>();
 const trustedRecoveries = new WeakSet<object>();
@@ -65,7 +68,7 @@ export interface DirectMediaTaskIdentity {
 
 export interface DirectMediaTaskProfileSnapshot {
   readonly digest: string;
-  readonly value: SafeProviderProfile;
+  readonly value: SafeProviderProfileV4;
 }
 
 export interface DirectMediaTaskModelSnapshot {
@@ -96,12 +99,19 @@ export interface DirectMediaTaskBindingDocument {
   readonly schema_version: typeof SCHEMA_VERSION;
 }
 
+interface StoredDirectMediaTaskBindingDocument {
+  readonly bindings: readonly (
+    DirectMediaTaskRecovery | LegacyDirectMediaTaskRecovery
+  )[];
+  readonly schema_version: typeof SCHEMA_VERSION;
+}
+
 export interface DirectMediaTaskBindInput {
   readonly credential_ref: CredentialRef;
   readonly external_task_ref: string;
   readonly model: ModelDescriptor;
   readonly operation?: DirectMediaOperation;
-  readonly profile: SafeProviderProfile;
+  readonly profile: SafeProviderProfileV4;
   readonly protocol: DirectMediaProtocolBinding;
   readonly snapshot: ProviderConfigSnapshot;
   readonly task_id: GenerationTaskId;
@@ -114,7 +124,7 @@ export interface DirectMediaTaskTransition {
 }
 
 export interface DirectMediaTaskRecoveryQuery {
-  readonly snapshot_id: ProviderSnapshotId;
+  readonly snapshot: ProviderConfigSnapshot;
   readonly task_id: GenerationTaskId;
 }
 
@@ -173,13 +183,13 @@ implements DirectMediaTaskBindingStore {
       const recovery = createDirectMediaTaskRecovery(input);
       const key = directMediaTaskIdentityKey(recovery);
       await this.#persistence.update((current) => {
-        const document = parseDocument(current);
+        const document = parseStoredDocument(current);
         if (document.bindings.some(
-          (candidate) => directMediaTaskIdentityKey(candidate) === key,
+          (candidate) => identityKey(candidate.identity) === key,
         )) {
           throw invalidBinding();
         }
-        return createDirectMediaTaskBindingDocument([
+        return createStoredDocument([
           ...document.bindings,
           recovery,
         ]);
@@ -193,12 +203,27 @@ implements DirectMediaTaskBindingStore {
   ): Promise<readonly DirectMediaTaskRecovery[]> {
     return storeOperation(async () => {
       const query = verifyDirectMediaTaskRecoveryQuery(input);
-      const document = parsePersistedDocumentFresh(
-        await this.#persistence.load(),
-      );
-      return Object.freeze(document.bindings.filter((candidate) =>
+      let document: StoredDirectMediaTaskBindingDocument | undefined;
+      await this.#persistence.update((current) => {
+        const stored = parseStoredDocument(current);
+        const legacySnapshotId = projectedLegacySnapshotId(query.snapshot);
+        document = createStoredDocument(stored.bindings.map((binding) => {
+          if (
+            binding.schema_version !== LEGACY_SCHEMA_VERSION ||
+            binding.identity.task_id !== query.task_id
+          ) return binding;
+          if (binding.identity.snapshot_id !== legacySnapshotId) {
+            throw invalidBinding();
+          }
+          return migrateLegacyRecovery(binding, query.snapshot);
+        }));
+        return document;
+      });
+      if (document === undefined) throw invalidBinding();
+      return Object.freeze(document.bindings.filter(isCurrentStoredRecovery).filter((candidate) =>
+        candidate.schema_version === SCHEMA_VERSION &&
         candidate.identity.task_id === query.task_id &&
-        candidate.identity.snapshot_id === query.snapshot_id &&
+        candidate.identity.snapshot_id === query.snapshot.snapshot_id &&
         (candidate.state === "submitted" || candidate.state === "polling")
       ));
     });
@@ -206,7 +231,7 @@ implements DirectMediaTaskBindingStore {
 
   async require(input: DirectMediaTaskIdentity): Promise<DirectMediaTaskRecovery> {
     return storeOperation(async () => requireDirectMediaTaskRecovery(
-      parseDocument(await this.#persistence.load()),
+      currentDocument(parseStoredDocument(await this.#persistence.load())),
       input,
     ));
   }
@@ -218,9 +243,9 @@ implements DirectMediaTaskBindingStore {
       const transition = verifyDirectMediaTaskTransition(input);
       let updated: DirectMediaTaskRecovery | undefined;
       await this.#persistence.update((current) => {
-        const document = parseDocument(current);
+        const document = parseStoredDocument(current);
         const recovery = requireDirectMediaTaskRecovery(
-          document,
+          currentDocument(document),
           transition.identity,
         );
         updated = transitionDirectMediaTaskRecovery(recovery, transition);
@@ -247,17 +272,17 @@ implements DirectMediaTaskBindingStore {
       if (!durable) throw invalidBinding();
       let completed: DirectMediaTaskRecovery | undefined;
       await this.#persistence.update((current) => {
-        const document = parseDocument(current);
+        const document = parseStoredDocument(current);
         const recovery = requireDirectMediaTaskRecovery(
-          document,
+          currentDocument(document),
           completion.identity,
         );
         if (recovery.state !== completion.expected_state) throw invalidBinding();
         completed = recovery;
         const key = directMediaTaskIdentityKey(recovery);
-        return createDirectMediaTaskBindingDocument(
+        return createStoredDocument(
           document.bindings.filter(
-            (candidate) => directMediaTaskIdentityKey(candidate) !== key,
+            (candidate) => identityKey(candidate.identity) !== key,
           ),
         );
       });
@@ -279,6 +304,11 @@ const identityObjectSchema = z.object({
 }).strict();
 
 const taskProfileSnapshotObjectSchema = z.object({
+  digest: z.string().regex(SHA256_PATTERN),
+  value: safeProviderProfileV4Schema,
+}).strict();
+
+const legacyTaskProfileSnapshotObjectSchema = z.object({
   digest: z.string().regex(SHA256_PATTERN),
   value: safeProviderProfileSchema,
 }).strict();
@@ -306,12 +336,17 @@ const recoveryObjectSchema = z.object({
   state: directMediaTaskBindingStateSchema,
 }).strict();
 
+const legacyRecoveryObjectSchema = recoveryObjectSchema.extend({
+  profile: legacyTaskProfileSnapshotObjectSchema,
+  schema_version: z.literal(LEGACY_SCHEMA_VERSION),
+}).strict();
+
 const bindInputObjectSchema = z.object({
   credential_ref: credentialRefSchema,
   external_task_ref: opaqueExternalTaskRefSchema,
   model: modelDescriptorSchema,
   operation: directMediaOperationSchema.optional(),
-  profile: safeProviderProfileSchema,
+  profile: safeProviderProfileV4Schema,
   protocol: directMediaProtocolBindingSchema,
   snapshot: z.unknown(),
   task_id: generationTaskIdSchema,
@@ -322,6 +357,11 @@ const documentObjectSchema = z.object({
   schema_version: z.literal(SCHEMA_VERSION),
 }).strict();
 
+const legacyDocumentObjectSchema = z.object({
+  bindings: z.array(z.unknown()).max(MAX_BINDINGS),
+  schema_version: z.literal(LEGACY_SCHEMA_VERSION),
+}).strict();
+
 const transitionObjectSchema = z.object({
   expected_state: directMediaTaskBindingStateSchema,
   identity: identityObjectSchema,
@@ -329,7 +369,7 @@ const transitionObjectSchema = z.object({
 }).strict();
 
 const recoveryQueryObjectSchema = z.object({
-  snapshot_id: providerSnapshotIdSchema,
+  snapshot: z.unknown(),
   task_id: generationTaskIdSchema,
 }).strict();
 
@@ -357,7 +397,7 @@ export function createDirectMediaTaskRecovery(
   return guardBinding(() => {
     const input = bindInputObjectSchema.parse(snapshotData(inputValue));
     const registrySnapshot = verifyProviderConfigSnapshot(input.snapshot);
-    const profile = freezeValue(input.profile) as SafeProviderProfile;
+    const profile = freezeValue(input.profile) as SafeProviderProfileV4;
     const model = freezeValue(input.model) as ModelDescriptor;
     const protocol = verifyDirectMediaProtocolBinding(input.protocol);
     const profileDigest = digestProfile(profile);
@@ -413,11 +453,11 @@ export function verifyDirectMediaTaskRecovery(value: unknown): DirectMediaTaskRe
   return guardBinding(() => verifyRecoveryInternal(value));
 }
 
-export function directMediaTaskProfileDigest(value: SafeProviderProfile): string {
+export function directMediaTaskProfileDigest(value: SafeProviderProfileV4): string {
   return guardBinding(() => {
-    const profile = safeProviderProfileSchema.parse(
+    const profile = safeProviderProfileV4Schema.parse(
       snapshotData(value),
-    ) as SafeProviderProfile;
+    ) as SafeProviderProfileV4;
     return digestProfile(profile);
   });
 }
@@ -475,36 +515,71 @@ function createVerifiedDocument(
     return verified;
 }
 
-function parseDocument(
+function parseStoredDocument(
   value: unknown | undefined,
-): DirectMediaTaskBindingDocument {
-  return value === undefined
-    ? createDirectMediaTaskBindingDocument([])
-    : verifyDirectMediaTaskBindingDocument(value);
+): StoredDirectMediaTaskBindingDocument {
+  if (value === undefined) return createStoredDocument([]);
+  const fresh = snapshotData(value);
+  const current = documentObjectSchema.safeParse(fresh);
+  if (current.success) {
+    return createStoredDocument(current.data.bindings.map((binding) => {
+      const version = isPlainSnapshotRecord(binding)
+        ? binding.schema_version
+        : undefined;
+      if (version === SCHEMA_VERSION) return verifyRecoveryInternal(binding);
+      if (version === LEGACY_SCHEMA_VERSION) return verifyLegacyRecoveryInternal(binding);
+      throw invalidBinding();
+    }));
+  }
+  const legacy = legacyDocumentObjectSchema.parse(fresh);
+  return createStoredDocument(legacy.bindings.map(verifyLegacyRecoveryInternal));
 }
 
-function parsePersistedDocumentFresh(
-  value: unknown | undefined,
+function createStoredDocument(
+  bindings: readonly (DirectMediaTaskRecovery | LegacyDirectMediaTaskRecovery)[],
+): StoredDirectMediaTaskBindingDocument {
+  const keys = new Set<string>();
+  const records = [...bindings];
+  for (const binding of records) {
+    const key = identityKey(binding.identity);
+    if (keys.has(key)) throw invalidBinding();
+    keys.add(key);
+  }
+  records.sort((left, right) => compareIdentityKeys(left.identity, right.identity));
+  return Object.freeze({
+    bindings: Object.freeze(records),
+    schema_version: SCHEMA_VERSION,
+  });
+}
+
+function currentDocument(
+  stored: StoredDirectMediaTaskBindingDocument,
 ): DirectMediaTaskBindingDocument {
-  return value === undefined
-    ? createDirectMediaTaskBindingDocument([])
-    : verifyDirectMediaTaskBindingDocument(snapshotData(value));
+  return createDirectMediaTaskBindingDocument(stored.bindings.flatMap((binding) =>
+    binding.schema_version === SCHEMA_VERSION ? [binding] : []
+  ));
 }
 
 function replaceRecovery(
-  document: DirectMediaTaskBindingDocument,
+  document: StoredDirectMediaTaskBindingDocument,
   replacement: DirectMediaTaskRecovery,
-): DirectMediaTaskBindingDocument {
+): StoredDirectMediaTaskBindingDocument {
   const key = directMediaTaskIdentityKey(replacement);
   let replaced = false;
   const bindings = document.bindings.map((candidate) => {
-    if (directMediaTaskIdentityKey(candidate) !== key) return candidate;
+    if (identityKey(candidate.identity) !== key) return candidate;
     if (replaced) throw invalidBinding();
     replaced = true;
     return replacement;
   });
   if (!replaced) throw invalidBinding();
-  return createDirectMediaTaskBindingDocument(bindings);
+  return createStoredDocument(bindings);
+}
+
+function isCurrentStoredRecovery(
+  value: DirectMediaTaskRecovery | LegacyDirectMediaTaskRecovery,
+): value is DirectMediaTaskRecovery {
+  return value.schema_version === SCHEMA_VERSION;
 }
 
 export function directMediaTaskIdentityKey(
@@ -547,9 +622,13 @@ export function verifyDirectMediaTaskTransition(
 export function verifyDirectMediaTaskRecoveryQuery(
   value: unknown,
 ): DirectMediaTaskRecoveryQuery {
-  return guardBinding(() => freezeValue(
-    recoveryQueryObjectSchema.parse(snapshotData(value)),
-  ) as DirectMediaTaskRecoveryQuery);
+  return guardBinding(() => {
+    const query = recoveryQueryObjectSchema.parse(snapshotData(value));
+    return Object.freeze({
+      snapshot: verifyProviderConfigSnapshot(query.snapshot),
+      task_id: query.task_id,
+    });
+  });
 }
 
 export function transitionDirectMediaTaskRecovery(
@@ -625,13 +704,149 @@ export const directMediaTaskCompletionSchema = verifierSchema(
 );
 
 type DirectMediaTaskRecoveryBody = Omit<DirectMediaTaskRecovery, "binding_digest">;
+type LegacyDirectMediaTaskRecovery = z.infer<typeof legacyRecoveryObjectSchema>;
+type LegacyDirectMediaTaskRecoveryBody = Omit<
+  LegacyDirectMediaTaskRecovery,
+  "binding_digest"
+>;
+
+function migrateLegacyRecovery(
+  value: unknown,
+  snapshotValue: ProviderConfigSnapshot,
+): DirectMediaTaskRecovery {
+  const legacy = verifyLegacyRecoveryInternal(value);
+  const snapshot = verifyProviderConfigSnapshot(snapshotValue);
+  if (legacy.identity.snapshot_id !== projectedLegacySnapshotId(snapshot)) {
+    throw invalidBinding();
+  }
+  const profiles = snapshot.profiles.filter((profile) =>
+    profile.profile_id === legacy.identity.profile_id &&
+    canonicalProviderJson(projectLegacyProfile(profile)) ===
+      canonicalProviderJson(legacy.profile.value)
+  );
+  if (profiles.length !== 1) throw invalidBinding();
+  const profile = profiles[0]!;
+  const models = profile.models.filter((model) =>
+    canonicalProviderJson(model) === canonicalProviderJson(legacy.model.value)
+  );
+  if (models.length !== 1) throw invalidBinding();
+  const current = createDirectMediaTaskRecovery({
+    credential_ref: legacy.credential_ref,
+    external_task_ref: legacy.identity.external_task_ref,
+    model: models[0]!,
+    ...(legacy.operation === undefined ? {} : { operation: legacy.operation }),
+    profile,
+    protocol: legacy.protocol,
+    snapshot,
+    task_id: legacy.identity.task_id,
+  });
+  if (legacy.state === "submitted") return current;
+  return transitionDirectMediaTaskRecovery(current, {
+    expected_state: "submitted",
+    identity: current.identity,
+    next_state: legacy.state,
+  });
+}
+
+function verifyLegacyRecoveryInternal(value: unknown): LegacyDirectMediaTaskRecovery {
+  const recovery = legacyRecoveryObjectSchema.parse(snapshotData(value));
+  const profile = freezeValue(recovery.profile.value) as SafeProviderProfile;
+  const model = freezeValue(recovery.model.value) as ModelDescriptor;
+  const protocol = verifyDirectMediaProtocolBinding(recovery.protocol);
+  const identity = verifyIdentityInternal(recovery.identity);
+  const profileDigest = digestLegacyProfile(profile);
+  const modelDigest = digestModel(model);
+  const registryDigest = snapshotDigest(recovery.registry_snapshot.snapshot_id);
+  if (
+    recovery.profile.digest !== profileDigest ||
+    recovery.model.digest !== modelDigest ||
+    recovery.registry_snapshot.digest !== registryDigest ||
+    identity.snapshot_id !== recovery.registry_snapshot.snapshot_id ||
+    identity.protocol_digest !== protocol.digest ||
+    identity.provider_id !== profile.provider_id ||
+    identity.profile_id !== profile.profile_id ||
+    identity.model_id !== model.model_id ||
+    identity.model_version !== model.version ||
+    profile.provider_id !== model.provider_id ||
+    profile.adapter.id !== model.adapter.id ||
+    profile.adapter.version !== model.adapter.version ||
+    protocol.provider_id !== model.provider_id ||
+    protocol.model_id !== model.model_id ||
+    protocol.model_version !== model.version ||
+    protocol.adapter.id !== model.adapter.id ||
+    protocol.adapter.version !== model.adapter.version ||
+    !model.capabilities.includes(protocol.capability) ||
+    !profile.enabled ||
+    !model.verified ||
+    profile.credential_ref !== recovery.credential_ref ||
+    profile.credential_kind === "none" ||
+    protocol.submission === "synchronous"
+  ) throw invalidBinding();
+  const matchingModels = profile.models.filter(
+    (candidate) => digestModel(candidate) === modelDigest,
+  );
+  if (
+    matchingModels.length !== 1 ||
+    canonicalProviderJson(matchingModels[0]) !== canonicalProviderJson(model)
+  ) throw invalidBinding();
+  const body: LegacyDirectMediaTaskRecoveryBody = {
+    credential_ref: recovery.credential_ref,
+    identity,
+    model: recovery.model,
+    ...(recovery.operation === undefined ? {} : { operation: recovery.operation }),
+    profile: recovery.profile,
+    protocol,
+    registry_snapshot: {
+      digest: registryDigest,
+      snapshot_id: recovery.registry_snapshot.snapshot_id,
+    },
+    schema_version: LEGACY_SCHEMA_VERSION,
+    state: recovery.state,
+  };
+  if (
+    recovery.binding_digest !==
+      digestCanonical("onepix-direct-media-task-binding-v1", body)
+  ) throw invalidBinding();
+  return freezeValue({
+    ...body,
+    binding_digest: recovery.binding_digest,
+  }) as LegacyDirectMediaTaskRecovery;
+}
+
+function projectedLegacySnapshotId(snapshot: ProviderConfigSnapshot): ProviderSnapshotId {
+  const defaults = Object.fromEntries(Object.entries(snapshot.defaults).map(
+    ([capability, selection]) => {
+      if (selection === undefined) return [capability, selection];
+      const { profile_id: _profileId, ...legacy } = selection;
+      return [capability, legacy];
+    },
+  ));
+  const digest = createHash("sha256").update(canonicalProviderJson({
+    defaults,
+    profiles: snapshot.profiles.map(projectLegacyProfile),
+    revision: snapshot.revision,
+    schema_version: 3,
+  }), "utf8").digest("hex");
+  return providerSnapshotIdSchema.parse(`provider_snapshot_${digest}`);
+}
+
+function projectLegacyProfile(profile: SafeProviderProfileV4): SafeProviderProfile {
+  const {
+    alias: _alias,
+    config: _config,
+    template_id: _templateId,
+    template_version: _templateVersion,
+    ...legacy
+  } = profile;
+  return safeProviderProfileSchema.parse(legacy) as SafeProviderProfile;
+}
 
 function verifyRecoveryInternal(value: unknown): DirectMediaTaskRecovery {
   if (isTrustedObject(value, trustedRecoveries)) {
     return value as DirectMediaTaskRecovery;
   }
   const recovery = recoveryObjectSchema.parse(snapshotData(value));
-  const profile = freezeValue(recovery.profile.value) as SafeProviderProfile;
+  const profile = freezeValue(recovery.profile.value) as SafeProviderProfileV4;
   const model = freezeValue(recovery.model.value) as ModelDescriptor;
   const protocol = verifyDirectMediaProtocolBinding(recovery.protocol);
   const identity = verifyIdentityInternal(recovery.identity);
@@ -735,7 +950,11 @@ function recoveryBody(
   };
 }
 
-function digestProfile(value: SafeProviderProfile): string {
+function digestProfile(value: SafeProviderProfileV4): string {
+  return digestCanonical("onepix-direct-media-task-profile-v2", value);
+}
+
+function digestLegacyProfile(value: SafeProviderProfile): string {
   return digestCanonical("onepix-direct-media-task-profile-v1", value);
 }
 
@@ -744,7 +963,7 @@ function digestModel(value: ModelDescriptor): string {
 }
 
 function digestRecoveryBody(value: DirectMediaTaskRecoveryBody): string {
-  return digestCanonical("onepix-direct-media-task-binding-v1", value);
+  return digestCanonical("onepix-direct-media-task-binding-v2", value);
 }
 
 function digestCanonical(domain: string, value: unknown): string {

@@ -259,10 +259,11 @@ export function assertReleaseHardeningDispatchPolicy(value) {
   });
 }
 
-function reviewedRunStep(name, run, env) {
-  return Object.freeze(env === undefined
+function reviewedRunStep(name, run, env, condition) {
+  const step = env === undefined
     ? { name, run }
-    : { env: Object.freeze(env), name, run });
+    : { env: Object.freeze(env), name, run };
+  return Object.freeze(condition === undefined ? step : { ...step, if: condition });
 }
 
 function reviewedActionStep(uses, withInputs, name) {
@@ -347,16 +348,45 @@ const protectedWorkflowSteps = Object.freeze({
       cache: "pnpm",
       "cache-dependency-path": "pnpm-lock.yaml",
     }),
+    reviewedRunStep(
+      "Install pinned Rust toolchain",
+      "rustup toolchain install 1.85.1 --profile minimal --target ${{ matrix.rust_target }}",
+    ),
     reviewedRunStep("Install dependencies", "pnpm install --frozen-lockfile"),
     reviewedRunStep("Install Electron binary", "pnpm electron:install"),
     reviewedRunStep(
       "Provision target FFmpeg",
       "pnpm ffmpeg:provision -- --target ${{ matrix.runtime_target }}",
+      undefined,
+      "matrix.runtime_target != 'linux-x64'",
     ),
     reviewedRunStep(
       "Verify target media runtime",
       "pnpm ffmpeg:verify -- --target ${{ matrix.runtime_target }}",
+      undefined,
+      "matrix.runtime_target != 'linux-x64'",
     ),
+    reviewedRunStep(
+      "Fetch locked native dependencies",
+      "cargo +1.85.1 fetch --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target ${{ matrix.rust_target }}",
+    ),
+    reviewedRunStep(
+      "Test native filesystem guard",
+      "cargo +1.85.1 test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target ${{ matrix.rust_target }}",
+    ),
+    reviewedRunStep(
+      "Build native filesystem guard",
+      "pnpm native-fs-guard:build -- --target ${{ matrix.runtime_target }}",
+    ),
+    reviewedRunStep(
+      "Verify native filesystem guard",
+      "pnpm native-fs-guard:verify -- --target ${{ matrix.runtime_target }}",
+    ),
+    reviewedRunStep(
+      "Smoke native filesystem guard",
+      "pnpm native-fs-guard:smoke -- --target ${{ matrix.runtime_target }} --output trusted/${{ matrix.runtime_target }}/native-smoke.json",
+    ),
+    reviewedRunStep("Verify native supply-chain inventory", "pnpm supply-chain:check"),
     reviewedRunStep("Check production templates", "pnpm templates:check"),
     reviewedRunStep("Build desktop application", "pnpm --filter @onepix/desktop build"),
     reviewedRunStep(
@@ -364,15 +394,20 @@ const protectedWorkflowSteps = Object.freeze({
       "pnpm package:release:${{ matrix.package_script }}",
     ),
     reviewedRunStep(
-      "Verify target and collect lifecycle evidence",
-      [
-        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/release/verify-target.mjs verify target-verification-request.json",
-        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/lifecycle.mjs",
-        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/check.mjs update-fixture",
-        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/startup.mjs",
-        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/paired-performance.mjs",
-        "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/long-run.mjs",
-      ].join("\n"),
+      "Verify release target",
+      "node --import ./scripts/register-typescript-relative-loader.mjs scripts/release/verify-target.mjs verify target-verification-request.json",
+    ),
+      reviewedRunStep(
+        "Verify target and collect lifecycle evidence",
+        [
+          "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/lifecycle.mjs",
+          "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/check.mjs update-fixture",
+          "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/startup.mjs",
+          "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/paired-performance.mjs",
+          "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/long-run.mjs",
+        ].join("\n"),
+      undefined,
+      "matrix.runtime_target != 'linux-x64'",
     ),
     reviewedRunStep(
       "Collect target evidence",
@@ -556,16 +591,25 @@ const protectedWorkflowContract = Object.freeze({
               package_script: "mac:x64",
               runner: "macos-15-intel",
               runtime_target: "darwin-x64",
+              rust_target: "x86_64-apple-darwin",
             }),
             Object.freeze({
               package_script: "mac:arm64",
               runner: "macos-15",
               runtime_target: "darwin-arm64",
+              rust_target: "aarch64-apple-darwin",
             }),
             Object.freeze({
               package_script: "win:x64",
               runner: "windows-2025",
               runtime_target: "win32-x64",
+              rust_target: "x86_64-pc-windows-msvc",
+            }),
+            Object.freeze({
+              package_script: "linux:x64",
+              runner: "ubuntu-24.04",
+              runtime_target: "linux-x64",
+              rust_target: "x86_64-unknown-linux-gnu",
             }),
           ]),
         }),
@@ -820,7 +864,7 @@ async function runCli(args) {
   if (values.length === 2 && values[0] === "verify-workflow") {
     const workflow = parseYaml(await readFile(values[1], "utf8"));
     assertReleaseHardeningWorkflowPolicy(workflow);
-    process.stdout.write("RELEASE_HARDENING_WORKFLOW_POLICY_PASS jobs=5 targets=3\n");
+    process.stdout.write("RELEASE_HARDENING_WORKFLOW_POLICY_PASS jobs=5 targets=4\n");
     return;
   }
   fail(

@@ -20,11 +20,14 @@ import {
   type HistoryTaskSummaryV1,
 } from "@onepix/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
 
 import { HistoryList } from
   "../src/renderer/src/features/history/HistoryList.js";
 import { HistoryDetail } from
   "../src/renderer/src/features/history/HistoryDetail.js";
+import { HistoryPreviewPanel } from
+  "../src/renderer/src/features/history/HistoryPreviewPanel.js";
 import { HistoryToolbar } from
   "../src/renderer/src/features/history/HistoryToolbar.js";
 import { HistoryWorkbench } from
@@ -37,6 +40,7 @@ const LONG_TITLE =
   "Launch reel with a deliberately long title that must wrap without moving row controls";
 const MEDIA_DIGEST = "d".repeat(64);
 const originalMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
+const ignoreDetail = (): void => undefined;
 
 interface Deferred<Value> {
   readonly promise: Promise<Value>;
@@ -212,6 +216,18 @@ function createHistoryApiHarness(): HistoryApiHarness {
       status: "completed",
     });
   const list = vi.fn<OnePixApi["history"]["list"]>().mockResolvedValue(page());
+  const resourceUsage = vi.fn<OnePixApi["history"]["resourceUsage"]>()
+    .mockResolvedValue({
+      active_execution_ms: 0,
+      cache_eligible_lookups: null,
+      cache_hits: null,
+      first_response_ms: null,
+      generation_requests: 0,
+      input_tokens: null,
+      output_tokens: null,
+      schema_version: 1,
+      token_reporting: "not_applicable",
+    });
   const saveVideo = vi.fn<OnePixApi["history"]["saveVideo"]>()
     .mockResolvedValue({
       display_name: "launch-reel.mp4",
@@ -219,7 +235,7 @@ function createHistoryApiHarness(): HistoryApiHarness {
       status: "saved",
     });
   return {
-    api: { deleteTask, exportTask, get, importLegacy, list, saveVideo },
+    api: { deleteTask, exportTask, get, importLegacy, list, resourceUsage, saveVideo },
     deleteTask,
     exportTask,
     get,
@@ -266,6 +282,30 @@ function installMatchMedia(initialMatches: boolean): {
       for (const listener of listeners) listener(event);
     },
   };
+}
+
+function ControlledHistoryWorkbench({
+  api,
+  group = { kind: "other" },
+  utilityReady,
+}: {
+  readonly api: OnePixApi["history"];
+  readonly group?: NonNullable<HistoryListQueryV1["group"]>;
+  readonly utilityReady: boolean;
+}): React.JSX.Element {
+  const [selectedTaskId, setSelectedTaskId] = useState<
+    HistoryTaskSummaryV1["task_id"] | undefined
+  >();
+  return (
+    <HistoryWorkbench
+      api={api}
+      group={group}
+      onDetailChange={ignoreDetail}
+      onTaskSelected={setSelectedTaskId}
+      selectedTaskId={selectedTaskId}
+      utilityReady={utilityReady}
+    />
+  );
 }
 
 afterEach(() => {
@@ -719,17 +759,67 @@ describe("HistoryDetail", () => {
   });
 });
 
+describe("HistoryPreviewPanel", () => {
+  it("bounds a 10,000-frame context preview to 24 nodes and reveals fixed batches", async () => {
+    const base = detail();
+    const value: HistoryDetailV1 = {
+      ...base,
+      frames: Array.from({ length: 10_000 }, (_, index) => ({
+        ...base.frames[index % base.frames.length]!,
+        index,
+      })),
+      summary: { ...base.summary, frame_count: 10_000 },
+    };
+    render(<HistoryPreviewPanel detail={value} onMediaFailure={vi.fn()} />);
+
+    expect(document.querySelectorAll(".history-preview-frames > *")).toHaveLength(24);
+    await userEvent.click(screen.getByRole("button", { name: "Show more frames" }));
+    expect(document.querySelectorAll(".history-preview-frames > *")).toHaveLength(48);
+  });
+});
+
 describe("HistoryWorkbench", () => {
+  it("controls project/Other grouping, resets the page, and exposes import only for Other", async () => {
+    const harness = createHistoryApiHarness();
+    const projectId = `project_${"a".repeat(26)}`;
+    const { rerender } = render(
+      <ControlledHistoryWorkbench
+        api={harness.api}
+        group={{ kind: "project", project_id: projectId }}
+        utilityReady
+      />,
+    );
+    await waitFor(() => expect(harness.list).toHaveBeenCalledWith(expect.objectContaining({
+      group: { kind: "project", project_id: projectId },
+      page: 1,
+    })));
+    expect(screen.queryByRole("button", { name: "Import legacy history" })).toBeNull();
+
+    rerender(
+      <ControlledHistoryWorkbench
+        api={harness.api}
+        group={{ kind: "other" }}
+        utilityReady
+      />,
+    );
+    await waitFor(() => expect(harness.list).toHaveBeenLastCalledWith(expect.objectContaining({
+      group: { kind: "other" },
+      page: 1,
+    })));
+    expect(screen.getAllByRole("button", { name: "Import legacy history" }).length)
+      .toBeGreaterThan(0);
+  });
+
   it("waits for utility readiness and commits search after 250ms", async () => {
     vi.useFakeTimers();
     const harness = createHistoryApiHarness();
-    const { rerender } = render(<HistoryWorkbench
+    const { rerender } = render(<ControlledHistoryWorkbench
       api={harness.api}
       utilityReady={false}
     />);
     expect(harness.list).not.toHaveBeenCalled();
 
-    rerender(<HistoryWorkbench api={harness.api} utilityReady />);
+    rerender(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
     await act(async () => Promise.resolve());
     expect(harness.list).toHaveBeenCalledOnce();
     fireEvent.change(screen.getByLabelText("Search history"), {
@@ -756,7 +846,7 @@ describe("HistoryWorkbench", () => {
     harness.list
       .mockReturnValueOnce(firstList.promise)
       .mockReturnValueOnce(filteredList.promise);
-    render(<HistoryWorkbench api={harness.api} utilityReady />);
+    render(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
 
     await userEvent.selectOptions(screen.getByLabelText("Filter by status"), "failed");
     expect(harness.list).toHaveBeenCalledTimes(2);
@@ -782,7 +872,7 @@ describe("HistoryWorkbench", () => {
     harness.get
       .mockReturnValueOnce(launchDetail.promise)
       .mockReturnValueOnce(customDetail.promise);
-    render(<HistoryWorkbench api={harness.api} utilityReady />);
+    render(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
     await screen.findByRole("button", { name: "Open Launch reel" });
 
     fireEvent.click(screen.getByRole("button", { name: "Open Launch reel" }));
@@ -823,7 +913,7 @@ describe("HistoryWorkbench", () => {
         schema_version: 1,
         status: "completed",
       });
-    render(<HistoryWorkbench api={harness.api} utilityReady />);
+    render(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
     await screen.findByRole("button", { name: "Open Launch reel" });
 
     await userEvent.click(screen.getAllByRole("button", { name: "Import legacy history" })[0]!);
@@ -841,7 +931,7 @@ describe("HistoryWorkbench", () => {
 
   it("reports save and export outcomes without exposing destinations", async () => {
     const harness = createHistoryApiHarness();
-    render(<HistoryWorkbench api={harness.api} utilityReady />);
+    render(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
     await userEvent.click(await screen.findByRole("button", { name: "Open Launch reel" }));
     await screen.findByRole("heading", { name: "Launch reel" });
 
@@ -871,7 +961,7 @@ describe("HistoryWorkbench", () => {
           total: 21,
           total_pages: 2,
         }));
-    render(<HistoryWorkbench api={harness.api} utilityReady />);
+    render(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
     await screen.findByRole("button", { name: "Open Page task 1" });
     await userEvent.click(screen.getByRole("button", { name: "Next page" }));
     await userEvent.click(await screen.findByRole("button", { name: "Open Launch reel" }));
@@ -886,7 +976,7 @@ describe("HistoryWorkbench", () => {
   it("focuses the compact detail, restores its row, and cleans up matchMedia", async () => {
     const media = installMatchMedia(true);
     const harness = createHistoryApiHarness();
-    const workbench = render(<HistoryWorkbench api={harness.api} utilityReady />);
+    const workbench = render(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
     const row = await screen.findByRole("button", { name: "Open Launch reel" });
     await userEvent.click(row);
     const heading = await screen.findByRole("heading", { name: "Launch reel" });
@@ -906,7 +996,7 @@ describe("HistoryWorkbench", () => {
     const harness = createHistoryApiHarness();
     harness.importLegacy.mockReset();
     harness.importLegacy.mockReturnValue(importResult.promise);
-    const workbench = render(<HistoryWorkbench api={harness.api} utilityReady />);
+    const workbench = render(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
     await screen.findByRole("button", { name: "Open Launch reel" });
     const importButton = screen.getAllByRole("button", { name: "Import legacy history" })[0]!;
     fireEvent.click(importButton);

@@ -11,7 +11,15 @@ export {
 export { FileAgentSessionStore } from "./agent-session-store.js";
 export { FileAgentTraceStore } from "./agent-trace-store.js";
 export { FileMemoryStore } from "./file-memory-store.js";
-export { FileDocumentStore } from "./file-document-store.js";
+export {
+  FileLibraryApprovalStore,
+  FileLibraryRecordRepository,
+} from "./library-record-store.js";
+export { FileLibraryAuditStore } from "./library-audit-store.js";
+export {
+  FileDocumentStore,
+  type DocumentCreationReceipt,
+} from "./file-document-store.js";
 export { FsCheckpointStore } from "./checkpoint-store.js";
 export { FsBatchSummaryStore } from "./batch-summary-store.js";
 export {
@@ -20,6 +28,43 @@ export {
 } from "./provider-snapshot-store.js";
 export { FsArtifactStore, MAX_ARTIFACT_BYTES } from "./artifact-store.js";
 export { FsTaskIndex } from "./task-index.js";
+export {
+  FsProjectRepository,
+  type ProjectRecordV1,
+  type ProjectRepository,
+  type StoredProjectV1,
+} from "./project-repository.js";
+export {
+  FsTaskTemplateRepository,
+  TaskTemplateRepositoryError,
+  type TaskTemplateRepository,
+  type TaskTemplateUpdateRecordV1,
+} from "./task-template-repository.js";
+export {
+  FsRenderStyleRepository,
+  RenderStyleRepositoryError,
+  type RenderStyleRepository,
+  type RenderStyleRepositoryErrorCode,
+  type RenderStyleUpdateRecordV1,
+} from "./render-style-repository.js";
+export {
+  FsProjectOutputIntentStore,
+  type ProjectOutputIntentPreparation,
+  type ProjectOutputIntentRecordV1,
+  type ProjectOutputIntentState,
+  type ProjectOutputIntentStore,
+} from "./project-output-intent-store.js";
+export {
+  FsTaskWorkspaceStore,
+  TaskWorkspaceRetryableDeleteError,
+  type TaskWorkspaceOwnership,
+  type TaskWorkspaceStore,
+} from "./task-workspace-store.js";
+export {
+  FsTaskResourceUsageStore,
+  type TaskResourceUsageMutationV1,
+  type TaskResourceUsageStore,
+} from "./task-resource-usage-store.js";
 export {
   LayeredResourceResolver,
   MAX_RESOURCE_BYTES,
@@ -42,6 +87,7 @@ export {
   type HistoryDeletionFileSystem,
   type HistoryDeletionIndex,
   type HistoryDeletionOptions,
+  type HistoryDeletionRepositoryCleanup,
   type HistoryTrashCleanupResult,
 } from "./history-deletion.js";
 export {

@@ -12,13 +12,23 @@ const HISTORY_METHODS = Object.freeze([
   "get",
   "importLegacy",
   "list",
+  "resourceUsage",
   "saveVideo",
+]);
+const TASK_TEMPLATE_METHODS = Object.freeze(["create", "list", "remove", "update"]);
+const RENDER_STYLE_METHODS = Object.freeze([
+  "create",
+  "list",
+  "propose",
+  "remove",
+  "update",
 ]);
 const LOCALE_PREFERENCES = Object.freeze(["system", "en-US", "zh-CN"]);
 const NAVIGATION_COMPONENTS = Object.freeze([
-  "TaskWorkspace",
-  "TemplatePreview",
+  "NewTaskWorkspace",
   "HistoryWorkbench",
+  "RenderStyleWorkbench",
+  "TaskTemplateWorkbench",
   "SettingsPanel",
 ]);
 const UI_LITERAL_ATTRIBUTES = new Set([
@@ -168,7 +178,7 @@ function assertNavigation(appSource, rendererSources, repositoryRoot) {
     }
   });
   if (sequence.join("\n") !== NAVIGATION_COMPONENTS.join("\n")) {
-    throw new Error("Desktop Workflows Tasks, Templates, History, Settings document order changed");
+    throw new Error("Desktop Workflows route surfaces changed outside the reviewed workspace");
   }
 
   const bandIds = [];
@@ -222,17 +232,47 @@ function assertRendererAuthority(files, repositoryRoot) {
 }
 
 function assertPreloadMethods(source) {
-  assertApiMethods(source, "batch", "health", BATCH_METHODS, "Batch");
-  assertApiMethods(source, "history", "providers", HISTORY_METHODS, "History");
+  assertApiMethods(source, "batch", "health", "health", BATCH_METHODS, "Batch");
+  assertApiMethods(
+    source,
+    "history",
+    "providers",
+    "library",
+    HISTORY_METHODS,
+    "History",
+  );
+  assertApiMethods(
+    source,
+    "renderStyles",
+    "taskTemplates",
+    "task",
+    RENDER_STYLE_METHODS,
+    "Render Style",
+  );
+  assertApiMethods(
+    source,
+    "taskTemplates",
+    "templates",
+    "templates",
+    TASK_TEMPLATE_METHODS,
+    "Task Template",
+  );
 }
 
-function assertApiMethods(source, name, nextName, expectedMethods, label) {
+function assertApiMethods(
+  source,
+  name,
+  nextInterfaceName,
+  nextImplementationName,
+  expectedMethods,
+  label,
+) {
   const interfaceBlock = source.match(new RegExp(
-    `\\n  ${name}:\\s*\\{([\\s\\S]*?)\\n  \\};\\n  ${nextName}:`,
+    `\\n  ${name}:\\s*\\{([\\s\\S]*?)\\n  \\};\\n  ${nextInterfaceName}:`,
     "u",
   ))?.[1];
   const implementationBlock = source.match(new RegExp(
-    `\\n    ${name}:\\s*Object\\.freeze\\(\\{([\\s\\S]*?)\\n    \\}\\),\\n    ${nextName}:`,
+    `\\n    ${name}:\\s*Object\\.freeze\\(\\{([\\s\\S]*?)\\n    \\}\\),\\n    ${nextImplementationName}:`,
     "u",
   ))?.[1];
   if (interfaceBlock === undefined || implementationBlock === undefined) {

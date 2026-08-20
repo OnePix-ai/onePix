@@ -40,14 +40,35 @@ const fixtureCapabilities = readUtilityFixtureCapabilitySetting(
   executionMode,
   process.env.ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES,
 );
+const providerTaskFixtures = readUtilityProviderTaskFixtureSetting(
+  executionMode,
+  process.env.ONEPIX_E2E_TEST_MODE,
+  fixtureCapabilities,
+  process.env.ONEPIX_PROVIDER_TASK_FIXTURES,
+);
 const fixtureDigitalHumanTask = fixtureCapabilities
   ? createUtilityFixtureDigitalHumanServices({})
   : undefined;
 const execution = {
   localTasks: fixtureDigitalHumanTask === undefined ? undefined : {},
-  providerTasks: fixtureCapabilities ? undefined : {},
+  providerTasks: fixtureCapabilities && !providerTaskFixtures ? undefined : {},
 };
 `;
+
+const readProviderTaskFixtureSetting = (
+  mode: string,
+  e2eMode: unknown,
+  fixtureCapabilities: boolean,
+  value: unknown,
+) => {
+  if (value !== undefined && value !== "" && value !== "1") {
+    throw new TypeError("invalid provider-task fixture setting");
+  }
+  return mode === "development" &&
+    e2eMode === "1" &&
+    fixtureCapabilities &&
+    value === "1";
+};
 
 describe("Digital Human pipeline production scan", () => {
   it("keeps the characterization runner and Digital Human pipeline directory free of Python material", async () => {
@@ -70,6 +91,7 @@ describe("Digital Human pipeline production scan", () => {
     await expect(scanDigitalHumanPipelineProductionSources(root, {
       readFixtureSetting: (mode: string, value: unknown) =>
         mode === "development" && value === "1",
+      readProviderTaskFixtureSetting,
       scanBaseline,
     })).resolves.toBe("pass");
     expect(scanBaseline).toHaveBeenCalledWith(root);
@@ -79,20 +101,55 @@ describe("Digital Human pipeline production scan", () => {
     const root = await fixtureRoot();
     await expect(scanDigitalHumanPipelineProductionSources(root, {
       readFixtureSetting: () => true,
+      readProviderTaskFixtureSetting,
       scanBaseline: async () => "pass",
     })).rejects.toThrow("packaged fixture capability");
 
     const unguardedRoot = await fixtureRoot(
       guardedUtilitySource.replace(
-        "providerTasks: fixtureCapabilities ? undefined : {}",
+        "providerTasks: fixtureCapabilities && !providerTaskFixtures ? undefined : {}",
         "providerTasks: {}",
       ),
     );
     await expect(scanDigitalHumanPipelineProductionSources(unguardedRoot, {
       readFixtureSetting: (mode: string, value: unknown) =>
         mode === "development" && value === "1",
+      readProviderTaskFixtureSetting,
       scanBaseline: async () => "pass",
     })).rejects.toThrow("provider registration guard");
+
+    for (const weakened of [
+      guardedUtilitySource.replace(
+        "process.env.ONEPIX_E2E_TEST_MODE",
+        '"1"',
+      ),
+      guardedUtilitySource.replace(
+        "  fixtureCapabilities,\n  process.env.ONEPIX_PROVIDER_TASK_FIXTURES,",
+        "  true,\n  process.env.ONEPIX_PROVIDER_TASK_FIXTURES,",
+      ),
+    ]) {
+      const weakenedRoot = await fixtureRoot(weakened);
+      await expect(scanDigitalHumanPipelineProductionSources(weakenedRoot, {
+        readFixtureSetting: (mode: string, value: unknown) =>
+          mode === "development" && value === "1",
+        readProviderTaskFixtureSetting,
+        scanBaseline: async () => "pass",
+      })).rejects.toThrow("provider-task fixture guard");
+    }
+
+    for (const unsafeReader of [
+      () => true,
+      (mode: string, e2eMode: unknown, fixtureEnabled: boolean, value: unknown) =>
+        mode === "development" && e2eMode === "1" && value === "1" &&
+        !fixtureEnabled,
+    ]) {
+      await expect(scanDigitalHumanPipelineProductionSources(root, {
+        readFixtureSetting: (mode: string, value: unknown) =>
+          mode === "development" && value === "1",
+        readProviderTaskFixtureSetting: unsafeReader,
+        scanBaseline: async () => "pass",
+      })).rejects.toThrow("provider-task fixture capability");
+    }
   });
 
   it("propagates Python and other production material failures from the baseline scan", async () => {
@@ -100,6 +157,7 @@ describe("Digital Human pipeline production scan", () => {
     await expect(scanDigitalHumanPipelineProductionSources(root, {
       readFixtureSetting: (mode: string, value: unknown) =>
         mode === "development" && value === "1",
+      readProviderTaskFixtureSetting,
       scanBaseline: async () => {
         throw new Error("forbidden ProviderVerification Python reference material");
       },

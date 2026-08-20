@@ -23,6 +23,30 @@ function boundedText(maximum: number) {
   });
 }
 
+const textSelectionSchema = capabilitySelectionSchema.superRefine(
+  (selection, context) => {
+    if (selection.workflow_id !== undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "AssetBased Text cannot select a workflow",
+        path: ["workflow_id"],
+      });
+    }
+  },
+);
+
+const analysisSelectionSchema = capabilitySelectionSchema.superRefine(
+  (selection, context) => {
+    if (selection.workflow_id !== undefined) {
+      context.addIssue({
+        code: "custom",
+        message: "AssetBased Vision cannot select a workflow",
+        path: ["workflow_id"],
+      });
+    }
+  },
+);
+
 const assetDisplayNameSchema = z.string().superRefine((value, context) => {
   if (
     value.trim().length === 0 ||
@@ -114,33 +138,35 @@ const normalizedExecutionSchema = z.object({
 }).strict();
 
 export const assetBasedDraftInputSchema = z.object({
-  analysis: capabilitySelectionSchema.optional(),
+  analysis_selection: analysisSelectionSchema,
   animation: draftAnimationSchema.optional(),
   assets: assetListSchema,
   bgm: draftBgmSchema.optional(),
   execution: draftExecutionSchema.optional(),
   intent: boundedText(maxIntentCodePoints).optional(),
-  schema_version: z.literal(1),
-  speech: draftSpeechSchema.optional(),
+  schema_version: z.literal(2),
+  speech: draftSpeechSchema,
   target_duration_seconds: z.number().int().min(15).max(120).optional(),
   template: templateBundleRefSchema.optional(),
   template_params: standardSafeJsonRecordSchema.optional(),
+  text_selection: textSelectionSchema,
   title: boundedText(maxTitleCodePoints).optional(),
   video_fps: z.literal(30).optional(),
 }).strict();
 
 const rawAssetBasedInputSchema = z.object({
-  analysis: capabilitySelectionSchema,
+  analysis_selection: analysisSelectionSchema,
   animation: normalizedAnimationSchema,
   assets: assetListSchema,
   bgm: normalizedBgmSchema,
   execution: normalizedExecutionSchema,
   intent: boundedText(maxIntentCodePoints),
-  schema_version: z.literal(1),
+  schema_version: z.literal(2),
   speech: normalizedSpeechSchema,
   target_duration_seconds: z.number().int().min(15).max(120),
   template: templateBundleRefSchema,
   template_params: standardSafeJsonRecordSchema.nullable(),
+  text_selection: textSelectionSchema,
   title: boundedText(maxTitleCodePoints),
   video_fps: z.literal(30),
 }).strict().superRefine((value, context) => {
@@ -160,7 +186,7 @@ const rawAssetBasedInputSchema = z.object({
   }
 });
 
-export type AssetBasedInputV1 = z.output<typeof rawAssetBasedInputSchema>;
+export type AssetBasedInputV2 = z.output<typeof rawAssetBasedInputSchema>;
 
 const validatedAssetBasedInputs = new WeakSet<object>();
 
@@ -174,15 +200,15 @@ function freezeValidatedAssetBasedInput<T>(value: T): T {
   return value;
 }
 
-export const assetBasedInputSchema: z.ZodType<AssetBasedInputV1> = z
+export const assetBasedInputSchema: z.ZodType<AssetBasedInputV2> = z
   .unknown()
-  .transform((value, context): AssetBasedInputV1 => {
+  .transform((value, context): AssetBasedInputV2 => {
     if (
       value !== null &&
       typeof value === "object" &&
       validatedAssetBasedInputs.has(value)
     ) {
-      return value as AssetBasedInputV1;
+      return value as AssetBasedInputV2;
     }
     const parsed = rawAssetBasedInputSchema.safeParse(value);
     if (!parsed.success) {
@@ -198,5 +224,5 @@ export const assetBasedInputSchema: z.ZodType<AssetBasedInputV1> = z
     return owned;
   });
 
-export type AssetBasedAssetInputV1 = z.output<typeof assetBasedAssetInputSchema>;
-export type AssetBasedDraftInputV1 = z.output<typeof assetBasedDraftInputSchema>;
+export type AssetBasedAssetInputV2 = z.output<typeof assetBasedAssetInputSchema>;
+export type AssetBasedDraftInputV2 = z.output<typeof assetBasedDraftInputSchema>;

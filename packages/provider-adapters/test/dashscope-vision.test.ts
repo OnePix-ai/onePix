@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ProviderOperationError,
   type ModelDescriptor,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   visionAnalysisRequestSchema,
 } from "@onepix/model-ports";
 import {
@@ -42,8 +42,10 @@ const MODEL: ModelDescriptor = {
   verified: true,
   version: "2026-02-15",
 };
-const PROFILE: SafeProviderProfile = {
+const PROFILE: SafeProviderProfileV4 = {
   adapter: ADAPTER,
+  alias: "dashscope",
+  config: {},
   credential_kind: "bearer",
   credential_ref: "credential_01j00000000000000000000000",
   display_name: "DashScope",
@@ -63,6 +65,8 @@ const PROFILE: SafeProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "dashscope",
   result_origins: ["https://dashscope.aliyuncs.com"],
+  template_id: "dashscope-media",
+  template_version: 1,
 };
 const REQUEST = visionAnalysisRequestSchema.parse({
   correlation_id: "correlation_01j00000000000000000000000",
@@ -73,7 +77,11 @@ const REQUEST = visionAnalysisRequestSchema.parse({
   max_output_tokens: 128,
   prompt: "Describe the scene.",
   response_format: "text",
-  selection: { model_id: MODEL.model_id, provider_id: MODEL.provider_id },
+  selection: {
+    model_id: MODEL.model_id,
+    profile_id: PROFILE.profile_id,
+    provider_id: MODEL.provider_id,
+  },
   task_id: "task_01j00000000000000000000000",
   temperature: 0.2,
 });
@@ -125,6 +133,7 @@ function binding(enableThinking = false, sourceModel = MODEL) {
   return createDirectMediaModelBinding({
     model,
     parameters,
+    profile_id: PROFILE.profile_id,
     protocol: createDirectMediaProtocolBinding({
       adapter: ADAPTER,
       capability: "vision",
@@ -238,7 +247,7 @@ function completion(text = "scene", usage = { input_tokens: 4, output_tokens: 2,
 
 function adapterFor(
   http: ProviderMediaHttpTransport,
-  options: { clock?: ManualClock; model?: ModelDescriptor; profile?: SafeProviderProfile; protocol?: ReturnType<typeof binding>; resources?: DirectMediaResourceResolver } = {},
+  options: { clock?: ManualClock; model?: ModelDescriptor; profile?: SafeProviderProfileV4; protocol?: ReturnType<typeof binding>; resources?: DirectMediaResourceResolver } = {},
 ): { adapter: DashScopeVisionAdapter; clock: ManualClock } {
   const clock = options.clock ?? new ManualClock();
   const model = options.model ?? MODEL;

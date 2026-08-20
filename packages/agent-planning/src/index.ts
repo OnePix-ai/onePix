@@ -14,6 +14,7 @@ export {
   type ContextAssemblerDependencies,
   type ContextAssemblyInput,
 } from "./context-assembler.js";
+export type { SkillCatalogPort } from "@onepix/skills";
 export {
   PlanValidator,
   type PlanValidationContext,
@@ -34,6 +35,7 @@ export {
   FixtureAgentRuntime,
   type AgentFixtureEntryV1,
 } from "./fixture-runtime.js";
+export { AgentExecutionStartRetryableError } from "./ports.js";
 export type {
   AgentClock,
   AgentCurrentValidationPort,

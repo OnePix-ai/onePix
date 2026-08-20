@@ -1,4 +1,6 @@
 import {
+  agentCapabilityCatalogSchema,
+  agentCapabilityModelIdSchema,
   agentCitationSchema,
   agentContextScopeSchema,
   agentGoalRequestSchema,
@@ -17,6 +19,8 @@ import {
 } from "@onepix/domain";
 import { providerProfileIdSchema } from "@onepix/model-ports/provider-profile-id";
 import { z } from "zod";
+
+import { taskWorkspaceSelectionSchema } from "./project.js";
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 export const MAX_DESKTOP_AGENT_GOAL_BYTES = 4_096;
@@ -47,11 +51,26 @@ export const agentChannelNames = Object.freeze(
 
 export const agentOwnerTokenSchema = z.string().regex(/^agt_owner_[a-f0-9]{64}$/u);
 
-export const agentAvailabilitySchema = z.discriminatedUnion("available", [
-  z.object({
+const availableAgentSchema = z.object({
     available: z.literal(true),
+    capability_catalog: agentCapabilityCatalogSchema,
     provider_profile_id: providerProfileIdSchema,
-  }).strict(),
+  }).strict().superRefine((availability, context) => {
+    if (!availability.capability_catalog.some((entry) =>
+      entry.profile_id === availability.provider_profile_id &&
+      entry.capabilities.includes("text") &&
+      entry.workflow === undefined
+    )) {
+      context.addIssue({
+        code: "custom",
+        message: "Agent Provider profile must exist in the exact Text capability catalog",
+        path: ["provider_profile_id"],
+      });
+    }
+  });
+
+export const agentAvailabilitySchema = z.discriminatedUnion("available", [
+  availableAgentSchema,
   z.object({
     available: z.literal(false),
     reason: z.enum([
@@ -64,7 +83,7 @@ export const agentAvailabilitySchema = z.discriminatedUnion("available", [
   }).strict(),
 ]);
 
-export const agentPlanRequestIpcSchema = agentGoalRequestSchema.superRefine(
+export const agentGoalRequestIpcSchema = agentGoalRequestSchema.superRefine(
   (request, context) => {
     if (new TextEncoder().encode(request.goal).byteLength > MAX_DESKTOP_AGENT_GOAL_BYTES) {
       context.addIssue({
@@ -75,6 +94,11 @@ export const agentPlanRequestIpcSchema = agentGoalRequestSchema.superRefine(
     }
   },
 );
+
+export const agentPlanRequestIpcSchema = z.object({
+  request: agentGoalRequestIpcSchema,
+  workspace: taskWorkspaceSelectionSchema,
+}).strict();
 
 export const agentSessionRequestSchema = z.object({
   agent_session_id: agentSessionIdSchema,
@@ -134,10 +158,47 @@ export const agentPlanStepViewSchema = z.object({
   tools: z.array(agentToolReferenceViewSchema).min(1).max(32),
 }).strict();
 
+const agentPlanCapabilitySelectionSchema = z.object({
+  model_id: agentCapabilityModelIdSchema,
+  profile_id: providerProfileIdSchema,
+  provider_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
+  purpose: z.enum([
+    "analysis",
+    "animation",
+    "presenter",
+    "speech",
+    "text",
+    "video",
+    "visual",
+  ]),
+  workflow_id: z.string().regex(/^[a-z][a-z0-9-]{0,127}$/u).optional(),
+}).strict();
+
 export const agentPlanSummarySchema = z.object({
   approval_points: z.array(approvalPointSchema).max(32),
   budget: budgetPolicySchema,
   bundle_digest: sha256Schema,
+  capability_selections: z.array(agentPlanCapabilitySelectionSchema).max(16)
+    .superRefine((selections, context) => {
+      const seen = new Set<string>();
+      for (const [index, selection] of selections.entries()) {
+        const key = JSON.stringify([
+          selection.purpose,
+          selection.profile_id,
+          selection.provider_id,
+          selection.model_id,
+          selection.workflow_id ?? null,
+        ]);
+        if (seen.has(key)) {
+          context.addIssue({
+            code: "custom",
+            message: "Planned capability selections must be unique",
+            path: [index],
+          });
+        }
+        seen.add(key);
+      }
+    }),
   capability_requirements: z.array(dottedIdentifierSchema).max(64),
   citations: z.array(agentCitationSchema).max(256),
   context_digest: sha256Schema,
@@ -265,7 +326,7 @@ export type AgentCurrentSessionValueV1 = z.infer<typeof agentCurrentSessionValue
 export type AgentDesktopErrorV1 = z.infer<typeof agentDesktopErrorSchema>;
 export type AgentDocumentRemoveRequestV1 = z.infer<typeof agentDocumentRemoveRequestSchema>;
 export type AgentDocumentViewV1 = z.infer<typeof agentDocumentViewSchema>;
-export type AgentGoalRequestV1 = z.infer<typeof agentPlanRequestIpcSchema>;
+export type AgentGoalRequestV1 = z.infer<typeof agentGoalRequestIpcSchema>;
 export type AgentIpcChannel = (typeof agentIpcChannels)[keyof typeof agentIpcChannels];
 export type AgentPlanRequestIpcV1 = z.infer<typeof agentPlanRequestIpcSchema>;
 export type AgentPlanSummaryV1 = z.infer<typeof agentPlanSummarySchema>;

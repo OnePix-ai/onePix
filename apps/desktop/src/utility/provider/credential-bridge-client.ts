@@ -30,6 +30,9 @@ export interface CredentialBridgeClientTimer {
 
 export interface ProviderCredentialBridgeClientDependencies {
   readonly nextRequestId: () => string;
+  readonly removalReservations?: {
+    trackCredential(reference: CredentialRef): () => void;
+  };
   readonly requestTimeoutMs: number;
   readonly timer: CredentialBridgeClientTimer;
 }
@@ -37,6 +40,7 @@ export interface ProviderCredentialBridgeClientDependencies {
 interface PendingCredentialRequest {
   readonly abortListener: () => void;
   readonly reject: (error: unknown) => void;
+  readonly releaseReference: () => void;
   readonly resolve: (lease: CredentialLease) => void;
   readonly signal: AbortSignal;
   readonly timeout: unknown;
@@ -179,6 +183,17 @@ export class ProviderCredentialBridgeClient implements CredentialResolverPort {
     }
     this.#issuedRequestIds.add(requestId);
 
+    let releaseReference: () => void;
+    try {
+      releaseReference = this.#dependencies.removalReservations
+        ?.trackCredential(reference) ?? (() => undefined);
+    } catch {
+      return Promise.reject(bridgeError(
+        "CREDENTIAL_REMOVAL_RESERVED",
+        "Provider credential operation failed",
+      ));
+    }
+
     let resolvePromise!: (lease: CredentialLease) => void;
     let rejectPromise!: (error: unknown) => void;
     const promise = new Promise<CredentialLease>((resolve, reject) => {
@@ -201,6 +216,7 @@ export class ProviderCredentialBridgeClient implements CredentialResolverPort {
         );
       }, this.#dependencies.requestTimeoutMs);
     } catch {
+      releaseReference();
       return Promise.reject(bridgeError(
         "CREDENTIAL_BRIDGE_UNAVAILABLE",
         "Provider credential bridge is unavailable",
@@ -209,6 +225,7 @@ export class ProviderCredentialBridgeClient implements CredentialResolverPort {
     const pending: PendingCredentialRequest = {
       abortListener,
       reject: rejectPromise,
+      releaseReference,
       resolve: resolvePromise,
       signal,
       timeout,
@@ -263,6 +280,7 @@ export class ProviderCredentialBridgeClient implements CredentialResolverPort {
       return;
     }
     if (parsed.data.type === "credential.failed") {
+      pending.releaseReference();
       pending.reject(bridgeError(
         parsed.data.error.code,
         "Provider credential operation failed",
@@ -271,7 +289,10 @@ export class ProviderCredentialBridgeClient implements CredentialResolverPort {
     }
     const tracked = revocableSingleUseLease(
       parsed.data.secret,
-      () => this.#liveLeaseRevokers.delete(tracked.revoke),
+      () => {
+        this.#liveLeaseRevokers.delete(tracked.revoke);
+        pending.releaseReference();
+      },
     );
     this.#liveLeaseRevokers.add(tracked.revoke);
     pending.resolve(tracked.lease);
@@ -284,6 +305,7 @@ export class ProviderCredentialBridgeClient implements CredentialResolverPort {
   ): void {
     const pending = this.#takePending(requestId);
     if (pending === undefined) return;
+    pending.releaseReference();
     if (sendCancellation) {
       try {
         this.#port?.postMessage(credentialBridgeRequestSchema.parse({
@@ -327,7 +349,10 @@ export class ProviderCredentialBridgeClient implements CredentialResolverPort {
     this.#closeListener = undefined;
     for (const requestId of [...this.#pending.keys()]) {
       const pending = this.#takePending(requestId);
-      pending?.reject(error);
+      if (pending !== undefined) {
+        pending.releaseReference();
+        pending.reject(error);
+      }
     }
     for (const revoke of this.#liveLeaseRevokers) revoke();
     this.#liveLeaseRevokers.clear();
@@ -337,13 +362,20 @@ export class ProviderCredentialBridgeClient implements CredentialResolverPort {
 
 function revocableSingleUseLease(
   secret: Uint8Array,
-  onUse: () => void,
+  onClose: () => void,
 ): { readonly lease: CredentialLease; readonly revoke: () => void } {
   let state: "active" | "available" | "revoked" | "used" = "available";
+  let closed = false;
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    onClose();
+  };
   const revoke = (): void => {
     if (state !== "available") return;
     state = "revoked";
     secret.fill(0);
+    close();
   };
   const lease = Object.freeze({
     async use<T>(
@@ -362,12 +394,12 @@ function revocableSingleUseLease(
         );
       }
       state = "active";
-      onUse();
       try {
         return await consumer(secret);
       } finally {
         secret.fill(0);
         state = "used";
+        close();
       }
     },
   });

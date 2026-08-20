@@ -32,6 +32,7 @@ export async function planVisuals(
       min_words: context.input.visual.min_prompt_words ?? 0,
       narrations: context.narrations,
       source_text: context.input.text,
+      selection: context.input.text_selection,
     }, signal),
   );
   if (!generated.success) throw visualFailure;

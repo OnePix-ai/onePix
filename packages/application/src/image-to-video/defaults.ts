@@ -1,7 +1,7 @@
 import {
   imageToVideoDraftInputSchema,
   imageToVideoInputSchema,
-  type ImageToVideoInputV1,
+  type ImageToVideoInputV2,
 } from "./contracts.js";
 
 function deepFreeze<T>(value: T): T {
@@ -12,14 +12,14 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
-export function createImageToVideoInput(value: unknown): ImageToVideoInputV1 {
+export function createImageToVideoInput(value: unknown): ImageToVideoInputV2 {
   const draft = imageToVideoDraftInputSchema.parse(value);
   return deepFreeze(imageToVideoInputSchema.parse({
     height: 720,
     images: draft.images,
     parameters: draft.parameters ?? {},
     prompt: draft.prompt.trim(),
-    schema_version: 1,
+    schema_version: 2,
     selection: draft.selection,
     width: 1_280,
   }));

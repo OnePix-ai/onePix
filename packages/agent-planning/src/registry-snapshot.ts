@@ -1,6 +1,7 @@
 import {
   agentContextV2Schema,
   type AgentContextV2,
+  type AgentCapabilityCatalogV1,
   type AgentSkillMetadataV1,
   type AgentToolMetadataV1,
 } from "@onepix/agent-contracts";
@@ -10,6 +11,7 @@ import { sha256Utf8 } from "@onepix/retrieval";
 import { canonicalSha256 } from "./canonical.js";
 
 export interface RegistrySnapshotV1 {
+  readonly capability_catalog: AgentCapabilityCatalogV1;
   readonly digest: string;
   readonly pipelines: readonly { readonly id: string; readonly version: ContractVersion }[];
   readonly skill_manifests: readonly AgentSkillMetadataV1[];
@@ -26,6 +28,7 @@ export async function validateRegistrySnapshot(
     throw new Error("Skill set digest does not match the current context");
   }
   const registryInput = {
+    capability_catalog: context.capability_catalog,
     pipelines: context.available_pipelines,
     skills: context.available_skills,
     tools: context.available_tools,
@@ -45,6 +48,7 @@ export async function validateRegistrySnapshot(
     throw new Error("Context digest does not match the current context");
   }
   return Object.freeze({
+    capability_catalog: context.capability_catalog,
     digest: registryDigest,
     pipelines: context.available_pipelines,
     skill_manifests: context.skill_manifests,

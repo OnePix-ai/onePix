@@ -9,6 +9,9 @@ import {
   type AgentSessionRequestV1,
   type AgentSessionViewV1,
   type AgentStatusEventV1,
+  type RenderStyleAgentCatalogSnapshotV1,
+  type RenderStyleAgentProposalV1,
+  type RenderStyleAgentRequestV1,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
@@ -17,7 +20,7 @@ const MAX_ISSUED_REQUEST_IDS = 4_096;
 
 type AgentCommand = Extract<UtilityCommand, { type: `agent.${string}` }>;
 type AgentSuccessEvent = Extract<UtilityEvent, {
-  type: "agent.current" | "agent.document-removed" | "agent.status";
+  type: "agent.current" | "agent.document-removed" | "agent.render-style-proposed" | "agent.status";
 }>;
 
 export interface AgentUtilityClientSupervisor {
@@ -97,6 +100,27 @@ export class AgentUtilityClient {
       (metadata) => ({ ...metadata, request, type: "agent.plan" }),
       signal,
     ));
+  }
+
+  async proposeRenderStyle(
+    request: RenderStyleAgentRequestV1,
+    snapshot: RenderStyleAgentCatalogSnapshotV1,
+    signal?: AbortSignal,
+  ): Promise<RenderStyleAgentProposalV1> {
+    const event = await this.#request(
+      "agent.render-style-proposed",
+      (metadata) => ({
+        ...metadata,
+        request,
+        snapshot,
+        type: "agent.render-style-propose",
+      }),
+      signal,
+    );
+    if (event.type !== "agent.render-style-proposed") {
+      throw clientError("internal_error", false);
+    }
+    return event.proposal;
   }
 
   async current(signal?: AbortSignal): Promise<AgentCurrentSessionValueV1> {
@@ -275,6 +299,7 @@ export class AgentUtilityClient {
     if (
       (event.type !== "agent.current" &&
         event.type !== "agent.document-removed" &&
+        event.type !== "agent.render-style-proposed" &&
         event.type !== "agent.status") ||
       event.type !== pending.expectedType
     ) {

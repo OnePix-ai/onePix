@@ -198,6 +198,13 @@ const standardCapabilityResolutionSchema = z.object({
           path: ["descriptor", "selection", "provider_id"],
         });
       }
+      if (descriptor.selection.profile_id !== request.selection.profile_id) {
+        context.addIssue({
+          code: "custom",
+          message: "Resolved capability profile must match the request",
+          path: ["descriptor", "selection", "profile_id"],
+        });
+      }
       if (descriptor.selection.model_id !== request.selection.model_id) {
         context.addIssue({
           code: "custom",

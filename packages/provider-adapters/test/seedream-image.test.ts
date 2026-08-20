@@ -5,7 +5,7 @@ import {
   ProviderOperationError,
   type ImageGenerationRequest,
   type ModelDescriptor,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   createDirectMediaModelBinding,
@@ -58,8 +58,10 @@ const MODEL: ModelDescriptor = {
   version: MODEL_VERSION,
 };
 
-const PROFILE: SafeProviderProfile = {
+const PROFILE: SafeProviderProfileV4 = {
   adapter: ADAPTER,
+  alias: "volcengine-ark",
+  config: {},
   credential_kind: "bearer",
   credential_ref: "credential_01j00000000000000000000000",
   display_name: "Volcengine Ark",
@@ -79,6 +81,8 @@ const PROFILE: SafeProviderProfile = {
   profile_id: "provider_profile_01j00000000000000000000000",
   provider_id: "volcengine-ark",
   result_origins: [],
+  template_id: "volcengine-ark-media",
+  template_version: 1,
 };
 
 const REQUEST = imageGenerationRequestSchema.parse({
@@ -87,7 +91,11 @@ const REQUEST = imageGenerationRequestSchema.parse({
   inputs: [],
   parameters: { guidance_scale: 7.5, seed: 42, watermark: true },
   prompt: "ink landscape",
-  selection: { model_id: MODEL_ID, provider_id: PROFILE.provider_id },
+  selection: {
+    model_id: MODEL_ID,
+    profile_id: PROFILE.profile_id,
+    provider_id: PROFILE.provider_id,
+  },
   task_id: TASK_ID,
   width: 1920,
 });
@@ -146,6 +154,7 @@ function binding(sourceModel = MODEL, overrides: Record<string, unknown> = {}) {
   return createDirectMediaModelBinding({
     model: sourceModel,
     parameters: PARAMETERS,
+    profile_id: PROFILE.profile_id,
     protocol: createDirectMediaProtocolBinding({
       adapter: ADAPTER,
       capability: "image",
@@ -234,7 +243,7 @@ function adapterFor(http: ProviderMediaHttpTransport, options: {
   readonly concurrency?: ProviderConcurrencyRegistry;
   readonly materializer?: DirectMediaResultMaterializer;
   readonly model?: ModelDescriptor;
-  readonly profile?: SafeProviderProfile;
+  readonly profile?: SafeProviderProfileV4;
   readonly protocol?: ReturnType<typeof binding>;
   readonly resources?: DirectMediaResourceResolver;
 } = {}) {
@@ -295,9 +304,9 @@ describe("Seedream Image registration", () => {
       media: new ScriptedMediaHttp(imageReply()), resources: resourceResolver().resources,
     };
     const aliasModel = { ...MODEL, model_id: "doubao-seedream-5-0" } as ModelDescriptor;
-    const cases: Array<readonly [SafeProviderProfile, ReturnType<typeof binding>]> = [
+    const cases: Array<readonly [SafeProviderProfileV4, ReturnType<typeof binding>]> = [
       [{ ...PROFILE, provider_id: "seedream" }, binding()],
-      [{ ...PROFILE, credential_kind: "none", credential_ref: undefined } as unknown as SafeProviderProfile, binding()],
+      [{ ...PROFILE, credential_kind: "none", credential_ref: undefined } as unknown as SafeProviderProfileV4, binding()],
       [{ ...PROFILE, models: [aliasModel] }, binding(aliasModel)],
       [PROFILE, binding(MODEL, { protocol: "ark-image-v4-sync" })],
       [PROFILE, binding(MODEL, { version: "2.0.0" })],
@@ -326,6 +335,7 @@ describe("Seedream Image registration", () => {
       const exactBinding = createDirectMediaModelBinding({
         model,
         parameters: model === models[2] ? otherParameters : PARAMETERS,
+        profile_id: PROFILE.profile_id,
         protocol: createDirectMediaProtocolBinding({ ...protocol, model_id: model.model_id }),
       });
       expect(() => createVolcengineArkRegistration({ ...PROFILE, models: [model] }, [exactBinding], dependencies)).toThrowError(TypeError);
@@ -346,8 +356,12 @@ describe("Seedream Image registration", () => {
     expect(registration.directMediaBindings?.[0]?.protocol.protocol).toBe("ark-image-v3-sync");
 
     const snapshot = createProviderConfigSnapshot({
-      defaults: { image: { model_id: MODEL_ID, provider_id: PROFILE.provider_id } },
-      profiles: [PROFILE], revision: 1, schema_version: 3,
+      defaults: { image: {
+        model_id: MODEL_ID,
+        profile_id: PROFILE.profile_id,
+        provider_id: PROFILE.provider_id,
+      } },
+      profiles: [PROFILE], revision: 1, schema_version: 4,
     });
     const registry = new ImmutableProviderRegistrySnapshot({
       concurrency: new ProviderConcurrencyRegistry(clock), http: {} as never,
@@ -381,7 +395,7 @@ describe("Volcengine Ark Image binding catalog", () => {
   });
 
   it("rejects Seedream schema, version, and modality drift", () => {
-    const invalidProfiles: SafeProviderProfile[] = [
+    const invalidProfiles: SafeProviderProfileV4[] = [
       { ...PROFILE, models: [{ ...MODEL, parameter_schema: {} }] },
       { ...PROFILE, models: [{ ...MODEL, version: "260129" }] },
       { ...PROFILE, models: [{ ...MODEL, input_modalities: ["text"] }] },
@@ -570,8 +584,16 @@ describe("Seedream Image request mapping", () => {
     let resolves = 0;
     const resources: DirectMediaResourceResolver = { async resolve() { resolves += 1; throw new Error(); } };
     for (const selection of [
-      { model_id: "doubao-seedream-5-0", provider_id: PROFILE.provider_id },
-      { model_id: MODEL_ID, provider_id: "seedream" },
+      {
+        model_id: "doubao-seedream-5-0",
+        profile_id: PROFILE.profile_id,
+        provider_id: PROFILE.provider_id,
+      },
+      {
+        model_id: MODEL_ID,
+        profile_id: PROFILE.profile_id,
+        provider_id: "seedream",
+      },
     ]) {
       const http = new ScriptedMediaHttp(imageReply());
       const { adapter } = adapterFor(http, { resources });

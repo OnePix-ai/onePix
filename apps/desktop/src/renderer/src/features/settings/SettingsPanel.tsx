@@ -3,6 +3,7 @@ import { Settings } from "lucide-react";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { LanguagePreference } from "./LanguagePreference.js";
 import { ProviderSettings } from "./ProviderSettings.js";
+import { ThemePreference } from "./ThemePreference.js";
 import { UpdateStatus } from "./UpdateStatus.js";
 
 interface SettingsPanelProps {
@@ -16,7 +17,7 @@ export function SettingsPanel({
 }: SettingsPanelProps): React.JSX.Element {
   const { t } = useI18n();
   return (
-    <section className="workbench-band settings-band" id="settings" aria-labelledby="settings-heading">
+    <section className="settings-band settings-surface" id="settings" aria-labelledby="settings-heading">
       <div className="band-content settings-content">
         <div className="section-heading">
           <div>
@@ -25,6 +26,7 @@ export function SettingsPanel({
           </div>
           <Settings aria-hidden="true" className="section-icon" size={20} />
         </div>
+        <ThemePreference />
         <LanguagePreference />
         <UpdateStatus api={api.updates} />
         <ProviderSettings

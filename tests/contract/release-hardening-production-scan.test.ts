@@ -8,6 +8,13 @@ import { scanReleaseHardeningProductionSources } from "../../scripts/run-release
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 
 describe("Release Hardening production scan", () => {
+  it("accepts keyboard property access without treating it as a signing-key path", async () => {
+    await expect(scanReleaseHardeningProductionSources(repositoryRoot, {
+      scanBaseline: async () => "pass",
+      validateWorkflow: () => undefined,
+    })).resolves.toBe("pass");
+  });
+
   it.each([
     {
       error: /updater import/iu,
@@ -58,12 +65,48 @@ describe("Release Hardening production scan", () => {
     },
     {
       error: /uninstall.*data/iu,
-      file: "electron-builder.release.yml",
+      file: "electron-builder.yml",
       mutate: (source: string) => source.replace(
         "deleteAppDataOnUninstall: false",
         "deleteAppDataOnUninstall: true",
       ),
       name: "user-data deletion on uninstall",
+    },
+    {
+      error: /installation directory|fixed.*location/iu,
+      file: "electron-builder.yml",
+      mutate: (source: string) => source.replace(
+        "allowToChangeInstallationDirectory: false",
+        "allowToChangeInstallationDirectory: true",
+      ),
+      name: "mutable Windows installation directory",
+    },
+    {
+      error: /\.onepix|user data/iu,
+      file: "electron-builder.yml",
+      mutate: (source: string) => source.replace(
+        "extraResources:\n",
+        "extraResources:\n  - from: ~/.onepix\n    to: copied-user-data\n",
+      ),
+      name: "packaged resource targeting protected user data",
+    },
+    {
+      error: /\.onepix|installer hook/iu,
+      file: "electron-builder.yml",
+      mutate: (source: string) => source.replace(
+        "deleteAppDataOnUninstall: false",
+        "deleteAppDataOnUninstall: false\n  include: ~/.onepix/installer.nsh",
+      ),
+      name: "installer hook targeting protected user data",
+    },
+    {
+      error: /installer hook/iu,
+      file: "electron-builder.yml",
+      mutate: (source: string) => source.replace(
+        "deleteAppDataOnUninstall: false",
+        "deleteAppDataOnUninstall: false\n  include: ../../build/installer.nsh",
+      ),
+      name: "unreviewed custom installer hook",
     },
     {
       error: /mutable binary source/iu,

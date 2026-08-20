@@ -3,6 +3,7 @@ import type {
   HistoryDetailV1,
   HistoryListQueryV1,
   HistoryPageV1,
+  HistoryProjectGroupV1,
 } from "@onepix/contracts";
 import type { TaskId } from "@onepix/domain";
 import {
@@ -31,6 +32,7 @@ const COMPACT_HISTORY_QUERY = "(max-width: 859px)";
 const SEARCH_DEBOUNCE_MS = 250;
 
 type HistoryMutation = "delete" | "export" | "import" | "save-video";
+export type HistoryDetailState = "empty" | "error" | "loading" | "ready";
 
 interface HistoryNotice {
   readonly key: MessageKey;
@@ -39,21 +41,37 @@ interface HistoryNotice {
 
 export interface HistoryWorkbenchProps {
   readonly api: OnePixApi["history"];
+  readonly group: HistoryProjectGroupV1;
+  readonly onDetailChange: (detail: HistoryDetailV1 | undefined) => void;
+  readonly onDetailStateChange?: (
+    taskId: TaskId | undefined,
+    state: HistoryDetailState,
+  ) => void;
+  readonly onTaskSelected: (taskId: TaskId | undefined) => void;
+  readonly refreshKey?: number | string;
+  readonly selectedTaskId: TaskId | undefined;
   readonly utilityReady: boolean;
 }
 
 export function HistoryWorkbench({
   api,
+  group,
+  onDetailChange,
+  onDetailStateChange,
+  onTaskSelected,
+  refreshKey = 0,
+  selectedTaskId,
   utilityReady,
 }: HistoryWorkbenchProps): React.JSX.Element {
   const { t } = useI18n();
   const compact = useCompactHistory();
-  const [query, setQuery] = useState(DEFAULT_HISTORY_QUERY);
+  const [query, setQuery] = useState<HistoryListQueryV1>(() =>
+    controlledQuery(DEFAULT_HISTORY_QUERY, group)
+  );
   const [searchDraft, setSearchDraft] = useState("");
   const [page, setPage] = useState<HistoryPageV1 | undefined>(undefined);
   const [listLoading, setListLoading] = useState(false);
   const [listError, setListError] = useState<MessageKey | undefined>(undefined);
-  const [selectedTaskId, setSelectedTaskId] = useState<TaskId | undefined>(undefined);
   const [detail, setDetail] = useState<HistoryDetailV1 | undefined>(undefined);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<MessageKey | undefined>(undefined);
@@ -65,6 +83,7 @@ export function HistoryWorkbench({
   const mutationRef = useRef<HistoryMutation | undefined>(undefined);
   const detailFocusTask = useRef<TaskId | undefined>(undefined);
   const rowFocusTask = useRef<TaskId | undefined>(undefined);
+  const groupIdentity = group.kind === "other" ? "other" : `project:${group.project_id}`;
 
   useEffect(() => {
     mounted.current = true;
@@ -104,22 +123,35 @@ export function HistoryWorkbench({
     if (mounted.current) {
       setDetailLoading(true);
       setDetailError(undefined);
+      onDetailStateChange?.(taskId, "loading");
     }
     try {
       const nextDetail = await api.get(taskId);
       if (mounted.current && detailRequests.current.isCurrent(generation)) {
         setDetail(nextDetail);
+        onDetailChange(nextDetail);
+        onDetailStateChange?.(taskId, "ready");
       }
     } catch {
       if (mounted.current && detailRequests.current.isCurrent(generation)) {
         setDetailError("history.error.detail");
+        onDetailStateChange?.(taskId, "error");
       }
     } finally {
       if (mounted.current && detailRequests.current.isCurrent(generation)) {
         setDetailLoading(false);
       }
     }
-  }, [api, utilityReady]);
+  }, [api, onDetailChange, onDetailStateChange, utilityReady]);
+
+  useEffect(() => {
+    setQuery((current) => {
+      const grouped = controlledQuery(current, group);
+      return grouped === current && current.page === 1
+        ? current
+        : Object.freeze({ ...grouped, page: 1 });
+    });
+  }, [groupIdentity]);
 
   useEffect(() => {
     if (!utilityReady) {
@@ -130,19 +162,21 @@ export function HistoryWorkbench({
       return;
     }
     void loadList(query);
-  }, [loadList, query, utilityReady]);
+  }, [loadList, query, refreshKey, utilityReady]);
 
   useEffect(() => {
     if (selectedTaskId === undefined) {
       detailRequests.current.invalidate();
       setDetail(undefined);
+      onDetailChange(undefined);
+      onDetailStateChange?.(undefined, "empty");
       setDetailError(undefined);
       setDetailLoading(false);
       detailFocusTask.current = undefined;
       return;
     }
     if (utilityReady) void loadDetail(selectedTaskId);
-  }, [loadDetail, selectedTaskId, utilityReady]);
+  }, [loadDetail, onDetailChange, onDetailStateChange, refreshKey, selectedTaskId, utilityReady]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -183,12 +217,12 @@ export function HistoryWorkbench({
 
   const selectTask = (taskId: TaskId): void => {
     rowFocusTask.current = taskId;
-    setSelectedTaskId(taskId);
+    onTaskSelected(taskId);
   };
 
   const backToList = (): void => {
     detailRequests.current.invalidate();
-    setSelectedTaskId(undefined);
+    onTaskSelected(undefined);
   };
 
   const runMutation = useCallback(<Result,>(
@@ -261,8 +295,10 @@ export function HistoryWorkbench({
     runMutation("delete", () => api.deleteTask(selectedTaskId), (result) => {
       if (result.status !== "deleted") return;
       detailRequests.current.invalidate();
-      setSelectedTaskId(undefined);
+      onTaskSelected(undefined);
       setDetail(undefined);
+      onDetailChange(undefined);
+      onDetailStateChange?.(undefined, "empty");
       setNotice({
         key: "history.notice.deleted",
         values: { title: deletedTitle },
@@ -296,9 +332,10 @@ export function HistoryWorkbench({
 
         {showList ? (
           <HistoryToolbar
+            allowImport={group.kind === "other"}
             disabled={controlsDisabled}
             onImport={importHistory}
-            onQueryChange={setQuery}
+            onQueryChange={(next) => setQuery(controlledQuery(next, group))}
             onRefresh={() => void loadList(query)}
             onSearchDraftChange={setSearchDraft}
             page={page}
@@ -316,10 +353,11 @@ export function HistoryWorkbench({
           {showList ? (
             <div className="history-list-pane">
               <HistoryList
+                allowImport={group.kind === "other"}
                 error={listError === undefined ? undefined : t(listError)}
                 loading={listLoading}
                 onImport={importHistory}
-                onQueryChange={setQuery}
+                onQueryChange={(next) => setQuery(controlledQuery(next, group))}
                 onRetry={() => void loadList(query)}
                 onSelect={selectTask}
                 page={page}
@@ -345,12 +383,27 @@ export function HistoryWorkbench({
                 if (selectedTaskId !== undefined) void loadDetail(selectedTaskId);
               }}
               onSaveVideo={saveVideo}
+              showMedia={false}
             />
           ) : null}
         </div>
       </div>
     </section>
   );
+}
+
+function controlledQuery(
+  query: HistoryListQueryV1,
+  group: HistoryProjectGroupV1,
+): HistoryListQueryV1 {
+  if (
+    query.group?.kind === group.kind &&
+    (group.kind === "other" || (
+      query.group.kind === "project" &&
+      query.group.project_id === group.project_id
+    ))
+  ) return query;
+  return Object.freeze({ ...query, group });
 }
 
 function useCompactHistory(): boolean {

@@ -48,3 +48,19 @@ export {
   type SpeechSynthesizeToolInput,
   type SpeechSynthesizeToolOutput,
 } from "./media-tools.js";
+export {
+  createLibraryToolDefinitions,
+  libraryChangeRequestToolInputSchema,
+  libraryDraftUpsertToolInputSchema,
+  libraryReadToolInputSchema,
+  type AgentLibraryManagementPort,
+  type AgentLibraryMutationInput,
+  type AgentLibraryMutationOutput,
+  type AgentLibraryRecordSummary,
+  type AgentLibraryScope,
+  type LibraryChangeRequestToolInput,
+  type LibraryDraftUpsertToolInput,
+  type LibraryMutationToolOutput,
+  type LibraryReadToolInput,
+  type LibraryReadToolOutput,
+} from "./library-tools.js";

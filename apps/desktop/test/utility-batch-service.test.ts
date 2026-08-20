@@ -1,6 +1,6 @@
 import {
   batchCreateInputSchema,
-  type BatchCreateInputV1,
+  type BatchCreateInputV2,
   type BatchCreateOutputV1,
   type BatchItemV1,
   type BatchSummaryStore,
@@ -28,15 +28,38 @@ const defaultTemplate: TemplateBundleRef = templateBundleRefSchema.parse({
   version: "1.0.0",
 });
 
-function input(topics: readonly string[]): BatchCreateInputV1 {
+const noOpProviderSnapshots = Object.freeze({
+  retainForTasks: () => Object.freeze({ release() {} }),
+});
+
+function input(topics: readonly string[]): BatchCreateInputV2 {
   return batchCreateInputSchema.parse({
     configuration: {
       n_scenes: 3,
       narration_max_words: 24,
       narration_min_words: 8,
-      visual: { max_prompt_words: 60, min_prompt_words: 30 },
+      speech: {
+        mode: "direct",
+        selection: {
+          model_id: "speech-shared",
+          profile_id: "provider_profile_01k00000000000000000000002",
+          provider_id: "shared-provider",
+        },
+      },
+      text_selection: {
+        model_id: "text-shared",
+        profile_id: "provider_profile_01k00000000000000000000001",
+        provider_id: "shared-provider",
+      },
+      visual: {
+        max_prompt_words: 60,
+        min_prompt_words: 30,
+        model_id: "visual-shared",
+        profile_id: "provider_profile_01k00000000000000000000003",
+        provider_id: "shared-provider",
+      },
     },
-    schema_version: 1,
+    schema_version: 2,
     title_prefix: "Series",
     topics,
   });
@@ -83,6 +106,116 @@ function progressObserver(entries: unknown[]): UtilityBatchProgressObserver {
 }
 
 describe("Utility Batch service", () => {
+  it("pins one provider snapshot for every child before serial execution starts", async () => {
+    const timeline: string[] = [];
+    const runs = new Map<TaskId, TaskRunV1>();
+    const service = createUtilityBatchService({
+      coordinator: {
+        cancel: async () => undefined,
+        start: async (taskId) => {
+          timeline.push(`start:${taskId}`);
+          runs.set(taskId, run(taskId, "completed"));
+        },
+      },
+      defaultTemplate,
+      providerSnapshots: {
+        retainForTasks(taskIds) {
+          timeline.push(`retain:${taskIds.join(",")}`);
+          return {
+            release() {
+              timeline.push("release");
+            },
+          };
+        },
+      },
+      runIndex: { put: async () => undefined },
+      summaries: new RecordingSummaries(),
+      taskStore: { loadRun: async (taskId) => runs.get(taskId) },
+    });
+
+    await service.execute({
+      batchId: "task_batch",
+      childTaskIds: ["task_first", "task_second"],
+      input: input(["first", "second"]),
+    }, new AbortController().signal, progressObserver([]));
+
+    expect(timeline).toEqual([
+      "retain:task_first,task_second",
+      "start:task_first",
+      "start:task_second",
+      "release",
+    ]);
+  });
+
+  it("forwards one exact V2 Text, Speech, and visual selection snapshot to every Standard child", async () => {
+    const requests: PipelineRequestV1[] = [];
+    const runs = new Map<TaskId, TaskRunV1>();
+    const service = createUtilityBatchService({
+      coordinator: {
+        cancel: async () => undefined,
+        start: async (taskId, request) => {
+          requests.push(request);
+          runs.set(taskId, run(taskId, "completed"));
+        },
+      },
+      defaultTemplate,
+      providerSnapshots: noOpProviderSnapshots,
+      runIndex: { put: async () => undefined },
+      summaries: new RecordingSummaries(),
+      taskStore: { loadRun: async (taskId) => runs.get(taskId) },
+    });
+    const exact = {
+      configuration: {
+        speech: {
+          mode: "direct" as const,
+          selection: {
+            model_id: "speech-shared",
+            profile_id: "provider_profile_01k00000000000000000000002",
+            provider_id: "shared-provider",
+          },
+          speed: 1,
+          voice_id: "voice-a",
+        },
+        text_selection: {
+          model_id: "text-shared",
+          profile_id: "provider_profile_01k00000000000000000000001",
+          provider_id: "shared-provider",
+        },
+        visual: {
+          model_id: "visual-shared",
+          profile_id: "provider_profile_01k00000000000000000000003",
+          provider_id: "shared-provider",
+        },
+      },
+      schema_version: 2 as const,
+      topics: ["first", "second"],
+    };
+
+    await service.execute({
+      batchId: "task_batch",
+      childTaskIds: ["task_first", "task_second"],
+      input: exact,
+    }, new AbortController().signal, progressObserver([]));
+
+    expect(requests.map(({ input }) => input)).toMatchObject([
+      {
+        schema_version: 2,
+        speech: exact.configuration.speech,
+        text_selection: exact.configuration.text_selection,
+        visual: exact.configuration.visual,
+      },
+      {
+        schema_version: 2,
+        speech: exact.configuration.speech,
+        text_selection: exact.configuration.text_selection,
+        visual: exact.configuration.visual,
+      },
+    ]);
+    expect(requests[0]?.input.text_selection).not.toBe(
+      requests[1]?.input.text_selection,
+    );
+  });
+
   it("normalizes Standard children, indexes terminal runs, and continues serially", async () => {
     const timeline: string[] = [];
     const requests: Array<{ request: PipelineRequestV1; taskId: TaskId }> = [];
@@ -105,6 +238,7 @@ describe("Utility Batch service", () => {
         },
       },
       defaultTemplate,
+      providerSnapshots: noOpProviderSnapshots,
       runIndex: {
         put: async (value) => { timeline.push(`index:${value.task_id}`); },
       },
@@ -150,7 +284,22 @@ describe("Utility Batch service", () => {
         n_scenes: 3,
         narration_max_words: 24,
         narration_min_words: 8,
-        speech: { mode: "local", reference_audio: null, speed: 1.2 },
+        speech: {
+          mode: "direct",
+          reference_audio: null,
+          speed: 1.2,
+          selection: {
+            model_id: "speech-shared",
+            profile_id: "provider_profile_01k00000000000000000000002",
+            provider_id: "shared-provider",
+          },
+        },
+        schema_version: 2,
+        text_selection: {
+          model_id: "text-shared",
+          profile_id: "provider_profile_01k00000000000000000000001",
+          provider_id: "shared-provider",
+        },
         template: defaultTemplate,
         text: "first",
         title: "Series - first",
@@ -177,6 +326,7 @@ describe("Utility Batch service", () => {
         },
       },
       defaultTemplate,
+      providerSnapshots: noOpProviderSnapshots,
       runIndex: { put: async () => undefined },
       summaries: new RecordingSummaries(),
       taskStore: { loadRun: async (taskId) => runs.get(taskId) },
@@ -210,6 +360,7 @@ describe("Utility Batch service", () => {
         start: async () => undefined,
       },
       defaultTemplate,
+      providerSnapshots: noOpProviderSnapshots,
       runIndex: { put: async () => undefined },
       summaries: new RecordingSummaries(),
       taskStore: {
@@ -249,6 +400,7 @@ describe("Utility Batch service", () => {
         failureIndex: 1,
         slowSecondBatch: false,
       }),
+      providerSnapshots: noOpProviderSnapshots,
       runIndex: { put: async () => undefined },
       summaries: new RecordingSummaries(),
       taskStore: { loadRun: async (taskId) => runs.get(taskId) },
@@ -312,6 +464,7 @@ describe("Utility Batch service", () => {
         start: async (taskId) => { started.push(taskId); },
       },
       defaultTemplate,
+      providerSnapshots: noOpProviderSnapshots,
       runIndex: { put: async () => undefined },
       summaries: new RecordingSummaries(),
       taskStore: { loadRun: async () => undefined },

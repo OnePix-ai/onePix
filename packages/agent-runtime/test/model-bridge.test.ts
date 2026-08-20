@@ -12,6 +12,8 @@ import {
 } from "@onepix/agent-runtime";
 import { describe, expect, test } from "vitest";
 
+const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+
 class FixtureTextGenerationPort implements TextGenerationPort {
   readonly calls: TextGenerationRequest[] = [];
   readonly signals: AbortSignal[] = [];
@@ -73,6 +75,7 @@ function fixture() {
   const provider = createOnePixAgentsModelProvider({
     max_output_tokens: 40_000,
     model_id: "explicit-model-id",
+    profile_id: PROFILE_ID,
     provider_id: "fixture-provider",
     text_generation: textPort,
   });
@@ -92,6 +95,7 @@ describe("OnePix Agents model bridge", () => {
       response_format: "json",
       selection: {
         model_id: "explicit-model-id",
+        profile_id: PROFILE_ID,
         provider_id: "fixture-provider",
       },
       temperature: 0.25,
@@ -157,6 +161,7 @@ describe("OnePix Agents model bridge", () => {
       api_key: "not-accepted",
       max_output_tokens: 1_000,
       model_id: "explicit-model-id",
+      profile_id: PROFILE_ID,
       provider_id: "fixture-provider",
       text_generation: textPort,
     } as never)).toThrow("agent_model_bridge_config_invalid");

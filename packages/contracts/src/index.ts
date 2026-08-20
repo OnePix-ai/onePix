@@ -1,5 +1,9 @@
 export { productIdentity, type ProductIdentity } from "./brand.js";
 export {
+  providerVoiceCatalogResultSchema,
+  type ProviderVoiceCatalogResult,
+} from "./provider-voice-catalog.js";
+export {
   agentApprovalDecisionIpcSchema,
   agentAvailabilitySchema,
   agentChannelNames,
@@ -8,6 +12,7 @@ export {
   agentDesktopErrorSchema,
   agentDocumentRemoveRequestSchema,
   agentDocumentViewSchema,
+  agentGoalRequestIpcSchema,
   agentIpcChannels,
   agentOwnerTokenSchema,
   agentPlanRequestIpcSchema,
@@ -42,7 +47,7 @@ export {
   desktopBatchGenerateConfigurationSchema,
   type BatchActivityItemV1,
   type BatchActivityV1,
-  type DesktopBatchCreateInputV1,
+  type DesktopBatchCreateInputV2,
 } from "./batch.js";
 export {
   actionTransferCapabilityEntrySchema,
@@ -64,6 +69,7 @@ export {
   historyPageSchema,
   historyStatusCountsSchema,
   historyTaskSummarySchema,
+  taskResourceUsageSchema,
   historyVideoSaveResultSchema,
   normalizedRendererTextSchema,
   type HistoryDeleteResultV1,
@@ -77,6 +83,7 @@ export {
   type HistoryPageV1,
   type HistoryStatusCountsV1,
   type HistoryTaskSummaryV1,
+  type TaskResourceUsageV1,
   type HistoryVideoSaveResultV1,
 } from "./history.js";
 export {
@@ -112,12 +119,34 @@ export {
   type LegacyImportGrantV1,
 } from "./history-utility.js";
 export {
+  historyProjectGroupSchema,
+  projectFileNodeSchema,
+  projectFilePageSchema,
+  projectFilePreviewSchema,
+  projectFolderSelectionSchema,
+  projectResourceValueSchema,
+  rendererProjectSummarySchema,
+  taskWorkspaceSelectionSchema,
+  workspaceFileScopeSchema,
+  type HistoryProjectGroupV1,
+  type ProjectFileNodeV1,
+  type ProjectFilePageV1,
+  type ProjectFilePreviewV1,
+  type ProjectFolderSelectionV1,
+  type RendererProjectSummaryV1,
+  type TaskWorkspaceSelectionV1,
+  type WorkspaceFileScopeV1,
+} from "./project.js";
+export {
   ipcChannels,
   ipcContract,
   ipcErrorSchema,
   isSensitiveSettingKey,
-  rendererProviderProfileDraftSchema,
+  rendererCapabilityCatalogEntrySchema,
+  rendererCapabilityCatalogValueSchema,
   rendererProviderProfileSchema,
+  rendererProviderTemplateSchema,
+  renderStyleCatalogSchema,
   templateParameterSummarySchema,
   templatePreviewRequestSchema,
   templateSummarySchema,
@@ -125,14 +154,31 @@ export {
   type IpcChannel,
   type IpcRequest,
   type IpcResponse,
+  type RendererCapabilityCatalog,
+  type RendererCapabilityCatalogEntry,
   type RendererProviderProfile,
-  type RendererProviderProfileDraft,
+  type RendererProviderTemplate,
+  type RenderStyleCatalogV1,
   type TemplateParameterSummary,
   type TemplateSummary,
   type WorkflowAvailabilitySummary,
 } from "./ipc.js";
-export { taskIdSchema, type TaskId } from "@onepix/domain";
+export {
+  renderStyleAgentCatalogSnapshotSchema,
+  renderStyleAgentRequestSchema,
+  taskIdSchema,
+  type RenderStyleAgentCatalogSnapshotV1,
+  type RenderStyleAgentProposalV1,
+  type RenderStyleAgentRequestV1,
+  type TaskId,
+} from "@onepix/domain";
 export { progressEventSchema, type ProgressEvent } from "./progress-event.js";
+export {
+  themePreferenceSchema,
+  workspacePanelPreferencesSchema,
+  type ThemePreference,
+  type WorkspacePanelPreferences,
+} from "./settings.js";
 export {
   updateErrorCodeSchema,
   updateStatusV1Schema,
@@ -144,6 +190,41 @@ export {
   taskActivitySchema,
   type TaskActivity,
 } from "./task-activity.js";
+export {
+  libraryApprovalIdSchema,
+  libraryRecordIdSchema,
+  libraryUtilityCommandSchema,
+  libraryUtilityErrorCodeSchema,
+  libraryUtilityErrorSchema,
+  libraryUtilityEventSchema,
+  libraryUtilityOperationSchema,
+  libraryUtilityRequestIdSchema,
+  rendererLibraryAuditSchema,
+  rendererLibraryDeniedSchema,
+  rendererLibraryDetailSchema,
+  rendererLibraryDraftSchema,
+  rendererLibraryKindSchema,
+  rendererLibraryListQuerySchema,
+  rendererLibraryMutationRequestSchema,
+  rendererLibraryMutationResultSchema,
+  rendererLibraryPageSchema,
+  rendererPendingLibraryApprovalSchema,
+  rendererLibraryStatusSchema,
+  rendererLibrarySummarySchema,
+  rendererLibraryValidationIssueSchema,
+  rendererManagedLibraryRecordSchema,
+  type LibraryMutationResultV1,
+  type LibraryUtilityErrorV1,
+  type LibraryUtilityOperation,
+  type RendererLibraryAuditV1,
+  type RendererLibraryDetailV1,
+  type RendererLibraryDraftV1,
+  type RendererLibraryListQueryV1,
+  type RendererLibraryMutationRequestV1,
+  type RendererLibraryPageV1,
+  type RendererLibrarySummaryV1,
+  type RendererPendingLibraryApprovalV1,
+} from "./library.js";
 export {
   previewCompletedPayloadSchema,
   previewCreateInputSchema,
@@ -166,6 +247,7 @@ export {
 } from "./render-bridge.js";
 export {
   preparedProviderRegistryIdSchema,
+  providerRemovalReservationIdSchema,
   providerConnectionCapabilitySummarySchema,
   utilityCommandSchema,
   utilityEventSchema,
@@ -175,6 +257,11 @@ export {
   type ProviderActivationResult,
   type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
+  type ProviderModelCatalogRefresh,
+  type ProviderVoiceCatalogRefresh,
+  type ProviderRemovalReservationId,
+  providerRemovalReservationLeaseTimeoutMs,
+  providerRemovalReservationRenewIntervalMs,
   type ProviderUtilityClient,
   type ProviderUtilityControl,
   type UtilityCommand,

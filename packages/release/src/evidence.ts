@@ -13,6 +13,7 @@ export const trustedReleaseEvidenceStateV1Schema = z.object({
     z.literal("darwin-x64"),
     z.literal("darwin-arm64"),
     z.literal("win32-x64"),
+    z.literal("linux-x64"),
   ]),
   trusted_status: z.literal("TRUSTED_PASS"),
 }).strict();

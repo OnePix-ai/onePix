@@ -1,6 +1,7 @@
 appId: ai.onepix.desktop
 productName: onePix
 asar: true
+afterPack: ../../scripts/native-fs-guard/after-pack.mjs
 asarUnpack:
   - out/renderer/**
 electronDist: ../../node_modules/electron/dist
@@ -43,6 +44,11 @@ mac:
   identity: null
   icon: ../../resources/brand/onepix-icon.icns
   extraResources:
+    - from: ../../.cache/native-fs-guard/darwin-${arch}
+      to: native/onepix-fs-guard
+      filter:
+        - onepix-fs-guard
+        - manifest.json
     - from: ../../.cache/ffmpeg/darwin-${arch}
       to: ffmpeg
     - from: ../../resources/templates
@@ -55,6 +61,11 @@ mac:
 win:
   icon: ../../resources/brand/onepix-icon.ico
   extraResources:
+    - from: ../../.cache/native-fs-guard/win32-${arch}
+      to: native/onepix-fs-guard
+      filter:
+        - onepix-fs-guard.exe
+        - manifest.json
     - from: ../../.cache/ffmpeg/win32-${arch}
       to: ffmpeg
     - from: ../../resources/templates
@@ -63,3 +74,21 @@ win:
       to: third-party/ffmpeg
   target:
     - target: nsis
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  deleteAppDataOnUninstall: false
+
+linux:
+  extraResources:
+    - from: ../../.cache/native-fs-guard/linux-${arch}
+      to: native/onepix-fs-guard
+      filter:
+        - onepix-fs-guard
+        - manifest.json
+    - from: ../../resources/templates
+      to: templates
+  target:
+    - target: AppImage

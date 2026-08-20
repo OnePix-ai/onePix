@@ -11,6 +11,21 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 const TASK_ID = "task_digital_human_planning";
+const TEXT_SELECTION = {
+  model_id: "text-model",
+  profile_id: "provider_profile_01j00000000000000000000001",
+  provider_id: "fixture",
+} as const;
+const SPEECH_SELECTION = {
+  model_id: "speech-model",
+  profile_id: "provider_profile_01j00000000000000000000002",
+  provider_id: "fixture",
+} as const;
+const VIDEO_SELECTION = {
+  model_id: "wan2.7-r2v-2026-06-12",
+  profile_id: "provider_profile_01j00000000000000000000003",
+  provider_id: "dashscope",
+} as const;
 
 function resource(index: number, taskId = TASK_ID) {
   return resourceRefSchema.parse({
@@ -30,21 +45,28 @@ function input(options: {
   return createDigitalHumanInput(mode === "custom" ? {
     character: resource(1),
     mode,
-    schema_version: 1,
+    schema_version: 2,
     script: options.script ?? "Exact custom narration.",
+    speech: { mode: "direct", selection: SPEECH_SELECTION },
+    text_selection: TEXT_SELECTION,
+    video: { selection: VIDEO_SELECTION },
   } : {
     character: resource(1),
     mode,
+    presenter: {
+      selection: {
+        model_id: "wan2.7-image",
+        profile_id: "provider_profile_01j00000000000000000000004",
+        provider_id: "dashscope",
+      },
+    },
     product: resource(2),
     product_name: options.productName ?? "OnePix Camera",
-    schema_version: 1,
+    schema_version: 2,
+    speech: { mode: "direct", selection: SPEECH_SELECTION },
+    text_selection: TEXT_SELECTION,
+    video: { selection: VIDEO_SELECTION },
     ...(options.script === undefined ? {} : { script: options.script }),
-  }, {
-    defaultPresenter: { model_id: "wan2.7-image", provider_id: "dashscope" },
-    defaultVideo: {
-      model_id: "wan2.7-r2v-2026-06-12",
-      provider_id: "dashscope",
-    },
   });
 }
 
@@ -160,6 +182,7 @@ describe("Digital Human script resolution", () => {
         user_direction: "",
       }),
       response_format: "text",
+      selection: TEXT_SELECTION,
       temperature: 0,
     }, expect.any(AbortSignal));
     const request = productScript.mock.calls[0]?.[0];

@@ -1,7 +1,7 @@
 import {
   modelDescriptorSchema,
   ProviderOperationError,
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   videoGenerationRequestSchema,
   videoGenerationResultSchema,
   type ModelDescriptor,
@@ -9,7 +9,7 @@ import {
   type ProviderFailure,
   type ProviderFailureCode,
   type ProviderFailurePhase,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type StrictJsonRecord,
   type VideoGenerationPort,
   type VideoGenerationRequest,
@@ -97,17 +97,17 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
   readonly #binding: DirectMediaModelBinding;
   readonly #dependencies: SeedanceVideoAdapterDependencies;
   readonly #model: ModelDescriptor;
-  readonly #profile: SafeProviderProfile;
+  readonly #profile: SafeProviderProfileV4;
   readonly #snapshot: ProviderConfigSnapshot;
 
   constructor(
-    profile: SafeProviderProfile,
+    profile: SafeProviderProfileV4,
     model: ModelDescriptor,
     binding: DirectMediaModelBinding,
     dependencies: SeedanceVideoAdapterDependencies,
   ) {
     try {
-      this.#profile = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+      this.#profile = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
       this.#model = modelDescriptorSchema.parse(model) as ModelDescriptor;
       this.#binding = binding;
       this.#dependencies = dependencies;
@@ -137,7 +137,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     const deadlineAtMs = this.#deadlineAtMs(request.correlation_id);
     try {
       return await this.#dependencies.concurrency.run(
-        `${this.#snapshot.snapshot_id}:${this.#profile.provider_id}:video`,
+        `${this.#snapshot.snapshot_id}:${this.#profile.profile_id}:video`,
         this.#profile.limits.concurrency,
         { deadline_at_ms: deadlineAtMs, signal },
         () => this.#generate(request, parameters, signal, deadlineAtMs),
@@ -503,7 +503,11 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       canonicalProviderJson(this.#model.input_modalities) !== canonicalProviderJson(["text", "image"]) ||
       canonicalProviderJson(this.#model.output_modalities) !== canonicalProviderJson(["video"]) ||
       canonicalProviderJson(this.#model.parameter_schema) !== canonicalProviderJson(seedanceVideoParameterValidator.parameter_schema) ||
-      !directMediaModelBindingMatchesModel(this.#binding, this.#model) ||
+      !directMediaModelBindingMatchesModel(
+        this.#binding,
+        this.#profile.profile_id,
+        this.#model,
+      ) ||
       this.#binding.protocol.capability !== "video" ||
       this.#binding.protocol.operation !== "ark-video" ||
       this.#binding.protocol.output_policy !== "ark-managed" ||
@@ -530,7 +534,11 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
   }
 
   #assertSelection(request: VideoGenerationRequest): void {
-    if (request.selection.provider_id !== this.#profile.provider_id || request.selection.model_id !== this.#model.model_id) throw new TypeError();
+    if (
+      request.selection.profile_id !== this.#profile.profile_id ||
+      request.selection.provider_id !== this.#profile.provider_id ||
+      request.selection.model_id !== this.#model.model_id
+    ) throw new TypeError();
   }
 
   #assertRequest(request: VideoGenerationRequest): void {
@@ -628,7 +636,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
   }
 }
 
-function snapshotContainsProfile(snapshot: ProviderConfigSnapshot, profile: SafeProviderProfile): boolean {
+function snapshotContainsProfile(snapshot: ProviderConfigSnapshot, profile: SafeProviderProfileV4): boolean {
   const matches = snapshot.profiles.filter((candidate) => candidate.profile_id === profile.profile_id);
   return matches.length === 1 && canonicalProviderJson(matches[0]) === canonicalProviderJson(profile);
 }

@@ -1,6 +1,5 @@
 import { assetBasedInputSchema } from "@onepix/application";
 import {
-  visionAnalysisRequestSchema,
   visionAnalysisResultSchema,
 } from "@onepix/model-ports";
 
@@ -12,6 +11,7 @@ import {
 } from "../contracts.js";
 import { parseAssetBasedTemplateDescriptor } from "../descriptors.js";
 import type {
+  AssetBasedAnalysisPort,
   AssetBasedPlanningRuntime,
   AssetBasedPlanningServices,
 } from "../services.js";
@@ -42,13 +42,13 @@ async function analyzeAsset(
   signal: AbortSignal,
   runtime: AssetBasedPlanningRuntime,
 ): Promise<AssetBasedAnalyzedAsset> {
-  const request = visionAnalysisRequestSchema.parse({
+  const request: Parameters<AssetBasedAnalysisPort["analyze"]>[0] = Object.freeze({
     correlation_id: correlationId(index),
     inputs: [{ kind: asset.kind, resource: asset.resource }],
     max_output_tokens: 1_024,
     prompt: analysisPrompt(asset.kind),
     response_format: "text",
-    selection: input.analysis,
+    selection: input.analysis_selection,
     task_id: runtime.taskId,
     temperature: 0,
   });

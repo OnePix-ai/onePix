@@ -4,10 +4,13 @@ import {
   isoDateTimeSchema,
   onePixErrorCodeSchema,
   onePixErrorRecordSchema,
+  projectIdSchema,
   sha256Schema,
   taskIdSchema,
+  taskResourceUsageSchema,
   taskStatusSchema,
 } from "@onepix/domain";
+import { historyProjectGroupSchema } from "./project.js";
 
 const unsafeRendererTextPattern =
   /[\u0000-\u001f\u007f]|\b[a-z][a-z0-9+.-]*:\/\/|\b(?:access[_-]?key|api[_-]?key|auth|authorization|bearer|credential|password|secret|token)\s*[:=]/iu;
@@ -30,6 +33,7 @@ const pipelineIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 const nonNegativeFiniteSchema = z.number().finite().nonnegative();
 
 export const historyListQuerySchema = z.object({
+  group: historyProjectGroupSchema.optional(),
   page: z.number().int().min(1).max(1_000_000).default(1),
   page_size: z.number().int().min(1).max(100).default(20),
   pipeline_id: pipelineIdSchema.optional(),
@@ -57,6 +61,7 @@ export const historyTaskSummarySchema = z.object({
   has_final_video: z.boolean(),
   persistence_warning: z.boolean(),
   pipeline_id: pipelineIdSchema,
+  project_id: projectIdSchema.optional(),
   resumable: z.boolean(),
   schema_version: z.literal(1),
   status: taskStatusSchema,
@@ -233,6 +238,7 @@ export const historyDetailSchema = z.object({
   facts: z.array(historyFactSchema).max(64),
   final_media: historyMediaRefSchema.optional(),
   frames: z.array(historyFrameSummarySchema).max(10_000),
+  resource_usage: taskResourceUsageSchema.optional(),
   schema_version: z.literal(1),
   summary: historyTaskSummarySchema,
   terminal_diagnostic: onePixErrorRecordSchema.nullable(),
@@ -370,6 +376,7 @@ export const historyDeleteResultSchema = z.discriminatedUnion("status", [
     task_id: taskIdSchema,
   }).strict(),
   z.object({
+    persistence_warning: z.literal(true).optional(),
     schema_version: z.literal(1),
     status: z.literal("deleted"),
     task_id: taskIdSchema,
@@ -390,3 +397,5 @@ export type HistoryVideoSaveResultV1 = z.output<
   typeof historyVideoSaveResultSchema
 >;
 export type HistoryDeleteResultV1 = z.output<typeof historyDeleteResultSchema>;
+export { taskResourceUsageSchema } from "@onepix/domain";
+export type { TaskResourceUsageV1 } from "@onepix/domain";

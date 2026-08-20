@@ -1,8 +1,7 @@
 import type {
-  CapabilitySelection,
   Clock,
+  DigitalHumanInputV2,
   JsonObject,
-  NormalizedSpeechInput,
   PipelineStepRuntime,
 } from "@onepix/application";
 import type { ArtifactRef, ResourceRef, TaskId } from "@onepix/domain";
@@ -20,6 +19,7 @@ export interface ProductScriptRequest {
   readonly max_output_tokens: 8_192;
   readonly prompt: string;
   readonly response_format: "text";
+  readonly selection: DigitalHumanInputV2["text_selection"];
   readonly temperature: 0;
 }
 
@@ -43,7 +43,10 @@ export interface ComposePresenterRequest {
   readonly parameters: JsonObject;
   readonly product: ResourceRef;
   readonly script: string;
-  readonly selection: CapabilitySelection;
+  readonly selection: Extract<
+    DigitalHumanInputV2,
+    { readonly mode: "product" }
+  >["presenter"]["selection"];
   readonly task_id: TaskId;
   readonly user_direction: string;
 }
@@ -51,7 +54,7 @@ export interface ComposePresenterRequest {
 export interface DigitalHumanSpeechRequest {
   readonly output: DigitalHumanIntendedArtifact;
   readonly script: string;
-  readonly speech: NormalizedSpeechInput;
+  readonly speech: DigitalHumanInputV2["speech"];
   readonly task_id: TaskId;
 }
 
@@ -60,7 +63,7 @@ export interface GenerateTalkingVideoRequest {
   readonly output: DigitalHumanIntendedArtifact;
   readonly parameters: JsonObject;
   readonly presenter: ArtifactRef;
-  readonly selection: CapabilitySelection;
+  readonly selection: DigitalHumanInputV2["video"]["selection"];
   readonly task_id: TaskId;
   readonly user_direction: string;
 }

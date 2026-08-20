@@ -2,7 +2,7 @@ import {
   generationArtifactRefSchema,
   modelDescriptorSchema,
   ProviderOperationError,
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   workflowCancelRequestSchema,
   workflowCollectRequestSchema,
   workflowExecutionResultSchema,
@@ -12,7 +12,7 @@ import {
   type ModelDescriptor,
   type ProviderFailureCode,
   type ProviderSnapshotId,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type StrictJsonValue,
   type WorkflowCancelRequest,
   type WorkflowCollectRequest,
@@ -105,17 +105,17 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
   readonly #bundle: RunningHubWorkflowBundle;
   readonly #dependencies: RunningHubAdapterDependencies;
   readonly #model: ModelDescriptor;
-  readonly #profile: SafeProviderProfile;
+  readonly #profile: SafeProviderProfileV4;
   readonly #tasks: RunningHubTaskStateStore;
 
   constructor(
-    profile: SafeProviderProfile,
+    profile: SafeProviderProfileV4,
     model: ModelDescriptor,
     bundle: RunningHubWorkflowBundle,
     dependencies: RunningHubAdapterDependencies,
   ) {
     try {
-      this.#profile = freezeValue(safeProviderProfileSchema.parse(profile)) as SafeProviderProfile;
+      this.#profile = freezeValue(safeProviderProfileV4Schema.parse(profile)) as SafeProviderProfileV4;
       this.#model = freezeValue(modelDescriptorSchema.parse(model)) as ModelDescriptor;
       this.#bundle = freezeValue(runningHubWorkflowBundleSchema.parse(bundle)) as RunningHubWorkflowBundle;
       this.#dependencies = dependencies;
@@ -170,6 +170,7 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
               {
                 adapter: ADAPTER,
                 external_task_ref: externalTaskRef,
+                profile_id: this.#profile.profile_id,
                 snapshot_id: this.#dependencies.snapshot_id,
                 submitted_at: submittedAt,
                 task_id: request.task_id,
@@ -623,15 +624,26 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
   }
 
   async #owned(
-    request: { readonly external_task_ref: string; readonly task_id: string },
+    request: {
+      readonly external_task_ref: string;
+      readonly profile_id?: string;
+      readonly task_id: string;
+    },
     correlationId: string,
   ) {
+    if (
+      request.profile_id !== undefined &&
+      request.profile_id !== this.#profile.profile_id
+    ) {
+      throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
+    }
     const taskId = runningHubTaskIdSchema.safeParse(request.external_task_ref);
     if (!taskId.success) throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
     const binding = await this.#dependencies.bindings.require(this.#ownership(request));
     if (
       binding.adapter.id !== ADAPTER.id ||
       binding.adapter.version !== ADAPTER.version ||
+      binding.profile_id !== this.#profile.profile_id ||
       binding.snapshot_id !== this.#dependencies.snapshot_id ||
       binding.workflow_digest !== this.#bundle.descriptor.digest
     ) {
@@ -646,6 +658,7 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
     return {
       adapter: ADAPTER,
       external_task_ref: request.external_task_ref,
+      profile_id: this.#profile.profile_id,
       snapshot_id: this.#dependencies.snapshot_id,
       task_id: request.task_id,
       workflow_digest: this.#bundle.descriptor.digest,
@@ -678,6 +691,7 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
 
   #assertRequestSelection(request: WorkflowSubmitRequest): void {
     if (
+      request.selection.profile_id !== this.#profile.profile_id ||
       request.selection.provider_id !== this.#profile.provider_id ||
       request.selection.model_id !== this.#model.model_id ||
       request.selection.workflow_id !== this.#bundle.descriptor.workflow_id
@@ -757,7 +771,7 @@ export class RunningHubWorkflowAdapter implements WorkflowExecutionPort {
   }
 
   #concurrencyKey(): `${ProviderSnapshotId}:${string}:workflow` {
-    return `${this.#dependencies.snapshot_id}:${this.#profile.provider_id}:workflow`;
+    return `${this.#dependencies.snapshot_id}:${this.#profile.profile_id}:workflow`;
   }
 }
 

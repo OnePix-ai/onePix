@@ -23,7 +23,7 @@ const SNAPSHOT = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 1,
-  schema_version: 3,
+  schema_version: 4,
 });
 const ENVELOPE = {
   request_id: "provider_request_01j00000000000000000000000",
@@ -31,7 +31,20 @@ const ENVELOPE = {
   timestamp: "2026-07-29T00:00:00.000Z",
 };
 const PREPARED_ID = "provider_prepared_01j00000000000000000000000";
+const REMOVAL_ID = "provider_removal_01j00000000000000000000000";
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const CREDENTIAL_REF = "credential_01j00000000000000000000000";
+const MODEL = {
+  adapter: { id: "openai-compatible", version: "1.0.0" },
+  capabilities: ["text"],
+  input_modalities: ["text"],
+  model_id: "gpt-4.1-mini",
+  output_modalities: ["text", "json"],
+  parameter_schema: {},
+  provider_id: "openai",
+  verified: true,
+  version: "provider-managed",
+} as const;
 const WORKFLOW_AVAILABILITY = {
   mapping_required: 2,
   ready: 18,
@@ -55,11 +68,57 @@ describe("provider Utility contracts", () => {
   it.each([
     { ...ENVELOPE, snapshot: SNAPSHOT, type: "provider.prepare" },
     { ...ENVELOPE, prepared_id: PREPARED_ID, type: "provider.activate" },
+    {
+      ...ENVELOPE,
+      prepared_id: PREPARED_ID,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-activate",
+    },
     { ...ENVELOPE, prepared_id: PREPARED_ID, type: "provider.discard" },
+    {
+      ...ENVELOPE,
+      credential_ref: CREDENTIAL_REF,
+      type: "provider.credential-references",
+    },
+    {
+      ...ENVELOPE,
+      profile_id: PROFILE_ID,
+      type: "provider.profile-references",
+    },
+    {
+      ...ENVELOPE,
+      profile_id: PROFILE_ID,
+      type: "provider.profile-removal-reserve",
+    },
+    {
+      ...ENVELOPE,
+      credential_ref: CREDENTIAL_REF,
+      type: "provider.credential-removal-reserve",
+    },
+    {
+      ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-protect",
+    },
+    {
+      ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-release",
+    },
+    {
+      ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-renew",
+    },
     {
       ...ENVELOPE,
       profile_id: PROFILE_ID,
       type: "provider.test",
+    },
+    {
+      ...ENVELOPE,
+      profile_id: PROFILE_ID,
+      type: "provider.model-refresh",
     },
     {
       ...ENVELOPE,
@@ -94,6 +153,36 @@ describe("provider Utility contracts", () => {
     { ...ENVELOPE, prepared_id: PREPARED_ID, type: "provider.discarded" },
     {
       ...ENVELOPE,
+      referenced: true,
+      type: "provider.credential-referenced",
+    },
+    {
+      ...ENVELOPE,
+      referenced: false,
+      type: "provider.profile-referenced",
+    },
+    {
+      ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-reserved",
+    },
+    {
+      ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-protected",
+    },
+    {
+      ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-released",
+    },
+    {
+      ...ENVELOPE,
+      reservation_id: REMOVAL_ID,
+      type: "provider.removal-renewed",
+    },
+    {
+      ...ENVELOPE,
       mode: "local-validation",
       model_id: "fixture-text-model",
       provider_id: "fixture-provider",
@@ -106,9 +195,20 @@ describe("provider Utility contracts", () => {
     },
     {
       ...ENVELOPE,
+      models: [MODEL],
+      profile_id: PROFILE_ID,
+      stale: false,
+      type: "provider.models-refreshed",
+    },
+    {
+      ...ENVELOPE,
       capabilities: [{
         display_name: "wan2.7-videoedit (DashScope)",
-        selection: { model_id: "wan2.7-videoedit", provider_id: "dashscope" },
+        selection: {
+          model_id: "wan2.7-videoedit",
+          profile_id: PROFILE_ID,
+          provider_id: "dashscope",
+        },
         source: "direct",
       }],
       type: "provider.action-transfer-cataloged",
@@ -117,7 +217,11 @@ describe("provider Utility contracts", () => {
       ...ENVELOPE,
       capabilities: [{
         display_name: "wan2.7-i2v (DashScope)",
-        selection: { model_id: "wan2.7-i2v", provider_id: "dashscope" },
+        selection: {
+          model_id: "wan2.7-i2v",
+          profile_id: PROFILE_ID,
+          provider_id: "dashscope",
+        },
         source: "direct",
       }],
       type: "provider.i2v-cataloged",
@@ -146,10 +250,42 @@ describe("provider Utility contracts", () => {
       { ...ENVELOPE, prepared_id: PREPARED_ID, response_body: {}, type: "provider.discarded" },
       {
         ...ENVELOPE,
+        credential_ref: CREDENTIAL_REF,
+        task_ids: ["task_secret_inventory"],
+        type: "provider.credential-references",
+      },
+      {
+        ...ENVELOPE,
+        path: "/private/tasks/provider-snapshot.json",
+        referenced: true,
+        type: "provider.profile-referenced",
+      },
+      {
+        ...ENVELOPE,
+        reservation_id: REMOVAL_ID,
+        task_ids: ["task_secret_inventory"],
+        type: "provider.removal-renew",
+      },
+      {
+        ...ENVELOPE,
         endpoint: "https://provider.example/v1/models",
         model_id: "fixture-text-model",
         provider_id: "fixture-provider",
         type: "provider.tested",
+      },
+      {
+        ...ENVELOPE,
+        endpoint: "https://provider.example/v1/models",
+        profile_id: PROFILE_ID,
+        type: "provider.model-refresh",
+      },
+      {
+        ...ENVELOPE,
+        models: [MODEL],
+        profile_id: PROFILE_ID,
+        raw_body: "forbidden",
+        stale: false,
+        type: "provider.models-refreshed",
       },
       {
         ...ENVELOPE,
@@ -182,10 +318,15 @@ describe("provider Utility contracts", () => {
     expect(utilityCommandSchema.safeParse(values[0]).success).toBe(false);
     expect(utilityCommandSchema.safeParse(values[1]).success).toBe(false);
     expect(utilityEventSchema.safeParse(values[2]).success).toBe(false);
-    expect(utilityEventSchema.safeParse(values[3]).success).toBe(false);
-    expect(utilityCommandSchema.safeParse(values[4]).success).toBe(false);
-    expect(utilityEventSchema.safeParse(values[5]).success).toBe(false);
+    expect(utilityCommandSchema.safeParse(values[3]).success).toBe(false);
+    expect(utilityEventSchema.safeParse(values[4]).success).toBe(false);
+    expect(utilityCommandSchema.safeParse(values[5]).success).toBe(false);
     expect(utilityEventSchema.safeParse(values[6]).success).toBe(false);
+    expect(utilityCommandSchema.safeParse(values[7]).success).toBe(false);
+    expect(utilityEventSchema.safeParse(values[8]).success).toBe(false);
+    expect(utilityCommandSchema.safeParse(values[9]).success).toBe(false);
+    expect(utilityEventSchema.safeParse(values[10]).success).toBe(false);
+    expect(utilityEventSchema.safeParse(values[11]).success).toBe(false);
   });
 
   it("exports the promised result shapes", () => {
@@ -284,9 +425,28 @@ describe("Batch Utility contracts", () => {
   const input = desktopBatchCreateInputSchema.parse({
     configuration: {
       n_scenes: 3,
-      visual: { max_prompt_words: 60, min_prompt_words: 30 },
+      speech: {
+        mode: "direct",
+        selection: {
+          model_id: "speech-a",
+          profile_id: "provider_profile_01j00000000000000000000001",
+          provider_id: "provider-a",
+        },
+      },
+      text_selection: {
+        model_id: "text-a",
+        profile_id: "provider_profile_01j00000000000000000000002",
+        provider_id: "provider-a",
+      },
+      visual: {
+        max_prompt_words: 60,
+        min_prompt_words: 30,
+        model_id: "visual-a",
+        profile_id: "provider_profile_01j00000000000000000000003",
+        provider_id: "provider-a",
+      },
     },
-    schema_version: 1,
+    schema_version: 2,
     topics: ["first", "second"],
   });
   const activity = batchActivitySchema.parse({

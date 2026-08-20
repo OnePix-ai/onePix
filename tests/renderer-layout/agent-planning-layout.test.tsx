@@ -8,6 +8,16 @@ import { AgentPlanReview } from "../../apps/desktop/src/renderer/src/features/ta
 import { enUS, zhCN } from "../../apps/desktop/src/renderer/src/localization/catalogs.js";
 import { LocaleProvider } from "../../apps/desktop/src/renderer/src/localization/LocaleProvider.js";
 
+const CAPABILITY_CATALOG = [{
+  alias: "Production",
+  capabilities: ["text"],
+  model_display_name: "Text model",
+  model_id: "text-model",
+  profile_id: "provider_profile_01j00000000000000000000000",
+  provider_display_name: "Reviewed provider",
+  provider_id: "reviewed-provider",
+}] as const;
+
 const SESSION = agentSessionViewSchema.parse({
   agent_session_id: `agt_${"a".repeat(32)}`,
   created_at: "2026-08-05T09:00:00.000Z",
@@ -22,6 +32,12 @@ const SESSION = agentSessionViewSchema.parse({
     },
     bundle_digest: "d".repeat(64),
     capability_requirements: ["content.generate"],
+    capability_selections: [{
+      model_id: "text-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "reviewed-provider",
+      purpose: "text",
+    }],
     citations: [],
     context_digest: "f".repeat(64),
     estimates: {
@@ -73,6 +89,7 @@ function localizedPlan(
     >
       <AgentPlanReview
         busy={false}
+        capabilityCatalog={CAPABILITY_CATALOG}
         onApprove={vi.fn()}
         onReject={vi.fn()}
         onRevise={vi.fn()}
@@ -89,6 +106,7 @@ describe("Agent planning layout contract", () => {
     const { container } = render(
       <AgentPlanReview
         busy={false}
+        capabilityCatalog={CAPABILITY_CATALOG}
         onApprove={vi.fn()}
         onReject={vi.fn()}
         onRevise={vi.fn()}

@@ -1,7 +1,7 @@
 import {
-  safeProviderProfileSchema,
+  safeProviderProfileV4Schema,
   type ModelDescriptor,
-  type SafeProviderProfile,
+  type SafeProviderProfileV4,
   type WorkflowDescriptor,
 } from "@onepix/model-ports";
 
@@ -35,7 +35,7 @@ export interface ComfyUiRegistrationDependencies extends ComfyUiAdapterDependenc
 }
 
 export function createComfyUiRegistration(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   bundles: readonly ComfyUiWorkflowBundle[],
   dependencies: ComfyUiRegistrationDependencies,
 ): ComfyUiRegistration {
@@ -88,6 +88,7 @@ export function createComfyUiRegistration(
           port: createWorkflowPort(model, pinnedSpeech.bundle, context),
           selection: {
             model_id: model.model_id,
+            profile_id: pinnedProfile.profile_id,
             provider_id: model.provider_id,
             workflow_id: pinnedSpeech.bundle.descriptor.workflow_id,
           },
@@ -104,12 +105,13 @@ export function createComfyUiRegistration(
     }),
     dispose() {},
     models,
+    profile_id: pinnedProfile.profile_id,
     workflows: Object.freeze(pinnedBundles.map(({ descriptor }) => descriptor)),
   });
 }
 
 function pinSpeech(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   bundles: readonly ComfyUiWorkflowBundle[],
   finalizer: WorkflowSpeechArtifactFinalizerPort | undefined,
 ): {
@@ -149,9 +151,9 @@ function pinSpeech(
   return Object.freeze({ bundle, finalizer, model });
 }
 
-function pinProfile(profile: SafeProviderProfile): SafeProviderProfile {
+function pinProfile(profile: SafeProviderProfileV4): SafeProviderProfileV4 {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (
       parsed.adapter.id !== ADAPTER.id ||
       parsed.adapter.version !== ADAPTER.version ||
@@ -167,7 +169,7 @@ function pinProfile(profile: SafeProviderProfile): SafeProviderProfile {
         !model.capabilities.includes("workflow")
       )
     ) throw invalidRegistration();
-    return freezeValue(parsed) as SafeProviderProfile;
+    return freezeValue(parsed) as SafeProviderProfileV4;
   } catch {
     throw invalidRegistration();
   }
@@ -175,7 +177,7 @@ function pinProfile(profile: SafeProviderProfile): SafeProviderProfile {
 
 function pinBundles(
   bundles: readonly ComfyUiWorkflowBundle[],
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
 ): readonly ComfyUiWorkflowBundle[] {
   try {
     const pinned = bundles.map((bundle) => {
@@ -198,10 +200,10 @@ function pinBundles(
 }
 
 function assertOperationalContext(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   model: ModelDescriptor,
   workflow: WorkflowDescriptor,
-  pinnedProfile: SafeProviderProfile,
+  pinnedProfile: SafeProviderProfileV4,
   bundles: readonly ComfyUiWorkflowBundle[],
   profileJson: string,
 ): void {
@@ -218,13 +220,13 @@ function assertOperationalContext(
 }
 
 function assertOperationalModelContext(
-  profile: SafeProviderProfile,
+  profile: SafeProviderProfileV4,
   model: ModelDescriptor,
-  pinnedProfile: SafeProviderProfile,
+  pinnedProfile: SafeProviderProfileV4,
   profileJson: string,
 ): void {
   try {
-    const parsed = safeProviderProfileSchema.parse(profile) as SafeProviderProfile;
+    const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     const pinnedModel = pinnedProfile.models.find(({ model_id }) => model.model_id === model_id);
     if (
       canonicalProviderJson(parsed) !== profileJson ||

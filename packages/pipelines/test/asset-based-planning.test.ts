@@ -24,6 +24,21 @@ const template = templateBundleRefSchema.parse({
   id: "onepix.1080x1920.asset-default",
   version: "1.0.0",
 });
+const ANALYSIS_SELECTION = {
+  model_id: "qwen-vl-max",
+  profile_id: "provider_profile_01j00000000000000000000001",
+  provider_id: "dashscope",
+} as const;
+const TEXT_SELECTION = {
+  model_id: "qwen-max",
+  profile_id: "provider_profile_01j00000000000000000000002",
+  provider_id: "dashscope",
+} as const;
+const SPEECH_SELECTION = {
+  model_id: "speech-model",
+  profile_id: "provider_profile_01j00000000000000000000003",
+  provider_id: "fixture",
+} as const;
 
 function resource(index: number) {
   return resourceRefSchema.parse({
@@ -36,11 +51,13 @@ function resource(index: number) {
 
 function titledContext(): AssetBasedContextV1 {
   const input = createAssetBasedInput({
+    analysis_selection: ANALYSIS_SELECTION,
     animation: {
       mode: "provider",
       parameters: { motion_strength: 0.5 },
       selection: {
         model_id: "wan-i2v",
+        profile_id: "provider_profile_01j00000000000000000000004",
         provider_id: "dashscope",
       },
     },
@@ -49,10 +66,11 @@ function titledContext(): AssetBasedContextV1 {
       { display_name: "clip.mp4", kind: "video", resource: resource(2) },
     ],
     intent: "Introduce the collection",
-    schema_version: 1,
+    schema_version: 2,
+    speech: { mode: "direct", selection: SPEECH_SELECTION },
+    text_selection: TEXT_SELECTION,
     title: "Collection",
   }, {
-    defaultAnalysis: { model_id: "qwen-vl-max", provider_id: "dashscope" },
     defaultTemplate: template,
   });
   return assetBasedContextSchema.parse({
@@ -154,6 +172,7 @@ describe("AssetBased content and visual planning", () => {
       intent: "Introduce the collection",
       target_duration_seconds: 30,
       task_id: taskId,
+      text_selection: TEXT_SELECTION,
       title: "Collection",
     }]);
     expect(value.context.script).toEqual([
@@ -246,7 +265,7 @@ describe("AssetBased content and visual planning", () => {
         ref_audio: null,
         task_id: taskId,
         template_params: null,
-        tts_inference_mode: "local",
+        tts_inference_mode: "direct",
         tts_speed: 1.2,
         tts_workflow: null,
         video_fps: 30,

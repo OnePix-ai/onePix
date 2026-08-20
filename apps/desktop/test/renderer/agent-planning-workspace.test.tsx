@@ -10,12 +10,22 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi } from "../../src/preload/api.js";
+import { scopedOnePixApi } from "../../src/renderer/src/features/tasks/NewTaskWorkspace.js";
 import { TaskWorkspace } from "../../src/renderer/src/features/tasks/TaskWorkspace.js";
 
 const NOW = "2026-08-05T09:00:00.000Z";
 const SESSION_ID = `agt_${"a".repeat(32)}`;
 const OWNER_TOKEN = `agt_owner_${"c".repeat(64)}`;
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const CAPABILITY_CATALOG = [{
+  alias: "Production",
+  capabilities: ["text"],
+  model_display_name: "Text model",
+  model_id: "text-model",
+  profile_id: PROFILE_ID,
+  provider_display_name: "Reviewed provider",
+  provider_id: "reviewed-provider",
+}] as const;
 const BUDGET = {
   max_approval_points: 1,
   max_cost_microunits: 50_000,
@@ -34,6 +44,12 @@ const AWAITING = agentSessionViewSchema.parse({
     }],
     budget: BUDGET,
     bundle_digest: "d".repeat(64),
+    capability_selections: [{
+      model_id: "text-model",
+      profile_id: PROFILE_ID,
+      provider_id: "reviewed-provider",
+      purpose: "text",
+    }],
     capability_requirements: ["content.generate"],
     citations: [{
       chunk_id: "doc-one.chunk-0001",
@@ -96,7 +112,11 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
     approveAndStart: vi.fn(async () => STARTED),
     cancel: vi.fn(async () => ({ ...AWAITING, status: "cancelled" } as AgentSessionViewV1)),
     current: vi.fn<OnePixApi["agent"]["current"]>(async () => ({
-      availability: { available: true, provider_profile_id: PROFILE_ID } as const,
+      availability: {
+        available: true,
+        capability_catalog: CAPABILITY_CATALOG,
+        provider_profile_id: PROFILE_ID,
+      } as const,
       session: currentSession,
     })),
     importDocument: vi.fn(async () => DOCUMENT),
@@ -110,7 +130,10 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
   } satisfies OnePixApi["agent"];
   const api = {
     agent,
-    providers: { workflowCatalog: async () => [] },
+    providers: {
+      capabilityCatalog: async () => ({ defaults: {}, entries: [] }),
+      workflowCatalog: async () => [],
+    },
     resource: { select: async () => ({}) },
     task: {
       cancel: async (taskId: string) => ({ task_id: taskId }),
@@ -123,7 +146,10 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
   } as unknown as OnePixApi;
   return {
     agent,
-    api,
+    api: scopedOnePixApi(api, {
+      display_title: "新任务",
+      output_policy: "global",
+    }),
     disposeAgent,
     emit(session: AgentSessionViewV1, sequence: number) {
       act(() => agentListener?.({ schema_version: 1, sequence, session, timestamp: NOW }));
@@ -140,14 +166,15 @@ describe("inline Agent planning workspace", () => {
     const user = userEvent.setup();
     const { container, unmount } = render(
       <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
         api={harness.api}
         utilityReady
         workflowCatalogRevision={0}
       />,
     );
 
-    expect(screen.getByRole("radio", { name: "Direct" })).toBeDefined();
-    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    expect(screen.getByRole("radio", { name: "Manual" })).toBeDefined();
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
     const goal = await screen.findByRole("textbox", {
       name: "Describe what you want to create",
     });
@@ -159,13 +186,22 @@ describe("inline Agent planning workspace", () => {
     await user.click(screen.getByRole("button", { name: "Plan" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
     expect(screen.getByText("Generate the script.")).toBeDefined();
+    expect(screen.getByText("Production — Reviewed provider — Text model"))
+      .toBeDefined();
+    expect(screen.getByText(PROFILE_ID)).toBeDefined();
     expect(screen.getByText("brief.md", { selector: ".agent-citation-label" })).toBeDefined();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText(/chat history/iu)).toBeNull();
     expect(container.querySelectorAll(".task-card .task-card")).toHaveLength(0);
     expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
-      context_scopes: [{ id: "local", kind: "user" }],
-      goal: "Create a concise launch video.",
+      request: expect.objectContaining({
+        context_scopes: [
+          { id: "global", kind: "user" },
+          { id: "local", kind: "user" },
+        ],
+        goal: "Create a concise launch video.",
+      }),
+      workspace: { display_title: "新任务", output_policy: "global" },
     }));
 
     await user.click(screen.getByRole("button", { name: "Approve and run" }));
@@ -193,13 +229,14 @@ describe("inline Agent planning workspace", () => {
     const user = userEvent.setup();
     render(
       <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
         api={harness.api}
         utilityReady
         workflowCatalogRevision={0}
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
     await user.click(screen.getByRole("button", { name: "Revise" }));
     const goal = screen.getByRole("textbox", { name: "Describe what you want to create" });
@@ -207,7 +244,134 @@ describe("inline Agent planning workspace", () => {
     expect(screen.queryByRole("button", { name: "Approve and run" })).toBeNull();
   });
 
-  it("keeps Direct usable when Agent planning is unavailable", async () => {
+  it("shows the frozen exact profile and blocks approval when the catalog drifts", async () => {
+    const harness = createWorkspaceApi(AWAITING);
+    const alternateProfileId = "provider_profile_01j00000000000000000000001";
+    harness.agent.current.mockResolvedValue({
+      availability: {
+        available: true,
+        capability_catalog: [{
+          ...CAPABILITY_CATALOG[0],
+          alias: "Replacement",
+          profile_id: alternateProfileId,
+        }],
+        provider_profile_id: alternateProfileId,
+      },
+      session: AWAITING,
+    });
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
+    expect(await screen.findByText("Exact provider profile unavailable"))
+      .toBeDefined();
+    expect(screen.getByText(PROFILE_ID)).toBeDefined();
+    expect(screen.getByRole("button", { name: "Approve and run" }))
+      .toHaveProperty("disabled", true);
+  });
+
+  it("revalidates a reviewed plan after Utility restarts", async () => {
+    const harness = createWorkspaceApi(AWAITING);
+    const user = userEvent.setup();
+    const view = render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
+    expect(await screen.findByRole("button", { name: "Approve and run" }))
+      .toBeDefined();
+    harness.agent.current.mockResolvedValue({
+      availability: {
+        available: true,
+        capability_catalog: [{
+          ...CAPABILITY_CATALOG[0],
+          alias: "Replacement",
+          profile_id: "provider_profile_01j00000000000000000000001",
+        }],
+        provider_profile_id: "provider_profile_01j00000000000000000000001",
+      },
+      session: AWAITING,
+    });
+
+    view.rerender(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
+        api={harness.api}
+        utilityReady={false}
+        workflowCatalogRevision={0}
+      />,
+    );
+    view.rerender(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    expect(await screen.findByText("Exact provider profile unavailable"))
+      .toBeDefined();
+    expect(screen.getByRole("button", { name: "Approve and run" }))
+      .toHaveProperty("disabled", true);
+    expect(harness.agent.current.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("renders a reviewed slash-delimited model identity from the safe catalog", async () => {
+    const modelId = "org/model-name";
+    const session = agentSessionViewSchema.parse({
+      ...AWAITING,
+      plan: {
+        ...AWAITING.plan,
+        capability_selections: [{
+          ...AWAITING.plan?.capability_selections[0],
+          model_id: modelId,
+        }],
+      },
+    });
+    const harness = createWorkspaceApi(session);
+    harness.agent.current.mockResolvedValue({
+      availability: {
+        available: true,
+        capability_catalog: [{
+          ...CAPABILITY_CATALOG[0],
+          model_display_name: modelId,
+          model_id: modelId,
+        }],
+        provider_profile_id: PROFILE_ID,
+      },
+      session,
+    });
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
+    expect(await screen.findByText(
+      "Production — Reviewed provider — org/model-name",
+    )).toBeDefined();
+    expect(screen.queryByText("Exact provider profile unavailable")).toBeNull();
+  });
+
+  it("keeps Manual usable when Agent planning is unavailable", async () => {
     const harness = createWorkspaceApi();
     harness.agent.current.mockResolvedValue({
       availability: { available: false, reason: "provider_unavailable" },
@@ -216,16 +380,17 @@ describe("inline Agent planning workspace", () => {
     const user = userEvent.setup();
     render(
       <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
         api={harness.api}
         utilityReady
         workflowCatalogRevision={0}
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
     expect(await screen.findByText("Agent planning unavailable")).toBeDefined();
     expect(screen.getByRole("button", { name: "Plan" })).toHaveProperty("disabled", true);
-    await user.click(screen.getByRole("radio", { name: "Direct" }));
+    await user.click(screen.getByRole("radio", { name: "Manual" }));
     expect(screen.getByRole("group", { name: "Source type" })).toBeDefined();
   });
 
@@ -234,13 +399,14 @@ describe("inline Agent planning workspace", () => {
     const user = userEvent.setup();
     render(
       <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
         api={harness.api}
         utilityReady
         workflowCatalogRevision={0}
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
     await user.click(await screen.findByRole("button", { name: "Reject" }));
 
     expect(harness.agent.reject).toHaveBeenCalledWith({
@@ -256,13 +422,14 @@ describe("inline Agent planning workspace", () => {
     const user = userEvent.setup();
     render(
       <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
         api={harness.api}
         utilityReady
         workflowCatalogRevision={0}
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Agent" }));
+    await user.click(screen.getByRole("radio", { name: "Smart" }));
     await user.type(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a short product video.",

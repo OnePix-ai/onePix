@@ -4,6 +4,11 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import {
+  themePreferenceSchema,
+  workspacePanelPreferencesSchema,
+} from "@onepix/contracts";
+
 import { createAtomicFileAdapter } from "../src/main/atomic-file-adapter.js";
 import type { AtomicFileAdapter } from "../src/main/credential-service.js";
 import { PersistentSettingsService } from "../src/main/settings-service.js";
@@ -21,6 +26,12 @@ class GateFile implements AtomicFileAdapter {
     this.writes.push(new Uint8Array(value));
     await this.writeGate;
     this.value = new Uint8Array(value);
+  }
+
+  async writeNewAtomic(value: Uint8Array): Promise<boolean> {
+    if (this.value !== undefined) return false;
+    await this.writeAtomic(value);
+    return true;
   }
 }
 
@@ -55,6 +66,28 @@ describe("PersistentSettingsService", () => {
       .toEqual(updated);
   });
 
+  it("defines closed theme and bounded workspace panel preferences", () => {
+    expect(themePreferenceSchema.options).toEqual(["system", "light", "dark"]);
+    expect(workspacePanelPreferencesSchema.parse({
+      workspace_context_width: 260,
+      workspace_sidebar_width: 220,
+    })).toEqual({
+      workspace_context_width: 260,
+      workspace_sidebar_width: 220,
+    });
+    for (const value of [Number.NaN, Number.POSITIVE_INFINITY, 183, 361]) {
+      expect(workspacePanelPreferencesSchema.safeParse({
+        workspace_context_width: 260,
+        workspace_sidebar_width: value,
+      }).success).toBe(false);
+    }
+    expect(workspacePanelPreferencesSchema.safeParse({
+      extra: true,
+      workspace_context_width: 260,
+      workspace_sidebar_width: 220,
+    }).success).toBe(false);
+  });
+
   it("drops provider and recursively sensitive keys without deleting unrelated settings", async () => {
     const service = createService();
 
@@ -81,27 +114,6 @@ describe("PersistentSettingsService", () => {
     expect(persisted).not.toMatch(
       /access-secret|api-secret|nested-secret|refresh-secret|provider_url/,
     );
-  });
-
-  it("reads one narrow legacy provider URL seam without exposing legacy sensitive keys from get", async () => {
-    const file = createAtomicFileAdapter(root, "settings.json");
-    await file.writeAtomic(
-      new TextEncoder().encode(
-        JSON.stringify({
-          api_key: "must-not-cross",
-          provider_url: "https://legacy.example",
-          theme: "dark",
-        }),
-      ),
-    );
-    const service = createService(file);
-
-    expect(await service.get()).toEqual({ theme: "dark" });
-    expect(await service.readLegacyProviderSettings()).toEqual({
-      provider_url: "https://legacy.example",
-    });
-    expect(JSON.stringify(await service.readLegacyProviderSettings()))
-      .not.toContain("must-not-cross");
   });
 
   it("serializes concurrent ordinary writes", async () => {

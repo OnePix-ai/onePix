@@ -71,6 +71,11 @@ export class ManagedAgentExecutionStartPort implements AgentExecutionStartPort {
     this.#dependencies = dependencies;
   }
 
+  retryPending(options: { readonly idempotency_key: string }): Promise<void> {
+    const idempotencyKey = parseIdempotencyKey(options.idempotency_key);
+    return this.#dependencies.delegate.retryPending({ idempotency_key: idempotencyKey });
+  }
+
   start(
     rawRequest: AgentExecutionRequestV1,
     options: {

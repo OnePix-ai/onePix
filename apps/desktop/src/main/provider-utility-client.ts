@@ -1,10 +1,14 @@
 import {
   utilityCommandSchema,
+  providerVoiceCatalogResultSchema,
   type ActionTransferCapabilityEntry,
   type ImageToVideoCapabilityEntry,
   type ProviderActivationResult,
   type ProviderConnectionCapabilitySummary,
   type ProviderConnectionTestResult,
+  type ProviderModelCatalogRefresh,
+  type ProviderVoiceCatalogResult,
+  type ProviderRemovalReservationId,
   type PreparedProviderRegistry,
   type PreparedProviderWorkflowRefresh,
   type ProviderUtilityClient as ProviderUtilityClientContract,
@@ -12,11 +16,14 @@ import {
   type UtilityEvent,
 } from "@onepix/contracts";
 import type {
+  CredentialRef,
   ProviderConfigSnapshot,
   ProviderProfileId,
   ProviderSnapshotId,
   WorkflowCatalogEntry,
 } from "@onepix/model-ports";
+
+import { cloneAndFreezeProviderModelCatalogRefresh } from "../shared/provider-model-refresh.js";
 
 const MAX_ISSUED_REQUEST_IDS = 4_096;
 
@@ -28,6 +35,8 @@ export interface ProviderUtilityClientTimer {
 export interface ProviderUtilityClientSupervisor {
   onGenerationDisposed(listener: () => void): () => void;
   onGenerationReady(listener: () => void): () => void;
+  protectProviderRemoval?(reservationId: ProviderRemovalReservationId): void;
+  releaseProviderRemoval?(reservationId: ProviderRemovalReservationId): void;
   request(command: UtilityCommand): void;
   restart(): void;
   subscribe(listener: (event: UtilityEvent) => void): () => void;
@@ -79,6 +88,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
   #activeSnapshotId: ProviderSnapshotId | null = null;
   #disposed = false;
   #generationApply: Promise<ProviderActivationResult> | undefined;
+  #protectedRemoval: ProviderRemovalReservationId | undefined;
   #readinessError: ProviderUtilityClientError | undefined;
   #readySnapshotId: ProviderSnapshotId | null = null;
   #restartSnapshot: ProviderConfigSnapshot | undefined;
@@ -161,12 +171,158 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     return Object.freeze({ snapshot_id: event.snapshot_id });
   }
 
+  async activateRemovalPrepared(
+    preparedId: string,
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<ProviderActivationResult> {
+    const event = await this.#request(
+      "provider.activated",
+      (metadata) => ({
+        ...metadata,
+        prepared_id: preparedId,
+        reservation_id: reservationId,
+        type: "provider.removal-activate",
+      }),
+    );
+    if (event.type !== "provider.activated") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return Object.freeze({ snapshot_id: event.snapshot_id });
+  }
+
   async discardPrepared(preparedId: string): Promise<void> {
     const event = await this.#request(
       "provider.discarded",
       (metadata) => ({ ...metadata, prepared_id: preparedId, type: "provider.discard" }),
     );
     if (event.type !== "provider.discarded") throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+  }
+
+  async hasProfileReferences(profileId: ProviderProfileId): Promise<boolean> {
+    const event = await this.#request(
+      "provider.profile-referenced",
+      (metadata) => ({
+        ...metadata,
+        profile_id: profileId,
+        type: "provider.profile-references",
+      }),
+    );
+    if (event.type !== "provider.profile-referenced") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return event.referenced;
+  }
+
+  async hasCredentialReferences(reference: CredentialRef): Promise<boolean> {
+    const event = await this.#request(
+      "provider.credential-referenced",
+      (metadata) => ({
+        ...metadata,
+        credential_ref: reference,
+        type: "provider.credential-references",
+      }),
+    );
+    if (event.type !== "provider.credential-referenced") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return event.referenced;
+  }
+
+  async reserveProfileRemoval(
+    profileId: ProviderProfileId,
+  ): Promise<ProviderRemovalReservationId> {
+    const event = await this.#request(
+      "provider.removal-reserved",
+      (metadata) => ({
+        ...metadata,
+        profile_id: profileId,
+        type: "provider.profile-removal-reserve",
+      }),
+    );
+    if (event.type !== "provider.removal-reserved") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return event.reservation_id;
+  }
+
+  async reserveCredentialRemoval(
+    reference: CredentialRef,
+  ): Promise<ProviderRemovalReservationId> {
+    const event = await this.#request(
+      "provider.removal-reserved",
+      (metadata) => ({
+        ...metadata,
+        credential_ref: reference,
+        type: "provider.credential-removal-reserve",
+      }),
+    );
+    if (event.type !== "provider.removal-reserved") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    return event.reservation_id;
+  }
+
+  async releaseRemovalReservation(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void> {
+    try {
+      const event = await this.#request(
+        "provider.removal-released",
+        (metadata) => ({
+          ...metadata,
+          reservation_id: reservationId,
+          type: "provider.removal-release",
+        }),
+      );
+      if (event.type !== "provider.removal-released") {
+        throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+      }
+    } finally {
+      let localReleased = false;
+      try {
+        this.#dependencies.supervisor.releaseProviderRemoval?.(reservationId);
+        localReleased = true;
+      } catch {
+        // A failed local release remains fail-closed until owner disposal.
+      }
+      if (localReleased && this.#protectedRemoval === reservationId) {
+        this.#protectedRemoval = undefined;
+      }
+    }
+  }
+
+  async protectRemovalReservation(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void> {
+    this.#dependencies.supervisor.protectProviderRemoval?.(reservationId);
+    this.#protectedRemoval = reservationId;
+    const event = await this.#request(
+      "provider.removal-protected",
+      (metadata) => ({
+        ...metadata,
+        reservation_id: reservationId,
+        type: "provider.removal-protect",
+      }),
+    );
+    if (event.type !== "provider.removal-protected") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+  }
+
+  async renewRemovalReservation(
+    reservationId: ProviderRemovalReservationId,
+  ): Promise<void> {
+    const event = await this.#request(
+      "provider.removal-renewed",
+      (metadata) => ({
+        ...metadata,
+        reservation_id: reservationId,
+        type: "provider.removal-renew",
+      }),
+    );
+    if (event.type !== "provider.removal-renewed") {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
   }
 
   async applyStartupSnapshot(
@@ -264,6 +420,99 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     return Object.freeze(event.workflows);
   }
 
+  async refreshModels(
+    profileId: ProviderProfileId,
+  ): Promise<ProviderModelCatalogRefresh> {
+    const event = await this.#request(
+      "provider.models-refreshed",
+      (metadata) => ({
+        ...metadata,
+        profile_id: profileId,
+        type: "provider.model-refresh",
+      }),
+      undefined,
+      Math.max(this.#dependencies.requestTimeoutMs * 12, 60_000),
+    );
+    if (
+      event.type !== "provider.models-refreshed" ||
+      event.profile_id !== profileId ||
+      event.stale !== false
+    ) {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    try {
+      return cloneAndFreezeProviderModelCatalogRefresh({
+        models: event.models,
+        profile_id: event.profile_id,
+        stale: false,
+      });
+    } catch {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+  }
+
+  async listVoices(
+    profileId: ProviderProfileId,
+    modelId: string,
+  ): Promise<ProviderVoiceCatalogResult> {
+    const event = await this.#request(
+      "provider.voices-listed",
+      (metadata) => ({
+        ...metadata,
+        model_id: modelId,
+        profile_id: profileId,
+        type: "provider.voice-list",
+      }),
+    );
+    if (
+      event.type !== "provider.voices-listed" ||
+      event.profile_id !== profileId ||
+      event.model_id !== modelId
+    ) {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    try {
+      return providerVoiceCatalogResultSchema.parse({
+        catalog: event.catalog,
+        custom_voice_id_allowed: event.custom_voice_id_allowed,
+      });
+    } catch {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+  }
+
+  async refreshVoices(
+    profileId: ProviderProfileId,
+    modelId: string,
+  ): Promise<ProviderVoiceCatalogResult> {
+    const event = await this.#request(
+      "provider.voices-refreshed",
+      (metadata) => ({
+        ...metadata,
+        model_id: modelId,
+        profile_id: profileId,
+        type: "provider.voice-refresh",
+      }),
+      undefined,
+      Math.max(this.#dependencies.requestTimeoutMs * 12, 60_000),
+    );
+    if (
+      event.type !== "provider.voices-refreshed" ||
+      event.profile_id !== profileId ||
+      event.model_id !== modelId
+    ) {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+    try {
+      return providerVoiceCatalogResultSchema.parse({
+        catalog: event.catalog,
+        custom_voice_id_allowed: event.custom_voice_id_allowed,
+      });
+    } catch {
+      throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
+    }
+  }
+
   async prepareWorkflowRefresh(
     profileId: ProviderProfileId,
     snapshot: ProviderConfigSnapshot,
@@ -313,6 +562,7 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#protectedRemoval = undefined;
     this.#removeReadyListener();
     this.#removeDisposedListener();
     this.#removeEventListener();

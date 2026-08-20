@@ -1,14 +1,15 @@
-import { isAbsolute, join, normalize, relative, sep } from "node:path";
+import { basename, isAbsolute, join, normalize, relative, sep } from "node:path";
 
 export const lifecycleBootstrapVersion = "0.0.0-release-hardening-bootstrap.1";
 export const lifecyclePhaseOrder = Object.freeze([
   "isolated-roots",
   "bootstrap",
-  "install",
   "retention",
-  "upgrade",
+  "install",
   "launch",
+  "upgrade",
   "rollback",
+  "reinstall",
   "uninstall-retains-data",
   "cleanup",
 ]);
@@ -58,19 +59,22 @@ function contained(root, child) {
 }
 
 export function assertIsolatedLifecycleRoots(input) {
-  if (!exactKeys(input, ["installRoot", "profileRoot", "sessionRoot"])) {
+  if (!exactKeys(input, ["installRoot", "onePixRoot", "sessionRoot"])) {
     fail("Lifecycle roots are invalid");
   }
   const sessionRoot = absolutePath(input.sessionRoot, "session root");
   const installRoot = absolutePath(input.installRoot, "install root");
-  const profileRoot = absolutePath(input.profileRoot, "profile root");
-  if (installRoot === profileRoot) {
-    fail("Lifecycle install and profile roots must be distinct");
+  const onePixRoot = absolutePath(input.onePixRoot, "onePix root");
+  if (basename(onePixRoot) !== ".onepix") {
+    fail("Lifecycle onePix root must end with .onepix");
   }
-  if (!contained(sessionRoot, installRoot) || !contained(sessionRoot, profileRoot)) {
+  if (installRoot === onePixRoot) {
+    fail("Lifecycle install and onePix roots must be distinct");
+  }
+  if (!contained(sessionRoot, installRoot) || !contained(sessionRoot, onePixRoot)) {
     fail("Lifecycle roots must remain inside the session root");
   }
-  return Object.freeze({ installRoot, profileRoot, sessionRoot });
+  return Object.freeze({ installRoot, onePixRoot, sessionRoot });
 }
 
 function command(executable, args) {
@@ -89,7 +93,7 @@ export function createLifecycleCommandPlan(input) {
   if (!plainRecord(input)) fail("Lifecycle command plan input is invalid");
   const roots = assertIsolatedLifecycleRoots({
     installRoot: input.installRoot,
-    profileRoot: input.profileRoot,
+    onePixRoot: input.onePixRoot,
     sessionRoot: input.sessionRoot,
   });
   const artifactPath = absolutePath(input.artifactPath, "artifact path");
@@ -126,7 +130,7 @@ export function createLifecycleCommandPlan(input) {
       install: Object.freeze(install),
       uninstall: Object.freeze({
         appPath: appTarget,
-        retainProfileRoot: roots.profileRoot,
+        retainOnePixRoot: roots.onePixRoot,
       }),
     });
   }
@@ -139,7 +143,7 @@ export function createLifecycleCommandPlan(input) {
         args: Object.freeze(["/S"]),
         executable: join(roots.installRoot, "Uninstall onePix.exe"),
         perUser: true,
-        retainProfileRoot: roots.profileRoot,
+        retainOnePixRoot: roots.onePixRoot,
       }),
     });
   }
@@ -292,9 +296,16 @@ export function parseLifecycleReport(value) {
     !Array.isArray(value.phases) ||
     value.phases.length !== lifecyclePhaseOrder.length ||
     value.phases.some((entry, index) =>
-      !exactKeys(entry, ["phase", "status"]) ||
+      !exactKeys(entry, ["phase", "protected_user_data", "status"]) ||
       entry.phase !== lifecyclePhaseOrder[index] ||
-      entry.status !== "PASS"
+      entry.status !== "PASS" ||
+      entry.protected_user_data !== (
+        entry.phase === "cleanup"
+          ? "DESTROYED_TEST_FIXTURE"
+          : index === 0
+            ? "BASELINE"
+            : "UNCHANGED"
+      )
     )
   ) {
     fail("Lifecycle report phases are invalid");

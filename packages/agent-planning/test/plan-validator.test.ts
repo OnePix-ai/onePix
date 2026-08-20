@@ -2,6 +2,7 @@ import {
   agentContextV2Schema,
   agentPlanRequestV2Schema,
   agentToolMetadataSchema,
+  type AgentCapabilityCatalogV1,
 } from "@onepix/agent-contracts";
 import { createStandardInput } from "@onepix/application";
 import { templateBundleRefSchema } from "@onepix/domain";
@@ -21,6 +22,8 @@ import { ToolRegistry, type ToolDefinition } from "@onepix/tools";
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
 
+import { createAgentCreationReviewedDataset } from "./fixtures/agent-creation-cases.js";
+
 const modelDigest = "e".repeat(64);
 const promptDigest = "f".repeat(64);
 const sessionId = `agt_${"3".repeat(32)}`;
@@ -31,6 +34,43 @@ const targetArtifact = {
   kind: "video",
   path: "agent/agt_33333333333333333333333333333333/output.mp4",
 } as const;
+const productionProfile = "provider_profile_01j00000000000000000000000";
+const stagingProfile = "provider_profile_01j00000000000000000000001";
+const exactSelection = {
+  model_id: "omni-model",
+  profile_id: productionProfile,
+  provider_id: "reviewed-provider",
+} as const;
+const capabilityCatalog = [
+  {
+    alias: "Production",
+    capabilities: ["image", "speech", "text", "video", "vision"],
+    model_display_name: "Omni model",
+    model_id: "omni-model",
+    profile_id: productionProfile,
+    provider_display_name: "Reviewed provider",
+    provider_id: "reviewed-provider",
+  },
+  {
+    alias: "Staging",
+    capabilities: ["image"],
+    model_display_name: "Omni model",
+    model_id: "omni-model",
+    profile_id: stagingProfile,
+    provider_display_name: "Reviewed provider",
+    provider_id: "reviewed-provider",
+  },
+  {
+    alias: "Production",
+    capabilities: ["speech"],
+    model_display_name: "Omni model",
+    model_id: "omni-model",
+    profile_id: productionProfile,
+    provider_display_name: "Reviewed provider",
+    provider_id: "reviewed-provider",
+    workflow: { display_name: "Reviewed Speech", workflow_id: "speech-reviewed" },
+  },
+] as const;
 
 const budget = {
   max_approval_points: 1,
@@ -61,8 +101,16 @@ const template = templateBundleRefSchema.parse({
 
 const standardInput = createStandardInput({
   mode: "fixed",
-  schema_version: 1,
+  schema_version: 2,
+  speech: {
+    mode: "direct",
+    selection: exactSelection,
+    speed: 1,
+    voice_id: "voice-reviewed",
+  },
   text: "Launch the approved product in one concise scene.",
+  text_selection: exactSelection,
+  visual: exactSelection,
 }, { defaultTemplate: template });
 
 function definition(
@@ -199,7 +247,7 @@ const plan = {
   target_artifacts: [targetArtifact],
 } as const;
 
-async function fixture() {
+async function fixture(catalog: AgentCapabilityCatalogV1 = capabilityCatalog) {
   const tools = new ToolRegistry(definitions);
   const skills = new SkillRegistry(tools, skillManifests);
   const memory = new InMemoryMemoryStore();
@@ -220,6 +268,7 @@ async function fixture() {
     tools,
   }).assemble({
     available_pipelines: [pipeline],
+    capability_catalog: catalog,
     max_context_bytes: 512 * 1_024,
     prompt_digest: promptDigest,
     request,
@@ -247,6 +296,29 @@ async function fixture() {
   };
 }
 
+async function contextWithCatalog(
+  context: z.output<typeof agentContextV2Schema>,
+  catalog: AgentCapabilityCatalogV1,
+) {
+  const registry_digest = await canonicalSha256({
+    capability_catalog: catalog,
+    pipelines: context.available_pipelines,
+    skills: context.available_skills,
+    tools: context.available_tools,
+  });
+  const withoutContextDigest = {
+    ...context,
+    capability_catalog: catalog,
+    registry_digest,
+  };
+  const { context_digest: ignored, ...digestInput } = withoutContextDigest;
+  void ignored;
+  return agentContextV2Schema.parse({
+    ...withoutContextDigest,
+    context_digest: await canonicalSha256(digestInput),
+  });
+}
+
 function withPlan(candidate: Awaited<ReturnType<typeof fixture>>["candidate"], nextPlan: unknown) {
   return { ...candidate, plan: nextPlan };
 }
@@ -263,8 +335,167 @@ describe("Agent PlanValidator", () => {
     expect(first.plan_id).toMatch(/^pln_[a-f0-9]{32}$/u);
     expect(first.bundle_digest).toMatch(/^[a-f0-9]{64}$/u);
     expect(first.execution_request).toEqual({ input: standardInput, kind: "standard" });
+    expect(Object.isFrozen(first.execution_request)).toBe(true);
+    expect(Object.isFrozen(first.execution_request.input)).toBe(true);
     expect(first.skill).toEqual(primarySkill);
     await expect(validator.revalidateBundle(first, validation)).resolves.toEqual(first);
+  });
+
+  test("rejects exact selection, capability, and workflow mismatches", async () => {
+    const { candidate, validation } = await fixture();
+    const validator = new PlanValidator();
+    const withInput = (input: unknown) => ({
+      ...candidate,
+      execution_request: { input, kind: "standard" },
+    });
+
+    await expect(validator.validate(withInput({
+      ...standardInput,
+      text_selection: {
+        ...standardInput.text_selection,
+        profile_id: "provider_profile_01j00000000000000000000002",
+      },
+    }), validation)).rejects.toThrow(/catalog/i);
+    await expect(validator.validate(withInput({
+      ...standardInput,
+      text_selection: {
+        ...standardInput.text_selection,
+        profile_id: stagingProfile,
+      },
+    }), validation)).rejects.toThrow(/capability|catalog/i);
+    await expect(validator.validate(withInput({
+      ...standardInput,
+      speech: {
+        ...standardInput.speech,
+        mode: "workflow",
+        selection: {
+          ...standardInput.speech.selection,
+          workflow_id: "speech-invented",
+        },
+      },
+    }), validation)).rejects.toThrow(/workflow|catalog/i);
+  });
+
+  test("rejects a reviewed bundle against a newer safe catalog", async () => {
+    const original = await fixture();
+    const validator = new PlanValidator();
+    const bundle = await validator.validate(original.candidate, original.validation);
+    const newer = await fixture(capabilityCatalog.map((entry, index) =>
+      index === 0 ? { ...entry, alias: "Production renamed" } : entry
+    ));
+
+    await expect(validator.revalidateBundle(bundle, newer.validation)).rejects.toThrow(/stale/i);
+  });
+
+  test("enumerates every consumed specialized exact selection", async () => {
+    const dataset = await createAgentCreationReviewedDataset();
+    const validator = new PlanValidator();
+    const missingProfile = "provider_profile_01j00000000000000000000009";
+    const specialized = dataset.valid_cases.filter(({ expected_execution_request: execution }) =>
+      execution.kind !== "standard" && execution.kind !== "batch"
+    );
+    for (const reviewed of specialized) {
+      const original = reviewed.expected_execution_request;
+      const inputs: unknown[] = [];
+      switch (original.kind) {
+        case "asset-based":
+          inputs.push(
+            { ...original.input, analysis_selection: { ...original.input.analysis_selection, profile_id: missingProfile } },
+            { ...original.input, text_selection: { ...original.input.text_selection, profile_id: missingProfile } },
+            { ...original.input, speech: { ...original.input.speech, selection: { ...original.input.speech.selection, profile_id: missingProfile } } },
+            {
+              ...original.input,
+              animation: {
+                mode: "provider",
+                parameters: {},
+                selection: { ...original.input.text_selection, profile_id: missingProfile },
+              },
+            },
+          );
+          break;
+        case "digital-human": {
+          inputs.push(
+            { ...original.input, text_selection: { ...original.input.text_selection, profile_id: missingProfile } },
+            { ...original.input, speech: { ...original.input.speech, selection: { ...original.input.speech.selection, profile_id: missingProfile } } },
+            { ...original.input, video: { ...original.input.video, selection: { ...original.input.video.selection, profile_id: missingProfile } } },
+          );
+          const product = {
+            ...original.input,
+            mode: "product",
+            presenter: {
+              parameters: {},
+              selection: { ...original.input.text_selection, profile_id: missingProfile },
+            },
+            product: {
+              ...original.input.character,
+              digest: "9".repeat(64),
+              id: "res_00000000000000000000000009",
+            },
+            product_name: "Reviewed product",
+          };
+          inputs.push(product);
+          break;
+        }
+        case "image-to-video":
+        case "action-transfer":
+          inputs.push({
+            ...original.input,
+            selection: { ...original.input.selection, profile_id: missingProfile },
+          });
+          break;
+        case "batch":
+        case "standard":
+          break;
+      }
+      for (const input of inputs) {
+        const reviewedValidation = {
+          context: reviewed.context,
+          expected_model_digest: modelDigest,
+          request: reviewed.request,
+        };
+        await expect(validator.validate({
+          ...reviewed.candidate,
+          execution_request: { input, kind: original.kind },
+        }, reviewedValidation)).rejects.toThrow(/catalog/i);
+      }
+    }
+  });
+
+  test("requires image capability for the digital-human presenter selection", async () => {
+    const dataset = await createAgentCreationReviewedDataset();
+    const reviewed = dataset.valid_cases.find(({ expected_execution_request }) =>
+      expected_execution_request.kind === "digital-human"
+    );
+    expect(reviewed).toBeDefined();
+    if (reviewed === undefined || reviewed.expected_execution_request.kind !== "digital-human") {
+      throw new Error("Missing reviewed digital-human case");
+    }
+    const original = reviewed.expected_execution_request.input;
+    const productInput = {
+      ...original,
+      mode: "product",
+      presenter: { parameters: {}, selection: original.text_selection },
+      product: {
+        ...original.character,
+        digest: "9".repeat(64),
+        id: "res_00000000000000000000000009",
+      },
+      product_name: "Reviewed product",
+    };
+    const noImageCatalog = reviewed.context.capability_catalog.map((entry) => ({
+      ...entry,
+      capabilities: entry.capabilities.filter((capability) => capability !== "image"),
+    }));
+    const context = await contextWithCatalog(reviewed.context, noImageCatalog);
+
+    await expect(new PlanValidator().validate({
+      ...reviewed.candidate,
+      execution_request: { input: productInput, kind: "digital-human" },
+    }, {
+      context,
+      expected_model_digest: modelDigest,
+      request: reviewed.request,
+    })).rejects.toThrow(/catalog/i);
   });
 
   test("rejects unknown and selected-Skill-disallowed Tools", async () => {
