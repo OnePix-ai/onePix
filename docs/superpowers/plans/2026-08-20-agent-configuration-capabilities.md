@@ -257,7 +257,7 @@ Update the catalog test to include exact configuration and library commands whil
 
 Document the five resource families, approval matrix, durable ledger, settlement threshold, and proposal-before-effect planning rule. Do not claim mid-run approval resume or arbitrary workflow synthesis.
 
-- [x] **Step 3: Run focused and full verification**
+- [ ] **Step 3: Run focused and full verification**
 
 Run typecheck, Agent/Tool/Skill/library/template/style suites, supply-chain update/check, package configuration, and the full Vitest suite with required FFmpeg/Electron runtime assets.
 
@@ -265,6 +265,6 @@ Run typecheck, Agent/Tool/Skill/library/template/style suites, supply-chain upda
 
 Use the code-review workflow against the final diff, rerun affected tests after every accepted fix, then complete the plan checklist.
 
-- [x] **Step 5: Commit the completed increment**
+- [ ] **Step 5: Commit the completed increment**
 
 Commit only after fresh verification evidence is green.

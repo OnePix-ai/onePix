@@ -43,12 +43,14 @@ strict test fixtures are now green.
 Fresh focused GREEN:
 
 ```text
-CI=1 pnpm exec vitest run [Task 7 focused paths]
+CI=1 pnpm exec vitest run packages/agent-execution/test packages/agent-contracts/test/configuration-plan.test.ts packages/agent-runtime/test/configuration-planning-adapter.test.ts packages/skills/test packages/tools/test/configuration-tools.test.ts packages/tools/test/library-tools.test.ts packages/application/test/configuration-services.test.ts packages/library-management/test/service.test.ts packages/library-management/test/records.test.ts packages/contracts/test/library.test.ts apps/desktop/test/utility/agent-configuration-capabilities.test.ts apps/desktop/test/utility/configuration-agent.test.ts apps/desktop/test/utility/library-service.test.ts apps/desktop/test/utility/agent-sedimentation.test.ts apps/desktop/test/utility/agent-sedimentation-store.test.ts apps/desktop/test/utility/agent-run-store.test.ts apps/desktop/test/utility/agent-run-store-io.test.ts apps/desktop/test/main/configuration-utility-client.test.ts apps/desktop/test/renderer/skill-workbench.test.tsx tests/contract/agent-creation-skills.contract.test.ts
 30 files passed; 322 tests passed
 CI=1 pnpm typecheck
 pass
 CI=1 pnpm agent-skills:check
 AGENT_SKILLS_CHECK_PASS manifests=8
+CI=1 pnpm supply-chain:update -- --accept-reviewed-output
+SUPPLY_CHAIN_UPDATE_PASS components=265
 CI=1 pnpm supply-chain:check
 SUPPLY_CHAIN_CHECK_PASS components=265
 CI=1 pnpm templates:check
@@ -61,6 +63,37 @@ CI=1 pnpm workflow:import:check
 
 Both workflow checks emit Node's expected experimental-transform warning.
 `git diff --check b325ed7c` passed.
+
+## Implementation changed-file inventory
+
+This is the complete `b325ed7c..c12844fd` implementation inventory (the later
+report-only commit is intentionally excluded):
+
+- `.superpowers/sdd/2026-08-20-agent-configuration-capabilities/progress.md`
+- `README.md`
+- `apps/desktop/src/renderer/src/features/libraries/SkillWorkbench.tsx`
+- `apps/desktop/src/renderer/src/localization/catalogs.ts`
+- `apps/desktop/test/renderer/skill-workbench.test.tsx`
+- `apps/desktop/test/utility/agent-run-store-io.test.ts`
+- `apps/desktop/test/utility/agent-run-store.test.ts`
+- `apps/desktop/test/utility/library-service.test.ts`
+- `docs/agent-planning.md`
+- `docs/superpowers/plans/2026-08-20-agent-configuration-capabilities.md`
+- `package.json`
+- `packages/agent-execution/src/cli.ts`
+- `packages/agent-execution/test/cli.test.ts`
+- `packages/contracts/test/library.test.ts`
+- `packages/library-management/test/records.test.ts`
+- `packages/library-management/test/service.test.ts`
+- `packages/skills/src/manifest.ts`
+- `packages/skills/src/registry.ts`
+- `packages/skills/test/dynamic-catalog.test.ts`
+- `packages/skills/test/skill-registry.test.ts`
+- `resources/skills/library-management.v1.json`
+- `resources/third-party/release/third-party.cdx.json`
+- `scripts/compile-agent-skills.mjs`
+- `tests/contract/agent-creation-skills.contract.test.ts`
+- `tests/e2e/configuration-libraries.electron.spec.ts`
 
 ## Full-suite result and isolation
 
@@ -102,3 +135,20 @@ CI=1 pnpm exec vitest run tests/contract/action-transfer-pipeline-characterizati
 Task 6 is marked complete with implementation/report head `0f9b1071` and review
 approval `b325ed7`. Task 7 remains unchecked pending independent review and no final
 Task 7 head is recorded there.
+
+## Review-fix evidence
+
+Review findings corrected the report's reproducibility and the plan's verification
+state. The focused command above is now literal, the SBOM update was rerun without
+changing its canonical output, and the complete implementation inventory is listed
+above. The plan leaves the full-verification and green-only-commit steps unchecked;
+Task 7 remains pending in the ledger because the full suite is not green.
+
+Post-fix verification:
+
+```text
+CI=1 pnpm supply-chain:check
+SUPPLY_CHAIN_CHECK_PASS components=265
+git diff --check b325ed7c..HEAD
+pass
+```
