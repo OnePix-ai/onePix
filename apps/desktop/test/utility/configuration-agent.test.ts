@@ -1,0 +1,238 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { describe, expect, test, vi } from "vitest";
+
+import { createAgentConfigurationPlan } from "@onepix/agent-contracts";
+import {
+  AgentCommandRegistry,
+  type AgentCommandDefinition,
+} from "@onepix/agent-execution";
+import { LibraryManagementService } from "@onepix/library-management";
+import {
+  FileLibraryApprovalStore,
+  FileLibraryAuditStore,
+  FileLibraryRecordRepository,
+} from "@onepix/persistence";
+
+import {
+  createUtilityConfigurationAgent,
+  createUtilityConfigurationCatalogPort,
+} from "../../src/utility/agent/configuration-agent.js";
+import { createUtilityConfigurationCapabilities } from "../../src/utility/agent/configuration-capabilities.js";
+
+const CATALOG = "a".repeat(64);
+const STEP = `cfgstep_${"1".repeat(32)}`;
+const budget = { max_approval_points: 1, max_cost_microunits: 0, max_time_ms: 60_000, max_tool_calls: 1 };
+
+function command(execute = vi.fn(async () => ({ record_id: "memory.proposed", revision: 1, status: "applied" as const }))): AgentCommandDefinition<{ record_id: string }, { record_id: string; revision: number; status: "applied" }> {
+  return {
+    approval: "conditional",
+    description: "Create a Memory draft.",
+    execute,
+    id: "library.draft-upsert",
+    idempotency: "keyed",
+    inputSchema: z.object({ record_id: z.string() }).strict(),
+    outputSchema: z.object({ record_id: z.string(), revision: z.number().int(), status: z.literal("applied") }).strict(),
+    sideEffect: "local-write",
+    version: "1.0.0",
+  };
+}
+
+function snapshot() {
+  return {
+    catalog_digest: CATALOG,
+    library_records: [],
+    query: { library_scope: "global" },
+    render_style_builtins: [],
+    render_styles: [],
+    schema_version: 1 as const,
+    task_templates: [],
+  };
+}
+
+describe("Utility ConfigurationAgent", () => {
+  test("separates safe proposal from approved execution over the same command catalog", async () => {
+    const effect = vi.fn(async () => ({ record_id: "memory.proposed", revision: 1, status: "applied" as const }));
+    const definition = command(effect);
+    const proposed = await createAgentConfigurationPlan({
+      budget,
+      catalog_digest: CATALOG,
+      goal: "Create a Memory draft.",
+      schema_version: 1,
+      steps: [{
+        command: { id: definition.id, version: definition.version },
+        depends_on: [],
+        input: { record_id: "memory.proposed" },
+        step_id: STEP,
+      }],
+    });
+    const planner = { propose: vi.fn(async () => proposed) };
+    const agent = createUtilityConfigurationAgent({
+      catalog: { capture: vi.fn(async () => snapshot()), currentDigest: vi.fn(async () => CATALOG) },
+      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      commands: [definition],
+      planner,
+      registry: new AgentCommandRegistry([definition]),
+      skill: {
+        allowed_commands: [{ id: definition.id, version: definition.version }],
+        completion_artifact_kinds: ["configuration-receipt"],
+        max_retries: 0,
+        max_turns: 2,
+        worker_role: "configuration-management-worker",
+      },
+    });
+
+    const frozen = await agent.propose({
+      budget,
+      goal: "Create a Memory draft.",
+      project_id: `project_${"a".repeat(26)}`,
+      scope: "global",
+    }, { signal: new AbortController().signal });
+    expect(effect).not.toHaveBeenCalled();
+    expect(planner.propose).toHaveBeenCalledWith(expect.objectContaining({
+      catalog: snapshot(),
+      goal: "Create a Memory draft.",
+    }), expect.anything());
+
+    const result = await agent.executeApproved(frozen, {
+      approval_id: "approval-configuration-agent",
+      approved_commands: [{ id: definition.id, version: definition.version }],
+      budget,
+      bundle_digest: frozen.digest,
+    }, { signal: new AbortController().signal });
+    expect(result.status).toBe("completed");
+    expect(effect).toHaveBeenCalledTimes(1);
+  });
+
+  test("does not expose a model dependency after approval", async () => {
+    const definition = command();
+    const plan = await createAgentConfigurationPlan({
+      budget,
+      catalog_digest: CATALOG,
+      goal: "Create a Memory draft.",
+      schema_version: 1,
+      steps: [{ command: { id: definition.id, version: definition.version }, depends_on: [], input: { record_id: "memory.proposed" }, step_id: STEP }],
+    });
+    const propose = vi.fn(async () => plan);
+    const agent = createUtilityConfigurationAgent({
+      catalog: { async capture() { return snapshot(); }, async currentDigest() { return CATALOG; } },
+      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      commands: [definition],
+      planner: { propose },
+      registry: new AgentCommandRegistry([definition]),
+      skill: { allowed_commands: [{ id: definition.id, version: definition.version }], completion_artifact_kinds: ["configuration-receipt"], max_retries: 0, max_turns: 2, worker_role: "configuration-management-worker" },
+    });
+    await agent.executeApproved(plan, {
+      approval_id: "approval-configuration-agent",
+      approved_commands: [{ id: definition.id, version: definition.version }],
+      budget,
+      bundle_digest: plan.digest,
+    }, { signal: new AbortController().signal });
+    expect(propose).not.toHaveBeenCalled();
+  });
+
+  test("captures safe snapshots and executes a real LibraryManagementService mutation through Task 3 capabilities", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-configuration-agent-"));
+    try {
+      const library = new LibraryManagementService({
+        approvalLifetimeMs: 60_000,
+        approvals: new FileLibraryApprovalStore(root),
+        audit: new FileLibraryAuditStore(root),
+        clock: { now: () => "2026-08-20T00:00:00.000Z" },
+        digest: { async digest(value) { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); } },
+        ids: { nextApprovalId: () => "approval.configuration", nextAuditEventId: () => "audit.configuration" },
+        materialization: { async apply() {}, async remove() {} },
+        packaged: { get: () => undefined, list: () => [] },
+        records: new FileLibraryRecordRepository(root),
+        skills: { async activate() {}, async validate() { return []; } },
+      });
+      const capabilities = createUtilityConfigurationCapabilities({
+        clock: { now: () => new Date("2026-08-20T00:00:00.000Z") },
+        library,
+        monitor: { async report() {} },
+        renderStyles: {
+          async create() { throw new Error("unused"); },
+          async list() { return { builtins: [], managed: [] }; },
+          async remove() { throw new Error("unused"); },
+          async update() { throw new Error("unused"); },
+        },
+        taskTemplates: {
+          async create() { throw new Error("unused"); },
+          async list() { return []; },
+          async remove() { throw new Error("unused"); },
+          async update() { throw new Error("unused"); },
+        },
+        trace: { async emit() {} },
+      });
+      const skill = {
+        allowed_commands: capabilities.commands.map(({ id, version }) => ({ id, version })),
+        completion_artifact_kinds: ["configuration-receipt"],
+        max_retries: 0,
+        max_turns: 2,
+        worker_role: "configuration-management-worker",
+      };
+      const catalog = createUtilityConfigurationCatalogPort(capabilities.commandRegistry);
+      const globalSnapshot = await catalog.capture({ scope: "global" }, new AbortController().signal);
+      const projectId = `project_${"a".repeat(26)}`;
+      const projectSnapshot = await catalog.capture(
+        { project_id: projectId, scope: projectId },
+        new AbortController().signal,
+      );
+      expect(projectSnapshot.catalog_digest).not.toBe(globalSnapshot.catalog_digest);
+      await expect(catalog.currentDigest(globalSnapshot.catalog_digest, new AbortController().signal))
+        .resolves.toBe(globalSnapshot.catalog_digest);
+      await expect(catalog.currentDigest(projectSnapshot.catalog_digest, new AbortController().signal))
+        .resolves.toBe(projectSnapshot.catalog_digest);
+      await expect(catalog.currentDigest("f".repeat(64), new AbortController().signal))
+        .rejects.toThrow(/query is unavailable/iu);
+      const agent = createUtilityConfigurationAgent({
+        catalog,
+        clock: { now: () => "2026-08-20T00:00:00.000Z" },
+        commands: capabilities.commands,
+        planner: {
+          async propose(request) {
+            return createAgentConfigurationPlan({
+              budget: request.budget,
+              catalog_digest: request.catalog.catalog_digest,
+              goal: request.goal,
+              schema_version: 1,
+              steps: [{
+                command: { id: "library.draft-upsert", version: "1.0.0" },
+                depends_on: [],
+                input: {
+                  record: { content: "Prefer concise generation.", kind: "memory", name: "Concise", scope: "global" },
+                  record_id: "memory.concise-generation",
+                },
+                step_id: STEP,
+              }],
+            });
+          },
+        },
+        registry: capabilities.commandRegistry,
+        skill,
+      });
+      const plan = await agent.propose({ budget, goal: "Remember concise generation.", scope: "global" }, {
+        signal: new AbortController().signal,
+      });
+      expect(plan.catalog_digest).toMatch(/^[a-f0-9]{64}$/u);
+      await expect(library.get("memory.concise-generation")).resolves.toBeUndefined();
+      const result = await agent.executeApproved(plan, {
+        approval_id: "approval-configuration-agent",
+        approved_commands: [{ id: "library.draft-upsert", version: "1.0.0" }],
+        budget,
+        bundle_digest: plan.digest,
+      }, { signal: new AbortController().signal });
+      expect(result.status).toBe("completed");
+      await expect(library.get("memory.concise-generation")).resolves.toMatchObject({
+        kind: "memory",
+        origin: "agent-created",
+        revision: 0,
+      });
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+});

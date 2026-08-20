@@ -32,3 +32,10 @@ export {
   type OpenAiAgentsRenderStyleAdapterConfig,
   type RenderStyleAgentAdapterErrorCode,
 } from "./render-style-agent-adapter.js";
+export {
+  OpenAiAgentsConfigurationPlanningAdapter,
+  portableJsonSchemaFromZod,
+  type AgentConfigurationPlanningPort,
+  type ConfigurationPlanningInputDefinition,
+  type OpenAiAgentsConfigurationPlanningAdapterConfig,
+} from "./configuration-planning-adapter.js";

@@ -71,5 +71,12 @@ export {
   type ManagedAgentSkillExecutionPolicyV1,
   type ManagedAgentSkillExecutionResolver,
 } from "./managed-start-port.js";
+export {
+  AgentCapabilityRunner,
+  type AgentCapabilityCatalogDigestPort,
+  type AgentCapabilityExecutionPolicyV1,
+  type AgentCapabilityRunnerDependencies,
+  type AgentCapabilityRunResult,
+} from "./capability-runner.js";
 
 export { runAgentCli, type AgentCliIo } from "./cli.js";

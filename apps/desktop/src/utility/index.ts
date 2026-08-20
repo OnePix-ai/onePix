@@ -222,6 +222,10 @@ import {
   FileAgentTraceSink,
   createUtilityConfigurationCapabilities,
 } from "./agent/configuration-capabilities.js";
+import {
+  createUtilityConfigurationAgent,
+  createUtilityConfigurationCatalogPort,
+} from "./agent/configuration-agent.js";
 import { ProjectOutputPublisher } from "./project-output-publisher.js";
 import {
   UtilityLibraryMaterializationService,
@@ -1130,6 +1134,27 @@ const agentRuntime = createAgentRuntimeFactory({
   providerHost,
   resourceUsage: agentTaskResourceUsageRecorder,
 });
+const configurationSkill = agentSkills.resolve({
+  id: "configuration-management",
+  version: "1.0.0",
+})?.execution;
+if (configurationSkill === undefined) {
+  throw new Error("Configuration management Skill execution policy is unavailable");
+}
+const configurationAgent = createUtilityConfigurationAgent({
+  catalog: createUtilityConfigurationCatalogPort(configurationCapabilities.commandRegistry),
+  clock: { now: () => clock.now().toISOString() },
+  commands: configurationCapabilities.commands,
+  planner: agentRuntime.configurationPlanning(configurationCapabilities.commands.map((command) => ({
+    command: { id: command.id, version: command.version },
+    input_schema: command.inputSchema,
+  }))),
+  registry: configurationCapabilities.commandRegistry,
+  skill: configurationSkill,
+});
+// The strict propose/executeApproved port is retained at the Utility composition
+// root; exposing it later must reuse this instance rather than add an IPC writer.
+void configurationAgent;
 const agentPreparer = new DesktopAgentPlanningPreparer({
   context: agentContext,
   pipelines: agentPipelines,

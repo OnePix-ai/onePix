@@ -10,10 +10,15 @@ import {
   type AgentPlanRequestV2,
   type AgentRunOptionsV2,
   type AgentRuntimePortV2,
+  type AgentConfigurationPlanningRequestV1,
+  type AgentConfigurationPlanV1,
 } from "@onepix/agent-contracts";
 import {
   createOnePixAgentsModelProvider,
+  OpenAiAgentsConfigurationPlanningAdapter,
   OpenAiAgentsPlanningAdapter,
+  type AgentConfigurationPlanningPort,
+  type ConfigurationPlanningInputDefinition,
 } from "@onepix/agent-runtime";
 import type { AgentAvailabilityV1 } from "@onepix/contracts";
 import type {
@@ -67,6 +72,9 @@ export interface AgentRuntimeBuilderInput extends AgentRuntimeSelectionV1 {
 export interface AgentRuntimeFactory {
   readonly runtime: AgentRuntimePortV2;
   availability(): Promise<AgentAvailabilityV1>;
+  configurationPlanning(
+    commands: readonly ConfigurationPlanningInputDefinition[],
+  ): AgentConfigurationPlanningPort;
   selection(): Promise<AgentRuntimeSelectionV1 | undefined>;
 }
 
@@ -202,6 +210,46 @@ export function createAgentRuntimeFactory(
       } finally {
         lease?.release();
       }
+    },
+    configurationPlanning(
+      commands: readonly ConfigurationPlanningInputDefinition[],
+    ): AgentConfigurationPlanningPort {
+      const capturedCommands = Object.freeze(commands.map((command: ConfigurationPlanningInputDefinition) => Object.freeze({
+        command: Object.freeze({ ...command.command }),
+        input_schema: command.input_schema,
+      })));
+      return Object.freeze({
+        async propose(
+          request: AgentConfigurationPlanningRequestV1,
+          runOptions: { readonly signal: AbortSignal },
+        ): Promise<AgentConfigurationPlanV1> {
+          let lease: ProviderRegistryLease | undefined;
+          try {
+            lease = options.providerHost.retainCurrent();
+            const selected = selectionFromLease(lease);
+            if (selected === undefined) throw new Error("Agent configuration model is unavailable");
+            const text = lease.resolveText({
+              model_id: selected.model_id,
+              profile_id: selected.profile_id,
+              provider_id: selected.provider_id,
+            });
+            const modelProvider = createOnePixAgentsModelProvider({
+              max_output_tokens: 32_768,
+              model_id: selected.model_id,
+              profile_id: selected.profile_id,
+              provider_id: selected.provider_id,
+              text_generation: text,
+            });
+            return await new OpenAiAgentsConfigurationPlanningAdapter({
+              commands: capturedCommands,
+              model_id: selected.model_id,
+              model_provider: modelProvider,
+            }).propose(request, runOptions);
+          } finally {
+            lease?.release();
+          }
+        },
+      });
     },
     runtime,
     selection,
