@@ -12,8 +12,7 @@ export type ConfigurationDestination =
   | "memory"
   | "settings"
   | "skills"
-  | "styles"
-  | "templates";
+  | "styles";
 
 export type WorkspaceDestination =
   | { readonly kind: "new-task" }
@@ -69,7 +68,7 @@ export type WorkspaceAction =
   | {
     readonly display_title: string;
     readonly project_id: ProjectId;
-    readonly type: "new-task.started-for-project" | "new-task.started-from-template";
+    readonly type: "new-task.started-for-project";
   }
   | {
     readonly display_title: string;
@@ -331,7 +330,6 @@ export function reduceWorkspaceState(
         newTask: freshNewTask(state.newTask.draftRevision + 1),
       };
     case "new-task.started-for-project":
-    case "new-task.started-from-template":
       return state.newTask.locked
         ? state
         : {

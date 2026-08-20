@@ -21,8 +21,6 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { TemplateEntryRequest } from "../templates/template-entry.js";
-import type { TaskTemplateEntryRequest } from
-  "../task-templates/task-template-entry.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AssetCreateForm } from "./AssetCreateForm.js";
 import { ActionTransferForm } from "./ActionTransferForm.js";
@@ -61,7 +59,6 @@ interface TaskWorkspaceProps {
   ) => void) | undefined;
   readonly onOpenTemplates?: (() => void) | undefined;
   readonly projectId?: string;
-  readonly taskTemplateEntry?: TaskTemplateEntryRequest;
   readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision: number;
@@ -96,13 +93,12 @@ export function TaskWorkspace({
   onFileReferenceTargetChange,
   onOpenTemplates,
   projectId,
-  taskTemplateEntry,
   templateEntry,
   utilityReady,
   workflowCatalogRevision,
 }: TaskWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
-  const initialTaskDraft = creationPreset?.draft ?? taskTemplateEntry?.template.draft;
+  const initialTaskDraft = creationPreset?.draft;
   const initialConfiguration = creationPreset?.configuration;
   const [activity, setActivity] = useState<TaskActivityState>();
   const [batchActivity, setBatchActivity] = useState<BatchActivityState>();
@@ -620,7 +616,7 @@ export function TaskWorkspace({
           </div>
           {onOpenTemplates === undefined ? null : (
             <button
-              className="secondary-button task-template-button"
+              className="secondary-button render-template-button"
               disabled={active}
               onClick={onOpenTemplates}
               type="button"

@@ -13,8 +13,6 @@ import type {
 import type {
   ResourceRef,
   TaskId,
-  TaskTemplateDraftV1,
-  TaskTemplateRecordV1,
 } from "@onepix/domain";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -26,8 +24,6 @@ import {
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
 import type { TaskFileReferenceTarget } from
   "../../src/renderer/src/features/tasks/task-file-reference.js";
-import { taskTemplateEntryRequest } from
-  "../../src/renderer/src/features/task-templates/task-template-entry.js";
 
 const PROJECT_A = `project_${"a".repeat(26)}`;
 const PROJECT_B = `project_${"b".repeat(26)}`;
@@ -170,24 +166,6 @@ function renderWorkspace(
   };
 }
 
-function taskTemplate(
-  draft: TaskTemplateDraftV1,
-  taskTemplateIdSuffix: string,
-): TaskTemplateRecordV1 {
-  return {
-    created_at: "2026-08-19T00:00:00.000Z",
-    description: "可复用任务草稿",
-    display_name: `模板 ${draft.kind}`,
-    draft,
-    project_id: PROJECT_A,
-    revision: 0,
-    schema_version: 1,
-    task_display_title: `模板任务 ${draft.kind}`,
-    task_template_id: `task_template_${taskTemplateIdSuffix.repeat(26)}`,
-    updated_at: "2026-08-19T00:00:00.000Z",
-  } as TaskTemplateRecordV1;
-}
-
 afterEach(() => cleanup());
 
 describe("NewTaskWorkspace", () => {
@@ -223,135 +201,6 @@ describe("NewTaskWorkspace", () => {
     expect((screen.getByRole("textbox", { name: "动作提示词" }) as HTMLTextAreaElement).value)
       .toBe("缓慢推近并轻微环绕");
     expect(screen.getByText("尚未选择图片").isConnected).toBe(true);
-  });
-
-  it("applies and reapplies every safe project task-template draft without resources", async () => {
-    const cases = [
-      {
-        assertPrimary: () => screen.getByRole("textbox", {
-          name: "描述你想创作的内容",
-        }),
-        draft: { goal: "制作春季新品发布短片", kind: "agent" } as const,
-        expected: "制作春季新品发布短片",
-        selected: { name: "智能", role: "radio" as const },
-      },
-      {
-        assertPrimary: () => screen.getByRole("textbox", { name: "文案" }),
-        draft: {
-          bgm_mode: "truncate",
-          bgm_volume: 0.35,
-          concurrency: 2,
-          fps: 25,
-          kind: "script",
-          max_prompt_words: 72,
-          min_prompt_words: 36,
-          mode: "fixed",
-          n_scenes: 8,
-          speech_speed: 1.3,
-          split_mode: "sentence",
-          text: "模板文案内容",
-          title: "模板标题",
-        } as const,
-        expected: "模板文案内容",
-        resourceText: "无",
-        selected: { name: "文案", role: "button" as const },
-      },
-      {
-        assertPrimary: () => screen.getByRole("textbox", { name: "方向" }),
-        draft: {
-          intent: "突出轻盈质感",
-          kind: "assets",
-          target_duration_seconds: 42,
-          title: "素材成片",
-        } as const,
-        expected: "突出轻盈质感",
-        resourceText: "无",
-        selected: { name: "素材", role: "button" as const },
-      },
-      {
-        assertPrimary: () => screen.getByRole("textbox", { name: "口播文案" }),
-        draft: {
-          kind: "avatar",
-          mode: "product",
-          product_name: "轻盈跑鞋",
-          script: "欢迎了解新品",
-          speech_speed: 1.4,
-          user_direction: "自然微笑",
-          voice_id: "zh-CN-XiaoxiaoNeural",
-        } as const,
-        expected: "欢迎了解新品",
-        resourceText: "无",
-        selected: { name: "数字人", role: "button" as const },
-      },
-      {
-        assertPrimary: () => screen.getByRole("textbox", { name: "动作提示词" }),
-        draft: { kind: "motion", prompt: "缓慢推近并轻微环绕" } as const,
-        expected: "缓慢推近并轻微环绕",
-        resourceText: "尚未选择图片",
-        selected: { name: "图生视频", role: "button" as const },
-      },
-      {
-        assertPrimary: () => screen.getByRole("textbox", { name: "动作提示词" }),
-        draft: { kind: "transfer", prompt: "保持人物节奏一致" } as const,
-        expected: "保持人物节奏一致",
-        resourceText: "未选择",
-        selected: { name: "动作迁移", role: "button" as const },
-      },
-      {
-        assertPrimary: () => screen.getByRole("textbox", { name: "主题列表" }),
-        draft: {
-          kind: "batch",
-          max_prompt_words: 75,
-          min_prompt_words: 40,
-          n_scenes: 6,
-          narration_max_words: 28,
-          narration_min_words: 10,
-          title_prefix: "春季系列",
-          topics: "晨跑\n通勤",
-        } as const,
-        expected: "晨跑\n通勤",
-        selected: { name: "批量", role: "button" as const },
-      },
-    ] satisfies readonly {
-      readonly assertPrimary: () => HTMLElement;
-      readonly draft: TaskTemplateDraftV1;
-      readonly expected: string;
-      readonly resourceText?: string;
-      readonly selected: { readonly name: string; readonly role: "button" | "radio" };
-    }[];
-
-    for (const [index, entry] of cases.entries()) {
-      const template = taskTemplate(entry.draft, String.fromCharCode(97 + index));
-      const request = taskTemplateEntryRequest(template, 1);
-      const rendered = renderWorkspace({
-        display_title: template.task_display_title,
-        locked: false,
-        output_policy: "project",
-        project_id: PROJECT_A,
-        reconfirmOutput: false,
-      }, { taskTemplateEntry: request });
-
-      const selected = await screen.findByRole(entry.selected.role, {
-        name: entry.selected.name,
-      });
-      expect(selected.getAttribute(entry.selected.role === "radio"
-        ? "aria-checked"
-        : "aria-pressed")).toBe("true");
-      const primary = entry.assertPrimary() as HTMLInputElement | HTMLTextAreaElement;
-      expect(primary.value).toBe(entry.expected);
-      if (entry.resourceText !== undefined) {
-        expect(screen.getAllByText(entry.resourceText).length).toBeGreaterThan(0);
-      }
-
-      await userEvent.setup().clear(primary);
-      await userEvent.setup().type(primary, "临时修改");
-      rendered.rerenderWorkspace({
-        taskTemplateEntry: taskTemplateEntryRequest(template, 2),
-      });
-      expect((entry.assertPrimary() as HTMLInputElement | HTMLTextAreaElement).value)
-        .toBe(entry.expected);
-      cleanup();
-    }
   });
 
   it("publishes only the current Agent/direct file target and writes explicit references into visible inputs", async () => {

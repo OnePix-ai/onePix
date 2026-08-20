@@ -15,7 +15,6 @@ const HISTORY_METHODS = Object.freeze([
   "resourceUsage",
   "saveVideo",
 ]);
-const TASK_TEMPLATE_METHODS = Object.freeze(["create", "list", "remove", "update"]);
 const RENDER_STYLE_METHODS = Object.freeze([
   "create",
   "list",
@@ -28,7 +27,6 @@ const NAVIGATION_COMPONENTS = Object.freeze([
   "NewTaskWorkspace",
   "HistoryWorkbench",
   "RenderStyleWorkbench",
-  "TaskTemplateWorkbench",
   "SettingsPanel",
 ]);
 const UI_LITERAL_ATTRIBUTES = new Set([
@@ -244,18 +242,10 @@ function assertPreloadMethods(source) {
   assertApiMethods(
     source,
     "renderStyles",
-    "taskTemplates",
+    "templates",
     "task",
     RENDER_STYLE_METHODS,
     "Render Style",
-  );
-  assertApiMethods(
-    source,
-    "taskTemplates",
-    "templates",
-    "templates",
-    TASK_TEMPLATE_METHODS,
-    "Task Template",
   );
 }
 

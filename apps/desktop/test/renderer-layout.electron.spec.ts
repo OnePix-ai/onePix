@@ -887,7 +887,6 @@ describe("onePix renderer Electron layout fixture", () => {
           "resource",
           "settings",
           "task",
-          "taskTemplates",
           "templates",
           "updates",
         ]);
@@ -1130,7 +1129,7 @@ describe("onePix renderer Electron layout fixture", () => {
     }
   }, 20_000);
 
-  it("bounds template editing, confirmation, and library controls at 390px", async () => {
+  it("bounds library controls at 390px", async () => {
     let runtime: LayoutRuntime | undefined;
     try {
       runtime = await launchRuntime(390, 844);
@@ -1139,79 +1138,6 @@ describe("onePix renderer Electron layout fixture", () => {
       await page.getByRole("button", { name: "Create folder project" }).click();
       await page.getByRole("dialog", { name: "Create folder project" })
         .getByRole("button", { name: "Create and open" }).click();
-
-      await page.getByRole("button", { name: "Open projects" }).click();
-      await page.getByRole("button", { exact: true, name: "Templates" }).click();
-      await page.getByRole("heading", { name: "Task templates" }).waitFor();
-      await page.getByRole("button", { name: "Create manually" }).click();
-      const editor = page.getByRole("dialog", { name: "Create template manually" });
-      await editor.waitFor();
-      await editor.locator('select[aria-label="Creation mode"]')
-        .selectOption("script");
-
-      const editorGeometry = await page.evaluate(() => {
-        const dialog = document.querySelector<HTMLElement>(".task-template-dialog")!;
-        const scroll = dialog.querySelector<HTMLElement>(".task-template-editor-scroll")!;
-        const footer = dialog.querySelector<HTMLElement>(".task-template-dialog-actions")!;
-        const dialogRect = dialog.getBoundingClientRect();
-        const footerRect = footer.getBoundingClientRect();
-        const controls = [...dialog.querySelectorAll<HTMLElement>("input, select, textarea")];
-        return {
-          controlsContained: controls.every((control) => {
-            const rect = control.getBoundingClientRect();
-            return rect.width > 0 && rect.left >= dialogRect.left - 0.5 &&
-              rect.right <= dialogRect.right + 0.5;
-          }),
-          dialogContained: dialogRect.left >= 15.5 && dialogRect.right <= 374.5 &&
-            dialogRect.top >= 15.5 && dialogRect.bottom <= 828.5,
-          documentOverflow:
-            document.documentElement.scrollWidth > document.documentElement.clientWidth,
-          footerContained: footerRect.left >= dialogRect.left - 0.5 &&
-            footerRect.right <= dialogRect.right + 0.5 &&
-            footerRect.bottom <= dialogRect.bottom + 0.5,
-          ordinaryControlHeights: controls
-            .filter(({ tagName }) => tagName !== "TEXTAREA")
-            .map((control) => control.getBoundingClientRect().height),
-          scrollable: getComputedStyle(scroll).overflowY === "auto" &&
-            scroll.scrollHeight > scroll.clientHeight + 1,
-        };
-      });
-      expect(editorGeometry.controlsContained).toBe(true);
-      expect(editorGeometry.dialogContained).toBe(true);
-      expect(editorGeometry.documentOverflow).toBe(false);
-      expect(editorGeometry.footerContained).toBe(true);
-      expect(editorGeometry.ordinaryControlHeights.every((height) =>
-        height >= 32 && height <= 36
-      )).toBe(true);
-      expect(editorGeometry.scrollable).toBe(true);
-
-      await editor.getByRole("textbox", { name: "Template name" }).fill("Layout preset");
-      await editor.getByRole("textbox", { name: "Default task title" })
-        .fill("Layout task");
-      await editor.getByRole("button", { name: "Create template" }).click();
-      await page.getByRole("button", { name: "Delete Layout preset" }).click();
-      const confirmation = page.getByRole("dialog", {
-        name: "Delete template Layout preset",
-      });
-      await confirmation.waitFor();
-      const confirmationGeometry = await confirmation.evaluate((dialog) => {
-        const rect = dialog.getBoundingClientRect();
-        const actions = dialog.querySelector<HTMLElement>(".compact-dialog-actions")!
-          .getBoundingClientRect();
-        return {
-          actionsContained: actions.left >= rect.left - 0.5 &&
-            actions.right <= rect.right + 0.5 && actions.bottom <= rect.bottom + 0.5,
-          centerDelta: Math.abs((rect.top + rect.bottom) / 2 - innerHeight / 2),
-          contained: rect.left >= 15.5 && rect.right <= 374.5 &&
-            rect.top >= 15.5 && rect.bottom <= 828.5,
-        };
-      });
-      expect(confirmationGeometry).toEqual({
-        actionsContained: true,
-        centerDelta: 0,
-        contained: true,
-      });
-      await confirmation.getByRole("button", { name: "Cancel" }).click();
 
       await page.getByRole("button", { name: "Open projects" }).click();
       await page.getByRole("button", { exact: true, name: "Memory" }).click();

@@ -52,7 +52,6 @@ import {
   FileDocumentStore,
   FsProjectRepository,
   FsRenderStyleRepository,
-  FsTaskTemplateRepository,
   FsTaskResourceUsageStore,
   FsTaskWorkspaceStore,
   TaskResourceStore,
@@ -152,7 +151,6 @@ import {
 import { ProjectFileService } from "./project-file-service.js";
 import { ProjectPreviewProtocol } from "./project-preview-protocol.js";
 import { ProjectService } from "./project-service.js";
-import { TaskTemplateService } from "./task-template-service.js";
 import { NativeProjectMutationLease } from "./project-mutation-lease.js";
 import { resolveHistoryVideoSaveSelection } from
   "./history-video-save-selection.js";
@@ -390,7 +388,6 @@ async function bootstrap(): Promise<void> {
   const taskWorkspaces = new FsTaskWorkspaceStore(tasksRoot);
   const projects = new FsProjectRepository(layout.projectsRoot);
   const renderStyles = new FsRenderStyleRepository(layout.renderStylesRoot);
-  const taskTemplates = new FsTaskTemplateRepository(layout.taskTemplatesRoot);
   const agentDocuments = new FileDocumentStore(layout.agentRoot);
   const projectPreviewProtocol = new ProjectPreviewProtocol({
     clock: { now: () => new Date() },
@@ -438,13 +435,6 @@ async function bootstrap(): Promise<void> {
     },
     projects,
     workspaces: taskWorkspaces,
-  });
-  const taskTemplateService = new TaskTemplateService({
-    clock: { now: () => new Date() },
-    nextTaskTemplateId: () =>
-      `task_template_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
-    projects,
-    templates: taskTemplates,
   });
   const packagedTemplateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
   const renderStyleService = new RenderStyleService({
@@ -1092,7 +1082,6 @@ async function bootstrap(): Promise<void> {
       remove: (input, signal) => renderStyleService.remove(input, signal),
       update: (input, signal) => renderStyleService.update(input, signal),
     },
-    taskTemplates: taskTemplateService,
     providerCatalog,
     ...(standardPipelineE2eFixtures
       ? {

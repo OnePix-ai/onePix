@@ -210,10 +210,7 @@ describe("workspace state", () => {
     });
   });
 
-  test.each([
-    "new-task.started-for-project",
-    "new-task.started-from-template",
-  ] as const)("atomically starts a fresh project draft for %s", (type) => {
+  test("atomically starts a fresh project draft", () => {
     const edited = reduceWorkspaceState(
       reduceWorkspaceState(initialWorkspaceState({ viewportWidth: 759 }), {
         drawer: "projects",
@@ -224,7 +221,7 @@ describe("workspace state", () => {
     const started = reduceWorkspaceState(edited, {
       display_title: "春季新品任务",
       project_id: PROJECT_A,
-      type,
+      type: "new-task.started-for-project",
     });
 
     expect(started.destination).toEqual({ kind: "new-task" });
@@ -265,10 +262,7 @@ describe("workspace state", () => {
     });
   });
 
-  test.each([
-    "new-task.started-for-project",
-    "new-task.started-from-template",
-  ] as const)("does not replace a locked running draft for %s", (type) => {
+  test("does not replace a locked running draft", () => {
     const locked = reduceWorkspaceState(
       reduceWorkspaceState(initialWorkspaceState(), {
         project_id: PROJECT_A,
@@ -280,7 +274,7 @@ describe("workspace state", () => {
     expect(reduceWorkspaceState(locked, {
       display_title: "不应替换",
       project_id: PROJECT_B,
-      type,
+      type: "new-task.started-for-project",
     })).toBe(locked);
   });
 

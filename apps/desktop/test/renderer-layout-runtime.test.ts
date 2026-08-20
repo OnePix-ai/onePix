@@ -95,10 +95,6 @@ describe("renderer layout runtime", () => {
     for (const method of ["cancel", "start", "subscribe"]) {
       expect(layoutPreload).toContain(`${method}:`);
     }
-    expect(layoutPreload).toContain("taskTemplates: {");
-    for (const method of ["create", "list", "remove", "update"]) {
-      expect(layoutPreload).toContain(`${method}:`);
-    }
     expect(source).toContain('name: "Batch items"');
     expect(source).toContain("length: 100");
     expect(source).toContain("listScrolls");

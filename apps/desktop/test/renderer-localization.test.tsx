@@ -177,12 +177,6 @@ function localizedApi(settings: OnePixApi["settings"] = {
       async remove() { return { removed: true as const }; },
       async update() { throw new Error("not needed"); },
     },
-    taskTemplates: {
-      create: async () => { throw new Error("Task templates unavailable"); },
-      list: async () => [],
-      remove: async () => ({ removed: true }),
-      update: async () => { throw new Error("Task templates unavailable"); },
-    },
     templates: {
       list: async () => [TEMPLATE, ASSET_TEMPLATE],
       preview: async () => previewRefSchema.parse({

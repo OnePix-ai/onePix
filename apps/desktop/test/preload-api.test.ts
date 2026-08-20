@@ -142,18 +142,6 @@ const PREVIEW_REF = {
   schema_version: 1 as const,
   task_id: "task_01j00000000000000000000000",
 };
-const TASK_TEMPLATE_RECORD = {
-  created_at: "2026-08-19T00:00:00.000Z",
-  description: "可复用任务草稿",
-  display_name: "春季发布",
-  draft: { goal: "制作新品发布视频", kind: "agent" as const },
-  project_id: PROJECT_ID,
-  revision: 0,
-  schema_version: 1 as const,
-  task_display_title: "春季发布任务",
-  task_template_id: `task_template_${"t".repeat(26)}` as const,
-  updated_at: "2026-08-19T00:00:00.000Z",
-};
 const HISTORY_TASK_ID = "task_history_preload";
 const LIBRARY_RECORD = {
   content: "Keep responses concise.",
@@ -743,14 +731,6 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       };
     case ipcChannels.taskStart:
       return { ok: true, value: { task_id: "task_1" } };
-    case ipcChannels.taskTemplateCreate:
-      return { ok: true, value: TASK_TEMPLATE_RECORD };
-    case ipcChannels.taskTemplateList:
-      return { ok: true, value: { templates: [TASK_TEMPLATE_RECORD] } };
-    case ipcChannels.taskTemplateRemove:
-      return { ok: true, value: { removed: true } };
-    case ipcChannels.taskTemplateUpdate:
-      return { ok: true, value: { ...TASK_TEMPLATE_RECORD, revision: 1 } };
     case ipcChannels.renderStyleList:
       return { ok: true, value: { builtins: [TEMPLATE_SUMMARY], managed: [RENDER_STYLE_RECORD] } };
     case ipcChannels.renderStyleCreate:
@@ -1043,7 +1023,6 @@ describe("createOnePixApi", () => {
       "storage",
       "renderStyles",
       "task",
-      "taskTemplates",
       "templates",
       "updates",
     ]);
@@ -1103,7 +1082,6 @@ describe("createOnePixApi", () => {
     expect(Object.keys(api.task)).toEqual(["prepare", "start", "cancel", "resume", "subscribe"]);
     expect(Object.keys(api.resource)).toEqual(["select", "selectAssets", "selectImages"]);
     expect(Object.keys(api.settings)).toEqual(["get", "update"]);
-    expect(Object.keys(api.taskTemplates)).toEqual(["create", "list", "remove", "update"]);
     expect(Object.keys(api.templates)).toEqual(["list", "preview"]);
     expect(Object.keys(api.updates)).toEqual([
       "get",
@@ -1479,105 +1457,6 @@ describe("createOnePixApi", () => {
         request: { instruction: "查询暖色样式" },
       },
     ]);
-  });
-
-  it("exposes strict project task-template CRUD separately from media templates", async () => {
-    const port = new FakeIpcRendererPort();
-    const api = createOnePixApi(port);
-
-    await expect(api.taskTemplates.list()).resolves.toEqual([TASK_TEMPLATE_RECORD]);
-    await expect(api.taskTemplates.list(PROJECT_ID)).resolves.toEqual([
-      TASK_TEMPLATE_RECORD,
-    ]);
-    await expect(api.taskTemplates.create({
-      description: TASK_TEMPLATE_RECORD.description,
-      display_name: TASK_TEMPLATE_RECORD.display_name,
-      draft: TASK_TEMPLATE_RECORD.draft,
-      project_id: PROJECT_ID,
-      task_display_title: TASK_TEMPLATE_RECORD.task_display_title,
-    })).resolves.toEqual(TASK_TEMPLATE_RECORD);
-    await expect(api.taskTemplates.update({
-      description: TASK_TEMPLATE_RECORD.description,
-      display_name: "春季发布（更新）",
-      draft: TASK_TEMPLATE_RECORD.draft,
-      expected_revision: 0,
-      task_display_title: TASK_TEMPLATE_RECORD.task_display_title,
-      task_template_id: TASK_TEMPLATE_RECORD.task_template_id,
-    })).resolves.toMatchObject({ revision: 1 });
-    await expect(api.taskTemplates.remove(
-      TASK_TEMPLATE_RECORD.task_template_id,
-      1,
-    )).resolves.toEqual({ removed: true });
-
-    expect(port.invocations).toEqual([
-      { channel: ipcChannels.taskTemplateList, request: {} },
-      {
-        channel: ipcChannels.taskTemplateList,
-        request: { project_id: PROJECT_ID },
-      },
-      {
-        channel: ipcChannels.taskTemplateCreate,
-        request: {
-          description: TASK_TEMPLATE_RECORD.description,
-          display_name: TASK_TEMPLATE_RECORD.display_name,
-          draft: TASK_TEMPLATE_RECORD.draft,
-          project_id: PROJECT_ID,
-          task_display_title: TASK_TEMPLATE_RECORD.task_display_title,
-        },
-      },
-      {
-        channel: ipcChannels.taskTemplateUpdate,
-        request: {
-          description: TASK_TEMPLATE_RECORD.description,
-          display_name: "春季发布（更新）",
-          draft: TASK_TEMPLATE_RECORD.draft,
-          expected_revision: 0,
-          task_display_title: TASK_TEMPLATE_RECORD.task_display_title,
-          task_template_id: TASK_TEMPLATE_RECORD.task_template_id,
-        },
-      },
-      {
-        channel: ipcChannels.taskTemplateRemove,
-        request: {
-          expected_revision: 1,
-          task_template_id: TASK_TEMPLATE_RECORD.task_template_id,
-        },
-      },
-    ]);
-
-    port.invocations.length = 0;
-    await expect(api.taskTemplates.create({
-      ...TASK_TEMPLATE_RECORD,
-      file_path: "/private/task-template.json",
-    } as never)).rejects.toSatisfy((error: unknown) => {
-      expectFailure(error, "DESKTOP_FOUNDATION_PRELOAD_INVALID_REQUEST", "Invalid request", [
-        "/private",
-        "task-template.json",
-      ]);
-      return true;
-    });
-    expect(port.invocations).toEqual([]);
-
-    port.nextResponse = {
-      ok: true,
-      value: {
-        templates: [{
-          ...TASK_TEMPLATE_RECORD,
-          file_path: "/private/task-template.json",
-        }],
-      },
-    };
-    await expect(api.taskTemplates.list(PROJECT_ID)).rejects.toSatisfy(
-      (error: unknown) => {
-        expectFailure(
-          error,
-          "DESKTOP_FOUNDATION_PRELOAD_INVALID_RESPONSE",
-          "Request failed",
-          ["/private", "task-template.json"],
-        );
-        return true;
-      },
-    );
   });
 
   it("deeply isolates refreshed model metadata returned through preload", async () => {

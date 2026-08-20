@@ -271,7 +271,6 @@ async function expectSecureLaunch(
       "settings",
       "storage",
       "task",
-      "taskTemplates",
       "templates",
       "updates",
     ],

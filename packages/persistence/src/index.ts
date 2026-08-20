@@ -35,12 +35,6 @@ export {
   type StoredProjectV1,
 } from "./project-repository.js";
 export {
-  FsTaskTemplateRepository,
-  TaskTemplateRepositoryError,
-  type TaskTemplateRepository,
-  type TaskTemplateUpdateRecordV1,
-} from "./task-template-repository.js";
-export {
   FsRenderStyleRepository,
   RenderStyleRepositoryError,
   type RenderStyleRepository,

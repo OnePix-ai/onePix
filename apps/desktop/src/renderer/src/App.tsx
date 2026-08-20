@@ -6,7 +6,6 @@ import type {
   TemplateSummary,
   WorkspaceFileScopeV1,
 } from "@onepix/contracts";
-import type { TaskTemplateRecordV1 } from "@onepix/domain";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import { HistoryPreviewPanel } from "./features/history/HistoryPreviewPanel.js";
@@ -15,14 +14,8 @@ import {
   type HistoryDetailState,
 } from "./features/history/HistoryWorkbench.js";
 import { ProjectSidebar } from "./features/projects/ProjectSidebar.js";
-import { TaskTemplateWorkbench } from
-  "./features/task-templates/TaskTemplateWorkbench.js";
 import { RenderStyleWorkbench } from
   "./features/render-styles/RenderStyleWorkbench.js";
-import {
-  taskTemplateEntryRequest,
-  type TaskTemplateEntryRequest,
-} from "./features/task-templates/task-template-entry.js";
 import { KnowledgeWorkbench } from "./features/libraries/KnowledgeWorkbench.js";
 import { MemoryWorkbench } from "./features/libraries/MemoryWorkbench.js";
 import { SkillWorkbench } from "./features/libraries/SkillWorkbench.js";
@@ -66,8 +59,6 @@ function Workbench(): React.JSX.Element {
     initialWorkspaceState,
   );
   const [templateEntry, setTemplateEntry] = useState<TemplateEntryRequest>();
-  const [taskTemplateEntry, setTaskTemplateEntry] =
-    useState<TaskTemplateEntryRequest>();
   const [creationPreset, setCreationPreset] = useState<TaskCreationPresetV1>();
   const [projects, setProjects] = useState<readonly RendererProjectSummaryV1[]>([]);
   const [fileReferenceTarget, setFileReferenceTarget] =
@@ -86,7 +77,6 @@ function Workbench(): React.JSX.Element {
   const healthGeneration = useRef(0);
   const mounted = useRef(false);
   const templateEntryCounter = useRef(0);
-  const taskTemplateEntryCounter = useRef(0);
   const workflowWasActive = useRef(false);
   const selectedTaskSubscriptionGeneration = useRef(0);
 
@@ -184,12 +174,6 @@ function Workbench(): React.JSX.Element {
   const navigate = useCallback((destination: WorkspaceDestination) => {
     if (workflowActive && destination.kind !== "new-task") return;
     if (destination.kind !== "templates") setTemplateContext(undefined);
-    if (
-      destination.kind === "configuration" &&
-      destination.section === "templates"
-    ) {
-      setLibraryDetail(undefined);
-    }
     dispatchWorkspace({ destination, type: "destination.navigate" });
     switch (destination.kind) {
       case "new-task":
@@ -197,9 +181,6 @@ function Workbench(): React.JSX.Element {
         break;
       case "configuration":
         if (destination.section === "settings") window.location.hash = "settings";
-        if (destination.section === "templates") {
-          window.location.hash = "task-templates";
-        }
         break;
       case "other":
       case "project":
@@ -215,7 +196,6 @@ function Workbench(): React.JSX.Element {
   const resetNewTask = useCallback(() => {
     setCreationPreset(undefined);
     setTemplateEntry(undefined);
-    setTaskTemplateEntry(undefined);
     dispatchWorkspace({ type: "new-task.reset" });
     window.location.hash = "tasks";
   }, []);
@@ -224,7 +204,6 @@ function Workbench(): React.JSX.Element {
     if (workflowActive) return;
     setTemplateEntry(undefined);
     setCreationPreset(undefined);
-    setTaskTemplateEntry(undefined);
     dispatchWorkspace({
       display_title: t("workspace.newTask"),
       project_id: projectId,
@@ -232,26 +211,6 @@ function Workbench(): React.JSX.Element {
     });
     window.location.hash = "tasks";
   }, [t, workflowActive]);
-
-  const useTaskTemplate = useCallback((template: TaskTemplateRecordV1) => {
-    if (workflowActive) return;
-    const project = projects.find(({ project_id }) =>
-      project_id === template.project_id
-    );
-    if (project?.availability !== "available") return;
-    setTemplateEntry(undefined);
-    setCreationPreset(undefined);
-    setTaskTemplateEntry(taskTemplateEntryRequest(
-      template,
-      ++taskTemplateEntryCounter.current,
-    ));
-    dispatchWorkspace({
-      display_title: template.task_display_title,
-      project_id: template.project_id,
-      type: "new-task.started-from-template",
-    });
-    window.location.hash = "tasks";
-  }, [projects, workflowActive]);
 
   const createSimilarTask = useCallback((preset: TaskCreationPresetV1) => {
     if (workflowActive) return;
@@ -262,7 +221,6 @@ function Workbench(): React.JSX.Element {
       ? preset.project_id
       : undefined;
     setTemplateEntry(undefined);
-    setTaskTemplateEntry(undefined);
     setCreationPreset(preset);
     dispatchWorkspace({
       display_title: preset.task_display_title,
@@ -387,7 +345,6 @@ function Workbench(): React.JSX.Element {
       onWorkspaceLocked={() => dispatchWorkspace({ type: "draft.locked" })}
       projects={projects}
       selection={workspace.newTask}
-      {...(taskTemplateEntry === undefined ? {} : { taskTemplateEntry })}
       {...(templateEntry === undefined ? {} : { templateEntry })}
       utilityReady={health === "ready"}
       workflowCatalogRevision={workflowCatalogRevision}
@@ -427,18 +384,6 @@ function Workbench(): React.JSX.Element {
         workspace.destination.kind === "other" ||
         workspace.destination.kind === "task"
     ? historySurface
-    : workspace.destination.section === "templates"
-    ? (
-      <TaskTemplateWorkbench
-        api={api.taskTemplates}
-        {...(workspace.newTask.project_id === undefined
-          ? {}
-          : { initialProjectId: workspace.newTask.project_id })}
-        onUseTemplate={useTaskTemplate}
-        projects={projects}
-        useDisabled={workflowActive || workspace.newTask.locked}
-      />
-    )
     : workspace.destination.section === "settings"
     ? (
       <SettingsPanel
@@ -515,9 +460,7 @@ function Workbench(): React.JSX.Element {
     : workspace.destination.kind === "configuration"
     ? (
       <WorkspaceContextPanel
-        detail={workspace.destination.section === "templates"
-          ? <p className="library-detail-state">{t("taskTemplates.descriptionCopy")}</p>
-          : libraryDetail ?? <p className="library-detail-state">{t("library.detail.empty")}</p>}
+        detail={libraryDetail ?? <p className="library-detail-state">{t("library.detail.empty")}</p>}
         onCollapse={() => dispatchWorkspace({
           type: "context.collapse",
         })}
@@ -576,7 +519,7 @@ function Workbench(): React.JSX.Element {
 }
 
 function configurationLabel(
-  section: "knowledge" | "memory" | "settings" | "skills" | "styles" | "templates",
+  section: "knowledge" | "memory" | "settings" | "skills" | "styles",
   t: ReturnType<typeof useI18n>["t"],
 ): string {
   switch (section) {
@@ -590,8 +533,6 @@ function configurationLabel(
       return t("workspace.configuration.skills");
     case "styles":
       return t("workspace.configuration.styles");
-    case "templates":
-      return t("workspace.configuration.templates");
   }
 }
 

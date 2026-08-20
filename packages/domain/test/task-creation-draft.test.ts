@@ -6,7 +6,7 @@ import {
 } from "../src/index.js";
 
 describe("task creation drafts", () => {
-  test("provides isolated strict form defaults without template identity", () => {
+  test("provides isolated strict form defaults without persisted identity", () => {
     const first = defaultTaskCreationDraft("script");
     const second = defaultTaskCreationDraft("script");
 
@@ -28,7 +28,7 @@ describe("task creation drafts", () => {
     expect(first).not.toBe(second);
     expect(taskCreationDraftSchema.safeParse({
       ...first,
-      task_template_id: `task_template_${"t".repeat(26)}`,
+      persisted_id: "draft_01j00000000000000000000000",
     }).success).toBe(false);
   });
 

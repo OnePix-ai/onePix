@@ -623,10 +623,6 @@ describe("ipcContract", () => {
       taskResume: "task:resume",
       taskStart: "task:start",
       taskSubscribe: "task:subscribe",
-      taskTemplateCreate: "task-template:create",
-      taskTemplateList: "task-template:list",
-      taskTemplateRemove: "task-template:remove",
-      taskTemplateUpdate: "task-template:update",
       templateList: "template:list",
       templatePreview: "template:preview",
       updatesCheck: "updates:check",
@@ -1661,67 +1657,6 @@ describe("ipcContract", () => {
     ).toBe(true);
   });
 
-  it("keeps task-template CRUD separate from immutable media templates", () => {
-    const taskTemplate = {
-      created_at: "2026-08-19T00:00:00.000Z",
-      description: "可复用任务草稿",
-      display_name: "春季发布",
-      draft: { goal: "制作新品发布视频", kind: "agent" },
-      project_id: `project_${"p".repeat(26)}`,
-      revision: 0,
-      schema_version: 1,
-      task_display_title: "春季发布任务",
-      task_template_id: `task_template_${"t".repeat(26)}`,
-      updated_at: "2026-08-19T00:00:00.000Z",
-    } as const;
-
-    expect(ipcChannels.taskTemplateList).toBe("task-template:list");
-    expect(ipcContract[ipcChannels.taskTemplateList].request.parse({}))
-      .toEqual({});
-    expect(ipcContract[ipcChannels.taskTemplateList].request.parse({
-      project_id: taskTemplate.project_id,
-    })).toEqual({ project_id: taskTemplate.project_id });
-    expect(ipcContract[ipcChannels.taskTemplateList].response.parse({
-      ok: true,
-      value: { templates: [taskTemplate] },
-    })).toEqual({ ok: true, value: { templates: [taskTemplate] } });
-    expect(ipcContract[ipcChannels.taskTemplateCreate].request.parse({
-      description: taskTemplate.description,
-      display_name: taskTemplate.display_name,
-      draft: taskTemplate.draft,
-      project_id: taskTemplate.project_id,
-      task_display_title: taskTemplate.task_display_title,
-    })).toMatchObject({ display_name: "春季发布" });
-    expect(ipcContract[ipcChannels.taskTemplateUpdate].request.parse({
-      description: taskTemplate.description,
-      display_name: "春季发布 2026",
-      draft: { kind: "motion", prompt: "镜头缓慢推进" },
-      expected_revision: 0,
-      task_display_title: taskTemplate.task_display_title,
-      task_template_id: taskTemplate.task_template_id,
-    })).toMatchObject({ expected_revision: 0 });
-    expect(ipcContract[ipcChannels.taskTemplateRemove].response.parse({
-      ok: true,
-      value: { removed: true },
-    })).toEqual({ ok: true, value: { removed: true } });
-
-    expect(ipcContract[ipcChannels.taskTemplateCreate].request.safeParse({
-      description: taskTemplate.description,
-      display_name: taskTemplate.display_name,
-      draft: taskTemplate.draft,
-      file_path: "/private/source.mov",
-      project_id: taskTemplate.project_id,
-      task_display_title: taskTemplate.task_display_title,
-    }).success).toBe(false);
-    expect(ipcContract[ipcChannels.taskTemplateList].response.safeParse({
-      ok: true,
-      value: { templates: Array.from({ length: 501 }, () => taskTemplate) },
-    }).success).toBe(false);
-    expect(ipcContract[ipcChannels.templateList].request.safeParse({
-      project_id: taskTemplate.project_id,
-    }).success).toBe(false);
-  });
-
   it("rejects unsafe template canvas and numeric parameter bounds", () => {
     const response = ipcContract[ipcChannels.templateList].response;
 
@@ -1893,14 +1828,6 @@ describe("ipcContract", () => {
     },
     { channel: ipcChannels.taskSubscribe, request: { task_id: "task_7f3e" } },
     { channel: ipcChannels.templateList, request: {} },
-    { channel: ipcChannels.taskTemplateList, request: {} },
-    {
-      channel: ipcChannels.taskTemplateRemove,
-      request: {
-        expected_revision: 0,
-        task_template_id: `task_template_${"t".repeat(26)}`,
-      },
-    },
     {
       channel: ipcChannels.templatePreview,
       request: {

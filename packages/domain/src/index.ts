@@ -122,21 +122,3 @@ export {
   type TaskCreationDraftV1,
   type TaskCreationKind,
 } from "./task-creation-draft.js";
-export {
-  defaultTaskTemplateDraft,
-  taskTemplateCreateInputSchema,
-  taskTemplateDescriptionSchema,
-  taskTemplateDraftSchema,
-  taskTemplateIdSchema,
-  taskTemplateNameSchema,
-  taskTemplateRecordSchema,
-  taskTemplateRemoveInputSchema,
-  taskTemplateUpdateInputSchema,
-  type TaskTemplateCreateInputV1,
-  type TaskTemplateDraftV1,
-  type TaskTemplateId,
-  type TaskTemplateKind,
-  type TaskTemplateRecordV1,
-  type TaskTemplateRemoveInputV1,
-  type TaskTemplateUpdateInputV1,
-} from "./task-template.js";

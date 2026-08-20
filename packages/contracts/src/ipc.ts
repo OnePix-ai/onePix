@@ -11,10 +11,6 @@ import {
   resourceRefSchema,
   taskDisplayTitleSchema,
   taskIdSchema,
-  taskTemplateCreateInputSchema,
-  taskTemplateRecordSchema,
-  taskTemplateRemoveInputSchema,
-  taskTemplateUpdateInputSchema,
   taskWorkspaceRecordSchema,
   templateBundleRefSchema,
 } from "@onepix/domain";
@@ -173,10 +169,6 @@ export const ipcChannels = {
   taskResume: "task:resume",
   taskStart: "task:start",
   taskSubscribe: "task:subscribe",
-  taskTemplateCreate: "task-template:create",
-  taskTemplateList: "task-template:list",
-  taskTemplateRemove: "task-template:remove",
-  taskTemplateUpdate: "task-template:update",
   templateList: "template:list",
   templatePreview: "template:preview",
   updatesCheck: "updates:check",
@@ -267,9 +259,6 @@ const projectFolderOpenRequestSchema = z.object({
 const taskRenameRequestSchema = z.object({
   display_name: taskDisplayTitleSchema,
   task_id: taskIdSchema,
-}).strict();
-const taskTemplateListRequestSchema = z.object({
-  project_id: rendererProjectSummarySchema.shape.project_id.optional(),
 }).strict();
 const batchRequestSchema = z.object({ batch_id: taskIdSchema }).strict();
 const batchValueSchema = z.object({ batch_id: taskIdSchema }).strict();
@@ -1146,24 +1135,6 @@ export const ipcContract = {
     event: taskEventSchema,
     request: taskRequestSchema,
     response: responseSchema(taskValueSchema),
-  },
-  [ipcChannels.taskTemplateCreate]: {
-    request: taskTemplateCreateInputSchema,
-    response: responseSchema(taskTemplateRecordSchema),
-  },
-  [ipcChannels.taskTemplateList]: {
-    request: taskTemplateListRequestSchema,
-    response: responseSchema(
-      z.object({ templates: z.array(taskTemplateRecordSchema).max(500) }).strict(),
-    ),
-  },
-  [ipcChannels.taskTemplateRemove]: {
-    request: taskTemplateRemoveInputSchema,
-    response: responseSchema(z.object({ removed: z.literal(true) }).strict()),
-  },
-  [ipcChannels.taskTemplateUpdate]: {
-    request: taskTemplateUpdateInputSchema,
-    response: responseSchema(taskTemplateRecordSchema),
   },
   [ipcChannels.templateList]: {
     request: emptyRequestSchema,

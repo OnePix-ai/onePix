@@ -9,8 +9,6 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import type { TemplateEntryRequest } from "../templates/template-entry.js";
-import type { TaskTemplateEntryRequest } from
-  "../task-templates/task-template-entry.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { WorkspaceState } from "../workspace/workspace-state.js";
 import { TaskWorkspace } from "./TaskWorkspace.js";
@@ -32,7 +30,6 @@ interface NewTaskWorkspaceProps {
   readonly onWorkspaceLocked: () => void;
   readonly projects: readonly RendererProjectSummaryV1[];
   readonly selection: WorkspaceState["newTask"];
-  readonly taskTemplateEntry?: TaskTemplateEntryRequest;
   readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision: number;
@@ -51,7 +48,6 @@ export function NewTaskWorkspace({
   onWorkspaceLocked,
   projects,
   selection,
-  taskTemplateEntry,
   templateEntry,
   utilityReady,
   workflowCatalogRevision,
@@ -186,9 +182,8 @@ export function NewTaskWorkspace({
         onFileReferenceTargetChange={onFileReferenceTargetChange}
         onOpenTemplates={onOpenTemplates}
         {...(selection.project_id === undefined ? {} : { projectId: selection.project_id })}
-        {...(taskTemplateEntry === undefined ? {} : { taskTemplateEntry })}
         {...(templateEntry === undefined ? {} : { templateEntry })}
-        key={`${selection.draftRevision}:${creationPreset?.source_task_id ?? taskTemplateEntry?.requestId ?? "fresh"}`}
+        key={`${selection.draftRevision}:${creationPreset?.source_task_id ?? "fresh"}`}
         utilityReady={creationReady}
         workflowCatalogRevision={workflowCatalogRevision}
       />
