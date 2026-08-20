@@ -121,6 +121,13 @@ describe("Renderer library contracts", () => {
         kind: "skill",
         manifest: {
           allowed_tools: [],
+          execution: {
+            allowed_commands: [{ id: "library.read", version: "1.0.0" }],
+            completion_artifact_kinds: ["configuration-receipt"],
+            max_retries: 0,
+            max_turns: 1,
+            worker_role: "story-review-worker",
+          },
           id: "story-review",
           input_schema: { additionalProperties: false, properties: {}, type: "object" },
           instructions: "Review the story structure.",
@@ -309,6 +316,13 @@ describe("Renderer library contracts", () => {
       kind: "skill" as const,
       manifest: {
         allowed_tools: [],
+        execution: {
+          allowed_commands: [{ id: "library.read", version: "1.0.0" }],
+          completion_artifact_kinds: ["configuration-receipt"],
+          max_retries: 0,
+          max_turns: 1,
+          worker_role: "story-review-worker",
+        },
         id: "story-review",
         input_schema: { additionalProperties: false, properties: {}, type: "object" },
         instructions: "Review the story structure.",

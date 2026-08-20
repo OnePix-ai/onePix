@@ -265,6 +265,6 @@ Run typecheck, Agent/Tool/Skill/library/template/style suites, supply-chain upda
 
 Use the code-review workflow against the final diff, rerun affected tests after every accepted fix, then complete the plan checklist.
 
-- [ ] **Step 5: Commit the completed increment**
+- [x] **Step 5: Commit the completed increment**
 
 Commit only after fresh verification evidence is green.

@@ -16,6 +16,13 @@ const SHA256 = "a".repeat(64);
 function manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     allowed_tools: [],
+    execution: {
+      allowed_commands: [{ id: "library.read", version: "1.0.0" }],
+      completion_artifact_kinds: ["configuration-receipt"],
+      max_retries: 1,
+      max_turns: 8,
+      worker_role: "library-notes-worker",
+    },
     id: "library.notes",
     input_schema: { type: "object" },
     instructions: "Summarize the supplied library entry.",
