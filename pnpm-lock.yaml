@@ -267,6 +267,9 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
+      '@onepix/tools':
+        specifier: workspace:*
+        version: link:../tools
       json-dup-key-validator:
         specifier: 1.0.3
         version: 1.0.3

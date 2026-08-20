@@ -34,6 +34,8 @@ export {
   type AgentCommandMetadataV1,
 } from "./command-registry.js";
 
+export { adaptToolDefinitionsForAgent } from "./tool-command-adapter.js";
+
 export {
   createWorkspaceCommandDefinitions,
   type AgentWorkspaceEntryV1,
