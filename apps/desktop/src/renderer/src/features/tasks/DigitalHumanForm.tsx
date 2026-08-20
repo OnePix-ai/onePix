@@ -1,5 +1,8 @@
 import type { CapabilitySelection } from "@onepix/application";
-import type { RendererCapabilityCatalog } from "@onepix/contracts";
+import type {
+  RendererCapabilityCatalog,
+  TaskCreationConfigurationV1,
+} from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
   type ResourceRef,
@@ -33,6 +36,7 @@ export interface DigitalHumanFormProps {
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "avatar" }>;
+  readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "avatar" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -47,6 +51,7 @@ export function DigitalHumanForm({
   capabilityCatalog,
   capabilityCatalogLoading,
   fileReference,
+  initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
   onStartFailed,
@@ -244,6 +249,9 @@ export function DigitalHumanForm({
         textSelection,
         userDirection,
         videoSelection,
+        ...(initialConfiguration === undefined
+          ? {}
+          : { videoParameters: initialConfiguration.video.parameters }),
         voiceAuthority: voice.authority,
       };
       if (mode === "product") {
@@ -255,6 +263,9 @@ export function DigitalHumanForm({
           ...commonDraft,
           mode,
           presenterSelection,
+          ...(initialConfiguration?.presenter === undefined
+            ? {}
+            : { presenterParameters: initialConfiguration.presenter.parameters }),
         });
       } else {
         request = createDigitalHumanPipelineRequest({ ...commonDraft, mode });
@@ -360,7 +371,7 @@ export function DigitalHumanForm({
         </label>
         <CapabilityProfileSelect
           capability="text"
-          defaultSelection={capabilityCatalog.defaults.text}
+          defaultSelection={initialConfiguration?.text_selection ?? capabilityCatalog.defaults.text}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("tasks.avatar.narration")} provider`}
@@ -370,7 +381,7 @@ export function DigitalHumanForm({
         {mode === "product" ? (
           <CapabilityProfileSelect
             capability="image"
-            defaultSelection={capabilityCatalog.defaults.image}
+            defaultSelection={initialConfiguration?.presenter?.selection ?? capabilityCatalog.defaults.image}
             disabled={controlsDisabled || capabilityCatalogLoading}
             entries={capabilityCatalog.entries}
             label={`${t("tasks.avatar.character")} provider`}
@@ -380,7 +391,7 @@ export function DigitalHumanForm({
         ) : null}
         <CapabilityProfileSelect
           capability="video"
-          defaultSelection={capabilityCatalog.defaults.video}
+          defaultSelection={initialConfiguration?.video.selection ?? capabilityCatalog.defaults.video}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("common.createVideo")} provider`}
@@ -389,7 +400,7 @@ export function DigitalHumanForm({
         />
         <CapabilityProfileSelect
           capability="speech"
-          defaultSelection={capabilityCatalog.defaults.speech}
+          defaultSelection={initialConfiguration?.speech.selection ?? capabilityCatalog.defaults.speech}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={t("tasks.speech")}

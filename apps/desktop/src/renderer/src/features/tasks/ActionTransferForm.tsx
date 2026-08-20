@@ -2,6 +2,7 @@ import type { CapabilitySelection } from "@onepix/application";
 import type {
   ActionTransferCapabilityEntry,
   RendererCapabilityCatalog,
+  TaskCreationConfigurationV1,
 } from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
@@ -31,6 +32,7 @@ export interface ActionTransferFormProps {
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "transfer" }>;
+  readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "transfer" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -46,6 +48,7 @@ export function ActionTransferForm({
   capabilityCatalog,
   capabilityCatalogLoading,
   fileReference,
+  initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
   onStartFailed,
@@ -240,6 +243,9 @@ export function ActionTransferForm({
       request = createActionTransferPipelineRequest({
         catalog: eligibleCatalog,
         characterImage,
+        ...(initialConfiguration === undefined
+          ? {}
+          : { parameters: initialConfiguration.parameters }),
         prompt,
         referenceVideo,
         selection,
@@ -339,7 +345,7 @@ export function ActionTransferForm({
         </label>
         <CapabilityProfileSelect
           capability="video"
-          defaultSelection={capabilityCatalog.defaults.video}
+          defaultSelection={initialConfiguration?.selection ?? capabilityCatalog.defaults.video}
           disabled={catalogLoading || capabilityCatalogLoading || controlsDisabled}
           entries={eligibleCatalog}
           label={t("tasks.transfer.capability")}

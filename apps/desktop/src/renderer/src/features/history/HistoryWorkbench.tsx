@@ -4,6 +4,7 @@ import type {
   HistoryListQueryV1,
   HistoryPageV1,
   HistoryProjectGroupV1,
+  TaskCreationPresetV1,
 } from "@onepix/contracts";
 import type { TaskId } from "@onepix/domain";
 import {
@@ -43,6 +44,7 @@ export interface HistoryWorkbenchProps {
   readonly api: OnePixApi["history"];
   readonly group: HistoryProjectGroupV1;
   readonly onDetailChange: (detail: HistoryDetailV1 | undefined) => void;
+  readonly onCreateSimilar?: (preset: TaskCreationPresetV1) => void;
   readonly onDetailStateChange?: (
     taskId: TaskId | undefined,
     state: HistoryDetailState,
@@ -57,6 +59,7 @@ export function HistoryWorkbench({
   api,
   group,
   onDetailChange,
+  onCreateSimilar,
   onDetailStateChange,
   onTaskSelected,
   refreshKey = 0,
@@ -83,6 +86,7 @@ export function HistoryWorkbench({
   const mutationRef = useRef<HistoryMutation | undefined>(undefined);
   const detailFocusTask = useRef<TaskId | undefined>(undefined);
   const rowFocusTask = useRef<TaskId | undefined>(undefined);
+  const similarInFlight = useRef(false);
   const groupIdentity = group.kind === "other" ? "other" : `project:${group.project_id}`;
 
   useEffect(() => {
@@ -225,6 +229,30 @@ export function HistoryWorkbench({
     onTaskSelected(undefined);
   };
 
+  const createSimilar = useCallback((taskId: TaskId): void => {
+    if (!utilityReady || similarInFlight.current || onCreateSimilar === undefined) {
+      return;
+    }
+    similarInFlight.current = true;
+    void api.get(taskId).then(
+      (nextDetail) => {
+        if (!mounted.current) return;
+        if (nextDetail.creation_preset === undefined) {
+          setNotice({ key: "history.operation.similarFailed" });
+          return;
+        }
+        onCreateSimilar(nextDetail.creation_preset);
+      },
+      () => {
+        if (mounted.current) {
+          setNotice({ key: "history.operation.similarFailed" });
+        }
+      },
+    ).finally(() => {
+      similarInFlight.current = false;
+    });
+  }, [api, onCreateSimilar, utilityReady]);
+
   const runMutation = useCallback(<Result,>(
     kind: HistoryMutation,
     operation: () => Promise<Result>,
@@ -356,6 +384,9 @@ export function HistoryWorkbench({
                 allowImport={group.kind === "other"}
                 error={listError === undefined ? undefined : t(listError)}
                 loading={listLoading}
+                {...(onCreateSimilar === undefined
+                  ? {}
+                  : { onCreateSimilar: createSimilar })}
                 onImport={importHistory}
                 onQueryChange={(next) => setQuery(controlledQuery(next, group))}
                 onRetry={() => void loadList(query)}

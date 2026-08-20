@@ -514,6 +514,20 @@ describe("desktop history projection", () => {
     expect(factKeys[4]).toContain("source_kind");
     expect(factKeys[5]).toContain("source_kind");
     expect(factKeys[6]).toEqual([]);
+    await expect(service.get(standardGenerateId, SIGNAL)).resolves.toMatchObject({
+      creation_preset: {
+        draft: {
+          kind: "script",
+          text: "Generate a video",
+          title: "Generated story",
+        },
+        kind: "script",
+        source_task_id: standardGenerateId,
+      },
+    });
+    await expect(service.get(legacyId, SIGNAL)).resolves.not.toHaveProperty(
+      "creation_preset",
+    );
     expect(page.items[6]).toMatchObject({
       pipeline_id: "legacy-history",
       task_id: legacyId,
@@ -522,7 +536,9 @@ describe("desktop history projection", () => {
     expect(page.items[0]).toMatchObject({
       duration_seconds: 4,
       frame_count: 2,
+      similar_task_available: true,
     });
+    expect(page.items[6]?.similar_task_available).toBe(false);
     expect(JSON.stringify(await service.get(assetId, SIGNAL))).not.toContain(
       "cover.png",
     );

@@ -18,6 +18,7 @@ import {
   historyVideoSaveResultSchema,
   normalizedRendererTextSchema,
 } from "./history.js";
+import { taskCreationPresetSchema } from "./task-creation.js";
 
 const MAX_GRANT_LIFETIME_MS = 5 * 60 * 1_000;
 
@@ -157,6 +158,7 @@ export const historyUtilityFrameSummarySchema = z.object({
 });
 
 export const historyUtilityDetailSchema = z.object({
+  creation_preset: taskCreationPresetSchema.optional(),
   delete_eligible: z.boolean(),
   export_eligible: z.boolean(),
   facts: z.array(historyFactSchema).max(64),
@@ -170,6 +172,16 @@ export const historyUtilityDetailSchema = z.object({
     normalizedRendererTextSchema.pipe(z.string().max(1_024)),
   ).max(64),
 }).strict().superRefine((detail, context) => {
+  if (
+    detail.creation_preset !== undefined &&
+    detail.creation_preset.source_task_id !== detail.summary.task_id
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "History creation preset must belong to the detail task",
+      path: ["creation_preset", "source_task_id"],
+    });
+  }
   if (
     detail.final_media !== undefined &&
     detail.final_media.purpose !== "final_playback"

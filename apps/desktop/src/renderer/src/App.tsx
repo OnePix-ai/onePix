@@ -2,6 +2,7 @@ import type {
   HistoryDetailV1,
   HistoryProjectGroupV1,
   RendererProjectSummaryV1,
+  TaskCreationPresetV1,
   TemplateSummary,
   WorkspaceFileScopeV1,
 } from "@onepix/contracts";
@@ -67,6 +68,7 @@ function Workbench(): React.JSX.Element {
   const [templateEntry, setTemplateEntry] = useState<TemplateEntryRequest>();
   const [taskTemplateEntry, setTaskTemplateEntry] =
     useState<TaskTemplateEntryRequest>();
+  const [creationPreset, setCreationPreset] = useState<TaskCreationPresetV1>();
   const [projects, setProjects] = useState<readonly RendererProjectSummaryV1[]>([]);
   const [fileReferenceTarget, setFileReferenceTarget] =
     useState<TaskFileReferenceTarget>();
@@ -173,6 +175,7 @@ function Workbench(): React.JSX.Element {
   const useTemplate = useCallback((template: TemplateSummary) => {
     if (workflowActive) return;
     const requestId = ++templateEntryCounter.current;
+    setCreationPreset(undefined);
     setTemplateEntry(templateEntryRequest(template, requestId));
     dispatchWorkspace({ destination: { kind: "new-task" }, type: "destination.navigate" });
     window.location.hash = "tasks";
@@ -210,6 +213,7 @@ function Workbench(): React.JSX.Element {
   }, [workflowActive]);
 
   const resetNewTask = useCallback(() => {
+    setCreationPreset(undefined);
     setTemplateEntry(undefined);
     setTaskTemplateEntry(undefined);
     dispatchWorkspace({ type: "new-task.reset" });
@@ -219,6 +223,7 @@ function Workbench(): React.JSX.Element {
   const newTaskForProject = useCallback((projectId: RendererProjectSummaryV1["project_id"]) => {
     if (workflowActive) return;
     setTemplateEntry(undefined);
+    setCreationPreset(undefined);
     setTaskTemplateEntry(undefined);
     dispatchWorkspace({
       display_title: t("workspace.newTask"),
@@ -235,6 +240,7 @@ function Workbench(): React.JSX.Element {
     );
     if (project?.availability !== "available") return;
     setTemplateEntry(undefined);
+    setCreationPreset(undefined);
     setTaskTemplateEntry(taskTemplateEntryRequest(
       template,
       ++taskTemplateEntryCounter.current,
@@ -243,6 +249,25 @@ function Workbench(): React.JSX.Element {
       display_title: template.task_display_title,
       project_id: template.project_id,
       type: "new-task.started-from-template",
+    });
+    window.location.hash = "tasks";
+  }, [projects, workflowActive]);
+
+  const createSimilarTask = useCallback((preset: TaskCreationPresetV1) => {
+    if (workflowActive) return;
+    const projectId = preset.project_id !== undefined && projects.some(
+      (project) => project.project_id === preset.project_id &&
+        project.availability === "available",
+    )
+      ? preset.project_id
+      : undefined;
+    setTemplateEntry(undefined);
+    setTaskTemplateEntry(undefined);
+    setCreationPreset(preset);
+    dispatchWorkspace({
+      display_title: preset.task_display_title,
+      ...(projectId === undefined ? {} : { project_id: projectId }),
+      type: "new-task.started-from-history",
     });
     window.location.hash = "tasks";
   }, [projects, workflowActive]);
@@ -341,6 +366,7 @@ function Workbench(): React.JSX.Element {
   const newTaskSurface = (
     <NewTaskWorkspace
       api={api}
+      {...(creationPreset === undefined ? {} : { creationPreset })}
       key={workspace.newTask.draftRevision}
       onActiveChange={workflowActiveChanged}
       onFileReferenceTargetChange={setFileReferenceTarget}
@@ -372,6 +398,7 @@ function Workbench(): React.JSX.Element {
       <HistoryWorkbench
         api={api.history}
         group={historyGroup}
+        onCreateSimilar={createSimilarTask}
         onDetailChange={setHistoryDetail}
         onDetailStateChange={onHistoryDetailStateChange}
         onTaskSelected={onHistoryTaskSelected}

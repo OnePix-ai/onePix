@@ -11,6 +11,7 @@ import {
   taskStatusSchema,
 } from "@onepix/domain";
 import { historyProjectGroupSchema } from "./project.js";
+import { taskCreationPresetSchema } from "./task-creation.js";
 
 const unsafeRendererTextPattern =
   /[\u0000-\u001f\u007f]|\b[a-z][a-z0-9+.-]*:\/\/|\b(?:access[_-]?key|api[_-]?key|auth|authorization|bearer|credential|password|secret|token)\s*[:=]/iu;
@@ -63,6 +64,7 @@ export const historyTaskSummarySchema = z.object({
   pipeline_id: pipelineIdSchema,
   project_id: projectIdSchema.optional(),
   resumable: z.boolean(),
+  similar_task_available: z.boolean().optional(),
   schema_version: z.literal(1),
   status: taskStatusSchema,
   task_id: taskIdSchema,
@@ -233,6 +235,7 @@ export const historyFactSchema = z.object({
 }).strict();
 
 export const historyDetailSchema = z.object({
+  creation_preset: taskCreationPresetSchema.optional(),
   delete_eligible: z.boolean(),
   export_eligible: z.boolean(),
   facts: z.array(historyFactSchema).max(64),
@@ -246,6 +249,16 @@ export const historyDetailSchema = z.object({
     normalizedRendererTextSchema.pipe(z.string().max(1_024)),
   ).max(64),
 }).strict().superRefine((detail, context) => {
+  if (
+    detail.creation_preset !== undefined &&
+    detail.creation_preset.source_task_id !== detail.summary.task_id
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "History creation preset must belong to the detail task",
+      path: ["creation_preset", "source_task_id"],
+    });
+  }
   for (let index = 1; index < detail.frames.length; index += 1) {
     if (detail.frames[index]!.index <= detail.frames[index - 1]!.index) {
       context.addIssue({

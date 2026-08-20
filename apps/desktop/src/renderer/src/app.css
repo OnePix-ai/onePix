@@ -2258,6 +2258,17 @@ h3 {
   border-bottom: 1px solid var(--color-border);
 }
 
+.history-row-shell {
+  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  min-width: 0;
+}
+
+.history-row-shell > .history-create-similar {
+  justify-self: end;
+}
+
 .history-row {
   align-items: center;
   background: transparent;
@@ -2270,6 +2281,14 @@ h3 {
   padding: 10px 4px;
   text-align: left;
   width: 100%;
+}
+
+.history-create-similar {
+  color: var(--color-text-muted);
+}
+
+.history-create-similar:hover {
+  color: var(--color-accent);
 }
 
 .history-row:hover,

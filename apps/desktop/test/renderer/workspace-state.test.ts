@@ -239,6 +239,32 @@ describe("workspace state", () => {
     });
   });
 
+  test("starts a fresh similar-task draft with an optional source project", () => {
+    const started = reduceWorkspaceState(initialWorkspaceState(), {
+      display_title: "春季发布 · 新任务",
+      project_id: PROJECT_A,
+      type: "new-task.started-from-history",
+    });
+    expect(started.destination).toEqual({ kind: "new-task" });
+    expect(started.newTask).toMatchObject({
+      display_title: "春季发布 · 新任务",
+      draftRevision: 1,
+      locked: false,
+      output_policy: "project",
+      project_id: PROJECT_A,
+    });
+
+    const global = reduceWorkspaceState(started, {
+      display_title: "未归属 · 新任务",
+      type: "new-task.started-from-history",
+    });
+    expect(global.newTask).toMatchObject({
+      display_title: "未归属 · 新任务",
+      output_policy: "global",
+      project_id: undefined,
+    });
+  });
+
   test.each([
     "new-task.started-for-project",
     "new-task.started-from-template",

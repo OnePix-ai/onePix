@@ -18,6 +18,7 @@ import {
   type HistoryListQueryV1,
   type HistoryPageV1,
   type HistoryTaskSummaryV1,
+  type TaskCreationPresetV1,
 } from "@onepix/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
@@ -89,6 +90,27 @@ function summary(
     updated_at: "2026-08-04T10:02:00.000Z",
     ...overrides,
   });
+}
+
+function creationPreset(): TaskCreationPresetV1 {
+  const selection = {
+    model_id: "fixture-model",
+    profile_id: "provider_profile_01j00000000000000000000001",
+    provider_id: "fixture-provider",
+  } as const;
+  return {
+    configuration: {
+      kind: "motion",
+      parameters: {},
+      selection,
+    },
+    draft: { kind: "motion", prompt: "缓慢推进" },
+    kind: "motion",
+    schema_version: 1,
+    source_task_id: "task_history_launch",
+    task_display_title: "Launch reel · 新任务",
+    warnings: ["images_omitted"],
+  };
 }
 
 function page(
@@ -287,10 +309,12 @@ function installMatchMedia(initialMatches: boolean): {
 function ControlledHistoryWorkbench({
   api,
   group = { kind: "other" },
+  onCreateSimilar,
   utilityReady,
 }: {
   readonly api: OnePixApi["history"];
   readonly group?: NonNullable<HistoryListQueryV1["group"]>;
+  readonly onCreateSimilar?: (preset: TaskCreationPresetV1) => void;
   readonly utilityReady: boolean;
 }): React.JSX.Element {
   const [selectedTaskId, setSelectedTaskId] = useState<
@@ -301,6 +325,7 @@ function ControlledHistoryWorkbench({
       api={api}
       group={group}
       onDetailChange={ignoreDetail}
+      {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
       onTaskSelected={setSelectedTaskId}
       selectedTaskId={selectedTaskId}
       utilityReady={utilityReady}
@@ -429,6 +454,37 @@ describe("HistoryToolbar", () => {
 });
 
 describe("HistoryList", () => {
+  it("offers a separate similar-task action only for reusable rows", async () => {
+    const onCreateSimilar = vi.fn();
+    render(<HistoryList
+      error={undefined}
+      loading={false}
+      onCreateSimilar={onCreateSimilar}
+      onImport={vi.fn()}
+      onQueryChange={vi.fn()}
+      onRetry={vi.fn()}
+      onSelect={vi.fn()}
+      page={page([
+        summary({ similar_task_available: true }),
+        summary({
+          similar_task_available: false,
+          task_id: "task_history_legacy",
+          title: "Legacy task",
+        }),
+      ])}
+      query={DEFAULT_HISTORY_QUERY}
+      selectedTaskId={undefined}
+    />);
+
+    await userEvent.click(screen.getByRole("button", {
+      name: "Create a similar task from Launch reel",
+    }));
+    expect(onCreateSimilar).toHaveBeenCalledWith("task_history_launch");
+    expect(screen.queryByRole("button", {
+      name: "Create a similar task from Legacy task",
+    })).toBeNull();
+  });
+
   it("renders accessible summary rows and controlled pagination only", async () => {
     const onQueryChange = vi.fn();
     const onSelect = vi.fn();
@@ -779,6 +835,27 @@ describe("HistoryPreviewPanel", () => {
 });
 
 describe("HistoryWorkbench", () => {
+  it("loads the exact reusable preset before starting a similar task", async () => {
+    const harness = createHistoryApiHarness();
+    const preset = creationPreset();
+    harness.list.mockResolvedValue(page([
+      summary({ similar_task_available: true }),
+    ]));
+    harness.get.mockResolvedValue(detail({ creation_preset: preset }));
+    const onCreateSimilar = vi.fn();
+    render(<ControlledHistoryWorkbench
+      api={harness.api}
+      onCreateSimilar={onCreateSimilar}
+      utilityReady
+    />);
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "Create a similar task from Launch reel",
+    }));
+    await waitFor(() => expect(onCreateSimilar).toHaveBeenCalledWith(preset));
+    expect(harness.get).toHaveBeenCalledWith("task_history_launch");
+  });
+
   it("controls project/Other grouping, resets the page, and exposes import only for Other", async () => {
     const harness = createHistoryApiHarness();
     const projectId = `project_${"a".repeat(26)}`;

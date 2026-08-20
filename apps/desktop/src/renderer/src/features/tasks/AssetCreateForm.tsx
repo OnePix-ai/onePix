@@ -4,6 +4,7 @@ import type {
 } from "@onepix/application";
 import type {
   RendererCapabilityCatalog,
+  TaskCreationConfigurationV1,
   TemplateSummary,
 } from "@onepix/contracts";
 import {
@@ -39,6 +40,7 @@ export interface AssetCreateFormProps {
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "assets" }>;
+  readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "assets" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -53,6 +55,7 @@ export function AssetCreateForm({
   capabilityCatalog,
   capabilityCatalogLoading,
   fileReference,
+  initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
   onStartFailed,
@@ -90,6 +93,7 @@ export function AssetCreateForm({
     api.providers,
     speechSelection,
     isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
+    initialConfiguration?.speech.voice_id,
   );
 
   useEffect(() => {
@@ -221,15 +225,23 @@ export function AssetCreateForm({
           ? {
               mode: "direct",
               selection: speechSelection,
+              speed: initialConfiguration?.speech.speed,
               ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
             }
           : {
               mode: "workflow",
               selection: speechSelection,
+              speed: initialConfiguration?.speech.speed,
               ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
             },
         targetDurationSeconds,
         template,
+        ...(initialConfiguration === undefined
+          ? {}
+          : {
+            animation: initialConfiguration.animation,
+            templateParams: initialConfiguration.template_params,
+          }),
         textSelection,
         title,
         voiceAuthority: voice.authority,
@@ -334,7 +346,7 @@ export function AssetCreateForm({
         />
         <CapabilityProfileSelect
           capability="vision"
-          defaultSelection={capabilityCatalog.defaults.vision}
+          defaultSelection={initialConfiguration?.analysis_selection ?? capabilityCatalog.defaults.vision}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("tasks.assets.label")} analysis provider`}
@@ -343,7 +355,7 @@ export function AssetCreateForm({
         />
         <CapabilityProfileSelect
           capability="text"
-          defaultSelection={capabilityCatalog.defaults.text}
+          defaultSelection={initialConfiguration?.text_selection ?? capabilityCatalog.defaults.text}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("tasks.assets.direction")} provider`}
@@ -352,7 +364,7 @@ export function AssetCreateForm({
         />
         <CapabilityProfileSelect
           capability="speech"
-          defaultSelection={capabilityCatalog.defaults.speech}
+          defaultSelection={initialConfiguration?.speech.selection ?? capabilityCatalog.defaults.speech}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={t("tasks.speech")}

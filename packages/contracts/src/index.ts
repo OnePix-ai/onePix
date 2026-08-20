@@ -50,6 +50,14 @@ export {
   type DesktopBatchCreateInputV2,
 } from "./batch.js";
 export {
+  taskCreationConfigurationSchema,
+  taskCreationPresetSchema,
+  taskCreationWarningSchema,
+  type TaskCreationConfigurationV1,
+  type TaskCreationPresetV1,
+  type TaskCreationWarning,
+} from "./task-creation.js";
+export {
   actionTransferCapabilityEntrySchema,
   type ActionTransferCapabilityEntry,
 } from "./action-transfer.js";

@@ -154,7 +154,7 @@ const defaults = {
 export function defaultTaskCreationDraft<Kind extends TaskCreationKind>(
   kind: Kind,
 ): Extract<TaskCreationDraftV1, { readonly kind: Kind }> {
-  return structuredClone(defaults[kind]) as Extract<
+  return structuredClone(defaults[kind]) as unknown as Extract<
     TaskCreationDraftV1,
     { readonly kind: Kind }
   >;

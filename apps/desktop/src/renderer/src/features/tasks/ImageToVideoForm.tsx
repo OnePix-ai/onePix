@@ -2,6 +2,7 @@ import type { CapabilitySelection } from "@onepix/application";
 import type {
   ImageToVideoCapabilityEntry,
   RendererCapabilityCatalog,
+  TaskCreationConfigurationV1,
 } from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
@@ -31,6 +32,7 @@ export interface ImageToVideoFormProps {
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "motion" }>;
+  readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "motion" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -46,6 +48,7 @@ export function ImageToVideoForm({
   capabilityCatalog,
   capabilityCatalogLoading,
   fileReference,
+  initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
   onStartFailed,
@@ -212,6 +215,9 @@ export function ImageToVideoForm({
       request = createImageToVideoPipelineRequest({
         catalog: eligibleCatalog,
         images,
+        ...(initialConfiguration === undefined
+          ? {}
+          : { parameters: initialConfiguration.parameters }),
         prompt,
         selection,
       });
@@ -293,7 +299,7 @@ export function ImageToVideoForm({
         </label>
         <CapabilityProfileSelect
           capability="video"
-          defaultSelection={capabilityCatalog.defaults.video}
+          defaultSelection={initialConfiguration?.selection ?? capabilityCatalog.defaults.video}
           disabled={catalogLoading || capabilityCatalogLoading || controlsDisabled}
           entries={eligibleCatalog}
           label={t("tasks.motion.capability")}

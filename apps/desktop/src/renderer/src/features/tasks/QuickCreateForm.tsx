@@ -5,6 +5,7 @@ import type {
 } from "@onepix/application";
 import type {
   RendererCapabilityCatalog,
+  TaskCreationConfigurationV1,
   TemplateSummary,
 } from "@onepix/contracts";
 import {
@@ -50,6 +51,7 @@ export interface QuickCreateFormProps {
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "script" }>;
+  readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "script" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
@@ -65,6 +67,7 @@ export function QuickCreateForm({
   capabilityCatalog,
   capabilityCatalogLoading,
   fileReference,
+  initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
   onStartFailed,
@@ -151,9 +154,15 @@ export function QuickCreateForm({
           return;
         }
         const visible = candidates.filter((template) => !template.hidden);
-        const requested = templateEntry === undefined
-          ? undefined
-          : visible.find((template) => matchesTemplateEntry(template, templateEntry));
+        const requested = initialConfiguration === undefined
+          ? templateEntry === undefined
+            ? undefined
+            : visible.find((template) => matchesTemplateEntry(template, templateEntry))
+          : visible.find((template) =>
+            template.id === initialConfiguration.template.id &&
+            template.version === initialConfiguration.template.version &&
+            template.digest === initialConfiguration.template.digest
+          );
         setTemplates(visible);
         const current = selectionKeyRef.current;
         updateTemplateSelection(
@@ -172,7 +181,7 @@ export function QuickCreateForm({
         }
       },
     );
-  }, [api, templateEntry, updateTemplateSelection]);
+  }, [api, initialConfiguration, templateEntry, updateTemplateSelection]);
 
   useEffect(() => {
     const generation = ++prepareGeneration.current;
@@ -240,6 +249,7 @@ export function QuickCreateForm({
     api.providers,
     speechSelection,
     isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
+    initialConfiguration?.speech.voice_id,
   );
 
   const selectAudio = useCallback(async (slot: "bgm" | "reference") => {
@@ -315,6 +325,7 @@ export function QuickCreateForm({
           voice.voiceId,
         ),
         template: templateRef(selectedTemplate),
+        template_params: initialConfiguration?.template_params,
         text,
         text_selection: textSelection,
         ...(title.trim().length === 0 ? {} : { title }),
@@ -440,7 +451,7 @@ export function QuickCreateForm({
         </label>
         <CapabilityProfileSelect
           capability="text"
-          defaultSelection={capabilityCatalog.defaults.text}
+          defaultSelection={initialConfiguration?.text_selection ?? capabilityCatalog.defaults.text}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("tasks.script")} provider`}
@@ -449,7 +460,7 @@ export function QuickCreateForm({
         />
         <CapabilityProfileSelect
           capability="speech"
-          defaultSelection={capabilityCatalog.defaults.speech}
+          defaultSelection={initialConfiguration?.speech.selection ?? capabilityCatalog.defaults.speech}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={t("tasks.speech")}
@@ -480,7 +491,9 @@ export function QuickCreateForm({
         {visualMode === "registered" && visualCapability !== undefined ? (
           <CapabilityProfileSelect
             capability={visualCapability}
-            defaultSelection={capabilityCatalog.defaults[visualCapability]}
+            defaultSelection={initialConfiguration?.visual.mode === "provider"
+              ? initialConfiguration.visual.selection
+              : capabilityCatalog.defaults[visualCapability]}
             disabled={controlsDisabled || capabilityCatalogLoading}
             entries={capabilityCatalog.entries}
             label={t("tasks.visualWorkflow")}

@@ -7,6 +7,7 @@ import type {
   AgentDocumentViewV1,
   AgentSessionViewV1,
   RendererProjectSummaryV1,
+  TaskCreationPresetV1,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
 import type {
@@ -190,6 +191,40 @@ function taskTemplate(
 afterEach(() => cleanup());
 
 describe("NewTaskWorkspace", () => {
+  it("opens the matching direct form from a resource-free history preset", async () => {
+    const preset: TaskCreationPresetV1 = {
+      configuration: {
+        kind: "motion",
+        parameters: { duration: 5 },
+        selection: {
+          model_id: "motion-model",
+          profile_id: "provider_profile_01j00000000000000000000000",
+          provider_id: "motion-provider",
+        },
+      },
+      draft: { kind: "motion", prompt: "缓慢推近并轻微环绕" },
+      kind: "motion",
+      project_id: PROJECT_A,
+      schema_version: 1,
+      source_task_id: "task_history_motion",
+      task_display_title: "历史图生视频 · 新任务",
+      warnings: ["images_omitted"],
+    };
+    renderWorkspace({
+      display_title: preset.task_display_title,
+      locked: false,
+      output_policy: "project",
+      project_id: PROJECT_A,
+      reconfirmOutput: false,
+    }, { creationPreset: preset });
+
+    expect((await screen.findByRole("button", { name: "图生视频" }))
+      .getAttribute("aria-pressed")).toBe("true");
+    expect((screen.getByRole("textbox", { name: "动作提示词" }) as HTMLTextAreaElement).value)
+      .toBe("缓慢推近并轻微环绕");
+    expect(screen.getByText("尚未选择图片").isConnected).toBe(true);
+  });
+
   it("applies and reapplies every safe project task-template draft without resources", async () => {
     const cases = [
       {

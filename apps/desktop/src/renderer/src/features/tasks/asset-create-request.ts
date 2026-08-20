@@ -1,6 +1,7 @@
 import {
   createAssetBasedInput,
   type AssetBasedAssetInputV2,
+  type AssetBasedInputV2,
   type CapabilitySelection,
   type DraftSpeechInput,
 } from "@onepix/application";
@@ -23,12 +24,14 @@ export const assetCreateTemplateId = "onepix.1080x1920.asset-default";
 
 export interface AssetPipelineRequestDraft {
   readonly analysisSelection: CapabilitySelection;
+  readonly animation?: AssetBasedInputV2["animation"];
   readonly assets: readonly AssetBasedAssetInputV2[];
   readonly catalog: readonly RendererCapabilityCatalogEntry[];
   readonly intent: string;
   readonly speech: DraftSpeechInput;
   readonly targetDurationSeconds: number;
   readonly template: TemplateSummary;
+  readonly templateParams?: NonNullable<AssetBasedInputV2["template_params"]>;
   readonly textSelection: CapabilitySelection;
   readonly title: string;
   readonly voiceAuthority?: SpeechVoiceAuthority | undefined;
@@ -63,12 +66,16 @@ export function createAssetPipelineRequest(
   assertSpeechVoiceAuthority(draft.catalog, draft.speech, draft.voiceAuthority);
   const input = createAssetBasedInput({
     analysis_selection: analysisSelection,
+    ...(draft.animation === undefined ? {} : { animation: draft.animation }),
     assets: draft.assets,
     intent: draft.intent,
     schema_version: 2,
     speech: { ...draft.speech, selection: speechSelection },
     target_duration_seconds: draft.targetDurationSeconds,
     template,
+    ...(draft.templateParams === undefined
+      ? {}
+      : { template_params: draft.templateParams }),
     text_selection: textSelection,
     title: draft.title,
   }, {

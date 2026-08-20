@@ -2,6 +2,7 @@ import type { BatchEvent, TaskEvent } from "../../../../preload/api.js";
 import type {
   DesktopBatchCreateInputV2,
   RendererCapabilityCatalog,
+  TaskCreationPresetV1,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
 import type { AgentDocumentViewV1 } from "@onepix/contracts";
@@ -52,6 +53,7 @@ interface TaskWorkspaceProps {
   readonly agentWorkspace: TaskWorkspaceSelectionV1;
   readonly api: Api;
   readonly contextControls?: React.ReactNode;
+  readonly creationPreset?: TaskCreationPresetV1;
   readonly defaultCreationSurface?: "agent" | "direct";
   readonly onActiveChange?: (active: boolean) => void;
   readonly onFileReferenceTargetChange?: ((
@@ -88,6 +90,7 @@ export function TaskWorkspace({
   agentWorkspace,
   api,
   contextControls,
+  creationPreset,
   defaultCreationSurface = "direct",
   onActiveChange,
   onFileReferenceTargetChange,
@@ -99,7 +102,8 @@ export function TaskWorkspace({
   workflowCatalogRevision,
 }: TaskWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
-  const initialTaskDraft = taskTemplateEntry?.template.draft;
+  const initialTaskDraft = creationPreset?.draft ?? taskTemplateEntry?.template.draft;
+  const initialConfiguration = creationPreset?.configuration;
   const [activity, setActivity] = useState<TaskActivityState>();
   const [batchActivity, setBatchActivity] = useState<BatchActivityState>();
   const [agentActive, setAgentActive] = useState(false);
@@ -107,7 +111,9 @@ export function TaskWorkspace({
     useState<RendererCapabilityCatalog>({ defaults: {}, entries: [] });
   const [capabilityCatalogLoading, setCapabilityCatalogLoading] = useState(true);
   const [creationSurface, setCreationSurface] = useState<"agent" | "direct">(
-    initialTaskDraft === undefined
+    creationPreset !== undefined
+      ? "direct"
+      : initialTaskDraft === undefined
       ? defaultCreationSurface
       : initialTaskDraft.kind === "agent" ? "agent" : "direct",
   );
@@ -715,6 +721,9 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "script"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            {...(initialConfiguration?.kind === "script"
+              ? { initialConfiguration }
+              : {})}
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
             onStartFailed={onTaskStartFailed}
@@ -733,6 +742,9 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "assets"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            {...(initialConfiguration?.kind === "assets"
+              ? { initialConfiguration }
+              : {})}
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
             onStartFailed={onTaskStartFailed}
@@ -749,6 +761,9 @@ export function TaskWorkspace({
             api={api}
             {...(initialTaskDraft?.kind === "avatar"
               ? { initialDraft: initialTaskDraft }
+              : {})}
+            {...(initialConfiguration?.kind === "avatar"
+              ? { initialConfiguration }
               : {})}
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
@@ -767,6 +782,9 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "motion"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            {...(initialConfiguration?.kind === "motion"
+              ? { initialConfiguration }
+              : {})}
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
             onStartFailed={onTaskStartFailed}
@@ -784,6 +802,9 @@ export function TaskWorkspace({
             api={api}
             {...(initialTaskDraft?.kind === "transfer"
               ? { initialDraft: initialTaskDraft }
+              : {})}
+            {...(initialConfiguration?.kind === "transfer"
+              ? { initialConfiguration }
               : {})}
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}

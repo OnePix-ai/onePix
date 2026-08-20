@@ -1,6 +1,7 @@
 import type {
   AgentPlanRequestIpcV1,
   RendererProjectSummaryV1,
+  TaskCreationPresetV1,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
 import { Folder, Globe2 } from "lucide-react";
@@ -18,6 +19,7 @@ import type { TaskFileReferenceTarget } from "./task-file-reference.js";
 
 interface NewTaskWorkspaceProps {
   readonly api: OnePixApi;
+  readonly creationPreset?: TaskCreationPresetV1;
   readonly onActiveChange?: (active: boolean) => void;
   readonly onFileReferenceTargetChange?: ((
     target: TaskFileReferenceTarget | undefined,
@@ -38,6 +40,7 @@ interface NewTaskWorkspaceProps {
 
 export function NewTaskWorkspace({
   api,
+  creationPreset,
   onActiveChange,
   onFileReferenceTargetChange,
   onOpenTemplates,
@@ -156,7 +159,11 @@ export function NewTaskWorkspace({
         <p className="new-task-context-warning" role="status">
           {t("workspace.newTask.reconfirm")}
         </p>
-      ) : null}
+      ) : creationPreset === undefined ? null : (
+        <p className="new-task-context-warning" role="status">
+          {t("workspace.newTask.similarNotice")}
+        </p>
+      )}
     </>
   );
 
@@ -169,6 +176,7 @@ export function NewTaskWorkspace({
       <TaskWorkspace
         agentWorkspace={workspace}
         api={apiForWorkspace}
+        {...(creationPreset === undefined ? {} : { creationPreset })}
         contextControls={contextControls}
         defaultCreationSurface="agent"
         onActiveChange={(active) => {
@@ -180,7 +188,7 @@ export function NewTaskWorkspace({
         {...(selection.project_id === undefined ? {} : { projectId: selection.project_id })}
         {...(taskTemplateEntry === undefined ? {} : { taskTemplateEntry })}
         {...(templateEntry === undefined ? {} : { templateEntry })}
-        key={`${selection.draftRevision}:${taskTemplateEntry?.requestId ?? "fresh"}`}
+        key={`${selection.draftRevision}:${creationPreset?.source_task_id ?? taskTemplateEntry?.requestId ?? "fresh"}`}
         utilityReady={creationReady}
         workflowCatalogRevision={workflowCatalogRevision}
       />
