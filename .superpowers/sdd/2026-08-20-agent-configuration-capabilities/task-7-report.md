@@ -143,8 +143,9 @@ explicit non-green full-suite caveat and makes no full-green release claim.
 Review findings corrected the report's reproducibility and the plan's verification
 state. The focused command above is now literal, the SBOM update was rerun without
 changing its canonical output, and the complete implementation inventory is listed
-above. The plan leaves the full-verification and green-only-commit steps unchecked;
-Task 7 remains pending in the ledger because the full suite is not green.
+above. The plan leaves the full-verification and green-only-commit steps unchecked.
+The ledger closes Task 7 implementation and review while explicitly making no
+full-green release claim.
 
 Post-fix verification:
 
