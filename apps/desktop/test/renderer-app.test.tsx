@@ -1036,9 +1036,7 @@ function renderSettingsWorkbench(harness = createApiHarness()) {
 
 async function readyForm(): Promise<void> {
   if (screen.queryByRole("combobox", { name: "Rendering style" }) === null) {
-    const manual = screen.getByRole("radio", { name: "Manual" });
-    await waitFor(() => expect(manual).not.toHaveProperty("disabled", true));
-    await userEvent.click(manual);
+    await selectManualCreation();
   }
   const template = await screen.findByRole("combobox", { name: "Rendering style" });
   await waitFor(() => expect(
@@ -1051,6 +1049,15 @@ async function readyForm(): Promise<void> {
       true,
     ),
   );
+}
+
+async function selectManualCreation(): Promise<HTMLButtonElement> {
+  const manual = await screen.findByRole("switch", { name: "Manual parameters" });
+  await waitFor(() => expect((manual as HTMLButtonElement).disabled).toBe(false));
+  if (manual.getAttribute("aria-checked") !== "true") {
+    await userEvent.click(manual);
+  }
+  return manual as HTMLButtonElement;
 }
 
 function emit(harness: ApiHarness, event: TaskEvent): void {
@@ -1197,7 +1204,7 @@ describe("Batch Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Refresh workflows" }));
     await screen.findByText("Workflows refreshed");
     await userEvent.click(screen.getByRole("button", { name: "New task" }));
-    await userEvent.click(await screen.findByRole("radio", { name: "Manual" }));
+    await selectManualCreation();
     await userEvent.click(screen.getByRole("button", { name: "Batch" }));
     await waitFor(() => expect(screen.getByRole("combobox", { name: "Visual" }))
       .toHaveProperty("value", ""));
@@ -1336,7 +1343,7 @@ describe("Standard Quick Create", () => {
     });
     const workbench = renderWorkbench(harness);
     if (screen.queryByRole("combobox", { name: "Template" }) === null) {
-      await userEvent.click(screen.getByRole("radio", { name: "Manual" }));
+      await selectManualCreation();
     }
 
     const voice = await screen.findByRole("combobox", { name: "Voice" });
@@ -1433,6 +1440,7 @@ describe("Standard Quick Create", () => {
     await user.click(await screen.findByRole("button", {
       name: "Create a task in Spring launch",
     }));
+    await user.click(screen.getByRole("button", { name: "Task settings" }));
     expect(screen.getByRole("combobox", { name: "Project (optional)" }))
       .toHaveProperty("value", PROJECT_WORKSPACE_ID);
     expect(window.location.hash).toBe("#tasks");
@@ -1444,7 +1452,7 @@ describe("Standard Quick Create", () => {
       screen.getByRole("combobox", { name: "Project (optional)" }),
       PROJECT_WORKSPACE_ID,
     );
-    await user.click(screen.getByRole("radio", { name: "Manual" }));
+    await selectManualCreation();
     await readyForm();
     await user.type(screen.getByRole("textbox", { name: "Script" }), "A focused launch story.");
     await user.type(screen.getByRole("textbox", { name: "Title" }), "Launch story");
@@ -1481,6 +1489,7 @@ describe("Standard Quick Create", () => {
     }));
 
     expect(await screen.findByRole("heading", { name: "Quick Create" })).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Task settings" }));
     expect(screen.getByRole("textbox", { name: "Task title" }))
       .toHaveProperty("value", "Spring launch task");
     expect(screen.getByRole("combobox", { name: "Project (optional)" }))
@@ -1761,7 +1770,7 @@ describe("Standard Quick Create", () => {
     harness.listTemplates.mockReset().mockReturnValue(templates.promise);
     const workbench = renderWorkbench(harness);
 
-    await userEvent.click(await screen.findByRole("radio", { name: "Manual" }));
+    await selectManualCreation();
     await waitFor(() => expect(
       screen.getByRole("combobox", { name: "Script provider" }),
     ).toHaveProperty("value", exactSelectionKey(TEXT_SELECTION)));
@@ -2366,7 +2375,7 @@ describe("Standard Quick Create", () => {
       resource: ASSET_IMAGE,
     });
     workbench.harness.start.mockImplementationOnce(() => pending.promise);
-    await userEvent.click(await screen.findByRole("radio", { name: "Manual" }));
+    await selectManualCreation();
     await userEvent.click(screen.getByRole("button", { name: "Avatar" }));
     const selectCharacter = await screen.findByRole("button", { name: "Select character" });
     await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
@@ -2658,7 +2667,7 @@ describe("Standard Quick Create", () => {
       ),
     });
     const workbench = renderWorkbench(harness);
-    await userEvent.click(await screen.findByRole("radio", { name: "Manual" }));
+    await selectManualCreation();
     await waitFor(() => expect(
       screen.getByRole("combobox", { name: "Visual" }),
     ).toHaveProperty("value", "registered"));
@@ -2820,7 +2829,7 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
     await screen.findByText("Provider saved");
     await userEvent.click(screen.getByRole("button", { name: "New task" }));
-    await userEvent.click(await screen.findByRole("radio", { name: "Manual" }));
+    await selectManualCreation();
     await waitFor(() => expect(harness.capabilityCatalog).toHaveBeenCalledTimes(2));
 
     fireEvent.change(screen.getByRole("combobox", { name: "Speech" }), {
@@ -4098,6 +4107,9 @@ describe("Standard Quick Create", () => {
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(6, minmax\(0, 1fr\)\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control button span\s*\{[^}]*display:\s*none/s);
+    expect(appCss).toMatch(/\.agent-message-bubble\s*\{[^}]*overflow-wrap:\s*anywhere/s);
+    expect(appCss).toMatch(/\.agent-context-list li > span\s*\{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere/s);
+    expect(appCss).toMatch(/\.agent-composer textarea:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--color-accent\)/s);
     expect(appCss).toMatch(/\.result-video\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
     expect(appCss).toMatch(/\.history-workbench\s*\{[^}]*grid-template-columns:\s*minmax\(300px, 0\.82fr\) minmax\(0, 1\.18fr\)/s);
     expect(appCss).toMatch(/\.history-final-media\s*[^}]*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);

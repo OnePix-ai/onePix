@@ -5,7 +5,7 @@ import {
   agentSessionViewSchema,
   type AgentSessionViewV1,
 } from "@onepix/contracts";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -173,8 +173,10 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    expect(screen.getByRole("radio", { name: "Manual" })).toBeDefined();
-    await user.click(screen.getByRole("radio", { name: "Smart" }));
+    const manualParameters = screen.getByRole("switch", { name: "Manual parameters" });
+    expect(manualParameters.getAttribute("aria-checked")).toBe("true");
+    await user.click(manualParameters);
+    expect(manualParameters.getAttribute("aria-checked")).toBe("false");
     const goal = await screen.findByRole("textbox", {
       name: "Describe what you want to create",
     });
@@ -185,6 +187,12 @@ describe("inline Agent planning workspace", () => {
 
     await user.click(screen.getByRole("button", { name: "Plan" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
+    const conversation = screen.getByRole("log", { name: "Agent conversation" });
+    expect(within(conversation).getByRole("article", { name: "You" }).textContent)
+      .toContain("Create a concise launch video.");
+    expect(within(conversation).getByRole("article", { name: "Agent" }).contains(
+      screen.getByRole("button", { name: "Approve and run" }),
+    )).toBe(true);
     expect(screen.getByText("Generate the script.")).toBeDefined();
     expect(screen.getByText("Production — Reviewed provider — Text model"))
       .toBeDefined();
@@ -203,6 +211,13 @@ describe("inline Agent planning workspace", () => {
       }),
       workspace: { display_title: "新任务", output_policy: "global" },
     }));
+
+    await user.click(screen.getByRole("button", { name: "Revise" }));
+    expect(within(conversation).getByRole("article", { name: "You" }).textContent)
+      .toContain("Create a concise launch video.");
+    expect(document.activeElement).toBe(goal);
+    await user.click(screen.getByRole("button", { name: "Plan" }));
+    expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
 
     await user.click(screen.getByRole("button", { name: "Approve and run" }));
     await waitFor(() => expect(harness.taskSubscribe).toHaveBeenCalledWith(
@@ -236,7 +251,7 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Smart" }));
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
     await user.click(screen.getByRole("button", { name: "Revise" }));
     const goal = screen.getByRole("textbox", { name: "Describe what you want to create" });
@@ -269,7 +284,7 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Smart" }));
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
     expect(await screen.findByText("Exact provider profile unavailable"))
       .toBeDefined();
     expect(screen.getByText(PROFILE_ID)).toBeDefined();
@@ -289,7 +304,7 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Smart" }));
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
     expect(await screen.findByRole("button", { name: "Approve and run" }))
       .toBeDefined();
     harness.agent.current.mockResolvedValue({
@@ -364,7 +379,7 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Smart" }));
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
     expect(await screen.findByText(
       "Production — Reviewed provider — org/model-name",
     )).toBeDefined();
@@ -387,10 +402,11 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Smart" }));
+    const manualParameters = screen.getByRole("switch", { name: "Manual parameters" });
+    await user.click(manualParameters);
     expect(await screen.findByText("Agent planning unavailable")).toBeDefined();
     expect(screen.getByRole("button", { name: "Plan" })).toHaveProperty("disabled", true);
-    await user.click(screen.getByRole("radio", { name: "Manual" }));
+    await user.click(manualParameters);
     expect(screen.getByRole("group", { name: "Source type" })).toBeDefined();
   });
 
@@ -406,7 +422,7 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Smart" }));
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
     await user.click(await screen.findByRole("button", { name: "Reject" }));
 
     expect(harness.agent.reject).toHaveBeenCalledWith({
@@ -429,7 +445,7 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    await user.click(screen.getByRole("radio", { name: "Smart" }));
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
     await user.type(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a short product video.",

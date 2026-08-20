@@ -3,8 +3,8 @@ import type {
   RendererProjectSummaryV1,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
-import { Folder, Globe2 } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { ChevronDown, Folder, Globe2, Settings2 } from "lucide-react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import type { TemplateEntryRequest } from "../templates/template-entry.js";
@@ -54,6 +54,7 @@ export function NewTaskWorkspace({
   workflowCatalogRevision,
 }: NewTaskWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const selectedProject = selection.project_id === undefined
     ? undefined
     : projects.find(({ project_id }) => project_id === selection.project_id);
@@ -76,10 +77,35 @@ export function NewTaskWorkspace({
     !selection.reconfirmOutput && selection.display_title.trim().length > 0;
 
   const contextControls = (
-    <>
-      <div className="new-task-context-controls">
+    <div className="new-task-settings">
+      <button
+        aria-controls="new-task-settings-panel"
+        aria-expanded={settingsOpen}
+        aria-label={t("workspace.newTask.settings")}
+        className="new-task-settings-summary"
+        onClick={() => setSettingsOpen((open) => !open)}
+        type="button"
+      >
+        <span className="new-task-settings-heading">
+          <Settings2 aria-hidden="true" size={15} />
+          {t("workspace.newTask.settings")}
+        </span>
+        <span className="new-task-settings-chips">
+          <span>{selection.display_title.trim() || t("workspace.newTask.untitled")}</span>
+          <span>{selectedProject?.display_name ?? t("workspace.newTask.summaryNoProject")}</span>
+          <span>{selection.output_policy === "project"
+            ? t("workspace.newTask.outputProject")
+            : t("workspace.newTask.outputGlobal")}</span>
+        </span>
+        <ChevronDown aria-hidden="true" className="new-task-settings-chevron" size={16} />
+      </button>
+      <div
+        className="new-task-context-controls"
+        hidden={!settingsOpen}
+        id="new-task-settings-panel"
+      >
         <label className="compact-field new-task-title-field">
-          <span id="new-task-workspace-title">{t("workspace.newTask.title")}</span>
+          <span>{t("workspace.newTask.title")}</span>
           <input
             aria-label={t("workspace.newTask.title")}
             disabled={selection.locked}
@@ -157,12 +183,12 @@ export function NewTaskWorkspace({
           {t("workspace.newTask.reconfirm")}
         </p>
       ) : null}
-    </>
+    </div>
   );
 
   return (
     <section
-      aria-labelledby="new-task-workspace-title"
+      aria-label={t("workspace.newTask")}
       className="new-task-workspace"
       id="tasks"
     >

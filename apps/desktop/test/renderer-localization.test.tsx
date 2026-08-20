@@ -277,7 +277,7 @@ describe("Renderer task localization", () => {
     const taskBand = document.querySelector("#tasks");
     if (!(taskBand instanceof HTMLElement)) throw new Error("Tasks band missing");
     const tasks = within(taskBand);
-    const manual = await tasks.findByRole("radio", { name: "手动" });
+    const manual = await tasks.findByRole("switch", { name: "手动参数" });
     await waitFor(() => expect(manual).not.toHaveProperty("disabled", true));
     await userEvent.click(manual);
     expect(await tasks.findByRole("heading", { name: "快速创作" })).toBeDefined();

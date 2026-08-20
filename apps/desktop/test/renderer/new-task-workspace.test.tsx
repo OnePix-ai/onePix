@@ -187,6 +187,23 @@ function taskTemplate(
   } as TaskTemplateRecordV1;
 }
 
+async function openTaskSettings(): Promise<HTMLButtonElement> {
+  const settings = await screen.findByRole("button", { name: "任务设置" });
+  if (settings.getAttribute("aria-expanded") !== "true") {
+    await userEvent.setup().click(settings);
+  }
+  return settings as HTMLButtonElement;
+}
+
+async function switchToManualParameters(): Promise<HTMLButtonElement> {
+  const manual = await screen.findByRole("switch", { name: "手动参数" });
+  await waitFor(() => expect((manual as HTMLButtonElement).disabled).toBe(false));
+  if (manual.getAttribute("aria-checked") !== "true") {
+    await userEvent.setup().click(manual);
+  }
+  return manual as HTMLButtonElement;
+}
+
 afterEach(() => cleanup());
 
 describe("NewTaskWorkspace", () => {
@@ -198,7 +215,7 @@ describe("NewTaskWorkspace", () => {
         }),
         draft: { goal: "制作春季新品发布短片", kind: "agent" } as const,
         expected: "制作春季新品发布短片",
-        selected: { name: "智能", role: "radio" as const },
+        selected: { checked: "false", name: "手动参数", role: "switch" as const },
       },
       {
         assertPrimary: () => screen.getByRole("textbox", { name: "文案" }),
@@ -282,7 +299,11 @@ describe("NewTaskWorkspace", () => {
       readonly draft: TaskTemplateDraftV1;
       readonly expected: string;
       readonly resourceText?: string;
-      readonly selected: { readonly name: string; readonly role: "button" | "radio" };
+      readonly selected: {
+        readonly checked?: "false" | "true";
+        readonly name: string;
+        readonly role: "button" | "radio" | "switch";
+      };
     }[];
 
     for (const [index, entry] of cases.entries()) {
@@ -299,9 +320,9 @@ describe("NewTaskWorkspace", () => {
       const selected = await screen.findByRole(entry.selected.role, {
         name: entry.selected.name,
       });
-      expect(selected.getAttribute(entry.selected.role === "radio"
-        ? "aria-checked"
-        : "aria-pressed")).toBe("true");
+      expect(selected.getAttribute(
+        entry.selected.role === "button" ? "aria-pressed" : "aria-checked",
+      )).toBe(entry.selected.checked ?? "true");
       const primary = entry.assertPrimary() as HTMLInputElement | HTMLTextAreaElement;
       expect(primary.value).toBe(entry.expected);
       if (entry.resourceText !== undefined) {
@@ -344,7 +365,7 @@ describe("NewTaskWorkspace", () => {
     });
     expect(screen.getByText("项目创作说明.md")).toBeDefined();
 
-    await userEvent.click(screen.getByRole("radio", { name: "手动" }));
+    await switchToManualParameters();
     await waitFor(() => {
       expect(target?.kind).toBe("direct");
       if (target?.kind === "direct") {
@@ -483,7 +504,7 @@ describe("NewTaskWorkspace", () => {
         target = next;
       },
     });
-    await userEvent.click(screen.getByRole("radio", { name: "手动" }));
+    await switchToManualParameters();
     await userEvent.click(await screen.findByRole("button", { name: "数字人" }));
     await waitFor(() => expect(target?.kind).toBe("direct"));
 
@@ -509,7 +530,7 @@ describe("NewTaskWorkspace", () => {
     expect(within(product as HTMLElement).getByText("无")).toBeDefined();
   });
 
-  it("starts without a project and exposes only global output before the existing task forms", async () => {
+  it("starts as an Agent conversation with task settings collapsed into its composer", async () => {
     renderWorkspace({
       display_title: "新任务",
       locked: false,
@@ -517,18 +538,40 @@ describe("NewTaskWorkspace", () => {
       reconfirmOutput: false,
     });
 
-    const project = await screen.findByRole("combobox", { name: "项目（可选）" });
-    expect((project as HTMLSelectElement).value).toBe("");
-    expect(screen.getByRole("radio", { name: "全局空间" }).getAttribute("aria-checked"))
-      .toBe("true");
-    expect(screen.queryByRole("radio", { name: "项目目录 / 生成结果" })).toBeNull();
-    const smart = screen.getByRole("radio", { name: "智能" });
-    expect(smart.getAttribute("aria-checked")).toBe("true");
-    expect(smart.compareDocumentPosition(project) & Node.DOCUMENT_POSITION_FOLLOWING)
-      .not.toBe(0);
-    expect(project.compareDocumentPosition(screen.getByRole("textbox", {
+    const manual = screen.getByRole("switch", { name: "手动参数" });
+    expect(manual.getAttribute("aria-checked")).toBe("false");
+    const composer = screen.getByRole("group", { name: "Agent 创作区" });
+    const settings = within(composer).getByRole("button", { name: "任务设置" });
+    expect(settings.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("textbox", { name: "任务名称" })).toBeNull();
+    expect(within(composer).getByRole("textbox", {
       name: "描述你想创作的内容",
-    })) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    })).toBeDefined();
+    expect(within(settings).getByText("未选择项目")).toBeDefined();
+    expect(within(settings).getByText("全局空间")).toBeDefined();
+
+    await userEvent.setup().click(settings);
+    expect(settings.getAttribute("aria-expanded")).toBe("true");
+    expect((screen.getByRole("textbox", { name: "任务名称" }) as HTMLInputElement).value)
+      .toBe("新任务");
+    expect((screen.getByRole("combobox", { name: "项目（可选）" }) as HTMLSelectElement).value)
+      .toBe("");
+  });
+
+  it("turns an Agent suggestion into an editable conversation goal", async () => {
+    renderWorkspace({
+      display_title: "新任务",
+      locked: false,
+      output_policy: "global",
+      reconfirmOutput: false,
+    });
+
+    const goal = await screen.findByRole("textbox", { name: "描述你想创作的内容" });
+    await userEvent.setup().click(screen.getByRole("button", {
+      name: "制作一支新品发布短片",
+    }));
+    expect((goal as HTMLTextAreaElement).value).toBe("制作一支新品发布短片");
+    expect(document.activeElement).toBe(goal);
   });
 
   it("keeps the workspace editable while Agent restores its current session", async () => {
@@ -537,16 +580,36 @@ describe("NewTaskWorkspace", () => {
       new Promise(() => undefined)
     );
     const onWorkspaceLocked = vi.fn();
-    renderWorkspace({
+    const rendered = renderWorkspace({
       display_title: "新任务",
       locked: false,
       output_policy: "global",
       reconfirmOutput: false,
     }, {
       api: harness.api,
+      onOpenTemplates: vi.fn(),
       onWorkspaceLocked,
     });
 
+    expect((screen.getByRole("switch", {
+      name: "手动参数",
+    }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", {
+      name: "渲染样式",
+    }) as HTMLButtonElement).disabled).toBe(true);
+    rendered.rerenderWorkspace({
+      templateEntry: {
+        digest: "a".repeat(64),
+        id: "editorial",
+        requestId: 1,
+        version: "1.0.0",
+      },
+    });
+    expect(screen.getByRole("textbox", {
+      name: "描述你想创作的内容",
+    })).toBeDefined();
+    expect(screen.queryByRole("textbox", { name: "文案" })).toBeNull();
+    await openTaskSettings();
     const title = await screen.findByRole("textbox", { name: "任务名称" });
     expect((title as HTMLInputElement).disabled).toBe(false);
     expect(onWorkspaceLocked).not.toHaveBeenCalled();
@@ -560,7 +623,7 @@ describe("NewTaskWorkspace", () => {
       reconfirmOutput: false,
     };
     const rendered = renderWorkspace(initial);
-    await userEvent.setup().click(await screen.findByRole("radio", { name: "手动" }));
+    await switchToManualParameters();
     await waitFor(() => expect(rendered.harness.api.task.prepare).toHaveBeenCalledTimes(1));
 
     rendered.rerenderSelection({ ...initial, display_title: "春季新品短片" });
@@ -598,6 +661,7 @@ describe("NewTaskWorkspace", () => {
     const plan = screen.getByRole("button", { name: "生成计划" });
     await waitFor(() => expect((plan as HTMLButtonElement).disabled).toBe(true));
 
+    await openTaskSettings();
     await user.click(screen.getByRole("radio", { name: "全局空间" }));
     expect(rendered.props.onOutputSelected).toHaveBeenCalledWith("global");
   });
@@ -610,6 +674,7 @@ describe("NewTaskWorkspace", () => {
       reconfirmOutput: false,
     });
     const user = userEvent.setup();
+    await openTaskSettings();
     const project = await screen.findByRole("combobox", { name: "项目（可选）" });
     await user.selectOptions(project, PROJECT_A);
     expect(props.onProjectSelected).toHaveBeenCalledWith(PROJECT_A);
@@ -622,6 +687,7 @@ describe("NewTaskWorkspace", () => {
       project_id: PROJECT_A,
       reconfirmOutput: false,
     });
+    await openTaskSettings();
     expect((await screen.findByRole("radio", { name: "项目目录 / 生成结果" }))
       .getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("radio", { name: "全局空间" })).toBeDefined();
@@ -640,6 +706,7 @@ describe("NewTaskWorkspace", () => {
       project_id: PROJECT_B,
       reconfirmOutput: false,
     });
+    await openTaskSettings();
     const projectOutput = await screen.findByRole("radio", {
       name: "项目目录 / 生成结果",
     });
@@ -659,6 +726,7 @@ describe("NewTaskWorkspace", () => {
       project_id: PROJECT_A,
       reconfirmOutput: false,
     });
+    await openTaskSettings();
     expect((await screen.findByRole("textbox", { name: "任务名称" }) as HTMLInputElement).disabled)
       .toBe(true);
     expect((screen.getByRole("combobox", { name: "项目（可选）" }) as HTMLSelectElement).disabled)
@@ -673,8 +741,7 @@ describe("NewTaskWorkspace", () => {
       output_policy: "global",
       reconfirmOutput: false,
     });
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("radio", { name: "手动" }));
+    await switchToManualParameters();
     for (const name of ["文案", "素材", "数字人", "图生视频", "动作迁移", "批量"]) {
       expect(screen.getByRole("button", { name })).toBeDefined();
     }

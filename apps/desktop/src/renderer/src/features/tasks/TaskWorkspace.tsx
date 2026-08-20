@@ -12,8 +12,7 @@ import {
   FileText,
   Images,
   ListVideo,
-  MousePointer2,
-  Sparkles,
+  SlidersHorizontal,
   SwatchBook,
   UserRound,
 } from "lucide-react";
@@ -100,16 +99,20 @@ export function TaskWorkspace({
 }: TaskWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
   const initialTaskDraft = taskTemplateEntry?.template.draft;
+  const initialCreationSurface = initialTaskDraft === undefined
+    ? defaultCreationSurface
+    : initialTaskDraft.kind === "agent" ? "agent" : "direct";
   const [activity, setActivity] = useState<TaskActivityState>();
   const [batchActivity, setBatchActivity] = useState<BatchActivityState>();
   const [agentActive, setAgentActive] = useState(false);
+  const [agentInitializing, setAgentInitializing] = useState(
+    initialCreationSurface === "agent" && utilityReady,
+  );
   const [capabilityCatalog, setCapabilityCatalog] =
     useState<RendererCapabilityCatalog>({ defaults: {}, entries: [] });
   const [capabilityCatalogLoading, setCapabilityCatalogLoading] = useState(true);
   const [creationSurface, setCreationSurface] = useState<"agent" | "direct">(
-    initialTaskDraft === undefined
-      ? defaultCreationSurface
-      : initialTaskDraft.kind === "agent" ? "agent" : "direct",
+    initialCreationSurface,
   );
   const [creationKind, setCreationKind] = useState<
     "assets" | "avatar" | "batch" | "motion" | "script" | "transfer"
@@ -570,11 +573,11 @@ export function TaskWorkspace({
   }, [active, onActiveChange]);
 
   useEffect(() => {
-    if (templateEntry !== undefined && !active) {
+    if (templateEntry !== undefined && !active && !agentInitializing) {
       setCreationSurface("direct");
       setCreationKind("script");
     }
-  }, [active, templateEntry]);
+  }, [active, agentInitializing, templateEntry]);
 
   return (
     <section aria-labelledby="tasks-heading" className="workbench-band">
@@ -583,117 +586,109 @@ export function TaskWorkspace({
           <div className="task-heading-copy">
             <p className="section-kicker">{t("tasks.kicker")}</p>
             <h2 id="tasks-heading">{t("tasks.heading")}</h2>
-            <div
-              aria-label={t("agent.mode.group")}
-              className="segmented-control creation-surface-control"
-              role="radiogroup"
-            >
+          </div>
+          <div className="task-workspace-heading-actions">
+            {onOpenTemplates === undefined ? null : (
               <button
-                aria-checked={creationSurface === "direct"}
-                disabled={active}
-                onClick={() => setCreationSurface("direct")}
-                role="radio"
-                title={t("agent.mode.direct")}
+                className="secondary-button task-template-button"
+                disabled={active || agentInitializing}
+                onClick={onOpenTemplates}
                 type="button"
               >
-                <MousePointer2 aria-hidden="true" size={15} />
-                <span>{t("agent.mode.direct")}</span>
+                <SwatchBook aria-hidden="true" size={15} />
+                {t("nav.renderStyles")}
+              </button>
+            )}
+            <button
+              aria-checked={creationSurface === "direct"}
+              className="creation-mode-switch"
+              disabled={active || agentInitializing}
+              onClick={() => setCreationSurface((current) => (
+                current === "agent" ? "direct" : "agent"
+              ))}
+              role="switch"
+              type="button"
+            >
+              <SlidersHorizontal aria-hidden="true" size={14} />
+              <span>{t("agent.mode.manualToggle")}</span>
+              <span aria-hidden="true" className="creation-mode-switch-track">
+                <span className="creation-mode-switch-thumb" />
+              </span>
+            </button>
+          </div>
+        </div>
+        {creationSurface === "direct" ? (
+          <>
+            {contextControls}
+            <div aria-label={t("tasks.sourceGroup")} className="segmented-control source-type-control" role="group">
+              <button
+                aria-label={t("tasks.source.script")}
+                aria-pressed={creationKind === "script"}
+                disabled={active}
+                onClick={() => setCreationKind("script")}
+                title={t("tasks.source.script")}
+                type="button"
+              >
+                <FileText aria-hidden="true" size={15} />
+                <span>{t("tasks.source.script")}</span>
               </button>
               <button
-                aria-checked={creationSurface === "agent"}
+                aria-label={t("tasks.source.assets")}
+                aria-pressed={creationKind === "assets"}
                 disabled={active}
-                onClick={() => setCreationSurface("agent")}
-                role="radio"
-                title={t("agent.mode.agent")}
+                onClick={() => setCreationKind("assets")}
+                title={t("tasks.source.assets")}
                 type="button"
               >
-                <Sparkles aria-hidden="true" size={15} />
-                <span>{t("agent.mode.agent")}</span>
+                <Images aria-hidden="true" size={15} />
+                <span>{t("tasks.source.assets")}</span>
+              </button>
+              <button
+                aria-label={t("tasks.source.avatar")}
+                aria-pressed={creationKind === "avatar"}
+                disabled={active}
+                onClick={() => setCreationKind("avatar")}
+                title={t("tasks.source.avatar")}
+                type="button"
+              >
+                <UserRound aria-hidden="true" size={15} />
+                <span>{t("tasks.source.avatar")}</span>
+              </button>
+              <button
+                aria-label={t("tasks.source.motion")}
+                aria-pressed={creationKind === "motion"}
+                disabled={active}
+                onClick={() => setCreationKind("motion")}
+                title={t("tasks.source.motion")}
+                type="button"
+              >
+                <Clapperboard aria-hidden="true" size={15} />
+                <span>{t("tasks.source.motion")}</span>
+              </button>
+              <button
+                aria-label={t("tasks.source.transfer")}
+                aria-pressed={creationKind === "transfer"}
+                disabled={active}
+                onClick={() => setCreationKind("transfer")}
+                title={t("tasks.source.transfer")}
+                type="button"
+              >
+                <Blend aria-hidden="true" size={15} />
+                <span>{t("tasks.source.transfer")}</span>
+              </button>
+              <button
+                aria-label={t("tasks.source.batch")}
+                aria-pressed={creationKind === "batch"}
+                disabled={active}
+                onClick={() => setCreationKind("batch")}
+                title={t("tasks.source.batch")}
+                type="button"
+              >
+                <ListVideo aria-hidden="true" size={15} />
+                <span>{t("tasks.source.batch")}</span>
               </button>
             </div>
-          </div>
-          {onOpenTemplates === undefined ? null : (
-            <button
-              className="secondary-button task-template-button"
-              disabled={active}
-              onClick={onOpenTemplates}
-              type="button"
-            >
-              <SwatchBook aria-hidden="true" size={15} />
-              {t("nav.renderStyles")}
-            </button>
-          )}
-        </div>
-        {contextControls}
-        {creationSurface === "direct" ? (
-          <div aria-label={t("tasks.sourceGroup")} className="segmented-control source-type-control" role="group">
-            <button
-              aria-label={t("tasks.source.script")}
-              aria-pressed={creationKind === "script"}
-              disabled={active}
-              onClick={() => setCreationKind("script")}
-              title={t("tasks.source.script")}
-              type="button"
-            >
-              <FileText aria-hidden="true" size={15} />
-              <span>{t("tasks.source.script")}</span>
-            </button>
-            <button
-              aria-label={t("tasks.source.assets")}
-              aria-pressed={creationKind === "assets"}
-              disabled={active}
-              onClick={() => setCreationKind("assets")}
-              title={t("tasks.source.assets")}
-              type="button"
-            >
-              <Images aria-hidden="true" size={15} />
-              <span>{t("tasks.source.assets")}</span>
-            </button>
-            <button
-              aria-label={t("tasks.source.avatar")}
-              aria-pressed={creationKind === "avatar"}
-              disabled={active}
-              onClick={() => setCreationKind("avatar")}
-              title={t("tasks.source.avatar")}
-              type="button"
-            >
-              <UserRound aria-hidden="true" size={15} />
-              <span>{t("tasks.source.avatar")}</span>
-            </button>
-            <button
-              aria-label={t("tasks.source.motion")}
-              aria-pressed={creationKind === "motion"}
-              disabled={active}
-              onClick={() => setCreationKind("motion")}
-              title={t("tasks.source.motion")}
-              type="button"
-            >
-              <Clapperboard aria-hidden="true" size={15} />
-              <span>{t("tasks.source.motion")}</span>
-            </button>
-            <button
-              aria-label={t("tasks.source.transfer")}
-              aria-pressed={creationKind === "transfer"}
-              disabled={active}
-              onClick={() => setCreationKind("transfer")}
-              title={t("tasks.source.transfer")}
-              type="button"
-            >
-              <Blend aria-hidden="true" size={15} />
-              <span>{t("tasks.source.transfer")}</span>
-            </button>
-            <button
-              aria-label={t("tasks.source.batch")}
-              aria-pressed={creationKind === "batch"}
-              disabled={active}
-              onClick={() => setCreationKind("batch")}
-              title={t("tasks.source.batch")}
-              type="button"
-            >
-              <ListVideo aria-hidden="true" size={15} />
-              <span>{t("tasks.source.batch")}</span>
-            </button>
-          </div>
+          </>
         ) : null}
         {creationSurface === "agent" ? (
           <AgentPlanningWorkspace
@@ -702,9 +697,11 @@ export function TaskWorkspace({
               ? { initialDraft: initialTaskDraft }
               : {})}
             onActiveChange={setAgentActive}
+            onInitializationChange={setAgentInitializing}
             onTaskStarted={onStarted}
             {...(projectId === undefined ? {} : { projectId })}
             {...(agentDocument === undefined ? {} : { referencedDocument: agentDocument })}
+            settings={contextControls}
             utilityReady={utilityReady}
             workspace={agentWorkspace}
           />

@@ -558,7 +558,7 @@ describe("onePix renderer Electron layout fixture", () => {
         });
         await navigateCentralSurface(runtime, "New task", width, height);
         const visitedSurfaces = ["tasks"];
-        await page.getByRole("radio", { exact: true, name: "Manual" }).click();
+        await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
         await page.getByRole("combobox", { exact: true, name: "Rendering style" }).waitFor();
         await page.getByRole("button", { exact: true, name: "Batch" }).click();
         const layoutTopics = Array.from(

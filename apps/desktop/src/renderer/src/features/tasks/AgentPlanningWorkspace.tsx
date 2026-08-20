@@ -10,7 +10,7 @@ import {
   defaultTaskTemplateDraft,
   type TaskTemplateDraftV1,
 } from "@onepix/domain";
-import { LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
+import { Bot, LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AgentApi } from "../../../../preload/agent-api.js";
@@ -49,9 +49,11 @@ interface AgentPlanningWorkspaceProps {
   readonly api: AgentApi;
   readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "agent" }>;
   readonly onActiveChange?: (active: boolean) => void;
+  readonly onInitializationChange?: (initializing: boolean) => void;
   readonly onTaskStarted: (taskId: string) => void;
   readonly projectId?: string;
   readonly referencedDocument?: AgentDocumentViewV1;
+  readonly settings?: React.ReactNode;
   readonly utilityReady: boolean;
   readonly workspace: TaskWorkspaceSelectionV1;
 }
@@ -60,9 +62,11 @@ export function AgentPlanningWorkspace({
   api,
   initialDraft,
   onActiveChange,
+  onInitializationChange,
   onTaskStarted,
   projectId,
   referencedDocument,
+  settings,
   utilityReady,
   workspace,
 }: AgentPlanningWorkspaceProps): React.JSX.Element {
@@ -72,6 +76,7 @@ export function AgentPlanningWorkspace({
   const [goal, setGoal] = useState(
     (initialDraft ?? defaultTaskTemplateDraft("agent")).goal,
   );
+  const [submittedGoal, setSubmittedGoal] = useState<string>();
   const editedSession = useRef<string | undefined>(undefined);
   const goalRef = useRef<HTMLTextAreaElement>(null);
   const startedTask = useRef<string | undefined>(undefined);
@@ -92,11 +97,24 @@ export function AgentPlanningWorkspace({
   useEffect(() => () => onActiveChange?.(false), [onActiveChange]);
 
   useEffect(() => {
+    onInitializationChange?.(controller.operation === "loading");
+  }, [controller.operation, onInitializationChange]);
+
+  useEffect(
+    () => () => onInitializationChange?.(false),
+    [onInitializationChange],
+  );
+
+  useEffect(() => {
     const current = controller.session;
     if (
       current?.status === "awaiting_approval" &&
       editedSession.current !== current.agent_session_id
     ) {
+      const restoredGoal = goal.trim();
+      if (restoredGoal.length > 0) {
+        setSubmittedGoal((submitted) => submitted ?? restoredGoal);
+      }
       setEditing(false);
     }
     if (
@@ -107,7 +125,7 @@ export function AgentPlanningWorkspace({
       startedTask.current = current.pipeline_task_id;
       onTaskStarted(current.pipeline_task_id);
     }
-  }, [controller.session, onTaskStarted]);
+  }, [controller.session, goal, onTaskStarted]);
 
   const plan = useCallback(async () => {
     if (!available || !goalValid) return;
@@ -122,6 +140,7 @@ export function AgentPlanningWorkspace({
       schema_version: 1,
       skill_set_version: "1.0.0",
     });
+    setSubmittedGoal(request.goal);
     const next = await controller.plan({
       request,
       workspace,
@@ -147,10 +166,79 @@ export function AgentPlanningWorkspace({
   const showReview = !editing
     && controller.session?.plan !== undefined
     && controller.session?.status === "awaiting_approval";
+  const suggestions = [
+    t("agent.suggestion.launch"),
+    t("agent.suggestion.story"),
+    t("agent.suggestion.assets"),
+  ];
+
+  const chooseSuggestion = useCallback((suggestion: string) => {
+    setGoal(suggestion);
+    queueMicrotask(() => goalRef.current?.focus());
+  }, []);
 
   return (
     <div className="agent-planning-workspace">
-      <div className="agent-composer">
+      <div
+        aria-label={t("agent.conversation.label")}
+        className="agent-conversation"
+        role="log"
+      >
+        <div className="agent-message agent-message--assistant agent-welcome-message">
+          <span aria-hidden="true" className="agent-message-avatar">
+            <Bot size={18} />
+          </span>
+          <div className="agent-message-bubble">
+            <strong>{t("agent.welcome.heading")}</strong>
+            <p>{t("agent.welcome.copy")}</p>
+          </div>
+        </div>
+        {submittedGoal !== undefined ? (
+          <article aria-label={t("agent.message.you")} className="agent-message agent-message--user">
+            <div className="agent-message-bubble"><p>{submittedGoal}</p></div>
+          </article>
+        ) : null}
+        {showReview && controller.session !== undefined ? (
+          <article aria-label={t("agent.message.agent")} className="agent-message agent-message--assistant">
+            <span aria-hidden="true" className="agent-message-avatar">
+              <Bot size={18} />
+            </span>
+            <div className="agent-message-bubble agent-message-bubble--plan">
+              <AgentPlanReview
+                busy={busy}
+                capabilityCatalog={controller.availability?.available === true
+                  ? controller.availability.capability_catalog
+                  : []}
+                onApprove={() => void controller.approveAndStart()}
+                onReject={() => void reject()}
+                onRevise={revise}
+                session={controller.session}
+              />
+            </div>
+          </article>
+        ) : null}
+      </div>
+
+      {editing && !busy && !showReview && goal.trim().length === 0 ? (
+        <div aria-label={t("agent.suggestions.label")} className="agent-suggestions">
+          {suggestions.map((suggestion) => (
+            <button
+              key={suggestion}
+              onClick={() => chooseSuggestion(suggestion)}
+              type="button"
+            >
+              {suggestion}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      <div
+        aria-label={t("agent.composer.label")}
+        className="agent-composer"
+        role="group"
+      >
+        {settings}
         <label className="field-label" htmlFor="agent-goal">
           <span>{t("agent.goal.label")}</span>
           <textarea
@@ -164,24 +252,9 @@ export function AgentPlanningWorkspace({
             value={goal}
           />
         </label>
-        <div className="agent-composer-meta">
-          <span id="agent-goal-limit">
-            {t("agent.goal.bytes", { count: goalBytes, limit: MAX_DESKTOP_AGENT_GOAL_BYTES })}
-          </span>
-          {!goalValid && goalBytes > MAX_DESKTOP_AGENT_GOAL_BYTES ? (
-            <span className="error-text">{t("agent.goal.tooLong")}</span>
-          ) : null}
-        </div>
-      </div>
-
-      <div className="agent-context-block">
-        <div className="agent-context-toolbar">
-          <div>
-            <strong>{t("agent.context.heading")}</strong>
-            <span>{t("agent.context.localOnly")}</span>
-          </div>
+        <div className="agent-composer-toolbar">
           <button
-            className="secondary-button"
+            className="agent-attachment-button"
             disabled={busy || showReview}
             onClick={() => void controller.importDocument()}
             title={t("agent.action.addContext")}
@@ -190,6 +263,14 @@ export function AgentPlanningWorkspace({
             <Paperclip aria-hidden="true" size={16} />
             {t("agent.action.addContext")}
           </button>
+          <div className="agent-composer-meta">
+            <span id="agent-goal-limit">
+              {t("agent.goal.bytes", { count: goalBytes, limit: MAX_DESKTOP_AGENT_GOAL_BYTES })}
+            </span>
+            {!goalValid && goalBytes > MAX_DESKTOP_AGENT_GOAL_BYTES ? (
+              <span className="error-text">{t("agent.goal.tooLong")}</span>
+            ) : null}
+          </div>
         </div>
         {controller.documents.length > 0 ? (
           <ul aria-label={t("agent.context.list")} className="agent-context-list">
@@ -209,59 +290,46 @@ export function AgentPlanningWorkspace({
               </li>
             ))}
           </ul>
-        ) : (
-          <p className="quiet-text">{t("agent.context.empty")}</p>
-        )}
-      </div>
+        ) : null}
 
-      {controller.availability !== undefined && !controller.availability.available ? (
-        <p className="agent-unavailable" role="status">{t("agent.status.unavailable")}</p>
-      ) : null}
-      {controller.errorCode !== undefined ? (
-        <p className="error-text" role="alert">{t("agent.status.failed")}</p>
-      ) : null}
+        {controller.availability !== undefined && !controller.availability.available ? (
+          <p className="agent-unavailable" role="status">{t("agent.status.unavailable")}</p>
+        ) : null}
+        {controller.errorCode !== undefined ? (
+          <p className="error-text" role="alert">{t("agent.status.failed")}</p>
+        ) : null}
 
-      {showReview && controller.session !== undefined ? (
-        <AgentPlanReview
-          busy={busy}
-          capabilityCatalog={controller.availability?.available === true
-            ? controller.availability.capability_catalog
-            : []}
-          onApprove={() => void controller.approveAndStart()}
-          onReject={() => void reject()}
-          onRevise={revise}
-          session={controller.session}
-        />
-      ) : (
-        <div className="agent-planning-actions">
-          {statusText !== undefined ? (
-            <p aria-live="polite" className="agent-inline-status">
-              {busy ? <LoaderCircle aria-hidden="true" className="spin" size={16} /> : null}
-              {statusText}
-            </p>
-          ) : <span />}
-          {isCancellable(controller.session) ? (
+        {!showReview ? (
+          <div className="agent-planning-actions">
+            {statusText !== undefined ? (
+              <p aria-live="polite" className="agent-inline-status">
+                {busy ? <LoaderCircle aria-hidden="true" className="spin" size={16} /> : null}
+                {statusText}
+              </p>
+            ) : <span />}
+            {isCancellable(controller.session) ? (
+              <button
+                className="secondary-button"
+                disabled={busy && controller.operation !== "planning"}
+                onClick={() => void controller.cancel()}
+                type="button"
+              >
+                <X aria-hidden="true" size={16} />
+                {t("common.cancel")}
+              </button>
+            ) : null}
             <button
-              className="secondary-button"
-              disabled={busy && controller.operation !== "planning"}
-              onClick={() => void controller.cancel()}
+              className="action-button"
+              disabled={!available || !goalValid || busy}
+              onClick={() => void plan()}
               type="button"
             >
-              <X aria-hidden="true" size={16} />
-              {t("common.cancel")}
+              <Sparkles aria-hidden="true" size={16} />
+              {t("agent.action.plan")}
             </button>
-          ) : null}
-          <button
-            className="action-button"
-            disabled={!available || !goalValid || busy}
-            onClick={() => void plan()}
-            type="button"
-          >
-            <Sparkles aria-hidden="true" size={16} />
-            {t("agent.action.plan")}
-          </button>
-        </div>
-      )}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
