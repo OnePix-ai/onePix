@@ -1086,6 +1086,7 @@ const agentPipelines = Object.freeze([
 ] as const);
 const librarySkills = new UtilitySkillCatalogService({
   catalog: agentSkills,
+  commands: registeredExecutionCommands,
   packaged: packagedSkillRecords.map((record) => Object.freeze({
     manifest: record.manifest,
     record_id: record.id,

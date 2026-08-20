@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 
@@ -8,6 +9,88 @@ const testDirectory = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = join(testDirectory, "..", "..", "..");
 
 describe("renderer layout runtime", () => {
+  it("executes the live preload with a closed declarative Skill command policy", async () => {
+    const source = await readFile(
+      join(testDirectory, "fixtures", "renderer-layout-electron-preload.cjs"),
+      "utf8",
+    );
+    let exposed: unknown;
+    runInNewContext(source, {
+      TextEncoder,
+      localStorage: { getItem: () => null, setItem: () => undefined },
+      queueMicrotask,
+      require(specifier: string) {
+        if (specifier !== "electron") throw new Error("Unexpected fixture import");
+        return {
+          contextBridge: {
+            exposeInMainWorld(_name: string, api: unknown) { exposed = api; },
+          },
+          ipcRenderer: {
+            invoke: async () => undefined,
+            on: () => undefined,
+            removeListener: () => undefined,
+            send: () => undefined,
+          },
+        };
+      },
+    });
+    const api = exposed as {
+      readonly library: {
+        get(recordId: string): Promise<{ readonly record: { readonly manifest: Record<string, unknown> } }>;
+        mutate(request: unknown): Promise<unknown>;
+      };
+    };
+    const packaged = await api.library.get("skill.library-management");
+    expect(JSON.parse(JSON.stringify(packaged.record.manifest.execution))).toEqual({
+      allowed_commands: [
+        { id: "library.read", version: "1.0.0" },
+        { id: "library.draft-upsert", version: "1.0.0" },
+        { id: "library.change-request", version: "1.0.0" },
+      ],
+      completion_artifact_kinds: ["configuration-receipt"],
+      max_retries: 1,
+      max_turns: 8,
+      worker_role: "library-management-worker",
+    });
+
+    const validExecution = packaged.record.manifest.execution as Record<string, unknown>;
+    const invalidExecutions = [
+      undefined,
+      { ...validExecution, shell: true },
+      {
+        ...validExecution,
+        allowed_commands: [{ id: "shell.exec", version: "1.0.0" }],
+      },
+      {
+        ...validExecution,
+        allowed_commands: [
+          { id: "library.read", version: "1.0.0" },
+          { id: "library.read", version: "1.0.0" },
+        ],
+      },
+      { ...validExecution, completion_artifact_kinds: [] },
+      { ...validExecution, max_retries: 9 },
+      { ...validExecution, max_turns: 0 },
+      { ...validExecution, worker_role: "arbitrary shell worker" },
+    ];
+    for (const [index, execution] of invalidExecutions.entries()) {
+      const manifest: Record<string, unknown> = {
+        ...packaged.record.manifest,
+        allowed_tools: [],
+        id: `invalid-${index}`,
+      };
+      if (execution === undefined) delete manifest.execution;
+      else manifest.execution = execution;
+      await expect(api.library.mutate({
+        expected_revision: null,
+        operation: "upsert",
+        record: { kind: "skill", manifest, scope: { kind: "global" } },
+        record_id: `skill.invalid-${index}`,
+        schema_version: 1,
+      })).rejects.toThrow(/Invalid fixture (?:library )?request/u);
+    }
+  });
+
   it("uses a separately provisioned project Electron layout gate", async () => {
     const source = await readFile(
       join(testDirectory, "renderer-layout.electron.spec.ts"),

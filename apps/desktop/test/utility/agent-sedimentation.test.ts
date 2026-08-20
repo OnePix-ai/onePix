@@ -95,6 +95,7 @@ function createRealLibrary(options: { readonly media?: boolean } = {}) {
   ));
   const skills = new UtilitySkillCatalogService({
     catalog,
+    commands: registeredCommands,
     packaged: [],
     pipelines: [{ id: "standard", version: "1.0.0" }],
     records,

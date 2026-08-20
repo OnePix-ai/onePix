@@ -12,7 +12,11 @@ import type {
   ManagedSkillRecordV1,
   PackagedLibraryCatalog,
 } from "@onepix/library-management";
-import { pipelineReferenceSchema } from "@onepix/domain";
+import {
+  pipelineReferenceSchema,
+  toolReferenceSchema,
+  type ContractVersion,
+} from "@onepix/domain";
 import type {
   MemoryScopeV1,
   MemoryStore,
@@ -63,6 +67,10 @@ const supportedManagedRetrievalScopes = new Set([
 
 export interface UtilitySkillCatalogDependencies {
   readonly catalog: DynamicSkillCatalog;
+  readonly commands: readonly {
+    readonly id: string;
+    readonly version: ContractVersion;
+  }[];
   readonly packaged: readonly UtilityPackagedSkillDefinition[];
   readonly pipelines: readonly unknown[];
   readonly records: Pick<LibraryRecordRepository, "list">;
@@ -82,6 +90,7 @@ function manifestValidationIssues(
   manifest: SkillManifestV1,
   tools: ToolRegistry,
   pipelineKeys: ReadonlySet<string>,
+  commands: readonly { readonly id: string; readonly version: ContractVersion }[],
 ): readonly string[] {
   const issues: string[] = [];
   const hasUnknownTool = manifest.allowed_tools.some((tool) => {
@@ -107,7 +116,7 @@ function manifestValidationIssues(
   }
   if (!hasUnknownTool) {
     try {
-      new SkillRegistry(tools, [manifest]);
+      new SkillRegistry(tools, [manifest], commands);
     } catch {
       issues.push(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
     }
@@ -117,6 +126,10 @@ function manifestValidationIssues(
 
 export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
   readonly #catalog: DynamicSkillCatalog;
+  readonly #commands: readonly {
+    readonly id: string;
+    readonly version: ContractVersion;
+  }[];
   readonly #packaged: readonly SkillManifestV1[];
   readonly #packagedByReference: ReadonlyMap<string, SkillManifestV1>;
   readonly #pipelineKeys: ReadonlySet<string>;
@@ -127,6 +140,7 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
     if (
       !(dependencies.catalog instanceof DynamicSkillCatalog) ||
       !(dependencies.tools instanceof ToolRegistry) ||
+      !Array.isArray(dependencies.commands) ||
       !Array.isArray(dependencies.packaged) ||
       !Array.isArray(dependencies.pipelines) ||
       dependencies.records === null ||
@@ -136,20 +150,36 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
       throw new Error("Invalid Utility Skill catalog configuration");
     }
     try {
+      const commands = dependencies.commands.map((command) => Object.freeze(
+        toolReferenceSchema.parse(command),
+      ));
+      if (
+        commands.length === 0 ||
+        commands.length > 64 ||
+        new Set(commands.map(referenceKey)).size !== commands.length
+      ) {
+        throw new Error("invalid Agent command catalog");
+      }
+      const capturedCommands = Object.freeze(commands);
       const packagedDefinitions = dependencies.packaged.map((definition) => {
         const recordId = recordIdSchema.parse(definition.record_id);
         const manifest = skillManifestSchema.parse(definition.manifest);
         return Object.freeze({ manifest, recordId });
       });
       const packaged = packagedDefinitions.map(({ manifest }) => manifest);
-      new SkillRegistry(dependencies.tools, packaged);
+      new SkillRegistry(dependencies.tools, packaged, capturedCommands);
       const pipelines = dependencies.pipelines.map((pipeline) => pipelineReferenceSchema.parse(pipeline));
       const pipelineKeys = new Set(pipelines.map(referenceKey));
       if (pipelineKeys.size !== pipelines.length) {
         throw new Error("duplicate Pipeline");
       }
       if (packaged.some((manifest) =>
-        manifestValidationIssues(manifest, dependencies.tools, pipelineKeys).length > 0
+        manifestValidationIssues(
+          manifest,
+          dependencies.tools,
+          pipelineKeys,
+          capturedCommands,
+        ).length > 0
       )) {
         throw new Error("invalid packaged Skill semantics");
       }
@@ -160,6 +190,7 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
         packagedByReference.set(key, manifest);
       }
       this.#catalog = dependencies.catalog;
+      this.#commands = capturedCommands;
       this.#packaged = Object.freeze(packaged);
       this.#packagedByReference = packagedByReference;
       this.#pipelineKeys = pipelineKeys;
@@ -177,7 +208,12 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
       return Object.freeze([SKILL_VALIDATION_ISSUE_CODES.invalidManifest]);
     }
     const manifest = manifestResult.data;
-    const issues = [...manifestValidationIssues(manifest, this.#tools, this.#pipelineKeys)];
+    const issues = [...manifestValidationIssues(
+      manifest,
+      this.#tools,
+      this.#pipelineKeys,
+      this.#commands,
+    )];
     if (record.packaged_ref !== undefined) {
       const packaged = this.#packagedByReference.get(referenceKey(record.packaged_ref));
       if (
@@ -261,7 +297,11 @@ export class UtilitySkillCatalogService implements LibrarySkillValidationPort {
     }
     let replacement: SkillRegistry;
     try {
-      replacement = new SkillRegistry(this.#tools, [...manifests.values()]);
+      replacement = new SkillRegistry(
+        this.#tools,
+        [...manifests.values()],
+        this.#commands,
+      );
     } catch {
       throw new Error(SKILL_VALIDATION_ISSUE_CODES.invalidManifest);
     }

@@ -748,11 +748,13 @@ function skillCatalogFixture(
     },
   },
 ) {
+  const commands = [{ id: skillToolDefinition.id, version: skillToolDefinition.version }] as const;
   const tools = new ToolRegistry([skillToolDefinition]);
-  const initial = new SkillRegistry(tools, packaged);
+  const initial = new SkillRegistry(tools, packaged, commands);
   const catalog = new DynamicSkillCatalog(initial);
-  const skills = new UtilitySkillCatalogService({
+  const dependencies = {
     catalog,
+    commands,
     packaged: packaged.map((manifest) => {
       const parsed = manifest as { readonly id: string };
       return {
@@ -763,8 +765,9 @@ function skillCatalogFixture(
     pipelines: SUPPORTED_PIPELINES,
     records,
     tools,
-  });
-  return { catalog, skills, tools };
+  };
+  const skills = new UtilitySkillCatalogService(dependencies);
+  return { catalog, commands, skills, tools };
 }
 
 describe("UtilitySkillCatalogService", () => {
@@ -794,6 +797,35 @@ describe("UtilitySkillCatalogService", () => {
     }))).resolves.toEqual([SKILL_VALIDATION_ISSUE_CODES.invalidRetrievalScope]);
   });
 
+  test("rejects Agent execution commands outside the captured approved catalog", async () => {
+    const { commands, skills } = skillCatalogFixture();
+
+    (commands as unknown as Array<{ id: string; version: "1.0.0" }>).splice(
+      0,
+      commands.length,
+      { id: "shell.exec", version: "1.0.0" },
+    );
+
+    await expect(skills.validate(skillRecord({
+      id: "captured-command-skill",
+      manifest: skillManifest({ id: "captured-command-skill" }),
+    }))).resolves.toEqual([]);
+
+    await expect(skills.validate(skillRecord({
+      id: "unknown-command-skill",
+      manifest: skillManifest({
+        execution: {
+          allowed_commands: [{ id: "shell.exec", version: "1.0.0" }],
+          completion_artifact_kinds: ["generated-content"],
+          max_retries: 1,
+          max_turns: 8,
+          worker_role: "storyboard-worker",
+        },
+        id: "unknown-command-skill",
+      }),
+    }))).resolves.toEqual([SKILL_VALIDATION_ISSUE_CODES.invalidManifest]);
+  });
+
   test("accepts the existing episodic retrieval scope for packaged and local overrides", async () => {
     const episodicManifest = skillManifest({ retrieval_scopes: ["episodic"] });
     const { skills } = skillCatalogFixture([episodicManifest]);
@@ -814,6 +846,30 @@ describe("UtilitySkillCatalogService", () => {
     expect(() => skillCatalogFixture([packaged])).toThrow(
       "Invalid Utility Skill catalog configuration",
     );
+  });
+
+  test("fails closed when a packaged Skill names an unknown Agent command", () => {
+    const commands = [{ id: skillToolDefinition.id, version: skillToolDefinition.version }] as const;
+    const tools = new ToolRegistry([skillToolDefinition]);
+    const catalog = new DynamicSkillCatalog(new SkillRegistry(tools, [], commands));
+    const packaged = skillManifest({
+      execution: {
+        allowed_commands: [{ id: "shell.exec", version: "1.0.0" }],
+        completion_artifact_kinds: ["generated-content"],
+        max_retries: 1,
+        max_turns: 8,
+        worker_role: "storyboard-worker",
+      },
+    });
+
+    expect(() => new UtilitySkillCatalogService({
+      catalog,
+      commands,
+      packaged: [{ manifest: packaged, record_id: "skill.packaged-storyboard" }],
+      pipelines: SUPPORTED_PIPELINES,
+      records: { async list() { return []; } },
+      tools,
+    })).toThrow("Invalid Utility Skill catalog configuration");
   });
 
   test("maps malformed manifest input to one generic stable issue", async () => {
@@ -1086,6 +1142,29 @@ describe("UtilitySkillCatalogService", () => {
     expect(catalog.list()).toEqual([{ id: "packaged.storyboard", version: "1.0.0" }]);
   });
 
+  test("revalidates Agent commands before activation and retains the prior catalog", async () => {
+    const { catalog, skills } = skillCatalogFixture();
+    const invalid = skillRecord({
+      id: "unknown-command-active-record",
+      manifest: skillManifest({
+        execution: {
+          allowed_commands: [{ id: "shell.exec", version: "1.0.0" }],
+          completion_artifact_kinds: ["generated-content"],
+          max_retries: 1,
+          max_turns: 8,
+          worker_role: "storyboard-worker",
+        },
+        id: "unknown.command.active",
+      }),
+      status: "active",
+    });
+
+    await expect(skills.activate([invalid])).rejects.toThrow(
+      SKILL_VALIDATION_ISSUE_CODES.invalidManifest,
+    );
+    expect(catalog.list()).toEqual([{ id: "packaged.storyboard", version: "1.0.0" }]);
+  });
+
   test("retains invalid drafts and applies Agent activation only after human approval", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-library-skill-activation-"));
     const { catalog, skills } = skillCatalogFixture();
@@ -1142,6 +1221,33 @@ describe("UtilitySkillCatalogService", () => {
       status: "invalid",
     });
     await expect(service.get(invalidDraft.id)).resolves.toMatchObject({ status: "invalid" });
+
+    const unknownCommandDraft = skillRecord({
+      id: "unknown-command-draft-record",
+      manifest: skillManifest({
+        allowed_tools: [],
+        execution: {
+          allowed_commands: [{ id: "shell.exec", version: "1.0.0" }],
+          completion_artifact_kinds: ["generated-content"],
+          max_retries: 1,
+          max_turns: 8,
+          worker_role: "storyboard-worker",
+        },
+        id: "unknown.command.draft",
+      }),
+    });
+    await expect(service.mutate({
+      actor: "human",
+      expected_revision: null,
+      operation: "upsert",
+      record: unknownCommandDraft,
+      record_id: unknownCommandDraft.id,
+      schema_version: 1,
+    })).resolves.toMatchObject({
+      issues: [SKILL_VALIDATION_ISSUE_CODES.invalidManifest],
+      record: { status: "invalid" },
+      status: "invalid",
+    });
 
     const validDraft = skillRecord({
       id: "approved-local-record",

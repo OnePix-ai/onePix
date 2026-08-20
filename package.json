@@ -61,7 +61,7 @@
     "agent-creation:audit": "node scripts/quality/agent-creation/audit.mjs",
     "agent-creation:gate": "node scripts/run-agent-creation-gate.mjs",
     "agent-skills:check": "node --import ./scripts/register-typescript-relative-loader.mjs scripts/compile-agent-skills.mjs --check",
-    "agent:cli": "node --import ./scripts/register-typescript-relative-loader.mjs scripts/onepix-agent.mjs",
+    "agent:cli": "node --experimental-transform-types --import ./scripts/register-typescript-relative-loader.mjs scripts/onepix-agent.mjs",
     "media:fixtures:check": "node scripts/generate-media-fixtures.mjs --check",
     "media:fixtures:update": "node scripts/generate-media-fixtures.mjs --update",
     "quality:inventory": "node scripts/quality/repository/capability-inventory.mjs docs/quality/capability-inventory.json",

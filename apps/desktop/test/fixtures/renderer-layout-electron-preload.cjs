@@ -60,6 +60,11 @@ const fixtureKnownTools = new Set([
   "library.draft-upsert",
   "library.read",
 ]);
+const fixtureKnownCommands = new Set([
+  "library.change-request@1.0.0",
+  "library.draft-upsert@1.0.0",
+  "library.read@1.0.0",
+]);
 const fixtureKnownPipelines = new Set([
   "action-transfer@1.0.0",
   "asset-based@1.0.0",
@@ -325,6 +330,17 @@ const packagedSkill = Object.freeze({
       Object.freeze({ id: "library.change-request", version: "1.0.0" }),
     ]),
     approval_policy: "explicit-before-start",
+    execution: Object.freeze({
+      allowed_commands: Object.freeze([
+        Object.freeze({ id: "library.read", version: "1.0.0" }),
+        Object.freeze({ id: "library.draft-upsert", version: "1.0.0" }),
+        Object.freeze({ id: "library.change-request", version: "1.0.0" }),
+      ]),
+      completion_artifact_kinds: Object.freeze(["configuration-receipt"]),
+      max_retries: 1,
+      max_turns: 8,
+      worker_role: "library-management-worker",
+    }),
     id: "library-management",
     input_schema: Object.freeze({
       additionalProperties: false,
@@ -357,6 +373,7 @@ const packagedSkill = Object.freeze({
   updated_at: fixtureTimestamp,
   validation_issues: Object.freeze([]),
 });
+assertFixtureSkillManifest(packagedSkill.manifest);
 const packagedRecords = new Map([
   [packagedKnowledgeCollection.id, packagedKnowledgeCollection],
   ...packagedKnowledgeDocuments.map((document) => [document.id, document]),
@@ -384,6 +401,45 @@ function assertFixtureToolReference(value) {
   assertFixtureKeys(value, ["id", "version"]);
   assertFixtureText(value.id, 1, 64, /^[a-z][a-z0-9.-]{0,63}$/u);
   assertFixtureVersion(value.version);
+}
+
+function assertFixtureSkillExecution(execution) {
+  assertFixtureKeys(execution, [
+    "allowed_commands",
+    "completion_artifact_kinds",
+    "max_retries",
+    "max_turns",
+    "worker_role",
+  ]);
+  if (!Array.isArray(execution.allowed_commands) ||
+      execution.allowed_commands.length < 1 || execution.allowed_commands.length > 64) {
+    throw new Error("Invalid fixture library request");
+  }
+  const commandKeys = new Set();
+  for (const command of execution.allowed_commands) {
+    assertFixtureToolReference(command);
+    const key = `${command.id}@${command.version}`;
+    if (commandKeys.has(key) || !fixtureKnownCommands.has(key)) {
+      throw new Error("Invalid fixture library request");
+    }
+    commandKeys.add(key);
+  }
+  if (!Array.isArray(execution.completion_artifact_kinds) ||
+      execution.completion_artifact_kinds.length < 1 ||
+      execution.completion_artifact_kinds.length > 32 ||
+      new Set(execution.completion_artifact_kinds).size !==
+        execution.completion_artifact_kinds.length) {
+    throw new Error("Invalid fixture library request");
+  }
+  for (const kind of execution.completion_artifact_kinds) {
+    assertFixtureText(kind, 1, 128, /^[a-z][a-z0-9.-]*$/u);
+  }
+  if (!Number.isInteger(execution.max_retries) || execution.max_retries < 0 ||
+      execution.max_retries > 8 || !Number.isInteger(execution.max_turns) ||
+      execution.max_turns < 1 || execution.max_turns > 32) {
+    throw new Error("Invalid fixture library request");
+  }
+  assertFixtureText(execution.worker_role, 1, 128, /^[a-z][a-z0-9.-]*$/u);
 }
 
 function assertFixturePortableJsonValue(value, state = { nodes: 0 }, depth = 0) {
@@ -538,13 +594,14 @@ function assertFixtureSkillManifest(manifest) {
   }
   assertFixtureKeys(
     manifest,
-    ["allowed_tools", "id", "input_schema", "instructions", "output_schema", "schema_version", "version"],
+    ["allowed_tools", "execution", "id", "input_schema", "instructions", "output_schema", "schema_version", "version"],
     ["approval_policy", "input_schema_id", "output_schema_id", "pipeline", "plan_template", "retrieval_scopes"],
   );
   if (!Array.isArray(manifest.allowed_tools) || manifest.allowed_tools.length > 64 ||
       manifest.schema_version !== 1) {
     throw new Error("Invalid fixture library request");
   }
+  assertFixtureSkillExecution(manifest.execution);
   const toolKeys = new Set();
   for (const tool of manifest.allowed_tools) {
     assertFixtureToolReference(tool);
@@ -967,6 +1024,13 @@ function runFixtureAgentAction(operation) {
       kind: "skill",
       manifest: {
         allowed_tools: [{ id: "unknown.tool", version: "1.0.0" }],
+        execution: {
+          allowed_commands: [{ id: "library.read", version: "1.0.0" }],
+          completion_artifact_kinds: ["configuration-receipt"],
+          max_retries: 1,
+          max_turns: 8,
+          worker_role: "library-management-worker",
+        },
         id: "agent-draft",
         input_schema: emptySchema,
         instructions: "Summarize approved library records.",

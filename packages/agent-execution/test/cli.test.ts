@@ -1,6 +1,14 @@
+import { execFile } from "node:child_process";
+import { dirname, resolve } from "node:path";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
 import { runAgentCli } from "../src/index.js";
+
+const execFileAsync = promisify(execFile);
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 
 const RUN_ID = `run_${"a".repeat(32)}`;
 const TASK_ID = `agtask_${"b".repeat(32)}`;
@@ -80,6 +88,20 @@ function io(files: Readonly<Record<string, string>> = {}) {
 }
 
 describe("onePix Agent CLI boundary", () => {
+  it("runs the real package entry under the supported Node runtime", async () => {
+    const { stdout } = await execFileAsync(
+      "pnpm",
+      ["--silent", "agent:cli", "capabilities"],
+      { cwd: repositoryRoot, encoding: "utf8", timeout: 20_000 },
+    );
+
+    expect(JSON.parse(stdout)).toMatchObject({
+      commands: expect.arrayContaining(["pipeline.execute@1.0.0"]),
+      schema_version: 1,
+      skills: expect.arrayContaining(["library-management@1.0.0"]),
+    });
+  });
+
   it("prints the exact sorted reviewed Skill and command capability catalog", async () => {
     const harness = io();
 

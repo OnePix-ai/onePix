@@ -1249,6 +1249,35 @@ describe("onePix renderer Electron layout fixture", () => {
         documentOverflow: false,
         outside: [],
       });
+
+      await page.getByRole("button", { name: "Open projects" }).click();
+      await page.getByRole("button", { exact: true, name: "Skills" }).click();
+      const skillDetails = page.getByRole("form", { name: "Skill details" });
+      await skillDetails.waitFor();
+      const executionPolicy = skillDetails.getByRole("textbox", {
+        name: "Execution policy (JSON)",
+      });
+      expect(JSON.parse(await executionPolicy.inputValue())).toEqual({
+        allowed_commands: [
+          { id: "library.read", version: "1.0.0" },
+          { id: "library.draft-upsert", version: "1.0.0" },
+          { id: "library.change-request", version: "1.0.0" },
+        ],
+        completion_artifact_kinds: ["configuration-receipt"],
+        max_retries: 1,
+        max_turns: 8,
+        worker_role: "library-management-worker",
+      });
+
+      await executionPolicy.fill(JSON.stringify({
+        allowed_commands: [{ id: "shell.exec", version: "1.0.0" }],
+        completion_artifact_kinds: ["configuration-receipt"],
+        max_retries: 1,
+        max_turns: 8,
+        worker_role: "library-management-worker",
+      }));
+      await skillDetails.getByRole("button", { name: "Save Skill draft" }).click();
+      await skillDetails.getByText("Invalid manifest").waitFor();
     } finally {
       await closeRuntime(runtime);
     }
