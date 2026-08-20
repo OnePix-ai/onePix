@@ -486,6 +486,24 @@ describe("AgentCapabilityRunner", () => {
         input: { expected_revision: 2, operation: "disable", record_id: "memory.missing" },
         schema: libraryChangeRequestToolInputSchema,
       },
+      {
+        id: "library.draft-upsert",
+        input: {
+          expected_revision: 1,
+          record: { content: "Stale", kind: "memory", name: "Stale", scope: projectId },
+          record_id: "memory.member",
+        },
+        schema: libraryDraftUpsertToolInputSchema,
+      },
+      {
+        id: "library.draft-upsert",
+        input: {
+          expected_revision: 2,
+          record: { content: "Missing", kind: "memory", name: "Missing", scope: projectId },
+          record_id: "memory.missing",
+        },
+        schema: libraryDraftUpsertToolInputSchema,
+      },
     ] as const;
     for (const entry of cases) {
       let effects = 0;

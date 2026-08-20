@@ -354,6 +354,10 @@ function configurationLearningContext(
     } else if (step.command.id === "library.draft-upsert") {
       const record = plainInput(input.record);
       assertLibraryInputScope(record.scope, trusted.library_scope);
+      if (input.expected_revision !== undefined) {
+        const member = exactMember(catalog.library_records, "id", input.record_id, input.expected_revision);
+        if (member.kind !== catalogLibraryKind(record.kind)) throw catalogMembershipFailure();
+      }
       retainFact({
         command: step.command.id,
         expected_revision: input.expected_revision ?? null,
@@ -383,6 +387,12 @@ function configurationLearningContext(
     task_templates: [...taskTemplates.values()],
     template_bundles: [...templateBundles.values()],
   });
+}
+
+function catalogLibraryKind(recordKind: unknown): "knowledge" | "memory" | "skill" {
+  if (recordKind === "memory" || recordKind === "skill") return recordKind;
+  if (recordKind === "knowledge-collection" || recordKind === "knowledge-document") return "knowledge";
+  throw catalogMembershipFailure();
 }
 
 function assertProjectInputScope(actual: unknown, expected: string | undefined): void {
