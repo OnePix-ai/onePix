@@ -103,4 +103,3 @@ Run:
 - Settlement is best effort after the authoritative completed run and cannot downgrade, reject, cancel, or mutate that completed result.
 - Configuration learning scope must be bound by the trusted catalog/plan digest, not supplied as an unapproved execution option.
 - No forward-compatibility shim is needed; update all owned fixtures and strict schemas to the ideal v1 shape.
-
