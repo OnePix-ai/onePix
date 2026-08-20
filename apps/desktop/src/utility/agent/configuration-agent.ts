@@ -18,6 +18,7 @@ import {
   type AgentCommandDefinition,
   type AgentExecutionClock,
   type AgentRunStorePort,
+  type AgentRunSettlementPort,
 } from "@onepix/agent-execution";
 import {
   portableJsonSchemaFromZod,
@@ -26,6 +27,28 @@ import {
 import { createHash } from "node:crypto";
 import { projectIdSchema } from "@onepix/domain";
 import { z } from "zod";
+
+const configurationScopeFields = {
+  project_id: projectIdSchema.optional(),
+  scope: z.string().regex(/^(?:global|project_[a-z0-9]{26})$/u),
+};
+
+function refineConfigurationScope(
+  request: { readonly project_id?: string | undefined; readonly scope: string },
+  context: z.RefinementCtx,
+): void {
+  if (request.scope === "global") {
+    if (request.project_id !== undefined) {
+      context.addIssue({ code: "custom", message: "Global configuration scope cannot name a project" });
+    }
+  } else if (request.project_id !== request.scope) {
+    context.addIssue({ code: "custom", message: "Project configuration scope must bind the same project" });
+  }
+}
+
+const configurationScopeSchema = z.object(configurationScopeFields)
+  .strict()
+  .superRefine(refineConfigurationScope);
 
 const proposalRequestSchema = z.object({
   agent_session_id: agentSessionIdSchema,
@@ -36,9 +59,21 @@ const proposalRequestSchema = z.object({
     max_tool_calls: z.number().int().nonnegative(),
   }).strict(),
   goal: z.string().trim().min(1).max(16_384),
+  ...configurationScopeFields,
+}).strict().superRefine(refineConfigurationScope);
+
+const learningScopeSchema = z.object({
+  library_scope: z.union([z.literal("global"), projectIdSchema]),
   project_id: projectIdSchema.optional(),
-  scope: z.string().regex(/^(?:global|project_[a-z0-9]{26})$/u),
-}).strict();
+}).strict().superRefine((scope, context) => {
+  if (scope.library_scope === "global") {
+    if (scope.project_id !== undefined) {
+      context.addIssue({ code: "custom", message: "Global learning scope cannot name a project" });
+    }
+  } else if (scope.project_id !== scope.library_scope) {
+    context.addIssue({ code: "custom", message: "Project learning scope must bind the same project" });
+  }
+});
 
 export interface UtilityConfigurationAgentCatalogPort {
   capture(
@@ -46,6 +81,10 @@ export interface UtilityConfigurationAgentCatalogPort {
     signal: AbortSignal,
   ): Promise<AgentConfigurationCatalogSnapshotV1>;
   currentDigest(expectedDigest: string, signal: AbortSignal): Promise<string>;
+  learningScope(expectedDigest: string, signal: AbortSignal): Promise<{
+    readonly library_scope: "global" | `project_${string}`;
+    readonly project_id?: `project_${string}`;
+  }>;
 }
 
 export function createUtilityConfigurationCatalogPort(
@@ -69,7 +108,7 @@ export function createUtilityConfigurationCatalogPort(
     request: { readonly project_id?: string; readonly scope: string },
     signal: AbortSignal,
   ): Promise<AgentConfigurationCatalogSnapshotV1> => {
-    const parsed = proposalRequestSchema.pick({ project_id: true, scope: true }).parse(request);
+    const parsed = configurationScopeSchema.parse(request);
     const taskTemplates = outputArray(await executeSafeRead(
       registry,
       readCommands[2],
@@ -167,6 +206,19 @@ export function createUtilityConfigurationCatalogPort(
       if (query === undefined) throw new Error("Utility configuration catalog query is unavailable");
       return (await capture(query, signal)).catalog_digest;
     },
+    async learningScope(expectedDigest: string) {
+      const query = queries.get(expectedDigest);
+      if (query === undefined) throw new Error("Utility configuration catalog query is unavailable");
+      const parsed = learningScopeSchema.parse({
+        library_scope: query.scope,
+        ...(query.project_id === undefined ? {} : { project_id: query.project_id }),
+      });
+      if (parsed.library_scope === "global") {
+        return Object.freeze({ library_scope: "global" as const });
+      }
+      const projectId = projectIdSchema.parse(parsed.library_scope) as `project_${string}`;
+      return Object.freeze({ library_scope: projectId, project_id: projectId });
+    },
   };
   return Object.freeze(port);
 }
@@ -177,6 +229,7 @@ export interface UtilityConfigurationAgentDependencies {
   readonly commands: readonly AgentCommandDefinition<unknown, unknown>[];
   readonly planner: AgentConfigurationPlanningPort;
   readonly registry: AgentCommandRegistry;
+  readonly settlement: AgentRunSettlementPort;
   readonly skill: AgentCapabilityExecutionPolicyV1;
   readonly store: AgentRunStorePort;
 }
@@ -207,6 +260,7 @@ export function createUtilityConfigurationAgent(
     catalog: captured.catalog,
     clock: captured.clock,
     commands: captured.registry,
+    settlement: captured.settlement,
     skill: captured.skill,
     store: captured.store,
   });
@@ -281,6 +335,7 @@ function captureDependencies(dependencies: UtilityConfigurationAgentDependencies
   readonly commands: readonly AgentCommandDefinition<unknown, unknown>[];
   readonly planner: AgentConfigurationPlanningPort;
   readonly registry: AgentCommandRegistry;
+  readonly settlement: AgentRunSettlementPort;
   readonly skill: AgentCapabilityExecutionPolicyV1;
   readonly store: AgentRunStorePort;
 } {
@@ -288,10 +343,11 @@ function captureDependencies(dependencies: UtilityConfigurationAgentDependencies
     dependencies === null || typeof dependencies !== "object" || Array.isArray(dependencies) ||
     Reflect.ownKeys(dependencies).some((key) =>
       key !== "catalog" && key !== "clock" && key !== "commands" && key !== "planner" &&
-      key !== "registry" && key !== "skill" && key !== "store"
+      key !== "registry" && key !== "settlement" && key !== "skill" && key !== "store"
     ) ||
     typeof dependencies.catalog?.capture !== "function" ||
     typeof dependencies.catalog?.currentDigest !== "function" ||
+    typeof dependencies.catalog?.learningScope !== "function" ||
     typeof dependencies.clock?.now !== "function" ||
     !Array.isArray(dependencies.commands) || dependencies.commands.length === 0 ||
     typeof dependencies.planner?.propose !== "function" ||
@@ -314,12 +370,14 @@ function captureDependencies(dependencies: UtilityConfigurationAgentDependencies
     catalog: Object.freeze({
       capture: dependencies.catalog.capture.bind(dependencies.catalog),
       currentDigest: dependencies.catalog.currentDigest.bind(dependencies.catalog),
+      learningScope: dependencies.catalog.learningScope.bind(dependencies.catalog),
     }),
     clock: Object.freeze({ now: dependencies.clock.now.bind(dependencies.clock) }),
     commandMap,
     commands: Object.freeze([...dependencies.commands]),
     planner: Object.freeze({ propose: dependencies.planner.propose.bind(dependencies.planner) }),
     registry: dependencies.registry,
+    settlement: dependencies.settlement,
     skill: dependencies.skill,
     store: captureAgentRunStore(dependencies.store),
   });

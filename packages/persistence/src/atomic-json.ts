@@ -264,6 +264,7 @@ export async function deleteAtomicJsonIfOwned(
 }
 
 interface TargetState extends FileIdentity {
+  readonly mode: number;
   readonly nlink: number;
 }
 
@@ -653,7 +654,16 @@ export async function readAtomicJson<T>(
   parse: (value: unknown) => T,
   expectedDirectory?: DirectoryIdentityToken,
 ): Promise<T | undefined> {
-  return readAtomicJsonFile(directory, fileName, parse, expectedDirectory, false);
+  return readAtomicJsonFile(directory, fileName, parse, expectedDirectory, false, false);
+}
+
+export async function readPrivateAtomicJson<T>(
+  directory: string,
+  fileName: string,
+  parse: (value: unknown) => T,
+  expectedDirectory?: DirectoryIdentityToken,
+): Promise<T | undefined> {
+  return readAtomicJsonFile(directory, fileName, parse, expectedDirectory, false, true);
 }
 
 /**
@@ -673,7 +683,7 @@ export async function readCreateOnlyAtomicJson<T>(
     await withDirectoryGuard(directory, async (guard) => {
       await recoverCreateOnlyLink(directory, fileName, guard);
     }, expectedDirectory);
-    return await readAtomicJsonFile(directory, fileName, parse, expectedDirectory, false);
+    return await readAtomicJsonFile(directory, fileName, parse, expectedDirectory, false, false);
   } catch (error) {
     throw asStorageFailure(error);
   }
@@ -684,7 +694,7 @@ export async function readAtomicRootIndexJson<T>(
   parse: (value: unknown) => T,
   expectedDirectory?: DirectoryIdentityToken,
 ): Promise<T | undefined> {
-  return readAtomicJsonFile(directory, ".index.json", parse, expectedDirectory, true);
+  return readAtomicJsonFile(directory, ".index.json", parse, expectedDirectory, true, false);
 }
 
 async function readAtomicJsonFile<T>(
@@ -693,6 +703,7 @@ async function readAtomicJsonFile<T>(
   parse: (value: unknown) => T,
   expectedDirectory: DirectoryIdentityToken | undefined,
   allowRootIndex: boolean,
+  requirePrivateMode: boolean,
 ): Promise<T | undefined> {
   assertFileName(fileName, allowRootIndex);
   const target = join(directory, fileName);
@@ -709,11 +720,13 @@ async function readAtomicJsonFile<T>(
         await guard.assertStable();
         return undefined;
       }
+      if (requirePrivateMode && (before.mode & 0o777) !== 0o600) throw new StorageFailure();
       await guard.assertStable();
       handle = await open(target, constants.O_RDONLY | noFollowFlag());
       await guard.assertStable();
       await assertOpenRegularFile(target, handle, before);
       const opened = await handle.stat();
+      if (requirePrivateMode && (opened.mode & 0o777) !== 0o600) throw new StorageFailure();
       if (opened.size > MAX_JSON_BYTES) {
         throw new StorageFailure();
       }
@@ -721,6 +734,7 @@ async function readAtomicJsonFile<T>(
       const bytes = await readFileHandleBounded(handle, MAX_JSON_BYTES);
       await guard.assertStable();
       await assertOpenRegularFile(target, handle, before);
+      if (requirePrivateMode && ((await handle.stat()).mode & 0o777) !== 0o600) throw new StorageFailure();
       const decoded = UTF8_DECODER.decode(bytes);
       const parsed = parse(parseWithoutDuplicateKeys(decoded, false));
       await handle.close();
@@ -1839,7 +1853,7 @@ async function ownedRegularPath(
   ) {
     throw new StorageFailure();
   }
-  return { dev: metadata.dev, ino: metadata.ino, nlink: metadata.nlink };
+  return { dev: metadata.dev, ino: metadata.ino, mode: metadata.mode, nlink: metadata.nlink };
 }
 
 async function regularTargetOrMissing(path: string): Promise<TargetState | undefined> {

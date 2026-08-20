@@ -11,6 +11,7 @@ import {
   type AgentToolMetadataV1,
 } from "@onepix/agent-contracts";
 import {
+  AgentSedimentationService,
   ManagedAgentExecutionStartPort,
   type AgentToolAdapterMonitorEvent,
 } from "@onepix/agent-execution";
@@ -228,6 +229,8 @@ import {
   createUtilityConfigurationCatalogPort,
 } from "./agent/configuration-agent.js";
 import { FileAgentRunStore } from "./agent/run-store.js";
+import { FileAgentLearningEvidenceStore } from "./agent/sedimentation-store.js";
+import { DesktopAgentSedimentationLibrary } from "./agent/sedimentation.js";
 import { ProjectOutputPublisher } from "./project-output-publisher.js";
 import {
   UtilityLibraryMaterializationService,
@@ -1106,6 +1109,13 @@ libraryManagementService = new LibraryManagementService({
   records: libraryRecords,
   skills: librarySkills,
 });
+const agentSettlement = new AgentSedimentationService({
+  evidence: new FileAgentLearningEvidenceStore(agentRoot),
+  library: new DesktopAgentSedimentationLibrary({
+    clock: { now: () => clock.now().toISOString() },
+    library: requireLibraryManagementService(libraryManagementService),
+  }),
+});
 await librarySkills.activate([]);
 const agentToolMetadata = await createAgentToolMetadata(agentToolDefinitions);
 const agentContext = new ContextAssembler({
@@ -1154,6 +1164,7 @@ const configurationAgent = createUtilityConfigurationAgent({
     input_schema: command.inputSchema,
   }))),
   registry: configurationCapabilities.commandRegistry,
+  settlement: agentSettlement,
   skill: configurationSkill,
   store: agentRuns,
 });
@@ -1204,6 +1215,7 @@ const agentStart = new DesktopAgentExecutionStartPort({
 });
 const managedAgentStart = new ManagedAgentExecutionStartPort({
   delegate: agentStart,
+  settlement: agentSettlement,
   skills: {
     resolve(reference) {
       return agentSkills.resolve(reference)?.execution;

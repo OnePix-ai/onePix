@@ -12,6 +12,7 @@ import {
 import {
   AgentCommandRegistry,
   InMemoryAgentRunStore,
+  noopAgentRunSettlement,
   type AgentCommandDefinition,
 } from "@onepix/agent-execution";
 import { LibraryManagementService } from "@onepix/library-management";
@@ -102,11 +103,16 @@ describe("Utility ConfigurationAgent", () => {
     });
     const planner = { propose: vi.fn(async () => proposed) };
     const agent = createUtilityConfigurationAgent({
-      catalog: { capture: vi.fn(async () => snapshot()), currentDigest: vi.fn(async () => CATALOG) },
+      catalog: {
+        capture: vi.fn(async () => snapshot()),
+        currentDigest: vi.fn(async () => CATALOG),
+        learningScope: vi.fn(async () => ({ library_scope: "global" as const })),
+      },
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: [definition],
       planner,
       registry: new AgentCommandRegistry([definition]),
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
       skill: {
         allowed_commands: [{ id: definition.id, version: definition.version }],
@@ -117,11 +123,19 @@ describe("Utility ConfigurationAgent", () => {
       },
     });
 
+    await expect(agent.propose({
+      agent_session_id: `agt_${"b".repeat(32)}`,
+      budget,
+      goal: "Create a Memory draft.",
+      project_id: `project_${"a".repeat(26)}`,
+      scope: "global",
+    }, { signal: new AbortController().signal })).rejects.toThrow(/project/iu);
+    expect(planner.propose).not.toHaveBeenCalled();
+
     const frozen = await agent.propose({
       agent_session_id: `agt_${"c".repeat(32)}`,
       budget,
       goal: "Create a Memory draft.",
-      project_id: `project_${"a".repeat(26)}`,
       scope: "global",
     }, { signal: new AbortController().signal });
     expect(effect).not.toHaveBeenCalled();
@@ -151,11 +165,16 @@ describe("Utility ConfigurationAgent", () => {
     });
     const propose = vi.fn(async () => plan);
     const agent = createUtilityConfigurationAgent({
-      catalog: { async capture() { return snapshot(); }, async currentDigest() { return CATALOG; } },
+      catalog: {
+        async capture() { return snapshot(); },
+        async currentDigest() { return CATALOG; },
+        async learningScope() { return { library_scope: "global" as const }; },
+      },
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: [definition],
       planner: { propose },
       registry: new AgentCommandRegistry([definition]),
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
       skill: { allowed_commands: [{ id: definition.id, version: definition.version }], completion_artifact_kinds: ["configuration-receipt"], max_retries: 0, max_turns: 2, worker_role: "configuration-management-worker" },
     });
@@ -184,11 +203,16 @@ describe("Utility ConfigurationAgent", () => {
       }],
     });
     const agent = createUtilityConfigurationAgent({
-      catalog: { async capture() { return snapshot(); }, async currentDigest() { return CATALOG; } },
+      catalog: {
+        async capture() { return snapshot(); },
+        async currentDigest() { return CATALOG; },
+        async learningScope() { return { library_scope: "global" as const }; },
+      },
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: [definition],
       planner: { async propose() { return proposed; } },
       registry: new AgentCommandRegistry([definition]),
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
       skill: { allowed_commands: [{ id: definition.id, version: definition.version }], completion_artifact_kinds: ["configuration-receipt"], max_retries: 0, max_turns: 2, worker_role: "configuration-management-worker" },
     });
@@ -248,6 +272,18 @@ describe("Utility ConfigurationAgent", () => {
         new AbortController().signal,
       );
       expect(projectSnapshot.catalog_digest).not.toBe(globalSnapshot.catalog_digest);
+      await expect(catalog.learningScope(globalSnapshot.catalog_digest, new AbortController().signal))
+        .resolves.toEqual({ library_scope: "global" });
+      await expect(catalog.learningScope(projectSnapshot.catalog_digest, new AbortController().signal))
+        .resolves.toEqual({ library_scope: projectId, project_id: projectId });
+      await expect(catalog.capture(
+        { project_id: projectId, scope: "global" },
+        new AbortController().signal,
+      )).rejects.toThrow(/project/iu);
+      await expect(catalog.capture(
+        { project_id: `project_${"b".repeat(26)}`, scope: projectId },
+        new AbortController().signal,
+      )).rejects.toThrow(/project/iu);
       await expect(catalog.currentDigest(globalSnapshot.catalog_digest, new AbortController().signal))
         .resolves.toBe(globalSnapshot.catalog_digest);
       await expect(catalog.currentDigest(projectSnapshot.catalog_digest, new AbortController().signal))
@@ -278,6 +314,7 @@ describe("Utility ConfigurationAgent", () => {
           },
         },
         registry: capabilities.commandRegistry,
+        settlement: noopAgentRunSettlement,
         store: new InMemoryAgentRunStore(),
         skill,
       });

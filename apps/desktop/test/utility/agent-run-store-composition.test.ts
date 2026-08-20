@@ -7,15 +7,24 @@ import { createAgentConfigurationPlan } from "@onepix/agent-contracts";
 import {
   AgentCapabilityRunner,
   AgentCommandRegistry,
+  AgentSedimentationService,
   ManagedAgentExecutionStartPort,
   type AgentCommandDefinition,
 } from "@onepix/agent-execution";
 import { createStandardInput } from "@onepix/application";
 import { templateBundleRefSchema } from "@onepix/domain";
+import { LibraryManagementService } from "@onepix/library-management";
+import {
+  FileLibraryApprovalStore,
+  FileLibraryAuditStore,
+  FileLibraryRecordRepository,
+} from "@onepix/persistence";
 import { z } from "zod";
 import { describe, expect, test } from "vitest";
 
 import { FileAgentRunStore } from "../../src/utility/agent/run-store.js";
+import { FileAgentLearningEvidenceStore } from "../../src/utility/agent/sedimentation-store.js";
+import { DesktopAgentSedimentationLibrary } from "../../src/utility/agent/sedimentation.js";
 
 function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
@@ -26,6 +35,29 @@ describe("Desktop AgentRun composition", () => {
     const root = await mkdtemp(join(await realpath(tmpdir()), "onepix-agent-run-composition-"));
     try {
       const store = new FileAgentRunStore(root);
+      let auditId = 0;
+      const library = new LibraryManagementService({
+        approvalLifetimeMs: 60_000,
+        approvals: new FileLibraryApprovalStore(root),
+        audit: new FileLibraryAuditStore(root),
+        clock: { now: () => "2026-08-20T00:00:00.000Z" },
+        digest: { async digest(value) { return createHash("sha256").update(JSON.stringify(value)).digest("hex"); } },
+        ids: {
+          nextApprovalId: () => "unused-approval",
+          nextAuditEventId: () => `composition-audit-${auditId += 1}`,
+        },
+        materialization: { async apply() {}, async remove() {} },
+        packaged: { get: () => undefined, list: () => [] },
+        records: new FileLibraryRecordRepository(root),
+        skills: { async activate() {}, async validate() { return []; } },
+      });
+      const settlement = new AgentSedimentationService({
+        evidence: new FileAgentLearningEvidenceStore(root),
+        library: new DesktopAgentSedimentationLibrary({
+          clock: { now: () => "2026-08-20T00:00:00.000Z" },
+          library,
+        }),
+      });
       const key = "7".repeat(64);
       const budget = {
         max_approval_points: 1,
@@ -48,6 +80,7 @@ describe("Desktop AgentRun composition", () => {
           async retryPending() {},
           async start() { return { pipeline_task_id: "task_agent_run_composition" }; },
         },
+        settlement,
         skills: {
           resolve() {
             return {
@@ -113,9 +146,13 @@ describe("Desktop AgentRun composition", () => {
         }],
       });
       const configuration = new AgentCapabilityRunner({
-        catalog: { async currentDigest() { return plan.catalog_digest; } },
+        catalog: {
+          async currentDigest() { return plan.catalog_digest; },
+          async learningScope() { return { library_scope: "global" as const }; },
+        },
         clock: { now: () => "2026-08-20T00:00:00.000Z" },
         commands: new AgentCommandRegistry([command]),
+        settlement,
         skill: {
           allowed_commands: [{ id: command.id, version: command.version }],
           completion_artifact_kinds: ["configuration-receipt"],
@@ -142,6 +179,7 @@ describe("Desktop AgentRun composition", () => {
         `${configurationRunId}.v1.json`,
         `${mediaRunId}.v1.json`,
       ].sort());
+      expect(await readdir(join(root, "learning-evidence"))).toHaveLength(2);
     } finally {
       await rm(root, { force: true, recursive: true });
     }

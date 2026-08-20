@@ -101,7 +101,14 @@ const libraryRecordSummarySchema = z.object({
 export const agentConfigurationCatalogQuerySchema = z.object({
   library_scope: z.union([z.literal("global"), projectIdSchema]),
   project_id: projectIdSchema.optional(),
-}).strict();
+}).strict().superRefine((query, context) => {
+  if (
+    (query.library_scope === "global" && query.project_id !== undefined) ||
+    (query.library_scope !== "global" && query.project_id !== query.library_scope)
+  ) {
+    context.addIssue({ code: "custom", message: "Configuration catalog scope and project identity must match" });
+  }
+});
 
 export const agentConfigurationCatalogSnapshotSchema = z.object({
   catalog_digest: sha256Schema,

@@ -7,6 +7,8 @@ import {
   verifyAgentConfigurationPlanDigest,
   type AgentConfigurationPlanV1,
 } from "@onepix/agent-contracts";
+import { projectIdSchema } from "@onepix/domain";
+import { z } from "zod";
 
 import { AgentCommandRegistry } from "./command-registry.js";
 import type {
@@ -18,14 +20,36 @@ import {
   AgentExecutionOrchestrator,
   type AgentExecutionClock,
 } from "./orchestrator.js";
+import { agentLearningContextSchema } from "./contracts.js";
 import {
   captureAgentRunStore,
   type AgentRunStorePort,
 } from "./run-store.js";
+import {
+  captureAgentRunSettlement,
+  type AgentRunSettlementPort,
+} from "./sedimentation.js";
 
 export interface AgentCapabilityCatalogDigestPort {
   currentDigest(expectedDigest: string, signal: AbortSignal): Promise<string>;
+  learningScope(expectedDigest: string, signal: AbortSignal): Promise<{
+    readonly library_scope: "global" | `project_${string}`;
+    readonly project_id?: `project_${string}`;
+  }>;
 }
+
+const configurationLearningScopeSchema = z.object({
+  library_scope: z.union([z.literal("global"), projectIdSchema]),
+  project_id: projectIdSchema.optional(),
+}).strict().superRefine((scope, context) => {
+  if (scope.library_scope === "global") {
+    if (scope.project_id !== undefined) {
+      context.addIssue({ code: "custom", message: "Global learning scope cannot name a project" });
+    }
+  } else if (scope.project_id !== scope.library_scope) {
+    context.addIssue({ code: "custom", message: "Project learning scope must bind the same project" });
+  }
+});
 
 export interface AgentCapabilityExecutionPolicyV1 {
   readonly allowed_commands: readonly { readonly id: string; readonly version: string }[];
@@ -39,6 +63,7 @@ export interface AgentCapabilityRunnerDependencies {
   readonly catalog: AgentCapabilityCatalogDigestPort;
   readonly clock: AgentExecutionClock;
   readonly commands: AgentCommandRegistry;
+  readonly settlement: AgentRunSettlementPort;
   readonly skill: AgentCapabilityExecutionPolicyV1;
   readonly store: AgentRunStorePort;
 }
@@ -52,6 +77,7 @@ export class AgentCapabilityRunner {
   readonly #clock: AgentExecutionClock;
   readonly #commands: AgentCommandRegistry;
   readonly #skill: AgentCapabilityExecutionPolicyV1;
+  readonly #settlement: AgentRunSettlementPort;
   readonly #store: AgentRunStorePort;
 
   constructor(dependencies: AgentCapabilityRunnerDependencies) {
@@ -60,6 +86,7 @@ export class AgentCapabilityRunner {
     this.#clock = captured.clock;
     this.#commands = captured.commands;
     this.#skill = captured.skill;
+    this.#settlement = captured.settlement;
     this.#store = captured.store;
   }
 
@@ -83,6 +110,9 @@ export class AgentCapabilityRunner {
         return Object.freeze({ reason: "catalog_changed", status: "replan_required" });
       }
     }
+    const trustedScope = parseConfigurationLearningScope(
+      await this.#catalog.learningScope(plan.catalog_digest, options.signal),
+    );
 
     const receiptArtifacts = new Map<string, {
       readonly artifact_id: string;
@@ -123,6 +153,7 @@ export class AgentCapabilityRunner {
           };
         },
       },
+      settlement: this.#settlement,
       store: this.#store,
       worker: {
         async decide({ task }) {
@@ -182,6 +213,7 @@ export class AgentCapabilityRunner {
       },
       budget: plan.budget,
       goal: plan.goal,
+      learning_context: configurationLearningContext(plan, trustedScope),
       required_artifact_kinds: ["configuration-receipt"],
       run_id: `run_${hash(`run:${plan.digest}`).slice(0, 32)}`,
       schema_version: 1,
@@ -206,9 +238,10 @@ function captureDependencies(dependencies: AgentCapabilityRunnerDependencies): A
   if (
     dependencies === null || typeof dependencies !== "object" || Array.isArray(dependencies) ||
     Reflect.ownKeys(dependencies).some((key) =>
-      key !== "catalog" && key !== "clock" && key !== "commands" && key !== "skill" && key !== "store"
+      key !== "catalog" && key !== "clock" && key !== "commands" && key !== "settlement" && key !== "skill" && key !== "store"
     ) ||
     typeof dependencies.catalog?.currentDigest !== "function" ||
+    typeof dependencies.catalog?.learningScope !== "function" ||
     typeof dependencies.clock?.now !== "function" ||
     !(dependencies.commands instanceof AgentCommandRegistry)
   ) throw new Error("Agent capability runner dependencies are invalid");
@@ -223,9 +256,13 @@ function captureDependencies(dependencies: AgentCapabilityRunnerDependencies): A
     typeof skill.worker_role !== "string" || !/^[a-z][a-z0-9.-]*$/u.test(skill.worker_role)
   ) throw new Error("Agent capability runner Skill must require configuration-receipt");
   return Object.freeze({
-    catalog: Object.freeze({ currentDigest: dependencies.catalog.currentDigest.bind(dependencies.catalog) }),
+    catalog: Object.freeze({
+      currentDigest: dependencies.catalog.currentDigest.bind(dependencies.catalog),
+      learningScope: dependencies.catalog.learningScope.bind(dependencies.catalog),
+    }),
     clock: Object.freeze({ now: dependencies.clock.now.bind(dependencies.clock) }),
     commands: dependencies.commands,
+    settlement: captureAgentRunSettlement(dependencies.settlement),
     skill: Object.freeze({
       allowed_commands: Object.freeze(skill.allowed_commands.map((command) => Object.freeze({ ...command }))),
       completion_artifact_kinds: Object.freeze([...skill.completion_artifact_kinds]),
@@ -235,6 +272,79 @@ function captureDependencies(dependencies: AgentCapabilityRunnerDependencies): A
     }),
     store: captureAgentRunStore(dependencies.store),
   });
+}
+
+function configurationLearningContext(
+  plan: AgentConfigurationPlanV1,
+  trusted: {
+    readonly library_scope: "global" | `project_${string}`;
+    readonly project_id?: `project_${string}`;
+  },
+) {
+  const libraryScope = trusted.library_scope === "global"
+    ? { kind: "global" as const }
+    : { kind: "project" as const, project_id: trusted.library_scope };
+  const commandByKey = new Map<string, { readonly id: string; readonly version: string }>();
+  const templateBundles = new Map<string, unknown>();
+  const taskTemplates = new Map<string, unknown>();
+  const renderStyles = new Map<string, unknown>();
+  for (const step of plan.steps) {
+    commandByKey.set(commandKey(step.command), step.command);
+    const input = plainInput(step.input);
+    if (step.command.id === "render-style.create") {
+      const bundle = input.base_bundle;
+      if (isPlainRecord(bundle)) templateBundles.set(JSON.stringify(bundle), bundle);
+    }
+    if (step.command.id === "render-style.update" || step.command.id === "render-style.remove") {
+      if (typeof input.render_style_id === "string" && Number.isSafeInteger(input.expected_revision)) {
+        renderStyles.set(input.render_style_id, {
+          kind: "managed",
+          render_style_id: input.render_style_id,
+          revision: input.expected_revision,
+        });
+      }
+    }
+    if (step.command.id === "task-template.update" || step.command.id === "task-template.remove") {
+      if (
+        trusted.project_id !== undefined &&
+        typeof input.task_template_id === "string" &&
+        Number.isSafeInteger(input.expected_revision)
+      ) {
+        taskTemplates.set(input.task_template_id, {
+          project_id: trusted.project_id,
+          revision: input.expected_revision,
+          task_template_id: input.task_template_id,
+        });
+      }
+    }
+  }
+  return agentLearningContextSchema.parse({
+    admitted_commands: [...commandByKey.values()],
+    library_scope: libraryScope,
+    render_styles: [...renderStyles.values()],
+    schema_version: 1 as const,
+    skills: [{ id: "configuration-management", version: "1.0.0" as const }],
+    task_templates: [...taskTemplates.values()],
+    template_bundles: [...templateBundles.values()],
+  });
+}
+
+function parseConfigurationLearningScope(raw: unknown): {
+  readonly library_scope: "global" | `project_${string}`;
+  readonly project_id?: `project_${string}`;
+} {
+  const parsed = configurationLearningScopeSchema.parse(raw);
+  if (parsed.library_scope === "global") return Object.freeze({ library_scope: "global" as const });
+  const projectId = projectIdSchema.parse(parsed.library_scope) as `project_${string}`;
+  return Object.freeze({ library_scope: projectId, project_id: projectId });
+}
+
+function plainInput(value: unknown): Readonly<Record<string, unknown>> {
+  return isPlainRecord(value) ? value : {};
+}
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function assertApproval(

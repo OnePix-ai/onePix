@@ -5,6 +5,7 @@ import {
   AgentCommandRegistry,
   AgentExecutionOrchestrator,
   InMemoryAgentRunStore,
+  noopAgentRunSettlement,
   agentArtifactSchema,
   type AgentCommandDefinition,
   type AgentRunRequestV1,
@@ -63,6 +64,18 @@ function request(maxToolCalls = 4): AgentRunRequestV1 {
     },
     budget,
     goal: "Produce two dependent video artifacts.",
+    learning_context: {
+      admitted_commands: [{ id: produceArtifact.id, version: produceArtifact.version }],
+      library_scope: { kind: "global" },
+      render_styles: [],
+      schema_version: 1,
+      skills: [
+        { id: "source-video", version: "1.0.0" },
+        { id: "dependent-video", version: "1.0.0" },
+      ],
+      task_templates: [],
+      template_bundles: [],
+    },
     required_artifact_kinds: ["video"],
     run_id: RUN_ID,
     schema_version: 1,
@@ -159,6 +172,36 @@ function recordingStore() {
 }
 
 describe("Agent manager/worker orchestration", () => {
+  it("isolates post-completion settlement failure after the completed event commits", async () => {
+    const order: string[] = [];
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-15T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      events: { emit(event) { order.push(event.type); } },
+      manager: manager(),
+      settlement: {
+        async recordCompletedRun(run, signal) {
+          expect(run.status).toBe("completed");
+          expect(signal.aborted).toBe(false);
+          order.push("settlement.attempted");
+          throw new Error("private storage detail");
+        },
+      },
+      store: new InMemoryAgentRunStore(),
+      worker: worker(),
+    });
+
+    const run = await orchestrator.run(request(), { signal: new AbortController().signal });
+
+    expect(run.status).toBe("completed");
+    expect(order.slice(-3)).toEqual([
+      "run.completed",
+      "settlement.attempted",
+      "run.settlement-failed",
+    ]);
+  });
+
   it("delegates dependency-ordered workers and completes from verified artifacts", async () => {
     const events: string[] = [];
     const persistedRevisions: number[] = [];
@@ -174,6 +217,7 @@ describe("Agent manager/worker orchestration", () => {
         persistedRevisions.push(persisted.revision);
       } },
       manager: manager(),
+      settlement: noopAgentRunSettlement,
       store,
       worker: worker(),
     });
@@ -207,6 +251,7 @@ describe("Agent manager/worker orchestration", () => {
       clock: { now: () => "2026-08-15T00:00:00.000Z" },
       commands: new AgentCommandRegistry([produceArtifact]),
       manager: manager(),
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
       worker: worker({ failFirst: true }),
     });
@@ -223,6 +268,7 @@ describe("Agent manager/worker orchestration", () => {
       clock: { now: () => "2026-08-15T00:00:00.000Z" },
       commands: new AgentCommandRegistry([produceArtifact]),
       manager: manager(),
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
       worker: worker(),
     });
@@ -244,6 +290,7 @@ describe("Agent manager/worker orchestration", () => {
       clock: { now: () => "2026-08-15T00:00:00.000Z" },
       commands: new AgentCommandRegistry([produceArtifact]),
       manager: { async decide() { managerCalls += 1; throw new Error("unexpected"); } },
+      settlement: noopAgentRunSettlement,
       store,
       worker: worker(),
     });
@@ -263,6 +310,7 @@ describe("Agent manager/worker orchestration", () => {
       clock: { now: () => "2026-08-15T00:00:00.000Z" },
       commands: new AgentCommandRegistry([produceArtifact]),
       manager: manager(),
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
       worker: {
         async decide(_input, options) {
@@ -297,6 +345,7 @@ describe("Agent manager/worker orchestration", () => {
         },
       },
       manager: manager(),
+      settlement: noopAgentRunSettlement,
       store: recorded.port,
       worker: worker(),
     });
@@ -323,6 +372,7 @@ describe("Agent manager/worker orchestration", () => {
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: new AgentCommandRegistry([produceArtifact]),
       manager: manager(),
+      settlement: noopAgentRunSettlement,
       store: recorded.port,
       worker: worker(),
     });
@@ -354,6 +404,7 @@ describe("Agent manager/worker orchestration", () => {
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: new AgentCommandRegistry([produceArtifact]),
       manager: manager(),
+      settlement: noopAgentRunSettlement,
       store: recorded.port,
       worker: worker(),
     });
@@ -373,6 +424,7 @@ describe("Agent manager/worker orchestration", () => {
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: new AgentCommandRegistry([produceArtifact]),
       manager: manager(),
+      settlement: noopAgentRunSettlement,
       store: recorded.port,
       worker: worker(),
     });
@@ -403,6 +455,7 @@ describe("Agent manager/worker orchestration", () => {
           };
         },
       },
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
       worker: worker(),
     });
@@ -438,6 +491,7 @@ describe("Agent manager/worker orchestration", () => {
           };
         },
       },
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
       worker: worker(),
     });
@@ -474,6 +528,7 @@ describe("Agent manager/worker orchestration", () => {
           };
         },
       },
+      settlement: noopAgentRunSettlement,
       store,
       worker: worker(),
     });
@@ -497,6 +552,7 @@ describe("Agent manager/worker orchestration", () => {
       commands: new AgentCommandRegistry([produceArtifact]),
       events: { emit(event) { events.push(event.type); } },
       manager: manager(),
+      settlement: noopAgentRunSettlement,
       store: {
         async get() { return undefined; },
         async put(run) {
@@ -524,6 +580,7 @@ describe("Agent manager/worker orchestration", () => {
       commands: new AgentCommandRegistry([effectful]),
       events: { emit(event) { events.push(event.type); } },
       manager: manager(),
+      settlement: noopAgentRunSettlement,
       store: {
         async get() { return undefined; },
         async put(run) {
@@ -551,6 +608,7 @@ describe("Agent manager/worker orchestration", () => {
         sequences.set(event.run_id, observed);
       } },
       manager: { async decide() { return { code: "quality_failed", retryable: false, schema_version: 1, type: "fail" as const }; } },
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
       worker: worker(),
     });
@@ -573,6 +631,7 @@ describe("Agent manager/worker orchestration", () => {
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: new AgentCommandRegistry([produceArtifact]),
       manager: manager(),
+      settlement: noopAgentRunSettlement,
       worker: worker(),
     };
     expect(() => new AgentExecutionOrchestrator({

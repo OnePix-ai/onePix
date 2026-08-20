@@ -72,7 +72,10 @@ function planningRequest(): AgentConfigurationPlanningRequestV1 {
         status: "active",
         updated_at: "2026-08-20T00:00:00.000Z",
       }],
-      query: { library_scope: "global", project_id: `project_${"a".repeat(26)}` },
+      query: {
+        library_scope: `project_${"a".repeat(26)}`,
+        project_id: `project_${"a".repeat(26)}`,
+      },
       render_style_builtins: [{
         bundle: templateBundleRefSchema.parse({ digest: "b".repeat(64), id: "onepix.16x9.clean", version: "1.0.0" }),
         display_name: "Clean",
@@ -119,6 +122,23 @@ describe("Agent configuration proposal contracts", () => {
       ...planningRequest(),
       agent_session_id: "configuration-owner",
     })).toThrow();
+    expect(() => agentConfigurationPlanningRequestSchema.parse({
+      ...planningRequest(),
+      catalog: {
+        ...planningRequest().catalog,
+        query: { library_scope: "global", project_id: `project_${"a".repeat(26)}` },
+      },
+    })).toThrow(/scope/iu);
+    expect(() => agentConfigurationPlanningRequestSchema.parse({
+      ...planningRequest(),
+      catalog: {
+        ...planningRequest().catalog,
+        query: {
+          library_scope: `project_${"a".repeat(26)}`,
+          project_id: `project_${"b".repeat(26)}`,
+        },
+      },
+    })).toThrow(/scope/iu);
     expect(() => agentConfigurationPlanningRequestSchema.parse({
       ...planningRequest(),
       commands: [...planningRequest().commands, planningRequest().commands[0]],
@@ -238,7 +258,7 @@ describe("Agent configuration proposal contracts", () => {
 
   test("binds project and library scope identity into otherwise identical catalog digests", async () => {
     const { catalog_digest: _digest, ...catalog } = planningRequest().catalog;
-    const globalDigest = await configurationCatalogDigest(catalog);
+    const globalDigest = await configurationCatalogDigest({ ...catalog, query: { library_scope: "global" } });
     const projectDigest = await configurationCatalogDigest({
       ...catalog,
       query: {

@@ -1,10 +1,12 @@
 import { createStandardInput } from "@onepix/application";
+import { desktopBatchCreateInputSchema } from "@onepix/contracts/batch";
 import { templateBundleRefSchema } from "@onepix/domain";
 import { describe, expect, it } from "vitest";
 
 import {
   ManagedAgentExecutionStartPort,
   InMemoryAgentRunStore,
+  noopAgentRunSettlement,
   type AgentRunEventV1,
   type AgentWorkspacePort,
 } from "../src/index.js";
@@ -96,6 +98,7 @@ describe("managed Agent execution start", () => {
           } as const;
         },
       },
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
       async workspaceForRun(runId) {
         workspaceRoots.push(runId);
@@ -134,6 +137,7 @@ describe("managed Agent execution start", () => {
         },
       },
       skills: pipelineSkillResolver,
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
     });
 
@@ -152,6 +156,7 @@ describe("managed Agent execution start", () => {
         async start() { return { pipeline_task_id: "task_agent_managed" }; },
       },
       skills: pipelineSkillResolver,
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
     });
     const key = "9".repeat(64);
@@ -183,6 +188,7 @@ describe("managed Agent execution start", () => {
           } as const;
         },
       },
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
     });
 
@@ -199,11 +205,44 @@ describe("managed Agent execution start", () => {
         async start() { throw new Error("must not start"); },
       },
       skills: pipelineSkillResolver,
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
     });
 
     await port.retryPending({ idempotency_key: "5".repeat(64) });
 
     expect(keys).toEqual(["5".repeat(64)]);
+  });
+
+  it("records batch as the real standard Pipeline instead of its execution envelope", async () => {
+    const pipelines: unknown[] = [];
+    const port = new ManagedAgentExecutionStartPort({
+      delegate: {
+        async retryPending() {},
+        async start() { return { pipeline_task_id: "task_batch_agent_managed" }; },
+      },
+      skills: pipelineSkillResolver,
+      settlement: {
+        async recordCompletedRun(run) { pipelines.push(run.request.learning_context.pipeline); },
+      },
+      store: new InMemoryAgentRunStore(),
+    });
+    const request = {
+      input: desktopBatchCreateInputSchema.parse({
+        configuration: {
+          n_scenes: 3,
+          speech: { mode: "direct", selection, speed: 1, voice_id: "fixture-voice" },
+          text_selection: selection,
+          visual: selection,
+        },
+        schema_version: 2,
+        topics: ["First feature", "Second feature"],
+      }),
+      kind: "batch" as const,
+    };
+
+    await port.start(request, startOptions("7".repeat(64)));
+
+    expect(pipelines).toEqual([{ id: "standard", version: "1.0.0" }]);
   });
 });

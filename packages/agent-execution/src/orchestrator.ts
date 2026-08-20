@@ -17,6 +17,10 @@ import {
   captureAgentRunStore,
   type AgentRunStorePort,
 } from "./run-store.js";
+import {
+  captureAgentRunSettlement,
+  type AgentRunSettlementPort,
+} from "./sedimentation.js";
 
 export interface AgentManagerTurnInput {
   readonly ready_task_ids: readonly string[];
@@ -56,6 +60,7 @@ export interface AgentRunEventV1 {
     | "run.cancelled"
     | "run.completed"
     | "run.failed"
+    | "run.settlement-failed"
     | "run.started"
     | "task.completed"
     | "task.delegated"
@@ -73,6 +78,7 @@ export interface AgentExecutionOrchestratorDependencies {
   readonly commands: AgentCommandRegistry;
   readonly events?: AgentRunEventSink;
   readonly manager: AgentManagerDecisionPort;
+  readonly settlement: AgentRunSettlementPort;
   readonly store: AgentRunStorePort;
   readonly worker: AgentWorkerDecisionPort;
 }
@@ -83,6 +89,7 @@ export class AgentExecutionOrchestrator {
   constructor(dependencies: AgentExecutionOrchestratorDependencies) {
     this.#dependencies = Object.freeze({
       ...dependencies,
+      settlement: captureAgentRunSettlement(dependencies.settlement),
       store: captureAgentRunStore(dependencies.store),
     });
   }
@@ -209,6 +216,7 @@ export class AgentExecutionOrchestrator {
         summary: decision.summary,
       }, this.#dependencies.clock.now());
       await transitions.emit(run, "run.completed");
+      await this.#settleCompletedRun(run, transitions);
       return run;
     }
 
@@ -406,6 +414,27 @@ export class AgentExecutionOrchestrator {
     const failed = exhaustTimeBudget(run, this.#dependencies.clock.now());
     await transitions.emit(failed, "run.failed");
     return failed;
+  }
+
+  async #settleCompletedRun(
+    run: AgentRunV1,
+    transitions: AgentRunTransitions,
+  ): Promise<void> {
+    const signal = AbortSignal.timeout(5_000);
+    try {
+      await Promise.race([
+        this.#dependencies.settlement.recordCompletedRun(run, signal),
+        new Promise<never>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("Agent settlement timed out")), { once: true });
+        }),
+      ]);
+    } catch {
+      try {
+        await transitions.emit(run, "run.settlement-failed");
+      } catch {
+        // The completed run is already authoritative; settlement diagnostics are best effort.
+      }
+    }
   }
 
   async #finalizeWorkerAbort(

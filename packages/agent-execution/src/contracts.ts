@@ -3,7 +3,15 @@ import {
   preflightSafeJsonValue,
   type JsonValue,
 } from "@onepix/agent-contracts";
-import { skillReferenceSchema, toolReferenceSchema } from "@onepix/domain";
+import {
+  pipelineReferenceSchema,
+  projectIdSchema,
+  renderStyleIdSchema,
+  skillReferenceSchema,
+  taskTemplateIdSchema,
+  templateBundleRefSchema,
+  toolReferenceSchema,
+} from "@onepix/domain";
 import { z } from "zod";
 
 const boundedTextSchema = z.string().trim().min(1).max(16_384);
@@ -110,11 +118,82 @@ export const agentApprovalGrantSchema = z.object({
   }
 });
 
+const learningLibraryScopeSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("global") }).strict(),
+  z.object({ kind: z.literal("project"), project_id: projectIdSchema }).strict(),
+]);
+
+const learningTaskTemplateReferenceSchema = z.object({
+  project_id: projectIdSchema,
+  revision: z.number().int().safe().nonnegative(),
+  task_template_id: taskTemplateIdSchema,
+}).strict();
+
+const learningRenderStyleReferenceSchema = z.discriminatedUnion("kind", [
+  z.object({ bundle: templateBundleRefSchema, kind: z.literal("compiled-bundle") }).strict(),
+  z.object({
+    kind: z.literal("managed"),
+    render_style_id: renderStyleIdSchema,
+    revision: z.number().int().safe().nonnegative(),
+  }).strict(),
+]);
+
+const agentLearningContextDataSchema = z.object({
+  admitted_commands: z.array(toolReferenceSchema).min(1).max(64),
+  library_scope: learningLibraryScopeSchema,
+  pipeline: pipelineReferenceSchema.optional(),
+  render_styles: z.array(learningRenderStyleReferenceSchema).max(64),
+  schema_version: z.literal(1),
+  skills: z.array(skillReferenceSchema).min(1).max(64),
+  task_templates: z.array(learningTaskTemplateReferenceSchema).max(64),
+  template_bundles: z.array(templateBundleRefSchema).max(64),
+}).strict().superRefine((context, refinement) => {
+  assertUniqueReferences(context.admitted_commands, "Learning context contains a duplicate command", refinement);
+  assertUniqueReferences(context.skills, "Learning context contains a duplicate Skill", refinement);
+  assertUniqueReferences(context.template_bundles, "Learning context contains a duplicate template bundle", refinement, (entry) => `${entry.id}@${entry.version}:${entry.digest}`);
+  assertUniqueReferences(context.task_templates, "Learning context contains a duplicate task template", refinement, (entry) => entry.task_template_id);
+  assertUniqueReferences(context.render_styles, "Learning context contains a duplicate render style", refinement, (entry) => entry.kind === "managed"
+    ? `managed:${entry.render_style_id}`
+    : `compiled:${entry.bundle.id}@${entry.bundle.version}:${entry.bundle.digest}`);
+  if (context.task_templates.length > 0) {
+    const scope = context.library_scope;
+    if (scope.kind !== "project") {
+      refinement.addIssue({
+        code: "custom",
+        message: "Learning context task templates require the same trusted project scope",
+      });
+    } else if (context.task_templates.some((entry) => entry.project_id !== scope.project_id)) {
+      refinement.addIssue({
+        code: "custom",
+        message: "Learning context task template project drifted from its trusted scope",
+      });
+    }
+  }
+});
+
+export const agentLearningContextSchema = agentLearningContextDataSchema.transform((context) =>
+  deepFreeze(context)
+);
+
+function assertUniqueReferences<T>(
+  values: readonly T[],
+  message: string,
+  context: z.RefinementCtx,
+  key: (value: T) => string = (value) => {
+    const reference = value as { readonly id: string; readonly version: string };
+    return `${reference.id}@${reference.version}`;
+  },
+): void {
+  const keys = values.map(key);
+  if (new Set(keys).size !== keys.length) context.addIssue({ code: "custom", message });
+}
+
 export const agentRunRequestSchema = z.object({
   approval: agentApprovalGrantSchema,
   autonomy: agentAutonomyPolicySchema,
   budget: budgetPolicySchema,
   goal: boundedTextSchema,
+  learning_context: agentLearningContextSchema,
   required_artifact_kinds: z.array(artifactKindSchema).min(1).max(32),
   run_id: runIdSchema,
   schema_version: z.literal(1),
@@ -122,6 +201,18 @@ export const agentRunRequestSchema = z.object({
 }).strict().superRefine((request, context) => {
   if (JSON.stringify(request.approval.budget) !== JSON.stringify(request.budget)) {
     context.addIssue({ code: "custom", message: "Agent run budget does not match the approval grant" });
+  }
+  const referenceKey = (reference: { readonly id: string; readonly version: string }) =>
+    `${reference.id}@${reference.version}`;
+  const expectedSkills = [...new Set(request.tasks.map((task) => referenceKey(task.skill)))].sort();
+  const actualSkills = request.learning_context.skills.map(referenceKey).sort();
+  const expectedCommands = [...new Set(request.tasks.flatMap((task) => task.allowed_commands.map(referenceKey)))].sort();
+  const actualCommands = request.learning_context.admitted_commands.map(referenceKey).sort();
+  if (JSON.stringify(expectedSkills) !== JSON.stringify(actualSkills)) {
+    context.addIssue({ code: "custom", message: "Agent run learning context Skill grant drifted from its tasks" });
+  }
+  if (JSON.stringify(expectedCommands) !== JSON.stringify(actualCommands)) {
+    context.addIssue({ code: "custom", message: "Agent run learning context command grant drifted from its tasks" });
   }
 });
 
@@ -247,7 +338,7 @@ export function parseAgentRunRequest(value: unknown): AgentRunRequestV1 {
     }
   }
   assertAcyclic(request.tasks);
-  return request;
+  return deepFreeze(structuredClone(request));
 }
 
 function assertAcyclic(tasks: readonly AgentTaskV1[]): void {
@@ -270,6 +361,7 @@ export type AgentApprovalGrantV1 = z.infer<typeof agentApprovalGrantSchema>;
 export type AgentAutonomyPolicyV1 = z.infer<typeof agentAutonomyPolicySchema>;
 export type AgentCommandObservationV1 = z.infer<typeof agentCommandObservationSchema>;
 export type AgentCommandRequestV1 = z.infer<typeof agentCommandRequestSchema>;
+export type AgentLearningContextV1 = z.infer<typeof agentLearningContextSchema>;
 export type AgentRunRequestV1 = z.infer<typeof agentRunRequestSchema>;
 export type AgentRunV1 = z.infer<typeof agentRunSchema>;
 export type AgentTaskRecordV1 = z.infer<typeof agentTaskRecordSchema>;
@@ -277,3 +369,12 @@ export type AgentTaskV1 = z.infer<typeof agentTaskSchema>;
 export type ManagerDecisionV1 = z.infer<typeof managerDecisionSchema>;
 export type WorkerDecisionV1 = z.infer<typeof workerDecisionSchema>;
 export type RelativeWorkspacePath = z.infer<typeof relativeWorkspacePathSchema>;
+
+function deepFreeze<T>(value: T, visited = new WeakSet<object>()): T {
+  if (value === null || typeof value !== "object" || visited.has(value)) return value;
+  visited.add(value);
+  for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(value))) {
+    if ("value" in descriptor) deepFreeze(descriptor.value, visited);
+  }
+  return Object.freeze(value);
+}

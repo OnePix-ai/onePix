@@ -4,6 +4,7 @@ export {
   agentAutonomyPolicySchema,
   agentCommandObservationSchema,
   agentCommandRequestSchema,
+  agentLearningContextSchema,
   agentRunRequestSchema,
   agentRunSchema,
   agentTaskRecordSchema,
@@ -17,6 +18,7 @@ export {
   type AgentAutonomyPolicyV1,
   type AgentCommandObservationV1,
   type AgentCommandRequestV1,
+  type AgentLearningContextV1,
   type AgentRunRequestV1,
   type AgentRunV1,
   type AgentTaskRecordV1,
@@ -67,6 +69,24 @@ export {
   captureAgentRunStore,
   type AgentRunStorePort,
 } from "./run-store.js";
+
+export {
+  AgentSedimentationService,
+  InMemoryAgentLearningEvidenceStore,
+  agentLearningEvidenceSchema,
+  agentLearningEvidenceStateCodec,
+  agentLearningEvidenceStateSchema,
+  agentLearningPublicationSchema,
+  captureAgentLearningEvidenceStore,
+  captureAgentRunSettlement,
+  noopAgentRunSettlement,
+  type AgentLearningEvidenceStateV1,
+  type AgentLearningEvidenceStorePort,
+  type AgentLearningEvidenceV1,
+  type AgentLearningPublicationV1,
+  type AgentRunSettlementPort,
+  type AgentSedimentationLibraryPort,
+} from "./sedimentation.js";
 
 export {
   createPipelineCommandDefinition,

@@ -1,6 +1,9 @@
 export {
   MAX_JSON_BYTES,
   StorageFailure,
+  ensureTasksRoot,
+  readPrivateAtomicJson,
+  validateTasksRoot,
   writeAtomicCanonicalJson,
   writeAtomicJson,
 } from "./atomic-json.js";

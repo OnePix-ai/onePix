@@ -28,10 +28,15 @@ import {
   captureAgentRunStore,
   type AgentRunStorePort,
 } from "./run-store.js";
+import {
+  captureAgentRunSettlement,
+  type AgentRunSettlementPort,
+} from "./sedimentation.js";
 
 export interface ManagedAgentExecutionStartDependencies {
   readonly delegate: AgentExecutionStartPort;
   readonly events?: AgentRunEventSink;
+  readonly settlement: AgentRunSettlementPort;
   readonly skills: ManagedAgentSkillExecutionResolver;
   readonly store: AgentRunStorePort;
   readonly workspaceForRun?: (runId: string) => Promise<AgentWorkspacePort>;
@@ -75,6 +80,7 @@ export class ManagedAgentExecutionStartPort implements AgentExecutionStartPort {
   constructor(dependencies: ManagedAgentExecutionStartDependencies) {
     this.#dependencies = Object.freeze({
       ...dependencies,
+      settlement: captureAgentRunSettlement(dependencies.settlement),
       store: captureAgentRunStore(dependencies.store),
     });
   }
@@ -184,6 +190,7 @@ export class ManagedAgentExecutionStartPort implements AgentExecutionStartPort {
           };
         },
       },
+      settlement: this.#dependencies.settlement,
       store: this.#dependencies.store,
       worker: {
         async decide({ task }) {
@@ -233,6 +240,16 @@ export class ManagedAgentExecutionStartPort implements AgentExecutionStartPort {
       },
       budget: approval.budget,
       goal: "Execute the user-approved onePix creation plan.",
+      learning_context: {
+        admitted_commands: policy.allowed_commands,
+        library_scope: { kind: "global" },
+        pipeline: pipelineFor(request.kind),
+        render_styles: [],
+        schema_version: 1,
+        skills: [skill],
+        task_templates: [],
+        template_bundles: mediaTemplateBundles(request),
+      },
       required_artifact_kinds: policy.completion_artifact_kinds,
       run_id: runId,
       schema_version: 1,
@@ -276,4 +293,18 @@ function skillFor(kind: AgentExecutionRequestV1["kind"]): string {
     case "action-transfer": return "action-transfer";
     case "batch": return "batch";
   }
+}
+
+function pipelineFor(kind: AgentExecutionRequestV1["kind"]) {
+  return Object.freeze({
+    id: kind === "batch" ? "standard" : kind,
+    version: "1.0.0" as const,
+  });
+}
+
+function mediaTemplateBundles(request: AgentExecutionRequestV1) {
+  if (request.kind === "standard" || request.kind === "asset-based") {
+    return [request.input.template];
+  }
+  return [];
 }

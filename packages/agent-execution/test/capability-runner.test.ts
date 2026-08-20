@@ -6,6 +6,7 @@ import {
   AgentCapabilityRunner,
   AgentCommandRegistry,
   InMemoryAgentRunStore,
+  noopAgentRunSettlement,
   type AgentApprovalGrantV1,
   type AgentCommandDefinition,
 } from "../src/index.js";
@@ -95,7 +96,12 @@ function approval(digest: string, commands = ["task-template.create", "library.d
   };
 }
 
-function runner(options: { catalog?: string; corruptReceipt?: boolean; semanticFailure?: boolean } = {}) {
+function runner(options: {
+  catalog?: string;
+  corruptReceipt?: boolean;
+  learningScope?: { readonly library_scope: "global" | `project_${string}`; readonly project_id?: `project_${string}` };
+  semanticFailure?: boolean;
+} = {}) {
   const calls: { id: string; input: unknown; key?: string }[] = [];
   const catalogReads: string[] = [];
   const registered = definitions(calls);
@@ -118,9 +124,10 @@ function runner(options: { catalog?: string; corruptReceipt?: boolean; semanticF
       catalog: { async currentDigest(expectedDigest) {
         catalogReads.push(expectedDigest);
         return options.catalog ?? CATALOG;
-      } },
+      }, async learningScope() { return options.learningScope ?? { library_scope: "global" as const }; } },
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: new AgentCommandRegistry(registered),
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
       skill: {
         allowed_commands: registered.map(({ id, version }) => ({ id, version })),
@@ -288,9 +295,13 @@ describe("AgentCapabilityRunner", () => {
     const calls: { id: string; input: unknown; key?: string }[] = [];
     const registered = definitions(calls);
     expect(() => new AgentCapabilityRunner({
-      catalog: { async currentDigest() { return CATALOG; } },
+      catalog: {
+        async currentDigest() { return CATALOG; },
+        async learningScope() { return { library_scope: "global" as const }; },
+      },
       clock: { now: () => "2026-08-20T00:00:00.000Z" },
       commands: new AgentCommandRegistry(registered),
+      settlement: noopAgentRunSettlement,
       store: new InMemoryAgentRunStore(),
       skill: {
         allowed_commands: registered.map(({ id, version }) => ({ id, version })),
@@ -300,6 +311,22 @@ describe("AgentCapabilityRunner", () => {
         worker_role: "configuration-management-worker",
       },
     })).toThrow(/configuration-receipt/iu);
+  });
+
+  test("rejects a catalog learning scope whose project identity is not exact", async () => {
+    const frozen = await plan();
+    const harness = runner({
+      learningScope: {
+        library_scope: `project_${"a".repeat(26)}`,
+        project_id: `project_${"b".repeat(26)}`,
+      },
+    });
+    await expect(harness.value.executeApproved(
+      frozen,
+      approval(frozen.digest),
+      { signal: new AbortController().signal },
+    )).rejects.toThrow(/scope/iu);
+    expect(harness.calls).toEqual([]);
   });
 
   test("honours cancellation and pre-admits the complete command budget", async () => {
