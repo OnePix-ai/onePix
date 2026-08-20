@@ -1,10 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, expectTypeOf, test } from "vitest";
 import { z } from "zod";
 
 import { portableJsonSchemaSchema } from "@onepix/agent-contracts";
 import {
   SkillRegistry,
   skillManifestSchema,
+  type SkillExecutionPolicyV1,
   type SkillManifestV1,
 } from "@onepix/skills";
 import {
@@ -67,6 +68,10 @@ function serializedStringBytes(value: string): number {
 }
 
 describe("SkillManifestV1", () => {
+  test("requires execution in its public TypeScript contract", () => {
+    expectTypeOf<SkillManifestV1["execution"]>().toEqualTypeOf<SkillExecutionPolicyV1>();
+  });
+
   test("parses a strict data-only manifest", () => {
     const parsed: SkillManifestV1 = skillManifestSchema.parse(manifest());
 

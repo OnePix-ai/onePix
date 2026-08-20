@@ -42,6 +42,13 @@ function memory(overrides: Record<string, unknown> = {}): ManagedLibraryRecordV1
 function manifest() {
   return {
     allowed_tools: [],
+    execution: {
+      allowed_commands: [{ id: "library.read", version: "1.0.0" }],
+      completion_artifact_kinds: ["configuration-receipt"],
+      max_retries: 1,
+      max_turns: 8,
+      worker_role: "library-notes-worker",
+    },
     id: "library.notes",
     input_schema: { type: "object" as const },
     instructions: "Summarize the supplied library entry.",

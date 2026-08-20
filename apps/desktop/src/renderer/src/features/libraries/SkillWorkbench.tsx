@@ -226,6 +226,7 @@ function SkillEditor({ approvalReady = false, api, detail, onApplied, pendingAct
   const [pipelineId, setPipelineId] = useState(manifest?.pipeline?.id ?? "");
   const [pipelineVersion, setPipelineVersion] = useState(manifest?.pipeline?.version ?? "1.0.0");
   const [toolsJson, setToolsJson] = useState(JSON.stringify(manifest?.allowed_tools ?? [], null, 2));
+  const [executionJson, setExecutionJson] = useState(manifest?.execution === undefined ? "" : JSON.stringify(manifest.execution, null, 2));
   const [scopes, setScopes] = useState(manifest?.retrieval_scopes?.join(", ") ?? "");
   const [inputJson, setInputJson] = useState(JSON.stringify(manifest?.input_schema ?? { additionalProperties: false, properties: {}, type: "object" }, null, 2));
   const [outputJson, setOutputJson] = useState(JSON.stringify(manifest?.output_schema ?? { additionalProperties: false, properties: {}, type: "object" }, null, 2));
@@ -238,12 +239,14 @@ function SkillEditor({ approvalReady = false, api, detail, onApplied, pendingAct
   const parsedInput = parseJson(inputJson);
   const parsedOutput = parseJson(outputJson);
   const parsedTools = parseJson(toolsJson);
-  const invalidJson = !parsedInput.ok || !parsedOutput.ok || !parsedTools.ok || !Array.isArray(parsedTools.value);
-  const parsedManifest = invalidJson || !parsedInput.ok || !parsedOutput.ok || !parsedTools.ok
+  const parsedExecution = parseJson(executionJson);
+  const invalidJson = !parsedInput.ok || !parsedOutput.ok || !parsedTools.ok || !parsedExecution.ok || !Array.isArray(parsedTools.value);
+  const parsedManifest = invalidJson || !parsedInput.ok || !parsedOutput.ok || !parsedTools.ok || !parsedExecution.ok
     ? undefined
     : skillManifestSchema.safeParse({
       ...(manifest?.approval_policy === undefined ? {} : { approval_policy: manifest.approval_policy }),
       allowed_tools: parsedTools.value,
+      execution: parsedExecution.value,
       id: skillId,
       input_schema: parsedInput.value,
       ...(manifest?.input_schema_id === undefined ? {} : { input_schema_id: manifest.input_schema_id }),
@@ -309,6 +312,7 @@ function SkillEditor({ approvalReady = false, api, detail, onApplied, pendingAct
       <label>{t("skill.pipelineId")}<input className="library-control" onChange={(event) => setPipelineId(event.currentTarget.value)} value={pipelineId} /></label>
       <label>{t("skill.pipelineVersion")}<input className="library-control" onChange={(event) => setPipelineVersion(event.currentTarget.value)} value={pipelineVersion} /></label>
       <label>{t("skill.tools")}<textarea onChange={(event) => setToolsJson(event.currentTarget.value)} rows={5} value={toolsJson} /></label>
+      <label>{t("skill.executionPolicy")}<textarea onChange={(event) => setExecutionJson(event.currentTarget.value)} rows={8} value={executionJson} /></label>
       <label>{t("skill.scopes")}<input className="library-control" onChange={(event) => setScopes(event.currentTarget.value)} value={scopes} /></label>
       <label>{t("skill.inputSchema")}<textarea onChange={(event) => setInputJson(event.currentTarget.value)} rows={8} value={inputJson} /></label>
       <label>{t("skill.outputSchema")}<textarea onChange={(event) => setOutputJson(event.currentTarget.value)} rows={8} value={outputJson} /></label>
@@ -336,6 +340,7 @@ function SkillEditor({ approvalReady = false, api, detail, onApplied, pendingAct
                 setPipelineId(current.pipeline?.id ?? "");
                 setPipelineVersion(current.pipeline?.version ?? "1.0.0");
                 setToolsJson(JSON.stringify(current.allowed_tools, null, 2));
+                setExecutionJson(JSON.stringify(current.execution, null, 2));
                 setScopes(current.retrieval_scopes?.join(", ") ?? "");
                 setInputJson(JSON.stringify(current.input_schema, null, 2));
                 setOutputJson(JSON.stringify(current.output_schema, null, 2));

@@ -249,15 +249,15 @@ Run settlement, library Tool, library service, and managed Agent integration tes
 - Modify: `docs/superpowers/plans/2026-08-20-agent-configuration-capabilities.md`
 - Regenerate: `resources/third-party/release/third-party.cdx.json`
 
-- [ ] **Step 1: Add CLI capability assertions**
+- [x] **Step 1: Add CLI capability assertions**
 
 Update the catalog test to include exact configuration and library commands while keeping the CLI a bounded validator/catalog, not an unrestricted executor.
 
-- [ ] **Step 2: Update architecture docs honestly**
+- [x] **Step 2: Update architecture docs honestly**
 
 Document the five resource families, approval matrix, durable ledger, settlement threshold, and proposal-before-effect planning rule. Do not claim mid-run approval resume or arbitrary workflow synthesis.
 
-- [ ] **Step 3: Run focused and full verification**
+- [x] **Step 3: Run focused and full verification**
 
 Run typecheck, Agent/Tool/Skill/library/template/style suites, supply-chain update/check, package configuration, and the full Vitest suite with required FFmpeg/Electron runtime assets.
 

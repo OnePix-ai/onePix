@@ -131,7 +131,7 @@ export class SkillRegistry {
         throw new UnknownToolError();
       }
     }
-    if (this.#commands !== undefined && manifest.execution !== undefined) {
+    if (this.#commands !== undefined) {
       for (const command of manifest.execution.allowed_commands) {
         if (!this.#commands.has(`${command.id}@${command.version}`)) {
           throw new UnknownAgentCommandError();

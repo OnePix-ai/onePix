@@ -12,26 +12,59 @@ import {
 } from "@onepix/tools";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 
+const mediaExecutionCommands = Object.freeze([
+  Object.freeze({ id: "pipeline.execute", version: "1.0.0" }),
+  Object.freeze({ id: "workspace.list", version: "1.0.0" }),
+  Object.freeze({ id: "workspace.read-text", version: "1.0.0" }),
+  Object.freeze({ id: "workspace.write-text", version: "1.0.0" }),
+]);
+
+function reviewedExecution(allowedCommands, completionArtifactKinds, workerRole) {
+  return Object.freeze({
+    allowedCommands: Object.freeze(allowedCommands),
+    completionArtifactKinds: Object.freeze(completionArtifactKinds),
+    maxRetries: 1,
+    maxTurns: 8,
+    workerRole,
+  });
+}
+
 const reviewedSkills = Object.freeze({
   "action-transfer": Object.freeze({
+    execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "action-transfer-worker"),
     executionKind: "action-transfer",
     file: "action-transfer.v1.json",
     pipeline: "action-transfer",
     tools: Object.freeze(["media.process", "media.render"]),
   }),
   "asset-based": Object.freeze({
+    execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "asset-based-worker"),
     executionKind: "asset-based",
     file: "asset-based.v1.json",
     pipeline: "asset-based",
     tools: Object.freeze(["media.process", "media.render"]),
   }),
   batch: Object.freeze({
+    execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "batch-worker"),
     executionKind: "batch",
     file: "batch.v1.json",
     pipeline: "standard",
     tools: Object.freeze(["media.process", "media.render", "speech.synthesize"]),
   }),
   "configuration-management": Object.freeze({
+    execution: reviewedExecution([
+      { id: "task-template.list", version: "1.0.0" },
+      { id: "task-template.create", version: "1.0.0" },
+      { id: "task-template.update", version: "1.0.0" },
+      { id: "task-template.remove", version: "1.0.0" },
+      { id: "render-style.list", version: "1.0.0" },
+      { id: "render-style.create", version: "1.0.0" },
+      { id: "render-style.update", version: "1.0.0" },
+      { id: "render-style.remove", version: "1.0.0" },
+      { id: "library.read", version: "1.0.0" },
+      { id: "library.draft-upsert", version: "1.0.0" },
+      { id: "library.change-request", version: "1.0.0" },
+    ], ["configuration-receipt"], "configuration-management-worker"),
     executionKind: "configuration-management",
     file: "configuration-management.v1.json",
     inputSchemaId: "onepix.configuration-management.request.v1",
@@ -52,18 +85,25 @@ const reviewedSkills = Object.freeze({
     ]),
   }),
   "digital-human": Object.freeze({
+    execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "digital-human-worker"),
     executionKind: "digital-human",
     file: "digital-human.v1.json",
     pipeline: "digital-human",
     tools: Object.freeze(["media.process", "media.render", "speech.synthesize"]),
   }),
   "image-to-video": Object.freeze({
+    execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "image-to-video-worker"),
     executionKind: "image-to-video",
     file: "image-to-video.v1.json",
     pipeline: "image-to-video",
     tools: Object.freeze(["media.process", "media.render"]),
   }),
   "library-management": Object.freeze({
+    execution: reviewedExecution([
+      { id: "library.read", version: "1.0.0" },
+      { id: "library.draft-upsert", version: "1.0.0" },
+      { id: "library.change-request", version: "1.0.0" },
+    ], ["configuration-receipt"], "library-management-worker"),
     executionKind: "library-management",
     file: "library-management.v1.json",
     inputSchemaId: "onepix.library-management.request.v1",
@@ -76,6 +116,7 @@ const reviewedSkills = Object.freeze({
     ]),
   }),
   "script-to-video": Object.freeze({
+    execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "script-to-video-worker"),
     executionKind: "standard",
     file: "script-to-video.v1.json",
     pipeline: "standard",
@@ -200,12 +241,13 @@ function validateReviewedManifest(fileName, manifest) {
     : manifest.pipeline?.id === reviewed?.pipeline && manifest.pipeline?.version === "1.0.0";
   const expectedInputSchemaId = reviewed?.inputSchemaId ?? `onepix.execution.${manifest.id}.v1`;
   const expectedRetrievalScopes = reviewed?.retrievalScopes ?? retrievalScopes;
-  const configurationExecutionMatches = manifest.id !== "configuration-management" || (
-    canonicalJson(manifest.execution?.allowed_commands.map(({ id }) => id) ?? []) ===
-      canonicalJson(reviewed.tools) &&
-    canonicalJson(manifest.execution?.completion_artifact_kinds ?? []) ===
-      canonicalJson(["configuration-receipt"])
-  );
+  const executionMatches = manifest.execution !== undefined &&
+    canonicalJson(manifest.execution.allowed_commands) === canonicalJson(reviewed?.execution.allowedCommands) &&
+    canonicalJson(manifest.execution.completion_artifact_kinds) ===
+      canonicalJson(reviewed?.execution.completionArtifactKinds) &&
+    manifest.execution.worker_role === reviewed?.execution.workerRole &&
+    manifest.execution.max_turns === reviewed?.execution.maxTurns &&
+    manifest.execution.max_retries === reviewed?.execution.maxRetries;
   if (
     reviewed === undefined ||
     reviewed.file !== fileName ||
@@ -213,7 +255,7 @@ function validateReviewedManifest(fileName, manifest) {
     manifest.version !== "1.0.0" ||
     manifest.approval_policy !== "explicit-before-start" ||
     !pipelineMatches ||
-    !configurationExecutionMatches ||
+    !executionMatches ||
     manifest.input_schema_id !== expectedInputSchemaId ||
     manifest.output_schema_id !== "onepix.agent.plan-candidate.v2" ||
     canonicalJson(manifest.retrieval_scopes ?? []) !== canonicalJson(expectedRetrievalScopes) ||

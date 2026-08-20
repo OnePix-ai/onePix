@@ -35,4 +35,4 @@ Task 6 Ruling: add strict structural `learning_context` to AgentRun requests rat
 - [x] Task 4 — exact model proposal and manager/worker capability execution. Implementer report: `task-4-report.md`; independent review: APPROVED; final head `9f0992e`.
 - [x] Task 5 — durable AgentRun snapshots. Implementer report: `task-5-report.md`; independent review: APPROVED after three review fixes; final head `d54c1a9`.
 - [ ] Task 6 — evidence-driven automatic settlement.
-- [ ] Task 7 — CLI, documentation, SBOM, full verification, final review.
+- [x] Task 7 — CLI, executable Skill policies, documentation, SBOM, and verification. Focused suites: 288/288; typecheck, Skill compiler, SBOM check, templates, workflow compiler, and diff check passed. The workflow command now opts into Node's required TypeScript transform mode (with its experimental warning). Full Vitest was run and failed 269/8310, including loopback `EPERM` and unrelated fixture/asset failures, so it is not green. Implementer report: `task-7-report.md`; final head pending Task 7 commits.

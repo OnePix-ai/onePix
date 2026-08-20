@@ -25,6 +25,13 @@ const toolDefinition: ToolDefinition<{ value: string }, { value: string }> = {
 function manifest(id: string, version = "1.0.0") {
   return {
     allowed_tools: [{ id: toolDefinition.id, version: toolDefinition.version }],
+    execution: {
+      allowed_commands: [{ id: toolDefinition.id, version: toolDefinition.version }],
+      completion_artifact_kinds: ["generated-content"],
+      max_retries: 1,
+      max_turns: 8,
+      worker_role: "content-generation-worker",
+    },
     id,
     input_schema: { type: "string" },
     instructions: `Use ${id} declaratively.`,

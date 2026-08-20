@@ -31,9 +31,9 @@ creation request into one manager delegation to one workflow worker. The same
 orchestrator accepts dependency graphs with multiple workers, so additional
 decomposition does not require a second execution architecture.
 
-## Skills and commands
+## Skills, commands, and configuration
 
-The six built-in workflow Skills are executable policies:
+The eight built-in Skills are bounded executable policies:
 
 - `script-to-video@1.0.0`
 - `asset-based@1.0.0`
@@ -41,11 +41,13 @@ The six built-in workflow Skills are executable policies:
 - `image-to-video@1.0.0`
 - `action-transfer@1.0.0`
 - `batch@1.0.0`
+- `configuration-management@1.0.0`
+- `library-management@1.0.0`
 
 Every Skill declares its allowed commands, required completion artifact kinds,
 worker role, turn ceiling, and retry ceiling. Skills remain immutable JSON and
-cannot contain executable code. The initial command surface is deliberately
-small:
+cannot contain executable code, scripts, entrypoints, or automatic activation.
+The fifteen-command catalog is deliberately bounded:
 
 | Command | Effect | Boundary |
 |---|---|---|
@@ -53,6 +55,20 @@ small:
 | `workspace.list@1.0.0` | Read only | Lists bounded entries in one run workspace |
 | `workspace.read-text@1.0.0` | Read only | Reads bounded UTF-8 text with digest and truncation evidence |
 | `workspace.write-text@1.0.0` | Local write | Atomically writes bounded UTF-8 text to a preallocated path |
+| `task-template.list/create/update/remove@1.0.0` | Typed configuration read/write | Utility-owned task-template service |
+| `render-style.list/create/update/remove@1.0.0` | Typed configuration read/write | Utility-owned render-style service |
+| `library.read/draft-upsert/change-request@1.0.0` | Bounded library read/draft/proposal | Utility-owned Library service |
+
+The configuration resource families are task templates, render styles, Memory,
+Knowledge, and Skills. One Utility-owned configuration service is the mutation
+boundary shared by manual RPC and Agent commands; neither owns an independent
+write path. The configuration Agent is composed in Utility, but this increment
+adds no conversational settings IPC or UI.
+
+Configuration planning is proposal-before-effect: bounded catalog snapshots are
+translated into an exact typed DAG, its digest and budget receive root approval,
+and deterministic manager/workers execute only that frozen plan. There is no
+arbitrary workflow synthesis and no mid-run approval-resume claim.
 
 Pipeline nodes remain deterministic internals. A node becomes an Agent command
 only when it has a stable schema, a useful standalone result, and an owned
@@ -76,9 +92,15 @@ file command. No model receives a raw filesystem object.
 ## Approval and completion
 
 The plan review is the root authorization for the declared workflow and budget.
-Safe local reads and already-allocated local writes may proceed inside that
-envelope. External cost, destructive action, target expansion, or budget
-expansion requires an explicit approval decision.
+Safe local reads may proceed inside the grant. Creates, updates, removes, and
+draft writes require exact root approval. Library activate, disable, delete,
+and restore actions stay change requests requiring explicit human handling.
+
+| Operation | Approval boundary |
+|---|---|
+| Read | Within the approved grant |
+| Create/update/remove/draft write | Exact root approval for the typed command bundle |
+| Library activate/disable/delete/restore | Change request and explicit human handling |
 
 The model saying “done” is not sufficient. The orchestrator finishes only when
 all tasks succeeded, required artifact kinds exist, worker artifacts pass the
@@ -108,9 +130,15 @@ The planning model sees bounded retrieved content as untrusted reference data.
 
 Agent planning sessions are persisted under the user-data root. An
 `awaiting_approval` plan is replayed and revalidated after restart; stale plans
-must be revised. Agent execution uses strict `AgentRunV1` JSON for its run and
-task ledger, stable IDs, immutable command observations, and deterministic event
-ordering.
+must be revised. Agent execution uses strict `AgentRunV1` JSON snapshots, stored
+before observable events. Terminal and `awaiting_approval` states persist even
+when no event is emitted; IDs, observations, and event ordering remain
+deterministic.
+
+Successful runs may settle durable learning only after two distinct successful
+runs have the same trusted structural facts. Only Memory may become active;
+Knowledge remains disabled and Skills remain draft/declarative. Stored evidence
+excludes prompts, content, secrets, paths, and raw command inputs.
 
 ## CLI boundary
 

@@ -523,6 +523,13 @@ test("validates an Agent Skill, approves activation, and restores exact built-in
     const semanticValidation = await page.evaluate(async () => {
       const manifest = (id: string) => ({
         allowed_tools: [{ id: "library.read", version: "1.0.0" }],
+        execution: {
+          allowed_commands: [{ id: "library.read", version: "1.0.0" }],
+          completion_artifact_kinds: ["configuration-receipt"],
+          max_retries: 1,
+          max_turns: 8,
+          worker_role: "library-management-worker",
+        },
         id,
         input_schema: { additionalProperties: false, properties: {}, type: "object" },
         instructions: "Exercise deterministic semantic validation.",

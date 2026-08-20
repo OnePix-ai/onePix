@@ -116,7 +116,7 @@
     "test:visual": "playwright test tests/visual/templates.electron.spec.ts",
     "templates:check": "node scripts/compile-templates.mjs --check",
     "templates:write": "node scripts/compile-templates.mjs --write --accept-reviewed-output",
-    "workflow:compile:check": "node --import ./scripts/register-typescript-relative-loader.mjs scripts/compile-workflows.mjs --check",
+    "workflow:compile:check": "node --experimental-transform-types --import ./scripts/register-typescript-relative-loader.mjs scripts/compile-workflows.mjs --check",
     "workflow:compile:write": "node --import ./scripts/register-typescript-relative-loader.mjs scripts/compile-workflows.mjs --write --accept-reviewed-output",
     "workflow:import:check": "node --import ./scripts/register-typescript-relative-loader.mjs scripts/import-workflows.mjs --check",
     "workflow:import:write": "node --import ./scripts/register-typescript-relative-loader.mjs scripts/import-workflows.mjs --write --accept-reviewed-output",

@@ -80,7 +80,7 @@ function io(files: Readonly<Record<string, string>> = {}) {
 }
 
 describe("onePix Agent CLI boundary", () => {
-  it("prints the stable workflow and command capability catalog", async () => {
+  it("prints the exact sorted reviewed Skill and command capability catalog", async () => {
     const harness = io();
 
     const code = await runAgentCli(["capabilities"], harness.io);
@@ -88,7 +88,18 @@ describe("onePix Agent CLI boundary", () => {
     expect(code).toBe(0);
     expect(JSON.parse(harness.stdout.join(""))).toEqual({
       commands: [
+        "library.change-request@1.0.0",
+        "library.draft-upsert@1.0.0",
+        "library.read@1.0.0",
         "pipeline.execute@1.0.0",
+        "render-style.create@1.0.0",
+        "render-style.list@1.0.0",
+        "render-style.remove@1.0.0",
+        "render-style.update@1.0.0",
+        "task-template.create@1.0.0",
+        "task-template.list@1.0.0",
+        "task-template.remove@1.0.0",
+        "task-template.update@1.0.0",
         "workspace.list@1.0.0",
         "workspace.read-text@1.0.0",
         "workspace.write-text@1.0.0",
@@ -98,8 +109,10 @@ describe("onePix Agent CLI boundary", () => {
         "action-transfer@1.0.0",
         "asset-based@1.0.0",
         "batch@1.0.0",
+        "configuration-management@1.0.0",
         "digital-human@1.0.0",
         "image-to-video@1.0.0",
+        "library-management@1.0.0",
         "script-to-video@1.0.0",
       ],
     });

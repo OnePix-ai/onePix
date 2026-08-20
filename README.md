@@ -274,6 +274,20 @@ paths converge on the same deterministic Pipeline. See
 [Agent-native Generation](docs/agent-planning.md) for command, file, approval,
 completion, Provider, recovery, and CLI boundaries.
 
+The Agent catalog contains eight executable declarative Skills and fifteen
+CLI-visible commands across task templates, render styles, Memory, Knowledge,
+and Skills. Manual RPC and Agent commands share one Utility-owned configuration
+service. Configuration changes use bounded snapshot -> typed DAG ->
+digest-bound approval -> deterministic manager/workers; this release adds no
+conversational settings UI, arbitrary workflow synthesis, mid-run approval
+resume, auto-activation, or independent mutation path. File commands remain
+inside the allocated run workspace, and Pipeline nodes stay internal unless
+they have a stable standalone schema and an owned application port.
+AgentRun snapshots are durable before observable events; automatic settlement
+needs two distinct successful runs with the same trusted structural facts, and
+can activate only Memory (Knowledge stays disabled; Skills stay declarative
+drafts).
+
 Inspect the executable Skill/command catalog or validate an
 `AgentRunRequestV1` JSON artifact without executing effects:
 

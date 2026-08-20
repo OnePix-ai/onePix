@@ -74,6 +74,13 @@ const skillToolDefinition: ToolDefinition<{ prompt: string }, { text: string }> 
 function skillManifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     allowed_tools: [{ id: skillToolDefinition.id, version: skillToolDefinition.version }],
+    execution: {
+      allowed_commands: [{ id: skillToolDefinition.id, version: skillToolDefinition.version }],
+      completion_artifact_kinds: ["generated-content"],
+      max_retries: 1,
+      max_turns: 8,
+      worker_role: "storyboard-worker",
+    },
     id: "packaged.storyboard",
     input_schema: { type: "string" },
     instructions: "Plan a storyboard using reviewed local context.",

@@ -42,7 +42,7 @@ export interface SkillExecutionPolicyV1 {
 export interface SkillManifestV1 {
   readonly approval_policy?: "explicit-before-start";
   readonly allowed_tools: readonly SkillToolReference[];
-  readonly execution?: SkillExecutionPolicyV1;
+  readonly execution: SkillExecutionPolicyV1;
   readonly id: string;
   readonly input_schema: PortableJsonSchema;
   readonly input_schema_id?: string;
@@ -245,7 +245,7 @@ const parsedSkillManifestSchema = z
   .object({
     approval_policy: z.literal("explicit-before-start").optional(),
     allowed_tools: z.array(toolReferenceSchema).max(MAX_SKILL_TOOLS),
-    execution: skillExecutionPolicySchema.optional(),
+    execution: skillExecutionPolicySchema,
     id: skillIdSchema,
     input_schema: portableJsonSchemaSchema,
     input_schema_id: schemaIdSchema.optional(),

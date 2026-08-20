@@ -17,6 +17,16 @@ const MANIFEST = {
     { id: "library.draft-upsert", version: "1.0.0" },
   ],
   approval_policy: "explicit-before-start" as const,
+  execution: {
+    allowed_commands: [
+      { id: "library.read", version: "1.0.0" },
+      { id: "library.draft-upsert", version: "1.0.0" },
+    ],
+    completion_artifact_kinds: ["configuration-receipt"],
+    max_retries: 1,
+    max_turns: 8,
+    worker_role: "library-management-worker",
+  },
   id: "library-management",
   input_schema: {
     additionalProperties: false,
@@ -204,6 +214,39 @@ describe("SkillWorkbench", () => {
     expect(api.mutate).not.toHaveBeenCalled();
   });
 
+  it("requires an explicit execution policy when creating a Skill", async () => {
+    const api = harness();
+    renderWorkbench(api);
+    await userEvent.click(screen.getByRole("button", { name: "新建技能" }));
+    await userEvent.type(screen.getByLabelText("技能 ID"), "new-skill");
+    await userEvent.type(screen.getByLabelText("说明"), "Create a declarative Skill.");
+    fireEvent.change(screen.getByLabelText("Tools（JSON）"), { target: { value: "[]" } });
+    fireEvent.change(screen.getByLabelText("执行策略（JSON）"), { target: { value: JSON.stringify({
+      allowed_commands: [{ id: "library.read", version: "1.0.0" }],
+      completion_artifact_kinds: ["configuration-receipt"],
+      max_retries: 1,
+      max_turns: 8,
+      worker_role: "library-management-worker",
+    }) } });
+
+    const save = screen.getByRole("button", { name: "保存技能草稿" });
+    expect(save).toHaveProperty("disabled", false);
+    await userEvent.click(save);
+    expect(api.mutate).toHaveBeenCalledWith(expect.objectContaining({
+      record: expect.objectContaining({
+        manifest: expect.objectContaining({
+          execution: {
+            allowed_commands: [{ id: "library.read", version: "1.0.0" }],
+            completion_artifact_kinds: ["configuration-receipt"],
+            max_retries: 1,
+            max_turns: 8,
+            worker_role: "library-management-worker",
+          },
+        }),
+      }),
+    }));
+  });
+
   it("keeps activation fail-closed until the persisted approval snapshot succeeds", async () => {
     const api = harness("draft");
     let rejectPending: ((error: Error) => void) | undefined;
@@ -300,7 +343,10 @@ describe("SkillWorkbench", () => {
     expect(api.mutate).toHaveBeenLastCalledWith(expect.objectContaining({
       expected_revision: 1,
       record: expect.objectContaining({
-        manifest: expect.objectContaining({ instructions: "保留我的声明式草稿" }),
+        manifest: expect.objectContaining({
+          execution: MANIFEST.execution,
+          instructions: "保留我的声明式草稿",
+        }),
       }),
     }));
   });
