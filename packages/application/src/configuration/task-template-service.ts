@@ -6,14 +6,11 @@ import {
   taskTemplateUpdateInputSchema,
   type ProjectId,
   type TaskTemplateCreateInputV1,
+  type TaskTemplateId,
   type TaskTemplateRecordV1,
   type TaskTemplateRemoveInputV1,
   type TaskTemplateUpdateInputV1,
 } from "@onepix/domain";
-import type {
-  ProjectRepository,
-  TaskTemplateRepository,
-} from "@onepix/persistence";
 
 export type TaskTemplateServiceErrorCode =
   | "TASK_TEMPLATE_CONFLICT"
@@ -31,25 +28,46 @@ export class TaskTemplateServiceError extends Error {
   }
 }
 
-interface TaskTemplateServiceDependencies {
+export interface TaskTemplateProjectPort {
+  get(projectId: ProjectId): Promise<{ readonly project_id: ProjectId } | undefined>;
+  list(): Promise<readonly { readonly project_id: ProjectId }[]>;
+}
+
+export type TaskTemplateUpdateRecordV1 = Readonly<Pick<
+  TaskTemplateRecordV1,
+  | "description"
+  | "display_name"
+  | "draft"
+  | "schema_version"
+  | "task_display_title"
+  | "updated_at"
+>>;
+
+export interface TaskTemplateRepositoryPort {
+  create(record: TaskTemplateRecordV1): Promise<TaskTemplateRecordV1>;
+  get(id: TaskTemplateId): Promise<TaskTemplateRecordV1 | undefined>;
+  list(projectId?: ProjectId): Promise<readonly TaskTemplateRecordV1[]>;
+  remove(id: TaskTemplateId, expectedRevision: number): Promise<boolean>;
+  update(
+    id: TaskTemplateId,
+    expectedRevision: number,
+    replacement: TaskTemplateUpdateRecordV1,
+  ): Promise<TaskTemplateRecordV1>;
+}
+
+export interface TaskTemplateServiceDependencies {
   readonly clock: { now(): Date };
   readonly nextTaskTemplateId: () => string;
-  readonly projects: ProjectRepository;
-  readonly templates: TaskTemplateRepository;
+  readonly projects: TaskTemplateProjectPort;
+  readonly templates: TaskTemplateRepositoryPort;
 }
 
 export class TaskTemplateService {
-  readonly #clock: TaskTemplateServiceDependencies["clock"];
+  readonly #dependencies: TaskTemplateServiceDependencies;
   #lastNow = 0;
-  readonly #nextTaskTemplateId: TaskTemplateServiceDependencies["nextTaskTemplateId"];
-  readonly #projects: ProjectRepository;
-  readonly #templates: TaskTemplateRepository;
 
   constructor(dependencies: TaskTemplateServiceDependencies) {
-    this.#clock = dependencies.clock;
-    this.#nextTaskTemplateId = dependencies.nextTaskTemplateId;
-    this.#projects = dependencies.projects;
-    this.#templates = dependencies.templates;
+    this.#dependencies = dependencies;
   }
 
   async list(
@@ -60,19 +78,19 @@ export class TaskTemplateService {
       signal?.throwIfAborted();
       if (projectIdValue !== undefined) {
         const projectId = projectIdSchema.parse(projectIdValue);
-        if (await this.#projects.get(projectId) === undefined) throw projectNotFound();
+        if (await this.#dependencies.projects.get(projectId) === undefined) {
+          throw projectNotFound();
+        }
         signal?.throwIfAborted();
-        return await this.#templates.list(projectId);
+        return await this.#dependencies.templates.list(projectId);
       }
       const [records, projects] = await Promise.all([
-        this.#templates.list(),
-        this.#projects.list(),
+        this.#dependencies.templates.list(),
+        this.#dependencies.projects.list(),
       ]);
       signal?.throwIfAborted();
       const currentProjects = new Set(projects.map(({ project_id }) => project_id));
-      return Object.freeze(records.filter(({ project_id }) =>
-        currentProjects.has(project_id)
-      ));
+      return Object.freeze(records.filter(({ project_id }) => currentProjects.has(project_id)));
     } catch (error) {
       throw closed(error);
     }
@@ -85,13 +103,15 @@ export class TaskTemplateService {
     try {
       signal?.throwIfAborted();
       const input = taskTemplateCreateInputSchema.parse(inputValue);
-      if (await this.#projects.get(input.project_id) === undefined) {
+      if (await this.#dependencies.projects.get(input.project_id) === undefined) {
         throw projectNotFound();
       }
       signal?.throwIfAborted();
-      const taskTemplateId = taskTemplateIdSchema.parse(this.#nextTaskTemplateId());
+      const taskTemplateId = taskTemplateIdSchema.parse(
+        this.#dependencies.nextTaskTemplateId(),
+      );
       const timestamp = new Date(this.#now()).toISOString();
-      const created = await this.#templates.create({
+      const created = await this.#dependencies.templates.create({
         ...input,
         created_at: timestamp,
         revision: 0,
@@ -113,13 +133,13 @@ export class TaskTemplateService {
     try {
       signal?.throwIfAborted();
       const input = taskTemplateUpdateInputSchema.parse(inputValue);
-      const current = await this.#templates.get(input.task_template_id);
+      const current = await this.#dependencies.templates.get(input.task_template_id);
       if (current === undefined) throw notFound();
-      if (await this.#projects.get(current.project_id) === undefined) {
+      if (await this.#dependencies.projects.get(current.project_id) === undefined) {
         throw projectNotFound();
       }
       signal?.throwIfAborted();
-      const updated = await this.#templates.update(
+      const updated = await this.#dependencies.templates.update(
         input.task_template_id,
         input.expected_revision,
         {
@@ -145,11 +165,11 @@ export class TaskTemplateService {
     try {
       signal?.throwIfAborted();
       const input = taskTemplateRemoveInputSchema.parse(inputValue);
-      if (await this.#templates.get(input.task_template_id) === undefined) {
+      if (await this.#dependencies.templates.get(input.task_template_id) === undefined) {
         throw notFound();
       }
       signal?.throwIfAborted();
-      const removed = await this.#templates.remove(
+      const removed = await this.#dependencies.templates.remove(
         input.task_template_id,
         input.expected_revision,
       );
@@ -162,17 +182,16 @@ export class TaskTemplateService {
   }
 
   #now(): number {
-    let timestamp: number;
     try {
-      const value = this.#clock.now();
+      const value = this.#dependencies.clock.now();
       if (Object.getPrototypeOf(value) !== Date.prototype) throw unavailable();
-      timestamp = value.getTime();
+      const timestamp = value.getTime();
+      if (!Number.isSafeInteger(timestamp) || timestamp < 0) throw unavailable();
+      this.#lastNow = Math.max(this.#lastNow, timestamp);
+      return this.#lastNow;
     } catch {
       throw unavailable();
     }
-    if (!Number.isSafeInteger(timestamp) || timestamp < 0) throw unavailable();
-    this.#lastNow = Math.max(this.#lastNow, timestamp);
-    return this.#lastNow;
   }
 }
 
@@ -182,7 +201,7 @@ function errorCode(error: unknown): unknown {
     : undefined;
 }
 
-function closed(error: unknown): TaskTemplateServiceError | unknown {
+function closed(error: unknown): unknown {
   if (error instanceof TaskTemplateServiceError || isAbortError(error)) return error;
   switch (errorCode(error)) {
     case "TASK_TEMPLATE_CONFLICT":

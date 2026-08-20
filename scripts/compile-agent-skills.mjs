@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { skillManifestSchema, SkillRegistry } from "@onepix/skills";
 import {
+  createConfigurationToolDefinitions,
   createLibraryToolDefinitions,
   createMediaToolDefinitions,
   ToolRegistry,
@@ -29,6 +30,26 @@ const reviewedSkills = Object.freeze({
     file: "batch.v1.json",
     pipeline: "standard",
     tools: Object.freeze(["media.process", "media.render", "speech.synthesize"]),
+  }),
+  "configuration-management": Object.freeze({
+    executionKind: "configuration-management",
+    file: "configuration-management.v1.json",
+    inputSchemaId: "onepix.configuration-management.request.v1",
+    pipeline: null,
+    retrievalScopes: Object.freeze([]),
+    tools: Object.freeze([
+      "task-template.list",
+      "task-template.create",
+      "task-template.update",
+      "task-template.remove",
+      "render-style.list",
+      "render-style.create",
+      "render-style.update",
+      "render-style.remove",
+      "library.read",
+      "library.draft-upsert",
+      "library.change-request",
+    ]),
   }),
   "digital-human": Object.freeze({
     executionKind: "digital-human",
@@ -133,10 +154,27 @@ export async function compileAgentSkills({ acceptReviewedOutput, mode, repositor
       return Object.freeze({ record_id: input.record_id, status: "conflict" });
     },
   });
+  const validationOnlyConfigurationPort = Object.freeze({
+    async createRenderStyle() { throw new Error("validation-only"); },
+    async createTaskTemplate() { throw new Error("validation-only"); },
+    async listRenderStyles() { return Object.freeze({ builtins: [], managed: [] }); },
+    async listTaskTemplates() { return Object.freeze([]); },
+    async removeRenderStyle() { return Object.freeze({ removed: true }); },
+    async removeTaskTemplate() { return Object.freeze({ removed: true }); },
+    async updateRenderStyle() { throw new Error("validation-only"); },
+    async updateTaskTemplate() { throw new Error("validation-only"); },
+  });
   new SkillRegistry(new ToolRegistry([
     ...createMediaToolDefinitions(),
+    ...createConfigurationToolDefinitions(validationOnlyConfigurationPort),
     ...createLibraryToolDefinitions(validationOnlyLibraryPort),
-  ]), manifests);
+  ]), manifests, [
+    ...reviewedSkills["configuration-management"].tools.map((id) => ({ id, version: "1.0.0" })),
+    { id: "pipeline.execute", version: "1.0.0" },
+    { id: "workspace.list", version: "1.0.0" },
+    { id: "workspace.read-text", version: "1.0.0" },
+    { id: "workspace.write-text", version: "1.0.0" },
+  ]);
 
   if (mode === "write") {
     for (const [fileName, bytes] of outputs) {
@@ -162,6 +200,12 @@ function validateReviewedManifest(fileName, manifest) {
     : manifest.pipeline?.id === reviewed?.pipeline && manifest.pipeline?.version === "1.0.0";
   const expectedInputSchemaId = reviewed?.inputSchemaId ?? `onepix.execution.${manifest.id}.v1`;
   const expectedRetrievalScopes = reviewed?.retrievalScopes ?? retrievalScopes;
+  const configurationExecutionMatches = manifest.id !== "configuration-management" || (
+    canonicalJson(manifest.execution?.allowed_commands.map(({ id }) => id) ?? []) ===
+      canonicalJson(reviewed.tools) &&
+    canonicalJson(manifest.execution?.completion_artifact_kinds ?? []) ===
+      canonicalJson(["configuration-receipt"])
+  );
   if (
     reviewed === undefined ||
     reviewed.file !== fileName ||
@@ -169,6 +213,7 @@ function validateReviewedManifest(fileName, manifest) {
     manifest.version !== "1.0.0" ||
     manifest.approval_policy !== "explicit-before-start" ||
     !pipelineMatches ||
+    !configurationExecutionMatches ||
     manifest.input_schema_id !== expectedInputSchemaId ||
     manifest.output_schema_id !== "onepix.agent.plan-candidate.v2" ||
     canonicalJson(manifest.retrieval_scopes ?? []) !== canonicalJson(expectedRetrievalScopes) ||

@@ -48,6 +48,7 @@ import {
   type RendererLibraryMutationRequestV1,
   type RendererLibraryPageV1,
   type RendererPendingLibraryApprovalV1,
+  type RenderStyleCatalogV1,
   type LegacyImportGrantV1,
   type ProviderConnectionTestResult,
   type ProviderModelCatalogRefresh,
@@ -74,6 +75,14 @@ import {
   type RenderStyleAgentCatalogSnapshotV1,
   type RenderStyleAgentProposalV1,
   type RenderStyleAgentRequestV1,
+  type RenderStyleCreateInputV1,
+  type RenderStyleRecordV1,
+  type RenderStyleRemoveInputV1,
+  type RenderStyleUpdateInputV1,
+  type TaskTemplateCreateInputV1,
+  type TaskTemplateRecordV1,
+  type TaskTemplateRemoveInputV1,
+  type TaskTemplateUpdateInputV1,
   type TaskId,
 } from "@onepix/domain";
 import {
@@ -127,8 +136,6 @@ import type {
   ProjectService,
   TaskWorkspaceCreationReceipt,
 } from "./project-service.js";
-import type { TaskTemplateService } from "./task-template-service.js";
-import type { RenderStyleService } from "./render-style-service.js";
 
 type Dispose = () => void;
 
@@ -311,17 +318,23 @@ export interface IpcHandlerDependencies {
     | "rename"
     | "renameTask"
   >;
-  renderStyles: Pick<RenderStyleService, "create" | "list" | "remove" | "update"> & {
+  renderStyles: {
+    create(input: RenderStyleCreateInputV1, signal?: AbortSignal): Promise<RenderStyleRecordV1>;
+    list(signal?: AbortSignal): Promise<RenderStyleCatalogV1>;
     propose(
       request: RenderStyleAgentRequestV1,
       snapshot: RenderStyleAgentCatalogSnapshotV1,
       signal?: AbortSignal,
     ): Promise<RenderStyleAgentProposalV1>;
+    remove(input: RenderStyleRemoveInputV1, signal?: AbortSignal): Promise<{ readonly removed: true }>;
+    update(input: RenderStyleUpdateInputV1, signal?: AbortSignal): Promise<RenderStyleRecordV1>;
   };
-  taskTemplates: Pick<
-    TaskTemplateService,
-    "create" | "list" | "remove" | "update"
-  >;
+  taskTemplates: {
+    create(input: TaskTemplateCreateInputV1, signal?: AbortSignal): Promise<TaskTemplateRecordV1>;
+    list(projectId?: import("@onepix/domain").ProjectId, signal?: AbortSignal): Promise<readonly TaskTemplateRecordV1[]>;
+    remove(input: TaskTemplateRemoveInputV1, signal?: AbortSignal): Promise<{ readonly removed: true }>;
+    update(input: TaskTemplateUpdateInputV1, signal?: AbortSignal): Promise<TaskTemplateRecordV1>;
+  };
   providerCatalog: { list(): Promise<unknown> | unknown };
   rendererCapabilityCatalog?: { current(): unknown } | undefined;
   providerTemplateCatalog: {

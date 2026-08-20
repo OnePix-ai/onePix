@@ -13,6 +13,9 @@ import {
   type HistoryUtilityErrorV1,
   type HistoryVideoSaveGrantV1,
   type HistoryVideoSaveResultV1,
+  type ConfigurationUtilityErrorV1,
+  type ConfigurationUtilityOperation,
+  type RenderStyleCatalogV1,
   rendererLibraryAuditSchema,
   rendererLibraryDetailSchema,
   rendererLibraryListQuerySchema,
@@ -73,6 +76,15 @@ import {
   type TaskEventRecordV1,
   type TaskId,
   type TaskRunV1,
+  type ProjectId,
+  type RenderStyleCreateInputV1,
+  type RenderStyleRecordV1,
+  type RenderStyleRemoveInputV1,
+  type RenderStyleUpdateInputV1,
+  type TaskTemplateCreateInputV1,
+  type TaskTemplateRecordV1,
+  type TaskTemplateRemoveInputV1,
+  type TaskTemplateUpdateInputV1,
 } from "@onepix/domain";
 import type {
   ProviderConfigSnapshot,
@@ -136,6 +148,7 @@ export interface UtilityRuntimeOptions {
     attach(command: UtilityCommand, port: CredentialBridgeMessagePort): void;
     dispose(): void;
   };
+  configurationService?: UtilityConfigurationService;
   mediaRecovery?: MediaRecoveryService;
   historyService?: UtilityHistoryService;
   libraryService?: UtilityLibraryService;
@@ -161,6 +174,22 @@ export interface UtilityRuntimeOptions {
 }
 
 const MAX_ACTIVE_LIBRARY_OPERATIONS = 64;
+const MAX_ACTIVE_CONFIGURATION_OPERATIONS = 64;
+
+export interface UtilityConfigurationService {
+  readonly renderStyles: {
+    create(input: RenderStyleCreateInputV1, signal: AbortSignal): Promise<RenderStyleRecordV1>;
+    list(signal: AbortSignal): Promise<RenderStyleCatalogV1>;
+    remove(input: RenderStyleRemoveInputV1, signal: AbortSignal): Promise<{ readonly removed: true }>;
+    update(input: RenderStyleUpdateInputV1, signal: AbortSignal): Promise<RenderStyleRecordV1>;
+  };
+  readonly taskTemplates: {
+    create(input: TaskTemplateCreateInputV1, signal: AbortSignal): Promise<TaskTemplateRecordV1>;
+    list(projectId: ProjectId | undefined, signal: AbortSignal): Promise<readonly TaskTemplateRecordV1[]>;
+    remove(input: TaskTemplateRemoveInputV1, signal: AbortSignal): Promise<{ readonly removed: true }>;
+    update(input: TaskTemplateUpdateInputV1, signal: AbortSignal): Promise<TaskTemplateRecordV1>;
+  };
+}
 
 export interface UtilityLibraryService {
   approve(approvalId: string): Promise<LibraryMutationResultV1>;
@@ -211,6 +240,12 @@ interface HistoryRequestState {
 
 interface LibraryRequestState {
   readonly operation: LibraryUtilityOperation;
+  terminal: boolean;
+}
+
+interface ConfigurationRequestState {
+  readonly controller: AbortController;
+  readonly operation: ConfigurationUtilityOperation;
   terminal: boolean;
 }
 
@@ -851,6 +886,8 @@ export function createUtilityRuntime(
   const activeTasks = new Map<TaskId, Promise<void>>();
   const historyRequests = new Map<string, HistoryRequestState>();
   const libraryRequests = new Map<string, LibraryRequestState>();
+  const configurationRequests = new Map<string, ConfigurationRequestState>();
+  let activeConfigurationOperations = 0;
   let activeLibraryOperations = 0;
   const usedHistoryGrants = new Set<string>();
   const providerRequests = new Map<string, ProviderRequestState>();
@@ -859,6 +896,7 @@ export function createUtilityRuntime(
   let initialized = options.agentService === undefined &&
     options.coordinator === undefined &&
     options.batchService === undefined &&
+    options.configurationService === undefined &&
     options.historyService === undefined &&
     options.libraryService === undefined &&
     options.mediaRecovery === undefined;
@@ -895,6 +933,11 @@ export function createUtilityRuntime(
       historyRequests.clear();
       for (const request of libraryRequests.values()) request.terminal = true;
       libraryRequests.clear();
+      for (const request of configurationRequests.values()) {
+        request.terminal = true;
+        request.controller.abort();
+      }
+      configurationRequests.clear();
       for (const request of providerRequests.values()) {
         request.controller?.abort();
       }
@@ -1290,6 +1333,194 @@ export function createUtilityRuntime(
     if (disposed || state.terminal) return;
     state.terminal = true;
     finish();
+  };
+
+  const postConfigurationFailure = (
+    requestId: string,
+    operation: ConfigurationUtilityOperation,
+    error: unknown,
+  ): void => {
+    if (disposed) return;
+    post({
+      error: normalizeConfigurationFailure(error),
+      operation,
+      request_id: requestId,
+      schema_version: 1,
+      timestamp: clock.now().toISOString(),
+      type: "configuration.failed",
+    });
+  };
+
+  const finishConfigurationRequest = (
+    state: ConfigurationRequestState,
+    finish: () => void,
+  ): void => {
+    if (disposed || state.terminal) return;
+    state.terminal = true;
+    finish();
+  };
+
+  const runConfigurationOperation = (
+    command: Extract<UtilityCommand, { type: `configuration.${string}` }>,
+  ): void => {
+    const operation = configurationOperation(command.type);
+    const service = options.configurationService;
+    if (service === undefined) {
+      postConfigurationFailure(command.request_id, operation, { code: "TASK_INTERRUPTED" });
+      return;
+    }
+    const prior = configurationRequests.get(command.request_id);
+    if (prior !== undefined) {
+      if (!prior.terminal) {
+        prior.terminal = true;
+        prior.controller.abort(new DOMException("Configuration request cancelled", "AbortError"));
+      }
+      return;
+    }
+    if (configurationRequests.size >= 4_096) {
+      postConfigurationFailure(command.request_id, operation, {
+        code: "CONFIGURATION_STORAGE_UNAVAILABLE",
+      });
+      return;
+    }
+    if (activeConfigurationOperations >= MAX_ACTIVE_CONFIGURATION_OPERATIONS) {
+      configurationRequests.set(command.request_id, {
+        controller: new AbortController(),
+        operation,
+        terminal: true,
+      });
+      postConfigurationFailure(command.request_id, operation, {
+        code: "CONFIGURATION_STORAGE_UNAVAILABLE",
+      });
+      return;
+    }
+    const state: ConfigurationRequestState = {
+      controller: new AbortController(),
+      operation,
+      terminal: false,
+    };
+    configurationRequests.set(command.request_id, state);
+    activeConfigurationOperations += 1;
+
+    void Promise.resolve().then(async () => {
+      switch (command.type) {
+        case "configuration.task-template.list": {
+          const templates = await service.taskTemplates.list(
+            command.project_id,
+            state.controller.signal,
+          );
+          finishConfigurationRequest(state, () => post({
+            request_id: command.request_id,
+            schema_version: 1,
+            templates,
+            timestamp: clock.now().toISOString(),
+            type: "configuration.task-template.listed",
+          }));
+          return;
+        }
+        case "configuration.task-template.create": {
+          const record = await service.taskTemplates.create(
+            command.input,
+            state.controller.signal,
+          );
+          finishConfigurationRequest(state, () => post({
+            record,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "configuration.task-template.created",
+          }));
+          return;
+        }
+        case "configuration.task-template.update": {
+          const record = await service.taskTemplates.update(
+            command.input,
+            state.controller.signal,
+          );
+          finishConfigurationRequest(state, () => post({
+            record,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "configuration.task-template.updated",
+          }));
+          return;
+        }
+        case "configuration.task-template.remove": {
+          const result = await service.taskTemplates.remove(
+            command.input,
+            state.controller.signal,
+          );
+          finishConfigurationRequest(state, () => post({
+            request_id: command.request_id,
+            result,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "configuration.task-template.removed",
+          }));
+          return;
+        }
+        case "configuration.render-style.list": {
+          const styles = await service.renderStyles.list(state.controller.signal);
+          finishConfigurationRequest(state, () => post({
+            request_id: command.request_id,
+            schema_version: 1,
+            styles,
+            timestamp: clock.now().toISOString(),
+            type: "configuration.render-style.listed",
+          }));
+          return;
+        }
+        case "configuration.render-style.create": {
+          const record = await service.renderStyles.create(
+            command.input,
+            state.controller.signal,
+          );
+          finishConfigurationRequest(state, () => post({
+            record,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "configuration.render-style.created",
+          }));
+          return;
+        }
+        case "configuration.render-style.update": {
+          const record = await service.renderStyles.update(
+            command.input,
+            state.controller.signal,
+          );
+          finishConfigurationRequest(state, () => post({
+            record,
+            request_id: command.request_id,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "configuration.render-style.updated",
+          }));
+          return;
+        }
+        case "configuration.render-style.remove": {
+          const result = await service.renderStyles.remove(
+            command.input,
+            state.controller.signal,
+          );
+          finishConfigurationRequest(state, () => post({
+            request_id: command.request_id,
+            result,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "configuration.render-style.removed",
+          }));
+          return;
+        }
+      }
+    }).catch((error: unknown) => {
+      finishConfigurationRequest(state, () => {
+        postConfigurationFailure(command.request_id, operation, error);
+      });
+    }).finally(() => {
+      activeConfigurationOperations -= 1;
+    });
   };
 
   const postLibraryFailure = (
@@ -2037,6 +2268,16 @@ export function createUtilityRuntime(
       case "library.pending":
         runLibraryOperation(result.data);
         return;
+      case "configuration.task-template.list":
+      case "configuration.task-template.create":
+      case "configuration.task-template.update":
+      case "configuration.task-template.remove":
+      case "configuration.render-style.list":
+      case "configuration.render-style.create":
+      case "configuration.render-style.update":
+      case "configuration.render-style.remove":
+        runConfigurationOperation(result.data);
+        return;
       case "preview.create":
         if (!initialized) {
           return;
@@ -2127,6 +2368,7 @@ export function createUtilityRuntime(
   } else if (
     options.agentService !== undefined ||
     options.batchService !== undefined ||
+    options.configurationService !== undefined ||
     options.coordinator !== undefined ||
     options.historyService !== undefined ||
     options.libraryService !== undefined ||
@@ -2244,6 +2486,54 @@ function normalizeHistoryFailure(error: unknown): HistoryUtilityErrorV1 {
       ? "History operation unavailable"
       : "History operation failed",
     retryable: candidate.retryable === true,
+  };
+}
+
+function configurationOperation(
+  type: Extract<UtilityCommand, { type: `configuration.${string}` }>["type"],
+): ConfigurationUtilityOperation {
+  switch (type) {
+    case "configuration.task-template.list": return "task-template.list";
+    case "configuration.task-template.create": return "task-template.create";
+    case "configuration.task-template.update": return "task-template.update";
+    case "configuration.task-template.remove": return "task-template.remove";
+    case "configuration.render-style.list": return "render-style.list";
+    case "configuration.render-style.create": return "render-style.create";
+    case "configuration.render-style.update": return "render-style.update";
+    case "configuration.render-style.remove": return "render-style.remove";
+  }
+}
+
+const configurationFailureCodes = new Set<ConfigurationUtilityErrorV1["code"]>([
+  "CONFIGURATION_INPUT_INVALID",
+  "CONFIGURATION_STORAGE_UNAVAILABLE",
+  "RENDER_STYLE_BASE_NOT_FOUND",
+  "RENDER_STYLE_CONFLICT",
+  "RENDER_STYLE_NAME_CONFLICT",
+  "RENDER_STYLE_NOT_FOUND",
+  "RENDER_STYLE_STORAGE_UNAVAILABLE",
+  "TASK_CANCELLED",
+  "TASK_INTERRUPTED",
+  "TASK_TEMPLATE_CONFLICT",
+  "TASK_TEMPLATE_NAME_CONFLICT",
+  "TASK_TEMPLATE_NOT_FOUND",
+  "TASK_TEMPLATE_PROJECT_NOT_FOUND",
+  "TASK_TEMPLATE_STORAGE_UNAVAILABLE",
+]);
+
+function normalizeConfigurationFailure(error: unknown): ConfigurationUtilityErrorV1 {
+  const candidate = error !== null && typeof error === "object"
+    ? error as { readonly code?: unknown; readonly name?: unknown; readonly retryable?: unknown }
+    : {};
+  if (candidate.name === "AbortError") return { code: "TASK_CANCELLED", retryable: true };
+  const code = typeof candidate.code === "string" &&
+      configurationFailureCodes.has(candidate.code as ConfigurationUtilityErrorV1["code"])
+    ? candidate.code as ConfigurationUtilityErrorV1["code"]
+    : "CONFIGURATION_STORAGE_UNAVAILABLE";
+  return {
+    code,
+    retryable: code === "TASK_CANCELLED" || code === "TASK_INTERRUPTED" ||
+      candidate.retryable === true,
   };
 }
 

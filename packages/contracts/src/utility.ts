@@ -79,6 +79,10 @@ import {
   libraryUtilityCommandSchema,
   libraryUtilityEventSchema,
 } from "./library.js";
+import {
+  configurationUtilityCommandSchema,
+  configurationUtilityEventSchema,
+} from "./configuration-utility.js";
 import type { ProviderVoiceCatalogResult } from "./provider-voice-catalog.js";
 
 export const utilityStartupRequestId = "utility_startup";
@@ -216,6 +220,7 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
   historyVideoSaveCommandSchema,
   historyDeleteCommandSchema,
   ...libraryUtilityCommandSchema.options,
+  ...configurationUtilityCommandSchema.options,
   z
     .object({
       ...providerUtilityEnvelope,
@@ -417,6 +422,7 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   historyDeletedEventSchema,
   historyFailedEventSchema,
   ...libraryUtilityEventSchema.options,
+  ...configurationUtilityEventSchema.options,
   z
     .object({
       ...utilityEnvelope,

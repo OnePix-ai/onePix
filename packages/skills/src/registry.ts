@@ -22,15 +22,30 @@ class UnknownToolError extends Error {
   }
 }
 
+class UnknownAgentCommandError extends Error {
+  constructor() {
+    super("Unknown Agent command");
+    this.name = "UnknownAgentCommandError";
+  }
+}
+
 export class SkillRegistry {
+  #commands: ReadonlySet<string> | undefined;
   #manifests: ReadonlyMap<string, SkillManifestV1>;
   readonly #tools: ToolRegistry;
 
-  constructor(tools: ToolRegistry, manifests: readonly unknown[] = []) {
+  constructor(
+    tools: ToolRegistry,
+    manifests: readonly unknown[] = [],
+    commands?: readonly { readonly id: string; readonly version: ContractVersion }[],
+  ) {
     if (!(tools instanceof ToolRegistry)) {
       throw new Error("Invalid Tool registry");
     }
     this.#tools = tools;
+    this.#commands = commands === undefined
+      ? undefined
+      : new Set(commands.map(({ id, version }) => `${id}@${version}`));
     try {
       const registered = new Map<string, SkillManifestV1>();
       for (const rawManifest of manifests) {
@@ -44,7 +59,11 @@ export class SkillRegistry {
       this.#manifests = registered;
       Object.freeze(this);
     } catch (error) {
-      if (error instanceof DuplicateSkillError || error instanceof UnknownToolError) {
+      if (
+        error instanceof DuplicateSkillError ||
+        error instanceof UnknownAgentCommandError ||
+        error instanceof UnknownToolError
+      ) {
         throw error;
       }
       throw new Error("Invalid Skill manifest");
@@ -75,10 +94,15 @@ export class SkillRegistry {
         throw new DuplicateSkillError();
       }
       const registry = new SkillRegistry(this.#tools);
+      registry.#commands = this.#commands;
       registry.#manifests = new Map([...this.#manifests, [key, manifest]]);
       return registry;
     } catch (error) {
-      if (error instanceof DuplicateSkillError || error instanceof UnknownToolError) {
+      if (
+        error instanceof DuplicateSkillError ||
+        error instanceof UnknownAgentCommandError ||
+        error instanceof UnknownToolError
+      ) {
         throw error;
       }
       throw new Error("Invalid Skill manifest");
@@ -105,6 +129,13 @@ export class SkillRegistry {
       }
       if (resolved === undefined) {
         throw new UnknownToolError();
+      }
+    }
+    if (this.#commands !== undefined && manifest.execution !== undefined) {
+      for (const command of manifest.execution.allowed_commands) {
+        if (!this.#commands.has(`${command.id}@${command.version}`)) {
+          throw new UnknownAgentCommandError();
+        }
       }
     }
     return manifest;

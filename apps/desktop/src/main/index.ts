@@ -45,14 +45,11 @@ import {
 import {
   CompositeTemplateBundleLoader,
   CompositeTemplateCatalog,
-  ImmutableTemplateCatalog,
-  ManagedRenderStyleBundleCompiler,
 } from "@onepix/resources/node";
 import {
   FileDocumentStore,
   FsProjectRepository,
   FsRenderStyleRepository,
-  FsTaskTemplateRepository,
   FsTaskResourceUsageStore,
   FsTaskWorkspaceStore,
   TaskResourceStore,
@@ -71,7 +68,6 @@ import {
   type MainWindowController,
 } from "./create-main-window.js";
 import { ResourceImportService } from "./resource-import-service.js";
-import { RenderStyleService } from "./render-style-service.js";
 import { CredentialService } from "./credential-service.js";
 import {
   ElectronIpcMainAdapter,
@@ -144,6 +140,7 @@ import { PersistentProviderSettingsService } from "./provider-settings-service.j
 import { ProviderUtilityClient } from "./provider-utility-client.js";
 import { HistoryUtilityClient } from "./history-utility-client.js";
 import { LibraryUtilityClient } from "./library-utility-client.js";
+import { ConfigurationUtilityClient } from "./configuration-utility-client.js";
 import { AgentUtilityClient } from "./agent-utility-client.js";
 import {
   AgentDocumentGrantReader,
@@ -152,7 +149,6 @@ import {
 import { ProjectFileService } from "./project-file-service.js";
 import { ProjectPreviewProtocol } from "./project-preview-protocol.js";
 import { ProjectService } from "./project-service.js";
-import { TaskTemplateService } from "./task-template-service.js";
 import { NativeProjectMutationLease } from "./project-mutation-lease.js";
 import { resolveHistoryVideoSaveSelection } from
   "./history-video-save-selection.js";
@@ -249,6 +245,7 @@ interface DesktopOwnership {
   historyMediaAccess: HistoryMediaAccessController | undefined;
   historyUtility: HistoryUtilityClient | undefined;
   libraryUtility: LibraryUtilityClient | undefined;
+  configurationUtility: ConfigurationUtilityClient | undefined;
   playbackAccess: PlaybackAccessController | undefined;
   previewAccess: PreviewAccessController | undefined;
   providerUtility: ProviderUtilityClient | undefined;
@@ -271,6 +268,7 @@ const ownership: DesktopOwnership = {
   historyMediaAccess: undefined,
   historyUtility: undefined,
   libraryUtility: undefined,
+  configurationUtility: undefined,
   playbackAccess: undefined,
   previewAccess: undefined,
   providerUtility: undefined,
@@ -390,7 +388,6 @@ async function bootstrap(): Promise<void> {
   const taskWorkspaces = new FsTaskWorkspaceStore(tasksRoot);
   const projects = new FsProjectRepository(layout.projectsRoot);
   const renderStyles = new FsRenderStyleRepository(layout.renderStylesRoot);
-  const taskTemplates = new FsTaskTemplateRepository(layout.taskTemplatesRoot);
   const agentDocuments = new FileDocumentStore(layout.agentRoot);
   const projectPreviewProtocol = new ProjectPreviewProtocol({
     clock: { now: () => new Date() },
@@ -438,25 +435,6 @@ async function bootstrap(): Promise<void> {
     },
     projects,
     workspaces: taskWorkspaces,
-  });
-  const taskTemplateService = new TaskTemplateService({
-    clock: { now: () => new Date() },
-    nextTaskTemplateId: () =>
-      `task_template_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
-    projects,
-    templates: taskTemplates,
-  });
-  const packagedTemplateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
-  const renderStyleService = new RenderStyleService({
-    builtins: packagedTemplateCatalog,
-    clock: { now: () => new Date() },
-    compiler: new ManagedRenderStyleBundleCompiler(
-      resourcesRoot,
-      layout.renderStylesRoot,
-    ),
-    nextRenderStyleId: () =>
-      `render_style_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
-    styles: renderStyles,
   });
   const resourceImport = new ResourceImportService({
     dialog: {
@@ -784,6 +762,23 @@ async function bootstrap(): Promise<void> {
     },
   });
   ownership.libraryUtility = libraryUtility;
+  const configurationUtility = new ConfigurationUtilityClient({
+    clock: { now: () => new Date() },
+    nextRequestId: () =>
+      `configuration_request_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+    supervisor: {
+      onGenerationDisposed: (listener) =>
+        supervisor.onGenerationDisposed(listener),
+      onGenerationReady: (listener) => supervisor.onGenerationReady(listener),
+      request: (command) => supervisor.request(command),
+      subscribe: (listener) => supervisor.subscribe(listener),
+    },
+    timer: {
+      clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    },
+  });
+  ownership.configurationUtility = configurationUtility;
   const agentUtility = new AgentUtilityClient({
     clock: { now: () => new Date() },
     nextRequestId: () =>
@@ -1085,14 +1080,19 @@ async function bootstrap(): Promise<void> {
     previewAccess,
     project: projectService,
     renderStyles: {
-      create: (input, signal) => renderStyleService.create(input, signal),
-      list: (signal) => renderStyleService.list(signal),
+      create: (input, signal) => configurationUtility.createRenderStyle(input, signal),
+      list: (signal) => configurationUtility.listRenderStyles(signal),
       propose: (request, snapshot, signal) =>
         agentUtility.proposeRenderStyle(request, snapshot, signal),
-      remove: (input, signal) => renderStyleService.remove(input, signal),
-      update: (input, signal) => renderStyleService.update(input, signal),
+      remove: (input, signal) => configurationUtility.removeRenderStyle(input, signal),
+      update: (input, signal) => configurationUtility.updateRenderStyle(input, signal),
     },
-    taskTemplates: taskTemplateService,
+    taskTemplates: {
+      create: (input, signal) => configurationUtility.createTaskTemplate(input, signal),
+      list: (projectId, signal) => configurationUtility.listTaskTemplates(projectId, signal),
+      remove: (input, signal) => configurationUtility.removeTaskTemplate(input, signal),
+      update: (input, signal) => configurationUtility.updateTaskTemplate(input, signal),
+    },
     providerCatalog,
     ...(standardPipelineE2eFixtures
       ? {
@@ -1311,6 +1311,14 @@ async function shutdownDesktop(): Promise<void> {
     libraryUtility?.dispose();
   } catch {
     logger.error("library.utility_cleanup_failed");
+  }
+
+  const configurationUtility = ownership.configurationUtility;
+  ownership.configurationUtility = undefined;
+  try {
+    configurationUtility?.dispose();
+  } catch {
+    logger.error("configuration.utility_cleanup_failed");
   }
 
   const historyMediaAccess = ownership.historyMediaAccess;

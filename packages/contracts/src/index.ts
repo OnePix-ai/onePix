@@ -87,6 +87,18 @@ export {
   type HistoryVideoSaveResultV1,
 } from "./history.js";
 export {
+  configurationUtilityCommandSchema,
+  configurationUtilityErrorCodeSchema,
+  configurationUtilityErrorSchema,
+  configurationUtilityEventSchema,
+  configurationUtilityOperationSchema,
+  configurationUtilityRequestIdSchema,
+  type ConfigurationUtilityCommand,
+  type ConfigurationUtilityErrorV1,
+  type ConfigurationUtilityEvent,
+  type ConfigurationUtilityOperation,
+} from "./configuration-utility.js";
+export {
   historyAbsolutePathSchema,
   historyDeleteCommandSchema,
   historyDeletedEventSchema,

@@ -10,7 +10,10 @@ import {
   type AgentSessionV1,
   type AgentToolMetadataV1,
 } from "@onepix/agent-contracts";
-import { ManagedAgentExecutionStartPort } from "@onepix/agent-execution";
+import {
+  ManagedAgentExecutionStartPort,
+  type AgentToolAdapterMonitorEvent,
+} from "@onepix/agent-execution";
 import {
   AgentPlanningCoordinator,
   canonicalSha256,
@@ -19,20 +22,19 @@ import {
 } from "@onepix/agent-planning";
 import {
   DefaultTaskCoordinator,
+  RenderStyleService,
+  TaskTemplateService,
   type JsonValue,
 } from "@onepix/application";
 import {
   providerRemovalReservationLeaseTimeoutMs,
+  renderStyleCatalogSchema,
   utilityEventSchema,
   type ProviderUtilityControl,
   type UtilityEvent,
 } from "@onepix/contracts";
 import {
   LibraryManagementService,
-  libraryScopeSchema,
-  managedKnowledgeCollectionSchema,
-  managedKnowledgeDocumentSchema,
-  managedMemoryRecordSchema,
   managedSkillRecordSchema,
   type ManagedLibraryRecordV1,
   type PackagedLibraryCatalog,
@@ -66,6 +68,7 @@ import {
   FsProjectOutputIntentStore,
   FsProjectRepository,
   FsRenderStyleRepository,
+  FsTaskTemplateRepository,
   LegacyHistoryImporter,
   FsProviderSnapshotStore,
   FsTaskStore,
@@ -93,6 +96,8 @@ import {
 import {
   CompositeTemplateBundleLoader,
   CompositeTemplateCatalog,
+  ImmutableTemplateCatalog,
+  ManagedRenderStyleBundleCompiler,
   createLocalServiceCapability,
 } from "@onepix/resources/node";
 import { DeterministicTokenRetriever } from "@onepix/retrieval";
@@ -108,12 +113,8 @@ import {
 } from "../shared/onepix-user-data-layout.js";
 import { createRenderStyleAgentPlanner } from "./agent/render-style-planner.js";
 import {
-  createLibraryToolDefinitions,
   createMediaToolDefinitions,
   ToolRegistry,
-  type AgentLibraryManagementPort,
-  type AgentLibraryMutationInput,
-  type AgentLibraryMutationOutput,
   type AnyToolDefinition,
 } from "@onepix/tools";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
@@ -217,6 +218,10 @@ import { DesktopAgentExecutionStartPort } from
   "./agent/execution-start-port.js";
 import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
 import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
+import {
+  FileAgentTraceSink,
+  createUtilityConfigurationCapabilities,
+} from "./agent/configuration-capabilities.js";
 import { ProjectOutputPublisher } from "./project-output-publisher.js";
 import {
   UtilityLibraryMaterializationService,
@@ -294,6 +299,7 @@ const {
   projectLeasesRoot: projectLeaseRoot,
   projectsRoot,
   renderStylesRoot,
+  taskTemplatesRoot,
   tasksRoot,
 } = layout;
 await mkdir(mediaRoot, { mode: 0o700, recursive: true });
@@ -371,6 +377,20 @@ const projectOutputPublisher = new ProjectOutputPublisher({
 const taskResourceStore = new TaskResourceStore(tasksRoot);
 const artifactManifest = new StandardArtifactManifestRegistry();
 const renderStyles = new FsRenderStyleRepository(renderStylesRoot);
+const taskTemplates = new FsTaskTemplateRepository(taskTemplatesRoot);
+const taskTemplateService = new TaskTemplateService({
+  clock,
+  nextTaskTemplateId: () => `task_template_${randomBytes(13).toString("hex")}`,
+  projects: projectRepository,
+  templates: taskTemplates,
+});
+const renderStyleService = new RenderStyleService({
+  builtins: new ImmutableTemplateCatalog(resourcesRoot),
+  clock,
+  compiler: new ManagedRenderStyleBundleCompiler(resourcesRoot, renderStylesRoot),
+  nextRenderStyleId: () => `render_style_${randomBytes(13).toString("hex")}`,
+  styles: renderStyles,
+});
 const bundleLoader = new CompositeTemplateBundleLoader(resourcesRoot, renderStylesRoot);
 const templateCatalog = new CompositeTemplateCatalog(
   resourcesRoot,
@@ -1002,54 +1022,50 @@ const packagedLibraries: PackagedLibraryCatalog = Object.freeze({
   },
 });
 let libraryManagementService: LibraryManagementService | undefined;
-const agentLibraryPortValue: AgentLibraryManagementPort = {
-  async list(input: Parameters<AgentLibraryManagementPort["list"]>[0]) {
-    const records = await requireLibraryManagementService(libraryManagementService).list();
-    return Object.freeze(records
-      .filter((record) => libraryRecordMatchesAgentQuery(record, input.kind, input.scope))
-      .slice(0, input.limit)
-      .map((record) => Object.freeze({
-        id: record.id,
-        kind: agentLibraryKind(record),
-        revision: record.revision,
-        status: record.status,
-        updated_at: record.updated_at,
-      })));
-  },
-  async mutate(input: AgentLibraryMutationInput) {
-    const service = requireLibraryManagementService(libraryManagementService);
-    const result = input.operation === "draft-upsert"
-      ? await service.mutate({
-          actor: "agent",
-          expected_revision: input.expected_revision,
-          operation: "upsert",
-          record: createAgentDraftRecord(
-            input,
-            await service.get(input.record_id),
-            clock.now().toISOString(),
-          ),
-          record_id: input.record_id,
-          schema_version: 1,
-        })
-      : await service.mutate({
-          actor: "agent",
-          expected_revision: input.expected_revision,
-          operation: input.operation,
-          record_id: input.record_id,
-          schema_version: 1,
-        });
-    return agentLibraryMutationOutput(input.record_id, result);
-  },
-};
-const agentLibraryPort = Object.freeze(agentLibraryPortValue);
+const configurationCapabilities = createUtilityConfigurationCapabilities({
+  clock,
+  library: Object.freeze({
+    async get(recordId: string) {
+      return requireLibraryManagementService(libraryManagementService).get(recordId);
+    },
+    async list() {
+      return requireLibraryManagementService(libraryManagementService).list();
+    },
+    async mutate(command: Parameters<LibraryManagementService["mutate"]>[0]) {
+      return requireLibraryManagementService(libraryManagementService).mutate(command);
+    },
+  }),
+  monitor: Object.freeze({
+    async report(event: AgentToolAdapterMonitorEvent) {
+      process.stderr.write(`${JSON.stringify({
+        code: event.code,
+        command_id: event.command_id,
+        event: "agent.tool_trace_delivery_failed",
+        pipeline_task_id: event.pipeline_task_id,
+        tool: event.tool,
+      })}\n`);
+    },
+  }),
+  renderStyles: renderStyleService,
+  taskTemplates: taskTemplateService,
+  trace: new FileAgentTraceSink(agentRoot),
+});
 const agentToolDefinitions = Object.freeze([
   ...createMediaToolDefinitions(),
-  ...createLibraryToolDefinitions(agentLibraryPort),
+  ...configurationCapabilities.tools,
 ]) as readonly AnyToolDefinition[];
 const agentTools = new ToolRegistry(agentToolDefinitions);
+const registeredExecutionCommands = Object.freeze([
+  ...configurationCapabilities.commands,
+  { id: "pipeline.execute", version: "1.0.0" as const },
+  { id: "workspace.list", version: "1.0.0" as const },
+  { id: "workspace.read-text", version: "1.0.0" as const },
+  { id: "workspace.write-text", version: "1.0.0" as const },
+]);
 const agentSkills = new DynamicSkillCatalog(new SkillRegistry(
   agentTools,
   builtinAgentSkills,
+  registeredExecutionCommands,
 ));
 const agentPipelines = Object.freeze([
   { id: "action-transfer", version: "1.0.0" },
@@ -1210,6 +1226,26 @@ agentServiceRef = agentService;
 createUtilityRuntime(utilityPort, clock, {
   agentService,
   batchService,
+  configurationService: {
+    renderStyles: {
+      create: (input, signal) => renderStyleService.create(input, signal),
+      async list(signal) {
+        const catalog = await renderStyleService.list(signal);
+        return renderStyleCatalogSchema.parse({
+          builtins: catalog.builtins.slice(0, 500),
+          managed: catalog.managed.slice(0, 500),
+        });
+      },
+      remove: (input, signal) => renderStyleService.remove(input, signal),
+      update: (input, signal) => renderStyleService.update(input, signal),
+    },
+    taskTemplates: {
+      create: (input, signal) => taskTemplateService.create(input, signal),
+      list: (projectId, signal) => taskTemplateService.list(projectId, signal),
+      remove: (input, signal) => taskTemplateService.remove(input, signal),
+      update: (input, signal) => taskTemplateService.update(input, signal),
+    },
+  },
   coordinator,
   credentialBridge,
   historyService,
@@ -1228,6 +1264,7 @@ function loadBuiltinAgentSkills(root: string): readonly SkillManifestV1[] {
     "action-transfer.v1.json",
     "asset-based.v1.json",
     "batch.v1.json",
+    "configuration-management.v1.json",
     "digital-human.v1.json",
     "image-to-video.v1.json",
     "library-management.v1.json",
@@ -1246,6 +1283,14 @@ async function createAgentToolMetadata(
     "library.change-request": "Propose a revision-aware library change for explicit human approval.",
     "library.draft-upsert": "Create or update bounded local Memory, Knowledge, or declarative Skill drafts.",
     "library.read": "Read bounded library record summaries without storage or filesystem authority.",
+    "render-style.create": "Create a bounded managed render style from a trusted builtin bundle.",
+    "render-style.list": "List bounded builtin and managed render styles.",
+    "render-style.remove": "Remove a managed render style at an exact revision.",
+    "render-style.update": "Update a managed render style at an exact revision.",
+    "task-template.create": "Create a bounded project-owned task template.",
+    "task-template.list": "List bounded project-owned task templates.",
+    "task-template.remove": "Remove a task template at an exact revision.",
+    "task-template.update": "Update a task template at an exact revision.",
     "media.process": "Process bounded local media through the existing Pipeline Tool boundary.",
     "media.render": "Render a bounded preview through the existing Pipeline Tool boundary.",
     "speech.synthesize": "Synthesize approved speech through the existing Pipeline Tool boundary.",
@@ -1278,109 +1323,6 @@ function requireLibraryManagementService(
 ): LibraryManagementService {
   if (service === undefined) throw new Error("Library management service is unavailable");
   return service;
-}
-
-function sameLibraryScope(
-  record: ManagedLibraryRecordV1,
-  scope: Parameters<AgentLibraryManagementPort["list"]>[0]["scope"],
-): boolean {
-  return record.scope.kind === scope.kind && (
-    scope.kind === "global" || (
-      record.scope.kind === "project" && record.scope.project_id === scope.project_id
-    )
-  );
-}
-
-function agentLibraryKind(
-  record: ManagedLibraryRecordV1,
-): "knowledge" | "memory" | "skill" {
-  if (record.kind === "memory" || record.kind === "skill") return record.kind;
-  return "knowledge";
-}
-
-function libraryRecordMatchesAgentQuery(
-  record: ManagedLibraryRecordV1,
-  kind: "knowledge" | "memory" | "skill",
-  scope: Parameters<AgentLibraryManagementPort["list"]>[0]["scope"],
-): boolean {
-  return agentLibraryKind(record) === kind && sameLibraryScope(record, scope);
-}
-
-function createAgentDraftRecord(
-  input: Extract<AgentLibraryMutationInput, { readonly operation: "draft-upsert" }>,
-  current: ManagedLibraryRecordV1 | undefined,
-  timestamp: string,
-): ManagedLibraryRecordV1 {
-  const kind = input.record.kind;
-  const scope = libraryScopeSchema.parse(input.record.scope);
-  const common = {
-    created_at: current?.created_at ?? timestamp,
-    id: input.record_id,
-    origin: "agent-created" as const,
-    revision: input.expected_revision ?? 0,
-    schema_version: 1 as const,
-    scope,
-    updated_at: timestamp,
-  };
-  if (kind === "memory") {
-    return managedMemoryRecordSchema.parse({
-      ...common,
-      content: input.record.content,
-      kind,
-      name: input.record.name,
-      status: current?.kind === "memory" ? current.status : "active",
-    });
-  }
-  if (kind === "knowledge-collection") {
-    return managedKnowledgeCollectionSchema.parse({
-      ...common,
-      description: input.record.description,
-      display_name: input.record.display_name,
-      kind,
-      status: "disabled",
-      version: input.record.version,
-    });
-  }
-  if (kind === "knowledge-document") {
-    return managedKnowledgeDocumentSchema.parse({
-      ...common,
-      collection_id: input.record.collection_id,
-      content: input.record.content,
-      display_name: input.record.display_name,
-      kind,
-      status: "disabled",
-    });
-  }
-  if (kind === "skill") {
-    return managedSkillRecordSchema.parse({
-      ...common,
-      kind,
-      manifest: input.record.manifest,
-      status: "draft",
-      validation_issues: [],
-    });
-  }
-  throw new Error("Invalid Agent library draft");
-}
-
-function agentLibraryMutationOutput(
-  recordId: string,
-  result: Awaited<ReturnType<LibraryManagementService["mutate"]>>,
-): AgentLibraryMutationOutput {
-  if (result.status === "approval_required") {
-    return Object.freeze({ approval_id: result.approval_id, status: result.status });
-  }
-  if (result.status === "applied" && result.record !== null) {
-    return Object.freeze({
-      record_id: result.record.id,
-      revision: result.record.revision,
-      status: result.status,
-    });
-  }
-  return Object.freeze({
-    record_id: recordId,
-    status: result.status === "invalid" ? "invalid" as const : "conflict" as const,
-  });
 }
 
 function fixtureProviderControl(
