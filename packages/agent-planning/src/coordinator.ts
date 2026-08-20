@@ -183,6 +183,11 @@ export class AgentPlanningCoordinator {
 
     try {
       const started = await this.#dependencies.start.start(bundle.execution_request, {
+        approval: {
+          approval_id: decision.approval_id,
+          budget: decision.budget,
+          bundle_digest: decision.bundle_digest,
+        },
         idempotency_key: bundle.bundle_digest,
       });
       const completed = await this.#transition(starting, {

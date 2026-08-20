@@ -63,6 +63,13 @@ const toolDefinition: ToolDefinition<{ topic: string }, { text: string }> = {
 
 const skillManifest = {
   allowed_tools: [toolReference],
+  execution: {
+    allowed_commands: [toolReference],
+    completion_artifact_kinds: ["video"],
+    max_retries: 1,
+    max_turns: 4,
+    worker_role: "standard-worker",
+  },
   id: skillReference.id,
   input_schema: {
     additionalProperties: false,

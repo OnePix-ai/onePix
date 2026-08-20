@@ -234,9 +234,31 @@ export const agentToolMetadataSchema = z
   })
   .strict();
 
+const agentSkillExecutionMetadataSchema = z.object({
+  allowed_commands: z.array(agentToolReferenceSchema).min(1).max(64),
+  completion_artifact_kinds: z.array(agentDottedIdentifierSchema).min(1).max(32),
+  max_retries: z.number().int().min(0).max(8),
+  max_turns: z.number().int().min(1).max(32),
+  worker_role: agentDottedIdentifierSchema,
+}).strict().superRefine((execution, context) => {
+  addDuplicateIssue(
+    execution.allowed_commands,
+    (command) => `${command.id}@${command.version}`,
+    context,
+    "allowed_commands",
+  );
+  addDuplicateIssue(
+    execution.completion_artifact_kinds,
+    (kind) => kind,
+    context,
+    "completion_artifact_kinds",
+  );
+});
+
 export const agentSkillMetadataSchema = z
   .object({
     allowed_tools: z.array(agentToolReferenceSchema).max(64),
+    execution: agentSkillExecutionMetadataSchema,
     id: agentSkillReferenceSchema.shape.id,
     input_schema_digest: sha256Schema,
     instructions: boundedSecretText(64 * 1_024, "Skill instructions"),

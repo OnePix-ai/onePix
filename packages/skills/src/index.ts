@@ -7,6 +7,7 @@ export {
   skillKey,
   skillManifestSchema,
   type SkillManifestV1,
+  type SkillExecutionPolicyV1,
   type SkillToolReference,
 } from "./manifest.js";
 export { SkillRegistry } from "./registry.js";

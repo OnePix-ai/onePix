@@ -265,6 +265,7 @@ export class ContextAssembler {
       }
       manifests.push(agentSkillMetadataSchema.parse({
         allowed_tools: manifest.allowed_tools,
+        execution: manifest.execution,
         id: manifest.id,
         input_schema_digest: await canonicalSha256(manifest.input_schema),
         instructions: manifest.instructions,

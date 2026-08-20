@@ -1,0 +1,176 @@
+import { createStandardInput } from "@onepix/application";
+import { templateBundleRefSchema } from "@onepix/domain";
+import { describe, expect, it } from "vitest";
+
+import {
+  ManagedAgentExecutionStartPort,
+  type AgentRunEventV1,
+  type AgentWorkspacePort,
+} from "../src/index.js";
+
+const template = templateBundleRefSchema.parse({
+  digest: "f".repeat(64),
+  id: "onepix.1080x1920.agent-managed-start",
+  version: "1.0.0",
+});
+
+const executionRequest = {
+  input: createStandardInput({
+    mode: "fixed",
+    schema_version: 1,
+    text: "Create a concise launch video.",
+  }, { defaultTemplate: template }),
+  kind: "standard" as const,
+};
+
+const pipelineSkillResolver = {
+  resolve() {
+    return {
+      allowed_commands: [{ id: "pipeline.execute", version: "1.0.0" }],
+      completion_artifact_kinds: ["pipeline-task"],
+      max_retries: 1,
+      max_turns: 8,
+      worker_role: "script-to-video-worker",
+    } as const;
+  },
+};
+
+function startOptions(key: string) {
+  return {
+    approval: {
+      approval_id: "approval-managed-test",
+      budget: {
+        max_approval_points: 1,
+        max_cost_microunits: 100_000,
+        max_time_ms: 60_000,
+        max_tool_calls: 1,
+      },
+      bundle_digest: key,
+    },
+    idempotency_key: key,
+  };
+}
+
+describe("managed Agent execution start", () => {
+  it("routes an approved request through one manager and one worker into Pipeline start", async () => {
+    const calls: unknown[] = [];
+    const events: AgentRunEventV1[] = [];
+    const workspaceRoots: string[] = [];
+    const workspace: AgentWorkspacePort = {
+      async list() { throw new Error("workspace command was not needed"); },
+      async readText() { throw new Error("workspace command was not needed"); },
+      async writeText() { throw new Error("workspace command was not needed"); },
+    };
+    const port = new ManagedAgentExecutionStartPort({
+      delegate: {
+        async start(request, options) {
+          calls.push({ options, request });
+          return { pipeline_task_id: "task_agent_managed" };
+        },
+      },
+      events: { emit(event) { events.push(event); } },
+      skills: {
+        resolve() {
+          return {
+            ...pipelineSkillResolver.resolve(),
+            allowed_commands: [
+              { id: "pipeline.execute", version: "1.0.0" },
+              { id: "workspace.list", version: "1.0.0" },
+              { id: "workspace.read-text", version: "1.0.0" },
+              { id: "workspace.write-text", version: "1.0.0" },
+            ],
+          } as const;
+        },
+      },
+      async workspaceForRun(runId) {
+        workspaceRoots.push(runId);
+        return workspace;
+      },
+    });
+
+    const first = await port.start(executionRequest, startOptions("a".repeat(64)));
+    const second = await port.start(executionRequest, startOptions("a".repeat(64)));
+
+    expect(first).toEqual({ pipeline_task_id: "task_agent_managed" });
+    expect(second).toEqual(first);
+    expect(calls).toEqual([{
+      options: startOptions("a".repeat(64)),
+      request: executionRequest,
+    }]);
+    expect(workspaceRoots).toEqual([`run_${"d49f83e518c1e05111fe9cfa47436162"}`]);
+    expect(events.map((event) => event.type)).toEqual([
+      "run.started",
+      "task.delegated",
+      "command.started",
+      "command.completed",
+      "task.completed",
+      "run.completed",
+    ]);
+  });
+
+  it("rejects malformed idempotency keys before delegating", async () => {
+    let calls = 0;
+    const port = new ManagedAgentExecutionStartPort({
+      delegate: {
+        async start() {
+          calls += 1;
+          return { pipeline_task_id: "task_unexpected" };
+        },
+      },
+      skills: pipelineSkillResolver,
+    });
+
+    await expect(port.start(executionRequest, {
+      ...startOptions("a".repeat(64)),
+      idempotency_key: "unsafe/key",
+    }))
+      .rejects.toThrow("idempotency");
+    expect(calls).toBe(0);
+  });
+
+  it("rejects reuse of a managed idempotency key for a different request", async () => {
+    const port = new ManagedAgentExecutionStartPort({
+      delegate: {
+        async start() { return { pipeline_task_id: "task_agent_managed" }; },
+      },
+      skills: pipelineSkillResolver,
+    });
+    const key = "9".repeat(64);
+    await port.start(executionRequest, startOptions(key));
+    const changed = {
+      ...executionRequest,
+      input: createStandardInput({
+        mode: "fixed",
+        schema_version: 1,
+        text: "Create a different launch video.",
+      }, { defaultTemplate: template }),
+    };
+
+    await expect(port.start(changed, startOptions(key)))
+      .rejects.toThrow("different request");
+  });
+
+  it("rejects a Skill policy that names an unregistered execution command", async () => {
+    let calls = 0;
+    const port = new ManagedAgentExecutionStartPort({
+      delegate: {
+        async start() {
+          calls += 1;
+          return { pipeline_task_id: "task_unexpected" };
+        },
+      },
+      skills: {
+        resolve() {
+          return {
+            ...pipelineSkillResolver.resolve(),
+            allowed_commands: [{ id: "shell.execute", version: "1.0.0" }],
+          } as const;
+        },
+      },
+    });
+
+    await expect(port.start(executionRequest, startOptions("6".repeat(64))))
+      .rejects.toThrow("unregistered command");
+    expect(calls).toBe(0);
+  });
+});

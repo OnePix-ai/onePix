@@ -174,6 +174,13 @@ describe("declarative Skill boundary", () => {
     };
     const manifest = {
       allowed_tools: [{ id: "text.generate", version: "1.0.0" }],
+      execution: {
+        allowed_commands: [{ id: "text.generate", version: "1.0.0" }],
+        completion_artifact_kinds: ["storyboard"],
+        max_retries: 1,
+        max_turns: 4,
+        worker_role: "storyboard-worker",
+      },
       id: "storyboard.compose",
       input_schema: { type: "string" },
       instructions: "Compose a storyboard.",

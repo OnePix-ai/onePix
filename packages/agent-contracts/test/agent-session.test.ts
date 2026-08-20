@@ -153,6 +153,13 @@ const validContext = {
         { id: "content.generate", version: "1.0.0" },
         { id: "video.render", version: "1.0.0" },
       ],
+      execution: {
+        allowed_commands: [{ id: "pipeline.execute", version: "1.0.0" }],
+        completion_artifact_kinds: ["pipeline-task"],
+        max_retries: 1,
+        max_turns: 8,
+        worker_role: "script-to-video-worker",
+      },
       id: "script-to-video",
       input_schema_digest: digestA,
       instructions: "Plan one standard video request from approved context.",

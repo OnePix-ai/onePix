@@ -10,6 +10,7 @@ import {
   type AgentSessionV1,
   type AgentToolMetadataV1,
 } from "@onepix/agent-contracts";
+import { ManagedAgentExecutionStartPort } from "@onepix/agent-execution";
 import {
   AgentPlanningCoordinator,
   canonicalSha256,
@@ -171,6 +172,7 @@ import {
   AgentUtilityService,
   DesktopAgentPlanningPreparer,
 } from "./agent/service.js";
+import { NodeAgentWorkspace } from "./agent/workspace.js";
 import { DesktopAgentExecutionStartPort } from
   "./agent/execution-start-port.js";
 import { createAgentRuntimeFactory } from "./agent/runtime-factory.js";
@@ -801,6 +803,8 @@ const runtimeProviderHost = fixtureCapabilities
   : providerHost;
 
 const agentRoot = join(userDataRoot, "onepix", "agent");
+const agentWorkspacesRoot = join(agentRoot, "workspaces");
+await mkdir(agentWorkspacesRoot, { mode: 0o700, recursive: true });
 const agentSessions = new FileAgentSessionStore(agentRoot);
 const agentTraces = new FileAgentTraceStore(agentRoot);
 const agentDocuments = new FileDocumentStore(agentRoot);
@@ -877,6 +881,19 @@ const agentStart = new DesktopAgentExecutionStartPort({
     },
   },
 });
+const managedAgentStart = new ManagedAgentExecutionStartPort({
+  delegate: agentStart,
+  skills: {
+    resolve(reference) {
+      return agentSkills.resolve(reference)?.execution;
+    },
+  },
+  async workspaceForRun(runId) {
+    const root = join(agentWorkspacesRoot, runId);
+    await mkdir(root, { mode: 0o700, recursive: true });
+    return new NodeAgentWorkspace(root);
+  },
+});
 const agentValidator = new PlanValidator();
 let agentServiceRef: { publishTransition(session: AgentSessionV1): void } | undefined;
 const agentCoordinator = new AgentPlanningCoordinator({
@@ -888,7 +905,7 @@ const agentCoordinator = new AgentPlanningCoordinator({
   preparer: agentPreparer,
   runtime: agentRuntime.runtime,
   sessions: agentSessions,
-  start: agentStart,
+  start: managedAgentStart,
   trace: agentTraces,
   validation: {
     async current(session) {

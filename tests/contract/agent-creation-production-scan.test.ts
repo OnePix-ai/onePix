@@ -40,6 +40,13 @@ async function fixtureTree(): Promise<string> {
     JSON.stringify({
       allowed_tools: [{ id: "media.render", version: "1.0.0" }],
       approval_policy: "explicit-before-start",
+      execution: {
+        allowed_commands: [{ id: "media.render", version: "1.0.0" }],
+        completion_artifact_kinds: ["video"],
+        max_retries: 1,
+        max_turns: 4,
+        worker_role: "script-to-video-worker",
+      },
       id: "script-to-video",
       input_schema: { type: "object" },
       instructions: "Plan.",
@@ -119,6 +126,13 @@ describe("agent-creation production scan", () => {
         allowed_tools: [{ id: "media.render", version: "1.0.0" }],
         approval_policy: "explicit-before-start",
         code: "function run(){return 1;}",
+        execution: {
+          allowed_commands: [{ id: "media.render", version: "1.0.0" }],
+          completion_artifact_kinds: ["video"],
+          max_retries: 1,
+          max_turns: 4,
+          worker_role: "script-to-video-worker",
+        },
         id: "script-to-video",
         input_schema: { type: "object" },
         instructions: "Plan.",

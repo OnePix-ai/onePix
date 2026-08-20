@@ -31,9 +31,18 @@ export interface SkillToolReference {
   readonly version: ContractVersion;
 }
 
+export interface SkillExecutionPolicyV1 {
+  readonly allowed_commands: readonly SkillToolReference[];
+  readonly completion_artifact_kinds: readonly string[];
+  readonly max_retries: number;
+  readonly max_turns: number;
+  readonly worker_role: string;
+}
+
 export interface SkillManifestV1 {
   readonly approval_policy?: "explicit-before-start";
   readonly allowed_tools: readonly SkillToolReference[];
+  readonly execution: SkillExecutionPolicyV1;
   readonly id: string;
   readonly input_schema: PortableJsonSchema;
   readonly input_schema_id?: string;
@@ -214,11 +223,29 @@ const instructionSchema = boundedText(MAX_SKILL_TEXT_BYTES, false);
 const planTemplateSchema = boundedText(MAX_SKILL_TEXT_BYTES, true);
 const retrievalScopeSchema = boundedText(MAX_SKILL_RETRIEVAL_SCOPE_BYTES, false);
 const schemaIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,127}$/u);
+const executionNameSchema = z.string().min(1).max(128).regex(/^[a-z][a-z0-9.-]*$/u);
+
+const skillExecutionPolicySchema = z.object({
+  allowed_commands: z.array(toolReferenceSchema).min(1).max(MAX_SKILL_TOOLS),
+  completion_artifact_kinds: z.array(executionNameSchema).min(1).max(32),
+  max_retries: z.number().int().min(0).max(8),
+  max_turns: z.number().int().min(1).max(32),
+  worker_role: executionNameSchema,
+}).strict().superRefine((execution, context) => {
+  const commandKeys = execution.allowed_commands.map((command) => `${command.id}@${command.version}`);
+  if (new Set(commandKeys).size !== commandKeys.length) {
+    context.addIssue({ code: "custom", message: "Skill execution policy contains duplicate commands" });
+  }
+  if (new Set(execution.completion_artifact_kinds).size !== execution.completion_artifact_kinds.length) {
+    context.addIssue({ code: "custom", message: "Skill execution policy contains duplicate artifact kinds" });
+  }
+});
 
 const parsedSkillManifestSchema = z
   .object({
     approval_policy: z.literal("explicit-before-start").optional(),
     allowed_tools: z.array(toolReferenceSchema).max(MAX_SKILL_TOOLS),
+    execution: skillExecutionPolicySchema,
     id: skillIdSchema,
     input_schema: portableJsonSchemaSchema,
     input_schema_id: schemaIdSchema.optional(),

@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 
+import { budgetPolicySchema } from "@onepix/agent-contracts";
 import {
   parseAgentExecutionRequest,
+  type AgentExecutionApprovalGrantV1,
   type AgentExecutionRequestV1,
   type AgentExecutionStartPort,
 } from "@onepix/agent-planning";
@@ -42,11 +44,15 @@ export class DesktopAgentExecutionStartPort implements AgentExecutionStartPort {
 
   start(
     rawRequest: AgentExecutionRequestV1,
-    options: { readonly idempotency_key: string },
+    options: {
+      readonly approval: AgentExecutionApprovalGrantV1;
+      readonly idempotency_key: string;
+    },
   ): Promise<{ readonly pipeline_task_id: string }> {
     if (this.#disposed) return Promise.reject(new Error("agent_start_disposed"));
     const request = parseAgentExecutionRequest(rawRequest);
     const key = parseIdempotencyKey(options.idempotency_key);
+    parseApprovalGrant(options.approval, key);
     const current = this.#starts.get(key);
     if (current !== undefined) return current;
     const started = this.#start(request, key).catch((error) => {
@@ -80,16 +86,17 @@ export class DesktopAgentExecutionStartPort implements AgentExecutionStartPort {
       ));
       const controller = new AbortController();
       this.#activeBatches.set(taskId, controller);
-      const execution = this.#dependencies.batches.start(Object.freeze({
-        batch_id: taskId,
-        child_task_ids: childTaskIds,
-        input: request.input,
-      }), controller.signal);
-      void execution.catch(() => undefined).finally(() => {
+      try {
+        await this.#dependencies.batches.start(Object.freeze({
+          batch_id: taskId,
+          child_task_ids: childTaskIds,
+          input: request.input,
+        }), controller.signal);
+      } finally {
         if (this.#activeBatches.get(taskId) === controller) {
           this.#activeBatches.delete(taskId);
         }
-      });
+      }
     } else {
       const pipelineRequest = pipelineRequestSchema.parse({
         input: request.input,
@@ -98,13 +105,28 @@ export class DesktopAgentExecutionStartPort implements AgentExecutionStartPort {
         schema_version: 1,
       });
       this.#activeTasks.add(taskId);
-      const execution = this.#dependencies.tasks.start(taskId, pipelineRequest);
-      void execution.catch(() => undefined).finally(() => {
+      try {
+        await this.#dependencies.tasks.start(taskId, pipelineRequest);
+      } finally {
         this.#activeTasks.delete(taskId);
-      });
+      }
     }
     return Object.freeze({ pipeline_task_id: taskId });
   }
+}
+
+function parseApprovalGrant(value: AgentExecutionApprovalGrantV1, key: string): void {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    typeof value.approval_id !== "string" ||
+    value.approval_id.length < 1 ||
+    value.approval_id.length > 128 ||
+    value.bundle_digest !== key
+  ) {
+    throw new Error("agent_start_approval_invalid");
+  }
+  budgetPolicySchema.parse(value.budget);
 }
 
 function parseIdempotencyKey(value: unknown): string {

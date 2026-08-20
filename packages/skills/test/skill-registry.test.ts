@@ -33,6 +33,13 @@ function toolRegistry(): ToolRegistry {
 function manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     allowed_tools: [{ id: "text.generate", version: "1.0.0" }],
+    execution: {
+      allowed_commands: [{ id: "text.generate", version: "1.0.0" }],
+      completion_artifact_kinds: ["storyboard"],
+      max_retries: 1,
+      max_turns: 4,
+      worker_role: "storyboard-worker",
+    },
     id: "storyboard.compose",
     input_schema: {
       additionalProperties: false,
@@ -70,6 +77,7 @@ describe("SkillManifestV1", () => {
     });
     expect(Reflect.ownKeys(parsed).sort()).toEqual([
       "allowed_tools",
+      "execution",
       "id",
       "input_schema",
       "instructions",
@@ -81,6 +89,33 @@ describe("SkillManifestV1", () => {
     ]);
     expect("code" in parsed).toBe(false);
     expect("execute" in parsed).toBe(false);
+  });
+
+  test("requires a bounded executable worker policy", () => {
+    const withoutExecution = manifest();
+    delete withoutExecution.execution;
+    expect(() => skillManifestSchema.parse(withoutExecution)).toThrow();
+    expect(() => skillManifestSchema.parse(manifest({
+      execution: {
+        allowed_commands: [
+          { id: "text.generate", version: "1.0.0" },
+          { id: "text.generate", version: "1.0.0" },
+        ],
+        completion_artifact_kinds: ["storyboard"],
+        max_retries: 1,
+        max_turns: 4,
+        worker_role: "storyboard-worker",
+      },
+    }))).toThrow();
+    expect(() => skillManifestSchema.parse(manifest({
+      execution: {
+        allowed_commands: [{ id: "text.generate", version: "1.0.0" }],
+        completion_artifact_kinds: ["storyboard"],
+        max_retries: 1,
+        max_turns: 0,
+        worker_role: "storyboard-worker",
+      },
+    }))).toThrow();
   });
 
   test.each(["code", "script", "entrypoint"])("rejects executable field %s", (field) => {
@@ -243,6 +278,8 @@ describe("SkillRegistry", () => {
     expect(Object.isFrozen(resolved)).toBe(true);
     expect(Object.isFrozen(resolved?.allowed_tools)).toBe(true);
     expect(Object.isFrozen(resolved?.allowed_tools[0])).toBe(true);
+    expect(Object.isFrozen(resolved?.execution)).toBe(true);
+    expect(Object.isFrozen(resolved?.execution.allowed_commands)).toBe(true);
     expect(Object.isFrozen(resolved?.input_schema)).toBe(true);
     expect(Object.isFrozen(resolved?.output_schema)).toBe(true);
     expect(Object.isFrozen(resolved?.retrieval_scopes)).toBe(true);

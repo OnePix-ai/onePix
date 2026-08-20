@@ -123,6 +123,16 @@ const skillManifests = [
       { id: "content.generate", version: "1.0.0" },
       { id: "video.render", version: "1.0.0" },
     ],
+    execution: {
+      allowed_commands: [
+        { id: "content.generate", version: "1.0.0" },
+        { id: "video.render", version: "1.0.0" },
+      ],
+      completion_artifact_kinds: ["video"],
+      max_retries: 1,
+      max_turns: 4,
+      worker_role: "script-to-video-worker",
+    },
     id: primarySkill.id,
     input_schema: objectSchema,
     instructions: "Plan one standard video and require approval before local rendering.",
@@ -133,6 +143,13 @@ const skillManifests = [
   },
   {
     allowed_tools: [{ id: "metadata.read", version: "1.0.0" }],
+    execution: {
+      allowed_commands: [{ id: "metadata.read", version: "1.0.0" }],
+      completion_artifact_kinds: ["metadata"],
+      max_retries: 1,
+      max_turns: 4,
+      worker_role: "analysis-worker",
+    },
     id: secondarySkill.id,
     input_schema: objectSchema,
     instructions: "Read reviewed metadata without producing artifacts.",

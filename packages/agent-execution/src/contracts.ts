@@ -1,0 +1,279 @@
+import {
+  budgetPolicySchema,
+  preflightSafeJsonValue,
+  type JsonValue,
+} from "@onepix/agent-contracts";
+import { skillReferenceSchema, toolReferenceSchema } from "@onepix/domain";
+import { z } from "zod";
+
+const boundedTextSchema = z.string().trim().min(1).max(16_384);
+const runIdSchema = z.string().regex(/^run_[a-f0-9]{32}$/u);
+const taskIdSchema = z.string().regex(/^agtask_[a-f0-9]{32}$/u);
+const commandIdSchema = z.string().regex(/^cmd_[a-f0-9]{32}$/u);
+const digestSchema = z.string().regex(/^[a-f0-9]{64}$/u);
+const artifactKindSchema = z.string().min(1).max(64).regex(/^[a-z][a-z0-9.-]*$/u);
+const jsonValueSchema = z.unknown().transform((value, context): JsonValue => {
+  const result = preflightSafeJsonValue(value, {
+    maxArrayItems: 4_096,
+    maxDepth: 64,
+    maxNodes: 32_768,
+    maxObjectKeys: 2_048,
+    maxSerializedBytes: 2 * 1_024 * 1_024,
+    maxStringBytes: 2 * 1_024 * 1_024,
+  });
+  if (!result.ok) {
+    const first = result.issues[0];
+    context.addIssue({
+      code: "custom",
+      message: first?.message ?? "Expected a bounded JSON value",
+    });
+    return z.NEVER;
+  }
+  return result.value;
+});
+export const relativeWorkspacePathSchema = z.string().min(1).max(512).superRefine((value, context) => {
+  if (
+    value.startsWith("/") ||
+    value.startsWith("\\") ||
+    /^[A-Za-z]:/u.test(value) ||
+    value.includes("\\") ||
+    value.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
+  ) {
+    context.addIssue({ code: "custom", message: "Expected a confined relative workspace path" });
+  }
+});
+
+export const agentArtifactSchema = z.object({
+  artifact_id: z.string().min(1).max(128).regex(/^artifact_[a-zA-Z0-9._-]+$/u),
+  digest: digestSchema,
+  kind: artifactKindSchema,
+  label: z.string().min(1).max(256),
+}).strict();
+
+export const agentCommandRequestSchema = z.object({
+  command: toolReferenceSchema,
+  command_id: commandIdSchema,
+  idempotency_key: digestSchema.optional(),
+  input: jsonValueSchema,
+  schema_version: z.literal(1),
+  task_id: taskIdSchema,
+}).strict();
+
+export const agentCommandObservationSchema = z.object({
+  attempt: z.number().int().min(1).max(9),
+  command_id: commandIdSchema,
+  output: jsonValueSchema,
+  schema_version: z.literal(1),
+  status: z.enum(["completed", "failed"]),
+  task_id: taskIdSchema,
+}).strict();
+
+export const agentTaskSchema = z.object({
+  allocated_write_paths: z.array(relativeWorkspacePathSchema).max(64),
+  allowed_commands: z.array(toolReferenceSchema).min(1).max(64),
+  depends_on: z.array(taskIdSchema).max(32),
+  goal: boundedTextSchema,
+  id: taskIdSchema,
+  max_retries: z.number().int().min(0).max(8),
+  max_turns: z.number().int().min(1).max(32),
+  required_artifact_kinds: z.array(artifactKindSchema).max(32),
+  skill: skillReferenceSchema,
+  worker_role: artifactKindSchema,
+}).strict().superRefine((task, context) => {
+  if (new Set(task.depends_on).size !== task.depends_on.length) {
+    context.addIssue({ code: "custom", message: "Agent task contains a duplicate dependency" });
+  }
+  const commandKeys = task.allowed_commands.map((command) => `${command.id}@${command.version}`);
+  if (new Set(commandKeys).size !== commandKeys.length) {
+    context.addIssue({ code: "custom", message: "Agent task contains a duplicate command" });
+  }
+  if (new Set(task.allocated_write_paths).size !== task.allocated_write_paths.length) {
+    context.addIssue({ code: "custom", message: "Agent task contains a duplicate write path" });
+  }
+});
+
+export const agentAutonomyPolicySchema = z.object({
+  allow_safe_local_reads: z.boolean(),
+  allow_safe_local_writes: z.boolean(),
+  max_parallel_workers: z.number().int().min(1).max(8),
+}).strict();
+
+export const agentApprovalGrantSchema = z.object({
+  approval_id: z.string().min(1).max(128),
+  approved_commands: z.array(toolReferenceSchema).min(1).max(64),
+  budget: budgetPolicySchema,
+  bundle_digest: digestSchema,
+}).strict().superRefine((grant, context) => {
+  const keys = grant.approved_commands.map((command) => `${command.id}@${command.version}`);
+  if (new Set(keys).size !== keys.length) {
+    context.addIssue({ code: "custom", message: "Agent approval contains a duplicate command" });
+  }
+});
+
+export const agentRunRequestSchema = z.object({
+  approval: agentApprovalGrantSchema,
+  autonomy: agentAutonomyPolicySchema,
+  budget: budgetPolicySchema,
+  goal: boundedTextSchema,
+  required_artifact_kinds: z.array(artifactKindSchema).min(1).max(32),
+  run_id: runIdSchema,
+  schema_version: z.literal(1),
+  tasks: z.array(agentTaskSchema).min(1).max(128),
+}).strict().superRefine((request, context) => {
+  if (JSON.stringify(request.approval.budget) !== JSON.stringify(request.budget)) {
+    context.addIssue({ code: "custom", message: "Agent run budget does not match the approval grant" });
+  }
+});
+
+const managerDelegateDecisionSchema = z.object({
+  reason: z.string().min(1).max(1_024),
+  schema_version: z.literal(1),
+  task_id: taskIdSchema,
+  type: z.literal("delegate"),
+}).strict();
+
+const managerApprovalDecisionSchema = z.object({
+  reason: z.string().min(1).max(1_024),
+  schema_version: z.literal(1),
+  task_id: taskIdSchema,
+  type: z.literal("request_approval"),
+}).strict();
+
+const managerFinishDecisionSchema = z.object({
+  artifacts: z.array(agentArtifactSchema).max(128),
+  schema_version: z.literal(1),
+  summary: z.string().min(1).max(16_384),
+  type: z.literal("finish"),
+}).strict();
+
+const managerFailDecisionSchema = z.object({
+  code: z.enum(["budget_exhausted", "command_failed", "invalid_decision", "quality_failed"]),
+  retryable: z.boolean(),
+  schema_version: z.literal(1),
+  type: z.literal("fail"),
+}).strict();
+
+export const managerDecisionSchema = z.discriminatedUnion("type", [
+  managerDelegateDecisionSchema,
+  managerApprovalDecisionSchema,
+  managerFinishDecisionSchema,
+  managerFailDecisionSchema,
+]);
+
+export const workerDecisionSchema = z.discriminatedUnion("type", [
+  z.object({
+    request: agentCommandRequestSchema,
+    schema_version: z.literal(1),
+    type: z.literal("command"),
+  }).strict(),
+  z.object({
+    artifacts: z.array(agentArtifactSchema).max(128),
+    schema_version: z.literal(1),
+    summary: z.string().min(1).max(16_384),
+    type: z.literal("complete"),
+  }).strict(),
+  z.object({
+    code: z.enum(["command_denied", "command_failed", "invalid_decision", "quality_failed"]),
+    retryable: z.boolean(),
+    schema_version: z.literal(1),
+    type: z.literal("fail"),
+  }).strict(),
+]);
+
+export const agentTaskRecordSchema = z.object({
+  artifacts: z.array(agentArtifactSchema).max(128),
+  attempts: z.number().int().min(0).max(9),
+  observations: z.array(agentCommandObservationSchema).max(128),
+  specification: agentTaskSchema,
+  status: z.enum(["pending", "running", "completed", "failed", "cancelled"]),
+  summary: z.string().max(16_384).optional(),
+}).strict();
+
+export const agentRunSchema = z.object({
+  artifacts: z.array(agentArtifactSchema).max(128),
+  created_at: z.iso.datetime({ offset: true }),
+  request: agentRunRequestSchema,
+  revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  schema_version: z.literal(1),
+  status: z.enum(["created", "running", "awaiting_approval", "completed", "failed", "cancelled"]),
+  summary: z.string().max(16_384).optional(),
+  tasks: z.array(agentTaskRecordSchema).min(1).max(128),
+  updated_at: z.iso.datetime({ offset: true }),
+}).strict().superRefine((run, context) => {
+  if (run.tasks.length !== run.request.tasks.length) {
+    context.addIssue({ code: "custom", message: "Agent run task ledger does not match its request" });
+  }
+  for (const [index, task] of run.tasks.entries()) {
+    const requested = run.request.tasks[index];
+    if (requested === undefined || JSON.stringify(task.specification) !== JSON.stringify(requested)) {
+      context.addIssue({ code: "custom", message: "Agent run task specification drifted from its request" });
+    }
+    if (task.observations.some((observation) => observation.task_id !== task.specification.id)) {
+      context.addIssue({ code: "custom", message: "Agent command observation is bound to another task" });
+    }
+    const commandIds = task.observations.map((observation) => observation.command_id);
+    if (new Set(commandIds).size !== commandIds.length) {
+      context.addIssue({ code: "custom", message: "Agent task contains a duplicate command observation" });
+    }
+  }
+  const artifactIds = run.artifacts.map((artifact) => artifact.artifact_id);
+  if (new Set(artifactIds).size !== artifactIds.length) {
+    context.addIssue({ code: "custom", message: "Agent run contains duplicate artifact identities" });
+  }
+  if (run.status === "completed") {
+    if (run.tasks.some((task) => task.status !== "completed")) {
+      context.addIssue({ code: "custom", message: "Completed Agent run contains an incomplete task" });
+    }
+    const available = new Set(run.artifacts.map((artifact) => artifact.kind));
+    for (const required of run.request.required_artifact_kinds) {
+      if (!available.has(required)) {
+        context.addIssue({ code: "custom", message: `Completed Agent run is missing ${required}` });
+      }
+    }
+  }
+});
+
+export function parseAgentRunRequest(value: unknown): AgentRunRequestV1 {
+  const request = agentRunRequestSchema.parse(value);
+  const taskIds = new Set<string>();
+  for (const task of request.tasks) {
+    if (taskIds.has(task.id)) throw new Error("Agent run contains a duplicate task ID");
+    taskIds.add(task.id);
+  }
+  for (const task of request.tasks) {
+    for (const dependency of task.depends_on) {
+      if (!taskIds.has(dependency)) throw new Error("Agent task has an unknown dependency");
+      if (dependency === task.id) throw new Error("Agent task dependency graph contains a cycle");
+    }
+  }
+  assertAcyclic(request.tasks);
+  return request;
+}
+
+function assertAcyclic(tasks: readonly AgentTaskV1[]): void {
+  const dependencies = new Map(tasks.map((task) => [task.id, task.depends_on]));
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const visit = (taskId: string): void => {
+    if (visiting.has(taskId)) throw new Error("Agent task dependency graph contains a cycle");
+    if (visited.has(taskId)) return;
+    visiting.add(taskId);
+    for (const dependency of dependencies.get(taskId) ?? []) visit(dependency);
+    visiting.delete(taskId);
+    visited.add(taskId);
+  };
+  for (const task of tasks) visit(task.id);
+}
+
+export type AgentArtifactV1 = z.infer<typeof agentArtifactSchema>;
+export type AgentApprovalGrantV1 = z.infer<typeof agentApprovalGrantSchema>;
+export type AgentAutonomyPolicyV1 = z.infer<typeof agentAutonomyPolicySchema>;
+export type AgentCommandObservationV1 = z.infer<typeof agentCommandObservationSchema>;
+export type AgentCommandRequestV1 = z.infer<typeof agentCommandRequestSchema>;
+export type AgentRunRequestV1 = z.infer<typeof agentRunRequestSchema>;
+export type AgentRunV1 = z.infer<typeof agentRunSchema>;
+export type AgentTaskRecordV1 = z.infer<typeof agentTaskRecordSchema>;
+export type AgentTaskV1 = z.infer<typeof agentTaskSchema>;
+export type ManagerDecisionV1 = z.infer<typeof managerDecisionSchema>;
+export type WorkerDecisionV1 = z.infer<typeof workerDecisionSchema>;
+export type RelativeWorkspacePath = z.infer<typeof relativeWorkspacePathSchema>;

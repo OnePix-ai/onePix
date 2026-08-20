@@ -1,0 +1,70 @@
+import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
+
+import { parseAgentRunRequest } from "./contracts.js";
+
+const MAX_AGENT_RUN_ARTIFACT_BYTES = 4 * 1_024 * 1_024;
+
+export interface AgentCliIo {
+  readonly readText: (path: string, maxBytes: number) => Promise<string>;
+  readonly stderr: (value: string) => void;
+  readonly stdout: (value: string) => void;
+}
+
+const capabilityCatalog = Object.freeze({
+  commands: Object.freeze([
+    "pipeline.execute@1.0.0",
+    "workspace.list@1.0.0",
+    "workspace.read-text@1.0.0",
+    "workspace.write-text@1.0.0",
+  ]),
+  schema_version: 1 as const,
+  skills: Object.freeze([
+    "action-transfer@1.0.0",
+    "asset-based@1.0.0",
+    "batch@1.0.0",
+    "digital-human@1.0.0",
+    "image-to-video@1.0.0",
+    "script-to-video@1.0.0",
+  ]),
+});
+
+export async function runAgentCli(
+  args: readonly string[],
+  io: AgentCliIo,
+): Promise<number> {
+  if (!validIo(io) || !Array.isArray(args) || args.some((arg) => typeof arg !== "string")) {
+    throw new Error("Agent CLI input is invalid");
+  }
+  if (args.length === 1 && args[0] === "capabilities") {
+    io.stdout(`${JSON.stringify(capabilityCatalog)}\n`);
+    return 0;
+  }
+  if (args.length === 2 && args[0] === "validate" && args[1]!.length > 0) {
+    try {
+      const source = await io.readText(args[1]!, MAX_AGENT_RUN_ARTIFACT_BYTES);
+      if (new TextEncoder().encode(source).byteLength > MAX_AGENT_RUN_ARTIFACT_BYTES) {
+        throw new Error("Agent run artifact exceeds the CLI byte limit");
+      }
+      const parsed = parseAgentRunRequest(parseWithoutDuplicateKeys(source, false) as unknown);
+      io.stdout(`${JSON.stringify({
+        ok: true,
+        run_id: parsed.run_id,
+        schema_version: 1,
+        tasks: parsed.tasks.length,
+      })}\n`);
+      return 0;
+    } catch {
+      io.stderr("Agent run artifact is invalid.\n");
+      return 1;
+    }
+  }
+  io.stderr("Usage: onepix-agent capabilities | validate <run.json>\n");
+  return 2;
+}
+
+function validIo(value: unknown): value is AgentCliIo {
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    typeof (value as AgentCliIo).readText === "function" &&
+    typeof (value as AgentCliIo).stderr === "function" &&
+    typeof (value as AgentCliIo).stdout === "function";
+}

@@ -2,7 +2,7 @@
 
 > 沧海一粟，万象一素。
 
-onePix is the Electron + React + TypeScript successor to Pixelle-Video. It preserves the existing deterministic video-creation behavior while introducing typed provider adapters and an Agent-ready planning layer.
+onePix is the Electron + React + TypeScript successor to Pixelle-Video. It combines typed Provider adapters and a deterministic media Pipeline with an Agent-native manager/worker execution layer.
 
 ## Status
 
@@ -267,11 +267,20 @@ startup, performance, and stability reports before attestation.
 
 ## Agent-Assisted Creation
 
-The Agent creation mode is an optional companion to Direct creation. It
-produces a reviewed, bounded plan from a natural-language goal, then stops
-for explicit approval before any local work starts. See
-[Agent Planning](docs/agent-planning.md) for the architecture, local
-enablement, Provider setup, context, recovery, and privacy limits.
+Direct and Agent are peer creation entrances. Direct accepts explicit
+parameters; Agent turns a natural-language outcome into a reviewed plan, then
+uses a bounded manager/worker run to invoke only Skill-admitted commands. Both
+paths converge on the same deterministic Pipeline. See
+[Agent-native Generation](docs/agent-planning.md) for command, file, approval,
+completion, Provider, recovery, and CLI boundaries.
+
+Inspect the executable Skill/command catalog or validate an
+`AgentRunRequestV1` JSON artifact without executing effects:
+
+```bash
+pnpm agent:cli capabilities
+pnpm agent:cli validate path/to/run-request.json
+```
 
 Run the consolidated Release Hardening/Agent Creation local candidate gate from a clean commit:
 

@@ -6,6 +6,7 @@ import type {
   AgentRuntimePortV2,
   AgentSessionV1,
   AgentTraceLinkV1,
+  BudgetPolicy,
 } from "@onepix/agent-contracts";
 
 import type { AgentExecutionRequestV1 } from "./execution-request.js";
@@ -59,8 +60,17 @@ export interface AgentPlanValidatorPort {
 export interface AgentExecutionStartPort {
   start(
     request: AgentExecutionRequestV1,
-    options: { readonly idempotency_key: string },
+    options: {
+      readonly approval: AgentExecutionApprovalGrantV1;
+      readonly idempotency_key: string;
+    },
   ): Promise<{ readonly pipeline_task_id: string }>;
+}
+
+export interface AgentExecutionApprovalGrantV1 {
+  readonly approval_id: string;
+  readonly budget: BudgetPolicy;
+  readonly bundle_digest: string;
 }
 
 export interface AgentTraceStore {

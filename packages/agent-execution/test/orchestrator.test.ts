@@ -1,0 +1,311 @@
+import { z } from "zod";
+import { describe, expect, it } from "vitest";
+
+import {
+  AgentCommandRegistry,
+  AgentExecutionOrchestrator,
+  agentArtifactSchema,
+  type AgentCommandDefinition,
+  type AgentRunRequestV1,
+  type AgentRunV1,
+  type AgentTaskRecordV1,
+  type ManagerDecisionV1,
+  type WorkerDecisionV1,
+} from "../src/index.js";
+
+const RUN_ID = `run_${"a".repeat(32)}`;
+const FIRST_TASK_ID = `agtask_${"b".repeat(32)}`;
+const SECOND_TASK_ID = `agtask_${"c".repeat(32)}`;
+
+function artifact(taskId: string) {
+  const suffix = taskId.slice(-8);
+  return agentArtifactSchema.parse({
+    artifact_id: `artifact_video-${suffix}`,
+    digest: suffix.padStart(64, "0"),
+    kind: "video",
+    label: `video-${suffix}.mp4`,
+  });
+}
+
+const produceArtifact: AgentCommandDefinition<{ readonly task_id: string }, unknown> = {
+  approval: "never",
+  description: "Produce a deterministic fixture artifact.",
+  async execute(input) {
+    return artifact(input.task_id);
+  },
+  id: "fixture.produce-artifact",
+  idempotency: "safe",
+  inputSchema: z.object({ task_id: z.string() }).strict(),
+  outputSchema: agentArtifactSchema,
+  sideEffect: "none",
+  version: "1.0.0",
+};
+
+function request(maxToolCalls = 4): AgentRunRequestV1 {
+  const budget = {
+    max_approval_points: 0,
+    max_cost_microunits: 0,
+    max_time_ms: 60_000,
+    max_tool_calls: maxToolCalls,
+  };
+  return {
+    approval: {
+      approval_id: "approval-orchestrator-test",
+      approved_commands: [{ id: produceArtifact.id, version: produceArtifact.version }],
+      budget,
+      bundle_digest: "d".repeat(64),
+    },
+    autonomy: {
+      allow_safe_local_reads: true,
+      allow_safe_local_writes: false,
+      max_parallel_workers: 2,
+    },
+    budget,
+    goal: "Produce two dependent video artifacts.",
+    required_artifact_kinds: ["video"],
+    run_id: RUN_ID,
+    schema_version: 1,
+    tasks: [
+      {
+        allocated_write_paths: [],
+        allowed_commands: [{ id: produceArtifact.id, version: produceArtifact.version }],
+        depends_on: [],
+        goal: "Produce the source video.",
+        id: FIRST_TASK_ID,
+        max_retries: 1,
+        max_turns: 3,
+        required_artifact_kinds: ["video"],
+        skill: { id: "source-video", version: "1.0.0" },
+        worker_role: "source-video-worker",
+      },
+      {
+        allocated_write_paths: [],
+        allowed_commands: [{ id: produceArtifact.id, version: produceArtifact.version }],
+        depends_on: [FIRST_TASK_ID],
+        goal: "Produce the dependent video.",
+        id: SECOND_TASK_ID,
+        max_retries: 1,
+        max_turns: 3,
+        required_artifact_kinds: ["video"],
+        skill: { id: "dependent-video", version: "1.0.0" },
+        worker_role: "dependent-video-worker",
+      },
+    ],
+  };
+}
+
+function manager(): { decide(input: { readonly run: AgentRunV1; readonly ready_task_ids: readonly string[] }): Promise<ManagerDecisionV1> } {
+  return {
+    async decide({ run, ready_task_ids }) {
+      const next = ready_task_ids[0];
+      if (next !== undefined) {
+        return { reason: "Dependency-ready task", schema_version: 1, task_id: next, type: "delegate" };
+      }
+      return {
+        artifacts: run.artifacts,
+        schema_version: 1,
+        summary: "All required artifacts are verified.",
+        type: "finish",
+      };
+    },
+  };
+}
+
+function worker(options: { failFirst?: boolean } = {}) {
+  let failed = false;
+  return {
+    async decide(input: { readonly task: AgentTaskRecordV1 }): Promise<WorkerDecisionV1> {
+      if (options.failFirst === true && !failed) {
+        failed = true;
+        return { code: "command_failed", retryable: true, schema_version: 1, type: "fail" };
+      }
+      if (input.task.observations.length === 0) {
+        return {
+          request: {
+            command: { id: produceArtifact.id, version: produceArtifact.version },
+            command_id: `cmd_${input.task.specification.id.slice(-32)}`,
+            input: { task_id: input.task.specification.id },
+            schema_version: 1,
+            task_id: input.task.specification.id,
+          },
+          schema_version: 1,
+          type: "command",
+        };
+      }
+      return {
+        artifacts: [artifact(input.task.specification.id)],
+        schema_version: 1,
+        summary: "Worker verified the artifact.",
+        type: "complete",
+      };
+    },
+  };
+}
+
+describe("Agent manager/worker orchestration", () => {
+  it("delegates dependency-ordered workers and completes from verified artifacts", async () => {
+    const events: string[] = [];
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-15T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      events: { emit: async (event) => { events.push(event.type); } },
+      manager: manager(),
+      worker: worker(),
+    });
+
+    const run = await orchestrator.run(request(), { signal: new AbortController().signal });
+
+    expect(run.status).toBe("completed");
+    expect(run.tasks.map((task) => task.status)).toEqual(["completed", "completed"]);
+    expect(run.artifacts.map((entry) => entry.artifact_id)).toEqual([
+      "artifact_video-bbbbbbbb",
+      "artifact_video-cccccccc",
+    ]);
+    expect(events).toEqual([
+      "run.started",
+      "task.delegated",
+      "command.started",
+      "command.completed",
+      "task.completed",
+      "task.delegated",
+      "command.started",
+      "command.completed",
+      "task.completed",
+      "run.completed",
+    ]);
+  });
+
+  it("retries a retryable worker failure within the task ceiling", async () => {
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-15T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      manager: manager(),
+      worker: worker({ failFirst: true }),
+    });
+
+    const run = await orchestrator.run(request(), { signal: new AbortController().signal });
+
+    expect(run.status).toBe("completed");
+    expect(run.tasks[0]?.attempts).toBe(2);
+  });
+
+  it("fails closed when the global command budget is exhausted", async () => {
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-15T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      manager: manager(),
+      worker: worker(),
+    });
+
+    const run = await orchestrator.run(request(1), { signal: new AbortController().signal });
+
+    expect(run.status).toBe("failed");
+    expect(run.tasks[1]?.status).toBe("failed");
+    expect(run.summary).toContain("budget");
+  });
+
+  it("cancels without invoking the manager when the run signal is already aborted", async () => {
+    let managerCalls = 0;
+    const controller = new AbortController();
+    controller.abort();
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-15T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      manager: { async decide() { managerCalls += 1; throw new Error("unexpected"); } },
+      worker: worker(),
+    });
+
+    const run = await orchestrator.run(request(), { signal: controller.signal });
+
+    expect(run.status).toBe("cancelled");
+    expect(managerCalls).toBe(0);
+  });
+
+  it("fails the run when a worker exhausts the total time budget", async () => {
+    const bounded = request();
+    bounded.budget.max_time_ms = 10;
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-15T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      manager: manager(),
+      worker: {
+        async decide(_input, options) {
+          await new Promise<void>((_resolve, reject) => {
+            options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
+          });
+          throw new Error("unreachable");
+        },
+      },
+    });
+
+    const run = await orchestrator.run(bounded, { signal: new AbortController().signal });
+
+    expect(run.status).toBe("failed");
+    expect(run.summary).toContain("time budget");
+  });
+
+  it("refuses an approval pause outside the run approval budget", async () => {
+    const noApprovals = request();
+    noApprovals.budget.max_approval_points = 0;
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-15T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      manager: {
+        async decide({ ready_task_ids }) {
+          return {
+            reason: "Expand external authority.",
+            schema_version: 1,
+            task_id: ready_task_ids[0]!,
+            type: "request_approval" as const,
+          };
+        },
+      },
+      worker: worker(),
+    });
+
+    const run = await orchestrator.run(noApprovals, { signal: new AbortController().signal });
+
+    expect(run.status).toBe("failed");
+    expect(run.summary).toContain("approval budget");
+  });
+
+  it("rejects a manager that relabels a verified artifact to satisfy completion", async () => {
+    const relabeled = request();
+    relabeled.required_artifact_kinds = ["audio"];
+    const orchestrator = new AgentExecutionOrchestrator({
+      artifacts: { verify: async () => true },
+      clock: { now: () => "2026-08-15T00:00:00.000Z" },
+      commands: new AgentCommandRegistry([produceArtifact]),
+      manager: {
+        async decide({ ready_task_ids, run }) {
+          const next = ready_task_ids[0];
+          if (next !== undefined) {
+            return { reason: "Dependency-ready task", schema_version: 1, task_id: next, type: "delegate" as const };
+          }
+          return {
+            artifacts: run.artifacts.map((entry) => ({
+              ...entry,
+              kind: "audio",
+              label: "forged-audio.wav",
+            })),
+            schema_version: 1,
+            summary: "Relabeled output.",
+            type: "finish" as const,
+          };
+        },
+      },
+      worker: worker(),
+    });
+
+    const run = await orchestrator.run(relabeled, { signal: new AbortController().signal });
+
+    expect(run.status).toBe("failed");
+    expect(run.summary).toContain("unverified artifact");
+  });
+});

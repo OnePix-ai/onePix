@@ -213,6 +213,13 @@ async function createCase(
   const tools = new ToolRegistry(definitions);
   const skills = new SkillRegistry(tools, [{
     allowed_tools: [toolReference],
+    execution: {
+      allowed_commands: [toolReference],
+      completion_artifact_kinds: ["video"],
+      max_retries: 1,
+      max_turns: 4,
+      worker_role: `${mode}-worker`,
+    },
     id: skillReference.id,
     input_schema: { additionalProperties: false, properties: {}, type: "object" },
     instructions: "Plan one reviewed video and require approval before local rendering.",

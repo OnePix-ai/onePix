@@ -37,6 +37,7 @@ export {
 export type {
   AgentClock,
   AgentCurrentValidationPort,
+  AgentExecutionApprovalGrantV1,
   AgentExecutionStartPort,
   AgentIdGenerator,
   AgentPlanningCoordinatorDependencies,

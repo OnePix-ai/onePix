@@ -1,0 +1,17 @@
+{
+  "name": "@onepix/agent-execution",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@onepix/agent-contracts": "workspace:*",
+    "@onepix/agent-planning": "workspace:*",
+    "@onepix/domain": "workspace:*",
+    "json-dup-key-validator": "1.0.3",
+    "zod": "4.4.3"
+  }
+}

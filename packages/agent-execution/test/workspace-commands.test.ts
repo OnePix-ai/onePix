@@ -1,0 +1,208 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  AgentCommandRegistry,
+  createWorkspaceCommandDefinitions,
+  type AgentAutonomyPolicyV1,
+  type AgentTaskV1,
+  type AgentWorkspacePort,
+} from "../src/index.js";
+
+const TASK_ID = `agtask_${"a".repeat(32)}`;
+const READ_COMMAND_ID = `cmd_${"b".repeat(32)}`;
+const WRITE_COMMAND_ID = `cmd_${"c".repeat(32)}`;
+const autonomy: AgentAutonomyPolicyV1 = {
+  allow_safe_local_reads: true,
+  allow_safe_local_writes: true,
+  max_parallel_workers: 1,
+};
+const approval = {
+  approval_id: "approval-workspace-test",
+  approved_commands: [{ id: "workspace.write-text", version: "1.0.0" as const }],
+  budget: {
+    max_approval_points: 1,
+    max_cost_microunits: 0,
+    max_time_ms: 10_000,
+    max_tool_calls: 8,
+  },
+  bundle_digest: "a".repeat(64),
+};
+
+function context(
+  activeTask = task(),
+  policy: AgentAutonomyPolicyV1 = autonomy,
+) {
+  return { approval, autonomy: policy, signal: new AbortController().signal, task: activeTask };
+}
+
+function task(allowed: readonly string[] = [
+  "workspace.list",
+  "workspace.read-text",
+  "workspace.write-text",
+]): AgentTaskV1 {
+  return {
+    allocated_write_paths: ["drafts/script.md"],
+    allowed_commands: allowed.map((id) => ({ id, version: "1.0.0" })),
+    depends_on: [],
+    goal: "Prepare a script artifact.",
+    id: TASK_ID,
+    max_retries: 1,
+    max_turns: 4,
+    required_artifact_kinds: [],
+    skill: { id: "script-to-video", version: "1.0.0" },
+    worker_role: "script-to-video-worker",
+  };
+}
+
+function workspace() {
+  const calls: string[] = [];
+  const port: AgentWorkspacePort = {
+    async list(path, signal) {
+      signal.throwIfAborted();
+      calls.push(`list:${path ?? "<root>"}`);
+      return [{ kind: "file", path: "brief.md", size_bytes: 12 }];
+    },
+    async readText(path, maxBytes, signal) {
+      signal.throwIfAborted();
+      calls.push(`read:${path}:${maxBytes}`);
+      return {
+        bytes: 12,
+        content: "hello world!",
+        digest: "d".repeat(64),
+        truncated: false,
+      };
+    },
+    async writeText(path, content, signal) {
+      signal.throwIfAborted();
+      calls.push(`write:${path}:${content}`);
+      return { bytes: 12, digest: "e".repeat(64), path };
+    },
+  };
+  return { calls, port };
+}
+
+describe("Agent workspace command boundary", () => {
+  it("publishes a stable command catalog and executes bounded reads", async () => {
+    const harness = workspace();
+    const registry = new AgentCommandRegistry(createWorkspaceCommandDefinitions(harness.port));
+
+    expect(registry.snapshot().map((command) => command.id)).toEqual([
+      "workspace.list",
+      "workspace.read-text",
+      "workspace.write-text",
+    ]);
+
+    const output = await registry.execute({
+      command: { id: "workspace.read-text", version: "1.0.0" },
+      command_id: READ_COMMAND_ID,
+      input: { max_bytes: 64, path: "brief.md" },
+      schema_version: 1,
+      task_id: TASK_ID,
+    }, context());
+
+    expect(output).toEqual({
+      bytes: 12,
+      content: "hello world!",
+      digest: "d".repeat(64),
+      truncated: false,
+    });
+    expect(harness.calls).toEqual(["read:brief.md:64"]);
+  });
+
+  it("denies commands outside the worker Skill allowlist", async () => {
+    const harness = workspace();
+    const registry = new AgentCommandRegistry(createWorkspaceCommandDefinitions(harness.port));
+
+    await expect(registry.execute({
+      command: { id: "workspace.read-text", version: "1.0.0" },
+      command_id: READ_COMMAND_ID,
+      input: { max_bytes: 64, path: "brief.md" },
+      schema_version: 1,
+      task_id: TASK_ID,
+    }, context(task(["workspace.list"])))).rejects.toThrow("not allowed");
+    expect(harness.calls).toEqual([]);
+  });
+
+  it("requires allocated paths and keyed idempotency for writes", async () => {
+    const harness = workspace();
+    const registry = new AgentCommandRegistry(createWorkspaceCommandDefinitions(harness.port));
+    const base = {
+      command: { id: "workspace.write-text", version: "1.0.0" },
+      command_id: WRITE_COMMAND_ID,
+      input: { content: "hello world!", path: "drafts/script.md" },
+      schema_version: 1 as const,
+      task_id: TASK_ID,
+    };
+
+    await expect(registry.execute(base, context())).rejects.toThrow("idempotency");
+
+    await expect(registry.execute({
+      ...base,
+      idempotency_key: "f".repeat(64),
+      input: { content: "hello world!", path: "drafts/other.md" },
+    }, context())).rejects.toThrow("allocated");
+
+    const keyed = { ...base, idempotency_key: "f".repeat(64) };
+    const output = await registry.execute(keyed, context());
+    await expect(registry.execute(keyed, context())).resolves.toEqual(output);
+    await expect(registry.execute({
+      ...keyed,
+      input: { content: "changed", path: "drafts/script.md" },
+    }, context())).rejects.toThrow("different request");
+    expect(output).toEqual({ bytes: 12, digest: "e".repeat(64), path: "drafts/script.md" });
+    expect(harness.calls).toEqual(["write:drafts/script.md:hello world!"]);
+  });
+
+  it("enforces the run autonomy envelope before workspace reads or writes", async () => {
+    const harness = workspace();
+    const registry = new AgentCommandRegistry(createWorkspaceCommandDefinitions(harness.port));
+    const noLocalAuthority: AgentAutonomyPolicyV1 = {
+      allow_safe_local_reads: false,
+      allow_safe_local_writes: false,
+      max_parallel_workers: 1,
+    };
+
+    await expect(registry.execute({
+      command: { id: "workspace.read-text", version: "1.0.0" },
+      command_id: READ_COMMAND_ID,
+      input: { max_bytes: 64, path: "brief.md" },
+      schema_version: 1,
+      task_id: TASK_ID,
+    }, context(task(), noLocalAuthority))).rejects.toThrow("local reads");
+
+    await expect(registry.execute({
+      command: { id: "workspace.write-text", version: "1.0.0" },
+      command_id: WRITE_COMMAND_ID,
+      idempotency_key: "f".repeat(64),
+      input: { content: "hello world!", path: "drafts/script.md" },
+      schema_version: 1,
+      task_id: TASK_ID,
+    }, context(task(), noLocalAuthority))).rejects.toThrow("local writes");
+    expect(harness.calls).toEqual([]);
+  });
+
+  it("forwards cancellation and rejects oversized UTF-8 writes before the port", async () => {
+    const harness = workspace();
+    const registry = new AgentCommandRegistry(createWorkspaceCommandDefinitions(harness.port));
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(registry.execute({
+      command: { id: "workspace.list", version: "1.0.0" },
+      command_id: READ_COMMAND_ID,
+      input: {},
+      schema_version: 1,
+      task_id: TASK_ID,
+    }, { ...context(), signal: controller.signal })).rejects.toThrow();
+
+    await expect(registry.execute({
+      command: { id: "workspace.write-text", version: "1.0.0" },
+      command_id: WRITE_COMMAND_ID,
+      idempotency_key: "f".repeat(64),
+      input: { content: "界".repeat(90_000), path: "drafts/script.md" },
+      schema_version: 1,
+      task_id: TASK_ID,
+    }, context())).rejects.toThrow("byte limit");
+    expect(harness.calls).toEqual([]);
+  });
+});

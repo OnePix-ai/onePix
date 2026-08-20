@@ -23,6 +23,9 @@ importers:
       '@onepix/agent-contracts':
         specifier: workspace:*
         version: link:packages/agent-contracts
+      '@onepix/agent-execution':
+        specifier: workspace:*
+        version: link:packages/agent-execution
       '@onepix/agent-planning':
         specifier: workspace:*
         version: link:packages/agent-planning
@@ -155,6 +158,9 @@ importers:
       '@onepix/agent-contracts':
         specifier: workspace:*
         version: link:../../packages/agent-contracts
+      '@onepix/agent-execution':
+        specifier: workspace:*
+        version: link:../../packages/agent-execution
       '@onepix/agent-planning':
         specifier: workspace:*
         version: link:../../packages/agent-planning
@@ -243,6 +249,24 @@ importers:
       '@onepix/domain':
         specifier: workspace:*
         version: link:../domain
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+
+  packages/agent-execution:
+    dependencies:
+      '@onepix/agent-contracts':
+        specifier: workspace:*
+        version: link:../agent-contracts
+      '@onepix/agent-planning':
+        specifier: workspace:*
+        version: link:../agent-planning
+      '@onepix/domain':
+        specifier: workspace:*
+        version: link:../domain
+      json-dup-key-validator:
+        specifier: 1.0.3
+        version: 1.0.3
       zod:
         specifier: 4.4.3
         version: 4.4.3
@@ -1519,6 +1543,7 @@ packages:
   '@xmldom/xmldom@0.8.13':
     resolution: {integrity: sha512-KRYzxepc14G/CEpEGc3Yn+JKaAeT63smlDr+vjB8jRfgTBBI9wRj/nkQEO+ucV8p8I9bfKLWp37uHgFrbntPvw==}
     engines: {node: '>=10.0.0'}
+    deprecated: this version has critical issues, please update to the latest version
 
   abbrev@4.0.0:
     resolution: {integrity: sha512-a1wflyaL0tHtJSmLSOVybYhy22vRih4eduhhrkcjgrWGnRfrZtovJ2FRjxuTtkkj47O/baf0R86QU5OuYpz8fA==}

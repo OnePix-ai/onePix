@@ -40,6 +40,16 @@ const BUDGET = {
   max_time_ms: 60_000,
   max_tool_calls: 8,
 } as const;
+function startOptions(key: string) {
+  return {
+    approval: {
+      approval_id: "approval-desktop-test",
+      budget: BUDGET,
+      bundle_digest: key,
+    },
+    idempotency_key: key,
+  };
+}
 const GOAL = agentGoalRequestSchema.parse({
   budget: BUDGET,
   capability_requirements: [],
@@ -158,8 +168,8 @@ describe("DesktopAgentExecutionStartPort", () => {
       kind: "standard",
     } as const satisfies AgentExecutionRequestV1;
 
-    const first = await start.start(request, { idempotency_key: "d".repeat(64) });
-    const replay = await start.start(request, { idempotency_key: "d".repeat(64) });
+    const first = await start.start(request, startOptions("d".repeat(64)));
+    const replay = await start.start(request, startOptions("d".repeat(64)));
 
     expect(first).toEqual(replay);
     expect(taskCalls).toHaveLength(1);
@@ -192,7 +202,7 @@ describe("DesktopAgentExecutionStartPort", () => {
       kind: "batch",
     } as const satisfies AgentExecutionRequestV1;
 
-    const started = await start.start(request, { idempotency_key: "e".repeat(64) });
+    const started = await start.start(request, startOptions("e".repeat(64)));
 
     expect(taskCalls).toHaveLength(0);
     expect(batchCalls).toHaveLength(1);
@@ -203,20 +213,64 @@ describe("DesktopAgentExecutionStartPort", () => {
     });
   });
 
+  it("does not acknowledge Agent execution until Task or Batch completion succeeds", async () => {
+    const failure = new Error("pipeline failed");
+    const start = new DesktopAgentExecutionStartPort({
+      batches: { async start() { throw failure; } },
+      tasks: {
+        async cancel() {},
+        async start() { throw failure; },
+      },
+    });
+    const standard = createStandardInput({
+      mode: "fixed",
+      schema_version: 1,
+      text: "Create one concise scene.",
+    }, {
+      defaultTemplate: templateBundleRefSchema.parse({
+        digest: "c".repeat(64),
+        id: "onepix.1080x1920.agent",
+        version: "1.0.0",
+      }),
+    });
+
+    await expect(start.start({ input: standard, kind: "standard" }, {
+      ...startOptions("7".repeat(64)),
+      idempotency_key: "7".repeat(64),
+    })).rejects.toThrow("pipeline failed");
+    await expect(start.start({
+      input: {
+        configuration: {
+          n_scenes: 3,
+          visual: { max_prompt_words: 60, min_prompt_words: 30 },
+        },
+        schema_version: 1,
+        topics: ["first"],
+      },
+      kind: "batch",
+    }, startOptions("8".repeat(64)))).rejects.toThrow("pipeline failed");
+  });
+
   it("aborts owned Batch work and cancels owned Tasks when disposed", async () => {
     let batchSignal: AbortSignal | undefined;
     const cancelledTaskIds: string[] = [];
-    const pending = new Promise<void>(() => undefined);
+    let finishTask!: () => void;
+    const pendingTask = new Promise<void>((resolve) => { finishTask = resolve; });
     const start = new DesktopAgentExecutionStartPort({
       batches: {
         start(_request, signal) {
           batchSignal = signal;
-          return pending;
+          return new Promise<void>((resolve) => {
+            signal.addEventListener("abort", () => resolve(), { once: true });
+          });
         },
       },
       tasks: {
-        async cancel(taskId) { cancelledTaskIds.push(taskId); },
-        start() { return pending; },
+        async cancel(taskId) {
+          cancelledTaskIds.push(taskId);
+          finishTask();
+        },
+        start() { return pendingTask; },
       },
     });
     const standard = createStandardInput({
@@ -231,6 +285,7 @@ describe("DesktopAgentExecutionStartPort", () => {
       }),
     });
     const taskStart = start.start({ input: standard, kind: "standard" }, {
+      ...startOptions("a".repeat(64)),
       idempotency_key: "a".repeat(64),
     });
     const batchStart = start.start({
@@ -243,7 +298,7 @@ describe("DesktopAgentExecutionStartPort", () => {
         topics: ["first"],
       },
       kind: "batch",
-    }, { idempotency_key: "b".repeat(64) });
+    }, startOptions("b".repeat(64)));
     await Promise.resolve();
 
     start.dispose();
@@ -253,6 +308,7 @@ describe("DesktopAgentExecutionStartPort", () => {
     expect(batchSignal?.aborted).toBe(true);
     expect(cancelledTaskIds).toEqual([task.pipeline_task_id]);
     await expect(start.start({ input: standard, kind: "standard" }, {
+      ...startOptions("f".repeat(64)),
       idempotency_key: "f".repeat(64),
     })).rejects.toThrow("agent_start_disposed");
   });
