@@ -64,3 +64,10 @@ export {
   type LibraryReadToolInput,
   type LibraryReadToolOutput,
 } from "./library-tools.js";
+export {
+  createConfigurationToolDefinitions,
+  renderStyleListToolInputSchema,
+  taskTemplateListToolInputSchema,
+  type AgentConfigurationManagementPort,
+  type AgentRenderStyleCatalogV1,
+} from "./configuration-tools.js";
