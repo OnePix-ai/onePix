@@ -4,7 +4,7 @@
 
 **Goal:** Make task templates, render styles, Memory, Knowledge, and Skills executable Agent capabilities with durable AgentRun state and evidence-driven automatic settlement.
 
-**Architecture:** Existing configuration services remain authoritative. New strict onePix Tools expose typed task-template and render-style CRUD beside existing library Tools; a closed adapter admits those Tools to the manager/worker command registry. The orchestrator persists every meaningful run transition and emits bounded learning evidence that a two-phase settlement service may publish as Memory or draft Knowledge/Skill records.
+**Architecture:** A single Utility-owned configuration service boundary remains authoritative for manual and Agent callers. New strict onePix Tools expose typed task-template and render-style CRUD beside existing library Tools; a closed adapter admits those Tools to an exact, approval-bound capability plan executed by manager/worker Agents. Model planning is proposal-only: it reads trusted bounded snapshots and produces exact typed command inputs before approval. The orchestrator persists every meaningful run transition and emits bounded learning evidence that a two-phase settlement service may publish as Memory or draft Knowledge/Skill records.
 
 **Tech Stack:** TypeScript 7 strict mode, Zod 4, pnpm workspaces, Vitest, atomic JSON persistence, existing onePix domain/application/library/Tool/Skill/Pipeline packages.
 
@@ -97,39 +97,87 @@ Run: `CI=1 pnpm exec vitest run packages/agent-execution/test/tool-command-adapt
 
 ---
 
-### Task 3: Compose all configuration services into Agent execution
+### Task 3: Centralize authoritative configuration services and command composition
 
 **Files:**
+- Create: `packages/application/src/configuration/*.ts`
+- Modify: `packages/application/src/index.ts`
+- Create: `packages/contracts/src/configuration-utility.ts`
+- Modify: `packages/contracts/src/utility.ts`
+- Create: `apps/desktop/src/main/configuration-utility-client.ts`
 - Create: `apps/desktop/src/utility/agent/configuration-capabilities.ts`
+- Modify: `apps/desktop/src/utility/runtime.ts`
 - Modify: `apps/desktop/src/utility/index.ts`
-- Modify: `packages/agent-execution/src/managed-start-port.ts`
+- Modify: `apps/desktop/src/main/index.ts`
+- Modify: `apps/desktop/src/main/ipc-handlers.ts`
+- Delete: `apps/desktop/src/main/task-template-service.ts`
+- Delete: `apps/desktop/src/main/render-style-service.ts`
 - Modify: `resources/skills/*.v1.json`
+- Test: `packages/application/test/configuration-services.test.ts`
+- Test: `packages/contracts/test/configuration-utility.test.ts`
 - Test: `apps/desktop/test/utility/agent-configuration-capabilities.test.ts`
-- Test: `packages/agent-execution/test/managed-start-port.test.ts`
+- Test: `apps/desktop/test/main/configuration-utility-client.test.ts`
 
 **Interfaces:**
-- Consumes: the shared task-template/render-style service ports, `LibraryManagementService`, and adapted command definitions.
-- Produces: one immutable command catalog passed to each run plus Skill execution policies naming only registered commands.
+- Consumes: repository/compiler/project ports, `LibraryManagementService`, and adapted command definitions.
+- Produces: one Utility-owned mutation boundary used by both manual RPC and Agent Tools, plus one immutable command catalog containing all five resource families.
 
 - [ ] **Step 1: Write failing integration tests**
 
-Prove real list/create/update/remove behavior, library draft creation, stale revision failure, approval denial before mutation, and that a Skill cannot name an unregistered configuration command.
+Prove the services are process-neutral, manual RPC and Agent Tools reach the same instances, real list/create/update/remove behavior, library draft creation, stale revision failure, approval denial before mutation, and that a Skill cannot name an unregistered configuration command. Prove Main no longer constructs a second writable task-template/render-style service.
 
 - [ ] **Step 2: Verify RED**
 
-Run: `CI=1 pnpm exec vitest run apps/desktop/test/utility/agent-configuration-capabilities.test.ts packages/agent-execution/test/managed-start-port.test.ts`
+Run: `CI=1 pnpm exec vitest run packages/application/test/configuration-services.test.ts packages/contracts/test/configuration-utility.test.ts apps/desktop/test/utility/agent-configuration-capabilities.test.ts apps/desktop/test/main/configuration-utility-client.test.ts`
 
 - [ ] **Step 3: Implement composition**
 
-Construct shared service adapters from the same repository/compiler/project/library boundaries used by manual management. Pass adapted definitions into `ManagedAgentExecutionStartPort`. Extend only the built-in Skills that genuinely need configuration operations; do not grant every Skill every mutation.
+Move the pure task-template/render-style orchestration into `@onepix/application` behind local ports. Construct those services once in Utility. Route manual Main IPC through a strict request-correlated Utility client, and route Agent Tools directly to the same service objects. Existing atomic repositories remain the JSON source of truth; do not leave a second writable service in Main. Build one closed Tool/command catalog for task templates, render styles, Memory, Knowledge, and Skills. Add a `configuration-management` Skill whose execution policy names only this catalog; do not grant media Skills configuration writes.
 
 - [ ] **Step 4: Verify GREEN**
 
-Run the focused integration tests, Skill registry tests, and `CI=1 pnpm skill:check`.
+Run the focused integration tests, Utility runtime/client tests, Skill registry tests, and `CI=1 pnpm skill:check`.
 
 ---
 
-### Task 4: Durable AgentRun snapshots
+### Task 4: Exact model proposal and manager/worker capability execution
+
+**Files:**
+- Create: `packages/agent-contracts/src/configuration-plan.ts`
+- Modify: `packages/agent-contracts/src/index.ts`
+- Create: `packages/agent-runtime/src/configuration-planning-adapter.ts`
+- Modify: `packages/agent-runtime/src/index.ts`
+- Modify: `packages/agent-runtime/package.json`
+- Create: `packages/agent-execution/src/capability-runner.ts`
+- Modify: `packages/agent-execution/src/index.ts`
+- Create: `apps/desktop/src/utility/agent/configuration-agent.ts`
+- Test: `packages/agent-contracts/test/configuration-plan.test.ts`
+- Test: `packages/agent-runtime/test/configuration-planning-adapter.test.ts`
+- Test: `packages/agent-execution/test/capability-runner.test.ts`
+- Test: `apps/desktop/test/utility/configuration-agent.test.ts`
+
+**Interfaces:**
+- Produces: `AgentConfigurationPlanV1` with exact typed command inputs and a canonical digest, plus an executor that maps approved plan steps to manager/worker tasks.
+
+- [ ] **Step 1: Write failing proposal and execution tests**
+
+Prove the model receives only bounded trusted catalog snapshots and portable command schemas; cannot mutate during planning; exact command inputs are validated before approval; plan digest changes with any command/input/dependency change; root approval must match the digest and exact command set; the manager schedules dependencies; child workers execute one admitted command each; configuration receipts are verified; and catalog registration alone is not treated as callable behavior.
+
+- [ ] **Step 2: Verify RED**
+
+Run the four focused suites.
+
+- [ ] **Step 3: Implement proposal-before-effect execution**
+
+Use the existing onePix model bridge for one bounded structured-output planning turn. Read catalogs through safe configuration/library commands, then supply their bounded snapshots to the model with no Tool, filesystem, Provider, session, handoff, or mutation authority. Validate and canonical-digest the exact proposed DAG. After explicit approval, use deterministic manager scheduling and one worker per step to execute only the plan-bound command/input through `AgentCommandRegistry`. A catalog-dependent mutation is re-planned when its expected revision is stale; it is never improvised after approval.
+
+- [ ] **Step 4: Verify GREEN**
+
+Run planning-adapter, command-registry, orchestrator, configuration-capability, and real library/configuration execution regressions.
+
+---
+
+### Task 5: Durable AgentRun snapshots
 
 **Files:**
 - Modify: `packages/agent-execution/src/orchestrator.ts`
@@ -160,7 +208,7 @@ Run orchestrator, managed-start, run-store, cancellation, and time-budget tests.
 
 ---
 
-### Task 5: Evidence-driven automatic settlement
+### Task 6: Evidence-driven automatic settlement
 
 **Files:**
 - Create: `packages/agent-execution/src/sedimentation.ts`
@@ -192,7 +240,7 @@ Run settlement, library Tool, library service, and managed Agent integration tes
 
 ---
 
-### Task 6: CLI, documentation, review, and release verification
+### Task 7: CLI, documentation, review, and release verification
 
 **Files:**
 - Modify: `packages/agent-execution/src/cli.ts`
@@ -207,7 +255,7 @@ Update the catalog test to include exact configuration and library commands whil
 
 - [ ] **Step 2: Update architecture docs honestly**
 
-Document the five resource families, approval matrix, durable ledger, settlement threshold, and the deterministic-vs-model-backed worker rule. Do not claim mid-run approval resume or arbitrary workflow synthesis.
+Document the five resource families, approval matrix, durable ledger, settlement threshold, and proposal-before-effect planning rule. Do not claim mid-run approval resume or arbitrary workflow synthesis.
 
 - [ ] **Step 3: Run focused and full verification**
 

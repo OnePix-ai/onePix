@@ -60,7 +60,7 @@ Every Tool uses an existing strict domain input schema or a narrower wrapper. Li
 
 The main Agent owns planning, dependency ordering, approval binding, budget enforcement, and final artifact selection. A worker receives one task record, the selected Skill reference, a role, an allowlist, allocated workspace paths, and its current-attempt observations. It can either request one allowed command, complete with verifiable artifacts, or fail with a bounded code.
 
-For an approved deterministic media request, a worker directly invokes `pipeline.execute`; another model turn would add no decision value. Configuration tasks use model-backed worker decisions only when the next command depends on current catalog observations. The deterministic command registry—not the model—owns effects.
+For an approved deterministic media request, a worker directly invokes `pipeline.execute`; another model turn would add no decision value. Configuration planning is deliberately proposal-before-effect: the model receives trusted bounded catalog snapshots and portable command schemas, then returns an exact typed command DAG with no mutation authority. The plan digest, exact commands, inputs, dependencies, and budget are reviewed and approved before execution. The main Agent schedules that frozen DAG; child workers execute one admitted command each. A stale catalog revision invalidates the proposal and requires re-planning instead of allowing a model to improvise after approval. The deterministic command registry—not the model—owns effects.
 
 ## AgentRun as JSON Source of Truth
 
@@ -90,7 +90,7 @@ Settlement is best-effort after run completion: a settlement failure records a b
 
 ## Delivery Boundary
 
-This increment delivers the typed Tool catalog, Agent adapter, Skill authorization, durable run snapshots, and automatic settlement infrastructure with Desktop composition. It does not replace the existing configuration workbenches or standalone render-style proposal dialog; those become manual surfaces over the same authoritative services. A conversational all-settings workbench is a presentation layer over these commands and is not required for the execution kernel to be complete.
+This increment delivers the typed Tool catalog, exact configuration-plan adapter, Skill authorization, manager/worker execution, durable run snapshots, and automatic settlement infrastructure with Desktop composition. Existing configuration workbenches remain manual surfaces over the same Utility-owned authoritative services. A conversational all-settings workbench can call the same proposal/approval/execution API later; it is not allowed to introduce a second mutation path.
 
 ## Verification
 
