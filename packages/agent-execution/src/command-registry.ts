@@ -9,6 +9,26 @@ import {
   type AgentTaskV1,
 } from "./contracts.js";
 
+const terminalCommandErrorMarker = Symbol("onepix.agent-terminal-command-error");
+
+export class AgentTerminalCommandError extends Error {
+  readonly [terminalCommandErrorMarker] = true;
+
+  constructor() {
+    super("Agent command reached a terminal execution boundary");
+    this.name = "AgentTerminalCommandError";
+  }
+}
+
+export function terminalAgentCommandError(error: unknown): AgentTerminalCommandError {
+  if (isTerminalAgentCommandError(error)) return error;
+  return new AgentTerminalCommandError();
+}
+
+export function isTerminalAgentCommandError(error: unknown): error is AgentTerminalCommandError {
+  return error instanceof AgentTerminalCommandError && error[terminalCommandErrorMarker] === true;
+}
+
 export interface AgentCommandExecutionContext {
   readonly approval: AgentApprovalGrantV1;
   readonly autonomy: AgentAutonomyPolicyV1;
@@ -110,7 +130,8 @@ export class AgentCommandRegistry {
     }
     const result = execute();
     this.#keyedResults.set(idempotencyKey, { fingerprint, result });
-    void result.catch(() => {
+    void result.catch((error: unknown) => {
+      if (isTerminalAgentCommandError(error)) return;
       const cached = this.#keyedResults.get(idempotencyKey);
       if (cached?.result === result) this.#keyedResults.delete(idempotencyKey);
     });

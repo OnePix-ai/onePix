@@ -15,6 +15,8 @@ import {
   adaptToolDefinitionsForAgent,
   AgentCommandRegistry,
   type AgentAutonomyPolicyV1,
+  type AgentToolAdapterMonitor,
+  type AgentToolAdapterMonitorEvent,
   type AgentTaskV1,
 } from "../src/index.js";
 
@@ -94,9 +96,23 @@ function safeTool(
   };
 }
 
+function monitor(reports: AgentToolAdapterMonitorEvent[] = []): AgentToolAdapterMonitor {
+  return {
+    async report(event) { reports.push(event); },
+  };
+}
+
+function adapted(
+  definitions: readonly ToolDefinition<unknown, unknown>[],
+  trace: { emit(event: unknown): Promise<void> } = { async emit() {} },
+  auditMonitor: AgentToolAdapterMonitor = monitor(),
+) {
+  return adaptToolDefinitionsForAgent(definitions, trace, auditMonitor);
+}
+
 describe("Tool to Agent command adapter", () => {
   it("preserves safe Tool metadata in immutable Agent command definitions", () => {
-    const definitions = adaptToolDefinitionsForAgent([safeTool()], { async emit() {} });
+    const definitions = adapted([safeTool()]);
 
     expect(definitions).toHaveLength(1);
     expect(definitions[0]).toMatchObject({
@@ -119,7 +135,7 @@ describe("Tool to Agent command adapter", () => {
         return input;
       },
     });
-    const registry = new AgentCommandRegistry(adaptToolDefinitionsForAgent([definition], { async emit() {} }));
+    const registry = new AgentCommandRegistry(adapted([definition]));
 
     await expect(registry.execute(
       request("adapter.safe-read", { value: "ok" }),
@@ -133,7 +149,7 @@ describe("Tool to Agent command adapter", () => {
       approval_requests: 0,
       cost_microunits: 0,
       time_ms: 0,
-      tool_calls: 0,
+      tool_calls: 1,
     });
     expect(observed?.artifactReferences).toEqual([]);
     expect(observed?.useCases).toEqual({});
@@ -158,7 +174,7 @@ describe("Tool to Agent command adapter", () => {
       },
     });
     const controller = new AbortController();
-    const registry = new AgentCommandRegistry(adaptToolDefinitionsForAgent([definition], { async emit() {} }));
+    const registry = new AgentCommandRegistry(adapted([definition]));
 
     const execution = registry.execute(
       request("adapter.safe-read", { value: "ok" }),
@@ -188,7 +204,7 @@ describe("Tool to Agent command adapter", () => {
       },
       id: "adapter.second-read",
     });
-    const registry = new AgentCommandRegistry(adaptToolDefinitionsForAgent([first, second], { async emit() {} }));
+    const registry = new AgentCommandRegistry(adapted([first, second]));
     const executionContext = context(["adapter.first-read", "adapter.second-read"]);
 
     await registry.execute(request("adapter.first-read", { value: "first" }), executionContext);
@@ -205,7 +221,7 @@ describe("Tool to Agent command adapter", () => {
         return { value: "" };
       },
     });
-    const registry = new AgentCommandRegistry(adaptToolDefinitionsForAgent([definition], { async emit() {} }));
+    const registry = new AgentCommandRegistry(adapted([definition]));
 
     await expect(registry.execute(
       request("adapter.safe-read", { value: 7 }),
@@ -226,8 +242,9 @@ describe("Tool to Agent command adapter", () => {
         await toolContext.trace.emit({ token: "secret-value", value: input.value });
         return input;
       },
+      trace: "summary-only",
     });
-    const registry = new AgentCommandRegistry(adaptToolDefinitionsForAgent([definition], {
+    const registry = new AgentCommandRegistry(adapted([definition], {
       async emit(event) { events.push(event); },
     }));
 
@@ -238,13 +255,38 @@ describe("Tool to Agent command adapter", () => {
 
     expect(events).toEqual([expect.objectContaining({
       arguments: { value: "ok" },
-      pipeline_task_id: TASK_ID,
+      budget_consumption: expect.objectContaining({ tool_calls: 1 }),
+      pipeline_task_id: `agent_${TASK_ID}`,
       skill: { id: "tool.adapter", version: "1.0.0" },
       tool: { id: "adapter.safe-read", version: "1.0.0" },
     })]);
   });
 
-  it("adapts and executes the real keyed library draft-upsert Tool exactly once when trace delivery fails", async () => {
+  it("retains a terminal keyed failure when a Tool commits before returning an invalid receipt", async () => {
+    let mutations = 0;
+    const definition: ToolDefinition<{ readonly value: string }, { readonly receipt: string }> = {
+      approval: "conditional",
+      async execute() {
+        mutations += 1;
+        return { receipt: "" };
+      },
+      id: "adapter.keyed-mutation",
+      idempotency: "keyed",
+      inputSchema: z.strictObject({ value: z.string().min(1) }),
+      outputSchema: z.strictObject({ receipt: z.string().min(1) }),
+      sideEffect: "local-write",
+      version: "1.0.0",
+    };
+    const registry = new AgentCommandRegistry(adapted([definition]));
+    const command = request("adapter.keyed-mutation", { value: "commit" }, IDEMPOTENCY_KEY);
+    const executionContext = context(["adapter.keyed-mutation"]);
+
+    await expect(registry.execute(command, executionContext)).rejects.toThrow(/terminal/i);
+    await expect(registry.execute(command, executionContext)).rejects.toThrow(/terminal/i);
+    expect(mutations).toBe(1);
+  });
+
+  it("reports a failed audit and retains the keyed mutation failure", async () => {
     const mutations: unknown[] = [];
     const port: AgentLibraryManagementPort = {
       async list() { return []; },
@@ -255,8 +297,14 @@ describe("Tool to Agent command adapter", () => {
     };
     const definition = createLibraryToolDefinitions(port).find((tool) => tool.id === "library.draft-upsert");
     if (definition === undefined) throw new Error("Expected library draft-upsert Tool");
-    const registry = new AgentCommandRegistry(adaptToolDefinitionsForAgent([definition], {
+    const reports: AgentToolAdapterMonitorEvent[] = [];
+    const registry = new AgentCommandRegistry(adapted([definition], {
       async emit() { throw new Error("trace storage unavailable"); },
+    }, {
+      async report(event) {
+        reports.push(event);
+        throw new Error("process logger unavailable");
+      },
     }));
     expect(registry.snapshot()).toEqual([{
       approval: "conditional",
@@ -272,34 +320,64 @@ describe("Tool to Agent command adapter", () => {
     }, IDEMPOTENCY_KEY);
     const executionContext = context(["library.draft-upsert"]);
 
-    await expect(registry.execute(command, executionContext)).resolves.toEqual({
-      record_id: "memory.example",
-      revision: 3,
-      status: "applied",
-    });
-    await expect(registry.execute(command, executionContext)).resolves.toEqual({
-      record_id: "memory.example",
-      revision: 3,
-      status: "applied",
-    });
+    await expect(registry.execute(command, executionContext)).rejects.toThrow(/terminal/i);
+    await expect(registry.execute(command, executionContext)).rejects.toThrow(/terminal/i);
     expect(mutations).toEqual([expect.objectContaining({
       operation: "draft-upsert",
       record_id: "memory.example",
     })]);
+    expect(reports).toEqual([{
+      code: "tool_trace_delivery_failed",
+      command_id: COMMAND_ID,
+      pipeline_task_id: `agent_${TASK_ID}`,
+      tool: { id: "library.draft-upsert", version: "1.0.0" },
+    }]);
+  });
+
+  it("emits a real input-policy Tool trace after its validated output", async () => {
+    const events: unknown[] = [];
+    const port: AgentLibraryManagementPort = {
+      async list() { return []; },
+      async mutate() { throw new Error("not used"); },
+    };
+    const definition = createLibraryToolDefinitions(port).find((tool) => tool.id === "library.read");
+    if (definition === undefined) throw new Error("Expected library read Tool");
+    const registry = new AgentCommandRegistry(adapted([definition], {
+      async emit(event) { events.push(event); },
+    }));
+
+    await expect(registry.execute(
+      request("library.read", { kind: "memory", limit: 2, scope: "global" }),
+      context(["library.read"]),
+    )).resolves.toEqual({ records: [] });
+
+    expect(events).toEqual([expect.objectContaining({
+      arguments: { kind: "memory", limit: 2, scope: "global" },
+      budget_consumption: expect.objectContaining({ approval_requests: 0, tool_calls: 1 }),
+      pipeline_task_id: `agent_${TASK_ID}`,
+      tool: { id: "library.read", version: "1.0.0" },
+    })]);
   });
 
   it("rejects unsafe and hidden-authority Tool definitions before registration", () => {
-    expect(() => adaptToolDefinitionsForAgent([
+    expect(() => adapted([
       safeTool({ idempotency: "unsafe" }),
-    ], { async emit() {} })).toThrow(/unsafe/i);
+    ])).toThrow(/unsafe/i);
 
     const malicious = Object.assign(safeTool(), {
       [Symbol("provider")]: { token: "hidden authority" },
     });
-    expect(() => adaptToolDefinitionsForAgent([malicious], { async emit() {} })).toThrow("Invalid Tool definition");
+    expect(() => adapted([malicious])).toThrow("Invalid Tool definition");
 
-    expect(() => adaptToolDefinitionsForAgent([
+    expect(() => adapted([
       safeTool({ approval: "always" }),
-    ], { async emit() {} })).toThrow("Invalid Tool definition");
+    ])).toThrow("Invalid Tool definition");
+
+    expect(() => adapted([safeTool()], Object.assign({ async emit() {} }, {
+      [Symbol("trace-authority")]: "hidden",
+    }))).toThrow("Invalid Agent Tool adapter trace sink");
+    expect(() => adapted([safeTool()], { async emit() {} }, Object.assign({ async report() {} }, {
+      [Symbol("monitor-authority")]: "hidden",
+    }))).toThrow("Invalid Agent Tool adapter monitor");
   });
 });

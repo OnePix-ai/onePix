@@ -54,8 +54,9 @@ function task(allowed: readonly string[] = [
   };
 }
 
-function workspace() {
+function workspace(options: { readonly fail_first_write?: boolean } = {}) {
   const calls: string[] = [];
+  let writeFailed = false;
   const port: AgentWorkspacePort = {
     async list(path, signal) {
       signal.throwIfAborted();
@@ -75,6 +76,10 @@ function workspace() {
     async writeText(path, content, signal) {
       signal.throwIfAborted();
       calls.push(`write:${path}:${content}`);
+      if (options.fail_first_write === true && !writeFailed) {
+        writeFailed = true;
+        throw new Error("temporary workspace failure");
+      }
       return { bytes: 12, digest: "e".repeat(64), path };
     },
   };
@@ -151,6 +156,30 @@ describe("Agent workspace command boundary", () => {
     }, context())).rejects.toThrow("different request");
     expect(output).toEqual({ bytes: 12, digest: "e".repeat(64), path: "drafts/script.md" });
     expect(harness.calls).toEqual(["write:drafts/script.md:hello world!"]);
+  });
+
+  it("keeps ordinary keyed workspace failures retryable", async () => {
+    const harness = workspace({ fail_first_write: true });
+    const registry = new AgentCommandRegistry(createWorkspaceCommandDefinitions(harness.port));
+    const write = {
+      command: { id: "workspace.write-text", version: "1.0.0" as const },
+      command_id: WRITE_COMMAND_ID,
+      idempotency_key: "f".repeat(64),
+      input: { content: "hello world!", path: "drafts/script.md" },
+      schema_version: 1 as const,
+      task_id: TASK_ID,
+    };
+
+    await expect(registry.execute(write, context())).rejects.toThrow("temporary workspace failure");
+    await expect(registry.execute(write, context())).resolves.toEqual({
+      bytes: 12,
+      digest: "e".repeat(64),
+      path: "drafts/script.md",
+    });
+    expect(harness.calls).toEqual([
+      "write:drafts/script.md:hello world!",
+      "write:drafts/script.md:hello world!",
+    ]);
   });
 
   it("enforces the run autonomy envelope before workspace reads or writes", async () => {

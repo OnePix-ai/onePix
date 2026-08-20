@@ -32,9 +32,16 @@ export {
   type AgentCommandExecutionContext,
   type AgentCommandRunContext,
   type AgentCommandMetadataV1,
+  AgentTerminalCommandError,
+  isTerminalAgentCommandError,
+  terminalAgentCommandError,
 } from "./command-registry.js";
 
-export { adaptToolDefinitionsForAgent } from "./tool-command-adapter.js";
+export {
+  adaptToolDefinitionsForAgent,
+  type AgentToolAdapterMonitor,
+  type AgentToolAdapterMonitorEvent,
+} from "./tool-command-adapter.js";
 
 export {
   createWorkspaceCommandDefinitions,
