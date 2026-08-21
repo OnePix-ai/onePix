@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -223,6 +223,57 @@ describe("RenderStyleWorkbench", () => {
         expected_revision: 1,
       }),
     ));
+  });
+
+  it("keeps the editor mounted when one mood is toggled repeatedly in a batch", async () => {
+    renderWorkbench();
+    fireEvent.click(await screen.findByRole("button", { name: "编辑暖阳" }));
+    const editorial = screen.getByRole("checkbox", { name: "editorial" });
+
+    act(() => {
+      editorial.click();
+      editorial.click();
+      editorial.click();
+    });
+
+    expect(screen.getByRole("dialog", { name: "编辑样式" })).toBeDefined();
+    expect(editorial).toHaveProperty("checked", true);
+  });
+
+  it("never queues more than four moods during rapid selection", async () => {
+    renderWorkbench();
+    fireEvent.click(await screen.findByRole("button", { name: "编辑暖阳" }));
+    const dialog = screen.getByRole("dialog", { name: "编辑样式" });
+
+    act(() => {
+      within(dialog).getByRole("checkbox", { name: "editorial" }).click();
+      within(dialog).getByRole("checkbox", { name: "natural" }).click();
+      within(dialog).getByRole("checkbox", { name: "playful" }).click();
+    });
+
+    expect(within(dialog).getAllByRole("checkbox").filter((input) =>
+      (input as HTMLInputElement).checked
+    )).toHaveLength(4);
+  });
+
+  it("keeps the editor mounted when a color input changes repeatedly in a batch", async () => {
+    renderWorkbench();
+    fireEvent.click(await screen.findByRole("button", { name: "编辑暖阳" }));
+    const accent = screen.getByLabelText("强调色") as HTMLInputElement;
+    const valueSetter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )?.set;
+
+    act(() => {
+      valueSetter?.call(accent, "#123456");
+      accent.dispatchEvent(new Event("input", { bubbles: true }));
+      valueSetter?.call(accent, "#654321");
+      accent.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    expect(screen.getByRole("dialog", { name: "编辑样式" })).toBeDefined();
+    expect(screen.getByText("#654321")).toBeDefined();
   });
 
 });

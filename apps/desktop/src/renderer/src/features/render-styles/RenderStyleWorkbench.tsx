@@ -427,6 +427,7 @@ const MOODS: readonly RenderStyleIntentV2["moods"][number][] = [
   "calm", "energetic", "editorial", "natural", "playful",
   "premium", "technical", "warm", "bold", "minimal",
 ];
+const MAX_MOODS = 4;
 
 function RenderStyleEditor({
   api,
@@ -566,7 +567,13 @@ function RenderStyleEditor({
           <legend>{t("renderStyles.group.colors")}</legend>
           <div className="render-style-editor-grid">
             {(["accent", "ink", "muted", "surface"] as const).map((key) => (
-              <label key={key}><span>{t(`renderStyles.field.${key}`)}</span><div className="render-style-color-field"><input aria-label={t(`renderStyles.field.${key}`)} onChange={(event) => setSpec((current) => ({ ...current, colors: { ...current.colors, [key]: event.currentTarget.value.toUpperCase() } }))} type="color" value={spec.colors[key]} /><code>{spec.colors[key]}</code></div></label>
+              <label key={key}><span>{t(`renderStyles.field.${key}`)}</span><div className="render-style-color-field"><input aria-label={t(`renderStyles.field.${key}`)} onChange={(event) => {
+                const value = event.currentTarget.value.toUpperCase();
+                setSpec((current) => ({
+                  ...current,
+                  colors: { ...current.colors, [key]: value },
+                }));
+              }} type="color" value={spec.colors[key]} /><code>{spec.colors[key]}</code></div></label>
             ))}
           </div>
         </fieldset>
@@ -598,7 +605,13 @@ function RenderStyleEditor({
             <LabeledText label={t("renderStyles.field.useCases")} maxLength={392} onChange={setUseCases} value={useCases} />
             <div className="render-style-moods render-style-wide-field">
               <span>{t("renderStyles.field.moods")}</span>
-              <div>{MOODS.map((mood) => <label key={mood}><input checked={intent.moods.includes(mood)} disabled={!intent.moods.includes(mood) && intent.moods.length >= 4} onChange={(event) => setIntent((current) => ({ ...current, moods: event.currentTarget.checked ? [...current.moods, mood] : current.moods.filter((value) => value !== mood) }))} type="checkbox" />{mood}</label>)}</div>
+              <div>{MOODS.map((mood) => <label key={mood}><input checked={intent.moods.includes(mood)} disabled={!intent.moods.includes(mood) && intent.moods.length >= MAX_MOODS} onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                setIntent((current) => ({
+                  ...current,
+                  moods: updateMoodSelection(current.moods, mood, checked),
+                }));
+              }} type="checkbox" />{mood}</label>)}</div>
             </div>
           </div>
         </fieldset>
@@ -665,6 +678,17 @@ function normalizeUseCases(value: string): string[] {
     }
   }
   return result;
+}
+
+function updateMoodSelection(
+  current: RenderStyleIntentV2["moods"],
+  mood: RenderStyleIntentV2["moods"][number],
+  checked: boolean,
+): RenderStyleIntentV2["moods"] {
+  const selected = current.includes(mood);
+  if (checked === selected) return current;
+  if (checked) return current.length >= MAX_MOODS ? current : [...current, mood];
+  return current.filter((value) => value !== mood);
 }
 
 function isConflict(error: unknown): boolean {
