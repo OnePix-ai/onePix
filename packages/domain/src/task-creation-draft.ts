@@ -1,9 +1,5 @@
 import { z } from "zod";
 
-import { isoDateTimeSchema } from "./ids.js";
-import { projectIdSchema, taskDisplayTitleSchema } from "./project-workspace.js";
-
-const revisionSchema = z.number().int().safe().nonnegative();
 const boundedTextSchema = z.string().max(65_536).refine(
   (value) => !/[\u0000\u000b\u000c\u000e-\u001f\u007f]/u.test(value),
 );
@@ -15,14 +11,6 @@ const promptWordRange = {
   max_prompt_words: wordCountSchema,
   min_prompt_words: wordCountSchema,
 } as const;
-
-export const taskTemplateIdSchema = z.string().regex(
-  /^task_template_[a-z0-9]{26}$/u,
-);
-export const taskTemplateNameSchema = z.string().trim().min(1).max(128)
-  .refine((value) => !/[\u0000-\u001f\u007f/\\]/u.test(value));
-export const taskTemplateDescriptionSchema = z.string().trim().max(500)
-  .refine((value) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value));
 
 const agentDraftSchema = z.object({
   goal: boundedTextSchema,
@@ -53,6 +41,7 @@ const scriptDraftSchema = z.object({
 });
 
 const assetsDraftSchema = z.object({
+  concurrency: z.number().int().safe().min(1).max(8),
   intent: boundedTextSchema,
   kind: z.literal("assets"),
   target_duration_seconds: z.number().int().safe().min(15).max(120),
@@ -104,7 +93,7 @@ const batchDraftSchema = z.object({
   }
 });
 
-export const taskTemplateDraftSchema = z.discriminatedUnion("kind", [
+export const taskCreationDraftSchema = z.discriminatedUnion("kind", [
   agentDraftSchema,
   scriptDraftSchema,
   assetsDraftSchema,
@@ -114,66 +103,19 @@ export const taskTemplateDraftSchema = z.discriminatedUnion("kind", [
   batchDraftSchema,
 ]);
 
-export const taskTemplateCreateInputSchema = z.object({
-  description: taskTemplateDescriptionSchema,
-  display_name: taskTemplateNameSchema,
-  draft: taskTemplateDraftSchema,
-  project_id: projectIdSchema,
-  task_display_title: taskDisplayTitleSchema,
-}).strict();
+export type TaskCreationDraftV1 = z.infer<typeof taskCreationDraftSchema>;
+export type TaskCreationKind = TaskCreationDraftV1["kind"];
 
-export const taskTemplateUpdateInputSchema = z.object({
-  description: taskTemplateDescriptionSchema,
-  display_name: taskTemplateNameSchema,
-  draft: taskTemplateDraftSchema,
-  expected_revision: revisionSchema,
-  task_display_title: taskDisplayTitleSchema,
-  task_template_id: taskTemplateIdSchema,
-}).strict();
-
-export const taskTemplateRemoveInputSchema = z.object({
-  expected_revision: revisionSchema,
-  task_template_id: taskTemplateIdSchema,
-}).strict();
-
-export const taskTemplateRecordSchema = z.object({
-  created_at: isoDateTimeSchema,
-  description: taskTemplateDescriptionSchema,
-  display_name: taskTemplateNameSchema,
-  draft: taskTemplateDraftSchema,
-  project_id: projectIdSchema,
-  revision: revisionSchema,
-  schema_version: z.literal(1),
-  task_display_title: taskDisplayTitleSchema,
-  task_template_id: taskTemplateIdSchema,
-  updated_at: isoDateTimeSchema,
-}).strict().superRefine((record, context) => {
-  if (Date.parse(record.updated_at) < Date.parse(record.created_at)) {
-    context.addIssue({
-      code: "custom",
-      message: "Task template update cannot precede creation",
-      path: ["updated_at"],
-    });
-  }
-});
-
-export type TaskTemplateId = z.infer<typeof taskTemplateIdSchema>;
-export type TaskTemplateDraftV1 = z.infer<typeof taskTemplateDraftSchema>;
-export type TaskTemplateKind = TaskTemplateDraftV1["kind"];
-export type TaskTemplateCreateInputV1 = z.infer<typeof taskTemplateCreateInputSchema>;
-export type TaskTemplateUpdateInputV1 = z.infer<typeof taskTemplateUpdateInputSchema>;
-export type TaskTemplateRemoveInputV1 = z.infer<typeof taskTemplateRemoveInputSchema>;
-export type TaskTemplateRecordV1 = z.infer<typeof taskTemplateRecordSchema>;
-
-const defaults = Object.freeze({
-  agent: Object.freeze({ goal: "", kind: "agent" as const }),
-  assets: Object.freeze({
+const defaults = {
+  agent: { goal: "", kind: "agent" as const },
+  assets: {
+    concurrency: 1,
     intent: "",
     kind: "assets" as const,
     target_duration_seconds: 30,
     title: "",
-  }),
-  avatar: Object.freeze({
+  },
+  avatar: {
     kind: "avatar" as const,
     mode: "product" as const,
     product_name: "",
@@ -181,8 +123,8 @@ const defaults = Object.freeze({
     speech_speed: 1.2,
     user_direction: "",
     voice_id: "zh-CN-YunjianNeural",
-  }),
-  batch: Object.freeze({
+  },
+  batch: {
     kind: "batch" as const,
     max_prompt_words: 60,
     min_prompt_words: 30,
@@ -191,9 +133,9 @@ const defaults = Object.freeze({
     narration_min_words: 8,
     title_prefix: "",
     topics: "",
-  }),
-  motion: Object.freeze({ kind: "motion" as const, prompt: "" }),
-  script: Object.freeze({
+  },
+  motion: { kind: "motion" as const, prompt: "" },
+  script: {
     bgm_mode: "loop" as const,
     bgm_volume: 0.2,
     concurrency: 1,
@@ -207,15 +149,15 @@ const defaults = Object.freeze({
     split_mode: "paragraph" as const,
     text: "",
     title: "",
-  }),
-  transfer: Object.freeze({ kind: "transfer" as const, prompt: "" }),
-}) satisfies Record<TaskTemplateKind, TaskTemplateDraftV1>;
+  },
+  transfer: { kind: "transfer" as const, prompt: "" },
+} satisfies Record<TaskCreationKind, TaskCreationDraftV1>;
 
-export function defaultTaskTemplateDraft<Kind extends TaskTemplateKind>(
+export function defaultTaskCreationDraft<Kind extends TaskCreationKind>(
   kind: Kind,
-): Extract<TaskTemplateDraftV1, { readonly kind: Kind }> {
-  return defaults[kind] as unknown as Extract<
-    TaskTemplateDraftV1,
+): Extract<TaskCreationDraftV1, { readonly kind: Kind }> {
+  return structuredClone(defaults[kind]) as unknown as Extract<
+    TaskCreationDraftV1,
     { readonly kind: Kind }
   >;
 }

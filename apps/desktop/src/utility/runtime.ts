@@ -15,7 +15,7 @@ import {
   type HistoryVideoSaveResultV1,
   type ConfigurationUtilityErrorV1,
   type ConfigurationUtilityOperation,
-  type RenderStyleCatalogV1,
+  type RenderStyleCatalogV2,
   rendererLibraryAuditSchema,
   rendererLibraryDetailSchema,
   rendererLibraryListQuerySchema,
@@ -76,15 +76,10 @@ import {
   type TaskEventRecordV1,
   type TaskId,
   type TaskRunV1,
-  type ProjectId,
-  type RenderStyleCreateInputV1,
-  type RenderStyleRecordV1,
-  type RenderStyleRemoveInputV1,
-  type RenderStyleUpdateInputV1,
-  type TaskTemplateCreateInputV1,
-  type TaskTemplateRecordV1,
-  type TaskTemplateRemoveInputV1,
-  type TaskTemplateUpdateInputV1,
+  type RenderStyleCreateInputV2,
+  type RenderStyleRecordV2,
+  type RenderStyleRemoveInputV2,
+  type RenderStyleUpdateInputV2,
 } from "@onepix/domain";
 import type {
   ProviderConfigSnapshot,
@@ -178,16 +173,10 @@ const MAX_ACTIVE_CONFIGURATION_OPERATIONS = 64;
 
 export interface UtilityConfigurationService {
   readonly renderStyles: {
-    create(input: RenderStyleCreateInputV1, signal: AbortSignal): Promise<RenderStyleRecordV1>;
-    list(signal: AbortSignal): Promise<RenderStyleCatalogV1>;
-    remove(input: RenderStyleRemoveInputV1, signal: AbortSignal): Promise<{ readonly removed: true }>;
-    update(input: RenderStyleUpdateInputV1, signal: AbortSignal): Promise<RenderStyleRecordV1>;
-  };
-  readonly taskTemplates: {
-    create(input: TaskTemplateCreateInputV1, signal: AbortSignal): Promise<TaskTemplateRecordV1>;
-    list(projectId: ProjectId | undefined, signal: AbortSignal): Promise<readonly TaskTemplateRecordV1[]>;
-    remove(input: TaskTemplateRemoveInputV1, signal: AbortSignal): Promise<{ readonly removed: true }>;
-    update(input: TaskTemplateUpdateInputV1, signal: AbortSignal): Promise<TaskTemplateRecordV1>;
+    create(input: RenderStyleCreateInputV2, signal: AbortSignal): Promise<RenderStyleRecordV2>;
+    list(signal: AbortSignal): Promise<RenderStyleCatalogV2>;
+    remove(input: RenderStyleRemoveInputV2, signal: AbortSignal): Promise<{ readonly removed: true }>;
+    update(input: RenderStyleUpdateInputV2, signal: AbortSignal): Promise<RenderStyleRecordV2>;
   };
 }
 
@@ -1404,62 +1393,6 @@ export function createUtilityRuntime(
 
     void Promise.resolve().then(async () => {
       switch (command.type) {
-        case "configuration.task-template.list": {
-          const templates = await service.taskTemplates.list(
-            command.project_id,
-            state.controller.signal,
-          );
-          finishConfigurationRequest(state, () => post({
-            request_id: command.request_id,
-            schema_version: 1,
-            templates,
-            timestamp: clock.now().toISOString(),
-            type: "configuration.task-template.listed",
-          }));
-          return;
-        }
-        case "configuration.task-template.create": {
-          const record = await service.taskTemplates.create(
-            command.input,
-            state.controller.signal,
-          );
-          finishConfigurationRequest(state, () => post({
-            record,
-            request_id: command.request_id,
-            schema_version: 1,
-            timestamp: clock.now().toISOString(),
-            type: "configuration.task-template.created",
-          }));
-          return;
-        }
-        case "configuration.task-template.update": {
-          const record = await service.taskTemplates.update(
-            command.input,
-            state.controller.signal,
-          );
-          finishConfigurationRequest(state, () => post({
-            record,
-            request_id: command.request_id,
-            schema_version: 1,
-            timestamp: clock.now().toISOString(),
-            type: "configuration.task-template.updated",
-          }));
-          return;
-        }
-        case "configuration.task-template.remove": {
-          const result = await service.taskTemplates.remove(
-            command.input,
-            state.controller.signal,
-          );
-          finishConfigurationRequest(state, () => post({
-            request_id: command.request_id,
-            result,
-            schema_version: 1,
-            timestamp: clock.now().toISOString(),
-            type: "configuration.task-template.removed",
-          }));
-          return;
-        }
         case "configuration.render-style.list": {
           const styles = await service.renderStyles.list(state.controller.signal);
           finishConfigurationRequest(state, () => post({
@@ -2268,10 +2201,6 @@ export function createUtilityRuntime(
       case "library.pending":
         runLibraryOperation(result.data);
         return;
-      case "configuration.task-template.list":
-      case "configuration.task-template.create":
-      case "configuration.task-template.update":
-      case "configuration.task-template.remove":
       case "configuration.render-style.list":
       case "configuration.render-style.create":
       case "configuration.render-style.update":
@@ -2493,10 +2422,6 @@ function configurationOperation(
   type: Extract<UtilityCommand, { type: `configuration.${string}` }>["type"],
 ): ConfigurationUtilityOperation {
   switch (type) {
-    case "configuration.task-template.list": return "task-template.list";
-    case "configuration.task-template.create": return "task-template.create";
-    case "configuration.task-template.update": return "task-template.update";
-    case "configuration.task-template.remove": return "task-template.remove";
     case "configuration.render-style.list": return "render-style.list";
     case "configuration.render-style.create": return "render-style.create";
     case "configuration.render-style.update": return "render-style.update";
@@ -2514,11 +2439,6 @@ const configurationFailureCodes = new Set<ConfigurationUtilityErrorV1["code"]>([
   "RENDER_STYLE_STORAGE_UNAVAILABLE",
   "TASK_CANCELLED",
   "TASK_INTERRUPTED",
-  "TASK_TEMPLATE_CONFLICT",
-  "TASK_TEMPLATE_NAME_CONFLICT",
-  "TASK_TEMPLATE_NOT_FOUND",
-  "TASK_TEMPLATE_PROJECT_NOT_FOUND",
-  "TASK_TEMPLATE_STORAGE_UNAVAILABLE",
 ]);
 
 function normalizeConfigurationFailure(error: unknown): ConfigurationUtilityErrorV1 {

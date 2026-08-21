@@ -81,7 +81,6 @@ describe("desktop IPC contract exports", () => {
       | "settings"
       | "storage"
       | "task"
-      | "taskTemplates"
       | "templates"
       | "updates"
     >();

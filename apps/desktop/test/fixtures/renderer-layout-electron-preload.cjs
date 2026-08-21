@@ -43,8 +43,6 @@ const preview = Object.freeze({
 let batchActivityListener;
 let batchTopics = [];
 let fixtureTaskSequence = 0;
-let fixtureTaskTemplateSequence = 0;
-let fixtureTaskTemplates = [];
 const updateListeners = new Set();
 const receiveUpdateStatus = (_event, status) => {
   for (const listener of [...updateListeners]) listener(status);
@@ -1414,57 +1412,6 @@ contextBridge.exposeInMainWorld("onePix", {
     }),
     remove: async () => { throw new Error("Fixture render-style writes are disabled"); },
     update: async () => { throw new Error("Fixture render-style writes are disabled"); },
-  },
-  taskTemplates: {
-    create: async (input) => {
-      const record = Object.freeze({
-        ...cloneFixture(input),
-        created_at: fixtureTimestamp,
-        revision: 0,
-        schema_version: 1,
-        task_template_id: `task_template_${String(++fixtureTaskTemplateSequence).padStart(26, "0")}`,
-        updated_at: fixtureTimestamp,
-      });
-      fixtureTaskTemplates = [...fixtureTaskTemplates, record];
-      return cloneFixture(record);
-    },
-    list: async (projectId) => cloneFixture(projectId === undefined
-      ? fixtureTaskTemplates
-      : fixtureTaskTemplates.filter(({ project_id }) => project_id === projectId)),
-    remove: async (taskTemplateId, expectedRevision) => {
-      const record = fixtureTaskTemplates.find(({ task_template_id }) =>
-        task_template_id === taskTemplateId
-      );
-      if (record === undefined || record.revision !== expectedRevision) {
-        throw new Error("Fixture task template revision conflict");
-      }
-      fixtureTaskTemplates = fixtureTaskTemplates.filter(({ task_template_id }) =>
-        task_template_id !== taskTemplateId
-      );
-      return { removed: true };
-    },
-    update: async (input) => {
-      const index = fixtureTaskTemplates.findIndex(({ task_template_id }) =>
-        task_template_id === input.task_template_id
-      );
-      const current = fixtureTaskTemplates[index];
-      if (current === undefined || current.revision !== input.expected_revision) {
-        throw new Error("Fixture task template revision conflict");
-      }
-      const next = Object.freeze({
-        ...current,
-        description: input.description,
-        display_name: input.display_name,
-        draft: cloneFixture(input.draft),
-        revision: current.revision + 1,
-        task_display_title: input.task_display_title,
-        updated_at: fixtureTimestamp,
-      });
-      fixtureTaskTemplates = fixtureTaskTemplates.map((record, recordIndex) =>
-        recordIndex === index ? next : record
-      );
-      return cloneFixture(next);
-    },
   },
   templates: {
     list: async () => [template],

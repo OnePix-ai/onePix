@@ -5,7 +5,7 @@ import {
 import type { AgentConfigurationPlanningPort } from "@onepix/agent-runtime";
 
 const listCommand = Object.freeze({
-  id: "task-template.list" as const,
+  id: "render-style.list" as const,
   version: "1.0.0" as const,
 });
 
@@ -28,9 +28,7 @@ export function createE2eConfigurationPlanningFixture(): AgentConfigurationPlann
         steps: [{
           command: listCommand,
           depends_on: [],
-          input: request.catalog.query.project_id === undefined
-            ? {}
-            : { project_id: request.catalog.query.project_id },
+          input: {},
           step_id: `cfgstep_${"0".repeat(31)}1`,
         }],
       });

@@ -146,7 +146,6 @@ function mediaContext() {
     render_styles: [],
     schema_version: 1,
     skills: [{ id: PACKAGED_MEDIA_SKILL.id, version: PACKAGED_MEDIA_SKILL.version }],
-    task_templates: [],
     template_bundles: [TEMPLATE],
   });
 }
@@ -165,7 +164,6 @@ function configurationContext() {
     render_styles: [],
     schema_version: 1,
     skills: [{ id: "configuration-management", version: "1.0.0" }],
-    task_templates: [],
     template_bundles: [],
   });
 }

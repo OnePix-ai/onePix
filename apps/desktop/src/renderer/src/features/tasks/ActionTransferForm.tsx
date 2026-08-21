@@ -2,12 +2,13 @@ import type { CapabilitySelection } from "@onepix/application";
 import type {
   ActionTransferCapabilityEntry,
   RendererCapabilityCatalog,
+  TaskCreationConfigurationV1,
 } from "@onepix/contracts";
 import {
-  defaultTaskTemplateDraft,
+  defaultTaskCreationDraft,
   type ResourceRef,
   type TaskId,
-  type TaskTemplateDraftV1,
+  type TaskCreationDraftV1,
 } from "@onepix/domain";
 import { Image, Play, Video } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -20,6 +21,11 @@ import { providerOptionKey } from "../providers/provider-option.js";
 import { createActionTransferPipelineRequest } from
   "./action-transfer-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import {
+  resolveTaskCreationParameters,
+  resolveTaskCreationSelection,
+  type TaskCreationSelectionSlot,
+} from "./task-creation-preset.js";
 import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
 type Api = WorkspaceScopedOnePixApi;
@@ -30,8 +36,10 @@ export interface ActionTransferFormProps {
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
-  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "transfer" }>;
+  readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "transfer" }>;
+  readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "transfer" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -46,8 +54,10 @@ export function ActionTransferForm({
   capabilityCatalog,
   capabilityCatalogLoading,
   fileReference,
+  initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
+  omittedSelections = [],
   onStartFailed,
   onStarted,
   onStarting,
@@ -56,7 +66,7 @@ export function ActionTransferForm({
   workflowCatalogRevision,
 }: ActionTransferFormProps): React.JSX.Element {
   const { t } = useI18n();
-  const draft = initialDraft ?? defaultTaskTemplateDraft("transfer");
+  const draft = initialDraft ?? defaultTaskCreationDraft("transfer");
   const [capabilities, setCapabilities] = useState<
     readonly ActionTransferCapabilityEntry[]
   >([]);
@@ -237,9 +247,19 @@ export function ActionTransferForm({
 
     let request;
     try {
+      const reusableParameters = initialConfiguration === undefined
+        ? undefined
+        : resolveTaskCreationParameters({
+          configured: initialConfiguration.selection,
+          current: selection,
+          parameters: initialConfiguration.parameters,
+        });
       request = createActionTransferPipelineRequest({
         catalog: eligibleCatalog,
         characterImage,
+        ...(reusableParameters === undefined
+          ? {}
+          : { parameters: reusableParameters }),
         prompt,
         referenceVideo,
         selection,
@@ -339,7 +359,12 @@ export function ActionTransferForm({
         </label>
         <CapabilityProfileSelect
           capability="video"
-          defaultSelection={capabilityCatalog.defaults.video}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.selection,
+            fallback: capabilityCatalog.defaults.video,
+            omittedSelections,
+            slot: "transfer.video",
+          })}
           disabled={catalogLoading || capabilityCatalogLoading || controlsDisabled}
           entries={eligibleCatalog}
           label={t("tasks.transfer.capability")}

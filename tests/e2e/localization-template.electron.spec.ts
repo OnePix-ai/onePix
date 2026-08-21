@@ -96,7 +96,7 @@ async function systemLocale(page: Page): Promise<"en-US" | "zh-CN"> {
   ) ? "zh-CN" : "en-US");
 }
 
-test("persists bilingual preferences and hands an exact template to Quick Create", async ({}, testInfo) => {
+test("persists bilingual preferences and hands an exact render style to Quick Create", async ({}, testInfo) => {
   test.setTimeout(120_000);
   const profilePath = testInfo.outputPath("localization-template-profile");
   const errors: string[] = [];
@@ -118,7 +118,7 @@ test("persists bilingual preferences and hands an exact template to Quick Create
     await runtime.page.locator(".new-task-button").click();
     await runtime.page.getByRole("radio", { exact: true, name: "手动" }).click();
     await runtime.page.getByRole("button", { exact: true, name: "渲染样式" }).click();
-    await expect(runtime.page.getByRole("heading", { name: "渲染样式预览" }))
+    await expect(runtime.page.getByRole("heading", { exact: true, name: "渲染样式" }))
       .toBeVisible();
     await runtime.application.close();
     runtime = undefined;
@@ -130,9 +130,9 @@ test("persists bilingual preferences and hands an exact template to Quick Create
     await page.getByRole("radio", { exact: true, name: "手动" }).click();
     await page.getByRole("button", { exact: true, name: "渲染样式" }).click();
     const template = await page.evaluate(async () => {
-      const selected = (await window.onePix.templates.list()).find(
-        (candidate) => !candidate.hidden,
-      );
+      const selected = (await window.onePix.renderStyles.list()).builtins
+        .filter((candidate) => !candidate.hidden)
+        .sort((left, right) => left.displayName < right.displayName ? -1 : 1)[0];
       if (selected === undefined) throw new Error("Visible template is missing");
       return {
         digest: selected.digest,
@@ -141,14 +141,10 @@ test("persists bilingual preferences and hands an exact template to Quick Create
         version: selected.version,
       };
     });
-    const previewSelect = page.getByRole("combobox", { name: "预览渲染样式" });
-    await expect(previewSelect).toHaveValue(JSON.stringify([
-      template.id,
-      template.version,
-      template.digest,
-    ]));
+    await expect(page.getByRole("button", { name: `选择${template.displayName}` }))
+      .toHaveAttribute("aria-pressed", "true");
     await expect(page.locator(".preview-stage img")).toBeVisible();
-    await page.getByRole("button", { name: "用于快速创作" }).click();
+    await page.getByRole("button", { name: "用于任务" }).click();
     await expect.poll(() => page.evaluate(() => window.location.hash))
       .toBe("#tasks");
     await expect(page.getByRole("button", { exact: true, name: "文案" }))

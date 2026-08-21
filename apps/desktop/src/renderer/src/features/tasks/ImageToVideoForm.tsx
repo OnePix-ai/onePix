@@ -2,12 +2,13 @@ import type { CapabilitySelection } from "@onepix/application";
 import type {
   ImageToVideoCapabilityEntry,
   RendererCapabilityCatalog,
+  TaskCreationConfigurationV1,
 } from "@onepix/contracts";
 import {
-  defaultTaskTemplateDraft,
+  defaultTaskCreationDraft,
   type ResourceRef,
   type TaskId,
-  type TaskTemplateDraftV1,
+  type TaskCreationDraftV1,
 } from "@onepix/domain";
 import { Images, Play } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -20,6 +21,11 @@ import { providerOptionKey } from "../providers/provider-option.js";
 import { createImageToVideoPipelineRequest } from
   "./image-to-video-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import {
+  resolveTaskCreationParameters,
+  resolveTaskCreationSelection,
+  type TaskCreationSelectionSlot,
+} from "./task-creation-preset.js";
 import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
 type Api = WorkspaceScopedOnePixApi;
@@ -30,8 +36,10 @@ export interface ImageToVideoFormProps {
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
-  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "motion" }>;
+  readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "motion" }>;
+  readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "motion" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -46,8 +54,10 @@ export function ImageToVideoForm({
   capabilityCatalog,
   capabilityCatalogLoading,
   fileReference,
+  initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
+  omittedSelections = [],
   onStartFailed,
   onStarted,
   onStarting,
@@ -56,7 +66,7 @@ export function ImageToVideoForm({
   workflowCatalogRevision,
 }: ImageToVideoFormProps): React.JSX.Element {
   const { t } = useI18n();
-  const draft = initialDraft ?? defaultTaskTemplateDraft("motion");
+  const draft = initialDraft ?? defaultTaskCreationDraft("motion");
   const [capabilities, setCapabilities] = useState<
     readonly ImageToVideoCapabilityEntry[]
   >([]);
@@ -209,9 +219,19 @@ export function ImageToVideoForm({
     }
     let request;
     try {
+      const reusableParameters = initialConfiguration === undefined
+        ? undefined
+        : resolveTaskCreationParameters({
+          configured: initialConfiguration.selection,
+          current: selection,
+          parameters: initialConfiguration.parameters,
+        });
       request = createImageToVideoPipelineRequest({
         catalog: eligibleCatalog,
         images,
+        ...(reusableParameters === undefined
+          ? {}
+          : { parameters: reusableParameters }),
         prompt,
         selection,
       });
@@ -293,7 +313,12 @@ export function ImageToVideoForm({
         </label>
         <CapabilityProfileSelect
           capability="video"
-          defaultSelection={capabilityCatalog.defaults.video}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.selection,
+            fallback: capabilityCatalog.defaults.video,
+            omittedSelections,
+            slot: "motion.video",
+          })}
           disabled={catalogLoading || capabilityCatalogLoading || controlsDisabled}
           entries={eligibleCatalog}
           label={t("tasks.motion.capability")}

@@ -85,7 +85,7 @@ describe("workspace state", () => {
     expect(collapsed.panelWidths.context).toBe(418);
 
     const navigated = reduceWorkspaceState(collapsed, {
-      destination: { kind: "templates" },
+      destination: { kind: "configuration", section: "styles" },
       type: "destination.navigate",
     });
     expect(navigated.contextCollapsed).toBe(true);
@@ -210,10 +210,7 @@ describe("workspace state", () => {
     });
   });
 
-  test.each([
-    "new-task.started-for-project",
-    "new-task.started-from-template",
-  ] as const)("atomically starts a fresh project draft for %s", (type) => {
+  test("atomically starts a fresh project draft", () => {
     const edited = reduceWorkspaceState(
       reduceWorkspaceState(initialWorkspaceState({ viewportWidth: 759 }), {
         drawer: "projects",
@@ -224,7 +221,7 @@ describe("workspace state", () => {
     const started = reduceWorkspaceState(edited, {
       display_title: "春季新品任务",
       project_id: PROJECT_A,
-      type,
+      type: "new-task.started-for-project",
     });
 
     expect(started.destination).toEqual({ kind: "new-task" });
@@ -239,10 +236,33 @@ describe("workspace state", () => {
     });
   });
 
-  test.each([
-    "new-task.started-for-project",
-    "new-task.started-from-template",
-  ] as const)("does not replace a locked running draft for %s", (type) => {
+  test("starts a fresh similar-task draft with an optional source project", () => {
+    const started = reduceWorkspaceState(initialWorkspaceState(), {
+      display_title: "春季发布 · 新任务",
+      project_id: PROJECT_A,
+      type: "new-task.started-from-history",
+    });
+    expect(started.destination).toEqual({ kind: "new-task" });
+    expect(started.newTask).toMatchObject({
+      display_title: "春季发布 · 新任务",
+      draftRevision: 1,
+      locked: false,
+      output_policy: "project",
+      project_id: PROJECT_A,
+    });
+
+    const global = reduceWorkspaceState(started, {
+      display_title: "未归属 · 新任务",
+      type: "new-task.started-from-history",
+    });
+    expect(global.newTask).toMatchObject({
+      display_title: "未归属 · 新任务",
+      output_policy: "global",
+      project_id: undefined,
+    });
+  });
+
+  test("does not replace a locked running draft", () => {
     const locked = reduceWorkspaceState(
       reduceWorkspaceState(initialWorkspaceState(), {
         project_id: PROJECT_A,
@@ -254,7 +274,7 @@ describe("workspace state", () => {
     expect(reduceWorkspaceState(locked, {
       display_title: "不应替换",
       project_id: PROJECT_B,
-      type,
+      type: "new-task.started-for-project",
     })).toBe(locked);
   });
 

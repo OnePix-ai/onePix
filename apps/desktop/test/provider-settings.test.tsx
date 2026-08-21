@@ -504,12 +504,6 @@ function harness(
         async remove() { return { removed: true as const }; },
         async update() { throw new Error("not needed"); },
       },
-      taskTemplates: {
-        create: async () => { throw new Error("not used"); },
-        list: async () => [],
-        remove: async () => ({ removed: true }),
-        update: async () => { throw new Error("not used"); },
-      },
       templates: {
         list: async () => [],
         preview: async () => {

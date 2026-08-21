@@ -7,8 +7,8 @@ import {
 } from "@onepix/contracts/agent";
 import type { TaskWorkspaceSelectionV1 } from "@onepix/contracts";
 import {
-  defaultTaskTemplateDraft,
-  type TaskTemplateDraftV1,
+  defaultTaskCreationDraft,
+  type TaskCreationDraftV1,
 } from "@onepix/domain";
 import { Bot, LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -47,7 +47,7 @@ function referencedContextScopes(
 
 interface AgentPlanningWorkspaceProps {
   readonly api: AgentApi;
-  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "agent" }>;
+  readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "agent" }>;
   readonly onActiveChange?: (active: boolean) => void;
   readonly onInitializationChange?: (initializing: boolean) => void;
   readonly onTaskStarted: (taskId: string) => void;
@@ -74,7 +74,7 @@ export function AgentPlanningWorkspace({
   const controller = useAgentSession(api, utilityReady);
   const [editing, setEditing] = useState(true);
   const [goal, setGoal] = useState(
-    (initialDraft ?? defaultTaskTemplateDraft("agent")).goal,
+    (initialDraft ?? defaultTaskCreationDraft("agent")).goal,
   );
   const [submittedGoal, setSubmittedGoal] = useState<string>();
   const editedSession = useRef<string | undefined>(undefined);

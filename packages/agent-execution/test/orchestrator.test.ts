@@ -74,7 +74,6 @@ function request(maxToolCalls = 4): AgentRunRequestV1 {
         { id: "source-video", version: "1.0.0" },
         { id: "dependent-video", version: "1.0.0" },
       ],
-      task_templates: [],
       template_bundles: [],
     },
     required_artifact_kinds: ["video"],

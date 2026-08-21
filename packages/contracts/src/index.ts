@@ -50,6 +50,14 @@ export {
   type DesktopBatchCreateInputV2,
 } from "./batch.js";
 export {
+  taskCreationConfigurationSchema,
+  taskCreationPresetSchema,
+  taskCreationWarningSchema,
+  type TaskCreationConfigurationV1,
+  type TaskCreationPresetV1,
+  type TaskCreationWarning,
+} from "./task-creation.js";
+export {
   actionTransferCapabilityEntrySchema,
   type ActionTransferCapabilityEntry,
 } from "./action-transfer.js";
@@ -170,7 +178,7 @@ export {
   type RendererCapabilityCatalogEntry,
   type RendererProviderProfile,
   type RendererProviderTemplate,
-  type RenderStyleCatalogV1,
+  type RenderStyleCatalogV2,
   type TemplateParameterSummary,
   type TemplateSummary,
   type WorkflowAvailabilitySummary,
@@ -179,9 +187,9 @@ export {
   renderStyleAgentCatalogSnapshotSchema,
   renderStyleAgentRequestSchema,
   taskIdSchema,
-  type RenderStyleAgentCatalogSnapshotV1,
-  type RenderStyleAgentProposalV1,
-  type RenderStyleAgentRequestV1,
+  type RenderStyleAgentCatalogSnapshotV2,
+  type RenderStyleAgentProposalV2,
+  type RenderStyleAgentRequestV2,
   type TaskId,
 } from "@onepix/domain";
 export { progressEventSchema, type ProgressEvent } from "./progress-event.js";

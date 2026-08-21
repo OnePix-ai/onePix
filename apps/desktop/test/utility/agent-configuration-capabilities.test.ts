@@ -17,16 +17,22 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentTraceEventV1, JsonValue } from "@onepix/agent-contracts";
 import { AgentCommandRegistry } from "@onepix/agent-execution";
-import { TaskTemplateService } from "@onepix/application";
+import { RenderStyleService } from "@onepix/application";
 import type { UtilityCommand, UtilityEvent } from "@onepix/contracts";
-import type { TaskTemplateRecordV1 } from "@onepix/domain";
+import {
+  defaultRenderStyleIntent,
+  defaultRenderStyleSpec,
+  renderStyleRecordSchema,
+  templateBundleRefSchema,
+  type RenderStyleCreateInputV2,
+  type RenderStyleRecordV2,
+} from "@onepix/domain";
 import { LibraryManagementService } from "@onepix/library-management";
 import {
   FileLibraryApprovalStore,
   FileLibraryAuditStore,
   FileLibraryRecordRepository,
-  FsProjectRepository,
-  FsTaskTemplateRepository,
+  FsRenderStyleRepository,
 } from "@onepix/persistence";
 import { SkillRegistry, skillManifestSchema } from "@onepix/skills";
 
@@ -38,6 +44,43 @@ import { createUtilityRuntime, type UtilityPort } from "../../src/utility/runtim
 
 const taskId = `agtask_${"a".repeat(32)}`;
 const commandId = `cmd_${"b".repeat(32)}`;
+const timestamp = "2026-08-20T00:00:00.000Z";
+const baseBundle = templateBundleRefSchema.parse({
+  digest: "a".repeat(64),
+  id: "onepix.1080x1920.editorial",
+  version: "1.0.0",
+});
+const renderStyleId = `render_style_${"e".repeat(26)}`;
+const utilityBuiltinEntry = {
+  agentMetadata: {
+    compatibleInputs: ["image"] as const,
+    summary: "Editorial poster style",
+    tags: ["editorial"] as const,
+    visualTraits: ["warm"] as const,
+  },
+  canvas: { dpr: 1 as const, height: 1920, width: 1080 },
+  category: "image" as const,
+  digest: baseBundle.digest,
+  displayName: "Editorial",
+  id: baseBundle.id,
+  version: baseBundle.version,
+};
+const runtimeBuiltinEntry = {
+  agentMetadata: {
+    compatibleInputs: ["image"] as ("image" | "video")[],
+    summary: "Editorial poster style",
+    tags: ["editorial"],
+    visualTraits: ["warm"],
+  },
+  canvas: { dpr: 1 as const, height: 1920, width: 1080 },
+  category: "image" as const,
+  digest: baseBundle.digest,
+  displayName: "Editorial",
+  hidden: false,
+  id: baseBundle.id,
+  parameters: {},
+  version: baseBundle.version,
+};
 
 function request(id: string, input: JsonValue, keyed = false) {
   return {
@@ -97,33 +140,71 @@ function traceEvent(index = 0): AgentTraceEventV1 {
     pipeline_task_id: `agent_${taskId}`,
     schema_version: 1,
     skill: { id: "configuration-management", version: "1.0.0" },
-    tool: { id: "task-template.create", version: "1.0.0" },
+    tool: { id: "render-style.create", version: "1.0.0" },
   };
 }
 
-function harness() {
-  const createTaskTemplate = vi.fn(async (input) => ({
-    ...input,
-    created_at: "2026-08-20T00:00:00.000Z",
-    revision: 0,
-    schema_version: 1 as const,
-    task_template_id: `task_template_${"e".repeat(26)}`,
-    updated_at: "2026-08-20T00:00:00.000Z",
-  }));
-  const taskTemplates = {
-    create: createTaskTemplate,
-    async list() { return []; },
-    async remove() { return { removed: true as const }; },
-    async update() { throw new Error("unused"); },
+function renderStyleCreateInput(
+  overrides: Partial<RenderStyleCreateInputV2> = {},
+): RenderStyleCreateInputV2 {
+  return {
+    base_bundle: baseBundle,
+    description: "Created",
+    display_name: "Created",
+    intent: defaultRenderStyleIntent,
+    spec: defaultRenderStyleSpec,
+    ...overrides,
   };
+}
+
+function renderStyleRecord(
+  overrides: Partial<RenderStyleRecordV2> = {},
+): RenderStyleRecordV2 {
+  return renderStyleRecordSchema.parse({
+    ...renderStyleCreateInput(),
+    bundle: templateBundleRefSchema.parse({
+      digest: "d".repeat(64),
+      id: `onepix.1080x1920.user-${"e".repeat(26)}`,
+      version: "1.0.0",
+    }),
+    created_at: timestamp,
+    render_style_id: renderStyleId,
+    revision: 0,
+    schema_version: 2,
+    updated_at: timestamp,
+    ...overrides,
+  });
+}
+
+function harness() {
+  const createRenderStyle = vi.fn(async (input: RenderStyleCreateInputV2) =>
+    renderStyleRecord(input)
+  );
   const renderStyles = {
-    async create() { throw new Error("unused"); },
-    async list() { return { builtins: [], managed: [] }; },
+    create: createRenderStyle,
+    async list() { return { builtins: [utilityBuiltinEntry], managed: [] }; },
     async remove() { return { removed: true as const }; },
-    async update() { throw new Error("unused"); },
+    async update() {
+      return renderStyleRecord({
+        bundle: templateBundleRefSchema.parse({
+          digest: "f".repeat(64),
+          id: `onepix.1080x1920.user-${"e".repeat(26)}`,
+          version: "1.0.1",
+        }),
+        description: "Updated",
+        display_name: "Updated",
+        intent: { content_focus: "visual", moods: ["warm"], use_cases: ["launch"] },
+        revision: 1,
+        spec: {
+          ...defaultRenderStyleSpec,
+          typography: { ...defaultRenderStyleSpec.typography, title_size_px: 96 },
+        },
+        updated_at: "2026-08-20T00:00:01.000Z",
+      });
+    },
   };
   const capabilities = createUtilityConfigurationCapabilities({
-    clock: { now: () => new Date("2026-08-20T00:00:00.000Z") },
+    clock: { now: () => new Date(timestamp) },
     library: {
       async get() { return undefined; },
       async list() { return []; },
@@ -131,10 +212,9 @@ function harness() {
     },
     monitor: { async report() {} },
     renderStyles,
-    taskTemplates,
     trace: { async emit() {} },
   });
-  return { capabilities, createTaskTemplate, renderStyles, taskTemplates };
+  return { capabilities, createRenderStyle, renderStyles };
 }
 
 class RuntimePort implements UtilityPort {
@@ -146,12 +226,11 @@ class RuntimePort implements UtilityPort {
 }
 
 describe("Utility configuration capabilities", () => {
-  it("publishes one frozen eleven-entry Tool and command catalog", () => {
+  it("publishes one frozen seven-entry Tool and command catalog", () => {
     const { capabilities } = harness();
     const expected = [
       "library.change-request", "library.draft-upsert", "library.read",
       "render-style.create", "render-style.list", "render-style.remove", "render-style.update",
-      "task-template.create", "task-template.list", "task-template.remove", "task-template.update",
     ];
     expect(capabilities.tools.map(({ id }) => id).sort()).toEqual(expected);
     expect(capabilities.commands.map(({ id }) => id).sort()).toEqual(expected);
@@ -161,62 +240,62 @@ describe("Utility configuration capabilities", () => {
   });
 
   it("lets AgentCommandRegistry deny approval before the shared service mutates", async () => {
-    const { capabilities, createTaskTemplate } = harness();
+    const { capabilities, createRenderStyle } = harness();
     const registry = new AgentCommandRegistry(capabilities.commands);
-    const input = {
-      description: "",
-      display_name: "T",
-      draft: { goal: "G", kind: "agent" as const },
-      project_id: `project_${"a".repeat(26)}`,
-      task_display_title: "T",
-    };
+    const input = renderStyleCreateInput();
     await expect(registry.execute(
-      request("task-template.create", input, true),
-      context(["task-template.create"], []),
+      request("render-style.create", input, true),
+      context(["render-style.create"], []),
     )).rejects.toThrow("outside the approved command grant");
-    expect(createTaskTemplate).not.toHaveBeenCalled();
+    expect(createRenderStyle).not.toHaveBeenCalled();
   });
 
   it("routes manual RPC and Agent commands to the same Utility-owned service object", async () => {
-    const { capabilities, createTaskTemplate, renderStyles, taskTemplates } = harness();
+    const { capabilities, createRenderStyle, renderStyles } = harness();
     const port = new RuntimePort();
-    createUtilityRuntime(port, { now: () => new Date("2026-08-20T00:00:00.000Z") }, {
-      configurationService: { renderStyles, taskTemplates },
-    });
-    const input = {
-      description: "",
-      display_name: "T",
-      draft: { goal: "G", kind: "agent" as const },
-      project_id: `project_${"a".repeat(26)}`,
-      task_display_title: "T",
+    const runtimeRenderStyles = {
+      create: renderStyles.create,
+      async list() { return { builtins: [runtimeBuiltinEntry], managed: [] }; },
+      remove: renderStyles.remove,
+      update: renderStyles.update,
     };
+    createUtilityRuntime(port, { now: () => new Date(timestamp) }, {
+      configurationService: { renderStyles: runtimeRenderStyles },
+    });
+    const input = renderStyleCreateInput();
     port.send({
       input,
       request_id: `configuration_request_${"f".repeat(26)}`,
       schema_version: 1,
-      timestamp: "2026-08-20T00:00:00.000Z",
-      type: "configuration.task-template.create",
+      timestamp,
+      type: "configuration.render-style.create",
     });
     await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(port.events.some(({ type }) => type === "configuration.task-template.created"))
+    expect(port.events.some(({ type }) => type === "configuration.render-style.created"))
       .toBe(true);
     await capabilities.commandRegistry.execute(
-      request("task-template.create", input, true),
-      context(["task-template.create"]),
+      request("render-style.create", input, true),
+      context(["render-style.create"]),
     );
-    expect(createTaskTemplate).toHaveBeenCalledTimes(2);
+    expect(createRenderStyle).toHaveBeenCalledTimes(2);
   });
 
   it("checks Tool cancellation before and after service calls without inventing a signal", async () => {
     let aborted = false;
     const capabilities = createUtilityConfigurationCapabilities({
-      clock: { now: () => new Date("2026-08-20T00:00:00.000Z") },
-      library: { async get() { return undefined; }, async list() { return []; }, async mutate() { return { current: null, schema_version: 1 as const, status: "conflict" as const }; } },
+      clock: { now: () => new Date(timestamp) },
+      library: {
+        async get() { return undefined; },
+        async list() { return []; },
+        async mutate() { return { current: null, schema_version: 1 as const, status: "conflict" as const }; },
+      },
       monitor: { async report() {} },
-      renderStyles: harness().renderStyles,
-      taskTemplates: {
+      renderStyles: {
         async create() { throw new Error("unused"); },
-        async list() { aborted = true; return []; },
+        async list() {
+          aborted = true;
+          return { builtins: [utilityBuiltinEntry], managed: [] };
+        },
         async remove() { throw new Error("unused"); },
         async update() { throw new Error("unused"); },
       },
@@ -226,61 +305,51 @@ describe("Utility configuration capabilities", () => {
       get aborted() { return aborted; },
       throwIfAborted() { if (aborted) throw new Error("cancelled"); },
     });
-    await expect(capabilities.configurationPort.listTaskTemplates(undefined, cancellation))
+    await expect(capabilities.configurationPort.listRenderStyles(cancellation))
       .rejects.toThrow("cancelled");
   });
 
   it.each([
     {
-      id: "task-template.create",
-      input: {
-        description: "Created",
-        display_name: "Created",
-        draft: { goal: "Created", kind: "agent" },
-        project_id: `project_${"a".repeat(26)}`,
-        task_display_title: "Created",
-      },
-      output: {
-        created_at: "2026-08-20T00:00:00.000Z",
-        description: "Created",
-        display_name: "Created",
-        draft: { goal: "Created", kind: "agent" },
-        project_id: `project_${"a".repeat(26)}`,
-        revision: 0,
-        schema_version: 1,
-        task_display_title: "Created",
-        task_template_id: `task_template_${"e".repeat(26)}`,
-        updated_at: "2026-08-20T00:00:00.000Z",
-      },
+      id: "render-style.create",
+      input: renderStyleCreateInput(),
+      output: renderStyleRecord(),
     },
     {
-      id: "task-template.update",
+      id: "render-style.update",
       input: {
         description: "Updated",
         display_name: "Updated",
-        draft: { kind: "motion", prompt: "Updated" },
         expected_revision: 0,
-        task_display_title: "Updated",
-        task_template_id: `task_template_${"e".repeat(26)}`,
+        intent: { content_focus: "visual", moods: ["warm"], use_cases: ["launch"] },
+        render_style_id: renderStyleId,
+        spec: {
+          ...defaultRenderStyleSpec,
+          typography: { ...defaultRenderStyleSpec.typography, title_size_px: 96 },
+        },
       },
-      output: {
-        created_at: "2026-08-20T00:00:00.000Z",
+      output: renderStyleRecord({
+        bundle: templateBundleRefSchema.parse({
+          digest: "f".repeat(64),
+          id: `onepix.1080x1920.user-${"e".repeat(26)}`,
+          version: "1.0.1",
+        }),
         description: "Updated",
         display_name: "Updated",
-        draft: { kind: "motion", prompt: "Updated" },
-        project_id: `project_${"a".repeat(26)}`,
+        intent: { content_focus: "visual", moods: ["warm"], use_cases: ["launch"] },
         revision: 1,
-        schema_version: 1,
-        task_display_title: "Updated",
-        task_template_id: `task_template_${"e".repeat(26)}`,
+        spec: {
+          ...defaultRenderStyleSpec,
+          typography: { ...defaultRenderStyleSpec.typography, title_size_px: 96 },
+        },
         updated_at: "2026-08-20T00:00:01.000Z",
-      },
+      }),
     },
     {
-      id: "task-template.remove",
+      id: "render-style.remove",
       input: {
-        expected_revision: 1,
-        task_template_id: `task_template_${"e".repeat(26)}`,
+        expected_revision: 0,
+        render_style_id: renderStyleId,
       },
       output: { removed: true },
     },
@@ -297,23 +366,26 @@ describe("Utility configuration capabilities", () => {
     };
     const traces: AgentTraceEventV1[] = [];
     const capabilities = createUtilityConfigurationCapabilities({
-      clock: { now: () => new Date("2026-08-20T00:00:00.000Z") },
-      library: { async get() { return undefined; }, async list() { return []; }, async mutate() { return { current: null, schema_version: 1 as const, status: "conflict" as const }; } },
+      clock: { now: () => new Date(timestamp) },
+      library: {
+        async get() { return undefined; },
+        async list() { return []; },
+        async mutate() { return { current: null, schema_version: 1 as const, status: "conflict" as const }; },
+      },
       monitor: { async report() {} },
-      renderStyles: harness().renderStyles,
-      taskTemplates: {
+      renderStyles: {
         async create() {
           commit();
-          return output as unknown as TaskTemplateRecordV1;
+          return output as RenderStyleRecordV2;
         },
-        async list() { return []; },
+        async list() { return { builtins: [utilityBuiltinEntry], managed: [] }; },
         async remove() {
           commit();
-          return output as unknown as { readonly removed: true };
+          return output as { readonly removed: true };
         },
         async update() {
           commit();
-          return output as unknown as TaskTemplateRecordV1;
+          return output as RenderStyleRecordV2;
         },
       },
       trace: { async emit(event) { traces.push(event); } },
@@ -337,26 +409,26 @@ describe("Utility configuration capabilities", () => {
   it("aborts manual RPC with the real service AbortSignal on duplicate cancellation", async () => {
     const port = new RuntimePort();
     let observed: AbortSignal | undefined;
-    const taskTemplates = {
+    const renderStyles = {
       async create() { throw new Error("unused"); },
-      async list(_projectId: unknown, signal: AbortSignal) {
+      async list(signal: AbortSignal) {
         observed = signal;
         await new Promise<void>((_resolve, reject) => {
           signal.addEventListener("abort", () => reject(signal.reason), { once: true });
         });
-        return [];
+        return { builtins: [], managed: [] };
       },
       async remove() { throw new Error("unused"); },
       async update() { throw new Error("unused"); },
     };
-    createUtilityRuntime(port, { now: () => new Date("2026-08-20T00:00:00.000Z") }, {
-      configurationService: { renderStyles: harness().renderStyles, taskTemplates },
+    createUtilityRuntime(port, { now: () => new Date(timestamp) }, {
+      configurationService: { renderStyles },
     });
     const command = {
       request_id: `configuration_request_${"g".repeat(26)}`,
       schema_version: 1 as const,
-      timestamp: "2026-08-20T00:00:00.000Z",
-      type: "configuration.task-template.list" as const,
+      timestamp,
+      type: "configuration.render-style.list" as const,
     };
     port.send(command);
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -375,7 +447,7 @@ describe("Utility configuration capabilities", () => {
         approvalLifetimeMs: 60_000,
         approvals: new FileLibraryApprovalStore(root),
         audit: new FileLibraryAuditStore(root),
-        clock: { now: () => "2026-08-20T00:00:00.000Z" },
+        clock: { now: () => timestamp },
         digest: {
           async digest(value) {
             return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -391,11 +463,10 @@ describe("Utility configuration capabilities", () => {
         skills: { async activate() {}, async validate() { return []; } },
       });
       const capabilities = createUtilityConfigurationCapabilities({
-        clock: { now: () => new Date("2026-08-20T00:00:00.000Z") },
+        clock: { now: () => new Date(timestamp) },
         library: service,
         monitor: { async report() {} },
         renderStyles: harness().renderStyles,
-        taskTemplates: harness().taskTemplates,
         trace: { async emit() {} },
       });
       await capabilities.commandRegistry.execute(request("library.draft-upsert", {
@@ -419,56 +490,50 @@ describe("Utility configuration capabilities", () => {
 
   it("preserves stale revisions through AgentCommandRegistry and real configuration storage", async () => {
     const root = await mkdtemp(join(tmpdir(), "onepix-configuration-service-"));
-    const projectRoot = await mkdtemp(join(tmpdir(), "onepix-configuration-project-"));
     try {
-      const projects = new FsProjectRepository(join(root, "projects"));
-      const templates = new FsTaskTemplateRepository(join(root, "task-templates"));
-      const projectId = `project_${"h".repeat(26)}`;
-      const templateId = `task_template_${"i".repeat(26)}`;
-      await projects.create({
-        created_at: "2026-08-20T00:00:00.000Z",
-        display_name: "Configuration",
-        project_id: projectId,
-        root_path: projectRoot,
-        schema_version: 1,
-        updated_at: "2026-08-20T00:00:00.000Z",
+      const renderStyles = new RenderStyleService({
+        builtins: { async list() { return [utilityBuiltinEntry]; } },
+        clock: { now: () => new Date(timestamp) },
+        compiler: {
+          async compile({ revision }) {
+            return templateBundleRefSchema.parse({
+              digest: revision === 0 ? "d".repeat(64) : "f".repeat(64),
+              id: `onepix.1080x1920.user-${"e".repeat(26)}`,
+              version: `1.0.${revision}`,
+            });
+          },
+        },
+        nextRenderStyleId: () => renderStyleId,
+        styles: new FsRenderStyleRepository(join(root, "render-styles")),
       });
-      const taskTemplates = new TaskTemplateService({
-        clock: { now: () => new Date("2026-08-20T00:00:00.000Z") },
-        nextTaskTemplateId: () => templateId,
-        projects,
-        templates,
-      });
-      await taskTemplates.create({
-        description: "Current",
-        display_name: "Current",
-        draft: { goal: "Current", kind: "agent" },
-        project_id: projectId,
-        task_display_title: "Current",
-      });
+      await renderStyles.create(renderStyleCreateInput());
       const capabilities = createUtilityConfigurationCapabilities({
-        clock: { now: () => new Date("2026-08-20T00:00:00.000Z") },
-        library: { async get() { return undefined; }, async list() { return []; }, async mutate() { return { current: null, schema_version: 1 as const, status: "conflict" as const }; } },
+        clock: { now: () => new Date(timestamp) },
+        library: {
+          async get() { return undefined; },
+          async list() { return []; },
+          async mutate() { return { current: null, schema_version: 1 as const, status: "conflict" as const }; },
+        },
         monitor: { async report() {} },
-        renderStyles: harness().renderStyles,
-        taskTemplates,
+        renderStyles,
         trace: { async emit() {} },
       });
       await expect(capabilities.commandRegistry.execute(
-        request("task-template.update", {
+        request("render-style.update", {
           description: "Stale",
           display_name: "Stale",
-          draft: { kind: "motion", prompt: "Stale" },
           expected_revision: 1,
-          task_display_title: "Stale",
-          task_template_id: templateId,
+          intent: defaultRenderStyleIntent,
+          render_style_id: renderStyleId,
+          spec: defaultRenderStyleSpec,
         }, true),
-        context(["task-template.update"]),
+        context(["render-style.update"]),
       )).rejects.toThrow();
-      await expect(taskTemplates.list(projectId)).resolves.toMatchObject([{ revision: 0 }]);
+      await expect(renderStyles.list()).resolves.toMatchObject({
+        managed: [{ revision: 0 }],
+      });
     } finally {
       await rm(root, { force: true, recursive: true });
-      await rm(projectRoot, { force: true, recursive: true });
     }
   });
 

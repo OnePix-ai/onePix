@@ -48,7 +48,7 @@ import {
   type RendererLibraryMutationRequestV1,
   type RendererLibraryPageV1,
   type RendererPendingLibraryApprovalV1,
-  type RenderStyleCatalogV1,
+  type RenderStyleCatalogV2,
   type LegacyImportGrantV1,
   type ProviderConnectionTestResult,
   type ProviderModelCatalogRefresh,
@@ -72,17 +72,13 @@ import {
   type PlaybackRef,
   type PreviewRef,
   type ResourceRef,
-  type RenderStyleAgentCatalogSnapshotV1,
-  type RenderStyleAgentProposalV1,
-  type RenderStyleAgentRequestV1,
-  type RenderStyleCreateInputV1,
-  type RenderStyleRecordV1,
-  type RenderStyleRemoveInputV1,
-  type RenderStyleUpdateInputV1,
-  type TaskTemplateCreateInputV1,
-  type TaskTemplateRecordV1,
-  type TaskTemplateRemoveInputV1,
-  type TaskTemplateUpdateInputV1,
+  type RenderStyleAgentCatalogSnapshotV2,
+  type RenderStyleAgentProposalV2,
+  type RenderStyleAgentRequestV2,
+  type RenderStyleCreateInputV2,
+  type RenderStyleRecordV2,
+  type RenderStyleRemoveInputV2,
+  type RenderStyleUpdateInputV2,
   type TaskId,
 } from "@onepix/domain";
 import {
@@ -319,21 +315,15 @@ export interface IpcHandlerDependencies {
     | "renameTask"
   >;
   renderStyles: {
-    create(input: RenderStyleCreateInputV1, signal?: AbortSignal): Promise<RenderStyleRecordV1>;
-    list(signal?: AbortSignal): Promise<RenderStyleCatalogV1>;
+    create(input: RenderStyleCreateInputV2, signal?: AbortSignal): Promise<RenderStyleRecordV2>;
+    list(signal?: AbortSignal): Promise<RenderStyleCatalogV2>;
     propose(
-      request: RenderStyleAgentRequestV1,
-      snapshot: RenderStyleAgentCatalogSnapshotV1,
+      request: RenderStyleAgentRequestV2,
+      snapshot: RenderStyleAgentCatalogSnapshotV2,
       signal?: AbortSignal,
-    ): Promise<RenderStyleAgentProposalV1>;
-    remove(input: RenderStyleRemoveInputV1, signal?: AbortSignal): Promise<{ readonly removed: true }>;
-    update(input: RenderStyleUpdateInputV1, signal?: AbortSignal): Promise<RenderStyleRecordV1>;
-  };
-  taskTemplates: {
-    create(input: TaskTemplateCreateInputV1, signal?: AbortSignal): Promise<TaskTemplateRecordV1>;
-    list(projectId?: import("@onepix/domain").ProjectId, signal?: AbortSignal): Promise<readonly TaskTemplateRecordV1[]>;
-    remove(input: TaskTemplateRemoveInputV1, signal?: AbortSignal): Promise<{ readonly removed: true }>;
-    update(input: TaskTemplateUpdateInputV1, signal?: AbortSignal): Promise<TaskTemplateRecordV1>;
+    ): Promise<RenderStyleAgentProposalV2>;
+    remove(input: RenderStyleRemoveInputV2, signal?: AbortSignal): Promise<{ readonly removed: true }>;
+    update(input: RenderStyleUpdateInputV2, signal?: AbortSignal): Promise<RenderStyleRecordV2>;
   };
   providerCatalog: { list(): Promise<unknown> | unknown };
   rendererCapabilityCatalog?: { current(): unknown } | undefined;
@@ -696,34 +686,6 @@ function projectIpcFailure(
     : undefined;
   return typeof code === "string" && projectFailureCodes.has(code)
     ? new IpcFailure(code, "Project operation failed")
-    : undefined;
-}
-
-const taskTemplateFailureCodes = new Set([
-  "TASK_TEMPLATE_CONFLICT",
-  "TASK_TEMPLATE_NAME_CONFLICT",
-  "TASK_TEMPLATE_NOT_FOUND",
-  "TASK_TEMPLATE_PROJECT_NOT_FOUND",
-  "TASK_TEMPLATE_STORAGE_UNAVAILABLE",
-]);
-
-const taskTemplateFailureChannels = new Set<IpcChannel>([
-  ipcChannels.taskTemplateCreate,
-  ipcChannels.taskTemplateList,
-  ipcChannels.taskTemplateRemove,
-  ipcChannels.taskTemplateUpdate,
-]);
-
-function taskTemplateIpcFailure(
-  channel: IpcChannel,
-  error: unknown,
-): IpcFailure | undefined {
-  if (!taskTemplateFailureChannels.has(channel)) return undefined;
-  const code = error !== null && typeof error === "object" && "code" in error
-    ? error.code
-    : undefined;
-  return typeof code === "string" && taskTemplateFailureCodes.has(code)
-    ? new IpcFailure(code, "Task template operation failed")
     : undefined;
 }
 
@@ -1681,38 +1643,6 @@ class HandlerRegistration implements Registration {
         this.#addSubscription(sender, frame, send, taskId);
         return { task_id: taskId };
       }
-      case ipcChannels.taskTemplateList: {
-        const taskTemplateRequest = request as IpcRequest<
-          typeof ipcChannels.taskTemplateList
-        >;
-        return this.#runProjectRequest(sender, frame, send, async (signal) => ({
-          templates: await this.#dependencies.taskTemplates.list(
-            taskTemplateRequest.project_id,
-            signal,
-          ),
-        }));
-      }
-      case ipcChannels.taskTemplateCreate:
-        return this.#runProjectRequest(sender, frame, send, (signal) =>
-          this.#dependencies.taskTemplates.create(
-            request as IpcRequest<typeof ipcChannels.taskTemplateCreate>,
-            signal,
-          )
-        );
-      case ipcChannels.taskTemplateUpdate:
-        return this.#runProjectRequest(sender, frame, send, (signal) =>
-          this.#dependencies.taskTemplates.update(
-            request as IpcRequest<typeof ipcChannels.taskTemplateUpdate>,
-            signal,
-          )
-        );
-      case ipcChannels.taskTemplateRemove:
-        return this.#runProjectRequest(sender, frame, send, (signal) =>
-          this.#dependencies.taskTemplates.remove(
-            request as IpcRequest<typeof ipcChannels.taskTemplateRemove>,
-            signal,
-          )
-        );
       case ipcChannels.renderStyleList:
         return this.#runProjectRequest(sender, frame, send, (signal) =>
           this.#dependencies.renderStyles.list(signal)
@@ -1747,18 +1677,32 @@ class HandlerRegistration implements Registration {
       case ipcChannels.renderStyleAgentPropose:
         return this.#runProjectRequest(sender, frame, send, async (signal) => {
           const catalog = await this.#dependencies.renderStyles.list(signal);
+          const builtins = catalog.builtins.map((style) => ({
+            bundle: {
+              digest: style.digest,
+              id: style.id,
+              version: style.version,
+            },
+            canvas: style.canvas,
+            category: style.category,
+            compatible_inputs: style.agentMetadata.compatibleInputs,
+            display_name: style.displayName,
+            summary: style.agentMetadata.summary,
+            tags: style.agentMetadata.tags,
+            visual_traits: style.agentMetadata.visualTraits,
+          }));
           const snapshot = renderStyleAgentCatalogSnapshotSchema.parse({
-            builtins: catalog.builtins.map((style) => ({
-              bundle: {
-                digest: style.digest,
-                id: style.id,
-                version: style.version,
-              },
-              display_name: style.displayName,
-              summary: style.agentMetadata.summary,
-            })),
-            managed: catalog.managed,
-            schema_version: 1,
+            builtins,
+            managed: catalog.managed.map((record) => {
+              const base = builtins.find(({ bundle }) =>
+                bundle.digest === record.base_bundle.digest &&
+                bundle.id === record.base_bundle.id &&
+                bundle.version === record.base_bundle.version
+              );
+              if (base === undefined) throw new Error("render_style_base_unavailable");
+              return { base, record };
+            }),
+            schema_version: 2,
           });
           try {
             return await this.#dependencies.renderStyles.propose(
@@ -1866,14 +1810,6 @@ class HandlerRegistration implements Registration {
       const projectFailure = projectIpcFailure(channel, error);
       if (projectFailure !== undefined) {
         return failure(channel, projectFailure.code, projectFailure.message);
-      }
-      const taskTemplateFailure = taskTemplateIpcFailure(channel, error);
-      if (taskTemplateFailure !== undefined) {
-        return failure(
-          channel,
-          taskTemplateFailure.code,
-          taskTemplateFailure.message,
-        );
       }
       const renderStyleFailure = renderStyleIpcFailure(channel, error);
       if (renderStyleFailure !== undefined) {

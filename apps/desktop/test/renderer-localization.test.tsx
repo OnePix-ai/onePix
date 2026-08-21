@@ -172,16 +172,10 @@ function localizedApi(settings: OnePixApi["settings"] = {
     },
     renderStyles: {
       async create() { throw new Error("not needed"); },
-      async list() { return { builtins: [], managed: [] }; },
+      async list() { return { builtins: [TEMPLATE], managed: [] }; },
       async propose() { throw new Error("not needed"); },
       async remove() { return { removed: true as const }; },
       async update() { throw new Error("not needed"); },
-    },
-    taskTemplates: {
-      create: async () => { throw new Error("Task templates unavailable"); },
-      list: async () => [],
-      remove: async () => ({ removed: true }),
-      update: async () => { throw new Error("Task templates unavailable"); },
     },
     templates: {
       list: async () => [TEMPLATE, ASSET_TEMPLATE],
@@ -213,7 +207,7 @@ afterEach(() => {
 });
 
 describe("Renderer task localization", () => {
-  it("renders the shell, system, templates, and history in Simplified Chinese", async () => {
+  it("renders the shell, system, styles, and history in Simplified Chinese", async () => {
     Object.defineProperty(window, "onePix", {
       configurable: true,
       value: localizedApi(),
@@ -229,11 +223,11 @@ describe("Renderer task localization", () => {
     expect(await screen.findByText("执行服务已就绪")).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "渲染样式" }));
-    expect(await screen.findByRole("heading", { name: "渲染样式预览" })).toBeDefined();
-    expect(await screen.findByLabelText("预览渲染样式")).toBeDefined();
-    expect(screen.getByRole("button", { name: "用于快速创作" })).toBeDefined();
+    expect(await screen.findByRole("heading", { name: "渲染样式" })).toBeDefined();
+    expect(await screen.findByRole("list", { name: "样式目录" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "使用Editorial" })).toBeDefined();
 
-    await userEvent.click(screen.getByRole("button", { name: "用于快速创作" }));
+    await userEvent.click(screen.getByRole("button", { name: "使用Editorial" }));
     await userEvent.click(screen.getByRole("button", { name: "其他" }));
     expect(await screen.findByRole("heading", { name: "历史" })).toBeDefined();
     expect(await screen.findByLabelText("搜索历史")).toBeDefined();

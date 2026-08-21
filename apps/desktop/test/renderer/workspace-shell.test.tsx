@@ -66,6 +66,7 @@ function ShellHarness({
         </div>
       )}
       contextCollapsed={contextCollapsed}
+      contextOpenLabel="Open files"
       drawer={drawer}
       main={<div>Task form</div>}
       onContextExpand={() => {
@@ -73,7 +74,7 @@ function ShellHarness({
         resize("context", WORKSPACE_PANEL_DEFAULTS.context);
       }}
       onDrawerClose={() => setDrawer(undefined)}
-      onOpenFiles={() => setDrawer("files")}
+      onOpenContext={() => setDrawer("files")}
       onOpenProjects={() => setDrawer("projects")}
       onPanelReset={() => {
         setWidths(clampWorkspacePanelWidths(WORKSPACE_PANEL_DEFAULTS, viewportWidth));

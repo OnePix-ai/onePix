@@ -274,9 +274,10 @@ paths converge on the same deterministic Pipeline. See
 [Agent-native Generation](docs/agent-planning.md) for command, file, approval,
 completion, Provider, recovery, and CLI boundaries.
 
-The Agent catalog contains eight executable declarative Skills and fifteen
-CLI-visible commands across task templates, render styles, Memory, Knowledge,
-and Skills. Manual RPC and Agent commands share one Utility-owned configuration
+The Agent catalog contains eight executable declarative Skills and eleven
+CLI-visible commands across render styles, Memory, Knowledge, and Skills. Task
+templates are no longer a managed capability; creating from a similar task is
+a history-owned, typed creation preset. Manual RPC and Agent commands share one Utility-owned configuration
 service. Configuration changes use bounded snapshot -> typed DAG ->
 digest-bound approval -> deterministic manager/workers; this release adds no
 conversational settings UI, arbitrary workflow synthesis, mid-run approval

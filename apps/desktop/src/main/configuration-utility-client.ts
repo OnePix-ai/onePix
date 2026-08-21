@@ -2,20 +2,15 @@ import {
   utilityCommandSchema,
   type ConfigurationUtilityErrorV1,
   type ConfigurationUtilityOperation,
-  type RenderStyleCatalogV1,
+  type RenderStyleCatalogV2,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
 import type {
-  ProjectId,
-  RenderStyleCreateInputV1,
-  RenderStyleRecordV1,
-  RenderStyleRemoveInputV1,
-  RenderStyleUpdateInputV1,
-  TaskTemplateCreateInputV1,
-  TaskTemplateRecordV1,
-  TaskTemplateRemoveInputV1,
-  TaskTemplateUpdateInputV1,
+  RenderStyleCreateInputV2,
+  RenderStyleRecordV2,
+  RenderStyleRemoveInputV2,
+  RenderStyleUpdateInputV2,
 } from "@onepix/domain";
 
 const MAX_ISSUED_REQUEST_IDS = 4_096;
@@ -26,10 +21,6 @@ const MUTATION_REQUEST_TIMEOUT_MS = 5 * 60_000;
 type ConfigurationCommand = Extract<UtilityCommand, { type: `configuration.${string}` }>;
 type ConfigurationSuccessEvent = Extract<UtilityEvent, {
   type:
-    | "configuration.task-template.listed"
-    | "configuration.task-template.created"
-    | "configuration.task-template.updated"
-    | "configuration.task-template.removed"
     | "configuration.render-style.listed"
     | "configuration.render-style.created"
     | "configuration.render-style.updated"
@@ -99,71 +90,7 @@ export class ConfigurationUtilityClient {
     );
   }
 
-  async listTaskTemplates(
-    projectId?: ProjectId,
-    signal?: AbortSignal,
-  ): Promise<readonly TaskTemplateRecordV1[]> {
-    const event = await this.#request(
-      "configuration.task-template.listed",
-      "task-template.list",
-      (metadata) => ({
-        ...metadata,
-        ...(projectId === undefined ? {} : { project_id: projectId }),
-        type: "configuration.task-template.list",
-      }),
-      signal,
-      READ_REQUEST_TIMEOUT_MS,
-    );
-    if (event.type !== "configuration.task-template.listed") throw storageError();
-    return event.templates;
-  }
-
-  async createTaskTemplate(
-    input: TaskTemplateCreateInputV1,
-    signal?: AbortSignal,
-  ): Promise<TaskTemplateRecordV1> {
-    const event = await this.#request(
-      "configuration.task-template.created",
-      "task-template.create",
-      (metadata) => ({ ...metadata, input, type: "configuration.task-template.create" }),
-      signal,
-      MUTATION_REQUEST_TIMEOUT_MS,
-    );
-    if (event.type !== "configuration.task-template.created") throw storageError();
-    return event.record;
-  }
-
-  async updateTaskTemplate(
-    input: TaskTemplateUpdateInputV1,
-    signal?: AbortSignal,
-  ): Promise<TaskTemplateRecordV1> {
-    const event = await this.#request(
-      "configuration.task-template.updated",
-      "task-template.update",
-      (metadata) => ({ ...metadata, input, type: "configuration.task-template.update" }),
-      signal,
-      MUTATION_REQUEST_TIMEOUT_MS,
-    );
-    if (event.type !== "configuration.task-template.updated") throw storageError();
-    return event.record;
-  }
-
-  async removeTaskTemplate(
-    input: TaskTemplateRemoveInputV1,
-    signal?: AbortSignal,
-  ): Promise<{ readonly removed: true }> {
-    const event = await this.#request(
-      "configuration.task-template.removed",
-      "task-template.remove",
-      (metadata) => ({ ...metadata, input, type: "configuration.task-template.remove" }),
-      signal,
-      MUTATION_REQUEST_TIMEOUT_MS,
-    );
-    if (event.type !== "configuration.task-template.removed") throw storageError();
-    return event.result;
-  }
-
-  async listRenderStyles(signal?: AbortSignal): Promise<RenderStyleCatalogV1> {
+  async listRenderStyles(signal?: AbortSignal): Promise<RenderStyleCatalogV2> {
     const event = await this.#request(
       "configuration.render-style.listed",
       "render-style.list",
@@ -176,9 +103,9 @@ export class ConfigurationUtilityClient {
   }
 
   async createRenderStyle(
-    input: RenderStyleCreateInputV1,
+    input: RenderStyleCreateInputV2,
     signal?: AbortSignal,
-  ): Promise<RenderStyleRecordV1> {
+  ): Promise<RenderStyleRecordV2> {
     const event = await this.#request(
       "configuration.render-style.created",
       "render-style.create",
@@ -191,9 +118,9 @@ export class ConfigurationUtilityClient {
   }
 
   async updateRenderStyle(
-    input: RenderStyleUpdateInputV1,
+    input: RenderStyleUpdateInputV2,
     signal?: AbortSignal,
-  ): Promise<RenderStyleRecordV1> {
+  ): Promise<RenderStyleRecordV2> {
     const event = await this.#request(
       "configuration.render-style.updated",
       "render-style.update",
@@ -206,7 +133,7 @@ export class ConfigurationUtilityClient {
   }
 
   async removeRenderStyle(
-    input: RenderStyleRemoveInputV1,
+    input: RenderStyleRemoveInputV2,
     signal?: AbortSignal,
   ): Promise<{ readonly removed: true }> {
     const event = await this.#request(

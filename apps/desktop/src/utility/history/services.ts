@@ -265,19 +265,27 @@ async function resolveProjectionContext(
   readers: DesktopHistoryProjectionReaders,
   includeResourceUsage = false,
 ): Promise<HistoryProjectionContext> {
-  const workspace = await safeRead(() => readers.workspaces?.load(taskId));
+  const workspaceReader = readers.workspaces;
+  const workspace = await safeRead(() => workspaceReader?.load(taskId));
+  const workspaceAvailable = workspaceReader === undefined
+    ? undefined
+    : workspace !== undefined;
   const usage = includeResourceUsage
     ? await safeRead(() => readers.resourceUsage?.load(taskId))
     : undefined;
   let projectId: ProjectId | undefined;
+  let projectAvailable: boolean | undefined;
   if (workspace?.project_id !== undefined) {
     const project = await safeRead(() => readers.projects?.get(workspace.project_id!));
+    projectAvailable = project !== undefined;
     if (project !== undefined) projectId = project.project_id;
   }
   return Object.freeze({
     ...(workspace === undefined ? {} : { display_title: workspace.display_title }),
+    ...(projectAvailable === undefined ? {} : { project_available: projectAvailable }),
     ...(projectId === undefined ? {} : { project_id: projectId }),
     ...(usage === undefined ? {} : { resource_usage: usage }),
+    ...(workspaceAvailable === undefined ? {} : { workspace_available: workspaceAvailable }),
   });
 }
 

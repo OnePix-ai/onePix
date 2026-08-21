@@ -2,6 +2,8 @@ import type { BatchEvent, TaskEvent } from "../../../../preload/api.js";
 import type {
   DesktopBatchCreateInputV2,
   RendererCapabilityCatalog,
+  TaskCreationPresetV1,
+  TaskCreationWarning,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
 import type { AgentDocumentViewV1 } from "@onepix/contracts";
@@ -16,11 +18,9 @@ import {
   SwatchBook,
   UserRound,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { TemplateEntryRequest } from "../templates/template-entry.js";
-import type { TaskTemplateEntryRequest } from
-  "../task-templates/task-template-entry.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AssetCreateForm } from "./AssetCreateForm.js";
 import { ActionTransferForm } from "./ActionTransferForm.js";
@@ -44,6 +44,7 @@ import type {
   DirectFileReferenceValue,
   TaskFileReferenceTarget,
 } from "./task-file-reference.js";
+import { resolveTaskCreationPreset } from "./task-creation-preset.js";
 
 type Api = WorkspaceScopedOnePixApi;
 
@@ -51,6 +52,7 @@ interface TaskWorkspaceProps {
   readonly agentWorkspace: TaskWorkspaceSelectionV1;
   readonly api: Api;
   readonly contextControls?: React.ReactNode;
+  readonly creationPreset?: TaskCreationPresetV1;
   readonly defaultCreationSurface?: "agent" | "direct";
   readonly onActiveChange?: (active: boolean) => void;
   readonly onFileReferenceTargetChange?: ((
@@ -58,7 +60,6 @@ interface TaskWorkspaceProps {
   ) => void) | undefined;
   readonly onOpenTemplates?: (() => void) | undefined;
   readonly projectId?: string;
-  readonly taskTemplateEntry?: TaskTemplateEntryRequest;
   readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision: number;
@@ -87,21 +88,21 @@ export function TaskWorkspace({
   agentWorkspace,
   api,
   contextControls,
+  creationPreset,
   defaultCreationSurface = "direct",
   onActiveChange,
   onFileReferenceTargetChange,
   onOpenTemplates,
   projectId,
-  taskTemplateEntry,
   templateEntry,
   utilityReady,
   workflowCatalogRevision,
 }: TaskWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
-  const initialTaskDraft = taskTemplateEntry?.template.draft;
-  const initialCreationSurface = initialTaskDraft === undefined
+  const initialTaskDraft = creationPreset?.draft;
+  const initialCreationSurface = creationPreset === undefined
     ? defaultCreationSurface
-    : initialTaskDraft.kind === "agent" ? "agent" : "direct";
+    : "direct";
   const [activity, setActivity] = useState<TaskActivityState>();
   const [batchActivity, setBatchActivity] = useState<BatchActivityState>();
   const [agentActive, setAgentActive] = useState(false);
@@ -111,6 +112,19 @@ export function TaskWorkspace({
   const [capabilityCatalog, setCapabilityCatalog] =
     useState<RendererCapabilityCatalog>({ defaults: {}, entries: [] });
   const [capabilityCatalogLoading, setCapabilityCatalogLoading] = useState(true);
+  const resolvedCreationPreset = useMemo(() => {
+    if (creationPreset === undefined) return undefined;
+    if (capabilityCatalogLoading) {
+      return {
+        configuration: undefined,
+        omittedSelections: [],
+        warnings: creationPreset.warnings,
+      };
+    }
+    return resolveTaskCreationPreset(creationPreset, capabilityCatalog);
+  }, [capabilityCatalog, capabilityCatalogLoading, creationPreset]);
+  const effectiveInitialConfiguration = resolvedCreationPreset?.configuration;
+  const omittedSelections = resolvedCreationPreset?.omittedSelections ?? [];
   const [creationSurface, setCreationSurface] = useState<"agent" | "direct">(
     initialCreationSurface,
   );
@@ -590,7 +604,7 @@ export function TaskWorkspace({
           <div className="task-workspace-heading-actions">
             {onOpenTemplates === undefined ? null : (
               <button
-                className="secondary-button task-template-button"
+                className="secondary-button render-style-button"
                 disabled={active || agentInitializing}
                 onClick={onOpenTemplates}
                 type="button"
@@ -620,6 +634,20 @@ export function TaskWorkspace({
         {creationSurface === "direct" ? (
           <>
             {contextControls}
+            {resolvedCreationPreset === undefined ||
+                resolvedCreationPreset.warnings.length === 0 ? null : (
+              <div
+                aria-label={t("workspace.newTask.reuseWarnings")}
+                className="new-task-preset-warnings"
+                role="status"
+              >
+                <ul>
+                  {resolvedCreationPreset.warnings.map((warning) => (
+                    <li key={warning}>{t(taskCreationWarningKey(warning))}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <div aria-label={t("tasks.sourceGroup")} className="segmented-control source-type-control" role="group">
               <button
                 aria-label={t("tasks.source.script")}
@@ -712,8 +740,12 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "script"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            {...(effectiveInitialConfiguration?.kind === "script"
+              ? { initialConfiguration: effectiveInitialConfiguration }
+              : {})}
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
+            omittedSelections={omittedSelections}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -730,8 +762,12 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "assets"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            {...(effectiveInitialConfiguration?.kind === "assets"
+              ? { initialConfiguration: effectiveInitialConfiguration }
+              : {})}
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
+            omittedSelections={omittedSelections}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -747,8 +783,12 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "avatar"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            {...(effectiveInitialConfiguration?.kind === "avatar"
+              ? { initialConfiguration: effectiveInitialConfiguration }
+              : {})}
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
+            omittedSelections={omittedSelections}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -764,8 +804,12 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "motion"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            {...(effectiveInitialConfiguration?.kind === "motion"
+              ? { initialConfiguration: effectiveInitialConfiguration }
+              : {})}
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
+            omittedSelections={omittedSelections}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -782,8 +826,12 @@ export function TaskWorkspace({
             {...(initialTaskDraft?.kind === "transfer"
               ? { initialDraft: initialTaskDraft }
               : {})}
+            {...(effectiveInitialConfiguration?.kind === "transfer"
+              ? { initialConfiguration: effectiveInitialConfiguration }
+              : {})}
             capabilityCatalog={capabilityCatalog}
             capabilityCatalogLoading={capabilityCatalogLoading}
+            omittedSelections={omittedSelections}
             onStartFailed={onTaskStartFailed}
             onStarted={onStarted}
             onStarting={onTaskStarting}
@@ -825,6 +873,10 @@ export function TaskWorkspace({
       </div>
     </section>
   );
+}
+
+function taskCreationWarningKey(warning: TaskCreationWarning) {
+  return `workspace.newTask.warning.${warning}` as const;
 }
 
 function eventPhase(eventType: TaskEvent["event_type"]): TaskPhase {

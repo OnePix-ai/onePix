@@ -1,10 +1,13 @@
 import type { CapabilitySelection } from "@onepix/application";
-import type { RendererCapabilityCatalog } from "@onepix/contracts";
+import type {
+  RendererCapabilityCatalog,
+  TaskCreationConfigurationV1,
+} from "@onepix/contracts";
 import {
-  defaultTaskTemplateDraft,
+  defaultTaskCreationDraft,
   type ResourceRef,
   type TaskId,
-  type TaskTemplateDraftV1,
+  type TaskCreationDraftV1,
 } from "@onepix/domain";
 import { AudioLines, Image, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -21,6 +24,11 @@ import {
 import { createDigitalHumanPipelineRequest } from
   "./digital-human-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import {
+  resolveTaskCreationParameters,
+  resolveTaskCreationSelection,
+  type TaskCreationSelectionSlot,
+} from "./task-creation-preset.js";
 import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
 type Api = WorkspaceScopedOnePixApi;
@@ -32,8 +40,10 @@ export interface DigitalHumanFormProps {
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
-  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "avatar" }>;
+  readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "avatar" }>;
+  readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "avatar" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -47,8 +57,10 @@ export function DigitalHumanForm({
   capabilityCatalog,
   capabilityCatalogLoading,
   fileReference,
+  initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
+  omittedSelections = [],
   onStartFailed,
   onStarted,
   onStarting,
@@ -56,7 +68,7 @@ export function DigitalHumanForm({
   utilityReady,
 }: DigitalHumanFormProps): React.JSX.Element {
   const { t } = useI18n();
-  const draft = initialDraft ?? defaultTaskTemplateDraft("avatar");
+  const draft = initialDraft ?? defaultTaskCreationDraft("avatar");
   const [character, setCharacter] = useState<ResourceRef>();
   const [error, setError] = useState<MessageKey>();
   const [loading, setLoading] = useState(true);
@@ -221,6 +233,13 @@ export function DigitalHumanForm({
     }
     let request;
     try {
+      const reusableVideoParameters = initialConfiguration === undefined
+        ? undefined
+        : resolveTaskCreationParameters({
+          configured: initialConfiguration.video.selection,
+          current: videoSelection,
+          parameters: initialConfiguration.video.parameters,
+        });
       const commonDraft = {
         catalog: capabilityCatalog.entries,
         character,
@@ -244,6 +263,9 @@ export function DigitalHumanForm({
         textSelection,
         userDirection,
         videoSelection,
+        ...(reusableVideoParameters === undefined
+          ? {}
+          : { videoParameters: reusableVideoParameters }),
         voiceAuthority: voice.authority,
       };
       if (mode === "product") {
@@ -251,10 +273,20 @@ export function DigitalHumanForm({
           setError("tasks.error.workflowUnavailable");
           return;
         }
+        const reusablePresenterParameters = initialConfiguration?.presenter === undefined
+          ? undefined
+          : resolveTaskCreationParameters({
+            configured: initialConfiguration.presenter.selection,
+            current: presenterSelection,
+            parameters: initialConfiguration.presenter.parameters,
+          });
         request = createDigitalHumanPipelineRequest({
           ...commonDraft,
           mode,
           presenterSelection,
+          ...(reusablePresenterParameters === undefined
+            ? {}
+            : { presenterParameters: reusablePresenterParameters }),
         });
       } else {
         request = createDigitalHumanPipelineRequest({ ...commonDraft, mode });
@@ -360,7 +392,12 @@ export function DigitalHumanForm({
         </label>
         <CapabilityProfileSelect
           capability="text"
-          defaultSelection={capabilityCatalog.defaults.text}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.text_selection,
+            fallback: capabilityCatalog.defaults.text,
+            omittedSelections,
+            slot: "avatar.text",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("tasks.avatar.narration")} provider`}
@@ -370,7 +407,12 @@ export function DigitalHumanForm({
         {mode === "product" ? (
           <CapabilityProfileSelect
             capability="image"
-            defaultSelection={capabilityCatalog.defaults.image}
+            defaultSelection={resolveTaskCreationSelection({
+              configured: initialConfiguration?.presenter?.selection,
+              fallback: capabilityCatalog.defaults.image,
+              omittedSelections,
+              slot: "avatar.presenter",
+            })}
             disabled={controlsDisabled || capabilityCatalogLoading}
             entries={capabilityCatalog.entries}
             label={`${t("tasks.avatar.character")} provider`}
@@ -380,7 +422,12 @@ export function DigitalHumanForm({
         ) : null}
         <CapabilityProfileSelect
           capability="video"
-          defaultSelection={capabilityCatalog.defaults.video}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.video.selection,
+            fallback: capabilityCatalog.defaults.video,
+            omittedSelections,
+            slot: "avatar.video",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("common.createVideo")} provider`}
@@ -389,7 +436,12 @@ export function DigitalHumanForm({
         />
         <CapabilityProfileSelect
           capability="speech"
-          defaultSelection={capabilityCatalog.defaults.speech}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.speech.selection,
+            fallback: capabilityCatalog.defaults.speech,
+            omittedSelections,
+            slot: "avatar.speech",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={t("tasks.speech")}

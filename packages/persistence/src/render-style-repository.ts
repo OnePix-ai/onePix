@@ -1,8 +1,10 @@
 import {
+  defaultRenderStyleIntent,
+  defaultRenderStyleSpec,
   renderStyleIdSchema,
   renderStyleRecordSchema,
   type RenderStyleId,
-  type RenderStyleRecordV1,
+  type RenderStyleRecordV2,
 } from "@onepix/domain";
 
 import {
@@ -32,30 +34,31 @@ export class RenderStyleRepositoryError extends Error {
   }
 }
 
-export type RenderStyleUpdateRecordV1 = Readonly<Pick<
-  RenderStyleRecordV1,
+export type RenderStyleUpdateRecordV2 = Readonly<Pick<
+  RenderStyleRecordV2,
   | "bundle"
   | "description"
   | "display_name"
+  | "intent"
   | "schema_version"
-  | "tokens"
+  | "spec"
   | "updated_at"
 >>;
 
 export interface RenderStyleRepository {
-  create(record: RenderStyleRecordV1): Promise<RenderStyleRecordV1>;
-  get(id: RenderStyleId): Promise<RenderStyleRecordV1 | undefined>;
-  list(): Promise<readonly RenderStyleRecordV1[]>;
+  create(record: RenderStyleRecordV2): Promise<RenderStyleRecordV2>;
+  get(id: RenderStyleId): Promise<RenderStyleRecordV2 | undefined>;
+  list(): Promise<readonly RenderStyleRecordV2[]>;
   remove(id: RenderStyleId, expectedRevision: number): Promise<boolean>;
   update(
     id: RenderStyleId,
     expectedRevision: number,
-    replacement: RenderStyleUpdateRecordV1,
-  ): Promise<RenderStyleRecordV1>;
+    replacement: RenderStyleUpdateRecordV2,
+  ): Promise<RenderStyleRecordV2>;
 }
 
 interface RenderStyleIndexV1 {
-  readonly styles: readonly RenderStyleRecordV1[];
+  readonly styles: readonly RenderStyleRecordV2[];
   readonly version: typeof INDEX_VERSION;
 }
 
@@ -66,10 +69,10 @@ export class FsRenderStyleRepository implements RenderStyleRepository {
     this.#repositoryRoot = validateTasksRoot(repositoryRoot);
   }
 
-  create(value: RenderStyleRecordV1): Promise<RenderStyleRecordV1> {
+  create(value: RenderStyleRecordV2): Promise<RenderStyleRecordV2> {
     return this.#enqueue(async () => {
       try {
-        const record = renderStyleRecordSchema.parse(value);
+        const record = deepFreeze(renderStyleRecordSchema.parse(value));
         if (record.revision !== 0) throw conflict();
         const root = await ensureTasksRoot(this.#repositoryRoot);
         const current = await loadIndex(root.path, root.identity);
@@ -85,7 +88,7 @@ export class FsRenderStyleRepository implements RenderStyleRepository {
     });
   }
 
-  async get(idValue: RenderStyleId): Promise<RenderStyleRecordV1 | undefined> {
+  async get(idValue: RenderStyleId): Promise<RenderStyleRecordV2 | undefined> {
     try {
       const id = renderStyleIdSchema.parse(idValue);
       const root = await getExistingTasksRoot(this.#repositoryRoot);
@@ -98,7 +101,7 @@ export class FsRenderStyleRepository implements RenderStyleRepository {
     }
   }
 
-  async list(): Promise<readonly RenderStyleRecordV1[]> {
+  async list(): Promise<readonly RenderStyleRecordV2[]> {
     try {
       const root = await getExistingTasksRoot(this.#repositoryRoot);
       return root === undefined
@@ -135,8 +138,8 @@ export class FsRenderStyleRepository implements RenderStyleRepository {
   update(
     idValue: RenderStyleId,
     expectedRevision: number,
-    replacement: RenderStyleUpdateRecordV1,
-  ): Promise<RenderStyleRecordV1> {
+    replacement: RenderStyleUpdateRecordV2,
+  ): Promise<RenderStyleRecordV2> {
     return this.#enqueue(async () => {
       try {
         const id = renderStyleIdSchema.parse(idValue);
@@ -149,13 +152,13 @@ export class FsRenderStyleRepository implements RenderStyleRepository {
           render_style_id === id
         );
         if (existing === undefined || existing.revision !== revision) throw conflict();
-        const updated = renderStyleRecordSchema.parse({
+        const updated = deepFreeze(renderStyleRecordSchema.parse({
           ...replacement,
           base_bundle: existing.base_bundle,
           created_at: existing.created_at,
           render_style_id: existing.render_style_id,
           revision: revision + 1,
-        });
+        }));
         assertUniqueName(current.styles, updated.display_name, id);
         await saveIndex(root.path, root.identity, current.styles.map((record) =>
           record.render_style_id === id ? updated : record
@@ -183,7 +186,7 @@ async function loadIndex(
 async function saveIndex(
   root: string,
   identity: Parameters<typeof writeAtomicCanonicalJson>[3],
-  styles: readonly RenderStyleRecordV1[],
+  styles: readonly RenderStyleRecordV2[],
 ): Promise<void> {
   const sorted = [...styles].sort((left, right) =>
     compareText(left.render_style_id, right.render_style_id)
@@ -201,7 +204,7 @@ function parseIndex(value: unknown): RenderStyleIndexV1 {
       value.version !== INDEX_VERSION || !Array.isArray(value.styles)) {
     throw unavailable();
   }
-  const styles = value.styles.map((record) => renderStyleRecordSchema.parse(record));
+  const styles = value.styles.map(parseActiveRecord);
   const ids = new Set<string>();
   const names = new Set<string>();
   for (const style of styles) {
@@ -214,8 +217,74 @@ function parseIndex(value: unknown): RenderStyleIndexV1 {
   return Object.freeze({ styles: Object.freeze(styles), version: INDEX_VERSION });
 }
 
+function parseActiveRecord(value: unknown): RenderStyleRecordV2 {
+  const current = renderStyleRecordSchema.safeParse(value);
+  if (current.success) return deepFreeze(current.data);
+  if (!isPlainObject(value) || !hasExactKeys(value, [
+    "base_bundle",
+    "bundle",
+    "created_at",
+    "description",
+    "display_name",
+    "render_style_id",
+    "revision",
+    "schema_version",
+    "tokens",
+    "updated_at",
+  ]) || value.schema_version !== 1 || !isLegacyTokens(value.tokens)) {
+    throw unavailable();
+  }
+  const { tokens, ...identity } = value;
+  return deepFreeze(renderStyleRecordSchema.parse({
+    ...identity,
+    intent: defaultRenderStyleIntent,
+    schema_version: 2,
+    spec: {
+      ...defaultRenderStyleSpec,
+      colors: {
+        accent: tokens.accent,
+        ink: tokens.ink,
+        muted: tokens.muted,
+        surface: tokens.surface,
+      },
+      typography: {
+        ...defaultRenderStyleSpec.typography,
+        title_size_px: tokens.title_size_px,
+      },
+    },
+  }));
+}
+
+function isLegacyTokens(value: unknown): value is {
+  readonly accent: string;
+  readonly ink: string;
+  readonly muted: string;
+  readonly surface: string;
+  readonly title_size_px: number;
+} {
+  if (!isPlainObject(value) || !hasExactKeys(value, [
+    "accent",
+    "ink",
+    "muted",
+    "surface",
+    "title_size_px",
+  ])) return false;
+  const colors = [value.accent, value.ink, value.muted, value.surface];
+  return colors.every((color) => typeof color === "string" && /^#[0-9A-F]{6}$/u.test(color)) &&
+    typeof value.title_size_px === "number" && Number.isSafeInteger(value.title_size_px) &&
+    value.title_size_px >= 24 && value.title_size_px <= 160;
+}
+
+function deepFreeze<Value>(value: Value): Value {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
 function assertUniqueName(
-  styles: readonly RenderStyleRecordV1[],
+  styles: readonly RenderStyleRecordV2[],
   name: string,
   exceptId?: RenderStyleId,
 ): void {

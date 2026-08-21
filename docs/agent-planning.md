@@ -47,7 +47,7 @@ The eight built-in Skills are bounded executable policies:
 Every Skill declares its allowed commands, required completion artifact kinds,
 worker role, turn ceiling, and retry ceiling. Skills remain immutable JSON and
 cannot contain executable code, scripts, entrypoints, or automatic activation.
-The fifteen-command catalog is deliberately bounded:
+The eleven-command catalog is deliberately bounded:
 
 | Command | Effect | Boundary |
 |---|---|---|
@@ -55,12 +55,13 @@ The fifteen-command catalog is deliberately bounded:
 | `workspace.list@1.0.0` | Read only | Lists bounded entries in one run workspace |
 | `workspace.read-text@1.0.0` | Read only | Reads bounded UTF-8 text with digest and truncation evidence |
 | `workspace.write-text@1.0.0` | Local write | Atomically writes bounded UTF-8 text to a preallocated path |
-| `task-template.list/create/update/remove@1.0.0` | Typed configuration read/write | Utility-owned task-template service |
-| `render-style.list/create/update/remove@1.0.0` | Typed configuration read/write | Utility-owned render-style service |
+| `render-style.list/create/update/remove@1.0.0` | V2 semantic style read/write (`spec` + `intent`) | Utility-owned render-style service |
 | `library.read/draft-upsert/change-request@1.0.0` | Bounded library read/draft/proposal | Utility-owned Library service |
 
-The configuration resource families are task templates, render styles, Memory,
-Knowledge, and Skills. One Utility-owned configuration service is the mutation
+The configuration resource families are render styles, Memory, Knowledge, and
+Skills. Task templates are intentionally absent: history can derive a typed,
+revalidated creation preset from a similar task without creating another
+mutable configuration authority. One Utility-owned configuration service is the mutation
 boundary shared by manual RPC and Agent commands; neither owns an independent
 write path. The configuration Agent is composed in Utility, but this increment
 adds no conversational settings IPC or UI.

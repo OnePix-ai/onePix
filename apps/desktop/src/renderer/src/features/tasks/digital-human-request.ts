@@ -2,6 +2,7 @@ import {
   createDigitalHumanInput,
   type CapabilitySelection,
   type DraftSpeechInput,
+  type DigitalHumanInputV2,
 } from "@onepix/application";
 import {
   pipelineRequestSchema,
@@ -27,6 +28,7 @@ interface DigitalHumanPipelineRequestDraftCommon {
   readonly speech: DraftSpeechInput;
   readonly textSelection: CapabilitySelection;
   readonly userDirection?: string | undefined;
+  readonly videoParameters?: DigitalHumanInputV2["video"]["parameters"];
   readonly videoSelection: CapabilitySelection;
   readonly voiceAuthority?: SpeechVoiceAuthority | undefined;
 }
@@ -39,6 +41,10 @@ export type DigitalHumanPipelineRequestDraft = DigitalHumanPipelineRequestDraftC
   | {
       readonly mode: "product";
       readonly presenterSelection: CapabilitySelection;
+      readonly presenterParameters?: Extract<
+        DigitalHumanInputV2,
+        { readonly mode: "product" }
+      >["presenter"]["parameters"];
     }
 );
 
@@ -71,7 +77,7 @@ export function createDigitalHumanPipelineRequest(
     },
     text_selection: textSelection,
     user_direction: draft.userDirection ?? "",
-    video: { parameters: {}, selection: videoSelection },
+    video: { parameters: draft.videoParameters ?? {}, selection: videoSelection },
   };
   const input = createDigitalHumanInput(
     draft.mode === "product"
@@ -81,7 +87,7 @@ export function createDigitalHumanPipelineRequest(
           product: draft.product,
           product_name: draft.productName,
           presenter: {
-            parameters: {},
+            parameters: draft.presenterParameters ?? {},
             selection: assertProviderSelectionAvailable(
               draft.catalog,
               draft.presenterSelection,

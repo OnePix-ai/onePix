@@ -32,39 +32,34 @@ import {
   type ToolTraceSink,
 } from "@onepix/tools";
 import type {
-  ProjectId,
-  RenderStyleCreateInputV1,
-  RenderStyleRecordV1,
-  RenderStyleRemoveInputV1,
-  RenderStyleUpdateInputV1,
-  TaskTemplateCreateInputV1,
-  TaskTemplateRecordV1,
-  TaskTemplateRemoveInputV1,
-  TaskTemplateUpdateInputV1,
+  RenderStyleCreateInputV2,
+  RenderStyleRecordV2,
+  RenderStyleRemoveInputV2,
+  RenderStyleUpdateInputV2,
 } from "@onepix/domain";
 import { templateBundleRefSchema } from "@onepix/domain";
 
-interface TaskTemplateServicePort {
-  create(input: TaskTemplateCreateInputV1): Promise<TaskTemplateRecordV1>;
-  list(projectId?: ProjectId): Promise<readonly TaskTemplateRecordV1[]>;
-  remove(input: TaskTemplateRemoveInputV1): Promise<{ readonly removed: true }>;
-  update(input: TaskTemplateUpdateInputV1): Promise<TaskTemplateRecordV1>;
-}
-
 interface RenderStyleServicePort {
-  create(input: RenderStyleCreateInputV1): Promise<RenderStyleRecordV1>;
+  create(input: RenderStyleCreateInputV2): Promise<RenderStyleRecordV2>;
   list(): Promise<{
     readonly builtins: readonly {
-      readonly agentMetadata: { readonly summary: string };
+      readonly agentMetadata: {
+        readonly compatibleInputs: readonly ("image" | "video")[];
+        readonly summary: string;
+        readonly tags: readonly string[];
+        readonly visualTraits: readonly string[];
+      };
+      readonly canvas: { readonly dpr: 1; readonly height: number; readonly width: number };
+      readonly category: "static" | "image" | "video";
       readonly digest: string;
       readonly displayName: string;
       readonly id: string;
       readonly version: string;
     }[];
-    readonly managed: readonly RenderStyleRecordV1[];
+    readonly managed: readonly RenderStyleRecordV2[];
   }>;
-  remove(input: RenderStyleRemoveInputV1): Promise<{ readonly removed: true }>;
-  update(input: RenderStyleUpdateInputV1): Promise<RenderStyleRecordV1>;
+  remove(input: RenderStyleRemoveInputV2): Promise<{ readonly removed: true }>;
+  update(input: RenderStyleUpdateInputV2): Promise<RenderStyleRecordV2>;
 }
 
 interface LibraryServicePort {
@@ -78,7 +73,6 @@ export interface UtilityConfigurationCapabilitiesDependencies {
   readonly library: LibraryServicePort;
   readonly monitor: AgentToolAdapterMonitor;
   readonly renderStyles: RenderStyleServicePort;
-  readonly taskTemplates: TaskTemplateServicePort;
   readonly trace: ToolTraceSink;
 }
 
@@ -226,10 +220,7 @@ function traceStorageUnavailable(): Error {
 export function createUtilityConfigurationCapabilities(
   dependencies: UtilityConfigurationCapabilitiesDependencies,
 ): UtilityConfigurationCapabilities {
-  const configurationPort = createConfigurationPort(
-    dependencies.taskTemplates,
-    dependencies.renderStyles,
-  );
+  const configurationPort = createConfigurationPort(dependencies.renderStyles);
   const libraryPort = createLibraryPort(dependencies.library, dependencies.clock);
   const tools = Object.freeze([
     ...createConfigurationToolDefinitions(configurationPort),
@@ -253,15 +244,11 @@ export function createUtilityConfigurationCapabilities(
 }
 
 function createConfigurationPort(
-  taskTemplates: TaskTemplateServicePort,
   renderStyles: RenderStyleServicePort,
 ): AgentConfigurationManagementPort {
   const port: AgentConfigurationManagementPort = {
     async createRenderStyle(input, cancellation) {
       return mutation(cancellation, () => renderStyles.create(input));
-    },
-    async createTaskTemplate(input, cancellation) {
-      return mutation(cancellation, () => taskTemplates.create(input));
     },
     async listRenderStyles(cancellation) {
       const catalog = await read(cancellation, () => renderStyles.list());
@@ -272,28 +259,22 @@ function createConfigurationPort(
             id: entry.id,
             version: entry.version,
           }),
+          canvas: entry.canvas,
+          category: entry.category,
+          compatible_inputs: [...entry.agentMetadata.compatibleInputs],
           display_name: entry.displayName,
           summary: entry.agentMetadata.summary,
+          tags: [...entry.agentMetadata.tags],
+          visual_traits: [...entry.agentMetadata.visualTraits],
         }))),
         managed: catalog.managed,
       });
     },
-    async listTaskTemplates(projectId, cancellation) {
-      return read(cancellation, () =>
-        taskTemplates.list(projectId as ProjectId | undefined)
-      );
-    },
     async removeRenderStyle(input, cancellation) {
       return mutation(cancellation, () => renderStyles.remove(input));
     },
-    async removeTaskTemplate(input, cancellation) {
-      return mutation(cancellation, () => taskTemplates.remove(input));
-    },
     async updateRenderStyle(input, cancellation) {
       return mutation(cancellation, () => renderStyles.update(input));
-    },
-    async updateTaskTemplate(input, cancellation) {
-      return mutation(cancellation, () => taskTemplates.update(input));
     },
   };
   return Object.freeze(port);

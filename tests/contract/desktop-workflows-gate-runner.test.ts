@@ -365,14 +365,6 @@ describe("Desktop Workflows consolidated production scan", () => {
     },
     {
       file: "apps/desktop/src/preload/api.ts",
-      label: "Task Template Preload method expansion",
-      mutate: (source: string) => source.replace(
-        "  taskTemplates: {\n    create(",
-        "  taskTemplates: {\n    openPath(): Promise<void>;\n    create(",
-      ),
-    },
-    {
-      file: "apps/desktop/src/preload/api.ts",
       label: "Render Style Preload method expansion",
       mutate: (source: string) => source.replace(
         "  renderStyles: {\n    create(",

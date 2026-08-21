@@ -21,23 +21,56 @@ const budget = Object.freeze({
   max_time_ms: 60_000,
   max_tool_calls: 2,
 });
+const BUNDLE = templateBundleRefSchema.parse({
+  digest: "b".repeat(64),
+  id: "onepix.16x9.clean",
+  version: "1.0.0",
+});
+const RENDER_STYLE_INTENT = Object.freeze({
+  content_focus: "balanced" as const,
+  moods: ["minimal"],
+  use_cases: ["launch"],
+});
+const RENDER_STYLE_SPEC = Object.freeze({
+  colors: { accent: "#FF5A36", ink: "#171717", muted: "#6B6B6B", surface: "#FFFFFF" },
+  composition: { density: "balanced" as const, text_align: "left" as const },
+  media: { corner_radius_px: 12, fit: "cover" as const, position: "center" as const },
+  typography: {
+    body_line_height: 1.5,
+    body_size_px: 28,
+    letter_spacing_em: 0,
+    title_line_height: 1.1,
+    title_size_px: 72,
+    title_weight: 700,
+  },
+});
+const RENDER_STYLE_BUILTIN: AgentConfigurationPlanningRequestV1["catalog"]["render_style_builtins"][number] = {
+  bundle: BUNDLE,
+  canvas: { dpr: 1 as const, height: 1080, width: 1920 },
+  category: "image" as const,
+  compatible_inputs: ["image"],
+  display_name: "Clean",
+  summary: "Minimal composition",
+  tags: ["clean"],
+  visual_traits: ["minimal"],
+};
 
 function candidate(): AgentConfigurationPlanCandidateV1 {
   return {
     budget,
     catalog_digest: CATALOG_DIGEST,
-    goal: "Create a template, then store the preference as Memory.",
+    goal: "Create a render style, then store the preference as Memory.",
     schema_version: 1,
     steps: [
       {
-        command: { id: "task-template.create", version: "1.0.0" },
+        command: { id: "render-style.create", version: "1.0.0" },
         depends_on: [],
         input: {
-          description: "A concise template",
+          base_bundle: BUNDLE,
+          description: "A concise managed render style",
           display_name: "Concise",
-          draft: { goal: "Create concise media", kind: "agent" },
-          project_id: `project_${"a".repeat(26)}`,
-          task_display_title: "Concise",
+          intent: RENDER_STYLE_INTENT,
+          spec: RENDER_STYLE_SPEC,
         },
         step_id: STEP_A,
       },
@@ -46,9 +79,9 @@ function candidate(): AgentConfigurationPlanCandidateV1 {
         depends_on: [STEP_A],
         input: {
           record: {
-            content: "Prefer the concise task template.",
+            content: "Prefer the concise render style.",
             kind: "memory",
-            name: "Template preference",
+            name: "Render style preference",
             scope: "global",
           },
           record_id: "memory.template-preference",
@@ -76,20 +109,9 @@ function planningRequest(): AgentConfigurationPlanningRequestV1 {
         library_scope: `project_${"a".repeat(26)}`,
         project_id: `project_${"a".repeat(26)}`,
       },
-      render_style_builtins: [{
-        bundle: templateBundleRefSchema.parse({ digest: "b".repeat(64), id: "onepix.16x9.clean", version: "1.0.0" }),
-        display_name: "Clean",
-        summary: "Minimal composition",
-      }],
+      render_style_builtins: [RENDER_STYLE_BUILTIN],
       render_styles: [],
       schema_version: 1,
-      task_templates: [{
-        description: "Existing",
-        display_name: "Existing",
-        project_id: `project_${"a".repeat(26)}`,
-        revision: 3,
-        task_template_id: `task_template_${"b".repeat(26)}`,
-      }],
     },
     commands: [
       {
@@ -104,8 +126,8 @@ function planningRequest(): AgentConfigurationPlanningRequestV1 {
         side_effect: "local-write",
       },
       {
-        command: { id: "task-template.create", version: "1.0.0" },
-        description: "Create a task template.",
+        command: { id: "render-style.create", version: "1.0.0" },
+        description: "Create a managed render style.",
         input_schema: { type: "object" },
         side_effect: "local-write",
       },
@@ -151,7 +173,10 @@ describe("Agent configuration proposal contracts", () => {
       ...planningRequest(),
       catalog: {
         ...planningRequest().catalog,
-        task_templates: Array.from({ length: 501 }, () => planningRequest().catalog.task_templates[0]),
+        render_style_builtins: Array.from(
+          { length: 501 },
+          () => planningRequest().catalog.render_style_builtins[0]!,
+        ),
       },
     })).toThrow();
     expect(() => agentConfigurationPlanningRequestSchema.parse({
@@ -172,16 +197,15 @@ describe("Agent configuration proposal contracts", () => {
 
   test("bounds the complete planning request and plan candidate, not only each nested value", () => {
     const commandIds = [
-      "task-template.list", "task-template.create", "task-template.update", "task-template.remove",
       "render-style.list", "render-style.create", "render-style.update", "render-style.remove",
       "library.read", "library.draft-upsert", "library.change-request",
-    ];
+    ] as const;
     expect(() => agentConfigurationPlanningRequestSchema.parse({
       ...planningRequest(),
       commands: commandIds.map((id) => ({
         command: { id, version: "1.0.0" },
         description: `Plan ${id}.`,
-        input_schema: { description: "x".repeat(100_000), type: "object" },
+        input_schema: { description: "x".repeat(200_000), type: "object" },
         side_effect: id.endsWith(".list") || id === "library.read" ? "none" : "local-write",
       })),
     })).toThrow(/byte/iu);
@@ -238,7 +262,7 @@ describe("Agent configuration proposal contracts", () => {
       { ...candidate(), catalog_digest: "c".repeat(64) },
       { ...candidate(), budget: { ...budget, max_tool_calls: 3 } },
       { ...candidate(), steps: candidate().steps.map((step, index) => index === 0 ? { ...step, step_id: `cfgstep_${"4".repeat(32)}` } : { ...step, depends_on: [`cfgstep_${"4".repeat(32)}`] }) },
-      { ...candidate(), steps: candidate().steps.map((step, index) => index === 0 ? { ...step, command: { id: "task-template.update", version: "1.0.0" } } : step) },
+      { ...candidate(), steps: candidate().steps.map((step, index) => index === 0 ? { ...step, command: { id: "render-style.update", version: "1.0.0" } } : step) },
       { ...candidate(), steps: candidate().steps.map((step, index) => index === 0 ? { ...step, input: { changed: true } } : step) },
       { ...candidate(), steps: candidate().steps.map((step, index) => index === 1 ? { ...step, depends_on: [] } : step) },
     ];

@@ -28,6 +28,8 @@ import {
   type TaskResourceUsageV1,
 } from "@onepix/contracts";
 import {
+  defaultRenderStyleIntent,
+  defaultRenderStyleSpec,
   playbackRefSchema,
   renderStyleRecordSchema,
   resourceRefSchema,
@@ -315,18 +317,6 @@ const PROJECT_SUMMARY = {
   revision: 0,
   schema_version: 1 as const,
 };
-const TASK_TEMPLATE_RECORD = {
-  created_at: "2026-08-19T00:00:00.000Z",
-  description: "可复用任务草稿",
-  display_name: "春季发布",
-  draft: { goal: "制作新品发布视频", kind: "agent" as const },
-  project_id: PROJECT_ID,
-  revision: 0,
-  schema_version: 1 as const,
-  task_display_title: "春季发布任务",
-  task_template_id: `task_template_${"t".repeat(26)}` as const,
-  updated_at: "2026-08-19T00:00:00.000Z",
-};
 const PREPARED_RESOURCE = resourceRefSchema.parse({
   digest: "d".repeat(64),
   id: "res_01j00000000000000000000000",
@@ -576,8 +566,12 @@ const TEMPLATE_SUMMARY = {
   agentMetadata: {
     compatibleInputs: ["image" as const],
     summary: "A quiet editorial image layout",
-    tags: ["editorial"],
-    visualTraits: ["minimal"],
+    tags: ["editorial", "graphic-story"],
+    visualTraits: [
+      "composition:graphic-story-panels",
+      "accent:#e85d4a",
+      "panel-grid",
+    ],
   },
   canvas: { dpr: 1 as const, height: 1920, width: 1080 },
   category: "image" as const,
@@ -590,13 +584,8 @@ const TEMPLATE_SUMMARY = {
   },
   version: "1.0.0",
 };
-const RENDER_STYLE_TOKENS = {
-  accent: "#FF5A36",
-  ink: "#171717",
-  muted: "#6B6B6B",
-  surface: "#FFFFFF",
-  title_size_px: 72,
-};
+const RENDER_STYLE_SPEC = defaultRenderStyleSpec;
+const RENDER_STYLE_INTENT = defaultRenderStyleIntent;
 const RENDER_STYLE_RECORD = renderStyleRecordSchema.parse({
   base_bundle: {
     digest: TEMPLATE_SUMMARY.digest,
@@ -611,10 +600,11 @@ const RENDER_STYLE_RECORD = renderStyleRecordSchema.parse({
   created_at: "2026-08-20T00:00:00.000Z",
   description: "暖色",
   display_name: "暖阳",
+  intent: RENDER_STYLE_INTENT,
   render_style_id: `render_style_${"r".repeat(26)}`,
   revision: 0,
-  schema_version: 1,
-  tokens: RENDER_STYLE_TOKENS,
+  schema_version: 2,
+  spec: RENDER_STYLE_SPEC,
   updated_at: "2026-08-20T00:00:00.000Z",
 });
 const TEMPLATE_PREVIEW_REQUEST = {
@@ -1275,11 +1265,6 @@ function createHarness(options: {
     }>,
     settingsGet: 0,
     settingsUpdate: 0,
-    taskTemplateCalls: [] as Array<{
-      method: string;
-      signal: AbortSignal;
-      value: unknown;
-    }>,
     templateList: 0,
   };
   let now = new Date("2026-07-12T00:00:00.000Z").getTime();
@@ -1547,7 +1532,10 @@ function createHarness(options: {
         return {
           explanation: "匹配暖阳",
           kind: "query" as const,
-          render_style_ids: [RENDER_STYLE_RECORD.render_style_id],
+          matches: [{
+            kind: "custom" as const,
+            render_style_id: RENDER_STYLE_RECORD.render_style_id,
+          }],
         };
       },
       async remove(value, signal) {
@@ -1557,31 +1545,6 @@ function createHarness(options: {
       async update(value, signal) {
         effects.renderStyleCalls.push({ method: "update", signal: signal!, value });
         return { ...RENDER_STYLE_RECORD, revision: 1, ...value };
-      },
-    },
-    taskTemplates: {
-      async create(value, signal) {
-        effects.taskTemplateCalls.push({ method: "create", signal: signal!, value });
-        return TASK_TEMPLATE_RECORD;
-      },
-      async list(value, signal) {
-        effects.taskTemplateCalls.push({ method: "list", signal: signal!, value });
-        return [TASK_TEMPLATE_RECORD];
-      },
-      async remove(value, signal) {
-        effects.taskTemplateCalls.push({ method: "remove", signal: signal!, value });
-        return { removed: true as const };
-      },
-      async update(value, signal) {
-        effects.taskTemplateCalls.push({ method: "update", signal: signal!, value });
-        return {
-          ...TASK_TEMPLATE_RECORD,
-          description: value.description,
-          display_name: value.display_name,
-          draft: value.draft,
-          revision: 1,
-          task_display_title: value.task_display_title,
-        };
       },
     },
     providerCatalog: {
@@ -4122,15 +4085,17 @@ describe("registerIpcHandlers", () => {
       base_bundle: RENDER_STYLE_RECORD.base_bundle,
       description: "暖色",
       display_name: "暖阳",
-      tokens: RENDER_STYLE_TOKENS,
+      intent: RENDER_STYLE_INTENT,
+      spec: RENDER_STYLE_SPEC,
     };
     await handlerFor(harness, ipcChannels.renderStyleCreate)(harness.event, createInput);
     await handlerFor(harness, ipcChannels.renderStyleUpdate)(harness.event, {
       description: "更新",
       display_name: "暖阳二",
       expected_revision: 0,
+      intent: RENDER_STYLE_INTENT,
       render_style_id: RENDER_STYLE_RECORD.render_style_id,
-      tokens: RENDER_STYLE_TOKENS,
+      spec: RENDER_STYLE_SPEC,
     });
     await handlerFor(harness, ipcChannels.renderStyleRemove)(harness.event, {
       expected_revision: 0,
@@ -4141,7 +4106,13 @@ describe("registerIpcHandlers", () => {
       { instruction: "查询暖色样式" },
     )).resolves.toMatchObject({
       ok: true,
-      value: { kind: "query", render_style_ids: [RENDER_STYLE_RECORD.render_style_id] },
+      value: {
+        kind: "query",
+        matches: [{
+          kind: "custom",
+          render_style_id: RENDER_STYLE_RECORD.render_style_id,
+        }],
+      },
     });
 
     expect(harness.effects.renderStyleCalls.map(({ method }) => method)).toEqual([
@@ -4151,8 +4122,12 @@ describe("registerIpcHandlers", () => {
       snapshot: { builtins: readonly unknown[]; managed: readonly unknown[] };
     };
     expect(proposed.snapshot).toMatchObject({
-      builtins: [{ display_name: TEMPLATE_SUMMARY.displayName }],
-      managed: [RENDER_STYLE_RECORD],
+      builtins: [{
+        canvas: TEMPLATE_SUMMARY.canvas,
+        compatible_inputs: TEMPLATE_SUMMARY.agentMetadata.compatibleInputs,
+        display_name: TEMPLATE_SUMMARY.displayName,
+      }],
+      managed: [{ record: RENDER_STYLE_RECORD }],
     });
     expect(JSON.stringify(proposed)).not.toMatch(/\/private|file_path|root/u);
   });
@@ -5083,125 +5058,6 @@ describe("registerIpcHandlers", () => {
     await expect(handlerFor(harness, ipcChannels.projectList)(harness.event, {}))
       .resolves.toEqual({ ok: true, value: { projects: [PROJECT_SUMMARY] } });
     expect(harness.effects.projectCalls).toEqual([{ method: "list", values: [] }]);
-  });
-
-  it("routes strict task-template CRUD through the sender lifecycle", async () => {
-    const harness = createHarness();
-    registerIpcHandlers(harness.dependencies);
-
-    await expect(handlerFor(harness, ipcChannels.taskTemplateList)(
-      { sender: harness.sender, senderFrame: undefined },
-      {},
-    )).resolves.toMatchObject({
-      error: { code: "DESKTOP_FOUNDATION_IPC_UNTRUSTED_SENDER" },
-      ok: false,
-    });
-    await expect(handlerFor(harness, ipcChannels.taskTemplateCreate)(
-      harness.event,
-      { ...TASK_TEMPLATE_RECORD, file_path: "/private/source.mov" },
-    )).resolves.toMatchObject({
-      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
-      ok: false,
-    });
-    expect(harness.effects.taskTemplateCalls).toEqual([]);
-
-    await expect(handlerFor(harness, ipcChannels.taskTemplateList)(
-      harness.event,
-      { project_id: PROJECT_ID },
-    )).resolves.toEqual({
-      ok: true,
-      value: { templates: [TASK_TEMPLATE_RECORD] },
-    });
-    await expect(handlerFor(harness, ipcChannels.taskTemplateCreate)(
-      harness.event,
-      {
-        description: TASK_TEMPLATE_RECORD.description,
-        display_name: TASK_TEMPLATE_RECORD.display_name,
-        draft: TASK_TEMPLATE_RECORD.draft,
-        project_id: PROJECT_ID,
-        task_display_title: TASK_TEMPLATE_RECORD.task_display_title,
-      },
-    )).resolves.toEqual({ ok: true, value: TASK_TEMPLATE_RECORD });
-    await expect(handlerFor(harness, ipcChannels.taskTemplateUpdate)(
-      harness.event,
-      {
-        description: "更新后的草稿",
-        display_name: "春季发布 2026",
-        draft: { kind: "motion", prompt: "镜头缓慢推进" },
-        expected_revision: 0,
-        task_display_title: "春季发布任务 2026",
-        task_template_id: TASK_TEMPLATE_RECORD.task_template_id,
-      },
-    )).resolves.toMatchObject({ ok: true, value: { revision: 1 } });
-    await expect(handlerFor(harness, ipcChannels.taskTemplateRemove)(
-      harness.event,
-      {
-        expected_revision: 0,
-        task_template_id: TASK_TEMPLATE_RECORD.task_template_id,
-      },
-    )).resolves.toEqual({ ok: true, value: { removed: true } });
-
-    expect(harness.effects.taskTemplateCalls.map(({ method, value }) => ({ method, value })))
-      .toEqual([
-        { method: "list", value: PROJECT_ID },
-        {
-          method: "create",
-          value: {
-            description: TASK_TEMPLATE_RECORD.description,
-            display_name: TASK_TEMPLATE_RECORD.display_name,
-            draft: TASK_TEMPLATE_RECORD.draft,
-            project_id: PROJECT_ID,
-            task_display_title: TASK_TEMPLATE_RECORD.task_display_title,
-          },
-        },
-        {
-          method: "update",
-          value: {
-            description: "更新后的草稿",
-            display_name: "春季发布 2026",
-            draft: { kind: "motion", prompt: "镜头缓慢推进" },
-            expected_revision: 0,
-            task_display_title: "春季发布任务 2026",
-            task_template_id: TASK_TEMPLATE_RECORD.task_template_id,
-          },
-        },
-        {
-          method: "remove",
-          value: {
-            expected_revision: 0,
-            task_template_id: TASK_TEMPLATE_RECORD.task_template_id,
-          },
-        },
-      ]);
-    for (const call of harness.effects.taskTemplateCalls) {
-      expect(call.signal.aborted).toBe(false);
-    }
-  });
-
-  it.each([
-    "TASK_TEMPLATE_CONFLICT",
-    "TASK_TEMPLATE_NAME_CONFLICT",
-    "TASK_TEMPLATE_NOT_FOUND",
-    "TASK_TEMPLATE_PROJECT_NOT_FOUND",
-    "TASK_TEMPLATE_STORAGE_UNAVAILABLE",
-  ])("preserves only sanitized %s task-template failures", async (code) => {
-    const harness = createHarness();
-    harness.dependencies.taskTemplates.list = async () => {
-      throw Object.assign(new Error("/private/task-templates.json provider-secret"), { code });
-    };
-    registerIpcHandlers(harness.dependencies);
-
-    const response = await handlerFor(harness, ipcChannels.taskTemplateList)(
-      harness.event,
-      {},
-    );
-
-    expect(response).toEqual({
-      error: { code, message: "Task template operation failed" },
-      ok: false,
-    });
-    expect(JSON.stringify(response)).not.toContain("private");
-    expect(JSON.stringify(response)).not.toContain("provider-secret");
   });
 
   it("binds project file references to the current prepared-task lease", async () => {

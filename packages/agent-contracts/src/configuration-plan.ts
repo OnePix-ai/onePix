@@ -1,10 +1,10 @@
 import {
   isoDateTimeSchema,
   projectIdSchema,
+  renderStyleIdSchema,
+  renderStyleIntentSchema,
+  renderStyleSpecSchema,
   sha256Schema,
-  taskTemplateDescriptionSchema,
-  taskTemplateIdSchema,
-  taskTemplateNameSchema,
   templateBundleRefSchema,
 } from "@onepix/domain";
 import { z } from "zod";
@@ -25,10 +25,6 @@ export const MAX_AGENT_CONFIGURATION_INPUT_BYTES = 512 * 1_024;
 export const MAX_AGENT_CONFIGURATION_DOCUMENT_BYTES = 1_024 * 1_024;
 
 const configurationCommandIds = [
-  "task-template.list",
-  "task-template.create",
-  "task-template.update",
-  "task-template.remove",
   "render-style.list",
   "render-style.create",
   "render-style.update",
@@ -69,25 +65,29 @@ const boundedJsonValueSchema = z.unknown().transform((value, context): JsonValue
   return result.value;
 });
 
-const taskTemplateSummarySchema = z.object({
-  description: taskTemplateDescriptionSchema,
-  display_name: taskTemplateNameSchema,
-  project_id: projectIdSchema,
-  revision: revisionSchema,
-  task_template_id: taskTemplateIdSchema,
-}).strict();
-
 const renderStyleSummarySchema = z.object({
+  base_bundle: templateBundleRefSchema,
   description: z.string().trim().max(500),
   display_name: z.string().trim().min(1).max(128),
-  render_style_id: z.string().regex(/^render_style_[a-z0-9]{26}$/u),
+  intent: renderStyleIntentSchema,
+  render_style_id: renderStyleIdSchema,
   revision: revisionSchema,
+  spec: renderStyleSpecSchema,
 }).strict();
 
 const renderStyleBuiltinSummarySchema = z.object({
   bundle: templateBundleRefSchema,
+  canvas: z.object({
+    dpr: z.literal(1),
+    height: z.number().int().positive().max(16_384),
+    width: z.number().int().positive().max(16_384),
+  }).strict(),
+  category: z.enum(["static", "image", "video"]),
+  compatible_inputs: z.array(z.enum(["image", "video"])).max(2),
   display_name: z.string().trim().min(1).max(256),
   summary: z.string().trim().min(1).max(2_000),
+  tags: z.array(z.string().trim().min(1).max(128)).max(16),
+  visual_traits: z.array(z.string().trim().min(1).max(128)).max(16),
 }).strict();
 
 const libraryRecordSummarySchema = z.object({
@@ -117,7 +117,6 @@ export const agentConfigurationCatalogSnapshotSchema = z.object({
   render_style_builtins: z.array(renderStyleBuiltinSummarySchema).max(MAX_AGENT_CONFIGURATION_CATALOG_ITEMS),
   render_styles: z.array(renderStyleSummarySchema).max(MAX_AGENT_CONFIGURATION_CATALOG_ITEMS),
   schema_version: z.literal(1),
-  task_templates: z.array(taskTemplateSummarySchema).max(MAX_AGENT_CONFIGURATION_CATALOG_ITEMS),
 }).strict();
 
 export const agentConfigurationPlanningCommandSchema = z.object({

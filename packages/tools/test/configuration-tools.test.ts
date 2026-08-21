@@ -1,29 +1,24 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import {
   createConfigurationToolDefinitions,
   renderStyleListToolInputSchema,
-  taskTemplateListToolInputSchema,
   ToolRegistry,
   type AgentConfigurationManagementPort,
-  type AgentRenderStyleCatalogV1,
+  type AgentRenderStyleCatalogV2,
   type ToolCancellationToken,
   type ToolContext,
 } from "@onepix/tools";
-import type {
-  RenderStyleCreateInputV1,
-  RenderStyleRecordV1,
-  RenderStyleRemoveInputV1,
-  RenderStyleUpdateInputV1,
-  TaskTemplateCreateInputV1,
-  TaskTemplateRecordV1,
-  TaskTemplateRemoveInputV1,
-  TaskTemplateUpdateInputV1,
+import {
+  defaultRenderStyleIntent,
+  defaultRenderStyleSpec,
+  templateBundleRefSchema,
+  type RenderStyleCreateInputV2,
+  type RenderStyleRecordV2,
+  type RenderStyleRemoveInputV2,
+  type RenderStyleUpdateInputV2,
 } from "@onepix/domain";
-import { templateBundleRefSchema } from "@onepix/domain";
 
-const projectId = `project_${"a".repeat(26)}`;
-const taskTemplateId = `task_template_${"b".repeat(26)}`;
 const renderStyleId = `render_style_${"c".repeat(26)}`;
 const timestamp = "2026-08-20T00:00:00.000Z";
 const bundle = templateBundleRefSchema.parse({
@@ -31,61 +26,47 @@ const bundle = templateBundleRefSchema.parse({
   id: "onepix.320x180.test",
   version: "1.0.0",
 });
-
-const taskTemplateCreate = {
-  description: "A concise task template.",
-  display_name: "Concise template",
-  draft: { kind: "motion", prompt: "A quiet river at dusk." },
-  project_id: projectId,
-  task_display_title: "River at dusk",
-} as const satisfies TaskTemplateCreateInputV1;
+const builtin = Object.freeze({
+  bundle,
+  canvas: { dpr: 1 as const, height: 180, width: 320 },
+  category: "image" as const,
+  compatible_inputs: ["image"] as ("image" | "video")[],
+  display_name: "Test builtin",
+  summary: "A safe builtin.",
+  tags: ["editorial"],
+  visual_traits: ["warm"],
+});
 
 const renderStyleCreate = {
   base_bundle: bundle,
   description: "A restrained style.",
   display_name: "Restrained",
-  tokens: {
-    accent: "#AA5500",
-    ink: "#112233",
-    muted: "#667788",
-    surface: "#FFFFFF",
-    title_size_px: 48,
-  },
-} as const satisfies RenderStyleCreateInputV1;
-
-function taskTemplateRecord(
-  input: TaskTemplateCreateInputV1,
-  revision = 0,
-): TaskTemplateRecordV1 {
-  return {
-    ...input,
-    created_at: timestamp,
-    revision,
-    schema_version: 1,
-    task_template_id: taskTemplateId,
-    updated_at: timestamp,
-  };
-}
+  intent: defaultRenderStyleIntent,
+  spec: defaultRenderStyleSpec,
+} as const satisfies RenderStyleCreateInputV2;
 
 function renderStyleRecord(
-  input: RenderStyleCreateInputV1,
+  input: RenderStyleCreateInputV2,
   revision = 0,
-): RenderStyleRecordV1 {
+): RenderStyleRecordV2 {
   return {
     ...input,
     bundle,
     created_at: timestamp,
     render_style_id: renderStyleId,
     revision,
-    schema_version: 1,
+    schema_version: 2,
     updated_at: timestamp,
   };
 }
 
-function context(cancellation: ToolCancellationToken = {
-  aborted: false,
-  throwIfAborted() {},
-}): ToolContext {
+function context(
+  cancellation: ToolCancellationToken = {
+    aborted: false,
+    throwIfAborted() {},
+  },
+  emit: (value: unknown) => Promise<void> = async () => undefined,
+): ToolContext {
   return {
     artifactReferences: [],
     budget: { account_id: "configuration-budget" },
@@ -97,71 +78,60 @@ function context(cancellation: ToolCancellationToken = {
     },
     cancellation,
     pipelineTaskId: "task_configuration",
-    trace: { async emit() {} },
+    trace: { emit },
     useCases: {},
   };
 }
 
 class InMemoryConfigurationPort implements AgentConfigurationManagementPort {
-  readonly taskTemplates = new Map<string, TaskTemplateRecordV1>();
-  readonly renderStyles = new Map<string, RenderStyleRecordV1>();
+  readonly renderStyles = new Map<string, RenderStyleRecordV2>();
 
-  async listTaskTemplates(project: string | undefined, cancellation: ToolCancellationToken) {
+  async listRenderStyles(
+    cancellation: ToolCancellationToken,
+  ): Promise<AgentRenderStyleCatalogV2> {
     cancellation.throwIfAborted();
-    return [...this.taskTemplates.values()].filter((record) => project === undefined || record.project_id === project);
+    return { builtins: [builtin], managed: [...this.renderStyles.values()] };
   }
 
-  async createTaskTemplate(input: TaskTemplateCreateInputV1, cancellation: ToolCancellationToken) {
-    cancellation.throwIfAborted();
-    const record = taskTemplateRecord(input);
-    this.taskTemplates.set(record.task_template_id, record);
-    return record;
-  }
-
-  async updateTaskTemplate(input: TaskTemplateUpdateInputV1, cancellation: ToolCancellationToken) {
-    cancellation.throwIfAborted();
-    const current = this.taskTemplates.get(input.task_template_id);
-    if (current === undefined || current.revision !== input.expected_revision) throw new Error("REVISION_CONFLICT");
-    const { expected_revision: _expectedRevision, ...replacement } = input;
-    const record = { ...current, ...replacement, revision: current.revision + 1, updated_at: timestamp };
-    this.taskTemplates.set(record.task_template_id, record);
-    return record;
-  }
-
-  async removeTaskTemplate(input: TaskTemplateRemoveInputV1, cancellation: ToolCancellationToken) {
-    cancellation.throwIfAborted();
-    const current = this.taskTemplates.get(input.task_template_id);
-    if (current === undefined || current.revision !== input.expected_revision) throw new Error("REVISION_CONFLICT");
-    this.taskTemplates.delete(input.task_template_id);
-    return { removed: true } as const;
-  }
-
-  async listRenderStyles(cancellation: ToolCancellationToken): Promise<AgentRenderStyleCatalogV1> {
-    cancellation.throwIfAborted();
-    return { builtins: [{ bundle, display_name: "Test builtin", summary: "A safe builtin." }], managed: [...this.renderStyles.values()] };
-  }
-
-  async createRenderStyle(input: RenderStyleCreateInputV1, cancellation: ToolCancellationToken) {
+  async createRenderStyle(
+    input: RenderStyleCreateInputV2,
+    cancellation: ToolCancellationToken,
+  ) {
     cancellation.throwIfAborted();
     const record = renderStyleRecord(input);
     this.renderStyles.set(record.render_style_id, record);
     return record;
   }
 
-  async updateRenderStyle(input: RenderStyleUpdateInputV1, cancellation: ToolCancellationToken) {
+  async updateRenderStyle(
+    input: RenderStyleUpdateInputV2,
+    cancellation: ToolCancellationToken,
+  ) {
     cancellation.throwIfAborted();
     const current = this.renderStyles.get(input.render_style_id);
-    if (current === undefined || current.revision !== input.expected_revision) throw new Error("REVISION_CONFLICT");
+    if (current === undefined || current.revision !== input.expected_revision) {
+      throw new Error("REVISION_CONFLICT");
+    }
     const { expected_revision: _expectedRevision, ...replacement } = input;
-    const record = { ...current, ...replacement, revision: current.revision + 1, updated_at: timestamp };
+    const record = {
+      ...current,
+      ...replacement,
+      revision: current.revision + 1,
+      updated_at: timestamp,
+    };
     this.renderStyles.set(record.render_style_id, record);
     return record;
   }
 
-  async removeRenderStyle(input: RenderStyleRemoveInputV1, cancellation: ToolCancellationToken) {
+  async removeRenderStyle(
+    input: RenderStyleRemoveInputV2,
+    cancellation: ToolCancellationToken,
+  ) {
     cancellation.throwIfAborted();
     const current = this.renderStyles.get(input.render_style_id);
-    if (current === undefined || current.revision !== input.expected_revision) throw new Error("REVISION_CONFLICT");
+    if (current === undefined || current.revision !== input.expected_revision) {
+      throw new Error("REVISION_CONFLICT");
+    }
     this.renderStyles.delete(input.render_style_id);
     return { removed: true } as const;
   }
@@ -169,62 +139,46 @@ class InMemoryConfigurationPort implements AgentConfigurationManagementPort {
   asPort(): AgentConfigurationManagementPort {
     return Object.freeze({
       createRenderStyle: this.createRenderStyle.bind(this),
-      createTaskTemplate: this.createTaskTemplate.bind(this),
       listRenderStyles: this.listRenderStyles.bind(this),
-      listTaskTemplates: this.listTaskTemplates.bind(this),
       removeRenderStyle: this.removeRenderStyle.bind(this),
-      removeTaskTemplate: this.removeTaskTemplate.bind(this),
       updateRenderStyle: this.updateRenderStyle.bind(this),
-      updateTaskTemplate: this.updateTaskTemplate.bind(this),
     });
   }
 }
 
-function fixture(port: AgentConfigurationManagementPort = new InMemoryConfigurationPort().asPort()) {
-  return { port, registry: new ToolRegistry(createConfigurationToolDefinitions(port)) };
-}
-
-function definition(id: string, port?: AgentConfigurationManagementPort) {
-  const resolved = fixture(port).registry.resolve({ id, version: "1.0.0" });
+function definition(id: string, port = new InMemoryConfigurationPort().asPort()) {
+  const resolved = new ToolRegistry(createConfigurationToolDefinitions(port))
+    .resolve({ id, version: "1.0.0" });
   if (resolved === undefined) throw new Error(`Missing ${id}`);
   return resolved;
 }
 
-describe("Agent configuration Tool policy", () => {
-  test("publishes exactly eight safe reads and conditional keyed local writes", () => {
-    const definitions = createConfigurationToolDefinitions(new InMemoryConfigurationPort().asPort());
-
-    expect(definitions.map(({ approval, id, idempotency, sideEffect, trace, version }) => ({ approval, id, idempotency, sideEffect, trace, version }))).toEqual([
-      { approval: "never", id: "task-template.list", idempotency: "safe", sideEffect: "none", trace: "input", version: "1.0.0" },
-      { approval: "conditional", id: "task-template.create", idempotency: "keyed", sideEffect: "local-write", trace: "summary-only", version: "1.0.0" },
-      { approval: "conditional", id: "task-template.update", idempotency: "keyed", sideEffect: "local-write", trace: "summary-only", version: "1.0.0" },
-      { approval: "conditional", id: "task-template.remove", idempotency: "keyed", sideEffect: "local-write", trace: "summary-only", version: "1.0.0" },
+describe("Agent render-style Tool policy", () => {
+  test("publishes exactly one safe read and three conditional revision-aware writes", () => {
+    const definitions = createConfigurationToolDefinitions(
+      new InMemoryConfigurationPort().asPort(),
+    );
+    expect(definitions.map(({
+      approval,
+      id,
+      idempotency,
+      sideEffect,
+      trace,
+      version,
+    }) => ({ approval, id, idempotency, sideEffect, trace, version }))).toEqual([
       { approval: "never", id: "render-style.list", idempotency: "safe", sideEffect: "none", trace: "input", version: "1.0.0" },
       { approval: "conditional", id: "render-style.create", idempotency: "keyed", sideEffect: "local-write", trace: "summary-only", version: "1.0.0" },
       { approval: "conditional", id: "render-style.update", idempotency: "keyed", sideEffect: "local-write", trace: "summary-only", version: "1.0.0" },
       { approval: "conditional", id: "render-style.remove", idempotency: "keyed", sideEffect: "local-write", trace: "summary-only", version: "1.0.0" },
     ]);
-    for (const item of definitions) {
-      try {
-        new ToolRegistry([item]);
-      } catch (error) {
-        throw new Error(`Registry rejected ${item.id}`, { cause: error });
-      }
-    }
+    for (const item of definitions) expect(() => new ToolRegistry([item])).not.toThrow();
   });
 
-  test("keeps list wrappers and all CRUD inputs strict", () => {
-    expect(taskTemplateListToolInputSchema.parse({ project_id: projectId })).toEqual({ project_id: projectId });
+  test("keeps list and every V2 mutation input strict", () => {
     expect(renderStyleListToolInputSchema.parse({})).toEqual({});
-    expect(() => taskTemplateListToolInputSchema.parse({ project_id: projectId, root_path: "/private" })).toThrow();
     expect(() => renderStyleListToolInputSchema.parse({ actor: "agent" })).toThrow();
-
-    const { project_id: _projectId, ...taskTemplateUpdate } = taskTemplateCreate;
     const { base_bundle: _baseBundle, ...renderStyleUpdate } = renderStyleCreate;
     for (const [id, validInput, invalidInput] of [
-      ["task-template.create", taskTemplateCreate, { ...taskTemplateCreate, approval_id: "forged" }],
-      ["task-template.update", { ...taskTemplateUpdate, expected_revision: 0, task_template_id: taskTemplateId }, { ...taskTemplateUpdate, expected_revision: 0, root_path: "/private", task_template_id: taskTemplateId }],
-      ["task-template.remove", { expected_revision: 0, task_template_id: taskTemplateId }, { actor: "agent", expected_revision: 0, task_template_id: taskTemplateId }],
       ["render-style.create", renderStyleCreate, { ...renderStyleCreate, credential: "forged" }],
       ["render-style.update", { ...renderStyleUpdate, expected_revision: 0, render_style_id: renderStyleId }, { ...renderStyleUpdate, expected_revision: 0, render_style_id: renderStyleId, root_path: "/private" }],
       ["render-style.remove", { expected_revision: 0, render_style_id: renderStyleId }, { actor: "agent", expected_revision: 0, render_style_id: renderStyleId }],
@@ -236,25 +190,8 @@ describe("Agent configuration Tool policy", () => {
   });
 });
 
-describe("Agent configuration Tool execution", () => {
-  test("delegates task-template revision-aware lifecycle through the in-memory boundary", async () => {
-    const memory = new InMemoryConfigurationPort();
-    const port = memory.asPort();
-    const create = definition("task-template.create", port);
-    const update = definition("task-template.update", port);
-    const remove = definition("task-template.remove", port);
-    const list = definition("task-template.list", port);
-
-    await expect(create.execute(create.inputSchema.parse(taskTemplateCreate), context())).resolves.toMatchObject({ task_template_id: taskTemplateId, revision: 0 });
-    const { project_id: _projectId, ...taskTemplateUpdate } = taskTemplateCreate;
-    const updateInput = { ...taskTemplateUpdate, expected_revision: 0, task_template_id: taskTemplateId };
-    await expect(update.execute(update.inputSchema.parse(updateInput), context())).resolves.toMatchObject({ revision: 1 });
-    await expect(update.execute(update.inputSchema.parse(updateInput), context())).rejects.toThrow("REVISION_CONFLICT");
-    await expect(list.execute(list.inputSchema.parse({ project_id: projectId }), context())).resolves.toMatchObject({ templates: [expect.objectContaining({ revision: 1 })] });
-    await expect(remove.execute(remove.inputSchema.parse({ expected_revision: 1, task_template_id: taskTemplateId }), context())).resolves.toEqual({ removed: true });
-  });
-
-  test("delegates render-style revision-aware lifecycle through the in-memory boundary", async () => {
+describe("Agent render-style Tool execution", () => {
+  test("delegates the V2 revision-aware lifecycle and returns semantic catalog data", async () => {
     const memory = new InMemoryConfigurationPort();
     const port = memory.asPort();
     const create = definition("render-style.create", port);
@@ -262,23 +199,40 @@ describe("Agent configuration Tool execution", () => {
     const remove = definition("render-style.remove", port);
     const list = definition("render-style.list", port);
 
-    await expect(create.execute(create.inputSchema.parse(renderStyleCreate), context())).resolves.toMatchObject({ render_style_id: renderStyleId, revision: 0 });
+    await expect(create.execute(create.inputSchema.parse(renderStyleCreate), context()))
+      .resolves.toMatchObject({
+        intent: defaultRenderStyleIntent,
+        render_style_id: renderStyleId,
+        revision: 0,
+        schema_version: 2,
+        spec: defaultRenderStyleSpec,
+      });
     const { base_bundle: _baseBundle, ...renderStyleUpdate } = renderStyleCreate;
-    const updateInput = { ...renderStyleUpdate, expected_revision: 0, render_style_id: renderStyleId };
-    await expect(update.execute(update.inputSchema.parse(updateInput), context())).resolves.toMatchObject({ revision: 1 });
-    await expect(update.execute(update.inputSchema.parse(updateInput), context())).rejects.toThrow("REVISION_CONFLICT");
-    await expect(list.execute(list.inputSchema.parse({}), context())).resolves.toMatchObject({ builtins: [expect.objectContaining({ display_name: "Test builtin" })], managed: [expect.objectContaining({ revision: 1 })] });
-    await expect(remove.execute(remove.inputSchema.parse({ expected_revision: 1, render_style_id: renderStyleId }), context())).resolves.toEqual({ removed: true });
+    const updateInput = {
+      ...renderStyleUpdate,
+      expected_revision: 0,
+      intent: { content_focus: "visual" as const, moods: ["warm" as const], use_cases: ["launch"] },
+      render_style_id: renderStyleId,
+    };
+    await expect(update.execute(update.inputSchema.parse(updateInput), context()))
+      .resolves.toMatchObject({ revision: 1 });
+    await expect(update.execute(update.inputSchema.parse(updateInput), context()))
+      .rejects.toThrow("REVISION_CONFLICT");
+    await expect(list.execute({}, context())).resolves.toMatchObject({
+      builtins: [expect.objectContaining({
+        compatible_inputs: ["image"],
+        display_name: "Test builtin",
+        visual_traits: ["warm"],
+      })],
+      managed: [expect.objectContaining({ revision: 1 })],
+    });
+    await expect(remove.execute({
+      expected_revision: 1,
+      render_style_id: renderStyleId,
+    }, context())).resolves.toEqual({ removed: true });
   });
 
   test.each([
-    ["task-template.list", {}],
-    ["task-template.create", taskTemplateCreate],
-    ["task-template.update", (() => {
-      const { project_id: _projectId, ...input } = taskTemplateCreate;
-      return { ...input, expected_revision: 0, task_template_id: taskTemplateId };
-    })()],
-    ["task-template.remove", { expected_revision: 0, task_template_id: taskTemplateId }],
     ["render-style.list", {}],
     ["render-style.create", renderStyleCreate],
     ["render-style.update", (() => {
@@ -288,80 +242,98 @@ describe("Agent configuration Tool execution", () => {
     ["render-style.remove", { expected_revision: 0, render_style_id: renderStyleId }],
   ] as const)("does not delegate %s after cancellation", async (id, input) => {
     const entries: string[] = [];
-    const port = cancellationPort(entries);
-    const tool = definition(id, port);
-    const cancelled: ToolCancellationToken = { aborted: true, throwIfAborted() { throw new Error("ABORTED"); } };
-
-    await expect(tool.execute(tool.inputSchema.parse(input), context(cancelled))).rejects.toThrow("ABORTED");
+    const tool = definition(id, cancellationPort(entries));
+    const cancelled: ToolCancellationToken = {
+      aborted: true,
+      throwIfAborted() { throw new Error("ABORTED"); },
+    };
+    await expect(tool.execute(tool.inputSchema.parse(input), context(cancelled)))
+      .rejects.toThrow("ABORTED");
     expect(entries).toEqual([]);
   });
 
-  test("returns only the first 500 task templates before authoritative record parsing", async () => {
-    const port = new InMemoryConfigurationPort();
-    const invalidAfterBound = { task_template_id: "invalid" } as never;
-    port.listTaskTemplates = async () => [...Array.from({ length: 500 }, () => taskTemplateRecord(taskTemplateCreate)), invalidAfterBound];
-
-    await expect(definition("task-template.list", port.asPort()).execute({}, context())).resolves.toMatchObject({
-      templates: Array.from({ length: 500 }, () => expect.any(Object)),
-    });
-  });
-
-  test("returns only the first 500 builtin and managed render styles before validation", async () => {
+  test("bounds both catalog arrays before validating later entries", async () => {
     const port = new InMemoryConfigurationPort();
     const validManaged = renderStyleRecord(renderStyleCreate);
     port.listRenderStyles = async () => ({
-      builtins: [...Array.from({ length: 500 }, () => ({ bundle, display_name: "Test builtin", summary: "A safe builtin." })), { bundle, display_name: "", summary: "invalid after bound" }],
-      managed: [...Array.from({ length: 500 }, () => validManaged), { render_style_id: "invalid" } as never],
+      builtins: [
+        ...Array.from({ length: 500 }, () => builtin),
+        { ...builtin, display_name: "" },
+      ],
+      managed: [
+        ...Array.from({ length: 500 }, () => validManaged),
+        { render_style_id: "invalid" } as never,
+      ],
     });
-
-    await expect(definition("render-style.list", port.asPort()).execute({}, context())).resolves.toMatchObject({
-      builtins: Array.from({ length: 500 }, () => expect.any(Object)),
-      managed: Array.from({ length: 500 }, () => expect.any(Object)),
-    });
+    await expect(definition("render-style.list", port.asPort()).execute({}, context()))
+      .resolves.toMatchObject({
+        builtins: Array.from({ length: 500 }, () => expect.any(Object)),
+        managed: Array.from({ length: 500 }, () => expect.any(Object)),
+      });
   });
 
-  test("rejects extra, inherited, and accessor-based configuration-port authority", () => {
+  test("rejects extra, inherited, and accessor-based port authority", () => {
     const memory = new InMemoryConfigurationPort();
     const port = memory.asPort();
     const accessorPort = { ...port };
-    Object.defineProperty(accessorPort, "listTaskTemplates", {
-      get() { return port.listTaskTemplates; },
+    Object.defineProperty(accessorPort, "listRenderStyles", {
+      get() { return port.listRenderStyles; },
     });
-
-    expect(() => createConfigurationToolDefinitions({ ...port, extra: async () => undefined } as never)).toThrow("Invalid Agent configuration port");
-    expect(() => createConfigurationToolDefinitions(memory as never)).toThrow("Invalid Agent configuration port");
-    expect(() => createConfigurationToolDefinitions(accessorPort)).toThrow("Invalid Agent configuration port");
+    expect(() => createConfigurationToolDefinitions({
+      ...port,
+      extra: async () => undefined,
+    } as never)).toThrow("Invalid Agent configuration port");
+    expect(() => createConfigurationToolDefinitions(memory as never))
+      .toThrow("Invalid Agent configuration port");
+    expect(() => createConfigurationToolDefinitions(accessorPort))
+      .toThrow("Invalid Agent configuration port");
   });
 
-  test("captures configuration callables once instead of observing live replacement", async () => {
+  test("captures callables once and validates outputs before returning them", async () => {
     const memory = new InMemoryConfigurationPort();
     const port = { ...memory.asPort() };
     const definitions = createConfigurationToolDefinitions(port);
-    port.createTaskTemplate = async () => { throw new Error("replaced"); };
+    port.createRenderStyle = async () => { throw new Error("replaced"); };
+    await expect(definitions[1].execute(renderStyleCreate, context()))
+      .resolves.toMatchObject({ render_style_id: renderStyleId });
 
-    await expect(definitions[1].execute(taskTemplateCreate, context())).resolves.toMatchObject({
-      task_template_id: taskTemplateId,
-    });
-  });
-
-  test("rejects malformed port responses at the public boundary", async () => {
     const invalidPort = new InMemoryConfigurationPort();
     invalidPort.createRenderStyle = async () => ({ render_style_id: renderStyleId } as never);
-    await expect(definition("render-style.create", invalidPort.asPort()).execute(renderStyleCreate, context())).rejects.toThrow();
+    await expect(definition("render-style.create", invalidPort.asPort())
+      .execute(renderStyleCreate, context())).rejects.toThrow();
+  });
+
+  test("emits only a bounded mutation identity summary", async () => {
+    const emit = vi.fn(async () => undefined);
+    const create = definition("render-style.create");
+    await create.execute(renderStyleCreate, context(undefined, emit));
+    expect(emit).toHaveBeenCalledWith({
+      record_id: renderStyleId,
+      revision: 0,
+      tool_operation: "render-style.create",
+    });
+    expect(JSON.stringify(emit.mock.calls)).not.toContain("A restrained style");
   });
 });
 
 function cancellationPort(entries: string[]): AgentConfigurationManagementPort {
-  const task = taskTemplateRecord(taskTemplateCreate);
   const style = renderStyleRecord(renderStyleCreate);
   return Object.freeze({
-    async createRenderStyle() { entries.push("createRenderStyle"); return style; },
-    async createTaskTemplate() { entries.push("createTaskTemplate"); return task; },
-    async listRenderStyles() { entries.push("listRenderStyles"); return { builtins: [], managed: [] }; },
-    async listTaskTemplates() { entries.push("listTaskTemplates"); return []; },
-    async removeRenderStyle() { entries.push("removeRenderStyle"); return { removed: true } as const; },
-    async removeTaskTemplate() { entries.push("removeTaskTemplate"); return { removed: true } as const; },
-    async updateRenderStyle() { entries.push("updateRenderStyle"); return style; },
-    async updateTaskTemplate() { entries.push("updateTaskTemplate"); return task; },
+    async createRenderStyle() {
+      entries.push("createRenderStyle");
+      return style;
+    },
+    async listRenderStyles() {
+      entries.push("listRenderStyles");
+      return { builtins: [], managed: [] };
+    },
+    async removeRenderStyle() {
+      entries.push("removeRenderStyle");
+      return { removed: true } as const;
+    },
+    async updateRenderStyle() {
+      entries.push("updateRenderStyle");
+      return style;
+    },
   });
 }

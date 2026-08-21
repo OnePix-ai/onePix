@@ -7,6 +7,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import {
   agentConfigurationPlanningRequestSchema,
+  configurationCatalogDigest,
   createAgentConfigurationPlan,
 } from "@onepix/agent-contracts";
 import {
@@ -30,9 +31,16 @@ import {
 import { createUtilityConfigurationCapabilities } from "../../src/utility/agent/configuration-capabilities.js";
 import { createE2eConfigurationPlanningFixture } from "../../src/utility/agent/e2e-fixture-configuration-planning.js";
 
-const CATALOG = "5917a997e4268d541b0993788f7d77f4108e2d5c7c7efc0dc9423f12d011f70b";
 const STEP = `cfgstep_${"1".repeat(32)}`;
 const budget = { max_approval_points: 1, max_cost_microunits: 0, max_time_ms: 60_000, max_tool_calls: 1 };
+const snapshotWithoutDigest = Object.freeze({
+  library_records: [],
+  query: { library_scope: "global" as const },
+  render_style_builtins: [],
+  render_styles: [],
+  schema_version: 1 as const,
+});
+const CATALOG = await configurationCatalogDigest(snapshotWithoutDigest);
 
 function command(execute = vi.fn(async () => ({ record_id: "memory.proposed", revision: 1, status: "applied" as const }))): AgentCommandDefinition<z.infer<typeof libraryDraftUpsertToolInputSchema>, { record_id: string; revision: number; status: "applied" }> {
   return {
@@ -51,12 +59,7 @@ function command(execute = vi.fn(async () => ({ record_id: "memory.proposed", re
 function snapshot() {
   return {
     catalog_digest: CATALOG,
-    library_records: [],
-    query: { library_scope: "global" },
-    render_style_builtins: [],
-    render_styles: [],
-    schema_version: 1 as const,
-    task_templates: [],
+    ...snapshotWithoutDigest,
   };
 }
 
@@ -75,19 +78,19 @@ describe("Utility ConfigurationAgent", () => {
       budget,
       catalog: snapshot(),
       commands: [{
-        command: { id: "task-template.list", version: "1.0.0" },
-        description: "List task templates.",
+        command: { id: "render-style.list", version: "1.0.0" },
+        description: "List render styles.",
         input_schema: { additionalProperties: false, properties: {}, type: "object" },
         side_effect: "none",
       }],
-      goal: "List task templates.",
+      goal: "List render styles.",
       schema_version: 1,
     });
     const first = await fixture.propose(request, { signal: new AbortController().signal });
     const second = await fixture.propose(request, { signal: new AbortController().signal });
     expect(second).toEqual(first);
     expect(first.steps).toEqual([{
-      command: { id: "task-template.list", version: "1.0.0" },
+      command: { id: "render-style.list", version: "1.0.0" },
       depends_on: [],
       input: {},
       step_id: `cfgstep_${"0".repeat(31)}1`,
@@ -254,12 +257,6 @@ describe("Utility ConfigurationAgent", () => {
           async remove() { throw new Error("unused"); },
           async update() { throw new Error("unused"); },
         },
-        taskTemplates: {
-          async create() { throw new Error("unused"); },
-          async list() { return []; },
-          async remove() { throw new Error("unused"); },
-          async update() { throw new Error("unused"); },
-        },
         trace: { async emit() {} },
       });
       const skill = {
@@ -366,12 +363,6 @@ describe("Utility ConfigurationAgent", () => {
         async list() { return { builtins: [], managed: [] }; },
         async remove() { throw new Error("unexpected render effect"); },
         async update() { throw new Error("unexpected render effect"); },
-      },
-      taskTemplates: {
-        async create() { throw new Error("unexpected template effect"); },
-        async list() { return []; },
-        async remove() { throw new Error("unexpected template effect"); },
-        async update() { throw new Error("unexpected template effect"); },
       },
       trace: { async emit() {} },
     });

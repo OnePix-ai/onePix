@@ -281,7 +281,6 @@ function configurationLearningContext(
     : { kind: "project" as const, project_id: trusted.library_scope };
   const commandByKey = new Map<string, { readonly id: string; readonly version: string }>();
   const templateBundles = new Map<string, unknown>();
-  const taskTemplates = new Map<string, unknown>();
   const renderStyles = new Map<string, unknown>();
   const configurationFacts = new Map<string, unknown>();
   const retainFact = (fact: Readonly<Record<string, unknown>>) => {
@@ -290,34 +289,7 @@ function configurationLearningContext(
   for (const step of plan.steps) {
     commandByKey.set(commandKey(step.command), step.command);
     const input = plainInput(step.input);
-    if (step.command.id === "task-template.list") {
-      assertProjectInputScope(input.project_id, trusted.project_id);
-      retainFact({ command: step.command.id, ...(trusted.project_id === undefined ? {} : { project_id: trusted.project_id }) });
-    } else if (step.command.id === "task-template.create") {
-      assertProjectInputScope(input.project_id, trusted.project_id);
-      if (trusted.project_id === undefined) throw scopeDrift();
-      retainFact({ command: step.command.id, project_id: trusted.project_id });
-    } else if (step.command.id === "task-template.update" || step.command.id === "task-template.remove") {
-      const member = exactMember(
-        catalog.task_templates,
-        "task_template_id",
-        input.task_template_id,
-        input.expected_revision,
-      );
-      if (trusted.project_id === undefined || member.project_id !== trusted.project_id) throw scopeDrift();
-      const fact = {
-        command: step.command.id,
-        expected_revision: member.revision,
-        project_id: member.project_id,
-        task_template_id: member.task_template_id,
-      };
-      retainFact(fact);
-      taskTemplates.set(member.task_template_id, {
-        project_id: member.project_id,
-        revision: member.revision,
-        task_template_id: member.task_template_id,
-      });
-    } else if (step.command.id === "render-style.list") {
+    if (step.command.id === "render-style.list") {
       retainFact({ command: step.command.id });
     } else if (step.command.id === "render-style.create") {
       const bundle = input.base_bundle;
@@ -384,7 +356,6 @@ function configurationLearningContext(
     render_styles: [...renderStyles.values()],
     schema_version: 1 as const,
     skills: [{ id: "configuration-management", version: "1.0.0" as const }],
-    task_templates: [...taskTemplates.values()],
     template_bundles: [...templateBundles.values()],
   });
 }
@@ -393,10 +364,6 @@ function catalogLibraryKind(recordKind: unknown): "knowledge" | "memory" | "skil
   if (recordKind === "memory" || recordKind === "skill") return recordKind;
   if (recordKind === "knowledge-collection" || recordKind === "knowledge-document") return "knowledge";
   throw catalogMembershipFailure();
-}
-
-function assertProjectInputScope(actual: unknown, expected: string | undefined): void {
-  if (actual !== expected) throw scopeDrift();
 }
 
 function assertLibraryInputScope(actual: unknown, expected: string): void {

@@ -41,7 +41,6 @@ function context() {
     render_styles: [],
     schema_version: 1,
     skills: [{ id: "script-to-video", version: "1.0.0" }],
-    task_templates: [],
     template_bundles: [{
       digest: "a".repeat(64),
       id: "onepix.16x9.editorial",

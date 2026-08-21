@@ -54,7 +54,6 @@ function request(): AgentConfigurationPlanningRequestV1 {
       render_style_builtins: [],
       render_styles: [],
       schema_version: 1,
-      task_templates: [],
     },
     commands: [{
       command: { id: "library.draft-upsert", version: "1.0.0" },

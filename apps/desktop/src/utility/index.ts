@@ -24,7 +24,6 @@ import {
 import {
   DefaultTaskCoordinator,
   RenderStyleService,
-  TaskTemplateService,
   type JsonValue,
 } from "@onepix/application";
 import {
@@ -69,7 +68,6 @@ import {
   FsProjectOutputIntentStore,
   FsProjectRepository,
   FsRenderStyleRepository,
-  FsTaskTemplateRepository,
   LegacyHistoryImporter,
   FsProviderSnapshotStore,
   FsTaskStore,
@@ -308,7 +306,6 @@ const {
   projectLeasesRoot: projectLeaseRoot,
   projectsRoot,
   renderStylesRoot,
-  taskTemplatesRoot,
   tasksRoot,
 } = layout;
 await mkdir(mediaRoot, { mode: 0o700, recursive: true });
@@ -386,13 +383,6 @@ const projectOutputPublisher = new ProjectOutputPublisher({
 const taskResourceStore = new TaskResourceStore(tasksRoot);
 const artifactManifest = new StandardArtifactManifestRegistry();
 const renderStyles = new FsRenderStyleRepository(renderStylesRoot);
-const taskTemplates = new FsTaskTemplateRepository(taskTemplatesRoot);
-const taskTemplateService = new TaskTemplateService({
-  clock,
-  nextTaskTemplateId: () => `task_template_${randomBytes(13).toString("hex")}`,
-  projects: projectRepository,
-  templates: taskTemplates,
-});
 const renderStyleService = new RenderStyleService({
   builtins: new ImmutableTemplateCatalog(resourcesRoot),
   clock,
@@ -1057,7 +1047,6 @@ const configurationCapabilities = createUtilityConfigurationCapabilities({
     },
   }),
   renderStyles: renderStyleService,
-  taskTemplates: taskTemplateService,
   trace: new FileAgentTraceSink(agentRoot),
 });
 const agentToolDefinitions = Object.freeze([
@@ -1283,12 +1272,6 @@ createUtilityRuntime(utilityPort, clock, {
       remove: (input, signal) => renderStyleService.remove(input, signal),
       update: (input, signal) => renderStyleService.update(input, signal),
     },
-    taskTemplates: {
-      create: (input, signal) => taskTemplateService.create(input, signal),
-      list: (projectId, signal) => taskTemplateService.list(projectId, signal),
-      remove: (input, signal) => taskTemplateService.remove(input, signal),
-      update: (input, signal) => taskTemplateService.update(input, signal),
-    },
   },
   coordinator,
   credentialBridge,
@@ -1331,10 +1314,6 @@ async function createAgentToolMetadata(
     "render-style.list": "List bounded builtin and managed render styles.",
     "render-style.remove": "Remove a managed render style at an exact revision.",
     "render-style.update": "Update a managed render style at an exact revision.",
-    "task-template.create": "Create a bounded project-owned task template.",
-    "task-template.list": "List bounded project-owned task templates.",
-    "task-template.remove": "Remove a task template at an exact revision.",
-    "task-template.update": "Update a task template at an exact revision.",
     "media.process": "Process bounded local media through the existing Pipeline Tool boundary.",
     "media.render": "Render a bounded preview through the existing Pipeline Tool boundary.",
     "speech.synthesize": "Synthesize approved speech through the existing Pipeline Tool boundary.",

@@ -5,15 +5,16 @@ import type {
 } from "@onepix/application";
 import type {
   RendererCapabilityCatalog,
+  TaskCreationConfigurationV1,
   TemplateSummary,
 } from "@onepix/contracts";
 import {
-  defaultTaskTemplateDraft,
+  defaultTaskCreationDraft,
   templateBundleRefSchema,
   type PipelineRequestV1,
   type ResourceRef,
   type TaskId,
-  type TaskTemplateDraftV1,
+  type TaskCreationDraftV1,
   type TemplateBundleRef,
 } from "@onepix/domain";
 import { Music, Play, Upload } from "lucide-react";
@@ -22,6 +23,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
 import {
+  matchesTemplateBundle,
   matchesTemplateEntry,
   type TemplateEntryRequest,
 } from "../templates/template-entry.js";
@@ -34,6 +36,10 @@ import {
 } from "../providers/VoiceSelect.js";
 import { createQuickCreatePipelineRequest } from "./quick-create-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import {
+  resolveTaskCreationSelection,
+  type TaskCreationSelectionSlot,
+} from "./task-creation-preset.js";
 import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
 type Api = WorkspaceScopedOnePixApi;
@@ -49,8 +55,10 @@ export interface QuickCreateFormProps {
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
-  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "script" }>;
+  readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "script" }>;
+  readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "script" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -65,8 +73,10 @@ export function QuickCreateForm({
   capabilityCatalog,
   capabilityCatalogLoading,
   fileReference,
+  initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
+  omittedSelections = [],
   onStartFailed,
   onStarted,
   onStarting,
@@ -75,7 +85,7 @@ export function QuickCreateForm({
   utilityReady,
 }: QuickCreateFormProps): React.JSX.Element {
   const { t } = useI18n();
-  const draft = initialDraft ?? defaultTaskTemplateDraft("script");
+  const draft = initialDraft ?? defaultTaskCreationDraft("script");
   const [bgm, setBgm] = useState<SelectedAudio>();
   const [bgmMode, setBgmMode] = useState<"loop" | "truncate">(draft.bgm_mode);
   const [bgmVolume, setBgmVolume] = useState(draft.bgm_volume);
@@ -151,10 +161,24 @@ export function QuickCreateForm({
           return;
         }
         const visible = candidates.filter((template) => !template.hidden);
-        const requested = templateEntry === undefined
-          ? undefined
-          : visible.find((template) => matchesTemplateEntry(template, templateEntry));
+        const requested = initialConfiguration === undefined
+          ? templateEntry === undefined
+            ? undefined
+            : visible.find((template) => matchesTemplateEntry(template, templateEntry))
+          : visible.find((template) =>
+            template.id === initialConfiguration.template.id &&
+            template.version === initialConfiguration.template.version &&
+            template.digest === initialConfiguration.template.digest
+        );
         setTemplates(visible);
+        if (
+          requested === undefined &&
+          (initialConfiguration !== undefined || templateEntry !== undefined)
+        ) {
+          updateTemplateSelection("", visible);
+          setError("tasks.error.sourceStyleUnavailable");
+          return;
+        }
         const current = selectionKeyRef.current;
         updateTemplateSelection(
           requested === undefined && visible.some((template) => templateKey(template) === current)
@@ -172,7 +196,7 @@ export function QuickCreateForm({
         }
       },
     );
-  }, [api, templateEntry, updateTemplateSelection]);
+  }, [api, initialConfiguration, templateEntry, updateTemplateSelection]);
 
   useEffect(() => {
     const generation = ++prepareGeneration.current;
@@ -240,6 +264,7 @@ export function QuickCreateForm({
     api.providers,
     speechSelection,
     isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
+    initialConfiguration?.speech.voice_id,
   );
 
   const selectAudio = useCallback(async (slot: "bgm" | "reference") => {
@@ -315,6 +340,13 @@ export function QuickCreateForm({
           voice.voiceId,
         ),
         template: templateRef(selectedTemplate),
+        template_params: templateEntry !== undefined &&
+            matchesTemplateEntry(selectedTemplate, templateEntry)
+          ? templateEntry.parameters
+          : initialConfiguration !== undefined &&
+              matchesTemplateBundle(selectedTemplate, initialConfiguration.template)
+          ? initialConfiguration.template_params
+          : undefined,
         text,
         text_selection: textSelection,
         ...(title.trim().length === 0 ? {} : { title }),
@@ -432,7 +464,11 @@ export function QuickCreateForm({
         )}
         <label className="field-label">
           <span>{t("tasks.template")}</span>
-          <select disabled={controlsDisabled || templates.length === 0} onChange={(event) => updateTemplateSelection(event.currentTarget.value, templates)} value={selectionKey}>
+          <select disabled={controlsDisabled || templates.length === 0} onChange={(event) => {
+            updateTemplateSelection(event.currentTarget.value, templates);
+            if (error === "tasks.error.sourceStyleUnavailable") setError(undefined);
+          }} value={selectionKey}>
+            {selectionKey === "" ? <option value="">—</option> : null}
             {templates.map((template) => (
               <option key={templateKey(template)} value={templateKey(template)}>{template.displayName}</option>
             ))}
@@ -440,7 +476,12 @@ export function QuickCreateForm({
         </label>
         <CapabilityProfileSelect
           capability="text"
-          defaultSelection={capabilityCatalog.defaults.text}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.text_selection,
+            fallback: capabilityCatalog.defaults.text,
+            omittedSelections,
+            slot: "script.text",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("tasks.script")} provider`}
@@ -449,7 +490,12 @@ export function QuickCreateForm({
         />
         <CapabilityProfileSelect
           capability="speech"
-          defaultSelection={capabilityCatalog.defaults.speech}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.speech.selection,
+            fallback: capabilityCatalog.defaults.speech,
+            omittedSelections,
+            slot: "script.speech",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={t("tasks.speech")}
@@ -480,7 +526,14 @@ export function QuickCreateForm({
         {visualMode === "registered" && visualCapability !== undefined ? (
           <CapabilityProfileSelect
             capability={visualCapability}
-            defaultSelection={capabilityCatalog.defaults[visualCapability]}
+            defaultSelection={resolveTaskCreationSelection({
+              configured: initialConfiguration?.visual.mode === "provider"
+                ? initialConfiguration.visual.selection
+                : undefined,
+              fallback: capabilityCatalog.defaults[visualCapability],
+              omittedSelections,
+              slot: "script.visual",
+            })}
             disabled={controlsDisabled || capabilityCatalogLoading}
             entries={capabilityCatalog.entries}
             label={t("tasks.visualWorkflow")}

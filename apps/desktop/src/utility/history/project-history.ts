@@ -35,6 +35,8 @@ import {
 } from "@onepix/pipelines";
 import type { HistoryStoredBundle } from "@onepix/persistence";
 
+import { projectTaskCreationPreset } from "./task-creation-preset.js";
+
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "interrupted"]);
 const PIPELINE_TITLES: Readonly<Record<string, string>> = Object.freeze({
   "action-transfer": "Action Transfer",
@@ -60,8 +62,10 @@ interface ProjectionCore {
 
 export interface HistoryProjectionContext {
   readonly display_title?: string;
+  readonly project_available?: boolean;
   readonly project_id?: ProjectId;
   readonly resource_usage?: TaskResourceUsageV1;
+  readonly workspace_available?: boolean;
 }
 
 export function projectHistoryBundle(
@@ -73,6 +77,7 @@ export function projectHistoryBundle(
   const finalMedia = projectFinalMedia(bundle, output.final_path);
   const frames = projectFrames(bundle.storyboard, bundle.artifacts);
   const terminalDiagnostic = projectTerminalDiagnostic(bundle.run, bundle.events);
+  const creationPreset = projectTaskCreationPreset(bundle, context);
   const persistenceWarning = output.persistence_warning ||
     (bundle.run.status === "completed" && bundle.metadata === undefined);
   const duration = output.duration_seconds ?? storyboardDuration(bundle.storyboard);
@@ -91,6 +96,7 @@ export function projectHistoryBundle(
     ...(context.project_id === undefined ? {} : { project_id: context.project_id }),
     resumable: bundle.run.status === "interrupted",
     schema_version: 1,
+    similar_task_available: creationPreset !== undefined,
     status: bundle.run.status,
     task_id: bundle.run.task_id,
     title: context.display_title ?? core.title,
@@ -98,6 +104,7 @@ export function projectHistoryBundle(
   });
 
   return historyUtilityDetailSchema.parse({
+    ...(creationPreset === undefined ? {} : { creation_preset: creationPreset }),
     delete_eligible: isTerminal,
     export_eligible: summary.export_available,
     facts: core.facts,
@@ -131,6 +138,7 @@ export function projectUnavailableHistorySummary(
     ...(context.project_id === undefined ? {} : { project_id: context.project_id }),
     resumable: run.status === "interrupted",
     schema_version: 1,
+    similar_task_available: false,
     status: run.status,
     task_id: run.task_id,
     title: context.display_title ?? pipelineTitle(run.pipeline_id),

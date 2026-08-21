@@ -1,6 +1,7 @@
 import {
   createImageToVideoInput,
   type CapabilitySelection,
+  type ImageToVideoInputV2,
 } from "@onepix/application";
 import {
   pipelineRequestSchema,
@@ -15,6 +16,7 @@ import {
 export interface ImageToVideoPipelineRequestDraft {
   readonly catalog: readonly RendererCapabilityCatalogEntry[];
   readonly images: readonly ResourceRef[];
+  readonly parameters?: ImageToVideoInputV2["parameters"];
   readonly prompt: string;
   readonly selection: CapabilitySelection;
 }
@@ -30,7 +32,7 @@ export function createImageToVideoPipelineRequest(
   return pipelineRequestSchema.parse({
     input: createImageToVideoInput({
       images: draft.images,
-      parameters: {},
+      parameters: draft.parameters ?? {},
       prompt: draft.prompt,
       schema_version: 2,
       selection,

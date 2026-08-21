@@ -8,7 +8,6 @@ import {
   projectIdSchema,
   renderStyleIdSchema,
   skillReferenceSchema,
-  taskTemplateIdSchema,
   templateBundleRefSchema,
   toolReferenceSchema,
 } from "@onepix/domain";
@@ -123,12 +122,6 @@ const learningLibraryScopeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("project"), project_id: projectIdSchema }).strict(),
 ]);
 
-const learningTaskTemplateReferenceSchema = z.object({
-  project_id: projectIdSchema,
-  revision: z.number().int().safe().nonnegative(),
-  task_template_id: taskTemplateIdSchema,
-}).strict();
-
 const learningRenderStyleReferenceSchema = z.discriminatedUnion("kind", [
   z.object({ bundle: templateBundleRefSchema, kind: z.literal("compiled-bundle") }).strict(),
   z.object({
@@ -141,10 +134,6 @@ const learningRenderStyleReferenceSchema = z.discriminatedUnion("kind", [
 const learningRevisionSchema = z.number().int().safe().nonnegative();
 const learningRecordIdSchema = z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u);
 const learningConfigurationCommandIds = new Set([
-  "task-template.list",
-  "task-template.create",
-  "task-template.update",
-  "task-template.remove",
   "render-style.list",
   "render-style.create",
   "render-style.update",
@@ -154,20 +143,6 @@ const learningConfigurationCommandIds = new Set([
   "library.change-request",
 ]);
 const learningConfigurationFactSchema = z.discriminatedUnion("command", [
-  z.object({ command: z.literal("task-template.list"), project_id: projectIdSchema.optional() }).strict(),
-  z.object({ command: z.literal("task-template.create"), project_id: projectIdSchema }).strict(),
-  z.object({
-    command: z.literal("task-template.update"),
-    expected_revision: learningRevisionSchema,
-    project_id: projectIdSchema,
-    task_template_id: taskTemplateIdSchema,
-  }).strict(),
-  z.object({
-    command: z.literal("task-template.remove"),
-    expected_revision: learningRevisionSchema,
-    project_id: projectIdSchema,
-    task_template_id: taskTemplateIdSchema,
-  }).strict(),
   z.object({ command: z.literal("render-style.list") }).strict(),
   z.object({
     base_bundle: templateBundleRefSchema,
@@ -213,13 +188,11 @@ const agentLearningContextDataSchema = z.object({
   render_styles: z.array(learningRenderStyleReferenceSchema).max(64),
   schema_version: z.literal(1),
   skills: z.array(skillReferenceSchema).min(1).max(64),
-  task_templates: z.array(learningTaskTemplateReferenceSchema).max(64),
   template_bundles: z.array(templateBundleRefSchema).max(64),
 }).strict().superRefine((context, refinement) => {
   assertUniqueReferences(context.admitted_commands, "Learning context contains a duplicate command", refinement);
   assertUniqueReferences(context.skills, "Learning context contains a duplicate Skill", refinement);
   assertUniqueReferences(context.template_bundles, "Learning context contains a duplicate template bundle", refinement, (entry) => `${entry.id}@${entry.version}:${entry.digest}`);
-  assertUniqueReferences(context.task_templates, "Learning context contains a duplicate task template", refinement, (entry) => entry.task_template_id);
   assertUniqueReferences(context.render_styles, "Learning context contains a duplicate render style", refinement, (entry) => entry.kind === "managed"
     ? `managed:${entry.render_style_id}`
     : `compiled:${entry.bundle.id}@${entry.bundle.version}:${entry.bundle.digest}`);
@@ -256,53 +229,6 @@ const agentLearningContextDataSchema = z.object({
       code: "custom",
       message: "Learning context configuration fact scope drifted from its trusted scope",
     });
-  }
-  const taskFactProjects = context.configuration_facts.flatMap((fact) => {
-    switch (fact.command) {
-      case "task-template.list":
-        return fact.project_id === undefined ? [] : [fact.project_id];
-      case "task-template.create":
-      case "task-template.update":
-      case "task-template.remove":
-        return [fact.project_id];
-      default:
-        return [];
-    }
-  });
-  const trustedProjectId = context.library_scope.kind === "project"
-    ? context.library_scope.project_id
-    : undefined;
-  if (
-    taskFactProjects.length > 0 &&
-    (trustedProjectId === undefined || taskFactProjects.some((projectId) => projectId !== trustedProjectId))
-  ) {
-    refinement.addIssue({
-      code: "custom",
-      message: "Learning context task-template fact drifted from its trusted scope",
-    });
-  }
-  if (
-    context.library_scope.kind === "project" &&
-    context.configuration_facts.some((fact) => fact.command === "task-template.list" && fact.project_id === undefined)
-  ) {
-    refinement.addIssue({
-      code: "custom",
-      message: "Learning context task-template list fact drifted from its trusted scope",
-    });
-  }
-  if (context.task_templates.length > 0) {
-    const scope = context.library_scope;
-    if (scope.kind !== "project") {
-      refinement.addIssue({
-        code: "custom",
-        message: "Learning context task templates require the same trusted project scope",
-      });
-    } else if (context.task_templates.some((entry) => entry.project_id !== scope.project_id)) {
-      refinement.addIssue({
-        code: "custom",
-        message: "Learning context task template project drifted from its trusted scope",
-      });
-    }
   }
 });
 

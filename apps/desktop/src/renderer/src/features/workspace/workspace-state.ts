@@ -12,8 +12,7 @@ export type ConfigurationDestination =
   | "memory"
   | "settings"
   | "skills"
-  | "styles"
-  | "templates";
+  | "styles";
 
 export type WorkspaceDestination =
   | { readonly kind: "new-task" }
@@ -24,7 +23,6 @@ export type WorkspaceDestination =
     readonly kind: "task";
     readonly task_id: TaskId;
   }
-  | { readonly kind: "templates" }
   | {
     readonly kind: "configuration";
     readonly section: ConfigurationDestination;
@@ -69,7 +67,12 @@ export type WorkspaceAction =
   | {
     readonly display_title: string;
     readonly project_id: ProjectId;
-    readonly type: "new-task.started-for-project" | "new-task.started-from-template";
+    readonly type: "new-task.started-for-project";
+  }
+  | {
+    readonly display_title: string;
+    readonly project_id?: ProjectId;
+    readonly type: "new-task.started-from-history";
   }
   | { readonly type: "new-task.title-changed"; readonly display_title: string }
   | { readonly type: "panels.reset"; readonly viewport_width: number }
@@ -326,7 +329,6 @@ export function reduceWorkspaceState(
         newTask: freshNewTask(state.newTask.draftRevision + 1),
       };
     case "new-task.started-for-project":
-    case "new-task.started-from-template":
       return state.newTask.locked
         ? state
         : {
@@ -337,6 +339,19 @@ export function reduceWorkspaceState(
             display_title: action.display_title,
             output_policy: "project",
             project_id: action.project_id,
+          }),
+        };
+    case "new-task.started-from-history":
+      return state.newTask.locked
+        ? state
+        : {
+          ...state,
+          destination: { kind: "new-task" },
+          drawer: undefined,
+          newTask: freshNewTask(state.newTask.draftRevision + 1, {
+            display_title: action.display_title,
+            output_policy: action.project_id === undefined ? "global" : "project",
+            ...(action.project_id === undefined ? {} : { project_id: action.project_id }),
           }),
         };
     case "new-task.title-changed":

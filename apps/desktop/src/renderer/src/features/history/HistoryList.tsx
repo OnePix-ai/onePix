@@ -1,6 +1,7 @@
 import {
   ChevronRight,
   FolderInput,
+  Plus,
   RotateCcw,
 } from "lucide-react";
 import type {
@@ -27,6 +28,7 @@ export interface HistoryListProps {
   readonly error: string | undefined;
   readonly loading: boolean;
   readonly onImport: () => void;
+  readonly onCreateSimilar?: (taskId: TaskId) => void;
   readonly onQueryChange: (query: HistoryListQueryV1) => void;
   readonly onRetry: () => void;
   readonly onSelect: (taskId: TaskId) => void;
@@ -40,6 +42,7 @@ export function HistoryList({
   error,
   loading,
   onImport,
+  onCreateSimilar,
   onQueryChange,
   onRetry,
   onSelect,
@@ -98,6 +101,7 @@ export function HistoryList({
             <li key={item.task_id}>
               <HistoryRow
                 item={item}
+                {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
                 onSelect={onSelect}
                 selected={item.task_id === selectedTaskId}
               />
@@ -142,45 +146,60 @@ export function HistoryList({
 
 function HistoryRow({
   item,
+  onCreateSimilar,
   onSelect,
   selected,
 }: {
   readonly item: HistoryTaskSummaryV1;
+  readonly onCreateSimilar?: (taskId: TaskId) => void;
   readonly onSelect: (taskId: TaskId) => void;
   readonly selected: boolean;
 }): React.JSX.Element {
   const { t } = useI18n();
   const timestamp = item.completed_at ?? item.updated_at;
   return (
-    <button
-      aria-current={selected ? "true" : undefined}
-      aria-label={t("history.open", { title: item.title })}
-      className="history-row"
-      data-history-task-id={item.task_id}
-      onClick={() => onSelect(item.task_id)}
-      type="button"
-    >
-      <span className={`history-status history-status--${item.status}`}>
-        {historyStatusLabel(item.status, t)}
-      </span>
-      <span className="history-row-main">
-        <strong>{item.title}</strong>
-        <span className="history-row-meta">
-          <span>{historyPipelineLabel(item.pipeline_id, t)}</span>
-          <time dateTime={timestamp}>{formatHistoryTimestamp(timestamp, t("common.unavailable"))}</time>
-          {item.duration_seconds === null
-            ? null
-            : <span>{formatHistoryDuration(item.duration_seconds, t("common.unavailable"))}</span>}
-          <span>{t("history.frameCount", { count: item.frame_count })}</span>
+    <div className="history-row-shell">
+      <button
+        aria-current={selected ? "true" : undefined}
+        aria-label={t("history.open", { title: item.title })}
+        className="history-row"
+        data-history-task-id={item.task_id}
+        onClick={() => onSelect(item.task_id)}
+        type="button"
+      >
+        <span className={`history-status history-status--${item.status}`}>
+          {historyStatusLabel(item.status, t)}
         </span>
-        <span className="history-row-flags">
-          {item.persistence_warning ? <span>{t("history.storageWarning")}</span> : null}
-          {item.resumable ? <span>{t("history.resumable")}</span> : null}
-          {item.has_final_video ? <span>{t("history.finalVideo")}</span> : null}
+        <span className="history-row-main">
+          <strong>{item.title}</strong>
+          <span className="history-row-meta">
+            <span>{historyPipelineLabel(item.pipeline_id, t)}</span>
+            <time dateTime={timestamp}>{formatHistoryTimestamp(timestamp, t("common.unavailable"))}</time>
+            {item.duration_seconds === null
+              ? null
+              : <span>{formatHistoryDuration(item.duration_seconds, t("common.unavailable"))}</span>}
+            <span>{t("history.frameCount", { count: item.frame_count })}</span>
+          </span>
+          <span className="history-row-flags">
+            {item.persistence_warning ? <span>{t("history.storageWarning")}</span> : null}
+            {item.resumable ? <span>{t("history.resumable")}</span> : null}
+            {item.has_final_video ? <span>{t("history.finalVideo")}</span> : null}
+          </span>
         </span>
-      </span>
-      <ChevronRight aria-hidden="true" size={18} />
-    </button>
+        <ChevronRight aria-hidden="true" size={18} />
+      </button>
+      {item.similar_task_available === true && onCreateSimilar !== undefined ? (
+        <button
+          aria-label={t("history.createSimilar", { title: item.title })}
+          className="icon-button history-create-similar"
+          onClick={() => onCreateSimilar(item.task_id)}
+          title={t("history.createSimilar", { title: item.title })}
+          type="button"
+        >
+          <Plus aria-hidden="true" size={17} />
+        </button>
+      ) : null}
+    </div>
   );
 }
 

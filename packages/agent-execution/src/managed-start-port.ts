@@ -248,7 +248,6 @@ export class ManagedAgentExecutionStartPort implements AgentExecutionStartPort {
         render_styles: [],
         schema_version: 1,
         skills: [skill],
-        task_templates: [],
         template_bundles: mediaTemplateBundles(request),
       },
       required_artifact_kinds: policy.completion_artifact_kinds,

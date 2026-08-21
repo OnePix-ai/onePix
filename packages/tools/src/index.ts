@@ -67,7 +67,6 @@ export {
 export {
   createConfigurationToolDefinitions,
   renderStyleListToolInputSchema,
-  taskTemplateListToolInputSchema,
   type AgentConfigurationManagementPort,
-  type AgentRenderStyleCatalogV1,
+  type AgentRenderStyleCatalogV2,
 } from "./configuration-tools.js";

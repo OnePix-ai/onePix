@@ -9,9 +9,9 @@ import {
   type AgentSessionRequestV1,
   type AgentSessionViewV1,
   type AgentStatusEventV1,
-  type RenderStyleAgentCatalogSnapshotV1,
-  type RenderStyleAgentProposalV1,
-  type RenderStyleAgentRequestV1,
+  type RenderStyleAgentCatalogSnapshotV2,
+  type RenderStyleAgentProposalV2,
+  type RenderStyleAgentRequestV2,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
@@ -103,10 +103,10 @@ export class AgentUtilityClient {
   }
 
   async proposeRenderStyle(
-    request: RenderStyleAgentRequestV1,
-    snapshot: RenderStyleAgentCatalogSnapshotV1,
+    request: RenderStyleAgentRequestV2,
+    snapshot: RenderStyleAgentCatalogSnapshotV2,
     signal?: AbortSignal,
-  ): Promise<RenderStyleAgentProposalV1> {
+  ): Promise<RenderStyleAgentProposalV2> {
     const event = await this.#request(
       "agent.render-style-proposed",
       (metadata) => ({

@@ -3,18 +3,18 @@ import {
   OpenAiAgentsRenderStyleAdapter,
 } from "@onepix/agent-runtime";
 import type {
-  RenderStyleAgentCatalogSnapshotV1,
-  RenderStyleAgentProposalV1,
-  RenderStyleAgentRequestV1,
+  RenderStyleAgentCatalogSnapshotV2,
+  RenderStyleAgentProposalV2,
+  RenderStyleAgentRequestV2,
 } from "@onepix/domain";
 import type { ProviderRegistryLease } from "@onepix/model-ports";
 
 export interface RenderStyleAgentPlanner {
   propose(
-    request: RenderStyleAgentRequestV1,
-    snapshot: RenderStyleAgentCatalogSnapshotV1,
+    request: RenderStyleAgentRequestV2,
+    snapshot: RenderStyleAgentCatalogSnapshotV2,
     signal?: AbortSignal,
-  ): Promise<RenderStyleAgentProposalV1>;
+  ): Promise<RenderStyleAgentProposalV2>;
 }
 
 export function createRenderStyleAgentPlanner(dependencies: {
@@ -22,8 +22,8 @@ export function createRenderStyleAgentPlanner(dependencies: {
 }): RenderStyleAgentPlanner {
   return Object.freeze({
     async propose(
-      request: RenderStyleAgentRequestV1,
-      snapshot: RenderStyleAgentCatalogSnapshotV1,
+      request: RenderStyleAgentRequestV2,
+      snapshot: RenderStyleAgentCatalogSnapshotV2,
       signal?: AbortSignal,
     ) {
       let lease: ProviderRegistryLease | undefined;

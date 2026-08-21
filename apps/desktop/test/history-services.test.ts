@@ -340,6 +340,10 @@ describe("desktop history projection", () => {
         { project_id: undefined, task_id: "task_group_absent" },
         { project_id: undefined, task_id: "task_group_removed" },
       ]);
+    expect(otherPage.items.find(({ task_id }) => task_id === "task_group_removed"))
+      .toMatchObject({ similar_task_available: false });
+    expect(otherPage.items.find(({ task_id }) => task_id === "task_group_absent"))
+      .toMatchObject({ similar_task_available: false });
     expect(otherPage.stats).toMatchObject({ cancelled: 1, completed: 1, total: 2 });
     expect(usageReads).toEqual([]);
     const renamed = await service.get("task_group_a_2" as TaskId, SIGNAL);
@@ -350,6 +354,44 @@ describe("desktop history projection", () => {
     });
     expect(renamed.resource_usage).toEqual(selectedUsage);
     expect(usageReads).toEqual(["task_group_a_2"]);
+    await expect(service.get("task_group_removed" as TaskId, SIGNAL))
+      .resolves.not.toHaveProperty("creation_preset");
+    await expect(service.get("task_group_absent" as TaskId, SIGNAL))
+      .resolves.not.toHaveProperty("creation_preset");
+  });
+
+  it("fails closed when configured workspace ownership cannot be read", async () => {
+    const repository = new FakeHistoryRepository();
+    const taskId = "task_workspace_read_failed" as TaskId;
+    addBundle(repository, bundle(
+      run(taskId, "image-to-video", "2026-08-12T09:00:00.000Z"),
+      metadata(taskId, createImageToVideoInput({
+        images: [resource(taskId, "7")],
+        prompt: "Move slowly",
+        schema_version: 2,
+        selection: SELECTION,
+      })),
+    ));
+    const service = createDesktopHistoryService(
+      repository,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { workspaces: { load: async () => { throw new Error("read failed"); } } },
+    );
+
+    await expect(service.list({
+      group: { kind: "other" },
+      page: 1,
+      page_size: 20,
+      schema_version: 1,
+      sort: "created_desc",
+    }, SIGNAL)).resolves.toMatchObject({
+      items: [expect.objectContaining({ similar_task_available: false, task_id: taskId })],
+    });
+    await expect(service.get(taskId, SIGNAL))
+      .resolves.not.toHaveProperty("creation_preset");
   });
 
   it("applies search and status filters before statistics", async () => {
@@ -514,6 +556,20 @@ describe("desktop history projection", () => {
     expect(factKeys[4]).toContain("source_kind");
     expect(factKeys[5]).toContain("source_kind");
     expect(factKeys[6]).toEqual([]);
+    await expect(service.get(standardGenerateId, SIGNAL)).resolves.toMatchObject({
+      creation_preset: {
+        draft: {
+          kind: "script",
+          text: "Generate a video",
+          title: "Generated story",
+        },
+        kind: "script",
+        source_task_id: standardGenerateId,
+      },
+    });
+    await expect(service.get(legacyId, SIGNAL)).resolves.not.toHaveProperty(
+      "creation_preset",
+    );
     expect(page.items[6]).toMatchObject({
       pipeline_id: "legacy-history",
       task_id: legacyId,
@@ -522,7 +578,9 @@ describe("desktop history projection", () => {
     expect(page.items[0]).toMatchObject({
       duration_seconds: 4,
       frame_count: 2,
+      similar_task_available: true,
     });
+    expect(page.items[6]?.similar_task_available).toBe(false);
     expect(JSON.stringify(await service.get(assetId, SIGNAL))).not.toContain(
       "cover.png",
     );

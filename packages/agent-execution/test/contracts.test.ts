@@ -56,7 +56,6 @@ function request() {
       render_styles: [],
       schema_version: 1 as const,
       skills: [{ id: "script-to-video", version: "1.0.0" }],
-      task_templates: [],
       template_bundles: [],
     },
     required_artifact_kinds: ["video"],
@@ -69,14 +68,9 @@ function request() {
 describe("Agent execution contracts", () => {
   it("accepts only bounded typed configuration facts for the complete command matrix", () => {
     const projectId = `project_${"p".repeat(26)}`;
-    const taskTemplateId = `task_template_${"t".repeat(26)}`;
     const renderStyleId = `render_style_${"r".repeat(26)}`;
     const scope = { kind: "project" as const, project_id: projectId };
     const facts = [
-      { command: "task-template.list", project_id: projectId },
-      { command: "task-template.create", project_id: projectId },
-      { command: "task-template.update", expected_revision: 3, project_id: projectId, task_template_id: taskTemplateId },
-      { command: "task-template.remove", expected_revision: 3, project_id: projectId, task_template_id: taskTemplateId },
       { command: "render-style.list" },
       { base_bundle: { digest: "a".repeat(64), id: "onepix.16x9.review", version: "1.0.0" }, command: "render-style.create" },
       { command: "render-style.update", expected_revision: 4, render_style_id: renderStyleId },
@@ -97,17 +91,20 @@ describe("Agent execution contracts", () => {
     expect(() => agentLearningContextSchema.parse({
       ...parsed,
       configuration_facts: [{
-        ...facts[9],
+        ...facts[5],
         content: "raw body must never enter learning evidence",
       }],
     })).toThrow();
     expect(() => agentLearningContextSchema.parse({
       ...parsed,
-      configuration_facts: [facts[8], facts[8]],
+      configuration_facts: [facts[4], facts[4]],
     })).toThrow(/duplicate/iu);
     expect(() => agentLearningContextSchema.parse({
       ...parsed,
-      configuration_facts: [{ command: "task-template.list" }],
+      configuration_facts: [{
+        ...facts[4],
+        scope: { kind: "global" },
+      }],
     })).toThrow(/scope/iu);
     expect(() => agentLearningContextSchema.parse({
       ...parsed,

@@ -52,7 +52,6 @@ function snapshot(revision: number, summary = "Running fixture."): AgentRunV1 {
         render_styles: [],
         schema_version: 1,
         skills: [{ id: "configuration-management", version: "1.0.0" }],
-        task_templates: [],
         template_bundles: [],
       },
       required_artifact_kinds: ["configuration-receipt"],

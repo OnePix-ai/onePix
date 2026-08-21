@@ -52,33 +52,32 @@ describe("ConfigurationUtilityClient", () => {
   it("keeps writable configuration service ownership in Utility", () => {
     const mainSource = readFileSync(new URL("../../src/main/index.ts", import.meta.url), "utf8");
     const utilitySource = readFileSync(new URL("../../src/utility/index.ts", import.meta.url), "utf8");
-    expect(mainSource).not.toMatch(/new (?:TaskTemplateService|RenderStyleService)/u);
+    expect(mainSource).not.toMatch(/new RenderStyleService/u);
     expect(mainSource).toContain("new ConfigurationUtilityClient");
-    expect(utilitySource.match(/new TaskTemplateService/gu)).toHaveLength(1);
     expect(utilitySource.match(/new RenderStyleService/gu)).toHaveLength(1);
   });
 
   it("waits for readiness and strictly correlates a bounded list response", async () => {
     const { client, supervisor, timer } = harness();
-    await expect(client.listTaskTemplates()).rejects.toMatchObject({ code: "TASK_INTERRUPTED" });
+    await expect(client.listRenderStyles()).rejects.toMatchObject({ code: "TASK_INTERRUPTED" });
     supervisor.markReady();
-    const pending = client.listTaskTemplates();
+    const pending = client.listRenderStyles();
     const command = supervisor.commands[0]!;
-    expect(command).toMatchObject({ type: "configuration.task-template.list" });
+    expect(command).toMatchObject({ type: "configuration.render-style.list" });
     expect(timer.delay).toBe(30_000);
     supervisor.emit({
       request_id: `configuration_request_${"z".repeat(26)}`,
       schema_version: 1,
-      templates: [],
+      styles: { builtins: [], managed: [] },
       timestamp,
-      type: "configuration.task-template.listed",
+      type: "configuration.render-style.listed",
     });
     supervisor.emit({
       request_id: command.request_id,
       schema_version: 1,
-      styles: { builtins: [], managed: [] },
+      result: { removed: true },
       timestamp,
-      type: "configuration.render-style.listed",
+      type: "configuration.render-style.removed",
     });
     await expect(pending).rejects.toMatchObject({ code: "CONFIGURATION_STORAGE_UNAVAILABLE" });
   });
@@ -87,9 +86,9 @@ describe("ConfigurationUtilityClient", () => {
     const { client, supervisor, timer } = harness();
     supervisor.markReady();
     const controller = new AbortController();
-    const pending = client.removeTaskTemplate({
+    const pending = client.removeRenderStyle({
       expected_revision: 0,
-      task_template_id: `task_template_${"b".repeat(26)}`,
+      render_style_id: `render_style_${"b".repeat(26)}`,
     }, controller.signal);
     expect(timer.delay).toBe(5 * 60_000);
     expect(supervisor.commands).toHaveLength(1);

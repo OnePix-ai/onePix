@@ -4,18 +4,20 @@ import type {
 } from "@onepix/application";
 import type {
   RendererCapabilityCatalog,
+  TaskCreationConfigurationV1,
   TemplateSummary,
 } from "@onepix/contracts";
 import {
-  defaultTaskTemplateDraft,
+  defaultTaskCreationDraft,
   type TaskId,
-  type TaskTemplateDraftV1,
+  type TaskCreationDraftV1,
 } from "@onepix/domain";
 import { FileImage, Film, Images, Play } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
+import { matchesTemplateBundle } from "../templates/template-entry.js";
 import { CapabilityProfileSelect } from
   "../providers/CapabilityProfileSelect.js";
 import { isProfileScopedVoiceSelection } from "../providers/provider-option.js";
@@ -28,6 +30,10 @@ import {
   createAssetPipelineRequest,
 } from "./asset-create-request.js";
 import type { WorkspaceScopedOnePixApi } from "./task-creation-api.js";
+import {
+  resolveTaskCreationSelection,
+  type TaskCreationSelectionSlot,
+} from "./task-creation-preset.js";
 import type { DirectFileReferenceValue } from "./task-file-reference.js";
 
 type Api = WorkspaceScopedOnePixApi;
@@ -38,8 +44,10 @@ export interface AssetCreateFormProps {
   readonly capabilityCatalog: RendererCapabilityCatalog;
   readonly capabilityCatalogLoading: boolean;
   readonly fileReference?: DirectFileReferenceValue;
-  readonly initialDraft?: Extract<TaskTemplateDraftV1, { readonly kind: "assets" }>;
+  readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "assets" }>;
+  readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "assets" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
   readonly onStarted: (taskId: string) => void;
   readonly onStarting: () => void;
@@ -53,8 +61,10 @@ export function AssetCreateForm({
   capabilityCatalog,
   capabilityCatalogLoading,
   fileReference,
+  initialConfiguration,
   initialDraft,
   onPreparedTaskIdChange,
+  omittedSelections = [],
   onStartFailed,
   onStarted,
   onStarting,
@@ -62,10 +72,11 @@ export function AssetCreateForm({
   utilityReady,
 }: AssetCreateFormProps): React.JSX.Element {
   const { t } = useI18n();
-  const draft = initialDraft ?? defaultTaskTemplateDraft("assets");
+  const draft = initialDraft ?? defaultTaskCreationDraft("assets");
   const [analysisSelection, setAnalysisSelection] =
     useState<CapabilitySelection>();
   const [assets, setAssets] = useState<readonly AssetBasedAssetInputV2[]>([]);
+  const [concurrency, setConcurrency] = useState(draft.concurrency);
   const [error, setError] = useState<MessageKey>();
   const [intent, setIntent] = useState(draft.intent);
   const [loading, setLoading] = useState(true);
@@ -90,6 +101,7 @@ export function AssetCreateForm({
     api.providers,
     speechSelection,
     isProfileScopedVoiceSelection(capabilityCatalog.entries, speechSelection),
+    initialConfiguration?.speech.voice_id,
   );
 
   useEffect(() => {
@@ -109,9 +121,18 @@ export function AssetCreateForm({
     void api.templates.list().then(
       (candidates) => {
         if (!mounted.current || generation !== templateGeneration.current) return;
-        const selected = candidates.find(({ id }) => id === assetCreateTemplateId);
+        const selected = initialConfiguration === undefined
+          ? candidates.find(({ id }) => id === assetCreateTemplateId)
+          : candidates.find((candidate) =>
+            candidate.id === assetCreateTemplateId &&
+            matchesTemplateBundle(candidate, initialConfiguration.template)
+          );
         setTemplate(selected);
-        if (selected === undefined) setError("tasks.assets.error.unavailable");
+        if (selected === undefined) {
+          setError(initialConfiguration === undefined
+            ? "tasks.assets.error.unavailable"
+            : "tasks.assets.error.sourceStyleUnavailable");
+        }
       },
       () => {
         if (mounted.current && generation === templateGeneration.current) {
@@ -120,7 +141,7 @@ export function AssetCreateForm({
         }
       },
     );
-  }, [api]);
+  }, [api, initialConfiguration]);
 
   useEffect(() => {
     const generation = ++prepareGeneration.current;
@@ -216,20 +237,30 @@ export function AssetCreateForm({
         analysisSelection,
         assets,
         catalog: capabilityCatalog.entries,
+        concurrency,
         intent,
         speech: speechSelection.workflow_id === undefined
           ? {
               mode: "direct",
               selection: speechSelection,
+              speed: initialConfiguration?.speech.speed,
               ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
             }
           : {
               mode: "workflow",
               selection: speechSelection,
+              speed: initialConfiguration?.speech.speed,
               ...(voice.voiceId === undefined ? {} : { voice_id: voice.voiceId }),
             },
         targetDurationSeconds,
         template,
+        ...(initialConfiguration === undefined ||
+            !matchesTemplateBundle(template, initialConfiguration.template)
+          ? {}
+          : {
+            animation: initialConfiguration.animation,
+            templateParams: initialConfiguration.template_params,
+          }),
         textSelection,
         title,
         voiceAuthority: voice.authority,
@@ -326,15 +357,30 @@ export function AssetCreateForm({
             value={title}
           />
         </label>
-        <DurationField
+        <NumberField
           disabled={controlsDisabled}
           label={t("tasks.assets.duration")}
+          max={120}
+          min={15}
           onChange={setTargetDurationSeconds}
           value={targetDurationSeconds}
         />
+        <NumberField
+          disabled={controlsDisabled}
+          label={t("tasks.runningHubConcurrency")}
+          max={8}
+          min={1}
+          onChange={setConcurrency}
+          value={concurrency}
+        />
         <CapabilityProfileSelect
           capability="vision"
-          defaultSelection={capabilityCatalog.defaults.vision}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.analysis_selection,
+            fallback: capabilityCatalog.defaults.vision,
+            omittedSelections,
+            slot: "assets.analysis",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("tasks.assets.label")} analysis provider`}
@@ -343,7 +389,12 @@ export function AssetCreateForm({
         />
         <CapabilityProfileSelect
           capability="text"
-          defaultSelection={capabilityCatalog.defaults.text}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.text_selection,
+            fallback: capabilityCatalog.defaults.text,
+            omittedSelections,
+            slot: "assets.text",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={`${t("tasks.assets.direction")} provider`}
@@ -352,7 +403,12 @@ export function AssetCreateForm({
         />
         <CapabilityProfileSelect
           capability="speech"
-          defaultSelection={capabilityCatalog.defaults.speech}
+          defaultSelection={resolveTaskCreationSelection({
+            configured: initialConfiguration?.speech.selection,
+            fallback: capabilityCatalog.defaults.speech,
+            omittedSelections,
+            slot: "assets.speech",
+          })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
           label={t("tasks.speech")}
@@ -394,14 +450,18 @@ export function AssetCreateForm({
   );
 }
 
-function DurationField({
+function NumberField({
   disabled,
   label,
+  max,
+  min,
   onChange,
   value,
 }: {
   readonly disabled: boolean;
   readonly label: string;
+  readonly max: number;
+  readonly min: number;
   readonly onChange: (value: number) => void;
   readonly value: number;
 }): React.JSX.Element {
@@ -413,8 +473,8 @@ function DurationField({
       <span>{label}</span>
       <input
         disabled={disabled}
-        max={120}
-        min={15}
+        max={max}
+        min={min}
         onBlur={() => setDraft(String(value))}
         onChange={(event) => {
           setDraft(event.currentTarget.value);

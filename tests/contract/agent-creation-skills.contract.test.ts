@@ -45,10 +45,6 @@ const expectedExecution = {
   batch: { ...mediaExecution, worker_role: "batch-worker" },
   "configuration-management": {
     allowed_commands: [
-      { id: "task-template.list", version: "1.0.0" },
-      { id: "task-template.create", version: "1.0.0" },
-      { id: "task-template.update", version: "1.0.0" },
-      { id: "task-template.remove", version: "1.0.0" },
       { id: "render-style.list", version: "1.0.0" },
       { id: "render-style.create", version: "1.0.0" },
       { id: "render-style.update", version: "1.0.0" },
@@ -116,13 +112,9 @@ describe("reviewed built-in Agent Skills", () => {
       ...createMediaToolDefinitions(),
       ...createConfigurationToolDefinitions({
         async createRenderStyle() { throw new Error("not called"); },
-        async createTaskTemplate() { throw new Error("not called"); },
         async listRenderStyles() { return { builtins: [], managed: [] }; },
-        async listTaskTemplates() { return []; },
         async removeRenderStyle() { return { removed: true as const }; },
-        async removeTaskTemplate() { return { removed: true as const }; },
         async updateRenderStyle() { throw new Error("not called"); },
-        async updateTaskTemplate() { throw new Error("not called"); },
       }),
       ...createLibraryToolDefinitions({
         async list() {

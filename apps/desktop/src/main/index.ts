@@ -1087,12 +1087,6 @@ async function bootstrap(): Promise<void> {
       remove: (input, signal) => configurationUtility.removeRenderStyle(input, signal),
       update: (input, signal) => configurationUtility.updateRenderStyle(input, signal),
     },
-    taskTemplates: {
-      create: (input, signal) => configurationUtility.createTaskTemplate(input, signal),
-      list: (projectId, signal) => configurationUtility.listTaskTemplates(projectId, signal),
-      remove: (input, signal) => configurationUtility.removeTaskTemplate(input, signal),
-      update: (input, signal) => configurationUtility.updateTaskTemplate(input, signal),
-    },
     providerCatalog,
     ...(standardPipelineE2eFixtures
       ? {

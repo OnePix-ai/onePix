@@ -70,6 +70,7 @@ function exactDraft() {
   return {
     analysisSelection: ANALYSIS,
     catalog: CATALOG,
+    concurrency: 1,
     speech: { mode: "direct" as const, selection: SPEECH, voice_id: "voice-a" },
     textSelection: TEXT,
     voiceAuthority: VOICE_AUTHORITY,
@@ -84,6 +85,7 @@ describe("Asset Create request", () => {
         { display_name: "motion.mp4", kind: "video", resource: resource(2) },
       ],
       ...exactDraft(),
+      concurrency: 4,
       intent: "Build a calm visual story.",
       targetDurationSeconds: 45,
       template,
@@ -92,6 +94,7 @@ describe("Asset Create request", () => {
     expect(request).toMatchObject({ pipeline_id: "asset-based", pipeline_version: "1.0.0", schema_version: 1 });
     expect(request.input).toMatchObject({
       analysis_selection: ANALYSIS,
+      execution: { runninghub_concurrency: 4 },
       schema_version: 2,
       speech: { selection: SPEECH },
       text_selection: TEXT,

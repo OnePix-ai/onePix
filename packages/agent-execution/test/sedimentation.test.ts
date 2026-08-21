@@ -30,7 +30,6 @@ function learningContext(scope: "global" | typeof PROJECT_ID = "global") {
     render_styles: [{ kind: "compiled-bundle", bundle: TEMPLATE }],
     schema_version: 1,
     skills: [{ id: "script-to-video", version: "1.0.0" }],
-    task_templates: [],
     template_bundles: [TEMPLATE],
   });
 }
@@ -51,7 +50,6 @@ function configurationContext(reverse = false, libraryKind: "knowledge" | "memor
     render_styles: [],
     schema_version: 1,
     skills: [{ id: "configuration-management", version: "1.0.0" }],
-    task_templates: [],
     template_bundles: [],
   });
 }
@@ -70,7 +68,6 @@ function maximumConfigurationContext() {
     render_styles: [],
     schema_version: 1,
     skills: [{ id: "configuration-management", version: "1.0.0" }],
-    task_templates: [],
     template_bundles: [],
   });
 }
@@ -191,14 +188,10 @@ describe("Agent evidence-driven sedimentation", () => {
         skills: [{ id: "untrusted-skill", version: "1.0.0" }],
       },
     })).toThrow("learning context");
+    const configuration = configurationContext();
     expect(() => agentLearningContextSchema.parse({
-      ...context,
+      ...configuration,
       library_scope: { kind: "project", project_id: `project_${"a".repeat(26)}` },
-      task_templates: [{
-        project_id: `project_${"b".repeat(26)}`,
-        revision: 1,
-        task_template_id: `task_template_${"t".repeat(26)}`,
-      }],
     })).toThrow(/scope/iu);
   });
 

@@ -1,13 +1,8 @@
 import {
-  projectIdSchema,
   renderStyleCreateInputSchema,
   renderStyleRecordSchema,
   renderStyleRemoveInputSchema,
   renderStyleUpdateInputSchema,
-  taskTemplateCreateInputSchema,
-  taskTemplateRecordSchema,
-  taskTemplateRemoveInputSchema,
-  taskTemplateUpdateInputSchema,
 } from "@onepix/domain";
 import { z } from "zod";
 
@@ -18,10 +13,6 @@ export const configurationUtilityRequestIdSchema = z.string().regex(
 );
 
 export const configurationUtilityOperationSchema = z.enum([
-  "task-template.list",
-  "task-template.create",
-  "task-template.update",
-  "task-template.remove",
   "render-style.list",
   "render-style.create",
   "render-style.update",
@@ -38,11 +29,6 @@ export const configurationUtilityErrorCodeSchema = z.enum([
   "RENDER_STYLE_STORAGE_UNAVAILABLE",
   "TASK_CANCELLED",
   "TASK_INTERRUPTED",
-  "TASK_TEMPLATE_CONFLICT",
-  "TASK_TEMPLATE_NAME_CONFLICT",
-  "TASK_TEMPLATE_NOT_FOUND",
-  "TASK_TEMPLATE_PROJECT_NOT_FOUND",
-  "TASK_TEMPLATE_STORAGE_UNAVAILABLE",
 ]);
 
 export const configurationUtilityErrorSchema = z.object({
@@ -57,26 +43,6 @@ const envelope = {
 };
 
 export const configurationUtilityCommandSchema = z.discriminatedUnion("type", [
-  z.object({
-    ...envelope,
-    project_id: projectIdSchema.optional(),
-    type: z.literal("configuration.task-template.list"),
-  }).strict(),
-  z.object({
-    ...envelope,
-    input: taskTemplateCreateInputSchema,
-    type: z.literal("configuration.task-template.create"),
-  }).strict(),
-  z.object({
-    ...envelope,
-    input: taskTemplateUpdateInputSchema,
-    type: z.literal("configuration.task-template.update"),
-  }).strict(),
-  z.object({
-    ...envelope,
-    input: taskTemplateRemoveInputSchema,
-    type: z.literal("configuration.task-template.remove"),
-  }).strict(),
   z.object({
     ...envelope,
     type: z.literal("configuration.render-style.list"),
@@ -101,26 +67,6 @@ export const configurationUtilityCommandSchema = z.discriminatedUnion("type", [
 const removedSchema = z.object({ removed: z.literal(true) }).strict();
 
 export const configurationUtilityEventSchema = z.discriminatedUnion("type", [
-  z.object({
-    ...envelope,
-    templates: z.array(taskTemplateRecordSchema).max(500),
-    type: z.literal("configuration.task-template.listed"),
-  }).strict(),
-  z.object({
-    ...envelope,
-    record: taskTemplateRecordSchema,
-    type: z.literal("configuration.task-template.created"),
-  }).strict(),
-  z.object({
-    ...envelope,
-    record: taskTemplateRecordSchema,
-    type: z.literal("configuration.task-template.updated"),
-  }).strict(),
-  z.object({
-    ...envelope,
-    result: removedSchema,
-    type: z.literal("configuration.task-template.removed"),
-  }).strict(),
   z.object({
     ...envelope,
     styles: renderStyleCatalogSchema,

@@ -1,6 +1,7 @@
 import type {
   AgentPlanRequestIpcV1,
   RendererProjectSummaryV1,
+  TaskCreationPresetV1,
   TaskWorkspaceSelectionV1,
 } from "@onepix/contracts";
 import { ChevronDown, Folder, Globe2, Settings2 } from "lucide-react";
@@ -8,8 +9,6 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import type { TemplateEntryRequest } from "../templates/template-entry.js";
-import type { TaskTemplateEntryRequest } from
-  "../task-templates/task-template-entry.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { WorkspaceState } from "../workspace/workspace-state.js";
 import { TaskWorkspace } from "./TaskWorkspace.js";
@@ -18,6 +17,7 @@ import type { TaskFileReferenceTarget } from "./task-file-reference.js";
 
 interface NewTaskWorkspaceProps {
   readonly api: OnePixApi;
+  readonly creationPreset?: TaskCreationPresetV1;
   readonly onActiveChange?: (active: boolean) => void;
   readonly onFileReferenceTargetChange?: ((
     target: TaskFileReferenceTarget | undefined,
@@ -30,7 +30,6 @@ interface NewTaskWorkspaceProps {
   readonly onWorkspaceLocked: () => void;
   readonly projects: readonly RendererProjectSummaryV1[];
   readonly selection: WorkspaceState["newTask"];
-  readonly taskTemplateEntry?: TaskTemplateEntryRequest;
   readonly templateEntry?: TemplateEntryRequest;
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision: number;
@@ -38,6 +37,7 @@ interface NewTaskWorkspaceProps {
 
 export function NewTaskWorkspace({
   api,
+  creationPreset,
   onActiveChange,
   onFileReferenceTargetChange,
   onOpenTemplates,
@@ -48,7 +48,6 @@ export function NewTaskWorkspace({
   onWorkspaceLocked,
   projects,
   selection,
-  taskTemplateEntry,
   templateEntry,
   utilityReady,
   workflowCatalogRevision,
@@ -182,7 +181,11 @@ export function NewTaskWorkspace({
         <p className="new-task-context-warning" role="status">
           {t("workspace.newTask.reconfirm")}
         </p>
-      ) : null}
+      ) : creationPreset === undefined ? null : (
+        <p className="new-task-context-warning" role="status">
+          {t("workspace.newTask.similarNotice")}
+        </p>
+      )}
     </div>
   );
 
@@ -195,6 +198,7 @@ export function NewTaskWorkspace({
       <TaskWorkspace
         agentWorkspace={workspace}
         api={apiForWorkspace}
+        {...(creationPreset === undefined ? {} : { creationPreset })}
         contextControls={contextControls}
         defaultCreationSurface="agent"
         onActiveChange={(active) => {
@@ -204,9 +208,8 @@ export function NewTaskWorkspace({
         onFileReferenceTargetChange={onFileReferenceTargetChange}
         onOpenTemplates={onOpenTemplates}
         {...(selection.project_id === undefined ? {} : { projectId: selection.project_id })}
-        {...(taskTemplateEntry === undefined ? {} : { taskTemplateEntry })}
         {...(templateEntry === undefined ? {} : { templateEntry })}
-        key={`${selection.draftRevision}:${taskTemplateEntry?.requestId ?? "fresh"}`}
+        key={`${selection.draftRevision}:${creationPreset?.source_task_id ?? "fresh"}`}
         utilityReady={creationReady}
         workflowCatalogRevision={workflowCatalogRevision}
       />

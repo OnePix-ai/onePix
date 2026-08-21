@@ -313,7 +313,6 @@ function canonicalContext(rawContext: AgentLearningContextV1): AgentLearningCont
     configuration_facts: [...context.configuration_facts].sort((left, right) => canonical(left).localeCompare(canonical(right))),
     render_styles: [...context.render_styles].sort((left, right) => canonical(left).localeCompare(canonical(right))),
     skills: [...context.skills].sort((left, right) => referenceKey(left).localeCompare(referenceKey(right))),
-    task_templates: [...context.task_templates].sort((left, right) => left.task_template_id.localeCompare(right.task_template_id)),
     template_bundles: [...context.template_bundles].sort((left, right) => referenceKey(left).localeCompare(referenceKey(right)) || left.digest.localeCompare(right.digest)),
   });
 }
@@ -389,7 +388,7 @@ function deterministicPublicationIds(context: AgentLearningContextV1, factDigest
 }
 
 function isMemoryEligible(context: AgentLearningContextV1): boolean {
-  return context.template_bundles.length > 0 || context.render_styles.length > 0 || context.task_templates.length > 0;
+  return context.template_bundles.length > 0 || context.render_styles.length > 0;
 }
 
 function structuralRecipe(context: AgentLearningContextV1, maximumLength: number): string {
@@ -397,7 +396,6 @@ function structuralRecipe(context: AgentLearningContextV1, maximumLength: number
     ...(context.pipeline === undefined ? [] : [`pipeline=${context.pipeline.id}@${context.pipeline.version}`]),
     ...context.skills.map((entry) => `skill=${entry.id}@${entry.version}`),
     ...context.template_bundles.map((entry) => `template=${entry.id}@${entry.version}#${entry.digest}`),
-    ...context.task_templates.map((entry) => `task-template=${entry.task_template_id}@${entry.revision}`),
     ...context.render_styles.map((entry) => entry.kind === "managed"
       ? `render-style=${entry.render_style_id}@${entry.revision}`
       : `render-bundle=${entry.bundle.id}@${entry.bundle.version}#${entry.bundle.digest}`),
@@ -421,13 +419,6 @@ function configurationFactRecipe(fact: AgentLearningContextV1["configuration_fac
     ? fact.scope.kind === "global" ? "global" : fact.scope.project_id
     : undefined;
   switch (fact.command) {
-    case "task-template.list":
-      return fact.project_id === undefined ? "task-template.list(project=all)" : `task-template.list(project=${fact.project_id})`;
-    case "task-template.create":
-      return `task-template.create(project=${fact.project_id})`;
-    case "task-template.update":
-    case "task-template.remove":
-      return `${fact.command}(id=${fact.task_template_id},revision=${fact.expected_revision},project=${fact.project_id})`;
     case "render-style.list":
       return "render-style.list";
     case "render-style.create":
@@ -454,8 +445,7 @@ function closedKindSchema(kind: string): Record<string, unknown> {
 }
 
 function isConfigurationTool(commandId: string): boolean {
-  return commandId.startsWith("task-template.") ||
-    commandId.startsWith("render-style.") ||
+  return commandId.startsWith("render-style.") ||
     commandId.startsWith("library.");
 }
 

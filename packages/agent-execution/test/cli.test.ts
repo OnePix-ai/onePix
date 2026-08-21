@@ -42,7 +42,6 @@ function runArtifact() {
       render_styles: [],
       schema_version: 1,
       skills: [{ id: "script-to-video", version: "1.0.0" }],
-      task_templates: [],
       template_bundles: [],
     },
     required_artifact_kinds: ["video"],
@@ -90,8 +89,14 @@ function io(files: Readonly<Record<string, string>> = {}) {
 describe("onePix Agent CLI boundary", () => {
   it("runs the real package entry under the supported Node runtime", async () => {
     const { stdout } = await execFileAsync(
-      "pnpm",
-      ["--silent", "agent:cli", "capabilities"],
+      process.execPath,
+      [
+        "--experimental-transform-types",
+        "--import",
+        "./scripts/register-typescript-relative-loader.mjs",
+        "scripts/onepix-agent.mjs",
+        "capabilities",
+      ],
       { cwd: repositoryRoot, encoding: "utf8", timeout: 20_000 },
     );
 
@@ -118,10 +123,6 @@ describe("onePix Agent CLI boundary", () => {
         "render-style.list@1.0.0",
         "render-style.remove@1.0.0",
         "render-style.update@1.0.0",
-        "task-template.create@1.0.0",
-        "task-template.list@1.0.0",
-        "task-template.remove@1.0.0",
-        "task-template.update@1.0.0",
         "workspace.list@1.0.0",
         "workspace.read-text@1.0.0",
         "workspace.write-text@1.0.0",

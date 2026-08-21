@@ -140,7 +140,6 @@ describe("Desktop AgentRun composition", () => {
         render_style_builtins: [],
         render_styles: [],
         schema_version: 1 as const,
-        task_templates: [],
       };
       const configurationCatalog = {
         ...configurationCatalogValue,

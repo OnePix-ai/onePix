@@ -43,6 +43,10 @@ describe("Renderer localization core", () => {
   it("interpolates plain text and preserves missing value tokens", () => {
     const chinese = createTranslate("zh-CN");
     const english = createTranslate("en-US");
+    expect(english("workspace.newTask.similarTitle", { title: "Campaign" }))
+      .toBe("Campaign · New task");
+    expect(chinese("workspace.newTask.similarTitle", { title: "活动" }))
+      .toBe("活动 · 新任务");
 
     expect(chinese("history.page", { page: 3, pages: 8 })).toBe(
       "第 3 / 8 页",

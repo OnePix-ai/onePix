@@ -4,23 +4,22 @@ import { describe, expect, test } from "vitest";
 import {
   configurationCatalogDigest,
   createAgentConfigurationPlan,
+  type AgentConfigurationPlanningRequestV1,
   type AgentConfigurationCatalogSnapshotV1,
 } from "@onepix/agent-contracts";
 import {
+  defaultRenderStyleIntent,
+  defaultRenderStyleSpec,
   renderStyleCreateInputSchema,
   renderStyleRemoveInputSchema,
   renderStyleUpdateInputSchema,
   templateBundleRefSchema,
-  taskTemplateCreateInputSchema,
-  taskTemplateRemoveInputSchema,
-  taskTemplateUpdateInputSchema,
 } from "@onepix/domain";
 import {
   libraryChangeRequestToolInputSchema,
   libraryDraftUpsertToolInputSchema,
   libraryReadToolInputSchema,
   renderStyleListToolInputSchema,
-  taskTemplateListToolInputSchema,
 } from "@onepix/tools";
 import {
   AgentCapabilityRunner,
@@ -34,7 +33,72 @@ import {
 
 const FIRST = `cfgstep_${"1".repeat(32)}`;
 const SECOND = `cfgstep_${"2".repeat(32)}`;
-const CATALOG = "5917a997e4268d541b0993788f7d77f4108e2d5c7c7efc0dc9423f12d011f70b";
+const TIMESTAMP = "2026-08-20T00:00:00.000Z";
+const CATALOG = "e0cdfd4efd7419625f4e59260c3f30b666c639ab09b4de2d7d9bea06473a556b";
+const REVIEW_BUNDLE = templateBundleRefSchema.parse({
+  digest: "b".repeat(64),
+  id: "onepix.1080x1920.review",
+  version: "1.0.0",
+});
+type PlanningCatalogBuiltin = AgentConfigurationPlanningRequestV1["catalog"]["render_style_builtins"][number];
+type PlanningCatalogRenderStyle = AgentConfigurationPlanningRequestV1["catalog"]["render_styles"][number];
+
+const REVIEW_INTENT: PlanningCatalogRenderStyle["intent"] = {
+  ...defaultRenderStyleIntent,
+  content_focus: "visual",
+  moods: ["warm"],
+  use_cases: ["review"],
+};
+const BUILTIN_REVIEW: PlanningCatalogBuiltin = {
+  bundle: REVIEW_BUNDLE,
+  canvas: { dpr: 1, height: 1920, width: 1080 },
+  category: "image",
+  compatible_inputs: ["image"],
+  display_name: "Review builtin",
+  summary: "Review builtin",
+  tags: ["review", "accent:#FF5A36"],
+  visual_traits: ["warm", "editorial"],
+};
+const MANAGED_REVIEW_STYLE = {
+  base_bundle: REVIEW_BUNDLE,
+  bundle: templateBundleRefSchema.parse({
+    digest: "c".repeat(64),
+    id: `onepix.1080x1920.user-${"r".repeat(26)}`,
+    version: "1.0.4",
+  }),
+  created_at: TIMESTAMP,
+  description: "Review managed style",
+  display_name: "Review managed style",
+  intent: REVIEW_INTENT,
+  render_style_id: `render_style_${"r".repeat(26)}`,
+  revision: 4,
+  schema_version: 2 as const,
+  spec: {
+    ...defaultRenderStyleSpec,
+    media: {
+      ...defaultRenderStyleSpec.media,
+      corner_radius_px: 18,
+      fit: "contain" as const,
+      position: "top" as const,
+    },
+    typography: {
+      ...defaultRenderStyleSpec.typography,
+      letter_spacing_em: 0.02,
+      title_size_px: 90,
+      title_weight: 750,
+    },
+  },
+  updated_at: TIMESTAMP,
+};
+const MANAGED_REVIEW_SUMMARY: PlanningCatalogRenderStyle = {
+  base_bundle: MANAGED_REVIEW_STYLE.base_bundle,
+  description: MANAGED_REVIEW_STYLE.description,
+  display_name: MANAGED_REVIEW_STYLE.display_name,
+  intent: MANAGED_REVIEW_STYLE.intent,
+  render_style_id: MANAGED_REVIEW_STYLE.render_style_id,
+  revision: MANAGED_REVIEW_STYLE.revision,
+  spec: MANAGED_REVIEW_STYLE.spec,
+};
 const GLOBAL_CATALOG: AgentConfigurationCatalogSnapshotV1 = {
   catalog_digest: CATALOG,
   library_records: [],
@@ -42,11 +106,10 @@ const GLOBAL_CATALOG: AgentConfigurationCatalogSnapshotV1 = {
   render_style_builtins: [],
   render_styles: [],
   schema_version: 1,
-  task_templates: [],
 };
 const CHANGED_CATALOG: AgentConfigurationCatalogSnapshotV1 = {
   ...GLOBAL_CATALOG,
-  catalog_digest: "aaae5844d9ec4e2802d566ab9ce96d6399e00541802fc71b7f788976e5ed60b6",
+  catalog_digest: "c822a7b8aa8ddd92f13b789d1bdc5b5ccff8f1b500956781a59f628d3a4a7c07",
   query: {
     library_scope: `project_${"a".repeat(26)}`,
     project_id: `project_${"a".repeat(26)}`,
@@ -126,7 +189,7 @@ function definitions(calls: { id: string; input: unknown; key?: string }[]) {
     sideEffect: "none",
     version: "1.0.0",
   };
-  return [make("task-template.create"), draft, changeRequest, list] as const;
+  return [make("render-style.create"), draft, changeRequest, list] as const;
 }
 
 async function plan() {
@@ -213,50 +276,54 @@ function runner(options: {
 }
 
 describe("AgentCapabilityRunner", () => {
-  test("derives the full 11-command fact matrix from one digest-bound catalog snapshot", async () => {
+  test("derives the full 7-command fact matrix from one digest-bound catalog snapshot", async () => {
     const projectId = `project_${"p".repeat(26)}`;
-    const taskTemplateId = `task_template_${"t".repeat(26)}`;
     const renderStyleId = `render_style_${"r".repeat(26)}`;
-    const bundle = templateBundleRefSchema.parse({ digest: "b".repeat(64), id: "onepix.16x9.review", version: "1.0.0" });
     const withoutDigest: Omit<AgentConfigurationCatalogSnapshotV1, "catalog_digest"> = {
       library_records: [{
         id: "memory.review",
         kind: "memory" as const,
         revision: 5,
         status: "active" as const,
-        updated_at: "2026-08-20T00:00:00.000Z",
+        updated_at: TIMESTAMP,
       }],
       query: { library_scope: projectId, project_id: projectId },
-      render_style_builtins: [{ bundle, display_name: "Review", summary: "Review builtin" }],
-      render_styles: [{ description: "Review", display_name: "Review", render_style_id: renderStyleId, revision: 4 }],
+      render_style_builtins: [BUILTIN_REVIEW],
+      render_styles: [{ ...MANAGED_REVIEW_SUMMARY, render_style_id: renderStyleId }],
       schema_version: 1 as const,
-      task_templates: [{
-        description: "Review",
-        display_name: "Review",
-        project_id: projectId,
-        revision: 3,
-        task_template_id: taskTemplateId,
-      }],
     };
     const snapshot: AgentConfigurationCatalogSnapshotV1 = {
       ...withoutDigest,
       catalog_digest: await configurationCatalogDigest(withoutDigest),
     };
-    const tokens = { accent: "#AABBCC", ink: "#112233", muted: "#445566", surface: "#FFFFFF", title_size_px: 48 };
-    const taskTemplateFields = {
-      description: "raw task-template description",
-      display_name: "Review template",
-      draft: { goal: "raw task-template prompt", kind: "agent" as const },
-      task_display_title: "Review template",
+    const renderStyleFields = {
+      description: "raw render style description",
+      display_name: "Review style",
+      intent: {
+        content_focus: "balanced" as const,
+        moods: ["premium"] as const,
+        use_cases: ["private-launch"] as const,
+      },
+      spec: {
+        ...defaultRenderStyleSpec,
+        colors: { accent: "#AABBCC", ink: "#112233", muted: "#445566", surface: "#FFFFFF" },
+        composition: {
+          ...defaultRenderStyleSpec.composition,
+          density: "compact" as const,
+          text_align: "center" as const,
+        },
+        media: { corner_radius_px: 24, fit: "contain" as const, position: "top" as const },
+        typography: {
+          ...defaultRenderStyleSpec.typography,
+          letter_spacing_em: 0.04,
+          title_size_px: 96,
+          title_weight: 800,
+        },
+      },
     };
-    const renderStyleFields = { description: "raw render style description", display_name: "Review style", tokens };
     const inputs: Readonly<Record<string, unknown>> = {
-      "task-template.list": { project_id: projectId },
-      "task-template.create": { ...taskTemplateFields, project_id: projectId },
-      "task-template.update": { ...taskTemplateFields, expected_revision: 3, task_template_id: taskTemplateId },
-      "task-template.remove": { expected_revision: 3, task_template_id: taskTemplateId },
       "render-style.list": {},
-      "render-style.create": { base_bundle: bundle, ...renderStyleFields },
+      "render-style.create": { base_bundle: REVIEW_BUNDLE, ...renderStyleFields },
       "render-style.update": { ...renderStyleFields, expected_revision: 4, render_style_id: renderStyleId },
       "render-style.remove": { expected_revision: 4, render_style_id: renderStyleId },
       "library.read": { kind: "memory", limit: 10, scope: projectId },
@@ -267,10 +334,6 @@ describe("AgentCapabilityRunner", () => {
       "library.change-request": { expected_revision: 5, operation: "disable", record_id: "memory.review" },
     };
     const schemas = {
-      "task-template.list": taskTemplateListToolInputSchema,
-      "task-template.create": taskTemplateCreateInputSchema,
-      "task-template.update": taskTemplateUpdateInputSchema,
-      "task-template.remove": taskTemplateRemoveInputSchema,
       "render-style.list": renderStyleListToolInputSchema,
       "render-style.create": renderStyleCreateInputSchema,
       "render-style.update": renderStyleUpdateInputSchema,
@@ -296,7 +359,7 @@ describe("AgentCapabilityRunner", () => {
       sideEffect: id.endsWith(".list") || id === "library.read" ? "none" as const : "local-write" as const,
       version: "1.0.0" as const,
     })) as readonly AgentCommandDefinition<unknown, unknown>[];
-    const matrixBudget = { max_approval_points: 8, max_cost_microunits: 0, max_time_ms: 60_000, max_tool_calls: 11 };
+    const matrixBudget = { max_approval_points: 5, max_cost_microunits: 0, max_time_ms: 60_000, max_tool_calls: 7 };
     const ids = Object.keys(schemas);
     const frozen = await createAgentConfigurationPlan({
       budget: matrixBudget,
@@ -315,7 +378,7 @@ describe("AgentCapabilityRunner", () => {
       catalog: {
         async currentSnapshot() { return snapshot; },
       },
-      clock: { now: () => "2026-08-20T00:00:00.000Z" },
+      clock: { now: () => TIMESTAMP },
       commands: new AgentCommandRegistry(registered),
       settlement: Object.freeze({ async recordCompletedRun(run: AgentRunV1) { settledRun = run; } }),
       store: new InMemoryAgentRunStore(),
@@ -336,14 +399,10 @@ describe("AgentCapabilityRunner", () => {
     }, { signal: new AbortController().signal });
 
     expect(result.status).toBe("completed");
-    expect(effects).toHaveLength(11);
+    expect(effects).toHaveLength(7);
     expect(settledRun?.request.learning_context.configuration_facts).toEqual([
-      { command: "task-template.list", project_id: projectId },
-      { command: "task-template.create", project_id: projectId },
-      { command: "task-template.update", expected_revision: 3, project_id: projectId, task_template_id: taskTemplateId },
-      { command: "task-template.remove", expected_revision: 3, project_id: projectId, task_template_id: taskTemplateId },
       { command: "render-style.list" },
-      { base_bundle: bundle, command: "render-style.create" },
+      { base_bundle: REVIEW_BUNDLE, command: "render-style.create" },
       { command: "render-style.update", expected_revision: 4, render_style_id: renderStyleId },
       { command: "render-style.remove", expected_revision: 4, render_style_id: renderStyleId },
       { command: "library.read", library_kind: "memory", scope: { kind: "project", project_id: projectId } },
@@ -353,10 +412,10 @@ describe("AgentCapabilityRunner", () => {
     expect(settledRun?.request.learning_context).toMatchObject({
       library_scope: { kind: "project", project_id: projectId },
       render_styles: [{ kind: "managed", render_style_id: renderStyleId, revision: 4 }],
-      task_templates: [{ project_id: projectId, revision: 3, task_template_id: taskTemplateId }],
-      template_bundles: [bundle],
+      template_bundles: [REVIEW_BUNDLE],
     });
-    expect(JSON.stringify(settledRun?.request.learning_context)).not.toContain("raw task-template prompt");
+    expect(JSON.stringify(settledRun?.request.learning_context)).not.toContain("raw render style description");
+    expect(JSON.stringify(settledRun?.request.learning_context)).not.toContain("private-launch");
     expect(JSON.stringify(settledRun?.request.learning_context)).not.toContain("raw memory content");
   });
 
@@ -377,7 +436,7 @@ describe("AgentCapabilityRunner", () => {
     expect(harness.calls).toEqual([]);
   });
 
-  test("requires scope-free update, remove, and change targets to be exact digest-bound catalog members", async () => {
+  test("requires render-style and revisioned Library targets to be exact digest-bound catalog members", async () => {
     const projectId = `project_${"m".repeat(26)}`;
     const withoutDigest = {
       library_records: [{
@@ -385,55 +444,28 @@ describe("AgentCapabilityRunner", () => {
         kind: "memory" as const,
         revision: 2,
         status: "active" as const,
-        updated_at: "2026-08-20T00:00:00.000Z",
+        updated_at: TIMESTAMP,
       }],
       query: { library_scope: projectId, project_id: projectId },
-      render_style_builtins: [],
-      render_styles: [{
-        description: "Member",
-        display_name: "Member",
-        render_style_id: `render_style_${"x".repeat(26)}`,
-        revision: 2,
-      }],
+      render_style_builtins: [BUILTIN_REVIEW],
+      render_styles: [{ ...MANAGED_REVIEW_SUMMARY, render_style_id: `render_style_${"x".repeat(26)}`, revision: 2 }],
       schema_version: 1 as const,
-      task_templates: [{
-        description: "Member",
-        display_name: "Member",
-        project_id: projectId,
-        revision: 2,
-        task_template_id: `task_template_${"x".repeat(26)}`,
-      }],
     };
     const snapshot = {
       ...withoutDigest,
       catalog_digest: await configurationCatalogDigest(withoutDigest),
     };
-    const tokens = { accent: "#AABBCC", ink: "#112233", muted: "#445566", surface: "#FFFFFF", title_size_px: 48 };
+    const intent = {
+      content_focus: "text" as const,
+      moods: ["technical"] as const,
+      use_cases: ["catalog-audit"] as const,
+    };
+    const spec = {
+      ...defaultRenderStyleSpec,
+      colors: { accent: "#AABBCC", ink: "#112233", muted: "#445566", surface: "#FFFFFF" },
+      typography: { ...defaultRenderStyleSpec.typography, title_size_px: 84 },
+    };
     const cases = [
-      {
-        id: "task-template.update",
-        input: {
-          description: "Missing",
-          display_name: "Missing",
-          draft: { goal: "Do not execute", kind: "agent" },
-          expected_revision: 1,
-          task_display_title: "Missing",
-          task_template_id: `task_template_${"x".repeat(26)}`,
-        },
-        schema: taskTemplateUpdateInputSchema,
-      },
-      {
-        id: "task-template.update",
-        input: {
-          description: "Missing",
-          display_name: "Missing",
-          draft: { goal: "Do not execute", kind: "agent" },
-          expected_revision: 2,
-          task_display_title: "Missing",
-          task_template_id: `task_template_${"y".repeat(26)}`,
-        },
-        schema: taskTemplateUpdateInputSchema,
-      },
       {
         id: "render-style.remove",
         input: { expected_revision: 1, render_style_id: `render_style_${"x".repeat(26)}` },
@@ -445,14 +477,18 @@ describe("AgentCapabilityRunner", () => {
         schema: renderStyleRemoveInputSchema,
       },
       {
-        id: "task-template.remove",
-        input: { expected_revision: 2, task_template_id: `task_template_${"y".repeat(26)}` },
-        schema: taskTemplateRemoveInputSchema,
-      },
-      {
-        id: "task-template.remove",
-        input: { expected_revision: 1, task_template_id: `task_template_${"x".repeat(26)}` },
-        schema: taskTemplateRemoveInputSchema,
+        id: "render-style.create",
+        input: {
+          base_bundle: templateBundleRefSchema.parse({
+            ...REVIEW_BUNDLE,
+            digest: "d".repeat(64),
+          }),
+          description: "Missing base bundle",
+          display_name: "Missing",
+          intent,
+          spec,
+        },
+        schema: renderStyleCreateInputSchema,
       },
       {
         id: "render-style.update",
@@ -460,8 +496,9 @@ describe("AgentCapabilityRunner", () => {
           description: "Missing",
           display_name: "Missing",
           expected_revision: 2,
+          intent,
           render_style_id: `render_style_${"y".repeat(26)}`,
-          tokens,
+          spec,
         },
         schema: renderStyleUpdateInputSchema,
       },
@@ -471,8 +508,9 @@ describe("AgentCapabilityRunner", () => {
           description: "Stale",
           display_name: "Stale",
           expected_revision: 1,
+          intent,
           render_style_id: `render_style_${"x".repeat(26)}`,
-          tokens,
+          spec,
         },
         schema: renderStyleUpdateInputSchema,
       },
@@ -541,7 +579,7 @@ describe("AgentCapabilityRunner", () => {
         catalog: {
           async currentSnapshot() { return snapshot; },
         },
-        clock: { now: () => "2026-08-20T00:00:00.000Z" },
+        clock: { now: () => TIMESTAMP },
         commands: new AgentCommandRegistry([definition]),
         settlement: Object.freeze({ async recordCompletedRun() { evidence += 1; } }),
         store: new InMemoryAgentRunStore(),
@@ -564,32 +602,17 @@ describe("AgentCapabilityRunner", () => {
     }
   });
 
-  test("rejects every scope-bearing task-template and Library drift before effects or evidence", async () => {
+  test("rejects every scope-bearing Library drift before effects or evidence", async () => {
     const projectId = `project_${"s".repeat(26)}`;
-    const otherProjectId = `project_${"o".repeat(26)}`;
     const catalogValue = {
       library_records: [],
       query: { library_scope: projectId, project_id: projectId },
       render_style_builtins: [],
       render_styles: [],
       schema_version: 1 as const,
-      task_templates: [],
     };
     const snapshot = { ...catalogValue, catalog_digest: await configurationCatalogDigest(catalogValue) };
     const cases = [
-      { id: "task-template.list", input: {}, schema: taskTemplateListToolInputSchema, sideEffect: "none" as const },
-      {
-        id: "task-template.create",
-        input: {
-          description: "Drift",
-          display_name: "Drift",
-          draft: { goal: "Do not execute", kind: "agent" },
-          project_id: otherProjectId,
-          task_display_title: "Drift",
-        },
-        schema: taskTemplateCreateInputSchema,
-        sideEffect: "local-write" as const,
-      },
       {
         id: "library.read",
         input: { kind: "memory", limit: 10, scope: "global" },
@@ -640,7 +663,7 @@ describe("AgentCapabilityRunner", () => {
       });
       const value = new AgentCapabilityRunner({
         catalog: { async currentSnapshot() { return snapshot; } },
-        clock: { now: () => "2026-08-20T00:00:00.000Z" },
+        clock: { now: () => TIMESTAMP },
         commands: new AgentCommandRegistry([definition]),
         settlement: Object.freeze({ async recordCompletedRun() { evidence += 1; } }),
         store: new InMemoryAgentRunStore(),
@@ -778,13 +801,12 @@ describe("AgentCapabilityRunner", () => {
         kind: "memory" as const,
         revision: 1,
         status: "active" as const,
-        updated_at: "2026-08-20T00:00:00.000Z",
+        updated_at: TIMESTAMP,
       }],
       query: { library_scope: "global" as const },
       render_style_builtins: [],
       render_styles: [],
       schema_version: 1 as const,
-      task_templates: [],
     };
     const changeCatalog = {
       ...catalogValue,

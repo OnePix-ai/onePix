@@ -53,10 +53,6 @@ const reviewedSkills = Object.freeze({
   }),
   "configuration-management": Object.freeze({
     execution: reviewedExecution([
-      { id: "task-template.list", version: "1.0.0" },
-      { id: "task-template.create", version: "1.0.0" },
-      { id: "task-template.update", version: "1.0.0" },
-      { id: "task-template.remove", version: "1.0.0" },
       { id: "render-style.list", version: "1.0.0" },
       { id: "render-style.create", version: "1.0.0" },
       { id: "render-style.update", version: "1.0.0" },
@@ -71,10 +67,6 @@ const reviewedSkills = Object.freeze({
     pipeline: null,
     retrievalScopes: Object.freeze([]),
     tools: Object.freeze([
-      "task-template.list",
-      "task-template.create",
-      "task-template.update",
-      "task-template.remove",
       "render-style.list",
       "render-style.create",
       "render-style.update",
@@ -197,13 +189,9 @@ export async function compileAgentSkills({ acceptReviewedOutput, mode, repositor
   });
   const validationOnlyConfigurationPort = Object.freeze({
     async createRenderStyle() { throw new Error("validation-only"); },
-    async createTaskTemplate() { throw new Error("validation-only"); },
     async listRenderStyles() { return Object.freeze({ builtins: [], managed: [] }); },
-    async listTaskTemplates() { return Object.freeze([]); },
     async removeRenderStyle() { return Object.freeze({ removed: true }); },
-    async removeTaskTemplate() { return Object.freeze({ removed: true }); },
     async updateRenderStyle() { throw new Error("validation-only"); },
-    async updateTaskTemplate() { throw new Error("validation-only"); },
   });
   new SkillRegistry(new ToolRegistry([
     ...createMediaToolDefinitions(),

@@ -15,7 +15,6 @@ const HISTORY_METHODS = Object.freeze([
   "resourceUsage",
   "saveVideo",
 ]);
-const TASK_TEMPLATE_METHODS = Object.freeze(["create", "list", "remove", "update"]);
 const RENDER_STYLE_METHODS = Object.freeze([
   "create",
   "list",
@@ -28,7 +27,6 @@ const NAVIGATION_COMPONENTS = Object.freeze([
   "NewTaskWorkspace",
   "HistoryWorkbench",
   "RenderStyleWorkbench",
-  "TaskTemplateWorkbench",
   "SettingsPanel",
 ]);
 const UI_LITERAL_ATTRIBUTES = new Set([
@@ -191,13 +189,13 @@ function assertNavigation(appSource, rendererSources, repositoryRoot) {
         node.name?.type === "JSXIdentifier" &&
         node.name.name === "id" &&
         node.value?.type === "StringLiteral" &&
-        ["tasks", "templates", "history", "settings"].includes(node.value.value)
+        ["tasks", "styles", "history", "settings"].includes(node.value.value)
       ) {
         bandIds.push(node.value.value);
       }
     });
   }
-  if ([...bandIds].sort().join("\n") !== "history\nsettings\ntasks\ntemplates") {
+  if ([...bandIds].sort().join("\n") !== "history\nsettings\nstyles\ntasks") {
     throw new Error("Desktop Workflows document bands are missing or duplicated");
   }
 }
@@ -244,18 +242,10 @@ function assertPreloadMethods(source) {
   assertApiMethods(
     source,
     "renderStyles",
-    "taskTemplates",
+    "templates",
     "task",
     RENDER_STYLE_METHODS,
     "Render Style",
-  );
-  assertApiMethods(
-    source,
-    "taskTemplates",
-    "templates",
-    "templates",
-    TASK_TEMPLATE_METHODS,
-    "Task Template",
   );
 }
 

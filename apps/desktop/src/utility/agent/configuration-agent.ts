@@ -80,7 +80,6 @@ export function createUtilityConfigurationCatalogPort(
   const readCommands = [
     { id: "library.read", version: "1.0.0" as const },
     { id: "render-style.list", version: "1.0.0" as const },
-    { id: "task-template.list", version: "1.0.0" as const },
   ] as const;
   if (readCommands.some((command) => !available.has(commandKey(command)))) {
     throw new Error("Utility configuration catalog read command is unavailable");
@@ -92,19 +91,12 @@ export function createUtilityConfigurationCatalogPort(
     signal: AbortSignal,
   ): Promise<AgentConfigurationCatalogSnapshotV1> => {
     const parsed = configurationScopeSchema.parse(request);
-    const taskTemplates = outputArray(await executeSafeRead(
-      registry,
-      readCommands[2],
-      parsed.project_id === undefined ? {} : { project_id: parsed.project_id },
-      signal,
-      0,
-    ), "templates");
     const renderCatalog = plainRecord(await executeSafeRead(
       registry,
       readCommands[1],
       {},
       signal,
-      1,
+      0,
     ));
     const libraryRecords = (await Promise.all(
       (["knowledge", "memory", "skill"] as const).map(async (kind, index) =>
@@ -113,7 +105,7 @@ export function createUtilityConfigurationCatalogPort(
           readCommands[0],
           { kind, limit: 100, scope: parsed.scope },
           signal,
-          index + 2,
+          index + 1,
         ), "records")
       ),
     )).flat();
@@ -138,8 +130,13 @@ export function createUtilityConfigurationCatalogPort(
           const value = plainRecord(entry);
           return {
             bundle: value.bundle,
+            canvas: value.canvas,
+            category: value.category,
+            compatible_inputs: value.compatible_inputs,
             display_name: value.display_name,
             summary: value.summary,
+            tags: value.tags,
+            visual_traits: value.visual_traits,
           };
         }).sort((left, right) => {
           const leftBundle = plainRecord(left.bundle);
@@ -149,23 +146,16 @@ export function createUtilityConfigurationCatalogPort(
         render_styles: arrayValue(renderCatalog.managed).map((entry) => {
           const value = plainRecord(entry);
           return {
+            base_bundle: value.base_bundle,
             description: value.description,
             display_name: value.display_name,
+            intent: value.intent,
             render_style_id: value.render_style_id,
             revision: value.revision,
+            spec: value.spec,
           };
         }).sort(compareId("render_style_id")),
         schema_version: 1,
-        task_templates: taskTemplates.map((entry) => {
-          const value = plainRecord(entry);
-          return {
-            description: value.description,
-            display_name: value.display_name,
-            project_id: value.project_id,
-            revision: value.revision,
-            task_template_id: value.task_template_id,
-          };
-        }).sort(compareId("task_template_id")),
       });
     const snapshot = agentConfigurationCatalogSnapshotSchema.parse({
       ...withoutDigest,

@@ -4,12 +4,12 @@ import {
   renderStyleRemoveInputSchema,
   renderStyleUpdateInputSchema,
   templateBundleRefSchema,
-  type RenderStyleCreateInputV1,
+  type RenderStyleCreateInputV2,
   type RenderStyleId,
-  type RenderStyleRecordV1,
-  type RenderStyleRemoveInputV1,
-  type RenderStyleTokensV1,
-  type RenderStyleUpdateInputV1,
+  type RenderStyleRecordV2,
+  type RenderStyleRemoveInputV2,
+  type RenderStyleSpecV2,
+  type RenderStyleUpdateInputV2,
   type TemplateBundleRef,
 } from "@onepix/domain";
 
@@ -40,29 +40,30 @@ export interface RenderStyleCompileInput {
   readonly display_name: string;
   readonly render_style_id: string;
   readonly revision: number;
-  readonly tokens: RenderStyleTokensV1;
+  readonly spec: RenderStyleSpecV2;
 }
 
-export type RenderStyleUpdateRecordV1 = Readonly<Pick<
-  RenderStyleRecordV1,
+export type RenderStyleUpdateRecordV2 = Readonly<Pick<
+  RenderStyleRecordV2,
   | "bundle"
   | "description"
   | "display_name"
+  | "intent"
   | "schema_version"
-  | "tokens"
+  | "spec"
   | "updated_at"
 >>;
 
 export interface RenderStyleRepositoryPort {
-  create(record: RenderStyleRecordV1): Promise<RenderStyleRecordV1>;
-  get(id: RenderStyleId): Promise<RenderStyleRecordV1 | undefined>;
-  list(): Promise<readonly RenderStyleRecordV1[]>;
+  create(record: RenderStyleRecordV2): Promise<RenderStyleRecordV2>;
+  get(id: RenderStyleId): Promise<RenderStyleRecordV2 | undefined>;
+  list(): Promise<readonly RenderStyleRecordV2[]>;
   remove(id: RenderStyleId, expectedRevision: number): Promise<boolean>;
   update(
     id: RenderStyleId,
     expectedRevision: number,
-    replacement: RenderStyleUpdateRecordV1,
-  ): Promise<RenderStyleRecordV1>;
+    replacement: RenderStyleUpdateRecordV2,
+  ): Promise<RenderStyleRecordV2>;
 }
 
 export interface RenderStyleServiceDependencies<Entry extends RenderStyleBuiltinCatalogEntry> {
@@ -78,9 +79,9 @@ export interface RenderStyleServiceDependencies<Entry extends RenderStyleBuiltin
   readonly styles: RenderStyleRepositoryPort;
 }
 
-export interface RenderStyleServiceCatalogV1<Entry extends RenderStyleBuiltinCatalogEntry> {
+export interface RenderStyleServiceCatalogV2<Entry extends RenderStyleBuiltinCatalogEntry> {
   readonly builtins: readonly Entry[];
-  readonly managed: readonly RenderStyleRecordV1[];
+  readonly managed: readonly RenderStyleRecordV2[];
 }
 
 export class RenderStyleService<Entry extends RenderStyleBuiltinCatalogEntry> {
@@ -91,7 +92,7 @@ export class RenderStyleService<Entry extends RenderStyleBuiltinCatalogEntry> {
     this.#dependencies = dependencies;
   }
 
-  async list(signal?: AbortSignal): Promise<RenderStyleServiceCatalogV1<Entry>> {
+  async list(signal?: AbortSignal): Promise<RenderStyleServiceCatalogV2<Entry>> {
     try {
       signal?.throwIfAborted();
       const [builtins, managed] = await Promise.all([
@@ -106,9 +107,9 @@ export class RenderStyleService<Entry extends RenderStyleBuiltinCatalogEntry> {
   }
 
   async create(
-    value: RenderStyleCreateInputV1,
+    value: RenderStyleCreateInputV2,
     signal?: AbortSignal,
-  ): Promise<RenderStyleRecordV1> {
+  ): Promise<RenderStyleRecordV2> {
     try {
       signal?.throwIfAborted();
       const input = renderStyleCreateInputSchema.parse(value);
@@ -120,28 +121,27 @@ export class RenderStyleService<Entry extends RenderStyleBuiltinCatalogEntry> {
         display_name: input.display_name,
         render_style_id: id,
         revision: 0,
-        tokens: input.tokens,
+        spec: input.spec,
       }, signal));
       signal?.throwIfAborted();
-      const created = await this.#dependencies.styles.create({
+      return await this.#dependencies.styles.create({
         ...input,
         bundle,
         created_at: timestamp,
         render_style_id: id,
         revision: 0,
-        schema_version: 1,
+        schema_version: 2,
         updated_at: timestamp,
       });
-      return created;
     } catch (error) {
       throw closed(error);
     }
   }
 
   async update(
-    value: RenderStyleUpdateInputV1,
+    value: RenderStyleUpdateInputV2,
     signal?: AbortSignal,
-  ): Promise<RenderStyleRecordV1> {
+  ): Promise<RenderStyleRecordV2> {
     try {
       signal?.throwIfAborted();
       const input = renderStyleUpdateInputSchema.parse(value);
@@ -155,37 +155,36 @@ export class RenderStyleService<Entry extends RenderStyleBuiltinCatalogEntry> {
         display_name: input.display_name,
         render_style_id: current.render_style_id,
         revision,
-        tokens: input.tokens,
+        spec: input.spec,
       }, signal));
       signal?.throwIfAborted();
-      const updated = await this.#dependencies.styles.update(
+      return await this.#dependencies.styles.update(
         current.render_style_id,
         input.expected_revision,
         {
           bundle,
           description: input.description,
           display_name: input.display_name,
-          schema_version: 1,
-          tokens: input.tokens,
+          intent: input.intent,
+          schema_version: 2,
+          spec: input.spec,
           updated_at: new Date(this.#now()).toISOString(),
         },
       );
-      return updated;
     } catch (error) {
       throw closed(error);
     }
   }
 
   async remove(
-    value: RenderStyleRemoveInputV1,
+    value: RenderStyleRemoveInputV2,
     signal?: AbortSignal,
   ): Promise<{ readonly removed: true }> {
     try {
       signal?.throwIfAborted();
       const input = renderStyleRemoveInputSchema.parse(value);
-      if (await this.#dependencies.styles.get(input.render_style_id) === undefined) {
-        throw notFound();
-      }
+      const current = await this.#dependencies.styles.get(input.render_style_id);
+      if (current === undefined) throw notFound();
       signal?.throwIfAborted();
       if (!await this.#dependencies.styles.remove(
         input.render_style_id,
@@ -207,16 +206,12 @@ export class RenderStyleService<Entry extends RenderStyleBuiltinCatalogEntry> {
   }
 
   #now(): number {
-    try {
-      const value = this.#dependencies.clock.now();
-      if (Object.getPrototypeOf(value) !== Date.prototype) throw unavailable();
-      const timestamp = value.getTime();
-      if (!Number.isSafeInteger(timestamp) || timestamp < 0) throw unavailable();
-      this.#lastNow = Math.max(this.#lastNow, timestamp);
-      return this.#lastNow;
-    } catch {
-      throw unavailable();
-    }
+    const value = this.#dependencies.clock.now();
+    if (Object.getPrototypeOf(value) !== Date.prototype) throw unavailable();
+    const timestamp = value.getTime();
+    if (!Number.isSafeInteger(timestamp) || timestamp < 0) throw unavailable();
+    this.#lastNow = Math.max(this.#lastNow, timestamp);
+    return this.#lastNow;
   }
 }
 

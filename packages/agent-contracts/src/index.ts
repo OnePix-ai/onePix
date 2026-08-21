@@ -148,7 +148,7 @@ export {
   renderStyleAgentCatalogSnapshotSchema,
   renderStyleAgentProposalSchema,
   renderStyleAgentRequestSchema,
-  type RenderStyleAgentCatalogSnapshotV1,
-  type RenderStyleAgentProposalV1,
-  type RenderStyleAgentRequestV1,
+  type RenderStyleAgentCatalogSnapshotV2,
+  type RenderStyleAgentProposalV2,
+  type RenderStyleAgentRequestV2,
 } from "@onepix/domain";

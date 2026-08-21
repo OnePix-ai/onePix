@@ -249,7 +249,7 @@ async function captureFailure(promise: Promise<unknown>): Promise<Error> {
 }
 
 const CONFIGURATION_COMMANDS = Object.freeze([{
-  command: { id: "task-template.list", version: "1.0.0" as const },
+  command: { id: "render-style.list", version: "1.0.0" as const },
   input_schema: z.object({}).strict(),
 }]);
 
@@ -266,15 +266,14 @@ function configurationPlanningRequest(
       render_style_builtins: [],
       render_styles: [],
       schema_version: 1,
-      task_templates: [],
     },
     commands: [{
-      command: { id: "task-template.list", version: "1.0.0" },
-      description: "List task templates.",
+      command: { id: "render-style.list", version: "1.0.0" },
+      description: "List render styles.",
       input_schema: { additionalProperties: false, properties: {}, type: "object" },
       side_effect: "none",
     }],
-    goal: "List task templates.",
+    goal: "List render styles.",
     schema_version: 1,
   };
 }
@@ -286,7 +285,7 @@ async function configurationPlan(request: AgentConfigurationPlanningRequestV1) {
     goal: request.goal,
     schema_version: 1,
     steps: [{
-      command: { id: "task-template.list", version: "1.0.0" },
+      command: { id: "render-style.list", version: "1.0.0" },
       depends_on: [],
       input: {},
       step_id: `cfgstep_${"0".repeat(31)}1`,
@@ -1521,11 +1520,11 @@ describe("AgentUtilityService", () => {
       renderStyles: {
         async propose(request, snapshot) {
           expect(request).toEqual({ instruction: "查询样式" });
-          expect(snapshot).toEqual({ builtins: [], managed: [], schema_version: 1 });
+          expect(snapshot).toEqual({ builtins: [], managed: [], schema_version: 2 });
           return {
             explanation: "当前没有自定义样式",
             kind: "query" as const,
-            render_style_ids: [],
+            matches: [],
           };
         },
       },
@@ -1572,12 +1571,12 @@ describe("AgentUtilityService", () => {
       request: { instruction: "查询样式" },
       request_id: "agent_request_render_style",
       schema_version: 1,
-      snapshot: { builtins: [], managed: [], schema_version: 1 },
+      snapshot: { builtins: [], managed: [], schema_version: 2 },
       timestamp: NOW,
       type: "agent.render-style-propose",
     }));
     expect(events.at(-1)).toMatchObject({
-      proposal: { kind: "query", render_style_ids: [] },
+      proposal: { kind: "query", matches: [] },
       request_id: "agent_request_render_style",
       type: "agent.render-style-proposed",
     });

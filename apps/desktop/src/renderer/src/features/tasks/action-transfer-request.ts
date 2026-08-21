@@ -1,5 +1,6 @@
 import {
   createActionTransferInput,
+  type ActionTransferInputV2,
   type CapabilitySelection,
 } from "@onepix/application";
 import {
@@ -15,6 +16,7 @@ import {
 export interface ActionTransferPipelineRequestDraft {
   readonly catalog: readonly RendererCapabilityCatalogEntry[];
   readonly characterImage: ResourceRef;
+  readonly parameters?: ActionTransferInputV2["parameters"];
   readonly prompt: string;
   readonly referenceVideo: ResourceRef;
   readonly selection: CapabilitySelection;
@@ -31,7 +33,7 @@ export function createActionTransferPipelineRequest(
   return pipelineRequestSchema.parse({
     input: createActionTransferInput({
       character_image: draft.characterImage,
-      parameters: {},
+      parameters: draft.parameters ?? {},
       prompt: draft.prompt,
       reference_video: draft.referenceVideo,
       schema_version: 2,
