@@ -67,6 +67,7 @@ function Workbench(): React.JSX.Element {
   }>({ state: "empty", taskId: undefined });
   const [historyRefreshRevision, setHistoryRefreshRevision] = useState(0);
   const [libraryDetail, setLibraryDetail] = useState<React.ReactNode>();
+  const [renderStyleDetail, setRenderStyleDetail] = useState<React.ReactNode>();
   const [workflowActive, setWorkflowActive] = useState(false);
   const [workflowCatalogRevision, setWorkflowCatalogRevision] = useState(0);
   const healthGeneration = useRef(0);
@@ -371,6 +372,7 @@ function Workbench(): React.JSX.Element {
       <RenderStyleWorkbench
         active={workflowActive}
         api={api}
+        onDetailChange={setRenderStyleDetail}
         onUseTemplate={useTemplate}
         useDisabled={workflowActive || workspace.newTask.locked}
         utilityReady={health === "ready"}
@@ -421,13 +423,16 @@ function Workbench(): React.JSX.Element {
       {currentSurface}
     </>
   );
+  const closeContext = (): void => dispatchWorkspace(
+    workspace.viewport === "wide"
+      ? { type: "context.collapse" }
+      : { type: "drawer.close" },
+  );
   const fileContext = (
     <WorkspaceContextPanel
       api={api.project}
       available={fileProject === undefined || fileProject.availability === "available"}
-      onCollapse={() => dispatchWorkspace({
-        type: "context.collapse",
-      })}
+      onCollapse={closeContext}
       {...(workspace.destination.kind === "new-task" && fileReferenceTarget !== undefined
         ? { referenceTarget: fileReferenceTarget }
         : {})}
@@ -446,16 +451,15 @@ function Workbench(): React.JSX.Element {
       />
     )
     : workspace.destination.kind === "configuration" &&
-        (workspace.destination.section === "settings" ||
-          workspace.destination.section === "styles")
+        workspace.destination.section === "settings"
     ? <SystemStatus onRetry={() => void refreshHealth()} state={health} />
     : workspace.destination.kind === "configuration"
     ? (
       <WorkspaceContextPanel
-        detail={libraryDetail ?? <p className="library-detail-state">{t("library.detail.empty")}</p>}
-        onCollapse={() => dispatchWorkspace({
-          type: "context.collapse",
-        })}
+        detail={(workspace.destination.section === "styles"
+          ? renderStyleDetail
+          : libraryDetail) ?? <p className="library-detail-state">{t("library.detail.empty")}</p>}
+        onCollapse={closeContext}
         title={configurationLabel(workspace.destination.section, t)}
         variant="library"
       />
@@ -470,12 +474,19 @@ function Workbench(): React.JSX.Element {
       taskTitle={selectedHistoryDetail?.summary.title ?? selectedTaskId}
     />
   );
-  const contextLabel = workspace.destination.kind === "configuration" &&
-      workspace.destination.section !== "settings"
-    ? configurationLabel(workspace.destination.section, t)
+  const contextLabel = workspace.destination.kind === "task"
+    ? t("history.previewHeading")
+    : workspace.destination.kind === "configuration"
+    ? workspace.destination.section === "settings"
+      ? t("system.heading")
+      : configurationLabel(workspace.destination.section, t)
     : fileProject === undefined
     ? t("workspace.files.globalTitle")
     : t("workspace.files.projectTitle");
+  const contextOpenLabel = workspace.destination.kind === "task" ||
+      workspace.destination.kind === "configuration"
+    ? t("workspace.context.openNamed", { name: contextLabel })
+    : t("workspace.files.open");
 
   return (
     <WorkspaceShell
@@ -483,6 +494,7 @@ function Workbench(): React.JSX.Element {
       context={currentContext}
       contextCollapsed={workspace.contextCollapsed}
       contextLabel={contextLabel}
+      contextOpenLabel={contextOpenLabel}
       drawer={workspace.drawer}
       main={currentSurfaces}
       onContextExpand={() => dispatchWorkspace({
@@ -490,7 +502,7 @@ function Workbench(): React.JSX.Element {
         viewport_width: viewportWidth,
       })}
       onDrawerClose={() => dispatchWorkspace({ type: "drawer.close" })}
-      onOpenFiles={() => dispatchWorkspace({ drawer: "files", type: "drawer.open" })}
+      onOpenContext={() => dispatchWorkspace({ drawer: "files", type: "drawer.open" })}
       onOpenProjects={() => dispatchWorkspace({ drawer: "projects", type: "drawer.open" })}
       onPanelReset={resetPanelWidths}
       onPanelResize={(panel, value) => dispatchWorkspace({

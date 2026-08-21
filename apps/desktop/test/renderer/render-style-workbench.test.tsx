@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -84,23 +85,29 @@ function renderWorkbench() {
       preview: vi.fn(async () => { throw new Error("not needed"); }),
     },
   } as unknown as OnePixApi;
-  render(
-    <LocaleProvider
-      settings={{
-        get: async () => ({ ui_language: "zh-CN" }),
-        update: async (settings) => settings,
-      }}
-      systemLanguages={["zh-CN"]}
-    >
-      <RenderStyleWorkbench
-        active={false}
-        api={api}
-        onUseTemplate={onUseTemplate}
-        useDisabled={false}
-        utilityReady
-      />
-    </LocaleProvider>,
-  );
+  function Harness(): React.JSX.Element {
+    const [detail, setDetail] = useState<React.ReactNode>();
+    return (
+      <LocaleProvider
+        settings={{
+          get: async () => ({ ui_language: "zh-CN" }),
+          update: async (settings) => settings,
+        }}
+        systemLanguages={["zh-CN"]}
+      >
+        <RenderStyleWorkbench
+          active={false}
+          api={api}
+          onDetailChange={setDetail}
+          onUseTemplate={onUseTemplate}
+          useDisabled={false}
+          utilityReady
+        />
+        <aside aria-label="样式预览">{detail}</aside>
+      </LocaleProvider>
+    );
+  }
+  render(<Harness />);
   return { api, onUseTemplate };
 }
 
@@ -112,7 +119,7 @@ describe("RenderStyleWorkbench", () => {
     expect(screen.queryByRole("dialog", { name: "Agent 样式管理" })).toBeNull();
   });
 
-  it("renders one searchable mixed catalog and one integrated detail pane", async () => {
+  it("publishes a read-only preview outside the card-only catalog", async () => {
     renderWorkbench();
     expect(await screen.findAllByRole("list", { name: "样式目录" })).toHaveLength(1);
     expect(screen.getAllByText("杂志").length).toBeGreaterThan(0);
@@ -121,8 +128,17 @@ describe("RenderStyleWorkbench", () => {
     expect(screen.queryByRole("heading", { name: "自定义样式" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "预览与使用" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "选择暖阳" }));
-    expect(screen.getByRole("region", { name: "样式详情" }).textContent)
+    const workbench = screen.getByTestId("render-style-workbench");
+    expect(within(workbench).queryByRole("region", { name: "样式详情" })).toBeNull();
+    const preview = screen.getByRole("complementary", { name: "样式预览" });
+    expect(await within(preview).findByRole("region", { name: "样式详情" })).toBeDefined();
+    expect(within(preview).queryByRole("button", { name: "用于任务" })).toBeNull();
+    expect(within(preview).queryByRole("button", { name: "复制" })).toBeNull();
+    expect(within(preview).queryByRole("button", { name: "编辑" })).toBeNull();
+    expect(within(preview).queryByRole("button", { name: "删除" })).toBeNull();
+
+    fireEvent.click(within(workbench).getByRole("button", { name: "选择暖阳" }));
+    expect(within(preview).getByRole("region", { name: "样式详情" }).textContent)
       .toContain("product-launch");
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索样式" }), {
       target: { value: "premium" },

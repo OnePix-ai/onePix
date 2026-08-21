@@ -1370,9 +1370,11 @@ describe("Standard Quick Create", () => {
     expect(await within(main).findByRole("heading", { name: "Render styles" }))
       .toBeDefined();
     const context = screen.getByRole("complementary", { name: "Workspace context" });
-    expect(await within(main).findByRole("img", { name: "Editorial" })).toBeDefined();
-    expect(within(context).queryByRole("img", { name: "Editorial" })).toBeNull();
-    await userEvent.click(within(main).getByRole("button", { name: "Use for task" }));
+    expect(within(main).queryByRole("img", { name: "Editorial" })).toBeNull();
+    expect(await within(context).findByRole("img", { name: "Editorial" })).toBeDefined();
+    expect(within(context).queryByRole("heading", { name: "Utility" })).toBeNull();
+    expect(within(context).queryByRole("button", { name: "Use for task" })).toBeNull();
+    await userEvent.click(within(main).getByRole("button", { name: "Use Editorial" }));
     expect(await within(main).findByRole("heading", { name: "Quick Create" }))
       .toBeDefined();
 
@@ -1395,6 +1397,35 @@ describe("Standard Quick Create", () => {
     await userEvent.click(screen.getByRole("button", { name: "Skill library" }));
     expect(await within(main).findByRole("heading", { name: "Skill library" })).toBeDefined();
     expect(within(context).getByRole("region", { name: "Skill library" })).toBeDefined();
+    workbench.unmount();
+  });
+
+  it("opens and closes the responsive style preview through a named context trigger", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 900 });
+    const workbench = renderWorkbench();
+    await readyForm();
+    const user = userEvent.setup();
+    const main = screen.getByRole("main", { name: "onePix workbench" });
+
+    await user.click(screen.getByRole("button", { name: "Rendering styles" }));
+    expect(await within(main).findByRole("heading", { name: "Render styles" }))
+      .toBeDefined();
+
+    const trigger = screen.getByRole("button", { name: "Open Styles" });
+    expect(screen.queryByRole("button", { name: "Open files" })).toBeNull();
+    await user.click(trigger);
+
+    const drawer = screen.getByRole("dialog", { name: "Styles" });
+    expect(await within(drawer).findByRole("img", { name: "Editorial" }))
+      .toBeDefined();
+    await user.click(within(drawer).getByRole("button", {
+      name: "Collapse detail panel",
+    }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Styles" })).toBeNull();
+    });
+    expect(document.activeElement).toBe(trigger);
     workbench.unmount();
   });
 
@@ -1843,7 +1874,7 @@ describe("Standard Quick Create", () => {
     await userEvent.click(await screen.findByRole("button", {
       name: "Select Product launch",
     }));
-    await userEvent.click(screen.getByRole("button", { name: "Use for task" }));
+    await userEvent.click(screen.getByRole("button", { name: "Use Product launch" }));
 
     expect(window.location.hash).toBe("#tasks");
     expect((screen.getByRole("combobox", { name: "Rendering style" }) as HTMLSelectElement).value)

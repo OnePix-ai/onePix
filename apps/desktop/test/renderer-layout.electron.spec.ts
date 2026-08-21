@@ -682,8 +682,29 @@ describe("onePix renderer Electron layout fixture", () => {
         await page.getByRole("button", { exact: true, name: "Rendering styles" }).click();
         await page.getByTestId("render-style-workbench").waitFor();
         visitedSurfaces.push("styles");
-        await page.locator(".template-context-preview").waitFor();
-        expect(await page.locator(".template-context-preview").count()).toBe(1);
+        expect(await page.locator(".workspace-main .render-style-detail").count()).toBe(0);
+        if (layout === "wide") {
+          await page.locator(".workspace-context .template-context-preview").waitFor();
+          expect(await page.locator(".workspace-context .render-style-detail").count()).toBe(1);
+          expect(await page.locator(".workspace-context .system-band").count()).toBe(0);
+          expect(await page.locator(
+            ".workspace-context .render-style-detail-actions button",
+          ).count()).toBe(0);
+        } else {
+          expect(await page.locator(".template-context-preview").count()).toBe(0);
+          const styleTrigger = page.getByRole("button", { name: "Open Styles" });
+          await styleTrigger.click();
+          const styleDrawer = page.getByRole("dialog", { name: "Styles" });
+          await styleDrawer.locator(".template-context-preview").waitFor();
+          expect(await styleDrawer.locator(".render-style-detail").count()).toBe(1);
+          expect(await styleDrawer.locator(".render-style-detail-actions button").count())
+            .toBe(0);
+          await styleDrawer.getByRole("button", { name: "Collapse detail panel" }).click();
+          await expect.poll(() => styleDrawer.count()).toBe(0);
+          await expect.poll(() => styleTrigger.evaluate((element) =>
+            element === document.activeElement
+          )).toBe(true);
+        }
         await navigateCentralSurface(runtime, "Other", width, height);
         visitedSurfaces.push("history");
         const historyRow = page.getByRole("button", {
@@ -1202,15 +1223,17 @@ describe("onePix renderer Electron layout fixture", () => {
           }),
           documentOverflow:
             document.documentElement.scrollWidth > document.documentElement.clientWidth,
-          sectionColumns: getComputedStyle(
-            surface.querySelector<HTMLElement>(".render-style-master-detail")!,
+          cardColumns: getComputedStyle(
+            surface.querySelector<HTMLElement>(".render-style-catalog")!,
           ).gridTemplateColumns.split(" ").length,
+          centerDetails: surface.querySelectorAll(".render-style-detail").length,
         };
       });
       expect(workbenchGeometry).toEqual({
         controlsContained: true,
         documentOverflow: false,
-        sectionColumns: 1,
+        cardColumns: 1,
+        centerDetails: 0,
       });
 
       await workbench.getByRole("button", { name: "Copy Editorial" }).click();

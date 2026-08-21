@@ -7,8 +7,7 @@
 .render-style-toolbar label > span, .render-style-dialog label > span, .render-style-moods > span { font-size: 12px; font-weight: 650; }
 .render-style-toolbar input, .render-style-toolbar select, .render-style-dialog input, .render-style-dialog select, .render-style-dialog textarea { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 7px; color: var(--color-text); max-width: 100%; min-width: 0; width: 100%; }
 .render-style-toolbar input, .render-style-toolbar select, .render-style-dialog input, .render-style-dialog select { height: 34px; padding: 0 9px; }
-.render-style-master-detail { align-items: start; display: grid; gap: 14px; grid-template-columns: minmax(250px, 34%) minmax(0, 1fr); min-width: 0; }
-.render-style-catalog { display: grid; gap: 8px; min-width: 0; }
+.render-style-catalog { align-items: start; display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); min-width: 0; }
 .render-style-card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 12px; min-width: 0; overflow: hidden; transition: border-color .15s ease, box-shadow .15s ease; }
 .render-style-card.is-selected { border-color: var(--color-accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-accent) 35%, transparent); }
 .render-style-card-main { background: transparent; border: 0; color: inherit; cursor: pointer; display: grid; gap: 7px; min-width: 0; padding: 11px; text-align: left; width: 100%; }
@@ -55,5 +54,5 @@
 .render-style-dialog .inline-error { margin: 10px 0 0; }
 .render-style-save-error { align-items: center; display: flex; gap: 10px; justify-content: space-between; }
 .render-style-save-error .inline-error { margin: 0; }
-@media (max-width: 900px) { .render-style-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); } .render-style-master-detail { grid-template-columns: 1fr; } .render-style-catalog { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .render-style-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 620px) { .render-style-heading, .render-style-detail-heading { align-items: stretch; flex-direction: column; } .render-style-heading > button { width: 100%; } .render-style-toolbar, .render-style-catalog, .render-style-editor-grid, .render-style-spec-grid { grid-template-columns: 1fr; } .render-style-wide-field { grid-column: auto; } .render-style-detail-actions { justify-content: stretch; } .render-style-detail-actions button { flex: 1 1 110px; } }

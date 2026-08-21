@@ -225,9 +225,9 @@ describe("Renderer task localization", () => {
     await userEvent.click(screen.getByRole("button", { name: "渲染样式" }));
     expect(await screen.findByRole("heading", { name: "渲染样式" })).toBeDefined();
     expect(await screen.findByRole("list", { name: "样式目录" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "用于任务" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "使用Editorial" })).toBeDefined();
 
-    await userEvent.click(screen.getByRole("button", { name: "用于任务" }));
+    await userEvent.click(screen.getByRole("button", { name: "使用Editorial" }));
     await userEvent.click(screen.getByRole("button", { name: "其他" }));
     expect(await screen.findByRole("heading", { name: "历史" })).toBeDefined();
     expect(await screen.findByLabelText("搜索历史")).toBeDefined();

@@ -29,6 +29,7 @@ import {
 interface RenderStyleWorkbenchProps {
   readonly active: boolean;
   readonly api: OnePixApi;
+  readonly onDetailChange: (detail: React.ReactNode | undefined) => void;
   readonly onUseTemplate: (template: TemplateSummary) => void;
   readonly useDisabled: boolean;
   readonly utilityReady: boolean;
@@ -51,11 +52,12 @@ type CategoryFilter = "all" | TemplateSummary["category"];
 export function RenderStyleWorkbench({
   active,
   api,
+  onDetailChange,
   onUseTemplate,
   useDisabled,
   utilityReady,
 }: RenderStyleWorkbenchProps): React.JSX.Element {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [catalog, setCatalog] = useState<Awaited<ReturnType<typeof api.renderStyles.list>>>();
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -69,6 +71,7 @@ export function RenderStyleWorkbench({
   const [selectedKey, setSelectedKey] = useState("");
   const mounted = useRef(false);
   const generation = useRef(0);
+  const publishedDetail = useRef<React.ReactNode>(undefined);
 
   const load = useCallback(() => {
     const request = ++generation.current;
@@ -130,6 +133,26 @@ export function RenderStyleWorkbench({
   const useItem = (item: RenderStyleCatalogItem): void => {
     if (item.template !== undefined) onUseTemplate(item.template);
   };
+
+  const detail = loadFailed
+    ? <p className="library-detail-state" role="alert">{t("renderStyles.loadFailed")}</p>
+    : loading
+    ? <p className="library-detail-state" role="status">{t("common.loading")}</p>
+    : selected === undefined
+    ? <p className="library-detail-state">{t("renderStyles.empty")}</p>
+    : (
+      <StyleDetail
+        api={api}
+        item={selected}
+        utilityReady={utilityReady}
+      />
+    );
+  publishedDetail.current = detail;
+  const detailIdentity = `${loadFailed ? "error" : loading ? "loading" : selected?.key ?? "empty"}:${revision}:${utilityReady}`;
+  useEffect(() => {
+    onDetailChange(publishedDetail.current);
+  }, [detailIdentity, locale, onDetailChange]);
+  useEffect(() => () => onDetailChange(undefined), [onDetailChange]);
 
   return (
     <section
@@ -216,62 +239,35 @@ export function RenderStyleWorkbench({
                 </select>
               </label>
             </div>
-            <div className="render-style-master-detail">
-              <div
-                aria-label={t("renderStyles.catalogLabel")}
-                className="render-style-catalog"
-                role="list"
-              >
-                {filtered.length === 0 ? (
-                  <p className="render-style-empty">{t("renderStyles.noMatches")}</p>
-                ) : filtered.map((item) => (
-                  <StyleCard
-                    item={item}
-                    key={item.key}
-                    {...(item.source === "system" ? { onCopy: () => setEditor({
-                      base: item.template,
-                      description: item.description,
-                      intent: item.intent,
-                      mode: "create",
-                      name: t("renderStyles.copyName", { name: item.name }),
-                      spec: item.spec,
-                    }) } : {})}
-                    {...(item.source === "custom" ? {
-                      onDelete: () => setDeleteTarget(item.record),
-                      onEdit: () => setEditor({ mode: "edit", record: item.record }),
-                    } : {})}
-                    onSelect={() => setSelectedKey(item.key)}
-                    onUse={() => useItem(item)}
-                    selected={selected?.key === item.key}
-                    useDisabled={active || useDisabled || item.template === undefined}
-                  />
-                ))}
-              </div>
-              {selected === undefined ? (
-                <div className="render-style-detail render-style-empty">
-                  {t("renderStyles.empty")}
-                </div>
-              ) : (
-                <StyleDetail
-                  api={api}
-                  item={selected}
-                  {...(selected.source === "system" ? { onCopy: () => setEditor({
-                    base: selected.template,
-                    description: selected.description,
-                    intent: selected.intent,
+            <div
+              aria-label={t("renderStyles.catalogLabel")}
+              className="render-style-catalog"
+              role="list"
+            >
+              {filtered.length === 0 ? (
+                <p className="render-style-empty">{t("renderStyles.noMatches")}</p>
+              ) : filtered.map((item) => (
+                <StyleCard
+                  item={item}
+                  key={item.key}
+                  {...(item.source === "system" ? { onCopy: () => setEditor({
+                    base: item.template,
+                    description: item.description,
+                    intent: item.intent,
                     mode: "create",
-                    name: t("renderStyles.copyName", { name: selected.name }),
-                    spec: selected.spec,
+                    name: t("renderStyles.copyName", { name: item.name }),
+                    spec: item.spec,
                   }) } : {})}
-                  {...(selected.source === "custom" ? {
-                    onDelete: () => setDeleteTarget(selected.record),
-                    onEdit: () => setEditor({ mode: "edit", record: selected.record }),
+                  {...(item.source === "custom" ? {
+                    onDelete: () => setDeleteTarget(item.record),
+                    onEdit: () => setEditor({ mode: "edit", record: item.record }),
                   } : {})}
-                  onUse={() => useItem(selected)}
-                  useDisabled={active || useDisabled || selected.template === undefined}
-                  utilityReady={utilityReady}
+                  onSelect={() => setSelectedKey(item.key)}
+                  onUse={() => useItem(item)}
+                  selected={selected?.key === item.key}
+                  useDisabled={active || useDisabled || item.template === undefined}
                 />
-              )}
+              ))}
             </div>
           </>
         )}
@@ -354,20 +350,10 @@ function StyleCard({
 function StyleDetail({
   api,
   item,
-  onCopy,
-  onDelete,
-  onEdit,
-  onUse,
-  useDisabled,
   utilityReady,
 }: {
   readonly api: OnePixApi;
   readonly item: RenderStyleCatalogItem;
-  readonly onCopy?: () => void;
-  readonly onDelete?: () => void;
-  readonly onEdit?: () => void;
-  readonly onUse: () => void;
-  readonly useDisabled: boolean;
   readonly utilityReady: boolean;
 }): React.JSX.Element {
   const { t } = useI18n();
@@ -384,15 +370,6 @@ function StyleDetail({
           <span className="render-style-source-badge">{t(`renderStyles.source.${item.source}`)}</span>
           <h3>{item.name}</h3>
           <p>{item.description || t("renderStyles.noDescription")}</p>
-        </div>
-        <div className="render-style-detail-actions">
-          <button className="action-button" disabled={useDisabled} onClick={onUse} type="button">
-            <Play aria-hidden="true" size={15} />
-            {t("renderStyles.use")}
-          </button>
-          {onCopy === undefined ? null : <button className="secondary-button" onClick={onCopy} type="button"><Copy aria-hidden="true" size={15} />{t("renderStyles.copy")}</button>}
-          {onEdit === undefined ? null : <button className="secondary-button" onClick={onEdit} type="button"><Pencil aria-hidden="true" size={15} />{t("renderStyles.edit")}</button>}
-          {onDelete === undefined ? null : <button className="danger-button" onClick={onDelete} type="button"><Trash2 aria-hidden="true" size={15} />{t("common.delete")}</button>}
         </div>
       </div>
       {item.template === undefined ? (

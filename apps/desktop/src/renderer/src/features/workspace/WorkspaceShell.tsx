@@ -1,4 +1,4 @@
-import { Files, FolderKanban, PanelRightOpen } from "lucide-react";
+import { FolderKanban, PanelRightOpen } from "lucide-react";
 import type { CSSProperties } from "react";
 import { useRef } from "react";
 
@@ -18,11 +18,12 @@ export interface WorkspaceShellProps {
   readonly context: React.ReactNode;
   readonly contextCollapsed: boolean;
   readonly contextLabel?: string;
+  readonly contextOpenLabel: string;
   readonly drawer: WorkspaceDrawer | undefined;
   readonly main: React.ReactNode;
   onContextExpand(): void;
   onDrawerClose(): void;
-  onOpenFiles(): void;
+  onOpenContext(): void;
   onOpenProjects(): void;
   onPanelReset(): void;
   onPanelResize(panel: WorkspacePanel, value: number): void;
@@ -46,11 +47,12 @@ export function WorkspaceShell({
   context,
   contextCollapsed,
   contextLabel,
+  contextOpenLabel,
   drawer,
   main,
   onContextExpand,
   onDrawerClose,
-  onOpenFiles,
+  onOpenContext,
   onOpenProjects,
   onPanelReset,
   onPanelResize,
@@ -63,7 +65,7 @@ export function WorkspaceShell({
   viewportWidth,
 }: WorkspaceShellProps): React.JSX.Element {
   const { t } = useI18n();
-  const filesTriggerRef = useRef<HTMLButtonElement>(null);
+  const contextTriggerRef = useRef<HTMLButtonElement>(null);
   const projectsTriggerRef = useRef<HTMLButtonElement>(null);
   const contextColumnWidth = contextCollapsed ? 40 : panelWidths.context;
   const layoutStyle: WorkspaceLayoutStyle = {
@@ -116,14 +118,14 @@ export function WorkspaceShell({
                 </button>
               ) : null}
               <button
-                aria-label={t("workspace.files.open")}
+                aria-label={contextOpenLabel}
                 className="icon-button"
-                onClick={onOpenFiles}
-                ref={filesTriggerRef}
-                title={t("workspace.files.open")}
+                onClick={onOpenContext}
+                ref={contextTriggerRef}
+                title={contextOpenLabel}
                 type="button"
               >
-                <Files aria-hidden="true" size={16} />
+                <PanelRightOpen aria-hidden="true" size={16} />
               </button>
             </div>
           )}
@@ -194,7 +196,7 @@ export function WorkspaceShell({
         label={contextLabel ?? t("workspace.files.projectTitle")}
         onClose={onDrawerClose}
         open={viewport !== "wide" && drawer === "files"}
-        restoreFocusRef={filesTriggerRef}
+        restoreFocusRef={contextTriggerRef}
         side="right"
       >
         <aside aria-label={t("workspace.context")} className="workspace-drawer-content">
