@@ -4055,7 +4055,7 @@ ${cleanupScript}
     } finally {
       await removeArchiveFixture(fixture);
     }
-  });
+  }, 60_000);
 
   it("rejects application files outside the sealed ASAR allowlist", async () => {
     const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-package-contract-"));

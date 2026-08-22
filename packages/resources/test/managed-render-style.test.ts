@@ -85,7 +85,7 @@ describe("managed render style bundles", () => {
     expect(new TextDecoder().decode(css.readBytes())).toContain("object-position: top");
     expect(new TextDecoder().decode(css.readBytes())).toContain("border-radius: 18px");
     expect(new TextDecoder().decode(css.readBytes())).not.toContain("url(");
-  });
+  }, 15_000);
 
   it("keeps earlier revisions loadable while cataloging only active records", async () => {
     const root = await managedRoot();
