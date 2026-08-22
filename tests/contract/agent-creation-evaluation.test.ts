@@ -8,6 +8,16 @@ import { runAgentCreationEvaluation } from "../../scripts/quality/agent-creation
 
 const roots: string[] = [];
 
+function evaluationClock(durationMs: number): () => number {
+  let call = 0;
+  let timestamp = 0;
+  return () => {
+    if (call++ % 2 === 0) return timestamp;
+    timestamp += durationMs;
+    return timestamp;
+  };
+}
+
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) =>
     rm(root, { force: true, recursive: true })
@@ -23,6 +33,7 @@ describe("agent-creation offline evaluation evidence", () => {
     const report = await runAgentCreationEvaluation({
       candidate,
       datasetPath: resolve(import.meta.dirname, "../fixtures/agent-creation/agent-plans.v1.json"),
+      monotonicNow: evaluationClock(1),
       outputPath,
       repositoryRoot: root,
     });
@@ -53,6 +64,7 @@ describe("agent-creation offline evaluation evidence", () => {
         candidate,
         clean: inspections++ === 0,
       }),
+      monotonicNow: evaluationClock(1),
       repositoryRoot: root,
       writeEvidence: async () => {
         writes += 1;
@@ -60,6 +72,17 @@ describe("agent-creation offline evaluation evidence", () => {
     })).rejects.toThrow(/candidate|clean/iu);
     expect(inspections).toBe(2);
     expect(writes).toBe(0);
+  });
+
+  it("rejects an injected fixture duration above the reviewed latency budget", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-agent-creation-evaluation-latency-"));
+    roots.push(root);
+    await expect(runAgentCreationEvaluation({
+      candidate: "a".repeat(40),
+      datasetPath: resolve(import.meta.dirname, "../fixtures/agent-creation/agent-plans.v1.json"),
+      monotonicNow: evaluationClock(51),
+      repositoryRoot: root,
+    })).rejects.toThrow(/threshold/iu);
   });
 
   it("checks the candidate before reading or evaluating the dataset", async () => {
@@ -86,6 +109,7 @@ describe("agent-creation offline evaluation evidence", () => {
     await expect(runAgentCreationEvaluation({
       candidate: "a".repeat(40),
       datasetPath: resolve(import.meta.dirname, "../fixtures/agent-creation/agent-plans.v1.json"),
+      monotonicNow: evaluationClock(1),
       repositoryRoot: root,
     })).rejects.toThrow(/output|physical directory|symlink/iu);
   });

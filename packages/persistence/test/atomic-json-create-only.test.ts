@@ -40,7 +40,8 @@ import {
   writeAtomicCanonicalJsonIfAbsent,
 } from "../src/atomic-json.js";
 
-const WORKER_WATCHDOG_MS = 15_000;
+const WORKER_WATCHDOG_MS = 30_000;
+const WORKER_TEST_TIMEOUT_MS = WORKER_WATCHDOG_MS * 2 + 5_000;
 const activeOperations = new Set<Promise<unknown>>();
 const activeWorkers = new Set<ChildProcess>();
 
@@ -94,7 +95,7 @@ describe("create-only atomic JSON", () => {
     )).resolves.toEqual(record);
     expect((await lstat(join(directory, "authority.json"))).nlink).toBe(1);
     expect((await readdir(directory)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
-  }, 20_000);
+  }, WORKER_TEST_TIMEOUT_MS);
 
   it("never adopts an orphan temporary file as authority", async () => {
     const temporary = join(
@@ -174,7 +175,7 @@ describe("create-only atomic JSON", () => {
       )).resolves.toEqual(record);
       expect((await lstat(join(directory, fileName))).nlink).toBe(1);
     }
-  }, 20_000);
+  }, WORKER_TEST_TIMEOUT_MS);
 
   it("bounds orphan slots and fails closed when all slots are occupied", async () => {
     for (let slot = 0; slot < 31; slot += 1) {

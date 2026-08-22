@@ -18,6 +18,7 @@ export interface AgentCreationEvaluationOptions {
   readonly inspectCandidate?: (
     repositoryRoot: string,
   ) => Promise<{ readonly candidate: string; readonly clean: boolean }>;
+  readonly monotonicNow?: () => number;
   readonly outputPath?: string;
   readonly repositoryRoot?: string;
   readonly writeEvidence?: (

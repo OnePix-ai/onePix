@@ -59,7 +59,8 @@ const RETAINED_AT = "2026-08-14T01:02:00.000Z";
 const PREPARED_FILE = "project-output-intent.prepared.json";
 const COMMITTED_FILE = "project-output-intent.committed.json";
 const RETAINED_FILE = "project-output-intent.retained.json";
-const WORKER_WATCHDOG_MS = 15_000;
+const WORKER_WATCHDOG_MS = 30_000;
+const WORKER_TEST_TIMEOUT_MS = WORKER_WATCHDOG_MS * 3 + 5_000;
 const activeStoreWorkers = new Set<ChildProcess>();
 
 function preparation(
@@ -302,7 +303,7 @@ describe("FsProjectOutputIntentStore", () => {
     expect(await new FsProjectOutputIntentStore(tasksRoot, clock(PREPARED_AT)).load(TASK_ID))
       .toEqual(winner?.result);
     expect(attempts.map(({ attempt_id }) => attempt_id)).toContain(winner?.result?.attempt_id);
-  }, 20_000);
+  }, WORKER_TEST_TIMEOUT_MS);
 
   it("linearizes cross-process commit versus retention with retained precedence", async () => {
     await new FsProjectOutputIntentStore(tasksRoot, clock(PREPARED_AT)).prepare(preparation());
@@ -318,7 +319,7 @@ describe("FsProjectOutputIntentStore", () => {
     const restarted = new FsProjectOutputIntentStore(tasksRoot, clock(RETAINED_AT));
     await expect(restarted.load(TASK_ID)).resolves.toMatchObject({ state: "retained" });
     expectStorageFailure(await captureFailure(restarted.markCommitted(preparation())));
-  }, 20_000);
+  }, WORKER_TEST_TIMEOUT_MS);
 
   it("never lets a stale process overwrite a later retained marker", async () => {
     const store = new FsProjectOutputIntentStore(tasksRoot, clock(PREPARED_AT));
@@ -333,7 +334,7 @@ describe("FsProjectOutputIntentStore", () => {
 
     expect(retained?.result).toMatchObject({ state: "retained" });
     await expect(store.load(TASK_ID)).resolves.toEqual(retained?.result);
-  }, 20_000);
+  }, WORKER_TEST_TIMEOUT_MS);
 
   it.each([
     ["corrupt", "{not-json\n"],

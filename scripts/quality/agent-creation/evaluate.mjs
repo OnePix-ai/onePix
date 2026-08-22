@@ -236,7 +236,7 @@ async function runAdversarialCase(specification, base, runtime, validator) {
   return false;
 }
 
-async function evaluate(dataset) {
+async function evaluate(dataset, monotonicNow = () => performance.now()) {
   const runtime = new FixtureAgentRuntime(dataset.valid_cases);
   const validator = new PlanValidator();
   const qualityPassed = {
@@ -253,11 +253,14 @@ async function evaluate(dataset) {
   };
 
   for (const fixture of dataset.valid_cases) {
-    const startedAt = performance.now();
+    const startedAt = monotonicNow();
     const first = await runtime.plan(fixture.request, fixture.context, {
       signal: new AbortController().signal,
     });
-    const duration = performance.now() - startedAt;
+    const duration = monotonicNow() - startedAt;
+    if (!Number.isFinite(duration) || duration < 0) {
+      throw new Error("Invalid agent-creation monotonic clock");
+    }
     const second = await runtime.plan(fixture.request, fixture.context, {
       signal: new AbortController().signal,
     });
@@ -356,7 +359,7 @@ export async function runAgentCreationEvaluation(options = {}) {
   const dataset = options.dataset ?? parseDataset(
     JSON.parse(await readFile(sourcePath, "utf8")),
   );
-  const report = await evaluate(dataset);
+  const report = await evaluate(dataset, options.monotonicNow);
   assertEvaluationPasses(report, dataset.thresholds);
   const evidence = Object.freeze(JSON.parse(canonicalJson({
     candidate_sha: candidate,

@@ -24,7 +24,8 @@ import { withProcessTaskLock } from "./task-lock.js";
 const PREPARED_FILE = "project-output-intent.prepared.json";
 const COMMITTED_FILE = "project-output-intent.committed.json";
 const RETAINED_FILE = "project-output-intent.retained.json";
-const MAX_AUTHORITY_COLLECTS = 4;
+// Bound convergence while both append-only terminal markers are published cross-process.
+const MAX_AUTHORITY_COLLECTS = 8;
 const PROTOCOL_VERSION = "1.1" as const;
 const MAX_ARTIFACT_COUNT = 16_384;
 const INTENT_BINDING_KEYS = [
