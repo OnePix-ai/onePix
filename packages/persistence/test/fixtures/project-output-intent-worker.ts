@@ -1,4 +1,4 @@
-import { FsProjectOutputIntentStore } from "@onepix/persistence";
+import { FsProjectOutputIntentStore } from "../../src/project-output-intent-store.js";
 
 import { writeAtomicCanonicalJsonIfAbsent } from "../../src/atomic-json.js";
 

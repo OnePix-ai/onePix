@@ -3,16 +3,20 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createImageToVideoInput } from "@onepix/application";
-import { resourceRefSchema } from "@onepix/domain";
-import { normalizeProbe } from "@onepix/media";
-import {
-  createImageToVideoDefinition,
-  imageToVideoOutputSchema,
-  PipelineRunner,
-} from "@onepix/pipelines";
+import { createImageToVideoInput } from
+  "../../../packages/application/src/image-to-video/defaults.ts";
+import { resourceRefSchema } from "../../../packages/domain/src/media-ref.ts";
+import { normalizeProbe } from "../../../packages/media/src/planning/probe.ts";
+import { imageToVideoOutputSchema } from
+  "../../../packages/pipelines/src/image-to-video/contracts.ts";
+import { createImageToVideoDefinition } from
+  "../../../packages/pipelines/src/image-to-video/definition.ts";
+import { PipelineRunner } from "../../../packages/pipelines/src/runner.ts";
 
-import { createUtilityFixtureImageToVideoServices } from
+import {
+  createUtilityFixtureImageToVideoServices,
+  fixtureImageToVideoCapability,
+} from
   "../../../apps/desktop/src/utility/image-to-video/fixture-services.js";
 import { StandardArtifactManifestRegistry } from
   "../../../apps/desktop/src/utility/standard/media-service.js";
@@ -26,9 +30,9 @@ const stageOrder = Object.freeze([
   "verify_and_publish",
   "finalize",
 ]);
-const selection = Object.freeze({
-  model_id: "fixture-i2v",
-  provider_id: "fixture",
+const legacySelection = Object.freeze({
+  model_id: fixtureImageToVideoCapability.selection.model_id,
+  provider_id: fixtureImageToVideoCapability.selection.provider_id,
 });
 const securityModel = Object.freeze({
   capability_catalog: "verified_semantic_i2v_catalog",
@@ -41,6 +45,19 @@ const resourceBytes = Object.freeze([
   new Uint8Array([1, 2, 3]),
   new Uint8Array([4, 5, 6]),
 ]);
+
+export function projectImageToVideoRuntimeSelection(value) {
+  if (
+    JSON.stringify(value) !==
+      JSON.stringify(fixtureImageToVideoCapability.selection)
+  ) {
+    throw new Error("Image-to-Video pipeline runtime selection is invalid");
+  }
+  return Object.freeze({
+    model_id: value.model_id,
+    provider_id: value.provider_id,
+  });
+}
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
@@ -55,7 +72,7 @@ function requireFixture(value) {
     value.images.length !== 2 ||
     typeof value?.prompt !== "string" ||
     value.prompt.trim().length === 0 ||
-    JSON.stringify(value.selection) !== JSON.stringify(selection)
+    JSON.stringify(value.selection) !== JSON.stringify(legacySelection)
   ) throw new Error("Image-to-Video pipeline Image-to-Video input fixture is invalid");
   const images = value.images.map((candidate, index) => {
     const resource = resourceRefSchema.parse(candidate);
@@ -221,8 +238,8 @@ function createHarness(fixture) {
     images: fixture.images,
     parameters: {},
     prompt: fixture.prompt,
-    schema_version: 1,
-    selection: fixture.selection,
+    schema_version: 2,
+    selection: fixtureImageToVideoCapability.selection,
   });
   const runner = new PipelineRunner({
     checkpointStore: {
@@ -262,6 +279,8 @@ export async function runImageToVideoTypescriptCharacterization(value) {
     taskId: fixture.task_id,
   });
   const output = imageToVideoOutputSchema.parse(result.output);
+  const inputSelection = projectImageToVideoRuntimeSelection(harness.input.selection);
+  const outputSelection = projectImageToVideoRuntimeSelection(output.selection);
   if (harness.audit.length !== 1) {
     throw new Error("Image-to-Video pipeline TypeScript capability audit is invalid");
   }
@@ -279,7 +298,7 @@ export async function runImageToVideoTypescriptCharacterization(value) {
         capability: "first_frame_i2v",
         operation: generation.operation,
         resource_ids: normalizedResourceIds,
-        selection: output.selection,
+        selection: outputSelection,
       },
     },
     implementation: "typescript",
@@ -288,7 +307,7 @@ export async function runImageToVideoTypescriptCharacterization(value) {
       images: harness.input.images.map((resource) =>
         harness.resourceIdentity.get(resource.id)),
       prompt: harness.input.prompt,
-      selection: harness.input.selection,
+      selection: inputSelection,
     },
     output: {
       first_image: harness.resourceIdentity.get(output.first_image.id),
@@ -296,7 +315,7 @@ export async function runImageToVideoTypescriptCharacterization(value) {
       pipeline: `${output.pipeline.id}@${output.pipeline.version}`,
       prompt: output.prompt,
       selected_image_count: output.selected_image_count,
-      selection: output.selection,
+      selection: outputSelection,
       video: output.final_video.path,
       warnings: output.warnings.map(({ message }) => message),
     },

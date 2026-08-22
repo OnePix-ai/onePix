@@ -307,7 +307,15 @@ function lifecycleReport(
     channel: "rc",
     local_status: "PASS",
     mode,
-    phases: lifecyclePhaseOrder.map((phase) => ({ phase, status: "PASS" })),
+    phases: lifecyclePhaseOrder.map((phase, index) => ({
+      phase,
+      protected_user_data: phase === "cleanup"
+        ? "DESTROYED_TEST_FIXTURE"
+        : index === 0
+          ? "BASELINE"
+          : "UNCHANGED",
+      status: "PASS",
+    })),
     retention: {
       credential_reference: true,
       history: true,

@@ -3,13 +3,17 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createDigitalHumanInput } from "@onepix/application";
-import { artifactRefSchema, resourceRefSchema } from "@onepix/domain";
+import { createDigitalHumanInput } from
+  "../../../packages/application/src/digital-human/defaults.ts";
 import {
-  createDigitalHumanDefinition,
-  digitalHumanOutputSchema,
-  PipelineRunner,
-} from "@onepix/pipelines";
+  artifactRefSchema,
+  resourceRefSchema,
+} from "../../../packages/domain/src/media-ref.ts";
+import { digitalHumanOutputSchema } from
+  "../../../packages/pipelines/src/digital-human/contracts.ts";
+import { createDigitalHumanDefinition } from
+  "../../../packages/pipelines/src/digital-human/definition.ts";
+import { PipelineRunner } from "../../../packages/pipelines/src/runner.ts";
 
 import { createUtilityFixtureDigitalHumanServices } from
   "../../../apps/desktop/src/utility/digital-human/fixture-services.js";
@@ -32,6 +36,22 @@ const securityModel = Object.freeze({
   resource_identity: "opaque_task_resources",
   role_input: "single_resource_per_role",
   product_operations: "separate_text_and_image",
+});
+const fixtureTextSelection = Object.freeze({
+  model_id: "fixture",
+  profile_id: "provider_profile_00000000000000000000000000",
+  provider_id: "deterministic",
+});
+const fixtureSpeechSelection = fixtureTextSelection;
+const fixturePresenterSelection = Object.freeze({
+  model_id: "wan2.7-image",
+  profile_id: "provider_profile_00000000000000000000000001",
+  provider_id: "dashscope",
+});
+const fixtureVideoSelection = Object.freeze({
+  model_id: "wan2.7-r2v-2026-06-12",
+  profile_id: "provider_profile_00000000000000000000000002",
+  provider_id: "dashscope",
 });
 
 function sha256(value) {
@@ -252,26 +272,26 @@ function createHarness(fixture) {
       ? {
           character,
           mode: "product",
+          presenter: { selection: fixturePresenterSelection },
           product,
           product_name: fixture.product_name,
-          schema_version: 1,
+          schema_version: 2,
           script: fixture.script,
+          speech: { mode: "direct", selection: fixtureSpeechSelection },
+          text_selection: fixtureTextSelection,
           user_direction: fixture.user_direction,
+          video: { selection: fixtureVideoSelection },
         }
       : {
           character,
           mode: "custom",
-          schema_version: 1,
+          schema_version: 2,
           script: fixture.script,
+          speech: { mode: "direct", selection: fixtureSpeechSelection },
+          text_selection: fixtureTextSelection,
           user_direction: fixture.user_direction,
+          video: { selection: fixtureVideoSelection },
         },
-    {
-      defaultPresenter: { model_id: "wan2.7-image", provider_id: "dashscope" },
-      defaultVideo: {
-        model_id: "wan2.7-r2v-2026-06-12",
-        provider_id: "dashscope",
-      },
-    },
   );
   const runner = new PipelineRunner({
     checkpointStore: {

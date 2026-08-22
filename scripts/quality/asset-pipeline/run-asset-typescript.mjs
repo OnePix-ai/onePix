@@ -3,17 +3,18 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createAssetBasedInput } from "@onepix/application";
 import {
   artifactRefSchema,
   resourceRefSchema,
   templateBundleRefSchema,
-} from "@onepix/domain";
+} from "../../../packages/domain/src/media-ref.ts";
 import {
   assetBasedContextSchema,
   createAssetBasedDefinition,
-  PipelineRunner,
-} from "@onepix/pipelines";
+} from "../../../packages/pipelines/src/asset-based/index.ts";
+import { createAssetBasedInput } from
+  "../../../packages/application/src/asset-based/defaults.ts";
+import { PipelineRunner } from "../../../packages/pipelines/src/runner.ts";
 
 const stageOrder = Object.freeze([
   "setup_environment",
@@ -33,6 +34,14 @@ const securityModel = Object.freeze({
   scene_asset_reference: "opaque_resource_id",
   tail_frame_reference: "owned_artifact",
 });
+const fixtureProfileId = "provider_profile_00000000000000000000000000";
+const fixtureAnalysisSelection = Object.freeze({
+  model_id: "fixture",
+  profile_id: fixtureProfileId,
+  provider_id: "deterministic",
+});
+const fixtureTextSelection = fixtureAnalysisSelection;
+const fixtureSpeechSelection = fixtureAnalysisSelection;
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
@@ -198,23 +207,24 @@ function createHarness(fixture) {
     resource: resourceRefSchema.parse(resource),
   }));
   const input = createAssetBasedInput({
-    analysis: { model_id: "fixture-vision", provider_id: "fixture" },
+    analysis_selection: fixtureAnalysisSelection,
     animation: { mode: "none" },
     assets: resources,
     bgm: { mode: "none" },
     intent: fixture.intent,
-    schema_version: 1,
+    schema_version: 2,
     speech: {
-      mode: "local",
+      mode: "direct",
+      selection: fixtureSpeechSelection,
       speed: 1.2,
       voice_id: "zh-CN-YunjianNeural",
     },
     target_duration_seconds: fixture.target_duration_seconds,
     template,
+    text_selection: fixtureTextSelection,
     title: fixture.title,
     video_fps: 30,
   }, {
-    defaultAnalysis: { model_id: "fixture-vision", provider_id: "fixture" },
     defaultTemplate: template,
   });
   let speechIndex = 0;

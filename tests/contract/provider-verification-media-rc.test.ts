@@ -367,7 +367,7 @@ describe("ProviderVerification safe media RC state machine", () => {
       expect(inspectedEvidence).toEqual({
         artifactBytes: video.byteLength,
         artifactDigest: videoDigest,
-        bindingDocument: { bindings: [], schema_version: 1 },
+        bindingDocument: { bindings: [], schema_version: 2 },
       });
       expect(subject.phases.map(({ name, status }) => ({ name, status }))).toEqual([
         { name: "preflight", status: "PASSED" },

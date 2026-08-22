@@ -3,14 +3,15 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createActionTransferInput } from "@onepix/application";
-import { resourceRefSchema } from "@onepix/domain";
-import { normalizeProbe } from "@onepix/media";
-import {
-  actionTransferOutputSchema,
-  createActionTransferDefinition,
-  PipelineRunner,
-} from "@onepix/pipelines";
+import { createActionTransferInput } from
+  "../../../packages/application/src/action-transfer/defaults.ts";
+import { resourceRefSchema } from "../../../packages/domain/src/media-ref.ts";
+import { normalizeProbe } from "../../../packages/media/src/planning/probe.ts";
+import { actionTransferOutputSchema } from
+  "../../../packages/pipelines/src/action-transfer/contracts.ts";
+import { createActionTransferDefinition } from
+  "../../../packages/pipelines/src/action-transfer/definition.ts";
+import { PipelineRunner } from "../../../packages/pipelines/src/runner.ts";
 
 import {
   createUtilityFixtureActionTransferServices,
@@ -28,7 +29,10 @@ const stageOrder = Object.freeze([
   "verify_and_publish",
   "finalize",
 ]);
-const selection = fixtureActionTransferCapability.selection;
+const legacySelection = Object.freeze({
+  model_id: fixtureActionTransferCapability.selection.model_id,
+  provider_id: fixtureActionTransferCapability.selection.provider_id,
+});
 const securityModel = Object.freeze({
   capability_catalog: "verified_action_transfer_catalog",
   duration_source: "utility_owned_media_probe",
@@ -40,6 +44,19 @@ const securityModel = Object.freeze({
 const characterBytes = new Uint8Array([1, 2, 3]);
 const referenceBytes = new Uint8Array([4, 5, 6]);
 const fixtureVideoBytes = new Uint8Array([7, 8, 9, 10]);
+
+export function projectActionTransferRuntimeSelection(value) {
+  if (
+    JSON.stringify(value) !==
+      JSON.stringify(fixtureActionTransferCapability.selection)
+  ) {
+    throw new Error("Action Transfer pipeline runtime selection is invalid");
+  }
+  return Object.freeze({
+    model_id: value.model_id,
+    provider_id: value.provider_id,
+  });
+}
 
 function sha256(value) {
   return createHash("sha256").update(value).digest("hex");
@@ -53,7 +70,7 @@ function requireFixture(value) {
     typeof value?.prompt !== "string" ||
     value.prompt.trim().length === 0 ||
     value?.reference_duration_seconds !== 30.9 ||
-    JSON.stringify(value.selection) !== JSON.stringify(selection)
+    JSON.stringify(value.selection) !== JSON.stringify(legacySelection)
   ) throw new Error("Action Transfer pipeline Action Transfer input fixture is invalid");
   const characterImage = resourceRefSchema.parse(value.character_image);
   const referenceVideo = resourceRefSchema.parse(value.reference_video);
@@ -234,8 +251,8 @@ function createHarness(fixture) {
     parameters: {},
     prompt: fixture.prompt,
     reference_video: fixture.reference_video,
-    schema_version: 1,
-    selection: fixture.selection,
+    schema_version: 2,
+    selection: fixtureActionTransferCapability.selection,
   });
   const runner = new PipelineRunner({
     checkpointStore: {
@@ -275,6 +292,8 @@ export async function runActionTransferTypescriptCharacterization(value) {
     taskId: fixture.task_id,
   });
   const output = actionTransferOutputSchema.parse(result.output);
+  const inputSelection = projectActionTransferRuntimeSelection(harness.input.selection);
+  const outputSelection = projectActionTransferRuntimeSelection(output.selection);
   if (harness.audit.length !== 1) {
     throw new Error("Action Transfer pipeline TypeScript capability audit is invalid");
   }
@@ -295,7 +314,7 @@ export async function runActionTransferTypescriptCharacterization(value) {
         reference_window_seconds: output.reference_window_seconds,
         resource_ids: normalizedResourceIds,
         roles: ["first_clip", "reference_image"],
-        selection: output.selection,
+        selection: outputSelection,
       },
     },
     implementation: "typescript",
@@ -304,7 +323,7 @@ export async function runActionTransferTypescriptCharacterization(value) {
       declared_reference_duration_seconds: fixture.reference_duration_seconds,
       prompt: harness.input.prompt,
       reference_video: harness.resourceIdentity.get(harness.input.reference_video.id),
-      selection: harness.input.selection,
+      selection: inputSelection,
     },
     output: {
       character_image: harness.resourceIdentity.get(output.character_image.id),
@@ -313,7 +332,7 @@ export async function runActionTransferTypescriptCharacterization(value) {
       provider_duration_seconds: output.provider_duration_seconds,
       reference_video: harness.resourceIdentity.get(output.reference_video.id),
       reference_window_seconds: output.reference_window_seconds,
-      selection: output.selection,
+      selection: outputSelection,
       source: output.source,
       video: output.final_video.path,
       warnings: output.warnings.map(({ message }) => message),

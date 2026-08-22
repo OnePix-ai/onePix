@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -308,6 +308,22 @@ describe("Provider verification production and local-only boundaries", () => {
       await writeFile(join(root, "release", "main.js"),
         "exports.prompt = 'A white square moves slowly';\n");
       await expect(runtime.scanProviderVerificationProductionSources(root)).rejects.toThrow(/prompt/iu);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
+  it("skips only a missing release root and rejects a dangling release root", async () => {
+    const runtime = await loadRuntime();
+    if (runtime === undefined) return;
+    const root = await mkdtemp(join(tmpdir(), "onepix-provider-verification-release-root-"));
+    try {
+      await mkdir(join(root, "apps", "desktop", "src"), { recursive: true });
+      await mkdir(join(root, "packages", "provider-adapters", "src"), { recursive: true });
+      await expect(runtime.scanProviderVerificationProductionSources(root)).resolves.toBe("pass");
+
+      await symlink(join(root, "missing-release"), join(root, "release"), "dir");
+      await expect(runtime.scanProviderVerificationProductionSources(root)).rejects.toThrow();
     } finally {
       await rm(root, { force: true, recursive: true });
     }

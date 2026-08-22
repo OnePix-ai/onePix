@@ -855,6 +855,16 @@ export async function scanProviderVerificationProductionSources(repositoryRoot) 
     }
   }
   const releaseRoot = join(root, "release");
+  let releaseMetadata;
+  try {
+    releaseMetadata = await lstat(releaseRoot);
+  } catch (error) {
+    if (error?.code === "ENOENT") return "pass";
+    throw error;
+  }
+  if (releaseMetadata.isSymbolicLink() || !releaseMetadata.isDirectory()) {
+    throw new Error("ProviderVerification release root is not an exact directory");
+  }
   const entries = await readdir(releaseRoot, {
     recursive: true,
     withFileTypes: true,

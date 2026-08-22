@@ -167,6 +167,22 @@ describe("Electron color-profile contract mutation sensitivity", () => {
       ["."],
     ]);
   });
+
+  it("accepts only a static argument array wrapped by onePixElectronArgs", () => {
+    const source = `
+      electron.launch({
+        args: onePixElectronArgs(profilePath, [
+          "${colorProfileArgument}",
+          profilePath,
+        ]),
+      });
+      electron.launch({ args: onePixElectronArgs(profilePath, dynamicArgs) });
+    `;
+
+    expect(trackedElectronLaunchArgumentArrays(source, "playwright")).toEqual([
+      [colorProfileArgument, null],
+    ]);
+  });
 });
 
 function entrypointFixture(options: {

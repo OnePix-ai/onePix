@@ -12,7 +12,10 @@ import {
   compareImageToVideoCharacterizations,
   createImageToVideoCharacterizationGolden,
 } from "../../scripts/quality/image-to-video-pipeline/image-to-video-characterization.mjs";
-import { runImageToVideoTypescriptCharacterization } from
+import {
+  projectImageToVideoRuntimeSelection,
+  runImageToVideoTypescriptCharacterization,
+} from
   "../../scripts/quality/image-to-video-pipeline/run-image-to-video-typescript.mjs";
 import { runImageToVideoPipelineCharacterization } from "../../scripts/run-image-to-video-pipeline-characterization.mjs";
 
@@ -203,6 +206,13 @@ describe("Image-to-Video pipeline Image-to-Video characterization comparator", (
 });
 
 describe("Image-to-Video pipeline TypeScript Image-to-Video characterization", () => {
+  it("rejects a runtime selection that is not the exact fixture capability", () => {
+    expect(() => projectImageToVideoRuntimeSelection({
+      ...selection,
+      profile_id: "provider_profile_wrong",
+    })).toThrow(/runtime selection/iu);
+  });
+
   it("rejects a TypeScript run whose normalized input differs from the frozen legacy input", async () => {
     await expect(runImageToVideoPipelineCharacterization({
       mapTypescriptResult: (

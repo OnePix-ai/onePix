@@ -1508,7 +1508,7 @@ describe("Standard pipeline CI contract", () => {
     expect(workflow.jobs["package-target"].environment).toBe("onepix-release-approval");
     expect(workflow.jobs["package-target"].strategy.matrix.include.map(
       (entry: any) => entry.runtime_target,
-    )).toEqual(["darwin-x64", "darwin-arm64", "win32-x64"]);
+    )).toEqual(["darwin-x64", "darwin-arm64", "win32-x64", "linux-x64"]);
     expect(workflow.jobs["aggregate-audit"]).toMatchObject({
       environment: "onepix-release-approval",
       if: "${{ always() }}",

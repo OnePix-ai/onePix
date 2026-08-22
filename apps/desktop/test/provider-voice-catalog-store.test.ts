@@ -10,12 +10,14 @@ const MODEL_ID = "eleven_multilingual_v2";
 
 class MemoryAtomicFile implements AtomicFileAdapter {
   bytes: Uint8Array | undefined;
+  writeAtomicCalls = 0;
 
   async readAtomic(): Promise<Uint8Array | undefined> {
     return this.bytes === undefined ? undefined : new Uint8Array(this.bytes);
   }
 
   async writeAtomic(value: Uint8Array): Promise<void> {
+    this.writeAtomicCalls += 1;
     this.bytes = new Uint8Array(value);
   }
 
@@ -134,7 +136,8 @@ describe("ProviderVoiceCatalogStore", () => {
       await expect(store.load(PROFILE_A, MODEL_ID)).rejects.toThrow(
         "Voice catalog persistence failed",
       );
-      expect(file.bytes).toEqual(bytes);
+      expect(file.writeAtomicCalls).toBe(0);
+      expect(file.bytes).toBe(bytes);
     }
   });
 });

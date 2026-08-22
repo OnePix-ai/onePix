@@ -13,7 +13,10 @@ import {
   createActionTransferCharacterizationGolden,
   type ActionTransferCharacterizationRun,
 } from "../../scripts/quality/action-transfer-pipeline/action-transfer-characterization.mjs";
-import { runActionTransferTypescriptCharacterization } from
+import {
+  projectActionTransferRuntimeSelection,
+  runActionTransferTypescriptCharacterization,
+} from
   "../../scripts/quality/action-transfer-pipeline/run-action-transfer-typescript.mjs";
 import { runActionTransferPipelineCharacterization } from "../../scripts/run-action-transfer-pipeline-characterization.mjs";
 
@@ -226,6 +229,13 @@ describe("Action Transfer pipeline Action Transfer characterization comparator",
 });
 
 describe("Action Transfer pipeline TypeScript Action Transfer characterization", () => {
+  it("rejects a runtime selection that is not the exact fixture capability", () => {
+    expect(() => projectActionTransferRuntimeSelection({
+      ...selection,
+      profile_id: "provider_profile_wrong",
+    })).toThrow(/runtime selection/iu);
+  });
+
   it("rejects a TypeScript run whose normalized input differs from the frozen legacy input", async () => {
     await expect(runActionTransferPipelineCharacterization({
       mapTypescriptResult: (

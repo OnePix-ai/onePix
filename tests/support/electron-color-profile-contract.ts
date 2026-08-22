@@ -305,10 +305,22 @@ function objectProperty(value: unknown, name: string): unknown {
 function staticArrayValues(
   value: unknown,
 ): Array<string | null> | undefined {
-  if (nodeType(value) !== "ArrayExpression") {
+  let array = value;
+  if (nodeType(value) === "CallExpression") {
+    const args = objectField(value, "arguments");
+    if (
+      identifierName(objectField(value, "callee")) !== "onePixElectronArgs" ||
+      !Array.isArray(args) ||
+      args.length !== 2
+    ) {
+      return undefined;
+    }
+    array = args[1];
+  }
+  if (nodeType(array) !== "ArrayExpression") {
     return undefined;
   }
-  const elements = objectField(value, "elements");
+  const elements = objectField(array, "elements");
   if (!Array.isArray(elements)) {
     return undefined;
   }

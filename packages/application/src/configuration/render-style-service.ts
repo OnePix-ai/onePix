@@ -21,10 +21,12 @@ export type RenderStyleServiceErrorCode =
   | "RENDER_STYLE_STORAGE_UNAVAILABLE";
 
 export class RenderStyleServiceError extends Error {
+  readonly code: RenderStyleServiceErrorCode;
   readonly retryable = false;
 
-  constructor(readonly code: RenderStyleServiceErrorCode) {
+  constructor(code: RenderStyleServiceErrorCode) {
     super("Render style operation failed");
+    this.code = code;
     this.name = "RenderStyleServiceError";
   }
 }

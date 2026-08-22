@@ -1,4 +1,4 @@
-import { FsTaskWorkspaceStore } from "@onepix/persistence";
+import { FsTaskWorkspaceStore } from "../../src/task-workspace-store.js";
 
 const [tasksRoot, taskId] = process.argv.slice(2);
 if (tasksRoot === undefined || taskId === undefined) process.exit(2);

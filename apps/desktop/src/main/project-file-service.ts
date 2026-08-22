@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { constants, type Stats } from "node:fs";
 import {
@@ -35,6 +35,8 @@ import {
 
 const MAX_PAGE_SIZE = 200;
 const MAX_INDEXED_NODES_PER_PROJECT = 5_000;
+const MAX_ACTIVE_CURSOR_SNAPSHOTS = 32;
+const MAX_CURSOR_SEQUENCE = 2n ** 128n;
 const MAX_TEXT_PREVIEW_BYTES = 65_536;
 const DEFAULT_MAX_CONCURRENT_DIRECTORY_SCANS = 4;
 const PRIVATE_NAMES = new Set([".onepix", ".onepix.json"]);
@@ -161,7 +163,7 @@ interface NodeGrant {
 
 interface CursorGrant {
   readonly cursorId: string;
-  readonly lastSortKey: { readonly kind: ScannedEntry["kind"]; readonly label: string };
+  readonly remaining: readonly ScannedEntry[];
   readonly parent: DirectoryGrant;
   readonly root: RootGrant;
 }
@@ -199,6 +201,8 @@ export class ProjectFileService {
   readonly #beforeDirectoryOpen: (() => void) | undefined;
   readonly #beforeDirectoryEnumeration: ((handle: FileHandle) => Promise<void>) | undefined;
   readonly #cursors = new Map<string, CursorGrant>();
+  #cursorKey: Buffer | undefined;
+  #cursorSequence = 0n;
   readonly #directoryScanLimiter: ProjectDirectoryScanLimiter;
   readonly #enumerateDirectory: (path: string) => Promise<BoundDirectoryEnumeration>;
   readonly #globalWorkspaceRoot: string;
@@ -212,7 +216,6 @@ export class ProjectFileService {
   readonly #resources: ResourceImportPort;
   readonly #scopeRevisions = new Map<string, string>();
   readonly #shell: { openPath(path: string): Promise<string> };
-  readonly #usedCursorIds = new Set<string>();
   readonly #usedNodeIds = new Set<string>();
 
   constructor(dependencies: ProjectFileServiceDependencies) {
@@ -598,15 +601,21 @@ export class ProjectFileService {
     entries: readonly ScannedEntry[],
   ): ProjectFilePageV1 {
     const selected = entries.slice(0, MAX_PAGE_SIZE);
+    const remaining = entries.slice(MAX_PAGE_SIZE);
+    if (
+      remaining.length > 0 &&
+      this.#cursors.size >= MAX_ACTIVE_CURSOR_SNAPSHOTS
+    ) {
+      throw unavailable();
+    }
     const items = selected.map((entry) => this.#grantNode(root, entry));
     let cursor: string | null = null;
-    const last = selected.at(-1);
-    if (selected.length < entries.length && last !== undefined) {
+    if (remaining.length > 0) {
       cursor = this.#nextUniqueCursorId();
       this.#cursors.set(cursor, Object.freeze({
         cursorId: cursor,
-        lastSortKey: Object.freeze({ kind: last.kind, label: last.label }),
         parent,
+        remaining: Object.freeze(remaining),
         root,
       }));
     }
@@ -630,13 +639,7 @@ export class ProjectFileService {
     this.#cursors.delete(request.cursor);
     if (cursor === undefined || !sameRoot(cursor.root, root)) throw invalidNode();
     await this.#assertDirectoryGrant(cursor.parent, root);
-    const entries = await this.#scan(root, cursor.parent);
-    const remaining = entries.filter((entry) =>
-      compareEntries(entry, cursor.lastSortKey) > 0
-    );
-    const finalRoot = await this.#resolveRoot(request.scope);
-    if (!sameRoot(root, finalRoot)) throw unavailable();
-    return this.#page(root, cursor.parent, remaining);
+    return this.#page(root, cursor.parent, cursor.remaining);
   }
 
   #grantNode(root: RootGrant, entry: ScannedEntry): ProjectFileNodeV1 {
@@ -828,14 +831,35 @@ export class ProjectFileService {
   }
 
   #nextUniqueCursorId(): string {
-    let id: string;
-    try {
-      id = this.#nextCursorId();
-    } catch {
-      throw unavailable();
+    if (this.#cursorKey === undefined) {
+      let candidate: string;
+      try {
+        candidate = this.#nextCursorId();
+      } catch {
+        throw unavailable();
+      }
+      if (!CURSOR_ID.test(candidate)) throw unavailable();
+      this.#cursorKey = createHash("sha256")
+        .update(candidate)
+        .digest()
+        .subarray(0, 16);
     }
-    if (!CURSOR_ID.test(id) || this.#usedCursorIds.has(id)) throw unavailable();
-    this.#usedCursorIds.add(id);
+    if (this.#cursorSequence >= MAX_CURSOR_SEQUENCE) throw unavailable();
+    // AES maps the non-repeating 128-bit counter bijectively to an opaque block,
+    // so spent capabilities cannot recur without retaining their IDs.
+    const counter = Buffer.from(
+      this.#cursorSequence.toString(16).padStart(32, "0"),
+      "hex",
+    );
+    this.#cursorSequence += 1n;
+    const cipher = createCipheriv("aes-128-ecb", this.#cursorKey, null);
+    cipher.setAutoPadding(false);
+    const encrypted = Buffer.concat([cipher.update(counter), cipher.final()]);
+    const token = BigInt(`0x${encrypted.toString("hex")}`)
+      .toString(32)
+      .padStart(26, "0");
+    const id = `project_cursor_${token}`;
+    if (!CURSOR_ID.test(id) || this.#cursors.has(id)) throw unavailable();
     return id;
   }
 }

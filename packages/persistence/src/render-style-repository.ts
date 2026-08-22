@@ -26,10 +26,12 @@ export type RenderStyleRepositoryErrorCode =
   | "RENDER_STYLE_STORAGE_UNAVAILABLE";
 
 export class RenderStyleRepositoryError extends Error {
+  readonly code: RenderStyleRepositoryErrorCode;
   readonly retryable = false;
 
-  constructor(readonly code: RenderStyleRepositoryErrorCode) {
+  constructor(code: RenderStyleRepositoryErrorCode) {
     super(code);
+    this.code = code;
     this.name = "RenderStyleRepositoryError";
   }
 }

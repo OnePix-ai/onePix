@@ -243,7 +243,8 @@ describe("ProjectFileService", () => {
     for (let index = 0; index < 200; index += 1) {
       await writeFile(join(projectRoot, `file-${String(index).padStart(3, "0")}.txt`), "x");
     }
-    const { service } = harness();
+    const enumerateDirectory = vi.fn(boundEnumeration);
+    const { service } = harness({ enumerateDirectory });
 
     const first = await list(service);
     expect(first.items).toHaveLength(200);
@@ -255,19 +256,84 @@ describe("ProjectFileService", () => {
 
     await expect(list(service, { kind: "global" }, null, first.cursor))
       .rejects.toMatchObject({ code: "PROJECT_FILE_INVALID_NODE" });
+    expect(enumerateDirectory).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds unconsumed cursor snapshots and recovers after one is consumed", async () => {
+    await rm(join(projectRoot, ".hidden.txt"));
+    await rm(join(projectRoot, "brief.txt"));
+    await writeNumberedFiles(projectRoot, 200);
+    const { service } = harness({ enumerateDirectory: boundEnumeration });
+    const cursors: string[] = [];
+
+    for (let index = 0; index < 32; index += 1) {
+      const page = await list(service);
+      expect(page.cursor).not.toBeNull();
+      cursors.push(page.cursor!);
+    }
+    await expect(list(service)).rejects.toMatchObject({
+      code: "PROJECT_FILE_UNAVAILABLE",
+    });
+
+    await expect(list(
+      service,
+      { kind: "project", project_id: PROJECT_ID },
+      null,
+      cursors[0],
+    )).resolves.toMatchObject({ cursor: null, items: { length: 1 } });
+    await expect(list(service)).resolves.toMatchObject({
+      cursor: expect.stringMatching(/^project_cursor_/u),
+      items: { length: 200 },
+    });
+  });
+
+  it("never replays a cursor capability when the entropy source repeats", async () => {
+    await rm(join(projectRoot, ".hidden.txt"));
+    await rm(join(projectRoot, "brief.txt"));
+    await writeNumberedFiles(projectRoot, 200);
+    const repeatedCandidate = `project_cursor_${"c".repeat(26)}`;
+    const { service } = harness({ nextCursorId: () => repeatedCandidate });
+
+    const first = await list(service);
+    expect(first.cursor).not.toBeNull();
+    expect(first.cursor).not.toBe(`project_cursor_${"c".repeat(18)}00000000`);
+    await expect(list(
+      service,
+      { kind: "project", project_id: PROJECT_ID },
+      null,
+      first.cursor,
+    )).resolves.toMatchObject({ cursor: null });
+
+    const second = await list(service);
+    expect(second.cursor).not.toBe(first.cursor);
+    expect(second.cursor).not.toBe(`project_cursor_${"c".repeat(18)}00000001`);
+    await expect(list(
+      service,
+      { kind: "project", project_id: PROJECT_ID },
+      null,
+      first.cursor,
+    )).rejects.toMatchObject({ code: "PROJECT_FILE_INVALID_NODE" });
+    await expect(list(
+      service,
+      { kind: "project", project_id: PROJECT_ID },
+      null,
+      second.cursor,
+    )).resolves.toMatchObject({ cursor: null });
   });
 
   it("accepts exactly 5,000 directory entries and rejects 5,001 before issuing a page", async () => {
     await rm(projectRoot, { recursive: true });
     await mkdir(projectRoot);
     await writeNumberedFiles(projectRoot, 5_000);
-    const first = harness().service;
+    const enumerateDirectory = vi.fn(boundEnumeration);
+    const first = harness({ enumerateDirectory }).service;
 
     let page = await list(first);
     expect(page.items).toHaveLength(200);
     while (page.cursor !== null) {
       page = await list(first, { kind: "project", project_id: PROJECT_ID }, null, page.cursor);
     }
+    expect(enumerateDirectory).toHaveBeenCalledTimes(1);
     await expect(list(first, { kind: "global" })).resolves.toMatchObject({
       items: { length: 2 },
     });
@@ -525,8 +591,8 @@ describe("ProjectFileService", () => {
     });
     expect(recovered.items.map(({ relative_path }) => relative_path))
       .toEqual(["entry-0199.txt"]);
-    expect(cursorOpen).toHaveBeenCalledTimes(2);
-    expect(cursorEnumeration).toHaveBeenCalledTimes(1);
+    expect(cursorOpen).toHaveBeenCalledTimes(1);
+    expect(cursorEnumeration).not.toHaveBeenCalled();
     expect(cursorNodeId).toHaveBeenCalledTimes(1);
     expect(cursorId).not.toHaveBeenCalled();
   });
