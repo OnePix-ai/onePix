@@ -881,6 +881,10 @@ button:disabled {
   padding: 12px;
 }
 
+.new-task-context-controls[hidden] {
+  display: none;
+}
+
 .new-task-context-controls .compact-field {
   margin: 0;
 }

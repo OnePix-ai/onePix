@@ -1,5 +1,9 @@
 // @vitest-environment happy-dom
 
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type {
@@ -25,6 +29,8 @@ import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvid
 import type { TaskFileReferenceTarget } from
   "../../src/renderer/src/features/tasks/task-file-reference.js";
 
+const testDirectory = dirname(fileURLToPath(import.meta.url));
+const appCss = readFileSync(join(testDirectory, "../../src/renderer/src/app.css"), "utf8");
 const PROJECT_A = `project_${"a".repeat(26)}`;
 const PROJECT_B = `project_${"b".repeat(26)}`;
 const AGENT_CAPABILITY_CATALOG = [{
@@ -439,6 +445,33 @@ describe("NewTaskWorkspace", () => {
       .toBe("新任务");
     expect((screen.getByRole("combobox", { name: "项目（可选）" }) as HTMLSelectElement).value)
       .toBe("");
+  });
+
+  it("visually hides task settings whenever the disclosure is collapsed", async () => {
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    try {
+      renderWorkspace({
+        display_title: "新任务",
+        locked: false,
+        output_policy: "global",
+        reconfirmOutput: false,
+      });
+
+      const settings = screen.getByRole("button", { name: "任务设置" });
+      const panel = document.getElementById("new-task-settings-panel");
+      expect(panel).not.toBeNull();
+      expect(getComputedStyle(panel as HTMLElement).display).toBe("none");
+
+      await userEvent.setup().click(settings);
+      expect(getComputedStyle(panel as HTMLElement).display).toBe("grid");
+
+      await userEvent.setup().click(settings);
+      expect(getComputedStyle(panel as HTMLElement).display).toBe("none");
+    } finally {
+      style.remove();
+    }
   });
 
   it("turns an Agent suggestion into an editable conversation goal", async () => {
