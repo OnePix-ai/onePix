@@ -1055,7 +1055,7 @@ const agentToolDefinitions = Object.freeze([
 ]) as readonly AnyToolDefinition[];
 const agentTools = new ToolRegistry(agentToolDefinitions);
 const registeredExecutionCommands = Object.freeze([
-  ...configurationCapabilities.commands,
+  ...configurationCapabilities.commandReferences,
   { id: "pipeline.execute", version: "1.0.0" as const },
   { id: "workspace.list", version: "1.0.0" as const },
   { id: "workspace.read-text", version: "1.0.0" as const },

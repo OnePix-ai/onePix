@@ -77,6 +77,9 @@ export interface UtilityConfigurationCapabilitiesDependencies {
 }
 
 export interface UtilityConfigurationCapabilities {
+  readonly commandReferences: readonly Readonly<
+    Pick<AgentCommandDefinition<unknown, unknown>, "id" | "version">
+  >[];
   readonly commandRegistry: AgentCommandRegistry;
   readonly commands: readonly AgentCommandDefinition<unknown, unknown>[];
   readonly configurationPort: AgentConfigurationManagementPort;
@@ -232,8 +235,12 @@ export function createUtilityConfigurationCapabilities(
     captureTrace(dependencies.trace),
     dependencies.monitor,
   );
+  const commandReferences = Object.freeze(commands.map(({ id, version }) =>
+    Object.freeze({ id, version })
+  ));
   const commandRegistry = new AgentCommandRegistry(commands);
   return Object.freeze({
+    commandReferences,
     commandRegistry,
     commands,
     configurationPort,

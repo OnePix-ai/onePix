@@ -144,6 +144,7 @@ export default defineConfig({
       externalizeDeps: {
         exclude: [
           "@onepix/agent-contracts",
+          "@onepix/agent-execution",
           "@onepix/agent-planning",
           "@onepix/agent-runtime",
           "@onepix/application",

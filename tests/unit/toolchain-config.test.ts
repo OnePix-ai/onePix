@@ -94,6 +94,7 @@ describe("desktop toolchain", () => {
   it("bundles source-only and sealed runtime dependencies into Electron entries", () => {
     expect(externalizeExcludes(electronViteConfig.main?.build?.externalizeDeps)).toEqual([
       "@onepix/agent-contracts",
+      "@onepix/agent-execution",
       "@onepix/agent-planning",
       "@onepix/agent-runtime",
       "@onepix/application",

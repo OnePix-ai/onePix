@@ -234,9 +234,15 @@ describe("Utility configuration capabilities", () => {
     ];
     expect(capabilities.tools.map(({ id }) => id).sort()).toEqual(expected);
     expect(capabilities.commands.map(({ id }) => id).sort()).toEqual(expected);
+    expect(capabilities.commandReferences.map(({ id }) => id).sort()).toEqual(expected);
+    expect(capabilities.commandReferences.every((reference) =>
+      Object.keys(reference).sort().join(",") === "id,version"
+    )).toBe(true);
     expect(Object.isFrozen(capabilities)).toBe(true);
     expect(Object.isFrozen(capabilities.tools)).toBe(true);
     expect(Object.isFrozen(capabilities.commands)).toBe(true);
+    expect(Object.isFrozen(capabilities.commandReferences)).toBe(true);
+    expect(capabilities.commandReferences.every(Object.isFrozen)).toBe(true);
   });
 
   it("lets AgentCommandRegistry deny approval before the shared service mutates", async () => {
