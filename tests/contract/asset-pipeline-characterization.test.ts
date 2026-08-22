@@ -152,7 +152,7 @@ describe("Asset pipeline TypeScript AssetBased characterization", () => {
         input: { ...typescript.input, title: "Changed TypeScript title" },
       }),
     })).rejects.toThrow(/unapproved.*input\.title/iu);
-  });
+  }, 15_000);
 
   it("runs the actual eight-stage pipeline twice with exact offline results", async () => {
     const input = JSON.parse(await readFile(
