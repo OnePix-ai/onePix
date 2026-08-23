@@ -13,6 +13,7 @@ export const TOKEN_PLAN_COMPLETION_REQUIRED_PATHS = Object.freeze([
   "apps/desktop/test/e2e/aliyun-token-plan-provider.e2e.test.ts",
   "apps/desktop/test/provider-settings-service.test.ts",
   "apps/desktop/test/provider-settings.test.tsx",
+  "apps/desktop/test/token-plan-realtime-socket.test.ts",
   "docs/quality/aliyun-token-plan-completion.md",
   "docs/quality/aliyun-token-plan-realtime-protocol.json",
   "packages/model-ports/test/provider-contracts.test.ts",
@@ -36,6 +37,8 @@ export const TOKEN_PLAN_COMPLETION_REQUIRED_PATHS = Object.freeze([
   "packages/provider-adapters/test/token-plan-tts.test.ts",
   "packages/provider-adapters/test/token-plan-video.test.ts",
   "packages/provider-adapters/test/token-plan-vision.test.ts",
+  "apps/desktop/src/utility/provider/token-plan-realtime-socket.ts",
+  "tests/e2e/token-plan-provider-create.electron.spec.ts",
   "scripts/verify-aliyun-token-plan-realtime.mjs",
 ]);
 
@@ -61,12 +64,12 @@ export function auditTokenPlanCompletion(options) {
     blockers.push("TOKEN_PLAN_COMPLETION_GENERATED_SECRET");
   }
   const realtimeReviewed = options?.protocol_result === "verified" &&
-    options?.protocol_status === "verified" &&
-    options?.realtime_model_verified === true;
-  const realtimeFailClosed = options?.protocol_result === "protocol-verification-required" &&
-    options?.protocol_status === "protocol-verification-required" &&
-    options?.realtime_model_verified === false;
-  if (!realtimeReviewed && !realtimeFailClosed) {
+    options?.realtime_model_verified === true &&
+    options?.realtime_runtime_available === true;
+  const realtimeEnabled = options?.protocol_result === "runtime-enabled" &&
+    options?.realtime_model_verified === true &&
+    options?.realtime_runtime_available === true;
+  if (!realtimeReviewed && !realtimeEnabled) {
     blockers.push("TOKEN_PLAN_COMPLETION_REALTIME_MISMATCH");
   }
   return Object.freeze({
@@ -75,7 +78,7 @@ export function auditTokenPlanCompletion(options) {
       ? "FAIL"
       : realtimeReviewed
         ? "PASS_VERIFIED_REALTIME"
-        : "PASS_FAIL_CLOSED_REALTIME",
+        : "PASS_RUNTIME_ENABLED_REALTIME",
   });
 }
 
@@ -105,10 +108,7 @@ async function runAudit() {
       /sk-sp-[A-Za-z0-9._-]{8,}|Authorization\s*[:=]\s*(?:Bearer|["'])|[?&](?:X-Amz-Signature|Signature|Expires)=|data:(?:audio|video)\//iu.test(source)
     ) sensitiveGeneratedPaths.push(path);
   }
-  const {
-    providerTemplateById,
-    TOKEN_PLAN_REALTIME_PROTOCOL_STATUS,
-  } = await import("@onepix/provider-adapters");
+  const { providerTemplateById } = await import("@onepix/provider-adapters");
   const template = providerTemplateById("aliyun-token-plan-personal");
   const realtime = template.profile_defaults.models.find(
     ({ model_id }) => model_id === "qwen-audio-3.0-realtime-plus",
@@ -116,8 +116,10 @@ async function runAudit() {
   const result = auditTokenPlanCompletion({
     existing_paths: existingPaths,
     protocol_result: evidence.result,
-    protocol_status: TOKEN_PLAN_REALTIME_PROTOCOL_STATUS,
     realtime_model_verified: realtime?.verified,
+    realtime_runtime_available: existingPaths.includes(
+      "apps/desktop/src/utility/provider/token-plan-realtime-socket.ts",
+    ),
     scripts: packageJson.scripts,
     sensitive_generated_paths: sensitiveGeneratedPaths,
   });

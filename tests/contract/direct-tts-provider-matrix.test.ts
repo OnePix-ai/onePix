@@ -14,6 +14,7 @@ import { PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS, PROVIDER_VERIFICATION_FIXTU
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const PROVIDER_IDS = [
+  "aliyun-token-plan",
   "azure-ai-speech",
   "chatterbox-local",
   "edge-speech",
@@ -23,8 +24,8 @@ const PROVIDER_IDS = [
   "siliconflow-speech",
   "xiaomi-mimo-tts",
 ] as const;
-const DIRECT_PROVIDER_IDS = PROVIDER_IDS.filter((providerId) =>
-  providerId !== "edge-speech"
+const FIXTURE_PROVIDER_IDS = PROVIDER_IDS.filter((providerId) =>
+  providerId !== "aliyun-token-plan" && providerId !== "edge-speech"
 );
 const CASE_IDS = [
   "success",
@@ -52,14 +53,14 @@ const DIRECT_TTS_TESTS = [
 ] as const;
 
 describe("Direct TTS provider program matrix", () => {
-  it("contains Edge plus the seven reviewed direct providers exactly once", () => {
+  it("contains Token Plan, Edge, and the seven fixture-backed direct providers exactly once", () => {
     const bindings = listTtsProviderBindings();
     expect(bindings.map(({ provider_id }) => provider_id)).toEqual(PROVIDER_IDS);
     expect(bindings.filter(({ kind }) => kind === "edge-existing")).toHaveLength(1);
-    expect(bindings.filter(({ kind }) => kind === "direct-http")).toHaveLength(7);
+    expect(bindings.filter(({ kind }) => kind === "direct-http")).toHaveLength(8);
   });
 
-  it.each(DIRECT_PROVIDER_IDS)("owns the complete offline fixture matrix for %s", async (providerId) => {
+  it.each(FIXTURE_PROVIDER_IDS)("owns the complete offline fixture matrix for %s", async (providerId) => {
     const fixture = JSON.parse(await readFile(join(
       repositoryRoot,
       "tests",
@@ -88,7 +89,7 @@ describe("Direct TTS provider program matrix", () => {
     const ids = new Set(PROVIDER_VERIFICATION_FIXTURE_REQUIREMENTS.map(
       ({ id }: { readonly id: string }) => id,
     ));
-    for (const providerId of DIRECT_PROVIDER_IDS) {
+    for (const providerId of FIXTURE_PROVIDER_IDS) {
       for (const caseId of CASE_IDS) {
         expect(ids).toContain(`tts.${providerId}.${caseId}`);
       }

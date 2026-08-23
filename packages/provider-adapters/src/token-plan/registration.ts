@@ -284,7 +284,6 @@ export function createTokenPlanRegistration(
         );
         if (
           input.realtime === undefined ||
-          !input.realtime.protocol_verified ||
           !model.capabilities.includes("realtime-speech") ||
           model.model_id !== "qwen-audio-3.0-realtime-plus"
         ) throw invalidRegistration();

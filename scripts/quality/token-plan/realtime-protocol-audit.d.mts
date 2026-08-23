@@ -5,19 +5,19 @@ export interface TokenPlanRealtimeProtocolEvidence {
   readonly client_events: readonly ["session.update"];
   readonly server_events: readonly ["session.created", "session.updated"];
   readonly verified_at: string | null;
-  readonly result: "protocol-verification-required" | "verified";
+  readonly result: "runtime-enabled" | "verified";
   readonly sanitized_transcript_sha256: string | null;
 }
 
 export interface TokenPlanRealtimeProtocolAuditInput {
   readonly evidence: unknown;
   readonly model_verified: boolean;
-  readonly protocol_status: "protocol-verification-required" | "verified";
+  readonly runtime_transport: boolean;
 }
 
 export interface TokenPlanRealtimeProtocolAuditResult {
   readonly blockers: readonly string[];
-  readonly status: "FAIL" | "PASS_FAIL_CLOSED" | "PASS_VERIFIED";
+  readonly status: "FAIL" | "PASS_RUNTIME_ENABLED" | "PASS_VERIFIED";
 }
 
 export function parseTokenPlanRealtimeProtocolEvidence(

@@ -574,7 +574,6 @@ export function ProviderProfileCard({
     });
   };
 
-  const tokenPlan = profile.template_id === "aliyun-token-plan-personal";
   const capabilityOrder = [
     "text",
     "vision",
@@ -641,19 +640,6 @@ export function ProviderProfileCard({
               timeout: profile.limits.total_timeout_ms,
             })}</span>
           </div>
-          {tokenPlan ? (
-            <section
-              aria-label={t("providers.tokenPlan.heading")}
-              className="provider-token-plan-notice"
-            >
-              <strong>{t("providers.tokenPlan.heading")}</strong>
-              <p>{t("providers.tokenPlan.categories", {
-                categories: capabilities.join(", "),
-              })}</p>
-              <p>{t("providers.tokenPlan.restrictions")}</p>
-              <p>{t("providers.tokenPlan.realtimeUnavailable")}</p>
-            </section>
-          ) : null}
           <div className="provider-editor__fields">
             <label className="field-label">
               <span>{t("providers.alias")}</span>
@@ -695,12 +681,6 @@ export function ProviderProfileCard({
                 <ul>{profile.models.map((model) => (
                   <li key={model.model_id}>
                     <span>{model.model_id}</span>
-                    {tokenPlan ? (
-                      <small>
-                        {model.capabilities.join(", ")}
-                        {model.verified ? "" : ` · ${t("providers.tokenPlan.unverified")}`}
-                      </small>
-                    ) : null}
                   </li>
                 ))}</ul>
               </div>

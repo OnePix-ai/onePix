@@ -161,11 +161,10 @@ describe("provider template catalog", () => {
 
   it("keeps every shipped template eligible for the Renderer-safe projection", () => {
     for (const template of listProviderTemplates()) {
-      expect(template.invocation_scopes).toEqual(
-        template.template_id === "aliyun-token-plan-personal"
-          ? ["agent-interactive"]
-          : ["agent-interactive", "direct"],
-      );
+      expect(template.invocation_scopes).toEqual([
+        "agent-interactive",
+        "direct",
+      ]);
       expect(cloneRendererSafeMetadataValue(template), template.template_id)
         .toBeDefined();
     }

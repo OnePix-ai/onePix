@@ -81,3 +81,9 @@ export {
   type CredentialBridgeClientTimer,
   type ProviderCredentialBridgeClientDependencies,
 } from "./credential-bridge-client.js";
+export {
+  createUtilityTokenPlanRealtimeSocketFactory,
+  type UtilityTokenPlanRealtimeSocketFactoryDependencies,
+  type UtilityTokenPlanWebSocket,
+  type UtilityTokenPlanWebSocketOptions,
+} from "./token-plan-realtime-socket.js";

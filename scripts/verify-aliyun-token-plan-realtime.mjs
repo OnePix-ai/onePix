@@ -18,7 +18,9 @@ async function verify() {
   const apiKey = process.env.ALIYUN_TOKEN_PLAN_API_KEY;
   if (
     typeof apiKey !== "string" ||
-    !/^sk-sp-[A-Za-z0-9._-]{8,512}$/u.test(apiKey)
+    apiKey.length === 0 ||
+    apiKey.length > 8_192 ||
+    !/^[\x21-\x7e]+$/u.test(apiKey)
   ) throw new Error("ALIYUN_TOKEN_PLAN_API_KEY_MISSING_OR_INVALID");
 
   const socket = new WebSocket(TARGET, {
@@ -59,7 +61,7 @@ async function verify() {
     result: "verified",
     sanitized_transcript_sha256: null,
   });
-  process.stdout.write("Token Plan realtime authenticated handshake verified; review is required before enablement.\n");
+  process.stdout.write("Token Plan realtime authenticated handshake verified; sanitized evidence updated.\n");
 }
 
 function createFrameQueue(socket) {

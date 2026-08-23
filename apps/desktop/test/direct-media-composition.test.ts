@@ -1,3 +1,7 @@
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import type {
   ModelDescriptor,
   ProviderConfigSnapshot,
@@ -23,9 +27,16 @@ import type {
   ProviderHttpTransport,
   ProviderMediaHttpTransport,
 } from "@onepix/provider-adapters/node";
+import { FsArtifactStore } from "@onepix/persistence";
 import { describe, expect, it, vi } from "vitest";
 
 import { createUtilityDirectMediaComposition } from "../src/utility/provider/direct-media-composition.js";
+import {
+  createUtilityDirectMediaResultMaterializer,
+} from "../src/utility/provider/direct-media-resources.js";
+import {
+  createVerifiedDirectMediaOutputRetriever,
+} from "../src/utility/provider/workflow-resources.js";
 
 const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
 const PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
@@ -131,7 +142,6 @@ describe("Utility direct-media composition", () => {
       "kling-managed",
       "kling-managed",
       "dashscope-managed",
-      "dashscope-managed",
     ]);
     expect(request).not.toHaveBeenCalled();
   });
@@ -154,6 +164,115 @@ describe("Utility direct-media composition", () => {
       selectedSnapshot.profiles[0]!,
       selectedSnapshot,
     )).toThrow(TypeError);
+  });
+
+  it("keeps a disabled Token Plan profile dormant without constructing media resources", () => {
+    const profile = createProfileFromTemplate({
+      alias: "Token Plan",
+      profile_id: PROFILE_ID,
+      template_id: "aliyun-token-plan-personal",
+    });
+    const selectedSnapshot = providerSnapshot(profile, 11);
+    const createMaterializer = vi.fn(() => materializer());
+    const composition = createUtilityDirectMediaComposition({
+      bindings: bindingStore(),
+      clock: providerClock(),
+      createMaterializer,
+      media: { async request() { throw new Error("unexpected HTTP"); } },
+      observations: {
+        async observeFailure() {
+          throw new Error("unexpected observation");
+        },
+      },
+      poll_interval_ms: 1,
+      recovery: { async discoverForTaskSnapshot() { return undefined; } },
+      resources: {
+        async resolve() {
+          throw new Error("unexpected resource resolution");
+        },
+      },
+      sleeper: { async sleep() {} },
+    });
+
+    const registration = composition.createRegistration({
+      concurrency: new ProviderConcurrencyRegistry(providerClock()),
+      http: {
+        async request() { throw new Error("unexpected HTTP"); },
+      } as unknown as ProviderHttpTransport,
+      profile: selectedSnapshot.profiles[0]!,
+      snapshot: selectedSnapshot,
+    });
+
+    expect(registration.directMediaBindings).toHaveLength(9);
+    expect(createMaterializer).not.toHaveBeenCalled();
+  });
+
+  it("defers enabled Token Plan media materialization until a provider result exists", () => {
+    const selectedSnapshot = providerSnapshot(tokenPlanProfile(), 12);
+    const createMaterializer = vi.fn(() => materializer());
+    const composition = createUtilityDirectMediaComposition({
+      bindings: bindingStore(),
+      clock: providerClock(),
+      createMaterializer,
+      media: { async request() { throw new Error("unexpected HTTP"); } },
+      observations: {
+        async observeFailure() {
+          throw new Error("unexpected observation");
+        },
+      },
+      poll_interval_ms: 1,
+      recovery: { async discoverForTaskSnapshot() { return undefined; } },
+      resources: {
+        async resolve() {
+          throw new Error("unexpected resource resolution");
+        },
+      },
+      sleeper: { async sleep() {} },
+    });
+
+    const registration = composition.createRegistration({
+      concurrency: new ProviderConcurrencyRegistry(providerClock()),
+      http: { async request() { throw new Error("unexpected HTTP"); } } as unknown as ProviderHttpTransport,
+      profile: selectedSnapshot.profiles[0]!,
+      snapshot: selectedSnapshot,
+    });
+
+    expect(registration.directMediaBindings).toHaveLength(9);
+    expect(createMaterializer).not.toHaveBeenCalled();
+  });
+
+  it("constructs the concrete Token Plan output resources used by Utility", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-token-plan-media-"));
+    const tasksRoot = join(root, "tasks");
+    const mediaRoot = join(root, "media");
+    await mkdir(tasksRoot, { recursive: true });
+    await mkdir(mediaRoot, { recursive: true });
+    try {
+      const profile = tokenPlanProfile();
+      const urlRetriever = createVerifiedDirectMediaOutputRetriever({
+        outputPolicy: {
+          endpoint_origin: profile.endpoint.origin,
+          policy_id: "dashscope-managed",
+          result_origins: profile.result_origins,
+        },
+        utilityRoot: mediaRoot,
+      });
+
+      expect(() => createUtilityDirectMediaResultMaterializer({
+        artifactStore: new FsArtifactStore(tasksRoot, { now: () => new Date(0) }),
+        ids: {
+          nextArtifactId: () => "art_01j00000000000000000000000",
+          nextCorrelationId: () => "correlation_01j00000000000000000000000",
+        },
+        async resolveRuntime(): Promise<never> {
+          throw new Error("runtime resolution is outside construction");
+        },
+        urlRetriever,
+        utilityRoot: mediaRoot,
+      })).not.toThrow();
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 
   it("delegates restart discovery with the complete original snapshot", async () => {

@@ -135,6 +135,7 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
     },
     "invocation_scopes": [
       "agent-interactive",
+      "direct",
     ],
     "limits": {
       "concurrency": 2,
@@ -225,7 +226,7 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         ],
         "model_id": "qwen-audio-3.0-realtime-plus",
         "provider_id": "aliyun-token-plan",
-        "verified": false,
+        "verified": true,
         "version": "2026-08-23",
       },
       {

@@ -14,15 +14,15 @@ const scripts = {
 };
 
 describe("Alibaba Token Plan completion audit", () => {
-  it("accepts only a complete secret-free fail-closed integration", () => {
+  it("accepts only a complete secret-free callable integration", () => {
     expect(auditTokenPlanCompletion({
       existing_paths: TOKEN_PLAN_COMPLETION_REQUIRED_PATHS,
-      protocol_result: "protocol-verification-required",
-      protocol_status: "protocol-verification-required",
-      realtime_model_verified: false,
+      protocol_result: "runtime-enabled",
+      realtime_model_verified: true,
+      realtime_runtime_available: true,
       scripts,
       sensitive_generated_paths: [],
-    })).toEqual({ blockers: [], status: "PASS_FAIL_CLOSED_REALTIME" });
+    })).toEqual({ blockers: [], status: "PASS_RUNTIME_ENABLED_REALTIME" });
   });
 
   it("rejects missing categories, script drift, leaked generated evidence, and realtime mismatch", () => {
@@ -32,8 +32,8 @@ describe("Alibaba Token Plan completion audit", () => {
     expect(auditTokenPlanCompletion({
       existing_paths: existing,
       protocol_result: "verified",
-      protocol_status: "protocol-verification-required",
       realtime_model_verified: false,
+      realtime_runtime_available: false,
       scripts: { ...scripts, "token-plan:gate": "echo bypass" },
       sensitive_generated_paths: ["docs/quality/leaked.json"],
     }).blockers).toEqual(expect.arrayContaining([

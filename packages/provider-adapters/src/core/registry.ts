@@ -271,10 +271,9 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     this.#assertUsable();
     const resolved = this.#resolve(scope, selection);
     const factory = resolved?.registration.createRealtimeSpeech;
-    if (
-      scope !== "agent-interactive" ||
-      !canResolveCapability(resolved, "realtime-speech", factory)
-    ) throw unavailable(selection, resolved);
+    if (!canResolveCapability(resolved, "realtime-speech", factory)) {
+      throw unavailable(selection, resolved);
+    }
     return factory!(resolved.model, Object.freeze({
       ...this.#context,
       profile: resolved.profile,

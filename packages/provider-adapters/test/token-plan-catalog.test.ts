@@ -8,7 +8,6 @@ import {
   providerTemplateById,
   TOKEN_PLAN_ADAPTER,
   TOKEN_PLAN_CHAT_BASE_PATH,
-  TOKEN_PLAN_CREDENTIAL_PREFIX,
   TOKEN_PLAN_ORIGIN,
   tokenPlanModelBindingFor,
   tokenPlanPersonalCatalogSchema,
@@ -93,7 +92,7 @@ describe("Token Plan Personal catalog", () => {
     }
   });
 
-  it("ships a fixed Agent-only template for the subscription authority", () => {
+  it("ships a fixed template for Agent and Direct invocation", () => {
     const template = providerTemplateById("aliyun-token-plan-personal");
 
     expect(template).toMatchObject({
@@ -108,7 +107,7 @@ describe("Token Plan Personal catalog", () => {
       ],
       display_name: "Alibaba Cloud Model Studio Token Plan Personal",
       editable_fields: [],
-      invocation_scopes: ["agent-interactive"],
+      invocation_scopes: ["agent-interactive", "direct"],
       profile_defaults: {
         adapter: TOKEN_PLAN_ADAPTER,
         credential_kind: "bearer",
@@ -144,7 +143,7 @@ describe("Token Plan Personal catalog", () => {
       model_id === "qwen-audio-3.0-realtime-plus"
     )).toMatchObject({
       capabilities: ["realtime-speech"],
-      verified: false,
+      verified: true,
     });
     expect(JSON.stringify(template)).not.toContain("sk-sp-");
     expect(Object.fromEntries(template.profile_defaults.models
@@ -183,8 +182,7 @@ describe("Token Plan Personal catalog", () => {
     expect(Object.isFrozen(profile)).toBe(true);
   });
 
-  it("keeps the credential format as validation metadata, never a template secret", () => {
-    expect(TOKEN_PLAN_CREDENTIAL_PREFIX).toBe("sk-sp-");
+  it("keeps protocol metadata independent from credential formatting", () => {
     expect(tokenPlanModelBindingFor("qwen3.8-max").protocols).toEqual([
       "chat-completions",
       "responses",

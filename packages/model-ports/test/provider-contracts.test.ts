@@ -256,12 +256,12 @@ describe("provider contracts", () => {
     }
   });
 
-  it("binds realtime speech only to a verified Agent-interactive audio model", () => {
+  it("allows a verified realtime speech model in Agent and Direct invocation scopes", () => {
     const template = {
       capabilities: ["realtime-speech"],
       display_name: "Token Plan Personal",
       editable_fields: [],
-      invocation_scopes: ["agent-interactive"],
+      invocation_scopes: ["agent-interactive", "direct"],
       profile_defaults: {
         adapter: realtimeModel.adapter,
         credential_kind: "bearer",
@@ -282,12 +282,12 @@ describe("provider contracts", () => {
 
     expect(modelDescriptorSchema.parse(realtimeModel)).toEqual(realtimeModel);
     expect(providerTemplateSchema.parse(template)).toMatchObject({
-      invocation_scopes: ["agent-interactive"],
-    });
-    expect(() => providerTemplateSchema.parse({
-      ...template,
       invocation_scopes: ["agent-interactive", "direct"],
-    })).toThrow(/realtime|Agent/i);
+    });
+    expect(providerTemplateSchema.parse({
+      ...template,
+      invocation_scopes: ["direct"],
+    })).toMatchObject({ invocation_scopes: ["direct"] });
     expect(modelDescriptorSchema.parse({
       ...realtimeModel,
       verified: false,

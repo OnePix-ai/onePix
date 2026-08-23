@@ -22,6 +22,8 @@ import {
   type AsyncDirectMediaFailureObservationInput,
   type AsyncDirectMediaRetry,
   type DirectMediaModelBinding,
+  type DirectMediaMaterializationRequest,
+  type DirectMediaMaterializedResult,
   type DirectMediaOutputPolicyId,
   type DirectMediaResourceResolver,
   type DirectMediaResultMaterializer,
@@ -111,6 +113,19 @@ function createRegistration(
   const snapshot = verifyProviderConfigSnapshot(input.snapshot);
   const profile = profileFromSnapshot(input.profile, snapshot);
   if (providerIdentity(profile) === "aliyun-token-plan@1.0.0") {
+    if (!profile.enabled) {
+      return createTokenPlanRegistration({
+        clock: dependencies.clock,
+        concurrency: input.concurrency,
+        http: input.http,
+        profile,
+        snapshot_id: snapshot.snapshot_id,
+        vision: {
+          http: dependencies.media,
+          resources: dependencies.resources,
+        },
+      });
+    }
     const bindings = [
       ...createTokenPlanVisionBindings(profile),
       ...createTokenPlanImageBindings(profile),
@@ -118,13 +133,16 @@ function createRegistration(
     ];
     const policyId = outputPolicyFor(bindings);
     validateOutputPolicy(profile, policyId);
-    const materializer = dependencies.createMaterializer(profile, policyId);
+    const materializer = lazyMaterializer(() =>
+      dependencies.createMaterializer(profile, policyId)
+    );
     const recovery = recoveryFor(input.recovery, profile, snapshot, bindings);
     return createTokenPlanRegistration({
       clock: dependencies.clock,
       concurrency: input.concurrency,
       http: input.http,
       profile,
+      ...(input.realtime === undefined ? {} : { realtime: input.realtime }),
       ...(input.speech === undefined ? {} : { speech: input.speech }),
       snapshot_id: snapshot.snapshot_id,
       image: {
@@ -448,4 +466,19 @@ function dormantRegistration(
 
 function invalidComposition(): TypeError {
   return new TypeError("Direct media provider composition is invalid");
+}
+
+function lazyMaterializer(
+  create: () => DirectMediaResultMaterializer,
+): DirectMediaResultMaterializer {
+  let materializer: DirectMediaResultMaterializer | undefined;
+  return Object.freeze({
+    materialize(
+      input: DirectMediaMaterializationRequest,
+      signal: AbortSignal,
+    ): Promise<DirectMediaMaterializedResult> {
+      materializer ??= create();
+      return materializer.materialize(input, signal);
+    },
+  });
 }

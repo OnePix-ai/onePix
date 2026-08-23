@@ -554,17 +554,6 @@ const providerTemplateObjectSchema = z.object({
       path: ["invocation_scopes"],
     });
   }
-  if (
-    value.capabilities.includes("realtime-speech") &&
-    (value.invocation_scopes.length !== 1 ||
-      value.invocation_scopes[0] !== "agent-interactive")
-  ) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Realtime speech is restricted to the Agent-interactive invocation scope",
-      path: ["invocation_scopes"],
-    });
-  }
   const fieldNames = value.editable_fields.map((field) => field.name);
   if (new Set(fieldNames).size !== fieldNames.length) {
     context.addIssue({

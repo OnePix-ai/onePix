@@ -139,14 +139,13 @@ class FakeSocketFactory implements TokenPlanRealtimeSocketFactory {
   }
 }
 
-function adapter(socket: FakeSocket, protocolVerified = true) {
+function adapter(socket: FakeSocket) {
   return new TokenPlanRealtimeAdapter(PROFILE, MODEL, {
-    protocol_verified: protocolVerified,
     socket_factory: new FakeSocketFactory(socket),
   });
 }
 
-async function open(socket: FakeSocket, protocolVerified = true) {
+async function open(socket: FakeSocket) {
   socket.push({
     event_id: "event-created",
     session: { model: MODEL.model_id, object: "realtime.session" },
@@ -157,7 +156,7 @@ async function open(socket: FakeSocket, protocolVerified = true) {
     session: { model: MODEL.model_id, object: "realtime.session" },
     type: "session.updated",
   });
-  return adapter(socket, protocolVerified).openSession(
+  return adapter(socket).openSession(
     CONFIG,
     new AbortController().signal,
   );
@@ -204,7 +203,6 @@ describe("Alibaba Token Plan realtime speech", () => {
     const socket = new FakeSocket();
     const factory = new FakeSocketFactory(socket);
     const realtime = new TokenPlanRealtimeAdapter(PROFILE, MODEL, {
-      protocol_verified: true,
       socket_factory: factory,
     });
     socket.push({
@@ -282,13 +280,7 @@ describe("Alibaba Token Plan realtime speech", () => {
     expect(socket.closeCalls).toBe(1);
   });
 
-  it("fails closed before I/O without protocol evidence and on sequence/backpressure drift", async () => {
-    const disabledSocket = new FakeSocket();
-    await expect(adapter(disabledSocket, false).openSession(
-      CONFIG,
-      new AbortController().signal,
-    )).rejects.toThrow("token_plan_realtime_unavailable");
-
+  it("fails closed on sequence and backpressure drift", async () => {
     const socket = new FakeSocket();
     const session = await open(socket);
     await expect(session.sendAudio({

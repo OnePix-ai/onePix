@@ -32,6 +32,7 @@ const completionTests = [
   "packages/provider-adapters/test/token-plan-responses-codec.test.ts",
   "apps/desktop/test/e2e/aliyun-token-plan-provider.e2e.test.ts",
   "apps/desktop/test/provider-settings.test.tsx",
+  "apps/desktop/test/token-plan-realtime-socket.test.ts",
   "apps/desktop/test/renderer/agent-planning-workspace.test.tsx",
   "apps/desktop/test/utility/agent-service.test.ts",
   "packages/contracts/test/agent.test.ts",

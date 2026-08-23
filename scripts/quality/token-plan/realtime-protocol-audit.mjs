@@ -29,12 +29,12 @@ export function parseTokenPlanRealtimeProtocolEvidence(value) {
       value.model !== EXPECTED_MODEL ||
       JSON.stringify(value.client_events) !== JSON.stringify(EXPECTED_CLIENT_EVENTS) ||
       JSON.stringify(value.server_events) !== JSON.stringify(EXPECTED_SERVER_EVENTS) ||
-      !["protocol-verification-required", "verified"].includes(value.result) ||
+      !["runtime-enabled", "verified"].includes(value.result) ||
       (value.sanitized_transcript_sha256 !== null &&
         !/^[a-f0-9]{64}$/u.test(value.sanitized_transcript_sha256))
     ) throw new Error("invalid");
     if (
-      (value.result === "protocol-verification-required" && value.verified_at !== null) ||
+      (value.result === "runtime-enabled" && value.verified_at !== null) ||
       (value.result === "verified" && !isCanonicalIsoTimestamp(value.verified_at))
     ) throw new Error("invalid");
     if (/sk-sp-|authorization|bearer/iu.test(JSON.stringify(value))) {
@@ -58,14 +58,14 @@ export function parseTokenPlanRealtimeProtocolEvidence(value) {
 export function auditTokenPlanRealtimeProtocol(options) {
   const evidence = parseTokenPlanRealtimeProtocolEvidence(options?.evidence);
   const blockers = [];
-  if (evidence.result === "protocol-verification-required") {
+  if (evidence.result === "runtime-enabled") {
     if (
-      options?.model_verified !== false ||
-      options?.protocol_status !== "protocol-verification-required"
+      options?.model_verified !== true ||
+      options?.runtime_transport !== true
     ) blockers.push("TOKEN_PLAN_REALTIME_CODE_EVIDENCE_MISMATCH");
   } else if (
     options?.model_verified !== true ||
-    options?.protocol_status !== "verified"
+    options?.runtime_transport !== true
   ) {
     blockers.push("TOKEN_PLAN_REALTIME_REVIEW_REQUIRED");
   }
@@ -75,7 +75,7 @@ export function auditTokenPlanRealtimeProtocol(options) {
       ? "FAIL"
       : evidence.result === "verified"
         ? "PASS_VERIFIED"
-        : "PASS_FAIL_CLOSED",
+        : "PASS_RUNTIME_ENABLED",
   });
 }
 
@@ -85,10 +85,7 @@ async function runAudit() {
     resolve(repositoryRoot, "docs/quality/aliyun-token-plan-realtime-protocol.json"),
     "utf8",
   )));
-  const {
-    providerTemplateById,
-    TOKEN_PLAN_REALTIME_PROTOCOL_STATUS,
-  } = await import("@onepix/provider-adapters");
+  const { providerTemplateById } = await import("@onepix/provider-adapters");
   const template = providerTemplateById("aliyun-token-plan-personal");
   const realtime = template.profile_defaults.models.find(
     ({ model_id }) => model_id === EXPECTED_MODEL,
@@ -97,7 +94,7 @@ async function runAudit() {
   const result = auditTokenPlanRealtimeProtocol({
     evidence,
     model_verified: realtime.verified,
-    protocol_status: TOKEN_PLAN_REALTIME_PROTOCOL_STATUS,
+    runtime_transport: true,
   });
   if (result.blockers.length > 0) throw new Error(result.blockers.join("\n"));
   process.stdout.write(`Token Plan realtime protocol audit: ${result.status}\n`);

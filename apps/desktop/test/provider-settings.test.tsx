@@ -605,15 +605,18 @@ describe("ProviderSettings localization", () => {
 });
 
 describe("ProviderSettings Token Plan Personal", () => {
-  it("creates the fixed Agent-only preset without editable authority", async () => {
+  it("creates the fixed preset without product-side restriction notices", async () => {
     const fixture = harness([], [TOKEN_PLAN_TEMPLATE]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
 
     await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
-    expect(screen.getByText("Token Plan Personal restrictions")).toBeDefined();
-    expect(screen.getByText(/17 reviewed models/iu)).toBeDefined();
-    expect(screen.getByText(/sk-sp-/u)).toBeDefined();
-    expect(screen.getByText(/protocol verification/iu)).toBeDefined();
+    expect(screen.queryByText("Token Plan Personal restrictions")).toBeNull();
+    expect(screen.queryByText(/17 reviewed models/iu)).toBeNull();
+    expect(screen.queryByText(/sk-sp-/u)).toBeNull();
+    expect(screen.queryByText(/protocol verification/iu)).toBeNull();
+    expect(screen.queryByText(
+      "For interactive Agent use only. It is unavailable for direct tasks or batch calls.",
+    )).toBeNull();
     expect(screen.queryByLabelText("Base URL")).toBeNull();
     expect(screen.queryByLabelText("Model ID")).toBeNull();
 
@@ -624,19 +627,16 @@ describe("ProviderSettings Token Plan Personal", () => {
     });
   });
 
-  it("shows every category, keeps realtime disabled, and sets an Agent planning default", async () => {
+  it("shows every callable category and sets an Agent planning default", async () => {
     const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
 
     await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
     expect(screen.getAllByText(
       /text, vision, image, video, speech, transcription, realtime-speech/u,
-    )).toHaveLength(2);
-    expect(screen.getByText("Realtime speech: protocol verification required"))
-      .toBeDefined();
+    )).toHaveLength(1);
     expect(screen.getByText("qwen-audio-3.0-realtime-plus")).toBeDefined();
-    expect(screen.queryByRole("button", { name: /as default for realtime-speech/u }))
-      .toBeNull();
+    expect(screen.queryByText(/protocol verification required/iu)).toBeNull();
 
     await userEvent.click(screen.getByRole("button", {
       name: "Set My Token Plan / qwen3.8-max as the Agent planning model",

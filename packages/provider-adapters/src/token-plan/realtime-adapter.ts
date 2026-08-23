@@ -45,7 +45,6 @@ export interface TokenPlanRealtimeSocketFactory {
 }
 
 export interface TokenPlanRealtimeAdapterDependencies {
-  readonly protocol_verified: boolean;
   readonly socket_factory: TokenPlanRealtimeSocketFactory;
 }
 
@@ -77,13 +76,11 @@ export class TokenPlanRealtimeAdapter implements RealtimeSpeechPort {
         canonicalProviderJson(matches[0]) !== canonicalProviderJson(model) ||
         !model.capabilities.includes("realtime-speech") ||
         !binding.protocols.includes("dashscope-realtime") ||
-        typeof dependenciesValue?.protocol_verified !== "boolean" ||
         typeof dependenciesValue.socket_factory?.open !== "function"
       ) throw unavailable();
       this.#profile = profile;
       this.#model = model;
       this.#dependencies = Object.freeze({
-        protocol_verified: dependenciesValue.protocol_verified,
         socket_factory: dependenciesValue.socket_factory,
       });
     } catch {
@@ -100,7 +97,6 @@ export class TokenPlanRealtimeAdapter implements RealtimeSpeechPort {
     try {
       const config = realtimeSpeechSessionConfigSchema.parse(configValue);
       if (
-        !this.#dependencies.protocol_verified ||
         !this.#profile.enabled ||
         !this.#model.verified ||
         this.#profile.credential_kind !== "bearer" ||

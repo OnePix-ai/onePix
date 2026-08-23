@@ -23,6 +23,7 @@ import {
   type DirectTtsHttpTransport,
   type ProviderAdapterRegistration,
   type ProviderSemaphoreClock,
+  type TokenPlanRealtimeAdapterDependencies,
 } from "@onepix/provider-adapters";
 import * as publicProviderAdapters from "@onepix/provider-adapters";
 import type {
@@ -361,6 +362,7 @@ function hostHarness(options: {
     readonly finalizer: DirectSpeechAudioFinalizerPort;
     readonly http: DirectTtsHttpTransport;
   };
+  directRealtime?: TokenPlanRealtimeAdapterDependencies;
   http?: ScriptedHttp;
   removalReservations?: ProviderRemovalReservationBarrier;
   withTokenPlanDirectMedia?: boolean;
@@ -400,6 +402,7 @@ function hostHarness(options: {
                 concurrency: input.concurrency,
                 http: input.http,
                 profile: input.profile,
+                ...(input.realtime === undefined ? {} : { realtime: input.realtime }),
                 snapshot_id: input.snapshot.snapshot_id,
                 ...(input.speech === undefined ? {} : { speech: input.speech }),
                 vision: {
@@ -422,6 +425,9 @@ function hostHarness(options: {
         }
       : {}),
     ...(directSpeech === undefined ? {} : { directSpeech }),
+    ...(options.directRealtime === undefined
+      ? {}
+      : { directRealtime: options.directRealtime }),
     ids: {
       preparedProviderRegistryId: () => PREPARED_IDS[idIndex++]!,
     },
@@ -645,7 +651,31 @@ describe("UtilityProviderHost", () => {
     expect(clock.timeoutCalls).toBe(0);
   });
 
-  it("composes Token Plan Text, Speech, and ASR only into the Agent-scoped lease", async () => {
+  it("prepares the dormant Token Plan profile created by the add form", async () => {
+    const { clock, host, http } = hostHarness({
+      withTokenPlanDirectMedia: true,
+    });
+    const profile = createProfileFromTemplate({
+      alias: "Token Plan Personal",
+      profile_id: PROFILE_ID,
+      template_id: "aliyun-token-plan-personal",
+    });
+    const candidate = createProviderConfigSnapshot({
+      agent_defaults: {},
+      defaults: {},
+      profiles: [profile],
+      revision: 1,
+      schema_version: 5,
+    });
+
+    await expect(host.prepareSnapshot(candidate)).resolves.toMatchObject({
+      snapshot_id: candidate.snapshot_id,
+    });
+    expect(http.requests).toEqual([]);
+    expect(clock.timeoutCalls).toBe(0);
+  });
+
+  it("composes Token Plan Text, Speech, and ASR into Direct and Agent leases", async () => {
     const created = createProfileFromTemplate({
       alias: "My Token Plan",
       profile_id: PROFILE_ID,
@@ -677,6 +707,14 @@ describe("UtilityProviderHost", () => {
       profile_id: profile.profile_id,
       provider_id: profile.provider_id,
     };
+    const realtimeModel = profile.models.find(({ model_id }) =>
+      model_id === "qwen-audio-3.0-realtime-plus"
+    )!;
+    const realtimeSelection = {
+      model_id: realtimeModel.model_id,
+      profile_id: profile.profile_id,
+      provider_id: profile.provider_id,
+    };
     const candidate = createProviderConfigSnapshot({
       agent_defaults: { planning: selection },
       defaults: {},
@@ -705,6 +743,13 @@ describe("UtilityProviderHost", () => {
     });
     const speechRequests: ProviderHttpRequestInput[] = [];
     const { host } = hostHarness({
+      directRealtime: {
+        socket_factory: {
+          async open(): Promise<never> {
+            throw new Error("Realtime execution is outside this composition test");
+          },
+        },
+      },
       directSpeech: {
         finalizer: {
           async finalize(input) {
@@ -743,11 +788,13 @@ describe("UtilityProviderHost", () => {
     });
     expect(http.requests).toEqual([]);
     const direct = host.retainCurrent();
-    expect(direct.catalog).toEqual([]);
-    expect(() => direct.resolveText(selection)).toThrow(ProviderOperationError);
-    expect(() => direct.resolveSpeech(speechSelection)).toThrow(ProviderOperationError);
-    expect(() => direct.resolveTranscription(transcriptionSelection))
-      .toThrow(ProviderOperationError);
+    expect(direct.catalog).toHaveLength(17);
+    expect(direct.resolveText(selection).generate).toBeTypeOf("function");
+    expect(direct.resolveSpeech(speechSelection).synthesize).toBeTypeOf("function");
+    expect(direct.resolveTranscription(transcriptionSelection).transcribe)
+      .toBeTypeOf("function");
+    expect(direct.resolveRealtimeSpeech!(realtimeSelection).openSession)
+      .toBeTypeOf("function");
     direct.release();
 
     const agent = host.retainAgentCurrent();

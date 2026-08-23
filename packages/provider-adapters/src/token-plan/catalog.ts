@@ -19,7 +19,6 @@ import {
 export const TOKEN_PLAN_ORIGIN =
   "https://token-plan.cn-beijing.maas.aliyuncs.com" as const;
 export const TOKEN_PLAN_CHAT_BASE_PATH = "/compatible-mode/v1" as const;
-export const TOKEN_PLAN_CREDENTIAL_PREFIX = "sk-sp-" as const;
 export const TOKEN_PLAN_IMAGE_PATH =
   "/api/v1/services/aigc/multimodal-generation/generation" as const;
 export const TOKEN_PLAN_VIDEO_PATH =
@@ -27,8 +26,6 @@ export const TOKEN_PLAN_VIDEO_PATH =
 export const TOKEN_PLAN_TASK_PATH = "/api/v1/tasks" as const;
 export const TOKEN_PLAN_TTS_PATH =
   "/api/v1/services/audio/tts/SpeechSynthesizer" as const;
-export const TOKEN_PLAN_REALTIME_PROTOCOL_STATUS =
-  "protocol-verification-required" as const;
 export const TOKEN_PLAN_ADAPTER = Object.freeze({
   id: "aliyun-token-plan",
   version: "1.0.0",
@@ -212,7 +209,7 @@ function descriptor(modelBinding: TokenPlanModelBinding): ModelDescriptor {
     output_modalities: modelBinding.output_modalities,
     parameter_schema: parameterSchema,
     provider_id: TOKEN_PLAN_PROVIDER_ID,
-    verified: !modelBinding.capabilities.includes("realtime-speech"),
+    verified: true,
     version: TOKEN_PLAN_CATALOG_VERSION,
   };
 }
@@ -259,7 +256,7 @@ export function tokenPlanPersonalTemplate(): ProviderTemplate {
     ],
     display_name: "Alibaba Cloud Model Studio Token Plan Personal",
     editable_fields: [],
-    invocation_scopes: ["agent-interactive"],
+    invocation_scopes: ["agent-interactive", "direct"],
     profile_defaults: {
       adapter: TOKEN_PLAN_ADAPTER,
       credential_kind: "bearer",

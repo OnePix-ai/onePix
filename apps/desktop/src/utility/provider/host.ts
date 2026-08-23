@@ -48,6 +48,7 @@ import {
   type ProviderAdapterRegistration,
   type ProviderConnectionCapability,
   type ProviderSemaphoreClock,
+  type TokenPlanRealtimeAdapterDependencies,
   type RunningHubHttpTransportPort,
   type RunningHubWorkflowBundle,
   type DirectMediaTaskRecovery,
@@ -83,6 +84,7 @@ export interface UtilityProviderHostDependencies {
   readonly credentialResolver: CredentialResolverPort;
   readonly createHttpTransport?: () => ProviderHttpTransport;
   readonly directMedia?: UtilityDirectMediaHostDependencies;
+  readonly directRealtime?: TokenPlanRealtimeAdapterDependencies;
   readonly directSpeech?: {
     readonly finalizer: DirectSpeechAudioFinalizerPort;
     readonly http: DirectTtsHttpTransport;
@@ -123,6 +125,7 @@ export interface UtilityDirectMediaRegistrationInput {
   readonly http: ProviderHttpTransport;
   readonly profile: SafeProviderProfileV4;
   readonly recovery?: DirectMediaTaskRecovery;
+  readonly realtime?: TokenPlanRealtimeAdapterDependencies;
   readonly snapshot: ProviderConfigSnapshot;
   readonly speech?: {
     readonly finalizer: DirectSpeechAudioFinalizerPort;
@@ -882,14 +885,21 @@ function buildRegistry(
       const directSpeech = tokenPlan && profile.enabled
         ? dependencies.directSpeech
         : undefined;
+      const directRealtime = tokenPlan && profile.enabled
+        ? dependencies.directRealtime
+        : undefined;
       if (tokenPlan && profile.enabled && directSpeech === undefined) {
         throw new TypeError("Token Plan Speech dependencies are unavailable");
+      }
+      if (tokenPlan && profile.enabled && directRealtime === undefined) {
+        throw new TypeError("Token Plan realtime dependencies are unavailable");
       }
       registration = directMedia.createRegistration({
         concurrency,
         http,
         profile,
         ...(directRecovery === undefined ? {} : { recovery: directRecovery }),
+        ...(directRealtime === undefined ? {} : { realtime: directRealtime }),
         snapshot,
         ...(directSpeech === undefined ? {} : { speech: directSpeech }),
       });

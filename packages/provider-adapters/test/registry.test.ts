@@ -305,7 +305,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     agent.release();
   });
 
-  it("resolves realtime speech only from one verified Agent-interactive lease", () => {
+  it("resolves realtime speech from every declared invocation scope", () => {
     const configured = {
       ...model({
         capabilities: ["realtime-speech"],
@@ -322,15 +322,16 @@ describe("ImmutableProviderRegistrySnapshot", () => {
         createRealtimeSpeech: () => realtime,
       })],
       Object.freeze({
-        [profileId(configured)]: Object.freeze(["agent-interactive"] as const),
+        [profileId(configured)]: Object.freeze([
+          "agent-interactive",
+          "direct",
+        ] as const),
       }),
     );
     const direct = registry.retainForScope("direct");
     const agent = registry.retainForScope("agent-interactive");
 
-    expectCapabilityUnavailable(() =>
-      direct.resolveRealtimeSpeech!(selection(configured))
-    );
+    expect(direct.resolveRealtimeSpeech!(selection(configured))).toBe(realtime);
     expect(agent.resolveRealtimeSpeech!(selection(configured))).toBe(realtime);
     direct.release();
     agent.release();
@@ -340,7 +341,10 @@ describe("ImmutableProviderRegistrySnapshot", () => {
       snapshot([unverified]),
       [registration(unverified, { createRealtimeSpeech: () => realtime })],
       Object.freeze({
-        [profileId(unverified)]: Object.freeze(["agent-interactive"] as const),
+        [profileId(unverified)]: Object.freeze([
+          "agent-interactive",
+          "direct",
+        ] as const),
       }),
     );
     const unverifiedAgent = unverifiedRegistry.retainForScope("agent-interactive");

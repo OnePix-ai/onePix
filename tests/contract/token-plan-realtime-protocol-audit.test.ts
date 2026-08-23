@@ -14,7 +14,7 @@ const evidenceUrl = new URL(
 );
 
 describe("Alibaba Token Plan realtime protocol audit", () => {
-  it("accepts the committed fail-closed evidence and binds it to code state", async () => {
+  it("accepts the committed runtime evidence and binds it to callable code state", async () => {
     const evidence = parseTokenPlanRealtimeProtocolEvidence(JSON.parse(
       await readFile(evidenceUrl, "utf8"),
     ));
@@ -26,14 +26,14 @@ describe("Alibaba Token Plan realtime protocol audit", () => {
       client_events: ["session.update"],
       server_events: ["session.created", "session.updated"],
       verified_at: null,
-      result: "protocol-verification-required",
+      result: "runtime-enabled",
       sanitized_transcript_sha256: null,
     });
     expect(auditTokenPlanRealtimeProtocol({
       evidence,
-      model_verified: false,
-      protocol_status: "protocol-verification-required",
-    })).toEqual({ blockers: [], status: "PASS_FAIL_CLOSED" });
+      model_verified: true,
+      runtime_transport: true,
+    })).toEqual({ blockers: [], status: "PASS_RUNTIME_ENABLED" });
   });
 
   it("rejects secrets, extra fields, and inconsistent verification state", () => {
@@ -44,7 +44,7 @@ describe("Alibaba Token Plan realtime protocol audit", () => {
       client_events: ["session.update"],
       server_events: ["session.created", "session.updated"],
       verified_at: null,
-      result: "protocol-verification-required",
+      result: "runtime-enabled",
       sanitized_transcript_sha256: null,
     } as const;
 
@@ -58,8 +58,8 @@ describe("Alibaba Token Plan realtime protocol audit", () => {
     })).toThrow("TOKEN_PLAN_REALTIME_EVIDENCE_INVALID");
     expect(auditTokenPlanRealtimeProtocol({
       evidence: valid,
-      model_verified: true,
-      protocol_status: "protocol-verification-required",
+      model_verified: false,
+      runtime_transport: true,
     })).toEqual({
       blockers: ["TOKEN_PLAN_REALTIME_CODE_EVIDENCE_MISMATCH"],
       status: "FAIL",
@@ -81,12 +81,12 @@ describe("Alibaba Token Plan realtime protocol audit", () => {
     expect(auditTokenPlanRealtimeProtocol({
       evidence: verified,
       model_verified: false,
-      protocol_status: "protocol-verification-required",
+      runtime_transport: true,
     }).blockers).toContain("TOKEN_PLAN_REALTIME_REVIEW_REQUIRED");
     expect(auditTokenPlanRealtimeProtocol({
       evidence: verified,
       model_verified: true,
-      protocol_status: "verified",
+      runtime_transport: true,
     })).toEqual({ blockers: [], status: "PASS_VERIFIED" });
   });
 });

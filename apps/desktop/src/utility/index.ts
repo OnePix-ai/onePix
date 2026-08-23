@@ -156,6 +156,7 @@ import {
   createUtilityDirectMediaResourceResolver,
   createUtilityDirectMediaResultMaterializer,
   createUtilityDirectMediaTaskResourceStoreAdapter,
+  createUtilityTokenPlanRealtimeSocketFactory,
   createUtilityWorkflowResourceResolver,
   createVerifiedDirectMediaOutputRetriever,
   createVerifiedProviderOutputDownloaderFactory,
@@ -551,11 +552,15 @@ const directMedia = createUtilityDirectMediaComposition({
     },
   },
 });
+const directRealtime = createUtilityTokenPlanRealtimeSocketFactory({
+  credentialResolver: credentialBridge,
+});
 const providerHost = new UtilityProviderHost({
   clock: providerClock,
   createHttpTransport: createProviderHttpTransport,
   credentialResolver: credentialBridge,
   directMedia,
+  directRealtime: { socket_factory: directRealtime },
   directSpeech: {
     finalizer: directSpeechFinalizer,
     http: directSpeechHttp,

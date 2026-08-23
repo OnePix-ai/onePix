@@ -91,6 +91,7 @@ describe("provider template contracts", () => {
     const template = providerTemplateSchema.parse({
       capabilities: ["text"],
       display_name: "OpenAI-compatible Text",
+      invocation_scopes: ["agent-interactive", "direct"],
       editable_fields: [
         { kind: "origin", name: "origin" },
         { kind: "model-id", name: "model_id" },
@@ -144,6 +145,7 @@ describe("provider template contracts", () => {
     const refreshable = providerTemplateSchema.parse({
       capabilities: ["text"],
       display_name: "Refreshable text",
+      invocation_scopes: ["agent-interactive", "direct"],
       editable_fields: [{ kind: "model-id", name: "model_id" }],
       model_catalog: { max_models: 10_000, mode: "refreshable" },
       profile_defaults: profileDefaults,
@@ -185,6 +187,7 @@ describe("provider template contracts", () => {
     const dual = providerTemplateSchema.parse({
       capabilities: ["text"],
       display_name: "Self-hosted Text",
+      invocation_scopes: ["agent-interactive", "direct"],
       editable_fields: [{
         endpoint_policy: "https-or-loopback",
         kind: "origin",
@@ -231,6 +234,7 @@ describe("provider template contracts", () => {
     const template = providerTemplateSchema.parse({
       capabilities: ["text"],
       display_name: "Resource Text",
+      invocation_scopes: ["agent-interactive", "direct"],
       editable_fields: [{
         endpoint_policy: "single-label-https-suffix",
         hostname_suffixes: ["api.example.com", "services.example.com"],
@@ -277,6 +281,7 @@ describe("provider template contracts", () => {
     const candidate = {
       capabilities: ["text"],
       display_name: "Resource Text",
+      invocation_scopes: ["agent-interactive", "direct"],
       editable_fields: [{
         endpoint_policy: "single-label-https-suffix",
         hostname_suffixes: ["api.example.com"],
@@ -332,6 +337,7 @@ describe("provider template contracts", () => {
     expect(() => providerTemplateSchema.parse({
       capabilities: ["text"],
       display_name: "OpenAI-compatible Text",
+      invocation_scopes: ["agent-interactive", "direct"],
       editable_fields: [field],
       profile_defaults: profileDefaults,
       provider_id: "openai-compatible",
@@ -345,6 +351,7 @@ describe("provider template contracts", () => {
     (name) => expect(() => providerTemplateSchema.parse({
       capabilities: ["text"],
       display_name: "OpenAI-compatible Text",
+      invocation_scopes: ["agent-interactive", "direct"],
       editable_fields: [{ default: "ordinary-value", kind: "single-line", name }],
       profile_defaults: profileDefaults,
       provider_id: "openai-compatible",
@@ -362,6 +369,7 @@ describe("provider template contracts", () => {
     expect(() => providerTemplateSchema.parse({
       capabilities: ["text"],
       display_name: "OpenAI-compatible Text",
+      invocation_scopes: ["agent-interactive", "direct"],
       editable_fields: [field],
       profile_defaults: profileDefaults,
       provider_id: "openai-compatible",
@@ -374,6 +382,7 @@ describe("provider template contracts", () => {
     expect(() => providerTemplateSchema.parse({
       capabilities: ["text"],
       display_name: "OpenAI-compatible Text",
+      invocation_scopes: ["agent-interactive", "direct"],
       editable_fields: [{
         default: "sk-...",
         kind: "enum",
@@ -401,6 +410,7 @@ describe("provider template contracts", () => {
     expect(providerTemplateSchema.parse({
       capabilities: ["text"],
       display_name: "OpenAI-compatible Text",
+      invocation_scopes: ["agent-interactive", "direct"],
       editable_fields: [field],
       profile_defaults: profileDefaults,
       provider_id: "openai-compatible",
