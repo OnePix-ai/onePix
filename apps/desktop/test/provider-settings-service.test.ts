@@ -274,6 +274,48 @@ describe("PersistentProviderSettingsService", () => {
     expect(prepared.snapshot.profiles).toEqual([prepared.profile]);
   });
 
+  it("prepares the Alibaba Qwen values submitted by the provider add form", async () => {
+    const service = await createService();
+    const template = providerTemplateById("alibaba-qwen");
+    const canonical = createProfileFromTemplate({
+      alias: "Alibaba Qwen",
+      profile_id: PROFILE_ID,
+      template_id: "alibaba-qwen",
+    });
+
+    expect(() => reconstructEditableProfile(canonical, template, {
+      alias: "Alibaba Qwen",
+      config: { base_path: "/compatible-mode/v1" },
+      endpoint: { origin: "https://dashscope.aliyuncs.com" },
+      model_ids: ["deepseek-v4-pro-0813"],
+      profile_id: PROFILE_ID,
+    })).not.toThrow();
+
+    const prepared = await service.prepareCreate({
+      alias: "Alibaba Qwen",
+      config: { base_path: "/compatible-mode/v1" },
+      endpoint: { origin: "https://dashscope.aliyuncs.com" },
+      model_ids: ["deepseek-v4-pro-0813"],
+      template_id: "alibaba-qwen",
+    });
+
+    expect(prepared.profile).toMatchObject({
+      alias: "Alibaba Qwen",
+      config: { base_path: "/compatible-mode/v1" },
+      enabled: false,
+      endpoint: {
+        kind: "https",
+        origin: "https://dashscope.aliyuncs.com",
+        proxy: null,
+      },
+      models: [{ model_id: "deepseek-v4-pro-0813" }],
+      provider_id: "alibaba-qwen",
+      template_id: "alibaba-qwen",
+      template_version: 1,
+    });
+    expect(prepared.snapshot.profiles).toEqual([prepared.profile]);
+  });
+
   it("selects and clears deterministic direct-media defaults when a profile is toggled", async () => {
     const service = await createService();
     const dashScope = createProfileFromTemplate({

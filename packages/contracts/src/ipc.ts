@@ -28,12 +28,12 @@ import {
   modelDescriptorSchema,
   modelIdSchema,
   providerEditableFieldNameSchema,
+  providerProfileConfigSchema,
   providerProfileIdSchema,
   providerTemplateIdSchema,
   providerTemplateSchema,
   cloneRendererSafeMetadataValue,
   resultOriginsSchema,
-  strictJsonRecordSchema,
   workflowIdSchema,
   workflowCatalogEntrySchema,
 } from "@onepix/model-ports";
@@ -467,7 +467,7 @@ const providerEditableLimitsSchema = z.object(providerExecutionLimitsSchema.shap
   });
 const providerCreateRequestSchema = z.object({
   alias: providerAliasSchema.optional(),
-  config: strictJsonRecordSchema.optional(),
+  config: providerProfileConfigSchema.optional(),
   endpoint: providerEditableEndpointSchema.optional(),
   limits: providerEditableLimitsSchema.optional(),
   model_ids: z.array(z.string().min(1).max(128)).min(1).max(64).optional(),
@@ -475,7 +475,7 @@ const providerCreateRequestSchema = z.object({
 }).strict();
 const providerUpdateRequestSchema = z.object({
   alias: providerAliasSchema.optional(),
-  config: strictJsonRecordSchema.optional(),
+  config: providerProfileConfigSchema.optional(),
   enabled: z.boolean().optional(),
   endpoint: providerEditableEndpointSchema.optional(),
   limits: providerEditableLimitsSchema.optional(),

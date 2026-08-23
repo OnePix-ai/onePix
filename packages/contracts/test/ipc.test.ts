@@ -945,6 +945,19 @@ describe("ipcContract", () => {
       model_ids: ["production-model"],
       template_id: "openai-compatible",
     });
+    expect(ipcContract[ipcChannels.providerCreate].request.parse({
+      alias: "Alibaba Qwen",
+      config: { base_path: "/compatible-mode/v1" },
+      endpoint: { origin: "https://dashscope.aliyuncs.com" },
+      model_ids: ["deepseek-v4-pro-0813"],
+      template_id: "alibaba-qwen",
+    })).toEqual({
+      alias: "Alibaba Qwen",
+      config: { base_path: "/compatible-mode/v1" },
+      endpoint: { origin: "https://dashscope.aliyuncs.com" },
+      model_ids: ["deepseek-v4-pro-0813"],
+      template_id: "alibaba-qwen",
+    });
     expect(ipcContract[ipcChannels.providerCreate].request.safeParse({
       limits: {},
       template_id: "openai-compatible",

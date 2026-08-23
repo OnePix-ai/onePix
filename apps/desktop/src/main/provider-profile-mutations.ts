@@ -4,9 +4,9 @@ import {
   providerAliasSchema,
   providerCapabilitySchema,
   providerExecutionLimitsSchema,
+  providerProfileConfigSchema,
   providerProfileIdSchema,
   providerTemplateIdSchema,
-  strictJsonRecordSchema,
   workflowIdSchema,
   type ProviderAlias,
   type ProviderCapability,
@@ -54,7 +54,7 @@ export const providerProfileCreateCommandSchema: z.ZodType<
   ProviderProfileCreateCommand
 > = z.object({
   alias: providerAliasSchema.optional(),
-  config: strictJsonRecordSchema.optional(),
+  config: providerProfileConfigSchema.optional(),
   endpoint: providerEditableEndpointSchema.optional(),
   limits: providerEditableLimitsSchema.optional(),
   model_ids: z.array(modelIdSchema).min(1).max(64).optional(),
@@ -75,7 +75,7 @@ export const providerProfileUpdateCommandSchema: z.ZodType<
   ProviderProfileUpdateCommand
 > = z.object({
   alias: providerAliasSchema.optional(),
-  config: strictJsonRecordSchema.optional(),
+  config: providerProfileConfigSchema.optional(),
   enabled: z.boolean().optional(),
   endpoint: providerEditableEndpointSchema.optional(),
   limits: providerEditableLimitsSchema.optional(),

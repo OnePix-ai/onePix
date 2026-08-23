@@ -547,6 +547,40 @@ describe("UtilityProviderHost", () => {
     expect(http.requests).toEqual([]);
   });
 
+  it("prepares the dormant Alibaba Qwen profile created by the add form", async () => {
+    const { clock, host, http } = hostHarness();
+    const created = createProfileFromTemplate({
+      alias: "Alibaba Qwen",
+      profile_id: PROFILE_ID,
+      template_id: "alibaba-qwen",
+    });
+    const profile = assertProfileMatchesTemplate({
+      ...created,
+      config: { base_path: "/compatible-mode/v1" },
+      endpoint: {
+        kind: "https",
+        origin: "https://dashscope.aliyuncs.com",
+        proxy: null,
+      },
+      models: created.models.map((model) => ({
+        ...model,
+        model_id: "deepseek-v4-pro-0813",
+      })),
+    });
+    const candidate = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 1,
+      schema_version: 4,
+    });
+
+    await expect(host.prepareSnapshot(candidate)).resolves.toMatchObject({
+      snapshot_id: candidate.snapshot_id,
+    });
+    expect(http.requests).toEqual([]);
+    expect(clock.timeoutCalls).toBe(0);
+  });
+
   it("validates dormant direct TTS profiles without constructing Speech resources", async () => {
     const profiles = DIRECT_TTS_BINDINGS.map((_, index) => directTtsProfile(index, false));
     const configured = createProviderConfigSnapshot({
