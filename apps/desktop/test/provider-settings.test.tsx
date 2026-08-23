@@ -1029,6 +1029,21 @@ describe("ProviderSettings direct media profiles", () => {
 });
 
 describe("ProviderSettings aliased profiles", () => {
+  it("discloses an Agent-only template before provider creation", async () => {
+    const agentOnlyTemplate: RendererProviderTemplate = {
+      ...PROVIDER_TEMPLATES[0]!,
+      invocation_scopes: ["agent-interactive"],
+    };
+    const fixture = harness([], [agentOnlyTemplate]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+
+    expect(screen.getByText(
+      "For interactive Agent use only. It is unavailable for direct tasks or batch calls.",
+    )).toBeDefined();
+  });
+
   it("creates and reopens an exact-loopback local HTTP profile", async () => {
     const fixture = harness([], [LOCAL_HTTP_TEMPLATE]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);

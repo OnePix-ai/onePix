@@ -23,6 +23,7 @@ import {
 import { listLlmProtocolBindings } from "../llm/catalog.js";
 import type { DirectTtsProtocolBinding } from "../tts/binding.js";
 import { listTtsProviderBindings } from "../tts/catalog.js";
+import { tokenPlanPersonalTemplate } from "../token-plan/catalog.js";
 
 const BUILT_IN_VERSION = "1.0.0";
 const TEMPLATE_VERSION = 1;
@@ -783,6 +784,7 @@ const providerTemplates = Object.freeze([
   openAiCompatibleTemplate(),
   openAiImageTemplate(),
   runningHubTemplate(),
+  tokenPlanPersonalTemplate(),
   volcengineArkTemplate(),
   ...listLlmProtocolBindings().map(namedLlmTemplate),
   ...listTtsProviderBindings()

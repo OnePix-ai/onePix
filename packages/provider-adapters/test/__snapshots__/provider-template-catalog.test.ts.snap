@@ -124,6 +124,111 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
   },
   {
     "adapter": {
+      "id": "aliyun-token-plan",
+      "version": "1.0.0",
+    },
+    "credential_kind": "bearer",
+    "endpoint": {
+      "kind": "https",
+      "origin": "https://token-plan.cn-beijing.maas.aliyuncs.com",
+      "proxy": null,
+    },
+    "invocation_scopes": [
+      "agent-interactive",
+    ],
+    "limits": {
+      "concurrency": 2,
+      "connect_timeout_ms": 5000,
+      "first_byte_timeout_ms": 30000,
+      "idle_timeout_ms": 30000,
+      "max_attempts": 3,
+      "retry_base_delay_ms": 250,
+      "retry_max_delay_ms": 5000,
+      "total_timeout_ms": 60000,
+    },
+    "models": [
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "deepseek-v4-flash-0731",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "deepseek-v4-pro",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "deepseek-v4-pro-0813",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "glm-5.2",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.6-flash",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "qwen3.7-max",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.7-plus",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.8-max",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+    ],
+    "provider_id": "aliyun-token-plan",
+    "result_origins": [],
+    "template_id": "aliyun-token-plan-personal",
+  },
+  {
+    "adapter": {
       "id": "direct-tts",
       "version": "1.0.0",
     },

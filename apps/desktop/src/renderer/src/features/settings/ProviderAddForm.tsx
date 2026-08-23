@@ -153,6 +153,12 @@ export function ProviderAddForm({
           />
         )}
       </div>
+      {selectedTemplate?.invocation_scopes.length === 1 &&
+          selectedTemplate.invocation_scopes[0] === "agent-interactive" ? (
+        <p className="quiet-text provider-status">
+          {t("providers.agentOnlyNotice")}
+        </p>
+      ) : null}
       {collision ? (
         <p className="error-text provider-status" role="alert">
           {t("providers.error.aliasConflict")}
