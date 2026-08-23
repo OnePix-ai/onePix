@@ -51,6 +51,18 @@ const localModel = {
   version: "1.0.0",
 };
 
+const realtimeModel = {
+  adapter: { id: "token-plan-personal", version: "1.0.0" },
+  capabilities: ["realtime-speech"],
+  input_modalities: ["audio", "text"],
+  model_id: "qwen-audio-3.0-realtime-plus",
+  output_modalities: ["audio", "text"],
+  parameter_schema: {},
+  provider_id: "aliyun-token-plan",
+  verified: true,
+  version: "2026-08-23",
+} as const;
+
 const TEST_MIGRATION_CATALOG: ProviderSnapshotMigrationCatalog = {
   resolve(profile) {
     if (profile.provider_id === "comfyui.local") {
@@ -242,6 +254,48 @@ describe("provider contracts", () => {
         invocation_scopes,
       }).success).toBe(false);
     }
+  });
+
+  it("binds realtime speech only to a verified Agent-interactive audio model", () => {
+    const template = {
+      capabilities: ["realtime-speech"],
+      display_name: "Token Plan Personal",
+      editable_fields: [],
+      invocation_scopes: ["agent-interactive"],
+      profile_defaults: {
+        adapter: realtimeModel.adapter,
+        credential_kind: "bearer",
+        enabled: false,
+        endpoint: {
+          kind: "https",
+          origin: "https://token-plan.cn-beijing.maas.aliyuncs.com",
+          proxy: null,
+        },
+        limits,
+        models: [realtimeModel],
+        result_origins: [],
+      },
+      provider_id: "aliyun-token-plan",
+      template_id: "aliyun-token-plan-personal",
+      template_version: 1,
+    } as const;
+
+    expect(modelDescriptorSchema.parse(realtimeModel)).toEqual(realtimeModel);
+    expect(providerTemplateSchema.parse(template)).toMatchObject({
+      invocation_scopes: ["agent-interactive"],
+    });
+    expect(() => providerTemplateSchema.parse({
+      ...template,
+      invocation_scopes: ["agent-interactive", "direct"],
+    })).toThrow(/realtime|Agent/i);
+    expect(() => modelDescriptorSchema.parse({
+      ...realtimeModel,
+      verified: false,
+    })).toThrow(/realtime|verified/i);
+    expect(() => modelDescriptorSchema.parse({
+      ...realtimeModel,
+      input_modalities: ["text"],
+    })).toThrow(/realtime|audio/i);
   });
 
   it("preserves the exact optional fields of legacy public provider types", () => {

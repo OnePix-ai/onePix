@@ -23,6 +23,7 @@ export const providerCapabilitySchema = z.enum([
   "video",
   "speech",
   "transcription",
+  "realtime-speech",
   "workflow",
 ]);
 export type ProviderCapability = z.infer<typeof providerCapabilitySchema>;
@@ -95,6 +96,18 @@ export const modelDescriptorSchema = z.object({
       code: z.ZodIssueCode.custom,
       message: "Managed tools require one unique Text model binding",
       path: ["managed_tools"],
+    });
+  }
+  if (
+    model.capabilities.includes("realtime-speech") &&
+    (!model.verified ||
+      !model.input_modalities.includes("audio") ||
+      !model.output_modalities.includes("audio"))
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Realtime speech requires one verified bidirectional audio binding",
+      path: ["capabilities"],
     });
   }
 });

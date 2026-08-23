@@ -150,7 +150,7 @@ interface ResolvedWorkflow extends ResolvedModel {
 
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
 const CORE_CORRELATION_ID = "correlation_00000000000000000000000000";
-const CAPABILITIES: readonly ProviderCapability[] = [
+const CAPABILITIES: readonly (keyof ExactProviderCapabilityDefaults)[] = [
   "text",
   "vision",
   "image",
