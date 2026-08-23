@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "host": "token-plan.cn-beijing.maas.aliyuncs.com",
+  "model": "qwen-audio-3.0-realtime-plus",
+  "client_events": [
+    "session.update"
+  ],
+  "server_events": [
+    "session.created",
+    "session.updated"
+  ],
+  "verified_at": null,
+  "result": "protocol-verification-required",
+  "sanitized_transcript_sha256": null
+}
