@@ -204,6 +204,7 @@ describe("LegacyHistoryImporter", () => {
       created_at: "2025-01-02T03:04:05",
       pipeline_id: "legacy-history",
       pipeline_version: "1.0.0",
+      provider_invocation_scope: "direct",
       schema_version: 1,
       status: "completed",
       task_id: LEGACY_TASK,

@@ -23,6 +23,7 @@ import {
   taskEventRecordSchema,
   taskIdSchema,
   taskMetadataSchema,
+  taskRunSchema,
   templateBundleRefSchema,
   traceEventSchema,
 } from "@onepix/domain";
@@ -89,6 +90,37 @@ function taskEventRecord(event: unknown, kind: "pipeline" | "trace" = "pipeline"
 }
 
 describe("Domain schemas", () => {
+  it("requires a closed Provider invocation scope on persisted task runs", () => {
+    const run = {
+      created_at: timestamp,
+      pipeline_id: "standard",
+      pipeline_version: "1.0.0",
+      provider_invocation_scope: "direct",
+      schema_version: 1,
+      status: "running",
+      task_id: "task_provider_scope",
+      updated_at: timestamp,
+    };
+    expect(taskRunSchema.parse(run)).toEqual(run);
+    expect(taskRunSchema.safeParse({
+      ...run,
+      provider_invocation_scope: "agent-interactive",
+    }).success).toBe(true);
+    const { provider_invocation_scope: _scope, ...missing } = run;
+    expect(taskRunSchema.safeParse(missing).success).toBe(false);
+    expect(taskRunSchema.safeParse({
+      ...run,
+      provider_invocation_scope: "batch",
+    }).success).toBe(false);
+    expect(pipelineRequestSchema.safeParse({
+      input: {},
+      pipeline_id: "standard",
+      pipeline_version: "1.0.0",
+      provider_invocation_scope: "agent-interactive",
+      schema_version: 1,
+    }).success).toBe(false);
+  });
+
   it("defines strict opaque media refs without paths or URLs", () => {
     const digest = "a".repeat(64);
     const resource = {

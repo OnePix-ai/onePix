@@ -108,9 +108,11 @@ export {
   type StoryboardFrame,
 } from "./storyboard.js";
 export {
+  providerInvocationScopeSchema,
   taskMetadataSchema,
   taskRunSchema,
   taskStatusSchema,
+  type ProviderInvocationScope,
   type TaskMetadata,
   type TaskRunV1,
   type TaskStatus,

@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  providerInvocationScopeSchema,
+  type ProviderInvocationScope,
+} from "@onepix/domain";
 
 import { adapterIdentitySchema, type AdapterIdentity } from "../generation/common.js";
 import {
@@ -507,13 +511,8 @@ const providerModelCatalogSchema = z.object({
   mode: z.literal("refreshable"),
 }).strict();
 
-export const providerInvocationScopeSchema = z.enum([
-  "agent-interactive",
-  "direct",
-]);
-export type ProviderInvocationScope = z.infer<
-  typeof providerInvocationScopeSchema
->;
+export { providerInvocationScopeSchema };
+export type { ProviderInvocationScope };
 
 const providerTemplateObjectSchema = z.object({
   capabilities: z.array(providerCapabilitySchema).min(1),

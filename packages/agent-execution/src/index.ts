@@ -94,6 +94,7 @@ export {
 } from "./pipeline-command.js";
 export {
   ManagedAgentExecutionStartPort,
+  type ManagedAgentExecutionDelegatePort,
   type ManagedAgentExecutionStartDependencies,
   type ManagedAgentSkillExecutionPolicyV1,
   type ManagedAgentSkillExecutionResolver,

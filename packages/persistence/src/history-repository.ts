@@ -296,6 +296,7 @@ function deriveLegacyRun(metadata: TaskMetadata): TaskRunV1 {
     created_at: metadata.created_at,
     pipeline_id: "legacy-history",
     pipeline_version: "1.0.0",
+    provider_invocation_scope: "direct",
     schema_version: 1,
     status: metadata.status,
     task_id: metadata.task_id,

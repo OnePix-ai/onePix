@@ -1443,8 +1443,17 @@ describe("UtilityProviderHost", () => {
     );
     expect(agent.resolveText(AGENT_SNAPSHOT_A.agent_defaults.planning!))
       .toBeDefined();
+    const restoredAgent = await host.restore(
+      AGENT_SNAPSHOT_A,
+      "task_agent_scope_restore",
+      "agent-interactive",
+    );
+    expect(restoredAgent.resolveText(
+      AGENT_SNAPSHOT_A.agent_defaults.planning!,
+    )).toBeDefined();
     direct.release();
     agent.release();
+    restoredAgent.release();
   });
 
   it("prepares without activation and activates only the selected token", async () => {

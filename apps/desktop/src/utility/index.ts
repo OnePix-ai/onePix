@@ -1197,8 +1197,8 @@ const agentStart = new DesktopAgentExecutionStartPort({
     async cancel(taskId) {
       await coordinator.cancel(taskId);
     },
-    async start(taskId, request) {
-      await coordinator.start(taskId, request);
+    async start(taskId, request, options) {
+      await coordinator.start(taskId, request, options);
     },
   },
   workspace: agentWorkspaceBindings,

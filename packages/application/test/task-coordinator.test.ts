@@ -10,6 +10,7 @@ import type {
 import { DefaultTaskCoordinator } from "@onepix/application";
 import type {
   PipelineRequestV1,
+  ProviderInvocationScope,
   TaskEventPayloadV1,
   TaskEventRecordV1,
   TaskId,
@@ -132,12 +133,18 @@ class FakeTaskStore implements TaskStore {
 
 class FakeExecution implements PipelineExecutionPort {
   readonly cancelled: TaskId[] = [];
-  readonly starts: Array<{ observer: PipelineExecutionObserver; request: PipelineRequestV1; taskId: TaskId }> = [];
+  readonly starts: Array<{
+    observer: PipelineExecutionObserver;
+    providerInvocationScope: ProviderInvocationScope;
+    request: PipelineRequestV1;
+    taskId: TaskId;
+  }> = [];
   readonly resumes: Array<{ observer: PipelineExecutionObserver; taskId: TaskId }> = [];
   readonly effects: string[];
   startImplementation: (
     taskId: TaskId,
     request: PipelineRequestV1,
+    providerInvocationScope: ProviderInvocationScope,
     observer: PipelineExecutionObserver,
   ) => Promise<PipelineExecutionOutcome> = async () => ({ status: "completed", output: null });
   resumeImplementation: (
@@ -152,11 +159,17 @@ class FakeExecution implements PipelineExecutionPort {
   async start(
     taskId: TaskId,
     request: PipelineRequestV1,
+    providerInvocationScope: ProviderInvocationScope,
     observer: PipelineExecutionObserver,
   ): Promise<PipelineExecutionOutcome> {
     this.effects.push("execute:start");
-    this.starts.push({ observer, request, taskId });
-    return this.startImplementation(taskId, request, observer);
+    this.starts.push({ observer, providerInvocationScope, request, taskId });
+    return this.startImplementation(
+      taskId,
+      request,
+      providerInvocationScope,
+      observer,
+    );
   }
 
   async cancel(taskId: TaskId): Promise<void> {
@@ -205,6 +218,27 @@ function createHarness(options: {
 }
 
 describe("DefaultTaskCoordinator", () => {
+  test("persists Direct admission by default and exact Agent admission when trusted", async () => {
+    const direct = createHarness();
+    await direct.coordinator.start(TASK_ID, REQUEST);
+    expect(direct.taskStore.saved[0]).toMatchObject({
+      provider_invocation_scope: "direct",
+    });
+    expect(direct.execution.starts[0]?.providerInvocationScope).toBe("direct");
+
+    const agent = createHarness();
+    await agent.coordinator.start(
+      "task_agent_scope" as TaskId,
+      REQUEST,
+      { provider_invocation_scope: "agent-interactive" },
+    );
+    expect(agent.taskStore.saved[0]).toMatchObject({
+      provider_invocation_scope: "agent-interactive",
+    });
+    expect(agent.execution.starts[0]?.providerInvocationScope)
+      .toBe("agent-interactive");
+  });
+
   test("finalizes once and persists completion before publishing the buffered terminal event", async () => {
     const effects: string[] = [];
     const harness = createHarness({
@@ -215,7 +249,7 @@ describe("DefaultTaskCoordinator", () => {
       },
       effects,
     });
-    harness.execution.startImplementation = async (_taskId, _request, observer) => {
+    harness.execution.startImplementation = async (_taskId, _request, _providerScope, observer) => {
       await observer.onEvent(pipelinePayload("pipeline.started"));
       await observer.onEvent(pipelinePayload("pipeline.completed"));
       return { status: "completed", output: { artifact: "done" } };
@@ -248,7 +282,7 @@ describe("DefaultTaskCoordinator", () => {
         },
       },
     });
-    harness.execution.startImplementation = async (_taskId, _request, observer) => {
+    harness.execution.startImplementation = async (_taskId, _request, _providerScope, observer) => {
       await observer.onEvent(pipelinePayload("pipeline.completed"));
       return { status: "completed", output: { artifact: "done" } };
     };
@@ -303,7 +337,7 @@ describe("DefaultTaskCoordinator", () => {
         },
       },
     });
-    harness.execution.startImplementation = async (_taskId, _request, observer) => {
+    harness.execution.startImplementation = async (_taskId, _request, _providerScope, observer) => {
       await observer.onEvent(pipelinePayload("pipeline.completed"));
       await observer.onEvent(pipelinePayload("pipeline.completed")).catch(() => undefined);
       return { status: "completed", output: { artifact: "done" } };
@@ -326,7 +360,7 @@ describe("DefaultTaskCoordinator", () => {
     ["pipeline.cancelled", "pipeline.failed"],
   ] as const)("rejects a second terminal event after %s then %s", async (first, second) => {
     const harness = createHarness();
-    harness.execution.startImplementation = async (_taskId, _request, observer) => {
+    harness.execution.startImplementation = async (_taskId, _request, _providerScope, observer) => {
       await observer.onEvent(pipelinePayload(first));
       await observer.onEvent({
         ...pipelinePayload(second),
@@ -372,7 +406,7 @@ describe("DefaultTaskCoordinator", () => {
       const harness = createHarness({
         completion: { async complete(taskId) { completionCalls.push(taskId); } },
       });
-      harness.execution.startImplementation = async (_taskId, _request, observer) => {
+      harness.execution.startImplementation = async (_taskId, _request, _providerScope, observer) => {
         await observer.onEvent(pipelinePayload("pipeline.completed"));
         return {
           error: status === "failed"
@@ -425,7 +459,7 @@ describe("DefaultTaskCoordinator", () => {
         },
         taskStore,
       });
-      execution.startImplementation = async (_taskId, _request, observer) => {
+      execution.startImplementation = async (_taskId, _request, _providerScope, observer) => {
         await observer.onEvent(pipelinePayload(terminalType));
         return {
           error: terminalType === "pipeline.failed"
@@ -498,6 +532,7 @@ describe("DefaultTaskCoordinator", () => {
       error: { code: "WORKFLOW_FAILED", message: "Pipeline execution failed", retryable: false },
       pipeline_id: REQUEST.pipeline_id,
       pipeline_version: REQUEST.pipeline_version,
+      provider_invocation_scope: "agent-interactive",
       schema_version: 1,
       status: "failed",
       task_id: TASK_ID,
@@ -517,6 +552,7 @@ describe("DefaultTaskCoordinator", () => {
       created_at: NOW,
       pipeline_id: REQUEST.pipeline_id,
       pipeline_version: REQUEST.pipeline_version,
+      provider_invocation_scope: "direct",
       schema_version: 1,
       status: "completed",
       task_id: "task_complete",
@@ -570,7 +606,7 @@ describe("DefaultTaskCoordinator", () => {
       },
       taskStore: harness.taskStore,
     });
-    harness.execution.startImplementation = async (_taskId, _request, observer) => {
+    harness.execution.startImplementation = async (_taskId, _request, _providerScope, observer) => {
       await observer.onEvent(pipelinePayload("pipeline.completed"));
       return { status: "completed", output: null };
     };

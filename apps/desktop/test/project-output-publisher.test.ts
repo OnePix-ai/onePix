@@ -739,7 +739,12 @@ describe("ProjectOutputPublisher", () => {
     const execution = {
       async cancel() {},
       async resume(): Promise<PipelineExecutionOutcome> { throw new Error("not used"); },
-      async start(_taskId: TaskId, _request: PipelineRequestV1, observer: PipelineExecutionObserver) {
+      async start(
+        _taskId: TaskId,
+        _request: PipelineRequestV1,
+        _providerScope: "agent-interactive" | "direct",
+        observer: PipelineExecutionObserver,
+      ) {
         const payload: TaskEventPayloadV1 = {
           event: {
             output: null,

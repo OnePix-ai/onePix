@@ -266,6 +266,7 @@ function makeRun(taskId: TaskId, status: TaskRunV1["status"] = "running"): TaskR
     created_at: "2026-07-13T12:00:00.000Z",
     pipeline_id: "fixture",
     pipeline_version: "1.0.0",
+    provider_invocation_scope: "direct",
     schema_version: 1,
     status,
     task_id: taskId,

@@ -16,6 +16,7 @@ import {
   workflowSubmissionSchema,
   type ImageGenerationPort,
   type ProviderConfigSnapshot,
+  type ProviderInvocationScope,
   type ProviderRegistryLease,
   type SpeechSynthesisPort,
   type TextGenerationPort,
@@ -398,6 +399,7 @@ export interface TaskResourceUsageProviderHostInput {
     restore(
       snapshot: ProviderConfigSnapshot,
       taskId: TaskId,
+      scope?: ProviderInvocationScope,
     ): Promise<ProviderRegistryLease>;
   };
   readonly recorder: TaskResourceUsageRecorder;
@@ -410,8 +412,11 @@ export function createTaskResourceUsageProviderHost(
     retainAgentCurrent: () =>
       wrapLease(input.host.retainAgentCurrent(), input.recorder),
     retainCurrent: () => wrapLease(input.host.retainCurrent(), input.recorder),
-    restore: async (snapshot, taskId) =>
-      wrapLease(await input.host.restore(snapshot, taskId), input.recorder),
+    restore: async (snapshot, taskId, scope) =>
+      wrapLease(
+        await input.host.restore(snapshot, taskId, scope),
+        input.recorder,
+      ),
   });
 }
 

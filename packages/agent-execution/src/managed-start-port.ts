@@ -34,12 +34,24 @@ import {
 } from "./sedimentation.js";
 
 export interface ManagedAgentExecutionStartDependencies {
-  readonly delegate: AgentExecutionStartPort;
+  readonly delegate: ManagedAgentExecutionDelegatePort;
   readonly events?: AgentRunEventSink;
   readonly settlement: AgentRunSettlementPort;
   readonly skills: ManagedAgentSkillExecutionResolver;
   readonly store: AgentRunStorePort;
   readonly workspaceForRun?: (runId: string) => Promise<AgentWorkspacePort>;
+}
+
+export interface ManagedAgentExecutionDelegatePort {
+  retryPending(options: { readonly idempotency_key: string }): Promise<void>;
+  start(
+    request: AgentExecutionRequestV1,
+    options: {
+      readonly approval: AgentExecutionApprovalGrantV1;
+      readonly idempotency_key: string;
+      readonly provider_invocation_scope: "agent-interactive";
+    },
+  ): Promise<{ readonly pipeline_task_id: string }>;
 }
 
 export interface ManagedAgentSkillExecutionPolicyV1 {
@@ -139,6 +151,7 @@ export class ManagedAgentExecutionStartPort implements AgentExecutionStartPort {
         const started = await this.#dependencies.delegate.start(execution, {
           approval,
           idempotency_key: options.idempotency_key,
+          provider_invocation_scope: "agent-interactive",
         });
         const pipelineTaskId = taskIdSchema.parse(started.pipeline_task_id);
         observedTaskIds.add(pipelineTaskId);

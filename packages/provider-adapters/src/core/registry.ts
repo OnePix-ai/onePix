@@ -516,9 +516,12 @@ export class ProviderRegistryManager {
     return this.#current.retainForScope(scope);
   }
 
-  restore(candidate: ImmutableProviderRegistrySnapshot): ProviderRegistryLease {
-    if (candidate === this.#current) return this.retainCurrent();
-    const lease = candidate.retain();
+  restore(
+    candidate: ImmutableProviderRegistrySnapshot,
+    scope: ProviderInvocationScope = "direct",
+  ): ProviderRegistryLease {
+    if (candidate === this.#current) return this.retainCurrentForScope(scope);
+    const lease = candidate.retainForScope(scope);
     candidate.retire();
     return lease;
   }

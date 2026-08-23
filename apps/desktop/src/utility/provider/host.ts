@@ -19,6 +19,7 @@ import {
   providerFailureSchema,
   type CredentialResolverPort,
   type ProviderConfigSnapshot,
+  type ProviderInvocationScope,
   type ProviderProfileId,
   type ProviderRegistryLease,
   type ProviderSnapshotId,
@@ -539,6 +540,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
   async restore(
     snapshot: ProviderConfigSnapshot,
     taskId?: string,
+    scope: ProviderInvocationScope = "direct",
   ): Promise<ProviderRegistryLease> {
     this.#assertAvailable();
     let candidate: RegistryBundle | undefined;
@@ -576,9 +578,11 @@ export class UtilityProviderHost implements ProviderUtilityControl {
         candidate.registry.snapshot_id === this.currentSnapshotId()
       ) {
         candidate.registry.retire();
-        return this.#trackLease(this.#manager.retainCurrent());
+        return this.#trackLease(
+          this.#manager.retainCurrentForScope(scope),
+        );
       }
-      return this.#trackLease(this.#manager.restore(candidate.registry));
+      return this.#trackLease(this.#manager.restore(candidate.registry, scope));
     } catch (error) {
       candidate?.registry.retire();
       throw normalizeHostError(error, "CONFIG_INVALID");

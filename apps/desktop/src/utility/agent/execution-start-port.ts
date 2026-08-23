@@ -8,6 +8,7 @@ import {
   type AgentExecutionRequestV1,
   type AgentExecutionStartPort,
 } from "@onepix/agent-planning";
+import type { ManagedAgentExecutionDelegatePort } from "@onepix/agent-execution";
 import type { DesktopBatchCreateInputV2 } from "@onepix/contracts/batch";
 import {
   pipelineRequestSchema,
@@ -28,7 +29,11 @@ export interface DesktopAgentExecutionStartDependencies {
   };
   readonly tasks: {
     cancel(taskId: TaskId): Promise<void>;
-    start(taskId: TaskId, request: PipelineRequestV1): Promise<void>;
+    start(
+      taskId: TaskId,
+      request: PipelineRequestV1,
+      options: { readonly provider_invocation_scope: "agent-interactive" },
+    ): Promise<void>;
   };
   readonly resourceUsage?: {
     bindBeforeStart(idempotencyKey: string, taskId: TaskId): Promise<void>;
@@ -40,7 +45,8 @@ export interface DesktopAgentExecutionStartDependencies {
   };
 }
 
-export class DesktopAgentExecutionStartPort implements AgentExecutionStartPort {
+export class DesktopAgentExecutionStartPort
+implements AgentExecutionStartPort, ManagedAgentExecutionDelegatePort {
   readonly #activeBatches = new Map<TaskId, AbortController>();
   readonly #activeTasks = new Set<TaskId>();
   readonly #dependencies: DesktopAgentExecutionStartDependencies;
@@ -75,6 +81,7 @@ export class DesktopAgentExecutionStartPort implements AgentExecutionStartPort {
     options: {
       readonly approval: AgentExecutionApprovalGrantV1;
       readonly idempotency_key: string;
+      readonly provider_invocation_scope?: "agent-interactive";
     },
   ): Promise<{ readonly pipeline_task_id: string }> {
     if (this.#disposed) {
@@ -99,6 +106,9 @@ export class DesktopAgentExecutionStartPort implements AgentExecutionStartPort {
     const request = parseAgentExecutionRequest(rawRequest);
     const key = parseIdempotencyKey(options.idempotency_key);
     parseApprovalGrant(options.approval, key);
+    if (options.provider_invocation_scope !== "agent-interactive") {
+      return Promise.reject(new Error("agent_start_provider_scope_invalid"));
+    }
     const current = this.#starts.get(key);
     if (current !== undefined) return current;
     const started = this.#start(request, key).catch((error) => {
@@ -166,7 +176,9 @@ export class DesktopAgentExecutionStartPort implements AgentExecutionStartPort {
       });
       this.#activeTasks.add(taskId);
       try {
-        await this.#dependencies.tasks.start(taskId, pipelineRequest);
+        await this.#dependencies.tasks.start(taskId, pipelineRequest, {
+          provider_invocation_scope: "agent-interactive",
+        });
       } finally {
         this.#activeTasks.delete(taskId);
       }

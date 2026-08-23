@@ -57,6 +57,7 @@ function bundle(
       created_at: "2026-08-20T08:00:00.000Z",
       pipeline_id: pipelineId,
       pipeline_version: "1.0.0",
+      provider_invocation_scope: "direct",
       schema_version: 1,
       status: "completed",
       task_id: taskId,

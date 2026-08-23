@@ -67,10 +67,12 @@ import type {
 import {
   onePixErrorCodeSchema,
   onePixErrorRecordSchema,
+  providerInvocationScopeSchema,
   type ContractVersion,
   type OnePixErrorRecord,
   type PipelineRequestV1,
   type PipelineEventV1,
+  type ProviderInvocationScope,
   type PreviewRef,
   type TaskEventPayloadV1,
   type TaskEventRecordV1,
@@ -287,10 +289,12 @@ export interface UtilityProviderTaskExecutionDependencies {
     ): Promise<boolean>;
   };
   readonly providers: {
+    retainAgentCurrent?(): ProviderRegistryLease;
     retainCurrent(): ProviderRegistryLease;
     restore(
       snapshot: ProviderConfigSnapshot,
       taskId: TaskId,
+      scope?: ProviderInvocationScope,
     ): Promise<ProviderRegistryLease>;
   };
   readonly snapshots: {
@@ -410,11 +414,34 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     });
   }
 
-  async start(
+  start(
     taskId: TaskId,
     request: PipelineRequestV1,
     observer: PipelineExecutionObserver,
+  ): Promise<PipelineExecutionOutcome>;
+  start(
+    taskId: TaskId,
+    request: PipelineRequestV1,
+    providerInvocationScope: ProviderInvocationScope,
+    observer: PipelineExecutionObserver,
+  ): Promise<PipelineExecutionOutcome>;
+  async start(
+    taskId: TaskId,
+    request: PipelineRequestV1,
+    scopeOrObserver: ProviderInvocationScope | PipelineExecutionObserver,
+    scopedObserver?: PipelineExecutionObserver,
   ): Promise<PipelineExecutionOutcome> {
+    const observer = typeof scopeOrObserver === "string"
+      ? scopedObserver
+      : scopeOrObserver;
+    if (observer === undefined) throw pipelineFailure;
+    const parsedScope = providerInvocationScopeSchema.safeParse(
+      typeof scopeOrObserver === "string" ? scopeOrObserver : "direct",
+    );
+    if (!parsedScope.success) {
+      return this.#failedBeforeRunner(observer, pipelineFailure);
+    }
+    const providerInvocationScope = parsedScope.data;
     const localTask = this.#dependencies.providerTasks === undefined
       ? this.#dependencies.localTasks?.create(
           request.pipeline_id,
@@ -446,6 +473,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
       request.pipeline_version,
       localTask?.services ?? this.#dependencies.services,
       request.input,
+      providerInvocationScope,
       observer,
       false,
     );
@@ -466,6 +494,12 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
       return this.#failedBeforeRunner(observer, pipelineFailure);
     }
     if (run === undefined) {
+      return this.#failedBeforeRunner(observer, pipelineFailure);
+    }
+    const parsedScope = providerInvocationScopeSchema.safeParse(
+      run.provider_invocation_scope,
+    );
+    if (!parsedScope.success) {
       return this.#failedBeforeRunner(observer, pipelineFailure);
     }
     const localTask = this.#dependencies.providerTasks === undefined
@@ -499,6 +533,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
       run.pipeline_version,
       localTask?.services ?? this.#dependencies.services,
       undefined,
+      parsedScope.data,
       observer,
       true,
     );
@@ -511,6 +546,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     pipelineVersion: ContractVersion,
     localServices: object,
     input: unknown,
+    providerInvocationScope: ProviderInvocationScope,
     observer: PipelineExecutionObserver,
     resume: boolean,
   ): Promise<PipelineExecutionOutcome> {
@@ -542,13 +578,25 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
             cleanupRecovery = true;
             throw pipelineFailure;
           }
-          lease = await providerTasks.providers.restore(snapshot, taskId);
+          lease = await providerTasks.providers.restore(
+            snapshot,
+            taskId,
+            providerInvocationScope,
+          );
           leasedSnapshot = lease.snapshot;
         } else {
           const pinned = this.#pinnedProviderLeases.get(taskId);
           if (pinned === undefined) {
-            lease = providerTasks.providers.retainCurrent();
+            if (providerInvocationScope === "agent-interactive") {
+              const retainAgentCurrent =
+                providerTasks.providers.retainAgentCurrent;
+              if (retainAgentCurrent === undefined) throw pipelineFailure;
+              lease = retainAgentCurrent.call(providerTasks.providers);
+            } else {
+              lease = providerTasks.providers.retainCurrent();
+            }
           } else {
+            if (providerInvocationScope !== "direct") throw pipelineFailure;
             this.#pinnedProviderLeases.delete(taskId);
             lease = pinned.retain();
           }

@@ -294,6 +294,7 @@ function taskRun(taskId: TaskId) {
     created_at: now,
     pipeline_id: "standard",
     pipeline_version: "1.0.0",
+    provider_invocation_scope: "direct",
     schema_version: 1,
     status: "running",
     task_id: taskId,

@@ -1,10 +1,12 @@
 import {
   onePixErrorRecordSchema,
   pipelineRequestSchema,
+  providerInvocationScopeSchema,
   taskIdSchema,
   taskRunSchema,
   type OnePixErrorRecord,
   type PipelineRequestV1,
+  type ProviderInvocationScope,
   type TaskEventPayloadV1,
   type TaskEventRecordV1,
   type TaskId,
@@ -36,6 +38,7 @@ export interface PipelineExecutionPort {
   start(
     taskId: TaskId,
     request: PipelineRequestV1,
+    providerInvocationScope: ProviderInvocationScope,
     observer: PipelineExecutionObserver,
   ): Promise<PipelineExecutionOutcome>;
   cancel(taskId: TaskId): Promise<void>;
@@ -43,7 +46,11 @@ export interface PipelineExecutionPort {
 }
 
 export interface TaskCoordinator {
-  start(taskId: TaskId, request: PipelineRequestV1): Promise<void>;
+  start(
+    taskId: TaskId,
+    request: PipelineRequestV1,
+    options?: { readonly provider_invocation_scope: ProviderInvocationScope },
+  ): Promise<void>;
   cancel(taskId: TaskId): Promise<void>;
   resume(taskId: TaskId): Promise<void>;
   interruptAll(): Promise<readonly TaskId[]>;
@@ -95,9 +102,16 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
     this.#taskStore = dependencies.taskStore;
   }
 
-  async start(taskId: TaskId, request: PipelineRequestV1): Promise<void> {
+  async start(
+    taskId: TaskId,
+    request: PipelineRequestV1,
+    options?: { readonly provider_invocation_scope: ProviderInvocationScope },
+  ): Promise<void> {
     const parsedTaskId = parseTaskId(taskId);
     const parsedRequest = parsePipelineRequest(request);
+    const providerInvocationScope = parseProviderInvocationScope(
+      options?.provider_invocation_scope ?? "direct",
+    );
     if (this.#active.has(parsedTaskId)) {
       throw inputError;
     }
@@ -107,6 +121,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
       created_at: timestamp,
       pipeline_id: parsedRequest.pipeline_id,
       pipeline_version: parsedRequest.pipeline_version,
+      provider_invocation_scope: providerInvocationScope,
       schema_version: 1,
       status: "running",
       task_id: parsedTaskId,
@@ -117,7 +132,12 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
       await this.#taskStore.saveRun(running);
       await this.#executeAndPersist(
         running,
-        (observer) => this.#execution.start(parsedTaskId, parsedRequest, observer),
+        (observer) => this.#execution.start(
+          parsedTaskId,
+          parsedRequest,
+          providerInvocationScope,
+          observer,
+        ),
       );
     } finally {
       this.#active.delete(parsedTaskId);
@@ -344,6 +364,16 @@ function parseRun(value: unknown): TaskRunV1 {
 function parseTaskId(value: unknown): TaskId {
   try {
     const result = taskIdSchema.safeParse(value);
+    if (result.success) return result.data;
+  } catch {
+    // Fixed generic failure below.
+  }
+  throw inputError;
+}
+
+function parseProviderInvocationScope(value: unknown): ProviderInvocationScope {
+  try {
+    const result = providerInvocationScopeSchema.safeParse(value);
     if (result.success) return result.data;
   } catch {
     // Fixed generic failure below.

@@ -12,6 +12,11 @@ export const taskStatusSchema = z.enum([
   "interrupted",
 ]);
 
+export const providerInvocationScopeSchema = z.enum([
+  "agent-interactive",
+  "direct",
+]);
+
 export const taskMetadataSchema = z
   .object({
     completed_at: isoDateTimeSchema.nullable().optional(),
@@ -30,6 +35,7 @@ export const taskRunSchema = z
     error: onePixErrorRecordSchema.nullable().optional(),
     pipeline_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
     pipeline_version: contractVersionSchema,
+    provider_invocation_scope: providerInvocationScopeSchema,
     schema_version: z.literal(1),
     status: taskStatusSchema,
     task_id: taskIdSchema,
@@ -38,5 +44,8 @@ export const taskRunSchema = z
   .strict();
 
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
+export type ProviderInvocationScope = z.infer<
+  typeof providerInvocationScopeSchema
+>;
 export type TaskMetadata = z.infer<typeof taskMetadataSchema>;
 export type TaskRunV1 = z.infer<typeof taskRunSchema>;

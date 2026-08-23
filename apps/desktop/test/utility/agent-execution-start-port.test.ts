@@ -42,6 +42,7 @@ function startOptions(key: string) {
       bundle_digest: key,
     },
     idempotency_key: key,
+    provider_invocation_scope: "agent-interactive" as const,
   };
 }
 const FIXTURE_SELECTION = {
@@ -795,7 +796,16 @@ function coordinatorHarness(
         return true;
       },
     },
-    start,
+    start: {
+      retryPending: (options) => start.retryPending(options),
+      start: (request, options) => {
+        const scopedOptions = {
+          ...options,
+          provider_invocation_scope: "agent-interactive" as const,
+        };
+        return start.start(request, scopedOptions);
+      },
+    },
     trace: { async append(event) { traces.push(event); } },
     validation: {
       async current() {

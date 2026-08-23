@@ -89,6 +89,7 @@ describe("persistence v1 contract", () => {
       created_at: "2026-07-13T12:00:00.000Z",
       pipeline_id: "fixture",
       pipeline_version: "1.0.0",
+      provider_invocation_scope: "direct" as const,
       schema_version: 1 as const,
       status: "running" as const,
       task_id: TASK_ID,

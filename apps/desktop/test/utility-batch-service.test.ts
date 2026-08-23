@@ -82,6 +82,7 @@ function run(
       : {}),
     pipeline_id: "standard",
     pipeline_version: "1.0.0",
+    provider_invocation_scope: "direct",
     schema_version: 1,
     status,
     task_id: taskId,

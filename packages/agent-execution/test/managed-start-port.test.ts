@@ -112,7 +112,10 @@ describe("managed Agent execution start", () => {
     expect(first).toEqual({ pipeline_task_id: "task_agent_managed" });
     expect(second).toEqual(first);
     expect(calls).toEqual([{
-      options: startOptions("a".repeat(64)),
+      options: {
+        ...startOptions("a".repeat(64)),
+        provider_invocation_scope: "agent-interactive",
+      },
       request: executionRequest,
     }]);
     expect(workspaceRoots).toEqual([`run_${"d49f83e518c1e05111fe9cfa47436162"}`]);

@@ -100,6 +100,7 @@ function run(taskId: TaskId, status: TaskRunV1["status"]): TaskRunV1 {
     created_at: "2026-08-15T00:00:00.000Z",
     pipeline_id: "standard",
     pipeline_version: "1.0.0",
+    provider_invocation_scope: "direct",
     schema_version: 1,
     status,
     task_id: taskId,
@@ -411,6 +412,7 @@ describe("ProviderRetainedReferenceIndex", () => {
               bundle_digest: "a".repeat(64),
             },
             idempotency_key: "a".repeat(64),
+            provider_invocation_scope: "agent-interactive",
           });
         } else {
           const summaries: BatchSummaryStore = { async save() {} };

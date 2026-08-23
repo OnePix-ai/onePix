@@ -2470,6 +2470,7 @@ describe("UtilityPipelineExecutionAdapter", () => {
     error: { code: "WORKFLOW_FAILED", message: "Pipeline execution failed", retryable: false },
     pipeline_id: "asset-based",
     pipeline_version: "1.0.0",
+    provider_invocation_scope: "direct",
     schema_version: 1,
     status: "failed",
     task_id: "task_resume",
@@ -3432,6 +3433,76 @@ describe("UtilityPipelineExecutionAdapter", () => {
     expect(lifecycle).not.toContain("remove");
   });
 
+  it("retains the Agent Registry projection only for Agent-scoped starts", async () => {
+    const lifecycle: string[] = [];
+    const adapter = providerExecutionAdapter({ lifecycle });
+
+    await expect(adapter.start(
+      "task_provider_agent_scope",
+      STANDARD_REQUEST,
+      "agent-interactive",
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ status: "completed" });
+    expect(lifecycle[0]).toBe("retain-agent");
+    expect(lifecycle).not.toContain("retain");
+
+    const rejectedLifecycle: string[] = [];
+    const rejected = providerExecutionAdapter({ lifecycle: rejectedLifecycle });
+    await expect(rejected.start(
+      "task_provider_forged_scope",
+      STANDARD_REQUEST,
+      "batch" as never,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ status: "failed" });
+    expect(rejectedLifecycle).toEqual([]);
+  });
+
+  it("restores the persisted Agent scope and rejects missing scope before restore", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(18);
+    const lease = providerTaskLease(snapshot, lifecycle);
+    const run = {
+      ...failedRun,
+      pipeline_id: "standard",
+      provider_invocation_scope: "agent-interactive",
+      task_id: "task_provider_agent_resume",
+    } as TaskRunV1;
+    const adapter = providerExecutionAdapter({
+      lifecycle,
+      load: async () => snapshot,
+      restore: async (_snapshot, _taskId, scope) => {
+        lifecycle.push(`restore-scope:${String(scope)}`);
+        return lease;
+      },
+      run,
+    });
+    await expect(adapter.resume(
+      run.task_id,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ status: "completed" });
+    expect(lifecycle).toContain("restore-scope:agent-interactive");
+
+    const rejectedLifecycle: string[] = [];
+    const missing = {
+      ...run,
+      provider_invocation_scope: undefined,
+    } as unknown as TaskRunV1;
+    const rejected = providerExecutionAdapter({
+      lifecycle: rejectedLifecycle,
+      load: async () => snapshot,
+      restore: async () => {
+        rejectedLifecycle.push("unexpected-restore");
+        return lease;
+      },
+      run: missing,
+    });
+    await expect(rejected.resume(
+      missing.task_id,
+      { onEvent: async () => undefined },
+    )).resolves.toMatchObject({ status: "failed" });
+    expect(rejectedLifecycle).not.toContain("unexpected-restore");
+  });
+
   it("resumes only the exact persisted snapshot and never falls back to current", async () => {
     const lifecycle: string[] = [];
     const oldSnapshot = providerTaskSnapshot(12);
@@ -3869,6 +3940,8 @@ function providerExecutionAdapter(options: {
   readonly remove?: (taskId: TaskId) => Promise<void>;
   readonly restore?: (
     snapshot: ProviderConfigSnapshot,
+    taskId: TaskId,
+    scope?: "agent-interactive" | "direct",
   ) => Promise<ProviderRegistryLease>;
   readonly run?: TaskRunV1;
   readonly save?: (
@@ -3918,6 +3991,10 @@ function providerExecutionAdapter(options: {
       },
       providers: {
         restore: options.restore ?? (async () => lease),
+        retainAgentCurrent: () => {
+          options.lifecycle.push("retain-agent");
+          return lease;
+        },
         retainCurrent: () => {
           options.lifecycle.push("retain");
           return lease;

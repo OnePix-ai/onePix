@@ -79,6 +79,7 @@ function startOptions(key: string) {
       bundle_digest: key,
     },
     idempotency_key: key,
+    provider_invocation_scope: "agent-interactive" as const,
   };
 }
 const GOAL = agentGoalRequestSchema.parse({
