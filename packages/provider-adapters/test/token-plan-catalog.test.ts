@@ -87,7 +87,7 @@ describe("Token Plan Personal catalog", () => {
     const template = providerTemplateById("aliyun-token-plan-personal");
 
     expect(template).toMatchObject({
-      capabilities: ["text", "vision", "image", "video"],
+      capabilities: ["text", "vision", "image", "video", "speech"],
       display_name: "Alibaba Cloud Model Studio Token Plan Personal",
       editable_fields: [],
       invocation_scopes: ["agent-interactive"],
@@ -114,6 +114,7 @@ describe("Token Plan Personal catalog", () => {
         "happyhorse-1.1-i2v",
         "happyhorse-1.1-r2v",
         "happyhorse-1.1-t2v",
+        "qwen-audio-3.0-tts-plus",
         "qwen-image-3.0-pro",
         ...TEXT_AND_VISION_MODEL_IDS.slice(4),
         "wan2.7-image",

@@ -55,7 +55,9 @@ const PREPARED_IDS = [
 
 const NAMED_LLM_BINDINGS = listLlmProtocolBindings();
 const DIRECT_TTS_BINDINGS = listTtsProviderBindings().filter(
-  (binding) => binding.kind === "direct-http",
+  (binding) =>
+    binding.kind === "direct-http" &&
+    binding.provider_id !== "aliyun-token-plan",
 );
 
 function indexedId(prefix: "credential" | "provider_profile", index: number): string {
@@ -365,6 +367,21 @@ function hostHarness(options: {
 } = {}) {
   const clock = options.clock ?? new ManualClock();
   const http = options.http ?? new ScriptedHttp();
+  const directSpeech = options.directSpeech ??
+    (options.withTokenPlanDirectMedia === true
+      ? {
+          finalizer: {
+            async finalize(): Promise<never> {
+              throw new Error("Token Plan Speech is outside this Host Text test");
+            },
+          },
+          http: {
+            async request(): Promise<never> {
+              throw new Error("Token Plan Speech is outside this Host Text test");
+            },
+          },
+        }
+      : undefined);
   let idIndex = 0;
   let transportConstructions = 0;
   const dependencies: UtilityProviderHostDependencies = {
@@ -384,6 +401,7 @@ function hostHarness(options: {
                 http: input.http,
                 profile: input.profile,
                 snapshot_id: input.snapshot.snapshot_id,
+                ...(input.speech === undefined ? {} : { speech: input.speech }),
                 vision: {
                   http: {
                     async request(): Promise<ProviderHttpResponse> {
@@ -403,7 +421,7 @@ function hostHarness(options: {
           },
         }
       : {}),
-    ...(options.directSpeech === undefined ? {} : { directSpeech: options.directSpeech }),
+    ...(directSpeech === undefined ? {} : { directSpeech }),
     ids: {
       preparedProviderRegistryId: () => PREPARED_IDS[idIndex++]!,
     },
@@ -627,7 +645,7 @@ describe("UtilityProviderHost", () => {
     expect(clock.timeoutCalls).toBe(0);
   });
 
-  it("composes Token Plan Text only into the Agent-scoped lease", async () => {
+  it("composes Token Plan Text and Speech only into the Agent-scoped lease", async () => {
     const created = createProfileFromTemplate({
       alias: "My Token Plan",
       profile_id: PROFILE_ID,
@@ -640,6 +658,14 @@ describe("UtilityProviderHost", () => {
     });
     const selection = {
       model_id: "qwen3.8-max",
+      profile_id: profile.profile_id,
+      provider_id: profile.provider_id,
+    };
+    const speechModel = profile.models.find(({ model_id }) =>
+      model_id === "qwen-audio-3.0-tts-plus"
+    )!;
+    const speechSelection = {
+      model_id: speechModel.model_id,
       profile_id: profile.profile_id,
       provider_id: profile.provider_id,
     };
@@ -669,7 +695,40 @@ describe("UtilityProviderHost", () => {
       headers: {},
       status: 200,
     });
-    const { host } = hostHarness({ http, withTokenPlanDirectMedia: true });
+    const speechRequests: ProviderHttpRequestInput[] = [];
+    const { host } = hostHarness({
+      directSpeech: {
+        finalizer: {
+          async finalize(input) {
+            return {
+              artifact: {
+                digest: "a".repeat(64),
+                id: "art_01j00000000000000000000000",
+                kind: "audio" as const,
+                schema_version: 1 as const,
+                task_id: input.task_id,
+              },
+              channels: 1,
+              duration_seconds: 1,
+              format: input.requested_format,
+              sample_rate: 24_000,
+            };
+          },
+        },
+        http: {
+          async request(input) {
+            speechRequests.push(input);
+            return {
+              body: Uint8Array.of(0x49, 0x44, 0x33),
+              headers: { "content-type": "audio/mpeg" },
+              status: 200,
+            };
+          },
+        },
+      },
+      http,
+      withTokenPlanDirectMedia: true,
+    });
 
     await expect(host.applyStartupSnapshot(candidate)).resolves.toEqual({
       snapshot_id: candidate.snapshot_id,
@@ -678,6 +737,7 @@ describe("UtilityProviderHost", () => {
     const direct = host.retainCurrent();
     expect(direct.catalog).toEqual([]);
     expect(() => direct.resolveText(selection)).toThrow(ProviderOperationError);
+    expect(() => direct.resolveSpeech(speechSelection)).toThrow(ProviderOperationError);
     direct.release();
 
     const agent = host.retainAgentCurrent();
@@ -692,8 +752,22 @@ describe("UtilityProviderHost", () => {
     }, new AbortController().signal)).resolves.toMatchObject({
       response: "Agent ready.",
     });
+    await expect(agent.resolveSpeech(speechSelection).synthesize({
+      budget: { max_duration_seconds: 30, max_text_characters: 1_000 },
+      correlation_id: "correlation_01j00000000000000000000000",
+      format: "mp3",
+      speed: 1,
+      task_id: "task_01j00000000000000000000000",
+      text: "一素已就绪。",
+      voice: "longanhuan_v3.6",
+    }, new AbortController().signal)).resolves.toMatchObject({
+      artifact: { kind: "audio" },
+      format: "mp3",
+      sample_rate: 24_000,
+    });
     agent.release();
     expect(http.requests).toHaveLength(1);
+    expect(speechRequests).toHaveLength(1);
   });
 
   it("validates dormant direct TTS profiles without constructing Speech resources", async () => {

@@ -125,6 +125,7 @@ function createRegistration(
       concurrency: input.concurrency,
       http: input.http,
       profile,
+      ...(input.speech === undefined ? {} : { speech: input.speech }),
       snapshot_id: snapshot.snapshot_id,
       image: {
         materializer,

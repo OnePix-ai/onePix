@@ -22,6 +22,7 @@ import type { DirectTtsProtocolBinding } from "./binding.js";
 import { directTtsProtocolBindingForProfile } from "./catalog.js";
 import {
   buildAzureSpeechSsml,
+  buildDashScopeTokenPlanTtsPayload,
   buildOpenAiSpeechPayload,
 } from "./provider-codecs/index.js";
 import {
@@ -160,9 +161,7 @@ export function validateTtsRequestAuthority(
     binding.template_id !== profile.template_id ||
     binding.template_version !== profile.template_version ||
     binding.provider_id !== profile.provider_id ||
-    profile.adapter.id !== "direct-tts" ||
-    profile.adapter.version !== "1.0.0" ||
-    profile.config.base_path !== binding.base_path ||
+    !adapterMatchesBinding(profile, binding) ||
     !profile.enabled ||
     request.reference_audio !== undefined ||
     !binding.formats.includes(request.format) ||
@@ -237,6 +236,8 @@ function buildRequestBody(authority: TtsRequestAuthority): Uint8Array {
   switch (binding.request_codec) {
     case "openai-speech":
       return jsonBody(buildOpenAiSpeechPayload(model.model_id, request));
+    case "dashscope-token-plan-binary":
+      return jsonBody(buildDashScopeTokenPlanTtsPayload(model, request));
     case "gemini-tts":
       return jsonBody({
         generation_config: {
@@ -364,6 +365,25 @@ function endpointMatchesPolicy(
   return policy === "loopback"
     ? profile.endpoint.kind === "local-http"
     : profile.endpoint.kind === "https";
+}
+
+function adapterMatchesBinding(
+  profile: SafeProviderProfileV4,
+  binding: DirectTtsProtocolBinding,
+): boolean {
+  if (binding.request_codec === "dashscope-token-plan-binary") {
+    return profile.adapter.id === "aliyun-token-plan" &&
+      profile.adapter.version === "1.0.0" &&
+      profile.provider_id === "aliyun-token-plan" &&
+      profile.template_id === "aliyun-token-plan-personal" &&
+      profile.endpoint.kind === "https" &&
+      profile.endpoint.origin ===
+        "https://token-plan.cn-beijing.maas.aliyuncs.com" &&
+      Reflect.ownKeys(profile.config).length === 0;
+  }
+  return profile.adapter.id === "direct-tts" &&
+    profile.adapter.version === "1.0.0" &&
+    profile.config.base_path === binding.base_path;
 }
 
 function snapshotDeadline(value: TtsRequestDeadline): TtsRequestDeadline {

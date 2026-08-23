@@ -148,6 +148,14 @@ function initialCatalog(
     ? XIAOMI_VOICES.map(([voiceId, displayName, locales]) =>
         descriptor(profile, model, voiceId, displayName, locales)
       )
+    : binding.provider_id === "aliyun-token-plan"
+    ? [descriptor(
+        profile,
+        model,
+        "longanhuan_v3.6",
+        "longanhuan_v3.6",
+        ["zh-CN"],
+      )]
     : [];
   if (voices.length === 0) throw invalidCatalog();
   return result(catalog(profile, model, voices), false);

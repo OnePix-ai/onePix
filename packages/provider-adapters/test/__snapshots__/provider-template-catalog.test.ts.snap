@@ -185,6 +185,51 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       },
       {
         "capabilities": [
+          "video",
+        ],
+        "model_id": "happyhorse-1.1-i2v",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "happyhorse-1.1-r2v",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "happyhorse-1.1-t2v",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "qwen-audio-3.0-tts-plus",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "qwen-image-3.0-pro",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
           "text",
           "vision",
         ],
@@ -222,9 +267,29 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         "verified": true,
         "version": "2026-08-23",
       },
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "wan2.7-image",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "wan2.7-image-pro",
+        "provider_id": "aliyun-token-plan",
+        "verified": true,
+        "version": "2026-08-23",
+      },
     ],
     "provider_id": "aliyun-token-plan",
-    "result_origins": [],
+    "result_origins": [
+      "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com",
+    ],
     "template_id": "aliyun-token-plan-personal",
   },
   {

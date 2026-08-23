@@ -1,0 +1,204 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  safeProviderProfileV4Schema,
+  type ProviderSnapshotId,
+  type SpeechSynthesisRequest,
+} from "@onepix/model-ports";
+import {
+  createProfileFromTemplate,
+  createTokenPlanRegistration,
+  createTtsVoiceCatalogSource,
+  directTtsProtocolBindingForProfile,
+  ProviderConcurrencyRegistry,
+  type DirectSpeechAudioFinalizerPort,
+  type DirectTtsHttpTransport,
+  type ProviderSemaphoreClock,
+} from "../src/index.js";
+import type {
+  ProviderHttpRequestInput,
+  ProviderHttpResponse,
+  ProviderHttpTransport,
+} from "../src/node/index.js";
+
+const PROFILE_ID = "provider_profile_01js0000000000000000000000" as const;
+const CREDENTIAL_REF = "credential_01js0000000000000000000000" as const;
+const TASK_ID = "task_01js0000000000000000000000" as const;
+const SNAPSHOT_ID = `provider_snapshot_${"7".repeat(64)}` as ProviderSnapshotId;
+
+class Clock implements ProviderSemaphoreClock {
+  now(): number { return 1_000; }
+  setTimeout(callback: () => void, delayMs: number): unknown {
+    return globalThis.setTimeout(callback, delayMs);
+  }
+  clearTimeout(handle: unknown): void {
+    globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>);
+  }
+}
+
+const profile = safeProviderProfileV4Schema.parse({
+  ...createProfileFromTemplate({
+    alias: "Token Plan",
+    profile_id: PROFILE_ID,
+    template_id: "aliyun-token-plan-personal",
+  }),
+  credential_ref: CREDENTIAL_REF,
+  enabled: true,
+});
+const model = profile.models.find(({ model_id }) =>
+  model_id === "qwen-audio-3.0-tts-plus"
+)!;
+
+function request(overrides: Partial<SpeechSynthesisRequest> = {}): SpeechSynthesisRequest {
+  return {
+    budget: { max_duration_seconds: 30, max_text_characters: 1_000 },
+    correlation_id: "correlation_01js0000000000000000000000",
+    format: "mp3",
+    speed: 1,
+    task_id: TASK_ID,
+    text: "你好，一素。",
+    voice: "longanhuan_v3.6",
+    ...overrides,
+  };
+}
+
+function fixture() {
+  const clock = new Clock();
+  const concurrency = new ProviderConcurrencyRegistry(clock);
+  const llmRequest = vi.fn(async (): Promise<ProviderHttpResponse> => {
+    throw new Error("Text transport must remain idle");
+  });
+  const llmHttp = { request: llmRequest } as unknown as ProviderHttpTransport;
+  const speechRequests: ProviderHttpRequestInput[] = [];
+  let finalizedBytes: Uint8Array | undefined;
+  const speechHttp: DirectTtsHttpTransport = {
+    async request(input): Promise<ProviderHttpResponse> {
+      speechRequests.push(input);
+      return {
+        body: Uint8Array.of(0x49, 0x44, 0x33, 0x04),
+        headers: { "content-type": "audio/mpeg" },
+        status: 200,
+      };
+    },
+  };
+  const finalize = vi.fn(async (
+    input: Parameters<DirectSpeechAudioFinalizerPort["finalize"]>[0],
+  ) => {
+    finalizedBytes = input.bytes.slice();
+    return {
+      artifact: {
+        digest: "a".repeat(64),
+        id: "art_01js0000000000000000000000",
+        kind: "audio" as const,
+        schema_version: 1 as const,
+        task_id: input.task_id,
+      },
+      channels: 1,
+      duration_seconds: 1,
+      format: input.requested_format,
+      sample_rate: 24_000,
+    };
+  });
+  const registration = createTokenPlanRegistration({
+    clock,
+    concurrency,
+    http: llmHttp,
+    profile,
+    snapshot_id: SNAPSHOT_ID,
+    speech: {
+      finalizer: { finalize },
+      http: speechHttp,
+    },
+    vision: {
+      http: { request: vi.fn() } as never,
+      resources: { resolve: vi.fn() } as never,
+    },
+  });
+  const createSpeech = registration.createSpeech;
+  if (createSpeech === undefined) throw new TypeError("missing speech factory");
+  const adapter = createSpeech(model, {
+    concurrency,
+    http: llmHttp,
+    profile,
+    snapshot_id: SNAPSHOT_ID,
+  });
+  return {
+    adapter,
+    finalize,
+    finalizedBytes: () => finalizedBytes,
+    llmRequest,
+    registration,
+    speechRequests,
+  };
+}
+
+describe("Token Plan TTS", () => {
+  it("registers and finalizes the fixed binary TTS response without leaking bytes", async () => {
+    const current = fixture();
+
+    const result = await current.adapter.synthesize(
+      request(),
+      new AbortController().signal,
+    );
+
+    expect(current.registration.descriptor.capabilities).toContain("speech");
+    expect(current.llmRequest).not.toHaveBeenCalled();
+    expect(current.speechRequests).toHaveLength(1);
+    const sent = current.speechRequests[0]!;
+    expect("target" in sent ? sent.target.href : undefined).toBe(
+      "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
+    );
+    expect(new TextDecoder().decode(sent.body)).toBe(
+      '{"model":"qwen-audio-3.0-tts-plus","input":{"text":"你好，一素。","voice":"longanhuan_v3.6","format":"mp3","sample_rate":24000}}',
+    );
+    expect(current.finalize).toHaveBeenCalledOnce();
+    expect(current.finalizedBytes()).toEqual(
+      Uint8Array.of(0x49, 0x44, 0x33, 0x04),
+    );
+    expect(result).toMatchObject({
+      adapter: { id: "aliyun-token-plan", version: "1.0.0" },
+      format: "mp3",
+      sample_rate: 24_000,
+    });
+    expect(result).not.toHaveProperty("bytes");
+  });
+
+  it("rejects unreviewed voices before transport", async () => {
+    const current = fixture();
+
+    await expect(current.adapter.synthesize(
+      request({ voice: "unknown" }),
+      new AbortController().signal,
+    )).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID", phase: "configure" },
+    });
+    expect(current.speechRequests).toHaveLength(0);
+    expect(current.finalize).not.toHaveBeenCalled();
+  });
+
+  it("publishes one immutable built-in voice without network I/O", async () => {
+    const clock = new Clock();
+    const source = createTtsVoiceCatalogSource(
+      profile,
+      model,
+      directTtsProtocolBindingForProfile(profile),
+      {
+        clock,
+        concurrency: new ProviderConcurrencyRegistry(clock),
+        http: { request: vi.fn() },
+        snapshot_id: SNAPSHOT_ID,
+      },
+    );
+
+    expect(source.list()).toMatchObject({
+      catalog: {
+        voices: [{
+          model_id: "qwen-audio-3.0-tts-plus",
+          provider_id: "aliyun-token-plan",
+          voice_id: "longanhuan_v3.6",
+        }],
+      },
+      custom_voice_id_allowed: false,
+    });
+  });
+});

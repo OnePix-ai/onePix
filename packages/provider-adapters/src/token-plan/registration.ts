@@ -45,6 +45,12 @@ import {
   tokenPlanImageParameterValidator,
   tokenPlanVideoParameterValidator,
 } from "./media-parameters.js";
+import {
+  DirectTtsAdapter,
+  type DirectTtsAdapterDependencies,
+} from "../tts/adapter.js";
+import { directTtsProtocolBindingForProfile } from "../tts/catalog.js";
+import { ProviderSpeechAdapter } from "../speech/provider-speech-adapter.js";
 
 export interface CreateTokenPlanRegistrationInput
   extends TokenPlanTextAdapterDependencies {
@@ -56,6 +62,10 @@ export interface CreateTokenPlanRegistrationInput
   readonly video?: Omit<
     DashScopeVideoAdapterDependencies,
     "clock" | "concurrency" | "control" | "media"
+  >;
+  readonly speech?: Pick<
+    DirectTtsAdapterDependencies,
+    "finalizer" | "http"
   >;
   readonly vision: Pick<
     TokenPlanVisionAdapterDependencies,
@@ -195,7 +205,7 @@ export function createTokenPlanRegistration(
       ...createTokenPlanVideoBindings(profile),
     ]);
     if (
-      profile.models.length !== 14 ||
+      profile.models.length !== 15 ||
       profile.models.some((model) =>
         model.adapter.id !== profile.adapter.id ||
         model.adapter.version !== profile.adapter.version ||
@@ -203,6 +213,7 @@ export function createTokenPlanRegistration(
         !model.capabilities.some((capability) =>
           capability === "text" ||
           capability === "image" ||
+          capability === "speech" ||
           capability === "video"
         )
       )
@@ -231,6 +242,41 @@ export function createTokenPlanRegistration(
           dependencies,
         );
         return new TokenPlanTextAdapter(profile, model, dependencies);
+      },
+      createSpeech(
+        modelValue: ModelDescriptor,
+        context: ProviderAdapterContext,
+      ) {
+        const model = assertOperationalContext(
+          context,
+          modelValue,
+          profile,
+          profileJson,
+          dependencies,
+        );
+        if (
+          input.speech === undefined ||
+          !model.capabilities.includes("speech") ||
+          model.model_id !== "qwen-audio-3.0-tts-plus"
+        ) throw invalidRegistration();
+        const direct = new DirectTtsAdapter(
+          profile,
+          model,
+          directTtsProtocolBindingForProfile(profile),
+          {
+            clock: input.clock,
+            concurrency: dependencies.concurrency,
+            finalizer: input.speech.finalizer,
+            http: input.speech.http,
+            snapshot_id: dependencies.snapshot_id,
+          },
+        );
+        return new ProviderSpeechAdapter({
+          adapter: profile.adapter,
+          inner: direct,
+          model_id: model.model_id,
+          provider_id: profile.provider_id,
+        });
       },
       createImage(
         modelValue: ModelDescriptor,
@@ -318,6 +364,7 @@ export function createTokenPlanRegistration(
           "vision",
           "image",
           "video",
+          "speech",
         ] as const),
         config_schema_version: 1 as const,
         display_name: profile.display_name,

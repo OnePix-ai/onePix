@@ -124,6 +124,10 @@ export interface UtilityDirectMediaRegistrationInput {
   readonly profile: SafeProviderProfileV4;
   readonly recovery?: DirectMediaTaskRecovery;
   readonly snapshot: ProviderConfigSnapshot;
+  readonly speech?: {
+    readonly finalizer: DirectSpeechAudioFinalizerPort;
+    readonly http: DirectTtsHttpTransport;
+  };
 }
 
 export interface UtilityDirectMediaHostDependencies {
@@ -874,13 +878,42 @@ function buildRegistry(
       if (directMedia === undefined) {
         throw new TypeError("Direct media provider composition is unavailable");
       }
+      const tokenPlan = identity === "aliyun-token-plan@1.0.0";
+      const directSpeech = tokenPlan && profile.enabled
+        ? dependencies.directSpeech
+        : undefined;
+      if (tokenPlan && profile.enabled && directSpeech === undefined) {
+        throw new TypeError("Token Plan Speech dependencies are unavailable");
+      }
       registration = directMedia.createRegistration({
         concurrency,
         http,
         profile,
         ...(directRecovery === undefined ? {} : { recovery: directRecovery }),
         snapshot,
+        ...(directSpeech === undefined ? {} : { speech: directSpeech }),
       });
+      if (tokenPlan && directSpeech !== undefined) {
+        const voiceCatalog = createUtilityTtsVoiceCatalogSource({
+          clock: dependencies.clock,
+          concurrency,
+          http: directSpeech.http,
+          profile,
+          snapshot,
+        });
+        if (voiceCatalog !== undefined) {
+          const speechModel = profile.models.find(({ capabilities }) =>
+            capabilities.includes("speech")
+          );
+          if (speechModel === undefined) {
+            throw new TypeError("Token Plan Speech model is unavailable");
+          }
+          voiceCatalogs.set(
+            voiceCatalogKey(profile.profile_id, speechModel.model_id),
+            voiceCatalog,
+          );
+        }
+      }
       connectionTests.set(profile.profile_id, registration.connection);
     } else {
       throw new TypeError("Provider adapter is unsupported");

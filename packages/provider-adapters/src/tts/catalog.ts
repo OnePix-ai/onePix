@@ -11,6 +11,7 @@ import {
 } from "./binding.js";
 
 const directDefinitions = [
+  binding("aliyun-token-plan", "bearer", "/api/v1", { kind: "bearer" }, "fixed-https", ["mp3"], "dashscope-token-plan-binary", "binary", "/services/audio/tts/SpeechSynthesizer", "builtin", "aliyun-token-plan-personal"),
   binding("azure-ai-speech", "api-key", "", { kind: "header-api-key", name: "ocp-apim-subscription-key" }, "resource-https", ["mp3", "wav"], "ssml", "binary", "/cognitiveservices/v1", "remote"),
   binding("chatterbox-local", "none", "/v1", null, "loopback", ["mp3", "wav"], "openai-speech", "binary", "/audio/speech", "validated-id"),
   binding("elevenlabs", "api-key", "/v1", { kind: "header-api-key", name: "xi-api-key" }, "fixed-https", ["mp3", "wav"], "elevenlabs", "binary", "/text-to-speech", "remote"),
@@ -70,6 +71,7 @@ function binding(
   responseCodec: DirectTtsProtocolBinding["response_codec"],
   synthesizePath: string,
   voiceCatalog: DirectTtsProtocolBinding["voice_catalog"],
+  templateId = providerId,
 ): DirectTtsProtocolBinding {
   return {
     auth,
@@ -84,7 +86,7 @@ function binding(
     response_codec: responseCodec,
     stream: false,
     synthesize_path: synthesizePath,
-    template_id: providerId,
+    template_id: templateId,
     template_version: 1,
     voice_catalog: voiceCatalog,
   };

@@ -788,7 +788,10 @@ const providerTemplates = Object.freeze([
   volcengineArkTemplate(),
   ...listLlmProtocolBindings().map(namedLlmTemplate),
   ...listTtsProviderBindings()
-    .filter((binding): binding is DirectTtsProtocolBinding => binding.kind === "direct-http")
+    .filter((binding): binding is DirectTtsProtocolBinding =>
+      binding.kind === "direct-http" &&
+      binding.template_id !== "aliyun-token-plan-personal"
+    )
     .map(directTtsTemplate),
 ].sort((left, right) =>
   left.template_id < right.template_id

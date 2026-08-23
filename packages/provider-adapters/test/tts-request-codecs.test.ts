@@ -32,10 +32,13 @@ const REQUEST: SpeechSynthesisRequest = {
 const DEADLINE = { deadline_at_ms: 10_000, now_ms: 1_000 } as const;
 
 function profileFor(templateId: string): SafeProviderProfileV4 {
+  const resolvedTemplateId = templateId === "aliyun-token-plan"
+    ? "aliyun-token-plan-personal"
+    : templateId;
   const created = createProfileFromTemplate({
     alias: `Test ${templateId}`,
     profile_id: PROFILE_ID,
-    template_id: templateId,
+    template_id: resolvedTemplateId,
   });
   const endpoint = templateId === "azure-ai-speech"
     ? {
@@ -197,6 +200,60 @@ describe("bounded direct TTS request codecs", () => {
     expect(build("elevenlabs")).toBe(
       '{"model_id":"eleven_multilingual_v2","text":"Hello <world> & friends","voice_settings":{"speed":1}}',
     );
+  });
+
+  it("maps the exact Token Plan TTS authority, credential, and binary payload", () => {
+    const { binding, profile } = bindingAndProfile("aliyun-token-plan");
+    const built = buildTtsRequest(binding, profile, {
+      ...REQUEST,
+      format: "mp3",
+      voice: "longanhuan_v3.6",
+    }, DEADLINE);
+
+    expect("target" in built ? built.target.href : undefined).toBe(
+      "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer",
+    );
+    expect(built.credential).toEqual({
+      credential_ref: CREDENTIAL_REF,
+      placements: [{ kind: "bearer" }],
+      purpose: {
+        authorization: "bearer",
+        kind: "provider-http",
+        profile_id: PROFILE_ID,
+        provider_id: "aliyun-token-plan",
+      },
+    });
+    expect(built.headers).toEqual({
+      accept: "audio/mpeg",
+      "content-type": "application/json",
+    });
+    expect(bodyText(built)).toBe(
+      '{"model":"qwen-audio-3.0-tts-plus","input":{"text":"Hello <world> & friends","voice":"longanhuan_v3.6","format":"mp3","sample_rate":24000}}',
+    );
+  });
+
+  it("rejects Token Plan TTS voice, format, speed, and binding drift", () => {
+    const { binding, profile } = bindingAndProfile("aliyun-token-plan");
+    const exact = {
+      ...REQUEST,
+      format: "mp3" as const,
+      voice: "longanhuan_v3.6",
+    };
+    for (const run of [
+      () => buildTtsRequest(binding, profile, { ...exact, format: "wav" }, DEADLINE),
+      () => buildTtsRequest(binding, profile, { ...exact, voice: "unknown" }, DEADLINE),
+      () => buildTtsRequest(binding, profile, { ...exact, speed: 1.1 }, DEADLINE),
+      () => buildTtsRequest(
+        { ...binding, synthesize_path: "/services/audio/tts/forged" },
+        profile,
+        exact,
+        DEADLINE,
+      ),
+    ]) {
+      expect(run).toThrowError(
+        new TypeError("Direct TTS request configuration is invalid"),
+      );
+    }
   });
 
   it("pins Azure format headers and keeps escaped text inside SSML bytes", () => {

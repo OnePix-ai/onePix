@@ -12,6 +12,7 @@ import {
 } from "../src/index.js";
 
 const TTS_PROVIDER_IDS = [
+  "aliyun-token-plan",
   "azure-ai-speech",
   "chatterbox-local",
   "edge-speech",
@@ -21,8 +22,23 @@ const TTS_PROVIDER_IDS = [
   "siliconflow-speech",
   "xiaomi-mimo-tts",
 ] as const;
+const TTS_TEMPLATE_IDS = [
+  "aliyun-token-plan-personal",
+  ...TTS_PROVIDER_IDS.slice(1),
+] as const;
 
 const DIRECT_FACTS = Object.freeze({
+  "aliyun-token-plan": {
+    auth: "bearer",
+    base_path: "/api/v1",
+    credential_placement: { kind: "bearer" },
+    endpoint_policy: "fixed-https",
+    formats: ["mp3"],
+    request_codec: "dashscope-token-plan-binary",
+    response_codec: "binary",
+    synthesize_path: "/services/audio/tts/SpeechSynthesizer",
+    voice_catalog: "builtin",
+  },
   "azure-ai-speech": {
     auth: "api-key",
     base_path: "",
@@ -123,10 +139,10 @@ function profileFor(templateId: string): SafeProviderProfileV4 {
 }
 
 describe("reviewed TTS provider binding catalog", () => {
-  it("contains Edge plus the seven approved direct TTS providers", () => {
+  it("contains Edge plus the reviewed direct TTS providers", () => {
     const bindings = listTtsProviderBindings();
     expect(bindings.map(({ provider_id }) => provider_id)).toEqual(TTS_PROVIDER_IDS);
-    expect(bindings.map(({ template_id }) => template_id)).toEqual(TTS_PROVIDER_IDS);
+    expect(bindings.map(({ template_id }) => template_id)).toEqual(TTS_TEMPLATE_IDS);
     expect(new Set(bindings.map(({ template_id, template_version }) =>
       ttsBindingKey(template_id, template_version)
     )).size).toBe(TTS_PROVIDER_IDS.length);
@@ -175,13 +191,16 @@ describe("reviewed TTS provider binding catalog", () => {
       );
       expect(template).toBeDefined();
       expect(template).toMatchObject({
-        capabilities: ["speech"],
         provider_id: binding.provider_id,
         template_id: binding.template_id,
         template_version: binding.template_version,
       });
-      expect(template?.profile_defaults.models).toHaveLength(1);
-      expect(template?.profile_defaults.models[0]).toMatchObject({
+      expect(template?.capabilities).toContain("speech");
+      const speechModels = template?.profile_defaults.models.filter((model) =>
+        model.capabilities.includes("speech")
+      );
+      expect(speechModels).toHaveLength(1);
+      expect(speechModels?.[0]).toMatchObject({
         capabilities: ["speech"],
         input_modalities: ["text"],
         output_modalities: ["audio"],
@@ -240,7 +259,10 @@ describe("reviewed TTS provider binding catalog", () => {
 
   it("resolves direct bindings only by exact template identity", () => {
     for (const providerId of TTS_PROVIDER_IDS.filter((id) => id !== "edge-speech")) {
-      expect(directTtsProtocolBindingForProfile(profileFor(providerId)).provider_id)
+      const templateId = providerId === "aliyun-token-plan"
+        ? "aliyun-token-plan-personal"
+        : providerId;
+      expect(directTtsProtocolBindingForProfile(profileFor(templateId)).provider_id)
         .toBe(providerId);
     }
     const profile = profileFor("elevenlabs");
@@ -267,6 +289,18 @@ describe("reviewed TTS provider binding catalog", () => {
     expect(Object.isFrozen(parsed.formats)).toBe(true);
     expect(directTtsProtocolBindingSchema.safeParse({ ...parsed, extra: true }).success)
       .toBe(false);
+  });
+
+  it("rejects the Token Plan binary codec on any other provider identity", () => {
+    const tokenPlan = listTtsProviderBindings().find(({ provider_id }) =>
+      provider_id === "aliyun-token-plan"
+    );
+    expect(tokenPlan?.kind).toBe("direct-http");
+    expect(directTtsProtocolBindingSchema.safeParse({
+      ...tokenPlan,
+      provider_id: "forged-provider",
+      template_id: "forged-provider",
+    }).success).toBe(false);
   });
 
   it("contains hostile reflection failures without executing accessors", () => {

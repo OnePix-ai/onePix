@@ -64,6 +64,7 @@ export interface DirectTtsProtocolBinding {
   readonly request_codec:
     | "ssml"
     | "openai-speech"
+    | "dashscope-token-plan-binary"
     | "gemini-tts"
     | "mimo-audio-chat"
     | "minimax-t2a"
@@ -99,6 +100,7 @@ const directTtsProtocolBindingObjectSchema = z.object({
   request_codec: z.enum([
     "ssml",
     "openai-speech",
+    "dashscope-token-plan-binary",
     "gemini-tts",
     "mimo-audio-chat",
     "minimax-t2a",
@@ -111,7 +113,14 @@ const directTtsProtocolBindingObjectSchema = z.object({
   template_version: z.literal(1),
   voice_catalog: z.enum(["builtin", "remote", "validated-id"]),
 }).strict().superRefine((binding, context) => {
-  if (binding.template_id !== binding.provider_id) {
+  if (
+    binding.template_id !== binding.provider_id &&
+    !(
+      binding.provider_id === "aliyun-token-plan" &&
+      binding.template_id === "aliyun-token-plan-personal" &&
+      binding.request_codec === "dashscope-token-plan-binary"
+    )
+  ) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
       message: "Direct TTS template identity must match provider identity",
@@ -123,6 +132,19 @@ const directTtsProtocolBindingObjectSchema = z.object({
       code: z.ZodIssueCode.custom,
       message: "Direct TTS credential placement does not match auth",
       path: ["credential_placement"],
+    });
+  }
+  if (
+    binding.request_codec === "dashscope-token-plan-binary" &&
+    (
+      binding.provider_id !== "aliyun-token-plan" ||
+      binding.template_id !== "aliyun-token-plan-personal"
+    )
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Token Plan TTS codec requires its exact provider identity",
+      path: ["request_codec"],
     });
   }
   if (new Set(binding.formats).size !== binding.formats.length) {

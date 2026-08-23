@@ -29,6 +29,7 @@ export interface UtilityTtsRegistrationInput {
 
 const directTtsTemplateIdentities = Object.freeze(
   listTtsProviderBindings().flatMap((binding) => binding.kind === "direct-http"
+    && binding.template_id !== "aliyun-token-plan-personal"
     ? [Object.freeze({
         template_id: binding.template_id,
         template_version: binding.template_version,
@@ -60,7 +61,9 @@ export function createUtilityTtsRegistration(
   }
   const profile = assertProfileMatchesTemplate(selected[0]!);
   const binding = directTtsProtocolBindingForProfile(profile);
-  const model = profile.models[0];
+  const model = profile.models.find(({ capabilities }) =>
+    capabilities.includes("speech")
+  );
   if (
     profile.adapter.id !== "direct-tts" ||
     profile.adapter.version !== "1.0.0" ||
@@ -110,7 +113,9 @@ export function createUtilityTtsVoiceCatalogSource(
   }
   const profile = assertProfileMatchesTemplate(selected[0]!);
   const binding = directTtsProtocolBindingForProfile(profile);
-  const model = profile.models[0];
+  const model = profile.models.find(({ capabilities }) =>
+    capabilities.includes("speech")
+  );
   if (!profile.enabled) return undefined;
   if (
     model === undefined ||

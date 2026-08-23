@@ -52,6 +52,7 @@ export const SPEECH_PROVIDERS_SPEECH_CONTRACT_TESTS = Object.freeze([
   "packages/provider-adapters/test/tts-response-codecs.test.ts",
   "packages/provider-adapters/test/speech-http-transport.test.ts",
   "packages/provider-adapters/test/direct-tts-adapter.test.ts",
+  "packages/provider-adapters/test/token-plan-tts.test.ts",
   "packages/provider-adapters/test/direct-tts-provider-matrix.test.ts",
   "packages/provider-adapters/test/provider-speech-adapter.test.ts",
   "packages/provider-adapters/test/registry.test.ts",
