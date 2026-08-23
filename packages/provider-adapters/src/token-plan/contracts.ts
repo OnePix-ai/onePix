@@ -85,7 +85,7 @@ export type TokenPlanPersonalCatalog = z.infer<
 export interface TokenPlanModelBinding {
   readonly base_path: string;
   readonly capabilities: readonly ProviderCapability[];
-  readonly chat_path: "/chat/completions";
+  readonly chat_path: "/chat/completions" | null;
   readonly harness_tools: readonly TokenPlanHarnessTool[];
   readonly input_modalities: readonly ModelModality[];
   readonly model_id: string;
@@ -97,18 +97,19 @@ export const tokenPlanModelBindingSchema: z.ZodType<TokenPlanModelBinding> =
   z.object({
     base_path: providerBasePathSchema,
     capabilities: z.array(providerCapabilitySchema).min(1),
-    chat_path: z.literal("/chat/completions"),
+    chat_path: z.literal("/chat/completions").nullable(),
     harness_tools: z.array(tokenPlanHarnessToolSchema),
     input_modalities: z.array(modelModalitySchema).min(1),
     model_id: modelIdSchema,
     output_modalities: z.array(modelModalitySchema).min(1),
     protocols: z.array(tokenPlanProtocolSchema).min(1),
   }).strict().superRefine((binding, context) => {
-    if (!binding.protocols.includes("chat-completions")) {
+    const chat = binding.protocols.includes("chat-completions");
+    if (chat !== (binding.chat_path === "/chat/completions")) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "Text and vision Token Plan models require Chat Completions",
-        path: ["protocols"],
+        message: "Token Plan Chat path must match its protocol",
+        path: ["chat_path"],
       });
     }
     if (

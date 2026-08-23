@@ -33,6 +33,15 @@ const TEXT_AND_VISION_MODEL_IDS = [
   "qwen3.7-plus",
   "qwen3.8-max",
 ] as const;
+const MEDIA_MODEL_IDS = [
+  "happyhorse-1.1-i2v",
+  "happyhorse-1.1-r2v",
+  "happyhorse-1.1-t2v",
+  "qwen-audio-3.0-tts-plus",
+  "qwen-image-3.0-pro",
+  "wan2.7-image",
+  "wan2.7-image-pro",
+] as const;
 
 describe("Token Plan Personal catalog", () => {
   it("parses the complete dated official evidence catalog", () => {
@@ -47,16 +56,21 @@ describe("Token Plan Personal catalog", () => {
     )).toBe(true);
   });
 
-  it("publishes only the implemented text and vision bindings", () => {
+  it("publishes the reviewed text, vision, image, video, and TTS bindings", () => {
     const bindings = listTokenPlanModelBindings();
 
     expect(bindings.map(({ model_id }) => model_id)).toEqual(
-      TEXT_AND_VISION_MODEL_IDS,
+      [...TEXT_AND_VISION_MODEL_IDS, ...MEDIA_MODEL_IDS].sort(),
     );
     expect(Object.isFrozen(bindings)).toBe(true);
     for (const binding of bindings) {
-      expect(binding.base_path).toBe(TOKEN_PLAN_CHAT_BASE_PATH);
-      expect(binding.chat_path).toBe("/chat/completions");
+      if (binding.protocols.includes("chat-completions")) {
+        expect(binding.base_path).toBe(TOKEN_PLAN_CHAT_BASE_PATH);
+        expect(binding.chat_path).toBe("/chat/completions");
+      } else {
+        expect(binding.base_path).toBe("/api/v1");
+        expect(binding.chat_path).toBeNull();
+      }
       expect(Object.isFrozen(binding)).toBe(true);
       expect(evidence.models).toContainEqual({
         capabilities: binding.capabilities,

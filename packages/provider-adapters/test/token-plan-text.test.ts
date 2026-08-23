@@ -131,7 +131,9 @@ describe("Token Plan Text adapter", () => {
     const { http, registration } = adapterFor(fixture.standard);
 
     expect(registration.models.map(({ model_id }) => model_id))
-      .toEqual(listTokenPlanModelBindings().map(({ model_id }) => model_id));
+      .toEqual(listTokenPlanModelBindings()
+        .filter(({ capabilities }) => capabilities.includes("text"))
+        .map(({ model_id }) => model_id));
     expect(registration.descriptor).toMatchObject({
       adapter: { id: "aliyun-token-plan", version: "1.0.0" },
       capabilities: ["text", "vision"],

@@ -3,10 +3,20 @@ export {
   TOKEN_PLAN_ADAPTER,
   TOKEN_PLAN_CHAT_BASE_PATH,
   TOKEN_PLAN_CREDENTIAL_PREFIX,
+  TOKEN_PLAN_IMAGE_PATH,
   TOKEN_PLAN_ORIGIN,
+  TOKEN_PLAN_TASK_PATH,
+  TOKEN_PLAN_TTS_PATH,
+  TOKEN_PLAN_VIDEO_PATH,
   tokenPlanModelBindingFor,
   tokenPlanPersonalTemplate,
 } from "./catalog.js";
+export {
+  tokenPlanImageParameterValidator,
+  tokenPlanTtsParameterValidator,
+  tokenPlanVideoParameterValidator,
+  type TokenPlanVideoParameterAuthority,
+} from "./media-parameters.js";
 export {
   tokenPlanHarnessToolSchema,
   tokenPlanModelBindingSchema,
