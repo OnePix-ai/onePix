@@ -48,6 +48,15 @@ export {
   tokenPlanChatCompletionSchema,
 } from "./chat-response.js";
 export {
+  TokenPlanManagedTextAdapter,
+  type TokenPlanManagedTextAdapterDependencies,
+} from "./managed-text-adapter.js";
+export {
+  decodeAlibabaResponsesResponse,
+  encodeAlibabaResponsesRequest,
+  type AlibabaResponsesRequestBody,
+} from "./responses-codec.js";
+export {
   createTokenPlanRegistration,
   createTokenPlanImageBindings,
   createTokenPlanVideoBindings,

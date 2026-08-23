@@ -430,6 +430,12 @@ function wrapLease(
     catalog: lease.catalog,
     defaults: lease.defaults,
     release: () => lease.release(),
+    ...(lease.resolveManagedText === undefined
+      ? {}
+      : {
+          resolveManagedText: (selection) =>
+            lease.resolveManagedText!(selection),
+        }),
     resolveImage: (selection) => wrapImage(lease.resolveImage(selection), recorder),
     resolveSpeech: (selection) => wrapSpeech(lease.resolveSpeech(selection), recorder),
     resolveTranscription: (selection) =>

@@ -6,6 +6,11 @@ import {
   generationDiagnosticSchema,
   imageGenerationRequestSchema,
   imageGenerationResultSchema,
+  managedTextGenerationRequestSchema,
+  managedTextGenerationResultSchema,
+  managedToolBudgetSchema,
+  managedToolNameSchema,
+  managedToolTraceEntrySchema,
   redactGenerationDetail,
   textGenerationRequestSchema,
   textGenerationResultSchema,
@@ -163,6 +168,58 @@ const validWorkflowSubmitRequest = {
 };
 
 describe("provider-neutral generation contracts", () => {
+  it("bounds provider-managed text tools and persists only sanitized trace fields", () => {
+    for (const name of [
+      "web_search",
+      "web_extractor",
+      "code_interpreter",
+      "web_search_image",
+      "image_search",
+    ]) expect(managedToolNameSchema.parse(name)).toBe(name);
+    expect(() => managedToolNameSchema.parse("shell")).toThrow();
+    expect(() => managedToolBudgetSchema.parse({ max_calls: 0 })).toThrow();
+    expect(() => managedToolBudgetSchema.parse({ max_calls: 9 })).toThrow();
+
+    const request = managedTextGenerationRequestSchema.parse({
+      ...validTextRequest,
+      managed_tool_budget: { max_calls: 2 },
+      managed_tools: ["web_search", "web_extractor"],
+    });
+    expect(request.managed_tools).toEqual(["web_search", "web_extractor"]);
+    expect(() => managedTextGenerationRequestSchema.parse({
+      ...request,
+      managed_tools: ["web_search", "web_search"],
+    })).toThrow();
+
+    const trace = managedToolTraceEntrySchema.parse({
+      citations: [{ title: "Alibaba Model Studio", url: "https://help.aliyun.com/model-studio" }],
+      elapsed_ms: 12,
+      result_count: 1,
+      status: "completed",
+      tool: "web_search",
+    });
+    expect(Object.keys(trace).sort()).toEqual([
+      "citations",
+      "elapsed_ms",
+      "result_count",
+      "status",
+      "tool",
+    ]);
+    expect(() => managedToolTraceEntrySchema.parse({
+      ...trace,
+      citations: [{ title: "unsafe\ntitle", url: "http://example.com" }],
+    })).toThrow();
+    expect(() => managedToolTraceEntrySchema.parse({
+      ...trace,
+      raw_output: "secret provider payload",
+    })).toThrow();
+
+    expect(managedTextGenerationResultSchema.parse({
+      ...validTextResult,
+      managed_tool_trace: [trace],
+    })).toMatchObject({ response: "Generation complete" });
+  });
+
   it("requires strictly-shaped ordered task-owned image inputs with distinct resources", () => {
     const firstReference = {
       kind: "reference_image" as const,

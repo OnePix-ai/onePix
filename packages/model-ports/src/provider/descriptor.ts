@@ -6,6 +6,10 @@ import {
   type AdapterIdentity,
   type StrictJsonRecord,
 } from "../generation/common.js";
+import {
+  managedToolNameSchema,
+  type ManagedToolName,
+} from "./managed-tool.js";
 
 export const providerIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 export const displayNameSchema = z.string().min(1).max(256);
@@ -61,6 +65,7 @@ export interface ModelDescriptor {
   readonly adapter: AdapterIdentity;
   readonly capabilities: readonly ProviderCapability[];
   readonly input_modalities: readonly ModelModality[];
+  readonly managed_tools?: ManagedToolName[] | undefined;
   readonly model_id: string;
   readonly output_modalities: readonly ModelModality[];
   readonly parameter_schema: StrictJsonRecord;
@@ -73,10 +78,23 @@ export const modelDescriptorSchema = z.object({
   adapter: adapterIdentitySchema,
   capabilities: z.array(providerCapabilitySchema).min(1),
   input_modalities: z.array(modelModalitySchema).min(1),
+  managed_tools: z.array(managedToolNameSchema).max(5).optional(),
   model_id: modelIdSchema,
   output_modalities: z.array(modelModalitySchema).min(1),
   parameter_schema: strictJsonRecordSchema,
   provider_id: providerIdSchema,
   verified: z.boolean(),
   version: versionSchema,
-}).strict();
+}).strict().superRefine((model, context) => {
+  if (
+    model.managed_tools !== undefined &&
+    (new Set(model.managed_tools).size !== model.managed_tools.length ||
+      !model.capabilities.includes("text"))
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Managed tools require one unique Text model binding",
+      path: ["managed_tools"],
+    });
+  }
+});

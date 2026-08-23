@@ -1,0 +1,300 @@
+import {
+  managedTextGenerationRequestSchema,
+  managedTextGenerationResultSchema,
+  managedToolCitationSchema,
+  modelDescriptorSchema,
+  strictJsonValueSchema,
+  textTokenUsageSchema,
+  type ManagedTextGenerationRequest,
+  type ManagedTextGenerationResult,
+  type ManagedToolCitation,
+  type ManagedToolName,
+  type ManagedToolTraceEntry,
+  type ModelDescriptor,
+} from "@onepix/model-ports";
+import { z } from "zod";
+
+import { canonicalProviderJson } from "../core/canonical-json.js";
+import { parseBoundedProviderJson } from "../llm/response.js";
+import { tokenPlanModelBindingFor } from "./catalog.js";
+
+const safeCount = z.number().int().safe().nonnegative();
+const responseUsageSchema = z.object({
+  input_tokens: safeCount,
+  output_tokens: safeCount,
+  total_tokens: safeCount,
+}).superRefine((usage, context) => {
+  if (usage.total_tokens !== usage.input_tokens + usage.output_tokens) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Responses usage total is invalid",
+      path: ["total_tokens"],
+    });
+  }
+}).transform((usage) => textTokenUsageSchema.parse(usage));
+
+const outputTextSchema = z.object({
+  text: z.string().min(1).max(1_000_000),
+  type: z.literal("output_text"),
+});
+const messageItemSchema = z.object({
+  content: z.array(outputTextSchema).min(1).max(16),
+  role: z.literal("assistant"),
+  status: z.literal("completed"),
+  type: z.literal("message"),
+});
+const sourceSchema = z.object({
+  type: z.literal("url"),
+  url: z.string().min(1).max(2_048),
+});
+const webSearchItemSchema = z.object({
+  action: z.object({
+    sources: z.array(sourceSchema).max(32).optional(),
+    type: z.literal("search"),
+  }),
+  status: z.enum(["completed", "failed"]),
+  type: z.literal("web_search_call"),
+});
+const webExtractorItemSchema = z.object({
+  status: z.enum(["completed", "failed"]),
+  type: z.literal("web_extractor_call"),
+  urls: z.array(z.string().min(1).max(2_048)).max(32).optional(),
+});
+const codeInterpreterItemSchema = z.object({
+  status: z.enum(["completed", "failed"]),
+  type: z.literal("code_interpreter_call"),
+});
+const imageToolResultSchema = z.object({
+  title: z.string().min(1).max(256),
+  url: z.string().min(1).max(2_048),
+});
+const webSearchImageItemSchema = z.object({
+  name: z.literal("web_search_image"),
+  output: z.string().min(1).max(262_144),
+  status: z.enum(["completed", "failed"]),
+  type: z.literal("web_search_image_call"),
+});
+const imageSearchItemSchema = z.object({
+  name: z.literal("image_search"),
+  output: z.string().min(1).max(262_144),
+  status: z.enum(["completed", "failed"]),
+  type: z.literal("image_search_call"),
+});
+const reasoningItemSchema = z.object({ type: z.literal("reasoning") });
+const responseItemSchema = z.discriminatedUnion("type", [
+  messageItemSchema,
+  reasoningItemSchema,
+  webSearchItemSchema,
+  webExtractorItemSchema,
+  codeInterpreterItemSchema,
+  webSearchImageItemSchema,
+  imageSearchItemSchema,
+]);
+const responsesBodySchema = z.object({
+  model: z.string().min(1).max(128),
+  object: z.literal("response"),
+  output: z.array(responseItemSchema).max(64),
+  status: z.literal("completed"),
+  usage: responseUsageSchema.optional(),
+});
+
+export interface AlibabaResponsesRequestBody {
+  readonly input: string;
+  readonly max_output_tokens: number;
+  readonly model: string;
+  readonly parallel_tool_calls: false;
+  readonly store: false;
+  readonly temperature: number;
+  readonly tools: readonly { readonly type: ManagedToolName }[];
+}
+
+export function encodeAlibabaResponsesRequest(
+  modelValue: unknown,
+  requestValue: unknown,
+): AlibabaResponsesRequestBody {
+  try {
+    const { model, request } = validateAuthority(modelValue, requestValue);
+    return deepFreeze({
+      input: request.prompt,
+      max_output_tokens: request.max_output_tokens,
+      model: model.model_id,
+      parallel_tool_calls: false as const,
+      store: false as const,
+      temperature: request.temperature,
+      tools: request.managed_tools.map((type) => ({ type })),
+    });
+  } catch {
+    throw invalidRequest();
+  }
+}
+
+export function decodeAlibabaResponsesResponse(
+  modelValue: unknown,
+  requestValue: unknown,
+  responseValue: unknown,
+  elapsedMsValue: unknown,
+): ManagedTextGenerationResult {
+  try {
+    const { model, request } = validateAuthority(modelValue, requestValue);
+    const elapsedMs = z.number().int().safe().nonnegative().max(300_000)
+      .parse(elapsedMsValue);
+    const response = responsesBodySchema.parse(responseValue);
+    if (response.model !== model.model_id) throw invalidResponse();
+    const messages = response.output.filter((item) => item.type === "message");
+    if (messages.length !== 1) throw invalidResponse();
+    const requested = new Set(request.managed_tools);
+    const toolTrace: ManagedToolTraceEntry[] = [];
+    for (const item of response.output) {
+      const trace = traceForItem(item, elapsedMs);
+      if (trace === undefined) continue;
+      if (!requested.has(trace.tool)) throw invalidResponse();
+      toolTrace.push(trace);
+    }
+    if (toolTrace.length > request.managed_tool_budget.max_calls) {
+      throw invalidResponse();
+    }
+    const text = messages[0]!.content.map(({ text: part }) => part).join("");
+    const result = managedTextGenerationResultSchema.parse({
+      adapter: model.adapter,
+      diagnostics: [],
+      managed_tool_trace: toolTrace,
+      response: request.response_format === "json"
+        ? strictJsonValueSchema.parse(parseBoundedProviderJson(
+          new TextEncoder().encode(text),
+        ))
+        : text,
+      response_format: request.response_format,
+      ...(response.usage === undefined ? {} : { usage: response.usage }),
+    });
+    return deepFreeze(result);
+  } catch {
+    throw invalidResponse();
+  }
+}
+
+function validateAuthority(
+  modelValue: unknown,
+  requestValue: unknown,
+): {
+  readonly model: ModelDescriptor;
+  readonly request: ManagedTextGenerationRequest;
+} {
+  const request = managedTextGenerationRequestSchema.parse(requestValue);
+  const model = modelDescriptor(modelValue);
+  const binding = tokenPlanModelBindingFor(model.model_id);
+  if (
+    model.adapter.id !== "aliyun-token-plan" ||
+    model.adapter.version !== "1.0.0" ||
+    model.provider_id !== "aliyun-token-plan" ||
+    request.selection.model_id !== model.model_id ||
+    request.selection.provider_id !== model.provider_id ||
+    request.selection.workflow_id !== undefined ||
+    !model.capabilities.includes("text") ||
+    !binding.protocols.includes("responses") ||
+    canonicalProviderJson(model.capabilities) !==
+      canonicalProviderJson(binding.capabilities) ||
+    canonicalProviderJson(model.input_modalities) !==
+      canonicalProviderJson(binding.input_modalities) ||
+    canonicalProviderJson(model.output_modalities) !==
+      canonicalProviderJson(binding.output_modalities) ||
+    request.managed_tools.some((tool) => !binding.harness_tools.includes(tool)) ||
+    (request.managed_tools.includes("web_extractor") &&
+      !request.managed_tools.includes("web_search")) ||
+    (request.response_format === "json" &&
+      (!model.verified || !model.output_modalities.includes("json")))
+  ) throw invalidRequest();
+  return Object.freeze({ model, request });
+}
+
+function modelDescriptor(value: unknown): ModelDescriptor {
+  return modelDescriptorSchema.parse(value);
+}
+
+function traceForItem(
+  item: z.infer<typeof responseItemSchema>,
+  elapsedMs: number,
+): ManagedToolTraceEntry | undefined {
+  switch (item.type) {
+    case "message":
+    case "reasoning":
+      return undefined;
+    case "web_search_call":
+      return trace(
+        "web_search",
+        item.status,
+        elapsedMs,
+        item.status === "completed"
+          ? citationsFromUrls(item.action.sources?.map(({ url }) => url) ?? [])
+          : [],
+      );
+    case "web_extractor_call":
+      return trace(
+        "web_extractor",
+        item.status,
+        elapsedMs,
+        item.status === "completed" ? citationsFromUrls(item.urls ?? []) : [],
+      );
+    case "code_interpreter_call":
+      return trace("code_interpreter", item.status, elapsedMs, []);
+    case "web_search_image_call":
+      return trace(
+        "web_search_image",
+        item.status,
+        elapsedMs,
+        item.status === "completed" ? citationsFromImageOutput(item.output) : [],
+      );
+    case "image_search_call":
+      return trace(
+        "image_search",
+        item.status,
+        elapsedMs,
+        item.status === "completed" ? citationsFromImageOutput(item.output) : [],
+      );
+  }
+}
+
+function trace(
+  tool: ManagedToolName,
+  status: "completed" | "failed",
+  elapsedMs: number,
+  citations: readonly ManagedToolCitation[],
+): ManagedToolTraceEntry {
+  return {
+    citations: [...citations],
+    elapsed_ms: elapsedMs,
+    result_count: citations.length,
+    status,
+    tool,
+  };
+}
+
+function citationsFromUrls(values: readonly string[]): readonly ManagedToolCitation[] {
+  return values.map((url) => citation(url, new URL(url).hostname));
+}
+
+function citationsFromImageOutput(value: string): readonly ManagedToolCitation[] {
+  const parsed = z.array(imageToolResultSchema).max(32).parse(
+    parseBoundedProviderJson(new TextEncoder().encode(value)),
+  );
+  return parsed.map(({ title, url }) => citation(url, title));
+}
+
+function citation(url: string, title: string): ManagedToolCitation {
+  return managedToolCitationSchema.parse({ title, url });
+}
+
+function deepFreeze<Value>(value: Value): Value {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) {
+    return value;
+  }
+  for (const nested of Object.values(value)) deepFreeze(nested);
+  return Object.freeze(value);
+}
+
+function invalidRequest(): TypeError {
+  return new TypeError("Alibaba Responses request is invalid");
+}
+
+function invalidResponse(): TypeError {
+  return new TypeError("Alibaba Responses response is invalid");
+}

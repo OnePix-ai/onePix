@@ -29,6 +29,7 @@ import {
   TokenPlanTextAdapter,
   type TokenPlanTextAdapterDependencies,
 } from "./text-adapter.js";
+import { TokenPlanManagedTextAdapter } from "./managed-text-adapter.js";
 import {
   TokenPlanVisionAdapter,
   type TokenPlanVisionAdapterDependencies,
@@ -247,6 +248,22 @@ export function createTokenPlanRegistration(
           dependencies,
         );
         return new TokenPlanTextAdapter(profile, model, dependencies);
+      },
+      createManagedText(
+        modelValue: ModelDescriptor,
+        context: ProviderAdapterContext,
+      ) {
+        const model = assertOperationalContext(
+          context,
+          modelValue,
+          profile,
+          profileJson,
+          dependencies,
+        );
+        if (model.managed_tools === undefined || model.managed_tools.length === 0) {
+          throw invalidRegistration();
+        }
+        return new TokenPlanManagedTextAdapter(profile, model, dependencies);
       },
       createSpeech(
         modelValue: ModelDescriptor,

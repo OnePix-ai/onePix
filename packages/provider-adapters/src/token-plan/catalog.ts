@@ -195,6 +195,9 @@ function descriptor(modelBinding: TokenPlanModelBinding): ModelDescriptor {
     adapter: TOKEN_PLAN_ADAPTER,
     capabilities: modelBinding.capabilities,
     input_modalities: modelBinding.input_modalities,
+    ...(modelBinding.harness_tools.length === 0
+      ? {}
+      : { managed_tools: [...modelBinding.harness_tools] }),
     model_id: modelBinding.model_id,
     output_modalities: modelBinding.output_modalities,
     parameter_schema: parameterSchema,

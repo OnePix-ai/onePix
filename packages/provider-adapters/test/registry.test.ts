@@ -4,6 +4,7 @@ import {
   type AudioTranscriptionPort,
   ProviderOperationError,
   type ImageGenerationPort,
+  type ManagedTextGenerationPort,
   type ModelDescriptor,
   type ProviderCapability,
   type ProviderConfigSnapshot,
@@ -161,6 +162,10 @@ function registration(
     readonly directMediaBindings?: readonly DirectMediaModelBinding[];
     readonly dispose?: () => void;
     readonly createImage?: (model: ModelDescriptor, context: ProviderAdapterContext) => ImageGenerationPort;
+    readonly createManagedText?: (
+      model: ModelDescriptor,
+      context: ProviderAdapterContext,
+    ) => ManagedTextGenerationPort;
     readonly createSpeech?: (model: ModelDescriptor, context: ProviderAdapterContext) => SpeechSynthesisPort;
     readonly createText?: (model: ModelDescriptor, context: ProviderAdapterContext) => TextGenerationPort;
     readonly createTranscription?: (
@@ -197,6 +202,9 @@ function registration(
         }
       : {}),
     ...(options.createImage === undefined ? {} : { createImage: options.createImage }),
+    ...(options.createManagedText === undefined
+      ? {}
+      : { createManagedText: options.createManagedText }),
     ...(options.createSpeech === undefined ? {} : { createSpeech: options.createSpeech }),
     ...(options.createTranscription === undefined
       ? {}
@@ -269,6 +277,26 @@ function expectUnavailableState(action: () => unknown): void {
 }
 
 describe("ImmutableProviderRegistrySnapshot", () => {
+  it("resolves provider-managed text only from an Agent-interactive lease", () => {
+    const configured = model({ model_id: "managed-model", provider_id: "managed-provider" });
+    const config = snapshot([configured]);
+    const managed: ManagedTextGenerationPort = {
+      async generate() { throw new Error("not used"); },
+      async generateManaged() { throw new Error("not used"); },
+    };
+    const registry = build(config, [registration(configured, {
+      createManagedText: () => managed,
+    })]);
+    const direct = registry.retainForScope("direct");
+    const agent = registry.retainForScope("agent-interactive");
+
+    expectCapabilityUnavailable(() => registry.resolveManagedText(selection(configured)));
+    expectCapabilityUnavailable(() => direct.resolveManagedText!(selection(configured)));
+    expect(agent.resolveManagedText!(selection(configured))).toBe(managed);
+    direct.release();
+    agent.release();
+  });
+
   it("isolates Agent-only registrations in scope-bound retained leases", () => {
     const ordinary = model({ model_id: "ordinary", provider_id: "ordinary" });
     const agentOnly = model({ model_id: "token-plan", provider_id: "token-plan" });

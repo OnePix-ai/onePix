@@ -137,6 +137,26 @@ describe("Token Plan Personal catalog", () => {
         "wan2.7-image-pro",
       ]);
     expect(JSON.stringify(template)).not.toContain("sk-sp-");
+    expect(Object.fromEntries(template.profile_defaults.models
+      .filter(({ managed_tools }) => managed_tools !== undefined)
+      .map(({ managed_tools, model_id }) => [model_id, managed_tools])))
+      .toEqual({
+        "qwen3.7-max": ["code_interpreter", "web_extractor", "web_search"],
+        "qwen3.7-plus": [
+          "code_interpreter",
+          "image_search",
+          "web_extractor",
+          "web_search",
+          "web_search_image",
+        ],
+        "qwen3.8-max": [
+          "code_interpreter",
+          "image_search",
+          "web_extractor",
+          "web_search",
+          "web_search_image",
+        ],
+      });
   });
 
   it("creates a disabled immutable profile without editable authority", () => {

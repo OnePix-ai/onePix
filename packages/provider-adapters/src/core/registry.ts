@@ -8,6 +8,7 @@ import {
   workflowDescriptorSchema,
   ProviderOperationError,
   type ImageGenerationPort,
+  type ManagedTextGenerationPort,
   type AudioTranscriptionPort,
   type ModelDescriptor,
   type ProviderCapability,
@@ -62,6 +63,10 @@ export interface ProviderAdapterRegistration {
     model: ModelDescriptor,
     context: ProviderAdapterContext,
   ): ImageGenerationPort;
+  createManagedText?(
+    model: ModelDescriptor,
+    context: ProviderAdapterContext,
+  ): ManagedTextGenerationPort;
   createTranscription?(
     model: ModelDescriptor,
     context: ProviderAdapterContext,
@@ -110,6 +115,7 @@ export interface ImmutableProviderRegistrySnapshotOptions {
 interface FrozenRegistration {
   readonly connection: ProviderConnectionCapability;
   readonly createImage: ProviderAdapterRegistration["createImage"];
+  readonly createManagedText: ProviderAdapterRegistration["createManagedText"];
   readonly createSpeech: ProviderAdapterRegistration["createSpeech"];
   readonly createText: ProviderAdapterRegistration["createText"];
   readonly createTranscription: ProviderAdapterRegistration["createTranscription"];
@@ -242,6 +248,27 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
 
   resolveText(selection: CapabilitySelection): TextGenerationPort {
     return this.#resolveText("direct", selection);
+  }
+
+  resolveManagedText(selection: CapabilitySelection): ManagedTextGenerationPort {
+    return this.#resolveManagedText("direct", selection);
+  }
+
+  #resolveManagedText(
+    scope: ProviderInvocationScope,
+    selection: CapabilitySelection,
+  ): ManagedTextGenerationPort {
+    this.#assertUsable();
+    const resolved = this.#resolve(scope, selection);
+    const factory = resolved?.registration.createManagedText;
+    if (
+      scope !== "agent-interactive" ||
+      !canResolveCapability(resolved, "text", factory)
+    ) throw unavailable(selection, resolved);
+    return factory!(resolved.model, Object.freeze({
+      ...this.#context,
+      profile: resolved.profile,
+    }));
   }
 
   resolveTranscription(selection: CapabilitySelection): AudioTranscriptionPort {
@@ -425,6 +452,10 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
       resolveText: (selection: CapabilitySelection) => {
         assertLeaseUsable();
         return this.#resolveText(scope, selection);
+      },
+      resolveManagedText: (selection: CapabilitySelection) => {
+        assertLeaseUsable();
+        return this.#resolveManagedText(scope, selection);
       },
       resolveTranscription: (selection: CapabilitySelection) => {
         assertLeaseUsable();
@@ -747,6 +778,7 @@ function createRegistrations(
     registrations[profileId] = Object.freeze({
       connection,
       createImage: registration.createImage,
+      createManagedText: registration.createManagedText,
       createSpeech: registration.createSpeech,
       createText: registration.createText,
       createTranscription: registration.createTranscription,
