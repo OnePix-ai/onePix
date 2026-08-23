@@ -19,8 +19,9 @@ describe("loadProviderSettingsCatalog", () => {
     })).toThrow();
   });
 
-  it("returns strict version-4 settings unchanged without a migration write", () => {
+  it("returns strict version-5 settings unchanged", () => {
     const body = {
+      agent_defaults: {},
       defaults: {},
       profiles: [createProfileFromTemplate({
         alias: "Production",
@@ -28,12 +29,35 @@ describe("loadProviderSettingsCatalog", () => {
         template_id: "openai-compatible",
       })],
       revision: 7,
-      schema_version: 4,
+      schema_version: 5,
     } as const;
 
     const loaded = loadProviderSettingsCatalog(body);
 
     expect(loaded).toEqual(body);
+    expect(Object.isFrozen(loaded)).toBe(true);
+  });
+
+  it("migrates version-4 settings without a legacy catalog", () => {
+    const profile = createProfileFromTemplate({
+      alias: "Production",
+      profile_id: PROFILE_A,
+      template_id: "openai-compatible",
+    });
+    const loaded = loadProviderSettingsCatalog({
+      defaults: {},
+      profiles: [profile],
+      revision: 7,
+      schema_version: 4,
+    });
+
+    expect(loaded).toMatchObject({
+      agent_defaults: {},
+      defaults: {},
+      profiles: [profile],
+      revision: 7,
+      schema_version: 5,
+    });
     expect(Object.isFrozen(loaded)).toBe(true);
   });
 });

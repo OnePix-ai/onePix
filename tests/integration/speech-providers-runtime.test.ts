@@ -300,7 +300,8 @@ function snapshot(
     },
     profiles: [profile],
     revision,
-    schema_version: 4,
+    agent_defaults: {},
+    schema_version: 5,
   });
 }
 

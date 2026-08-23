@@ -23,7 +23,8 @@ const SNAPSHOT = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 1,
-  schema_version: 4,
+  agent_defaults: {},
+  schema_version: 5,
 });
 const ENVELOPE = {
   request_id: "provider_request_01j00000000000000000000000",

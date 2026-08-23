@@ -174,7 +174,7 @@ describe("PersistentProviderSettingsService", () => {
     });
   }
 
-  it("creates and reopens a strict empty version-4 snapshot", async () => {
+  it("creates and reopens a strict empty version-5 snapshot", async () => {
     const credentials = new CredentialIndex();
     const file = createAtomicFileAdapter(root, "providers.json");
     let profileSequence = 0;
@@ -187,10 +187,11 @@ describe("PersistentProviderSettingsService", () => {
     });
 
     expect(service.current()).toMatchObject({
+      agent_defaults: {},
       defaults: {},
       profiles: [],
       revision: 0,
-      schema_version: 4,
+      schema_version: 5,
     });
     expect(profileSequence).toBe(0);
     expect(credentials.checks).toEqual([]);
@@ -212,7 +213,7 @@ describe("PersistentProviderSettingsService", () => {
     expect(await readFile(join(root, "providers.json"))).toEqual(persistedBytes);
   });
 
-  it("loads current bytes without a startup write", async () => {
+  it("migrates version-4 bytes once during startup", async () => {
     const file = new GateFile();
     file.value = new TextEncoder().encode(JSON.stringify({
       defaults: {},
@@ -224,7 +225,12 @@ describe("PersistentProviderSettingsService", () => {
     const service = await createService(new CredentialIndex(), file);
 
     expect(service.current().revision).toBe(9);
-    expect(file.writes).toEqual([]);
+    expect(service.current()).toMatchObject({ agent_defaults: {}, schema_version: 5 });
+    expect(file.writes).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(file.writes[0]))).toMatchObject({
+      agent_defaults: {},
+      schema_version: 5,
+    });
   });
 
   it("rereads an exclusively initialized winner instead of overwriting it", async () => {
@@ -253,7 +259,7 @@ describe("PersistentProviderSettingsService", () => {
 
     expect(service.current().revision).toBe(11);
     expect(reads).toBe(2);
-    expect(ordinaryWrites).toBe(0);
+    expect(ordinaryWrites).toBe(1);
   });
 
   it("prepares a dormant named Ollama profile for atomic Utility composition", async () => {
@@ -451,10 +457,11 @@ describe("PersistentProviderSettingsService", () => {
     });
     expect(prepared.snapshot).toEqual(
       createProviderConfigSnapshot({
+        agent_defaults: {},
         defaults: {},
         profiles: [prepared.profile, ...dormantProfiles],
         revision: 1,
-        schema_version: 4,
+        schema_version: 5,
       }),
     );
   });

@@ -93,8 +93,10 @@ export {
   providerSnapshotIdSchema,
   safeProviderProfileSchema,
   safeProviderProfileV4Schema,
+  safeProviderProfileV5Schema,
   migrateProviderSnapshotBody,
   type ProviderCapabilityDefaults,
+  type ProviderAgentDefaults,
   type ExactProviderCapabilityDefaults,
   type ProviderConfigSnapshot,
   type ProviderConfigSnapshotBody,
@@ -104,6 +106,7 @@ export {
   type ProviderSnapshotId,
   type SafeProviderProfile,
   type SafeProviderProfileV4,
+  type SafeProviderProfileV5,
 } from "./snapshot.js";
 export {
   type ProviderRegistryLease,

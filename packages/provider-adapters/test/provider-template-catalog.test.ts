@@ -563,6 +563,7 @@ describe("provider template catalog", () => {
       );
 
       expect(migrated).toMatchObject({
+        agent_defaults: {},
         profiles: [{
           alias: created.display_name,
           credential_kind: created.credential_kind,
@@ -572,7 +573,7 @@ describe("provider template catalog", () => {
           template_version: 1,
         }],
         revision: 7,
-        schema_version: 4,
+        schema_version: 5,
       });
     },
   );

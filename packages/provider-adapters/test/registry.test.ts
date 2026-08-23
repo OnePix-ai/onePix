@@ -143,7 +143,8 @@ function snapshot(
       template_version: 1,
     })),
     revision,
-    schema_version: 4,
+    agent_defaults: {},
+    schema_version: 5,
   });
 }
 
@@ -285,7 +286,8 @@ describe("ImmutableProviderRegistrySnapshot", () => {
         template_version: 1,
       })),
       revision: 1,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const textA = {} as TextGenerationPort;
     const textB = {} as TextGenerationPort;
@@ -346,7 +348,8 @@ describe("ImmutableProviderRegistrySnapshot", () => {
         template_version: 1,
       }],
       revision: 1,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const registry = build(config, [{
       ...registration(configured),

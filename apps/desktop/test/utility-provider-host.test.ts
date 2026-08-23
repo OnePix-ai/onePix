@@ -105,7 +105,8 @@ function namedLlmSnapshot(
     defaults: {},
     profiles: NAMED_LLM_BINDINGS.map((_, index) => namedLlmProfile(index, enabled)),
     revision,
-    schema_version: 4,
+    agent_defaults: {},
+    schema_version: 5,
   });
 }
 
@@ -181,7 +182,8 @@ function snapshot(revision: number, modelId = `fixture-text-${revision}`): Provi
       template_version: 1,
     }],
     revision,
-    schema_version: 4,
+    agent_defaults: {},
+    schema_version: 5,
   });
 }
 
@@ -243,13 +245,15 @@ const DIRECT_SNAPSHOT_A = createProviderConfigSnapshot({
   } },
   profiles: [DIRECT_PROFILE],
   revision: 20,
-  schema_version: 4,
+  agent_defaults: {},
+  schema_version: 5,
 });
 const DIRECT_SNAPSHOT_B = createProviderConfigSnapshot({
   defaults: DIRECT_SNAPSHOT_A.defaults,
   profiles: DIRECT_SNAPSHOT_A.profiles,
   revision: 21,
-  schema_version: 4,
+  agent_defaults: {},
+  schema_version: 5,
 });
 const INCOMPATIBLE_CREDENTIAL_SNAPSHOT = createProviderConfigSnapshot({
   defaults: SNAPSHOT_A.defaults,
@@ -258,7 +262,8 @@ const INCOMPATIBLE_CREDENTIAL_SNAPSHOT = createProviderConfigSnapshot({
     credential_kind: "kling-access-secret",
   }],
   revision: 3,
-  schema_version: 4,
+  agent_defaults: {},
+  schema_version: 5,
 });
 const INVALID_SNAPSHOT = {
   ...SNAPSHOT_B,
@@ -295,7 +300,8 @@ const SNAPSHOT_WITH_DORMANT_RUNNINGHUB = createProviderConfigSnapshot({
   defaults: SNAPSHOT_A.defaults,
   profiles: [...SNAPSHOT_A.profiles, DORMANT_RUNNINGHUB_PROFILE],
   revision: 3,
-  schema_version: 4,
+  agent_defaults: {},
+  schema_version: 5,
 });
 
 class ManualClock implements ProviderSemaphoreClock {
@@ -509,7 +515,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles,
       revision: 701,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const speechRequests: ProviderHttpRequestInput[] = [];
     const { host, http } = hostHarness({
@@ -571,7 +578,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles: [profile],
       revision: 1,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
 
     await expect(host.prepareSnapshot(candidate)).resolves.toMatchObject({
@@ -587,7 +595,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles,
       revision: 702,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const { host, http } = hostHarness();
 
@@ -617,7 +626,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles,
       revision: 704,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const speechRequests: ProviderHttpRequestInput[] = [];
     const { host, http } = hostHarness({
@@ -663,7 +673,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles: [profile],
       revision: 705,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const speechRequests: ProviderHttpRequestInput[] = [];
     const { host, http } = hostHarness({
@@ -725,7 +736,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles: [profile],
       revision: 706,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     let body = new Uint8Array();
     let requests = 0;
@@ -787,7 +799,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles,
       revision: 703,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const speechRequests: ProviderHttpRequestInput[] = [];
     const releases: Array<(response: ProviderHttpResponse) => void> = [];
@@ -873,7 +886,8 @@ describe("UtilityProviderHost", () => {
       },
       profiles: [profile],
       revision: 73,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const http = new ScriptedHttp();
     http.operation = async () => ({
@@ -927,7 +941,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles: [profile],
       revision: 74,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const { host, http } = hostHarness();
     await host.applyStartupSnapshot(active);
@@ -954,7 +969,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles: [profile],
       revision: 75,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const http = new ScriptedHttp();
     http.operation = async () => ({
@@ -1023,7 +1039,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles: [profile],
       revision: 76,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const http = new ScriptedHttp();
     http.operation = async () => ({ body, headers: {}, status: 200 });
@@ -1052,7 +1069,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles: [profile],
       revision: 77,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const { host, http } = hostHarness();
     await host.applyStartupSnapshot(active);
@@ -1107,7 +1125,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles: [profile],
       revision: 78,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     let dependencyReads = 0;
     const dependencies = {
@@ -1148,7 +1167,8 @@ describe("UtilityProviderHost", () => {
         defaults: {},
         profiles: [profile],
         revision: 79,
-        schema_version: 4,
+        agent_defaults: {},
+        schema_version: 5,
       });
       const { host, http } = hostHarness();
       await host.applyStartupSnapshot(active);
@@ -1171,7 +1191,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles: [profile],
       revision: 80,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const http = new ScriptedHttp();
     const { host } = hostHarness({ http });
@@ -1207,7 +1228,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles,
       revision: 72,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const http = new ScriptedHttp();
     const releases: Array<(response: ProviderHttpResponse) => void> = [];
@@ -1279,7 +1301,8 @@ describe("UtilityProviderHost", () => {
       defaults: {},
       profiles,
       revision: 73,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const http = new ScriptedHttp();
     const releases: Array<(response: ProviderHttpResponse) => void> = [];
@@ -1357,7 +1380,8 @@ describe("UtilityProviderHost", () => {
         defaults: {},
         profiles: [candidate],
         revision: 80 + index,
-        schema_version: 4,
+        agent_defaults: {},
+        schema_version: 5,
       });
       await expect(host.applyStartupSnapshot(mismatched)).rejects.toMatchObject({
         code: "CONFIG_INVALID",

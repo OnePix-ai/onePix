@@ -198,7 +198,8 @@ function createHarness(options: { abortCollect?: AbortController } = {}) {
       ]),
     ],
     revision: 1,
-    schema_version: 4,
+    agent_defaults: {},
+    schema_version: 5,
   });
   const characterBytes = new Uint8Array([1, 2, 3]);
   const productBytes = new Uint8Array([4, 5, 6]);
@@ -470,7 +471,8 @@ describe("Utility Digital Human services", () => {
         },
       ],
       revision: 2,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const resolveText = vi.fn((selection: CapabilitySelection) => {
       assertDirectCapability(snapshot, selection, "text");

@@ -154,7 +154,8 @@ describe("Utility AssetBased services", () => {
       defaults: {},
       profiles: [providerProfile([providerModel("vision-model", ["vision"])])],
       revision: 1,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const analyze = vi.fn();
     const resolveVision = vi.fn(() => ({ analyze }));
@@ -338,7 +339,8 @@ describe("Utility AssetBased services", () => {
         providerProfile(models, stagingProfileId, "Fixture Staging"),
       ],
       revision: 1,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const sourceBytes = new Uint8Array([1, 2, 3]);
     const providerBytes = new Uint8Array([4, 5, 6]);

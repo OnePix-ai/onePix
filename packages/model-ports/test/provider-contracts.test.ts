@@ -7,6 +7,7 @@ import {
   type ProviderSnapshotMigrationCatalog,
   type SafeProviderProfile,
   type SafeProviderProfileV4,
+  type SafeProviderProfileV5,
   type WorkflowDescriptor,
   type WorkflowExecutionPort,
   modelDescriptorSchema,
@@ -21,6 +22,7 @@ import {
   providerTemplateSchema,
   safeProviderProfileSchema,
   safeProviderProfileV4Schema,
+  safeProviderProfileV5Schema,
   workflowIdSchema,
   workflowDescriptorSchema,
 } from "@onepix/model-ports";
@@ -119,7 +121,77 @@ function legacyV3Profile(input: {
   };
 }
 
+function enabledTextProfile(): SafeProviderProfileV4 {
+  return safeProviderProfileV4Schema.parse({
+    ...v4ProfileIdentity("Text", "openai-compatible"),
+    adapter: textModel.adapter,
+    credential_kind: "bearer",
+    credential_ref: "credential_01j00000000000000000000000",
+    display_name: "Text",
+    enabled: true,
+    endpoint: { kind: "https", origin: "https://provider.example", proxy: null },
+    limits,
+    models: [textModel],
+    profile_id: "provider_profile_01j00000000000000000000000",
+    provider_id: "openai-compatible",
+    result_origins: ["https://provider.example"],
+  }) as SafeProviderProfileV4;
+}
+
 describe("provider contracts", () => {
+  it("advances canonical snapshots to V5 with separate Agent planning defaults", () => {
+    const profile = enabledTextProfile();
+    const selection = {
+      model_id: textModel.model_id,
+      profile_id: profile.profile_id,
+      provider_id: profile.provider_id,
+    };
+    const body = {
+      agent_defaults: { planning: selection },
+      defaults: { text: selection },
+      profiles: [profile],
+      revision: 4,
+      schema_version: 5,
+    } as const;
+
+    expect(providerConfigSnapshotBodySchema.parse(body)).toEqual(body);
+    expect(safeProviderProfileV5Schema.parse(profile)).toEqual(profile);
+    expectTypeOf<SafeProviderProfileV5>().toEqualTypeOf<SafeProviderProfileV4>();
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      ...body,
+      agent_defaults: { planning: selection, unknown: true },
+    })).toThrow();
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      ...body,
+      agent_defaults: {
+        planning: { ...selection, model_id: "missing-model" },
+      },
+    })).toThrow();
+  });
+
+  it("migrates a V4 body once without a legacy catalog", () => {
+    const profile = enabledTextProfile();
+    const selection = {
+      model_id: textModel.model_id,
+      profile_id: profile.profile_id,
+      provider_id: profile.provider_id,
+    };
+    const defaults = { text: selection };
+
+    expect(migrateProviderSnapshotBody({
+      defaults,
+      profiles: [profile],
+      revision: 4,
+      schema_version: 4,
+    })).toEqual({
+      agent_defaults: { planning: selection },
+      defaults,
+      profiles: [profile],
+      revision: 4,
+      schema_version: 5,
+    });
+  });
+
   it("accepts only sorted unique provider invocation scopes", () => {
     const template = {
       capabilities: ["text"],
@@ -226,7 +298,8 @@ describe("provider contracts", () => {
 
     const migrated = migrateProviderSnapshotBody(body, TEST_MIGRATION_CATALOG);
 
-    expect(migrated.schema_version).toBe(4);
+    expect(migrated.schema_version).toBe(5);
+    expect(migrated.agent_defaults.planning).toEqual(migrated.defaults.text);
     expect(migrated.profiles.map(({ alias }) => alias)).toEqual([
       "OpenAI-compatible Text",
       "Local ComfyUI",
@@ -435,6 +508,7 @@ describe("provider contracts", () => {
     };
 
     expect(migrateProviderSnapshotBody(v1Body, TEST_MIGRATION_CATALOG)).toEqual({
+      agent_defaults: {},
       defaults: v1Body.defaults,
       profiles: [{
         adapter: v1Body.profiles[0]!.adapter,
@@ -458,7 +532,7 @@ describe("provider contracts", () => {
         template_version: 1,
       }],
       revision: 7,
-      schema_version: 4,
+      schema_version: 5,
     });
   });
 
@@ -503,7 +577,7 @@ describe("provider contracts", () => {
         credential_kind: "none",
         result_origins: [],
       }],
-      schema_version: 4,
+      schema_version: 5,
     });
     expect(migrated.profiles[1]).not.toHaveProperty("credential_ref");
   });
@@ -1095,6 +1169,7 @@ describe("provider contracts", () => {
       result_origins: ["https://provider.example"],
     });
     expect(providerConfigSnapshotBodySchema.parse({
+      agent_defaults: {},
       defaults: {
         text: {
           model_id: textModel.model_id,
@@ -1104,13 +1179,14 @@ describe("provider contracts", () => {
       },
       profiles: [profile],
       revision: 1,
-      schema_version: 4,
+      schema_version: 5,
     }).profiles).toHaveLength(1);
     expect(() => safeProviderProfileV4Schema.parse({
       ...profile,
       api_key: "must-not-cross",
     })).toThrow();
     expect(() => providerConfigSnapshotBodySchema.parse({
+      agent_defaults: {},
       defaults: {
         text: {
           model_id: "missing",
@@ -1120,7 +1196,7 @@ describe("provider contracts", () => {
       },
       profiles: [profile],
       revision: 1,
-      schema_version: 4,
+      schema_version: 5,
     })).toThrow();
   });
 
@@ -1151,6 +1227,7 @@ describe("provider contracts", () => {
     expect(safeProviderProfileV4Schema.parse(disabledProfile).enabled).toBe(false);
     expect(() => safeProviderProfileV4Schema.parse({ ...disabledProfile, enabled: true })).toThrow();
     expect(() => providerConfigSnapshotBodySchema.parse({
+      agent_defaults: {},
       defaults: {
         text: {
           model_id: textModel.model_id,
@@ -1160,7 +1237,7 @@ describe("provider contracts", () => {
       },
       profiles: [disabledProfile],
       revision: 1,
-      schema_version: 4,
+      schema_version: 5,
     })).toThrow();
   });
 
@@ -1216,6 +1293,7 @@ describe("provider contracts", () => {
     ];
 
     expect(providerConfigSnapshotBodySchema.parse({
+      agent_defaults: {},
       defaults: {
         text: {
           model_id: textModel.model_id,
@@ -1225,7 +1303,7 @@ describe("provider contracts", () => {
       },
       profiles,
       revision: 1,
-      schema_version: 4,
+      schema_version: 5,
     }).profiles).toHaveLength(2);
   });
 
@@ -1264,6 +1342,7 @@ describe("provider contracts", () => {
     });
 
     expect(providerConfigSnapshotBodySchema.parse({
+      agent_defaults: {},
       defaults: {
         text: {
           model_id: textModel.model_id,
@@ -1273,9 +1352,10 @@ describe("provider contracts", () => {
       },
       profiles: [firstProfile, secondProfile],
       revision: 1,
-      schema_version: 4,
+      schema_version: 5,
     }).defaults.text?.profile_id).toBe(firstProfile.profile_id);
     expect(() => providerConfigSnapshotBodySchema.parse({
+      agent_defaults: {},
       defaults: {
         text: {
           model_id: textModel.model_id,
@@ -1285,7 +1365,7 @@ describe("provider contracts", () => {
       },
       profiles: [firstProfile, secondProfile],
       revision: 1,
-      schema_version: 4,
+      schema_version: 5,
     })).toThrow();
   });
 
@@ -1315,10 +1395,11 @@ describe("provider contracts", () => {
     });
 
     expect(() => providerConfigSnapshotBodySchema.parse({
+      agent_defaults: {},
       defaults: {},
       profiles: [profile, { ...profile, display_name: "Duplicate Text" }],
       revision: 1,
-      schema_version: 4,
+      schema_version: 5,
     })).toThrow();
   });
 
@@ -1372,6 +1453,7 @@ describe("provider contracts", () => {
     });
 
     expect(providerConfigSnapshotSchema.parse({
+      agent_defaults: {},
       defaults: {
         text: {
           model_id: textModel.model_id,
@@ -1381,7 +1463,7 @@ describe("provider contracts", () => {
       },
       profiles: [profile],
       revision: 1,
-      schema_version: 4,
+      schema_version: 5,
       snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
     }).snapshot_id).toHaveLength("provider_snapshot_".length + 64);
   });

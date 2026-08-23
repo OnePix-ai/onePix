@@ -100,7 +100,8 @@ describe("projectRendererCapabilityCatalog", () => {
       },
       profiles: [profile],
       revision: 1,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
 
     const catalog = createE2eRendererCapabilityCatalog(snapshot);
@@ -134,7 +135,8 @@ describe("projectRendererCapabilityCatalog", () => {
       defaults: { text: selection },
       profiles: [first, second],
       revision: 2,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
 
     const projected = projectRendererCapabilityCatalog(snapshot, []);
@@ -183,7 +185,8 @@ describe("projectRendererCapabilityCatalog", () => {
       defaults: {},
       profiles: [profile],
       revision: 3,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
 
     expect(projectRendererCapabilityCatalog(snapshot, []).entries).toEqual([

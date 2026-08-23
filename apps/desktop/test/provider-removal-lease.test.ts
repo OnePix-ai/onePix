@@ -22,7 +22,8 @@ const SNAPSHOT = createProviderConfigSnapshot({
     template_id: "openai-compatible",
   })],
   revision: 1,
-  schema_version: 4,
+  agent_defaults: {},
+  schema_version: 5,
 });
 
 class ManualTimer {

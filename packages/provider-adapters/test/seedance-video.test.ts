@@ -112,7 +112,7 @@ function snapshot(profile = PROFILE): ProviderConfigSnapshot {
       profile_id: profile.profile_id,
       provider_id: profile.provider_id,
     } },
-    profiles: [profile], revision: 14, schema_version: 4,
+    agent_defaults: {}, profiles: [profile], revision: 14, schema_version: 5,
   });
 }
 

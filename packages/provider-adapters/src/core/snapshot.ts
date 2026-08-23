@@ -25,6 +25,7 @@ export function createProviderConfigSnapshot(
 export function verifyProviderConfigSnapshot(value: unknown): ProviderConfigSnapshot {
   const snapshot = providerConfigSnapshotSchema.parse(value) as ProviderConfigSnapshot;
   const canonical = createProviderConfigSnapshot({
+    agent_defaults: snapshot.agent_defaults,
     defaults: snapshot.defaults,
     profiles: snapshot.profiles,
     revision: snapshot.revision,

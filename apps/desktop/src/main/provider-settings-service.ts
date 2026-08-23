@@ -157,6 +157,7 @@ implements PersistentProviderSettingsServiceContract {
         const parsed: unknown = JSON.parse(
           new TextDecoder("utf-8", { fatal: true }).decode(encoded),
         );
+        const requiresMigrationWrite = hasSnapshotSchemaVersion(parsed, 4);
         const templateById = options.templateById ?? providerTemplateById;
         const body = loadProviderSettingsCatalog(parsed, (profile) =>
           assertProfileMatchesProviderTemplate(
@@ -165,17 +166,26 @@ implements PersistentProviderSettingsServiceContract {
           )
         );
         const snapshot = deepFreeze(options.createSnapshot(body));
+        if (requiresMigrationWrite) {
+          try {
+            await options.file.writeAtomic(encodeSnapshotBody(snapshot));
+          } catch {
+            throw persistenceFailure();
+          }
+        }
         return new PersistentProviderSettingsService(options, snapshot);
-      } catch {
+      } catch (error) {
+        if (error instanceof ProviderSettingsServiceError) throw error;
         throw invalidSettings();
       }
     }
 
     const initialBody: ProviderConfigSnapshotBody = {
+      agent_defaults: {},
       defaults: {},
       profiles: [],
       revision: 0,
-      schema_version: 4,
+      schema_version: 5,
     };
     try {
       const initial = deepFreeze(options.createSnapshot(initialBody));
@@ -192,14 +202,20 @@ implements PersistentProviderSettingsServiceContract {
       const parsed: unknown = JSON.parse(
         new TextDecoder("utf-8", { fatal: true }).decode(winner),
       );
+      const requiresMigrationWrite = hasSnapshotSchemaVersion(parsed, 4);
       const templateById = options.templateById ?? providerTemplateById;
       const body = loadProviderSettingsCatalog(parsed, (profile) =>
         assertProfileMatchesProviderTemplate(profile, templateById(profile.template_id))
       );
-      return new PersistentProviderSettingsService(
-        options,
-        deepFreeze(options.createSnapshot(body)),
-      );
+      const snapshot = deepFreeze(options.createSnapshot(body));
+      if (requiresMigrationWrite) {
+        try {
+          await options.file.writeAtomic(encodeSnapshotBody(snapshot));
+        } catch {
+          throw persistenceFailure();
+        }
+      }
+      return new PersistentProviderSettingsService(options, snapshot);
     } catch (error) {
       if (error instanceof ProviderSettingsServiceError) throw error;
       throw invalidSettings();
@@ -357,10 +373,11 @@ implements PersistentProviderSettingsServiceContract {
         profiles[existingIndex] = profile;
       }
       return this.#prepareCandidate(profile, {
+        agent_defaults: this.#current.agent_defaults,
         defaults: updateDefaults(this.#current.defaults, profile),
         profiles,
         revision: this.#current.revision + 1,
-        schema_version: 4,
+        schema_version: 5,
       }, "upsert");
     } catch {
       throw invalidSettings();
@@ -407,10 +424,11 @@ implements PersistentProviderSettingsServiceContract {
         profile_id: profileId,
       });
       return this.#prepareCandidate(profile, {
+        agent_defaults: this.#current.agent_defaults,
         defaults: this.#current.defaults,
         profiles: [...this.#current.profiles, profile],
         revision: this.#current.revision + 1,
-        schema_version: 4,
+        schema_version: 5,
       }, "create");
     } catch (error) {
       if (error instanceof ProviderSettingsServiceError) throw error;
@@ -449,10 +467,11 @@ implements PersistentProviderSettingsServiceContract {
       const profiles = [...this.#current.profiles];
       profiles[existingIndex] = profile;
       return this.#prepareCandidate(profile, {
+        agent_defaults: this.#current.agent_defaults,
         defaults: this.#current.defaults,
         profiles,
         revision: this.#current.revision + 1,
-        schema_version: 4,
+        schema_version: 5,
       }, "attach-credential");
     } catch (error) {
       if (error instanceof ProviderSettingsServiceError) throw error;
@@ -493,10 +512,11 @@ implements PersistentProviderSettingsServiceContract {
       const profiles = [...this.#current.profiles];
       profiles[existingIndex] = profile;
       return this.#prepareCandidate(profile, {
+        agent_defaults: this.#current.agent_defaults,
         defaults: this.#current.defaults,
         profiles,
         revision: this.#current.revision + 1,
-        schema_version: 4,
+        schema_version: 5,
       }, "update");
     } catch (error) {
       if (error instanceof ProviderSettingsServiceError) throw error;
@@ -536,10 +556,11 @@ implements PersistentProviderSettingsServiceContract {
       const profiles = [...this.#current.profiles];
       profiles[existingIndex] = profile;
       return this.#prepareCandidate(profile, {
+        agent_defaults: this.#current.agent_defaults,
         defaults: this.#current.defaults,
         profiles,
         revision: this.#current.revision + 1,
-        schema_version: 4,
+        schema_version: 5,
       }, "model-refresh");
     } catch (error) {
       if (
@@ -589,13 +610,14 @@ implements PersistentProviderSettingsServiceContract {
           : { workflow_id: command.workflow_id }),
       };
       return this.#prepareCandidate(profile, {
+        agent_defaults: this.#current.agent_defaults,
         defaults: {
           ...this.#current.defaults,
           [command.capability]: selection,
         },
         profiles: this.#current.profiles,
         revision: this.#current.revision + 1,
-        schema_version: 4,
+        schema_version: 5,
       }, "defaults");
     } catch (error) {
       if (error instanceof ProviderSettingsServiceError) throw error;
@@ -624,12 +646,13 @@ implements PersistentProviderSettingsServiceContract {
         );
       }
       return this.#prepareCandidate(profile, {
+        agent_defaults: this.#current.agent_defaults,
         defaults: this.#current.defaults,
         profiles: this.#current.profiles.filter(
           ({ profile_id }) => profile_id !== profile.profile_id,
         ),
         revision: this.#current.revision + 1,
-        schema_version: 4,
+        schema_version: 5,
       }, "remove");
     } catch (error) {
       if (error instanceof ProviderSettingsServiceError) throw error;
@@ -1149,11 +1172,20 @@ function snapshotBody(
   snapshot: ProviderConfigSnapshot,
 ): ProviderConfigSnapshotBody {
   return {
+    agent_defaults: snapshot.agent_defaults,
     defaults: snapshot.defaults,
     profiles: snapshot.profiles,
     revision: snapshot.revision,
-    schema_version: 4,
+    schema_version: 5,
   };
+}
+
+function hasSnapshotSchemaVersion(value: unknown, version: number): boolean {
+  return value !== null &&
+    typeof value === "object" &&
+    Object.getPrototypeOf(value) === Object.prototype &&
+    Object.prototype.hasOwnProperty.call(value, "schema_version") &&
+    (value as { readonly schema_version?: unknown }).schema_version === version;
 }
 
 function migrateLegacyUpsertProfile(

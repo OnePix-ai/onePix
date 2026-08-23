@@ -54,6 +54,7 @@ const fixtureTextSelection = Object.freeze({
 const fixtureSpeechSelection = fixtureTextSelection;
 
 const snapshot = deepFreeze(providerConfigSnapshotSchema.parse({
+  agent_defaults: {},
   defaults: {
     speech: fixtureSpeechSelection,
     text: fixtureTextSelection,
@@ -79,7 +80,7 @@ const snapshot = deepFreeze(providerConfigSnapshotSchema.parse({
     ),
   ],
   revision: 1,
-  schema_version: 4,
+  schema_version: 5,
   snapshot_id: fixtureSnapshotId,
 })) as ProviderConfigSnapshot;
 

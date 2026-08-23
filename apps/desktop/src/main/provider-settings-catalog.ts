@@ -1,4 +1,5 @@
 import {
+  migrateProviderSnapshotBody,
   providerConfigSnapshotBodySchema,
   type ProviderConfigSnapshotBody,
 } from "@onepix/model-ports";
@@ -12,8 +13,9 @@ export function loadProviderSettingsCatalog(
   value: unknown,
   assertProfile: ProfileAuthority = assertProfileMatchesTemplate,
 ): ProviderConfigSnapshotBody {
+  const migrated = migrateProviderSnapshotBody(value);
   return cloneAndFreeze(templateConsistentBody(
-    providerConfigSnapshotBodySchema.parse(value) as ProviderConfigSnapshotBody,
+    migrated,
     assertProfile,
   ));
 }

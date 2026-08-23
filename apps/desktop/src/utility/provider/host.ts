@@ -1155,7 +1155,8 @@ function emptySnapshot(): ProviderConfigSnapshot {
     defaults: {},
     profiles: [],
     revision: 0,
-    schema_version: 4,
+    agent_defaults: {},
+    schema_version: 5,
   });
 }
 

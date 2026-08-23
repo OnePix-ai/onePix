@@ -106,7 +106,8 @@ function snapshot(selectedProfile: SafeProviderProfileV4 = profile()): ProviderC
     },
     profiles: [selectedProfile],
     revision: 7,
-    schema_version: 4,
+    agent_defaults: {},
+    schema_version: 5,
   });
 }
 

@@ -1620,6 +1620,7 @@ function createHarness(options: {
     },
     providerSettings: {
       current: () => ({
+        agent_defaults: {},
         defaults: {
           text: {
             model_id: "gpt-4.1-mini",
@@ -1629,7 +1630,7 @@ function createHarness(options: {
         },
         profiles: [currentProviderProfile],
         revision: 1,
-        schema_version: 4 as const,
+        schema_version: 5 as const,
         snapshot_id: `provider_snapshot_${"a".repeat(64)}` as const,
       }),
       list: () => [currentProviderProfile],
@@ -2647,7 +2648,8 @@ describe("registerIpcHandlers", () => {
       defaults: {},
       profiles: [COMFYUI_PROFILE],
       revision: 1,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     await host.applyStartupSnapshot(activeSnapshot);
     const oldLease = host.retainCurrent();
@@ -2750,7 +2752,8 @@ describe("registerIpcHandlers", () => {
         defaults: {},
         profiles: [],
         revision: 2,
-        schema_version: 4,
+        agent_defaults: {},
+        schema_version: 5,
       }));
       await expect(api.providers.workflowCatalog()).resolves.toEqual([]);
       expect(harness.utility.commands.filter(({ type }) => type === "task.start"))
@@ -3377,7 +3380,8 @@ describe("registerIpcHandlers", () => {
       defaults: {},
       profiles: [disabledProfile],
       revision: 4,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
       snapshot_id: oldSnapshotId,
     };
     const newSnapshot: ProviderConfigSnapshot = {

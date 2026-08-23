@@ -993,7 +993,8 @@ describe("registration and models probe", () => {
       defaults: { text: TEXT_REQUEST.selection },
       profiles: [PROFILE],
       revision: 1,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
     const registry = new ImmutableProviderRegistrySnapshot({
       concurrency,

@@ -189,10 +189,11 @@ function parseGenerationRequest(
 function fixtureLease(): ProviderRegistryLease {
   const snapshot: ProviderConfigSnapshot = deepFreeze(
     providerConfigSnapshotSchema.parse({
+      agent_defaults: {},
       defaults: {},
       profiles: [fixtureProfile()],
       revision: 1,
-      schema_version: 4,
+      schema_version: 5,
       snapshot_id: fixtureSnapshotId,
     }),
   );

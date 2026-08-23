@@ -276,7 +276,8 @@ function snapshot(
       template_version: 1,
     }],
     revision,
-    schema_version: 4,
+    agent_defaults: {},
+    schema_version: 5,
   });
 }
 
@@ -284,7 +285,8 @@ const snapshotWithoutCapability = createProviderConfigSnapshot({
   defaults: {},
   profiles: [],
   revision: 103,
-  schema_version: 4,
+  agent_defaults: {},
+  schema_version: 5,
 });
 
 function taskRun(taskId: TaskId) {

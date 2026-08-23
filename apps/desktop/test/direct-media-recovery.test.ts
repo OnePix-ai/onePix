@@ -83,7 +83,8 @@ function snapshot(selectedProfile: SafeProviderProfileV4): ProviderConfigSnapsho
     },
     profiles: [selectedProfile],
     revision: 7,
-    schema_version: 4,
+    agent_defaults: {},
+    schema_version: 5,
   });
 }
 
@@ -179,7 +180,8 @@ function klingRecovery(
     },
     profiles: [klingProfile],
     revision: 4,
-    schema_version: 4,
+    agent_defaults: {},
+    schema_version: 5,
   });
   return createDirectMediaTaskRecovery({
     credential_ref: CREDENTIAL_REF,
@@ -290,7 +292,8 @@ describe("UtilityDirectMediaRecoveryService", () => {
       },
       profiles: [{ ...otherProfile, display_name: "Different snapshot" }],
       revision: 8,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
 
     for (const [candidate, oldSnapshot] of [
@@ -351,7 +354,8 @@ describe("UtilityDirectMediaRecoveryService", () => {
       },
       profiles: [exact.profile.value],
       revision: 4,
-      schema_version: 4,
+      agent_defaults: {},
+      schema_version: 5,
     });
 
     await expect(discoveryService([missing]).discoverForTaskSnapshot({

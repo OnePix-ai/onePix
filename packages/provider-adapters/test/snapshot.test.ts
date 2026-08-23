@@ -8,10 +8,11 @@ import {
 import type { StrictJsonRecord } from "@onepix/model-ports";
 
 const BODY = {
+  agent_defaults: {},
   defaults: {},
   profiles: [],
   revision: 1,
-  schema_version: 4,
+  schema_version: 5,
 } as const;
 
 function profileWithJson(
@@ -59,15 +60,16 @@ describe("provider configuration snapshots", () => {
   it("derives the full snapshot id from canonical safe content", () => {
     const first = createProviderConfigSnapshot(BODY);
     const second = createProviderConfigSnapshot({
+      agent_defaults: { ...BODY.agent_defaults },
       profiles: [...BODY.profiles],
       defaults: { ...BODY.defaults },
       revision: BODY.revision,
-      schema_version: 4,
+      schema_version: 5,
     });
 
     expect(first).toEqual(second);
     expect(first.snapshot_id).toBe(
-      "provider_snapshot_ad530365ca32f9ef4497e193e2a7ceacc05214da949aa69442a4f1bd3918173b",
+      "provider_snapshot_d3dbbcff6815e34d72a054822be395c373154fd757b5d751fdb3c5c200a1576d",
     );
     expect(first.snapshot_id).toMatch(/^provider_snapshot_[a-f0-9]{64}$/u);
     expect(Object.isFrozen(first.defaults)).toBe(true);
