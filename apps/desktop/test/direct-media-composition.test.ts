@@ -120,6 +120,7 @@ describe("Utility direct-media composition", () => {
         "video", "video", "video",
       ],
     ]);
+    expect(registrations.at(-1)?.createTranscription).toBeTypeOf("function");
     expect(policies).toEqual([
       "base64-only",
       "base64-only",

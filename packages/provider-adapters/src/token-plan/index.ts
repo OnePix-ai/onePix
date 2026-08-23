@@ -1,4 +1,14 @@
 export {
+  buildTokenPlanAsrRequest,
+  parseTokenPlanAsrResponse,
+  tokenPlanAsrFormatForContentType,
+  tokenPlanAsrResponseSchema,
+} from "./asr-codec.js";
+export {
+  TokenPlanAsrAdapter,
+  type TokenPlanAsrAdapterDependencies,
+} from "./asr-adapter.js";
+export {
   listTokenPlanModelBindings,
   TOKEN_PLAN_ADAPTER,
   TOKEN_PLAN_CHAT_BASE_PATH,

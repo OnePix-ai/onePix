@@ -1,0 +1,136 @@
+import { z } from "zod";
+
+import {
+  audioTranscriptionResultSchema,
+  type AudioTranscriptionRequest,
+  type AudioTranscriptionResult,
+  type StrictJsonRecord,
+} from "@onepix/model-ports";
+
+import { parseBoundedProviderJson } from "../llm/response.js";
+import type { ProviderHttpResponse } from "../http/contracts.js";
+import type { SafeProviderProfileV4 } from "@onepix/model-ports";
+
+const MAX_TOKEN_PLAN_ASR_CONTEXT_CHARACTERS = 400;
+const MAX_TOKEN_PLAN_ASR_LANGUAGE_HINTS = 4;
+
+const wordSchema = z.object({
+  begin_time: z.number().int().safe().nonnegative(),
+  end_time: z.number().int().safe().nonnegative(),
+  fixed: z.boolean(),
+  punctuation: z.string().max(32),
+  text: z.string().max(4_096),
+}).strict().superRefine((word, context) => {
+  if (word.end_time < word.begin_time) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "ASR word time range is invalid",
+      path: ["end_time"],
+    });
+  }
+});
+
+export const tokenPlanAsrResponseSchema = z.object({
+  output: z.object({
+    sentence: z.object({
+      begin_time: z.number().int().safe().nonnegative(),
+      channel_id: z.number().int().safe().nonnegative(),
+      end_time: z.number().int().safe().nonnegative(),
+      sentence_end: z.literal(true),
+      sentence_id: z.number().int().safe().positive(),
+      text: z.string().min(1).max(100_000),
+      words: z.array(wordSchema).max(100_000),
+    }).strict(),
+    text: z.string().min(1).max(100_000),
+  }).strict(),
+  request_id: z.string().min(1).max(256),
+  usage: z.object({
+    duration: z.number().int().safe().nonnegative(),
+  }).strict(),
+}).strict().superRefine((value, context) => {
+  if (value.output.sentence.text !== value.output.text) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "ASR transcript fields must agree",
+      path: ["output", "text"],
+    });
+  }
+  if (value.output.sentence.end_time < value.output.sentence.begin_time) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "ASR sentence time range is invalid",
+      path: ["output", "sentence", "end_time"],
+    });
+  }
+});
+
+export function buildTokenPlanAsrRequest(
+  request: AudioTranscriptionRequest,
+  dataUrl: string,
+  contentType: string,
+): StrictJsonRecord {
+  if (
+    request.language_hints.length > MAX_TOKEN_PLAN_ASR_LANGUAGE_HINTS ||
+    (request.prompt !== undefined &&
+      request.prompt.length > MAX_TOKEN_PLAN_ASR_CONTEXT_CHARACTERS)
+  ) throw new TypeError("Token Plan ASR request is invalid");
+  const format = tokenPlanAsrFormatForContentType(contentType);
+  return {
+    input: {
+      messages: [
+        ...(request.prompt === undefined
+          ? []
+          : [{
+              content: [{ text: request.prompt, type: "input_text" }],
+              role: "user",
+            }]),
+        {
+          content: [{
+            input_audio: { data: dataUrl },
+            type: "input_audio",
+          }],
+          role: "user",
+        },
+      ],
+    },
+    model: request.selection.model_id,
+    parameters: {
+      format,
+      ...(request.language_hints.length === 0
+        ? {}
+        : { language_hints: request.language_hints }),
+    },
+  };
+}
+
+export function parseTokenPlanAsrResponse(
+  profile: SafeProviderProfileV4,
+  response: ProviderHttpResponse,
+): AudioTranscriptionResult {
+  const parsed = tokenPlanAsrResponseSchema.parse(
+    parseBoundedProviderJson(response.body),
+  );
+  return audioTranscriptionResultSchema.parse({
+    adapter: profile.adapter,
+    diagnostics: [],
+    transcript: parsed.output.text,
+  });
+}
+
+const formats = {
+  "audio/aac": "aac",
+  "audio/flac": "flac",
+  "audio/mp4": "m4a",
+  "audio/mpeg": "mp3",
+  "audio/ogg": "ogg",
+  "audio/opus": "opus",
+  "audio/wav": "wav",
+  "audio/webm": "webm",
+  "audio/x-wav": "wav",
+} as const;
+
+export function tokenPlanAsrFormatForContentType(contentType: string): string {
+  const format = formats[contentType as keyof typeof formats];
+  if (format === undefined) throw new TypeError("Token Plan ASR content type is invalid");
+  return format;
+}

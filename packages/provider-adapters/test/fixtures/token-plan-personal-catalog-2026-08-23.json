@@ -98,7 +98,7 @@
       "protocols": ["dashscope-speech-synthesizer"]
     },
     {
-      "capabilities": ["speech"],
+      "capabilities": ["transcription"],
       "harness_tools": [],
       "input_modalities": ["audio"],
       "model_id": "qwen-audio-3.0-asr-flash",

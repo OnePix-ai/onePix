@@ -38,6 +38,7 @@ const MEDIA_MODEL_IDS = [
   "happyhorse-1.1-r2v",
   "happyhorse-1.1-t2v",
   "qwen-audio-3.0-tts-plus",
+  "qwen-audio-3.0-asr-flash",
   "qwen-image-3.0-pro",
   "wan2.7-image",
   "wan2.7-image-pro",
@@ -50,13 +51,20 @@ describe("Token Plan Personal catalog", () => {
     expect(evidence.models).toHaveLength(17);
     expect(new Set(evidence.models.map(({ model_id }) => model_id)).size).toBe(17);
     expect(new Set(evidence.models.flatMap(({ capabilities }) => capabilities)))
-      .toEqual(new Set(["image", "speech", "text", "video", "vision"]));
+      .toEqual(new Set([
+        "image",
+        "speech",
+        "text",
+        "transcription",
+        "video",
+        "vision",
+      ]));
     expect(evidence.sources.every((source) =>
       source.startsWith("https://help.aliyun.com/zh/model-studio/")
     )).toBe(true);
   });
 
-  it("publishes the reviewed text, vision, image, video, and TTS bindings", () => {
+  it("publishes the reviewed text, vision, image, video, TTS, and ASR bindings", () => {
     const bindings = listTokenPlanModelBindings();
 
     expect(bindings.map(({ model_id }) => model_id)).toEqual(
@@ -87,7 +95,14 @@ describe("Token Plan Personal catalog", () => {
     const template = providerTemplateById("aliyun-token-plan-personal");
 
     expect(template).toMatchObject({
-      capabilities: ["text", "vision", "image", "video", "speech"],
+      capabilities: [
+        "text",
+        "vision",
+        "image",
+        "video",
+        "speech",
+        "transcription",
+      ],
       display_name: "Alibaba Cloud Model Studio Token Plan Personal",
       editable_fields: [],
       invocation_scopes: ["agent-interactive"],
@@ -114,6 +129,7 @@ describe("Token Plan Personal catalog", () => {
         "happyhorse-1.1-i2v",
         "happyhorse-1.1-r2v",
         "happyhorse-1.1-t2v",
+        "qwen-audio-3.0-asr-flash",
         "qwen-audio-3.0-tts-plus",
         "qwen-image-3.0-pro",
         ...TEXT_AND_VISION_MODEL_IDS.slice(4),

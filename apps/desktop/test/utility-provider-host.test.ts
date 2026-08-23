@@ -645,7 +645,7 @@ describe("UtilityProviderHost", () => {
     expect(clock.timeoutCalls).toBe(0);
   });
 
-  it("composes Token Plan Text and Speech only into the Agent-scoped lease", async () => {
+  it("composes Token Plan Text, Speech, and ASR only into the Agent-scoped lease", async () => {
     const created = createProfileFromTemplate({
       alias: "My Token Plan",
       profile_id: PROFILE_ID,
@@ -666,6 +666,14 @@ describe("UtilityProviderHost", () => {
     )!;
     const speechSelection = {
       model_id: speechModel.model_id,
+      profile_id: profile.profile_id,
+      provider_id: profile.provider_id,
+    };
+    const transcriptionModel = profile.models.find(({ model_id }) =>
+      model_id === "qwen-audio-3.0-asr-flash"
+    )!;
+    const transcriptionSelection = {
+      model_id: transcriptionModel.model_id,
       profile_id: profile.profile_id,
       provider_id: profile.provider_id,
     };
@@ -738,9 +746,13 @@ describe("UtilityProviderHost", () => {
     expect(direct.catalog).toEqual([]);
     expect(() => direct.resolveText(selection)).toThrow(ProviderOperationError);
     expect(() => direct.resolveSpeech(speechSelection)).toThrow(ProviderOperationError);
+    expect(() => direct.resolveTranscription(transcriptionSelection))
+      .toThrow(ProviderOperationError);
     direct.release();
 
     const agent = host.retainAgentCurrent();
+    expect(agent.resolveTranscription(transcriptionSelection).transcribe)
+      .toBeTypeOf("function");
     await expect(agent.resolveText(selection).generate({
       correlation_id: "correlation_01j00000000000000000000000",
       max_output_tokens: 16,

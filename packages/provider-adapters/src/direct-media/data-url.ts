@@ -19,7 +19,7 @@ import type {
 } from "./materialization.js";
 
 export interface DirectMediaDataUrlInput {
-  readonly expected_kind: "image" | "video";
+  readonly expected_kind: "audio" | "image" | "video";
   readonly resource: GenerationResourceRef;
 }
 
@@ -94,16 +94,18 @@ export async function prepareDirectMediaDataUrls(
 }
 
 function matchesResolvedResource(
-  kind: "image" | "video",
+  kind: "audio" | "image" | "video",
   resource: PreparedResolvedResource,
   maxDecodedBytes: number,
 ): boolean {
   return Number.isSafeInteger(resource.size) &&
     resource.size > 0 &&
     resource.size <= maxDecodedBytes &&
-    (kind === "image"
-      ? IMAGE_MIME_TYPES.has(resource.content_type)
-      : VIDEO_MIME_TYPES.has(resource.content_type));
+    (kind === "audio"
+      ? AUDIO_MIME_TYPES.has(resource.content_type)
+      : kind === "image"
+        ? IMAGE_MIME_TYPES.has(resource.content_type)
+        : VIDEO_MIME_TYPES.has(resource.content_type));
 }
 
 function snapshotResolvedResource(
@@ -320,5 +322,16 @@ function raceWithStop<T>(
   ]);
 }
 
+const AUDIO_MIME_TYPES = new Set([
+  "audio/aac",
+  "audio/flac",
+  "audio/mp4",
+  "audio/mpeg",
+  "audio/ogg",
+  "audio/opus",
+  "audio/wav",
+  "audio/webm",
+  "audio/x-wav",
+]);
 const IMAGE_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 const VIDEO_MIME_TYPES = new Set(["video/mp4", "video/quicktime", "video/webm"]);

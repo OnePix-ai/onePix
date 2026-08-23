@@ -114,6 +114,14 @@ const tokenPlanModelBindings = Object.freeze([
     ["video"],
   ),
   binding(
+    "qwen-audio-3.0-asr-flash",
+    ["transcription"],
+    ["audio"],
+    ["dashscope-multimodal-generation"],
+    [],
+    ["text"],
+  ),
+  binding(
     "qwen-audio-3.0-tts-plus",
     ["speech"],
     ["text"],
@@ -215,6 +223,7 @@ export function tokenPlanPersonalTemplate(): ProviderTemplate {
     "happyhorse-1.1-i2v",
     "happyhorse-1.1-r2v",
     "happyhorse-1.1-t2v",
+    "qwen-audio-3.0-asr-flash",
     "qwen-audio-3.0-tts-plus",
     "qwen-image-3.0-pro",
     "qwen3.6-flash",
@@ -225,7 +234,14 @@ export function tokenPlanPersonalTemplate(): ProviderTemplate {
     "wan2.7-image-pro",
   ]);
   return providerTemplateSchema.parse({
-    capabilities: ["text", "vision", "image", "video", "speech"],
+    capabilities: [
+      "text",
+      "vision",
+      "image",
+      "video",
+      "speech",
+      "transcription",
+    ],
     display_name: "Alibaba Cloud Model Studio Token Plan Personal",
     editable_fields: [],
     invocation_scopes: ["agent-interactive"],

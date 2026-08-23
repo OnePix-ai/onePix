@@ -138,7 +138,14 @@ describe("Token Plan Text adapter", () => {
         .map(({ model_id }) => model_id));
     expect(registration.descriptor).toMatchObject({
       adapter: { id: "aliyun-token-plan", version: "1.0.0" },
-      capabilities: ["text", "vision", "image", "video", "speech"],
+      capabilities: [
+        "text",
+        "vision",
+        "image",
+        "video",
+        "speech",
+        "transcription",
+      ],
       provider_id: "aliyun-token-plan",
       transport_kinds: ["https"],
     });

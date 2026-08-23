@@ -51,6 +51,10 @@ import {
 } from "../tts/adapter.js";
 import { directTtsProtocolBindingForProfile } from "../tts/catalog.js";
 import { ProviderSpeechAdapter } from "../speech/provider-speech-adapter.js";
+import {
+  TokenPlanAsrAdapter,
+  type TokenPlanAsrAdapterDependencies,
+} from "./asr-adapter.js";
 
 export interface CreateTokenPlanRegistrationInput
   extends TokenPlanTextAdapterDependencies {
@@ -205,7 +209,7 @@ export function createTokenPlanRegistration(
       ...createTokenPlanVideoBindings(profile),
     ]);
     if (
-      profile.models.length !== 15 ||
+      profile.models.length !== 16 ||
       profile.models.some((model) =>
         model.adapter.id !== profile.adapter.id ||
         model.adapter.version !== profile.adapter.version ||
@@ -214,6 +218,7 @@ export function createTokenPlanRegistration(
           capability === "text" ||
           capability === "image" ||
           capability === "speech" ||
+          capability === "transcription" ||
           capability === "video"
         )
       )
@@ -277,6 +282,29 @@ export function createTokenPlanRegistration(
           model_id: model.model_id,
           provider_id: profile.provider_id,
         });
+      },
+      createTranscription(
+        modelValue: ModelDescriptor,
+        context: ProviderAdapterContext,
+      ) {
+        const model = assertOperationalContext(
+          context,
+          modelValue,
+          profile,
+          profileJson,
+          dependencies,
+        );
+        if (
+          !model.capabilities.includes("transcription") ||
+          model.model_id !== "qwen-audio-3.0-asr-flash"
+        ) throw invalidRegistration();
+        return new TokenPlanAsrAdapter(profile, model, {
+          clock: input.clock,
+          concurrency: dependencies.concurrency,
+          http: input.vision.http,
+          resources: input.vision.resources,
+          snapshot_id: dependencies.snapshot_id,
+        } satisfies TokenPlanAsrAdapterDependencies);
       },
       createImage(
         modelValue: ModelDescriptor,
@@ -365,6 +393,7 @@ export function createTokenPlanRegistration(
           "image",
           "video",
           "speech",
+          "transcription",
         ] as const),
         config_schema_version: 1 as const,
         display_name: profile.display_name,
