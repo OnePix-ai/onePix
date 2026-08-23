@@ -212,13 +212,16 @@ export function tokenPlanPersonalTemplate(): ProviderTemplate {
     "deepseek-v4-pro",
     "deepseek-v4-pro-0813",
     "glm-5.2",
+    "qwen-image-3.0-pro",
     "qwen3.6-flash",
     "qwen3.7-max",
     "qwen3.7-plus",
     "qwen3.8-max",
+    "wan2.7-image",
+    "wan2.7-image-pro",
   ]);
   return providerTemplateSchema.parse({
-    capabilities: ["text", "vision"],
+    capabilities: ["text", "vision", "image"],
     display_name: "Alibaba Cloud Model Studio Token Plan Personal",
     editable_fields: [],
     invocation_scopes: ["agent-interactive"],
@@ -235,7 +238,9 @@ export function tokenPlanPersonalTemplate(): ProviderTemplate {
       models: tokenPlanModelBindings.filter(({ model_id }) =>
         implemented.has(model_id)
       ).map(descriptor),
-      result_origins: [],
+      result_origins: [
+        "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com",
+      ],
     },
     provider_id: TOKEN_PLAN_PROVIDER_ID,
     template_id: "aliyun-token-plan-personal",

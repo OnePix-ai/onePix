@@ -114,7 +114,7 @@ describe("Utility direct-media composition", () => {
       ["vision", "image", "video"],
       ["image", "video"],
       ["video"],
-      ["vision", "vision", "vision"],
+      ["vision", "vision", "vision", "image", "image", "image"],
     ]);
     expect(policies).toEqual([
       "base64-only",
@@ -125,6 +125,8 @@ describe("Utility direct-media composition", () => {
       "ark-managed",
       "kling-managed",
       "kling-managed",
+      "dashscope-managed",
+      "dashscope-managed",
     ]);
     expect(request).not.toHaveBeenCalled();
   });

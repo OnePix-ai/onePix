@@ -11,6 +11,7 @@ import {
   createOpenAiImageBindings,
   createOpenAiImageRegistration,
   createTokenPlanRegistration,
+  createTokenPlanImageBindings,
   createTokenPlanVisionBindings,
   createVolcengineArkBindings,
   createVolcengineArkRegistration,
@@ -109,12 +110,31 @@ function createRegistration(
   const snapshot = verifyProviderConfigSnapshot(input.snapshot);
   const profile = profileFromSnapshot(input.profile, snapshot);
   if (providerIdentity(profile) === "aliyun-token-plan@1.0.0") {
+    const bindings = [
+      ...createTokenPlanVisionBindings(profile),
+      ...createTokenPlanImageBindings(profile),
+    ];
+    const policyId = outputPolicyFor(bindings);
+    validateOutputPolicy(profile, policyId);
+    const materializer = dependencies.createMaterializer(profile, policyId);
+    const recovery = recoveryFor(input.recovery, profile, snapshot, bindings);
     return createTokenPlanRegistration({
       clock: dependencies.clock,
       concurrency: input.concurrency,
       http: input.http,
       profile,
       snapshot_id: snapshot.snapshot_id,
+      image: {
+        materializer,
+        observe_failure: (value) =>
+          dependencies.observations.observeFailure(value),
+        poll_interval_ms: dependencies.poll_interval_ms,
+        ...(recovery === undefined ? {} : { recovery }),
+        resources: dependencies.resources,
+        sleeper: dependencies.sleeper,
+        snapshot,
+        store: dependencies.bindings,
+      },
       vision: {
         http: dependencies.media,
         resources: dependencies.resources,
@@ -293,7 +313,10 @@ function bindingsFor(
     case "kling@1.0.0":
       return createKlingBindings(profile);
     case "aliyun-token-plan@1.0.0":
-      return createTokenPlanVisionBindings(profile);
+      return [
+        ...createTokenPlanVisionBindings(profile),
+        ...createTokenPlanImageBindings(profile),
+      ];
     default:
       throw invalidComposition();
   }

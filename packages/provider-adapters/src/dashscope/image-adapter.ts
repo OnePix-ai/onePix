@@ -63,9 +63,12 @@ const MODEL_VERSION = "2026-01-01";
 type DashScopeImageProtocol =
   | "dashscope-image-2.6-sync"
   | "dashscope-image-2.7-sync"
-  | "dashscope-image-2.7-async";
+  | "dashscope-image-2.7-async"
+  | "token-plan-qwen-image-sync"
+  | "token-plan-wan-image-sync";
 
 type DashScopeImageParameters = {
+  readonly prompt_extend?: boolean;
   readonly thinking_mode?: boolean;
   readonly watermark: boolean;
 };
@@ -161,6 +164,8 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     switch (this.#protocol()) {
       case "dashscope-image-2.6-sync":
       case "dashscope-image-2.7-sync":
+      case "token-plan-qwen-image-sync":
+      case "token-plan-wan-image-sync":
         return this.#generateSynchronous(request, parameters, signal, deadlineAtMs);
       case "dashscope-image-2.7-async":
         return this.#generateAsynchronous(request, parameters, signal, deadlineAtMs);
@@ -236,7 +241,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
         recovery,
       },
       failure_context: {
-        adapter: ADAPTER,
+        adapter: this.#profile.adapter,
         correlation_id: request.correlation_id,
         model_id: this.#model.model_id,
         provider_id: this.#profile.provider_id,
@@ -300,7 +305,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
       throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
     }
     return imageGenerationResultSchema.parse({
-      adapter: ADAPTER,
+      adapter: this.#profile.adapter,
       artifact: materialized.artifact,
       diagnostics: [],
       height: materialized.height,
@@ -437,6 +442,11 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
         n: 1,
         size: `${request.width}*${request.height}`,
         watermark: parameters.watermark,
+      } : this.#protocol() === "token-plan-qwen-image-sync" ? {
+        n: 1,
+        prompt_extend: parameters.prompt_extend!,
+        size: `${request.width}*${request.height}`,
+        watermark: parameters.watermark,
       } : {
         enable_sequential: false,
         n: 1,
@@ -461,7 +471,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     );
     if (materialized.kind !== "image") throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
     return imageGenerationResultSchema.parse({
-      adapter: ADAPTER,
+      adapter: this.#profile.adapter,
       artifact: materialized.artifact,
       diagnostics: [],
       height: materialized.height,
@@ -525,7 +535,10 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     try {
       return await transport.request(input, signal);
     } catch (value) {
-      if (value instanceof ProviderOperationError && value.failure.adapter.id === ADAPTER.id) throw value;
+      if (
+        value instanceof ProviderOperationError &&
+        value.failure.adapter.id === this.#profile.adapter.id
+      ) throw value;
       if (signal.aborted) throw this.#failure("CANCELLED", correlationId, "cancel", false);
       if (value instanceof ProviderOperationError) {
         throw this.#failure(transportFailureCode(value.failure.code), correlationId, phase, value.failure.retryable);
@@ -588,18 +601,26 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
   }
 
   #assertConfiguration(): void {
-    const expected = expectedProtocol(this.#model.model_id);
+    const tokenPlan = this.#isTokenPlan();
+    const expected = expectedProtocol(this.#model.model_id, tokenPlan);
+    const exactIdentity = tokenPlan
+      ? this.#profile.adapter.id === "aliyun-token-plan" &&
+        this.#profile.adapter.version === "1.0.0" &&
+        this.#profile.provider_id === "aliyun-token-plan" &&
+        this.#profile.endpoint.origin ===
+          "https://token-plan.cn-beijing.maas.aliyuncs.com"
+      : this.#profile.adapter.id === ADAPTER.id &&
+        this.#profile.adapter.version === ADAPTER.version &&
+        this.#profile.provider_id === "dashscope";
     if (
-      this.#profile.adapter.id !== ADAPTER.id ||
-      this.#profile.adapter.version !== ADAPTER.version ||
-      this.#profile.provider_id !== "dashscope" ||
+      !exactIdentity ||
       this.#profile.endpoint.kind !== "https" ||
       this.#profile.credential_kind !== "bearer" ||
       this.#profile.credential_ref === undefined ||
-      this.#model.adapter.id !== ADAPTER.id ||
-      this.#model.adapter.version !== ADAPTER.version ||
+      this.#model.adapter.id !== this.#profile.adapter.id ||
+      this.#model.adapter.version !== this.#profile.adapter.version ||
       this.#model.provider_id !== this.#profile.provider_id ||
-      this.#model.version !== MODEL_VERSION ||
+      this.#model.version !== (tokenPlan ? "2026-08-23" : MODEL_VERSION) ||
       this.#model.capabilities.length !== 1 ||
       this.#model.capabilities[0] !== "image" ||
       !this.#model.verified ||
@@ -610,7 +631,8 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
         this.#model,
       ) ||
       this.#binding.protocol.capability !== "image" ||
-      this.#binding.protocol.operation !== "dashscope-image" ||
+      this.#binding.protocol.operation !==
+        (tokenPlan ? "token-plan-image" : "dashscope-image") ||
       this.#binding.protocol.output_policy !== "dashscope-managed" ||
       this.#binding.protocol.protocol !== expected.protocol ||
       this.#binding.protocol.submission !== expected.submission ||
@@ -621,9 +643,19 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     const inputRoles = this.#binding.protocol.input_roles;
     if (expected.references ? canonicalProviderJson(inputRoles) !== canonicalProviderJson(["reference_image"]) : inputRoles.length !== 0) throw new TypeError();
     const defaults = this.#binding.parameters.parse({});
-    const expectedKeys = expected.references ? ["thinking_mode", "watermark"] : ["watermark"];
+    const expectedKeys = expected.parameters === "qwen"
+      ? ["prompt_extend", "watermark"]
+      : expected.references
+      ? ["thinking_mode", "watermark"]
+      : ["watermark"];
     if (canonicalProviderJson(Object.keys(defaults).sort()) !== canonicalProviderJson(expectedKeys)) throw new TypeError();
-    if (typeof defaults.watermark !== "boolean" || (expected.references && typeof defaults.thinking_mode !== "boolean")) throw new TypeError();
+    if (
+      typeof defaults.watermark !== "boolean" ||
+      (expected.parameters === "wan" &&
+        typeof defaults.thinking_mode !== "boolean") ||
+      (expected.parameters === "qwen" &&
+        typeof defaults.prompt_extend !== "boolean")
+    ) throw new TypeError();
     if (!Number.isSafeInteger(this.#dependencies.poll_interval_ms) || this.#dependencies.poll_interval_ms <= 0) throw new TypeError();
   }
 
@@ -637,6 +669,22 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
 
   #assertRequest(request: ImageGenerationRequest): void {
     const protocol = this.#protocol();
+    if (
+      protocol === "token-plan-qwen-image-sync" ||
+      protocol === "token-plan-wan-image-sync"
+    ) {
+      const pixels = request.width * request.height;
+      const maxInputs = protocol === "token-plan-qwen-image-sync" ? 3 : 9;
+      if (
+        request.prompt.length > 5_000 ||
+        request.inputs.length > maxInputs ||
+        !Number.isSafeInteger(pixels) ||
+        pixels < 768 * 768 ||
+        pixels > 2048 * 2048 ||
+        !ratioWithin(request.width, request.height, 8)
+      ) throw new TypeError();
+      return;
+    }
     const maxPromptLength = protocol === "dashscope-image-2.6-sync" ? 2_100 : 5_000;
     if (request.prompt.length > maxPromptLength) throw new TypeError();
     const width = request.width;
@@ -656,11 +704,20 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
 
   #parameters(request: ImageGenerationRequest): DashScopeImageParameters {
     const parsed = this.#binding.parameters.parse(request.parameters);
-    const allowed = this.#protocol() === "dashscope-image-2.6-sync"
+    const allowed = this.#protocol() === "token-plan-qwen-image-sync"
+      ? ["prompt_extend", "watermark"]
+      : this.#protocol() === "dashscope-image-2.6-sync"
       ? ["watermark"]
       : ["thinking_mode", "watermark"];
     if (canonicalProviderJson(Object.keys(parsed).sort()) !== canonicalProviderJson(allowed)) throw new TypeError();
     if (typeof parsed.watermark !== "boolean") throw new TypeError();
+    if (this.#protocol() === "token-plan-qwen-image-sync") {
+      if (typeof parsed.prompt_extend !== "boolean") throw new TypeError();
+      return {
+        prompt_extend: parsed.prompt_extend,
+        watermark: parsed.watermark,
+      };
+    }
     if (this.#protocol() === "dashscope-image-2.6-sync") return { watermark: parsed.watermark };
     if (typeof parsed.thinking_mode !== "boolean") throw new TypeError();
     return { thinking_mode: parsed.thinking_mode, watermark: parsed.watermark };
@@ -679,6 +736,10 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
 
   #protocol(): DashScopeImageProtocol {
     return this.#binding.protocol.protocol as DashScopeImageProtocol;
+  }
+
+  #isTokenPlan(): boolean {
+    return this.#profile.adapter.id === "aliyun-token-plan";
   }
 
   #retryPolicy(deadlineAtMs: number) {
@@ -727,7 +788,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     retryAfterMs?: number,
   ): ProviderFailure {
     return createProviderFailure({
-      adapter: ADAPTER,
+      adapter: this.#profile.adapter,
       code,
       correlation_id: correlationId,
       detail: "DashScope image operation failed",
@@ -742,8 +803,8 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
   #remapFailure(value: unknown, correlationId: string): ProviderOperationError {
     if (
       value instanceof ProviderOperationError &&
-      value.failure.adapter.id === ADAPTER.id &&
-      value.failure.adapter.version === ADAPTER.version
+      value.failure.adapter.id === this.#profile.adapter.id &&
+      value.failure.adapter.version === this.#profile.adapter.version
     ) return value;
     if (
       value instanceof ProviderOperationError &&
@@ -757,19 +818,31 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
   }
 }
 
-function expectedProtocol(modelId: string): {
+function expectedProtocol(modelId: string, tokenPlan: boolean): {
+  readonly parameters: "legacy" | "qwen" | "wan";
   readonly protocol: DashScopeImageProtocol;
   readonly references: boolean;
   readonly submission: "async-task" | "synchronous";
   readonly supportsCancel: boolean;
 } | undefined {
+  if (tokenPlan) {
+    switch (modelId) {
+      case "qwen-image-3.0-pro":
+        return { parameters: "qwen", protocol: "token-plan-qwen-image-sync", references: true, submission: "synchronous", supportsCancel: false };
+      case "wan2.7-image":
+      case "wan2.7-image-pro":
+        return { parameters: "wan", protocol: "token-plan-wan-image-sync", references: true, submission: "synchronous", supportsCancel: false };
+      default:
+        return undefined;
+    }
+  }
   switch (modelId) {
     case "wan2.6-t2i":
-      return { protocol: "dashscope-image-2.6-sync", references: false, submission: "synchronous", supportsCancel: false };
+      return { parameters: "legacy", protocol: "dashscope-image-2.6-sync", references: false, submission: "synchronous", supportsCancel: false };
     case "wan2.7-image":
-      return { protocol: "dashscope-image-2.7-sync", references: true, submission: "synchronous", supportsCancel: false };
+      return { parameters: "wan", protocol: "dashscope-image-2.7-sync", references: true, submission: "synchronous", supportsCancel: false };
     case "wan2.7-image-pro":
-      return { protocol: "dashscope-image-2.7-async", references: true, submission: "async-task", supportsCancel: true };
+      return { parameters: "wan", protocol: "dashscope-image-2.7-async", references: true, submission: "async-task", supportsCancel: true };
     default:
       return undefined;
   }

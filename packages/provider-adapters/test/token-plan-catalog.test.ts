@@ -87,7 +87,7 @@ describe("Token Plan Personal catalog", () => {
     const template = providerTemplateById("aliyun-token-plan-personal");
 
     expect(template).toMatchObject({
-      capabilities: ["text", "vision"],
+      capabilities: ["text", "vision", "image"],
       display_name: "Alibaba Cloud Model Studio Token Plan Personal",
       editable_fields: [],
       invocation_scopes: ["agent-interactive"],
@@ -100,14 +100,22 @@ describe("Token Plan Personal catalog", () => {
           origin: TOKEN_PLAN_ORIGIN,
           proxy: null,
         },
-        result_origins: [],
+        result_origins: [
+          "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com",
+        ],
       },
       provider_id: "aliyun-token-plan",
       template_id: "aliyun-token-plan-personal",
       template_version: 1,
     });
     expect(template.profile_defaults.models.map(({ model_id }) => model_id))
-      .toEqual(TEXT_AND_VISION_MODEL_IDS);
+      .toEqual([
+        ...TEXT_AND_VISION_MODEL_IDS.slice(0, 4),
+        "qwen-image-3.0-pro",
+        ...TEXT_AND_VISION_MODEL_IDS.slice(4),
+        "wan2.7-image",
+        "wan2.7-image-pro",
+      ]);
     expect(JSON.stringify(template)).not.toContain("sk-sp-");
   });
 

@@ -39,6 +39,7 @@ export {
 } from "./chat-response.js";
 export {
   createTokenPlanRegistration,
+  createTokenPlanImageBindings,
   createTokenPlanVisionBindings,
   type CreateTokenPlanRegistrationInput,
 } from "./registration.js";

@@ -33,10 +33,19 @@ import {
   TokenPlanVisionAdapter,
   type TokenPlanVisionAdapterDependencies,
 } from "./vision-adapter.js";
+import {
+  DashScopeImageAdapter,
+  type DashScopeImageAdapterDependencies,
+} from "../dashscope/image-adapter.js";
+import { tokenPlanImageParameterValidator } from "./media-parameters.js";
 
 export interface CreateTokenPlanRegistrationInput
   extends TokenPlanTextAdapterDependencies {
   readonly profile: SafeProviderProfileV4;
+  readonly image?: Omit<
+    DashScopeImageAdapterDependencies,
+    "clock" | "concurrency" | "control" | "media"
+  >;
   readonly vision: Pick<
     TokenPlanVisionAdapterDependencies,
     "http" | "resources"
@@ -82,6 +91,43 @@ export function createTokenPlanVisionBindings(
   }
 }
 
+export function createTokenPlanImageBindings(
+  profileValue: unknown,
+): readonly DirectMediaModelBinding[] {
+  try {
+    const profile = assertTokenPlanProfile(profileValue);
+    return Object.freeze(profile.models
+      .filter((model) => model.capabilities.includes("image"))
+      .map((model) => {
+        const parameters = tokenPlanImageParameterValidator(model.model_id);
+        const qwen = model.model_id === "qwen-image-3.0-pro";
+        return createDirectMediaModelBinding({
+          model,
+          parameters,
+          profile_id: profile.profile_id,
+          protocol: createDirectMediaProtocolBinding({
+            adapter: profile.adapter,
+            capability: "image",
+            input_roles: ["reference_image"],
+            model_id: model.model_id,
+            model_version: model.version,
+            operation: "token-plan-image",
+            output_policy: "dashscope-managed",
+            protocol: qwen
+              ? "token-plan-qwen-image-sync"
+              : "token-plan-wan-image-sync",
+            provider_id: profile.provider_id,
+            submission: "synchronous",
+            supports_cancel: false,
+            version: "1.0.0",
+          }),
+        });
+      }));
+  } catch {
+    throw invalidRegistration();
+  }
+}
+
 export function createTokenPlanRegistration(
   input: CreateTokenPlanRegistrationInput,
 ): ProviderAdapterRegistration {
@@ -93,14 +139,19 @@ export function createTokenPlanRegistration(
       http: input.http,
       snapshot_id: providerSnapshotIdSchema.parse(input.snapshot_id),
     });
-    const bindings = pinBindings(createTokenPlanVisionBindings(profile));
+    const bindings = pinBindings([
+      ...createTokenPlanVisionBindings(profile),
+      ...createTokenPlanImageBindings(profile),
+    ]);
     if (
-      profile.models.length !== 8 ||
+      profile.models.length !== 11 ||
       profile.models.some((model) =>
         model.adapter.id !== profile.adapter.id ||
         model.adapter.version !== profile.adapter.version ||
         model.provider_id !== profile.provider_id ||
-        !model.capabilities.includes("text")
+        !model.capabilities.some((capability) =>
+          capability === "text" || capability === "image"
+        )
       )
     ) {
       throw invalidRegistration();
@@ -128,6 +179,31 @@ export function createTokenPlanRegistration(
         );
         return new TokenPlanTextAdapter(profile, model, dependencies);
       },
+      createImage(
+        modelValue: ModelDescriptor,
+        context: ProviderAdapterContext,
+      ) {
+        const model = assertOperationalContext(
+          context,
+          modelValue,
+          profile,
+          profileJson,
+          dependencies,
+        );
+        const binding = bindingFor(bindings, model, "image");
+        if (
+          binding === undefined ||
+          input.image === undefined ||
+          !model.capabilities.includes("image")
+        ) throw invalidRegistration();
+        return new DashScopeImageAdapter(profile, model, binding, {
+          ...input.image,
+          clock: input.clock,
+          concurrency: dependencies.concurrency,
+          control: context.http,
+          media: input.vision.http,
+        });
+      },
       createVision(
         modelValue: ModelDescriptor,
         context: ProviderAdapterContext,
@@ -139,11 +215,7 @@ export function createTokenPlanRegistration(
           profileJson,
           dependencies,
         );
-        const binding = bindings.find(({ protocol }) =>
-          protocol.model_id === model.model_id &&
-          protocol.model_version === model.version &&
-          protocol.capability === "vision"
-        );
+        const binding = bindingFor(bindings, model, "vision");
         if (
           binding === undefined ||
           !model.capabilities.includes("vision") ||
@@ -163,7 +235,7 @@ export function createTokenPlanRegistration(
       },
       descriptor: Object.freeze({
         adapter: profile.adapter,
-        capabilities: Object.freeze(["text", "vision"] as const),
+        capabilities: Object.freeze(["text", "vision", "image"] as const),
         config_schema_version: 1 as const,
         display_name: profile.display_name,
         provider_id: profile.provider_id,
@@ -187,13 +259,25 @@ function pinBindings(
       verifyDirectMediaModelBinding(binding)
     );
     if (
-      pinned.length !== 3 ||
+      pinned.length !== 6 ||
       new Set(pinned.map(directMediaModelBindingKey)).size !== pinned.length
     ) throw invalidRegistration();
     return Object.freeze(pinned);
   } catch {
     throw invalidRegistration();
   }
+}
+
+function bindingFor(
+  bindings: readonly DirectMediaModelBinding[],
+  model: ModelDescriptor,
+  capability: "image" | "vision",
+): DirectMediaModelBinding | undefined {
+  return bindings.find(({ protocol }) =>
+    protocol.model_id === model.model_id &&
+    protocol.model_version === model.version &&
+    protocol.capability === capability
+  );
 }
 
 function assertOperationalContext(

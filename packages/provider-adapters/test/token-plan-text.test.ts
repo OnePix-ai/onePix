@@ -130,13 +130,15 @@ describe("Token Plan Text adapter", () => {
   it("registers all eight Text models without construction-time I/O", () => {
     const { http, registration } = adapterFor(fixture.standard);
 
-    expect(registration.models.map(({ model_id }) => model_id))
+    expect(registration.models
+      .filter(({ capabilities }) => capabilities.includes("text"))
+      .map(({ model_id }) => model_id))
       .toEqual(listTokenPlanModelBindings()
         .filter(({ capabilities }) => capabilities.includes("text"))
         .map(({ model_id }) => model_id));
     expect(registration.descriptor).toMatchObject({
       adapter: { id: "aliyun-token-plan", version: "1.0.0" },
-      capabilities: ["text", "vision"],
+      capabilities: ["text", "vision", "image"],
       provider_id: "aliyun-token-plan",
       transport_kinds: ["https"],
     });
