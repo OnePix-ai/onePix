@@ -28,6 +28,8 @@ import { ProviderSettingsServiceError } from
   "./provider-settings-service.js";
 import {
   ProviderProfileMutationError,
+  type ProviderAgentDefaultSetCommand,
+  type ProviderAgentDefaultSetResult,
   type ProviderDefaultSetCommand,
   type ProviderDefaultSetResult,
   type ProviderProfileCreateCommand,
@@ -192,6 +194,24 @@ export class ProviderConfigurationCoordinator {
             "PROVIDER_DEFAULT_INVALID",
           )),
         "PROVIDER_DEFAULT_INVALID",
+      );
+      return Object.freeze({
+        ...command,
+        provider_id: prepared.profile.provider_id,
+      });
+    });
+  }
+
+  setAgentDefault(
+    command: ProviderAgentDefaultSetCommand,
+  ): Promise<ProviderAgentDefaultSetResult> {
+    return this.#enqueue(async () => {
+      const prepared = await this.#performMutation(
+        () => this.#settings.prepareSetAgentDefault?.(command) ??
+          Promise.reject(new ProviderProfileMutationError(
+            "PROVIDER_AGENT_DEFAULT_INVALID",
+          )),
+        "PROVIDER_AGENT_DEFAULT_INVALID",
       );
       return Object.freeze({
         ...command,
@@ -373,7 +393,11 @@ export class ProviderConfigurationCoordinator {
         [...Object.values(current.defaults)].some((selection) =>
           selection?.profile_id === profileId &&
           !refreshed.models.some(({ model_id }) => model_id === selection.model_id)
-        )
+        ) ||
+        current.agent_defaults.planning?.profile_id === profileId &&
+          !refreshed.models.some(({ model_id }) =>
+            model_id === current.agent_defaults.planning?.model_id
+          )
       ) {
         throw providerConfigurationFailure();
       }
@@ -822,11 +846,13 @@ function isUnchangedRefreshCandidate(
   candidate: PreparedProviderSettingsUpdate,
 ): boolean {
   const currentBody = {
+    agent_defaults: current.agent_defaults,
     defaults: current.defaults,
     profiles: current.profiles,
     schema_version: current.schema_version,
   };
   const candidateBody = {
+    agent_defaults: candidate.snapshot.agent_defaults,
     defaults: candidate.snapshot.defaults,
     profiles: candidate.snapshot.profiles,
     schema_version: candidate.snapshot.schema_version,
@@ -848,6 +874,8 @@ function isExactModelRefreshCandidate(
     candidate.snapshot.profiles.length !== current.profiles.length ||
     canonicalProviderJson(candidate.snapshot.defaults) !==
       canonicalProviderJson(current.defaults) ||
+    canonicalProviderJson(candidate.snapshot.agent_defaults) !==
+      canonicalProviderJson(current.agent_defaults) ||
     canonicalProviderJson(candidate.profile.models) !==
       canonicalProviderJson(refreshed.models)
   ) {

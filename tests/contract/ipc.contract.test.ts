@@ -130,6 +130,7 @@ describe("desktop IPC contract exports", () => {
       | "remove"
       | "refreshWorkflows"
       | "setCredential"
+      | "setAgentDefault"
       | "setDefault"
       | "templates"
       | "test"

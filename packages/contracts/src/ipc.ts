@@ -139,6 +139,7 @@ export const ipcChannels = {
   renderStyleRemove: "render-style:remove",
   renderStyleUpdate: "render-style:update",
   providerActionTransferCatalog: "provider:action-transfer-catalog",
+  providerAgentDefaultSet: "provider:agent-default-set",
   providerCapabilityCatalog: "provider:capability-catalog",
   providerCatalog: "provider:catalog",
   providerCreate: "provider:create",
@@ -497,6 +498,13 @@ const providerSetDefaultRequestSchema = z.object({
   }
 });
 const providerSetDefaultValueSchema = providerSetDefaultRequestSchema.extend({
+  provider_id: providerIdSchema,
+}).strict();
+const providerAgentDefaultSetRequestSchema = z.object({
+  model_id: z.string().min(1).max(128),
+  profile_id: providerProfileIdSchema,
+}).strict();
+const providerAgentDefaultSetValueSchema = providerAgentDefaultSetRequestSchema.extend({
   provider_id: providerIdSchema,
 }).strict();
 const providerCredentialInputSchema = z.discriminatedUnion("kind", [
@@ -1000,6 +1008,10 @@ export const ipcContract = {
         capabilities: z.array(actionTransferCapabilityEntrySchema).max(256),
       }).strict(),
     ),
+  },
+  [ipcChannels.providerAgentDefaultSet]: {
+    request: providerAgentDefaultSetRequestSchema,
+    response: responseSchema(providerAgentDefaultSetValueSchema),
   },
   [ipcChannels.providerCapabilityCatalog]: {
     request: emptyRequestSchema,

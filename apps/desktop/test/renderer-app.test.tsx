@@ -890,6 +890,10 @@ function createApiHarness(
       remove: async ({ profile_id }) => ({ profile_id }),
       refreshWorkflows: providerRefresh,
       setCredential: providerSetCredential,
+      setAgentDefault: async (command) => ({
+        ...command,
+        provider_id: "openai-compatible",
+      }),
       setDefault: async (command) => ({
         ...command,
         provider_id: "openai-compatible",

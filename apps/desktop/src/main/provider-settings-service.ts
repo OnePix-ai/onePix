@@ -12,6 +12,7 @@ import {
   type CredentialRef,
   type ProviderConfigSnapshot,
   type ProviderConfigSnapshotBody,
+  type ProviderAgentDefaults,
   type ProviderProfileDraft,
   type ProviderProfileId,
   type ModelDescriptor,
@@ -33,10 +34,12 @@ import {
   loadProviderSettingsCatalog,
 } from "./provider-settings-catalog.js";
 import {
+  providerAgentDefaultSetCommandSchema,
   providerDefaultSetCommandSchema,
   providerProfileCreateCommandSchema,
   providerProfileRemoveCommandSchema,
   providerProfileUpdateCommandSchema,
+  type ProviderAgentDefaultSetCommand,
   type ProviderDefaultSetCommand,
   type ProviderProfileCreateCommand,
   type ProviderProfileRemoveCommand,
@@ -85,6 +88,9 @@ export interface PersistentProviderSettingsServiceContract {
   prepareSetDefault?(
     command: ProviderDefaultSetCommand,
   ): Promise<PreparedProviderSettingsUpdate>;
+  prepareSetAgentDefault?(
+    command: ProviderAgentDefaultSetCommand,
+  ): Promise<PreparedProviderSettingsUpdate>;
   prepareUpdate?(
     command: ProviderProfileUpdateCommand,
   ): Promise<PreparedProviderSettingsUpdate>;
@@ -98,7 +104,7 @@ export interface PersistentProviderSettingsServiceContract {
   restoreSnapshot?(snapshot: ProviderConfigSnapshot): Promise<void>;
 }
 
-type PreparedMutationKind = "attach-credential" | "create" | "defaults" | "model-refresh" |
+type PreparedMutationKind = "agent-defaults" | "attach-credential" | "create" | "defaults" | "model-refresh" |
   "remove" | "update" | "upsert";
 
 interface StoredPreparedProviderSettingsUpdate {
@@ -270,6 +276,12 @@ implements PersistentProviderSettingsServiceContract {
     return this.#enqueue(() => this.#performPrepareSetDefault(command));
   }
 
+  prepareSetAgentDefault(
+    command: ProviderAgentDefaultSetCommand,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    return this.#enqueue(() => this.#performPrepareSetAgentDefault(command));
+  }
+
   prepareRemove(
     command: ProviderProfileRemoveCommand,
   ): Promise<PreparedProviderSettingsUpdate> {
@@ -373,7 +385,7 @@ implements PersistentProviderSettingsServiceContract {
         profiles[existingIndex] = profile;
       }
       return this.#prepareCandidate(profile, {
-        agent_defaults: this.#current.agent_defaults,
+        agent_defaults: updateAgentDefaults(this.#current.agent_defaults, profile),
         defaults: updateDefaults(this.#current.defaults, profile),
         profiles,
         revision: this.#current.revision + 1,
@@ -424,7 +436,7 @@ implements PersistentProviderSettingsServiceContract {
         profile_id: profileId,
       });
       return this.#prepareCandidate(profile, {
-        agent_defaults: this.#current.agent_defaults,
+        agent_defaults: updateAgentDefaults(this.#current.agent_defaults, profile),
         defaults: this.#current.defaults,
         profiles: [...this.#current.profiles, profile],
         revision: this.#current.revision + 1,
@@ -467,7 +479,7 @@ implements PersistentProviderSettingsServiceContract {
       const profiles = [...this.#current.profiles];
       profiles[existingIndex] = profile;
       return this.#prepareCandidate(profile, {
-        agent_defaults: this.#current.agent_defaults,
+        agent_defaults: updateAgentDefaults(this.#current.agent_defaults, profile),
         defaults: this.#current.defaults,
         profiles,
         revision: this.#current.revision + 1,
@@ -512,7 +524,7 @@ implements PersistentProviderSettingsServiceContract {
       const profiles = [...this.#current.profiles];
       profiles[existingIndex] = profile;
       return this.#prepareCandidate(profile, {
-        agent_defaults: this.#current.agent_defaults,
+        agent_defaults: updateAgentDefaults(this.#current.agent_defaults, profile),
         defaults: this.#current.defaults,
         profiles,
         revision: this.#current.revision + 1,
@@ -552,6 +564,17 @@ implements PersistentProviderSettingsServiceContract {
         ) {
           throw invalidSettings();
         }
+      }
+      const planning = this.#current.agent_defaults.planning;
+      if (
+        planning?.profile_id === profileId &&
+        !models.some((model) =>
+          model.model_id === planning.model_id &&
+          model.verified &&
+          model.capabilities.includes("text")
+        )
+      ) {
+        throw invalidSettings();
       }
       const profiles = [...this.#current.profiles];
       profiles[existingIndex] = profile;
@@ -628,6 +651,57 @@ implements PersistentProviderSettingsServiceContract {
     }
   }
 
+  async #performPrepareSetAgentDefault(
+    commandValue: ProviderAgentDefaultSetCommand,
+  ): Promise<PreparedProviderSettingsUpdate> {
+    try {
+      const command = providerAgentDefaultSetCommandSchema.parse(commandValue);
+      const profile = this.#current.profiles.find(
+        ({ profile_id }) => profile_id === command.profile_id,
+      );
+      if (profile === undefined) throw profileNotFound();
+      const template = this.#templateById(profile.template_id);
+      const models = profile.models.filter(({ model_id }) =>
+        model_id === command.model_id
+      );
+      const model = models[0];
+      if (
+        !template.invocation_scopes.includes("agent-interactive") ||
+        models.length !== 1 ||
+        model === undefined ||
+        !profile.enabled ||
+        !model.verified ||
+        !model.capabilities.includes("text")
+      ) {
+        throw invalidSettings();
+      }
+      return this.#prepareCandidate(profile, {
+        agent_defaults: {
+          planning: {
+            model_id: model.model_id,
+            profile_id: profile.profile_id,
+            provider_id: profile.provider_id,
+          },
+        },
+        defaults: this.#current.defaults,
+        profiles: this.#current.profiles,
+        revision: this.#current.revision + 1,
+        schema_version: 5,
+      }, "agent-defaults");
+    } catch (error) {
+      if (
+        error instanceof ProviderSettingsServiceError &&
+        error.code === "PROVIDER_PROFILE_NOT_FOUND"
+      ) {
+        throw error;
+      }
+      throw new ProviderSettingsServiceError(
+        "PROVIDER_AGENT_DEFAULT_INVALID",
+        "Provider Agent default selection is invalid",
+      );
+    }
+  }
+
   async #performPrepareRemove(
     commandValue: ProviderProfileRemoveCommand,
   ): Promise<PreparedProviderSettingsUpdate> {
@@ -646,7 +720,10 @@ implements PersistentProviderSettingsServiceContract {
         );
       }
       return this.#prepareCandidate(profile, {
-        agent_defaults: this.#current.agent_defaults,
+        agent_defaults: clearAgentDefaultsForProfile(
+          this.#current.agent_defaults,
+          profile.profile_id,
+        ),
         defaults: this.#current.defaults,
         profiles: this.#current.profiles.filter(
           ({ profile_id }) => profile_id !== profile.profile_id,
@@ -1162,6 +1239,27 @@ function updateDefaults(
     }
   }
   return defaults;
+}
+
+function updateAgentDefaults(
+  current: ProviderAgentDefaults,
+  profile: SafeProviderProfileV4,
+): ProviderAgentDefaults {
+  const planning = current.planning;
+  if (planning?.profile_id !== profile.profile_id) return current;
+  const remainsEligible = profile.enabled && profile.models.some((model) =>
+    model.model_id === planning.model_id &&
+    model.verified &&
+    model.capabilities.includes("text")
+  );
+  return remainsEligible ? current : {};
+}
+
+function clearAgentDefaultsForProfile(
+  current: ProviderAgentDefaults,
+  profileId: ProviderProfileId,
+): ProviderAgentDefaults {
+  return current.planning?.profile_id === profileId ? {} : current;
 }
 
 function encodeSnapshotBody(snapshot: ProviderConfigSnapshot): Uint8Array {

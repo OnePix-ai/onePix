@@ -111,6 +111,8 @@ import {
 } from "./agent-ipc-handlers.js";
 import type { ProviderCredentialInput } from "./provider-credential-service.js";
 import type {
+  ProviderAgentDefaultSetCommand,
+  ProviderAgentDefaultSetResult,
   ProviderDefaultSetCommand,
   ProviderDefaultSetResult,
   ProviderProfileCreateCommand,
@@ -354,6 +356,9 @@ export interface IpcHandlerDependencies {
       modelId: string,
     ): Promise<import("@onepix/contracts").ProviderVoiceCatalogResult>;
     remove(command: ProviderProfileRemoveCommand): Promise<ProviderProfileRemovedResult>;
+    setAgentDefault(
+      command: ProviderAgentDefaultSetCommand,
+    ): Promise<ProviderAgentDefaultSetResult>;
     setDefault(command: ProviderDefaultSetCommand): Promise<ProviderDefaultSetResult>;
     update(command: ProviderProfileUpdateCommand): Promise<ProviderProfileMutationResult>;
   };
@@ -493,6 +498,7 @@ class IpcFailure extends Error {
 }
 
 const providerMutationChannels = new Set<IpcChannel>([
+  ipcChannels.providerAgentDefaultSet,
   ipcChannels.providerCreate,
   ipcChannels.providerCredentialSet,
   ipcChannels.providerRemove,
@@ -504,6 +510,7 @@ const providerMutationErrorCodes = new Set([
   "PROVIDER_ALIAS_EXHAUSTED",
   "PROVIDER_CONFIGURATION_FAILED",
   "PROVIDER_CREDENTIAL_INVALID",
+  "PROVIDER_AGENT_DEFAULT_INVALID",
   "PROVIDER_DEFAULT_INVALID",
   "PROVIDER_PROFILE_CREATE_INVALID",
   "PROVIDER_PROFILE_DEFAULT",
@@ -1438,6 +1445,12 @@ class HandlerRegistration implements Registration {
         return this.#serializeProviderWrite(() =>
           this.#dependencies.providerConfiguration.setDefault(
             request as IpcRequest<typeof ipcChannels.providerSetDefault>,
+          )
+        );
+      case ipcChannels.providerAgentDefaultSet:
+        return this.#serializeProviderWrite(() =>
+          this.#dependencies.providerConfiguration.setAgentDefault(
+            request as IpcRequest<typeof ipcChannels.providerAgentDefaultSet>,
           )
         );
       case ipcChannels.providerTest:

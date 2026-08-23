@@ -317,6 +317,7 @@ const PROVIDER_TEMPLATE = {
   capabilities: ["text" as const],
   display_name: "OpenAI-compatible Text",
   editable_fields: [{ kind: "origin" as const, name: "origin" }],
+  invocation_scopes: ["agent-interactive", "direct"] as const,
   profile_defaults: {
     adapter: { id: "openai-compatible", version: "1.0.0" },
     credential_kind: "bearer" as const,
@@ -595,6 +596,7 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: { profiles: [PROVIDER_PROFILE] } };
     case ipcChannels.providerRemove:
       return { ok: true, value: { profile_id: PROVIDER_PROFILE_ID } };
+    case ipcChannels.providerAgentDefaultSet:
     case ipcChannels.providerSetDefault:
       return {
         ok: true,
@@ -1075,6 +1077,7 @@ describe("createOnePixApi", () => {
       "remove",
       "setCredential",
       "setDefault",
+      "setAgentDefault",
       "templates",
       "test",
       "update",
@@ -1159,6 +1162,7 @@ describe("createOnePixApi", () => {
       "remove",
       "setCredential",
       "setDefault",
+      "setAgentDefault",
       "templates",
       "test",
       "update",
@@ -1184,8 +1188,12 @@ describe("createOnePixApi", () => {
       model_id: "gpt-4.1-mini",
       profile_id: PROVIDER_PROFILE_ID,
     });
+    await api.providers.setAgentDefault({
+      model_id: "gpt-4.1-mini",
+      profile_id: PROVIDER_PROFILE_ID,
+    });
     await api.providers.remove({ profile_id: PROVIDER_PROFILE_ID });
-    expect(port.invocations.slice(-5)).toEqual([
+    expect(port.invocations.slice(-6)).toEqual([
       {
         channel: ipcChannels.providerCreate,
         request: { template_id: "openai-compatible" },
@@ -1199,6 +1207,13 @@ describe("createOnePixApi", () => {
         channel: ipcChannels.providerSetDefault,
         request: {
           capability: "text",
+          model_id: "gpt-4.1-mini",
+          profile_id: PROVIDER_PROFILE_ID,
+        },
+      },
+      {
+        channel: ipcChannels.providerAgentDefaultSet,
+        request: {
           model_id: "gpt-4.1-mini",
           profile_id: PROVIDER_PROFILE_ID,
         },

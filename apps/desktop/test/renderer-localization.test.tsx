@@ -139,6 +139,7 @@ function localizedApi(settings: OnePixApi["settings"] = {
         throw new Error("No provider");
       },
       setCredential: async () => ({ credential_configured: true }),
+      setAgentDefault: async () => { throw new Error("No provider"); },
       setDefault: async () => { throw new Error("No provider"); },
       templates: async () => [],
       test: async () => {

@@ -466,6 +466,12 @@ function harness(
           },
         }),
         setCredential,
+        setAgentDefault: async (command) => ({
+          ...command,
+          provider_id: storedProfiles.find(({ profile_id }) =>
+            profile_id === command.profile_id
+          )?.provider_id ?? "openai-compatible",
+        }),
         setDefault,
         templates: async () => [...templates],
         test,

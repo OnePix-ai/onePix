@@ -225,6 +225,14 @@ function createHarness(removalLeaseOptions?: {
         snapshot: newSnapshot,
       };
     },
+    async prepareSetAgentDefault() {
+      events.push("settings.prepare-agent-default");
+      return {
+        prepared_settings_id: "settings-candidate",
+        profile: PROFILE,
+        snapshot: newSnapshot,
+      };
+    },
     async prepareUpdate() {
       events.push("settings.prepare-update");
       return {
@@ -660,6 +668,25 @@ describe("ProviderConfigurationCoordinator", () => {
       "settings.discard",
     ]);
     expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
+  });
+
+  it("runs Agent planning selection through the atomic mutation sequence", async () => {
+    const harness = createHarness();
+
+    await expect(harness.coordinator.setAgentDefault({
+      model_id: "gpt-4.1-mini",
+      profile_id: PROFILE_ID,
+    })).resolves.toEqual({
+      model_id: "gpt-4.1-mini",
+      profile_id: PROFILE_ID,
+      provider_id: "openai-compatible",
+    });
+    expect(harness.events).toEqual([
+      "settings.prepare-agent-default",
+      "utility.prepare",
+      "settings.commit",
+      "utility.activate",
+    ]);
   });
 
   it("discards both candidates before persistence when Utility prepares a mismatched snapshot", async () => {

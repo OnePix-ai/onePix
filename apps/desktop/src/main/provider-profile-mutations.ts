@@ -107,6 +107,18 @@ export const providerDefaultSetCommandSchema: z.ZodType<
   }
 });
 
+export interface ProviderAgentDefaultSetCommand {
+  readonly model_id: string;
+  readonly profile_id: ProviderProfileId;
+}
+
+export const providerAgentDefaultSetCommandSchema: z.ZodType<
+  ProviderAgentDefaultSetCommand
+> = z.object({
+  model_id: modelIdSchema,
+  profile_id: providerProfileIdSchema,
+}).strict();
+
 export interface ProviderProfileRemoveCommand {
   readonly profile_id: ProviderProfileId;
 }
@@ -128,6 +140,10 @@ export interface ProviderProfileRemovedResult {
 }
 
 export interface ProviderDefaultSetResult extends ProviderDefaultSetCommand {
+  readonly provider_id: string;
+}
+
+export interface ProviderAgentDefaultSetResult extends ProviderAgentDefaultSetCommand {
   readonly provider_id: string;
 }
 

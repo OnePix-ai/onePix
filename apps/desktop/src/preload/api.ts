@@ -218,6 +218,9 @@ export interface OnePixApi {
     setDefault(
       command: IpcRequest<typeof ipcChannels.providerSetDefault>,
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerSetDefault>>;
+    setAgentDefault(
+      command: IpcRequest<typeof ipcChannels.providerAgentDefaultSet>,
+    ): Promise<IpcSuccessValue<typeof ipcChannels.providerAgentDefaultSet>>;
     templates(): Promise<
       IpcSuccessValue<typeof ipcChannels.providerTemplateList>["templates"]
     >;
@@ -892,6 +895,9 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       setDefault: (
         command: IpcRequest<typeof ipcChannels.providerSetDefault>,
       ) => invoke(ipcChannels.providerSetDefault, command),
+      setAgentDefault: (
+        command: IpcRequest<typeof ipcChannels.providerAgentDefaultSet>,
+      ) => invoke(ipcChannels.providerAgentDefaultSet, command),
       templates: async () =>
         (await invoke(ipcChannels.providerTemplateList, {})).templates,
       test: (

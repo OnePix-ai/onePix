@@ -1571,6 +1571,10 @@ function createHarness(options: {
         effects.providerMutations.push({ command, type: "remove" });
         return command as { profile_id: typeof PROVIDER_PROFILE_ID };
       },
+      setAgentDefault: async (command) => {
+        effects.providerMutations.push({ command, type: "agent-defaults" });
+        return { ...command, provider_id: currentProviderProfile.provider_id };
+      },
       setDefault: async (command) => {
         effects.providerMutations.push({ command, type: "set-default" });
         return { ...command, provider_id: currentProviderProfile.provider_id };
@@ -2811,6 +2815,35 @@ describe("registerIpcHandlers", () => {
         enabled: true,
         profile_id: PROVIDER_PROFILE_ID,
       },
+    )).resolves.toMatchObject({
+      error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
+      ok: false,
+    });
+    expect(harness.effects.providerMutations).toHaveLength(1);
+  });
+
+  it("routes only profile and model identity for the Agent planning default", async () => {
+    const harness = createHarness();
+    registerIpcHandlers(harness.dependencies);
+
+    const request = {
+      model_id: "gpt-4.1-mini",
+      profile_id: PROVIDER_PROFILE_ID,
+    };
+    await expect(handlerFor(harness, ipcChannels.providerAgentDefaultSet)(
+      harness.event,
+      request,
+    )).resolves.toEqual({
+      ok: true,
+      value: { ...request, provider_id: "openai-compatible" },
+    });
+    expect(harness.effects.providerMutations).toEqual([{
+      command: request,
+      type: "agent-defaults",
+    }]);
+    await expect(handlerFor(harness, ipcChannels.providerAgentDefaultSet)(
+      harness.event,
+      { ...request, capability: "text", provider_id: "attacker" },
     )).resolves.toMatchObject({
       error: { code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST" },
       ok: false,

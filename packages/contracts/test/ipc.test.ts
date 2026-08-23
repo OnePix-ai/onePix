@@ -589,6 +589,7 @@ describe("ipcContract", () => {
       projectRemove: "project:remove",
       projectRename: "project:rename",
       providerActionTransferCatalog: "provider:action-transfer-catalog",
+      providerAgentDefaultSet: "provider:agent-default-set",
       providerCapabilityCatalog: "provider:capability-catalog",
       providerCatalog: "provider:catalog",
       providerCreate: "provider:create",
@@ -989,6 +990,19 @@ describe("ipcContract", () => {
       model_id: "gpt-4.1-mini",
       profile_id: providerProfile.profile_id,
     }).success).toBe(true);
+    expect(ipcContract[ipcChannels.providerAgentDefaultSet].request.parse({
+      model_id: "gpt-4.1-mini",
+      profile_id: providerProfile.profile_id,
+    })).toEqual({
+      model_id: "gpt-4.1-mini",
+      profile_id: providerProfile.profile_id,
+    });
+    expect(ipcContract[ipcChannels.providerAgentDefaultSet].request.safeParse({
+      capability: "text",
+      model_id: "gpt-4.1-mini",
+      profile_id: providerProfile.profile_id,
+      provider_id: providerProfile.provider_id,
+    }).success).toBe(false);
     expect(ipcContract[ipcChannels.providerRemove].request.safeParse({
       profile_id: providerProfile.profile_id,
     }).success).toBe(true);

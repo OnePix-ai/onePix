@@ -162,6 +162,7 @@ describe("PersistentProviderSettingsService", () => {
       body: ProviderConfigSnapshotBody,
     ) => ProviderConfigSnapshot = createProviderConfigSnapshot,
     profileStart = 0,
+    templateById: (templateId: string) => ProviderTemplate = providerTemplateById,
   ): Promise<PersistentProviderSettingsService> {
     let profileSequence = profileStart;
     return PersistentProviderSettingsService.create({
@@ -171,6 +172,7 @@ describe("PersistentProviderSettingsService", () => {
       nextPreparedSettingsId: () =>
         `prepared_provider_settings_${++preparedSequence}`,
       nextProfileId: () => PROFILE_IDS[profileSequence++]!,
+      templateById,
     });
   }
 
@@ -1289,6 +1291,88 @@ describe("PersistentProviderSettingsService", () => {
     await expect(service.prepareRemove({
       profile_id: created.profile.profile_id,
     })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_DEFAULT" });
+  });
+
+  it("sets Agent planning independently and clears it with the selected profile", async () => {
+    const service = await createService();
+    const created = await service.prepareCreate({
+      alias: "Agent Text",
+      model_ids: ["qwen-max"],
+      template_id: "alibaba-qwen",
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+    const credentialed = await service.prepareAttachCredential(
+      created.profile.profile_id,
+      CREDENTIAL_REF,
+    );
+    await service.commitPrepared(credentialed.prepared_settings_id);
+    const enabled = await service.prepareUpdate({
+      enabled: true,
+      profile_id: created.profile.profile_id,
+    });
+    await service.commitPrepared(enabled.prepared_settings_id);
+
+    const selected = await service.prepareSetAgentDefault({
+      model_id: "qwen-max",
+      profile_id: enabled.profile.profile_id,
+    });
+    expect(selected.snapshot.agent_defaults.planning).toEqual({
+      model_id: "qwen-max",
+      profile_id: enabled.profile.profile_id,
+      provider_id: enabled.profile.provider_id,
+    });
+    expect(selected.snapshot.defaults).toEqual(service.current().defaults);
+    await service.commitPrepared(selected.prepared_settings_id);
+
+    const disabled = await service.prepareUpdate({
+      enabled: false,
+      profile_id: enabled.profile.profile_id,
+    });
+    expect(disabled.snapshot.agent_defaults).toEqual({});
+    await service.discardPrepared(disabled.prepared_settings_id);
+
+    const removed = await service.prepareRemove({
+      profile_id: enabled.profile.profile_id,
+    });
+    expect(removed.snapshot.agent_defaults).toEqual({});
+    expect(removed.snapshot.defaults).toEqual({});
+  });
+
+  it("rejects Agent planning selection when template scope is Direct-only", async () => {
+    const ordinary = providerTemplateById("alibaba-qwen");
+    const directOnly: ProviderTemplate = {
+      ...ordinary,
+      invocation_scopes: ["direct"],
+    };
+    const service = await createService(
+      new CredentialIndex(),
+      createAtomicFileAdapter(root, "providers.json"),
+      createProviderConfigSnapshot,
+      0,
+      (templateId) => templateId === directOnly.template_id
+        ? directOnly
+        : providerTemplateById(templateId),
+    );
+    const created = await service.prepareCreate({
+      model_ids: ["qwen-max"],
+      template_id: directOnly.template_id,
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+    const credentialed = await service.prepareAttachCredential(
+      created.profile.profile_id,
+      CREDENTIAL_REF,
+    );
+    await service.commitPrepared(credentialed.prepared_settings_id);
+    const enabled = await service.prepareUpdate({
+      enabled: true,
+      profile_id: created.profile.profile_id,
+    });
+    await service.commitPrepared(enabled.prepared_settings_id);
+
+    await expect(service.prepareSetAgentDefault({
+      model_id: "qwen-max",
+      profile_id: created.profile.profile_id,
+    })).rejects.toMatchObject({ code: "PROVIDER_AGENT_DEFAULT_INVALID" });
   });
 
   it("leaves defaults unchanged for narrow updates and credential attachment", async () => {
