@@ -37,13 +37,24 @@ import {
   DashScopeImageAdapter,
   type DashScopeImageAdapterDependencies,
 } from "../dashscope/image-adapter.js";
-import { tokenPlanImageParameterValidator } from "./media-parameters.js";
+import {
+  DashScopeVideoAdapter,
+  type DashScopeVideoAdapterDependencies,
+} from "../dashscope/video-adapter.js";
+import {
+  tokenPlanImageParameterValidator,
+  tokenPlanVideoParameterValidator,
+} from "./media-parameters.js";
 
 export interface CreateTokenPlanRegistrationInput
   extends TokenPlanTextAdapterDependencies {
   readonly profile: SafeProviderProfileV4;
   readonly image?: Omit<
     DashScopeImageAdapterDependencies,
+    "clock" | "concurrency" | "control" | "media"
+  >;
+  readonly video?: Omit<
+    DashScopeVideoAdapterDependencies,
     "clock" | "concurrency" | "control" | "media"
   >;
   readonly vision: Pick<
@@ -128,6 +139,45 @@ export function createTokenPlanImageBindings(
   }
 }
 
+export function createTokenPlanVideoBindings(
+  profileValue: unknown,
+): readonly DirectMediaModelBinding[] {
+  try {
+    const profile = assertTokenPlanProfile(profileValue);
+    return Object.freeze(profile.models
+      .filter((model) => model.capabilities.includes("video"))
+      .map((model) => {
+        const authority = tokenPlanVideoParameterValidator(model.model_id);
+        const protocol = model.model_id === "happyhorse-1.1-t2v"
+          ? "token-plan-video-text"
+          : model.model_id === "happyhorse-1.1-i2v"
+            ? "token-plan-video-first-frame"
+            : "token-plan-video-reference";
+        return createDirectMediaModelBinding({
+          model,
+          parameters: authority.parameters,
+          profile_id: profile.profile_id,
+          protocol: createDirectMediaProtocolBinding({
+            adapter: profile.adapter,
+            capability: "video",
+            input_roles: authority.input_roles,
+            model_id: model.model_id,
+            model_version: model.version,
+            operation: "token-plan-video",
+            output_policy: "dashscope-managed",
+            protocol,
+            provider_id: profile.provider_id,
+            submission: "async-task",
+            supports_cancel: true,
+            version: "1.0.0",
+          }),
+        });
+      }));
+  } catch {
+    throw invalidRegistration();
+  }
+}
+
 export function createTokenPlanRegistration(
   input: CreateTokenPlanRegistrationInput,
 ): ProviderAdapterRegistration {
@@ -142,15 +192,18 @@ export function createTokenPlanRegistration(
     const bindings = pinBindings([
       ...createTokenPlanVisionBindings(profile),
       ...createTokenPlanImageBindings(profile),
+      ...createTokenPlanVideoBindings(profile),
     ]);
     if (
-      profile.models.length !== 11 ||
+      profile.models.length !== 14 ||
       profile.models.some((model) =>
         model.adapter.id !== profile.adapter.id ||
         model.adapter.version !== profile.adapter.version ||
         model.provider_id !== profile.provider_id ||
         !model.capabilities.some((capability) =>
-          capability === "text" || capability === "image"
+          capability === "text" ||
+          capability === "image" ||
+          capability === "video"
         )
       )
     ) {
@@ -204,6 +257,31 @@ export function createTokenPlanRegistration(
           media: input.vision.http,
         });
       },
+      createVideo(
+        modelValue: ModelDescriptor,
+        context: ProviderAdapterContext,
+      ) {
+        const model = assertOperationalContext(
+          context,
+          modelValue,
+          profile,
+          profileJson,
+          dependencies,
+        );
+        const binding = bindingFor(bindings, model, "video");
+        if (
+          binding === undefined ||
+          input.video === undefined ||
+          !model.capabilities.includes("video")
+        ) throw invalidRegistration();
+        return new DashScopeVideoAdapter(profile, model, binding, {
+          ...input.video,
+          clock: input.clock,
+          concurrency: dependencies.concurrency,
+          control: context.http,
+          media: input.vision.http,
+        });
+      },
       createVision(
         modelValue: ModelDescriptor,
         context: ProviderAdapterContext,
@@ -235,7 +313,12 @@ export function createTokenPlanRegistration(
       },
       descriptor: Object.freeze({
         adapter: profile.adapter,
-        capabilities: Object.freeze(["text", "vision", "image"] as const),
+        capabilities: Object.freeze([
+          "text",
+          "vision",
+          "image",
+          "video",
+        ] as const),
         config_schema_version: 1 as const,
         display_name: profile.display_name,
         provider_id: profile.provider_id,
@@ -259,7 +342,7 @@ function pinBindings(
       verifyDirectMediaModelBinding(binding)
     );
     if (
-      pinned.length !== 6 ||
+      pinned.length !== 9 ||
       new Set(pinned.map(directMediaModelBindingKey)).size !== pinned.length
     ) throw invalidRegistration();
     return Object.freeze(pinned);
@@ -271,7 +354,7 @@ function pinBindings(
 function bindingFor(
   bindings: readonly DirectMediaModelBinding[],
   model: ModelDescriptor,
-  capability: "image" | "vision",
+  capability: "image" | "video" | "vision",
 ): DirectMediaModelBinding | undefined {
   return bindings.find(({ protocol }) =>
     protocol.model_id === model.model_id &&

@@ -121,6 +121,7 @@ export const directMediaOperationSchema = z.enum([
   "dashscope-image",
   "token-plan-image",
   "dashscope-video",
+  "token-plan-video",
   "openai-image",
   "ark-image",
   "ark-video",
@@ -287,6 +288,7 @@ function operationSupportsCapability(
     case "ark-image":
       return capability === "image";
     case "dashscope-video":
+    case "token-plan-video":
     case "ark-video":
     case "kling-text-video":
     case "kling-image-video":

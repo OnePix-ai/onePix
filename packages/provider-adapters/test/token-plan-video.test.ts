@@ -1,0 +1,461 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  videoGenerationRequestSchema,
+  type ModelDescriptor,
+  type ProviderConfigSnapshot,
+  type SafeProviderProfileV4,
+} from "@onepix/model-ports";
+import {
+  createDirectMediaModelBinding,
+  createDirectMediaProtocolBinding,
+  createDirectMediaTaskRecovery,
+  createProviderConfigSnapshot,
+  DashScopeVideoAdapter,
+  directMediaMaterializedResultSchema,
+  directMediaTaskIdentityKey,
+  ProviderConcurrencyRegistry,
+  tokenPlanVideoParameterValidator,
+  transitionDirectMediaTaskRecovery,
+  type DirectMediaMaterializationRequest,
+  type DirectMediaResourceResolver,
+  type DirectMediaTaskBindInput,
+  type DirectMediaTaskBindingStore,
+  type DirectMediaTaskCompletion,
+  type DirectMediaTaskIdentity,
+  type DirectMediaTaskRecovery,
+  type DirectMediaTaskTransition,
+  type ProviderSemaphoreClock,
+} from "../src/index.js";
+import type {
+  ProviderHttpResponse,
+  ProviderMediaHttpRequest,
+  ProviderMediaHttpTransport,
+} from "../src/node/index.js";
+import { createProviderMediaHttpBoundary } from
+  "../src/node/utility-media-http-boundary.js";
+
+const ADAPTER = { id: "aliyun-token-plan", version: "1.0.0" } as const;
+const PROFILE_ID = "provider_profile_01jv0000000000000000000000" as const;
+const TASK_ID = "task_01jv0000000000000000000000" as const;
+const CREDENTIAL_REF = "credential_01jv0000000000000000000000" as const;
+const VERSION = "2026-08-23";
+type VideoModelId =
+  | "happyhorse-1.1-i2v"
+  | "happyhorse-1.1-r2v"
+  | "happyhorse-1.1-t2v";
+
+class Clock implements ProviderSemaphoreClock {
+  nowMs = 0;
+  now(): number { return this.nowMs; }
+  setTimeout(callback: () => void, delayMs: number): unknown {
+    return globalThis.setTimeout(callback, delayMs);
+  }
+  clearTimeout(handle: unknown): void {
+    globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>);
+  }
+}
+
+class Http implements ProviderMediaHttpTransport {
+  readonly requests: ProviderMediaHttpRequest[] = [];
+  readonly responses: ProviderHttpResponse[];
+
+  constructor(...responses: ProviderHttpResponse[]) {
+    this.responses = [...responses];
+  }
+
+  async request(input: ProviderMediaHttpRequest): Promise<ProviderHttpResponse> {
+    this.requests.push(input);
+    const response = this.responses.shift();
+    if (response === undefined) throw new Error("unexpected request");
+    return response;
+  }
+}
+
+class Store implements DirectMediaTaskBindingStore {
+  current: DirectMediaTaskRecovery | undefined;
+  readonly events: string[] = [];
+
+  constructor(current?: DirectMediaTaskRecovery) { this.current = current; }
+
+  async bind(input: DirectMediaTaskBindInput): Promise<DirectMediaTaskRecovery> {
+    this.events.push("bind");
+    this.current = createDirectMediaTaskRecovery(input);
+    return this.current;
+  }
+
+  async require(identity: DirectMediaTaskIdentity): Promise<DirectMediaTaskRecovery> {
+    this.events.push("require");
+    if (
+      this.current === undefined ||
+      directMediaTaskIdentityKey(this.current) !== directMediaTaskIdentityKey(identity)
+    ) throw new Error("missing task binding");
+    return this.current;
+  }
+
+  async transition(input: DirectMediaTaskTransition): Promise<DirectMediaTaskRecovery> {
+    this.events.push(`state:${input.next_state}`);
+    if (this.current === undefined) throw new Error("missing task binding");
+    this.current = transitionDirectMediaTaskRecovery(this.current, input);
+    return this.current;
+  }
+
+  async complete(_input: DirectMediaTaskCompletion): Promise<DirectMediaTaskRecovery> {
+    this.events.push("complete");
+    if (this.current === undefined) throw new Error("missing task binding");
+    const completed = this.current;
+    this.current = undefined;
+    return completed;
+  }
+}
+
+function model(modelId: VideoModelId): ModelDescriptor {
+  const authority = tokenPlanVideoParameterValidator(modelId);
+  const inputModalities = modelId === "happyhorse-1.1-t2v"
+    ? ["text" as const]
+    : modelId === "happyhorse-1.1-i2v"
+      ? ["text" as const, "image" as const]
+      : ["text" as const, "image" as const, "video" as const];
+  return {
+    adapter: ADAPTER,
+    capabilities: ["video"],
+    input_modalities: inputModalities,
+    model_id: modelId,
+    output_modalities: ["video"],
+    parameter_schema: authority.parameters.parameter_schema,
+    provider_id: "aliyun-token-plan",
+    verified: true,
+    version: VERSION,
+  };
+}
+
+function profile(selected: ModelDescriptor): SafeProviderProfileV4 {
+  return {
+    adapter: ADAPTER,
+    alias: "Token Plan",
+    config: {},
+    credential_kind: "bearer",
+    credential_ref: CREDENTIAL_REF,
+    display_name: "Alibaba Cloud Model Studio Token Plan Personal",
+    enabled: true,
+    endpoint: {
+      kind: "https",
+      origin: "https://token-plan.cn-beijing.maas.aliyuncs.com",
+      proxy: null,
+    },
+    limits: {
+      concurrency: 2,
+      connect_timeout_ms: 100,
+      first_byte_timeout_ms: 100,
+      idle_timeout_ms: 100,
+      max_attempts: 2,
+      retry_base_delay_ms: 1,
+      retry_max_delay_ms: 10,
+      total_timeout_ms: 1_000,
+    },
+    models: [selected],
+    profile_id: PROFILE_ID,
+    provider_id: "aliyun-token-plan",
+    result_origins: [
+      "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com",
+    ],
+    template_id: "aliyun-token-plan-personal",
+    template_version: 1,
+  };
+}
+
+function snapshot(selected: SafeProviderProfileV4): ProviderConfigSnapshot {
+  return createProviderConfigSnapshot({
+    agent_defaults: {},
+    defaults: {
+      video: {
+        model_id: selected.models[0]!.model_id,
+        profile_id: PROFILE_ID,
+        provider_id: "aliyun-token-plan",
+      },
+    },
+    profiles: [selected],
+    revision: 1,
+    schema_version: 5,
+  });
+}
+
+function binding(selected: ModelDescriptor) {
+  const authority = tokenPlanVideoParameterValidator(selected.model_id);
+  const protocol = selected.model_id === "happyhorse-1.1-t2v"
+    ? "token-plan-video-text"
+    : selected.model_id === "happyhorse-1.1-i2v"
+      ? "token-plan-video-first-frame"
+      : "token-plan-video-reference";
+  return createDirectMediaModelBinding({
+    model: selected,
+    parameters: authority.parameters,
+    profile_id: PROFILE_ID,
+    protocol: createDirectMediaProtocolBinding({
+      adapter: ADAPTER,
+      capability: "video",
+      input_roles: authority.input_roles,
+      model_id: selected.model_id,
+      model_version: selected.version,
+      operation: "token-plan-video",
+      output_policy: "dashscope-managed",
+      protocol,
+      provider_id: "aliyun-token-plan",
+      submission: "async-task",
+      supports_cancel: true,
+      version: "1.0.0",
+    }),
+  });
+}
+
+function request(selected: ModelDescriptor, overrides: Record<string, unknown> = {}) {
+  return videoGenerationRequestSchema.parse({
+    correlation_id: "correlation_01jv0000000000000000000000",
+    height: 1080,
+    inputs: [],
+    parameters: {},
+    prompt: "motion",
+    selection: {
+      model_id: selected.model_id,
+      profile_id: PROFILE_ID,
+      provider_id: "aliyun-token-plan",
+    },
+    task_id: TASK_ID,
+    width: 1920,
+    ...overrides,
+  });
+}
+
+function reply(body: unknown): ProviderHttpResponse {
+  return {
+    body: new TextEncoder().encode(JSON.stringify(body)),
+    headers: {},
+    status: 200,
+  };
+}
+
+function accepted() {
+  return reply({
+    output: { task_id: "provider-video-task", task_status: "PENDING" },
+    request_id: "request-token-plan-video",
+  });
+}
+
+function succeeded() {
+  return reply({
+    output: {
+      orig_prompt: "motion",
+      task_id: "provider-video-task",
+      task_status: "SUCCEEDED",
+      video_url:
+        "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/video.mp4?signature=secret",
+    },
+    request_id: "request-token-plan-video",
+    usage: {
+      duration: 5,
+      input_video_duration: 0,
+      output_video_duration: 5,
+      ratio: "16:9",
+      SR: 1080,
+      video_count: 1,
+    },
+  });
+}
+
+const mediaBoundary = createProviderMediaHttpBoundary();
+const resources: DirectMediaResourceResolver = {
+  async resolve({ expected_kind, resource, task_id }) {
+    if (resource.task_id !== task_id) throw new Error("wrong owner");
+    const video = expected_kind === "video";
+    const bytes = video ? Uint8Array.of(2) : Uint8Array.of(1);
+    const contentType = video ? "video/mp4" : "image/png";
+    const filename = video ? "reference.mp4" : "reference.png";
+    return {
+      content_type: contentType,
+      filename,
+      grant: mediaBoundary.grantIssuer.issue({
+        byte_length: bytes.byteLength,
+        content_type: contentType,
+        filename,
+        kind: expected_kind,
+        async *open() { yield bytes; },
+      }),
+      size: bytes.byteLength,
+    };
+  },
+};
+
+function resource(kind: "first_frame" | "reference_image" | "reference_video") {
+  const suffix = kind === "reference_video" ? "v" : "i";
+  return {
+    kind,
+    resource: {
+      digest: "d".repeat(64),
+      id: `res_01jv000000000000000000000${suffix}`,
+      schema_version: 1 as const,
+      task_id: TASK_ID,
+    },
+  };
+}
+
+function adapterFor(
+  selected: ModelDescriptor,
+  http: Http,
+  persisted?: DirectMediaTaskRecovery,
+) {
+  const selectedProfile = profile(selected);
+  const selectedBinding = binding(selected);
+  const clock = new Clock();
+  const store = new Store(persisted);
+  const materialize = vi.fn(async (input: DirectMediaMaterializationRequest) =>
+    directMediaMaterializedResultSchema.parse({
+      artifact: {
+        digest: "e".repeat(64),
+        id: "art_01jv0000000000000000000000",
+        kind: "video",
+        schema_version: 1,
+        task_id: input.task_id,
+      },
+      duration_seconds: 5,
+      height: 1080,
+      kind: "video",
+      mime_type: "video/mp4",
+      task_id: input.task_id,
+      width: 1920,
+    })
+  );
+  return {
+    adapter: new DashScopeVideoAdapter(
+      selectedProfile,
+      selected,
+      selectedBinding,
+      {
+        clock,
+        concurrency: new ProviderConcurrencyRegistry(clock),
+        control: http,
+        materializer: { materialize },
+        media: http,
+        observe_failure: vi.fn(),
+        poll_interval_ms: 1,
+        ...(persisted === undefined ? {} : { recovery: persisted }),
+        resources,
+        sleeper: { async sleep(delayMs: number) { clock.nowMs += delayMs; } },
+        snapshot: snapshot(selectedProfile),
+        store,
+      },
+    ),
+    binding: selectedBinding,
+    materialize,
+    profile: selectedProfile,
+    store,
+  };
+}
+
+describe("Token Plan Video adapter", () => {
+  it("submits, binds, polls, and materializes text-to-video on fixed paths", async () => {
+    const selected = model("happyhorse-1.1-t2v");
+    const http = new Http(accepted(), succeeded());
+    const { adapter, materialize, store } = adapterFor(selected, http);
+
+    const result = await adapter.generate(
+      request(selected),
+      new AbortController().signal,
+    );
+
+    expect(http.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "POST /api/v1/services/aigc/video-generation/video-synthesis",
+      "GET /api/v1/tasks/provider-video-task",
+    ]);
+    expect(http.requests[0]).toMatchObject({
+      headers: { accept: "application/json", "x-dashscope-async": "enable" },
+      json: {
+        input: { prompt: "motion" },
+        model: "happyhorse-1.1-t2v",
+        parameters: {
+          duration: 5,
+          prompt_extend: true,
+          ratio: "16:9",
+          resolution: "1080P",
+          watermark: false,
+        },
+      },
+      operation: "non-idempotent-submit",
+    });
+    expect(store.events).toEqual(["bind", "state:polling", "complete"]);
+    expect(materialize).toHaveBeenCalledWith(
+      {
+        expected_kind: "video",
+        source: {
+          kind: "url",
+          url: "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/video.mp4?signature=secret",
+        },
+        task_id: TASK_ID,
+      },
+      expect.any(AbortSignal),
+    );
+    expect(result).toMatchObject({
+      adapter: ADAPTER,
+      duration_seconds: 5,
+      height: 1080,
+      width: 1920,
+    });
+  });
+
+  it.each([
+    ["happyhorse-1.1-i2v", [resource("first_frame")], {
+      img_url: "data:image/png;base64,AQ==",
+      prompt: "motion",
+    }],
+    ["happyhorse-1.1-r2v", [
+      resource("reference_image"),
+      resource("reference_video"),
+    ], {
+      media: [
+        { type: "reference_image", url: "data:image/png;base64,AQ==" },
+        { type: "reference_video", url: "data:video/mp4;base64,Ag==" },
+      ],
+      prompt: "motion",
+    }],
+  ] as const)("maps task-owned media for %s", async (modelId, inputs, expectedInput) => {
+    const selected = model(modelId);
+    const http = new Http(accepted(), succeeded());
+    const { adapter } = adapterFor(selected, http);
+
+    await adapter.generate(
+      request(selected, { inputs }),
+      new AbortController().signal,
+    );
+
+    expect(http.requests[0]!.json).toMatchObject({
+      input: expectedInput,
+      model: modelId,
+    });
+  });
+
+  it("resumes a persisted provider task without resubmitting or resolving inputs", async () => {
+    const selected = model("happyhorse-1.1-i2v");
+    const selectedProfile = profile(selected);
+    const selectedBinding = binding(selected);
+    const persisted = createDirectMediaTaskRecovery({
+      credential_ref: CREDENTIAL_REF,
+      external_task_ref: "provider-video-task",
+      model: selected,
+      profile: selectedProfile,
+      protocol: selectedBinding.protocol,
+      snapshot: snapshot(selectedProfile),
+      task_id: TASK_ID,
+    });
+    const http = new Http(succeeded());
+    const { adapter, store } = adapterFor(selected, http, persisted);
+
+    await adapter.generate(
+      request(selected, { inputs: [resource("first_frame")] }),
+      new AbortController().signal,
+    );
+
+    expect(http.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      "GET /api/v1/tasks/provider-video-task",
+    ]);
+    expect(store.events).toEqual(["require", "state:polling", "complete"]);
+  });
+});

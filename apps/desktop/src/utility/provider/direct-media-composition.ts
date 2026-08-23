@@ -12,6 +12,7 @@ import {
   createOpenAiImageRegistration,
   createTokenPlanRegistration,
   createTokenPlanImageBindings,
+  createTokenPlanVideoBindings,
   createTokenPlanVisionBindings,
   createVolcengineArkBindings,
   createVolcengineArkRegistration,
@@ -113,6 +114,7 @@ function createRegistration(
     const bindings = [
       ...createTokenPlanVisionBindings(profile),
       ...createTokenPlanImageBindings(profile),
+      ...createTokenPlanVideoBindings(profile),
     ];
     const policyId = outputPolicyFor(bindings);
     validateOutputPolicy(profile, policyId);
@@ -125,6 +127,17 @@ function createRegistration(
       profile,
       snapshot_id: snapshot.snapshot_id,
       image: {
+        materializer,
+        observe_failure: (value) =>
+          dependencies.observations.observeFailure(value),
+        poll_interval_ms: dependencies.poll_interval_ms,
+        ...(recovery === undefined ? {} : { recovery }),
+        resources: dependencies.resources,
+        sleeper: dependencies.sleeper,
+        snapshot,
+        store: dependencies.bindings,
+      },
+      video: {
         materializer,
         observe_failure: (value) =>
           dependencies.observations.observeFailure(value),
@@ -316,6 +329,7 @@ function bindingsFor(
       return [
         ...createTokenPlanVisionBindings(profile),
         ...createTokenPlanImageBindings(profile),
+        ...createTokenPlanVideoBindings(profile),
       ];
     default:
       throw invalidComposition();

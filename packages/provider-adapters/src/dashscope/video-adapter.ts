@@ -50,6 +50,8 @@ import {
   dashScopeVideoParameterValidator,
   parseDashScopeProviderJson,
 } from "./schemas.js";
+import { tokenPlanVideoParameterValidator } from
+  "../token-plan/media-parameters.js";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
@@ -71,7 +73,10 @@ type DashScopeVideoProtocol =
   | "dashscope-video-legacy-first-frame"
   | "dashscope-video-reference"
   | "dashscope-video-text"
-  | "dashscope-video-wan-media";
+  | "dashscope-video-wan-media"
+  | "token-plan-video-first-frame"
+  | "token-plan-video-reference"
+  | "token-plan-video-text";
 
 type PreparedVideoInput = {
   readonly kind: VideoGenerationRequest["inputs"][number]["kind"];
@@ -197,7 +202,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
         recovery,
       },
       failure_context: {
-        adapter: ADAPTER,
+        adapter: this.#profile.adapter,
         correlation_id: request.correlation_id,
         model_id: this.#model.model_id,
         provider_id: this.#profile.provider_id,
@@ -261,7 +266,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
       throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
     }
     return videoGenerationResultSchema.parse({
-      adapter: ADAPTER,
+      adapter: this.#profile.adapter,
       artifact: materialized.artifact,
       diagnostics: [],
       duration_seconds: materialized.duration_seconds,
@@ -426,7 +431,10 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     try {
       return await transport.request(input, signal);
     } catch (value) {
-      if (value instanceof ProviderOperationError && value.failure.adapter.id === ADAPTER.id) throw value;
+      if (
+        value instanceof ProviderOperationError &&
+        value.failure.adapter.id === this.#profile.adapter.id
+      ) throw value;
       if (signal.aborted) throw this.#failure("CANCELLED", correlationId, "cancel", false);
       if (value instanceof ProviderOperationError) {
         throw this.#failure(transportFailureCode(value.failure.code), correlationId, phase, value.failure.retryable);
@@ -475,17 +483,27 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
   }
 
   #assertConfiguration(): void {
-    const expected = expectedProtocol(this.#model.model_id);
-    const expectedParameters = dashScopeVideoParameterValidator(this.#model.model_id);
+    const tokenPlan = this.#isTokenPlan();
+    const expected = expectedProtocol(this.#model.model_id, tokenPlan);
+    const expectedParameters = tokenPlan
+      ? safeTokenPlanParameters(this.#model.model_id)
+      : dashScopeVideoParameterValidator(this.#model.model_id);
+    const exactIdentity = tokenPlan
+      ? this.#profile.adapter.id === "aliyun-token-plan" &&
+        this.#profile.adapter.version === "1.0.0" &&
+        this.#profile.provider_id === "aliyun-token-plan" &&
+        this.#profile.endpoint.origin ===
+          "https://token-plan.cn-beijing.maas.aliyuncs.com"
+      : this.#profile.adapter.id === ADAPTER.id &&
+        this.#profile.adapter.version === ADAPTER.version &&
+        this.#profile.provider_id === "dashscope";
     if (
-      this.#profile.adapter.id !== ADAPTER.id ||
-      this.#profile.adapter.version !== ADAPTER.version ||
-      this.#profile.provider_id !== "dashscope" ||
+      !exactIdentity ||
       this.#profile.endpoint.kind !== "https" ||
       this.#profile.credential_kind !== "bearer" ||
       this.#profile.credential_ref === undefined ||
-      this.#model.adapter.id !== ADAPTER.id ||
-      this.#model.adapter.version !== ADAPTER.version ||
+      this.#model.adapter.id !== this.#profile.adapter.id ||
+      this.#model.adapter.version !== this.#profile.adapter.version ||
       this.#model.provider_id !== this.#profile.provider_id ||
       this.#model.capabilities.length !== 1 ||
       this.#model.capabilities[0] !== "video" ||
@@ -499,7 +517,8 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
         this.#model,
       ) ||
       this.#binding.protocol.capability !== "video" ||
-      this.#binding.protocol.operation !== "dashscope-video" ||
+      this.#binding.protocol.operation !==
+        (tokenPlan ? "token-plan-video" : "dashscope-video") ||
       this.#binding.protocol.output_policy !== "dashscope-managed" ||
       this.#binding.protocol.protocol !== expected.protocol ||
       this.#binding.protocol.submission !== "async-task" ||
@@ -526,7 +545,8 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     if (request.prompt.length > 5_000) throw new TypeError();
     assertInputCombination(this.#protocol(), request.inputs.map((entry) => entry.kind));
     if (
-      this.#protocol() === "dashscope-video-reference" &&
+      (this.#protocol() === "dashscope-video-reference" ||
+        this.#protocol() === "token-plan-video-reference") &&
       request.inputs.some((entry) => entry.kind === "reference_video") &&
       typeof parameters.duration === "number" &&
       parameters.duration > 10
@@ -542,6 +562,10 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
 
   #protocol(): DashScopeVideoProtocol {
     return this.#binding.protocol.protocol as DashScopeVideoProtocol;
+  }
+
+  #isTokenPlan(): boolean {
+    return this.#profile.adapter.id === "aliyun-token-plan";
   }
 
   #recoveryMatches(recovery: DirectMediaTaskRecovery, request: VideoGenerationRequest): boolean {
@@ -599,7 +623,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     retryAfterMs?: number,
   ): ProviderFailure {
     return createProviderFailure({
-      adapter: ADAPTER,
+      adapter: this.#profile.adapter,
       code,
       correlation_id: correlationId,
       detail: "DashScope video operation failed",
@@ -628,7 +652,11 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
   }
 
   #remapFailure(value: unknown, correlationId: string): ProviderOperationError {
-    if (value instanceof ProviderOperationError && value.failure.adapter.id === ADAPTER.id && value.failure.adapter.version === ADAPTER.version) return value;
+    if (
+      value instanceof ProviderOperationError &&
+      value.failure.adapter.id === this.#profile.adapter.id &&
+      value.failure.adapter.version === this.#profile.adapter.version
+    ) return value;
     if (value instanceof ProviderOperationError && value.failure.adapter.id === CORE_ADAPTER.id && value.failure.provider_id === CORE_PROVIDER_ID) {
       const cancelled = value.failure.code === "CANCELLED";
       return this.#failure(cancelled ? "CANCELLED" : "TIMEOUT", correlationId, cancelled ? "cancel" : "connect", !cancelled);
@@ -665,11 +693,31 @@ function transportFailureCode(code: ProviderFailureCode): ProviderFailureCode {
   }
 }
 
-function expectedProtocol(modelId: string): {
+function expectedProtocol(modelId: string, tokenPlan: boolean): {
   readonly inputRoles: readonly VideoGenerationRequest["inputs"][number]["kind"][];
   readonly protocol: DashScopeVideoProtocol;
   readonly version: string;
 } | undefined {
+  if (tokenPlan) {
+    switch (modelId) {
+      case "happyhorse-1.1-i2v": return {
+        inputRoles: ["first_frame"],
+        protocol: "token-plan-video-first-frame",
+        version: "2026-08-23",
+      };
+      case "happyhorse-1.1-r2v": return {
+        inputRoles: ["reference_image", "reference_video"],
+        protocol: "token-plan-video-reference",
+        version: "2026-08-23",
+      };
+      case "happyhorse-1.1-t2v": return {
+        inputRoles: [],
+        protocol: "token-plan-video-text",
+        version: "2026-08-23",
+      };
+      default: return undefined;
+    }
+  }
   switch (modelId) {
     case "wan2.6-i2v": return {
       inputRoles: ["first_frame"],
@@ -706,7 +754,20 @@ const builders: Readonly<Record<DashScopeVideoProtocol, DashScopeVideoBuilder>> 
   "dashscope-video-reference": buildReferenceVideo,
   "dashscope-video-text": buildTextVideo,
   "dashscope-video-wan-media": buildWanMedia,
+  "token-plan-video-first-frame": buildLegacyFirstFrame,
+  "token-plan-video-reference": buildReferenceVideo,
+  "token-plan-video-text": buildTokenPlanTextVideo,
 });
+
+function buildTokenPlanTextVideo(
+  modelId: string,
+  prompt: string,
+  inputs: readonly PreparedVideoInput[],
+  parameters: StrictJsonRecord,
+): StrictJsonRecord {
+  if (inputs.length !== 0) throw new TypeError();
+  return providerBody(modelId, { prompt }, parameters);
+}
 
 function buildTextVideo(
   modelId: string,
@@ -820,6 +881,19 @@ function assertInputCombination(
 ): void {
   const count = (kind: PreparedVideoInput["kind"]) => kinds.filter((candidate) => candidate === kind).length;
   switch (protocol) {
+    case "token-plan-video-text":
+      if (kinds.length !== 0) throw new TypeError();
+      return;
+    case "token-plan-video-first-frame":
+      if (kinds.length !== 1 || count("first_frame") !== 1) throw new TypeError();
+      return;
+    case "token-plan-video-reference": {
+      const references = count("reference_image") + count("reference_video");
+      if (references < 1 || references > 5 || references !== kinds.length) {
+        throw new TypeError();
+      }
+      return;
+    }
     case "dashscope-video-text":
       if (kinds.length > 1 || kinds.some((kind) => kind !== "reference_audio")) throw new TypeError();
       return;
@@ -935,6 +1009,20 @@ function mediaConstraints(
   protocol: DashScopeVideoProtocol,
   role: PreparedVideoInput["kind"],
 ): { readonly maxBytes: number; readonly mimeTypes: ReadonlySet<string> } | undefined {
+  if (protocol === "token-plan-video-first-frame") {
+    return role === "first_frame"
+      ? { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_IMAGE_MIME_TYPES }
+      : undefined;
+  }
+  if (protocol === "token-plan-video-reference") {
+    if (role === "reference_image") {
+      return { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_IMAGE_MIME_TYPES };
+    }
+    return role === "reference_video"
+      ? { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_VIDEO_MIME_TYPES }
+      : undefined;
+  }
+  if (protocol === "token-plan-video-text") return undefined;
   if (protocol === "dashscope-video-text") {
     return role === "reference_audio"
       ? { maxBytes: T2V_AUDIO_MAX_BYTES, mimeTypes: WAN27_AUDIO_MIME_TYPES }
@@ -973,6 +1061,14 @@ function mediaConstraints(
   return role === "first_clip"
     ? { maxBytes: MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, mimeTypes: WAN27_VIDEO_MIME_TYPES }
     : undefined;
+}
+
+function safeTokenPlanParameters(modelId: string) {
+  try {
+    return tokenPlanVideoParameterValidator(modelId).parameters;
+  } catch {
+    return undefined;
+  }
 }
 
 async function readResolvedInput(

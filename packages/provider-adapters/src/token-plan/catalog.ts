@@ -212,6 +212,9 @@ export function tokenPlanPersonalTemplate(): ProviderTemplate {
     "deepseek-v4-pro",
     "deepseek-v4-pro-0813",
     "glm-5.2",
+    "happyhorse-1.1-i2v",
+    "happyhorse-1.1-r2v",
+    "happyhorse-1.1-t2v",
     "qwen-image-3.0-pro",
     "qwen3.6-flash",
     "qwen3.7-max",
@@ -221,7 +224,7 @@ export function tokenPlanPersonalTemplate(): ProviderTemplate {
     "wan2.7-image-pro",
   ]);
   return providerTemplateSchema.parse({
-    capabilities: ["text", "vision", "image"],
+    capabilities: ["text", "vision", "image", "video"],
     display_name: "Alibaba Cloud Model Studio Token Plan Personal",
     editable_fields: [],
     invocation_scopes: ["agent-interactive"],

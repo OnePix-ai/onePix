@@ -114,7 +114,11 @@ describe("Utility direct-media composition", () => {
       ["vision", "image", "video"],
       ["image", "video"],
       ["video"],
-      ["vision", "vision", "vision", "image", "image", "image"],
+      [
+        "vision", "vision", "vision",
+        "image", "image", "image",
+        "video", "video", "video",
+      ],
     ]);
     expect(policies).toEqual([
       "base64-only",

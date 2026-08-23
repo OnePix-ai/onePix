@@ -40,6 +40,7 @@ export {
 export {
   createTokenPlanRegistration,
   createTokenPlanImageBindings,
+  createTokenPlanVideoBindings,
   createTokenPlanVisionBindings,
   type CreateTokenPlanRegistrationInput,
 } from "./registration.js";
