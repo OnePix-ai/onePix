@@ -117,6 +117,7 @@ export type DirectMediaInputRole = z.infer<typeof directMediaInputRoleSchema>;
 
 export const directMediaOperationSchema = z.enum([
   "dashscope-vision",
+  "token-plan-vision",
   "dashscope-image",
   "dashscope-video",
   "openai-image",
@@ -277,6 +278,7 @@ function operationSupportsCapability(
 ): boolean {
   switch (operation) {
     case "dashscope-vision":
+    case "token-plan-vision":
       return capability === "vision";
     case "dashscope-image":
     case "openai-image":

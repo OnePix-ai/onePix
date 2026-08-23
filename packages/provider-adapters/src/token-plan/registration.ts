@@ -1,0 +1,231 @@
+import {
+  providerSnapshotIdSchema,
+  type ModelDescriptor,
+  type SafeProviderProfileV4,
+} from "@onepix/model-ports";
+
+import { canonicalProviderJson } from "../core/canonical-json.js";
+import type {
+  ProviderAdapterContext,
+  ProviderAdapterRegistration,
+} from "../core/registry.js";
+import {
+  createDirectMediaModelBinding,
+  createDirectMediaParameterValidator,
+  createDirectMediaProtocolBinding,
+  directMediaModelBindingKey,
+  directMediaModelBindingMatchesModel,
+  verifyDirectMediaModelBinding,
+  type DirectMediaModelBinding,
+} from "../direct-media/index.js";
+import {
+  snapshotLlmAdapterDependencies,
+  type LlmAdapterDependencies,
+} from "../llm/adapter.js";
+import { pinLlmModel } from "../llm/runtime-snapshot.js";
+import { assertTokenPlanProfile } from "./chat-request.js";
+import { tokenPlanModelBindingFor } from "./catalog.js";
+import {
+  TokenPlanTextAdapter,
+  type TokenPlanTextAdapterDependencies,
+} from "./text-adapter.js";
+import {
+  TokenPlanVisionAdapter,
+  type TokenPlanVisionAdapterDependencies,
+} from "./vision-adapter.js";
+
+export interface CreateTokenPlanRegistrationInput
+  extends TokenPlanTextAdapterDependencies {
+  readonly profile: SafeProviderProfileV4;
+  readonly vision: Pick<
+    TokenPlanVisionAdapterDependencies,
+    "http" | "resources"
+  >;
+}
+
+export function createTokenPlanVisionBindings(
+  profileValue: unknown,
+): readonly DirectMediaModelBinding[] {
+  try {
+    const profile = assertTokenPlanProfile(profileValue);
+    return Object.freeze(profile.models
+      .filter((model) => model.capabilities.includes("vision"))
+      .map((model) => {
+        const catalog = tokenPlanModelBindingFor(model.model_id);
+        if (
+          !catalog.capabilities.includes("vision") ||
+          canonicalProviderJson(catalog.input_modalities) !==
+            canonicalProviderJson(["text", "image", "video"])
+        ) throw invalidRegistration();
+        return createDirectMediaModelBinding({
+          model,
+          parameters: createDirectMediaParameterValidator({}),
+          profile_id: profile.profile_id,
+          protocol: createDirectMediaProtocolBinding({
+            adapter: profile.adapter,
+            capability: "vision",
+            input_roles: ["reference_image", "reference_video"],
+            model_id: model.model_id,
+            model_version: model.version,
+            operation: "token-plan-vision",
+            output_policy: "none",
+            protocol: "openai-chat-multimodal",
+            provider_id: profile.provider_id,
+            submission: "synchronous",
+            supports_cancel: false,
+            version: "1.0.0",
+          }),
+        });
+      }));
+  } catch {
+    throw invalidRegistration();
+  }
+}
+
+export function createTokenPlanRegistration(
+  input: CreateTokenPlanRegistrationInput,
+): ProviderAdapterRegistration {
+  try {
+    const profile = assertTokenPlanProfile(input.profile);
+    const dependencies = snapshotLlmAdapterDependencies({
+      clock: input.clock,
+      concurrency: input.concurrency,
+      http: input.http,
+      snapshot_id: providerSnapshotIdSchema.parse(input.snapshot_id),
+    });
+    const bindings = pinBindings(createTokenPlanVisionBindings(profile));
+    if (
+      profile.models.length !== 8 ||
+      profile.models.some((model) =>
+        model.adapter.id !== profile.adapter.id ||
+        model.adapter.version !== profile.adapter.version ||
+        model.provider_id !== profile.provider_id ||
+        !model.capabilities.includes("text")
+      )
+    ) {
+      throw invalidRegistration();
+    }
+    const profileJson = canonicalProviderJson(profile);
+    const firstModel = profile.models[0]!;
+    return Object.freeze({
+      connection: profile.enabled
+        ? Object.freeze({
+          mode: "remote-safe" as const,
+          probe: (signal: AbortSignal) => new TokenPlanTextAdapter(
+            profile,
+            firstModel,
+            dependencies,
+          ).testConnection(signal),
+        })
+        : Object.freeze({ mode: "local-validation" as const }),
+      createText(modelValue: ModelDescriptor, context: ProviderAdapterContext) {
+        const model = assertOperationalContext(
+          context,
+          modelValue,
+          profile,
+          profileJson,
+          dependencies,
+        );
+        return new TokenPlanTextAdapter(profile, model, dependencies);
+      },
+      createVision(
+        modelValue: ModelDescriptor,
+        context: ProviderAdapterContext,
+      ) {
+        const model = assertOperationalContext(
+          context,
+          modelValue,
+          profile,
+          profileJson,
+          dependencies,
+        );
+        const binding = bindings.find(({ protocol }) =>
+          protocol.model_id === model.model_id &&
+          protocol.model_version === model.version &&
+          protocol.capability === "vision"
+        );
+        if (
+          binding === undefined ||
+          !model.capabilities.includes("vision") ||
+          !directMediaModelBindingMatchesModel(
+            binding,
+            profile.profile_id,
+            model,
+          )
+        ) throw invalidRegistration();
+        return new TokenPlanVisionAdapter(profile, model, binding, {
+          clock: input.clock,
+          concurrency: dependencies.concurrency,
+          http: input.vision.http,
+          resources: input.vision.resources,
+          snapshot_id: dependencies.snapshot_id,
+        });
+      },
+      descriptor: Object.freeze({
+        adapter: profile.adapter,
+        capabilities: Object.freeze(["text", "vision"] as const),
+        config_schema_version: 1 as const,
+        display_name: profile.display_name,
+        provider_id: profile.provider_id,
+        transport_kinds: Object.freeze(["https"] as const),
+      }),
+      directMediaBindings: bindings,
+      dispose() {},
+      models: profile.models,
+      profile_id: profile.profile_id,
+    });
+  } catch {
+    throw invalidRegistration();
+  }
+}
+
+function pinBindings(
+  bindings: readonly DirectMediaModelBinding[],
+): readonly DirectMediaModelBinding[] {
+  try {
+    const pinned = bindings.map((binding) =>
+      verifyDirectMediaModelBinding(binding)
+    );
+    if (
+      pinned.length !== 3 ||
+      new Set(pinned.map(directMediaModelBindingKey)).size !== pinned.length
+    ) throw invalidRegistration();
+    return Object.freeze(pinned);
+  } catch {
+    throw invalidRegistration();
+  }
+}
+
+function assertOperationalContext(
+  context: ProviderAdapterContext,
+  modelValue: unknown,
+  pinnedProfile: SafeProviderProfileV4,
+  profileJson: string,
+  dependencies: LlmAdapterDependencies,
+): ModelDescriptor {
+  try {
+    const profile = assertTokenPlanProfile(context.profile);
+    const model = pinLlmModel(modelValue);
+    const models = profile.models.filter(({ model_id }) =>
+      model_id === model.model_id
+    );
+    if (
+      canonicalProviderJson(profile) !== profileJson ||
+      canonicalProviderJson(profile) !== canonicalProviderJson(pinnedProfile) ||
+      models.length !== 1 ||
+      canonicalProviderJson(models[0]) !== canonicalProviderJson(model) ||
+      context.concurrency !== dependencies.concurrency ||
+      context.http !== dependencies.http ||
+      providerSnapshotIdSchema.parse(context.snapshot_id) !== dependencies.snapshot_id
+    ) {
+      throw invalidRegistration();
+    }
+    return model;
+  } catch {
+    throw invalidRegistration();
+  }
+}
+
+function invalidRegistration(): TypeError {
+  return new TypeError("Token Plan registration is invalid");
+}

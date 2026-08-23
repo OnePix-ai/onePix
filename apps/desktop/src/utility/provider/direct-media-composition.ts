@@ -10,6 +10,8 @@ import {
   createKlingRegistration,
   createOpenAiImageBindings,
   createOpenAiImageRegistration,
+  createTokenPlanRegistration,
+  createTokenPlanVisionBindings,
   createVolcengineArkBindings,
   createVolcengineArkRegistration,
   verifyDirectMediaTaskRecovery,
@@ -106,6 +108,19 @@ function createRegistration(
 ): ProviderAdapterRegistration {
   const snapshot = verifyProviderConfigSnapshot(input.snapshot);
   const profile = profileFromSnapshot(input.profile, snapshot);
+  if (providerIdentity(profile) === "aliyun-token-plan@1.0.0") {
+    return createTokenPlanRegistration({
+      clock: dependencies.clock,
+      concurrency: input.concurrency,
+      http: input.http,
+      profile,
+      snapshot_id: snapshot.snapshot_id,
+      vision: {
+        http: dependencies.media,
+        resources: dependencies.resources,
+      },
+    });
+  }
   const bindings = bindingsFor(profile);
   const policyId = outputPolicyFor(bindings);
   validateOutputPolicy(profile, policyId);
@@ -277,6 +292,8 @@ function bindingsFor(
       return createVolcengineArkBindings(profile);
     case "kling@1.0.0":
       return createKlingBindings(profile);
+    case "aliyun-token-plan@1.0.0":
+      return createTokenPlanVisionBindings(profile);
     default:
       throw invalidComposition();
   }

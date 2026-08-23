@@ -9,6 +9,7 @@ import {
 import {
   assertProfileMatchesTemplate,
   createProfileFromTemplate,
+  createTokenPlanRegistration,
   createDirectMediaModelBinding,
   createDirectMediaParameterValidator,
   createDirectMediaProtocolBinding,
@@ -360,6 +361,7 @@ function hostHarness(options: {
   };
   http?: ScriptedHttp;
   removalReservations?: ProviderRemovalReservationBarrier;
+  withTokenPlanDirectMedia?: boolean;
 } = {}) {
   const clock = options.clock ?? new ManualClock();
   const http = options.http ?? new ScriptedHttp();
@@ -372,6 +374,35 @@ function hostHarness(options: {
       transportConstructions += 1;
       return http as unknown as ProviderHttpTransport;
     },
+    ...(options.withTokenPlanDirectMedia === true
+      ? {
+          directMedia: {
+            createRegistration(input) {
+              return createTokenPlanRegistration({
+                clock,
+                concurrency: input.concurrency,
+                http: input.http,
+                profile: input.profile,
+                snapshot_id: input.snapshot.snapshot_id,
+                vision: {
+                  http: {
+                    async request(): Promise<ProviderHttpResponse> {
+                      throw new Error("Vision is outside this Host Text test");
+                    },
+                  },
+                  resources: {
+                    async resolve() {
+                      throw new Error("Vision is outside this Host Text test");
+                    },
+                  },
+                },
+              });
+            },
+            async recover() { return undefined; },
+            validate() {},
+          },
+        }
+      : {}),
     ...(options.directSpeech === undefined ? {} : { directSpeech: options.directSpeech }),
     ids: {
       preparedProviderRegistryId: () => PREPARED_IDS[idIndex++]!,
@@ -594,6 +625,75 @@ describe("UtilityProviderHost", () => {
     });
     expect(http.requests).toEqual([]);
     expect(clock.timeoutCalls).toBe(0);
+  });
+
+  it("composes Token Plan Text only into the Agent-scoped lease", async () => {
+    const created = createProfileFromTemplate({
+      alias: "My Token Plan",
+      profile_id: PROFILE_ID,
+      template_id: "aliyun-token-plan-personal",
+    });
+    const profile = assertProfileMatchesTemplate({
+      ...created,
+      credential_ref: "credential_01j00000000000000000000000",
+      enabled: true,
+    });
+    const selection = {
+      model_id: "qwen3.8-max",
+      profile_id: profile.profile_id,
+      provider_id: profile.provider_id,
+    };
+    const candidate = createProviderConfigSnapshot({
+      agent_defaults: { planning: selection },
+      defaults: {},
+      profiles: [profile],
+      revision: 79,
+      schema_version: 5,
+    });
+    const http = new ScriptedHttp();
+    http.operation = async () => ({
+      body: new TextEncoder().encode(JSON.stringify({
+        choices: [{
+          finish_reason: "stop",
+          index: 0,
+          logprobs: null,
+          message: { content: "Agent ready.", role: "assistant" },
+        }],
+        created: 1,
+        id: "chatcmpl-host-token-plan",
+        model: "qwen3.8-max",
+        object: "chat.completion",
+        system_fingerprint: null,
+        usage: { completion_tokens: 2, prompt_tokens: 2, total_tokens: 4 },
+      })),
+      headers: {},
+      status: 200,
+    });
+    const { host } = hostHarness({ http, withTokenPlanDirectMedia: true });
+
+    await expect(host.applyStartupSnapshot(candidate)).resolves.toEqual({
+      snapshot_id: candidate.snapshot_id,
+    });
+    expect(http.requests).toEqual([]);
+    const direct = host.retainCurrent();
+    expect(direct.catalog).toEqual([]);
+    expect(() => direct.resolveText(selection)).toThrow(ProviderOperationError);
+    direct.release();
+
+    const agent = host.retainAgentCurrent();
+    await expect(agent.resolveText(selection).generate({
+      correlation_id: "correlation_01j00000000000000000000000",
+      max_output_tokens: 16,
+      prompt: "Confirm Agent status.",
+      response_format: "text",
+      selection,
+      task_id: "task_01j00000000000000000000000",
+      temperature: 0,
+    }, new AbortController().signal)).resolves.toMatchObject({
+      response: "Agent ready.",
+    });
+    agent.release();
+    expect(http.requests).toHaveLength(1);
   });
 
   it("validates dormant direct TTS profiles without constructing Speech resources", async () => {

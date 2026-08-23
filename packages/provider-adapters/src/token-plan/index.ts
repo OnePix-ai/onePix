@@ -17,3 +17,26 @@ export {
   type TokenPlanPersonalCatalog,
   type TokenPlanProtocol,
 } from "./contracts.js";
+export {
+  buildTokenPlanChatRequest,
+  validateTokenPlanTextAuthority,
+  type TokenPlanRequestDeadline,
+  type TokenPlanTextAuthority,
+} from "./chat-request.js";
+export {
+  parseTokenPlanChatResponse,
+  tokenPlanChatCompletionSchema,
+} from "./chat-response.js";
+export {
+  createTokenPlanRegistration,
+  createTokenPlanVisionBindings,
+  type CreateTokenPlanRegistrationInput,
+} from "./registration.js";
+export {
+  TokenPlanTextAdapter,
+  type TokenPlanTextAdapterDependencies,
+} from "./text-adapter.js";
+export {
+  TokenPlanVisionAdapter,
+  type TokenPlanVisionAdapterDependencies,
+} from "./vision-adapter.js";

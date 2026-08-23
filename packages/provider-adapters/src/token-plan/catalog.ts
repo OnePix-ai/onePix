@@ -22,6 +22,11 @@ export const TOKEN_PLAN_ADAPTER = Object.freeze({
 
 const TOKEN_PLAN_PROVIDER_ID = "aliyun-token-plan";
 const TOKEN_PLAN_CATALOG_VERSION = "2026-08-23";
+const TOKEN_PLAN_PARAMETER_SCHEMA = Object.freeze({
+  additionalProperties: false,
+  properties: Object.freeze({}),
+  type: "object",
+} as const);
 const TOKEN_PLAN_LIMITS = Object.freeze({
   concurrency: 2,
   connect_timeout_ms: 5_000,
@@ -113,7 +118,7 @@ function descriptor(modelBinding: TokenPlanModelBinding): ModelDescriptor {
     input_modalities: modelBinding.input_modalities,
     model_id: modelBinding.model_id,
     output_modalities: modelBinding.output_modalities,
-    parameter_schema: {},
+    parameter_schema: TOKEN_PLAN_PARAMETER_SCHEMA,
     provider_id: TOKEN_PLAN_PROVIDER_ID,
     verified: true,
     version: TOKEN_PLAN_CATALOG_VERSION,

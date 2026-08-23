@@ -4,12 +4,15 @@ import type {
   SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
+  assertProfileMatchesTemplate,
+  createProfileFromTemplate,
   createProviderConfigSnapshot,
   dashScopeImageParameterValidator,
   dashScopeVideoParameterValidator,
   dashScopeVisionParameterValidator,
   klingVideoParameterValidator,
   openAiImageParameterValidator,
+  ProviderConcurrencyRegistry,
   seedanceVideoParameterValidator,
   seedreamImageParameterValidator,
   type DirectMediaResultMaterializer,
@@ -44,6 +47,7 @@ describe("Utility direct-media composition", () => {
       dashScopeProfile(),
       arkProfile(),
       klingProfile(),
+      tokenPlanProfile(),
     ] as const;
     const policies: string[] = [];
     const request = vi.fn();
@@ -80,8 +84,8 @@ describe("Utility direct-media composition", () => {
       const selectedSnapshot = providerSnapshot(source, index + 1);
       const profile = selectedSnapshot.profiles[0]!;
       const registration = composition.createRegistration({
-        concurrency: {} as never,
-        http: {} as ProviderHttpTransport,
+        concurrency: new ProviderConcurrencyRegistry(providerClock()),
+        http: { request } as unknown as ProviderHttpTransport,
         profile,
         snapshot: selectedSnapshot,
       });
@@ -94,12 +98,14 @@ describe("Utility direct-media composition", () => {
       "dashscope",
       "volcengine-ark",
       "kling",
+      "aliyun-token-plan",
     ]);
     expect(registrations.map(({ connection }) => connection.mode)).toEqual([
       "remote-safe",
       "local-validation",
       "local-validation",
       "local-validation",
+      "remote-safe",
     ]);
     expect(registrations.map(({ directMediaBindings }) =>
       directMediaBindings?.map(({ protocol }) => protocol.capability)
@@ -108,6 +114,7 @@ describe("Utility direct-media composition", () => {
       ["vision", "image", "video"],
       ["image", "video"],
       ["video"],
+      ["vision", "vision", "vision"],
     ]);
     expect(policies).toEqual([
       "base64-only",
@@ -225,6 +232,19 @@ function providerSnapshot(
 
 function model(input: Omit<ModelDescriptor, "verified">): ModelDescriptor {
   return { ...input, verified: true };
+}
+
+function tokenPlanProfile(): SafeProviderProfileV4 {
+  const created = createProfileFromTemplate({
+    alias: "Token Plan",
+    profile_id: PROFILE_ID,
+    template_id: "aliyun-token-plan-personal",
+  });
+  return assertProfileMatchesTemplate({
+    ...created,
+    credential_ref: CREDENTIAL_REF,
+    enabled: true,
+  });
 }
 
 function openAiProfile(): SafeProviderProfileV4 {

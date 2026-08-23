@@ -937,6 +937,7 @@ function ownEdgeRuntime(
 function isDirectMediaAdapter(id: string, version: string): boolean {
   if (version !== "1.0.0") return false;
   return id === "dashscope-media" ||
+    id === "aliyun-token-plan" ||
     id === "openai-image" ||
     id === "volcengine-ark-media" ||
     id === "kling-video";
