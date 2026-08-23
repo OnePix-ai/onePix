@@ -380,7 +380,7 @@ describe("Agent runtime factory", () => {
     const factory = createAgentRuntimeFactory({
       executionMode: "packaged",
       providerHost: {
-        retainCurrent() {
+        retainAgentCurrent() {
           return {
             defaults: {},
             release() {},
@@ -388,7 +388,7 @@ describe("Agent runtime factory", () => {
               resolvedText += 1;
               throw new Error("must not resolve");
             },
-            snapshot: { profiles: [] },
+            snapshot: { agent_defaults: {}, profiles: [] },
           } as never;
         },
       },
@@ -452,7 +452,7 @@ describe("Agent runtime factory", () => {
       executionMode: "development",
       fixtureRuntime: creativeFixture,
       providerHost: {
-        retainCurrent() {
+        retainAgentCurrent() {
           developmentRetains += 1;
           throw new Error("development fixture must not retain a provider");
         },
@@ -471,7 +471,7 @@ describe("Agent runtime factory", () => {
       executionMode: "packaged",
       fixtureRuntime: creativeFixture,
       providerHost: {
-        retainCurrent() {
+        retainAgentCurrent() {
           packagedRetains += 1;
           throw new Error("packaged provider selected");
         },
@@ -529,7 +529,7 @@ describe("Agent runtime factory", () => {
     const factory = createAgentRuntimeFactory({
       executionMode: "packaged",
       providerHost: {
-        retainCurrent() {
+        retainAgentCurrent() {
           return providerLeaseFixture(() => { releases += 1; });
         },
       },
@@ -594,7 +594,7 @@ describe("Agent runtime factory", () => {
     const factory = createAgentRuntimeFactory({
       executionMode: "packaged",
       providerHost: {
-        retainCurrent() {
+        retainAgentCurrent() {
           const lease = providerLeaseFixture(() => { releases += 1; }) as never;
           (lease as { snapshot: { profiles: Array<{ alias: string }> } }).snapshot.profiles[0]!.alias =
             "/private/provider.json";
@@ -616,7 +616,7 @@ describe("Agent runtime factory", () => {
     const factory = createAgentRuntimeFactory({
       executionMode: "packaged",
       providerHost: {
-        retainCurrent() {
+        retainAgentCurrent() {
           const selection = {
             model_id: "agent-model",
             profile_id: "provider_profile_01j00000000000000000000000",
@@ -636,6 +636,7 @@ describe("Agent runtime factory", () => {
             release() { effects.push("lease:release"); },
             resolveText() { return rawText; },
             snapshot: {
+              agent_defaults: { planning: selection },
               profiles: [{
                 alias: "Fixture",
                 display_name: "Fixture Provider",
@@ -706,7 +707,7 @@ describe("Agent runtime factory", () => {
         },
         executionMode: "packaged",
         providerHost: {
-          retainCurrent() {
+          retainAgentCurrent() {
             effects.push("provider:retain");
             const lease = providerLeaseFixture(
               () => { effects.push("lease:release"); },
@@ -780,7 +781,7 @@ describe("Agent runtime factory", () => {
         },
         executionMode: "packaged",
         providerHost: {
-          retainCurrent() {
+          retainAgentCurrent() {
             effects.push("provider:retain");
             const lease = providerLeaseFixture(
               () => { effects.push("lease:release"); },
@@ -1922,11 +1923,11 @@ describe("Utility Agent routing", () => {
 
 function unavailableProviderHost() {
   return {
-    retainCurrent() {
+    retainAgentCurrent() {
       return {
         defaults: {},
         release() {},
-        snapshot: { profiles: [] },
+        snapshot: { agent_defaults: {}, profiles: [] },
       } as never;
     },
   };
@@ -1988,6 +1989,13 @@ function providerLeaseFixture(onRelease: () => void) {
     release: onRelease,
     resolveText() { throw new Error("not used"); },
     snapshot: {
+      agent_defaults: {
+        planning: {
+          model_id: model.model_id,
+          profile_id: production.profile_id,
+          provider_id: production.provider_id,
+        },
+      },
       profiles: [production, staging, disabled],
       snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
     },

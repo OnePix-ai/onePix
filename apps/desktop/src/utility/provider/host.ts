@@ -36,6 +36,7 @@ import {
   ImmutableProviderRegistrySnapshot,
   ProviderConcurrencyRegistry,
   ProviderRegistryManager,
+  providerTemplateById,
   runningHubProviderDigest,
   runningHubSourceWorkflowDigest,
   refreshRunningHubWorkflow,
@@ -528,6 +529,13 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     return this.#trackLease(this.#manager.retainCurrent());
   }
 
+  retainAgentCurrent(): ProviderRegistryLease {
+    this.#assertAvailable();
+    return this.#trackLease(
+      this.#manager.retainCurrentForScope("agent-interactive"),
+    );
+  }
+
   async restore(
     snapshot: ProviderConfigSnapshot,
     taskId?: string,
@@ -878,6 +886,12 @@ function buildRegistry(
   const registry = new ImmutableProviderRegistrySnapshot({
     concurrency,
     http,
+    invocation_scopes_by_profile: Object.freeze(Object.fromEntries(
+      snapshot.profiles.map((profile) => [
+        profile.profile_id,
+        providerTemplateById(profile.template_id).invocation_scopes,
+      ]),
+    )),
     registrations: ordered,
     snapshot,
   });

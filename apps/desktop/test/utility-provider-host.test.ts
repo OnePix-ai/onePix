@@ -189,6 +189,13 @@ function snapshot(revision: number, modelId = `fixture-text-${revision}`): Provi
 
 const SNAPSHOT_A = snapshot(1);
 const SNAPSHOT_B = snapshot(2);
+const AGENT_SNAPSHOT_A = createProviderConfigSnapshot({
+  agent_defaults: { planning: SNAPSHOT_A.defaults.text },
+  defaults: SNAPSHOT_A.defaults,
+  profiles: SNAPSHOT_A.profiles,
+  revision: 3,
+  schema_version: 5,
+});
 const DIRECT_PARAMETERS = createDirectMediaParameterValidator({});
 const DIRECT_MODEL = Object.freeze({
   adapter: { id: "openai-image", version: "1.0.0" },
@@ -1422,6 +1429,22 @@ describe("UtilityProviderHost", () => {
     reservations.release(reserved.reservation_id!);
     const restored = await host.restore(SNAPSHOT_A);
     restored.release();
+  });
+
+  it("issues an Agent-scoped current lease with the independent planning default", async () => {
+    const { host } = hostHarness();
+    await host.applyStartupSnapshot(AGENT_SNAPSHOT_A);
+
+    const direct = host.retainCurrent();
+    const agent = host.retainAgentCurrent();
+    expect(direct.defaults.text).toEqual(SNAPSHOT_A.defaults.text);
+    expect(agent.snapshot.agent_defaults.planning).toEqual(
+      SNAPSHOT_A.defaults.text,
+    );
+    expect(agent.resolveText(AGENT_SNAPSHOT_A.agent_defaults.planning!))
+      .toBeDefined();
+    direct.release();
+    agent.release();
   });
 
   it("prepares without activation and activates only the selected token", async () => {

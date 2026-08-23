@@ -3,6 +3,7 @@ import {
   modelDescriptorSchema,
   providerConfigSnapshotSchema,
   providerDescriptorSchema,
+  providerInvocationScopeSchema,
   providerProfileIdSchema,
   workflowDescriptorSchema,
   ProviderOperationError,
@@ -14,6 +15,7 @@ import {
   type ExactProviderCapabilityDefaults,
   type ProviderConfigSnapshot,
   type ProviderDescriptor,
+  type ProviderInvocationScope,
   type ProviderRegistryLease,
   type ProviderRegistrySnapshot,
   type ProviderSnapshotId,
@@ -93,6 +95,9 @@ export interface ProviderAdapterContext {
 export interface ImmutableProviderRegistrySnapshotOptions {
   readonly concurrency: ProviderConcurrencyRegistry;
   readonly http: ProviderHttpTransport;
+  readonly invocation_scopes_by_profile: Readonly<
+    Record<string, readonly ProviderInvocationScope[]>
+  >;
   readonly registrations: readonly ProviderAdapterRegistration[];
   readonly snapshot: ProviderConfigSnapshot;
 }
@@ -144,10 +149,22 @@ const CAPABILITIES: readonly ProviderCapability[] = [
 const registrationOwnerships = new WeakMap<ProviderAdapterRegistration, RegistrationOwnership>();
 
 export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapshot {
+  readonly #catalogs: Readonly<
+    Record<ProviderInvocationScope, readonly ConfiguredModelCatalogEntry[]>
+  >;
   readonly #context: Omit<ProviderAdapterContext, "profile">;
+  readonly #defaultsByScope: Readonly<
+    Record<ProviderInvocationScope, ExactProviderCapabilityDefaults>
+  >;
   readonly #models: Readonly<Record<string, ResolvedModel>>;
   readonly #workflows: Readonly<Record<string, ResolvedWorkflow>>;
+  readonly #profileScopes: Readonly<
+    Record<string, readonly ProviderInvocationScope[]>
+  >;
   readonly #ownerships: readonly RegistrationOwnership[];
+  readonly #workflowCatalogs: Readonly<
+    Record<ProviderInvocationScope, readonly ConfiguredWorkflowCatalogEntry[]>
+  >;
   #disposed = false;
   #retained = 0;
   #retired = false;
@@ -161,7 +178,6 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   constructor(options: ImmutableProviderRegistrySnapshotOptions) {
     this.snapshot = freezeValue(providerConfigSnapshotSchema.parse(options.snapshot)) as ProviderConfigSnapshot;
     this.snapshot_id = this.snapshot.snapshot_id;
-    this.defaults = this.snapshot.defaults;
     this.#context = Object.freeze({
       concurrency: options.concurrency,
       http: options.http,
@@ -171,32 +187,62 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     const registrations = createRegistrations(options.registrations);
     const models = createModels(this.snapshot, registrations);
     const workflows = createWorkflows(models);
+    const profileScopes = createProfileInvocationScopes(
+      this.snapshot,
+      options.invocation_scopes_by_profile,
+    );
     validateWorkflowReadiness(models, workflows);
-    validateDefaults(this.defaults, models, workflows);
+    validateDefaults(this.snapshot.defaults, models, workflows);
+    validateAgentDefaultScope(this.snapshot, profileScopes);
     const ownerships = acquireRegistrationOwnerships(registrations);
 
     this.#models = models;
     this.#workflows = workflows;
+    this.#profileScopes = profileScopes;
     this.#ownerships = ownerships;
-    this.catalog = Object.freeze(Object.values(models)
-      .map(({ model, profile }) => Object.freeze({
-        alias: profile.alias,
-        model,
-        profile_id: profile.profile_id,
-      }))
-      .sort(compareConfiguredModels));
-    this.workflow_catalog = Object.freeze(Object.values(workflows)
-      .map(({ profile, workflow }) => Object.freeze({
-        alias: profile.alias,
-        profile_id: profile.profile_id,
-        workflow,
-      }))
-      .sort(compareConfiguredWorkflows));
+    this.#catalogs = Object.freeze({
+      "agent-interactive": createScopedCatalog(
+        models,
+        profileScopes,
+        "agent-interactive",
+      ),
+      direct: createScopedCatalog(models, profileScopes, "direct"),
+    });
+    this.#defaultsByScope = Object.freeze({
+      "agent-interactive": createScopedDefaults(
+        this.snapshot.defaults,
+        profileScopes,
+        "agent-interactive",
+      ),
+      direct: createScopedDefaults(
+        this.snapshot.defaults,
+        profileScopes,
+        "direct",
+      ),
+    });
+    this.#workflowCatalogs = Object.freeze({
+      "agent-interactive": createScopedWorkflowCatalog(
+        workflows,
+        profileScopes,
+        "agent-interactive",
+      ),
+      direct: createScopedWorkflowCatalog(workflows, profileScopes, "direct"),
+    });
+    this.catalog = this.#catalogs.direct;
+    this.defaults = this.#defaultsByScope.direct;
+    this.workflow_catalog = this.#workflowCatalogs.direct;
   }
 
   resolveText(selection: CapabilitySelection): TextGenerationPort {
+    return this.#resolveText("direct", selection);
+  }
+
+  #resolveText(
+    scope: ProviderInvocationScope,
+    selection: CapabilitySelection,
+  ): TextGenerationPort {
     this.#assertUsable();
-    const resolved = this.#resolve(selection);
+    const resolved = this.#resolve(scope, selection);
     const factory = resolved?.registration.createText;
     if (!canResolveCapability(resolved, "text", factory)) throw unavailable(selection, resolved);
     return factory!(resolved.model, Object.freeze({
@@ -206,8 +252,15 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   }
 
   resolveVision(selection: CapabilitySelection): VisionAnalysisPort {
+    return this.#resolveVision("direct", selection);
+  }
+
+  #resolveVision(
+    scope: ProviderInvocationScope,
+    selection: CapabilitySelection,
+  ): VisionAnalysisPort {
     this.#assertUsable();
-    const resolved = this.#resolve(selection);
+    const resolved = this.#resolve(scope, selection);
     const factory = resolved?.registration.createVision;
     if (!canResolveCapability(resolved, "vision", factory)) throw unavailable(selection, resolved);
     return factory!(resolved.model, Object.freeze({
@@ -217,8 +270,15 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   }
 
   resolveImage(selection: CapabilitySelection): ImageGenerationPort {
+    return this.#resolveImage("direct", selection);
+  }
+
+  #resolveImage(
+    scope: ProviderInvocationScope,
+    selection: CapabilitySelection,
+  ): ImageGenerationPort {
     this.#assertUsable();
-    const resolved = this.#resolve(selection);
+    const resolved = this.#resolve(scope, selection);
     const factory = resolved?.registration.createImage;
     if (!canResolveCapability(resolved, "image", factory)) throw unavailable(selection, resolved);
     return factory!(resolved.model, Object.freeze({
@@ -228,8 +288,15 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   }
 
   resolveVideo(selection: CapabilitySelection): VideoGenerationPort {
+    return this.#resolveVideo("direct", selection);
+  }
+
+  #resolveVideo(
+    scope: ProviderInvocationScope,
+    selection: CapabilitySelection,
+  ): VideoGenerationPort {
     this.#assertUsable();
-    const resolved = this.#resolve(selection);
+    const resolved = this.#resolve(scope, selection);
     const factory = resolved?.registration.createVideo;
     if (!canResolveCapability(resolved, "video", factory)) throw unavailable(selection, resolved);
     return factory!(resolved.model, Object.freeze({
@@ -241,8 +308,15 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   videoInputRoles(
     selection: CapabilitySelection,
   ): readonly VideoGenerationInput["kind"][] {
+    return this.#videoInputRoles("direct", selection);
+  }
+
+  #videoInputRoles(
+    scope: ProviderInvocationScope,
+    selection: CapabilitySelection,
+  ): readonly VideoGenerationInput["kind"][] {
     this.#assertUsable();
-    const resolved = this.#resolve(selection);
+    const resolved = this.#resolve(scope, selection);
     const factory = resolved?.registration.createVideo;
     if (
       selection.workflow_id !== undefined ||
@@ -262,8 +336,15 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   }
 
   resolveSpeech(selection: CapabilitySelection): SpeechSynthesisPort {
+    return this.#resolveSpeech("direct", selection);
+  }
+
+  #resolveSpeech(
+    scope: ProviderInvocationScope,
+    selection: CapabilitySelection,
+  ): SpeechSynthesisPort {
     this.#assertUsable();
-    const resolved = this.#resolve(selection);
+    const resolved = this.#resolve(scope, selection);
     const factory = resolved?.registration.createSpeech;
     if (!canResolveCapability(resolved, "speech", factory)) throw unavailable(selection, resolved);
     return factory!(resolved.model, Object.freeze({
@@ -273,12 +354,23 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   }
 
   resolveWorkflow(selection: CapabilitySelection, workflowId: string): WorkflowExecutionPort {
+    return this.#resolveWorkflow("direct", selection, workflowId);
+  }
+
+  #resolveWorkflow(
+    scope: ProviderInvocationScope,
+    selection: CapabilitySelection,
+    workflowId: string,
+  ): WorkflowExecutionPort {
     this.#assertUsable();
-    const resolved = this.#resolve(selection);
+    const resolved = this.#resolve(scope, selection);
     const workflow = selection.workflow_id === workflowId && selection.workflow_id !== undefined
       ? this.#workflows[workflowKey(selection.profile_id, selection.model_id, workflowId)]
       : undefined;
-    if (!canResolveWorkflow(workflow)) throw unavailable(selection, resolved);
+    if (
+      !canResolveWorkflow(workflow) ||
+      !this.#allows(scope, workflow.profile.profile_id)
+    ) throw unavailable(selection, resolved);
     return workflow.registration.createWorkflow(workflow.model, workflow.workflow, Object.freeze({
       ...this.#context,
       profile: workflow.profile,
@@ -286,49 +378,54 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   }
 
   retain(): ProviderRegistryLease {
+    return this.retainForScope("direct");
+  }
+
+  retainForScope(scopeValue: ProviderInvocationScope): ProviderRegistryLease {
     this.#assertUsable();
+    const scope = providerInvocationScopeSchema.parse(scopeValue);
     this.#retained += 1;
     let released = false;
     const assertLeaseUsable = () => {
       if (released) throw unavailableState();
     };
     return Object.freeze({
-      catalog: this.catalog,
-      defaults: this.defaults,
+      catalog: this.#catalogs[scope],
+      defaults: this.#defaultsByScope[scope],
       snapshot: this.snapshot,
       snapshot_id: this.snapshot_id,
-      workflow_catalog: this.workflow_catalog,
+      workflow_catalog: this.#workflowCatalogs[scope],
       resolveText: (selection: CapabilitySelection) => {
         assertLeaseUsable();
-        return this.resolveText(selection);
+        return this.#resolveText(scope, selection);
       },
       resolveVision: (selection: CapabilitySelection) => {
         assertLeaseUsable();
-        return this.resolveVision(selection);
+        return this.#resolveVision(scope, selection);
       },
       resolveImage: (selection: CapabilitySelection) => {
         assertLeaseUsable();
-        return this.resolveImage(selection);
+        return this.#resolveImage(scope, selection);
       },
       resolveVideo: (selection: CapabilitySelection) => {
         assertLeaseUsable();
-        return this.resolveVideo(selection);
+        return this.#resolveVideo(scope, selection);
       },
       videoInputRoles: (selection: CapabilitySelection) => {
         assertLeaseUsable();
-        return this.videoInputRoles(selection);
+        return this.#videoInputRoles(scope, selection);
       },
       resolveSpeech: (selection: CapabilitySelection) => {
         assertLeaseUsable();
-        return this.resolveSpeech(selection);
+        return this.#resolveSpeech(scope, selection);
       },
       resolveWorkflow: (selection: CapabilitySelection, workflowId: string) => {
         assertLeaseUsable();
-        return this.resolveWorkflow(selection, workflowId);
+        return this.#resolveWorkflow(scope, selection, workflowId);
       },
       retain: () => {
         assertLeaseUsable();
-        return this.retain();
+        return this.retainForScope(scope);
       },
       release: () => {
         if (released) return;
@@ -348,11 +445,22 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     this.#retired = false;
   }
 
-  #resolve(selection: CapabilitySelection): ResolvedModel | undefined {
+  #resolve(
+    scope: ProviderInvocationScope,
+    selection: CapabilitySelection,
+  ): ResolvedModel | undefined {
     const resolved = this.#models[selectionKey(selection.profile_id, selection.model_id)];
-    return resolved?.profile.provider_id === selection.provider_id
+    return resolved?.profile.provider_id === selection.provider_id &&
+        this.#allows(scope, resolved.profile.profile_id)
       ? resolved
       : undefined;
+  }
+
+  #allows(
+    scope: ProviderInvocationScope,
+    profileId: ProviderProfileId,
+  ): boolean {
+    return this.#profileScopes[profileId]?.includes(scope) === true;
   }
 
   #release(): void {
@@ -404,12 +512,119 @@ export class ProviderRegistryManager {
     return this.#current.retain();
   }
 
+  retainCurrentForScope(scope: ProviderInvocationScope): ProviderRegistryLease {
+    return this.#current.retainForScope(scope);
+  }
+
   restore(candidate: ImmutableProviderRegistrySnapshot): ProviderRegistryLease {
     if (candidate === this.#current) return this.retainCurrent();
     const lease = candidate.retain();
     candidate.retire();
     return lease;
   }
+}
+
+function createProfileInvocationScopes(
+  snapshot: ProviderConfigSnapshot,
+  input: Readonly<Record<string, readonly ProviderInvocationScope[]>>,
+): Readonly<Record<string, readonly ProviderInvocationScope[]>> {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) {
+    throw invalidConfiguration();
+  }
+  const profileIds = snapshot.profiles
+    .map(({ profile_id }) => profile_id)
+    .sort(compareText);
+  const suppliedIds = Object.keys(input).sort(compareText);
+  if (
+    profileIds.length !== suppliedIds.length ||
+    profileIds.some((profileId, index) => profileId !== suppliedIds[index])
+  ) {
+    throw invalidConfiguration();
+  }
+  const scopesByProfile = Object.create(null) as Record<
+    string,
+    readonly ProviderInvocationScope[]
+  >;
+  for (const profileId of profileIds) {
+    const parsed = providerInvocationScopeSchema.array().min(1).safeParse(
+      input[profileId],
+    );
+    if (!parsed.success) throw invalidConfiguration();
+    const canonical = [...new Set(parsed.data)].sort(compareText);
+    if (
+      canonical.length !== parsed.data.length ||
+      canonical.some((scope, index) => scope !== parsed.data[index])
+    ) {
+      throw invalidConfiguration();
+    }
+    scopesByProfile[profileId] = Object.freeze(canonical);
+  }
+  return Object.freeze(scopesByProfile);
+}
+
+function createScopedCatalog(
+  models: Readonly<Record<string, ResolvedModel>>,
+  scopesByProfile: Readonly<Record<string, readonly ProviderInvocationScope[]>>,
+  scope: ProviderInvocationScope,
+): readonly ConfiguredModelCatalogEntry[] {
+  return Object.freeze(Object.values(models)
+    .filter(({ profile }) => scopesByProfile[profile.profile_id]?.includes(scope))
+    .map(({ model, profile }) => Object.freeze({
+      alias: profile.alias,
+      model,
+      profile_id: profile.profile_id,
+    }))
+    .sort(compareConfiguredModels));
+}
+
+function createScopedWorkflowCatalog(
+  workflows: Readonly<Record<string, ResolvedWorkflow>>,
+  scopesByProfile: Readonly<Record<string, readonly ProviderInvocationScope[]>>,
+  scope: ProviderInvocationScope,
+): readonly ConfiguredWorkflowCatalogEntry[] {
+  return Object.freeze(Object.values(workflows)
+    .filter(({ profile }) => scopesByProfile[profile.profile_id]?.includes(scope))
+    .map(({ profile, workflow }) => Object.freeze({
+      alias: profile.alias,
+      profile_id: profile.profile_id,
+      workflow,
+    }))
+    .sort(compareConfiguredWorkflows));
+}
+
+function createScopedDefaults(
+  defaults: ExactProviderCapabilityDefaults,
+  scopesByProfile: Readonly<Record<string, readonly ProviderInvocationScope[]>>,
+  scope: ProviderInvocationScope,
+): ExactProviderCapabilityDefaults {
+  const scoped: Partial<Record<ProviderCapability, CapabilitySelection>> = {};
+  for (const capability of CAPABILITIES) {
+    const selection = defaults[capability];
+    if (
+      selection !== undefined &&
+      scopesByProfile[selection.profile_id]?.includes(scope) === true
+    ) {
+      scoped[capability] = selection;
+    }
+  }
+  return Object.freeze(scoped) as ExactProviderCapabilityDefaults;
+}
+
+function validateAgentDefaultScope(
+  snapshot: ProviderConfigSnapshot,
+  scopesByProfile: Readonly<Record<string, readonly ProviderInvocationScope[]>>,
+): void {
+  const planning = snapshot.agent_defaults.planning;
+  if (
+    planning !== undefined &&
+    scopesByProfile[planning.profile_id]?.includes("agent-interactive") !== true
+  ) {
+    throw invalidConfiguration();
+  }
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function createRegistrations(

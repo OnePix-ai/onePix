@@ -4,8 +4,10 @@ import {
 import type {
   ProviderCapability,
   ProviderConfigSnapshot,
+  ProviderTemplate,
   WorkflowCatalogEntry,
 } from "@onepix/model-ports";
+import { providerTemplateById } from "@onepix/provider-adapters";
 
 const directCapabilities = new Set<ProviderCapability>([
   "image",
@@ -18,9 +20,16 @@ const directCapabilities = new Set<ProviderCapability>([
 export function projectRendererCapabilityCatalog(
   snapshot: ProviderConfigSnapshot,
   workflows: readonly WorkflowCatalogEntry[],
+  templateById: (templateId: string) => ProviderTemplate = providerTemplateById,
 ) {
   const entries: Record<string, unknown>[] = [];
-  for (const profile of snapshot.profiles) {
+  const directProfiles = snapshot.profiles.filter((profile) =>
+    templateById(profile.template_id).invocation_scopes.includes("direct")
+  );
+  const directProfileIds = new Set(
+    directProfiles.map(({ profile_id }) => profile_id),
+  );
+  for (const profile of directProfiles) {
     for (const model of profile.models) {
       if (model.capabilities.includes("workflow")) continue;
       for (const capability of model.capabilities) {
@@ -74,7 +83,10 @@ export function projectRendererCapabilityCatalog(
     "en",
   ));
   return freeze(rendererCapabilityCatalogValueSchema.parse({
-    defaults: snapshot.defaults,
+    defaults: Object.fromEntries(Object.entries(snapshot.defaults).filter(
+      ([, selection]) =>
+        selection !== undefined && directProfileIds.has(selection.profile_id),
+    )),
     entries,
   }));
 }

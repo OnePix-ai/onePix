@@ -295,6 +295,9 @@ async function executeProductionComposition(
   const registry = new ImmutableProviderRegistrySnapshot({
     concurrency,
     http: registryHttp,
+    invocation_scopes_by_profile: Object.freeze({
+      [profile.profile_id]: Object.freeze(["agent-interactive", "direct"] as const),
+    }),
     registrations: [registration],
     snapshot,
   });

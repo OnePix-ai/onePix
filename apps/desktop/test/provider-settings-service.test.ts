@@ -1375,6 +1375,44 @@ describe("PersistentProviderSettingsService", () => {
     })).rejects.toMatchObject({ code: "PROVIDER_AGENT_DEFAULT_INVALID" });
   });
 
+  it("rejects a forged Direct default selection for an Agent-only template", async () => {
+    const ordinary = providerTemplateById("alibaba-qwen");
+    const agentOnly: ProviderTemplate = {
+      ...ordinary,
+      invocation_scopes: ["agent-interactive"],
+    };
+    const service = await createService(
+      new CredentialIndex(),
+      createAtomicFileAdapter(root, "providers.json"),
+      createProviderConfigSnapshot,
+      0,
+      (templateId) => templateId === agentOnly.template_id
+        ? agentOnly
+        : providerTemplateById(templateId),
+    );
+    const created = await service.prepareCreate({
+      model_ids: ["qwen-max"],
+      template_id: agentOnly.template_id,
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+    const credentialed = await service.prepareAttachCredential(
+      created.profile.profile_id,
+      CREDENTIAL_REF,
+    );
+    await service.commitPrepared(credentialed.prepared_settings_id);
+    const enabled = await service.prepareUpdate({
+      enabled: true,
+      profile_id: created.profile.profile_id,
+    });
+    await service.commitPrepared(enabled.prepared_settings_id);
+
+    await expect(service.prepareSetDefault({
+      capability: "text",
+      model_id: "qwen-max",
+      profile_id: created.profile.profile_id,
+    })).rejects.toMatchObject({ code: "PROVIDER_DEFAULT_INVALID" });
+  });
+
   it("leaves defaults unchanged for narrow updates and credential attachment", async () => {
     const credentials = new CredentialIndex();
     credentials.configuredRefs.add(SECOND_CREDENTIAL_REF);

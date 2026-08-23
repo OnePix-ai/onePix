@@ -119,6 +119,9 @@ function registryFor(
   return new ImmutableProviderRegistrySnapshot({
     concurrency: new ProviderConcurrencyRegistry(CLOCK),
     http: {} as never,
+    invocation_scopes_by_profile: Object.freeze({
+      [PROFILE.profile_id]: Object.freeze(["agent-interactive", "direct"] as const),
+    }),
     registrations: [registration],
     snapshot: createProviderConfigSnapshot({
       defaults: {

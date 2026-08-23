@@ -365,6 +365,9 @@ describe("Seedream Image registration", () => {
     });
     const registry = new ImmutableProviderRegistrySnapshot({
       concurrency: new ProviderConcurrencyRegistry(clock), http: {} as never,
+      invocation_scopes_by_profile: Object.freeze({
+        [snapshot.profiles[0]!.profile_id]: Object.freeze(["agent-interactive", "direct"] as const),
+      }),
       registrations: [registration], snapshot,
     });
     expect(registry.resolveImage(REQUEST.selection)).toBeInstanceOf(SeedreamImageAdapter);

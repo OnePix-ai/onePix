@@ -393,6 +393,7 @@ export class AgentTaskResourceUsageRecorder {
 
 export interface TaskResourceUsageProviderHostInput {
   readonly host: {
+    retainAgentCurrent(): ProviderRegistryLease;
     retainCurrent(): ProviderRegistryLease;
     restore(
       snapshot: ProviderConfigSnapshot,
@@ -406,6 +407,8 @@ export function createTaskResourceUsageProviderHost(
   input: TaskResourceUsageProviderHostInput,
 ): TaskResourceUsageProviderHostInput["host"] {
   return Object.freeze({
+    retainAgentCurrent: () =>
+      wrapLease(input.host.retainAgentCurrent(), input.recorder),
     retainCurrent: () => wrapLease(input.host.retainCurrent(), input.recorder),
     restore: async (snapshot, taskId) =>
       wrapLease(await input.host.restore(snapshot, taskId), input.recorder),

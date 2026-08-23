@@ -18,7 +18,7 @@ export interface RenderStyleAgentPlanner {
 }
 
 export function createRenderStyleAgentPlanner(dependencies: {
-  readonly providerHost: { retainCurrent(): ProviderRegistryLease };
+  readonly providerHost: { retainAgentCurrent(): ProviderRegistryLease };
 }): RenderStyleAgentPlanner {
   return Object.freeze({
     async propose(
@@ -28,8 +28,8 @@ export function createRenderStyleAgentPlanner(dependencies: {
     ) {
       let lease: ProviderRegistryLease | undefined;
       try {
-        lease = dependencies.providerHost.retainCurrent();
-        const selected = lease.defaults.text;
+        lease = dependencies.providerHost.retainAgentCurrent();
+        const selected = lease.snapshot.agent_defaults.planning;
         if (selected === undefined) throw new Error("render_style_agent_unavailable");
         const profile = lease.snapshot.profiles.find((candidate) =>
           candidate.enabled &&

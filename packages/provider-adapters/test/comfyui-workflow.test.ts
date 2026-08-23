@@ -560,6 +560,9 @@ describe("ComfyUI workflow adapter", () => {
     const registry = new ImmutableProviderRegistrySnapshot({
       concurrency,
       http: {} as never,
+      invocation_scopes_by_profile: Object.freeze({
+        [SPEECH_PROFILE.profile_id]: Object.freeze(["agent-interactive", "direct"] as const),
+      }),
       registrations: [registration],
       snapshot,
     });

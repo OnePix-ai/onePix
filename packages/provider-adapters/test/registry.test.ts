@@ -7,6 +7,7 @@ import {
   type ProviderCapability,
   type ProviderConfigSnapshot,
   type ProviderDescriptor,
+  type ProviderInvocationScope,
   type SpeechSynthesisPort,
   type StrictJsonRecord,
   type TextGenerationPort,
@@ -107,6 +108,7 @@ function snapshot(
     readonly workflow_id?: string;
   }>>> = {},
   revision = 1,
+  agentDefault?: ModelDescriptor,
 ): ProviderConfigSnapshot {
   return createProviderConfigSnapshot({
     defaults: Object.fromEntries(Object.entries(defaults).map(([capability, value]) => {
@@ -143,7 +145,9 @@ function snapshot(
       template_version: 1,
     })),
     revision,
-    agent_defaults: {},
+    agent_defaults: agentDefault === undefined
+      ? {}
+      : { planning: selection(agentDefault) },
     schema_version: 5,
   });
 }
@@ -221,10 +225,16 @@ function build(
   registrations: readonly ProviderAdapterRegistration[] = config.profiles.map((profile) =>
     registration(profile.models[0]!, { profile_id: profile.profile_id }),
   ),
+  invocationScopes: Readonly<Record<string, readonly ProviderInvocationScope[]>> =
+    Object.freeze(Object.fromEntries(config.profiles.map((profile) => [
+      profile.profile_id,
+      Object.freeze(["agent-interactive", "direct"] as const),
+    ]))),
 ): ImmutableProviderRegistrySnapshot {
   return new ImmutableProviderRegistrySnapshot({
     concurrency: CONCURRENCY,
     http: HTTP,
+    invocation_scopes_by_profile: invocationScopes,
     registrations,
     snapshot: config,
   });
@@ -251,6 +261,71 @@ function expectUnavailableState(action: () => unknown): void {
 }
 
 describe("ImmutableProviderRegistrySnapshot", () => {
+  it("isolates Agent-only registrations in scope-bound retained leases", () => {
+    const ordinary = model({ model_id: "ordinary", provider_id: "ordinary" });
+    const agentOnly = model({ model_id: "token-plan", provider_id: "token-plan" });
+    const configured = snapshot([ordinary, agentOnly], {
+      text: {
+        model_id: ordinary.model_id,
+        provider_id: ordinary.provider_id,
+      },
+    });
+    const registry = build(
+      configured,
+      configured.profiles.map((profile) =>
+        registration(profile.models[0]!, { profile_id: profile.profile_id })
+      ),
+      Object.freeze({
+        [profileId(agentOnly)]: Object.freeze(["agent-interactive"] as const),
+        [profileId(ordinary)]: Object.freeze(["agent-interactive", "direct"] as const),
+      }),
+    );
+
+    const direct = registry.retainForScope("direct");
+    const agent = registry.retainForScope("agent-interactive");
+    const retainedAgent = agent.retain();
+    expect(direct.catalog.map(({ model }) => model.model_id)).toEqual(["ordinary"]);
+    expect(direct.defaults.text).toEqual(selection(ordinary));
+    expectCapabilityUnavailable(() => direct.resolveText(selection(agentOnly)));
+    expect(agent.catalog.map(({ model }) => model.model_id)).toEqual([
+      "ordinary",
+      "token-plan",
+    ]);
+    expect(agent.resolveText(selection(ordinary))).toBeDefined();
+    expect(agent.resolveText(selection(agentOnly))).toBeDefined();
+    expect(retainedAgent.catalog.map(({ model }) => model.model_id)).toEqual([
+      "ordinary",
+      "token-plan",
+    ]);
+    direct.release();
+    retainedAgent.release();
+    agent.release();
+  });
+
+  it("rejects incomplete, non-canonical, or mismatched scope authority", () => {
+    const configured = model();
+    const config = snapshot([configured]);
+    const exact = {
+      [profileId(configured)]: Object.freeze(["agent-interactive", "direct"] as const),
+    };
+    expect(() => build(config, undefined, {})).toThrow();
+    expect(() => build(config, undefined, {
+      ...exact,
+      [PROFILE_B]: ["direct"],
+    })).toThrow();
+    expect(() => build(config, undefined, {
+      [profileId(configured)]: ["direct", "agent-interactive"],
+    })).toThrow();
+    expect(() => build(config, undefined, {
+      [profileId(configured)]: ["direct", "direct"],
+    } as never)).toThrow();
+    expect(() => build(
+      snapshot([configured], {}, 1, configured),
+      undefined,
+      { [profileId(configured)]: ["direct"] },
+    )).toThrow();
+  });
+
   it("resolves the same provider and model through two profile registrations", () => {
     const configured = model();
     const profiles = [

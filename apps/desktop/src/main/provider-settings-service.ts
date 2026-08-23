@@ -608,11 +608,13 @@ implements PersistentProviderSettingsServiceContract {
         ({ profile_id }) => profile_id === command.profile_id,
       );
       if (profile === undefined) throw profileNotFound();
+      const template = this.#templateById(profile.template_id);
       const models = profile.models.filter(({ model_id }) =>
         model_id === command.model_id
       );
       const model = models[0];
       if (
+        !template.invocation_scopes.includes("direct") ||
         models.length !== 1 ||
         model === undefined ||
         !profile.enabled ||

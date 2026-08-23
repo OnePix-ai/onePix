@@ -273,6 +273,7 @@ describe("TaskResourceUsageRecorder", () => {
     } as unknown as ProviderRegistryLease;
     const host = createTaskResourceUsageProviderHost({
       host: {
+        retainAgentCurrent: () => lease,
         retainCurrent: () => lease,
         restore: async () => lease,
       },

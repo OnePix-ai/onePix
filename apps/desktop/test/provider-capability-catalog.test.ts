@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   createProfileFromTemplate,
   createProviderConfigSnapshot,
+  providerTemplateById,
 } from "@onepix/provider-adapters";
 import type { ProviderProfileId } from "@onepix/model-ports";
 
@@ -196,5 +197,31 @@ describe("projectRendererCapabilityCatalog", () => {
         voice_catalog: "profile-scoped",
       }),
     ]);
+  });
+
+  it("omits Agent-only profiles and defaults from the Renderer projection", () => {
+    const profile = enabledProfile(PROFILE_A, "Agent only");
+    const selection = {
+      model_id: profile.models[0]!.model_id,
+      profile_id: profile.profile_id,
+      provider_id: profile.provider_id,
+    };
+    const snapshot = createProviderConfigSnapshot({
+      agent_defaults: { planning: selection },
+      defaults: { text: selection },
+      profiles: [profile],
+      revision: 4,
+      schema_version: 5,
+    });
+    const projected = projectRendererCapabilityCatalog(
+      snapshot,
+      [],
+      () => ({
+        ...providerTemplateById("openai-compatible"),
+        invocation_scopes: ["agent-interactive"],
+      }),
+    );
+
+    expect(projected).toEqual({ defaults: {}, entries: [] });
   });
 });

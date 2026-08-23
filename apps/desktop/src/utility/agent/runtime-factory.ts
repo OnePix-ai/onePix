@@ -96,7 +96,7 @@ export interface AgentRuntimeFactoryOptions {
   readonly executionMode: UtilityExecutionMode;
   readonly fixtureCatalogDrifted?: (() => boolean) | undefined;
   readonly fixtureRuntime?: AgentRuntimePortV2;
-  readonly providerHost: { retainCurrent(): ProviderRegistryLease };
+  readonly providerHost: { retainAgentCurrent(): ProviderRegistryLease };
   readonly resourceUsage?: {
     beginPlanning(agentSessionId: string): void;
     finishPlanning(agentSessionId: string): void;
@@ -133,7 +133,7 @@ export function createAgentRuntimeFactory(
     }
     let lease: ProviderRegistryLease | undefined;
     try {
-      lease = options.providerHost.retainCurrent();
+      lease = options.providerHost.retainAgentCurrent();
       return selectionFromLease(lease);
     } catch {
       return undefined;
@@ -162,7 +162,7 @@ export function createAgentRuntimeFactory(
       }
       let lease: ProviderRegistryLease | undefined;
       try {
-        lease = options.providerHost.retainCurrent();
+        lease = options.providerHost.retainAgentCurrent();
         const selected = selectionFromLease(lease);
         if (selected === undefined) {
           return { reason: "agent_disabled", status: "disabled" };
@@ -210,7 +210,7 @@ export function createAgentRuntimeFactory(
       }
       let lease: ProviderRegistryLease | undefined;
       try {
-        lease = options.providerHost.retainCurrent();
+        lease = options.providerHost.retainAgentCurrent();
         const selected = selectionFromLease(lease);
         return selected === undefined
           ? { available: false, reason: "provider_unavailable" }
@@ -256,7 +256,7 @@ export function createAgentRuntimeFactory(
           let result: AgentConfigurationPlanV1 | undefined;
           let primaryFailure: { readonly error: unknown } | undefined;
           try {
-            lease = options.providerHost.retainCurrent();
+            lease = options.providerHost.retainAgentCurrent();
             const selected = selectionFromLease(lease);
             if (selected === undefined) throw new Error("Agent configuration model is unavailable");
             const rawText = lease.resolveText({
@@ -322,7 +322,7 @@ export function createAgentRuntimeFactory(
 function selectionFromLease(
   lease: ProviderRegistryLease,
 ): AgentRuntimeSelectionV1 | undefined {
-  const selected = lease.defaults.text;
+  const selected = lease.snapshot.agent_defaults.planning;
   if (selected === undefined) return undefined;
   const profile = lease.snapshot.profiles.find((candidate) =>
     candidate.enabled &&
