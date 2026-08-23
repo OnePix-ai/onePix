@@ -45,6 +45,7 @@ export const DIRECT_MEDIA_PROVIDERS_PROVIDER_CONTRACT_TESTS = Object.freeze([
   "packages/provider-adapters/test/dashscope-image.test.ts",
   "packages/provider-adapters/test/dashscope-video.test.ts",
   "packages/provider-adapters/test/dashscope-vision.test.ts",
+  "packages/provider-adapters/test/token-plan-image.test.ts",
   "packages/provider-adapters/test/openai-image.test.ts",
   "packages/provider-adapters/test/seedream-image.test.ts",
   "packages/provider-adapters/test/seedance-video.test.ts",
