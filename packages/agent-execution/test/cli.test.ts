@@ -130,6 +130,7 @@ describe("onePix Agent CLI boundary", () => {
       schema_version: 1,
       skills: [
         "action-transfer@1.0.0",
+        "audio-transcription@1.0.0",
         "asset-based@1.0.0",
         "batch@1.0.0",
         "configuration-management@1.0.0",

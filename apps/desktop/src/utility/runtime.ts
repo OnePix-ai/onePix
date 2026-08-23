@@ -105,6 +105,9 @@ import type {
 import type {
   UtilityActionTransferTaskServiceFactory,
 } from "./action-transfer/services.js";
+import type {
+  UtilityAudioTranscriptionTaskServiceFactory,
+} from "./transcription/services.js";
 import type { CredentialBridgeMessagePort } from "../shared/provider-credential-bridge.js";
 import type {
   UtilityBatchProgressObserver,
@@ -280,6 +283,8 @@ export interface UtilityPipelineExecutionDependencies {
 }
 
 export interface UtilityProviderTaskExecutionDependencies {
+  readonly audioTranscriptionTaskServices?:
+    UtilityAudioTranscriptionTaskServiceFactory | undefined;
   readonly actionTransferTaskServices?: UtilityActionTransferTaskServiceFactory | undefined;
   readonly bindings: {
     completeTask(taskId: TaskId): Promise<void>;
@@ -724,10 +729,14 @@ function providerTaskFactory(
   | UtilityDigitalHumanTaskServiceFactory
   | UtilityImageToVideoTaskServiceFactory
   | UtilityActionTransferTaskServiceFactory
+  | UtilityAudioTranscriptionTaskServiceFactory
   | undefined {
   if (isStandardPipeline(id, version)) return providerTasks.standardTaskServices;
   if (id === "action-transfer" && version === "1.0.0") {
     return providerTasks.actionTransferTaskServices;
+  }
+  if (id === "audio-transcription" && version === "1.0.0") {
+    return providerTasks.audioTranscriptionTaskServices;
   }
   if (id === "asset-based" && version === "1.0.0") {
     return providerTasks.assetBasedTaskServices;

@@ -7,6 +7,7 @@ import type {
 } from "@onepix/application";
 import {
   actionTransferPipelineStages,
+  audioTranscriptionPipelineStages,
   contractVersionSchema,
   digitalHumanPipelineStages,
   imageToVideoPipelineStages,
@@ -26,6 +27,8 @@ export function validatePipelineDefinition<
   pipelineReferenceSchema.parse({ id: definition.id, version: definition.version });
   const expectedStages = definition.id === "action-transfer"
     ? actionTransferPipelineStages
+    : definition.id === "audio-transcription"
+    ? audioTranscriptionPipelineStages
     : definition.id === "digital-human"
     ? digitalHumanPipelineStages
     : definition.id === "image-to-video"

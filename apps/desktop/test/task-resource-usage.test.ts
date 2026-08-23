@@ -1,8 +1,10 @@
 import type {
+  AudioTranscriptionPort,
   ProviderRegistryLease,
   TextGenerationPort,
   WorkflowExecutionPort,
 } from "@onepix/model-ports";
+import { resourceRefSchema } from "@onepix/domain";
 import {
   FsTaskResourceUsageStore,
   type TaskResourceUsageStore,
@@ -335,6 +337,63 @@ describe("TaskResourceUsageRecorder", () => {
       input_tokens: 4,
       output_tokens: 2,
       token_reporting: "complete",
+    });
+  });
+
+  it("records one non-token transcription request after strict result validation", async () => {
+    const transcription: AudioTranscriptionPort = {
+      async transcribe() {
+        return {
+          adapter: { id: "fixture", version: "1.0.0" },
+          diagnostics: [],
+          transcript: "你好，onePix。",
+        };
+      },
+    };
+    const lease = {
+      catalog: [],
+      defaults: {},
+      release() {},
+      resolveTranscription: () => transcription,
+      snapshot: { profiles: [] },
+      snapshot_id: "snapshot_fixture",
+      workflow_catalog: [],
+    } as unknown as ProviderRegistryLease;
+    const wrapped = createTaskResourceUsageProviderHost({
+      host: {
+        retainAgentCurrent: () => lease,
+        retainCurrent: () => lease,
+        restore: async () => lease,
+      },
+      recorder,
+    }).retainAgentCurrent();
+
+    await wrapped.resolveTranscription({
+      model_id: "qwen-audio-3.0-asr-flash",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "aliyun-token-plan",
+    }).transcribe({
+      audio: resourceRefSchema.parse({
+        digest: "a".repeat(64),
+        id: `res_${"0".repeat(24)}as`,
+        schema_version: 1,
+        task_id: TASK_ID,
+      }),
+      correlation_id: `correlation_${"t".repeat(26)}`,
+      language_hints: ["zh"],
+      selection: {
+        model_id: "qwen-audio-3.0-asr-flash",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "aliyun-token-plan",
+      },
+      task_id: TASK_ID,
+    }, new AbortController().signal);
+
+    expect(await recorder.load(TASK_ID)).toMatchObject({
+      generation_requests: 1,
+      input_tokens: null,
+      output_tokens: null,
+      token_reporting: "not_applicable",
     });
   });
 

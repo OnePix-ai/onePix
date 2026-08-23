@@ -1,4 +1,5 @@
 export { CancellationController } from "./cancellation.js";
+export * from "./transcription/index.js";
 export {
   pipelineCheckpointSchema,
   requestSha256Schema,

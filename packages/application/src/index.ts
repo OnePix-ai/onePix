@@ -40,6 +40,10 @@ export {
 } from "./capability.js";
 export { resolveLegacyCapabilitySelection } from "./capability-compatibility.js";
 export {
+  audioTranscriptionInputSchema,
+  type AudioTranscriptionInputV1,
+} from "./transcription.js";
+export {
   draftSpeechSchema,
   normalizeSpeechInput,
   normalizedSpeechSchema,

@@ -141,6 +141,13 @@ function assertExecutionSelectionsReviewed(
     case "action-transfer":
       assertReviewedSelection(execution.input.selection, ["video"], context);
       return;
+    case "audio-transcription":
+      assertReviewedSelection(
+        execution.input.selection,
+        ["transcription"],
+        context,
+      );
+      return;
   }
 }
 

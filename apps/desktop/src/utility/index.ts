@@ -202,6 +202,8 @@ import {
 } from "./image-to-video/fixture-services.js";
 import { createUtilityActionTransferTaskServiceFactory } from
   "./action-transfer/services.js";
+import { createUtilityAudioTranscriptionTaskServiceFactory } from
+  "./transcription/services.js";
 import {
   createUtilityFixtureActionTransferServices,
   fixtureActionTransferCapability,
@@ -780,6 +782,10 @@ const actionTransferTaskServices = createUtilityActionTransferTaskServiceFactory
   standardTaskServices: standard.taskServices,
   workflows: workflowCatalog,
 });
+const audioTranscriptionTaskServices =
+  createUtilityAudioTranscriptionTaskServiceFactory({
+    standardTaskServices: standard.taskServices,
+  });
 const fixtureAssetBasedTask = fixtureCapabilities
   ? Object.freeze({
       definition: createAssetBasedDefinition(),
@@ -893,6 +899,7 @@ const execution = new UtilityPipelineExecutionAdapter({
     ? undefined
     : {
         actionTransferTaskServices,
+        audioTranscriptionTaskServices,
         assetBasedTaskServices,
         digitalHumanTaskServices,
         imageToVideoTaskServices,
@@ -1068,6 +1075,7 @@ const agentSkills = new DynamicSkillCatalog(new SkillRegistry(
 ));
 const agentPipelines = Object.freeze([
   { id: "action-transfer", version: "1.0.0" },
+  { id: "audio-transcription", version: "1.0.0" },
   { id: "asset-based", version: "1.0.0" },
   { id: "digital-human", version: "1.0.0" },
   { id: "image-to-video", version: "1.0.0" },
@@ -1290,6 +1298,7 @@ function loadBuiltinAgentSkills(root: string): readonly SkillManifestV1[] {
   const files = [
     "action-transfer.v1.json",
     "asset-based.v1.json",
+    "audio-transcription.v1.json",
     "batch.v1.json",
     "configuration-management.v1.json",
     "digital-human.v1.json",

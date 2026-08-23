@@ -1,5 +1,6 @@
 import {
   actionTransferInputSchema,
+  audioTranscriptionInputSchema,
   assetBasedInputSchema,
   digitalHumanInputSchema,
   imageToVideoInputSchema,
@@ -29,6 +30,7 @@ const parsedAgentExecutionRequestSchema = z.discriminatedUnion("kind", [
   z.object({ input: digitalHumanInputSchema, kind: z.literal("digital-human") }).strict(),
   z.object({ input: imageToVideoInputSchema, kind: z.literal("image-to-video") }).strict(),
   z.object({ input: actionTransferInputSchema, kind: z.literal("action-transfer") }).strict(),
+  z.object({ input: audioTranscriptionInputSchema, kind: z.literal("audio-transcription") }).strict(),
   z.object({ input: desktopBatchCreateInputSchema, kind: z.literal("batch") }).strict(),
 ]);
 

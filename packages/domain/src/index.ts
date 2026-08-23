@@ -74,6 +74,7 @@ export {
 } from "./media-ref.js";
 export {
   actionTransferPipelineStages,
+  audioTranscriptionPipelineStages,
   pipelineEventSchema,
   pipelineReferenceSchema,
   pipelineRequestSchema,

@@ -758,6 +758,8 @@ function projectCapabilitySelections(execution: AgentExecutionRequestV1) {
     case "image-to-video":
     case "action-transfer":
       return [selection("video", execution.input.selection)];
+    case "audio-transcription":
+      return [selection("transcription", execution.input.selection)];
   }
 }
 
@@ -783,7 +785,7 @@ function reviewedSelectionsAreAvailable(
 
 function capabilityForPurpose(
   purpose: PlannedCapabilityPurpose,
-): "image" | "speech" | "text" | "video" | "vision" {
+): "image" | "speech" | "text" | "transcription" | "video" | "vision" {
   switch (purpose) {
     case "analysis": return "vision";
     case "presenter":
@@ -792,6 +794,7 @@ function capabilityForPurpose(
     case "video": return "video";
     case "speech": return "speech";
     case "text": return "text";
+    case "transcription": return "transcription";
   }
 }
 
@@ -808,6 +811,7 @@ function skillForGoal(goal: InternalAgentGoalRequestV1, pipelineId: string): str
     case "digital-human": return "digital-human";
     case "image-to-video": return "image-to-video";
     case "action-transfer": return "action-transfer";
+    case "audio-transcription": return "audio-transcription";
     default: throw new Error("agent_pipeline_unavailable");
   }
 }

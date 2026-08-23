@@ -120,6 +120,26 @@ const ACTION_TRANSFER_REQUEST: PipelineRequestV1 = {
   pipeline_version: "1.0.0",
   schema_version: 1,
 };
+const AUDIO_TRANSCRIPTION_REQUEST: PipelineRequestV1 = {
+  input: {
+    audio: {
+      digest: "c".repeat(64),
+      id: `res_${"0".repeat(25)}3`,
+      schema_version: 1,
+      task_id: "task_provider_audio_transcription",
+    },
+    language_hints: ["zh"],
+    schema_version: 1,
+    selection: {
+      model_id: "qwen-audio-3.0-asr-flash",
+      profile_id: "provider_profile_01j80000000000000000000000",
+      provider_id: "aliyun-token-plan",
+    },
+  },
+  pipeline_id: "audio-transcription",
+  pipeline_version: "1.0.0",
+  schema_version: 1,
+};
 const BATCH_INPUT = desktopBatchCreateInputSchema.parse({
   configuration: {
     n_scenes: 3,
@@ -3304,6 +3324,77 @@ describe("UtilityPipelineExecutionAdapter", () => {
       "save",
       `image-to-video-factory:${snapshot.snapshot_id}`,
       "run:provider-image-to-video",
+      "release",
+      "remove",
+    ]);
+  });
+
+  it("routes audio-transcription@1.0.0 through an Agent-scoped snapshot factory", async () => {
+    const lifecycle: string[] = [];
+    const snapshot = providerTaskSnapshot(22);
+    const lease = providerTaskLease(snapshot, lifecycle);
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock: { now: () => new Date("2026-08-23T06:00:00.000Z") },
+      createRunner: () => ({
+        run: async (request) => {
+          lifecycle.push(`run:${String((request.definition as { id: string }).id)}`);
+          return { output: { transcript: "onePix" } };
+        },
+        resume: async () => ({ output: null }),
+      }),
+      providerTasks: {
+        audioTranscriptionTaskServices: {
+          create(candidate) {
+            lifecycle.push(`transcription-factory:${candidate.snapshot_id}`);
+            return {
+              definition: { id: "provider-audio-transcription" },
+              lease: candidate,
+              services: { transcription: "provider-bound" },
+              snapshot: candidate.snapshot,
+            } as never;
+          },
+        },
+        bindings: new WorkflowTaskBindingStore(),
+        providers: {
+          restore: async () => { throw new TypeError("Unexpected restore"); },
+          retainAgentCurrent: () => {
+            lifecycle.push("retain-agent");
+            return lease;
+          },
+          retainCurrent: () => {
+            throw new TypeError("Direct lease must not receive transcription");
+          },
+        },
+        snapshots: {
+          loadForTask: async () => undefined,
+          removeForTask: async () => { lifecycle.push("remove"); },
+          saveForTask: async () => { lifecycle.push("save"); },
+        },
+        standardTaskServices: {
+          create() {
+            throw new TypeError("Standard factory must not receive transcription");
+          },
+        },
+      },
+      registry: { get: () => undefined },
+      services: {},
+      taskRuns: { loadRun: async () => undefined },
+    });
+
+    await expect(adapter.start(
+      "task_provider_audio_transcription",
+      AUDIO_TRANSCRIPTION_REQUEST,
+      "agent-interactive",
+      { onEvent: async () => undefined },
+    )).resolves.toEqual({
+      output: { transcript: "onePix" },
+      status: "completed",
+    });
+    expect(lifecycle).toEqual([
+      "retain-agent",
+      "save",
+      `transcription-factory:${snapshot.snapshot_id}`,
+      "run:provider-audio-transcription",
       "release",
       "remove",
     ]);

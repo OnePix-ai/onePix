@@ -8,12 +8,14 @@ import {
   type TaskResourceUsageV1,
 } from "@onepix/domain";
 import {
+  audioTranscriptionResultSchema,
   imageGenerationResultSchema,
   speechSynthesisResultSchema,
   textGenerationResultSchema,
   videoGenerationResultSchema,
   visionAnalysisResultSchema,
   workflowSubmissionSchema,
+  type AudioTranscriptionPort,
   type ImageGenerationPort,
   type ProviderConfigSnapshot,
   type ProviderInvocationScope,
@@ -430,7 +432,8 @@ function wrapLease(
     release: () => lease.release(),
     resolveImage: (selection) => wrapImage(lease.resolveImage(selection), recorder),
     resolveSpeech: (selection) => wrapSpeech(lease.resolveSpeech(selection), recorder),
-    resolveTranscription: (selection) => lease.resolveTranscription(selection),
+    resolveTranscription: (selection) =>
+      wrapTranscription(lease.resolveTranscription(selection), recorder),
     resolveText: (selection) => wrapText(lease.resolveText(selection), recorder),
     resolveVideo: (selection) => wrapVideo(lease.resolveVideo(selection), recorder),
     resolveVision: (selection) => wrapVision(lease.resolveVision(selection), recorder),
@@ -567,6 +570,36 @@ function wrapSpeech(
       });
       const result = speechSynthesisResultSchema.parse(
         await port.synthesize(request, signal),
+      );
+      await recorder.validateGeneration({
+        idempotency_key: keys.response_key,
+        request_key: keys.request_key,
+        task_id: request.task_id,
+      });
+      return result;
+    },
+  };
+  return Object.freeze(wrapped);
+}
+
+function wrapTranscription(
+  port: AudioTranscriptionPort,
+  recorder: TaskResourceUsageRecorder,
+): AudioTranscriptionPort {
+  const wrapped: AudioTranscriptionPort = {
+    async transcribe(request, signal) {
+      const keys = generationKeys(
+        "transcription",
+        request.task_id,
+        request.correlation_id,
+      );
+      await recorder.startGeneration({
+        ...keys,
+        task_id: request.task_id,
+        token_applicable: false,
+      });
+      const result = audioTranscriptionResultSchema.parse(
+        await port.transcribe(request, signal),
       );
       await recorder.validateGeneration({
         idempotency_key: keys.response_key,

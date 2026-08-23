@@ -304,6 +304,7 @@ function skillFor(kind: AgentExecutionRequestV1["kind"]): string {
     case "digital-human": return "digital-human";
     case "image-to-video": return "image-to-video";
     case "action-transfer": return "action-transfer";
+    case "audio-transcription": return "audio-transcription";
     case "batch": return "batch";
   }
 }

@@ -44,12 +44,20 @@ export const actionTransferPipelineStages = [
   "finalize",
 ] as const;
 
+export const audioTranscriptionPipelineStages = [
+  "setup_environment",
+  "resolve_capability",
+  "transcribe_audio",
+  "finalize",
+] as const;
+
 export const pipelineStageSchema = z.enum([
   ...new Set([
     ...pipelineStages,
     ...digitalHumanPipelineStages,
     ...imageToVideoPipelineStages,
     ...actionTransferPipelineStages,
+    ...audioTranscriptionPipelineStages,
   ]),
 ]);
 

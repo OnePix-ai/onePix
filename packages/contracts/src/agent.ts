@@ -168,6 +168,7 @@ const agentPlanCapabilitySelectionSchema = z.object({
     "presenter",
     "speech",
     "text",
+    "transcription",
     "video",
     "visual",
   ]),

@@ -18,6 +18,9 @@ const mediaExecutionCommands = Object.freeze([
   Object.freeze({ id: "workspace.read-text", version: "1.0.0" }),
   Object.freeze({ id: "workspace.write-text", version: "1.0.0" }),
 ]);
+const pipelineExecutionCommands = Object.freeze([
+  Object.freeze({ id: "pipeline.execute", version: "1.0.0" }),
+]);
 
 function reviewedExecution(allowedCommands, completionArtifactKinds, workerRole) {
   return Object.freeze({
@@ -36,6 +39,17 @@ const reviewedSkills = Object.freeze({
     file: "action-transfer.v1.json",
     pipeline: "action-transfer",
     tools: Object.freeze(["media.process", "media.render"]),
+  }),
+  "audio-transcription": Object.freeze({
+    execution: reviewedExecution(
+      pipelineExecutionCommands,
+      ["pipeline-task"],
+      "audio-transcription-worker",
+    ),
+    executionKind: "audio-transcription",
+    file: "audio-transcription.v1.json",
+    pipeline: "audio-transcription",
+    tools: Object.freeze([]),
   }),
   "asset-based": Object.freeze({
     execution: reviewedExecution(mediaExecutionCommands, ["pipeline-task"], "asset-based-worker"),

@@ -12,6 +12,7 @@ import {
   type TraceSink,
 } from "@onepix/application";
 import {
+  audioTranscriptionPipelineStages,
   digitalHumanPipelineStages,
   imageToVideoPipelineStages,
   onePixErrorRecordSchema,
@@ -94,6 +95,7 @@ export const pipelineRunResultSchema = z
           pipelineStages,
           digitalHumanPipelineStages,
           imageToVideoPipelineStages,
+          audioTranscriptionPipelineStages,
         ].some(
           (expected) =>
             stages.length === expected.length &&

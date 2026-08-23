@@ -27,6 +27,7 @@ const capabilityCatalog = Object.freeze({
   schema_version: 1 as const,
   skills: Object.freeze([
     "action-transfer@1.0.0",
+    "audio-transcription@1.0.0",
     "asset-based@1.0.0",
     "batch@1.0.0",
     "configuration-management@1.0.0",

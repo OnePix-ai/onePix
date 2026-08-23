@@ -89,7 +89,14 @@ const capabilityCatalogWorkflowIdSchema = secretSafeStringSchema(
   z.string().regex(/^[a-z][a-z0-9-]{0,127}$/u),
   "Capability catalog workflow ID contains secret-bearing text",
 );
-const agentCapabilitySchema = z.enum(["image", "speech", "text", "video", "vision"]);
+const agentCapabilitySchema = z.enum([
+  "image",
+  "speech",
+  "text",
+  "transcription",
+  "video",
+  "vision",
+]);
 export type AgentCapability = z.infer<typeof agentCapabilitySchema>;
 export interface AgentCapabilityCatalogEntryV1 {
   readonly alias: string;
@@ -105,7 +112,7 @@ export interface AgentCapabilityCatalogEntryV1 {
   }> | undefined;
 }
 export type AgentCapabilityCatalogV1 = readonly AgentCapabilityCatalogEntryV1[];
-const agentCapabilityListSchema = z.array(agentCapabilitySchema).min(1).max(5)
+const agentCapabilityListSchema = z.array(agentCapabilitySchema).min(1).max(6)
   .superRefine((capabilities, context) => {
     if (new Set(capabilities).size !== capabilities.length) {
       context.addIssue({ code: "custom", message: "Catalog capabilities must be unique" });
@@ -132,7 +139,11 @@ const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogE
 }).strict().superRefine((entry, context) => {
   if (
     entry.workflow !== undefined &&
-    entry.capabilities.some((capability) => capability === "text" || capability === "vision")
+    entry.capabilities.some((capability) =>
+      capability === "text" ||
+      capability === "transcription" ||
+      capability === "vision"
+    )
   ) {
     context.addIssue({
       code: "custom",

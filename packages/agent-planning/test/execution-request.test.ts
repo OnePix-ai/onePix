@@ -1,5 +1,6 @@
 import {
   createActionTransferInput,
+  audioTranscriptionInputSchema,
   createAssetBasedInput,
   createDigitalHumanInput,
   createImageToVideoInput,
@@ -78,6 +79,14 @@ const actionTransferInput = createActionTransferInput({
   selection,
 });
 
+const transcriptionInput = audioTranscriptionInputSchema.parse({
+  audio: resource(6),
+  language_hints: ["zh", "en"],
+  prompt: "onePix，一素",
+  schema_version: 1,
+  selection,
+});
+
 const batchInput = desktopBatchCreateInputSchema.parse({
   configuration: {
     n_scenes: 3,
@@ -96,6 +105,7 @@ const validRequests = [
   { input: digitalHumanInput, kind: "digital-human" },
   { input: imageToVideoInput, kind: "image-to-video" },
   { input: actionTransferInput, kind: "action-transfer" },
+  { input: transcriptionInput, kind: "audio-transcription" },
   { input: batchInput, kind: "batch" },
 ] as const;
 
