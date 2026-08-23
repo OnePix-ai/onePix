@@ -486,6 +486,12 @@ function wrapLease(
           resolveManagedText: (selection) =>
             lease.resolveManagedText!(selection),
         }),
+    ...(lease.resolveRealtimeSpeech === undefined
+      ? {}
+      : {
+          resolveRealtimeSpeech: (selection) =>
+            lease.resolveRealtimeSpeech!(selection),
+        }),
     resolveImage: (selection) => wrapImage(lease.resolveImage(selection), recorder),
     resolveSpeech: (selection) => wrapSpeech(lease.resolveSpeech(selection), recorder),
     resolveTranscription: (selection) =>

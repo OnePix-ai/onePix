@@ -27,6 +27,8 @@ export const TOKEN_PLAN_VIDEO_PATH =
 export const TOKEN_PLAN_TASK_PATH = "/api/v1/tasks" as const;
 export const TOKEN_PLAN_TTS_PATH =
   "/api/v1/services/audio/tts/SpeechSynthesizer" as const;
+export const TOKEN_PLAN_REALTIME_PROTOCOL_STATUS =
+  "protocol-verification-required" as const;
 export const TOKEN_PLAN_ADAPTER = Object.freeze({
   id: "aliyun-token-plan",
   version: "1.0.0",
@@ -122,6 +124,14 @@ const tokenPlanModelBindings = Object.freeze([
     ["text"],
   ),
   binding(
+    "qwen-audio-3.0-realtime-plus",
+    ["realtime-speech"],
+    ["text", "audio"],
+    ["dashscope-realtime"],
+    [],
+    ["text", "audio"],
+  ),
+  binding(
     "qwen-audio-3.0-tts-plus",
     ["speech"],
     ["text"],
@@ -202,7 +212,7 @@ function descriptor(modelBinding: TokenPlanModelBinding): ModelDescriptor {
     output_modalities: modelBinding.output_modalities,
     parameter_schema: parameterSchema,
     provider_id: TOKEN_PLAN_PROVIDER_ID,
-    verified: true,
+    verified: !modelBinding.capabilities.includes("realtime-speech"),
     version: TOKEN_PLAN_CATALOG_VERSION,
   };
 }
@@ -227,6 +237,7 @@ export function tokenPlanPersonalTemplate(): ProviderTemplate {
     "happyhorse-1.1-r2v",
     "happyhorse-1.1-t2v",
     "qwen-audio-3.0-asr-flash",
+    "qwen-audio-3.0-realtime-plus",
     "qwen-audio-3.0-tts-plus",
     "qwen-image-3.0-pro",
     "qwen3.6-flash",
@@ -244,6 +255,7 @@ export function tokenPlanPersonalTemplate(): ProviderTemplate {
       "video",
       "speech",
       "transcription",
+      "realtime-speech",
     ],
     display_name: "Alibaba Cloud Model Studio Token Plan Personal",
     editable_fields: [],

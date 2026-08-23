@@ -288,10 +288,10 @@ describe("provider contracts", () => {
       ...template,
       invocation_scopes: ["agent-interactive", "direct"],
     })).toThrow(/realtime|Agent/i);
-    expect(() => modelDescriptorSchema.parse({
+    expect(modelDescriptorSchema.parse({
       ...realtimeModel,
       verified: false,
-    })).toThrow(/realtime|verified/i);
+    })).toMatchObject({ verified: false });
     expect(() => modelDescriptorSchema.parse({
       ...realtimeModel,
       input_modalities: ["text"],

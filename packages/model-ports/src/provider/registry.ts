@@ -10,7 +10,10 @@ import type {
   VisionAnalysisPort,
   WorkflowExecutionPort,
 } from "../generation/index.js";
-import type { SpeechSynthesisPort } from "../speech/index.js";
+import type {
+  RealtimeSpeechPort,
+  SpeechSynthesisPort,
+} from "../speech/index.js";
 import type {
   ConfiguredModelCatalogEntry,
   ConfiguredWorkflowCatalogEntry,
@@ -31,6 +34,9 @@ export interface ProviderRegistrySnapshot {
   resolveManagedText?(
     selection: CapabilitySelection,
   ): ManagedTextGenerationPort;
+  resolveRealtimeSpeech?(
+    selection: CapabilitySelection,
+  ): RealtimeSpeechPort;
   resolveTranscription(selection: CapabilitySelection): AudioTranscriptionPort;
   resolveVision(selection: CapabilitySelection): VisionAnalysisPort;
   resolveImage(selection: CapabilitySelection): ImageGenerationPort;

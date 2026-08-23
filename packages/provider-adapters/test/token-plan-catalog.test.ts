@@ -39,6 +39,7 @@ const MEDIA_MODEL_IDS = [
   "happyhorse-1.1-t2v",
   "qwen-audio-3.0-tts-plus",
   "qwen-audio-3.0-asr-flash",
+  "qwen-audio-3.0-realtime-plus",
   "qwen-image-3.0-pro",
   "wan2.7-image",
   "wan2.7-image-pro",
@@ -53,6 +54,7 @@ describe("Token Plan Personal catalog", () => {
     expect(new Set(evidence.models.flatMap(({ capabilities }) => capabilities)))
       .toEqual(new Set([
         "image",
+        "realtime-speech",
         "speech",
         "text",
         "transcription",
@@ -64,7 +66,7 @@ describe("Token Plan Personal catalog", () => {
     )).toBe(true);
   });
 
-  it("publishes the reviewed text, vision, image, video, TTS, and ASR bindings", () => {
+  it("publishes the reviewed text, vision, image, video, TTS, ASR, and realtime bindings", () => {
     const bindings = listTokenPlanModelBindings();
 
     expect(bindings.map(({ model_id }) => model_id)).toEqual(
@@ -102,6 +104,7 @@ describe("Token Plan Personal catalog", () => {
         "video",
         "speech",
         "transcription",
+        "realtime-speech",
       ],
       display_name: "Alibaba Cloud Model Studio Token Plan Personal",
       editable_fields: [],
@@ -130,12 +133,19 @@ describe("Token Plan Personal catalog", () => {
         "happyhorse-1.1-r2v",
         "happyhorse-1.1-t2v",
         "qwen-audio-3.0-asr-flash",
+        "qwen-audio-3.0-realtime-plus",
         "qwen-audio-3.0-tts-plus",
         "qwen-image-3.0-pro",
         ...TEXT_AND_VISION_MODEL_IDS.slice(4),
         "wan2.7-image",
         "wan2.7-image-pro",
       ]);
+    expect(template.profile_defaults.models.find(({ model_id }) =>
+      model_id === "qwen-audio-3.0-realtime-plus"
+    )).toMatchObject({
+      capabilities: ["realtime-speech"],
+      verified: false,
+    });
     expect(JSON.stringify(template)).not.toContain("sk-sp-");
     expect(Object.fromEntries(template.profile_defaults.models
       .filter(({ managed_tools }) => managed_tools !== undefined)

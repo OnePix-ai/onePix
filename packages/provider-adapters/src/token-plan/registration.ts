@@ -56,10 +56,15 @@ import {
   TokenPlanAsrAdapter,
   type TokenPlanAsrAdapterDependencies,
 } from "./asr-adapter.js";
+import {
+  TokenPlanRealtimeAdapter,
+  type TokenPlanRealtimeAdapterDependencies,
+} from "./realtime-adapter.js";
 
 export interface CreateTokenPlanRegistrationInput
   extends TokenPlanTextAdapterDependencies {
   readonly profile: SafeProviderProfileV4;
+  readonly realtime?: TokenPlanRealtimeAdapterDependencies;
   readonly image?: Omit<
     DashScopeImageAdapterDependencies,
     "clock" | "concurrency" | "control" | "media"
@@ -210,7 +215,7 @@ export function createTokenPlanRegistration(
       ...createTokenPlanVideoBindings(profile),
     ]);
     if (
-      profile.models.length !== 16 ||
+      profile.models.length !== 17 ||
       profile.models.some((model) =>
         model.adapter.id !== profile.adapter.id ||
         model.adapter.version !== profile.adapter.version ||
@@ -220,6 +225,7 @@ export function createTokenPlanRegistration(
           capability === "image" ||
           capability === "speech" ||
           capability === "transcription" ||
+          capability === "realtime-speech" ||
           capability === "video"
         )
       )
@@ -264,6 +270,25 @@ export function createTokenPlanRegistration(
           throw invalidRegistration();
         }
         return new TokenPlanManagedTextAdapter(profile, model, dependencies);
+      },
+      createRealtimeSpeech(
+        modelValue: ModelDescriptor,
+        context: ProviderAdapterContext,
+      ) {
+        const model = assertOperationalContext(
+          context,
+          modelValue,
+          profile,
+          profileJson,
+          dependencies,
+        );
+        if (
+          input.realtime === undefined ||
+          !input.realtime.protocol_verified ||
+          !model.capabilities.includes("realtime-speech") ||
+          model.model_id !== "qwen-audio-3.0-realtime-plus"
+        ) throw invalidRegistration();
+        return new TokenPlanRealtimeAdapter(profile, model, input.realtime);
       },
       createSpeech(
         modelValue: ModelDescriptor,
@@ -411,6 +436,7 @@ export function createTokenPlanRegistration(
           "video",
           "speech",
           "transcription",
+          "realtime-speech",
         ] as const),
         config_schema_version: 1 as const,
         display_name: profile.display_name,

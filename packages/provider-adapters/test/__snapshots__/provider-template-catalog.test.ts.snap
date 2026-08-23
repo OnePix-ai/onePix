@@ -221,6 +221,15 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       },
       {
         "capabilities": [
+          "realtime-speech",
+        ],
+        "model_id": "qwen-audio-3.0-realtime-plus",
+        "provider_id": "aliyun-token-plan",
+        "verified": false,
+        "version": "2026-08-23",
+      },
+      {
+        "capabilities": [
           "speech",
         ],
         "model_id": "qwen-audio-3.0-tts-plus",

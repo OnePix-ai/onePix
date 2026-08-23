@@ -15,6 +15,7 @@ export {
   TOKEN_PLAN_CREDENTIAL_PREFIX,
   TOKEN_PLAN_IMAGE_PATH,
   TOKEN_PLAN_ORIGIN,
+  TOKEN_PLAN_REALTIME_PROTOCOL_STATUS,
   TOKEN_PLAN_TASK_PATH,
   TOKEN_PLAN_TTS_PATH,
   TOKEN_PLAN_VIDEO_PATH,
@@ -56,6 +57,20 @@ export {
   encodeAlibabaResponsesRequest,
   type AlibabaResponsesRequestBody,
 } from "./responses-codec.js";
+export {
+  decodeTokenPlanRealtimeHandshake,
+  decodeTokenPlanRealtimeServerEvent,
+  encodeTokenPlanRealtimeAudioAppend,
+  encodeTokenPlanRealtimeInputCommit,
+  encodeTokenPlanRealtimeSessionUpdate,
+} from "./realtime-codec.js";
+export {
+  TokenPlanRealtimeAdapter,
+  type TokenPlanRealtimeAdapterDependencies,
+  type TokenPlanRealtimeSocket,
+  type TokenPlanRealtimeSocketFactory,
+  type TokenPlanRealtimeSocketOpenInput,
+} from "./realtime-adapter.js";
 export {
   createTokenPlanRegistration,
   createTokenPlanImageBindings,

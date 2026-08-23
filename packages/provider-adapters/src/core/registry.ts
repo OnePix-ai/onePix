@@ -20,6 +20,7 @@ import {
   type ProviderInvocationScope,
   type ProviderRegistryLease,
   type ProviderRegistrySnapshot,
+  type RealtimeSpeechPort,
   type ProviderSnapshotId,
   type ProviderProfileId,
   type SafeProviderProfileV4,
@@ -67,6 +68,10 @@ export interface ProviderAdapterRegistration {
     model: ModelDescriptor,
     context: ProviderAdapterContext,
   ): ManagedTextGenerationPort;
+  createRealtimeSpeech?(
+    model: ModelDescriptor,
+    context: ProviderAdapterContext,
+  ): RealtimeSpeechPort;
   createTranscription?(
     model: ModelDescriptor,
     context: ProviderAdapterContext,
@@ -116,6 +121,7 @@ interface FrozenRegistration {
   readonly connection: ProviderConnectionCapability;
   readonly createImage: ProviderAdapterRegistration["createImage"];
   readonly createManagedText: ProviderAdapterRegistration["createManagedText"];
+  readonly createRealtimeSpeech: ProviderAdapterRegistration["createRealtimeSpeech"];
   readonly createSpeech: ProviderAdapterRegistration["createSpeech"];
   readonly createText: ProviderAdapterRegistration["createText"];
   readonly createTranscription: ProviderAdapterRegistration["createTranscription"];
@@ -252,6 +258,27 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
 
   resolveManagedText(selection: CapabilitySelection): ManagedTextGenerationPort {
     return this.#resolveManagedText("direct", selection);
+  }
+
+  resolveRealtimeSpeech(selection: CapabilitySelection): RealtimeSpeechPort {
+    return this.#resolveRealtimeSpeech("direct", selection);
+  }
+
+  #resolveRealtimeSpeech(
+    scope: ProviderInvocationScope,
+    selection: CapabilitySelection,
+  ): RealtimeSpeechPort {
+    this.#assertUsable();
+    const resolved = this.#resolve(scope, selection);
+    const factory = resolved?.registration.createRealtimeSpeech;
+    if (
+      scope !== "agent-interactive" ||
+      !canResolveCapability(resolved, "realtime-speech", factory)
+    ) throw unavailable(selection, resolved);
+    return factory!(resolved.model, Object.freeze({
+      ...this.#context,
+      profile: resolved.profile,
+    }));
   }
 
   #resolveManagedText(
@@ -456,6 +483,10 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
       resolveManagedText: (selection: CapabilitySelection) => {
         assertLeaseUsable();
         return this.#resolveManagedText(scope, selection);
+      },
+      resolveRealtimeSpeech: (selection: CapabilitySelection) => {
+        assertLeaseUsable();
+        return this.#resolveRealtimeSpeech(scope, selection);
       },
       resolveTranscription: (selection: CapabilitySelection) => {
         assertLeaseUsable();
@@ -700,6 +731,8 @@ function createRegistrations(
     if (
       typeof registration.dispose !== "function" ||
       (registration.createImage !== undefined && typeof registration.createImage !== "function") ||
+      (registration.createRealtimeSpeech !== undefined &&
+        typeof registration.createRealtimeSpeech !== "function") ||
       (registration.createSpeech !== undefined && typeof registration.createSpeech !== "function") ||
       (registration.createText !== undefined && typeof registration.createText !== "function") ||
       (registration.createTranscription !== undefined &&
@@ -779,6 +812,7 @@ function createRegistrations(
       connection,
       createImage: registration.createImage,
       createManagedText: registration.createManagedText,
+      createRealtimeSpeech: registration.createRealtimeSpeech,
       createSpeech: registration.createSpeech,
       createText: registration.createText,
       createTranscription: registration.createTranscription,
@@ -919,6 +953,7 @@ function canResolveWorkflow(workflow: ResolvedWorkflow | undefined): workflow is
 
 type CapabilityFactory =
   | ProviderAdapterRegistration["createImage"]
+  | ProviderAdapterRegistration["createRealtimeSpeech"]
   | ProviderAdapterRegistration["createSpeech"]
   | ProviderAdapterRegistration["createText"]
   | ProviderAdapterRegistration["createTranscription"]
@@ -950,6 +985,7 @@ function capabilityFactory(
   if (registration === undefined) return undefined;
   switch (capability) {
     case "image": return registration.createImage;
+    case "realtime-speech": return registration.createRealtimeSpeech;
     case "speech": return registration.createSpeech;
     case "text": return registration.createText;
     case "transcription": return registration.createTranscription;
@@ -1015,7 +1051,12 @@ function validateDirectMediaReadiness(
       }
     }
   }
-  for (const capability of ["text", "speech", "transcription"] as const) {
+  for (const capability of [
+    "text",
+    "speech",
+    "transcription",
+    "realtime-speech",
+  ] as const) {
     const declared = descriptor.capabilities.includes(capability);
     const capableModels = Object.values(models).some((model) =>
       model.capabilities.includes(capability)
@@ -1024,7 +1065,9 @@ function validateDirectMediaReadiness(
       ? registration.createText
       : capability === "speech"
         ? registration.createSpeech
-        : registration.createTranscription;
+        : capability === "transcription"
+          ? registration.createTranscription
+          : registration.createRealtimeSpeech;
     if ((factory !== undefined) !== declared || capableModels !== declared) {
       throw invalidConfiguration();
     }

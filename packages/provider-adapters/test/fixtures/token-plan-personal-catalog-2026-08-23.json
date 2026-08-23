@@ -106,7 +106,7 @@
       "protocols": ["dashscope-multimodal-generation"]
     },
     {
-      "capabilities": ["speech"],
+      "capabilities": ["realtime-speech"],
       "harness_tools": [],
       "input_modalities": ["text", "audio"],
       "model_id": "qwen-audio-3.0-realtime-plus",

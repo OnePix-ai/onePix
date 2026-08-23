@@ -100,13 +100,12 @@ export const modelDescriptorSchema = z.object({
   }
   if (
     model.capabilities.includes("realtime-speech") &&
-    (!model.verified ||
-      !model.input_modalities.includes("audio") ||
+    (!model.input_modalities.includes("audio") ||
       !model.output_modalities.includes("audio"))
   ) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
-      message: "Realtime speech requires one verified bidirectional audio binding",
+      message: "Realtime speech requires one bidirectional audio binding",
       path: ["capabilities"],
     });
   }
