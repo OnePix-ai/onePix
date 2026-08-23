@@ -459,6 +459,75 @@ describe("TaskResourceUsageRecorder", () => {
     expect(await recorder.load(`task_${"e".repeat(26)}`)).toBeUndefined();
   });
 
+  it("buffers managed Agent planning tokens without persisting raw managed traces", async () => {
+    const agentSessionId = `agt_${"d".repeat(32)}`;
+    const bundleDigest = "e".repeat(64);
+    const approvedTaskId = `task_${"f".repeat(26)}`;
+    const provisional = new AgentTaskResourceUsageRecorder({
+      clock: { now: () => monotonic },
+      epoch_id: `task_usage_epoch_${"a".repeat(26)}`,
+      store: new FsTaskResourceUsageStore(tasksRoot),
+    });
+    const raw = {
+      async generate() { throw new Error("ordinary generation must not run"); },
+      async generateManaged(_request: unknown) {
+        monotonic = 35;
+        return {
+          adapter: { id: "fixture-managed", version: "1.0.0" },
+          diagnostics: [],
+          managed_tool_trace: [{
+            citations: [{ title: "Source", url: "https://example.test/source" }],
+            elapsed_ms: 10,
+            result_count: 1,
+            status: "completed",
+            tool: "web_search",
+          }],
+          response: { accepted: true },
+          response_format: "json",
+          usage: { input_tokens: 11, output_tokens: 4, total_tokens: 15 },
+        };
+      },
+    } as never;
+
+    monotonic = 10;
+    provisional.beginPlanning(agentSessionId);
+    monotonic = 20;
+    const wrapped = (provisional as unknown as {
+      wrapManagedText(owner: string, port: unknown): {
+        generateManaged(request: unknown, signal: AbortSignal): Promise<unknown>;
+      };
+    }).wrapManagedText(agentSessionId, raw);
+    await wrapped.generateManaged({
+      correlation_id: `correlation_${"b".repeat(26)}`,
+      managed_tool_budget: { max_calls: 1 },
+      managed_tools: ["web_search"],
+      max_output_tokens: 32,
+      prompt: "research safely",
+      response_format: "json",
+      selection: {
+        model_id: "fixture-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "fixture-provider",
+      },
+      task_id: `task_${"c".repeat(26)}`,
+      temperature: 0,
+    }, new AbortController().signal);
+    monotonic = 40;
+    provisional.finishPlanning(agentSessionId);
+    provisional.capturePlan(agentSessionId, bundleDigest);
+    await provisional.bindBeforeStart(bundleDigest, approvedTaskId);
+
+    const persisted = await recorder.load(approvedTaskId);
+    expect(persisted).toMatchObject({
+      generation_requests: 1,
+      input_tokens: 11,
+      output_tokens: 4,
+      token_reporting: "complete",
+    });
+    expect(JSON.stringify(persisted)).not.toContain("example.test");
+    expect(JSON.stringify(persisted)).not.toContain("managed_tool_trace");
+  });
+
   it("settles configuration planning usage to one typed owner task and releases provisional state", async () => {
     const agentSessionId = `agt_${"1".repeat(32)}`;
     const configurationTaskId = `task_${"2".repeat(26)}`;

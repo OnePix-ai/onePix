@@ -320,6 +320,49 @@ describe("Agent session-oriented V2 contracts", () => {
     })).toThrow(/unique/i);
   });
 
+  test("accepts only an explicit bounded provider-managed tool selection", () => {
+    const managedTools = {
+      max_calls: 3,
+      tools: ["web_search", "web_extractor", "image_search"],
+    } as const;
+    expect(agentGoalRequestSchema.parse({
+      ...validGoal,
+      managed_tools: managedTools,
+    })).toMatchObject({ managed_tools: managedTools });
+    expect(agentPlanRequestV2Schema.parse({
+      ...validRequest,
+      managed_tools: managedTools,
+    })).toMatchObject({ managed_tools: managedTools });
+    const supportedManagedTools = [
+      "web_search",
+      "web_extractor",
+      "code_interpreter",
+      "web_search_image",
+      "image_search",
+    ] as const;
+    expect(agentCapabilityCatalogEntrySchema.parse({
+      ...capabilityCatalog[0],
+      managed_tools: supportedManagedTools,
+    })).toMatchObject({ managed_tools: supportedManagedTools });
+
+    for (const managed_tools of [
+      { max_calls: 0, tools: ["web_search"] },
+      { max_calls: 9, tools: ["web_search"] },
+      { max_calls: 1, tools: ["web_search", "web_search"] },
+      { max_calls: 1, tools: ["web_extractor"] },
+      { max_calls: 1, tools: ["shell"] },
+    ]) {
+      expect(() => agentGoalRequestSchema.parse({
+        ...validGoal,
+        managed_tools,
+      })).toThrow();
+    }
+    expect(() => agentCapabilityCatalogEntrySchema.parse({
+      ...capabilityCatalog[0],
+      managed_tools: ["web_search", "web_search"],
+    })).toThrow(/unique|duplicate/i);
+  });
+
   test("enforces UTF-8 goal bytes and rejects secret-bearing ingress", () => {
     expect(agentGoalRequestSchema.parse({ ...validGoal, goal: "界".repeat(5_461) }).goal).toHaveLength(5_461);
     expect(() => agentGoalRequestSchema.parse({ ...validGoal, goal: "界".repeat(5_462) })).toThrow(/byte/i);

@@ -10,6 +10,7 @@ import {
 import {
   audioTranscriptionResultSchema,
   imageGenerationResultSchema,
+  managedTextGenerationResultSchema,
   speechSynthesisResultSchema,
   textGenerationResultSchema,
   videoGenerationResultSchema,
@@ -17,6 +18,7 @@ import {
   workflowSubmissionSchema,
   type AudioTranscriptionPort,
   type ImageGenerationPort,
+  type ManagedTextGenerationPort,
   type ProviderConfigSnapshot,
   type ProviderInvocationScope,
   type ProviderRegistryLease,
@@ -291,6 +293,54 @@ export class AgentTaskResourceUsageRecorder {
         });
         const result = textGenerationResultSchema.parse(
           await port.generate(request, signal),
+        );
+        this.#append(state, {
+          epoch_id: this.#epochId,
+          idempotency_key: keys.response_key,
+          kind: "generation-response",
+          monotonic_ms: this.#now(),
+          request_key: keys.request_key,
+          ...(result.usage === undefined ? {} : {
+            usage: {
+              input_tokens: result.usage.input_tokens,
+              output_tokens: result.usage.output_tokens,
+            },
+          }),
+        });
+        return result;
+      },
+    };
+    return Object.freeze(wrapped);
+  }
+
+  wrapManagedText(
+    agentSessionIdValue: string,
+    port: ManagedTextGenerationPort,
+  ): ManagedTextGenerationPort {
+    const agentSessionId = agentSessionIdSchema.parse(agentSessionIdValue);
+    const state = this.#sessions.get(agentSessionId);
+    if (state === undefined || !state.active || state.bundle_digest !== undefined) {
+      throw new Error("agent_resource_usage_session_unavailable");
+    }
+    const ordinary = this.wrapText(agentSessionId, port);
+    const wrapped: ManagedTextGenerationPort = {
+      generate: (request, signal) => ordinary.generate(request, signal),
+      generateManaged: async (request, signal) => {
+        const keys = generationKeys(
+          "agent-managed-text",
+          agentSessionId,
+          request.correlation_id,
+        );
+        this.#append(state, {
+          epoch_id: this.#epochId,
+          idempotency_key: keys.idempotency_key,
+          kind: "generation-request",
+          monotonic_ms: this.#now(),
+          request_key: keys.request_key,
+          token_applicable: true,
+        });
+        const result = managedTextGenerationResultSchema.parse(
+          await port.generateManaged(request, signal),
         );
         this.#append(state, {
           epoch_id: this.#epochId,

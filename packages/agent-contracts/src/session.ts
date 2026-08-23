@@ -97,12 +97,44 @@ const agentCapabilitySchema = z.enum([
   "video",
   "vision",
 ]);
+export const agentManagedToolNameSchema = z.enum([
+  "web_search",
+  "web_extractor",
+  "code_interpreter",
+  "web_search_image",
+  "image_search",
+]);
+export const agentManagedToolsSchema = z.object({
+  max_calls: z.number().int().min(1).max(8),
+  tools: z.array(agentManagedToolNameSchema).min(1).max(5),
+}).strict().superRefine((selection, context) => {
+  if (new Set(selection.tools).size !== selection.tools.length) {
+    context.addIssue({
+      code: "custom",
+      message: "Managed tools must be unique",
+      path: ["tools"],
+    });
+  }
+  if (
+    selection.tools.includes("web_extractor") &&
+    !selection.tools.includes("web_search")
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Managed web extraction requires managed web search",
+      path: ["tools"],
+    });
+  }
+});
+export type AgentManagedToolName = z.infer<typeof agentManagedToolNameSchema>;
+export type AgentManagedToolsV1 = z.infer<typeof agentManagedToolsSchema>;
 export type AgentCapability = z.infer<typeof agentCapabilitySchema>;
 export interface AgentCapabilityCatalogEntryV1 {
   readonly alias: string;
   readonly capabilities: readonly AgentCapability[];
   readonly model_display_name: string;
   readonly model_id: string;
+  readonly managed_tools?: readonly AgentManagedToolName[] | undefined;
   readonly profile_id: string;
   readonly provider_display_name: string;
   readonly provider_id: string;
@@ -132,11 +164,22 @@ const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogE
   capabilities: agentCapabilityListSchema,
   model_display_name: capabilityCatalogDisplayNameSchema,
   model_id: agentCapabilityModelIdSchema,
+  managed_tools: z.array(agentManagedToolNameSchema).max(5).optional(),
   profile_id: providerProfileIdSchema,
   provider_display_name: capabilityCatalogDisplayNameSchema,
   provider_id: capabilityCatalogProviderIdSchema,
   workflow: agentCapabilityWorkflowSchema.optional(),
 }).strict().superRefine((entry, context) => {
+  if (
+    entry.managed_tools !== undefined &&
+    new Set(entry.managed_tools).size !== entry.managed_tools.length
+  ) {
+    context.addIssue({
+      code: "custom",
+      message: "Catalog managed tools must be unique",
+      path: ["managed_tools"],
+    });
+  }
   if (
     entry.workflow !== undefined &&
     entry.capabilities.some((capability) =>
@@ -267,6 +310,7 @@ const agentGoalRequestParsedSchema = z
       .min(1)
       .max(MAX_AGENT_ARTIFACT_KINDS),
     goal: boundedSecretText(MAX_AGENT_GOAL_BYTES, "Agent goal"),
+    managed_tools: agentManagedToolsSchema.optional(),
     preferred_pipeline: agentPipelineReferenceSchema.optional(),
     prompt_version: contractVersionSchema,
     schema_version: z.literal(1),
@@ -307,6 +351,7 @@ const agentPlanRequestV2ParsedSchema = z
     constraints: constraintsSchema,
     context_scopes: z.array(agentContextScopeSchema).max(MAX_AGENT_CONTEXT_SCOPES),
     goal: boundedSecretText(MAX_AGENT_GOAL_BYTES, "Agent goal"),
+    managed_tools: agentManagedToolsSchema.optional(),
     pipeline: agentPipelineReferenceSchema,
     prompt_version: contractVersionSchema,
     schema_version: z.literal(2),

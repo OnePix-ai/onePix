@@ -6,6 +6,7 @@ import {
   agentPlanCandidateV2Schema,
   type AgentCapability,
   type AgentCapabilityCatalogV1,
+  type AgentManagedToolName,
   type AgentContextV2,
   type AgentPlanCandidateV2Result,
   type AgentPlanRequestV2,
@@ -23,6 +24,7 @@ import {
 } from "@onepix/agent-runtime";
 import type { AgentAvailabilityV1 } from "@onepix/contracts";
 import type {
+  ManagedTextGenerationPort,
   ProviderRegistryLease,
   TextGenerationPort,
 } from "@onepix/model-ports";
@@ -61,12 +63,14 @@ export interface AgentRuntimeSelectionV1 {
   readonly capability_catalog: AgentCapabilityCatalogV1;
   readonly model_digest: string;
   readonly model_id: string;
+  readonly managed_tools?: readonly AgentManagedToolName[] | undefined;
   readonly profile_id: string;
   readonly provider_id: string;
   readonly snapshot_id: string;
 }
 
 export interface AgentRuntimeBuilderInput extends AgentRuntimeSelectionV1 {
+  readonly managed_text_generation?: ManagedTextGenerationPort | undefined;
   readonly prompt_version: string;
   readonly text_generation: TextGenerationPort;
 }
@@ -101,6 +105,10 @@ export interface AgentRuntimeFactoryOptions {
     beginPlanning(agentSessionId: string): void;
     finishPlanning(agentSessionId: string): void;
     settlePlanning(agentSessionId: string, taskId: TaskId): Promise<void>;
+    wrapManagedText(
+      agentSessionId: string,
+      port: ManagedTextGenerationPort,
+    ): ManagedTextGenerationPort;
     wrapText(agentSessionId: string, port: TextGenerationPort): TextGenerationPort;
   };
   readonly runtimeBuilder?: (input: AgentRuntimeBuilderInput) => AgentRuntimePortV2;
@@ -167,17 +175,41 @@ export function createAgentRuntimeFactory(
         if (selected === undefined) {
           return { reason: "agent_disabled", status: "disabled" };
         }
-        const rawText = lease.resolveText({
+        const selection = {
           model_id: selected.model_id,
           profile_id: selected.profile_id,
           provider_id: selected.provider_id,
-        });
-        const text = options.resourceUsage?.wrapText(
-          request.agent_session_id,
-          rawText,
-        ) ?? rawText;
+        } as const;
+        let text: TextGenerationPort;
+        let managedText: ManagedTextGenerationPort | undefined;
+        if (request.managed_tools === undefined) {
+          const rawText = lease.resolveText(selection);
+          text = options.resourceUsage?.wrapText(
+            request.agent_session_id,
+            rawText,
+          ) ?? rawText;
+        } else {
+          if (
+            selected.managed_tools === undefined ||
+            request.managed_tools.tools.some((tool) =>
+              !selected.managed_tools!.includes(tool)
+            ) ||
+            lease.resolveManagedText === undefined
+          ) {
+            throw new Error("agent_managed_tools_unavailable");
+          }
+          const rawManagedText = lease.resolveManagedText(selection);
+          managedText = options.resourceUsage?.wrapManagedText(
+            request.agent_session_id,
+            rawManagedText,
+          ) ?? rawManagedText;
+          text = managedText;
+        }
         const adapter = runtimeBuilder({
           ...selected,
+          ...(managedText === undefined
+            ? {}
+            : { managed_text_generation: managedText }),
           prompt_version: request.prompt_version,
           text_generation: text,
         });
@@ -327,14 +359,15 @@ function selectionFromLease(
   const profile = lease.snapshot.profiles.find((candidate) =>
     candidate.enabled &&
     candidate.profile_id === selected.profile_id &&
-    candidate.provider_id === selected.provider_id &&
-    candidate.models.some((model) =>
-      model.model_id === selected.model_id &&
-      model.verified &&
-      model.capabilities.includes("text")
-    )
+    candidate.provider_id === selected.provider_id
   );
-  if (profile === undefined) return undefined;
+  const model = profile?.models.find((candidate) =>
+    candidate.model_id === selected.model_id &&
+    candidate.provider_id === selected.provider_id &&
+    candidate.verified &&
+    candidate.capabilities.includes("text")
+  );
+  if (profile === undefined || model === undefined) return undefined;
   const capabilityCatalog = capabilityCatalogFromLease(lease);
   return Object.freeze({
     capability_catalog: capabilityCatalog,
@@ -345,6 +378,9 @@ function selectionFromLease(
       lease.snapshot_id,
     ),
     model_id: selected.model_id,
+    ...(model.managed_tools === undefined
+      ? {}
+      : { managed_tools: [...model.managed_tools] }),
     profile_id: profile.profile_id,
     provider_id: selected.provider_id,
     snapshot_id: lease.snapshot_id,
@@ -376,6 +412,9 @@ function capabilityCatalogFromLease(
     entries.push({
       alias: profile.alias,
       capabilities,
+      ...(model.managed_tools === undefined
+        ? {}
+        : { managed_tools: [...model.managed_tools] }),
       model_display_name: model.model_id,
       model_id: model.model_id,
       profile_id: profile.profile_id,
@@ -450,6 +489,9 @@ function digestSelection(
 
 function defaultRuntimeBuilder(input: AgentRuntimeBuilderInput): AgentRuntimePortV2 {
   const modelProvider = createOnePixAgentsModelProvider({
+    ...(input.managed_text_generation === undefined
+      ? {}
+      : { managed_text_generation: input.managed_text_generation }),
     max_output_tokens: 32_768,
     model_id: input.model_id,
     profile_id: input.profile_id,

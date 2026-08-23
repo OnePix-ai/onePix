@@ -7,10 +7,18 @@ import {
   type StreamEvent,
 } from "@openai/agents";
 import {
+  agentManagedToolsSchema,
+  type AgentManagedToolsV1,
+} from "@onepix/agent-contracts";
+import {
   generationCapabilitySelectionSchema,
+  managedTextGenerationRequestSchema,
+  managedTextGenerationResultSchema,
   strictJsonValueSchema,
   textGenerationRequestSchema,
   textGenerationResultSchema,
+  type ManagedTextGenerationPort,
+  type ManagedToolTraceEntry,
   type StrictJsonValue,
   type TextGenerationPort,
 } from "@onepix/model-ports";
@@ -21,6 +29,7 @@ const MAX_PROMPT_BYTES = 512 * 1024;
 const textEncoder = new TextEncoder();
 
 export interface ModelBridgeConfig {
+  readonly managed_text_generation?: ManagedTextGenerationPort | undefined;
   readonly max_output_tokens: number;
   readonly model_id: string;
   readonly profile_id: string;
@@ -30,6 +39,11 @@ export interface ModelBridgeConfig {
 
 interface ParsedModelBridgeConfig extends ModelBridgeConfig {
   readonly max_output_tokens: number;
+}
+
+interface ParsedManagedTools {
+  readonly max_calls: number;
+  readonly tools: readonly AgentManagedToolsV1["tools"][number][];
 }
 
 function abortError(): DOMException {
@@ -46,9 +60,23 @@ function parseConfig(value: ModelBridgeConfig): ParsedModelBridgeConfig {
   }
   const descriptors = Object.getOwnPropertyDescriptors(value);
   const keys = Object.keys(descriptors).sort();
+  const allowed = new Set([
+    "managed_text_generation",
+    "max_output_tokens",
+    "model_id",
+    "profile_id",
+    "provider_id",
+    "text_generation",
+  ]);
   if (
-    keys.join("\u0000") !==
-      "max_output_tokens\u0000model_id\u0000profile_id\u0000provider_id\u0000text_generation" ||
+    ![
+      "max_output_tokens",
+      "model_id",
+      "profile_id",
+      "provider_id",
+      "text_generation",
+    ].every((key) => keys.includes(key)) ||
+    keys.some((key) => !allowed.has(key)) ||
     Object.values(descriptors).some((descriptor) => !("value" in descriptor))
   ) {
     throw new Error("agent_model_bridge_config_invalid");
@@ -61,12 +89,18 @@ function parseConfig(value: ModelBridgeConfig): ParsedModelBridgeConfig {
   if (
     !selection.success ||
     typeof value.text_generation?.generate !== "function" ||
+    (value.managed_text_generation !== undefined &&
+      (typeof value.managed_text_generation.generate !== "function" ||
+        typeof value.managed_text_generation.generateManaged !== "function")) ||
     !Number.isSafeInteger(value.max_output_tokens) ||
     value.max_output_tokens <= 0
   ) {
     throw new Error("agent_model_bridge_config_invalid");
   }
   return Object.freeze({
+    ...(value.managed_text_generation === undefined
+      ? {}
+      : { managed_text_generation: value.managed_text_generation }),
     max_output_tokens: Math.min(value.max_output_tokens, MAX_OUTPUT_TOKENS),
     model_id: selection.data.model_id,
     profile_id: selection.data.profile_id,
@@ -169,6 +203,10 @@ class OnePixTextGenerationModel implements Model {
   constructor(
     private readonly config: ParsedModelBridgeConfig,
     private readonly parseOutputValue: (value: unknown) => StrictJsonValue,
+    private readonly managedTools?: ParsedManagedTools,
+    private readonly recordManagedTrace?: (
+      trace: readonly ManagedToolTraceEntry[],
+    ) => void,
   ) {}
 
   async getResponse(request: ModelRequest): Promise<ModelResponse> {
@@ -182,7 +220,7 @@ class OnePixTextGenerationModel implements Model {
       this.config.max_output_tokens,
       MAX_OUTPUT_TOKENS,
     );
-    const generationRequest = textGenerationRequestSchema.safeParse({
+    const baseRequest = {
       correlation_id: `correlation_${digest.slice(0, 26)}`,
       max_output_tokens: maxOutputTokens,
       prompt,
@@ -194,14 +232,24 @@ class OnePixTextGenerationModel implements Model {
       },
       task_id: `task_agent_model_${digest.slice(0, 16)}`,
       temperature: request.modelSettings.temperature ?? 0,
-    });
-    if (!generationRequest.success) {
-      throw new Error("agent_model_request_invalid");
+    };
+    let result;
+    if (this.managedTools === undefined) {
+      const generationRequest = textGenerationRequestSchema.safeParse(baseRequest);
+      if (!generationRequest.success) throw new Error("agent_model_request_invalid");
+      result = textGenerationResultSchema.parse(await this.config.text_generation.generate(
+        generationRequest.data,
+        signal,
+      ));
+    } else {
+      const generationRequest = managedTextGenerationRequestSchema.safeParse({
+        ...baseRequest,
+        managed_tool_budget: { max_calls: this.managedTools.max_calls },
+        managed_tools: this.managedTools.tools,
+      });
+      if (!generationRequest.success) throw new Error("agent_model_request_invalid");
+      result = await this.#generateManaged(generationRequest.data, signal);
     }
-    const result = textGenerationResultSchema.parse(await this.config.text_generation.generate(
-      generationRequest.data,
-      signal,
-    ));
     throwIfAborted(signal);
     if (result.response_format !== "json") {
       throw new Error("agent_model_output_invalid");
@@ -227,11 +275,25 @@ class OnePixTextGenerationModel implements Model {
   async *getStreamedResponse(_request: ModelRequest): AsyncIterable<StreamEvent> {
     throw new Error("agent_streaming_unsupported");
   }
+
+  async #generateManaged(
+    request: ReturnType<typeof managedTextGenerationRequestSchema.parse>,
+    signal: AbortSignal,
+  ) {
+    const port = this.config.managed_text_generation;
+    if (port === undefined) throw new Error("agent_managed_tools_unavailable");
+    const result = managedTextGenerationResultSchema.parse(
+      await port.generateManaged(request, signal),
+    );
+    this.recordManagedTrace?.(result.managed_tool_trace);
+    return result;
+  }
 }
 
 export class OnePixAgentsModelProvider {
   readonly #config: ParsedModelBridgeConfig;
   readonly #model: OnePixTextGenerationModel;
+  #managedToolTrace: readonly ManagedToolTraceEntry[] = Object.freeze([]);
 
   constructor(config: ModelBridgeConfig) {
     this.#config = parseConfig(config);
@@ -246,6 +308,42 @@ export class OnePixAgentsModelProvider {
       throw new Error("agent_model_id_mismatch");
     }
     return this.#model;
+  }
+
+  getManagedModel(selectionValue: AgentManagedToolsV1): OnePixTextGenerationModel {
+    if (this.#config.managed_text_generation === undefined) {
+      throw new Error("agent_managed_tools_unavailable");
+    }
+    const selection = agentManagedToolsSchema.safeParse(selectionValue);
+    if (!selection.success) throw new Error("agent_managed_tools_invalid");
+    this.#managedToolTrace = Object.freeze([]);
+    const tools = [...selection.data.tools];
+    Object.freeze(tools);
+    return new OnePixTextGenerationModel(
+      this.#config,
+      (value) => this.parseOutput(value),
+      Object.freeze({
+        max_calls: selection.data.max_calls,
+        tools,
+      }),
+      (trace) => {
+        const entries: ManagedToolTraceEntry[] = trace.map((entry) => {
+          const citations = entry.citations.map((citation) =>
+            Object.freeze({ ...citation })
+          );
+          Object.freeze(citations);
+          return Object.freeze({ ...entry, citations });
+        });
+        Object.freeze(entries);
+        this.#managedToolTrace = entries;
+      },
+    );
+  }
+
+  consumeManagedToolTrace(): readonly ManagedToolTraceEntry[] {
+    const trace = this.#managedToolTrace;
+    this.#managedToolTrace = Object.freeze([]);
+    return trace;
   }
 
   parseOutput(value: unknown): StrictJsonValue {

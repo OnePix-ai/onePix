@@ -25,7 +25,10 @@ import {
   TaskWorkspaceRetryableDeleteError,
   type TaskWorkspaceOwnership,
 } from "@onepix/persistence";
-import type { TextGenerationPort } from "@onepix/model-ports";
+import type {
+  ManagedTextGenerationPort,
+  TextGenerationPort,
+} from "@onepix/model-ports";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -657,6 +660,7 @@ describe("Agent runtime factory", () => {
         beginPlanning() {},
         finishPlanning() {},
         async settlePlanning() {},
+        wrapManagedText() { throw new Error("managed usage wrapper must not run"); },
         wrapText(sessionId, text) {
           expect(text).toBe(rawText);
           effects.push(`usage:wrap:${sessionId}`);
@@ -685,6 +689,130 @@ describe("Agent runtime factory", () => {
       "runtime:plan",
       "lease:release",
     ]);
+  });
+
+  it("resolves provider-managed planning only for an explicit supported Agent request", async () => {
+    const effects: string[] = [];
+    const selection = {
+      model_id: "agent-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "fixture-provider",
+    } as const;
+    const model = {
+      capabilities: ["text"],
+      managed_tools: ["web_search"],
+      model_id: selection.model_id,
+      provider_id: selection.provider_id,
+      verified: true,
+    } as const;
+    const rawManaged = {
+      async generate() { throw new Error("not used"); },
+      async generateManaged() { throw new Error("not used"); },
+    } as ManagedTextGenerationPort;
+    const wrappedManaged = {
+      async generate() { throw new Error("not used"); },
+      async generateManaged() { throw new Error("not used"); },
+    } as ManagedTextGenerationPort;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          return {
+            catalog: [{ alias: "Fixture", model, profile_id: selection.profile_id }],
+            defaults: { text: selection },
+            release() { effects.push("lease:release"); },
+            resolveManagedText() {
+              effects.push("provider:resolve-managed");
+              return rawManaged;
+            },
+            resolveText() {
+              throw new Error("ordinary text must not resolve for managed planning");
+            },
+            snapshot: {
+              agent_defaults: { planning: selection },
+              profiles: [{
+                alias: "Fixture",
+                display_name: "Fixture Provider",
+                enabled: true,
+                models: [model],
+                profile_id: selection.profile_id,
+                provider_id: selection.provider_id,
+              }],
+              snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+            },
+            snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+            workflow_catalog: [],
+          } as never;
+        },
+      },
+      resourceUsage: {
+        beginPlanning() {},
+        finishPlanning() {},
+        async settlePlanning() {},
+        wrapManagedText(owner: string, port: ManagedTextGenerationPort) {
+          effects.push(`usage:wrap-managed:${owner}`);
+          expect(port).toBe(rawManaged);
+          return wrappedManaged;
+        },
+        wrapText() { throw new Error("ordinary usage wrapper must not run"); },
+      } as never,
+      runtimeBuilder(input) {
+        const managedInput = input as typeof input & {
+          readonly managed_text_generation?: ManagedTextGenerationPort;
+        };
+        expect(managedInput.managed_text_generation).toBe(wrappedManaged);
+        expect(managedInput.text_generation).toBe(wrappedManaged);
+        expect(input.capability_catalog[0]).toMatchObject({
+          managed_tools: ["web_search"],
+        });
+        return {
+          async plan() {
+            effects.push("runtime:plan");
+            return { reason: "agent_disabled", status: "disabled" };
+          },
+        };
+      },
+    });
+
+    await expect(factory.runtime.plan({
+      agent_session_id: SESSION_ID,
+      managed_tools: { max_calls: 1, tools: ["web_search"] },
+      prompt_version: "1.0.0",
+    } as never, {} as never, {
+      signal: new AbortController().signal,
+    } as never)).resolves.toEqual({ reason: "agent_disabled", status: "disabled" });
+    expect(effects).toEqual([
+      "provider:resolve-managed",
+      `usage:wrap-managed:${SESSION_ID}`,
+      "runtime:plan",
+      "lease:release",
+    ]);
+  });
+
+  it("fails unsupported managed planning closed before resolving any provider port", async () => {
+    let resolved = 0;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          const lease = providerLeaseFixture(() => {}) as never;
+          return {
+            ...(lease as object),
+            resolveManagedText() { resolved += 1; throw new Error("must not resolve"); },
+            resolveText() { resolved += 1; throw new Error("must not resolve"); },
+          } as never;
+        },
+      },
+    });
+
+    await expect(factory.runtime.plan({
+      agent_session_id: SESSION_ID,
+      managed_tools: { max_calls: 1, tools: ["web_search"] },
+      prompt_version: "1.0.0",
+    } as never, {} as never, {
+      signal: new AbortController().signal,
+    } as never)).rejects.toThrow("agent_managed_tools_unavailable");
+    expect(resolved).toBe(0);
   });
 
   it.each(["success", "error", "cancel"] as const)(
@@ -729,6 +857,7 @@ describe("Agent runtime factory", () => {
             effects.push(`usage:settle:${owner}`);
             settledTaskIds.push(taskId);
           },
+          wrapManagedText() { throw new Error("managed usage wrapper must not run"); },
           wrapText(owner, text) {
             expect(text).toBe(rawText);
             effects.push(`usage:wrap:${owner}`);
@@ -800,6 +929,7 @@ describe("Agent runtime factory", () => {
             effects.push("usage:settle");
             throw new Error("private persistence detail");
           },
+          wrapManagedText() { throw new Error("managed usage wrapper must not run"); },
           wrapText(_owner, text) { return text; },
         },
       });

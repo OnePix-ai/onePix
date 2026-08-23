@@ -3,6 +3,9 @@ import type {
   ModelResponse,
 } from "@openai/agents";
 import {
+  type ManagedTextGenerationPort,
+  type ManagedTextGenerationRequest,
+  type ManagedTextGenerationResult,
   type TextGenerationPort,
   type TextGenerationRequest,
   type TextGenerationResult,
@@ -27,6 +30,23 @@ class FixtureTextGenerationPort implements TextGenerationPort {
     this.calls.push(request);
     this.signals.push(signal);
     return this.result;
+  }
+}
+
+class FixtureManagedTextGenerationPort extends FixtureTextGenerationPort implements ManagedTextGenerationPort {
+  readonly managedCalls: ManagedTextGenerationRequest[] = [];
+
+  constructor(readonly managedResult: ManagedTextGenerationResult) {
+    super(managedResult);
+  }
+
+  async generateManaged(
+    request: ManagedTextGenerationRequest,
+    signal: AbortSignal,
+  ): Promise<ManagedTextGenerationResult> {
+    this.managedCalls.push(request);
+    this.signals.push(signal);
+    return this.managedResult;
   }
 }
 
@@ -135,6 +155,64 @@ describe("OnePix Agents model bridge", () => {
     }))).rejects.toThrow("agent_provider_data_unsupported");
     await expect(model.getResponse(request({ outputType: "text" })))
       .rejects.toThrow("agent_output_type_unsupported");
+  });
+
+  test("invokes managed generation only through explicit provider-managed selection", async () => {
+    const managedPort = new FixtureManagedTextGenerationPort({
+      adapter: { id: "fixture-managed", version: "1.0.0" },
+      diagnostics: [],
+      managed_tool_trace: [{
+        citations: [{ title: "Official source", url: "https://example.test/source" }],
+        elapsed_ms: 12,
+        result_count: 1,
+        status: "completed",
+        tool: "web_search",
+      }],
+      response: { answer: "researched" },
+      response_format: "json",
+      usage: { input_tokens: 20, output_tokens: 8, total_tokens: 28 },
+    });
+    const provider = createOnePixAgentsModelProvider({
+      managed_text_generation: managedPort,
+      max_output_tokens: 4_096,
+      model_id: "managed-model",
+      profile_id: PROFILE_ID,
+      provider_id: "fixture-provider",
+      text_generation: managedPort,
+    });
+
+    const model = provider.getManagedModel({
+      max_calls: 2,
+      tools: ["web_search"],
+    });
+    const response = await model.getResponse(request());
+
+    expect(managedPort.managedCalls).toHaveLength(1);
+    expect(managedPort.managedCalls[0]).toMatchObject({
+      managed_tool_budget: { max_calls: 2 },
+      managed_tools: ["web_search"],
+    });
+    expect(response.providerData).toBeUndefined();
+    expect(provider.consumeManagedToolTrace()).toEqual([{
+      citations: [{ title: "Official source", url: "https://example.test/source" }],
+      elapsed_ms: 12,
+      result_count: 1,
+      status: "completed",
+      tool: "web_search",
+    }]);
+    expect(provider.consumeManagedToolTrace()).toEqual([]);
+
+    await expect(model.getResponse(request({
+      tools: [{ name: "shell", type: "hosted_tool" }],
+    }))).rejects.toThrow("agent_tools_unsupported");
+  });
+
+  test("fails managed selection closed without a managed generation port", () => {
+    const { provider } = fixture();
+    expect(() => provider.getManagedModel({
+      max_calls: 1,
+      tools: ["web_search"],
+    })).toThrow("agent_managed_tools_unavailable");
   });
 
   test("honours pre-cancellation and rejects streaming", async () => {

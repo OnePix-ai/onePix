@@ -334,6 +334,9 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort {
       constraints: goal.constraints,
       context_scopes: goal.context_scopes,
       goal: goal.goal,
+      ...(goal.managed_tools === undefined
+        ? {}
+        : { managed_tools: goal.managed_tools }),
       pipeline,
       prompt_version: goal.prompt_version,
       schema_version: 2,
