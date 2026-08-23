@@ -306,6 +306,7 @@ describe("ipcContract", () => {
     capabilities: ["text"],
     display_name: "OpenAI-compatible Text",
     editable_fields: [{ kind: "origin", name: "origin" }],
+    invocation_scopes: ["agent-interactive", "direct"],
     profile_defaults: {
       adapter: providerProfile.adapter,
       credential_kind: "bearer",
@@ -1011,6 +1012,7 @@ describe("ipcContract", () => {
       capabilities: ["text"],
       display_name: "OpenAI-compatible Text",
       editable_fields: [{ kind: "origin", name: "origin" }],
+      invocation_scopes: ["agent-interactive", "direct"],
       profile_defaults: {
         adapter: { id: "openai-compatible", version: "1.0.0" },
         credential_kind: "bearer",
@@ -1034,6 +1036,15 @@ describe("ipcContract", () => {
       ok: true,
       value: { templates: [template] },
     }).success).toBe(true);
+    const parsed = response.parse({
+      ok: true,
+      value: { templates: [template] },
+    });
+    if (!parsed.ok) throw new Error("Expected provider template response");
+    expect(parsed.value.templates[0]?.invocation_scopes).toEqual([
+      "agent-interactive",
+      "direct",
+    ]);
     expect(response.safeParse({
       ok: true,
       value: {

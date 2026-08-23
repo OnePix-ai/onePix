@@ -16,7 +16,9 @@ import {
   providerCredentialKindSchema,
   providerEndpointSchema,
   providerFailureSchema,
+  providerInvocationScopeSchema,
   ProviderOperationError,
+  providerTemplateSchema,
   safeProviderProfileSchema,
   safeProviderProfileV4Schema,
   workflowIdSchema,
@@ -118,6 +120,58 @@ function legacyV3Profile(input: {
 }
 
 describe("provider contracts", () => {
+  it("accepts only sorted unique provider invocation scopes", () => {
+    const template = {
+      capabilities: ["text"],
+      display_name: "Scoped provider",
+      editable_fields: [],
+      profile_defaults: {
+        adapter: { id: "scoped-provider", version: "1.0.0" },
+        credential_kind: "bearer",
+        enabled: false,
+        endpoint: {
+          kind: "https",
+          origin: "https://provider.example",
+          proxy: null,
+        },
+        limits,
+        models: [{
+          ...textModel,
+          adapter: { id: "scoped-provider", version: "1.0.0" },
+          provider_id: "scoped-provider",
+        }],
+        result_origins: ["https://provider.example"],
+      },
+      provider_id: "scoped-provider",
+      template_id: "scoped-provider",
+      template_version: 1,
+    } as const;
+
+    expect(providerInvocationScopeSchema.options).toEqual([
+      "agent-interactive",
+      "direct",
+    ]);
+    expect(providerTemplateSchema.safeParse({
+      ...template,
+      invocation_scopes: ["agent-interactive", "direct"],
+    }).success).toBe(true);
+    expect(providerTemplateSchema.safeParse({
+      ...template,
+      invocation_scopes: ["agent-interactive"],
+    }).success).toBe(true);
+    for (const invocation_scopes of [
+      [],
+      ["direct", "agent-interactive"],
+      ["direct", "direct"],
+      ["batch"],
+    ]) {
+      expect(providerTemplateSchema.safeParse({
+        ...template,
+        invocation_scopes,
+      }).success).toBe(false);
+    }
+  });
+
   it("preserves the exact optional fields of legacy public provider types", () => {
     expectTypeOf<{ readonly credential_ref: undefined }>()
       .not.toMatchTypeOf<Pick<SafeProviderProfile, "credential_ref">>();

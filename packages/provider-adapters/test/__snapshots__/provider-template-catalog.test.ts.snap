@@ -13,6 +13,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://aihubmix.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -49,6 +53,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.aimlapi.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -85,6 +93,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://dashscope-us.aliyuncs.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -121,6 +133,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://replace-me.tts.speech.microsoft.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
@@ -157,6 +173,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://resource.openai.azure.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -193,6 +213,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "http://127.0.0.1:5001",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
@@ -229,6 +253,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.cloudflare.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -266,6 +294,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "progress": "http",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
@@ -303,6 +335,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://dashscope.aliyuncs.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -413,6 +449,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.deepseek.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -449,6 +489,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://speech.platform.bing.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
@@ -485,6 +529,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.elevenlabs.io",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
@@ -521,6 +569,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://direct.evolink.ai",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -557,6 +609,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://generativelanguage.googleapis.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -593,6 +649,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://generativelanguage.googleapis.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
@@ -629,6 +689,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.groq.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -665,6 +729,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api-beijing.klingai.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -703,6 +771,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "http://127.0.0.1:4000",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -739,6 +811,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.minimax.io",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -775,6 +851,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.minimax.io",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
@@ -811,6 +891,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api-inference.modelscope.cn",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -847,6 +931,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.moonshot.ai",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -883,6 +971,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "http://127.0.0.1:11434",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -919,6 +1011,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "http://127.0.0.1:3000",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -955,6 +1051,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.openai.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -991,6 +1091,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.openai.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -1029,6 +1133,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.openai.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -1065,6 +1173,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://gen.pollinations.ai",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -1101,6 +1213,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://www.runninghub.cn",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 4,
       "connect_timeout_ms": 5000,
@@ -1139,6 +1255,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.siliconflow.cn",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,
@@ -1175,6 +1295,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://ark.cn-beijing.volces.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -1211,6 +1335,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://ark.cn-beijing.volces.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -1256,6 +1384,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.x.ai",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -1292,6 +1424,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.xiaomimimo.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 2,
       "connect_timeout_ms": 5000,
@@ -1328,6 +1464,10 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       "origin": "https://api.xiaomimimo.com",
       "proxy": null,
     },
+    "invocation_scopes": [
+      "agent-interactive",
+      "direct",
+    ],
     "limits": {
       "concurrency": 1,
       "connect_timeout_ms": 5000,

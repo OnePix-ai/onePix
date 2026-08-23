@@ -507,10 +507,19 @@ const providerModelCatalogSchema = z.object({
   mode: z.literal("refreshable"),
 }).strict();
 
+export const providerInvocationScopeSchema = z.enum([
+  "agent-interactive",
+  "direct",
+]);
+export type ProviderInvocationScope = z.infer<
+  typeof providerInvocationScopeSchema
+>;
+
 const providerTemplateObjectSchema = z.object({
   capabilities: z.array(providerCapabilitySchema).min(1),
   display_name: z.string().min(1).max(128),
   editable_fields: z.array(providerEditableFieldSchema),
+  invocation_scopes: z.array(providerInvocationScopeSchema).min(1),
   model_catalog: providerModelCatalogSchema.optional(),
   profile_defaults: providerTemplateProfileDefaultsSchema,
   provider_id: providerIdSchema,
@@ -532,6 +541,18 @@ const providerTemplateObjectSchema = z.object({
       code: z.ZodIssueCode.custom,
       message: "Provider template capabilities must be unique",
       path: ["capabilities"],
+    });
+  }
+  if (
+    new Set(value.invocation_scopes).size !== value.invocation_scopes.length ||
+    value.invocation_scopes.some((scope, index) =>
+      index > 0 && value.invocation_scopes[index - 1]!.localeCompare(scope, "en") >= 0
+    )
+  ) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Provider invocation scopes must be unique and sorted",
+      path: ["invocation_scopes"],
     });
   }
   const fieldNames = value.editable_fields.map((field) => field.name);
@@ -653,6 +674,7 @@ export interface ProviderTemplate {
   readonly capabilities: readonly ProviderCapability[];
   readonly display_name: string;
   readonly editable_fields: readonly ProviderEditableField[];
+  readonly invocation_scopes: readonly ProviderInvocationScope[];
   readonly model_catalog?: Readonly<{
     readonly max_models: 10_000;
     readonly mode: "refreshable";

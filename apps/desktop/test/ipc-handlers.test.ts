@@ -677,6 +677,7 @@ const PROVIDER_TEMPLATE = {
   capabilities: ["text" as const],
   display_name: "OpenAI-compatible Text",
   editable_fields: [{ kind: "origin" as const, name: "origin" }],
+  invocation_scopes: ["agent-interactive", "direct"] as const,
   profile_defaults: {
     adapter: { id: "openai-compatible", version: "1.0.0" },
     credential_kind: "bearer" as const,
@@ -700,6 +701,7 @@ const LOCAL_HTTP_PROVIDER_TEMPLATE = {
     { default: 7, kind: "integer" as const, maximum: 10, minimum: 0, name: "seed" },
     { kind: "integer" as const, maximum: 8, minimum: 1, name: "concurrency" },
   ],
+  invocation_scopes: ["agent-interactive", "direct"] as const,
   profile_defaults: {
     adapter: { id: "local-text", version: "1.0.0" },
     credential_kind: "none" as const,

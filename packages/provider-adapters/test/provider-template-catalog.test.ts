@@ -160,6 +160,10 @@ describe("provider template catalog", () => {
 
   it("keeps every shipped template eligible for the Renderer-safe projection", () => {
     for (const template of listProviderTemplates()) {
+      expect(template.invocation_scopes).toEqual([
+        "agent-interactive",
+        "direct",
+      ]);
       expect(cloneRendererSafeMetadataValue(template), template.template_id)
         .toBeDefined();
     }
@@ -170,6 +174,7 @@ describe("provider template catalog", () => {
       adapter: template.profile_defaults.adapter,
       credential_kind: template.profile_defaults.credential_kind,
       endpoint: template.profile_defaults.endpoint,
+      invocation_scopes: template.invocation_scopes,
       limits: template.profile_defaults.limits,
       models: template.profile_defaults.models.map((model) => ({
         capabilities: model.capabilities,

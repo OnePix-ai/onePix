@@ -202,6 +202,7 @@ function providerTemplate(
     capabilities: [...new Set(source.models.flatMap(({ capabilities }) => capabilities))],
     display_name: displayName,
     editable_fields: editableFields,
+    invocation_scopes: ["agent-interactive", "direct"],
     profile_defaults: defaults,
     provider_id: source.provider_id,
     template_id: source.template_id,
@@ -228,6 +229,7 @@ const LOCAL_HTTP_TEMPLATE: RendererProviderTemplate = {
     { kind: "origin", name: "origin" },
     { kind: "model-id", name: "model_id" },
   ],
+  invocation_scopes: ["agent-interactive", "direct"],
   profile_defaults: {
     adapter: { id: "local-text", version: "1.0.0" },
     credential_kind: "none",

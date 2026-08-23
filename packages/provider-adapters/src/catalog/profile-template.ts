@@ -2,6 +2,7 @@ import {
   isExactSingleLabelHttpsOrigin,
   providerAliasSchema,
   providerProfileIdSchema,
+  providerTemplateSchema,
   safeProviderProfileV4Schema,
   type ProviderEndpoint,
   type ProviderProfileV3,
@@ -75,8 +76,9 @@ export function assertProfileMatchesProviderTemplate(
 ): SafeProviderProfileV4 {
   try {
     const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
-    const normalized = materializeMissingTemplateConfigDefaults(parsed, template);
-    if (!matchesTemplateAuthority(normalized, template)) throw profileMismatch();
+    const parsedTemplate = providerTemplateSchema.parse(template);
+    const normalized = materializeMissingTemplateConfigDefaults(parsed, parsedTemplate);
+    if (!matchesTemplateAuthority(normalized, parsedTemplate)) throw profileMismatch();
     return cloneAndFreeze(normalized);
   } catch {
     throw profileMismatch();

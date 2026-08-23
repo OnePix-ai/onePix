@@ -26,6 +26,7 @@ import { listTtsProviderBindings } from "../tts/catalog.js";
 
 const BUILT_IN_VERSION = "1.0.0";
 const TEMPLATE_VERSION = 1;
+const DEFAULT_INVOCATION_SCOPES = ["agent-interactive", "direct"] as const;
 const DEFAULT_LIMITS = {
   concurrency: 2,
   connect_timeout_ms: 5_000,
@@ -84,6 +85,7 @@ function comfyUiTemplate(): ProviderTemplate {
         options: ["http", "websocket"],
       },
     ],
+    invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,
       credential_kind: "none",
@@ -161,6 +163,7 @@ function dashScopeTemplate(): ProviderTemplate {
     capabilities: ["vision", "image", "video"],
     display_name: "DashScope Direct Media",
     editable_fields: [],
+    invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,
       credential_kind: "bearer",
@@ -207,6 +210,7 @@ function edgeSpeechTemplate(): ProviderTemplate {
     capabilities: ["speech"],
     display_name: "Edge Speech",
     editable_fields: [],
+    invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,
       credential_kind: "none",
@@ -355,6 +359,7 @@ function directTtsTemplate(binding: DirectTtsProtocolBinding): ProviderTemplate 
       ...(metadata.fields ?? []),
       { kind: "model-id", name: "model_id" },
     ],
+    invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter: DIRECT_TTS_ADAPTER,
       credential_kind: metadata.credentialKind,
@@ -386,6 +391,7 @@ function klingTemplate(): ProviderTemplate {
     capabilities: ["video"],
     display_name: "Kling Video",
     editable_fields: [],
+    invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,
       credential_kind: "kling-access-secret",
@@ -425,6 +431,7 @@ function openAiCompatibleTemplate(): ProviderTemplate {
       { default: "/v1", kind: "enum", name: "base_path", options: ["/v1"] },
       { kind: "model-id", name: "model_id" },
     ],
+    invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,
       credential_kind: "bearer",
@@ -612,6 +619,7 @@ function namedLlmTemplate(binding: LlmProtocolBinding): ProviderTemplate {
         placeholder: "replace-with-provider-model-id",
       },
     ],
+    invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     ...(binding.models_path === null
       ? {}
       : { model_catalog: { max_models: 10_000 as const, mode: "refreshable" as const } }),
@@ -649,6 +657,7 @@ function openAiImageTemplate(): ProviderTemplate {
     capabilities: ["image"],
     display_name: "OpenAI Image",
     editable_fields: [],
+    invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,
       credential_kind: "bearer",
@@ -684,6 +693,7 @@ function runningHubTemplate(): ProviderTemplate {
     capabilities: ["workflow"],
     display_name: "RunningHub Workflows",
     editable_fields: [],
+    invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,
       credential_kind: "bearer",
@@ -722,6 +732,7 @@ function volcengineArkTemplate(): ProviderTemplate {
     capabilities: ["image", "video"],
     display_name: "Volcengine Ark",
     editable_fields: [],
+    invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     profile_defaults: {
       adapter,
       credential_kind: "bearer",

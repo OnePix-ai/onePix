@@ -476,6 +476,7 @@ function providerTemplate(
     capabilities: [...new Set(source.models.flatMap(({ capabilities }) => capabilities))],
     display_name: displayName,
     editable_fields: editableFields,
+    invocation_scopes: ["agent-interactive", "direct"],
     profile_defaults: profileDefaults,
     provider_id: source.provider_id,
     template_id: source.template_id,
