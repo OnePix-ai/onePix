@@ -54,6 +54,7 @@ export const agentOwnerTokenSchema = z.string().regex(/^agt_owner_[a-f0-9]{64}$/
 const availableAgentSchema = z.object({
     available: z.literal(true),
     capability_catalog: agentCapabilityCatalogSchema,
+    provider_model_id: agentCapabilityModelIdSchema.optional(),
     provider_profile_id: providerProfileIdSchema,
   }).strict().superRefine((availability, context) => {
     if (!availability.capability_catalog.some((entry) =>
@@ -65,6 +66,21 @@ const availableAgentSchema = z.object({
         code: "custom",
         message: "Agent Provider profile must exist in the exact Text capability catalog",
         path: ["provider_profile_id"],
+      });
+    }
+    if (
+      availability.provider_model_id !== undefined &&
+      !availability.capability_catalog.some((entry) =>
+        entry.profile_id === availability.provider_profile_id &&
+        entry.model_id === availability.provider_model_id &&
+        entry.capabilities.includes("text") &&
+        entry.workflow === undefined
+      )
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Agent Provider model must exist in the exact Text capability catalog",
+        path: ["provider_model_id"],
       });
     }
   });

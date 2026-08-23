@@ -10,6 +10,7 @@ import {
   defaultTaskCreationDraft,
   type TaskCreationDraftV1,
 } from "@onepix/domain";
+import type { AgentManagedToolName } from "@onepix/agent-contracts";
 import { Bot, LoaderCircle, Paperclip, Sparkles, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -77,6 +78,10 @@ export function AgentPlanningWorkspace({
     (initialDraft ?? defaultTaskCreationDraft("agent")).goal,
   );
   const [submittedGoal, setSubmittedGoal] = useState<string>();
+  const [managedToolBudget, setManagedToolBudget] = useState(1);
+  const [selectedManagedTools, setSelectedManagedTools] = useState<
+    readonly AgentManagedToolName[]
+  >([]);
   const editedSession = useRef<string | undefined>(undefined);
   const goalRef = useRef<HTMLTextAreaElement>(null);
   const startedTask = useRef<string | undefined>(undefined);
@@ -85,6 +90,27 @@ export function AgentPlanningWorkspace({
   const busy = controller.operation !== undefined;
   const creationActive = controller.active && controller.operation !== "loading";
   const available = utilityReady && controller.availability?.available === true;
+  const availableManagedTools = (() => {
+    const availability = controller.availability;
+    if (availability?.available !== true) return [];
+    const profileEntries = availability.capability_catalog.filter((entry) =>
+      entry.profile_id === availability.provider_profile_id &&
+      entry.capabilities.includes("text") &&
+      entry.workflow === undefined
+    );
+    const entry = availability.provider_model_id === undefined
+      ? profileEntries.length === 1 ? profileEntries[0] : undefined
+      : profileEntries.find(({ model_id }) =>
+          model_id === availability.provider_model_id
+        );
+    return entry?.managed_tools ?? [];
+  })();
+  const managedToolIdentity = availableManagedTools.join("\u0000");
+
+  useEffect(() => {
+    setManagedToolBudget(1);
+    setSelectedManagedTools([]);
+  }, [managedToolIdentity]);
 
   useEffect(() => {
     if (referencedDocument !== undefined) controller.addDocument(referencedDocument);
@@ -136,6 +162,12 @@ export function AgentPlanningWorkspace({
       context_scopes: referencedContextScopes(controller.documents, projectId),
       desired_artifact_kinds: ["video"],
       goal: goal.trim(),
+      ...(selectedManagedTools.length === 0 ? {} : {
+        managed_tools: {
+          max_calls: managedToolBudget,
+          tools: selectedManagedTools,
+        },
+      }),
       prompt_version: "1.0.0",
       schema_version: 1,
       skill_set_version: "1.0.0",
@@ -149,7 +181,33 @@ export function AgentPlanningWorkspace({
       editedSession.current = undefined;
       setEditing(false);
     }
-  }, [available, controller, goal, goalValid, projectId, workspace]);
+  }, [
+    available,
+    controller,
+    goal,
+    goalValid,
+    managedToolBudget,
+    projectId,
+    selectedManagedTools,
+    workspace,
+  ]);
+
+  const toggleManagedTool = useCallback((tool: AgentManagedToolName): void => {
+    setSelectedManagedTools((current) => {
+      const selected = new Set(current);
+      if (selected.has(tool)) {
+        selected.delete(tool);
+        if (tool === "web_search") selected.delete("web_extractor");
+      } else {
+        selected.add(tool);
+        if (
+          tool === "web_extractor" &&
+          availableManagedTools.includes("web_search")
+        ) selected.add("web_search");
+      }
+      return availableManagedTools.filter((candidate) => selected.has(candidate));
+    });
+  }, [managedToolIdentity]);
 
   const revise = useCallback(() => {
     const sessionId = controller.session?.agent_session_id;
@@ -239,6 +297,40 @@ export function AgentPlanningWorkspace({
         role="group"
       >
         {settings}
+        {availableManagedTools.length > 0 ? (
+          <fieldset
+            aria-label={t("agent.managedTools.group")}
+            className="agent-managed-tools"
+            disabled={busy || showReview}
+          >
+            <legend>{t("agent.managedTools.group")}</legend>
+            <p className="quiet-text">{t("agent.managedTools.notice")}</p>
+            <div className="agent-managed-tools__choices">
+              {availableManagedTools.map((tool) => (
+                <label key={tool}>
+                  <input
+                    checked={selectedManagedTools.includes(tool)}
+                    onChange={() => toggleManagedTool(tool)}
+                    type="checkbox"
+                  />
+                  <span>{t(`agent.managedTools.${tool}`)}</span>
+                </label>
+              ))}
+            </div>
+            <label className="field-label">
+              <span>{t("agent.managedTools.budget")}</span>
+              <select
+                disabled={selectedManagedTools.length === 0}
+                onChange={(event) => setManagedToolBudget(Number(event.currentTarget.value))}
+                value={managedToolBudget}
+              >
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((value) => (
+                  <option key={value} value={value}>{value}</option>
+                ))}
+              </select>
+            </label>
+          </fieldset>
+        ) : null}
         <label className="field-label" htmlFor="agent-goal">
           <span>{t("agent.goal.label")}</span>
           <textarea

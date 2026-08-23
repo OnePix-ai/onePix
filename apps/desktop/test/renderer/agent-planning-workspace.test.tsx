@@ -410,6 +410,69 @@ describe("inline Agent planning workspace", () => {
     expect(screen.getByRole("group", { name: "Source type" })).toBeDefined();
   });
 
+  it("opts into only the exact planning model's provider-managed Harness tools", async () => {
+    const harness = createWorkspaceApi();
+    harness.agent.current.mockResolvedValue({
+      availability: {
+        available: true,
+        capability_catalog: [{
+          ...CAPABILITY_CATALOG[0],
+          managed_tools: [
+            "code_interpreter",
+            "web_extractor",
+            "web_search",
+          ],
+          model_display_name: "qwen3.7-max",
+          model_id: "qwen3.7-max",
+          provider_display_name: "Alibaba Cloud Model Studio Token Plan Personal",
+          provider_id: "aliyun-token-plan",
+        }],
+        provider_model_id: "qwen3.7-max",
+        provider_profile_id: PROFILE_ID,
+      },
+      session: null,
+    });
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    const tools = await screen.findByRole("group", {
+      name: "Provider-managed Harness tools",
+    });
+    expect(within(tools).getAllByRole("checkbox").every((checkbox) =>
+      checkbox.getAttribute("aria-checked") === "false" ||
+      !(checkbox as HTMLInputElement).checked
+    )).toBe(true);
+    expect(screen.getByText(/untrusted data/iu)).toBeDefined();
+    await user.click(within(tools).getByRole("checkbox", { name: "Web extractor" }));
+    expect(within(tools).getByRole("checkbox", { name: "Web search" }))
+      .toHaveProperty("checked", true);
+    const budget = screen.getByRole("combobox", { name: "Managed tool call limit" });
+    expect(budget).toHaveProperty("value", "1");
+    await user.selectOptions(budget, "2");
+    await user.type(
+      screen.getByRole("textbox", { name: "Describe what you want to create" }),
+      "Research and plan a concise launch video.",
+    );
+    await user.click(screen.getByRole("button", { name: "Plan" }));
+
+    expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({
+        managed_tools: {
+          max_calls: 2,
+          tools: ["web_extractor", "web_search"],
+        },
+      }),
+    }));
+  });
+
   it("rejects a reviewed plan through the owned session binding", async () => {
     const harness = createWorkspaceApi(AWAITING);
     const user = userEvent.setup();

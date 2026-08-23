@@ -237,6 +237,7 @@ export function createAgentRuntimeFactory(
           capability_catalog: drifted
             ? fixtureDriftCapabilityCatalog
             : fixtureCapabilityCatalog,
+          provider_model_id: "fixture",
           provider_profile_id: drifted ? fixtureDriftProfileId : fixtureProfileId,
         };
       }
@@ -249,6 +250,7 @@ export function createAgentRuntimeFactory(
           : {
               available: true,
               capability_catalog: selected.capability_catalog,
+              provider_model_id: selected.model_id,
               provider_profile_id: selected.profile_id,
             };
       } catch (error) {

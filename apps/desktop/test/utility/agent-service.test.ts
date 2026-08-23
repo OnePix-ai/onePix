@@ -434,6 +434,7 @@ describe("Agent runtime factory", () => {
     expect(await development.availability()).toEqual({
       available: true,
       capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+      provider_model_id: "fixture",
       provider_profile_id: "provider_profile_00000000000000000000000000",
     });
     expect(await packaged.availability()).toEqual({
@@ -507,6 +508,7 @@ describe("Agent runtime factory", () => {
     await expect(factory.availability()).resolves.toEqual({
       available: true,
       capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+      provider_model_id: "fixture",
       provider_profile_id: "provider_profile_00000000000000000000000000",
     });
     const executionSelection = await factory.selection();
@@ -523,6 +525,7 @@ describe("Agent runtime factory", () => {
         provider_display_name: "Deterministic",
         provider_id: "deterministic",
       }],
+      provider_model_id: "fixture",
       provider_profile_id: "provider_profile_00000000000000000000000005",
     });
     await expect(factory.selection()).resolves.toEqual(executionSelection);
@@ -576,6 +579,7 @@ describe("Agent runtime factory", () => {
           provider_id: "reviewed-provider",
         },
       ],
+      provider_model_id: "shared-model",
       provider_profile_id: "provider_profile_01j00000000000000000000000",
     });
     expect(releases).toBe(1);

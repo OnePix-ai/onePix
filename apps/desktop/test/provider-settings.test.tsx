@@ -5,6 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { providerTemplateById } from "@onepix/provider-adapters";
+
 import type { OnePixApi } from "../src/preload/api.js";
 import { ProviderSettings } from
   "../src/renderer/src/features/settings/ProviderSettings.js";
@@ -222,6 +224,29 @@ const PROVIDER_TEMPLATES: readonly RendererProviderTemplate[] = [
   ...PROFILES.slice(2).map((candidate) => providerTemplate(candidate)),
 ];
 
+const TOKEN_PLAN_TEMPLATE = providerTemplateById(
+  "aliyun-token-plan-personal",
+) as RendererProviderTemplate;
+const TOKEN_PLAN_PROFILE = profile({
+  ...TOKEN_PLAN_TEMPLATE.profile_defaults,
+  alias: "My Token Plan",
+  connection_mode: "local-validation",
+  credential_configured: true,
+  display_name: TOKEN_PLAN_TEMPLATE.display_name,
+  enabled: true,
+  models: TOKEN_PLAN_TEMPLATE.profile_defaults.models.map((model) => ({
+    ...model,
+    capabilities: [...model.capabilities],
+    input_modalities: [...model.input_modalities],
+    output_modalities: [...model.output_modalities],
+  })),
+  profile_id: `${PROFILE_ID.slice(0, -1)}8`,
+  provider_id: TOKEN_PLAN_TEMPLATE.provider_id,
+  result_origins: [...TOKEN_PLAN_TEMPLATE.profile_defaults.result_origins],
+  template_id: TOKEN_PLAN_TEMPLATE.template_id,
+  template_version: TOKEN_PLAN_TEMPLATE.template_version,
+});
+
 const LOCAL_HTTP_TEMPLATE: RendererProviderTemplate = {
   capabilities: ["text"],
   display_name: "Local Text Runtime",
@@ -263,6 +288,7 @@ function harness(
   refreshModels: ReturnType<typeof vi.fn<OnePixApi["providers"]["refreshModels"]>>;
   refreshVoices: ReturnType<typeof vi.fn<OnePixApi["providers"]["refreshVoices"]>>;
   setCredential: ReturnType<typeof vi.fn<OnePixApi["providers"]["setCredential"]>>;
+  setAgentDefault: ReturnType<typeof vi.fn<OnePixApi["providers"]["setAgentDefault"]>>;
   setDefault: ReturnType<typeof vi.fn<OnePixApi["providers"]["setDefault"]>>;
   test: ReturnType<typeof vi.fn<OnePixApi["providers"]["test"]>>;
   update: ReturnType<typeof vi.fn<OnePixApi["providers"]["update"]>>;
@@ -377,6 +403,13 @@ function harness(
         profile_id === command.profile_id
       )?.provider_id ?? "fixture-provider",
     }));
+  const setAgentDefault = vi.fn<OnePixApi["providers"]["setAgentDefault"]>()
+    .mockImplementation(async (command) => ({
+      ...command,
+      provider_id: storedProfiles.find(({ profile_id }) =>
+        profile_id === command.profile_id
+      )?.provider_id ?? "openai-compatible",
+    }));
   const refreshModels = vi.fn<OnePixApi["providers"]["refreshModels"]>()
     .mockImplementation(async (profileId) => {
       const index = storedProfiles.findIndex(({ profile_id }) => profile_id === profileId);
@@ -466,12 +499,7 @@ function harness(
           },
         }),
         setCredential,
-        setAgentDefault: async (command) => ({
-          ...command,
-          provider_id: storedProfiles.find(({ profile_id }) =>
-            profile_id === command.profile_id
-          )?.provider_id ?? "openai-compatible",
-        }),
+        setAgentDefault,
         setDefault,
         templates: async () => [...templates],
         test,
@@ -531,6 +559,7 @@ function harness(
     refreshModels,
     refreshVoices,
     setCredential,
+    setAgentDefault,
     setDefault,
     test,
     update,
@@ -572,6 +601,51 @@ describe("ProviderSettings localization", () => {
       name: "验证 OpenAI-compatible Text",
     })).toBeDefined();
     expect(screen.getByRole("button", { name: "保存服务商" })).toBeDefined();
+  });
+});
+
+describe("ProviderSettings Token Plan Personal", () => {
+  it("creates the fixed Agent-only preset without editable authority", async () => {
+    const fixture = harness([], [TOKEN_PLAN_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    expect(screen.getByText("Token Plan Personal restrictions")).toBeDefined();
+    expect(screen.getByText(/17 reviewed models/iu)).toBeDefined();
+    expect(screen.getByText(/sk-sp-/u)).toBeDefined();
+    expect(screen.getByText(/protocol verification/iu)).toBeDefined();
+    expect(screen.queryByLabelText("Base URL")).toBeNull();
+    expect(screen.queryByLabelText("Model ID")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
+    expect(fixture.create).toHaveBeenCalledWith({
+      alias: "Alibaba Cloud Model Studio Token Plan Personal",
+      template_id: "aliyun-token-plan-personal",
+    });
+  });
+
+  it("shows every category, keeps realtime disabled, and sets an Agent planning default", async () => {
+    const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+    expect(screen.getAllByText(
+      /text, vision, image, video, speech, transcription, realtime-speech/u,
+    )).toHaveLength(2);
+    expect(screen.getByText("Realtime speech: protocol verification required"))
+      .toBeDefined();
+    expect(screen.getByText("qwen-audio-3.0-realtime-plus")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /as default for realtime-speech/u }))
+      .toBeNull();
+
+    await userEvent.click(screen.getByRole("button", {
+      name: "Set My Token Plan / qwen3.8-max as the Agent planning model",
+    }));
+    expect(fixture.setAgentDefault).toHaveBeenCalledWith({
+      model_id: "qwen3.8-max",
+      profile_id: TOKEN_PLAN_PROFILE.profile_id,
+    });
+    expect(fixture.setDefault).not.toHaveBeenCalled();
   });
 });
 

@@ -214,6 +214,7 @@ describe("closed Agent desktop contracts", () => {
       availability: {
         available: true,
         capability_catalog: CAPABILITY_CATALOG,
+        provider_model_id: "text-model",
         provider_profile_id: PROFILE_ID,
       },
       session: sessionView,
@@ -248,14 +249,18 @@ describe("closed Agent desktop contracts", () => {
       }],
       provider_profile_id: PROFILE_ID,
     })).toThrow(/catalog|profile/i);
-    expectTypeOf<AgentAvailabilityV1>().toMatchTypeOf<
-      | { readonly available: false; readonly reason: string }
-      | {
-          readonly available: true;
-          readonly capability_catalog: readonly unknown[];
-          readonly provider_profile_id: string;
-        }
-    >();
+    expect(() => agentAvailabilitySchema.parse({
+      available: true,
+      capability_catalog: CAPABILITY_CATALOG,
+      provider_model_id: "another-model",
+      provider_profile_id: PROFILE_ID,
+    })).toThrow(/catalog|model/i);
+    expectTypeOf<Extract<
+      AgentAvailabilityV1,
+      { readonly available: true }
+    >["provider_model_id"]>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<Extract<AgentAvailabilityV1, { readonly available: false }>>()
+      .toMatchTypeOf<{ readonly available: false; readonly reason: string }>();
     expectTypeOf<AgentSessionViewV1>().toMatchTypeOf<{ readonly agent_session_id: string }>();
   });
 });

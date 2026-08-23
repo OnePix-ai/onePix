@@ -153,6 +153,20 @@ export function ProviderAddForm({
           />
         )}
       </div>
+      {selectedTemplate?.template_id === "aliyun-token-plan-personal" ? (
+        <section
+          aria-label={t("providers.tokenPlan.heading")}
+          className="provider-token-plan-notice"
+        >
+          <strong>{t("providers.tokenPlan.heading")}</strong>
+          <p>{t("providers.tokenPlan.catalog", {
+            count: selectedTemplate.profile_defaults.models.length,
+          })}</p>
+          <p>{t("providers.tokenPlan.credential")}</p>
+          <p>{t("providers.tokenPlan.restrictions")}</p>
+          <p>{t("providers.tokenPlan.realtimeUnavailable")}</p>
+        </section>
+      ) : null}
       {selectedTemplate?.invocation_scopes.length === 1 &&
           selectedTemplate.invocation_scopes[0] === "agent-interactive" ? (
         <p className="quiet-text provider-status">

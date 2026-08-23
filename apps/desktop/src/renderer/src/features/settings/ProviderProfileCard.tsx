@@ -534,6 +534,28 @@ export function ProviderProfileCard({
     });
   };
 
+  const setAgentDefault = async (selectedModelId: string): Promise<void> => {
+    if (busy) return;
+    await run("default", "providers.settingAgentDefault", async (token) => {
+      try {
+        await api.providers.setAgentDefault({
+          model_id: selectedModelId,
+          profile_id: profile.profile_id,
+        });
+        if (mounted.current && isOperationCurrent(token)) {
+          setStatus({ kind: "success", message: "providers.agentDefaultSet" });
+        }
+      } catch (error) {
+        if (mounted.current && isOperationCurrent(token)) {
+          setStatus({
+            kind: "error",
+            message: errorMessage(error, "providers.agentDefaultFailed"),
+          });
+        }
+      }
+    });
+  };
+
   const remove = async (): Promise<void> => {
     if (!confirmingRemove) {
       setConfirmingRemove(true);
@@ -552,10 +574,30 @@ export function ProviderProfileCard({
     });
   };
 
-  const capabilities = [...new Set(profile.models.flatMap(({ capabilities: value }) => value))];
-  const defaults = profile.models.flatMap((model) => model.capabilities
+  const tokenPlan = profile.template_id === "aliyun-token-plan-personal";
+  const capabilityOrder = [
+    "text",
+    "vision",
+    "image",
+    "video",
+    "speech",
+    "transcription",
+    "realtime-speech",
+    "workflow",
+  ];
+  const capabilities = [...new Set(profile.models.flatMap(
+    ({ capabilities: value }) => value,
+  ))].sort((left, right) =>
+    capabilityOrder.indexOf(left) - capabilityOrder.indexOf(right)
+  );
+  const directEnabled = template?.invocation_scopes.includes("direct") ?? true;
+  const agentEnabled = template?.invocation_scopes.includes("agent-interactive") ?? false;
+  const defaults = directEnabled ? profile.models.flatMap((model) => model.capabilities
     .filter((capability) => capability !== "workflow")
-    .map((capability) => ({ capability, modelId: model.model_id })));
+    .map((capability) => ({ capability, modelId: model.model_id }))) : [];
+  const agentPlanningModels = agentEnabled ? profile.models.filter((model) =>
+    model.verified && model.capabilities.includes("text")
+  ) : [];
   const triggerName = profile.alias === profile.display_name
     ? profile.alias
     : `${profile.alias} ${profile.display_name}`;
@@ -599,6 +641,19 @@ export function ProviderProfileCard({
               timeout: profile.limits.total_timeout_ms,
             })}</span>
           </div>
+          {tokenPlan ? (
+            <section
+              aria-label={t("providers.tokenPlan.heading")}
+              className="provider-token-plan-notice"
+            >
+              <strong>{t("providers.tokenPlan.heading")}</strong>
+              <p>{t("providers.tokenPlan.categories", {
+                categories: capabilities.join(", "),
+              })}</p>
+              <p>{t("providers.tokenPlan.restrictions")}</p>
+              <p>{t("providers.tokenPlan.realtimeUnavailable")}</p>
+            </section>
+          ) : null}
           <div className="provider-editor__fields">
             <label className="field-label">
               <span>{t("providers.alias")}</span>
@@ -637,7 +692,17 @@ export function ProviderProfileCard({
             ) : (
               <div className="provider-models" data-provider-models>
                 <span className="provider-models__label">{t("providers.models")}</span>
-                <ul>{profile.models.map((model) => <li key={model.model_id}>{model.model_id}</li>)}</ul>
+                <ul>{profile.models.map((model) => (
+                  <li key={model.model_id}>
+                    <span>{model.model_id}</span>
+                    {tokenPlan ? (
+                      <small>
+                        {model.capabilities.join(", ")}
+                        {model.verified ? "" : ` · ${t("providers.tokenPlan.unverified")}`}
+                      </small>
+                    ) : null}
+                  </li>
+                ))}</ul>
               </div>
             )}
             {hasEditable(template, "integer", "total_timeout_ms") ? null : (
@@ -818,6 +883,21 @@ export function ProviderProfileCard({
                 type="button"
               >
                 {t("providers.setDefault", { capability })}
+              </button>
+            ))}
+            {agentPlanningModels.map(({ model_id: selectedModelId }) => (
+              <button
+                aria-label={t("providers.setAgentDefaultNamed", {
+                  model: selectedModelId,
+                  provider: profile.alias,
+                })}
+                className="secondary-button"
+                disabled={busy || !profile.enabled}
+                key={`agent:${selectedModelId}`}
+                onClick={() => void setAgentDefault(selectedModelId)}
+                type="button"
+              >
+                {t("providers.setAgentDefault")}
               </button>
             ))}
             <button
