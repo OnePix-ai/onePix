@@ -2,6 +2,7 @@ import type { CapabilitySelection } from "@onepix/application";
 
 import type {
   ImageGenerationPort,
+  AudioTranscriptionPort,
   TextGenerationPort,
   VideoGenerationInput,
   VideoGenerationPort,
@@ -26,6 +27,7 @@ export interface ProviderRegistrySnapshot {
   readonly snapshot_id: ProviderSnapshotId;
   readonly workflow_catalog: readonly ConfiguredWorkflowCatalogEntry[];
   resolveText(selection: CapabilitySelection): TextGenerationPort;
+  resolveTranscription(selection: CapabilitySelection): AudioTranscriptionPort;
   resolveVision(selection: CapabilitySelection): VisionAnalysisPort;
   resolveImage(selection: CapabilitySelection): ImageGenerationPort;
   videoInputRoles(

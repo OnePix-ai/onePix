@@ -18,6 +18,7 @@ export const providerCapabilitySchema = z.enum([
   "image",
   "video",
   "speech",
+  "transcription",
   "workflow",
 ]);
 export type ProviderCapability = z.infer<typeof providerCapabilitySchema>;

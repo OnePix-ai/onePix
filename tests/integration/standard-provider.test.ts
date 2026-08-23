@@ -396,6 +396,7 @@ describe("Standard Provider filesystem integration", () => {
       release() {},
       resolveImage() { throw new Error("unused"); },
       resolveSpeech() { throw new Error("unused"); },
+      resolveTranscription() { throw new Error("unused"); },
       resolveText: () => text,
       videoInputRoles() { throw new Error("unused"); },
       resolveVideo() { throw new Error("unused"); },
@@ -531,6 +532,7 @@ describe("Standard Provider filesystem integration", () => {
         resolvedSelections.push(selection);
         return speech;
       },
+      resolveTranscription() { throw new Error("unused"); },
       resolveText: () => ({
         async generate() {
           throw new Error("Text generation is not used by this Speech test");

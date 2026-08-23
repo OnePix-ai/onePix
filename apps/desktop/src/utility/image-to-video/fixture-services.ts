@@ -234,6 +234,7 @@ function fixtureLease(): ProviderRegistryLease {
     },
     resolveImage: capabilityUnavailable,
     resolveSpeech: capabilityUnavailable,
+    resolveTranscription: capabilityUnavailable,
     resolveText: capabilityUnavailable,
     resolveVideo: capabilityUnavailable,
     resolveVision: capabilityUnavailable,

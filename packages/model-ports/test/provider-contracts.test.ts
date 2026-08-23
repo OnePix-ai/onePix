@@ -1115,6 +1115,7 @@ describe("provider contracts", () => {
       videoInputRoles: () => { throw new Error("unused"); },
       resolveVideo: () => { throw new Error("unused"); },
       resolveSpeech: () => { throw new Error("unused"); },
+      resolveTranscription: () => { throw new Error("unused"); },
       resolveWorkflow: (selection, workflowId) => {
         expect(selection).toEqual({
           model_id: "workflow-runtime",

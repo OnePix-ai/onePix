@@ -124,6 +124,7 @@ function registry(): ProviderRegistrySnapshot {
     defaults: {},
     resolveImage: unsupported,
     resolveSpeech: unsupported,
+    resolveTranscription: unsupported,
     resolveText: unsupported,
     resolveVideo: unsupported,
     resolveVision: unsupported,

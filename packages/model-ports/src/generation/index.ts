@@ -45,6 +45,13 @@ export {
   type TextTokenUsage,
 } from "./text.js";
 export {
+  audioTranscriptionRequestSchema,
+  audioTranscriptionResultSchema,
+  type AudioTranscriptionPort,
+  type AudioTranscriptionRequest,
+  type AudioTranscriptionResult,
+} from "./transcription.js";
+export {
   videoGenerationInputSchema,
   videoGenerationRequestSchema,
   videoGenerationResultSchema,

@@ -231,6 +231,9 @@ function createFixtureRegistry(
           },
         });
       },
+      resolveTranscription() {
+        throw new TypeError("Fixture transcription capability is unavailable");
+      },
       resolveText(selection) {
         assertExact(selection, fixtureTextSelection);
         const text: TextGenerationPort = {

@@ -321,6 +321,7 @@ describe("Utility Standard service assembly", () => {
       release() {},
       resolveImage() { throw new Error("Unexpected Image resolution"); },
       resolveSpeech() { throw new Error("Unexpected Speech resolution"); },
+      resolveTranscription() { throw new Error("Unexpected Transcription resolution"); },
       resolveText(selection: unknown) {
         resolved.push(selection);
         return {
@@ -1238,6 +1239,7 @@ function providerLease(
       speechSelections.push(candidate);
       return speech;
     },
+    resolveTranscription: unsupported,
     resolveText(candidate) {
       selections.push(candidate);
       return {

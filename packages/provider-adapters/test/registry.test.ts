@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  type AudioTranscriptionPort,
   ProviderOperationError,
   type ImageGenerationPort,
   type ModelDescriptor,
@@ -162,6 +163,10 @@ function registration(
     readonly createImage?: (model: ModelDescriptor, context: ProviderAdapterContext) => ImageGenerationPort;
     readonly createSpeech?: (model: ModelDescriptor, context: ProviderAdapterContext) => SpeechSynthesisPort;
     readonly createText?: (model: ModelDescriptor, context: ProviderAdapterContext) => TextGenerationPort;
+    readonly createTranscription?: (
+      model: ModelDescriptor,
+      context: ProviderAdapterContext,
+    ) => AudioTranscriptionPort;
     readonly createVideo?: (model: ModelDescriptor, context: ProviderAdapterContext) => VideoGenerationPort;
     readonly createVision?: (model: ModelDescriptor, context: ProviderAdapterContext) => VisionAnalysisPort;
     readonly createWorkflow?: (
@@ -193,6 +198,9 @@ function registration(
       : {}),
     ...(options.createImage === undefined ? {} : { createImage: options.createImage }),
     ...(options.createSpeech === undefined ? {} : { createSpeech: options.createSpeech }),
+    ...(options.createTranscription === undefined
+      ? {}
+      : { createTranscription: options.createTranscription }),
     ...(options.createVideo === undefined ? {} : { createVideo: options.createVideo }),
     ...(options.createVision === undefined ? {} : { createVision: options.createVision }),
     ...(options.createWorkflow === undefined ? {} : { createWorkflow: options.createWorkflow }),
@@ -579,7 +587,45 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     expectCapabilityUnavailable(() => registry.resolveImage(unavailableSelection));
     expectCapabilityUnavailable(() => registry.resolveVideo(unavailableSelection));
     expectCapabilityUnavailable(() => registry.resolveSpeech(unavailableSelection));
+    expectCapabilityUnavailable(() => registry.resolveTranscription(unavailableSelection));
     expectCapabilityUnavailable(() => registry.resolveWorkflow(unavailableSelection, "image-flux"));
+  });
+
+  it("resolves Transcription only through its exact Agent-scoped factory", () => {
+    const configured = model({
+      capabilities: ["transcription"],
+      model_id: "asr-model",
+      provider_id: "asr-provider",
+    });
+    const transcriptionPort = {} as AudioTranscriptionPort;
+    const config = snapshot([configured], {
+      transcription: {
+        model_id: configured.model_id,
+        provider_id: configured.provider_id,
+      },
+    });
+    const registry = build(
+      config,
+      [registration(configured, {
+        createTranscription: () => transcriptionPort,
+      })],
+      Object.freeze({
+        [profileId(configured)]: Object.freeze(["agent-interactive"] as const),
+      }),
+    );
+    const direct = registry.retainForScope("direct");
+    const agent = registry.retainForScope("agent-interactive");
+
+    expect(direct.defaults.transcription).toBeUndefined();
+    expectCapabilityUnavailable(() =>
+      direct.resolveTranscription(selection(configured))
+    );
+    expect(agent.defaults.transcription).toEqual(selection(configured));
+    expect(agent.resolveTranscription(selection(configured))).toBe(
+      transcriptionPort,
+    );
+    direct.release();
+    agent.release();
   });
 
   it("resolves Vision, Image, Video, and Speech only through their exact factories", () => {

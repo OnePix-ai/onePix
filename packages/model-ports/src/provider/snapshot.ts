@@ -496,6 +496,7 @@ const legacyProviderCapabilityDefaultsSchema = z.object({
   image: legacyCapabilitySelectionSchema.optional(),
   speech: legacyCapabilitySelectionSchema.optional(),
   text: legacyCapabilitySelectionSchema.optional(),
+  transcription: legacyCapabilitySelectionSchema.optional(),
   video: legacyCapabilitySelectionSchema.optional(),
   vision: legacyCapabilitySelectionSchema.optional(),
   workflow: legacyCapabilitySelectionSchema.optional(),
@@ -505,6 +506,7 @@ export interface ProviderCapabilityDefaults {
   readonly image?: LegacyCapabilitySelection;
   readonly speech?: LegacyCapabilitySelection;
   readonly text?: LegacyCapabilitySelection;
+  readonly transcription?: LegacyCapabilitySelection;
   readonly video?: LegacyCapabilitySelection;
   readonly vision?: LegacyCapabilitySelection;
   readonly workflow?: LegacyCapabilitySelection;
@@ -516,6 +518,7 @@ export interface ExactProviderCapabilityDefaults {
   readonly image?: CapabilitySelection | undefined;
   readonly speech?: CapabilitySelection | undefined;
   readonly text?: CapabilitySelection | undefined;
+  readonly transcription?: CapabilitySelection | undefined;
   readonly video?: CapabilitySelection | undefined;
   readonly vision?: CapabilitySelection | undefined;
   readonly workflow?: CapabilitySelection | undefined;
@@ -533,6 +536,7 @@ const exactProviderCapabilityDefaultsSchema = z.object({
   image: capabilitySelectionSchema.optional(),
   speech: capabilitySelectionSchema.optional(),
   text: capabilitySelectionSchema.optional(),
+  transcription: capabilitySelectionSchema.optional(),
   video: capabilitySelectionSchema.optional(),
   vision: capabilitySelectionSchema.optional(),
   workflow: capabilitySelectionSchema.optional(),
@@ -622,6 +626,12 @@ function refineProviderSnapshot(
   validateDefault("image", snapshot.defaults.image, snapshot.profiles, context);
   validateDefault("speech", snapshot.defaults.speech, snapshot.profiles, context);
   validateDefault("text", snapshot.defaults.text, snapshot.profiles, context);
+  validateDefault(
+    "transcription",
+    snapshot.defaults.transcription,
+    snapshot.profiles,
+    context,
+  );
   validateDefault("video", snapshot.defaults.video, snapshot.profiles, context);
   validateDefault("vision", snapshot.defaults.vision, snapshot.profiles, context);
   validateDefault("workflow", snapshot.defaults.workflow, snapshot.profiles, context);
@@ -1039,6 +1049,7 @@ function migrateLegacyDefaults(
     "image",
     "speech",
     "text",
+    "transcription",
     "video",
     "vision",
     "workflow",

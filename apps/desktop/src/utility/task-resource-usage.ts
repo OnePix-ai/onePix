@@ -430,6 +430,7 @@ function wrapLease(
     release: () => lease.release(),
     resolveImage: (selection) => wrapImage(lease.resolveImage(selection), recorder),
     resolveSpeech: (selection) => wrapSpeech(lease.resolveSpeech(selection), recorder),
+    resolveTranscription: (selection) => lease.resolveTranscription(selection),
     resolveText: (selection) => wrapText(lease.resolveText(selection), recorder),
     resolveVideo: (selection) => wrapVideo(lease.resolveVideo(selection), recorder),
     resolveVision: (selection) => wrapVision(lease.resolveVision(selection), recorder),

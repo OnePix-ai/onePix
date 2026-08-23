@@ -153,6 +153,7 @@ function registry(options: {
     defaults: {},
     resolveImage: unsupported,
     resolveSpeech: unsupported,
+    resolveTranscription: unsupported,
     resolveText: unsupported,
     resolveVideo: unsupported,
     resolveVision: unsupported,

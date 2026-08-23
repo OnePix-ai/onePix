@@ -26,7 +26,14 @@ interface LegacySelectionSnapshot {
 export function resolveLegacyCapabilitySelection(
   value: unknown,
   snapshot: LegacySelectionSnapshot,
-  capability: "image" | "speech" | "text" | "video" | "vision" | "workflow",
+  capability:
+    | "image"
+    | "speech"
+    | "text"
+    | "transcription"
+    | "video"
+    | "vision"
+    | "workflow",
 ): CapabilitySelection {
   const selection = legacyCapabilitySelectionSchema.parse(value);
   const requiredCapability = selection.workflow_id === undefined
