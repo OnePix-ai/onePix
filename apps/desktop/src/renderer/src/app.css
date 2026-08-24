@@ -3462,6 +3462,12 @@ h3 {
   height: 36px;
 }
 
+.secret-field input::placeholder {
+  color: var(--color-text-muted);
+  letter-spacing: 0.08em;
+  opacity: 1;
+}
+
 .secret-field:focus-within {
   outline: 2px solid var(--color-accent);
   outline-offset: 2px;

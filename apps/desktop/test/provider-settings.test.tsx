@@ -22,6 +22,7 @@ type RendererProviderTemplate =
   Awaited<ReturnType<OnePixApi["providers"]["templates"]>>[number];
 
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
+const CREDENTIAL_MASK = "••••••••••••";
 
 interface Deferred<Value> {
   promise: Promise<Value>;
@@ -630,6 +631,17 @@ describe("ProviderSettings Token Plan Personal", () => {
     });
   });
 
+  it("renders an existing credential as a fixed mask without exposing its value", async () => {
+    const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+    const credential = screen.getByLabelText("API key");
+    expect(credential).toHaveProperty("type", "password");
+    expect(credential).toHaveProperty("value", "");
+    expect(credential).toHaveProperty("placeholder", CREDENTIAL_MASK);
+  });
+
   it("shows every callable category and sets an Agent planning default", async () => {
     const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
@@ -954,7 +966,58 @@ describe("ProviderSettings direct media profiles", () => {
     await waitFor(() => {
       expect(screen.getByLabelText("Access Key")).toHaveProperty("value", "");
       expect(screen.getByLabelText("Secret Key")).toHaveProperty("value", "");
+      expect(screen.getByLabelText("Access Key")).toHaveProperty(
+        "placeholder",
+        CREDENTIAL_MASK,
+      );
+      expect(screen.getByLabelText("Secret Key")).toHaveProperty(
+        "placeholder",
+        CREDENTIAL_MASK,
+      );
     });
+  });
+
+  it("rejects a partial Kling credential instead of reporting a successful save", async () => {
+    const fixture = harness();
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Kling Video" }));
+
+    await userEvent.type(screen.getByLabelText("Access Key"), "access-key-only");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    const error = await screen.findByText("Enter both Kling access and secret keys.");
+    expect(error).toBeDefined();
+    expect(screen.getByLabelText("Access Key").getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByLabelText("Secret Key").getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByLabelText("Access Key").getAttribute("aria-describedby"))
+      .toBe(error.id);
+    expect(error.id).not.toBe("");
+    expect(fixture.setCredential).not.toHaveBeenCalled();
+    expect(fixture.update).not.toHaveBeenCalled();
+  });
+
+  it("clears only the Kling credential field that was not edited during save", async () => {
+    const pendingCredential = deferred<{ credential_configured: true }>();
+    const fixture = harness();
+    fixture.setCredential.mockReturnValueOnce(pendingCredential.promise);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Kling Video" }));
+
+    const accessKey = screen.getByLabelText("Access Key");
+    const secretKey = screen.getByLabelText("Secret Key");
+    await userEvent.type(accessKey, "access-key");
+    await userEvent.type(secretKey, "secret-key");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await waitFor(() => expect(fixture.setCredential).toHaveBeenCalledTimes(1));
+
+    await userEvent.clear(accessKey);
+    await userEvent.type(accessKey, "new-access-key");
+    pendingCredential.resolve({ credential_configured: true });
+
+    await screen.findByText("Provider saved");
+    expect(accessKey).toHaveProperty("value", "new-access-key");
+    expect(secretKey).toHaveProperty("value", "");
+    expect(secretKey).toHaveProperty("placeholder", CREDENTIAL_MASK);
   });
 
   it("rotates an API-key credential through the typed secret-only command", async () => {
@@ -977,6 +1040,10 @@ describe("ProviderSettings direct media profiles", () => {
     );
     await waitFor(() => {
       expect(screen.getByLabelText("API key")).toHaveProperty("value", "");
+      expect(screen.getByLabelText("API key")).toHaveProperty(
+        "placeholder",
+        CREDENTIAL_MASK,
+      );
     });
   });
 
@@ -1004,6 +1071,8 @@ describe("ProviderSettings direct media profiles", () => {
     await userEvent.click(await screen.findByRole("button", { name: "LiteLLM Proxy" }));
     const validate = screen.getByRole("button", { name: "Validate LiteLLM Proxy" });
     const enable = screen.getByRole("button", { name: "Enable LiteLLM Proxy" });
+    expect(screen.getByLabelText("API key")).toHaveProperty("type", "password");
+    expect(screen.getByLabelText("API key")).toHaveProperty("placeholder", "");
     expect(validate).toHaveProperty("disabled", false);
     expect(enable).toHaveProperty("disabled", false);
 
@@ -1015,6 +1084,34 @@ describe("ProviderSettings direct media profiles", () => {
       profile_id: optionalProfile.profile_id,
     });
     expect(fixture.setCredential).not.toHaveBeenCalled();
+  });
+
+  it("masks a configured optional Bearer credential on a loopback provider", async () => {
+    const configuredProxy = profile({
+      adapter: { id: "llm-text", version: "1.0.0" },
+      credential_configured: true,
+      credential_required: false,
+      display_name: "Configured LiteLLM Proxy",
+      endpoint: {
+        kind: "local-http",
+        origin: "http://127.0.0.1:4000",
+        proxy: null,
+      },
+      profile_id: `${PROFILE_ID.slice(0, -1)}9`,
+      provider_id: "litellm-proxy",
+      template_id: "litellm-proxy",
+    });
+    const fixture = harness([configuredProxy], [providerTemplate(configuredProxy)]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", {
+      name: "Configured LiteLLM Proxy",
+    }));
+    expect(screen.getByLabelText("API key")).toHaveProperty("value", "");
+    expect(screen.getByLabelText("API key")).toHaveProperty(
+      "placeholder",
+      CREDENTIAL_MASK,
+    );
   });
 
   it("renders Edge as one closed credential-free editor with an explicit enabled control", async () => {

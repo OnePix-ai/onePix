@@ -33,6 +33,8 @@ type WorkflowAvailability = Awaited<
 type ModelCatalogRefresh = Awaited<ReturnType<Api["providers"]["refreshModels"]>>;
 type VoiceCatalogResult = Awaited<ReturnType<Api["providers"]["voices"]>>;
 
+const CREDENTIAL_MASK = "••••••••••••";
+
 interface ProviderProfileCardProps {
   api: Api;
   beginOperation(action: ProviderOperationState["action"]): number | undefined;
@@ -158,7 +160,8 @@ export function ProviderProfileCard({
   const [selectedDefaults, setSelectedDefaults] = useState<Readonly<Record<string, string>>>({});
   const [selectedAgentModel, setSelectedAgentModel] = useState("");
   const mounted = useRef(true);
-  const credentialRevision = useRef(0);
+  const accessKeyRevision = useRef(0);
+  const secretRevision = useRef(0);
   const aliasRevision = useRef(0);
   const aliasDirty = useRef(false);
   const fieldRevisions = useRef(new Map<string, number>());
@@ -221,6 +224,9 @@ export function ProviderProfileCard({
   );
   const aliasValid = canonicalAlias !== undefined && !aliasConflict;
   const fieldsValid = template === undefined || providerFieldsValid(template, values);
+  const klingCredentialError = status?.kind === "error" &&
+    status.message === "providers.error.klingKeys";
+  const klingCredentialErrorId = `${profile.profile_id}-kling-credential-error`;
   const updateValue = (name: string, value: ProviderFieldValue): void => {
     fieldRevisions.current.set(name, (fieldRevisions.current.get(name) ?? 0) + 1);
     dirtyFields.current.add(name);
@@ -274,9 +280,14 @@ export function ProviderProfileCard({
       });
       return;
     }
+    if (isKling(profile) && ((accessKey.length > 0) !== (secret.length > 0))) {
+      setStatus({ kind: "error", message: "providers.error.klingKeys" });
+      return;
+    }
     const capturedAccessKey = accessKey;
     const capturedSecret = secret;
-    const capturedCredentialRevision = credentialRevision.current;
+    const capturedAccessKeyRevision = accessKeyRevision.current;
+    const capturedSecretRevision = secretRevision.current;
     const capturedAliasRevision = aliasRevision.current;
     const capturedDirtyFields = new Set(dirtyFields.current);
     const capturedFieldRevisions = new Map(fieldRevisions.current);
@@ -287,8 +298,10 @@ export function ProviderProfileCard({
           await api.providers.setCredential(profile.profile_id, credential);
           if (mounted.current && isOperationCurrent(token)) {
             setCredentialConfigured(true);
-            if (credentialRevision.current === capturedCredentialRevision) {
+            if (accessKeyRevision.current === capturedAccessKeyRevision) {
               setAccessKey("");
+            }
+            if (secretRevision.current === capturedSecretRevision) {
               setSecret("");
             }
           }
@@ -651,7 +664,7 @@ export function ProviderProfileCard({
         >
           <div className="provider-profile-facts" aria-label={t("providers.safeSummary")}>
             <span>{profile.endpoint.origin}</span>
-            <span>{t(profile.credential_configured
+            <span>{t(credentialConfigured
               ? "providers.credentialConfigured"
               : "providers.credentialMissing")}</span>
             <span>{t("providers.limitSummary", {
@@ -754,40 +767,64 @@ export function ProviderProfileCard({
                   <span>{t("providers.resultOrigins")}</span>
                   <textarea readOnly rows={2} value={profile.result_origins.join("\n")} />
                 </label>
-                {isKling(profile) ? (
-                  <>
-                    <label className="field-label provider-secret-label">
-                      <span>{t("providers.accessKey")}</span>
-                      <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
-                        <input autoComplete="new-password" onChange={(event) => {
-                          credentialRevision.current += 1;
-                          setAccessKey(event.currentTarget.value);
-                        }} type="password" value={accessKey} />
-                      </span>
-                    </label>
-                    <label className="field-label provider-secret-label">
-                      <span>{t("providers.secretKey")}</span>
-                      <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
-                        <input autoComplete="new-password" onChange={(event) => {
-                          credentialRevision.current += 1;
-                          setSecret(event.currentTarget.value);
-                        }} type="password" value={secret} />
-                      </span>
-                    </label>
-                  </>
-                ) : (
-                  <label className="field-label provider-secret-label">
-                    <span>{t("providers.apiKey")}</span>
-                    <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
-                      <input autoComplete="new-password" onChange={(event) => {
-                        credentialRevision.current += 1;
-                        setSecret(event.currentTarget.value);
-                      }} type="password" value={secret} />
-                    </span>
-                  </label>
-                )}
               </>
             ) : null}
+            {profile.credential_kind === "none" ? null : isKling(profile) ? (
+              <>
+                <label className="field-label provider-secret-label">
+                  <span>{t("providers.accessKey")}</span>
+                  <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
+                    <input
+                      aria-describedby={klingCredentialError
+                        ? klingCredentialErrorId
+                        : undefined}
+                      aria-invalid={klingCredentialError || undefined}
+                      autoComplete="new-password"
+                      onChange={(event) => {
+                      accessKeyRevision.current += 1;
+                      setAccessKey(event.currentTarget.value);
+                      if (klingCredentialError) setStatus(undefined);
+                      }}
+                      placeholder={credentialConfigured ? CREDENTIAL_MASK : undefined}
+                      type="password"
+                      value={accessKey}
+                    />
+                  </span>
+                </label>
+                <label className="field-label provider-secret-label">
+                  <span>{t("providers.secretKey")}</span>
+                  <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
+                    <input
+                      aria-describedby={klingCredentialError
+                        ? klingCredentialErrorId
+                        : undefined}
+                      aria-invalid={klingCredentialError || undefined}
+                      autoComplete="new-password"
+                      onChange={(event) => {
+                      secretRevision.current += 1;
+                      setSecret(event.currentTarget.value);
+                      if (klingCredentialError) setStatus(undefined);
+                      }}
+                      placeholder={credentialConfigured ? CREDENTIAL_MASK : undefined}
+                      type="password"
+                      value={secret}
+                    />
+                  </span>
+                </label>
+              </>
+            ) : (
+              <label className="field-label provider-secret-label">
+                <span>{t("providers.apiKey")}</span>
+                <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
+                  <input autoComplete="new-password" onChange={(event) => {
+                    secretRevision.current += 1;
+                    setSecret(event.currentTarget.value);
+                  }} placeholder={credentialConfigured
+                    ? CREDENTIAL_MASK
+                    : undefined} type="password" value={secret} />
+                </span>
+              </label>
+            )}
           </div>
           {isLocalEndpoint(profile) ? (
             <p className="provider-availability provider-availability--ready">
@@ -952,11 +989,16 @@ export function ProviderProfileCard({
               </button>
             ) : null}
             {status === undefined ? null : (
-              <span className={status.kind === "error"
-                ? "error-text provider-status"
-                : status.kind === "success"
-                ? "success-text provider-status"
-                : "quiet-text provider-status"} data-provider-status role={status.kind === "error" ? "alert" : "status"}>
+              <span
+                className={status.kind === "error"
+                  ? "error-text provider-status"
+                  : status.kind === "success"
+                  ? "success-text provider-status"
+                  : "quiet-text provider-status"}
+                data-provider-status
+                id={klingCredentialError ? klingCredentialErrorId : undefined}
+                role={status.kind === "error" ? "alert" : "status"}
+              >
                 {t(status.message)}
               </span>
             )}
