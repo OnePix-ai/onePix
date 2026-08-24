@@ -101,7 +101,9 @@ export interface AgentRuntimeFactory {
   configurationPlanning(
     commands: readonly ConfigurationPlanningInputDefinition[],
   ): AgentConfigurationPlanningPort;
-  selection(): Promise<AgentRuntimeSelectionV1 | undefined>;
+  selection(
+    planning?: AgentExactModelSelectionV1,
+  ): Promise<AgentRuntimeSelectionV1 | undefined>;
 }
 
 export interface AgentRuntimeFactoryOptions {
@@ -147,14 +149,19 @@ export function createAgentRuntimeFactory(
     });
   };
 
-  const selection = async (): Promise<AgentRuntimeSelectionV1 | undefined> => {
+  const selection = async (
+    planning?: AgentExactModelSelectionV1,
+  ): Promise<AgentRuntimeSelectionV1 | undefined> => {
     if (fixtureEnabled) {
-      return fixtureSelection();
+      const selected = fixtureSelection();
+      return planning === undefined || samePlanningSelection(selected, planning)
+        ? selected
+        : undefined;
     }
     let lease: ProviderRegistryLease | undefined;
     try {
       lease = options.providerHost.retainAgentCurrent();
-      return selectionFromLease(lease);
+      return resolvePlanningSelectionFromLease(lease, planning);
     } catch {
       return undefined;
     } finally {
@@ -170,6 +177,12 @@ export function createAgentRuntimeFactory(
     ): Promise<AgentPlanCandidateV2Result> {
       if (fixtureEnabled) {
         const selected = fixtureSelection();
+        if (
+          request.model_overrides?.planning !== undefined &&
+          !samePlanningSelection(selected, request.model_overrides.planning)
+        ) {
+          return { reason: "agent_disabled", status: "disabled" };
+        }
         const result = await options.fixtureRuntime!.plan(request, context, runOptions);
         if (result.status !== "candidate") return result;
         return Object.freeze({
@@ -183,7 +196,10 @@ export function createAgentRuntimeFactory(
       let lease: ProviderRegistryLease | undefined;
       try {
         lease = options.providerHost.retainAgentCurrent();
-        const selected = selectionFromLease(lease);
+        const selected = resolvePlanningSelectionFromLease(
+          lease,
+          request.model_overrides?.planning,
+        );
         if (selected === undefined) {
           return { reason: "agent_disabled", status: "disabled" };
         }
@@ -317,7 +333,7 @@ export function createAgentRuntimeFactory(
           let primaryFailure: { readonly error: unknown } | undefined;
           try {
             lease = options.providerHost.retainAgentCurrent();
-            const selected = selectionFromLease(lease);
+            const selected = resolvePlanningSelectionFromLease(lease);
             if (selected === undefined) throw new Error("Agent configuration model is unavailable");
             const rawText = lease.resolveText({
               model_id: selected.model_id,
@@ -379,25 +395,22 @@ export function createAgentRuntimeFactory(
   });
 }
 
-function selectionFromLease(
+function resolvePlanningSelectionFromLease(
   lease: ProviderRegistryLease,
+  explicit?: AgentExactModelSelectionV1,
 ): AgentRuntimeSelectionV1 | undefined {
-  const selected = lease.snapshot.agent_defaults.planning;
-  if (selected === undefined) return undefined;
-  const profile = lease.snapshot.profiles.find((candidate) =>
-    candidate.enabled &&
+  const selected = explicit ?? lease.snapshot.agent_defaults.planning;
+  if (selected === undefined || selected.workflow_id !== undefined) return undefined;
+  const capabilityCatalog = capabilityCatalogFromLease(lease);
+  const model = capabilityCatalog.find((candidate) =>
     candidate.profile_id === selected.profile_id &&
-    candidate.provider_id === selected.provider_id
-  );
-  const model = profile?.models.find((candidate) =>
-    candidate.model_id === selected.model_id &&
     candidate.provider_id === selected.provider_id &&
-    candidate.verified &&
+    candidate.model_id === selected.model_id &&
+    candidate.workflow === undefined &&
     candidate.capabilities.includes("text")
   );
-  if (profile === undefined || model === undefined) return undefined;
-  const capabilityCatalog = capabilityCatalogFromLease(lease);
-  return Object.freeze({
+  if (model === undefined) return undefined;
+  return deepFreeze({
     capability_catalog: capabilityCatalog,
     model_digest: digestSelection(
       selected.profile_id,
@@ -409,10 +422,20 @@ function selectionFromLease(
     ...(model.managed_tools === undefined
       ? {}
       : { managed_tools: [...model.managed_tools] }),
-    profile_id: profile.profile_id,
+    profile_id: model.profile_id,
     provider_id: selected.provider_id,
     snapshot_id: lease.snapshot_id,
   });
+}
+
+function samePlanningSelection(
+  selected: AgentRuntimeSelectionV1,
+  explicit: AgentExactModelSelectionV1,
+): boolean {
+  return explicit.workflow_id === undefined &&
+    explicit.profile_id === selected.profile_id &&
+    explicit.provider_id === selected.provider_id &&
+    explicit.model_id === selected.model_id;
 }
 
 function capabilityDefaultsFromLease(

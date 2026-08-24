@@ -441,6 +441,274 @@ describe("Agent runtime factory", () => {
     expect(availability).not.toHaveProperty("planning_default");
   });
 
+  it("uses an explicit planning model when no planning default is configured", async () => {
+    const explicit = {
+      model_id: "shared-model",
+      profile_id: "provider_profile_01j00000000000000000000001",
+      provider_id: "reviewed-provider",
+    } as const;
+    const rawText = { async generate() { throw new Error("not used"); } };
+    const resolvedSelections: unknown[] = [];
+    const runtimeSelections: unknown[] = [];
+    let releases = 0;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          const lease = providerLeaseFixture(() => { releases += 1; }) as unknown as ProviderRegistryLease;
+          return {
+            ...lease,
+            resolveText(selection: unknown) {
+              resolvedSelections.push(selection);
+              return rawText;
+            },
+            snapshot: { ...lease.snapshot, agent_defaults: {} },
+          } as never;
+        },
+      },
+      runtimeBuilder(input) {
+        runtimeSelections.push({
+          model_digest: input.model_digest,
+          model_id: input.model_id,
+          profile_id: input.profile_id,
+          provider_id: input.provider_id,
+          snapshot_id: input.snapshot_id,
+          text_generation: input.text_generation,
+        });
+        return {
+          async plan() {
+            return { reason: "agent_disabled", status: "disabled" };
+          },
+        };
+      },
+    });
+
+    await expect(factory.runtime.plan({
+      agent_session_id: SESSION_ID,
+      model_overrides: { planning: explicit, schema_version: 1 },
+      prompt_version: "1.0.0",
+    } as never, {} as never, {
+      signal: new AbortController().signal,
+    } as never)).resolves.toEqual({ reason: "agent_disabled", status: "disabled" });
+
+    expect(resolvedSelections).toEqual([explicit]);
+    expect(runtimeSelections).toEqual([expect.objectContaining({
+      ...explicit,
+      model_digest: "7b691f10205aa8c4d615ce5d8a377ff6200b46dd0421e78e5f3ca190eb5f18ab",
+      snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
+      text_generation: rawText,
+    })]);
+    expect(releases).toBe(1);
+  });
+
+  it("exposes explicit planning resolution through the preparer selection boundary", async () => {
+    const explicit = {
+      model_id: "shared-model",
+      profile_id: "provider_profile_01j00000000000000000000001",
+      provider_id: "reviewed-provider",
+    } as const;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          const lease = providerLeaseFixture(() => undefined) as unknown as ProviderRegistryLease;
+          return {
+            ...lease,
+            snapshot: { ...lease.snapshot, agent_defaults: {} },
+          } as never;
+        },
+      },
+    });
+
+    await expect(factory.selection(explicit)).resolves.toMatchObject(explicit);
+  });
+
+  it.each([
+    {
+      name: "a disabled profile",
+      selection: {
+        model_id: "shared-model",
+        profile_id: "provider_profile_01j00000000000000000000002",
+        provider_id: "reviewed-provider",
+      },
+    },
+    {
+      name: "a stale model",
+      selection: {
+        model_id: "missing-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "reviewed-provider",
+      },
+    },
+    {
+      name: "a workflow identity",
+      selection: {
+        model_id: "shared-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "reviewed-provider",
+        workflow_id: "speech-reviewed",
+      },
+    },
+    {
+      name: "a non-Text model",
+      selection: {
+        model_id: "speech-only-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "reviewed-provider",
+      },
+      snapshotModel: {
+        capabilities: ["speech"],
+        model_id: "speech-only-model",
+      },
+    },
+    {
+      name: "a mismatched provider identity",
+      selection: {
+        model_id: "shared-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "other-provider",
+      },
+    },
+    {
+      catalog: false,
+      name: "a model absent from the retained Agent catalog",
+      selection: {
+        model_id: "snapshot-only-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "reviewed-provider",
+      },
+      snapshotModel: {
+        capabilities: ["text"],
+        model_id: "snapshot-only-model",
+      },
+    },
+  ])("rejects explicit planning selection for $name", async ({ catalog = true, selection, snapshotModel }) => {
+    let resolved = 0;
+    let runtimes = 0;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          const lease = providerLeaseFixture(() => undefined) as unknown as ProviderRegistryLease;
+          if (snapshotModel === undefined) {
+            return {
+              ...lease,
+              resolveText() { resolved += 1; throw new Error("must not resolve"); },
+            } as never;
+          }
+          const baseProfile = lease.snapshot.profiles[0]!;
+          const baseModel = baseProfile.models[0]!;
+          const model = {
+            ...baseModel,
+            capabilities: snapshotModel.capabilities,
+            model_id: snapshotModel.model_id,
+          };
+          return {
+            ...lease,
+            catalog: catalog
+              ? [...lease.catalog, { alias: baseProfile.alias, model, profile_id: baseProfile.profile_id }]
+              : lease.catalog,
+            resolveText() { resolved += 1; throw new Error("must not resolve"); },
+            snapshot: {
+              ...lease.snapshot,
+              profiles: [{
+                ...baseProfile,
+                models: [...baseProfile.models, model],
+              }, ...lease.snapshot.profiles.slice(1)],
+            },
+          } as never;
+        },
+      },
+      runtimeBuilder() {
+        runtimes += 1;
+        return {
+          async plan() {
+            return { reason: "agent_disabled", status: "disabled" };
+          },
+        };
+      },
+    });
+
+    await expect(factory.runtime.plan({
+      agent_session_id: SESSION_ID,
+      model_overrides: { planning: selection, schema_version: 1 },
+      prompt_version: "1.0.0",
+    } as never, {} as never, {
+      signal: new AbortController().signal,
+    } as never)).resolves.toEqual({ reason: "agent_disabled", status: "disabled" });
+    expect(resolved).toBe(0);
+    expect(runtimes).toBe(0);
+    await expect(factory.selection(selection)).resolves.toBeUndefined();
+  });
+
+  it("derives managed tools from the effective explicit planning model", async () => {
+    const explicit = {
+      model_id: "managed-agent-model",
+      profile_id: "provider_profile_01j00000000000000000000001",
+      provider_id: "reviewed-provider",
+    } as const;
+    const rawManaged = {
+      async generate() { throw new Error("not used"); },
+      async generateManaged() { throw new Error("not used"); },
+    } as ManagedTextGenerationPort;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          const lease = providerLeaseFixture(() => undefined) as unknown as ProviderRegistryLease;
+          const staging = lease.snapshot.profiles[1]!;
+          const model = {
+            ...staging.models[0]!,
+            managed_tools: ["web_search"] as const,
+            model_id: explicit.model_id,
+          };
+          return {
+            ...lease,
+            catalog: [...lease.catalog, {
+              alias: staging.alias,
+              model,
+              profile_id: staging.profile_id,
+            }],
+            resolveManagedText(selection: unknown) {
+              expect(selection).toEqual(explicit);
+              return rawManaged;
+            },
+            resolveText() { throw new Error("ordinary Text must not resolve"); },
+            snapshot: {
+              ...lease.snapshot,
+              profiles: [lease.snapshot.profiles[0]!, {
+                ...staging,
+                models: [...staging.models, model],
+              }, ...lease.snapshot.profiles.slice(2)],
+            },
+          } as never;
+        },
+      },
+      runtimeBuilder(input) {
+        expect(input).toMatchObject({
+          ...explicit,
+          managed_text_generation: rawManaged,
+          managed_tools: ["web_search"],
+          text_generation: rawManaged,
+        });
+        return {
+          async plan() {
+            return { reason: "agent_disabled", status: "disabled" };
+          },
+        };
+      },
+    });
+
+    await expect(factory.runtime.plan({
+      agent_session_id: SESSION_ID,
+      managed_tools: { max_calls: 1, tools: ["web_search"] },
+      model_overrides: { planning: explicit, schema_version: 1 },
+      prompt_version: "1.0.0",
+    } as never, {} as never, {
+      signal: new AbortController().signal,
+    } as never)).resolves.toEqual({ reason: "agent_disabled", status: "disabled" });
+  });
+
   it("projects exact configured defaults for every supported Agent execution capability", async () => {
     const direct = {
       model_id: "shared-model",
@@ -596,6 +864,36 @@ describe("Agent runtime factory", () => {
       reason: "provider_unavailable",
     });
     expect(fixtureCalls).toHaveLength(0);
+  });
+
+  it("fails the development fixture closed for a mismatched explicit planning model", async () => {
+    let fixtureCalls = 0;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "development",
+      fixtureRuntime: {
+        async plan() {
+          fixtureCalls += 1;
+          return { reason: "agent_disabled", status: "disabled" };
+        },
+      },
+      providerHost: unavailableProviderHost(),
+      useFixture: true,
+    });
+
+    await expect(factory.runtime.plan({
+      agent_session_id: SESSION_ID,
+      model_overrides: {
+        planning: {
+          ...FIXTURE_SELECTION,
+          model_id: "stale-fixture-model",
+        },
+        schema_version: 1,
+      },
+      prompt_version: "1.0.0",
+    } as never, {} as never, {
+      signal: new AbortController().signal,
+    } as never)).resolves.toEqual({ reason: "agent_disabled", status: "disabled" });
+    expect(fixtureCalls).toBe(0);
   });
 
   it("uses the typed configuration fixture only under the explicit development fixture guard", async () => {
