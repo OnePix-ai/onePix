@@ -86,9 +86,10 @@ interface AgentModelOverridesV1 {
 ```
 
 Every `CapabilitySelection` contains the exact profile, Provider, model, and
-optional workflow identity. Unknown keys, unsupported capabilities, duplicate
-identities, workflow mismatches, disabled profiles, unverified models, and
-capability mismatches fail closed.
+optional workflow identity. Unknown keys, unsupported capabilities, workflow
+mismatches, disabled profiles, unverified models, and capability mismatches fail
+closed. The object permits one override per capability; one multimodal model may
+legitimately be selected for more than one capability.
 
 The Renderer sends only explicit overrides. It does not copy displayed defaults
 into the request. Utility retains an Agent-scoped Provider lease and resolves:
