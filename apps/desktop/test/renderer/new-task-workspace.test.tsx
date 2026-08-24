@@ -288,8 +288,8 @@ describe("NewTaskWorkspace", () => {
     vi.mocked(harness.api.agent.current).mockResolvedValue({
       availability: {
         available: true,
+        capability_defaults: {},
         capability_catalog: AGENT_CAPABILITY_CATALOG,
-        provider_profile_id: "provider_profile_01j00000000000000000000000",
       },
       session: null,
     });
@@ -329,8 +329,8 @@ describe("NewTaskWorkspace", () => {
     vi.mocked(harness.api.agent.current).mockResolvedValue({
       availability: {
         available: true,
+        capability_defaults: {},
         capability_catalog: AGENT_CAPABILITY_CATALOG,
-        provider_profile_id: "provider_profile_01j00000000000000000000000",
       },
       session: null,
     });
@@ -559,8 +559,8 @@ describe("NewTaskWorkspace", () => {
     vi.mocked(harness.api.agent.current).mockResolvedValue({
       availability: {
         available: true,
+        capability_defaults: {},
         capability_catalog: AGENT_CAPABILITY_CATALOG,
-        provider_profile_id: "provider_profile_01j00000000000000000000000",
       },
       session: null,
     });
@@ -669,8 +669,8 @@ describe("NewTaskWorkspace", () => {
     vi.mocked(harness.api.agent.current).mockResolvedValue({
       availability: {
         available: true,
+        capability_defaults: {},
         capability_catalog: AGENT_CAPABILITY_CATALOG,
-        provider_profile_id: "provider_profile_01j00000000000000000000000",
       },
       session: null,
     });

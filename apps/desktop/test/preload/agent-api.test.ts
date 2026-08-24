@@ -135,9 +135,23 @@ describe("closed Agent Preload API", () => {
     await expect(api.plan({
       ...GOAL,
       request: { ...GOAL.request, goal: "g".repeat(4_097) },
+    })).resolves.toEqual(SESSION);
+    expect(port.invocations.at(-1)?.request).toMatchObject({
+      request: { goal: "g".repeat(4_097) },
+    });
+    await expect(api.plan({
+      ...GOAL,
+      request: { ...GOAL.request, goal: "g".repeat(256 * 1_024) },
+    })).resolves.toEqual(SESSION);
+    expect(port.invocations.at(-1)?.request).toMatchObject({
+      request: { goal: "g".repeat(256 * 1_024) },
+    });
+    await expect(api.plan({
+      ...GOAL,
+      request: { ...GOAL.request, goal: "g".repeat((256 * 1_024) + 1) },
     })).rejects
       .toMatchObject({ code: "invalid_request" } satisfies Partial<AgentApiError>);
-    expect(port.invocations).toHaveLength(1);
+    expect(port.invocations).toHaveLength(3);
 
     port.nextResponse = {
       ok: true,
@@ -146,6 +160,42 @@ describe("closed Agent Preload API", () => {
     await expect(api.plan(GOAL)).rejects
       .toMatchObject({ code: "invalid_response" } satisfies Partial<AgentApiError>);
     expect(JSON.stringify(await createAgentApi(new FakePort()).current())).not.toContain("api_key");
+  });
+
+  it("round-trips exact Renderer overrides but rejects resolved policy authority", async () => {
+    const port = new FakePort();
+    const api = createAgentApi(port);
+    const exactSelection = {
+      model_id: "text-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "reviewed-provider",
+    } as const;
+    const request = {
+      ...GOAL,
+      request: {
+        ...GOAL.request,
+        model_overrides: {
+          execution: { text: exactSelection },
+          planning: exactSelection,
+          schema_version: 1 as const,
+        },
+      },
+    };
+
+    await expect(api.plan(request)).resolves.toEqual(SESSION);
+    expect(port.invocations.at(-1)).toEqual({ channel: agentIpcChannels.plan, request });
+    await expect(api.plan({
+      ...request,
+      request: {
+        ...request.request,
+        resolved_model_policy: {
+          execution: {},
+          planning: exactSelection,
+          schema_version: 1,
+        },
+      },
+    } as typeof request)).rejects.toMatchObject({ code: "invalid_request" });
+    expect(port.invocations).toHaveLength(1);
   });
 
   it("multiplexes one native subscription and removes it on unsubscribe or teardown", async () => {

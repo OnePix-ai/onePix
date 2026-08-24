@@ -433,9 +433,13 @@ describe("Agent runtime factory", () => {
 
     expect(await development.availability()).toEqual({
       available: true,
+      capability_defaults: {},
       capability_catalog: FIXTURE_CAPABILITY_CATALOG,
-      provider_model_id: "fixture",
-      provider_profile_id: "provider_profile_00000000000000000000000000",
+      planning_default: {
+        model_id: "fixture",
+        profile_id: "provider_profile_00000000000000000000000000",
+        provider_id: "deterministic",
+      },
     });
     expect(await packaged.availability()).toEqual({
       available: false,
@@ -507,15 +511,20 @@ describe("Agent runtime factory", () => {
 
     await expect(factory.availability()).resolves.toEqual({
       available: true,
+      capability_defaults: {},
       capability_catalog: FIXTURE_CAPABILITY_CATALOG,
-      provider_model_id: "fixture",
-      provider_profile_id: "provider_profile_00000000000000000000000000",
+      planning_default: {
+        model_id: "fixture",
+        profile_id: "provider_profile_00000000000000000000000000",
+        provider_id: "deterministic",
+      },
     });
     const executionSelection = await factory.selection();
 
     drifted = true;
     await expect(factory.availability()).resolves.toEqual({
       available: true,
+      capability_defaults: {},
       capability_catalog: [{
         alias: "Staging",
         capabilities: ["image", "speech", "text", "video", "vision"],
@@ -525,8 +534,11 @@ describe("Agent runtime factory", () => {
         provider_display_name: "Deterministic",
         provider_id: "deterministic",
       }],
-      provider_model_id: "fixture",
-      provider_profile_id: "provider_profile_00000000000000000000000005",
+      planning_default: {
+        model_id: "fixture",
+        profile_id: "provider_profile_00000000000000000000000005",
+        provider_id: "deterministic",
+      },
     });
     await expect(factory.selection()).resolves.toEqual(executionSelection);
   });
@@ -546,6 +558,7 @@ describe("Agent runtime factory", () => {
 
     expect(availability).toEqual({
       available: true,
+      capability_defaults: {},
       capability_catalog: [
         {
           alias: "Production",
@@ -579,8 +592,11 @@ describe("Agent runtime factory", () => {
           provider_id: "reviewed-provider",
         },
       ],
-      provider_model_id: "shared-model",
-      provider_profile_id: "provider_profile_01j00000000000000000000000",
+      planning_default: {
+        model_id: "shared-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "reviewed-provider",
+      },
     });
     expect(releases).toBe(1);
     const serialized = JSON.stringify(availability);
@@ -1668,8 +1684,8 @@ describe("AgentUtilityService", () => {
         async availability() {
           return {
             available: true,
+            capability_defaults: {},
             capability_catalog: FIXTURE_CAPABILITY_CATALOG,
-            provider_profile_id: "provider_profile_01j00000000000000000000000",
           } as const;
         },
       },
@@ -1739,8 +1755,8 @@ describe("AgentUtilityService", () => {
         async availability() {
           return {
             available: true,
+            capability_defaults: {},
             capability_catalog: FIXTURE_CAPABILITY_CATALOG,
-            provider_profile_id: "provider_profile_01j00000000000000000000000",
           } as const;
         },
       },
@@ -1830,12 +1846,12 @@ describe("AgentUtilityService", () => {
         async availability() {
           return {
             available: true,
+            capability_defaults: {},
             capability_catalog: [{
               ...FIXTURE_CAPABILITY_CATALOG[0],
               alias: "Staging",
               profile_id: "provider_profile_00000000000000000000000005",
             }],
-            provider_profile_id: "provider_profile_00000000000000000000000005",
           } as const;
         },
       },
@@ -1923,8 +1939,8 @@ describe("AgentUtilityService", () => {
         async availability() {
           return {
             available: true,
+            capability_defaults: {},
             capability_catalog: FIXTURE_CAPABILITY_CATALOG,
-            provider_profile_id: "provider_profile_00000000000000000000000000",
           } as const;
         },
       },

@@ -6,11 +6,15 @@ import {
   agentCapabilityCatalogEntrySchema,
   agentContextSchema,
   agentContextV2Schema,
+  agentExactModelSelectionSchema,
+  agentExecutionModelCapabilitySchema,
   agentGoalRequestSchema,
+  agentModelOverridesV1Schema,
   agentPlanBundleSchema,
   agentPlanCandidateV2Schema,
   agentPlanRequestSchema,
   agentPlanRequestV2Schema,
+  agentResolvedModelPolicyV1Schema,
   agentSessionSchema,
   NullAgentRuntime,
   NullAgentRuntimeV2,
@@ -23,6 +27,25 @@ const digestD = "d".repeat(64);
 const agentSessionId = `agt_${"1".repeat(32)}`;
 const planId = `pln_${"2".repeat(32)}`;
 const profileId = "provider_profile_01j00000000000000000000000";
+const exactModelSelection = {
+  model_id: "omni-model",
+  profile_id: profileId,
+  provider_id: "reviewed-provider",
+} as const;
+const exactVideoWorkflowSelection = {
+  ...exactModelSelection,
+  workflow_id: "reviewed-workflow",
+} as const;
+const modelOverrides = {
+  execution: { video: exactVideoWorkflowSelection },
+  planning: exactModelSelection,
+  schema_version: 1,
+} as const;
+const resolvedModelPolicy = {
+  execution: { video: exactVideoWorkflowSelection },
+  planning: exactModelSelection,
+  schema_version: 1,
+} as const;
 
 const capabilityCatalog = [{
   alias: "Production",
@@ -320,6 +343,66 @@ describe("Agent session-oriented V2 contracts", () => {
     })).toThrow(/unique/i);
   });
 
+  test("accepts strict versioned exact request model overrides", () => {
+    expect(agentExactModelSelectionSchema.parse(exactVideoWorkflowSelection))
+      .toEqual(exactVideoWorkflowSelection);
+    expect(agentExecutionModelCapabilitySchema.options).toEqual([
+      "image",
+      "speech",
+      "text",
+      "transcription",
+      "video",
+      "vision",
+    ]);
+    expect(agentModelOverridesV1Schema.parse(modelOverrides)).toEqual(modelOverrides);
+    expect(agentResolvedModelPolicyV1Schema.parse(resolvedModelPolicy))
+      .toEqual(resolvedModelPolicy);
+    expect(() => agentModelOverridesV1Schema.parse({
+      ...modelOverrides,
+      oversized_unknown_value: "x".repeat(16 * 1_024),
+    })).toThrow(/byte|serialized/i);
+    expect(agentGoalRequestSchema.parse({
+      ...validGoal,
+      model_overrides: modelOverrides,
+    })).toMatchObject({ model_overrides: modelOverrides });
+
+    for (const invalidOverrides of [
+      { ...modelOverrides, unexpected: true },
+      { ...modelOverrides, execution: { music: exactModelSelection } },
+      { ...modelOverrides, planning: { ...exactModelSelection, endpoint: "https://provider.example" } },
+      { ...modelOverrides, planning: { ...exactModelSelection, workflow_id: "bad_workflow" } },
+      {
+        ...modelOverrides,
+        planning: { ...exactModelSelection, model_id: "Authorization: Bearer secret-value" },
+      },
+      { ...modelOverrides, schema_version: 2 },
+    ]) {
+      expect(() => agentGoalRequestSchema.parse({
+        ...validGoal,
+        model_overrides: invalidOverrides,
+      })).toThrow();
+    }
+  });
+
+  test("keeps resolved model policy inside trusted planning contracts", () => {
+    expect(agentPlanRequestV2Schema.parse({
+      ...validRequest,
+      model_overrides: modelOverrides,
+      resolved_model_policy: resolvedModelPolicy,
+    })).toMatchObject({
+      model_overrides: modelOverrides,
+      resolved_model_policy: resolvedModelPolicy,
+    });
+    expect(agentContextV2Schema.parse({
+      ...validContext,
+      resolved_model_policy: resolvedModelPolicy,
+    })).toMatchObject({ resolved_model_policy: resolvedModelPolicy });
+    expect(() => agentGoalRequestSchema.parse({
+      ...validGoal,
+      resolved_model_policy: resolvedModelPolicy,
+    })).toThrow();
+  });
+
   test("accepts only an explicit bounded provider-managed tool selection", () => {
     const managedTools = {
       max_calls: 3,
@@ -364,8 +447,18 @@ describe("Agent session-oriented V2 contracts", () => {
   });
 
   test("enforces UTF-8 goal bytes and rejects secret-bearing ingress", () => {
-    expect(agentGoalRequestSchema.parse({ ...validGoal, goal: "界".repeat(5_461) }).goal).toHaveLength(5_461);
-    expect(() => agentGoalRequestSchema.parse({ ...validGoal, goal: "界".repeat(5_462) })).toThrow(/byte/i);
+    expect(agentGoalRequestSchema.parse({ ...validGoal, goal: "g".repeat(4_097) }).goal)
+      .toHaveLength(4_097);
+    expect(agentGoalRequestSchema.parse({
+      ...validGoal,
+      goal: "g".repeat(256 * 1_024),
+      model_overrides: modelOverrides,
+    }).goal)
+      .toHaveLength(256 * 1_024);
+    expect(() => agentGoalRequestSchema.parse({
+      ...validGoal,
+      goal: "g".repeat((256 * 1_024) + 1),
+    })).toThrow(/byte/i);
     expect(() => agentGoalRequestSchema.parse({ ...validGoal, goal: "Authorization: Bearer secret-value" })).toThrow();
     expect(() => agentGoalRequestSchema.parse({
       ...validGoal,
@@ -399,6 +492,20 @@ describe("Agent session-oriented V2 contracts", () => {
       target_artifacts: [...targetArtifacts, targetArtifacts[0]],
     })).toThrow(/duplicate/i);
     expect(() => agentPlanRequestV2Schema.parse({ ...validRequest, agent_session_id: "task-1" })).toThrow();
+  });
+
+  test("fits a maximum goal alongside bounded internal request metadata", () => {
+    const boundedArtifacts = Array.from({ length: 128 }, (_, index) => ({
+      kind: "video",
+      path: `agent/output-${index}-${"a".repeat(3_900)}.mp4`,
+    }));
+    expect(agentPlanRequestV2Schema.parse({
+      ...validRequest,
+      goal: "g".repeat(256 * 1_024),
+      model_overrides: modelOverrides,
+      resolved_model_policy: resolvedModelPolicy,
+      target_artifacts: boundedArtifacts,
+    }).goal).toHaveLength(256 * 1_024);
   });
 
   test("accepts only bounded unique context and registry snapshots", () => {

@@ -1,6 +1,6 @@
 import {
   agentGoalRequestIpcSchema,
-  MAX_DESKTOP_AGENT_GOAL_BYTES,
+  MAX_AGENT_GOAL_BYTES,
   type AgentPlanRequestIpcV1,
   type AgentDocumentViewV1,
   type AgentSessionViewV1,
@@ -86,23 +86,22 @@ export function AgentPlanningWorkspace({
   const goalRef = useRef<HTMLTextAreaElement>(null);
   const startedTask = useRef<string | undefined>(undefined);
   const goalBytes = new TextEncoder().encode(goal.trim()).byteLength;
-  const goalValid = goalBytes > 0 && goalBytes <= MAX_DESKTOP_AGENT_GOAL_BYTES;
+  const goalValid = goalBytes > 0 && goalBytes <= MAX_AGENT_GOAL_BYTES;
   const busy = controller.operation !== undefined;
   const creationActive = controller.active && controller.operation !== "loading";
   const available = utilityReady && controller.availability?.available === true;
   const availableManagedTools = (() => {
     const availability = controller.availability;
     if (availability?.available !== true) return [];
-    const profileEntries = availability.capability_catalog.filter((entry) =>
-      entry.profile_id === availability.provider_profile_id &&
+    const selection = availability.planning_default;
+    if (selection === undefined) return [];
+    const entry = availability.capability_catalog.find((entry) =>
+      entry.profile_id === selection.profile_id &&
+      entry.provider_id === selection.provider_id &&
+      entry.model_id === selection.model_id &&
       entry.capabilities.includes("text") &&
-      entry.workflow === undefined
+      entry.workflow?.workflow_id === selection.workflow_id
     );
-    const entry = availability.provider_model_id === undefined
-      ? profileEntries.length === 1 ? profileEntries[0] : undefined
-      : profileEntries.find(({ model_id }) =>
-          model_id === availability.provider_model_id
-        );
     return entry?.managed_tools ?? [];
   })();
   const managedToolIdentity = availableManagedTools.join("\u0000");
@@ -357,9 +356,9 @@ export function AgentPlanningWorkspace({
           </button>
           <div className="agent-composer-meta">
             <span id="agent-goal-limit">
-              {t("agent.goal.bytes", { count: goalBytes, limit: MAX_DESKTOP_AGENT_GOAL_BYTES })}
+              {t("agent.goal.bytes", { count: goalBytes, limit: MAX_AGENT_GOAL_BYTES })}
             </span>
-            {!goalValid && goalBytes > MAX_DESKTOP_AGENT_GOAL_BYTES ? (
+            {!goalValid && goalBytes > MAX_AGENT_GOAL_BYTES ? (
               <span className="error-text">{t("agent.goal.tooLong")}</span>
             ) : null}
           </div>

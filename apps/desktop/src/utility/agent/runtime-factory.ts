@@ -234,11 +234,15 @@ export function createAgentRuntimeFactory(
         const drifted = options.fixtureCatalogDrifted?.() === true;
         return {
           available: true,
+          capability_defaults: {},
           capability_catalog: drifted
             ? fixtureDriftCapabilityCatalog
             : fixtureCapabilityCatalog,
-          provider_model_id: "fixture",
-          provider_profile_id: drifted ? fixtureDriftProfileId : fixtureProfileId,
+          planning_default: {
+            model_id: "fixture",
+            profile_id: drifted ? fixtureDriftProfileId : fixtureProfileId,
+            provider_id: "deterministic",
+          },
         };
       }
       let lease: ProviderRegistryLease | undefined;
@@ -249,9 +253,13 @@ export function createAgentRuntimeFactory(
           ? { available: false, reason: "provider_unavailable" }
           : {
               available: true,
+              capability_defaults: {},
               capability_catalog: selected.capability_catalog,
-              provider_model_id: selected.model_id,
-              provider_profile_id: selected.profile_id,
+              planning_default: {
+                model_id: selected.model_id,
+                profile_id: selected.profile_id,
+                provider_id: selected.provider_id,
+              },
             };
       } catch (error) {
         return {

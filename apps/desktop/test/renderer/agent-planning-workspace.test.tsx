@@ -114,8 +114,8 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
     current: vi.fn<OnePixApi["agent"]["current"]>(async () => ({
       availability: {
         available: true,
+        capability_defaults: {},
         capability_catalog: CAPABILITY_CATALOG,
-        provider_profile_id: PROFILE_ID,
       } as const,
       session: currentSession,
     })),
@@ -265,12 +265,12 @@ describe("inline Agent planning workspace", () => {
     harness.agent.current.mockResolvedValue({
       availability: {
         available: true,
+        capability_defaults: {},
         capability_catalog: [{
           ...CAPABILITY_CATALOG[0],
           alias: "Replacement",
           profile_id: alternateProfileId,
         }],
-        provider_profile_id: alternateProfileId,
       },
       session: AWAITING,
     });
@@ -310,12 +310,12 @@ describe("inline Agent planning workspace", () => {
     harness.agent.current.mockResolvedValue({
       availability: {
         available: true,
+        capability_defaults: {},
         capability_catalog: [{
           ...CAPABILITY_CATALOG[0],
           alias: "Replacement",
           profile_id: "provider_profile_01j00000000000000000000001",
         }],
-        provider_profile_id: "provider_profile_01j00000000000000000000001",
       },
       session: AWAITING,
     });
@@ -360,12 +360,12 @@ describe("inline Agent planning workspace", () => {
     harness.agent.current.mockResolvedValue({
       availability: {
         available: true,
+        capability_defaults: {},
         capability_catalog: [{
           ...CAPABILITY_CATALOG[0],
           model_display_name: modelId,
           model_id: modelId,
         }],
-        provider_profile_id: PROFILE_ID,
       },
       session,
     });
@@ -415,6 +415,7 @@ describe("inline Agent planning workspace", () => {
     harness.agent.current.mockResolvedValue({
       availability: {
         available: true,
+        capability_defaults: {},
         capability_catalog: [{
           ...CAPABILITY_CATALOG[0],
           managed_tools: [
@@ -427,8 +428,11 @@ describe("inline Agent planning workspace", () => {
           provider_display_name: "Alibaba Cloud Model Studio Token Plan Personal",
           provider_id: "aliyun-token-plan",
         }],
-        provider_model_id: "qwen3.7-max",
-        provider_profile_id: PROFILE_ID,
+        planning_default: {
+          model_id: "qwen3.7-max",
+          profile_id: PROFILE_ID,
+          provider_id: "aliyun-token-plan",
+        },
       },
       session: null,
     });

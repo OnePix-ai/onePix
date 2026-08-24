@@ -3,12 +3,16 @@ import {
   agentCapabilityModelIdSchema,
   agentCitationSchema,
   agentContextScopeSchema,
+  agentExactModelSelectionSchema,
+  agentExecutionModelSelectionsSchema,
   agentGoalRequestSchema,
   agentPlanIdSchema,
   agentPublicErrorSchema,
   agentSessionIdSchema,
   approvalPointSchema,
   budgetPolicySchema,
+  MAX_AGENT_GOAL_BYTES,
+  type AgentExactModelSelectionV1,
 } from "@onepix/agent-contracts";
 import {
   contractVersionSchema,
@@ -23,7 +27,7 @@ import { z } from "zod";
 import { taskWorkspaceSelectionSchema } from "./project.js";
 
 const sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
-export const MAX_DESKTOP_AGENT_GOAL_BYTES = 4_096;
+export { MAX_AGENT_GOAL_BYTES };
 const publicIdentifierSchema = z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u);
 const dottedIdentifierSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 const documentLabelSchema = z.string().min(1).refine(
@@ -53,35 +57,58 @@ export const agentOwnerTokenSchema = z.string().regex(/^agt_owner_[a-f0-9]{64}$/
 
 const availableAgentSchema = z.object({
     available: z.literal(true),
+    capability_defaults: agentExecutionModelSelectionsSchema,
     capability_catalog: agentCapabilityCatalogSchema,
-    provider_model_id: agentCapabilityModelIdSchema.optional(),
-    provider_profile_id: providerProfileIdSchema,
+    planning_default: agentExactModelSelectionSchema.optional(),
   }).strict().superRefine((availability, context) => {
+    const matchesCatalog = (
+      selection: AgentExactModelSelectionV1,
+      capability: "image" | "speech" | "text" | "transcription" | "video" | "vision",
+    ): boolean => availability.capability_catalog.some((entry) =>
+      entry.profile_id === selection.profile_id &&
+      entry.provider_id === selection.provider_id &&
+      entry.model_id === selection.model_id &&
+      entry.workflow?.workflow_id === selection.workflow_id &&
+      entry.capabilities.includes(capability)
+    );
     if (!availability.capability_catalog.some((entry) =>
-      entry.profile_id === availability.provider_profile_id &&
-      entry.capabilities.includes("text") &&
-      entry.workflow === undefined
+      entry.capabilities.includes("text") && entry.workflow === undefined
     )) {
       context.addIssue({
         code: "custom",
-        message: "Agent Provider profile must exist in the exact Text capability catalog",
-        path: ["provider_profile_id"],
+        message: "Available Agent requires an exact non-workflow Text catalog entry",
+        path: ["capability_catalog"],
       });
     }
     if (
-      availability.provider_model_id !== undefined &&
-      !availability.capability_catalog.some((entry) =>
-        entry.profile_id === availability.provider_profile_id &&
-        entry.model_id === availability.provider_model_id &&
-        entry.capabilities.includes("text") &&
-        entry.workflow === undefined
+      availability.planning_default !== undefined &&
+      (
+        availability.planning_default.workflow_id !== undefined ||
+        !matchesCatalog(availability.planning_default, "text")
       )
     ) {
       context.addIssue({
         code: "custom",
-        message: "Agent Provider model must exist in the exact Text capability catalog",
-        path: ["provider_model_id"],
+        message: "Agent planning default must exist in the exact non-workflow Text catalog",
+        path: ["planning_default"],
       });
+    }
+    for (const capability of [
+      "image",
+      "speech",
+      "text",
+      "transcription",
+      "video",
+      "vision",
+    ] as const) {
+      const selection = availability.capability_defaults[capability];
+      if (selection !== undefined && !matchesCatalog(selection, capability)) {
+        context.addIssue({
+          code: "custom",
+          message: `Agent ${capability} default must exist in the exact capability catalog`,
+          path: ["capability_defaults", capability],
+        });
+      }
     }
   });
 
@@ -99,17 +126,7 @@ export const agentAvailabilitySchema = z.discriminatedUnion("available", [
   }).strict(),
 ]);
 
-export const agentGoalRequestIpcSchema = agentGoalRequestSchema.superRefine(
-  (request, context) => {
-    if (new TextEncoder().encode(request.goal).byteLength > MAX_DESKTOP_AGENT_GOAL_BYTES) {
-      context.addIssue({
-        code: "custom",
-        message: "Desktop Agent goal exceeds its UTF-8 byte limit",
-        path: ["goal"],
-      });
-    }
-  },
-);
+export const agentGoalRequestIpcSchema = agentGoalRequestSchema;
 
 export const agentPlanRequestIpcSchema = z.object({
   request: agentGoalRequestIpcSchema,

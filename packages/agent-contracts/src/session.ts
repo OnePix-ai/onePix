@@ -26,7 +26,7 @@ import {
   type JsonPreflightOptions,
 } from "./safety.js";
 
-export const MAX_AGENT_GOAL_BYTES = 16 * 1_024;
+export const MAX_AGENT_GOAL_BYTES = 256 * 1_024;
 export const MAX_AGENT_CONTEXT_BYTES = 512 * 1_024;
 export const MAX_AGENT_EXECUTION_REQUEST_BYTES = 256 * 1_024;
 export const MAX_AGENT_BUNDLE_BYTES = 1024 * 1_024;
@@ -97,6 +97,7 @@ const agentCapabilitySchema = z.enum([
   "video",
   "vision",
 ]);
+export const agentExecutionModelCapabilitySchema = agentCapabilitySchema;
 export const agentManagedToolNameSchema = z.enum([
   "web_search",
   "web_extractor",
@@ -271,6 +272,51 @@ function boundedSecretText(maxBytes: number, label: string): z.ZodType<string> {
   );
 }
 
+const agentExactModelSelectionParsedSchema = z.object({
+  model_id: agentCapabilityModelIdSchema,
+  profile_id: providerProfileIdSchema,
+  provider_id: capabilityCatalogProviderIdSchema,
+  workflow_id: capabilityCatalogWorkflowIdSchema.optional(),
+}).strict();
+
+const agentExecutionModelSelectionsParsedSchema = z.object({
+  image: agentExactModelSelectionParsedSchema.optional(),
+  speech: agentExactModelSelectionParsedSchema.optional(),
+  text: agentExactModelSelectionParsedSchema.optional(),
+  transcription: agentExactModelSelectionParsedSchema.optional(),
+  video: agentExactModelSelectionParsedSchema.optional(),
+  vision: agentExactModelSelectionParsedSchema.optional(),
+}).strict();
+
+const agentModelOverridesV1ParsedSchema = z.object({
+  execution: agentExecutionModelSelectionsParsedSchema.optional(),
+  planning: agentExactModelSelectionParsedSchema.optional(),
+  schema_version: z.literal(1),
+}).strict();
+
+const agentResolvedModelPolicyV1ParsedSchema = z.object({
+  execution: agentExecutionModelSelectionsParsedSchema,
+  planning: agentExactModelSelectionParsedSchema,
+  schema_version: z.literal(1),
+}).strict();
+
+export const agentExactModelSelectionSchema = safeSnapshotSchema(
+  agentExactModelSelectionParsedSchema,
+  2 * 1_024,
+);
+export const agentExecutionModelSelectionsSchema = safeSnapshotSchema(
+  agentExecutionModelSelectionsParsedSchema,
+  16 * 1_024,
+);
+export const agentModelOverridesV1Schema = safeSnapshotSchema(
+  agentModelOverridesV1ParsedSchema,
+  16 * 1_024,
+);
+export const agentResolvedModelPolicyV1Schema = safeSnapshotSchema(
+  agentResolvedModelPolicyV1ParsedSchema,
+  16 * 1_024,
+);
+
 function addDuplicateIssue<T>(
   values: readonly T[],
   keyOf: (value: T) => string,
@@ -311,6 +357,7 @@ const agentGoalRequestParsedSchema = z
       .max(MAX_AGENT_ARTIFACT_KINDS),
     goal: boundedSecretText(MAX_AGENT_GOAL_BYTES, "Agent goal"),
     managed_tools: agentManagedToolsSchema.optional(),
+    model_overrides: agentModelOverridesV1ParsedSchema.optional(),
     preferred_pipeline: agentPipelineReferenceSchema.optional(),
     prompt_version: contractVersionSchema,
     schema_version: z.literal(1),
@@ -340,7 +387,7 @@ const agentGoalRequestParsedSchema = z
 
 export const agentGoalRequestSchema = safeSnapshotSchema(
   agentGoalRequestParsedSchema,
-  128 * 1_024,
+  512 * 1_024,
 );
 
 const agentPlanRequestV2ParsedSchema = z
@@ -352,10 +399,12 @@ const agentPlanRequestV2ParsedSchema = z
     context_scopes: z.array(agentContextScopeSchema).max(MAX_AGENT_CONTEXT_SCOPES),
     goal: boundedSecretText(MAX_AGENT_GOAL_BYTES, "Agent goal"),
     managed_tools: agentManagedToolsSchema.optional(),
+    model_overrides: agentModelOverridesV1ParsedSchema.optional(),
     pipeline: agentPipelineReferenceSchema,
     prompt_version: contractVersionSchema,
     schema_version: z.literal(2),
     skill_set_version: contractVersionSchema,
+    resolved_model_policy: agentResolvedModelPolicyV1ParsedSchema.optional(),
     target_artifacts: z.array(targetArtifactSchema).min(1).max(MAX_AGENT_ARTIFACT_KINDS),
   })
   .strict()
@@ -382,7 +431,7 @@ const agentPlanRequestV2ParsedSchema = z
 
 export const agentPlanRequestV2Schema = safeSnapshotSchema(
   agentPlanRequestV2ParsedSchema,
-  256 * 1_024,
+  1_024 * 1_024,
 );
 
 const agentCitationParsedSchema = z
@@ -495,6 +544,7 @@ const agentContextV2ParsedSchema = z
     context_items: z.array(agentContextItemSchema).max(MAX_AGENT_CONTEXT_ITEMS),
     prompt_digest: sha256Schema,
     registry_digest: sha256Schema,
+    resolved_model_policy: agentResolvedModelPolicyV1ParsedSchema.optional(),
     schema_version: z.literal(2),
     skill_manifests: z.array(agentSkillMetadataSchema).max(MAX_AGENT_SKILLS),
     skill_set_digest: sha256Schema,
@@ -768,7 +818,11 @@ export const agentTraceLinkSchema = safeSnapshotSchema(
 );
 
 export type AgentContextScopeV1 = z.infer<typeof agentContextScopeSchema>;
+export type AgentExactModelSelectionV1 = z.infer<typeof agentExactModelSelectionSchema>;
+export type AgentExecutionModelCapability = z.infer<typeof agentExecutionModelCapabilitySchema>;
+export type AgentExecutionModelSelectionsV1 = z.infer<typeof agentExecutionModelSelectionsSchema>;
 export type AgentGoalRequestV1 = z.infer<typeof agentGoalRequestSchema>;
+export type AgentModelOverridesV1 = z.infer<typeof agentModelOverridesV1Schema>;
 export type AgentPlanRequestV2 = z.infer<typeof agentPlanRequestV2Schema>;
 export type AgentCitationV1 = z.infer<typeof agentCitationSchema>;
 export type AgentToolMetadataV1 = z.infer<typeof agentToolMetadataSchema>;
@@ -780,6 +834,7 @@ export type AgentPlanCandidateV2 = z.infer<typeof agentPlanCandidateV2Schema>;
 export type AgentPlanBundleV1 = z.infer<typeof agentPlanBundleSchema>;
 export type AgentApprovalDecisionV1 = z.infer<typeof agentApprovalDecisionV1Schema>;
 export type AgentPublicErrorV1 = z.infer<typeof agentPublicErrorSchema>;
+export type AgentResolvedModelPolicyV1 = z.infer<typeof agentResolvedModelPolicyV1Schema>;
 export type AgentSessionStatus = z.infer<typeof agentSessionStatusSchema>;
 export type AgentSessionV1 = z.infer<typeof agentSessionSchema>;
 export type AgentTraceLinkV1 = z.infer<typeof agentTraceLinkSchema>;

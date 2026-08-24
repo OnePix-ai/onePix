@@ -29,6 +29,11 @@ const CAPABILITY_CATALOG = [{
   provider_display_name: "Reviewed provider",
   provider_id: "reviewed-provider",
 }] as const;
+const EXACT_TEXT_SELECTION = {
+  model_id: "text-model",
+  profile_id: PROFILE_ID,
+  provider_id: "reviewed-provider",
+} as const;
 const NOW = "2026-08-05T09:00:00.000Z";
 const BUDGET = {
   max_approval_points: 0,
@@ -128,9 +133,40 @@ describe("closed Agent desktop contracts", () => {
       owner_token: OWNER_TOKEN,
       endpoint: "https://provider.example",
     })).toThrow();
-    expect(() => agentPlanRequestIpcSchema.parse({
+    expect(agentPlanRequestIpcSchema.parse({
       ...planIpcRequest,
       request: { ...planRequest, goal: "g".repeat(4_097) },
+    }).request.goal).toHaveLength(4_097);
+    expect(agentPlanRequestIpcSchema.parse({
+      ...planIpcRequest,
+      request: { ...planRequest, goal: "g".repeat(256 * 1_024) },
+    }).request.goal).toHaveLength(256 * 1_024);
+    expect(() => agentPlanRequestIpcSchema.parse({
+      ...planIpcRequest,
+      request: { ...planRequest, goal: "g".repeat((256 * 1_024) + 1) },
+    })).toThrow(/byte/i);
+  });
+
+  it("round-trips exact model overrides without accepting Renderer-resolved policy", () => {
+    const modelOverrides = {
+      execution: { text: EXACT_TEXT_SELECTION },
+      planning: EXACT_TEXT_SELECTION,
+      schema_version: 1,
+    } as const;
+    expect(agentPlanRequestIpcSchema.parse({
+      ...planIpcRequest,
+      request: { ...planRequest, model_overrides: modelOverrides },
+    }).request).toMatchObject({ model_overrides: modelOverrides });
+    expect(() => agentPlanRequestIpcSchema.parse({
+      ...planIpcRequest,
+      request: {
+        ...planRequest,
+        resolved_model_policy: {
+          execution: {},
+          planning: EXACT_TEXT_SELECTION,
+          schema_version: 1,
+        },
+      },
     })).toThrow();
   });
 
@@ -213,9 +249,9 @@ describe("closed Agent desktop contracts", () => {
     expect(agentCurrentSessionValueSchema.parse({
       availability: {
         available: true,
+        capability_defaults: { text: EXACT_TEXT_SELECTION },
         capability_catalog: CAPABILITY_CATALOG,
-        provider_model_id: "text-model",
-        provider_profile_id: PROFILE_ID,
+        planning_default: EXACT_TEXT_SELECTION,
       },
       session: sessionView,
     })).toMatchObject({ session: { agent_session_id: SESSION_ID } });
@@ -233,32 +269,70 @@ describe("closed Agent desktop contracts", () => {
     expect(() => agentAvailabilitySchema.parse({
       api_key: "secret",
       available: true,
+      capability_defaults: {},
       capability_catalog: CAPABILITY_CATALOG,
-      provider_profile_id: PROFILE_ID,
     })).toThrow();
     expect(() => agentAvailabilitySchema.parse({
       available: true,
+      capability_defaults: {},
       capability_catalog: [{ ...CAPABILITY_CATALOG[0], local_path: "/tmp/model" }],
-      provider_profile_id: PROFILE_ID,
     })).toThrow();
-    expect(() => agentAvailabilitySchema.parse({
+    expect(agentAvailabilitySchema.parse({
       available: true,
+      capability_defaults: {},
       capability_catalog: [{
         ...CAPABILITY_CATALOG[0],
         profile_id: "provider_profile_01j00000000000000000000001",
       }],
-      provider_profile_id: PROFILE_ID,
-    })).toThrow(/catalog|profile/i);
+    })).toMatchObject({ available: true, capability_defaults: {} });
     expect(() => agentAvailabilitySchema.parse({
       available: true,
+      capability_defaults: {},
       capability_catalog: CAPABILITY_CATALOG,
-      provider_model_id: "another-model",
-      provider_profile_id: PROFILE_ID,
+      planning_default: { ...EXACT_TEXT_SELECTION, model_id: "another-model" },
     })).toThrow(/catalog|model/i);
+    expect(agentAvailabilitySchema.parse({
+      available: true,
+      capability_defaults: {},
+      capability_catalog: CAPABILITY_CATALOG,
+    })).not.toHaveProperty("planning_default");
+    const workflowSelection = {
+      model_id: "video-model",
+      profile_id: PROFILE_ID,
+      provider_id: "reviewed-provider",
+      workflow_id: "cinematic-video",
+    } as const;
+    const catalogWithWorkflow = [...CAPABILITY_CATALOG, {
+      alias: "Production",
+      capabilities: ["video"],
+      model_display_name: "Video model",
+      model_id: "video-model",
+      profile_id: PROFILE_ID,
+      provider_display_name: "Reviewed provider",
+      provider_id: "reviewed-provider",
+      workflow: { display_name: "Cinematic", workflow_id: "cinematic-video" },
+    }] as const;
+    expect(agentAvailabilitySchema.parse({
+      available: true,
+      capability_defaults: { video: workflowSelection },
+      capability_catalog: catalogWithWorkflow,
+    })).toMatchObject({ capability_defaults: { video: workflowSelection } });
+    expect(() => agentAvailabilitySchema.parse({
+      available: true,
+      capability_defaults: {
+        video: { ...workflowSelection, workflow_id: "stale-workflow" },
+      },
+      capability_catalog: catalogWithWorkflow,
+    })).toThrow(/catalog|video/i);
     expectTypeOf<Extract<
       AgentAvailabilityV1,
       { readonly available: true }
-    >["provider_model_id"]>().toEqualTypeOf<string | undefined>();
+    >["planning_default"]>().toEqualTypeOf<{
+      model_id: string;
+      profile_id: string;
+      provider_id: string;
+      workflow_id?: string | undefined;
+    } | undefined>();
     expectTypeOf<Extract<AgentAvailabilityV1, { readonly available: false }>>()
       .toMatchTypeOf<{ readonly available: false; readonly reason: string }>();
     expectTypeOf<AgentSessionViewV1>().toMatchTypeOf<{ readonly agent_session_id: string }>();

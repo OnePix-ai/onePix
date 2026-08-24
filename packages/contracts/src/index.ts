@@ -23,7 +23,7 @@ export {
   agentSessionStatusViewSchema,
   agentSessionViewSchema,
   agentStatusEventSchema,
-  MAX_DESKTOP_AGENT_GOAL_BYTES,
+  MAX_AGENT_GOAL_BYTES,
   type AgentApprovalDecisionIpcV1,
   type AgentApprovalDecisionV1,
   type AgentAvailabilityV1,
