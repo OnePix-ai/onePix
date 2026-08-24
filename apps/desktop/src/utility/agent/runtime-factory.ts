@@ -6,6 +6,9 @@ import {
   agentPlanCandidateV2Schema,
   type AgentCapability,
   type AgentCapabilityCatalogV1,
+  type AgentExactModelSelectionV1,
+  type AgentExecutionModelCapability,
+  type AgentExecutionModelSelectionsV1,
   type AgentManagedToolName,
   type AgentContextV2,
   type AgentPlanCandidateV2Result,
@@ -34,6 +37,15 @@ import type { UtilityExecutionMode } from "../../utility-execution-mode.js";
 
 const fixtureProfileId = "provider_profile_00000000000000000000000000";
 const fixtureDriftProfileId = "provider_profile_00000000000000000000000005";
+const agentExecutionModelCapabilities = [
+  "image",
+  "speech",
+  "text",
+  "transcription",
+  "video",
+  "vision",
+] as const satisfies readonly AgentExecutionModelCapability[];
+const agentExecutionModelCapabilitySet = new Set<string>(agentExecutionModelCapabilities);
 const fixtureCapabilityCatalog = deepFreeze(agentCapabilityCatalogSchema.parse([{
   alias: "Production",
   capabilities: ["image", "speech", "text", "video", "vision"],
@@ -248,19 +260,25 @@ export function createAgentRuntimeFactory(
       let lease: ProviderRegistryLease | undefined;
       try {
         lease = options.providerHost.retainAgentCurrent();
-        const selected = selectionFromLease(lease);
-        return selected === undefined
-          ? { available: false, reason: "provider_unavailable" }
-          : {
-              available: true,
-              capability_defaults: {},
-              capability_catalog: selected.capability_catalog,
-              planning_default: {
-                model_id: selected.model_id,
-                profile_id: selected.profile_id,
-                provider_id: selected.provider_id,
-              },
-            };
+        const capabilityCatalog = capabilityCatalogFromLease(lease);
+        if (!capabilityCatalog.some((entry) =>
+          entry.capabilities.includes("text") && entry.workflow === undefined
+        )) {
+          return { available: false, reason: "provider_unavailable" };
+        }
+        const planningDefault = exactCatalogSelection(
+          capabilityCatalog,
+          lease.snapshot.agent_defaults.planning,
+          "text",
+        );
+        return {
+          available: true,
+          capability_defaults: capabilityDefaultsFromLease(lease, capabilityCatalog),
+          capability_catalog: capabilityCatalog,
+          ...(planningDefault === undefined
+            ? {}
+            : { planning_default: planningDefault }),
+        };
       } catch (error) {
         return {
           available: false,
@@ -397,6 +415,53 @@ function selectionFromLease(
   });
 }
 
+function capabilityDefaultsFromLease(
+  lease: ProviderRegistryLease,
+  capabilityCatalog: AgentCapabilityCatalogV1,
+): AgentExecutionModelSelectionsV1 {
+  const defaults: Partial<
+    Record<AgentExecutionModelCapability, AgentExactModelSelectionV1>
+  > = {};
+  for (const capability of agentExecutionModelCapabilities) {
+    const selection = exactCatalogSelection(
+      capabilityCatalog,
+      lease.defaults[capability],
+      capability,
+    );
+    if (selection !== undefined) defaults[capability] = selection;
+  }
+  return deepFreeze(defaults) as AgentExecutionModelSelectionsV1;
+}
+
+function exactCatalogSelection(
+  capabilityCatalog: AgentCapabilityCatalogV1,
+  selection: Readonly<{
+    model_id: string;
+    profile_id: string;
+    provider_id: string;
+    workflow_id?: string | undefined;
+  }> | undefined,
+  capability: AgentExecutionModelCapability,
+): AgentExactModelSelectionV1 | undefined {
+  if (selection === undefined) return undefined;
+  const entry = capabilityCatalog.find((candidate) =>
+    candidate.profile_id === selection.profile_id &&
+    candidate.provider_id === selection.provider_id &&
+    candidate.model_id === selection.model_id &&
+    candidate.workflow?.workflow_id === selection.workflow_id &&
+    candidate.capabilities.includes(capability)
+  );
+  if (entry === undefined) return undefined;
+  return Object.freeze({
+    model_id: entry.model_id,
+    profile_id: entry.profile_id,
+    provider_id: entry.provider_id,
+    ...(entry.workflow === undefined
+      ? {}
+      : { workflow_id: entry.workflow.workflow_id }),
+  });
+}
+
 function capabilityCatalogFromLease(
   lease: ProviderRegistryLease,
 ): AgentCapabilityCatalogV1 {
@@ -416,7 +481,9 @@ function capabilityCatalogFromLease(
       )
     ) continue;
     const capabilities = model.capabilities
-      .filter((capability): capability is AgentCapability => capability !== "workflow")
+      .filter((capability): capability is AgentCapability =>
+        agentExecutionModelCapabilitySet.has(capability)
+      )
       .sort(compareText);
     if (capabilities.length === 0) continue;
     entries.push({

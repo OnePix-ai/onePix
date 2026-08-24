@@ -27,6 +27,7 @@ import {
 } from "@onepix/persistence";
 import type {
   ManagedTextGenerationPort,
+  ProviderRegistryLease,
   TextGenerationPort,
 } from "@onepix/model-ports";
 import { describe, expect, it } from "vitest";
@@ -410,6 +411,155 @@ describe("Agent runtime factory", () => {
     expect(runtimeCalls).toBe(0);
   });
 
+  it("is available from an eligible Agent catalog without a configured planning default", async () => {
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          const lease = providerLeaseFixture(() => undefined) as unknown as ProviderRegistryLease;
+          return {
+            ...lease,
+            defaults: {},
+            snapshot: { ...lease.snapshot, agent_defaults: {} },
+          } as never;
+        },
+      },
+    });
+
+    const availability = await factory.availability();
+
+    expect(availability).toMatchObject({
+      available: true,
+      capability_defaults: {},
+      capability_catalog: expect.arrayContaining([expect.objectContaining({
+        capabilities: ["image", "text"],
+        model_id: "shared-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "reviewed-provider",
+      })]),
+    });
+    expect(availability).not.toHaveProperty("planning_default");
+  });
+
+  it("projects exact configured defaults for every supported Agent execution capability", async () => {
+    const direct = {
+      model_id: "shared-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "reviewed-provider",
+    } as const;
+    const workflowSpeech = { ...direct, workflow_id: "speech-reviewed" } as const;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          const lease = providerLeaseFixture(() => undefined) as unknown as ProviderRegistryLease;
+          const mutable = lease as unknown as {
+            catalog: Array<{ model: { capabilities: string[] } }>;
+            defaults: Record<string, unknown>;
+            snapshot: { profiles: Array<{ models: Array<{ capabilities: string[] }> }> };
+          };
+          for (const entry of mutable.catalog) {
+            entry.model.capabilities = [
+              "image",
+              "speech",
+              "realtime-speech",
+              "text",
+              "transcription",
+              "video",
+              "vision",
+              "workflow",
+            ];
+          }
+          for (const profile of mutable.snapshot.profiles) {
+            for (const model of profile.models) {
+              model.capabilities = [
+                "image",
+                "speech",
+                "realtime-speech",
+                "text",
+                "transcription",
+                "video",
+                "vision",
+                "workflow",
+              ];
+            }
+          }
+          mutable.defaults = {
+            image: direct,
+            "realtime-speech": direct,
+            speech: workflowSpeech,
+            text: direct,
+            transcription: direct,
+            video: direct,
+            vision: direct,
+          };
+          return lease;
+        },
+      },
+    });
+
+    const availability = await factory.availability();
+
+    expect(availability).toMatchObject({
+      available: true,
+      capability_defaults: {
+        image: direct,
+        speech: workflowSpeech,
+        text: direct,
+        transcription: direct,
+        video: direct,
+        vision: direct,
+      },
+    });
+    expect(availability.available && availability.capability_defaults)
+      .not.toHaveProperty("realtime-speech");
+    if (!availability.available) throw new Error("Agent unexpectedly unavailable");
+    expect(availability.capability_catalog.flatMap(({ capabilities }) => capabilities))
+      .not.toContain("realtime-speech");
+  });
+
+  it("omits stale and out-of-scope execution defaults from availability", async () => {
+    const direct = {
+      model_id: "shared-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "reviewed-provider",
+    } as const;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          const lease = providerLeaseFixture(() => undefined) as unknown as ProviderRegistryLease;
+          return {
+            ...lease,
+            defaults: {
+              image: direct,
+              speech: { ...direct, workflow_id: "stale-workflow" },
+              text: {
+                ...direct,
+                profile_id: "provider_profile_01j00000000000000000000002",
+              },
+              transcription: { ...direct, model_id: "missing-model" },
+              video: direct,
+              vision: {
+                ...direct,
+                profile_id: "provider_profile_01j00000000000000000000001",
+              },
+            },
+          } as never;
+        },
+      },
+    });
+
+    const availability = await factory.availability();
+
+    expect(availability).toMatchObject({
+      available: true,
+      capability_defaults: { image: direct },
+    });
+    if (!availability.available) throw new Error("Agent unexpectedly unavailable");
+    expect(Object.keys(availability.capability_defaults)).toEqual(["image"]);
+  });
+
   it("uses an explicit development fixture but never enables it in packaged mode", async () => {
     const fixtureCalls: unknown[] = [];
     const fixture: AgentRuntimePortV2 = {
@@ -558,7 +708,13 @@ describe("Agent runtime factory", () => {
 
     expect(availability).toEqual({
       available: true,
-      capability_defaults: {},
+      capability_defaults: {
+        text: {
+          model_id: "shared-model",
+          profile_id: "provider_profile_01j00000000000000000000000",
+          provider_id: "reviewed-provider",
+        },
+      },
       capability_catalog: [
         {
           alias: "Production",
