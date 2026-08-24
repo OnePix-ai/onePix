@@ -155,6 +155,8 @@ export function ProviderProfileCard({
   const [voiceCatalogError, setVoiceCatalogError] = useState(false);
   const [voiceCatalogLoading, setVoiceCatalogLoading] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const [selectedDefaults, setSelectedDefaults] = useState<Readonly<Record<string, string>>>({});
+  const [selectedAgentModel, setSelectedAgentModel] = useState("");
   const mounted = useRef(true);
   const credentialRevision = useRef(0);
   const aliasRevision = useRef(0);
@@ -188,8 +190,15 @@ export function ProviderProfileCard({
   }, [profile, template]);
 
   const busy = operation !== undefined;
+  const providerDiscoveredCatalog = template?.model_catalog?.descriptor_source === "provider";
+  const catalogPending = providerDiscoveredCatalog &&
+    profile.models.length === 1 &&
+    template?.profile_defaults.models.length === 1 &&
+    profile.models[0]?.model_id === template.profile_defaults.models[0]?.model_id &&
+    profile.models[0]?.verified === false;
+  const availableModels = catalogPending ? [] : profile.models;
   const voiceModel = profile.adapter.id === "direct-tts"
-    ? profile.models.find((model) =>
+    ? availableModels.find((model) =>
         model.verified && model.capabilities.includes("speech")
       )
     : undefined;
@@ -335,6 +344,19 @@ export function ProviderProfileCard({
       isRemoteSafe(profile) ? "providers.testing" : "providers.validating",
       async (token) => {
         try {
+          if (providerDiscoveredCatalog) {
+            const result = await api.providers.refreshModels(profile.profile_id);
+            if (
+              result.profile_id === profile.profile_id &&
+              result.stale === false &&
+              mounted.current &&
+              isOperationCurrent(token)
+            ) {
+              onChanged(profileWithModels(profile, result.models), token);
+              setStatus({ kind: "success", message: "providers.connectionSuccessful" });
+            }
+            return;
+          }
           const result = await api.providers.test(profile.profile_id);
           if (mounted.current && isOperationCurrent(token)) {
             setStatus({
@@ -409,7 +431,7 @@ export function ProviderProfileCard({
   };
 
   const refreshModels = async (): Promise<void> => {
-    if (busy || !profile.enabled || !modelRefreshSupported || lacksRequiredCredential(
+    if (busy || !modelRefreshSupported || !profile.enabled && !providerDiscoveredCatalog || lacksRequiredCredential(
       profile,
       credentialConfigured,
     )) return;
@@ -424,16 +446,7 @@ export function ProviderProfileCard({
           mounted.current &&
           isOperationCurrent(token)
         ) {
-          onChanged({
-            ...profile,
-            models: result.models.map((model) => ({
-              ...model,
-              adapter: { ...model.adapter },
-              capabilities: [...model.capabilities],
-              input_modalities: [...model.input_modalities],
-              output_modalities: [...model.output_modalities],
-            })),
-          }, token);
+          onChanged(profileWithModels(profile, result.models), token);
           setStatus({ kind: "success", message: "providers.modelsRefreshed" });
         }
       } catch {
@@ -584,17 +597,23 @@ export function ProviderProfileCard({
     "realtime-speech",
     "workflow",
   ];
-  const capabilities = [...new Set(profile.models.flatMap(
+  const capabilities = [...new Set(availableModels.flatMap(
     ({ capabilities: value }) => value,
   ))].sort((left, right) =>
     capabilityOrder.indexOf(left) - capabilityOrder.indexOf(right)
   );
   const directEnabled = template?.invocation_scopes.includes("direct") ?? true;
   const agentEnabled = template?.invocation_scopes.includes("agent-interactive") ?? false;
-  const defaults = directEnabled ? profile.models.flatMap((model) => model.capabilities
+  const defaults = directEnabled ? capabilities
     .filter((capability) => capability !== "workflow")
-    .map((capability) => ({ capability, modelId: model.model_id }))) : [];
-  const agentPlanningModels = agentEnabled ? profile.models.filter((model) =>
+    .map((capability) => ({
+      capability,
+      models: availableModels.filter((model) =>
+        model.verified && model.capabilities.includes(capability)
+      ),
+    }))
+    .filter(({ models }) => models.length > 0) : [];
+  const agentPlanningModels = agentEnabled ? availableModels.filter((model) =>
     model.verified && model.capabilities.includes("text")
   ) : [];
   const triggerName = profile.alias === profile.display_name
@@ -678,11 +697,13 @@ export function ProviderProfileCard({
             ) : (
               <div className="provider-models" data-provider-models>
                 <span className="provider-models__label">{t("providers.models")}</span>
-                <ul>{profile.models.map((model) => (
+                {availableModels.length === 0 ? (
+                  <small>{t("providers.modelsPending")}</small>
+                ) : <ul>{availableModels.map((model) => (
                   <li key={model.model_id}>
                     <span>{model.model_id}</span>
                   </li>
-                ))}</ul>
+                ))}</ul>}
               </div>
             )}
             {hasEditable(template, "integer", "total_timeout_ms") ? null : (
@@ -801,7 +822,7 @@ export function ProviderProfileCard({
                 className="secondary-button provider-refresh-button"
                 disabled={
                   busy ||
-                  !profile.enabled ||
+                  !profile.enabled && !providerDiscoveredCatalog ||
                   lacksRequiredCredential(profile, credentialConfigured)
                 }
                 onClick={() => void refreshModels()}
@@ -849,37 +870,72 @@ export function ProviderProfileCard({
             >
               {t(profile.enabled ? "providers.disable" : "providers.enable")}
             </button>
-            {defaults.map(({ capability, modelId: selectedModelId }) => (
-              <button
-                aria-label={t("providers.setDefaultNamed", {
-                  capability,
-                  model: selectedModelId,
-                  provider: profile.alias,
-                })}
-                className="secondary-button"
-                disabled={busy || !profile.enabled}
-                key={`${capability}:${selectedModelId}`}
-                onClick={() => void setDefault(capability, selectedModelId)}
-                type="button"
-              >
-                {t("providers.setDefault", { capability })}
-              </button>
-            ))}
-            {agentPlanningModels.map(({ model_id: selectedModelId }) => (
-              <button
-                aria-label={t("providers.setAgentDefaultNamed", {
-                  model: selectedModelId,
-                  provider: profile.alias,
-                })}
-                className="secondary-button"
-                disabled={busy || !profile.enabled}
-                key={`agent:${selectedModelId}`}
-                onClick={() => void setAgentDefault(selectedModelId)}
-                type="button"
-              >
-                {t("providers.setAgentDefault")}
-              </button>
-            ))}
+            {defaults.map(({ capability, models }) => {
+              const selectedModelId = models.some(({ model_id }) =>
+                model_id === selectedDefaults[capability]
+              ) ? selectedDefaults[capability]! : models[0]!.model_id;
+              return (
+                <div className="provider-default-control" key={capability}>
+                  <select
+                    aria-label={t("providers.defaultModelSelector", { capability })}
+                    disabled={busy || !profile.enabled}
+                    onChange={(event) => setSelectedDefaults((current) => ({
+                      ...current,
+                      [capability]: event.currentTarget.value,
+                    }))}
+                    value={selectedModelId}
+                  >
+                    {models.map(({ model_id }) => (
+                      <option key={model_id} value={model_id}>{model_id}</option>
+                    ))}
+                  </select>
+                  <button
+                    aria-label={t("providers.setDefaultNamed", {
+                      capability,
+                      model: selectedModelId,
+                      provider: profile.alias,
+                    })}
+                    className="secondary-button"
+                    disabled={busy || !profile.enabled}
+                    onClick={() => void setDefault(capability, selectedModelId)}
+                    type="button"
+                  >
+                    {t("providers.setDefault", { capability })}
+                  </button>
+                </div>
+              );
+            })}
+            {agentPlanningModels.length === 0 ? null : (() => {
+              const selectedModelId = agentPlanningModels.some(({ model_id }) =>
+                model_id === selectedAgentModel
+              ) ? selectedAgentModel : agentPlanningModels[0]!.model_id;
+              return (
+                <div className="provider-default-control">
+                  <select
+                    aria-label={t("providers.agentModelSelector")}
+                    disabled={busy || !profile.enabled}
+                    onChange={(event) => setSelectedAgentModel(event.currentTarget.value)}
+                    value={selectedModelId}
+                  >
+                    {agentPlanningModels.map(({ model_id }) => (
+                      <option key={model_id} value={model_id}>{model_id}</option>
+                    ))}
+                  </select>
+                  <button
+                    aria-label={t("providers.setAgentDefaultNamed", {
+                      model: selectedModelId,
+                      provider: profile.alias,
+                    })}
+                    className="secondary-button"
+                    disabled={busy || !profile.enabled}
+                    onClick={() => void setAgentDefault(selectedModelId)}
+                    type="button"
+                  >
+                    {t("providers.setAgentDefault")}
+                  </button>
+                </div>
+              );
+            })()}
             <button
               aria-label={t(confirmingRemove ? "providers.confirmRemoveNamed" : "providers.removeNamed", { provider: profile.alias })}
               className="secondary-button provider-remove-button"
@@ -909,6 +965,22 @@ export function ProviderProfileCard({
       ) : null}
     </li>
   );
+}
+
+function profileWithModels(
+  profile: RendererProviderProfile,
+  models: ModelCatalogRefresh["models"],
+): RendererProviderProfile {
+  return {
+    ...profile,
+    models: models.map((model) => ({
+      ...model,
+      adapter: { ...model.adapter },
+      capabilities: [...model.capabilities],
+      input_modalities: [...model.input_modalities],
+      output_modalities: [...model.output_modalities],
+    })),
+  };
 }
 
 function matchesVoiceCatalog(

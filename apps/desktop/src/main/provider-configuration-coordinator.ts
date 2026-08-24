@@ -389,15 +389,7 @@ export class ProviderConfigurationCoordinator {
       if (
         refreshed.profile_id !== profileId ||
         refreshed.stale !== false ||
-        this.#settings.current().snapshot_id !== current.snapshot_id ||
-        [...Object.values(current.defaults)].some((selection) =>
-          selection?.profile_id === profileId &&
-          !refreshed.models.some(({ model_id }) => model_id === selection.model_id)
-        ) ||
-        current.agent_defaults.planning?.profile_id === profileId &&
-          !refreshed.models.some(({ model_id }) =>
-            model_id === current.agent_defaults.planning?.model_id
-          )
+        this.#settings.current().snapshot_id !== current.snapshot_id
       ) {
         throw providerConfigurationFailure();
       }
@@ -867,15 +859,25 @@ function isExactModelRefreshCandidate(
   refreshed: ProviderModelCatalogRefresh,
   candidate: PreparedProviderSettingsUpdate,
 ): boolean {
+  const expectedDefaults = reconciledDefaults(
+    current,
+    profile.profile_id,
+    refreshed.models,
+  );
+  const expectedAgentDefaults = reconciledAgentDefaults(
+    current,
+    profile.profile_id,
+    refreshed.models,
+  );
   if (
     candidate.snapshot.revision !== current.revision + 1 ||
     candidate.snapshot.snapshot_id === current.snapshot_id ||
     candidate.snapshot.schema_version !== current.schema_version ||
     candidate.snapshot.profiles.length !== current.profiles.length ||
     canonicalProviderJson(candidate.snapshot.defaults) !==
-      canonicalProviderJson(current.defaults) ||
+      canonicalProviderJson(expectedDefaults) ||
     canonicalProviderJson(candidate.snapshot.agent_defaults) !==
-      canonicalProviderJson(current.agent_defaults) ||
+      canonicalProviderJson(expectedAgentDefaults) ||
     canonicalProviderJson(candidate.profile.models) !==
       canonicalProviderJson(refreshed.models)
   ) {
@@ -894,4 +896,35 @@ function isExactModelRefreshCandidate(
       canonicalProviderJson(next.models) === canonicalProviderJson(refreshed.models) &&
       canonicalProviderJson(candidate.profile) === canonicalProviderJson(next);
   });
+}
+
+function reconciledDefaults(
+  current: ProviderConfigSnapshot,
+  profileId: ProviderProfileId,
+  models: ProviderModelCatalogRefresh["models"],
+): ProviderConfigSnapshot["defaults"] {
+  return Object.fromEntries(Object.entries(current.defaults).filter(
+    ([capability, selection]) => selection?.profile_id !== profileId ||
+      models.some((model) =>
+        model.model_id === selection.model_id &&
+        model.verified &&
+        model.capabilities.some((candidate) => candidate === capability)
+      ),
+  ));
+}
+
+function reconciledAgentDefaults(
+  current: ProviderConfigSnapshot,
+  profileId: ProviderProfileId,
+  models: ProviderModelCatalogRefresh["models"],
+): ProviderConfigSnapshot["agent_defaults"] {
+  const planning = current.agent_defaults.planning;
+  return planning?.profile_id === profileId &&
+      !models.some((model) =>
+        model.model_id === planning.model_id &&
+        model.verified &&
+        model.capabilities.includes("text")
+      )
+    ? {}
+    : current.agent_defaults;
 }

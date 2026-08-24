@@ -1,4 +1,5 @@
 import type {
+  ModelDescriptor,
   ProviderConfigSnapshot,
   SafeProviderProfileV4,
 } from "@onepix/model-ports";
@@ -100,6 +101,7 @@ export function createUtilityTtsRegistration(
 
 export function createUtilityTtsVoiceCatalogSource(
   input: UtilityTtsRegistrationInput,
+  modelValue: ModelDescriptor,
 ): TtsVoiceCatalogSource | undefined {
   const snapshot = verifyProviderConfigSnapshot(input.snapshot);
   const selected = snapshot.profiles.filter(
@@ -113,12 +115,14 @@ export function createUtilityTtsVoiceCatalogSource(
   }
   const profile = assertProfileMatchesTemplate(selected[0]!);
   const binding = directTtsProtocolBindingForProfile(profile);
-  const model = profile.models.find(({ capabilities }) =>
-    capabilities.includes("speech")
+  const model = profile.models.find(({ model_id }) =>
+    model_id === modelValue.model_id
   );
   if (!profile.enabled) return undefined;
   if (
     model === undefined ||
+    canonicalProviderJson(model) !== canonicalProviderJson(modelValue) ||
+    !model.capabilities.includes("speech") ||
     input.clock === undefined ||
     input.concurrency === undefined ||
     input.http === undefined

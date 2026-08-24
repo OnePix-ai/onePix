@@ -8,6 +8,7 @@ import {
 import {
   createProfileFromTemplate,
   createTokenPlanRegistration,
+  listTokenPlanReviewedModelDescriptors,
   ProviderConcurrencyRegistry,
   type DirectMediaResourceResolver,
   type ProviderSemaphoreClock,
@@ -33,6 +34,7 @@ const PROFILE = safeProviderProfileV4Schema.parse({
   ...created,
   credential_ref: "credential_01j90000000000000000000000",
   enabled: true,
+  models: listTokenPlanReviewedModelDescriptors(),
 });
 const MODEL = PROFILE.models.find(({ model_id }) => model_id === "qwen3.8-max")!;
 

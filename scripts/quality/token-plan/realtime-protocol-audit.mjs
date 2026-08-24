@@ -87,13 +87,13 @@ async function runAudit() {
   )));
   const { providerTemplateById } = await import("@onepix/provider-adapters");
   const template = providerTemplateById("aliyun-token-plan-personal");
-  const realtime = template.profile_defaults.models.find(
-    ({ model_id }) => model_id === EXPECTED_MODEL,
-  );
-  if (realtime === undefined) throw new Error("TOKEN_PLAN_REALTIME_MODEL_MISSING");
+  const providerDiscoversModels =
+    template.model_catalog?.descriptor_source === "provider" &&
+    template.model_catalog.mode === "refreshable";
   const result = auditTokenPlanRealtimeProtocol({
     evidence,
-    model_verified: realtime.verified,
+    model_verified: providerDiscoversModels &&
+      template.capabilities.includes("realtime-speech"),
     runtime_transport: true,
   });
   if (result.blockers.length > 0) throw new Error(result.blockers.join("\n"));

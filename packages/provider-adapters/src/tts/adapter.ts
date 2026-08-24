@@ -134,7 +134,7 @@ export class DirectTtsAdapter implements SpeechSynthesisPort {
     try {
       request = pinTtsRequest(requestValue);
       if (!(signal instanceof AbortSignal)) throw invalidAdapter();
-      validateTtsRequestAuthority(this.#binding, this.#profile, request);
+      validateTtsRequestAuthority(this.#binding, this.#profile, request, this.#model);
     } catch {
       throw this.#failure(
         "CONFIG_INVALID",
@@ -178,7 +178,7 @@ export class DirectTtsAdapter implements SpeechSynthesisPort {
       input = buildTtsRequest(this.#binding, this.#profile, request, {
         deadline_at_ms: deadlineAtMs,
         now_ms: this.#dependencies.clock.now(),
-      });
+      }, this.#model);
     } catch {
       throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
     }

@@ -34,7 +34,7 @@ import {
 import {
   TOKEN_PLAN_IMAGE_PATH,
   TOKEN_PLAN_ORIGIN,
-  tokenPlanModelBindingFor,
+  tokenPlanModelBindingForDescriptor,
 } from "./catalog.js";
 import { assertTokenPlanProfile } from "./chat-request.js";
 
@@ -64,12 +64,11 @@ export class TokenPlanAsrAdapter implements AudioTranscriptionPort {
   ) {
     try {
       const profile = assertTokenPlanProfile(profileValue);
-      const binding = tokenPlanModelBindingFor(modelValue.model_id);
+      const binding = tokenPlanModelBindingForDescriptor(modelValue);
       if (
         !profile.models.some((model) =>
           canonicalProviderJson(model) === canonicalProviderJson(modelValue)
         ) ||
-        modelValue.model_id !== "qwen-audio-3.0-asr-flash" ||
         !modelValue.capabilities.includes("transcription") ||
         !binding.capabilities.includes("transcription") ||
         canonicalProviderJson(binding.input_modalities) !==

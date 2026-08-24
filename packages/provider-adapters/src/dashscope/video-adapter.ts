@@ -484,9 +484,9 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
 
   #assertConfiguration(): void {
     const tokenPlan = this.#isTokenPlan();
-    const expected = expectedProtocol(this.#model.model_id, tokenPlan);
+    const expected = expectedProtocol(this.#model, tokenPlan);
     const expectedParameters = tokenPlan
-      ? safeTokenPlanParameters(this.#model.model_id)
+      ? safeTokenPlanParameters(this.#model)
       : dashScopeVideoParameterValidator(this.#model.model_id);
     const exactIdentity = tokenPlan
       ? this.#profile.adapter.id === "aliyun-token-plan" &&
@@ -543,6 +543,9 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
 
   #assertRequest(request: VideoGenerationRequest, parameters: StrictJsonRecord): void {
     if (request.prompt.length > 5_000) throw new TypeError();
+    if (request.inputs.some(({ kind }) =>
+      !this.#binding.protocol.input_roles.includes(kind)
+    )) throw new TypeError();
     assertInputCombination(this.#protocol(), request.inputs.map((entry) => entry.kind));
     if (
       (this.#protocol() === "dashscope-video-reference" ||
@@ -693,32 +696,41 @@ function transportFailureCode(code: ProviderFailureCode): ProviderFailureCode {
   }
 }
 
-function expectedProtocol(modelId: string, tokenPlan: boolean): {
+function expectedProtocol(
+  model: Pick<ModelDescriptor, "input_modalities" | "model_id" | "version">,
+  tokenPlan: boolean,
+): {
   readonly inputRoles: readonly VideoGenerationRequest["inputs"][number]["kind"][];
   readonly protocol: DashScopeVideoProtocol;
   readonly version: string;
 } | undefined {
   if (tokenPlan) {
-    switch (modelId) {
-      case "happyhorse-1.1-i2v": return {
+    if (model.input_modalities.includes("video")) {
+      return {
+        inputRoles: [
+          ...(model.input_modalities.includes("image")
+            ? ["reference_image" as const]
+            : []),
+          "reference_video",
+        ],
+        protocol: "token-plan-video-reference",
+        version: model.version,
+      };
+    }
+    if (model.input_modalities.includes("image")) {
+      return {
         inputRoles: ["first_frame"],
         protocol: "token-plan-video-first-frame",
-        version: "2026-08-23",
+        version: model.version,
       };
-      case "happyhorse-1.1-r2v": return {
-        inputRoles: ["reference_image", "reference_video"],
-        protocol: "token-plan-video-reference",
-        version: "2026-08-23",
-      };
-      case "happyhorse-1.1-t2v": return {
-        inputRoles: [],
-        protocol: "token-plan-video-text",
-        version: "2026-08-23",
-      };
-      default: return undefined;
     }
+    return {
+      inputRoles: [],
+      protocol: "token-plan-video-text",
+      version: model.version,
+    };
   }
-  switch (modelId) {
+  switch (model.model_id) {
     case "wan2.6-i2v": return {
       inputRoles: ["first_frame"],
       protocol: "dashscope-video-legacy-first-frame",
@@ -1063,9 +1075,9 @@ function mediaConstraints(
     : undefined;
 }
 
-function safeTokenPlanParameters(modelId: string) {
+function safeTokenPlanParameters(model: ModelDescriptor) {
   try {
-    return tokenPlanVideoParameterValidator(modelId).parameters;
+    return tokenPlanVideoParameterValidator(model).parameters;
   } catch {
     return undefined;
   }

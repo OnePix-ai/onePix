@@ -4,7 +4,6 @@ import type {
   StrictJsonRecord,
 } from "@onepix/model-ports";
 
-const MODEL_ID = "qwen-audio-3.0-tts-plus";
 const VOICE = "longanhuan_v3.6";
 
 export function buildDashScopeTokenPlanTtsPayload(
@@ -12,7 +11,7 @@ export function buildDashScopeTokenPlanTtsPayload(
   request: SpeechSynthesisRequest,
 ): StrictJsonRecord {
   if (
-    model.model_id !== MODEL_ID ||
+    !model.capabilities.includes("speech") ||
     request.format !== "mp3" ||
     request.voice !== VOICE ||
     request.speed !== 1 ||
@@ -21,7 +20,7 @@ export function buildDashScopeTokenPlanTtsPayload(
     throw new TypeError("Token Plan TTS request is invalid");
   }
   return Object.freeze({
-    model: MODEL_ID,
+    model: model.model_id,
     input: Object.freeze({
       text: request.text,
       voice: VOICE,

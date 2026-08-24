@@ -27,6 +27,7 @@ import {
 } from "./provider-codecs/index.js";
 import {
   pinTtsBinding,
+  pinTtsModel,
   pinTtsProfile,
   pinTtsRequest,
 } from "./runtime-snapshot.js";
@@ -50,9 +51,15 @@ export function buildTtsRequest(
   profileValue: SafeProviderProfileV4,
   requestValue: SpeechSynthesisRequest,
   deadlineValue: TtsRequestDeadline,
+  modelValue?: ModelDescriptor,
 ): ProviderHttpRequestInput {
   try {
-    const authority = validateTtsRequestAuthority(bindingValue, profileValue, requestValue);
+    const authority = validateTtsRequestAuthority(
+      bindingValue,
+      profileValue,
+      requestValue,
+      modelValue,
+    );
     const deadline = snapshotDeadline(deadlineValue);
     const body = buildRequestBody(authority);
     const headers = requestHeaders(authority);
@@ -151,6 +158,7 @@ export function validateTtsRequestAuthority(
   bindingValue: DirectTtsProtocolBinding,
   profileValue: SafeProviderProfileV4,
   requestValue: SpeechSynthesisRequest,
+  modelValue?: ModelDescriptor,
 ): TtsRequestAuthority {
   const binding = pinTtsBinding(bindingValue);
   const profile = assertProfileMatchesTemplate(pinTtsProfile(profileValue));
@@ -178,7 +186,18 @@ export function validateTtsRequestAuthority(
     model.input_modalities.includes("text") &&
     model.output_modalities.includes("audio")
   );
-  if (matching.length !== 1 || !matching[0]!.verified) throw invalidTtsRequest();
+  const model = modelValue === undefined
+    ? matching.length === 1
+      ? matching[0]
+      : undefined
+    : pinTtsModel(modelValue);
+  if (
+    model === undefined ||
+    !model.verified ||
+    matching.filter((candidate) =>
+      canonicalProviderJson(candidate) === canonicalProviderJson(model)
+    ).length !== 1
+  ) throw invalidTtsRequest();
   if (
     (binding.request_codec === "gemini-tts" || binding.request_codec === "mimo-audio-chat") &&
     request.speed !== 1
@@ -191,7 +210,7 @@ export function validateTtsRequestAuthority(
   ) {
     throw invalidTtsRequest();
   }
-  return Object.freeze({ binding, model: matching[0]!, profile, request });
+  return Object.freeze({ binding, model, profile, request });
 }
 
 function requestTarget(authority: TtsRequestAuthority): URL {

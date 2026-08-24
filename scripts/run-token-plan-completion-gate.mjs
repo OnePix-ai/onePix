@@ -14,6 +14,8 @@ const foundationTests = [
   "packages/provider-adapters/test/token-plan-text.test.ts",
   "packages/provider-adapters/test/token-plan-vision.test.ts",
   "apps/desktop/test/provider-settings-service.test.ts",
+  "apps/desktop/test/provider-configuration-coordinator.test.ts",
+  "apps/desktop/test/provider-form-state.test.ts",
   "apps/desktop/test/utility-provider-host.test.ts",
 ];
 const mediaSpeechTests = [
@@ -21,6 +23,8 @@ const mediaSpeechTests = [
   "packages/provider-adapters/test/token-plan-image.test.ts",
   "packages/provider-adapters/test/token-plan-media-parameters.test.ts",
   "packages/provider-adapters/test/token-plan-tts.test.ts",
+  "packages/provider-adapters/test/tts-binding-catalog.test.ts",
+  "packages/provider-adapters/test/tts-request-codecs.test.ts",
   "packages/provider-adapters/test/token-plan-video.test.ts",
   "packages/pipelines/test/transcription-pipeline.test.ts",
   "apps/desktop/test/direct-media-composition.test.ts",

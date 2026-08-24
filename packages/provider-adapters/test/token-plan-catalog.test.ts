@@ -4,12 +4,17 @@ import { describe, expect, it } from "vitest";
 
 import {
   createProfileFromTemplate,
+  assertProfileMatchesTemplate,
+  createTokenPlanImageBindings,
+  createTokenPlanVisionBindings,
   listTokenPlanModelBindings,
   providerTemplateById,
   TOKEN_PLAN_ADAPTER,
   TOKEN_PLAN_CHAT_BASE_PATH,
   TOKEN_PLAN_ORIGIN,
+  parseTokenPlanModelCatalogPage,
   tokenPlanModelBindingFor,
+  tokenPlanModelBindingForDescriptor,
   tokenPlanPersonalCatalogSchema,
 } from "../src/index.js";
 
@@ -92,7 +97,7 @@ describe("Token Plan Personal catalog", () => {
     }
   });
 
-  it("ships a fixed template for Agent and Direct invocation", () => {
+  it("ships a provider-discovered template for Agent and Direct invocation", () => {
     const template = providerTemplateById("aliyun-token-plan-personal");
 
     expect(template).toMatchObject({
@@ -106,8 +111,13 @@ describe("Token Plan Personal catalog", () => {
         "realtime-speech",
       ],
       display_name: "Alibaba Cloud Model Studio Token Plan Personal",
-      editable_fields: [],
+      editable_fields: [{ kind: "model-id", name: "model_id" }],
       invocation_scopes: ["agent-interactive", "direct"],
+      model_catalog: {
+        descriptor_source: "provider",
+        max_models: 10_000,
+        mode: "refreshable",
+      },
       profile_defaults: {
         adapter: TOKEN_PLAN_ADAPTER,
         credential_kind: "bearer",
@@ -125,40 +135,77 @@ describe("Token Plan Personal catalog", () => {
       template_id: "aliyun-token-plan-personal",
       template_version: 1,
     });
-    expect(template.profile_defaults.models.map(({ model_id }) => model_id))
-      .toEqual([
-        ...TEXT_AND_VISION_MODEL_IDS.slice(0, 4),
-        "happyhorse-1.1-i2v",
-        "happyhorse-1.1-r2v",
-        "happyhorse-1.1-t2v",
-        "qwen-audio-3.0-asr-flash",
-        "qwen-audio-3.0-realtime-plus",
-        "qwen-audio-3.0-tts-plus",
-        "qwen-image-3.0-pro",
-        ...TEXT_AND_VISION_MODEL_IDS.slice(4),
-        "wan2.7-image",
-        "wan2.7-image-pro",
-      ]);
-    expect(template.profile_defaults.models.find(({ model_id }) =>
-      model_id === "qwen-audio-3.0-realtime-plus"
-    )).toMatchObject({
-      capabilities: ["realtime-speech"],
-      verified: true,
-    });
+    expect(template.profile_defaults.models).toEqual([
+      expect.objectContaining({
+        model_id: "token-plan-catalog-pending",
+        verified: false,
+      }),
+    ]);
     expect(JSON.stringify(template)).not.toContain("sk-sp-");
-    expect(Object.fromEntries(template.profile_defaults.models
-      .filter(({ managed_tools }) => managed_tools !== undefined)
-      .map(({ managed_tools, model_id }) => [model_id, managed_tools])))
-      .toEqual({
-        "qwen3.7-max": ["code_interpreter", "web_extractor", "web_search"],
-        "qwen3.7-plus": [
-          "code_interpreter",
-          "image_search",
-          "web_extractor",
-          "web_search",
-          "web_search_image",
+  });
+
+  it("maps an authenticated provider page into sorted cross-category descriptors", () => {
+    const page = parseTokenPlanModelCatalogPage(new TextEncoder().encode(JSON.stringify({
+      code: null,
+      message: null,
+      output: {
+        models: [
+          model("future-video", ["VG"], ["Text", "Image"], ["Video"]),
+          model("future-text", ["TG"], ["Text"], ["Text"], [
+            "structured-outputs",
+            "web-search",
+          ]),
+          model("qwen3.8-max", ["VU"], ["Text", "Image", "Video"], ["Text"], [
+            "structured-outputs",
+            "web-search",
+          ]),
+          model("future-image", ["IG"], ["Text", "Image"], ["Image"]),
+          model("future-asr", ["ASR"], ["Audio"], ["Text"]),
+          model("future-tts", ["TTS"], ["Text"], ["Audio"]),
+          model("future-vision", ["VU"], ["Text", "Image", "Video"], ["Text"]),
+          model(
+            "future-realtime",
+            ["Realtime-Chatting"],
+            ["Text", "Audio"],
+            ["Text", "Audio"],
+          ),
+          model("unsupported-embedding", ["TR"], ["Text"], ["Text"]),
         ],
-        "qwen3.8-max": [
+        page_no: 1,
+        page_size: 100,
+        total: 9,
+      },
+      request_id: "request-safe",
+      success: true,
+    })));
+
+    expect(page.models.map(({ model_id }) => model_id)).toEqual([
+      "future-asr",
+      "future-image",
+      "future-realtime",
+      "future-text",
+      "future-tts",
+      "future-video",
+      "future-vision",
+      "qwen3.8-max",
+    ]);
+    expect(page.models.find(({ model_id }) => model_id === "future-text"))
+      .toMatchObject({
+        capabilities: ["text"],
+        input_modalities: ["text"],
+        managed_tools: ["web_search"],
+        output_modalities: ["text", "json"],
+        verified: true,
+      });
+    expect(page.models.find(({ model_id }) => model_id === "future-vision"))
+      .toMatchObject({ capabilities: ["text", "vision"] });
+    expect(page.models.find(({ model_id }) => model_id === "future-realtime"))
+      .toMatchObject({ capabilities: ["realtime-speech"] });
+    const discoveredManaged = page.models.find(({ model_id }) =>
+      model_id === "qwen3.8-max"
+    );
+    expect(discoveredManaged).toMatchObject({
+        managed_tools: [
           "code_interpreter",
           "image_search",
           "web_extractor",
@@ -166,6 +213,115 @@ describe("Token Plan Personal catalog", () => {
           "web_search_image",
         ],
       });
+    expect(tokenPlanModelBindingForDescriptor(discoveredManaged!).protocols)
+      .toContain("responses");
+    expect(page.total).toBe(9);
+  });
+
+  it("infers callable capabilities when provider catalog rows omit capabilities", () => {
+    const page = parseTokenPlanModelCatalogPage(new TextEncoder().encode(JSON.stringify({
+      output: {
+        models: [
+          modelWithoutCapabilities("modality-text", ["Text"], ["Text"]),
+          modelWithoutCapabilities("modality-vision", ["Text", "Image"], ["Text"]),
+          modelWithoutCapabilities("modality-image", ["Text"], ["Image"]),
+          modelWithoutCapabilities("modality-video", ["Text", "Image"], ["Video"]),
+          modelWithoutCapabilities("modality-asr", ["Audio"], ["Text"]),
+          modelWithoutCapabilities("modality-tts", ["Text"], ["Audio"]),
+          modelWithoutCapabilities(
+            "modality-realtime",
+            ["Text", "Audio"],
+            ["Text", "Audio"],
+          ),
+        ],
+        page_no: 1,
+        page_size: 100,
+        total: 7,
+      },
+      success: true,
+    })));
+
+    expect(Object.fromEntries(page.models.map(({ capabilities, model_id }) => [
+      model_id,
+      capabilities,
+    ]))).toEqual({
+      "modality-asr": ["transcription"],
+      "modality-image": ["image"],
+      "modality-realtime": ["realtime-speech"],
+      "modality-text": ["text"],
+      "modality-tts": ["speech"],
+      "modality-video": ["video"],
+      "modality-vision": ["text", "vision"],
+    });
+  });
+
+  it("derives generic image protocol and reference roles from discovered modalities", () => {
+    const page = parseTokenPlanModelCatalogPage(new TextEncoder().encode(JSON.stringify({
+      output: {
+        models: [
+          model("future-image-edit", ["IG"], ["Text", "Image"], ["Image"]),
+          model("future-image-text", ["IG"], ["Text"], ["Image"]),
+        ],
+        page_no: 1,
+        page_size: 100,
+        total: 2,
+      },
+      success: true,
+    })));
+    const created = createProfileFromTemplate({
+      alias: "Future image catalog",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      template_id: "aliyun-token-plan-personal",
+    });
+    const profile = assertProfileMatchesTemplate({ ...created, models: page.models });
+
+    expect(createTokenPlanImageBindings(profile).map(({ protocol }) => ({
+      input_roles: protocol.input_roles,
+      model_id: protocol.model_id,
+      protocol: protocol.protocol,
+    }))).toEqual([
+      {
+        input_roles: ["reference_image"],
+        model_id: "future-image-edit",
+        protocol: "token-plan-image-sync",
+      },
+      {
+        input_roles: [],
+        model_id: "future-image-text",
+        protocol: "token-plan-image-sync",
+      },
+    ]);
+  });
+
+  it("registers a discovered video-input vision model without inventing image input", () => {
+    const page = parseTokenPlanModelCatalogPage(new TextEncoder().encode(JSON.stringify({
+      output: {
+        models: [model(
+          "future-video-vision",
+          ["VU"],
+          ["Text", "Video"],
+          ["Text"],
+        )],
+        page_no: 1,
+        page_size: 100,
+        total: 1,
+      },
+      success: true,
+    })));
+    const created = createProfileFromTemplate({
+      alias: "Future video vision catalog",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      template_id: "aliyun-token-plan-personal",
+    });
+    const profile = assertProfileMatchesTemplate({ ...created, models: page.models });
+
+    expect(createTokenPlanVisionBindings(profile).map(({ protocol }) => ({
+      input_roles: protocol.input_roles,
+      model_id: protocol.model_id,
+    }))).toEqual([{
+      input_roles: ["reference_video"],
+      model_id: "future-video-vision",
+    }]);
   });
 
   it("creates a disabled immutable profile without editable authority", () => {
@@ -191,3 +347,36 @@ describe("Token Plan Personal catalog", () => {
       .toThrowError(new TypeError("Unknown Token Plan model"));
   });
 });
+
+function model(
+  id: string,
+  capabilities: readonly string[],
+  requestModality: readonly string[],
+  responseModality: readonly string[],
+  features: readonly string[] = [],
+) {
+  return {
+    capabilities,
+    features,
+    inference_metadata: {
+      request_modality: requestModality,
+      response_modality: responseModality,
+    },
+    model: id,
+  };
+}
+
+function modelWithoutCapabilities(
+  id: string,
+  requestModality: readonly string[],
+  responseModality: readonly string[],
+) {
+  return {
+    features: [],
+    inference_metadata: {
+      request_modality: requestModality,
+      response_modality: responseModality,
+    },
+    model: id,
+  };
+}

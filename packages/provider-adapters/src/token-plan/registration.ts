@@ -24,8 +24,9 @@ import {
 } from "../llm/adapter.js";
 import { pinLlmModel } from "../llm/runtime-snapshot.js";
 import { assertTokenPlanProfile } from "./chat-request.js";
-import { tokenPlanModelBindingFor } from "./catalog.js";
+import { tokenPlanModelBindingForDescriptor } from "./catalog.js";
 import {
+  TokenPlanModelCatalogClient,
   TokenPlanTextAdapter,
   type TokenPlanTextAdapterDependencies,
 } from "./text-adapter.js";
@@ -44,6 +45,7 @@ import {
 } from "../dashscope/video-adapter.js";
 import {
   tokenPlanImageParameterValidator,
+  tokenPlanImageProtocolFamily,
   tokenPlanVideoParameterValidator,
 } from "./media-parameters.js";
 import {
@@ -91,12 +93,22 @@ export function createTokenPlanVisionBindings(
     return Object.freeze(profile.models
       .filter((model) => model.capabilities.includes("vision"))
       .map((model) => {
-        const catalog = tokenPlanModelBindingFor(model.model_id);
+        const catalog = tokenPlanModelBindingForDescriptor(model);
         if (
           !catalog.capabilities.includes("vision") ||
-          canonicalProviderJson(catalog.input_modalities) !==
-            canonicalProviderJson(["text", "image", "video"])
+          !catalog.input_modalities.includes("text") ||
+          !catalog.input_modalities.some((modality) =>
+            modality === "image" || modality === "video"
+          )
         ) throw invalidRegistration();
+        const inputRoles = [
+          ...(catalog.input_modalities.includes("image")
+            ? ["reference_image" as const]
+            : []),
+          ...(catalog.input_modalities.includes("video")
+            ? ["reference_video" as const]
+            : []),
+        ];
         return createDirectMediaModelBinding({
           model,
           parameters: createDirectMediaParameterValidator({}),
@@ -104,7 +116,7 @@ export function createTokenPlanVisionBindings(
           protocol: createDirectMediaProtocolBinding({
             adapter: profile.adapter,
             capability: "vision",
-            input_roles: ["reference_image", "reference_video"],
+            input_roles: inputRoles,
             model_id: model.model_id,
             model_version: model.version,
             operation: "token-plan-vision",
@@ -130,8 +142,11 @@ export function createTokenPlanImageBindings(
     return Object.freeze(profile.models
       .filter((model) => model.capabilities.includes("image"))
       .map((model) => {
-        const parameters = tokenPlanImageParameterValidator(model.model_id);
-        const qwen = model.model_id === "qwen-image-3.0-pro";
+        const parameters = tokenPlanImageParameterValidator(model);
+        const family = tokenPlanImageProtocolFamily(model);
+        const inputRoles = model.input_modalities.includes("image")
+          ? ["reference_image" as const]
+          : [];
         return createDirectMediaModelBinding({
           model,
           parameters,
@@ -139,14 +154,16 @@ export function createTokenPlanImageBindings(
           protocol: createDirectMediaProtocolBinding({
             adapter: profile.adapter,
             capability: "image",
-            input_roles: ["reference_image"],
+            input_roles: inputRoles,
             model_id: model.model_id,
             model_version: model.version,
             operation: "token-plan-image",
             output_policy: "dashscope-managed",
-            protocol: qwen
+            protocol: family === "qwen"
               ? "token-plan-qwen-image-sync"
-              : "token-plan-wan-image-sync",
+              : family === "wan"
+              ? "token-plan-wan-image-sync"
+              : "token-plan-image-sync",
             provider_id: profile.provider_id,
             submission: "synchronous",
             supports_cancel: false,
@@ -167,12 +184,12 @@ export function createTokenPlanVideoBindings(
     return Object.freeze(profile.models
       .filter((model) => model.capabilities.includes("video"))
       .map((model) => {
-        const authority = tokenPlanVideoParameterValidator(model.model_id);
-        const protocol = model.model_id === "happyhorse-1.1-t2v"
-          ? "token-plan-video-text"
-          : model.model_id === "happyhorse-1.1-i2v"
-            ? "token-plan-video-first-frame"
-            : "token-plan-video-reference";
+        const authority = tokenPlanVideoParameterValidator(model);
+        const protocol = authority.input_roles.includes("reference_video")
+          ? "token-plan-video-reference"
+          : authority.input_roles.includes("first_frame")
+          ? "token-plan-video-first-frame"
+          : "token-plan-video-text";
         return createDirectMediaModelBinding({
           model,
           parameters: authority.parameters,
@@ -215,7 +232,6 @@ export function createTokenPlanRegistration(
       ...createTokenPlanVideoBindings(profile),
     ]);
     if (
-      profile.models.length !== 17 ||
       profile.models.some((model) =>
         model.adapter.id !== profile.adapter.id ||
         model.adapter.version !== profile.adapter.version ||
@@ -233,18 +249,50 @@ export function createTokenPlanRegistration(
       throw invalidRegistration();
     }
     const profileJson = canonicalProviderJson(profile);
-    const firstModel = profile.models[0]!;
-    return Object.freeze({
-      connection: profile.enabled
-        ? Object.freeze({
-          mode: "remote-safe" as const,
-          probe: (signal: AbortSignal) => new TokenPlanTextAdapter(
+    const connection = Object.freeze({
+      mode: "remote-safe" as const,
+      probe: (signal: AbortSignal) => new TokenPlanModelCatalogClient(
+        profile,
+        dependencies,
+      ).testConnection(signal),
+    });
+    const pendingModel = profile.models.length === 1 &&
+        profile.models[0]?.verified === false
+      ? profile.models[0]
+      : undefined;
+    if (pendingModel !== undefined) {
+      if (!pendingModel.capabilities.includes("text")) throw invalidRegistration();
+      return Object.freeze({
+        connection,
+        createText(modelValue: ModelDescriptor, context: ProviderAdapterContext) {
+          const model = assertOperationalContext(
+            context,
+            modelValue,
             profile,
-            firstModel,
+            profileJson,
             dependencies,
-          ).testConnection(signal),
-        })
-        : Object.freeze({ mode: "local-validation" as const }),
+          );
+          return new TokenPlanTextAdapter(profile, model, dependencies);
+        },
+        descriptor: Object.freeze({
+          adapter: profile.adapter,
+          capabilities: Object.freeze(["text"] as const),
+          config_schema_version: 1 as const,
+          display_name: profile.display_name,
+          provider_id: profile.provider_id,
+          transport_kinds: Object.freeze(["https"] as const),
+        }),
+        directMediaBindings: Object.freeze([]),
+        dispose() {},
+        models: profile.models,
+        profile_id: profile.profile_id,
+      });
+    }
+    const profileCapabilities = new Set(profile.models.flatMap(
+      ({ capabilities }) => capabilities,
+    ));
+    const registration = {
+      connection,
       createText(modelValue: ModelDescriptor, context: ProviderAdapterContext) {
         const model = assertOperationalContext(
           context,
@@ -285,7 +333,7 @@ export function createTokenPlanRegistration(
         if (
           input.realtime === undefined ||
           !model.capabilities.includes("realtime-speech") ||
-          model.model_id !== "qwen-audio-3.0-realtime-plus"
+          !model.verified
         ) throw invalidRegistration();
         return new TokenPlanRealtimeAdapter(profile, model, input.realtime);
       },
@@ -303,7 +351,7 @@ export function createTokenPlanRegistration(
         if (
           input.speech === undefined ||
           !model.capabilities.includes("speech") ||
-          model.model_id !== "qwen-audio-3.0-tts-plus"
+          !model.verified
         ) throw invalidRegistration();
         const direct = new DirectTtsAdapter(
           profile,
@@ -337,7 +385,7 @@ export function createTokenPlanRegistration(
         );
         if (
           !model.capabilities.includes("transcription") ||
-          model.model_id !== "qwen-audio-3.0-asr-flash"
+          !model.verified
         ) throw invalidRegistration();
         return new TokenPlanAsrAdapter(profile, model, {
           clock: input.clock,
@@ -428,7 +476,7 @@ export function createTokenPlanRegistration(
       },
       descriptor: Object.freeze({
         adapter: profile.adapter,
-        capabilities: Object.freeze([
+        capabilities: Object.freeze(([
           "text",
           "vision",
           "image",
@@ -436,7 +484,7 @@ export function createTokenPlanRegistration(
           "speech",
           "transcription",
           "realtime-speech",
-        ] as const),
+        ] as const).filter((capability) => profileCapabilities.has(capability))),
         config_schema_version: 1 as const,
         display_name: profile.display_name,
         provider_id: profile.provider_id,
@@ -446,6 +494,36 @@ export function createTokenPlanRegistration(
       dispose() {},
       models: profile.models,
       profile_id: profile.profile_id,
+    } satisfies ProviderAdapterRegistration;
+    const {
+      createImage,
+      createManagedText,
+      createRealtimeSpeech,
+      createSpeech,
+      createText,
+      createTranscription,
+      createVideo,
+      createVision,
+      ...baseRegistration
+    } = registration;
+    return Object.freeze({
+      ...baseRegistration,
+      ...(profileCapabilities.has("image") ? { createImage } : {}),
+      ...(profile.models.some(({ managed_tools }) =>
+          managed_tools !== undefined && managed_tools.length > 0
+        )
+        ? { createManagedText }
+        : {}),
+      ...(profileCapabilities.has("realtime-speech")
+        ? { createRealtimeSpeech }
+        : {}),
+      ...(profileCapabilities.has("speech") ? { createSpeech } : {}),
+      ...(profileCapabilities.has("text") ? { createText } : {}),
+      ...(profileCapabilities.has("transcription")
+        ? { createTranscription }
+        : {}),
+      ...(profileCapabilities.has("video") ? { createVideo } : {}),
+      ...(profileCapabilities.has("vision") ? { createVision } : {}),
     });
   } catch {
     throw invalidRegistration();
@@ -459,10 +537,9 @@ function pinBindings(
     const pinned = bindings.map((binding) =>
       verifyDirectMediaModelBinding(binding)
     );
-    if (
-      pinned.length !== 9 ||
-      new Set(pinned.map(directMediaModelBindingKey)).size !== pinned.length
-    ) throw invalidRegistration();
+    if (new Set(pinned.map(directMediaModelBindingKey)).size !== pinned.length) {
+      throw invalidRegistration();
+    }
     return Object.freeze(pinned);
   } catch {
     throw invalidRegistration();

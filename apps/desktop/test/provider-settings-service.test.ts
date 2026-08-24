@@ -991,6 +991,11 @@ describe("PersistentProviderSettingsService", () => {
       profile_id: created.profile.profile_id,
     });
     await service.commitPrepared(defaulted.prepared_settings_id);
+    const agentDefaulted = await service.prepareSetAgentDefault({
+      model_id: "current-model",
+      profile_id: created.profile.profile_id,
+    });
+    await service.commitPrepared(agentDefaulted.prepared_settings_id);
     const before = service.current();
     const siblingBefore = before.profiles.find(
       ({ profile_id }) => profile_id === sibling.profile.profile_id,
@@ -1006,6 +1011,7 @@ describe("PersistentProviderSettingsService", () => {
     );
 
     expect(refreshed.snapshot.defaults).toEqual(before.defaults);
+    expect(refreshed.snapshot.agent_defaults).toEqual(before.agent_defaults);
     expect(refreshed.snapshot.profiles.find(
       ({ profile_id }) => profile_id === sibling.profile.profile_id,
     )).toEqual(siblingBefore);
@@ -1013,10 +1019,13 @@ describe("PersistentProviderSettingsService", () => {
     expect(service.current()).toBe(before);
     await service.discardPrepared(refreshed.prepared_settings_id);
 
-    await expect(service.prepareModelRefresh(created.profile.profile_id, [{
+    const reconciled = await service.prepareModelRefresh(created.profile.profile_id, [{
       ...enabled.profile.models[0]!,
       model_id: "different-model",
-    }])).rejects.toMatchObject({ code: "PROVIDER_MODEL_REFRESH_INVALID" });
+    }]);
+    expect(reconciled.snapshot.defaults).toEqual({});
+    expect(reconciled.snapshot.agent_defaults).toEqual({});
+    await service.discardPrepared(reconciled.prepared_settings_id);
     expect(service.current()).toBe(before);
   });
 

@@ -14,7 +14,10 @@ import {
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import { pinLlmModel } from "../llm/runtime-snapshot.js";
-import { TOKEN_PLAN_ORIGIN, tokenPlanModelBindingFor } from "./catalog.js";
+import {
+  TOKEN_PLAN_ORIGIN,
+  tokenPlanModelBindingForDescriptor,
+} from "./catalog.js";
 import {
   decodeTokenPlanRealtimeHandshake,
   decodeTokenPlanRealtimeServerEvent,
@@ -62,7 +65,7 @@ export class TokenPlanRealtimeAdapter implements RealtimeSpeechPort {
       const profile = safeProviderProfileV4Schema.parse(profileValue) as SafeProviderProfileV4;
       const model = pinLlmModel(modelValue);
       const matches = profile.models.filter(({ model_id }) => model_id === model.model_id);
-      const binding = tokenPlanModelBindingFor(model.model_id);
+      const binding = tokenPlanModelBindingForDescriptor(model);
       if (
         profile.adapter.id !== "aliyun-token-plan" ||
         profile.adapter.version !== "1.0.0" ||

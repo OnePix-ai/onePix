@@ -11,6 +11,7 @@ import {
   buildTtsRequest,
   createProfileFromTemplate,
   directTtsProtocolBindingForProfile,
+  listTokenPlanReviewedModelDescriptors,
   type DirectTtsProtocolBinding,
 } from "../src/index.js";
 
@@ -54,6 +55,13 @@ function profileFor(templateId: string): SafeProviderProfileV4 {
       : { credential_ref: CREDENTIAL_REF }),
     enabled: true,
     endpoint,
+    ...(templateId === "aliyun-token-plan"
+      ? {
+          models: listTokenPlanReviewedModelDescriptors().filter((model) =>
+            model.capabilities.includes("speech")
+          ),
+        }
+      : {}),
   }) as SafeProviderProfileV4;
 }
 

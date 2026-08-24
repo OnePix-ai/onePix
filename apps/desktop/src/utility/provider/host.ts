@@ -37,6 +37,7 @@ import {
   ImmutableProviderRegistrySnapshot,
   ProviderConcurrencyRegistry,
   ProviderRegistryManager,
+  TokenPlanModelCatalogClient,
   providerTemplateById,
   runningHubProviderDigest,
   runningHubSourceWorkflowDigest,
@@ -781,7 +782,7 @@ function buildRegistry(
         ...(directSpeech === undefined ? {} : { http: directSpeech.http }),
         profile,
         snapshot,
-      });
+      }, profile.models[0]!);
       if (voiceCatalog !== undefined) {
         const model = profile.models[0];
         if (model === undefined) throw new TypeError("Direct Speech model is unavailable");
@@ -882,16 +883,22 @@ function buildRegistry(
         throw new TypeError("Direct media provider composition is unavailable");
       }
       const tokenPlan = identity === "aliyun-token-plan@1.0.0";
-      const directSpeech = tokenPlan && profile.enabled
+      const speechEnabled = tokenPlan && profile.enabled && profile.models.some(
+        ({ capabilities }) => capabilities.includes("speech"),
+      );
+      const realtimeEnabled = tokenPlan && profile.enabled && profile.models.some(
+        ({ capabilities }) => capabilities.includes("realtime-speech"),
+      );
+      const directSpeech = speechEnabled
         ? dependencies.directSpeech
         : undefined;
-      const directRealtime = tokenPlan && profile.enabled
+      const directRealtime = realtimeEnabled
         ? dependencies.directRealtime
         : undefined;
-      if (tokenPlan && profile.enabled && directSpeech === undefined) {
+      if (speechEnabled && directSpeech === undefined) {
         throw new TypeError("Token Plan Speech dependencies are unavailable");
       }
-      if (tokenPlan && profile.enabled && directRealtime === undefined) {
+      if (realtimeEnabled && directRealtime === undefined) {
         throw new TypeError("Token Plan realtime dependencies are unavailable");
       }
       registration = directMedia.createRegistration({
@@ -903,20 +910,32 @@ function buildRegistry(
         snapshot,
         ...(directSpeech === undefined ? {} : { speech: directSpeech }),
       });
-      if (tokenPlan && directSpeech !== undefined) {
-        const voiceCatalog = createUtilityTtsVoiceCatalogSource({
+      if (tokenPlan) {
+        const catalog = new TokenPlanModelCatalogClient(profile, {
           clock: dependencies.clock,
           concurrency,
-          http: directSpeech.http,
-          profile,
-          snapshot,
+          http,
+          snapshot_id: snapshot.snapshot_id,
         });
-        if (voiceCatalog !== undefined) {
-          const speechModel = profile.models.find(({ capabilities }) =>
-            capabilities.includes("speech")
-          );
-          if (speechModel === undefined) {
-            throw new TypeError("Token Plan Speech model is unavailable");
+        modelRefreshers.set(
+          profile.profile_id,
+          (signal) => catalog.refreshModels(signal),
+        );
+      }
+      if (tokenPlan && directSpeech !== undefined) {
+        const speechModels = profile.models.filter(({ capabilities, verified }) =>
+          verified && capabilities.includes("speech")
+        );
+        for (const speechModel of speechModels) {
+          const voiceCatalog = createUtilityTtsVoiceCatalogSource({
+            clock: dependencies.clock,
+            concurrency,
+            http: directSpeech.http,
+            profile,
+            snapshot,
+          }, speechModel);
+          if (voiceCatalog === undefined) {
+            throw new TypeError("Token Plan Speech voice catalog is unavailable");
           }
           voiceCatalogs.set(
             voiceCatalogKey(profile.profile_id, speechModel.model_id),

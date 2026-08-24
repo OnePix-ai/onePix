@@ -4,6 +4,7 @@ import type {
 import {
   credentialPurposeSchema,
   credentialRefSchema,
+  modelIdSchema,
 } from "@onepix/model-ports";
 import type {
   TokenPlanRealtimeSocket,
@@ -12,8 +13,7 @@ import type {
 } from "@onepix/provider-adapters";
 import WebSocket from "ws";
 
-const REALTIME_TARGET =
-  "wss://token-plan.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model=qwen-audio-3.0-realtime-plus";
+const REALTIME_ORIGIN = "wss://token-plan.cn-beijing.maas.aliyuncs.com";
 const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 const MAX_QUEUED_FRAMES = 128;
 
@@ -239,7 +239,11 @@ function validateOpenInput(input: TokenPlanRealtimeSocketOpenInput): void {
     input.connect_timeout_ms < 1 ||
     input.connect_timeout_ms > 120_000 ||
     !(input.target instanceof URL) ||
-    input.target.href !== REALTIME_TARGET ||
+    input.target.origin !== REALTIME_ORIGIN ||
+    input.target.pathname !== "/api-ws/v1/realtime" ||
+    [...input.target.searchParams.keys()].some((key) => key !== "model") ||
+    input.target.searchParams.getAll("model").length !== 1 ||
+    !modelIdSchema.safeParse(input.target.searchParams.get("model")).success ||
     credentialRefSchema.safeParse(input.credential?.credential_ref).success !== true ||
     credentialPurposeSchema.safeParse(input.credential?.purpose).success !== true ||
     input.credential.purpose.authorization !== "bearer" ||

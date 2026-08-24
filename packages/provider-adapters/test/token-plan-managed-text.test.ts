@@ -9,6 +9,7 @@ import {
 import {
   createProfileFromTemplate,
   createTokenPlanRegistration,
+  listTokenPlanReviewedModelDescriptors,
   ProviderConcurrencyRegistry,
   TOKEN_PLAN_ORIGIN,
   type DirectMediaResourceResolver,
@@ -68,6 +69,7 @@ const PROFILE = safeProviderProfileV4Schema.parse({
   ...baseProfile,
   credential_ref: CREDENTIAL_REF,
   enabled: true,
+  models: listTokenPlanReviewedModelDescriptors(),
 });
 const MODEL = PROFILE.models.find(({ model_id }) => model_id === "qwen3.8-max")!;
 const REQUEST: ManagedTextGenerationRequest = {

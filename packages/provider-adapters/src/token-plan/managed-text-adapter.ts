@@ -40,7 +40,7 @@ import { assertTokenPlanProfile } from "./chat-request.js";
 import {
   TOKEN_PLAN_CHAT_BASE_PATH,
   TOKEN_PLAN_ORIGIN,
-  tokenPlanModelBindingFor,
+  tokenPlanModelBindingForDescriptor,
 } from "./catalog.js";
 import {
   decodeAlibabaResponsesResponse,
@@ -76,7 +76,7 @@ export class TokenPlanManagedTextAdapter implements ManagedTextGenerationPort {
       const matches = profile.models.filter(({ model_id }) =>
         model_id === model.model_id
       );
-      const binding = tokenPlanModelBindingFor(model.model_id);
+      const binding = tokenPlanModelBindingForDescriptor(model);
       if (
         matches.length !== 1 ||
         canonicalProviderJson(matches[0]) !== canonicalProviderJson(model) ||

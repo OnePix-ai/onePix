@@ -557,30 +557,28 @@ implements PersistentProviderSettingsServiceContract {
         ...current,
         models,
       }, template);
-      for (const selection of Object.values(this.#current.defaults)) {
-        if (
-          selection?.profile_id === profileId &&
-          !models.some(({ model_id }) => model_id === selection.model_id)
-        ) {
-          throw invalidSettings();
-        }
-      }
+      const defaults = Object.fromEntries(Object.entries(this.#current.defaults).filter(
+        ([capability, selection]) => selection?.profile_id !== profileId ||
+          models.some((model) =>
+            model.model_id === selection.model_id &&
+            model.verified &&
+            model.capabilities.some((candidate) => candidate === capability)
+          ),
+      ));
       const planning = this.#current.agent_defaults.planning;
-      if (
+      const planningRemoved =
         planning?.profile_id === profileId &&
         !models.some((model) =>
           model.model_id === planning.model_id &&
           model.verified &&
           model.capabilities.includes("text")
-        )
-      ) {
-        throw invalidSettings();
-      }
+        );
+      const agentDefaults = planningRemoved ? {} : this.#current.agent_defaults;
       const profiles = [...this.#current.profiles];
       profiles[existingIndex] = profile;
       return this.#prepareCandidate(profile, {
-        agent_defaults: this.#current.agent_defaults,
-        defaults: this.#current.defaults,
+        agent_defaults: agentDefaults,
+        defaults,
         profiles,
         revision: this.#current.revision + 1,
         schema_version: 5,

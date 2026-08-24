@@ -507,6 +507,7 @@ function deepFreeze<Value>(value: Value): Value {
 }
 
 const providerModelCatalogSchema = z.object({
+  descriptor_source: z.literal("provider").optional(),
   max_models: z.literal(10_000),
   mode: z.literal("refreshable"),
 }).strict();
@@ -675,6 +676,7 @@ export interface ProviderTemplate {
   readonly editable_fields: readonly ProviderEditableField[];
   readonly invocation_scopes: readonly ProviderInvocationScope[];
   readonly model_catalog?: Readonly<{
+    readonly descriptor_source?: "provider";
     readonly max_models: 10_000;
     readonly mode: "refreshable";
   }>;

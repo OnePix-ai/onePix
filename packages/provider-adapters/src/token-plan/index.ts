@@ -10,21 +10,29 @@ export {
 } from "./asr-adapter.js";
 export {
   listTokenPlanModelBindings,
+  listTokenPlanReviewedModelDescriptors,
   TOKEN_PLAN_ADAPTER,
   TOKEN_PLAN_CHAT_BASE_PATH,
+  TOKEN_PLAN_CATALOG_VERSION,
   TOKEN_PLAN_IMAGE_PATH,
   TOKEN_PLAN_ORIGIN,
+  TOKEN_PLAN_PENDING_MODEL_ID,
   TOKEN_PLAN_TASK_PATH,
   TOKEN_PLAN_TTS_PATH,
   TOKEN_PLAN_VIDEO_PATH,
   tokenPlanModelBindingFor,
+  tokenPlanModelBindingForDescriptor,
   tokenPlanPersonalTemplate,
+  parseTokenPlanModelCatalogPage,
+  type TokenPlanModelCatalogPage,
 } from "./catalog.js";
 export {
   tokenPlanImageParameterValidator,
+  tokenPlanImageProtocolFamily,
   tokenPlanTtsParameterValidator,
   tokenPlanVideoParameterValidator,
   type TokenPlanVideoParameterAuthority,
+  type TokenPlanImageProtocolFamily,
 } from "./media-parameters.js";
 export {
   tokenPlanHarnessToolSchema,
@@ -77,6 +85,7 @@ export {
   type CreateTokenPlanRegistrationInput,
 } from "./registration.js";
 export {
+  TokenPlanModelCatalogClient,
   TokenPlanTextAdapter,
   type TokenPlanTextAdapterDependencies,
 } from "./text-adapter.js";

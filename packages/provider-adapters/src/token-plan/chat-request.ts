@@ -16,7 +16,7 @@ import type {
 import {
   TOKEN_PLAN_CHAT_BASE_PATH,
   TOKEN_PLAN_ORIGIN,
-  tokenPlanModelBindingFor,
+  tokenPlanModelBindingForDescriptor,
 } from "./catalog.js";
 
 export interface TokenPlanRequestDeadline {
@@ -57,7 +57,7 @@ export function validateTokenPlanTextAuthority(
     ) {
       throw invalidRequest();
     }
-    const binding = tokenPlanModelBindingFor(model.model_id);
+    const binding = tokenPlanModelBindingForDescriptor(model);
     if (
       !binding.protocols.includes("chat-completions") ||
       canonicalProviderJson(binding.capabilities) !==

@@ -21,6 +21,10 @@ const electronViteConfig = join(
   "electron.vite.config.ts",
 );
 const expectedSpeechProviderSources = Object.freeze([
+  "packages/provider-adapters/src/token-plan/asr-adapter.ts",
+  "packages/provider-adapters/src/token-plan/asr-codec.ts",
+  "packages/provider-adapters/src/token-plan/realtime-adapter.ts",
+  "packages/provider-adapters/src/token-plan/realtime-codec.ts",
   "packages/provider-adapters/src/speech/contracts.ts",
   "packages/provider-adapters/src/speech/edge-registration.ts",
   "packages/provider-adapters/src/speech/index.ts",
@@ -40,6 +44,7 @@ const expectedSpeechProviderSources = Object.freeze([
   "packages/provider-adapters/src/tts/provider-codecs/mimo-tts.ts",
   "packages/provider-adapters/src/tts/provider-codecs/minimax-tts.ts",
   "packages/provider-adapters/src/tts/provider-codecs/openai-speech.ts",
+  "packages/provider-adapters/src/tts/provider-codecs/dashscope-token-plan.ts",
   "packages/provider-adapters/src/tts/registration.ts",
   "packages/provider-adapters/src/tts/request.ts",
   "packages/provider-adapters/src/tts/response.ts",

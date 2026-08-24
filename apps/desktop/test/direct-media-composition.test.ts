@@ -15,6 +15,7 @@ import {
   dashScopeVideoParameterValidator,
   dashScopeVisionParameterValidator,
   klingVideoParameterValidator,
+  listTokenPlanReviewedModelDescriptors,
   openAiImageParameterValidator,
   ProviderConcurrencyRegistry,
   seedanceVideoParameterValidator,
@@ -203,7 +204,7 @@ describe("Utility direct-media composition", () => {
       snapshot: selectedSnapshot,
     });
 
-    expect(registration.directMediaBindings).toHaveLength(9);
+    expect(registration.directMediaBindings).toHaveLength(0);
     expect(createMaterializer).not.toHaveBeenCalled();
   });
 
@@ -370,6 +371,7 @@ function tokenPlanProfile(): SafeProviderProfileV4 {
     ...created,
     credential_ref: CREDENTIAL_REF,
     enabled: true,
+    models: listTokenPlanReviewedModelDescriptors(),
   });
 }
 

@@ -11,9 +11,11 @@ import {
   createTtsVoiceCatalogSource,
   directTtsProtocolBindingForProfile,
   ProviderConcurrencyRegistry,
+  listTokenPlanReviewedModelDescriptors,
   type DirectSpeechAudioFinalizerPort,
   type DirectTtsHttpTransport,
   type ProviderSemaphoreClock,
+  validateTtsRequestAuthority,
 } from "../src/index.js";
 import type {
   ProviderHttpRequestInput,
@@ -44,6 +46,7 @@ const profile = safeProviderProfileV4Schema.parse({
   }),
   credential_ref: CREDENTIAL_REF,
   enabled: true,
+  models: listTokenPlanReviewedModelDescriptors(),
 });
 const model = profile.models.find(({ model_id }) =>
   model_id === "qwen-audio-3.0-tts-plus"
@@ -62,7 +65,7 @@ function request(overrides: Partial<SpeechSynthesisRequest> = {}): SpeechSynthes
   };
 }
 
-function fixture() {
+function fixture(profileValue = profile, modelValue = model) {
   const clock = new Clock();
   const concurrency = new ProviderConcurrencyRegistry(clock);
   const llmRequest = vi.fn(async (): Promise<ProviderHttpResponse> => {
@@ -103,7 +106,7 @@ function fixture() {
     clock,
     concurrency,
     http: llmHttp,
-    profile,
+    profile: profileValue,
     snapshot_id: SNAPSHOT_ID,
     speech: {
       finalizer: { finalize },
@@ -116,10 +119,10 @@ function fixture() {
   });
   const createSpeech = registration.createSpeech;
   if (createSpeech === undefined) throw new TypeError("missing speech factory");
-  const adapter = createSpeech(model, {
+  const adapter = createSpeech(modelValue, {
     concurrency,
     http: llmHttp,
-    profile,
+    profile: profileValue,
     snapshot_id: SNAPSHOT_ID,
   });
   return {
@@ -161,6 +164,33 @@ describe("Token Plan TTS", () => {
       sample_rate: 24_000,
     });
     expect(result).not.toHaveProperty("bytes");
+  });
+
+  it("pins the selected model when a refreshed catalog exposes multiple TTS models", async () => {
+    const future = {
+      ...model,
+      model_id: "qwen-audio-4.0-tts-plus",
+    };
+    const profileWithTwoTtsModels = safeProviderProfileV4Schema.parse({
+      ...profile,
+      models: [...profile.models, future].sort((left, right) =>
+        left.model_id.localeCompare(right.model_id, "en")
+      ),
+    });
+    const current = fixture(profileWithTwoTtsModels, future);
+
+    expect(() => validateTtsRequestAuthority(
+      directTtsProtocolBindingForProfile(profileWithTwoTtsModels),
+      profileWithTwoTtsModels,
+      request(),
+      future,
+    )).not.toThrow();
+
+    await current.adapter.synthesize(request(), new AbortController().signal);
+
+    expect(new TextDecoder().decode(current.speechRequests[0]?.body)).toContain(
+      '"model":"qwen-audio-4.0-tts-plus"',
+    );
   });
 
   it("rejects unreviewed voices before transport", async () => {

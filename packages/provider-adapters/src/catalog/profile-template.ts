@@ -468,6 +468,28 @@ function matchesTemplateModels(
     ) {
       return false;
     }
+    if (template.model_catalog.descriptor_source === "provider") {
+      let previous: string | undefined;
+      for (const model of models) {
+        if (previous !== undefined && previous >= model.model_id) return false;
+        const pending = sameJson(model, expected);
+        if (
+          !pending &&
+          (model.adapter.id !== expected.adapter.id ||
+            model.adapter.version !== expected.adapter.version ||
+            model.provider_id !== expected.provider_id ||
+            model.version !== expected.version ||
+            !model.verified ||
+            !model.capabilities.every((capability) =>
+              template.capabilities.includes(capability)
+            ))
+        ) {
+          return false;
+        }
+        previous = model.model_id;
+      }
+      return true;
+    }
     let previous: string | undefined;
     for (const model of models) {
       if (previous !== undefined && previous >= model.model_id) return false;

@@ -181,12 +181,13 @@ function snapshot(selected: SafeProviderProfileV4): ProviderConfigSnapshot {
 }
 
 function binding(selected: ModelDescriptor) {
-  const authority = tokenPlanVideoParameterValidator(selected.model_id);
-  const protocol = selected.model_id === "happyhorse-1.1-t2v"
-    ? "token-plan-video-text"
-    : selected.model_id === "happyhorse-1.1-i2v"
+  const authority = tokenPlanVideoParameterValidator(selected);
+  const protocol = authority.input_roles.includes("reference_video") ||
+      authority.input_roles.includes("reference_image")
+    ? "token-plan-video-reference"
+    : authority.input_roles.includes("first_frame")
       ? "token-plan-video-first-frame"
-      : "token-plan-video-reference";
+      : "token-plan-video-text";
   return createDirectMediaModelBinding({
     model: selected,
     parameters: authority.parameters,
@@ -430,6 +431,44 @@ describe("Token Plan Video adapter", () => {
       input: expectedInput,
       model: modelId,
     });
+  });
+
+  it("accepts only the provider-reported role for a dynamic video-only model", async () => {
+    const authority = tokenPlanVideoParameterValidator({
+      capabilities: ["video"],
+      input_modalities: ["text", "video"],
+      model_id: "future-video-reference",
+    });
+    const selected: ModelDescriptor = {
+      ...model("happyhorse-1.1-t2v"),
+      input_modalities: ["text", "video"],
+      model_id: "future-video-reference",
+      parameter_schema: authority.parameters.parameter_schema,
+      version: "provider-discovered",
+    };
+    const http = new Http(accepted(), succeeded());
+    const { adapter } = adapterFor(selected, http);
+
+    await adapter.generate(request(selected, {
+      inputs: [resource("reference_video")],
+    }), new AbortController().signal);
+
+    expect(http.requests[0]!.json).toMatchObject({
+      input: {
+        media: [{
+          type: "reference_video",
+          url: "data:video/mp4;base64,Ag==",
+        }],
+        prompt: "motion",
+      },
+      model: "future-video-reference",
+    });
+    await expect(adapter.generate(request(selected, {
+      inputs: [resource("reference_image")],
+    }), new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID" },
+    });
+    expect(http.requests).toHaveLength(2);
   });
 
   it("resumes a persisted provider task without resubmitting or resolving inputs", async () => {

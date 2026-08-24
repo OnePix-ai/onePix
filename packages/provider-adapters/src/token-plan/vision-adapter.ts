@@ -36,7 +36,7 @@ import type {
 import {
   TOKEN_PLAN_CHAT_BASE_PATH,
   TOKEN_PLAN_ORIGIN,
-  tokenPlanModelBindingFor,
+  tokenPlanModelBindingForDescriptor,
 } from "./catalog.js";
 import { assertTokenPlanProfile } from "./chat-request.js";
 import { tokenPlanChatCompletionSchema } from "./chat-response.js";
@@ -85,7 +85,14 @@ export class TokenPlanVisionAdapter implements VisionAnalysisPort {
         binding.protocol.submission !== "synchronous" ||
         binding.protocol.supports_cancel ||
         canonicalProviderJson(binding.protocol.input_roles) !==
-          canonicalProviderJson(["reference_image", "reference_video"]) ||
+          canonicalProviderJson([
+            ...(modelValue.input_modalities.includes("image")
+              ? ["reference_image"]
+              : []),
+            ...(modelValue.input_modalities.includes("video")
+              ? ["reference_video"]
+              : []),
+          ]) ||
         Reflect.ownKeys(binding.parameters.parse({})).length !== 0
       ) {
         throw invalidAdapter();
@@ -282,7 +289,7 @@ export class TokenPlanVisionAdapter implements VisionAnalysisPort {
   }
 
   #assertSelection(request: VisionAnalysisRequest): void {
-    const binding = tokenPlanModelBindingFor(this.#model.model_id);
+    const binding = tokenPlanModelBindingForDescriptor(this.#model);
     if (
       !this.#profile.enabled ||
       this.#profile.credential_ref === undefined ||

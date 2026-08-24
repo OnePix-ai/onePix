@@ -548,11 +548,12 @@ function createModelRefreshHarness() {
     schema_version: 5,
   });
   let current = oldSnapshot;
+  let expectedRefreshedModels = refreshedModels;
   let activeSnapshotId: ProviderSnapshotId | null = oldSnapshot.snapshot_id;
   const settings = {
     async commitPrepared() {
       events.push("settings.commit");
-      current = newSnapshot;
+      current = this.candidate.snapshot;
       return this.candidate;
     },
     current: () => current,
@@ -567,7 +568,7 @@ function createModelRefreshHarness() {
     async prepareModelRefresh(profileId: ProviderProfileId, models: unknown) {
       events.push("settings.prepare-models");
       expect(profileId).toBe(profile.profile_id);
-      expect(models).toEqual(refreshedModels);
+      expect(models).toEqual(expectedRefreshedModels);
       return this.candidate;
     },
     async prepareUpsert() {
@@ -578,18 +579,18 @@ function createModelRefreshHarness() {
     activeSnapshotId: () => activeSnapshotId,
     async activatePrepared() {
       events.push("utility.activate");
-      activeSnapshotId = newSnapshot.snapshot_id;
-      return { snapshot_id: newSnapshot.snapshot_id };
+      activeSnapshotId = settings.candidate.snapshot.snapshot_id;
+      return { snapshot_id: settings.candidate.snapshot.snapshot_id };
     },
     async discardPrepared() {
       events.push("utility.discard");
     },
     async prepareSnapshot(value: ProviderConfigSnapshot) {
       events.push("utility.prepare");
-      expect(value).toEqual(newSnapshot);
+      expect(value).toEqual(settings.candidate.snapshot);
       return {
         prepared_id: "model-refresh-utility-candidate",
-        snapshot_id: newSnapshot.snapshot_id,
+        snapshot_id: settings.candidate.snapshot.snapshot_id,
       };
     },
     async refreshModels(profileId: ProviderProfileId) {
@@ -622,6 +623,26 @@ function createModelRefreshHarness() {
     profile,
     refreshedModels,
     settings,
+    setRefreshCandidate(
+      models: typeof refreshedModels,
+      defaults: ProviderConfigSnapshot["defaults"],
+      agentDefaults: ProviderConfigSnapshot["agent_defaults"] = {},
+    ) {
+      expectedRefreshedModels = models;
+      const nextProfile = { ...profile, models };
+      const snapshot = createProviderConfigSnapshot({
+        agent_defaults: agentDefaults,
+        defaults,
+        profiles: [nextProfile, sibling],
+        revision: oldSnapshot.revision + 1,
+        schema_version: 5,
+      });
+      settings.candidate = {
+        prepared_settings_id: "model-refresh-settings-candidate",
+        profile: nextProfile,
+        snapshot,
+      };
+    },
     sibling,
     utility,
   };
@@ -1440,26 +1461,36 @@ describe("ProviderConfigurationCoordinator", () => {
     expect(prepareCalls).toBe(0);
   });
 
-  it("fails a model refresh that omits the current default before persistence or activation", async () => {
+  it("atomically clears a default whose model disappeared during refresh", async () => {
     const harness = createModelRefreshHarness();
+    const removedModels = [{
+      ...harness.refreshedModels[0]!,
+      model_id: "different-model",
+    }];
+    harness.setRefreshCandidate(removedModels, {});
     harness.utility.refreshModels = async (profileId: ProviderProfileId) => {
       harness.events.push("utility.refresh-models");
       return {
-        models: [{
-          ...harness.refreshedModels[0]!,
-          model_id: "different-model",
-        }],
+        models: removedModels,
         profile_id: profileId,
         stale: false as const,
       };
     };
 
     await expect(harness.coordinator.refreshModels(harness.profile.profile_id))
-      .rejects.toThrow("Provider configuration update failed");
+      .resolves.toMatchObject({ models: removedModels, stale: false });
 
-    expect(harness.events).toEqual(["utility.refresh-models"]);
-    expect(harness.settings.current()).toEqual(harness.oldSnapshot);
-    expect(harness.coordinator.isReady(harness.oldSnapshot.snapshot_id)).toBe(true);
+    expect(harness.events).toEqual([
+      "utility.refresh-models",
+      "settings.prepare-models",
+      "utility.prepare",
+      "settings.commit",
+      "utility.activate",
+    ]);
+    expect(harness.settings.current().defaults).toEqual({});
+    expect(harness.coordinator.isReady(
+      harness.settings.current().snapshot_id,
+    )).toBe(true);
   });
 
   it("discards a forged model refresh candidate before Utility prepare or persistence", async () => {

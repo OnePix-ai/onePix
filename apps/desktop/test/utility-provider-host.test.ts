@@ -17,7 +17,9 @@ import {
   createProviderConfigSnapshot,
   listTtsProviderBindings,
   listLlmProtocolBindings,
+  listTokenPlanReviewedModelDescriptors,
   ProviderConcurrencyRegistry,
+  tokenPlanImageParameterValidator,
   type DirectSpeechAudioFinalizerPort,
   type DirectMediaTaskRecovery,
   type DirectTtsHttpTransport,
@@ -675,6 +677,139 @@ describe("UtilityProviderHost", () => {
     expect(clock.timeoutCalls).toBe(0);
   });
 
+  it("discovers Token Plan models for a disabled credentialed profile with one safe GET", async () => {
+    const created = createProfileFromTemplate({
+      alias: "Token Plan Personal",
+      profile_id: PROFILE_ID,
+      template_id: "aliyun-token-plan-personal",
+    });
+    const profile = assertProfileMatchesTemplate({
+      ...created,
+      credential_ref: "credential_01j00000000000000000000000",
+    });
+    const active = createProviderConfigSnapshot({
+      agent_defaults: {},
+      defaults: {},
+      profiles: [profile],
+      revision: 2,
+      schema_version: 5,
+    });
+    const http = new ScriptedHttp();
+    http.operation = async () => ({
+      body: new TextEncoder().encode(JSON.stringify({
+        code: null,
+        message: null,
+        output: {
+          models: [{
+            capabilities: ["TG"],
+            features: ["structured-outputs"],
+            inference_metadata: {
+              request_modality: ["Text"],
+              response_modality: ["Text"],
+            },
+            model: "qwen-future-text",
+          }],
+          page_no: 1,
+          page_size: 100,
+          total: 1,
+        },
+        request_id: "request-safe",
+        success: true,
+      })),
+      headers: {},
+      status: 200,
+    });
+    const { host } = hostHarness({ http, withTokenPlanDirectMedia: true });
+    await host.applyStartupSnapshot(active);
+
+    const refreshed = await host.refreshModels(
+      profile.profile_id,
+      new AbortController().signal,
+    );
+
+    expect(refreshed.models).toEqual([
+      expect.objectContaining({
+        capabilities: ["text"],
+        model_id: "qwen-future-text",
+        output_modalities: ["text", "json"],
+        verified: true,
+      }),
+    ]);
+    expect(http.requests).toHaveLength(1);
+    expect(http.requests[0]).toMatchObject({
+      method: "GET",
+      operation: "read",
+      origin: "https://token-plan.cn-beijing.maas.aliyuncs.com",
+      path: "/api/v1/models",
+    });
+  });
+
+  it("keeps catalog discovery available for a media-only Token Plan profile", async () => {
+    const created = createProfileFromTemplate({
+      alias: "Token Plan Media",
+      profile_id: PROFILE_ID,
+      template_id: "aliyun-token-plan-personal",
+    });
+    const profile = assertProfileMatchesTemplate({
+      ...created,
+      credential_ref: "credential_01j00000000000000000000000",
+      models: [{
+        ...created.models[0]!,
+        capabilities: ["image"],
+        input_modalities: ["text"],
+        model_id: "future-image-only",
+        output_modalities: ["image"],
+        parameter_schema: tokenPlanImageParameterValidator({
+          capabilities: ["image"],
+          input_modalities: ["text"],
+          model_id: "future-image-only",
+        }).parameter_schema,
+        verified: true,
+      }],
+    });
+    const active = createProviderConfigSnapshot({
+      agent_defaults: {},
+      defaults: {},
+      profiles: [profile],
+      revision: 3,
+      schema_version: 5,
+    });
+    const http = new ScriptedHttp();
+    http.operation = async () => ({
+      body: new TextEncoder().encode(JSON.stringify({
+        output: {
+          models: [{
+            capabilities: ["IG"],
+            features: [],
+            inference_metadata: {
+              request_modality: ["Text"],
+              response_modality: ["Image"],
+            },
+            model: "future-image-only",
+          }],
+          page_no: 1,
+          page_size: 100,
+          total: 1,
+        },
+        success: true,
+      })),
+      headers: {},
+      status: 200,
+    });
+    const { host } = hostHarness({ http, withTokenPlanDirectMedia: true });
+    await host.applyStartupSnapshot(active);
+
+    await expect(host.refreshModels(
+      profile.profile_id,
+      new AbortController().signal,
+    )).resolves.toMatchObject({
+      models: [expect.objectContaining({
+        capabilities: ["image"],
+        model_id: "future-image-only",
+      })],
+    });
+  });
+
   it("composes Token Plan Text, Speech, and ASR into Direct and Agent leases", async () => {
     const created = createProfileFromTemplate({
       alias: "My Token Plan",
@@ -685,6 +820,7 @@ describe("UtilityProviderHost", () => {
       ...created,
       credential_ref: "credential_01j00000000000000000000000",
       enabled: true,
+      models: listTokenPlanReviewedModelDescriptors(),
     });
     const selection = {
       model_id: "qwen3.8-max",
@@ -827,6 +963,48 @@ describe("UtilityProviderHost", () => {
     agent.release();
     expect(http.requests).toHaveLength(1);
     expect(speechRequests).toHaveLength(1);
+  });
+
+  it("registers a separate built-in voice catalog for every discovered Token Plan TTS model", async () => {
+    const created = createProfileFromTemplate({
+      alias: "Token Plan Speech",
+      profile_id: PROFILE_ID,
+      template_id: "aliyun-token-plan-personal",
+    });
+    const reviewedSpeech = listTokenPlanReviewedModelDescriptors().find(
+      ({ capabilities }) => capabilities.includes("speech"),
+    )!;
+    const futureSpeech = {
+      ...reviewedSpeech,
+      model_id: "qwen-audio-future-tts",
+    };
+    const profile = assertProfileMatchesTemplate({
+      ...created,
+      credential_ref: "credential_01j00000000000000000000000",
+      enabled: true,
+      models: [reviewedSpeech, futureSpeech],
+    });
+    const configured = createProviderConfigSnapshot({
+      agent_defaults: {},
+      defaults: {},
+      profiles: [profile],
+      revision: 80,
+      schema_version: 5,
+    });
+    const { host } = hostHarness({ withTokenPlanDirectMedia: true });
+
+    await host.applyStartupSnapshot(configured);
+
+    for (const speechModel of profile.models) {
+      await expect(host.listVoices(profile.profile_id, speechModel.model_id))
+        .resolves.toMatchObject({
+          catalog: {
+            model_id: speechModel.model_id,
+            voices: [{ voice_id: "longanhuan_v3.6" }],
+          },
+          custom_voice_id_allowed: false,
+        });
+    }
   });
 
   it("validates dormant direct TTS profiles without constructing Speech resources", async () => {

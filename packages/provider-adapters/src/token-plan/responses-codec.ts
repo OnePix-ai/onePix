@@ -16,7 +16,7 @@ import { z } from "zod";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import { parseBoundedProviderJson } from "../llm/response.js";
-import { tokenPlanModelBindingFor } from "./catalog.js";
+import { tokenPlanModelBindingForDescriptor } from "./catalog.js";
 
 const safeCount = z.number().int().safe().nonnegative();
 const responseUsageSchema = z.object({
@@ -181,7 +181,7 @@ function validateAuthority(
 } {
   const request = managedTextGenerationRequestSchema.parse(requestValue);
   const model = modelDescriptor(modelValue);
-  const binding = tokenPlanModelBindingFor(model.model_id);
+  const binding = tokenPlanModelBindingForDescriptor(model);
   if (
     model.adapter.id !== "aliyun-token-plan" ||
     model.adapter.version !== "1.0.0" ||

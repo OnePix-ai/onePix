@@ -10,36 +10,27 @@ import {
 } from "@onepix/provider-adapters";
 
 describe("Alibaba Token Plan Personal cross-category profile", () => {
-  it("creates one fixed Agent and Direct profile spanning every reviewed category", () => {
+  it("creates a pending Agent and Direct profile that requires provider discovery", () => {
     const template = providerTemplateById("aliyun-token-plan-personal");
     const profile = createProfileFromTemplate({
       alias: "Personal Token Plan",
       profile_id: "provider_profile_01j00000000000000000000000",
       template_id: template.template_id,
     });
-    const realtime = profile.models.find(({ model_id }) =>
-      model_id === "qwen-audio-3.0-realtime-plus"
-    );
-
     expect(template.invocation_scopes).toEqual(["agent-interactive", "direct"]);
-    expect(template.editable_fields).toEqual([]);
+    expect(template.model_catalog).toEqual({
+      descriptor_source: "provider",
+      max_models: 10_000,
+      mode: "refreshable",
+    });
     expect(profile.endpoint.origin).toBe(TOKEN_PLAN_ORIGIN);
     expect(profile.enabled).toBe(false);
-    expect(profile.models).toHaveLength(17);
-    expect(new Set(profile.models.flatMap(({ capabilities }) => capabilities)))
-      .toEqual(new Set([
-        "image",
-        "realtime-speech",
-        "speech",
-        "text",
-        "transcription",
-        "video",
-        "vision",
-      ]));
-    expect(realtime).toMatchObject({
-      capabilities: ["realtime-speech"],
-      verified: true,
-    });
+    expect(profile.models).toEqual([
+      expect.objectContaining({
+        model_id: "token-plan-catalog-pending",
+        verified: false,
+      }),
+    ]);
   });
 
   it("binds Harness only to compatible text models and keeps Direct available", () => {

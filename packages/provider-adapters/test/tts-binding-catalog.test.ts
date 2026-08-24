@@ -199,6 +199,12 @@ describe("reviewed TTS provider binding catalog", () => {
       const speechModels = template?.profile_defaults.models.filter((model) =>
         model.capabilities.includes("speech")
       );
+      if (template?.model_catalog?.descriptor_source === "provider") {
+        expect(template.profile_defaults.models).toEqual([
+          expect.objectContaining({ verified: false }),
+        ]);
+        continue;
+      }
       expect(speechModels).toHaveLength(1);
       expect(speechModels?.[0]).toMatchObject({
         capabilities: ["speech"],

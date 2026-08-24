@@ -5,7 +5,10 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { providerTemplateById } from "@onepix/provider-adapters";
+import {
+  listTokenPlanReviewedModelDescriptors,
+  providerTemplateById,
+} from "@onepix/provider-adapters";
 
 import type { OnePixApi } from "../src/preload/api.js";
 import { ProviderSettings } from
@@ -230,11 +233,11 @@ const TOKEN_PLAN_TEMPLATE = providerTemplateById(
 const TOKEN_PLAN_PROFILE = profile({
   ...TOKEN_PLAN_TEMPLATE.profile_defaults,
   alias: "My Token Plan",
-  connection_mode: "local-validation",
+  connection_mode: "remote-safe",
   credential_configured: true,
   display_name: TOKEN_PLAN_TEMPLATE.display_name,
   enabled: true,
-  models: TOKEN_PLAN_TEMPLATE.profile_defaults.models.map((model) => ({
+  models: listTokenPlanReviewedModelDescriptors().map((model) => ({
     ...model,
     capabilities: [...model.capabilities],
     input_modalities: [...model.input_modalities],
@@ -635,9 +638,19 @@ describe("ProviderSettings Token Plan Personal", () => {
     expect(screen.getAllByText(
       /text, vision, image, video, speech, transcription, realtime-speech/u,
     )).toHaveLength(1);
-    expect(screen.getByText("qwen-audio-3.0-realtime-plus")).toBeDefined();
+    expect(screen.getAllByText("qwen-audio-3.0-realtime-plus").length)
+      .toBeGreaterThan(0);
     expect(screen.queryByText(/protocol verification required/iu)).toBeNull();
 
+    expect(screen.getAllByText("Set default: text", { selector: "button" }))
+      .toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /Agent planning model/u }))
+      .toHaveLength(1);
+
+    await userEvent.selectOptions(
+      screen.getByLabelText("Agent planning model"),
+      "qwen3.8-max",
+    );
     await userEvent.click(screen.getByRole("button", {
       name: "Set My Token Plan / qwen3.8-max as the Agent planning model",
     }));
@@ -646,6 +659,18 @@ describe("ProviderSettings Token Plan Personal", () => {
       profile_id: TOKEN_PLAN_PROFILE.profile_id,
     });
     expect(fixture.setDefault).not.toHaveBeenCalled();
+  });
+
+  it("uses Test to authenticate and replace the pending catalog without generation", async () => {
+    const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+    await userEvent.click(screen.getByRole("button", { name: "Test My Token Plan" }));
+
+    expect(fixture.refreshModels).toHaveBeenCalledWith(TOKEN_PLAN_PROFILE.profile_id);
+    expect(fixture.test).not.toHaveBeenCalled();
+    expect(await screen.findByText("Connection successful")).toBeDefined();
   });
 });
 
@@ -685,8 +710,8 @@ describe("ProviderSettings model refresh", () => {
 
     expect(fixture.refreshModels).toHaveBeenCalledWith(refreshableProfile.profile_id);
     expect(await screen.findByText("Models refreshed")).toBeDefined();
-    expect(screen.getByText("alpha-model")).toBeDefined();
-    expect(screen.getByText("current-model")).toBeDefined();
+    expect(screen.getAllByText("alpha-model").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("current-model").length).toBeGreaterThan(0);
     expect(screen.queryByLabelText("Model ID")).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
@@ -863,14 +888,15 @@ describe("ProviderSettings direct media profiles", () => {
         .toBeDefined();
     }
     await userEvent.click(screen.getByRole("button", { name: "OpenAI Image" }));
-    expect(screen.getByText("gpt-image-2")).toBeDefined();
+    expect(screen.getAllByText("gpt-image-2").length).toBeGreaterThan(0);
     expect(screen.queryByLabelText("Model ID")).toBeNull();
     expect(screen.getByRole("button", { name: "Test OpenAI Image" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", {
       name: "DashScope Direct Media",
     }));
-    expect(screen.getByText("wan2.7-t2v-2026-06-12")).toBeDefined();
+    expect(screen.getAllByText("wan2.7-t2v-2026-06-12").length)
+      .toBeGreaterThan(0);
     expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
     expect(document.querySelector("dialog")).toBeNull();
   });

@@ -71,6 +71,14 @@ export function ProviderAddForm({
     canonicalAlias !== undefined &&
     !collision &&
     providerFieldsValid(selectedTemplate, values);
+  const editorTemplate = selectedTemplate?.model_catalog?.descriptor_source === "provider"
+    ? {
+        ...selectedTemplate,
+        editable_fields: selectedTemplate.editable_fields.filter(
+          (field) => field.kind !== "model-id",
+        ),
+      }
+    : selectedTemplate;
 
   const updateValue = (name: string, value: ProviderFieldValue): void => {
     setValues((current) => ({ ...current, [name]: value }));
@@ -145,10 +153,10 @@ export function ProviderAddForm({
             value={alias}
           />
         </label>
-        {selectedTemplate === undefined ? null : (
+        {editorTemplate === undefined ? null : (
           <ProviderEditableFields
             onChange={updateValue}
-            template={selectedTemplate}
+            template={editorTemplate}
             values={values}
           />
         )}

@@ -273,7 +273,11 @@ export function providerCreateCommand(
 ): ProviderCreateCommand {
   return {
     alias,
-    ...providerEditableCommandFields(template, values, true),
+    ...providerEditableCommandFields(
+      template,
+      values,
+      template.model_catalog?.descriptor_source !== "provider",
+    ),
     template_id: template.template_id,
   };
 }

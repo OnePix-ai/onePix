@@ -5,7 +5,7 @@ import {
 import {
   decodeAlibabaResponsesResponse,
   encodeAlibabaResponsesRequest,
-  tokenPlanPersonalTemplate,
+  listTokenPlanReviewedModelDescriptors,
 } from "@onepix/provider-adapters";
 import { describe, expect, it } from "vitest";
 
@@ -13,7 +13,7 @@ const PROFILE_ID = "provider_profile_01j00000000000000000000000";
 const TASK_ID = "task_token_plan_managed_text";
 
 function model(modelId = "qwen3.8-max"): ModelDescriptor {
-  return tokenPlanPersonalTemplate().profile_defaults.models.find(
+  return listTokenPlanReviewedModelDescriptors().find(
     ({ model_id }) => model_id === modelId,
   )!;
 }

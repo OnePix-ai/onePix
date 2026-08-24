@@ -62,6 +62,25 @@ describe("Token Plan media parameter authority", () => {
       .toThrow();
   });
 
+  it("derives dynamic video reference roles independently from provider modalities", () => {
+    const videoOnly = tokenPlanVideoParameterValidator({
+      capabilities: ["video"],
+      input_modalities: ["text", "video"],
+      model_id: "future-video-reference",
+    });
+    const imageAndVideo = tokenPlanVideoParameterValidator({
+      capabilities: ["video"],
+      input_modalities: ["text", "image", "video"],
+      model_id: "future-multimodal-reference",
+    });
+
+    expect(videoOnly.input_roles).toEqual(["reference_video"]);
+    expect(imageAndVideo.input_roles).toEqual([
+      "reference_image",
+      "reference_video",
+    ]);
+  });
+
   it("fixes the Personal-plan TTS wire format, rate, and voice", () => {
     const validator = tokenPlanTtsParameterValidator(
       "qwen-audio-3.0-tts-plus",
@@ -73,6 +92,7 @@ describe("Token Plan media parameter authority", () => {
     });
     expect(() => validator.parse({ format: "wav" })).toThrow();
     expect(() => validator.parse({ sample_rate: 16_000 })).toThrow();
-    expect(() => tokenPlanTtsParameterValidator("qwen-audio-tts")).toThrow();
+    expect(tokenPlanTtsParameterValidator("qwen-audio-tts").parse({}))
+      .toMatchObject({ format: "mp3", sample_rate: 24_000 });
   });
 });

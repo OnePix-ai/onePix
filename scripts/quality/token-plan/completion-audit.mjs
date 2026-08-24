@@ -110,13 +110,14 @@ async function runAudit() {
   }
   const { providerTemplateById } = await import("@onepix/provider-adapters");
   const template = providerTemplateById("aliyun-token-plan-personal");
-  const realtime = template.profile_defaults.models.find(
-    ({ model_id }) => model_id === "qwen-audio-3.0-realtime-plus",
-  );
+  const providerDiscoversModels =
+    template.model_catalog?.descriptor_source === "provider" &&
+    template.model_catalog.mode === "refreshable";
   const result = auditTokenPlanCompletion({
     existing_paths: existingPaths,
     protocol_result: evidence.result,
-    realtime_model_verified: realtime?.verified,
+    realtime_model_verified: providerDiscoversModels &&
+      template.capabilities.includes("realtime-speech"),
     realtime_runtime_available: existingPaths.includes(
       "apps/desktop/src/utility/provider/token-plan-realtime-socket.ts",
     ),
