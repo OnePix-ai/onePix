@@ -339,211 +339,85 @@ const tokenPlanHarnessTools = new Set<TokenPlanHarnessTool>([
   "web_search_image",
 ]);
 
-const providerCatalogModelSchema = z.object({
-  capabilities: z.array(z.string().min(1).max(64)).max(32).optional(),
-  features: z.array(z.string().min(1).max(64)).max(32).optional(),
-  inference_metadata: z.object({
-    request_modality: z.array(z.string().min(1).max(32)).max(8),
-    response_modality: z.array(z.string().min(1).max(32)).max(8),
-  }).passthrough().optional(),
-  model: modelIdSchema,
+const tokenPlanOpenAiModelSchema = z.object({
+  id: modelIdSchema,
+  object: z.literal("model"),
+  owned_by: z.string().min(1).max(256).optional(),
 }).passthrough();
 
-const providerCatalogPageSchema = z.object({
-  output: z.object({
-    models: z.array(providerCatalogModelSchema).max(10_000),
-    page_no: z.number().int().positive(),
-    page_size: z.number().int().positive().max(10_000),
-    total: z.number().int().nonnegative().max(10_000),
-  }).passthrough(),
-  success: z.literal(true),
+const tokenPlanOpenAiCatalogSchema = z.object({
+  data: z.array(tokenPlanOpenAiModelSchema).min(1).max(10_000),
+  object: z.literal("list"),
 }).passthrough();
 
-export interface TokenPlanModelCatalogPage {
-  readonly model_ids: readonly string[];
-  readonly models: readonly ModelDescriptor[];
-  readonly page_no: number;
-  readonly page_size: number;
-  readonly received: number;
-  readonly total: number;
-}
+const nativeOnlyReviewedModelIds = Object.freeze([
+  "deepseek-v4-pro-0813",
+  "happyhorse-1.1-i2v",
+  "happyhorse-1.1-r2v",
+  "happyhorse-1.1-t2v",
+  "qwen-audio-3.0-asr-flash",
+  "qwen-image-3.0-pro",
+] as const);
 
-export function parseTokenPlanModelCatalogPage(
+export function parseTokenPlanOpenAiModelCatalog(
   body: Uint8Array,
-): TokenPlanModelCatalogPage {
-  const parsed = providerCatalogPageSchema.parse(parseBoundedProviderJson(body));
-  const seenIds = new Set<string>();
+): readonly ModelDescriptor[] {
+  const parsed = tokenPlanOpenAiCatalogSchema.parse(
+    parseBoundedProviderJson(body),
+  );
   const byId = new Map<string, ModelDescriptor>();
-  for (const source of parsed.output.models) {
-    if (seenIds.has(source.model)) throw new TypeError("Duplicate Token Plan model");
-    seenIds.add(source.model);
-    const model = descriptorFromProviderModel(source);
-    if (model !== undefined) byId.set(model.model_id, model);
+  for (const source of parsed.data) {
+    if (byId.has(source.id)) throw new TypeError("Duplicate Token Plan model");
+    byId.set(source.id, descriptorForDiscoveredModel(source.id));
   }
-  return Object.freeze({
-    model_ids: Object.freeze(parsed.output.models.map(({ model }) => model)),
-    models: Object.freeze([...byId.values()].sort((left, right) =>
-      left.model_id.localeCompare(right.model_id, "en")
-    )),
-    page_no: parsed.output.page_no,
-    page_size: parsed.output.page_size,
-    received: parsed.output.models.length,
-    total: parsed.output.total,
-  });
+  for (const modelId of nativeOnlyReviewedModelIds) {
+    const modelBinding = bindingsByModelId.get(modelId);
+    if (modelBinding === undefined) throw new TypeError("Unknown Token Plan model");
+    byId.set(modelId, descriptor(modelBinding));
+  }
+  return Object.freeze([...byId.values()].sort((left, right) =>
+    left.model_id.localeCompare(right.model_id, "en")
+  ));
 }
 
-function descriptorFromProviderModel(
-  source: z.infer<typeof providerCatalogModelSchema>,
-): ModelDescriptor | undefined {
-  const capabilities = providerCapabilities(
-    source.capabilities ?? [],
-    source.inference_metadata?.request_modality ?? [],
-    source.inference_metadata?.response_modality ?? [],
-  );
-  if (capabilities.length === 0) return undefined;
-  const inputModalities = providerModalities(
-    source.inference_metadata?.request_modality ?? [],
-  );
-  const outputModalities = providerModalities(
-    source.inference_metadata?.response_modality ?? [],
-  );
-  const defaults = defaultModalities(capabilities);
-  const managedTools = capabilities.includes("text")
-    ? providerManagedTools(source.model, source.features ?? [])
-    : [];
+function descriptorForDiscoveredModel(modelId: string): ModelDescriptor {
+  const reviewed = bindingsByModelId.get(modelId);
+  if (reviewed !== undefined) return descriptor(reviewed);
+  const capabilities = inferCapabilitiesFromModelId(modelId);
+  const modalities = defaultModalities(capabilities);
   const preliminary = modelDescriptorSchema.parse({
     adapter: TOKEN_PLAN_ADAPTER,
     capabilities,
-    input_modalities: inputModalities.length === 0
-      ? defaults.input
-      : inputModalities,
-    ...(managedTools.length === 0 ? {} : { managed_tools: managedTools }),
-    model_id: source.model,
-    output_modalities: outputModalities.length === 0
-      ? defaults.output
-      : outputModalities,
+    input_modalities: modalities.input,
+    model_id: modelId,
+    output_modalities: modalities.output,
     parameter_schema: TOKEN_PLAN_PARAMETER_SCHEMA,
     provider_id: TOKEN_PLAN_PROVIDER_ID,
     verified: true,
     version: TOKEN_PLAN_CATALOG_VERSION,
   });
-  const output = preliminary.capabilities.includes("text") &&
-      (source.features ?? []).includes("structured-outputs") &&
-      !preliminary.output_modalities.includes("json")
-    ? modelDescriptorSchema.parse({
-        ...preliminary,
-        output_modalities: [...preliminary.output_modalities, "json"],
-      })
-    : preliminary;
-  const modelBinding = tokenPlanModelBindingForDescriptor(output);
   return modelDescriptorSchema.parse({
-    ...output,
-    parameter_schema: parameterSchemaFor(modelBinding),
+    ...preliminary,
+    parameter_schema: parameterSchemaFor(
+      tokenPlanModelBindingForDescriptor(preliminary),
+    ),
   });
 }
 
-function providerManagedTools(
+function inferCapabilitiesFromModelId(
   modelId: string,
-  features: readonly string[],
-): readonly TokenPlanHarnessTool[] {
-  const reviewed = bindingsByModelId.get(modelId);
-  const tools = new Set<TokenPlanHarnessTool>(reviewed?.harness_tools ?? []);
-  const featureTools: Readonly<Record<string, TokenPlanHarnessTool>> = {
-    "code-interpreter": "code_interpreter",
-    code_interpreter: "code_interpreter",
-    "image-search": "image_search",
-    image_search: "image_search",
-    "web-extractor": "web_extractor",
-    web_extractor: "web_extractor",
-    "web-search": "web_search",
-    web_search: "web_search",
-    "web-search-image": "web_search_image",
-    web_search_image: "web_search_image",
-  };
-  for (const feature of features) {
-    const tool = featureTools[feature];
-    if (tool !== undefined) tools.add(tool);
-  }
-  return [...tools].sort((left, right) => left.localeCompare(right, "en"));
-}
-
-function providerCapabilities(
-  raw: readonly string[],
-  request: readonly string[],
-  response: readonly string[],
-): ProviderCapability[] {
-  const values = new Set(raw);
-  const input = new Set(request.map((value) => value.toLowerCase()));
-  const output = new Set(response.map((value) => value.toLowerCase()));
-  const capabilities = new Set<ProviderCapability>();
-  if (values.has("TG") || values.has("Reasoning")) capabilities.add("text");
-  if (values.has("VU")) {
-    capabilities.add("text");
-    capabilities.add("vision");
-  }
-  if (values.has("IG")) capabilities.add("image");
-  if (values.has("VG")) capabilities.add("video");
-  if (values.has("ASR") || values.has("Realtime-ASR")) {
-    capabilities.add("transcription");
-  }
-  if (values.has("TTS") || values.has("Realtime-Text-to-Speech")) {
-    capabilities.add("speech");
-  }
-  if (
-    [...values].some((value) => value.startsWith("Realtime-")) &&
-    input.has("audio") &&
-    output.has("audio")
-  ) {
-    capabilities.delete("speech");
-    capabilities.delete("transcription");
-    capabilities.add("realtime-speech");
-  }
-  if (
-    values.has("Multimodal-Omni") &&
-    output.has("text")
-  ) {
-    capabilities.add("text");
-    if (input.has("image") || input.has("video")) capabilities.add("vision");
-  }
-  if (values.size === 0) {
-    for (const capability of capabilitiesFromModalities(input, output)) {
-      capabilities.add(capability);
-    }
-  }
-  const order: readonly ProviderCapability[] = [
-    "text",
-    "vision",
-    "image",
-    "video",
-    "speech",
-    "transcription",
-    "realtime-speech",
-  ];
-  return order.filter((capability) => capabilities.has(capability));
-}
-
-function capabilitiesFromModalities(
-  input: ReadonlySet<string>,
-  output: ReadonlySet<string>,
 ): readonly ProviderCapability[] {
-  if (input.has("audio") && output.has("audio")) return ["realtime-speech"];
-  if (output.has("video")) return ["video"];
-  if (output.has("image")) return ["image"];
-  if (output.has("audio")) return ["speech"];
-  if (input.has("audio") && output.has("text")) return ["transcription"];
-  if (output.has("text")) {
-    return input.has("image") || input.has("video")
-      ? ["text", "vision"]
-      : ["text"];
+  const category = (value: string): boolean =>
+    new RegExp(`(?:^|[-_.])${value}(?:$|[-_.])`, "u").test(modelId);
+  if (category("realtime")) return ["realtime-speech"];
+  if (category("asr") || category("transcription")) return ["transcription"];
+  if (category("tts") || category("speech")) return ["speech"];
+  if (category("image")) return ["image"];
+  if (category("video") || category("[irt]2v")) return ["video"];
+  if (category("vision") || category("vl") || category("omni")) {
+    return ["text", "vision"];
   }
-  return [];
-}
-
-function providerModalities(raw: readonly string[]): ModelModality[] {
-  const values = new Set(raw.map((value) => value.toLowerCase()));
-  return (["text", "image", "video", "audio"] as const).filter((value) =>
-    values.has(value)
-  );
+  return ["text"];
 }
 
 function defaultModalities(capabilities: readonly ProviderCapability[]): {

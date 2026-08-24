@@ -2,10 +2,14 @@
 
 Status: offline integration complete; all reviewed categories are runtime-enabled.
 
-The fixed Personal-plan profile targets only the China (Beijing) Token Plan
-authority and accepts no editable origin or model identity. onePix exposes the
-profile through both Direct and Agent leases without product-side Token Plan
-capability restrictions.
+The Personal-plan profile targets only the China (Beijing) Token Plan authority.
+After a credential is configured, onePix authenticates with
+`GET /compatible-mode/v1/models`, derives the available model descriptors, and
+merges the six reviewed native-only models that the OpenAI-compatible listing
+does not expose. New model IDs returned by the service are admitted with
+conservative capability inference instead of requiring a product release.
+onePix exposes the resulting profile through both Direct and Agent leases
+without product-side Token Plan capability restrictions.
 
 | Category | Reviewed implementation evidence |
 | --- | --- |
@@ -17,7 +21,8 @@ capability restrictions.
 | ASR | `token-plan-asr.test.ts` and `transcription-pipeline.test.ts` |
 | Harness | `token-plan-responses-codec.test.ts`, `token-plan-managed-text.test.ts`, explicit renderer consent |
 | Realtime speech | `token-plan-realtime.test.ts`, `token-plan-realtime-socket.test.ts`; production WebSocket transport with single-use credential injection |
-| Desktop profile | `provider-settings.test.tsx`, fixed 17-model preset and separate Agent planning default |
+| Desktop profile | `provider-settings.test.tsx`, credential-driven refresh and separate Agent planning default |
+| Model discovery | `token-plan-catalog.test.ts`, authenticated OpenAI-compatible listing plus reviewed native-only descriptors |
 | aliQwen regression | `provider-settings-service.test.ts`, canonical `/compatible-mode/v1` accepted |
 
 `token-plan:gate` is offline and deterministic. The separate

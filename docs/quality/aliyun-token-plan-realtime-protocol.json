@@ -9,7 +9,7 @@
     "session.created",
     "session.updated"
   ],
-  "verified_at": null,
-  "result": "runtime-enabled",
+  "verified_at": "2026-08-24T01:26:57.575Z",
+  "result": "verified",
   "sanitized_transcript_sha256": null
 }

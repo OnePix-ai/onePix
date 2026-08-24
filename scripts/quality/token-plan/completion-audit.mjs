@@ -54,6 +54,9 @@ export function auditTokenPlanCompletion(options) {
   if (TOKEN_PLAN_COMPLETION_REQUIRED_PATHS.some((path) => !existing.has(path))) {
     blockers.push("TOKEN_PLAN_COMPLETION_PATH_MISSING");
   }
+  if (options?.catalog_route_valid !== true) {
+    blockers.push("TOKEN_PLAN_COMPLETION_CATALOG_ROUTE_INVALID");
+  }
   if (Object.entries(EXPECTED_SCRIPTS).some(([name, command]) =>
     options?.scripts?.[name] !== command
   ) ||
@@ -110,10 +113,18 @@ async function runAudit() {
   }
   const { providerTemplateById } = await import("@onepix/provider-adapters");
   const template = providerTemplateById("aliyun-token-plan-personal");
+  const catalogSource = await readFile(resolve(
+    repositoryRoot,
+    "packages/provider-adapters/src/token-plan/text-adapter.ts",
+  ), "utf8");
+  const catalogRouteValid =
+    catalogSource.includes('path: "/compatible-mode/v1/models"') &&
+    !catalogSource.includes('path: "/api/v1/models"');
   const providerDiscoversModels =
     template.model_catalog?.descriptor_source === "provider" &&
     template.model_catalog.mode === "refreshable";
   const result = auditTokenPlanCompletion({
+    catalog_route_valid: catalogRouteValid,
     existing_paths: existingPaths,
     protocol_result: evidence.result,
     realtime_model_verified: providerDiscoversModels &&

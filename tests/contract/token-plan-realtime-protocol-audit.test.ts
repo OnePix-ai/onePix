@@ -14,7 +14,7 @@ const evidenceUrl = new URL(
 );
 
 describe("Alibaba Token Plan realtime protocol audit", () => {
-  it("accepts the committed runtime evidence and binds it to callable code state", async () => {
+  it("accepts the committed verified evidence and binds it to callable code state", async () => {
     const evidence = parseTokenPlanRealtimeProtocolEvidence(JSON.parse(
       await readFile(evidenceUrl, "utf8"),
     ));
@@ -25,15 +25,15 @@ describe("Alibaba Token Plan realtime protocol audit", () => {
       model: "qwen-audio-3.0-realtime-plus",
       client_events: ["session.update"],
       server_events: ["session.created", "session.updated"],
-      verified_at: null,
-      result: "runtime-enabled",
+      verified_at: expect.any(String),
+      result: "verified",
       sanitized_transcript_sha256: null,
     });
     expect(auditTokenPlanRealtimeProtocol({
       evidence,
       model_verified: true,
       runtime_transport: true,
-    })).toEqual({ blockers: [], status: "PASS_RUNTIME_ENABLED" });
+    })).toEqual({ blockers: [], status: "PASS_VERIFIED" });
   });
 
   it("rejects secrets, extra fields, and inconsistent verification state", () => {

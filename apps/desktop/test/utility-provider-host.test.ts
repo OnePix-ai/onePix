@@ -697,24 +697,8 @@ describe("UtilityProviderHost", () => {
     const http = new ScriptedHttp();
     http.operation = async () => ({
       body: new TextEncoder().encode(JSON.stringify({
-        code: null,
-        message: null,
-        output: {
-          models: [{
-            capabilities: ["TG"],
-            features: ["structured-outputs"],
-            inference_metadata: {
-              request_modality: ["Text"],
-              response_modality: ["Text"],
-            },
-            model: "qwen-future-text",
-          }],
-          page_no: 1,
-          page_size: 100,
-          total: 1,
-        },
-        request_id: "request-safe",
-        success: true,
+        data: [{ id: "qwen-future-text", object: "model", owned_by: "system" }],
+        object: "list",
       })),
       headers: {},
       status: 200,
@@ -727,21 +711,29 @@ describe("UtilityProviderHost", () => {
       new AbortController().signal,
     );
 
-    expect(refreshed.models).toEqual([
-      expect.objectContaining({
-        capabilities: ["text"],
-        model_id: "qwen-future-text",
-        output_modalities: ["text", "json"],
-        verified: true,
-      }),
+    expect(refreshed.models).toContainEqual(expect.objectContaining({
+      capabilities: ["text"],
+      model_id: "qwen-future-text",
+      output_modalities: ["text"],
+      verified: true,
+    }));
+    expect(refreshed.models.map(({ model_id }) => model_id)).toEqual([
+      "deepseek-v4-pro-0813",
+      "happyhorse-1.1-i2v",
+      "happyhorse-1.1-r2v",
+      "happyhorse-1.1-t2v",
+      "qwen-audio-3.0-asr-flash",
+      "qwen-future-text",
+      "qwen-image-3.0-pro",
     ]);
     expect(http.requests).toHaveLength(1);
     expect(http.requests[0]).toMatchObject({
       method: "GET",
       operation: "read",
       origin: "https://token-plan.cn-beijing.maas.aliyuncs.com",
-      path: "/api/v1/models",
+      path: "/compatible-mode/v1/models",
     });
+    expect(http.requests[0]).not.toHaveProperty("query");
   });
 
   it("keeps catalog discovery available for a media-only Token Plan profile", async () => {
@@ -777,21 +769,8 @@ describe("UtilityProviderHost", () => {
     const http = new ScriptedHttp();
     http.operation = async () => ({
       body: new TextEncoder().encode(JSON.stringify({
-        output: {
-          models: [{
-            capabilities: ["IG"],
-            features: [],
-            inference_metadata: {
-              request_modality: ["Text"],
-              response_modality: ["Image"],
-            },
-            model: "future-image-only",
-          }],
-          page_no: 1,
-          page_size: 100,
-          total: 1,
-        },
-        success: true,
+        data: [{ id: "future-image-only", object: "model", owned_by: "system" }],
+        object: "list",
       })),
       headers: {},
       status: 200,
@@ -803,10 +782,10 @@ describe("UtilityProviderHost", () => {
       profile.profile_id,
       new AbortController().signal,
     )).resolves.toMatchObject({
-      models: [expect.objectContaining({
+      models: expect.arrayContaining([expect.objectContaining({
         capabilities: ["image"],
         model_id: "future-image-only",
-      })],
+      })]),
     });
   });
 

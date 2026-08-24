@@ -16,6 +16,7 @@ const scripts = {
 describe("Alibaba Token Plan completion audit", () => {
   it("accepts only a complete secret-free callable integration", () => {
     expect(auditTokenPlanCompletion({
+      catalog_route_valid: true,
       existing_paths: TOKEN_PLAN_COMPLETION_REQUIRED_PATHS,
       protocol_result: "runtime-enabled",
       realtime_model_verified: true,
@@ -30,6 +31,7 @@ describe("Alibaba Token Plan completion audit", () => {
       !path.includes("token-plan-video")
     );
     expect(auditTokenPlanCompletion({
+      catalog_route_valid: false,
       existing_paths: existing,
       protocol_result: "verified",
       realtime_model_verified: false,
@@ -38,6 +40,7 @@ describe("Alibaba Token Plan completion audit", () => {
       sensitive_generated_paths: ["docs/quality/leaked.json"],
     }).blockers).toEqual(expect.arrayContaining([
       "TOKEN_PLAN_COMPLETION_PATH_MISSING",
+      "TOKEN_PLAN_COMPLETION_CATALOG_ROUTE_INVALID",
       "TOKEN_PLAN_COMPLETION_SCRIPT_INVALID",
       "TOKEN_PLAN_COMPLETION_GENERATED_SECRET",
       "TOKEN_PLAN_COMPLETION_REALTIME_MISMATCH",

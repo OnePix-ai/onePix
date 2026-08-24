@@ -66,24 +66,6 @@ class Http {
   }
 }
 
-class SequencedHttp {
-  readonly requests: ProviderHttpRequestInput[] = [];
-  #index = 0;
-
-  constructor(readonly responses: readonly unknown[]) {}
-
-  async request(input: ProviderHttpRequestInput): Promise<ProviderHttpResponse> {
-    this.requests.push(input);
-    const response = this.responses[this.#index++];
-    if (response === undefined) throw new Error("Unexpected catalog request");
-    return {
-      body: new TextEncoder().encode(JSON.stringify(response)),
-      headers: {},
-      status: 200,
-    };
-  }
-}
-
 const baseProfile = createProfileFromTemplate({
   alias: "My Token Plan",
   profile_id: PROFILE_ID,
@@ -146,71 +128,16 @@ function adapterFor(body: unknown, status = 200) {
   return { adapter, http, registration };
 }
 
-function registrationForCatalogHttp(http: SequencedHttp) {
-  const clock = new Clock();
-  const concurrency = new ProviderConcurrencyRegistry(clock);
-  return createTokenPlanRegistration({
-    clock,
-    concurrency,
-    http: http as unknown as ProviderHttpTransport,
-    profile: PROFILE,
-    snapshot_id: SNAPSHOT_ID,
-    vision: UNUSED_VISION,
-  });
-}
-
-function catalogProbe(registration: ReturnType<typeof registrationForCatalogHttp>) {
-  if (registration.connection.mode !== "remote-safe") throw new TypeError();
-  return registration.connection.probe(new AbortController().signal);
-}
-
-function catalogPage(
-  pageNo: number,
-  pageSize: number,
-  total: number,
-  modelIds: readonly string[],
-) {
+function openAiCatalog(modelIds: readonly string[]) {
   return {
-    output: {
-      models: modelIds.map((modelId) => ({
-        capabilities: ["TG"],
-        features: [],
-        inference_metadata: {
-          request_modality: ["Text"],
-          response_modality: ["Text"],
-        },
-        model: modelId,
-      })),
-      page_no: pageNo,
-      page_size: pageSize,
-      total,
-    },
-    success: true,
+    data: modelIds.map((id) => ({ id, object: "model", owned_by: "system" })),
+    object: "list",
   };
 }
 
 describe("Token Plan Text adapter", () => {
   it("tests the credential with the authenticated model catalog instead of generation", async () => {
-    const { http, registration } = adapterFor({
-      code: null,
-      message: null,
-      output: {
-        models: [{
-          capabilities: ["TG"],
-          features: ["structured-outputs"],
-          inference_metadata: {
-            request_modality: ["Text"],
-            response_modality: ["Text"],
-          },
-          model: "future-text-model",
-        }],
-        page_no: 1,
-        page_size: 100,
-        total: 1,
-      },
-      request_id: "request-safe",
-      success: true,
-    });
+    const { http, registration } = adapterFor(openAiCatalog(["future-text-model"]));
     if (registration.connection.mode !== "remote-safe") throw new TypeError();
 
     await expect(registration.connection.probe(new AbortController().signal))
@@ -222,53 +149,41 @@ describe("Token Plan Text adapter", () => {
       method: "GET",
       operation: "read",
       origin: TOKEN_PLAN_ORIGIN,
-      path: "/api/v1/models",
-      query: { page_no: "1", page_size: "100" },
+      path: "/compatible-mode/v1/models",
     });
     expect(http.requests[0]).not.toHaveProperty("body");
+    expect(http.requests[0]).not.toHaveProperty("query");
   });
 
-  it("paginates using the provider-returned page size without truncating models", async () => {
-    const http = new SequencedHttp([
-      catalogPage(1, 1, 2, ["catalog-alpha"]),
-      catalogPage(2, 1, 2, ["catalog-beta"]),
-    ]);
-    const registration = registrationForCatalogHttp(http);
+  it("rejects duplicate OpenAI catalog IDs instead of persisting an ambiguous list", async () => {
+    const { registration } = adapterFor(openAiCatalog([
+      "catalog-alpha",
+      "catalog-alpha",
+    ]));
+    if (registration.connection.mode !== "remote-safe") throw new TypeError();
 
-    await expect(catalogProbe(registration)).resolves.toBeUndefined();
-
-    expect(http.requests.map((request) =>
-      "query" in request ? request.query?.page_no : undefined
-    )).toEqual(["1", "2"]);
-  });
-
-  it("rejects overlapping catalog pages instead of persisting a partial list", async () => {
-    const http = new SequencedHttp([
-      catalogPage(1, 1, 2, ["catalog-alpha"]),
-      catalogPage(2, 1, 2, ["catalog-alpha"]),
-    ]);
-    const registration = registrationForCatalogHttp(http);
-
-    await expect(catalogProbe(registration))
+    await expect(registration.connection.probe(new AbortController().signal))
       .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID" } });
-    expect(http.requests).toHaveLength(2);
   });
 
-  it.each([
-    [
-      "changed total",
-      [catalogPage(1, 1, 2, ["catalog-alpha"]), catalogPage(2, 1, 3, ["catalog-beta"])],
-    ],
-    [
-      "premature empty page",
-      [catalogPage(1, 1, 2, [])],
-    ],
-  ])("rejects %s catalog pagination", async (_label, pages) => {
-    const http = new SequencedHttp(pages);
-    const registration = registrationForCatalogHttp(http);
+  it("rejects the unrelated DashScope paged schema on the Token Plan host", async () => {
+    const { registration } = adapterFor({
+      output: { models: [], page_no: 1, page_size: 100, total: 0 },
+      success: true,
+    });
+    if (registration.connection.mode !== "remote-safe") throw new TypeError();
 
-    await expect(catalogProbe(registration))
+    await expect(registration.connection.probe(new AbortController().signal))
       .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID" } });
+  });
+
+  it("does not retry the credential catalog probe after an upstream failure", async () => {
+    const { http, registration } = adapterFor(openAiCatalog(["catalog-alpha"]), 503);
+    if (registration.connection.mode !== "remote-safe") throw new TypeError();
+
+    await expect(registration.connection.probe(new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "UPSTREAM_UNAVAILABLE" } });
+    expect(http.requests).toHaveLength(1);
   });
 
   it("registers all eight Text models without construction-time I/O", () => {

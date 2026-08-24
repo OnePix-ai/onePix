@@ -40,7 +40,7 @@ import {
 } from "./chat-request.js";
 import { parseTokenPlanChatResponse } from "./chat-response.js";
 import {
-  parseTokenPlanModelCatalogPage,
+  parseTokenPlanOpenAiModelCatalog,
   TOKEN_PLAN_PENDING_MODEL_ID,
 } from "./catalog.js";
 
@@ -95,7 +95,7 @@ export class TokenPlanModelCatalogClient {
           policy: {
             deadline_at_ms: deadlineAtMs,
             initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
-            max_attempts: this.#profile.limits.max_attempts,
+            max_attempts: 1,
             max_delay_ms: this.#profile.limits.retry_max_delay_ms,
           },
           semantics: "read",
@@ -113,68 +113,32 @@ export class TokenPlanModelCatalogClient {
     deadlineAtMs: number,
     modelId: string,
   ): Promise<readonly ModelDescriptor[]> {
-    const models = new Map<string, ModelDescriptor>();
-    const seenIds = new Set<string>();
-    let pageNo = 1;
-    let pageSize: number | undefined;
-    let received = 0;
-    let total: number | undefined;
-    while (total === undefined || received < total) {
-      const transportResponse = await this.#request(
-        this.#catalogRequest(pageNo, deadlineAtMs, modelId),
-        signal,
-        modelId,
-      );
-      let metadata: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>;
-      try {
-        metadata = snapshotLlmHttpResponseMetadata(transportResponse);
-      } catch {
-        throw this.#outputInvalid(modelId);
-      }
-      this.#throwForStatus(metadata, modelId);
-      let response: ProviderHttpResponse;
-      try {
-        response = snapshotLlmHttpResponse(transportResponse);
-      } catch {
-        throw this.#outputInvalid(modelId);
-      }
-      try {
-        const page = parseTokenPlanModelCatalogPage(response.body);
-        if (
-          page.page_no !== pageNo ||
-          (total !== undefined && page.total !== total) ||
-          (pageSize !== undefined && page.page_size !== pageSize)
-        ) throw new TypeError();
-        total = page.total;
-        pageSize ??= page.page_size;
-        const offset = (pageNo - 1) * pageSize;
-        const expectedCount = Math.max(0, Math.min(pageSize, total - offset));
-        if (
-          received !== offset ||
-          page.received !== expectedCount ||
-          page.model_ids.length !== page.received ||
-          page.model_ids.some((id) => seenIds.has(id))
-        ) throw new TypeError();
-        for (const id of page.model_ids) seenIds.add(id);
-        received += page.received;
-        if (received > total || total > 10_000) throw new TypeError();
-        for (const model of page.models) models.set(model.model_id, model);
-        pageNo += 1;
-        if (received < total && pageNo > Math.ceil(total / pageSize)) {
-          throw new TypeError();
-        }
-      } catch {
-        throw this.#outputInvalid(modelId);
-      }
+    const transportResponse = await this.#request(
+      this.#catalogRequest(deadlineAtMs, modelId),
+      signal,
+      modelId,
+    );
+    let metadata: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>;
+    try {
+      metadata = snapshotLlmHttpResponseMetadata(transportResponse);
+    } catch {
+      throw this.#outputInvalid(modelId);
     }
-    if (models.size === 0) throw this.#outputInvalid(modelId);
-    return Object.freeze([...models.values()].sort((left, right) =>
-      left.model_id.localeCompare(right.model_id, "en")
-    ));
+    this.#throwForStatus(metadata, modelId);
+    let response: ProviderHttpResponse;
+    try {
+      response = snapshotLlmHttpResponse(transportResponse);
+    } catch {
+      throw this.#outputInvalid(modelId);
+    }
+    try {
+      return parseTokenPlanOpenAiModelCatalog(response.body);
+    } catch {
+      throw this.#outputInvalid(modelId);
+    }
   }
 
   #catalogRequest(
-    pageNo: number,
     deadlineAtMs: number,
     modelId: string,
   ): ProviderHttpRequestInput {
@@ -209,9 +173,8 @@ export class TokenPlanModelCatalogClient {
       method: "GET" as const,
       operation: "read" as const,
       origin: this.#profile.endpoint.origin,
-      path: "/api/v1/models",
+      path: "/compatible-mode/v1/models",
       proxy: this.#profile.endpoint.proxy,
-      query: Object.freeze({ page_no: String(pageNo), page_size: "100" }),
       redirectPolicy: "reject" as const,
     });
   }
@@ -457,181 +420,10 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
   }
 
   async refreshModels(signal: AbortSignal): Promise<readonly ModelDescriptor[]> {
-    const modelId = this.#profile.models[0]?.model_id ?? TOKEN_PLAN_PENDING_MODEL_ID;
-    try {
-      if (
-        this.#profile.credential_kind !== "bearer" ||
-        this.#profile.credential_ref === undefined
-      ) {
-        throw this.#failure(
-          "CONFIG_INVALID",
-          CORE_CORRELATION_ID,
-          modelId,
-          "configure",
-          false,
-        );
-      }
-      const deadlineAtMs = this.#deadlineAtMs(CORE_CORRELATION_ID, modelId);
-      return await this.#dependencies.concurrency.run(
-        `${this.#dependencies.snapshot_id}:${this.#profile.profile_id}:model-catalog`,
-        this.#profile.limits.concurrency,
-        { deadline_at_ms: deadlineAtMs, signal },
-        () => executeProviderOperation({
-          clock: this.#dependencies.clock,
-          operation: () => this.#modelCatalogAttempt(signal, deadlineAtMs, modelId),
-          policy: {
-            deadline_at_ms: deadlineAtMs,
-            initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
-            max_attempts: this.#profile.limits.max_attempts,
-            max_delay_ms: this.#profile.limits.retry_max_delay_ms,
-          },
-          semantics: "read",
-          signal,
-          sleeper: createAbortableSleeper(this.#dependencies.clock),
-        }),
-      );
-    } catch (value) {
-      throw this.#remapStopFailure(value, CORE_CORRELATION_ID, modelId);
-    }
-  }
-
-  async #modelCatalogAttempt(
-    signal: AbortSignal,
-    deadlineAtMs: number,
-    modelId: string,
-  ): Promise<readonly ModelDescriptor[]> {
-    const models = new Map<string, ModelDescriptor>();
-    const seenIds = new Set<string>();
-    let pageNo = 1;
-    let pageSize: number | undefined;
-    let received = 0;
-    let total: number | undefined;
-    while (total === undefined || received < total) {
-      const transportResponse = await this.#request(
-        this.#catalogRequest(pageNo, deadlineAtMs, modelId),
-        signal,
-        CORE_CORRELATION_ID,
-        modelId,
-      );
-      let metadata: Readonly<Pick<ProviderHttpResponse, "headers" | "status">>;
-      try {
-        metadata = snapshotLlmHttpResponseMetadata(transportResponse);
-      } catch {
-        throw this.#outputInvalid(CORE_CORRELATION_ID, modelId);
-      }
-      this.#throwForStatus(metadata, CORE_CORRELATION_ID, modelId);
-      let response: ProviderHttpResponse;
-      try {
-        response = snapshotLlmHttpResponse(transportResponse);
-      } catch {
-        throw this.#outputInvalid(CORE_CORRELATION_ID, modelId);
-      }
-      try {
-        const page = parseTokenPlanModelCatalogPage(response.body);
-        if (
-          page.page_no !== pageNo ||
-          (total !== undefined && page.total !== total) ||
-          (pageSize !== undefined && page.page_size !== pageSize)
-        ) {
-          throw new TypeError();
-        }
-        total = page.total;
-        pageSize ??= page.page_size;
-        const offset = (pageNo - 1) * pageSize;
-        const expectedCount = Math.max(0, Math.min(pageSize, total - offset));
-        if (
-          received !== offset ||
-          page.received !== expectedCount ||
-          page.model_ids.length !== page.received ||
-          page.model_ids.some((id) => seenIds.has(id))
-        ) throw new TypeError();
-        for (const id of page.model_ids) seenIds.add(id);
-        received += page.received;
-        if (received > total || total > 10_000) throw new TypeError();
-        for (const model of page.models) {
-          const current = models.get(model.model_id);
-          if (
-            current !== undefined &&
-            canonicalProviderJson(current) !== canonicalProviderJson(model)
-          ) {
-            throw new TypeError();
-          }
-          models.set(model.model_id, model);
-        }
-        pageNo += 1;
-        if (received < total && pageNo > Math.ceil(total / pageSize)) {
-          throw new TypeError();
-        }
-      } catch {
-        throw this.#outputInvalid(CORE_CORRELATION_ID, modelId);
-      }
-    }
-    if (models.size === 0) {
-      throw this.#outputInvalid(CORE_CORRELATION_ID, modelId);
-    }
-    return Object.freeze([...models.values()].sort((left, right) =>
-      left.model_id.localeCompare(right.model_id, "en")
-    ));
-  }
-
-  #catalogRequest(
-    pageNo: number,
-    deadlineAtMs: number,
-    modelId: string,
-  ): ProviderHttpRequestInput {
-    const remainingMs = deadlineAtMs - this.#dependencies.clock.now();
-    if (
-      !Number.isSafeInteger(remainingMs) ||
-      remainingMs <= 0 ||
-      this.#profile.endpoint.kind !== "https" ||
-      this.#profile.credential_ref === undefined
-    ) {
-      throw this.#failure(
-        "CONFIG_INVALID",
-        CORE_CORRELATION_ID,
-        modelId,
-        "configure",
-        false,
-      );
-    }
-    return Object.freeze({
-      credential: Object.freeze({
-        credential_ref: this.#profile.credential_ref,
-        placements: Object.freeze([{ kind: "bearer" as const }]),
-        purpose: Object.freeze({
-          authorization: "bearer" as const,
-          kind: "provider-http" as const,
-          profile_id: this.#profile.profile_id,
-          provider_id: this.#profile.provider_id,
-        }),
-      }),
-      headers: Object.freeze({ accept: "application/json" }),
-      limits: Object.freeze({
-        connect_timeout_ms: Math.min(
-          this.#profile.limits.connect_timeout_ms,
-          remainingMs,
-        ),
-        first_byte_timeout_ms: Math.min(
-          this.#profile.limits.first_byte_timeout_ms,
-          remainingMs,
-        ),
-        idle_timeout_ms: Math.min(
-          this.#profile.limits.idle_timeout_ms,
-          remainingMs,
-        ),
-        total_timeout_ms: remainingMs,
-      }),
-      method: "GET" as const,
-      operation: "read" as const,
-      origin: this.#profile.endpoint.origin,
-      path: "/api/v1/models",
-      proxy: this.#profile.endpoint.proxy,
-      query: Object.freeze({
-        page_no: String(pageNo),
-        page_size: "100",
-      }),
-      redirectPolicy: "reject" as const,
-    });
+    return new TokenPlanModelCatalogClient(
+      this.#profile,
+      this.#dependencies,
+    ).refreshModels(signal);
   }
 
   async #request(

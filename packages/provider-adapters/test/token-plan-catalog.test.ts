@@ -6,13 +6,12 @@ import {
   createProfileFromTemplate,
   assertProfileMatchesTemplate,
   createTokenPlanImageBindings,
-  createTokenPlanVisionBindings,
   listTokenPlanModelBindings,
   providerTemplateById,
   TOKEN_PLAN_ADAPTER,
   TOKEN_PLAN_CHAT_BASE_PATH,
   TOKEN_PLAN_ORIGIN,
-  parseTokenPlanModelCatalogPage,
+  parseTokenPlanOpenAiModelCatalog,
   tokenPlanModelBindingFor,
   tokenPlanModelBindingForDescriptor,
   tokenPlanPersonalCatalogSchema,
@@ -48,7 +47,6 @@ const MEDIA_MODEL_IDS = [
   "wan2.7-image",
   "wan2.7-image-pro",
 ] as const;
-
 describe("Token Plan Personal catalog", () => {
   it("parses the complete dated official evidence catalog", () => {
     expect(evidence.catalog_date).toBe("2026-08-23");
@@ -144,42 +142,43 @@ describe("Token Plan Personal catalog", () => {
     expect(JSON.stringify(template)).not.toContain("sk-sp-");
   });
 
-  it("maps an authenticated provider page into sorted cross-category descriptors", () => {
-    const page = parseTokenPlanModelCatalogPage(new TextEncoder().encode(JSON.stringify({
-      code: null,
-      message: null,
-      output: {
-        models: [
-          model("future-video", ["VG"], ["Text", "Image"], ["Video"]),
-          model("future-text", ["TG"], ["Text"], ["Text"], [
-            "structured-outputs",
-            "web-search",
-          ]),
-          model("qwen3.8-max", ["VU"], ["Text", "Image", "Video"], ["Text"], [
-            "structured-outputs",
-            "web-search",
-          ]),
-          model("future-image", ["IG"], ["Text", "Image"], ["Image"]),
-          model("future-asr", ["ASR"], ["Audio"], ["Text"]),
-          model("future-tts", ["TTS"], ["Text"], ["Audio"]),
-          model("future-vision", ["VU"], ["Text", "Image", "Video"], ["Text"]),
-          model(
-            "future-realtime",
-            ["Realtime-Chatting"],
-            ["Text", "Audio"],
-            ["Text", "Audio"],
-          ),
-          model("unsupported-embedding", ["TR"], ["Text"], ["Text"]),
-        ],
-        page_no: 1,
-        page_size: 100,
-        total: 9,
-      },
-      request_id: "request-safe",
-      success: true,
-    })));
+  it("merges the authenticated OpenAI model list with native-only reviewed models", () => {
+    const models = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([
+      "deepseek-v4-flash-0731",
+      "deepseek-v4-pro",
+      "glm-5.2",
+      "qwen-audio-3.0-realtime-plus",
+      "qwen-audio-3.0-tts-plus",
+      "qwen3.6-flash",
+      "qwen3.7-max",
+      "qwen3.7-plus",
+      "qwen3.8-max",
+      "wan2.7-image",
+      "wan2.7-image-pro",
+    ]));
 
-    expect(page.models.map(({ model_id }) => model_id)).toEqual([
+    expect(models.map(({ model_id }) => model_id)).toEqual(
+      [...TEXT_AND_VISION_MODEL_IDS, ...MEDIA_MODEL_IDS].sort(),
+    );
+    expect(models).toHaveLength(17);
+    const discoveredManaged = models.find(({ model_id }) =>
+      model_id === "qwen3.8-max"
+    );
+    expect(discoveredManaged).toMatchObject({
+      managed_tools: [
+        "code_interpreter",
+        "image_search",
+        "web_extractor",
+        "web_search",
+        "web_search_image",
+      ],
+    });
+    expect(tokenPlanModelBindingForDescriptor(discoveredManaged!).protocols)
+      .toContain("responses");
+  });
+
+  it("infers callable categories for previously unseen model IDs", () => {
+    const models = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([
       "future-asr",
       "future-image",
       "future-realtime",
@@ -187,95 +186,42 @@ describe("Token Plan Personal catalog", () => {
       "future-tts",
       "future-video",
       "future-vision",
-      "qwen3.8-max",
-    ]);
-    expect(page.models.find(({ model_id }) => model_id === "future-text"))
+    ]));
+
+    expect(Object.fromEntries(models
+      .filter(({ model_id }) => model_id.startsWith("future-"))
+      .map(({ capabilities, model_id }) => [model_id, capabilities])))
+      .toEqual({
+        "future-asr": ["transcription"],
+        "future-image": ["image"],
+        "future-realtime": ["realtime-speech"],
+        "future-text": ["text"],
+        "future-tts": ["speech"],
+        "future-video": ["video"],
+        "future-vision": ["text", "vision"],
+      });
+    expect(models.find(({ model_id }) => model_id === "future-text"))
       .toMatchObject({
-        capabilities: ["text"],
         input_modalities: ["text"],
-        managed_tools: ["web_search"],
-        output_modalities: ["text", "json"],
+        output_modalities: ["text"],
         verified: true,
       });
-    expect(page.models.find(({ model_id }) => model_id === "future-vision"))
-      .toMatchObject({ capabilities: ["text", "vision"] });
-    expect(page.models.find(({ model_id }) => model_id === "future-realtime"))
-      .toMatchObject({ capabilities: ["realtime-speech"] });
-    const discoveredManaged = page.models.find(({ model_id }) =>
-      model_id === "qwen3.8-max"
-    );
-    expect(discoveredManaged).toMatchObject({
-        managed_tools: [
-          "code_interpreter",
-          "image_search",
-          "web_extractor",
-          "web_search",
-          "web_search_image",
-        ],
-      });
-    expect(tokenPlanModelBindingForDescriptor(discoveredManaged!).protocols)
-      .toContain("responses");
-    expect(page.total).toBe(9);
   });
 
-  it("infers callable capabilities when provider catalog rows omit capabilities", () => {
-    const page = parseTokenPlanModelCatalogPage(new TextEncoder().encode(JSON.stringify({
-      output: {
-        models: [
-          modelWithoutCapabilities("modality-text", ["Text"], ["Text"]),
-          modelWithoutCapabilities("modality-vision", ["Text", "Image"], ["Text"]),
-          modelWithoutCapabilities("modality-image", ["Text"], ["Image"]),
-          modelWithoutCapabilities("modality-video", ["Text", "Image"], ["Video"]),
-          modelWithoutCapabilities("modality-asr", ["Audio"], ["Text"]),
-          modelWithoutCapabilities("modality-tts", ["Text"], ["Audio"]),
-          modelWithoutCapabilities(
-            "modality-realtime",
-            ["Text", "Audio"],
-            ["Text", "Audio"],
-          ),
-        ],
-        page_no: 1,
-        page_size: 100,
-        total: 7,
-      },
-      success: true,
-    })));
-
-    expect(Object.fromEntries(page.models.map(({ capabilities, model_id }) => [
-      model_id,
-      capabilities,
-    ]))).toEqual({
-      "modality-asr": ["transcription"],
-      "modality-image": ["image"],
-      "modality-realtime": ["realtime-speech"],
-      "modality-text": ["text"],
-      "modality-tts": ["speech"],
-      "modality-video": ["video"],
-      "modality-vision": ["text", "vision"],
-    });
-  });
-
-  it("derives generic image protocol and reference roles from discovered modalities", () => {
-    const page = parseTokenPlanModelCatalogPage(new TextEncoder().encode(JSON.stringify({
-      output: {
-        models: [
-          model("future-image-edit", ["IG"], ["Text", "Image"], ["Image"]),
-          model("future-image-text", ["IG"], ["Text"], ["Image"]),
-        ],
-        page_no: 1,
-        page_size: 100,
-        total: 2,
-      },
-      success: true,
-    })));
+  it("derives generic image protocol and reference roles from an unknown image ID", () => {
+    const models = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([
+      "future-image-edit",
+    ]));
     const created = createProfileFromTemplate({
       alias: "Future image catalog",
       profile_id: "provider_profile_01j00000000000000000000000",
       template_id: "aliyun-token-plan-personal",
     });
-    const profile = assertProfileMatchesTemplate({ ...created, models: page.models });
+    const profile = assertProfileMatchesTemplate({ ...created, models });
 
-    expect(createTokenPlanImageBindings(profile).map(({ protocol }) => ({
+    expect(createTokenPlanImageBindings(profile)
+      .filter(({ protocol }) => protocol.model_id === "future-image-edit")
+      .map(({ protocol }) => ({
       input_roles: protocol.input_roles,
       model_id: protocol.model_id,
       protocol: protocol.protocol,
@@ -285,43 +231,31 @@ describe("Token Plan Personal catalog", () => {
         model_id: "future-image-edit",
         protocol: "token-plan-image-sync",
       },
-      {
-        input_roles: [],
-        model_id: "future-image-text",
-        protocol: "token-plan-image-sync",
-      },
     ]);
   });
 
-  it("registers a discovered video-input vision model without inventing image input", () => {
-    const page = parseTokenPlanModelCatalogPage(new TextEncoder().encode(JSON.stringify({
-      output: {
-        models: [model(
-          "future-video-vision",
-          ["VU"],
-          ["Text", "Video"],
-          ["Text"],
-        )],
-        page_no: 1,
-        page_size: 100,
-        total: 1,
-      },
-      success: true,
-    })));
-    const created = createProfileFromTemplate({
-      alias: "Future video vision catalog",
-      profile_id: "provider_profile_01j00000000000000000000000",
-      template_id: "aliyun-token-plan-personal",
-    });
-    const profile = assertProfileMatchesTemplate({ ...created, models: page.models });
+  it("rejects duplicate OpenAI model IDs", () => {
+    expect(() => parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([
+      "qwen3.8-max",
+      "qwen3.8-max",
+    ]))).toThrowError(new TypeError("Duplicate Token Plan model"));
+  });
 
-    expect(createTokenPlanVisionBindings(profile).map(({ protocol }) => ({
-      input_roles: protocol.input_roles,
-      model_id: protocol.model_id,
-    }))).toEqual([{
-      input_roles: ["reference_video"],
-      model_id: "future-video-vision",
-    }]);
+  it.each([
+    ["empty data", { data: [], object: "list" }],
+    [
+      "wrong top-level object",
+      { data: [{ id: "qwen3.8-max", object: "model" }], object: "collection" },
+    ],
+    [
+      "wrong row object",
+      { data: [{ id: "qwen3.8-max", object: "deployment" }], object: "list" },
+    ],
+    ["invalid model ID", { data: [{ id: "", object: "model" }], object: "list" }],
+  ])("rejects malformed OpenAI catalog: %s", (_label, value) => {
+    expect(() => parseTokenPlanOpenAiModelCatalog(
+      new TextEncoder().encode(JSON.stringify(value)),
+    )).toThrow();
   });
 
   it("creates a disabled immutable profile without editable authority", () => {
@@ -348,35 +282,9 @@ describe("Token Plan Personal catalog", () => {
   });
 });
 
-function model(
-  id: string,
-  capabilities: readonly string[],
-  requestModality: readonly string[],
-  responseModality: readonly string[],
-  features: readonly string[] = [],
-) {
-  return {
-    capabilities,
-    features,
-    inference_metadata: {
-      request_modality: requestModality,
-      response_modality: responseModality,
-    },
-    model: id,
-  };
-}
-
-function modelWithoutCapabilities(
-  id: string,
-  requestModality: readonly string[],
-  responseModality: readonly string[],
-) {
-  return {
-    features: [],
-    inference_metadata: {
-      request_modality: requestModality,
-      response_modality: responseModality,
-    },
-    model: id,
-  };
+function openAiCatalogBytes(modelIds: readonly string[]): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({
+    data: modelIds.map((id) => ({ id, object: "model", owned_by: "system" })),
+    object: "list",
+  }));
 }

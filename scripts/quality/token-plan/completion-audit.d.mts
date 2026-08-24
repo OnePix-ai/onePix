@@ -1,6 +1,7 @@
 export const TOKEN_PLAN_COMPLETION_REQUIRED_PATHS: readonly string[];
 
 export interface TokenPlanCompletionAuditInput {
+  readonly catalog_route_valid: boolean;
   readonly existing_paths: readonly string[];
   readonly protocol_result: string;
   readonly realtime_model_verified: boolean | undefined;

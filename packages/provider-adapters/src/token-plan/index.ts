@@ -23,8 +23,7 @@ export {
   tokenPlanModelBindingFor,
   tokenPlanModelBindingForDescriptor,
   tokenPlanPersonalTemplate,
-  parseTokenPlanModelCatalogPage,
-  type TokenPlanModelCatalogPage,
+  parseTokenPlanOpenAiModelCatalog,
 } from "./catalog.js";
 export {
   tokenPlanImageParameterValidator,
