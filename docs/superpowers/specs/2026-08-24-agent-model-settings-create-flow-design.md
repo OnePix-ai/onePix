@@ -1,7 +1,7 @@
 # Agent Model Settings And Create Flow Design
 
 **Date:** 2026-08-24
-**Status:** Approved in chat; written specification pending final user review
+**Status:** Approved
 **Product:** onePix (`一素`)
 
 ## 1. Outcome
