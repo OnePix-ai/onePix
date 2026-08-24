@@ -161,6 +161,7 @@ const CAPABILITIES: readonly (keyof ExactProviderCapabilityDefaults)[] = [
   "vision",
   "image",
   "video",
+  "realtime-speech",
   "speech",
   "transcription",
   "workflow",

@@ -571,8 +571,10 @@ export const rendererCapabilityCatalogEntrySchema = z.object({
 export const rendererCapabilityCatalogValueSchema = z.object({
   defaults: z.object({
     image: rendererCapabilitySelectionSchema.optional(),
+    "realtime-speech": rendererCapabilitySelectionSchema.optional(),
     speech: rendererCapabilitySelectionSchema.optional(),
     text: rendererCapabilitySelectionSchema.optional(),
+    transcription: rendererCapabilitySelectionSchema.optional(),
     video: rendererCapabilitySelectionSchema.optional(),
     vision: rendererCapabilitySelectionSchema.optional(),
     workflow: rendererCapabilitySelectionSchema.optional(),

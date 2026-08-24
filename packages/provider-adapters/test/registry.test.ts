@@ -317,7 +317,12 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     };
     const realtime = {} as RealtimeSpeechPort;
     const registry = build(
-      snapshot([configured]),
+      snapshot([configured], {
+        "realtime-speech": {
+          model_id: configured.model_id,
+          provider_id: configured.provider_id,
+        },
+      }),
       [registration(configured, {
         createRealtimeSpeech: () => realtime,
       })],
@@ -331,6 +336,8 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const direct = registry.retainForScope("direct");
     const agent = registry.retainForScope("agent-interactive");
 
+    expect(direct.defaults).toMatchObject({ "realtime-speech": selection(configured) });
+    expect(agent.defaults).toMatchObject({ "realtime-speech": selection(configured) });
     expect(direct.resolveRealtimeSpeech!(selection(configured))).toBe(realtime);
     expect(agent.resolveRealtimeSpeech!(selection(configured))).toBe(realtime);
     direct.release();
@@ -352,6 +359,21 @@ describe("ImmutableProviderRegistrySnapshot", () => {
       unverifiedAgent.resolveRealtimeSpeech!(selection(unverified))
     );
     unverifiedAgent.release();
+  });
+
+  it("rejects a realtime speech default without its exact factory", () => {
+    const configured = model({
+      capabilities: ["realtime-speech"],
+      model_id: "realtime-model",
+      provider_id: "realtime-provider",
+    });
+
+    expect(() => build(snapshot([configured], {
+      "realtime-speech": {
+        model_id: configured.model_id,
+        provider_id: configured.provider_id,
+      },
+    }))).toThrow();
   });
 
   it("isolates Agent-only registrations in scope-bound retained leases", () => {

@@ -151,6 +151,57 @@ function enabledTextProfile(): SafeProviderProfileV4 {
 }
 
 describe("provider contracts", () => {
+  it("validates realtime speech defaults against the exact realtime model identity", () => {
+    const realtimeProfile = safeProviderProfileV4Schema.parse({
+      ...v4ProfileIdentity("Realtime", "aliyun-token-plan-personal"),
+      adapter: realtimeModel.adapter,
+      credential_kind: "bearer",
+      credential_ref: "credential_01j00000000000000000000000",
+      display_name: "Realtime",
+      enabled: true,
+      endpoint: { kind: "https", origin: "https://token-plan.example", proxy: null },
+      limits,
+      models: [realtimeModel],
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: realtimeModel.provider_id,
+      result_origins: ["https://token-plan.example"],
+    });
+    const selection = {
+      model_id: realtimeModel.model_id,
+      profile_id: realtimeProfile.profile_id,
+      provider_id: realtimeProfile.provider_id,
+    };
+    const body = {
+      agent_defaults: {},
+      defaults: { "realtime-speech": selection },
+      profiles: [realtimeProfile],
+      revision: 1,
+      schema_version: 5,
+    } as const;
+
+    expect(providerConfigSnapshotBodySchema.parse(body)).toMatchObject(body);
+
+    const speechOnlyProfile = {
+      ...realtimeProfile,
+      models: [{
+        ...realtimeModel,
+        capabilities: ["speech"],
+        input_modalities: ["text"],
+        output_modalities: ["audio"],
+      }],
+    };
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      ...body,
+      profiles: [speechOnlyProfile],
+    })).toThrow();
+    expect(() => providerConfigSnapshotBodySchema.parse({
+      ...body,
+      defaults: {
+        "realtime-speech": { ...selection, provider_id: "different-provider" },
+      },
+    })).toThrow();
+  });
+
   it("advances canonical snapshots to V5 with separate Agent planning defaults", () => {
     const profile = enabledTextProfile();
     const selection = {

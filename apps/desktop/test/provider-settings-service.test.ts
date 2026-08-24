@@ -18,6 +18,7 @@ import {
   createProfileFromProviderTemplate,
   createProfileFromTemplate,
   createProviderConfigSnapshot,
+  listTokenPlanReviewedModelDescriptors,
   providerTemplateById,
 } from "@onepix/provider-adapters";
 
@@ -359,6 +360,109 @@ describe("PersistentProviderSettingsService", () => {
       enabled: false,
     }));
     expect(disabled.snapshot.defaults).toEqual({});
+  });
+
+  it("keeps exact transcription and realtime speech defaults through profile lifecycle changes", async () => {
+    const service = await createService();
+    const created = await service.prepareCreate({
+      alias: "Token Plan",
+      template_id: "aliyun-token-plan-personal",
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+    const models = listTokenPlanReviewedModelDescriptors();
+    const refreshed = await service.prepareModelRefresh(created.profile.profile_id, models);
+    await service.commitPrepared(refreshed.prepared_settings_id);
+    const credentialed = await service.prepareAttachCredential(
+      created.profile.profile_id,
+      CREDENTIAL_REF,
+    );
+    await service.commitPrepared(credentialed.prepared_settings_id);
+
+    const enabled = await service.prepareUpsert(legacyDraft(
+      service.current().profiles[0]!,
+      { enabled: true },
+    ));
+    expect(enabled.snapshot.defaults).toMatchObject({
+      "realtime-speech": {
+        model_id: "qwen-audio-3.0-realtime-plus",
+        profile_id: created.profile.profile_id,
+        provider_id: "aliyun-token-plan",
+      },
+      transcription: {
+        model_id: "qwen-audio-3.0-asr-flash",
+        profile_id: created.profile.profile_id,
+        provider_id: "aliyun-token-plan",
+      },
+    });
+    await service.commitPrepared(enabled.prepared_settings_id);
+
+    const selected = await service.prepareSetDefault({
+      capability: "realtime-speech",
+      model_id: "qwen-audio-3.0-realtime-plus",
+      profile_id: created.profile.profile_id,
+    });
+    expect(selected.snapshot.defaults).toMatchObject({
+      "realtime-speech": {
+        model_id: "qwen-audio-3.0-realtime-plus",
+        profile_id: created.profile.profile_id,
+        provider_id: "aliyun-token-plan",
+      },
+    });
+    await service.commitPrepared(selected.prepared_settings_id);
+
+    const refreshedAgain = await service.prepareModelRefresh(
+      created.profile.profile_id,
+      models,
+    );
+    expect(refreshedAgain.snapshot.defaults).toMatchObject({
+      "realtime-speech": {
+        model_id: "qwen-audio-3.0-realtime-plus",
+        profile_id: created.profile.profile_id,
+        provider_id: "aliyun-token-plan",
+      },
+      transcription: {
+        model_id: "qwen-audio-3.0-asr-flash",
+        profile_id: created.profile.profile_id,
+        provider_id: "aliyun-token-plan",
+      },
+    });
+    await service.commitPrepared(refreshedAgain.prepared_settings_id);
+
+    const disabled = await service.prepareUpsert(legacyDraft(
+      enabled.profile,
+      { enabled: false },
+    ));
+    expect(disabled.snapshot.defaults).not.toHaveProperty("realtime-speech");
+    expect(disabled.snapshot.defaults).not.toHaveProperty("transcription");
+    await service.commitPrepared(disabled.prepared_settings_id);
+
+    const reenabled = await service.prepareUpsert(legacyDraft(
+      disabled.profile,
+      { enabled: true },
+    ));
+    expect(reenabled.snapshot.defaults).toMatchObject({
+      "realtime-speech": {
+        model_id: "qwen-audio-3.0-realtime-plus",
+        profile_id: created.profile.profile_id,
+        provider_id: "aliyun-token-plan",
+      },
+      transcription: {
+        model_id: "qwen-audio-3.0-asr-flash",
+        profile_id: created.profile.profile_id,
+        provider_id: "aliyun-token-plan",
+      },
+    });
+    await service.commitPrepared(reenabled.prepared_settings_id);
+
+    await expect(service.prepareRemove({ profile_id: created.profile.profile_id }))
+      .rejects.toMatchObject({ code: "PROVIDER_PROFILE_DEFAULT" });
+    const disabledForRemoval = await service.prepareUpsert(legacyDraft(
+      reenabled.profile,
+      { enabled: false },
+    ));
+    await service.commitPrepared(disabledForRemoval.prepared_settings_id);
+    const removed = await service.prepareRemove({ profile_id: created.profile.profile_id });
+    expect(removed.snapshot.defaults).toEqual({});
   });
 
   it("rejects a v1 body without rewriting its bytes", async () => {

@@ -1221,7 +1221,15 @@ function updateDefaults(
     -readonly [Key in keyof ProviderConfigSnapshotBody["defaults"]]:
       ProviderConfigSnapshotBody["defaults"][Key];
   } = { ...current };
-  const capabilities = ["image", "speech", "text", "video", "vision"] as const;
+  const capabilities = [
+    "image",
+    "realtime-speech",
+    "speech",
+    "text",
+    "transcription",
+    "video",
+    "vision",
+  ] as const;
   for (const capability of capabilities) {
     if (defaults[capability]?.profile_id === profile.profile_id) {
       delete defaults[capability];

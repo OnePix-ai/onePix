@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   createProfileFromTemplate,
   createProviderConfigSnapshot,
+  listTokenPlanReviewedModelDescriptors,
   providerTemplateById,
 } from "@onepix/provider-adapters";
 import type { ProviderProfileId } from "@onepix/model-ports";
@@ -122,6 +123,58 @@ describe("projectRendererCapabilityCatalog", () => {
     expect(JSON.stringify(catalog)).not.toMatch(
       /credential|config|endpoint|limits|origin|snapshot|result|path|secret|token/iu,
     );
+  });
+
+  it("projects direct transcription and realtime speech defaults with their exact entries", () => {
+    const created = createProfileFromTemplate({
+      alias: "Token Plan",
+      profile_id: PROFILE_A,
+      template_id: "aliyun-token-plan-personal",
+    });
+    const models = listTokenPlanReviewedModelDescriptors().filter((model) =>
+      model.capabilities.includes("transcription") ||
+      model.capabilities.includes("realtime-speech")
+    );
+    const profile = {
+      ...created,
+      credential_ref: `credential_${PROFILE_A.slice("provider_profile_".length)}`,
+      enabled: true,
+      models,
+    };
+    const snapshot = createProviderConfigSnapshot({
+      agent_defaults: {},
+      defaults: {
+        "realtime-speech": {
+          model_id: "qwen-audio-3.0-realtime-plus",
+          profile_id: profile.profile_id,
+          provider_id: profile.provider_id,
+        },
+        transcription: {
+          model_id: "qwen-audio-3.0-asr-flash",
+          profile_id: profile.profile_id,
+          provider_id: profile.provider_id,
+        },
+      },
+      profiles: [profile],
+      revision: 5,
+      schema_version: 5,
+    });
+
+    expect(projectRendererCapabilityCatalog(snapshot, [])).toMatchObject({
+      defaults: snapshot.defaults,
+      entries: expect.arrayContaining([
+        expect.objectContaining({
+          capability: "realtime-speech",
+          model_id: "qwen-audio-3.0-realtime-plus",
+          profile_id: PROFILE_A,
+        }),
+        expect.objectContaining({
+          capability: "transcription",
+          model_id: "qwen-audio-3.0-asr-flash",
+          profile_id: PROFILE_A,
+        }),
+      ]),
+    });
   });
 
   it("projects duplicate provider instances and exact defaults without settings authority", () => {
