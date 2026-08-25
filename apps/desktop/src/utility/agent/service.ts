@@ -518,6 +518,12 @@ export class AgentUtilityService {
             return;
           }
           const session = await this.#dependencies.coordinator.plan(command.request.request);
+          if (["cancelled", "failed", "interrupted"].includes(session.status)) {
+            this.#dependencies.resourceUsage?.discard(session.agent_session_id);
+            this.#setCurrent(session);
+            this.#postStatus(command.request_id, session);
+            return;
+          }
           if (session.bundle === undefined || session.status !== "awaiting_approval") {
             this.#dependencies.resourceUsage?.discard(session.agent_session_id);
             throw new Error("agent_workspace_bundle_unavailable");

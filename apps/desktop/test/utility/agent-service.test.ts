@@ -2176,6 +2176,90 @@ describe("DesktopAgentExecutionStartPort", () => {
 });
 
 describe("AgentUtilityService", () => {
+  it("returns a capability-specific failed planning session to the initiating request", async () => {
+    const failed = agentSessionSchema.parse({
+      agent_session_id: SESSION_ID,
+      created_at: NOW,
+      error: {
+        capability: "speech",
+        code: "execution_model_unavailable",
+        retryable: false,
+      },
+      goal_request: GOAL,
+      revision: 3,
+      schema_version: 1,
+      status: "failed",
+      updated_at: NOW,
+    });
+    const discarded: string[] = [];
+    const events: UtilityEvent[] = [];
+    const service = new AgentUtilityService({
+      clock: { now: () => NOW },
+      coordinator: {
+        async approveAndStart() { return failed; },
+        async cancel() { return failed; },
+        dispose() {},
+        async plan() { return failed; },
+        async reject() { return failed; },
+        async replay() { throw new Error("not used"); },
+      },
+      documents: { async deleteDocument() { return true; } },
+      execution: { dispose() {} },
+      nextOwnerToken: () => OWNER_TOKEN,
+      publish(event) { events.push(utilityEventSchema.parse(event)); },
+      resourceUsage: {
+        capturePlan() { throw new Error("failed plans must not be captured"); },
+        discard(agentSessionId) { discarded.push(agentSessionId); },
+        dispose() {},
+        finishPlanning() {},
+      },
+      runtime: {
+        async availability() {
+          return {
+            available: true,
+            capability_defaults: {},
+            capability_catalog: FIXTURE_CAPABILITY_CATALOG,
+          } as const;
+        },
+      },
+      sessions: {
+        async get() { return failed; },
+        async list() { return [failed]; },
+        async save() { return true; },
+      },
+      workspace: {
+        capturePlan() { throw new Error("failed plans must not bind a workspace"); },
+      },
+    });
+
+    await service.handle(utilityCommandSchema.parse({
+      request: {
+        request: GOAL,
+        workspace: { display_title: "新任务", output_policy: "global" },
+      },
+      request_id: "agent_request_capability_failure",
+      schema_version: 1,
+      timestamp: NOW,
+      type: "agent.plan",
+    }));
+
+    expect(discarded).toEqual([SESSION_ID]);
+    expect(events).toEqual([expect.objectContaining({
+      event: expect.objectContaining({
+        session: expect.objectContaining({
+          error: {
+            capability: "speech",
+            code: "execution_model_unavailable",
+            retryable: false,
+          },
+          status: "failed",
+        }),
+      }),
+      request_id: "agent_request_capability_failure",
+      type: "agent.status",
+    })]);
+  });
+
   it("captures the immutable workspace beside the successful plan bundle", async () => {
     const captures: unknown[] = [];
     const usageCaptures: unknown[] = [];

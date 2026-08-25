@@ -214,7 +214,8 @@ describe("inline Agent planning workspace", () => {
   });
 
   it("shows a localized missing capability without provider or model details", async () => {
-    const harness = createWorkspaceApi(FAILED_SPEECH_MODEL);
+    const harness = createWorkspaceApi();
+    harness.agent.plan.mockResolvedValue(FAILED_SPEECH_MODEL);
     const user = userEvent.setup();
     render(
       <TaskWorkspace
@@ -226,8 +227,14 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    await user.type(
+      await screen.findByRole("textbox", { name: "Describe what you want to create" }),
+      "Create a concise launch video.",
+    );
+    await user.click(screen.getByRole("button", { name: "Create" }));
     const status = await screen.findByText("Required Speech model unavailable");
     expect(status.textContent).toBe("Required Speech model unavailable");
+    expect(harness.agent.plan).toHaveBeenCalledOnce();
   });
 
   it("plans with local context and approves into the existing task activity", async () => {
