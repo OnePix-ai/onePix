@@ -31,7 +31,11 @@ export interface AgentSessionStore {
 export interface PreparedAgentPlanningContext {
   readonly context: AgentContextV2;
   readonly expected_model_digest: string;
+  /** Releases any provider snapshot retained for this planning attempt. */
+  readonly release?: (() => void) | undefined;
   readonly request: AgentPlanRequestV2;
+  /** Runtime bound to the same provider snapshot used while preparing context. */
+  readonly runtime?: AgentRuntimePortV2 | undefined;
   readonly validation: PlanValidationContext;
 }
 

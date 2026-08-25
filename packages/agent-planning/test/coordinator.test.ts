@@ -15,6 +15,7 @@ import {
   type AgentExecutionStartPort,
   type AgentPlanValidatorPort,
   type AgentPlanningCoordinatorDependencies,
+  type PreparedAgentPlanningContext,
   type AgentSessionStore,
   type PlanValidationContext,
   type ValidatedAgentPlanBundleV1,
@@ -160,6 +161,7 @@ function coordinatorFixture(
   runtime: AgentRuntimePortV2 = new FixtureRuntime(),
   startImplementation?: AgentExecutionStartPort["start"],
   retryPendingImplementation?: AgentExecutionStartPort["retryPending"],
+  preparedContext: PreparedAgentPlanningContext = prepared,
 ) {
   const sessions = new MemorySessionStore();
   const validator = new FixtureValidator();
@@ -168,7 +170,7 @@ function coordinatorFixture(
   const dependencies: AgentPlanningCoordinatorDependencies = {
     clock: { now: () => now },
     ids: { nextSessionId: () => sessionId },
-    preparer: { async prepare() { return prepared; } },
+    preparer: { async prepare() { return preparedContext; } },
     runtime,
     sessions,
     start: {
@@ -223,6 +225,7 @@ describe("AgentPlanningCoordinator", () => {
   test("cancels planning and ignores late model output", async () => {
     const pending = deferred<{ candidate: typeof candidate; status: "candidate" }>();
     const started = deferred<void>();
+    let releases = 0;
     const runtime: AgentRuntimePortV2 = {
       async plan(_request, _context, options) {
         started.resolve();
@@ -232,7 +235,11 @@ describe("AgentPlanningCoordinator", () => {
         return result;
       },
     };
-    const fixture = coordinatorFixture(runtime);
+    const fixture = coordinatorFixture(runtime, undefined, undefined, {
+      ...prepared,
+      release() { releases += 1; },
+      runtime,
+    });
     const planning = fixture.coordinator.plan(goal);
     await started.promise;
     const cancelled = await fixture.coordinator.cancel(sessionId);
@@ -241,6 +248,7 @@ describe("AgentPlanningCoordinator", () => {
     expect(cancelled.status).toBe("cancelled");
     await expect(planning).resolves.toMatchObject({ status: "cancelled" });
     expect(fixture.validator.validateCalls).toBe(0);
+    expect(releases).toBe(1);
   });
 
   test("aborts in-flight planning and rejects new plans after disposal", async () => {

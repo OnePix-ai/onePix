@@ -2876,6 +2876,8 @@ describe("DesktopAgentPlanningPreparer", () => {
       .toEqual(first.request.resolved_model_policy?.execution.vision);
     expect(second.expected_model_digest).toBe(first.expected_model_digest);
     expect(assemblyInputs).toHaveLength(2);
+    first.release?.();
+    second.release?.();
     expect(releases).toBe(2);
     expect(retainedProviders.map(({ defaults, snapshot }) => JSON.stringify({ defaults, snapshot })))
       .toEqual(retainedProviders.map(({ before }) => before));
@@ -2949,7 +2951,7 @@ describe("DesktopAgentPlanningPreparer", () => {
     expect(assemblyCalls).toBe(0);
   });
 
-  it("carries an explicit planning model with no default through the coordinator to runtime", async () => {
+  it("carries an explicit planning model through one retained snapshot", async () => {
     const explicitPlanning = {
       model_id: "shared-model",
       profile_id: "provider_profile_01j00000000000000000000001",
@@ -2960,11 +2962,14 @@ describe("DesktopAgentPlanningPreparer", () => {
     const resolvedSelections: unknown[] = [];
     const sessions = new Map<string, AgentSessionV1>();
     let releases = 0;
+    let retains = 0;
     let runtimeCalls = 0;
     const factory = createAgentRuntimeFactory({
       executionMode: "packaged",
       providerHost: {
         retainAgentCurrent() {
+          retains += 1;
+          if (retains > 1) throw new Error("provider refreshed during planning");
           const lease = providerLeaseFixture(() => { releases += 1; }) as unknown as ProviderRegistryLease;
           return {
             ...lease,
@@ -2979,7 +2984,9 @@ describe("DesktopAgentPlanningPreparer", () => {
       runtimeBuilder() {
         runtimeCalls += 1;
         return {
-          async plan() {
+          async plan(request, context) {
+            runtimeRequests.push(request);
+            runtimeContexts.push(context);
             return { reason: "agent_disabled", status: "disabled" };
           },
         };
@@ -3007,10 +3014,8 @@ describe("DesktopAgentPlanningPreparer", () => {
       ids: { nextSessionId: () => SESSION_ID },
       preparer,
       runtime: {
-        async plan(request, context, options) {
-          runtimeRequests.push(request);
-          runtimeContexts.push(context);
-          return factory.runtime.plan(request, context, options);
+        async plan() {
+          throw new Error("prepared snapshot runtime must be used");
         },
       },
       sessions: {
@@ -3073,7 +3078,8 @@ describe("DesktopAgentPlanningPreparer", () => {
     })]);
     expect(resolvedSelections).toEqual([explicitPlanning]);
     expect(runtimeCalls).toBe(1);
-    expect(releases).toBe(2);
+    expect(retains).toBe(1);
+    expect(releases).toBe(1);
   });
 
   it("does not replace an invalid explicit planning model with the retained default", async () => {

@@ -295,7 +295,8 @@ export interface DesktopAgentPlanningPreparerDependencies {
     beginPlanning(agentSessionId: string): void;
     finishPlanning(agentSessionId: string): void;
   };
-  readonly runtime: Pick<AgentRuntimeFactory, "selection">;
+  readonly runtime: Pick<AgentRuntimeFactory, "selection"> &
+    Partial<Pick<AgentRuntimeFactory, "beginPlanning">>;
   readonly toolMetadata: readonly AgentToolMetadataV1[];
 }
 
@@ -374,6 +375,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
     if (trackResourceUsage) {
       this.#dependencies.resourceUsage?.beginPlanning(agentSessionId);
     }
+    let releasePlanningAttempt: (() => void) | undefined;
     try {
       const selectionOverrides = legacy
         ? (goal.model_overrides?.planning === undefined
@@ -383,8 +385,16 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
                 schema_version: 1 as const,
               })
         : goal.model_overrides;
-      const selection = await this.#dependencies.runtime.selection(selectionOverrides);
+      const planningAttempt = trackResourceUsage &&
+          this.#dependencies.runtime.beginPlanning !== undefined
+        ? await this.#dependencies.runtime.beginPlanning(selectionOverrides)
+        : undefined;
+      const selection = trackResourceUsage &&
+          this.#dependencies.runtime.beginPlanning !== undefined
+        ? planningAttempt
+        : await this.#dependencies.runtime.selection(selectionOverrides);
       if (selection === undefined) throw new Error("agent_provider_unavailable");
+      releasePlanningAttempt = planningAttempt?.release;
       const request = legacy
         ? unresolvedRequest
         : agentPlanRequestV2Schema.parse({
@@ -405,6 +415,12 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
         expected_model_digest: legacy
           ? selection.planning_model_digest
           : selection.model_digest,
+        ...(planningAttempt === undefined
+          ? {}
+          : {
+              release: planningAttempt.release,
+              runtime: planningAttempt.runtime,
+            }),
         request,
         validation: Object.freeze({
           context: assembled.context,
@@ -415,6 +431,7 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
         }),
       });
     } catch (error) {
+      releasePlanningAttempt?.();
       if (trackResourceUsage) {
         this.#dependencies.resourceUsage?.finishPlanning(agentSessionId);
       }

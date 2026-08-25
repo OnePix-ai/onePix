@@ -49,6 +49,7 @@ export class AgentPlanningCoordinator {
     });
     const controller = new AbortController();
     this.#planningControllers.set(agentSessionId, controller);
+    let releasePrepared: (() => void) | undefined;
     try {
       if (!await this.#dependencies.sessions.save(session, null)) {
         throw new Error("Agent session ID is already in use");
@@ -63,6 +64,7 @@ export class AgentPlanningCoordinator {
       let prepared;
       try {
         prepared = await this.#dependencies.preparer.prepare(goal, agentSessionId);
+        releasePrepared = prepared.release;
       } catch {
         return this.#fail(session, "internal_error", true);
       }
@@ -76,7 +78,7 @@ export class AgentPlanningCoordinator {
 
       let result;
       try {
-        result = await this.#dependencies.runtime.plan(
+        result = await (prepared.runtime ?? this.#dependencies.runtime).plan(
           prepared.request,
           prepared.context,
           { signal: controller.signal },
@@ -106,6 +108,11 @@ export class AgentPlanningCoordinator {
         type: "planning.completed",
       });
     } finally {
+      try {
+        releasePrepared?.();
+      } catch {
+        // Provider snapshot cleanup must not replace the persisted planning result.
+      }
       this.#planningControllers.delete(agentSessionId);
     }
   }

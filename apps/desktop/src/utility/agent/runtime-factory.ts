@@ -79,6 +79,11 @@ export interface AgentRuntimeSelectionV1 {
   readonly snapshot_id: string;
 }
 
+export interface AgentRuntimePlanningAttemptV1 extends AgentRuntimeSelectionV1 {
+  release(): void;
+  readonly runtime: AgentRuntimePortV2;
+}
+
 export interface AgentRuntimeBuilderInput extends Omit<
   AgentRuntimeSelectionV1,
   "planning_model_digest" | "resolved_model_policy"
@@ -99,6 +104,9 @@ export interface AgentConfigurationPlanningBuilderInput {
 export interface AgentRuntimeFactory {
   readonly runtime: AgentRuntimePortV2;
   availability(): Promise<AgentAvailabilityV1>;
+  beginPlanning(
+    overrides?: AgentModelOverridesV1,
+  ): Promise<AgentRuntimePlanningAttemptV1 | undefined>;
   configurationPlanning(
     commands: readonly ConfigurationPlanningInputDefinition[],
   ): AgentConfigurationPlanningPort;
@@ -204,6 +212,76 @@ export function createAgentRuntimeFactory(
     }
   };
 
+  const planWithLease = async (
+    lease: ProviderRegistryLease,
+    request: AgentPlanRequestV2,
+    context: AgentContextV2,
+    runOptions: AgentRunOptionsV2,
+  ): Promise<AgentPlanCandidateV2Result> => {
+    const selected = resolvePlanningSelectionFromLease(
+      lease,
+      effectivePlanningSelection(request),
+    );
+    if (selected === undefined) {
+      return { reason: "agent_disabled", status: "disabled" };
+    }
+    const selection = {
+      model_id: selected.model_id,
+      profile_id: selected.profile_id,
+      provider_id: selected.provider_id,
+    } as const;
+    let text: TextGenerationPort;
+    let managedText: ManagedTextGenerationPort | undefined;
+    if (request.managed_tools === undefined) {
+      const rawText = lease.resolveText(selection);
+      text = options.resourceUsage?.wrapText(
+        request.agent_session_id,
+        rawText,
+      ) ?? rawText;
+    } else {
+      if (
+        selected.managed_tools === undefined ||
+        request.managed_tools.tools.some((tool) =>
+          !selected.managed_tools!.includes(tool)
+        ) ||
+        lease.resolveManagedText === undefined
+      ) {
+        throw new Error("agent_managed_tools_unavailable");
+      }
+      const rawManagedText = lease.resolveManagedText(selection);
+      managedText = options.resourceUsage?.wrapManagedText(
+        request.agent_session_id,
+        rawManagedText,
+      ) ?? rawManagedText;
+      text = managedText;
+    }
+    const modelDigest = digestSelection(
+      selected.profile_id,
+      selected.provider_id,
+      selected.model_id,
+      selected.snapshot_id,
+      request.resolved_model_policy?.execution ?? {},
+    );
+    const adapter = runtimeBuilder({
+      ...selected,
+      ...(managedText === undefined
+        ? {}
+        : { managed_text_generation: managedText }),
+      model_digest: modelDigest,
+      prompt_version: request.prompt_version,
+      text_generation: text,
+    });
+    const result = await adapter.plan(request, context, runOptions);
+    if (result.status !== "candidate") return result;
+    return Object.freeze({
+      candidate: agentPlanCandidateV2Schema.parse({
+        ...result.candidate,
+        model_digest: modelDigest,
+      }),
+      status: "candidate" as const,
+    });
+  };
+
   const runtime: AgentRuntimePortV2 = Object.freeze({
     async plan(
       request: AgentPlanRequestV2,
@@ -237,73 +315,62 @@ export function createAgentRuntimeFactory(
       let lease: ProviderRegistryLease | undefined;
       try {
         lease = options.providerHost.retainAgentCurrent();
-        const selected = resolvePlanningSelectionFromLease(
-          lease,
-          effectivePlanningSelection(request),
-        );
-        if (selected === undefined) {
-          return { reason: "agent_disabled", status: "disabled" };
-        }
-        const selection = {
-          model_id: selected.model_id,
-          profile_id: selected.profile_id,
-          provider_id: selected.provider_id,
-        } as const;
-        let text: TextGenerationPort;
-        let managedText: ManagedTextGenerationPort | undefined;
-        if (request.managed_tools === undefined) {
-          const rawText = lease.resolveText(selection);
-          text = options.resourceUsage?.wrapText(
-            request.agent_session_id,
-            rawText,
-          ) ?? rawText;
-        } else {
-          if (
-            selected.managed_tools === undefined ||
-            request.managed_tools.tools.some((tool) =>
-              !selected.managed_tools!.includes(tool)
-            ) ||
-            lease.resolveManagedText === undefined
-          ) {
-            throw new Error("agent_managed_tools_unavailable");
-          }
-          const rawManagedText = lease.resolveManagedText(selection);
-          managedText = options.resourceUsage?.wrapManagedText(
-            request.agent_session_id,
-            rawManagedText,
-          ) ?? rawManagedText;
-          text = managedText;
-        }
-        const modelDigest = digestSelection(
-          selected.profile_id,
-          selected.provider_id,
-          selected.model_id,
-          selected.snapshot_id,
-          request.resolved_model_policy?.execution ?? {},
-        );
-        const adapter = runtimeBuilder({
-          ...selected,
-          ...(managedText === undefined
-            ? {}
-            : { managed_text_generation: managedText }),
-          model_digest: modelDigest,
-          prompt_version: request.prompt_version,
-          text_generation: text,
-        });
-        const result = await adapter.plan(request, context, runOptions);
-        if (result.status !== "candidate") return result;
-        return Object.freeze({
-          candidate: agentPlanCandidateV2Schema.parse({
-            ...result.candidate,
-            model_digest: modelDigest,
-          }),
-          status: "candidate" as const,
-        });
+        return planWithLease(lease, request, context, runOptions);
       } finally {
         lease?.release();
       }
     },
   });
+
+  const beginPlanning = async (
+    overrides?: AgentModelOverridesV1,
+  ): Promise<AgentRuntimePlanningAttemptV1 | undefined> => {
+    if (fixtureEnabled) {
+      const selected = fixtureSelection(overrides);
+      if (selected === undefined) return undefined;
+      return Object.freeze({
+        ...selected,
+        release() {},
+        runtime,
+      });
+    }
+    let lease: ProviderRegistryLease | undefined;
+    try {
+      lease = options.providerHost.retainAgentCurrent();
+      const selected = resolveRuntimeSelectionFromLease(lease, overrides);
+      if (selected === undefined) {
+        lease.release();
+        lease = undefined;
+        return undefined;
+      }
+      const retainedLease = lease;
+      let released = false;
+      const release = (): void => {
+        if (released) return;
+        released = true;
+        retainedLease.release();
+      };
+      const boundRuntime: AgentRuntimePortV2 = Object.freeze({
+        async plan(
+          request: AgentPlanRequestV2,
+          context: AgentContextV2,
+          runOptions: AgentRunOptionsV2,
+        ) {
+          if (released) throw new Error("agent_provider_snapshot_released");
+          return planWithLease(retainedLease, request, context, runOptions);
+        },
+      });
+      lease = undefined;
+      return Object.freeze({
+        ...selected,
+        release,
+        runtime: boundRuntime,
+      });
+    } catch {
+      lease?.release();
+      return undefined;
+    }
+  };
 
   return Object.freeze({
     async availability(): Promise<AgentAvailabilityV1> {
@@ -439,6 +506,7 @@ export function createAgentRuntimeFactory(
         },
       });
     },
+    beginPlanning,
     runtime,
     selection,
   });
