@@ -1297,6 +1297,7 @@ function createHarness(options: {
     providerRefresh: [] as string[],
     providerTest: [] as Array<{ profileId: string; signal: AbortSignal }>,
     providerWorkflowCatalog: 0,
+    repositoryOpens: 0,
     resourceCleanup: [] as string[],
     resourceSelect: [] as Array<{
       kind: "audio" | "image" | "video";
@@ -1347,6 +1348,11 @@ function createHarness(options: {
     clock: { now: () => new Date(now) },
     frameResolver: resolver,
     ipcMain,
+    projectInformation: {
+      async openRepository() {
+        effects.repositoryOpens += 1;
+      },
+    },
     historyMediaAccess: {
       authorize: async (descriptor: HistoryMediaDescriptorV1) => {
         effects.historyAuthorizations.push(descriptor);
@@ -2032,6 +2038,29 @@ describe("resolveHistoryVideoSaveSelection", () => {
 });
 
 describe("registerIpcHandlers", () => {
+  it("routes only the fixed repository-open command from a trusted sender", async () => {
+    const harness = createHarness({ ready: true });
+    registerIpcHandlers(harness.dependencies);
+
+    await expect(handlerFor(harness, ipcChannels.appOpenRepository)(
+      harness.event,
+      {},
+    )).resolves.toEqual({ ok: true, value: {} });
+    expect(harness.effects.repositoryOpens).toBe(1);
+
+    await expect(handlerFor(harness, ipcChannels.appOpenRepository)(
+      harness.event,
+      { url: "https://example.com/untrusted" },
+    )).resolves.toEqual({
+      error: {
+        code: "DESKTOP_FOUNDATION_IPC_INVALID_REQUEST",
+        message: "Invalid request",
+      },
+      ok: false,
+    });
+    expect(harness.effects.repositoryOpens).toBe(1);
+  });
+
   it("routes strict library requests only for a trusted current sender", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);

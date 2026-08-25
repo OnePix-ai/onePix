@@ -184,6 +184,9 @@ export interface IpcHandlerDependencies {
   clock: { now(): Date };
   frameResolver: CurrentFrameResolver;
   ipcMain: IpcMainAdapter;
+  projectInformation: {
+    openRepository(): Promise<void>;
+  };
   historyMediaAccess: {
     authorize(descriptor: HistoryMediaDescriptorV1): Promise<{
       readonly access: ActiveHistoryMediaAccess;
@@ -1189,6 +1192,9 @@ class HandlerRegistration implements Registration {
         this.#activateBatchSubscription(entry, batchId);
         return { batch_id: batchId };
       }
+      case ipcChannels.appOpenRepository:
+        await this.#dependencies.projectInformation.openRepository();
+        return {};
       case ipcChannels.healthGet:
         this.#requireUtilityReady();
         return {};

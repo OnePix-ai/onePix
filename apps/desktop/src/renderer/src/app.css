@@ -280,6 +280,12 @@ button:disabled {
   user-select: text;
 }
 
+.project-information__detail a {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .workspace-file-panel {
   display: grid;
   gap: 10px;

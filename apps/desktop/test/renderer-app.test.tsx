@@ -821,6 +821,9 @@ function createApiHarness(
       removeDocument: async () => undefined,
       subscribe: () => () => undefined,
     },
+    app: {
+      openRepository: async () => undefined,
+    },
     batch: {
       cancel: batchCancel,
       start: batchStart,
@@ -4293,6 +4296,7 @@ describe("Standard Quick Create", () => {
     await readyForm();
     expect(Object.keys(window.onePix).sort()).toEqual([
       "agent",
+      "app",
       "batch",
       "health",
       "history",

@@ -108,6 +108,7 @@ export const ipcChannels = {
   batchCancel: "batch:cancel",
   batchStart: "batch:start",
   batchSubscribe: "batch:subscribe",
+  appOpenRepository: "app:open-repository",
   healthGet: "health:get",
   historyDeleteTask: "history:delete-task",
   historyExportTask: "history:export-task",
@@ -880,6 +881,10 @@ export const ipcContract = {
     event: batchEventSchema,
     request: batchRequestSchema,
     response: responseSchema(batchValueSchema),
+  },
+  [ipcChannels.appOpenRepository]: {
+    request: emptyRequestSchema,
+    response: responseSchema(emptyValueSchema),
   },
   [ipcChannels.healthGet]: {
     request: emptyRequestSchema,

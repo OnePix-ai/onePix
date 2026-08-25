@@ -563,6 +563,7 @@ describe("ipcContract", () => {
       batchCancel: "batch:cancel",
       batchStart: "batch:start",
       batchSubscribe: "batch:subscribe",
+      appOpenRepository: "app:open-repository",
       healthGet: "health:get",
       historyDeleteTask: "history:delete-task",
       historyExportTask: "history:export-task",
@@ -634,6 +635,23 @@ describe("ipcContract", () => {
       updatesStatus: "updates:status",
     });
     expect(Object.keys(ipcContract)).toEqual(Object.values(ipcChannels));
+  });
+
+  it("keeps the repository opener path-free and fixed by contract", () => {
+    expect(
+      ipcContract[ipcChannels.appOpenRepository].request.safeParse({}).success,
+    ).toBe(true);
+    expect(
+      ipcContract[ipcChannels.appOpenRepository].request.safeParse({
+        url: "https://example.com/untrusted",
+      }).success,
+    ).toBe(false);
+    expect(
+      ipcContract[ipcChannels.appOpenRepository].response.safeParse({
+        ok: true,
+        value: {},
+      }).success,
+    ).toBe(true);
   });
 
   it("defines strict path-free cache routes", () => {

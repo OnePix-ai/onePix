@@ -61,6 +61,8 @@ const EMPTY_HISTORY = historyPageSchema.parse({
 function localizedApi(settings: OnePixApi["settings"] = {
   get: async () => ({ ui_language: "zh-CN" }),
   update: async (snapshot) => snapshot,
+}, app: OnePixApi["app"] = {
+  openRepository: async () => undefined,
 }): OnePixApi {
   let prepared = 0;
   return {
@@ -77,6 +79,7 @@ function localizedApi(settings: OnePixApi["settings"] = {
       removeDocument: async () => undefined,
       subscribe: () => () => undefined,
     },
+    app,
     batch: {
       cancel: async (batchId) => ({ batch_id: batchId }),
       start: async () => ({ batch_id: "batch_localized" }),
@@ -209,9 +212,10 @@ afterEach(() => {
 
 describe("Renderer task localization", () => {
   it("renders the shell, system, styles, and history in Simplified Chinese", async () => {
+    const openRepository = vi.fn(async () => undefined);
     Object.defineProperty(window, "onePix", {
       configurable: true,
-      value: localizedApi(),
+      value: localizedApi(undefined, { openRepository }),
     });
     render(<App />);
 
@@ -253,9 +257,15 @@ describe("Renderer task localization", () => {
       name: "onePix / 一素 项目图标",
     })).toBeDefined();
     expect(within(projectInformation).getByText("GitHub")).toBeDefined();
-    expect(within(projectInformation).getByText(
+    const repositoryLink = within(projectInformation).getByRole("link", {
+      name: "https://github.com/OnePix-ai/onePix",
+    });
+    expect(repositoryLink).toHaveProperty(
+      "href",
       "https://github.com/OnePix-ai/onePix",
-    )).toBeDefined();
+    );
+    await userEvent.click(repositoryLink);
+    expect(openRepository).toHaveBeenCalledOnce();
   });
 
   it("uses a system-first language select and persists the chosen option", async () => {

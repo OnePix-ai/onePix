@@ -4,14 +4,22 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
 
 const PROJECT_DETAILS: readonly {
+  readonly href?: string;
   readonly label: MessageKey;
   readonly value: string;
 }[] = Object.freeze([{
+  href: "https://github.com/OnePix-ai/onePix",
   label: "projectInformation.github",
   value: "https://github.com/OnePix-ai/onePix",
 }]);
 
-export function ProjectInformation(): React.JSX.Element {
+export interface ProjectInformationProps {
+  readonly onOpenRepository: () => Promise<void>;
+}
+
+export function ProjectInformation({
+  onOpenRepository,
+}: ProjectInformationProps): React.JSX.Element {
   const { t } = useI18n();
   return (
     <section
@@ -33,7 +41,21 @@ export function ProjectInformation(): React.JSX.Element {
           {PROJECT_DETAILS.map((detail) => (
             <div className="project-information__detail" key={detail.label}>
               <dt>{t(detail.label)}</dt>
-              <dd>{detail.value}</dd>
+              <dd>
+                {detail.href === undefined
+                  ? detail.value
+                  : (
+                    <a
+                      href={detail.href}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        void onOpenRepository().catch(() => undefined);
+                      }}
+                    >
+                      {detail.value}
+                    </a>
+                  )}
+              </dd>
             </div>
           ))}
         </dl>
