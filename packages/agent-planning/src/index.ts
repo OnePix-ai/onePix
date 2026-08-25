@@ -21,6 +21,7 @@ export {
 } from "./context-assembler.js";
 export type { SkillCatalogPort } from "@onepix/skills";
 export {
+  AgentExecutionModelUnavailableError,
   PlanValidator,
   type PlanValidationContext,
   type ValidatedAgentPlanBundleV1,

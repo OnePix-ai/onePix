@@ -335,6 +335,7 @@ export const agentDesktopErrorCodeSchema = z.enum([
   "denied",
   "document_invalid",
   "document_not_found",
+  "execution_model_unavailable",
   "internal_error",
   "interrupted",
   "invalid_model_output",

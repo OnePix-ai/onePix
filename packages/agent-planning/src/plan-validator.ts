@@ -47,6 +47,21 @@ export type ValidatedAgentPlanBundleV1 = Omit<AgentPlanBundleV1, "execution_requ
   readonly execution_request: AgentExecutionRequestV1;
 };
 
+export class AgentExecutionModelUnavailableError extends Error {
+  readonly capability: AgentExecutionModelCapability;
+
+  constructor(capability: AgentExecutionModelCapability) {
+    super(`Execution model unavailable for ${capability} capability`);
+    this.capability = capability;
+    Object.defineProperty(this, "name", {
+      configurable: true,
+      value: "AgentExecutionModelUnavailableError",
+    });
+    this.stack = `${this.name}: ${this.message}`;
+    Object.freeze(this);
+  }
+}
+
 function parseValidationContext(value: unknown): PlanValidationContext {
   const snapshot = preflightSafeJsonValue(value, validationContextSafetyOptions);
   if (!snapshot.ok) {
@@ -104,10 +119,20 @@ function sameExactSelection(
     left.workflow_id === right.workflow_id;
 }
 
-function capabilityLabel(use: AgentExecutionCapabilityProjection): string {
-  return use.candidate_capabilities.length === 1
-    ? `${use.candidate_capabilities[0]} capability`
-    : "visual image or video capability";
+function unavailableCapability(
+  use: AgentExecutionCapabilityProjection,
+  context: AgentContextV2,
+  candidates: ReadonlySet<AgentExecutionModelCapability> = new Set(),
+): AgentExecutionModelCapability {
+  const policy = context.resolved_model_policy?.execution;
+  const exactPolicyCapability = use.candidate_capabilities.find((capability) => {
+    const configured = policy?.[capability];
+    return configured !== undefined && sameExactSelection(use.selection, configured);
+  });
+  return exactPolicyCapability ??
+    use.candidate_capabilities.find((capability) => candidates.has(capability)) ??
+    use.candidate_capabilities.find((capability) => policy?.[capability] !== undefined) ??
+    use.candidate_capabilities[0]!;
 }
 
 function assertCapabilityPolicy(
@@ -122,19 +147,25 @@ function assertCapabilityPolicy(
     }
   }
   if (catalogCapabilities.size === 0) {
-    throw new Error(`Execution model policy mismatch for ${capabilityLabel(use)}`);
+    throw new AgentExecutionModelUnavailableError(
+      unavailableCapability(use, context, catalogCapabilities),
+    );
   }
   const policy = context.resolved_model_policy?.execution;
   const configured = [...catalogCapabilities].filter((capability) =>
     policy?.[capability] !== undefined
   );
   if (configured.length === 0) {
-    throw new Error(`Execution model policy is missing for ${capabilityLabel(use)}`);
+    throw new AgentExecutionModelUnavailableError(
+      unavailableCapability(use, context, catalogCapabilities),
+    );
   }
   if (!configured.some((capability) =>
     sameExactSelection(use.selection, policy![capability]!)
   )) {
-    throw new Error(`Execution model policy mismatch for ${capabilityLabel(use)}`);
+    throw new AgentExecutionModelUnavailableError(
+      unavailableCapability(use, context, catalogCapabilities),
+    );
   }
 }
 
@@ -151,7 +182,9 @@ function assertExecutionSelectionsMatchPolicy(
           entry.capabilities.includes(capability)
         )
       )) {
-        throw new Error("Execution request selection does not match the reviewed capability catalog");
+        throw new AgentExecutionModelUnavailableError(
+          unavailableCapability(use, context),
+        );
       }
     }
     return;

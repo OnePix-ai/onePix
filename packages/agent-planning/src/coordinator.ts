@@ -5,13 +5,17 @@ import {
   agentSessionSchema,
   agentTraceLinkSchema,
   type AgentApprovalDecisionV1,
+  type AgentExecutionModelCapability,
   type AgentGoalRequestV1,
   type AgentPlanBundleV1,
   type AgentSessionV1,
 } from "@onepix/agent-contracts";
 
 import { canonicalJson } from "./canonical.js";
-import type { ValidatedAgentPlanBundleV1 } from "./plan-validator.js";
+import {
+  AgentExecutionModelUnavailableError,
+  type ValidatedAgentPlanBundleV1,
+} from "./plan-validator.js";
 import {
   AgentExecutionStartRetryableError,
   type AgentPlanningCoordinatorDependencies,
@@ -97,8 +101,15 @@ export class AgentPlanningCoordinator {
       let bundle;
       try {
         bundle = await this.#dependencies.validator.validate(result.candidate, prepared.validation);
-      } catch {
-        return this.#fail(current, "invalid_model_output", false);
+      } catch (error) {
+        return error instanceof AgentExecutionModelUnavailableError
+          ? this.#fail(
+              current,
+              "execution_model_unavailable",
+              false,
+              error.capability,
+            )
+          : this.#fail(current, "invalid_model_output", false);
       }
       const afterValidation = await this.#current(agentSessionId);
       if (controller.signal.aborted || afterValidation.status !== "planning") return afterValidation;
@@ -359,11 +370,15 @@ export class AgentPlanningCoordinator {
 
   async #fail(
     session: AgentSessionV1,
-    code: "agent_disabled" | "internal_error" | "invalid_model_output" | "provider_error",
+    code: "agent_disabled" | "execution_model_unavailable" | "internal_error" |
+      "invalid_model_output" | "provider_error",
     retryable: boolean,
+    capability?: AgentExecutionModelCapability,
   ): Promise<AgentSessionV1> {
     return this.#transition(session, {
-      error: { code, retryable },
+      error: capability === undefined
+        ? { code, retryable }
+        : { capability, code, retryable },
       timestamp: this.#dependencies.clock.now(),
       type: "session.failed",
     });

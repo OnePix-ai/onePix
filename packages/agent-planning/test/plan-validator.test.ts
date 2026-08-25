@@ -9,6 +9,7 @@ import { templateBundleRefSchema } from "@onepix/domain";
 import { InMemoryMemoryStore } from "@onepix/memory";
 import {
   ContextAssembler,
+  AgentExecutionModelUnavailableError,
   PlanValidator,
   canonicalSha256,
 } from "@onepix/agent-planning";
@@ -538,7 +539,7 @@ describe("Agent PlanValidator", () => {
         transcription: exactSelection,
         vision: exactSelection,
       },
-      expected: /missing.*visual.*image.*video/i,
+      expectedCapability: "image",
       name: "both visual policies are absent",
     },
     {
@@ -553,10 +554,10 @@ describe("Agent PlanValidator", () => {
         video: alternateVideoSelection,
         vision: exactSelection,
       },
-      expected: /mismatch.*visual.*image.*video/i,
+      expectedCapability: "image",
       name: "both visual policies differ",
     },
-  ] as const)("rejects a multimodal visual when $name", async ({ execution, expected }) => {
+  ] as const)("rejects a multimodal visual when $name", async ({ execution, expectedCapability }) => {
     const { candidate, validation } = await fixture();
     const nextRequest = agentPlanRequestV2Schema.parse({
       ...validation.request,
@@ -572,8 +573,8 @@ describe("Agent PlanValidator", () => {
       request: nextRequest,
     }).catch((caught: unknown) => caught);
 
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toMatch(expected);
+    expect(error).toBeInstanceOf(AgentExecutionModelUnavailableError);
+    expect(error).toMatchObject({ capability: expectedCapability });
     expect((error as Error).message).not.toMatch(
       /reviewed-provider|omni-model|alternate-video|provider_profile|https?:|secret/i,
     );
@@ -658,6 +659,8 @@ describe("Agent PlanValidator", () => {
     }).catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(Error);
+    expect(error).toBeInstanceOf(AgentExecutionModelUnavailableError);
+    expect(error).toMatchObject({ capability: "transcription" });
     expect((error as Error).message).toMatch(/transcription/i);
     expect((error as Error).message).not.toMatch(
       /reviewed-provider|omni-model|provider_profile|https?:|secret/i,

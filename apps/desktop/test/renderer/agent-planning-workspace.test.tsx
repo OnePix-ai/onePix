@@ -110,6 +110,16 @@ const STARTED = agentSessionViewSchema.parse({
   revision: 3,
   status: "started",
 });
+const FAILED_SPEECH_MODEL = agentSessionViewSchema.parse({
+  ...PLANNING,
+  error: {
+    capability: "speech",
+    code: "execution_model_unavailable",
+    retryable: false,
+  },
+  revision: 2,
+  status: "failed",
+});
 const DOCUMENT = agentDocumentViewSchema.parse({
   display_label: "brief.md",
   document_id: "doc-one",
@@ -179,6 +189,23 @@ function createWorkspaceApi(currentSession: AgentSessionViewV1 | null = null) {
 afterEach(() => cleanup());
 
 describe("inline Agent planning workspace", () => {
+  it("shows a localized missing capability without provider or model details", async () => {
+    const harness = createWorkspaceApi(FAILED_SPEECH_MODEL);
+    const user = userEvent.setup();
+    render(
+      <TaskWorkspace
+        agentWorkspace={{ display_title: "新任务", output_policy: "global" }}
+        api={harness.api}
+        utilityReady
+        workflowCatalogRevision={0}
+      />,
+    );
+
+    await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
+    const status = await screen.findByText("Required Speech model unavailable");
+    expect(status.textContent).toBe("Required Speech model unavailable");
+  });
+
   it("plans with local context and approves into the existing task activity", async () => {
     const harness = createWorkspaceApi();
     const user = userEvent.setup();

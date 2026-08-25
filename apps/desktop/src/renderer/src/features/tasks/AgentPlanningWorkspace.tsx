@@ -476,7 +476,12 @@ function statusLabel(
     case "starting": return t("agent.status.starting");
     case "started": return t("agent.status.started");
     case "cancelled": return t("agent.status.cancelled");
-    case "failed": return t("agent.status.failed");
+    case "failed": return session.error?.code === "execution_model_unavailable" &&
+        session.error.capability !== undefined
+      ? t("agent.status.executionModelUnavailable", {
+          capability: t(`agent.modelSettings.${session.error.capability}`),
+        })
+      : t("agent.status.failed");
     case "interrupted": return t("agent.status.interrupted");
   }
 }

@@ -11,6 +11,7 @@ import {
 } from "@onepix/agent-contracts";
 import {
   AgentExecutionStartRetryableError,
+  AgentExecutionModelUnavailableError,
   AgentPlanningCoordinator,
   type AgentExecutionStartPort,
   type AgentPlanValidatorPort,
@@ -121,12 +122,14 @@ class MemorySessionStore implements AgentSessionStore {
 }
 
 class FixtureValidator implements AgentPlanValidatorPort {
+  failure: Error | undefined;
   revalidateCalls = 0;
   stale = false;
   validateCalls = 0;
 
   async validate(): Promise<ValidatedAgentPlanBundleV1> {
     this.validateCalls += 1;
+    if (this.failure !== undefined) throw this.failure;
     return bundle;
   }
 
@@ -220,6 +223,20 @@ describe("AgentPlanningCoordinator", () => {
     expect(session).toMatchObject({ bundle, revision: 3, status: "awaiting_approval" });
     expect(fixture.validator.validateCalls).toBe(1);
     expect((fixture.runtime as FixtureRuntime).calls).toBe(1);
+  });
+
+  test("persists only the closed missing capability when execution validation fails", async () => {
+    const fixture = coordinatorFixture();
+    fixture.validator.failure = new AgentExecutionModelUnavailableError("speech");
+
+    await expect(fixture.coordinator.plan(goal)).resolves.toMatchObject({
+      error: {
+        capability: "speech",
+        code: "execution_model_unavailable",
+        retryable: false,
+      },
+      status: "failed",
+    });
   });
 
   test("cancels planning and ignores late model output", async () => {

@@ -724,10 +724,12 @@ export const agentApprovalDecisionV1Schema = safeSnapshotSchema(
 
 export const agentPublicErrorSchema = z
   .object({
+    capability: agentExecutionModelCapabilitySchema.optional(),
     code: z.enum([
       "agent_disabled",
       "cancelled",
       "denied",
+      "execution_model_unavailable",
       "internal_error",
       "interrupted",
       "invalid_model_output",
@@ -739,7 +741,19 @@ export const agentPublicErrorSchema = z
     ]),
     retryable: z.boolean(),
   })
-  .strict();
+  .strict()
+  .superRefine((error, context) => {
+    const requiresCapability = error.code === "execution_model_unavailable";
+    if (requiresCapability !== (error.capability !== undefined)) {
+      context.addIssue({
+        code: "custom",
+        message: requiresCapability
+          ? "Execution model errors require a capability"
+          : "Only execution model errors may expose a capability",
+        path: ["capability"],
+      });
+    }
+  });
 
 const agentSessionStatusSchema = z.enum([
   "idle",

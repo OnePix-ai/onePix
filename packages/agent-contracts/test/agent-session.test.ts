@@ -594,6 +594,27 @@ describe("Agent session-oriented V2 contracts", () => {
       error: { code: "provider_error", retryable: true },
       status: "failed",
     })).toMatchObject({ status: "failed" });
+    expect(agentSessionSchema.parse({
+      ...base,
+      error: {
+        capability: "vision",
+        code: "execution_model_unavailable",
+        retryable: false,
+      },
+      status: "failed",
+    })).toMatchObject({
+      error: { capability: "vision", code: "execution_model_unavailable" },
+    });
+    expect(() => agentSessionSchema.parse({
+      ...base,
+      error: { code: "execution_model_unavailable", retryable: false },
+      status: "failed",
+    })).toThrow(/capability/i);
+    expect(() => agentSessionSchema.parse({
+      ...base,
+      error: { capability: "text", code: "provider_error", retryable: true },
+      status: "failed",
+    })).toThrow(/capability/i);
     expect(() => agentSessionSchema.parse({
       ...base,
       error: { code: "provider_error", message: "raw provider response: private", retryable: true },
