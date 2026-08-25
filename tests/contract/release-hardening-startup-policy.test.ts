@@ -7,6 +7,7 @@ import {
   createStartupReport,
   RELEASE_HARDENING_STARTUP_PROTOCOL,
   RELEASE_HARDENING_STARTUP_READINESS,
+  releaseHardeningStartupEnvironment,
   resolveReleaseHardeningStartupExecutable,
   runStartupProtocol,
 } from "../../scripts/quality/release-hardening/startup.mjs";
@@ -51,6 +52,21 @@ function reportInput() {
 }
 
 describe("ReleaseHardening startup policy", () => {
+  it("isolates the macOS application home as well as Electron user data", () => {
+    const profile = resolve("fixtures", "release-hardening-profile");
+    expect(releaseHardeningStartupEnvironment(
+      "darwin",
+      profile,
+      { HOME: "/Users/real", SAFE: "kept" },
+    )).toMatchObject({
+      CFFIXED_USER_HOME: profile,
+      ELECTRON_ENABLE_LOGGING: "1",
+      HOME: profile,
+      SAFE: "kept",
+      USERPROFILE: profile,
+    });
+  });
+
   it("confines protected target executables to the matching release layout", () => {
     const repositoryRoot = resolve(import.meta.dirname, "../..");
     expect(resolveReleaseHardeningStartupExecutable("darwin-arm64", {

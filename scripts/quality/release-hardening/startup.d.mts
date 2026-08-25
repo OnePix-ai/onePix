@@ -69,6 +69,12 @@ export function resolveReleaseHardeningStartupExecutable(
   environment?: Readonly<Record<string, string | undefined>>,
 ): string;
 
+export function releaseHardeningStartupEnvironment(
+  platform: NodeJS.Platform,
+  profilePath: string,
+  environment?: Readonly<Record<string, string | undefined>>,
+): Readonly<Record<string, string | undefined>>;
+
 export function runStartupProtocol(options: {
   readonly candidateSha: string;
   readonly cleanup: (

@@ -7,7 +7,10 @@ import { promisify } from "node:util";
 
 import { terminateProviderCoreProcessTree } from "../provider-core/process-tree.mjs";
 import { writeCanonicalJsonAtomic } from "../../release/canonical-json.mjs";
-import { waitForRendererHealth } from "../../verify-package.runtime.mjs";
+import {
+  isolatedSmokeEnvironment,
+  waitForRendererHealth,
+} from "../../verify-package.runtime.mjs";
 import { listOwnedProcessIds } from "./process-metrics.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -275,6 +278,14 @@ export function resolveReleaseHardeningStartupExecutable(target, environment = p
   return executable;
 }
 
+export function releaseHardeningStartupEnvironment(
+  runtimePlatform,
+  profilePath,
+  environment = process.env,
+) {
+  return isolatedSmokeEnvironment(runtimePlatform, profilePath, environment);
+}
+
 async function candidateSha() {
   const result = await execFileAsync("git", ["rev-parse", "HEAD"], {
     cwd: repositoryRoot,
@@ -293,7 +304,11 @@ async function launchOnce(executable, profilePath, templates, context, state) {
     "--remote-debugging-port=0",
     `--user-data-dir=${profilePath}`,
   ], {
-    env: { ...process.env, ELECTRON_ENABLE_LOGGING: "1" },
+    env: releaseHardeningStartupEnvironment(
+      platform(),
+      profilePath,
+      process.env,
+    ),
     stdio: ["ignore", "pipe", "pipe"],
   });
   state.child = child;
