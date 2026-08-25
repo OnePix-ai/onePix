@@ -319,10 +319,14 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
     if (session.bundle === undefined) {
       throw new Error("Agent session has no persisted plan bundle to validate");
     }
+    const legacy = session.bundle.resolved_model_policy === undefined;
+    if (legacy && session.goal_request.model_overrides !== undefined) {
+      throw new Error("agent_legacy_model_overrides_invalid");
+    }
     return (await this.#prepare(
       session.goal_request,
       session.agent_session_id,
-      session.bundle.resolved_model_policy === undefined,
+      legacy,
       false,
     )).validation;
   }

@@ -2621,7 +2621,7 @@ describe("AgentUtilityService", () => {
 });
 
 describe("DesktopAgentPlanningPreparer", () => {
-  it("reconstructs policy-less current validation for a legacy persisted bundle", async () => {
+  it("rejects a policy-less persisted bundle carrying new model overrides", async () => {
     const assemblyRequests: unknown[] = [];
     const planningUsage: string[] = [];
     const selectionOverrides: unknown[] = [];
@@ -2669,7 +2669,7 @@ describe("DesktopAgentPlanningPreparer", () => {
     });
 
     const legacySession = reviewedSession("fixture");
-    const validation = await preparer.current(agentSessionSchema.parse({
+    await expect(preparer.current(agentSessionSchema.parse({
       ...legacySession,
       goal_request: {
         ...legacySession.goal_request,
@@ -2684,18 +2684,10 @@ describe("DesktopAgentPlanningPreparer", () => {
           schema_version: 1,
         },
       },
-    }));
+    }))).rejects.toThrow("agent_legacy_model_overrides_invalid");
 
-    expect(validation.expected_model_digest).toBe("e".repeat(64));
-    expect(validation.request).not.toHaveProperty("resolved_model_policy");
-    expect(validation.context).not.toHaveProperty("resolved_model_policy");
-    expect(assemblyRequests).toEqual([expect.not.objectContaining({
-      resolved_model_policy: expect.anything(),
-    })]);
-    expect(selectionOverrides).toEqual([{
-      planning: FIXTURE_SELECTION,
-      schema_version: 1,
-    }]);
+    expect(assemblyRequests).toEqual([]);
+    expect(selectionOverrides).toEqual([]);
     expect(planningUsage).toEqual([]);
   });
 
@@ -2790,6 +2782,20 @@ describe("DesktopAgentPlanningPreparer", () => {
       pipeline_task_id: "task_legacy_started",
       status: "started",
     });
+
+    const hybrid = reviewedSession("fixture");
+    sessions.set(SESSION_ID, agentSessionSchema.parse({
+      ...hybrid,
+      goal_request: {
+        ...hybrid.goal_request,
+        model_overrides: {
+          planning: FIXTURE_SELECTION,
+          schema_version: 1,
+        },
+      },
+    }));
+    await expect(coordinator.replay(SESSION_ID)).rejects.toThrow(/stale/i);
+    expect(sessions.get(SESSION_ID)).toMatchObject({ status: "stale" });
 
     const drifted = reviewedSession("fixture");
     sessions.set(SESSION_ID, drifted);
