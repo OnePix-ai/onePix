@@ -35,11 +35,15 @@ describe("renderer layout runtime", () => {
       },
     });
     const api = exposed as {
+      readonly app: {
+        openRepository(): Promise<void>;
+      };
       readonly library: {
         get(recordId: string): Promise<{ readonly record: { readonly manifest: Record<string, unknown> } }>;
         mutate(request: unknown): Promise<unknown>;
       };
     };
+    await expect(api.app.openRepository()).resolves.toBeUndefined();
     const packaged = await api.library.get("skill.library-management");
     expect(JSON.parse(JSON.stringify(packaged.record.manifest.execution))).toEqual({
       allowed_commands: [

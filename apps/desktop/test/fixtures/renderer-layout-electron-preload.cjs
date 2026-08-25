@@ -1139,6 +1139,9 @@ contextBridge.exposeInMainWorld("onePix", {
     removeDocument: async () => undefined,
     subscribe: () => () => undefined,
   },
+  app: {
+    openRepository: async () => undefined,
+  },
   batch: {
     cancel: async (batchId) => {
       batchActivityListener?.(cancelledBatchActivity());
