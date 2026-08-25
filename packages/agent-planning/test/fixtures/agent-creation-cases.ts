@@ -245,6 +245,18 @@ async function createCase(
     goal: `Create the reviewed ${mode} fixture output.`,
     pipeline,
     prompt_version: "1.0.0",
+    resolved_model_policy: {
+      execution: {
+        image: exactSelection,
+        speech: exactSelection,
+        text: exactSelection,
+        transcription: exactSelection,
+        video: exactSelection,
+        vision: exactSelection,
+      },
+      planning: exactSelection,
+      schema_version: 1,
+    },
     schema_version: 2,
     skill_set_version: "1.0.0",
     target_artifacts: [targetArtifact],

@@ -575,7 +575,45 @@ describe("Agent runtime factory", () => {
       },
     });
 
-    await expect(factory.selection(explicit)).resolves.toMatchObject(explicit);
+    await expect(factory.selection({ planning: explicit, schema_version: 1 }))
+      .resolves.toMatchObject(explicit);
+  });
+
+  it("binds the resolved execution policy into a stable snapshot model digest", async () => {
+    const production = {
+      model_id: "shared-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "reviewed-provider",
+    } as const;
+    const staging = {
+      ...production,
+      profile_id: "provider_profile_01j00000000000000000000001",
+    } as const;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          return providerLeaseWithAllExecutionCapabilities(() => undefined);
+        },
+      },
+    });
+
+    const first = await factory.selection({
+      execution: { image: production },
+      schema_version: 1,
+    });
+    const repeated = await factory.selection({
+      execution: { image: production },
+      schema_version: 1,
+    });
+    const changed = await factory.selection({
+      execution: { image: staging },
+      schema_version: 1,
+    });
+
+    expect(first?.model_digest).toMatch(/^[a-f0-9]{64}$/u);
+    expect(repeated?.model_digest).toBe(first?.model_digest);
+    expect(changed?.model_digest).not.toBe(first?.model_digest);
   });
 
   it.each([
@@ -693,7 +731,8 @@ describe("Agent runtime factory", () => {
     } as never)).resolves.toEqual({ reason: "agent_disabled", status: "disabled" });
     expect(resolved).toBe(0);
     expect(runtimes).toBe(0);
-    await expect(factory.selection(selection)).resolves.toBeUndefined();
+    await expect(factory.selection({ planning: selection, schema_version: 1 }))
+      .resolves.toBeUndefined();
   });
 
   it("derives managed tools from the effective explicit planning model", async () => {
@@ -2397,6 +2436,67 @@ describe("AgentUtilityService", () => {
     })]);
   });
 
+  it("keeps a reviewed Standard video visual available without requiring image capability", async () => {
+    const reviewed = reviewedSession("fixture");
+    const summary = projectAgentSessionView(reviewed, OWNER_TOKEN).plan!;
+    let approvalCalls = 0;
+    const events: UtilityEvent[] = [];
+    const service = new AgentUtilityService({
+      clock: { now: () => NOW },
+      coordinator: {
+        async approveAndStart() { approvalCalls += 1; return reviewed; },
+        async cancel() { return reviewed; },
+        dispose() {},
+        async plan() { return reviewed; },
+        async reject() { return reviewed; },
+        async replay() { throw new Error("not used"); },
+      },
+      documents: { async deleteDocument() { return true; } },
+      execution: { dispose() {} },
+      nextOwnerToken: () => OWNER_TOKEN,
+      publish(event) { events.push(utilityEventSchema.parse(event)); },
+      runtime: {
+        async availability() {
+          return {
+            available: true,
+            capability_defaults: {},
+            capability_catalog: [{
+              ...FIXTURE_CAPABILITY_CATALOG[0],
+              capabilities: ["speech", "text", "video"],
+            }],
+          } as const;
+        },
+      },
+      sessions: {
+        async get() { return reviewed; },
+        async list() { return [reviewed]; },
+        async save() { return true; },
+      },
+      workspace: { capturePlan() {} },
+    });
+
+    await service.handle(utilityCommandSchema.parse({
+      decision: {
+        agent_session_id: reviewed.agent_session_id,
+        approval_id: `approval-${summary.plan_id}-${String(reviewed.revision)}`,
+        budget: summary.budget,
+        bundle_digest: summary.bundle_digest,
+        context_digest: summary.context_digest,
+        decision: "approved",
+        owner_token: OWNER_TOKEN,
+        plan_id: summary.plan_id,
+        schema_version: 1,
+      },
+      request_id: "agent_request_approve_video_visual",
+      schema_version: 1,
+      timestamp: NOW,
+      type: "agent.approve-and-start",
+    }));
+
+    expect(approvalCalls).toBe(1);
+    expect(events.at(-1)).toMatchObject({ type: "agent.status" });
+  });
+
   it("projects an internal session without goal, execution request, paths, or raw output", () => {
     const projected = projectAgentSessionView(internalSession(), OWNER_TOKEN);
     expect(agentStatusEventSchema.parse({
@@ -2478,6 +2578,144 @@ describe("AgentUtilityService", () => {
 });
 
 describe("DesktopAgentPlanningPreparer", () => {
+  it("binds every explicit execution override over retained defaults from one snapshot", async () => {
+    const production = {
+      model_id: "shared-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "reviewed-provider",
+    } as const;
+    const staging = {
+      ...production,
+      profile_id: "provider_profile_01j00000000000000000000001",
+    } as const;
+    const execution = {
+      image: staging,
+      speech: staging,
+      text: staging,
+      transcription: staging,
+      video: staging,
+      vision: staging,
+    } as const;
+    const assemblyInputs: Array<{ readonly request: unknown }> = [];
+    let releases = 0;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          return providerLeaseWithAllExecutionCapabilities(() => { releases += 1; });
+        },
+      },
+    });
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble(input) {
+          assemblyInputs.push(input);
+          return {
+            context: {
+              agent_session_id: SESSION_ID,
+              resolved_model_policy: input.request.resolved_model_policy,
+            } as never,
+            serialized_context: "{}",
+          };
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: factory,
+      toolMetadata: [],
+    });
+    const goal = agentGoalRequestSchema.parse({
+      ...GOAL,
+      model_overrides: {
+        execution,
+        planning: production,
+        schema_version: 1,
+      },
+    });
+
+    const first = await preparer.prepare(goal, SESSION_ID);
+    const second = await preparer.prepare(goal, SESSION_ID);
+
+    expect(first.request.resolved_model_policy).toEqual({
+      execution,
+      planning: production,
+      schema_version: 1,
+    });
+    expect(first.request.resolved_model_policy?.execution.text)
+      .toEqual(first.request.resolved_model_policy?.execution.vision);
+    expect(second.expected_model_digest).toBe(first.expected_model_digest);
+    expect(assemblyInputs).toHaveLength(2);
+    expect(releases).toBe(2);
+  });
+
+  it.each([
+    {
+      capability: "image",
+      name: "a stale model",
+      selection: {
+        model_id: "stale-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "reviewed-provider",
+      },
+    },
+    {
+      capability: "speech",
+      name: "a mismatched Provider identity",
+      selection: {
+        model_id: "shared-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "other-provider",
+      },
+    },
+    {
+      capability: "video",
+      name: "a workflow with the wrong capability",
+      selection: {
+        model_id: "shared-model",
+        profile_id: "provider_profile_01j00000000000000000000000",
+        provider_id: "reviewed-provider",
+        workflow_id: "speech-reviewed",
+      },
+    },
+  ] as const)("fails closed for $name in an explicit $capability override", async ({
+    capability,
+    selection,
+  }) => {
+    let assemblyCalls = 0;
+    const factory = createAgentRuntimeFactory({
+      executionMode: "packaged",
+      providerHost: {
+        retainAgentCurrent() {
+          return providerLeaseWithAllExecutionCapabilities(() => undefined);
+        },
+      },
+    });
+    const preparer = new DesktopAgentPlanningPreparer({
+      context: {
+        async assemble() {
+          assemblyCalls += 1;
+          throw new Error("invalid execution override must not assemble context");
+        },
+      },
+      pipelines: [{ id: "standard", version: "1.0.0" }],
+      promptDigest: "c".repeat(64),
+      runtime: factory,
+      toolMetadata: [],
+    });
+    const goal = agentGoalRequestSchema.parse({
+      ...GOAL,
+      model_overrides: {
+        execution: { [capability]: selection },
+        schema_version: 1,
+      },
+    });
+
+    await expect(preparer.prepare(goal, SESSION_ID)).rejects.toThrow(
+      "agent_provider_unavailable",
+    );
+    expect(assemblyCalls).toBe(0);
+  });
+
   it("carries an explicit planning model with no default through the coordinator to runtime", async () => {
     const explicitPlanning = {
       model_id: "shared-model",
@@ -2576,14 +2814,26 @@ describe("DesktopAgentPlanningPreparer", () => {
     expect(runtimeRequests).toEqual([expect.objectContaining({
       model_overrides: { planning: explicitPlanning, schema_version: 1 },
       resolved_model_policy: {
-        execution: {},
+        execution: {
+          text: {
+            model_id: "shared-model",
+            profile_id: "provider_profile_01j00000000000000000000000",
+            provider_id: "reviewed-provider",
+          },
+        },
         planning: explicitPlanning,
         schema_version: 1,
       },
     })]);
     expect(runtimeContexts).toEqual([expect.objectContaining({
       resolved_model_policy: {
-        execution: {},
+        execution: {
+          text: {
+            model_id: "shared-model",
+            profile_id: "provider_profile_01j00000000000000000000000",
+            provider_id: "reviewed-provider",
+          },
+        },
         planning: explicitPlanning,
         schema_version: 1,
       },
@@ -2662,14 +2912,19 @@ describe("DesktopAgentPlanningPreparer", () => {
         finishPlanning() {},
       },
       runtime: {
-        async selection(planning) {
-          planningSelections.push(planning);
+        async selection(overrides) {
+          planningSelections.push(overrides);
           return {
             capability_catalog: FIXTURE_CAPABILITY_CATALOG,
             model_digest: "d".repeat(64),
             model_id: "agent-model",
             profile_id: "provider_profile_01j00000000000000000000000",
             provider_id: "openai-compatible",
+            resolved_model_policy: {
+              execution: {},
+              planning: explicitPlanning,
+              schema_version: 1,
+            },
             snapshot_id: "provider_snapshot_fixture",
           };
         },
@@ -2700,7 +2955,10 @@ describe("DesktopAgentPlanningPreparer", () => {
     });
     expect(prepared.expected_model_digest).toBe("d".repeat(64));
     expect(planningSessions).toEqual([SESSION_ID]);
-    expect(planningSelections).toEqual([explicitPlanning]);
+    expect(planningSelections).toEqual([{
+      planning: explicitPlanning,
+      schema_version: 1,
+    }]);
     expect(assemblyInputs).toEqual([expect.objectContaining({
       capability_catalog: FIXTURE_CAPABILITY_CATALOG,
       max_context_bytes: MAX_AGENT_CONTEXT_BYTES,
@@ -2847,6 +3105,45 @@ function providerLeaseFixture(onRelease: () => void) {
       },
     }],
   } as never;
+}
+
+function providerLeaseWithAllExecutionCapabilities(onRelease: () => void) {
+  const lease = providerLeaseFixture(onRelease) as unknown as ProviderRegistryLease;
+  const capabilities = [
+    "image",
+    "speech",
+    "text",
+    "transcription",
+    "video",
+    "vision",
+    "workflow",
+  ] as const;
+  const catalog = lease.catalog.map((entry) => ({
+    ...entry,
+    model: { ...entry.model, capabilities },
+  }));
+  const profiles = lease.snapshot.profiles.map((profile) => ({
+    ...profile,
+    models: profile.models.map((model) => ({ ...model, capabilities })),
+  }));
+  const production = {
+    model_id: "shared-model",
+    profile_id: "provider_profile_01j00000000000000000000000",
+    provider_id: "reviewed-provider",
+  } as const;
+  return {
+    ...lease,
+    catalog,
+    defaults: {
+      image: production,
+      speech: production,
+      text: production,
+      transcription: production,
+      video: production,
+      vision: production,
+    },
+    snapshot: { ...lease.snapshot, profiles },
+  } as unknown as ProviderRegistryLease;
 }
 
 function executionWorkspace(

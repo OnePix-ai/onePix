@@ -41,12 +41,38 @@ const exactSelection = {
   profile_id: productionProfile,
   provider_id: "reviewed-provider",
 } as const;
+const alternateTextSelection = {
+  ...exactSelection,
+  model_id: "alternate-text-model",
+} as const;
+const alternateVideoSelection = {
+  ...exactSelection,
+  model_id: "alternate-video-model",
+} as const;
 const capabilityCatalog = [
   {
     alias: "Production",
-    capabilities: ["image", "speech", "text", "video", "vision"],
+    capabilities: ["image", "speech", "text", "transcription", "video", "vision"],
     model_display_name: "Omni model",
     model_id: "omni-model",
+    profile_id: productionProfile,
+    provider_display_name: "Reviewed provider",
+    provider_id: "reviewed-provider",
+  },
+  {
+    alias: "Production",
+    capabilities: ["video"],
+    model_display_name: "Alternate video model",
+    model_id: alternateVideoSelection.model_id,
+    profile_id: productionProfile,
+    provider_display_name: "Reviewed provider",
+    provider_id: "reviewed-provider",
+  },
+  {
+    alias: "Production",
+    capabilities: ["text"],
+    model_display_name: "Alternate text model",
+    model_id: alternateTextSelection.model_id,
     profile_id: productionProfile,
     provider_display_name: "Reviewed provider",
     provider_id: "reviewed-provider",
@@ -89,7 +115,14 @@ const request = agentPlanRequestV2Schema.parse({
   pipeline,
   prompt_version: "1.0.0",
   resolved_model_policy: {
-    execution: {},
+    execution: {
+      image: exactSelection,
+      speech: exactSelection,
+      text: exactSelection,
+      transcription: exactSelection,
+      video: exactSelection,
+      vision: exactSelection,
+    },
     planning: exactSelection,
     schema_version: 1,
   },
@@ -324,6 +357,29 @@ async function contextWithCatalog(
   });
 }
 
+async function contextWithPolicy(
+  context: z.output<typeof agentContextV2Schema>,
+  nextRequest: z.output<typeof agentPlanRequestV2Schema>,
+) {
+  const {
+    context_digest: oldContextDigest,
+    resolved_model_policy: oldResolvedModelPolicy,
+    ...baseContext
+  } = context;
+  void oldContextDigest;
+  void oldResolvedModelPolicy;
+  const withoutContextDigest = {
+    ...baseContext,
+    ...(nextRequest.resolved_model_policy === undefined
+      ? {}
+      : { resolved_model_policy: nextRequest.resolved_model_policy }),
+  };
+  return agentContextV2Schema.parse({
+    ...withoutContextDigest,
+    context_digest: await canonicalSha256(withoutContextDigest),
+  });
+}
+
 function withPlan(candidate: Awaited<ReturnType<typeof fixture>>["candidate"], nextPlan: unknown) {
   return { ...candidate, plan: nextPlan };
 }
@@ -360,14 +416,14 @@ describe("Agent PlanValidator", () => {
         ...standardInput.text_selection,
         profile_id: "provider_profile_01j00000000000000000000002",
       },
-    }), validation)).rejects.toThrow(/catalog/i);
+    }), validation)).rejects.toThrow(/text/i);
     await expect(validator.validate(withInput({
       ...standardInput,
       text_selection: {
         ...standardInput.text_selection,
         profile_id: stagingProfile,
       },
-    }), validation)).rejects.toThrow(/capability|catalog/i);
+    }), validation)).rejects.toThrow(/text/i);
     await expect(validator.validate(withInput({
       ...standardInput,
       speech: {
@@ -378,7 +434,207 @@ describe("Agent PlanValidator", () => {
           workflow_id: "speech-invented",
         },
       },
-    }), validation)).rejects.toThrow(/workflow|catalog/i);
+    }), validation)).rejects.toThrow(/speech/i);
+  });
+
+  test("rejects a reviewed but policy-mismatched selection with a capability-only error", async () => {
+    const { candidate, validation } = await fixture();
+    const error = await new PlanValidator().validate({
+      ...candidate,
+      execution_request: {
+        input: { ...standardInput, text_selection: alternateTextSelection },
+        kind: "standard",
+      },
+    }, validation).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/text/i);
+    expect((error as Error).message).not.toMatch(
+      /reviewed-provider|alternate-text-model|provider_profile|https?:|secret/i,
+    );
+  });
+
+  test("rejects a used capability with no effective policy selection", async () => {
+    const { candidate, validation } = await fixture();
+    const nextRequest = agentPlanRequestV2Schema.parse({
+      ...validation.request,
+      resolved_model_policy: {
+        ...validation.request.resolved_model_policy!,
+        execution: {
+          image: exactSelection,
+          text: exactSelection,
+          transcription: exactSelection,
+          video: exactSelection,
+          vision: exactSelection,
+        },
+      },
+    });
+    const assembled = await contextWithPolicy(validation.context, nextRequest);
+    const error = await new PlanValidator().validate(candidate, {
+      ...validation,
+      context: assembled,
+      request: nextRequest,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/speech/i);
+    expect((error as Error).message).not.toMatch(
+      /reviewed-provider|omni-model|provider_profile|https?:|secret/i,
+    );
+  });
+
+  test("rejects workflow identity drift with the used capability only", async () => {
+    const { candidate, validation } = await fixture();
+    const error = await new PlanValidator().validate({
+      ...candidate,
+      execution_request: {
+        input: {
+          ...standardInput,
+          speech: {
+            ...standardInput.speech,
+            mode: "workflow",
+            selection: { ...exactSelection, workflow_id: "speech-reviewed" },
+          },
+        },
+        kind: "standard",
+      },
+    }, validation).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/speech/i);
+    expect((error as Error).message).not.toMatch(
+      /reviewed-provider|speech-reviewed|omni-model|provider_profile|https?:|secret/i,
+    );
+  });
+
+  test("accepts a multimodal visual selection when either declared capability policy matches", async () => {
+    const { candidate, validation } = await fixture();
+    const nextRequest = agentPlanRequestV2Schema.parse({
+      ...validation.request,
+      resolved_model_policy: {
+        ...validation.request.resolved_model_policy!,
+        execution: {
+          ...validation.request.resolved_model_policy!.execution,
+          image: exactSelection,
+          video: alternateVideoSelection,
+        },
+      },
+    });
+    const context = await contextWithPolicy(validation.context, nextRequest);
+
+    await expect(new PlanValidator().validate(candidate, {
+      ...validation,
+      context,
+      request: nextRequest,
+    })).resolves.toMatchObject({ status: "awaiting_approval" });
+  });
+
+  test.each([
+    {
+      execution: {
+        speech: exactSelection,
+        text: exactSelection,
+        transcription: exactSelection,
+        vision: exactSelection,
+      },
+      expected: /missing.*visual.*image.*video/i,
+      name: "both visual policies are absent",
+    },
+    {
+      execution: {
+        image: {
+          ...exactSelection,
+          profile_id: stagingProfile,
+        },
+        speech: exactSelection,
+        text: exactSelection,
+        transcription: exactSelection,
+        video: alternateVideoSelection,
+        vision: exactSelection,
+      },
+      expected: /mismatch.*visual.*image.*video/i,
+      name: "both visual policies differ",
+    },
+  ] as const)("rejects a multimodal visual when $name", async ({ execution, expected }) => {
+    const { candidate, validation } = await fixture();
+    const nextRequest = agentPlanRequestV2Schema.parse({
+      ...validation.request,
+      resolved_model_policy: {
+        ...validation.request.resolved_model_policy!,
+        execution,
+      },
+    });
+    const context = await contextWithPolicy(validation.context, nextRequest);
+    const error = await new PlanValidator().validate(candidate, {
+      ...validation,
+      context,
+      request: nextRequest,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(expected);
+    expect((error as Error).message).not.toMatch(
+      /reviewed-provider|omni-model|alternate-video|provider_profile|https?:|secret/i,
+    );
+  });
+
+  test("keeps a legacy reviewed request without resolved policy replayable", async () => {
+    const { candidate, validation } = await fixture();
+    const { resolved_model_policy: ignored, ...legacyRequestInput } = validation.request;
+    void ignored;
+    const legacyRequest = agentPlanRequestV2Schema.parse(legacyRequestInput);
+    const legacyContext = await contextWithPolicy(validation.context, legacyRequest);
+
+    await expect(new PlanValidator().validate(candidate, {
+      ...validation,
+      context: legacyContext,
+      request: legacyRequest,
+    })).resolves.toMatchObject({ status: "awaiting_approval" });
+  });
+
+  test("checks transcription before accepting an audio-transcription request", async () => {
+    const { candidate, validation } = await fixture();
+    const requestWithoutTranscription = agentPlanRequestV2Schema.parse({
+      ...validation.request,
+      resolved_model_policy: {
+        ...validation.request.resolved_model_policy!,
+        execution: {
+          image: exactSelection,
+          speech: exactSelection,
+          text: exactSelection,
+          video: exactSelection,
+          vision: exactSelection,
+        },
+      },
+    });
+    const context = await contextWithPolicy(validation.context, requestWithoutTranscription);
+    const error = await new PlanValidator().validate({
+      ...candidate,
+      execution_request: {
+        input: {
+          audio: {
+            digest: "9".repeat(64),
+            id: "res_00000000000000000000000009",
+            schema_version: 1,
+            task_id: "task_agent_plan",
+          },
+          language_hints: ["en"],
+          schema_version: 1,
+          selection: exactSelection,
+        },
+        kind: "audio-transcription",
+      },
+    }, {
+      ...validation,
+      context,
+      request: requestWithoutTranscription,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/transcription/i);
+    expect((error as Error).message).not.toMatch(
+      /reviewed-provider|omni-model|provider_profile|https?:|secret/i,
+    );
   });
 
   test("rejects a reviewed bundle against a newer safe catalog", async () => {
@@ -396,33 +652,45 @@ describe("Agent PlanValidator", () => {
     const dataset = await createAgentCreationReviewedDataset();
     const validator = new PlanValidator();
     const missingProfile = "provider_profile_01j00000000000000000000009";
-    const specialized = dataset.valid_cases.filter(({ expected_execution_request: execution }) =>
-      execution.kind !== "standard" && execution.kind !== "batch"
-    );
+    const specialized = dataset.valid_cases;
     for (const reviewed of specialized) {
       const original = reviewed.expected_execution_request;
-      const inputs: unknown[] = [];
+      const inputs: Array<{ readonly capability: string; readonly input: unknown }> = [];
       switch (original.kind) {
+        case "standard":
+          inputs.push(
+            { capability: "text", input: { ...original.input, text_selection: { ...original.input.text_selection, profile_id: missingProfile } } },
+            { capability: "speech", input: { ...original.input, speech: { ...original.input.speech, selection: { ...original.input.speech.selection, profile_id: missingProfile } } } },
+            { capability: "image|video", input: { ...original.input, visual: { ...original.input.visual, profile_id: missingProfile } } },
+          );
+          break;
+        case "batch":
+          inputs.push(
+            { capability: "text", input: { ...original.input, configuration: { ...original.input.configuration, text_selection: { ...original.input.configuration.text_selection, profile_id: missingProfile } } } },
+            { capability: "speech", input: { ...original.input, configuration: { ...original.input.configuration, speech: { ...original.input.configuration.speech, selection: { ...original.input.configuration.speech.selection, profile_id: missingProfile } } } } },
+            { capability: "image|video", input: { ...original.input, configuration: { ...original.input.configuration, visual: { ...original.input.configuration.visual, profile_id: missingProfile } } } },
+          );
+          break;
         case "asset-based":
           inputs.push(
-            { ...original.input, analysis_selection: { ...original.input.analysis_selection, profile_id: missingProfile } },
-            { ...original.input, text_selection: { ...original.input.text_selection, profile_id: missingProfile } },
-            { ...original.input, speech: { ...original.input.speech, selection: { ...original.input.speech.selection, profile_id: missingProfile } } },
-            {
+            { capability: "vision", input: { ...original.input, analysis_selection: { ...original.input.analysis_selection, profile_id: missingProfile } } },
+            { capability: "text", input: { ...original.input, text_selection: { ...original.input.text_selection, profile_id: missingProfile } } },
+            { capability: "speech", input: { ...original.input, speech: { ...original.input.speech, selection: { ...original.input.speech.selection, profile_id: missingProfile } } } },
+            { capability: "video", input: {
               ...original.input,
               animation: {
                 mode: "provider",
                 parameters: {},
                 selection: { ...original.input.text_selection, profile_id: missingProfile },
               },
-            },
+            } },
           );
           break;
         case "digital-human": {
           inputs.push(
-            { ...original.input, text_selection: { ...original.input.text_selection, profile_id: missingProfile } },
-            { ...original.input, speech: { ...original.input.speech, selection: { ...original.input.speech.selection, profile_id: missingProfile } } },
-            { ...original.input, video: { ...original.input.video, selection: { ...original.input.video.selection, profile_id: missingProfile } } },
+            { capability: "text", input: { ...original.input, text_selection: { ...original.input.text_selection, profile_id: missingProfile } } },
+            { capability: "speech", input: { ...original.input, speech: { ...original.input.speech, selection: { ...original.input.speech.selection, profile_id: missingProfile } } } },
+            { capability: "video", input: { ...original.input, video: { ...original.input.video, selection: { ...original.input.video.selection, profile_id: missingProfile } } } },
           );
           const product = {
             ...original.input,
@@ -438,21 +706,18 @@ describe("Agent PlanValidator", () => {
             },
             product_name: "Reviewed product",
           };
-          inputs.push(product);
+          inputs.push({ capability: "image", input: product });
           break;
         }
         case "image-to-video":
         case "action-transfer":
-          inputs.push({
+          inputs.push({ capability: "video", input: {
             ...original.input,
             selection: { ...original.input.selection, profile_id: missingProfile },
-          });
-          break;
-        case "batch":
-        case "standard":
+          } });
           break;
       }
-      for (const input of inputs) {
+      for (const { capability, input } of inputs) {
         const reviewedValidation = {
           context: reviewed.context,
           expected_model_digest: modelDigest,
@@ -461,7 +726,7 @@ describe("Agent PlanValidator", () => {
         await expect(validator.validate({
           ...reviewed.candidate,
           execution_request: { input, kind: original.kind },
-        }, reviewedValidation)).rejects.toThrow(/catalog/i);
+        }, reviewedValidation)).rejects.toThrow(new RegExp(capability, "i"));
       }
     }
   });
@@ -500,7 +765,7 @@ describe("Agent PlanValidator", () => {
       context,
       expected_model_digest: modelDigest,
       request: reviewed.request,
-    })).rejects.toThrow(/catalog/i);
+    })).rejects.toThrow(/image/i);
   });
 
   test("rejects unknown and selected-Skill-disallowed Tools", async () => {

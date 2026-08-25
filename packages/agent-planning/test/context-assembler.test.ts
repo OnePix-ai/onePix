@@ -248,7 +248,13 @@ describe("Agent ContextAssembler", () => {
     const { assembler, input } = await fixture();
     const withoutPolicy = await assembler.assemble(input);
     const resolvedModelPolicy = {
-      execution: {},
+      execution: {
+        text: {
+          model_id: "text-model",
+          profile_id: "provider_profile_01j00000000000000000000000",
+          provider_id: "reviewed-provider",
+        },
+      },
       planning: {
         model_id: "text-model",
         profile_id: "provider_profile_01j00000000000000000000000",
@@ -256,16 +262,46 @@ describe("Agent ContextAssembler", () => {
       },
       schema_version: 1,
     } as const;
+    const withPolicyRequest = agentPlanRequestV2Schema.parse({
+      ...input.request,
+      resolved_model_policy: resolvedModelPolicy,
+    });
     const withPolicy = await assembler.assemble({
       ...input,
-      request: agentPlanRequestV2Schema.parse({
-        ...input.request,
-        resolved_model_policy: resolvedModelPolicy,
-      }),
+      request: withPolicyRequest,
     });
+    const repeated = await assembler.assemble({
+      ...input,
+      request: withPolicyRequest,
+    });
+    const repeatedRequest = agentPlanRequestV2Schema.parse({
+      resolved_model_policy: resolvedModelPolicy,
+      ...input.request,
+    });
+    const changedRequest = agentPlanRequestV2Schema.parse({
+      ...input.request,
+      resolved_model_policy: {
+        ...resolvedModelPolicy,
+        execution: {
+          text: {
+            ...resolvedModelPolicy.execution.text,
+            model_id: "changed-text-model",
+          },
+        },
+      },
+    });
+    const changed = await assembler.assemble({ ...input, request: changedRequest });
 
     expect(withPolicy.context.resolved_model_policy).toEqual(resolvedModelPolicy);
     expect(withPolicy.context.context_digest).not.toBe(withoutPolicy.context.context_digest);
+    expect(repeated.context.context_digest).toBe(withPolicy.context.context_digest);
+    expect(changed.context.context_digest).not.toBe(withPolicy.context.context_digest);
+    await expect(canonicalSha256(repeatedRequest)).resolves.toBe(
+      await canonicalSha256(withPolicyRequest),
+    );
+    await expect(canonicalSha256(changedRequest)).resolves.not.toBe(
+      await canonicalSha256(withPolicyRequest),
+    );
     expect(withPolicy.serialized_context).toContain('"resolved_model_policy"');
   });
 

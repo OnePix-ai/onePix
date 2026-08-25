@@ -351,21 +351,11 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort {
     });
     this.#dependencies.resourceUsage?.beginPlanning(agentSessionId);
     try {
-      const selection = await this.#dependencies.runtime.selection(
-        goal.model_overrides?.planning,
-      );
+      const selection = await this.#dependencies.runtime.selection(goal.model_overrides);
       if (selection === undefined) throw new Error("agent_provider_unavailable");
       const request = agentPlanRequestV2Schema.parse({
         ...unresolvedRequest,
-        resolved_model_policy: {
-          execution: {},
-          planning: {
-            model_id: selection.model_id,
-            profile_id: selection.profile_id,
-            provider_id: selection.provider_id,
-          },
-          schema_version: 1,
-        },
+        resolved_model_policy: selection.resolved_model_policy,
       });
       const assembled = await this.#dependencies.context.assemble({
         available_pipelines: pipelines,
@@ -798,23 +788,25 @@ function reviewedSelectionsAreAvailable(
       entry.provider_id === selection.provider_id &&
       entry.model_id === selection.model_id &&
       entry.workflow?.workflow_id === selection.workflow_id &&
-      entry.capabilities.includes(capabilityForPurpose(selection.purpose))
+      capabilitiesForPurpose(selection.purpose).some((capability) =>
+        entry.capabilities.includes(capability)
+      )
     )
   );
 }
 
-function capabilityForPurpose(
+function capabilitiesForPurpose(
   purpose: PlannedCapabilityPurpose,
-): "image" | "speech" | "text" | "transcription" | "video" | "vision" {
+): readonly ("image" | "speech" | "text" | "transcription" | "video" | "vision")[] {
   switch (purpose) {
-    case "analysis": return "vision";
-    case "presenter":
-    case "visual": return "image";
+    case "analysis": return ["vision"];
+    case "presenter": return ["image"];
+    case "visual": return ["image", "video"];
     case "animation":
-    case "video": return "video";
-    case "speech": return "speech";
-    case "text": return "text";
-    case "transcription": return "transcription";
+    case "video": return ["video"];
+    case "speech": return ["speech"];
+    case "text": return ["text"];
+    case "transcription": return ["transcription"];
   }
 }
 
