@@ -10,6 +10,7 @@ import {
   createTokenPlanRegistration,
   listTokenPlanReviewedModelDescriptors,
   ProviderConcurrencyRegistry,
+  TokenPlanAsrAdapter,
   type DirectMediaResourceResolver,
   type ProviderSemaphoreClock,
 } from "../src/index.js";
@@ -50,6 +51,10 @@ class Clock implements ProviderSemaphoreClock {
   }
 }
 
+class UnsafeClock extends Clock {
+  override now(): number { return Number.MAX_SAFE_INTEGER; }
+}
+
 class ControlHttp {
   async request(
     _input: ProviderHttpRequestInput,
@@ -61,6 +66,7 @@ class ControlHttp {
 
 class MediaHttp implements ProviderMediaHttpTransport {
   readonly requests: ProviderMediaHttpRequest[] = [];
+  error?: unknown;
   response: ProviderHttpResponse = jsonResponse(200, {
     output: {
       sentence: {
@@ -83,6 +89,7 @@ class MediaHttp implements ProviderMediaHttpTransport {
     _signal: AbortSignal,
   ): Promise<ProviderHttpResponse> {
     this.requests.push(input);
+    if (this.error !== undefined) throw this.error;
     return this.response;
   }
 }
@@ -252,26 +259,97 @@ describe("Token Plan ASR adapter", () => {
       snapshot_id: SNAPSHOT_ID,
     })).toThrowError(new TypeError("Token Plan registration is invalid"));
   });
+
+  it("maps resource, transport, cancellation, and deadline failures without leaking details", async () => {
+    const resourceFailure = adapterFor({
+      resources: {
+        async resolve() { throw new Error("private resource path"); },
+      },
+    });
+    await expect(resourceFailure.adapter.transcribe(
+      transcriptionRequest(),
+      new AbortController().signal,
+    )).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID", detail: "Provider operation failed" },
+    });
+
+    const transportFailure = adapterFor();
+    transportFailure.media.error = new Error("private upstream endpoint");
+    await expect(transportFailure.adapter.transcribe(
+      transcriptionRequest(),
+      new AbortController().signal,
+    )).rejects.toMatchObject({
+      failure: { code: "UPSTREAM_UNAVAILABLE", detail: "Provider operation failed" },
+    });
+
+    const cancelled = adapterFor();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(cancelled.adapter.transcribe(transcriptionRequest(), controller.signal))
+      .rejects.toMatchObject({ failure: { code: "CANCELLED", phase: "cancel" } });
+
+    const unsafeDeadline = adapterFor({ clock: new UnsafeClock() });
+    await expect(unsafeDeadline.adapter.transcribe(
+      transcriptionRequest(),
+      new AbortController().signal,
+    )).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID", phase: "configure" } });
+  });
+
+  it("rejects exact selection drift, unreviewed model construction, and generic HTTP rejection", async () => {
+    const selectionDrift = adapterFor();
+    await expect(selectionDrift.adapter.transcribe(transcriptionRequest({
+      selection: {
+        model_id: MODEL.model_id,
+        profile_id: PROFILE.profile_id,
+        provider_id: "token-plan-other",
+      },
+    }), new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CAPABILITY_UNAVAILABLE", phase: "configure" },
+    });
+
+    const rejected = adapterFor();
+    rejected.media.response = jsonResponse(400, { error: "redacted" });
+    await expect(rejected.adapter.transcribe(
+      transcriptionRequest(),
+      new AbortController().signal,
+    )).rejects.toMatchObject({ failure: { code: "UPSTREAM_REJECTED", retryable: false } });
+
+    const dependencies = registrationFor();
+    expect(() => new TokenPlanAsrAdapter(PROFILE, {
+      ...MODEL,
+      capabilities: ["text"],
+    }, {
+      clock: dependencies.clock,
+      concurrency: dependencies.concurrency,
+      http: dependencies.media,
+      resources,
+      snapshot_id: SNAPSHOT_ID,
+    })).toThrowError(new TypeError("Token Plan ASR adapter configuration is invalid"));
+  });
 });
 
-function registrationFor() {
-  const clock = new Clock();
+function registrationFor(options: {
+  readonly clock?: ProviderSemaphoreClock;
+  readonly media?: MediaHttp;
+  readonly resources?: DirectMediaResourceResolver;
+} = {}) {
+  const clock = options.clock ?? new Clock();
   const concurrency = new ProviderConcurrencyRegistry(clock);
   const control = new ControlHttp();
-  const media = new MediaHttp();
+  const media = options.media ?? new MediaHttp();
   const registration = createTokenPlanRegistration({
     clock,
     concurrency,
     http: control,
     profile: PROFILE,
     snapshot_id: SNAPSHOT_ID,
-    vision: { http: media, resources },
+    vision: { http: media, resources: options.resources ?? resources },
   });
   return { clock, concurrency, control, media, registration };
 }
 
-function adapterFor() {
-  const values = registrationFor();
+function adapterFor(options: Parameters<typeof registrationFor>[0] = {}) {
+  const values = registrationFor(options);
   const adapter = values.registration.createTranscription!(MODEL, {
     concurrency: values.concurrency,
     http: values.control as never,

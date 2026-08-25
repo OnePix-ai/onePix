@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ProviderOperationError } from "@onepix/model-ports";
 import {
   WorkflowTaskBindingStore,
+  workflowTaskIdentity,
   type WorkflowTaskBinding,
   type WorkflowTaskOwnership,
 } from "@onepix/provider-adapters";
@@ -29,8 +30,8 @@ function ownership(value: WorkflowTaskBinding): WorkflowTaskOwnership {
   };
 }
 
-function memoryPersistence() {
-  let value: unknown;
+function memoryPersistence(initial?: unknown) {
+  let value: unknown = initial;
   return {
     async load(): Promise<unknown> {
       return structuredClone(value);
@@ -158,5 +159,75 @@ describe("workflow runtime primitives", () => {
     }
 
     await expect(bindings.bind(binding)).resolves.toBeUndefined();
+  });
+
+  it("fails closed for invalid terminal IDs, malformed documents, and stale identities", async () => {
+    const bindings = new WorkflowTaskBindingStore();
+    await expect(bindings.completeTask("")).rejects.toBeInstanceOf(
+      ProviderOperationError,
+    );
+    await expect(bindings.runningHubMappingsForTask(
+      "",
+      binding.snapshot_id,
+    )).rejects.toBeInstanceOf(ProviderOperationError);
+    await expect(bindings.bind({} as never)).rejects.toBeInstanceOf(
+      ProviderOperationError,
+    );
+    await expect(bindings.require({ ...ownership(binding), task_id: "" as never }))
+      .rejects.toBeInstanceOf(ProviderOperationError);
+    expect(() => workflowTaskIdentity({
+      ...ownership(binding),
+      workflow_digest: "not-a-digest",
+    })).toThrow();
+
+    const runningHubWithoutRecovery = {
+      ...binding,
+      adapter: { id: "runninghub", version: "1.0.0" },
+    } as const;
+    await bindings.bind(runningHubWithoutRecovery);
+    await expect(bindings.runningHubMappingsForTask(
+      runningHubWithoutRecovery.task_id,
+      runningHubWithoutRecovery.snapshot_id,
+    )).rejects.toBeInstanceOf(ProviderOperationError);
+
+    await expect(new WorkflowTaskBindingStore(memoryPersistence(null)).require(
+      ownership(binding),
+    )).rejects.toBeInstanceOf(ProviderOperationError);
+    await expect(new WorkflowTaskBindingStore(memoryPersistence({
+      bindings: [{
+        binding,
+        identity_key: "stale-identity",
+        record_version: 2,
+      }],
+      schema_version: 3,
+    })).require(ownership(binding))).rejects.toBeInstanceOf(ProviderOperationError);
+
+    const { profile_id: _profileId, ...legacy } = binding;
+    const legacyIdentity = JSON.stringify({
+      adapter_id: legacy.adapter.id,
+      adapter_version: legacy.adapter.version,
+      external_task_ref: legacy.external_task_ref,
+      provider_snapshot_id: legacy.snapshot_id,
+      workflow_digest: legacy.workflow_digest,
+    });
+    await expect(new WorkflowTaskBindingStore(memoryPersistence({
+      bindings: [{
+        binding: legacy,
+        identity_key: legacyIdentity,
+        record_version: 1,
+      }],
+      schema_version: 3,
+    })).require(ownership(binding))).rejects.toBeInstanceOf(ProviderOperationError);
+  });
+
+  it("rejects completion when persistence does not apply the atomic transform", async () => {
+    const store = new WorkflowTaskBindingStore({
+      async load() { return undefined; },
+      async update() {},
+    });
+
+    await expect(store.complete(ownership(binding))).rejects.toBeInstanceOf(
+      ProviderOperationError,
+    );
   });
 });

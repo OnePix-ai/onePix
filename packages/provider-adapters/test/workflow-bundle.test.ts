@@ -222,6 +222,52 @@ describe("workflow compiler", () => {
     expect(() => assertWorkflowSourceBytes("12345", 4)).toThrow("byte");
   });
 
+  it("rejects unsafe graph shapes and keeps boolean, metadata, and ordering branches exact", () => {
+    expect(() => assertWorkflowJsonBounds(undefined)).toThrow("non-JSON");
+    expect(() => assertWorkflowJsonBounds(JSON.parse('{"__proto__":1}')))
+      .toThrow("prototype key");
+    expect(() => assertWorkflowJsonBounds({ ["k".repeat(257)]: 1 }))
+      .toThrow("key length");
+    expect(() => parseWorkflowSourceJson("[]")).toThrow("JSON object");
+    expect(() => compileComfyUiSource(source("selfhost/123.json", {})))
+      .toThrow("unsafe identity");
+    expect(() => compileComfyUiSource(source("selfhost/image.json", { "1": null })))
+      .toThrow("must be an object");
+    expect(() => compileComfyUiSource(source("selfhost/image.json", {
+      "1": { _meta: { title: "$prompt" }, class_type: "Input" },
+    }))).toThrow("missing inputs");
+    expect(() => compileComfyUiSource(source("selfhost/image.json", {
+      "1": {
+        _meta: { title: "$prompt.text, $prompt.other" },
+        class_type: "Input",
+        inputs: { other: "again", text: "first" },
+      },
+    }))).toThrow("duplicated");
+
+    const compiled = compileComfyUiBundle(source("selfhost/image.json", {
+      "1": {
+        _meta: { title: "$enabled" },
+        class_type: "Input",
+        inputs: { enabled: true },
+      },
+      "2": { _meta: null, class_type: "Ignored", inputs: {} },
+      "3": { _meta: { title: "$output.z" }, class_type: "SaveImage", inputs: {} },
+      "4": { _meta: { title: "$output.a" }, class_type: "SaveImage", inputs: {} },
+    }));
+    expect(compiled.descriptor.parameter_schema).toMatchObject({
+      properties: { enabled: { default: true, type: "boolean" } },
+    });
+    expect(compiled.outputs.map(({ output }) => output)).toEqual(["z", "a"]);
+    expect(compileRunningHubSource(source("runninghub/digital_combination.json", {
+      source: "runninghub",
+      workflow_id: "1",
+    })).descriptor.capabilities).toEqual(["video"]);
+    expect(compileRunningHubSource(source("runninghub/af_motion.json", {
+      source: "runninghub",
+      workflow_id: "2",
+    })).descriptor.capabilities).toEqual(["video"]);
+  });
+
   it("loads the committed catalog as the honest sorted safe metadata boundary", async () => {
     const catalog = workflowCatalogSchema.parse(JSON.parse(await readFile(
       join(repositoryRoot, "resources/workflows/compiled/catalog.json"),

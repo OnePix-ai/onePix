@@ -338,6 +338,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
 
     expect(direct.defaults).toMatchObject({ "realtime-speech": selection(configured) });
     expect(agent.defaults).toMatchObject({ "realtime-speech": selection(configured) });
+    expect(registry.resolveRealtimeSpeech(selection(configured))).toBe(realtime);
     expect(direct.resolveRealtimeSpeech!(selection(configured))).toBe(realtime);
     expect(agent.resolveRealtimeSpeech!(selection(configured))).toBe(realtime);
     direct.release();
@@ -423,10 +424,14 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const exact = {
       [profileId(configured)]: Object.freeze(["agent-interactive", "direct"] as const),
     };
+    expect(() => build(config, undefined, null as never)).toThrow();
     expect(() => build(config, undefined, {})).toThrow();
     expect(() => build(config, undefined, {
       ...exact,
       [PROFILE_B]: ["direct"],
+    })).toThrow();
+    expect(() => build(config, undefined, {
+      [profileId(configured)]: [],
     })).toThrow();
     expect(() => build(config, undefined, {
       [profileId(configured)]: ["direct", "agent-interactive"],
@@ -615,6 +620,10 @@ describe("ImmutableProviderRegistrySnapshot", () => {
       ...safe,
       defaults: { text: { model_id: "missing", profile_id: profileId(configured), provider_id: configured.provider_id } },
     } as ProviderConfigSnapshot;
+    const mismatchedProvider = {
+      ...safe,
+      defaults: { text: { ...selection(configured), provider_id: "other-provider" } },
+    } as ProviderConfigSnapshot;
     const disabled = {
       ...safe,
       profiles: safe.profiles.map((profile) => ({ ...profile, enabled: false })),
@@ -628,6 +637,7 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     } as ProviderConfigSnapshot;
 
     expect(() => build(missing)).toThrow();
+    expect(() => build(mismatchedProvider)).toThrow();
     expect(() => build({ ...disabled, defaults: { text: selection(configured) } })).toThrow();
     expect(() => build({ ...unverified, defaults: { text: selection(configured) } })).toThrow();
   });
@@ -1288,6 +1298,16 @@ describe("ImmutableProviderRegistrySnapshot", () => {
 });
 
 describe("ProviderRegistryManager restore", () => {
+  it("keeps activating and restoring the installed snapshot idempotent", () => {
+    const installed = build(snapshot([model()], {}, 1));
+    const manager = new ProviderRegistryManager(installed);
+
+    expect(() => manager.activate(installed)).not.toThrow();
+    const lease = manager.restore(installed, "agent-interactive");
+    expect(lease.snapshot_id).toBe(installed.snapshot_id);
+    lease.release();
+  });
+
   it("leases a reconstructed old snapshot without replacing the current Registry", () => {
     const first = build(snapshot([model()], {}, 1));
     const secondModel = model({ model_id: "model-b" });
