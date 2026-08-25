@@ -70,6 +70,7 @@ describe("desktop IPC contract exports", () => {
 
     expectTypeOf<keyof OnePixApi>().toEqualTypeOf<
       | "agent"
+      | "app"
       | "batch"
       | "health"
       | "history"

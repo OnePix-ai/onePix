@@ -461,7 +461,7 @@ function Workbench(): React.JSX.Element {
     ? (
       <div className="settings-context">
         <SystemStatus onRetry={() => void refreshHealth()} state={health} />
-        <ProjectInformation />
+        <ProjectInformation onOpenRepository={api.app.openRepository} />
       </div>
     )
     : workspace.destination.kind === "configuration"

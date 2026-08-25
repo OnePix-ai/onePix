@@ -472,6 +472,8 @@ class FakeIpcRendererPort implements IpcRendererPort {
 
 function responseFor(channel: IpcChannel, request: unknown): unknown {
   switch (channel) {
+    case ipcChannels.appOpenRepository:
+      return { ok: true, value: {} };
     case ipcChannels.batchCancel:
     case ipcChannels.batchSubscribe:
       return { ok: true, value: request };
@@ -793,6 +795,17 @@ function taskEvent(action: string, progress = 0.5): unknown {
 }
 
 describe("createOnePixApi", () => {
+  it("exposes a fixed repository opener without renderer-controlled input", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+
+    await expect(api.app.openRepository()).resolves.toBeUndefined();
+    expect(port.invocations).toEqual([{
+      channel: ipcChannels.appOpenRepository,
+      request: {},
+    }]);
+  });
+
   it("exposes the closed library API with strict request and response validation", async () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);
@@ -1017,6 +1030,7 @@ describe("createOnePixApi", () => {
 
     expect(Object.keys(api)).toEqual([
       "agent",
+      "app",
       "batch",
       "health",
       "history",

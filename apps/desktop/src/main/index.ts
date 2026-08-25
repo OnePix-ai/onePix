@@ -149,6 +149,8 @@ import {
 import { ProjectFileService } from "./project-file-service.js";
 import { ProjectPreviewProtocol } from "./project-preview-protocol.js";
 import { ProjectService } from "./project-service.js";
+import { ProjectInformationService } from
+  "./project-information-service.js";
 import { NativeProjectMutationLease } from "./project-mutation-lease.js";
 import { resolveHistoryVideoSaveSelection } from
   "./history-video-save-selection.js";
@@ -446,6 +448,9 @@ async function bootstrap(): Promise<void> {
     },
     projects,
     workspaces: taskWorkspaces,
+  });
+  const projectInformation = new ProjectInformationService({
+    openExternal: (url) => shell.openExternal(url),
   });
   const resourceImport = new ResourceImportService({
     dialog: {
@@ -1091,6 +1096,7 @@ async function bootstrap(): Promise<void> {
     playbackAccess,
     previewAccess,
     project: projectService,
+    projectInformation,
     renderStyles: {
       create: (input, signal) => configurationUtility.createRenderStyle(input, signal),
       list: (signal) => configurationUtility.listRenderStyles(signal),

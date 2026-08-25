@@ -443,6 +443,9 @@ function harness(
         removeDocument: async () => undefined,
         subscribe: () => () => undefined,
       },
+      app: {
+        openRepository: async () => undefined,
+      },
       batch: {
         cancel: async (batchId) => ({ batch_id: batchId }),
         start: async () => ({ batch_id: "task_unused" }),

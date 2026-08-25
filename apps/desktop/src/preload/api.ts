@@ -79,6 +79,9 @@ interface EventSubscription<Event> {
 
 export interface OnePixApi {
   agent: AgentApi;
+  app: {
+    openRepository(): Promise<void>;
+  };
   batch: {
     start(
       input: IpcRequest<typeof ipcChannels.batchStart>["input"],
@@ -695,6 +698,11 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
 
   return Object.freeze({
     agent: createAgentApi(port),
+    app: Object.freeze({
+      openRepository: async () => {
+        await invoke(ipcChannels.appOpenRepository, {});
+      },
+    }),
     batch: Object.freeze({
       start: async (
         input: IpcRequest<typeof ipcChannels.batchStart>["input"],
