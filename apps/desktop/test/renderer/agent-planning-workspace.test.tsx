@@ -205,6 +205,7 @@ describe("inline Agent planning workspace", () => {
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
       .not.toHaveProperty("disabled", true));
+    expect(screen.queryByRole("button", { name: "Generate plan" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Create" }));
     expect(await screen.findByRole("button", { name: "Approve and run" })).toBeDefined();
     const conversation = screen.getByRole("log", { name: "Agent conversation" });

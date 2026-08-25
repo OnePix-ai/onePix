@@ -1029,7 +1029,7 @@ async function readyForm(): Promise<void> {
       .some((option) => option.textContent === "Editorial"),
   ).toBe(true));
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+    expect(screen.getByRole("button", { name: "Create" })).not.toHaveProperty(
       "disabled",
       true,
     ),
@@ -1336,13 +1336,13 @@ describe("Standard Quick Create", () => {
       SPEECH_SELECTION.profile_id,
       SPEECH_SELECTION.model_id,
     );
-    expect(screen.getByRole("button", { name: "Create video" }))
+    expect(screen.getByRole("button", { name: "Create" }))
       .toHaveProperty("disabled", true);
     await userEvent.selectOptions(voice, "studio-narrator");
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Exact voice task");
-    await waitFor(() => expect(screen.getByRole("button", { name: "Create video" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
       .not.toHaveProperty("disabled", true));
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
     expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
@@ -1473,7 +1473,7 @@ describe("Standard Quick Create", () => {
     await readyForm();
     await user.type(screen.getByRole("textbox", { name: "Script" }), "A focused launch story.");
     await user.type(screen.getByRole("textbox", { name: "Title" }), "Launch story");
-    await user.click(screen.getByRole("button", { name: "Create video" }));
+    await user.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() => expect(harness.start).toHaveBeenCalledWith(
       "task_quick_a",
@@ -1571,7 +1571,7 @@ describe("Standard Quick Create", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(
       "source rendering style revision is unavailable",
     ));
-    expect(screen.getByRole("button", { name: "Create video" }))
+    expect(screen.getByRole("button", { name: "Create" }))
       .toHaveProperty("disabled", true);
 
     await userEvent.selectOptions(style, JSON.stringify([
@@ -1579,9 +1579,9 @@ describe("Standard Quick Create", () => {
       TEMPLATE.version,
       TEMPLATE.digest,
     ]));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Create video" }))
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create" }))
       .not.toHaveProperty("disabled", true));
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
     expect(JSON.stringify(harness.start.mock.calls[0]?.[1])).not.toContain("#BADBAD");
     expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
@@ -1697,7 +1697,7 @@ describe("Standard Quick Create", () => {
     await waitFor(() => expect(capability).toHaveProperty("value", ""));
     await userEvent.selectOptions(capability, exactSelectionKey(VIDEO_SELECTION));
     await userEvent.click(screen.getByRole("button", { name: "Select images" }));
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
     expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
@@ -1961,7 +1961,7 @@ describe("Standard Quick Create", () => {
     expect(screen.getByRole("button", { name: "Script" }).getAttribute("aria-pressed"))
       .toBe("true");
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Reuse this style.");
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(workbench.harness.start).toHaveBeenCalledWith(
       "task_quick_b",
       expect.objectContaining({
@@ -1987,7 +1987,7 @@ describe("Standard Quick Create", () => {
     await waitFor(() => expect(
       screen.getByRole("combobox", { name: "Visual workflow" }),
     ).toHaveProperty("value", exactSelectionKey(IMAGE_SELECTION)));
-    expect(screen.getByRole("button", { name: "Create video" }))
+    expect(screen.getByRole("button", { name: "Create" }))
       .toHaveProperty("disabled", false);
     workbench.unmount();
   });
@@ -2010,7 +2010,7 @@ describe("Standard Quick Create", () => {
     await userEvent.clear(screen.getByRole("spinbutton", { name: "Scenes" }));
     await userEvent.type(screen.getByRole("spinbutton", { name: "Scenes" }), "3");
 
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
     const normalizedStandardInput = createStandardInput({
       mode: "generate",
@@ -2057,7 +2057,7 @@ describe("Standard Quick Create", () => {
     await userEvent.type(screen.getByRole("spinbutton", { name: "Duration (seconds)" }), "45");
     await userEvent.clear(screen.getByRole("spinbutton", { name: "RunningHub concurrency" }));
     await userEvent.type(screen.getByRole("spinbutton", { name: "RunningHub concurrency" }), "4");
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
     const template = templateBundleRefSchema.parse({
       digest: ASSET_TEMPLATE.digest,
@@ -2111,7 +2111,7 @@ describe("Standard Quick Create", () => {
     await userEvent.click(selectCharacter);
     await userEvent.click(screen.getByRole("button", { name: "Select product" }));
     await userEvent.type(screen.getByRole("textbox", { name: "Product name" }), "OnePix Camera");
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
     const input = createDigitalHumanInput({
       character: ASSET_IMAGE,
@@ -2177,7 +2177,7 @@ describe("Standard Quick Create", () => {
       screen.getByRole("textbox", { name: "Motion prompt" }),
       "Slow camera push-in",
     );
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
     const input = createImageToVideoInput({
       images: [ASSET_IMAGE, MOTION_SECOND_IMAGE],
@@ -2243,7 +2243,7 @@ describe("Standard Quick Create", () => {
     expect(screen.getByText("2 images selected")).toBeDefined();
     await userEvent.click(selectImages);
     expect(await screen.findByText("1 image selected")).toBeDefined();
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Enter a motion prompt",
     );
@@ -2375,13 +2375,13 @@ describe("Standard Quick Create", () => {
     expect(screen.getAllByText("Selected")).toHaveLength(2);
     await userEvent.click(selectCharacter);
     expect(screen.getAllByText("Selected")).toHaveLength(2);
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Enter an action prompt");
     await userEvent.type(
       screen.getByRole("textbox", { name: "Action prompt" }),
       "Turn and wave",
     );
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(harness.start).toHaveBeenCalledWith(
       "task_quick_b",
       expect.objectContaining({
@@ -2445,7 +2445,7 @@ describe("Standard Quick Create", () => {
     });
     await screen.findByRole("option", { name: "—" });
     expect(emptySelect).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "Create video" }))
+    expect(screen.getByRole("button", { name: "Create" }))
       .toHaveProperty("disabled", true);
     emptyWorkbench.unmount();
 
@@ -2531,7 +2531,7 @@ describe("Standard Quick Create", () => {
     });
     await screen.findByRole("option", { name: "—" });
     expect(emptySelect).toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "Create video" }))
+    expect(screen.getByRole("button", { name: "Create" }))
       .toHaveProperty("disabled", true);
     emptyWorkbench.unmount();
 
@@ -2592,7 +2592,7 @@ describe("Standard Quick Create", () => {
     await waitFor(() => expect(selectCharacter).not.toHaveProperty("disabled", true));
     expect(screen.getByRole("combobox", { name: "Character provider" }))
       .toHaveProperty("disabled", true);
-    expect(screen.getByRole("button", { name: "Create video" }))
+    expect(screen.getByRole("button", { name: "Create" }))
       .toHaveProperty("disabled", true);
     await userEvent.click(screen.getByRole("button", { name: "Custom" }));
     expect(screen.queryByRole("button", { name: "Select product" })).toBeNull();
@@ -2603,7 +2603,7 @@ describe("Standard Quick Create", () => {
       screen.getByRole("textbox", { name: "Narration" }),
       "Introduce OnePix.",
     );
-    const create = screen.getByRole("button", { name: "Create video" });
+    const create = screen.getByRole("button", { name: "Create" });
     await userEvent.dblClick(create);
 
     expect(workbench.harness.start).toHaveBeenCalledTimes(1);
@@ -2631,7 +2631,7 @@ describe("Standard Quick Create", () => {
     await userEvent.click(character);
     await userEvent.click(screen.getByRole("button", { name: "Select product" }));
     await userEvent.type(screen.getByRole("textbox", { name: "Product name" }), "OnePix Camera");
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() => expect(workbench.harness.prepare).toHaveBeenCalledTimes(3));
     await waitFor(() => expect(screen.getByRole("button", { name: "Select character" }))
@@ -2684,7 +2684,7 @@ describe("Standard Quick Create", () => {
       await userEvent.clear(input);
       await userEvent.type(input, value);
     }
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
     const expected = createStandardInput({
       bgm: { mode: "truncate", music: BGM, volume: 0.35 },
@@ -2771,7 +2771,7 @@ describe("Standard Quick Create", () => {
       workflowKey(VISUAL_WORKFLOW),
     );
 
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() => expect(workbench.harness.start).toHaveBeenCalledTimes(1));
     expect(workbench.harness.start.mock.calls[0]?.[1]).toMatchObject({
@@ -2829,7 +2829,7 @@ describe("Standard Quick Create", () => {
     const videoSelector = await screen.findByRole("combobox", { name: "Visual workflow" });
     expect(videoSelector).toHaveProperty("value", "");
     await userEvent.selectOptions(videoSelector, workflowKey(VIDEO_WORKFLOW));
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
     expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
       input: {
@@ -2849,7 +2849,7 @@ describe("Standard Quick Create", () => {
       progress: 1,
     });
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+      expect(screen.getByRole("button", { name: "Create" })).not.toHaveProperty(
         "disabled",
         true,
       ),
@@ -2885,7 +2885,7 @@ describe("Standard Quick Create", () => {
     expect(screen.getByRole("combobox", { name: "Visual workflow" }))
       .toHaveProperty("disabled", true);
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Unavailable workflow.");
-    expect(screen.getByRole("button", { name: "Create video" }))
+    expect(screen.getByRole("button", { name: "Create" }))
       .toHaveProperty("disabled", true);
     expect(workbench.harness.start).not.toHaveBeenCalled();
     workbench.unmount();
@@ -2911,7 +2911,7 @@ describe("Standard Quick Create", () => {
     const selector = await screen.findByRole("combobox", { name: "Speech" });
     await userEvent.selectOptions(selector, workflowKey(SECOND_SPEECH_WORKFLOW));
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Stable exact selection.");
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
 
     emit(harness, {
@@ -2927,12 +2927,12 @@ describe("Standard Quick Create", () => {
     );
 
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+      expect(screen.getByRole("button", { name: "Create" })).not.toHaveProperty(
         "disabled",
         true,
       ),
     );
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(2));
     emit(harness, {
       action: "Pipeline completed",
@@ -2990,7 +2990,7 @@ describe("Standard Quick Create", () => {
     );
 
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Immutable in-flight tuple.");
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(harness.start).toHaveBeenCalledTimes(1));
     expect(harness.start.mock.calls[0]?.[1]).toMatchObject({
       input: {
@@ -3046,7 +3046,7 @@ describe("Standard Quick Create", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Speech" }), {
       target: { value: "workflow" },
     });
-    const create = await screen.findByRole("button", { name: "Create video" });
+    const create = await screen.findByRole("button", { name: "Create" });
     fireEvent.click(create);
     expect(harness.start).not.toHaveBeenCalled();
 
@@ -3060,7 +3060,7 @@ describe("Standard Quick Create", () => {
       expect(screen.getByRole("combobox", { name: "Speech" }))
         .toHaveProperty("value", ""),
     );
-    expect(screen.getByRole("button", { name: "Create video" }))
+    expect(screen.getByRole("button", { name: "Create" }))
       .toHaveProperty("disabled", true);
     expect(harness.start).not.toHaveBeenCalled();
     workbench.unmount();
@@ -3079,7 +3079,7 @@ describe("Standard Quick Create", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Script" }), {
       target: { value: "   " },
     });
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
     expect((await screen.findByRole("alert")).textContent).toContain("Enter script text");
     expect(workbench.harness.start).not.toHaveBeenCalled();
@@ -3093,14 +3093,14 @@ describe("Standard Quick Create", () => {
     await readyForm();
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Retry start.");
 
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() => expect(harness.prepare).toHaveBeenCalledTimes(2));
     expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([
       "Task could not be started",
     ]);
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+      expect(screen.getByRole("button", { name: "Create" })).not.toHaveProperty(
         "disabled",
         true,
       ),
@@ -3112,7 +3112,7 @@ describe("Standard Quick Create", () => {
     const workbench = renderWorkbench();
     await readyForm();
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "A task with activity.");
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     await screen.findByRole("progressbar", { name: "Task progress" });
     await waitFor(() => expect(
       screen.getByRole("button", { name: "Rendering styles" }),
@@ -3192,7 +3192,7 @@ describe("Standard Quick Create", () => {
     const workbench = renderWorkbench();
     await readyForm();
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Terminal failure.");
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     const staleSubscription = workbench.harness.subscriptions[0]!;
 
     emit(workbench.harness, {
@@ -3212,7 +3212,7 @@ describe("Standard Quick Create", () => {
       "Task execution failed permanently",
     );
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+      expect(screen.getByRole("button", { name: "Create" })).not.toHaveProperty(
         "disabled",
         true,
       ),
@@ -3239,7 +3239,7 @@ describe("Standard Quick Create", () => {
     await readyForm();
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Install owner.");
 
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() => expect(harness.cancel).toHaveBeenCalledWith("task_quick_a"));
     await waitFor(() => expect(harness.prepare).toHaveBeenCalledTimes(2));
@@ -3247,7 +3247,7 @@ describe("Standard Quick Create", () => {
       "Task could not be started",
     ]);
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Create video" })).not.toHaveProperty(
+      expect(screen.getByRole("button", { name: "Create" })).not.toHaveProperty(
         "disabled",
         true,
       ),
@@ -3259,7 +3259,7 @@ describe("Standard Quick Create", () => {
     const workbench = renderWorkbench();
     await readyForm();
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "No playback yet.");
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     emit(workbench.harness, {
       action: "Pipeline completed",
       event_type: "completed",
@@ -3293,7 +3293,7 @@ describe("Standard Quick Create", () => {
     expect(screen.queryByText("old.wav")).toBeNull();
 
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Unmount start.");
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     workbench.unmount();
     start.resolve({ task_id: "task_late" });
     await waitFor(() => expect(harness.cancel).toHaveBeenCalledWith("task_late"));
@@ -3303,7 +3303,7 @@ describe("Standard Quick Create", () => {
     const workbench = renderWorkbench();
     await readyForm();
     await userEvent.type(screen.getByRole("textbox", { name: "Script" }), "Unmount subscription.");
-    await userEvent.click(screen.getByRole("button", { name: "Create video" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
     const subscription = workbench.harness.subscriptions[0]!;
     workbench.unmount();
 

@@ -647,10 +647,10 @@ describe("onePix renderer Electron layout fixture", () => {
         await page.getByRole("button", { exact: true, name: "Script" }).click();
         await page.getByRole("combobox", { exact: true, name: "Rendering style" }).waitFor();
         await expect.poll(() =>
-          page.getByRole("button", { name: "Create video" }).isEnabled()
+          page.getByRole("button", { name: "Create" }).isEnabled()
         ).toBe(true);
         await page.getByRole("textbox", { exact: true, name: "Script" }).fill("Renderer layout task");
-        await page.getByRole("button", { name: "Create video" }).click();
+        await page.getByRole("button", { name: "Create" }).click();
         await page.getByRole("heading", { name: "Task started" }).waitFor();
         await application.evaluate(({ BrowserWindow }, { action, channel }) => {
           BrowserWindow.getAllWindows()[0]?.webContents.send(channel, {
@@ -677,7 +677,7 @@ describe("onePix renderer Electron layout fixture", () => {
           });
         }, taskEventChannel);
         await expect.poll(() =>
-          page.getByRole("button", { name: "Create video" }).isEnabled()
+          page.getByRole("button", { name: "Create" }).isEnabled()
         ).toBe(true);
         await page.getByRole("button", { exact: true, name: "Rendering styles" }).click();
         await page.getByTestId("render-style-workbench").waitFor();

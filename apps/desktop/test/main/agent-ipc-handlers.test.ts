@@ -174,11 +174,12 @@ class FakeAgentClient implements AgentIpcClient {
   readonly disposedListeners = new Set<() => void>();
   readonly statusListeners = new Set<(event: AgentStatusEventV1) => void>();
   planCalls = 0;
+  readonly planRequests: unknown[] = [];
 
   async approveAndStart() { return SESSION; }
   async cancel() { return SESSION; }
   async current() { return this.currentValue; }
-  async plan() { this.planCalls += 1; return SESSION; }
+  async plan(request: unknown) { this.planCalls += 1; this.planRequests.push(request); return SESSION; }
   async reject() { return SESSION; }
   async removeDocument() {}
   onGenerationDisposed(listener: () => void): () => void {
@@ -330,6 +331,49 @@ describe("AgentUtilityClient", () => {
 });
 
 describe("AgentIpcHandlers", () => {
+  it("forwards exact Renderer overrides through the strict trusted plan route", async () => {
+    const rawFrame = {};
+    const client = new FakeAgentClient();
+    const handlers = new AgentIpcHandlers({
+      appOrigin: "onepix://app",
+      client,
+      documentImport: { async importSelectedDocument() { return undefined; } },
+      frameResolver: { resolveCurrent: (candidate) => candidate === rawFrame ? new FakeFrame() : undefined },
+      senderLifecycle: new FakeLifecycle(),
+    });
+    const selection = {
+      model_id: "text-model",
+      profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "reviewed-provider",
+    } as const;
+    const request = {
+      ...GOAL,
+      request: {
+        ...GOAL.request,
+        model_overrides: { execution: { text: selection }, planning: selection, schema_version: 1 as const },
+      },
+    };
+    handlers.activate();
+
+    await expect(handlers.routes.get(agentIpcChannels.plan)!(
+      { sender: new FakeSender(), senderFrame: rawFrame },
+      request,
+    )).resolves.toEqual({ ok: true, value: SESSION });
+
+    await expect(handlers.routes.get(agentIpcChannels.plan)!(
+      { sender: new FakeSender(), senderFrame: rawFrame },
+      {
+        ...request,
+        request: {
+          ...request.request,
+          resolved_model_policy: { execution: {}, planning: selection, schema_version: 1 },
+        },
+      },
+    )).resolves.toEqual({ error: { code: "invalid_request", retryable: false }, ok: false });
+
+    expect(client.planRequests).toEqual([request]);
+  });
+
   it("rejects an untrusted frame before invoking Agent services", async () => {
     const client = new FakeAgentClient();
     const handlers = new AgentIpcHandlers({

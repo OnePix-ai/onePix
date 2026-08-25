@@ -2498,6 +2498,48 @@ describe("AgentUtilityService", () => {
     expect(events.at(-1)).toMatchObject({ type: "agent.status" });
   });
 
+  it("blocks approval before start when a reviewed execution candidate loses every required capability", async () => {
+    const reviewed = reviewedSession("fixture");
+    const summary = projectAgentSessionView(reviewed, OWNER_TOKEN).plan!;
+    let approvalCalls = 0;
+    const events: UtilityEvent[] = [];
+    const service = new AgentUtilityService({
+      clock: { now: () => NOW },
+      coordinator: {
+        async approveAndStart() { approvalCalls += 1; return reviewed; },
+        async cancel() { return reviewed; }, dispose() {}, async plan() { return reviewed; },
+        async reject() { return reviewed; }, async replay() { throw new Error("not used"); },
+      },
+      documents: { async deleteDocument() { return true; } }, execution: { dispose() {} },
+      nextOwnerToken: () => OWNER_TOKEN, publish(event) { events.push(utilityEventSchema.parse(event)); },
+      runtime: { async availability() { return {
+        available: true, capability_defaults: {}, capability_catalog: [{
+          ...FIXTURE_CAPABILITY_CATALOG[0], capabilities: ["speech", "text"],
+        }],
+      } as const; } },
+      sessions: { async get() { return reviewed; }, async list() { return [reviewed]; }, async save() { return true; } },
+      workspace: { capturePlan() {} },
+    });
+
+    await service.handle(utilityCommandSchema.parse({
+      decision: {
+        agent_session_id: reviewed.agent_session_id,
+        approval_id: `approval-${summary.plan_id}-${String(reviewed.revision)}`,
+        budget: summary.budget, bundle_digest: summary.bundle_digest,
+        context_digest: summary.context_digest, decision: "approved", owner_token: OWNER_TOKEN,
+        plan_id: summary.plan_id, schema_version: 1,
+      },
+      request_id: "agent_request_approve_capability_drift", schema_version: 1,
+      timestamp: NOW, type: "agent.approve-and-start",
+    }));
+
+    expect(approvalCalls).toBe(0);
+    expect(events).toEqual([expect.objectContaining({
+      error: { code: "unavailable", retryable: true }, type: "agent.failed",
+    })]);
+    expect(JSON.stringify(events)).not.toContain("agent_provider_unavailable");
+  });
+
   it("projects an internal session without goal, execution request, paths, or raw output", () => {
     const projected = projectAgentSessionView(internalSession(), OWNER_TOKEN);
     expect(agentStatusEventSchema.parse({
@@ -2769,12 +2811,23 @@ describe("DesktopAgentPlanningPreparer", () => {
       vision: staging,
     } as const;
     const assemblyInputs: Array<{ readonly request: unknown }> = [];
+    const retainedProviders: Array<{
+      readonly before: string;
+      readonly defaults: unknown;
+      readonly snapshot: unknown;
+    }> = [];
     let releases = 0;
     const factory = createAgentRuntimeFactory({
       executionMode: "packaged",
       providerHost: {
         retainAgentCurrent() {
-          return providerLeaseWithAllExecutionCapabilities(() => { releases += 1; });
+          const lease = providerLeaseWithAllExecutionCapabilities(() => { releases += 1; });
+          retainedProviders.push({
+            before: JSON.stringify({ defaults: lease.defaults, snapshot: lease.snapshot }),
+            defaults: lease.defaults,
+            snapshot: lease.snapshot,
+          });
+          return lease;
         },
       },
     });
@@ -2818,6 +2871,8 @@ describe("DesktopAgentPlanningPreparer", () => {
     expect(second.expected_model_digest).toBe(first.expected_model_digest);
     expect(assemblyInputs).toHaveLength(2);
     expect(releases).toBe(2);
+    expect(retainedProviders.map(({ defaults, snapshot }) => JSON.stringify({ defaults, snapshot })))
+      .toEqual(retainedProviders.map(({ before }) => before));
   });
 
   it.each([

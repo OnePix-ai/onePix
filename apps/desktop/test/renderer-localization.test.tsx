@@ -280,28 +280,38 @@ describe("Renderer task localization", () => {
     expect(tasks.getByRole("group", { name: "创作来源" })).toBeDefined();
     expect(tasks.getByRole("button", { name: "文案" })).toBeDefined();
     expect(tasks.getByText("没有进行中的任务")).toBeDefined();
+    expect(tasks.getByRole("button", { name: "创建" })).toBeDefined();
 
     await userEvent.click(tasks.getByRole("button", { name: "素材" }));
     expect(await tasks.findByText("选择素材")).toBeDefined();
     expect(tasks.getByText("时长（秒）")).toBeDefined();
+    expect(tasks.getByRole("button", { name: "创建" })).toBeDefined();
 
     await userEvent.click(tasks.getByRole("button", { name: "数字人" }));
     expect(await tasks.findByRole("group", { name: "数字人模式" })).toBeDefined();
     expect(tasks.getByText("口播文案")).toBeDefined();
+    expect(tasks.getByRole("button", { name: "创建" })).toBeDefined();
 
     await userEvent.click(tasks.getByRole("button", { name: "图生视频" }));
     expect(await tasks.findByText("源图片")).toBeDefined();
     expect(tasks.getByText("动作提示词")).toBeDefined();
+    expect(tasks.getByRole("button", { name: "创建" })).toBeDefined();
 
     await userEvent.click(tasks.getByRole("button", { name: "动作迁移" }));
     expect(await tasks.findByText("角色图片")).toBeDefined();
     expect(tasks.getByText("参考视频")).toBeDefined();
+    expect(tasks.getByRole("button", { name: "创建" })).toBeDefined();
 
     await userEvent.click(tasks.getByRole("button", { name: "批量" }));
     expect(await tasks.findByText("主题列表")).toBeDefined();
     expect(tasks.getByRole("button", { name: "创建批量任务" })).toBeDefined();
     expect(tasks.getByText("没有进行中的批量任务")).toBeDefined();
+    const primaryActionLabels = [...taskBand.querySelectorAll("button.action-button")]
+      .map((button) => button.textContent);
     expect(taskBand.textContent).not.toContain("No active task");
-    expect(taskBand.textContent).not.toContain("Create video");
+    expect(primaryActionLabels).not.toContain("Create video");
+    expect(primaryActionLabels).not.toContain("创建视频");
+    expect(primaryActionLabels).not.toContain("Generate plan");
+    expect(primaryActionLabels).not.toContain("生成计划");
   });
 });

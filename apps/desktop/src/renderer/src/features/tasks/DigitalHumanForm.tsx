@@ -430,7 +430,7 @@ export function DigitalHumanForm({
           })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
-          label={`${t("common.createVideo")} provider`}
+          label={t("tasks.avatar.videoProvider")}
           onChange={setVideoSelection}
           value={videoSelection}
         />
